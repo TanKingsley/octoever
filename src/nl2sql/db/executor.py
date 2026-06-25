@@ -26,6 +26,7 @@ _ALLOWED_STATEMENT_TYPES = {
     "Use",          # USE database
     "Commit",       # COMMIT (只读事务)
     "Rollback",     # ROLLBACK
+    "Union",        # UNION / UNION ALL
 }
 
 # Command 类型需额外检查 SQL 前缀（防止 DROP/ALTER 被误解析为 Command）

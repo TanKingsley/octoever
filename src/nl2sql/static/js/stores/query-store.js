@@ -66,9 +66,14 @@ var QueryStore = reactive({
       const prefix = text[atIdx];
       const filter = text.slice(atIdx + 1, offset).toLowerCase();
       // `.` 在 span 后的文本节点：查找前面的 span 取表名
-      if (prefix === '.' && atIdx === 0 && node.previousSibling && node.previousSibling.nodeName === 'SPAN') {
-        const tableName = node.previousSibling.textContent || '';
-        return { node, atIdx, filter, offset, prefix, tableHint: tableName };
+      // `.` 只在前面紧邻表名标签（或有空白）时才补全列名
+      if (prefix === '.') {
+        // 检查点前面的字符是否都是空白（说明点紧跟在标签后）
+        const before = text.slice(0, atIdx);
+        if (before.trim() === '' && node.previousSibling && node.previousSibling.nodeName === 'SPAN') {
+          return { node, atIdx, filter, offset, prefix, tableHint: node.previousSibling.textContent || '' };
+        }
+        return null;
       }
       return { node, atIdx, filter, offset, prefix };
     }
@@ -94,8 +99,9 @@ var QueryStore = reactive({
           tableName = pos.node.previousSibling.textContent || '';
         }
         const table = (this.schema||[]).find(function(t){return t.name.toLowerCase()===tableName.toLowerCase();});
+        if (!table) { this.atMenu.show = false; return; }  // 前面不是表名，不弹窗
         this.atMenu.columns = true;
-        this.atMenu.tables = (table?.columns||[]).filter(function(c){return c.name.toLowerCase().includes(pos.filter);}).map(function(c){return {name:c.name, type:c.type, columns:[]};});
+        this.atMenu.tables = (table.columns||[]).filter(function(c){return c.name.toLowerCase().includes(pos.filter);}).map(function(c){return {name:c.name, type:c.type, columns:[]};});
       } else {
         this.atMenu.columns = false;
         this.atMenu.tables = (this.schema||[]).filter(function(t){return t.name.toLowerCase().includes(pos.filter);});
@@ -118,12 +124,14 @@ var QueryStore = reactive({
       }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        this.atMenu._selected = Math.min((this.atMenu._selected||0) + 1, this.atMenu.tables.length - 1);
+        this.atMenu._selected = Math.min((this.atMenu._selected==null?-1:this.atMenu._selected) + 1, this.atMenu.tables.length - 1);
+        this._scrollAtMenu();
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        this.atMenu._selected = Math.max((this.atMenu._selected||0) - 1, 0);
+        this.atMenu._selected = Math.max((this.atMenu._selected==null?1:this.atMenu._selected) - 1, 0);
+        this._scrollAtMenu();
         return;
       }
     }
@@ -137,6 +145,16 @@ var QueryStore = reactive({
     if (e.key === 'Escape' && this._contextTable) {
       this._contextTable = ''; e.preventDefault();
     }
+  },
+
+  _scrollAtMenu() {
+    // 滚动到当前高亮项
+    this.$nextTick && this.$nextTick(()=>{
+      const items = document.querySelectorAll('#app .modal-overlay > div > div > div');
+      if (items.length && this.atMenu._selected >= 0) {
+        items[this.atMenu._selected]?.scrollIntoView({block:'nearest'});
+      }
+    });
   },
 
   insertAt(name) {
@@ -421,9 +439,15 @@ var QueryStore = reactive({
   },
 
   async clearHistory() {
-    if (!confirm('确定清空全部历史？')) return;
-    await fetch('/api/v1/history', { method:'DELETE' });
-    await this.loadHistory();
+    if (!confirm('确定删除未收藏的历史记录？收藏的不受影响。')) return;
+    // 逐个删除非收藏项
+    const toDelete = this.history.filter(h => !h.favorite);
+    for (const h of toDelete) {
+      await fetch('/api/v1/history/' + h.id, { method:'DELETE' });
+    }
+    this.history = this.history.filter(h => h.favorite);
+    this.favorites = this.history.filter(h => h.favorite);
+    this.toast(`已清空 ${toDelete.length} 条，收藏保留`, 'success');
   },
 
   /* Templates */
@@ -464,15 +488,29 @@ var QueryStore = reactive({
     } catch(e) { return sql; }
   },
 
-  async exportConv() {
+  async exportConv(format) {
     if (!this.currentConvId) { this.toast('请先选择对话', 'error'); return; }
     try {
       const r = await fetch(`/api/v1/conversations/${this.currentConvId}`).then(r=>r.json());
-      const blob = new Blob([JSON.stringify(r, null, 2)], {type:'application/json'});
+      const turns = r.turns || [];
+      let content, filename, mime;
+
+      if (format === 'md') {
+        let md = `# ${r.title || '对话'}\n\n> 导出时间: ${new Date().toLocaleString()}\n\n`;
+        turns.forEach((t,i) => {
+          md += `### Q${i+1}: ${t.question}\n\n`;
+          md += '```sql\n' + t.sql + '\n```\n\n';
+        });
+        content = md; filename = `conversation_${r.id}.md`; mime = 'text/markdown';
+      } else {
+        content = JSON.stringify(r, null, 2); filename = `conversation_${r.id}.json`; mime = 'application/json';
+      }
+
+      const blob = new Blob([content], {type: mime});
       const url = URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = `conversation_${this.currentConvId}.json`; a.click();
+      const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
       URL.revokeObjectURL(url);
-      this.toast('对话已导出', 'success');
+      this.toast(format==='md'?'Markdown 已导出':'JSON 已导出', 'success');
     } catch(e) { this.toast('导出失败', 'error'); }
   },
 

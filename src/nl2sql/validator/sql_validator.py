@@ -22,13 +22,19 @@ class ValidationResult:
 class SQLValidator:
     """SQL 语法校验 + 表名/字段引用验证。"""
 
+    _DIALECT_MAP = {
+        'mysql': 'mysql', 'postgresql': 'postgres', 'postgres': 'postgres',
+        'sqlite': 'sqlite', 'oracle': 'oracle', 'mssql': 'tsql', 'tsql': 'tsql',
+        'sql': None, '': None,
+    }
+
     def __init__(self, dialect: str | None = None):
         """
         Args:
-            dialect: 目标 SQL 方言，如 'mysql', 'postgres', 'sqlite'。
+            dialect: 目标 SQL 方言，如 'mysql', 'postgresql', 'sqlite'。
                      为 None 时自动通用解析。
         """
-        self.dialect = dialect
+        self.dialect = self._DIALECT_MAP.get((dialect or '').lower(), None)
 
     # ---- 语法校验 ----
 
