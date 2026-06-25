@@ -1,0 +1,70 @@
+.PHONY: dev test lint clean install
+
+PYTHON := $(shell which python3.11 2>/dev/null || which python3)
+
+install:
+	$(PYTHON) -m pip install -e ".[dev]" -q
+	@echo "✅ 依赖安装完成"
+
+dev:
+	@echo "🚀 启动开发服务器 → http://localhost:8000"
+	PYTHONPATH=src $(PYTHON) -m nl2sql.main
+
+test:
+	@echo "🧪 运行测试..."
+	PYTHONPATH=src $(PYTHON) -m pytest tests/ -v
+
+test-cov:
+	@echo "📊 运行测试 + 覆盖率..."
+	PYTHONPATH=src $(PYTHON) -m pytest tests/ --cov=src/nl2sql --cov-report=term-missing
+
+lint:
+	ruff check src/ tests/
+
+clean:
+	rm -rf data/chroma/ data/dev.db data/*.json data/default/
+	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+	@echo "🧹 清理完成"
+
+static:
+	@echo "🌐 仅前端 → http://localhost:8080"
+	$(PYTHON) -m http.server 8080 -d src/nl2sql/static
+
+docker:
+	docker build -t nl2sql .
+	docker compose up -d
+
+db-init:
+	@echo "📦 创建测试数据..."
+	$(PYTHON) -c "
+from sqlalchemy import create_engine, text, inspect
+from nl2sql.config import settings
+e = create_engine(settings.database_url)
+insp = inspect(e)
+tables = insp.get_table_names()
+with e.connect() as c:
+    if 'users' not in tables:
+        c.execute(text('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT)'))
+        c.execute(text(\"INSERT INTO users VALUES (1,'Alice','a@e.com'),(2,'Bob','b@e.com')\"))
+        print('  ✅ users 表已创建')
+    else: print('  ⏭ users 已存在')
+    if 'orders' not in tables:
+        c.execute(text('CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, total REAL, created_at TEXT)'))
+        c.execute(text(\"INSERT INTO orders VALUES (1,1,99.9,'2024-01-15'),(2,2,199,'2024-03-10')\"))
+        print('  ✅ orders 表已创建')
+    else: print('  ⏭ orders 已存在')
+    c.commit()
+print('✅ 完成')
+"
+
+shell:
+	@echo "🐍 Python shell (nl2sql 已导入)..."
+	PYTHONPATH=src $(PYTHON) -c "import nl2sql; print('NL2SQL v0.2.0 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
+
+logs:
+	tail -f data/*.log 2>/dev/null || echo "无日志文件，服务日志在终端输出"
+
+reset: clean db-init
+	@echo "🔄 完全重置 + 初始化完成"
+
+.PHONY: dev test lint clean install static docker test-cov db-init shell logs reset

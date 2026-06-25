@@ -1,0 +1,344 @@
+"""
+管理 API —— 系统配置读写。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Request
+
+from ..auth.user_store import UserStore
+from ..config import settings
+
+_user_store = UserStore()
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
+
+
+def _get_auth(request: Request) -> tuple[str, str, str]:
+    """从请求头直接解析 JWT，返回 (username, tenant_id, role)。"""
+    auth = request.headers.get("Authorization", "")
+    token = auth.replace("Bearer ", "") if auth.startswith("Bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing token")
+    from ..auth.jwt_handler import verify_token
+    payload = verify_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return payload.username, payload.tenant_id, payload.role
+
+
+def _require_admin(request: Request) -> str:
+    """校验管理员角色。"""
+    username, _, role = _get_auth(request)
+    if role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return username
+
+# 配置项白名单：允许前端读写的字段
+_ALLOWED_FIELDS = {
+    "llm_provider", "openai_api_key", "anthropic_api_key",
+    "openai_base_url", "sql_gen_model", "sql_gen_mode", "light_model",
+    "database_url", "embedding_provider", "embedding_model",
+    "cache_enabled", "cache_similarity_threshold",
+    "sql_timeout", "max_result_rows", "allow_execution",
+    "rate_limit_per_minute", "jwt_secret",
+}
+
+# 敏感字段：返回时打码
+_SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret"}
+
+
+def _env_path() -> Path:
+    return settings.project_root / ".env"
+
+
+def _read_env_file() -> dict[str, str]:
+    """读取 .env 文件，没有则从 settings 生成。"""
+    env_path = _env_path()
+    result = {}
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").split("\n"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, _, val = line.partition("=")
+                result[key.strip()] = val.strip().strip('"').strip("'")
+    # 从 settings 补充缺失值
+    for field in _ALLOWED_FIELDS:
+        env_key = field.upper()
+        if env_key not in result:
+            val = getattr(settings, field, "")
+            if val is None: val = ""
+            result[env_key] = str(val)
+    return result
+
+
+def _write_env_file(updates: dict[str, str]) -> None:
+    """增量更新 .env 文件。"""
+    env_path = _env_path()
+    current = _read_env_file()
+    current.update(updates)
+
+    lines = []
+    for k, v in sorted(current.items()):
+        if any(c in v for c in (" ", "#", "=")):
+            lines.append(f'{k}="{v}"')
+        else:
+            lines.append(f"{k}={v}")
+
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    logger.info(f"配置已更新: {list(updates.keys())}")
+
+
+def _parse_db_url(url: str) -> dict:
+    """解析 DATABASE_URL 为独立字段。"""
+    result = {"db_type": "sqlite", "db_host": "", "db_port": "", "db_user": "", "db_pass": "", "db_name": ""}
+    if not url:
+        return result
+    try:
+        # sqlite:///path
+        if url.startswith("sqlite:///"):
+            result["db_type"] = "sqlite"
+            result["db_name"] = url.replace("sqlite:///", "")
+            return result
+        # dialect+driver://user:pass@host:port/db
+        proto, rest = url.split("://", 1)
+        if "+" in proto:
+            result["db_type"] = proto.split("+")[0]
+        else:
+            result["db_type"] = proto
+        if "@" in rest:
+            auth, hostpart = rest.split("@", 1)
+            if ":" in auth:
+                result["db_user"], result["db_pass"] = auth.split(":", 1)
+            else:
+                result["db_user"] = auth
+            if "/" in hostpart:
+                host_port, dbname = hostpart.split("/", 1)
+                if ":" in host_port:
+                    result["db_host"], result["db_port"] = host_port.split(":", 1)
+                else:
+                    result["db_host"] = host_port
+                result["db_name"] = dbname.split("?")[0]
+            else:
+                result["db_host"] = hostpart
+    except Exception:
+        pass
+    return result
+
+
+def _compose_db_url(parts: dict) -> str:
+    """从独立字段拼接 DATABASE_URL。"""
+    db_type = parts.get("db_type", "sqlite")
+    if db_type == "sqlite":
+        return f"sqlite:///{parts.get('db_name', 'data/dev.db')}"
+    driver_map = {"mysql": "pymysql", "postgresql": "psycopg2", "oracle": "oracledb", "mssql": "pyodbc"}
+    driver = driver_map.get(db_type, "")
+    prefix = f"{db_type}+{driver}" if driver else db_type
+    user = parts.get("db_user", "")
+    pwd = parts.get("db_pass", "")
+    host = parts.get("db_host", "localhost")
+    port = parts.get("db_port", "")
+    db = parts.get("db_name", "")
+    auth = f"{user}:{pwd}@" if user else ""
+    port_s = f":{port}" if port else ""
+    return f"{prefix}://{auth}{host}{port_s}/{db}"
+
+
+def _mask_value(key: str, val: str) -> str:
+    if key in _SENSITIVE and val:
+        return val[:4] + "***" + val[-4:] if len(val) > 8 else "***"
+    return val
+
+
+# ---- 用户管理 ----
+
+@router.get("/users")
+async def list_users(request: Request):
+    _require_admin(request)
+    return [{"username": u.username, "tenant_id": u.tenant_id, "role": u.role} for u in _user_store.list_all()]
+
+
+@router.post("/users")
+async def create_user(req: dict, request: Request):
+    _require_admin(request)
+    u = req.get("username", "").strip()
+    p = req.get("password", "")
+    t = req.get("tenant_id", "default")
+    r = req.get("role", "user")
+    if not u or not p:
+        raise HTTPException(status_code=400, detail="username and password required")
+    user = _user_store.create(u, p, t, r)
+    return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
+
+
+@router.delete("/users/{username}")
+async def delete_user(username: str, request: Request):
+    _require_admin(request)
+    if _user_store.delete(username):
+        return {"status": "deleted", "username": username}
+    raise HTTPException(status_code=404, detail="User not found")
+
+
+# ---- 配置管理 ----
+
+@router.get("/config")
+async def get_config(request: Request):
+    """获取当前系统配置（敏感字段打码）。"""
+    _require_admin(request)
+    env = _read_env_file()
+    result = {}
+    # 数据库连接拆分为独立字段
+    db_url = env.get("DATABASE_URL") or settings.database_url
+    db_parts = _parse_db_url(db_url)
+    result["db"] = db_parts
+    for field in _ALLOWED_FIELDS:
+        if field == "database_url":
+            continue
+        val = env.get(field.upper(), "")
+        if not val:
+            val = getattr(settings, field, "")
+        if val is None: val = ""
+        elif isinstance(val, bool): val = str(val).lower()
+        else: val = str(val)
+        result[field] = _mask_value(field, val)
+    return {"config": result, "env_file": str(settings.project_root / ".env")}
+
+
+@router.post("/test-db")
+async def test_db_connection(req: dict, request: Request):
+    """测试数据库连接。"""
+    _require_admin(request)
+    db = req.get("db", {})
+    if not db or not db.get("db_type"):
+        raise HTTPException(status_code=400, detail="Missing db config")
+    url = _compose_db_url(db)
+    try:
+        from sqlalchemy import create_engine, text
+        engine = create_engine(url, connect_args={"connect_timeout": 5} if "mysql" in url else {})
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            # 尝试取表名列表
+            try:
+                if "mysql" in url:
+                    rows = conn.execute(text("SHOW TABLES"))
+                elif "postgresql" in url:
+                    rows = conn.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public'"))
+                elif "sqlite" in url:
+                    rows = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
+                else:
+                    rows = conn.execute(text("SELECT 1"))
+                tables = [row[0] for row in rows.fetchmany(20)]
+            except Exception:
+                tables = []
+        return {"ok": True, "tables": tables, "url": url}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200], "url": url, "hint": "检查主机名、端口、用户名、密码是否正确，MySQL 服务是否在运行"}
+
+
+@router.post("/test-llm")
+async def test_llm_connection(req: dict, request: Request):
+    """测试 LLM 连通性。"""
+    _require_admin(request)
+    api_key = req.get("openai_api_key", "") or settings.openai_api_key
+    base_url = req.get("openai_base_url", "") or settings.openai_base_url or ""
+    model = req.get("sql_gen_model", "") or settings.sql_gen_model
+    if not api_key or "***" in api_key:
+        api_key = settings.openai_api_key
+    if not api_key:
+        return {"ok": False, "error": "API Key 未填写"}
+    try:
+        from langchain_openai import ChatOpenAI
+        kwargs = {"model": model, "temperature": 0, "api_key": api_key, "max_tokens": 10}
+        if base_url and base_url.strip():
+            kwargs["base_url"] = base_url.strip()
+        llm = ChatOpenAI(**kwargs)
+        response = llm.invoke("Reply with just: OK")
+        text = response.content if hasattr(response, "content") else str(response)
+        return {"ok": True, "response": text.strip(), "model": model}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300]}
+
+
+@router.put("/config")
+async def update_config(req: dict, request: Request):
+    """更新系统配置（写入 .env，需重启生效）。"""
+    _require_admin(request)
+    updates = {}
+    # 处理数据库连接字段
+    db = req.get("db", {})
+    if db and db.get("db_type"):
+        # 密码未填写 → 保留旧密码
+        if not db.get("db_pass"):
+            old = _parse_db_url(settings.database_url)
+            db["db_pass"] = old.get("db_pass", "")
+        updates["DATABASE_URL"] = _compose_db_url(db)
+    for k, v in req.items():
+        if k == "db" or k not in _ALLOWED_FIELDS:
+            continue
+        if v is not None:
+            updates[k.upper()] = str(v)
+
+    if not updates:
+        raise HTTPException(status_code=400, detail="No valid config fields")
+
+    _write_env_file(updates)
+    for k, v in req.items():
+        if k == "db" or k not in _ALLOWED_FIELDS:
+            continue
+        if k in _ALLOWED_FIELDS and hasattr(settings, k):
+            try:
+                field_type = type(getattr(settings, k))
+                if field_type == bool:
+                    setattr(settings, k, v.lower() in ("true", "1", "yes"))
+                elif field_type == int:
+                    setattr(settings, k, int(v))
+                elif field_type == float:
+                    setattr(settings, k, float(v))
+                else:
+                    setattr(settings, k, v)
+            except (ValueError, TypeError):
+                pass
+
+    logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
+    return {"status": "ok", "updated": list(updates.keys()), "note": "某些配置需重启服务后生效"}
+
+
+@router.put("/config")
+async def update_config(req: dict, request: Request):
+    """更新系统配置（写入 .env，需重启生效）。"""
+    _require_admin(request)
+    updates = {}
+    for k, v in req.items():
+        if k in _ALLOWED_FIELDS and v is not None:
+            updates[k.upper()] = str(v)
+
+    if not updates:
+        raise HTTPException(status_code=400, detail="No valid config fields")
+
+    _write_env_file(updates)
+    # 同步更新运行时 settings
+    for k, v in req.items():
+        if k in _ALLOWED_FIELDS and hasattr(settings, k):
+            try:
+                # 类型转换
+                field_type = type(getattr(settings, k))
+                if field_type == bool:
+                    setattr(settings, k, v.lower() in ("true", "1", "yes"))
+                elif field_type == int:
+                    setattr(settings, k, int(v))
+                elif field_type == float:
+                    setattr(settings, k, float(v))
+                else:
+                    setattr(settings, k, v)
+            except (ValueError, TypeError):
+                pass
+
+    logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
+    return {"status": "ok", "updated": list(updates.keys()), "note": "某些配置需重启服务后生效"}

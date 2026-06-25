@@ -1,0 +1,240 @@
+"""
+NL2SQL 服务入口 —— FastAPI 应用（lifespan 模式）。
+
+启动方式:
+    uv run uvicorn nl2sql.main:app --reload
+    或
+    python -m nl2sql.main
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+
+from .api.routes import router, shutdown_resources
+from .config import settings
+from .middleware import RateLimitMiddleware
+from .middleware.tenant import TenantMiddleware
+
+# ---- Logging ----
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+
+logger = logging.getLogger(__name__)
+
+
+# ---- Lifespan ----
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期管理：启动初始化 + 关闭清理。"""
+    # === Startup ===
+    from .config_validator import validate_config
+
+    logger.info(f"🚀 NL2SQL 服务启动")
+    logger.info(f"   LLM:    {settings.llm_provider} / {settings.sql_gen_model} (mode={settings.sql_gen_mode})")
+    logger.info(f"   Embed:  {settings.embedding_provider} / {settings.embedding_model}")
+    logger.info(f"   DB:     {settings.database_url[:60]}...")
+    logger.info(f"   Chroma: {settings.chroma_persist_dir}")
+    logger.info(f"   API:    http://{settings.api_host}:{settings.api_port}")
+    logger.info(f"   Docs:   http://{settings.api_host}:{settings.api_port}/docs")
+
+    # 配置校验
+    validation = validate_config()
+    if not validation.ok:
+        logger.warning("⚠️  配置校验未通过，部分功能可能不可用。请检查上述错误。")
+
+    # 后台预热嵌入模型（不阻塞启动）
+    if settings.embedding_provider == "local":
+        async def _warmup():
+            try:
+                from nl2sql.embedding import create_embedding_provider
+                p = create_embedding_provider()
+                await p.embed_single("warmup")
+                logger.info("✅ 嵌入模型预热完成")
+            except Exception as e:
+                logger.warning(f"⚠️  模型预热失败: {e}")
+        import asyncio as _asyncio
+        _asyncio.create_task(_warmup())
+
+    yield  # <-- 应用运行期间
+
+    # === Shutdown ===
+    logger.info("🛑 NL2SQL 服务关闭中...")
+    shutdown_resources()
+
+
+# ---- App ----
+
+app = FastAPI(
+    title="NL2SQL",
+    description="Natural Language to SQL — 自然语言查询数据库",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+# Tenant 鉴权（JWT 验证 + 多租户上下文注入）
+app.add_middleware(TenantMiddleware)
+logger.info("   Auth:   JWT 多租户鉴权已启用")
+
+if settings.rate_limit_per_minute > 0:
+    app.add_middleware(RateLimitMiddleware, max_per_minute=settings.rate_limit_per_minute)
+    logger.info(f"   Rate:   {settings.rate_limit_per_minute} req/min 每 IP")
+else:
+    logger.info("   Rate:   未启用（设置 rate_limit_per_minute 以启用）")
+
+# CORS（允许前端跨域访问）
+# 注意：allow_credentials=True 与 allow_origins=["*"] 互斥（浏览器规范），
+# 不设 credentials 以兼容所有来源。如需携带 cookie，请指定具体 origins。
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(router)
+from .admin import admin_router
+app.include_router(admin_router)
+
+# ---- Prometheus 指标 ----
+try:
+    from prometheus_fastapi_instrumentator import Instrumentator
+    Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
+    logger.info("   Metrics: Prometheus /metrics 已启用")
+except ImportError:
+    logger.info("   Metrics: 未启用 (pip install prometheus-fastapi-instrumentator)")
+
+# ---- 静态文件（前端页面） ----
+
+static_dir = Path(__file__).parent / "static"
+if static_dir.exists():
+    # 子目录挂载（必须在 /static 之前，否则会被拦截）
+    for sub in ("js", "css"):
+        sub_dir = static_dir / sub
+        if sub_dir.exists():
+            app.mount(f"/{sub}", StaticFiles(directory=str(sub_dir)), name=f"root_{sub}")
+
+    # 主挂载点
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.get("/login", include_in_schema=False)
+    async def login_page():
+        return FileResponse(str(static_dir / "login.html"))
+
+    @app.get("/", include_in_schema=False)
+    async def root():
+        """首页 → 工作台。"""
+        return FileResponse(str(static_dir / "index.html"))
+
+    @app.get("/dashboard", include_in_schema=False)
+    async def dashboard():
+        """监控大盘。"""
+        return FileResponse(str(static_dir / "dashboard.html"))
+
+
+def _init_wizard():
+    """交互式配置向导 ── 生成 .env 文件。"""
+    from pathlib import Path
+    env_path = Path(".env")
+
+    print("")
+    print("  🧠 NL2SQL 初始化向导")
+    print("  ───────────────────")
+    print("")
+
+    import getpass
+    # LLM
+    provider = input("  LLM Provider [openai]: ").strip() or "openai"
+    api_key = getpass.getpass("  API Key: ").strip()
+    base_url = input("  Base URL (空=默认): ").strip()
+    model = input("  Model [deepseek-chat]: ").strip() or "deepseek-chat"
+
+    # DB
+    print("")
+    db_type = input("  数据库类型 [sqlite]: ").strip() or "sqlite"
+    if db_type == "sqlite":
+        db_url = "sqlite:///./data/dev.db"
+    else:
+        host = input("  主机 [localhost]: ").strip() or "localhost"
+        port = input("  端口: ").strip()
+        user = input("  用户名: ").strip()
+        pwd = getpass.getpass("  密码: ").strip()
+        db_name = input("  数据库名: ").strip()
+        driver = {"mysql":"+pymysql","postgresql":"+psycopg2","oracle":"+oracledb","mssql":"+pyodbc"}.get(db_type,"")
+        auth = f"{user}:{pwd}@" if user else ""
+        port_s = f":{port}" if port else ""
+        db_url = f"{db_type}{driver}://{auth}{host}{port_s}/{db_name}"
+
+    # Embedding
+    emb = input("  Embedding [local]: ").strip() or "local"
+
+    # Write
+    lines = [
+        f"LLM_PROVIDER={provider}",
+        f"OPENAI_API_KEY={api_key}",
+        f"SQL_GEN_MODEL={model}",
+        f"DATABASE_URL={db_url}",
+        f"EMBEDDING_PROVIDER={emb}",
+    ]
+    if base_url:
+        lines.insert(2, f"OPENAI_BASE_URL={base_url}")
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("")
+    print(f"  ✅ 配置已保存到 {env_path}")
+    print(f"  🚀 运行 nl2sql 启动服务")
+    print("")
+
+
+# ---- CLI 入口 ----
+def main():
+    """nl2sql 命令行入口"""
+    import sys
+    if "--version" in sys.argv or "-V" in sys.argv:
+        print("NL2SQL v0.2.0")
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "init":
+        _init_wizard()
+        return
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("NL2SQL — 自然语言查询数据库")
+        print("")
+        print("用法:  nl2sql [选项]")
+        print("")
+        print("选项:")
+        print("  --version, -V    显示版本号")
+        print("  --help, -h       显示帮助")
+        print("  --host HOST       绑定地址 (默认 0.0.0.0)")
+        print("  --port PORT       监听端口 (默认 8000)")
+        print("")
+        print("启动后访问 http://localhost:8000")
+        print("  nl2sql init       交互式初始化配置")
+        print("默认账号: admin / admin123")
+        return
+
+    import uvicorn
+    host = sys.argv[sys.argv.index("--host") + 1] if "--host" in sys.argv else settings.api_host
+    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else settings.api_port
+    uvicorn.run(
+        "nl2sql.main:app",
+        host=host,
+        port=port,
+        reload=True,
+        log_level="info",
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,70 @@
+/* Global application state — Vue 3 reactive store */
+var reactive = Vue.reactive, ref = Vue.ref, computed = Vue.computed;
+
+// Token 管理：未登录跳转，所有 API 请求自动带 Token
+(function() {
+  if (window.location.pathname !== '/login' && window.location.pathname !== '/login.html') {
+    if (!localStorage.getItem('nl2sql_token')) {
+      window.location.href = '/login';
+      return;
+    }
+  }
+  // 全局 fetch 拦截：自动附加 Bearer Token
+  const orig = window.fetch;
+  window.fetch = function(url, opts = {}) {
+    const token = localStorage.getItem('nl2sql_token');
+    if (token && typeof url === 'string' && url.startsWith('/api/')) {
+      opts.headers = { ...(opts.headers || {}), 'Authorization': 'Bearer ' + token };
+    }
+    return orig(url, opts).then(r => {
+      if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; }
+      return r;
+    });
+  };
+})();
+
+var AppStore = reactive({
+  /* Auth */
+  username: localStorage.getItem('nl2sql_user') || '',
+  tenant_id: localStorage.getItem('nl2sql_tenant') || 'default',
+  get userInfo() { return this.username ? `${this.username} @ ${this.tenant_id}` : ''; },
+  logout() { localStorage.clear(); window.location.href = '/login'; },
+
+  /* Theme */
+  theme: localStorage.getItem('nl2sql-theme') || 'light',
+
+  toggleTheme() {
+    this.theme = this.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', this.theme);
+    localStorage.setItem('nl2sql-theme', this.theme);
+  },
+
+  /* Health */
+  health: { status:'loading', database_connected:false, database_dialect:'', llm_configured:false, chroma_ok:false, embedding_ok:false },
+
+  async checkHealth() {
+    try {
+      const r = await fetch('/api/v1/health').then(r => r.json());
+      this.health = r;
+    } catch(e) { this.health.status = 'down'; }
+  },
+
+  /* UI State */
+  sidebarOpen: true,
+  rightbarOpen: true,
+  rightTab: 'history', // 'history' | 'favorites' | 'annotations'
+  tplModalOpen: false,
+  paramModalOpen: false,
+  shortcutsOpen: false,
+  settingsOpen: false,
+  profileOpen: false,
+
+  toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; },
+  toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; },
+});
+
+/* Init theme on load */
+document.documentElement.setAttribute('data-theme', AppStore.theme);
+
+console.log('[NL2SQL] AppStore loaded, theme:', AppStore.theme);
+window.AppStore = AppStore;

@@ -1,0 +1,1331 @@
+"""
+FastAPI 路由定义 —— 对外暴露 REST API。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, AsyncGenerator
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse, Response
+
+from ..cache import CacheResult, SemanticCache
+from ..config import settings
+from ..db.connector import DatabaseConnector
+from ..db.executor import SQLExecutor
+from ..fewshot.retriever import FewShotRetriever
+from ..fewshot.store import FewShotExample, FewShotStore
+from ..history.store import QueryHistoryStore
+from ..annotation import AnnotationStore
+from ..auth import create_token, UserStore
+from ..conversation.store import ConversationStore
+from ..prompt.store import PromptTemplateStore
+from ..stats.aggregator import StatsAggregator
+from ..schema.retriever import SchemaRetriever
+from ..validator.sql_validator import SQLValidator
+from ..llm.base import GenerationResult
+from ..llm.langchain_agent import LangChainSQLAgent
+from .schemas import (
+    AnnotationCreate,
+    AnnotationListOut,
+    AnnotationOut,
+    AnnotationUpdate,
+    ConversationDetailOut,
+    ConversationOut,
+    ConversationTurnOut,
+    DashboardOut,
+    ExportRequest,
+    HealthResponse,
+    HistoryEntryOut,
+    HistoryListOut,
+    HistoryStatsOut,
+    NLQueryRequest,
+    ExecuteSQLRequest,
+    PromptTemplateCreate,
+    PromptTemplateOut,
+    PromptTemplateUpdate,
+    PromptVariablesOut,
+    SQLResult,
+    SchemaInfo,
+    TrainBatchRequest,
+    TrainExampleRequest,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1", tags=["nl2sql"])
+
+# ---- 辅助 ----
+def _get_tenant(request: Request) -> str:
+    """从请求上下文提取 tenant_id。"""
+    return request.scope.get("tenant_id", "default")
+
+
+# ---- Auth 端点 (无需鉴权) ----
+_user_store: UserStore | None = None
+_lock_user = threading.Lock()
+
+def _get_user_store() -> UserStore:
+    global _user_store
+    if _user_store is None:
+        with _lock_user:
+            if _user_store is None:
+                _user_store = UserStore()
+    return _user_store
+
+@router.post("/auth/login")
+async def auth_login(req: dict, request: Request):
+    """登录 → 返回 JWT Token。"""
+    username = req.get("username", "")
+    password = req.get("password", "")
+    ok, user = _get_user_store().authenticate(username, password)
+    if not ok:
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    token = create_token(user.username, user.tenant_id, user.role)
+    return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role}
+
+@router.get("/auth/me")
+async def auth_me(request: Request):
+    """获取当前用户信息。"""
+    tid = _get_tenant(request)
+    user = _get_user_store().get(request.scope.get("username", ""))
+    if not user:
+        raise HTTPException(status_code=404)
+    return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
+
+
+@router.put("/auth/password")
+async def change_password(req: dict, request: Request):
+    """修改当前用户密码。"""
+    username = request.scope.get("username", "")
+    old_pw = req.get("old_password", "")
+    new_pw = req.get("new_password", "")
+    if not old_pw or not new_pw:
+        raise HTTPException(status_code=400, detail="旧密码和新密码不能为空")
+    if len(new_pw) < 3:
+        raise HTTPException(status_code=400, detail="新密码至少 3 个字符")
+    store = _get_user_store()
+    ok, user = store.authenticate(username, old_pw)
+    if not ok:
+        raise HTTPException(status_code=403, detail="旧密码错误")
+    # 更新密码
+    import bcrypt
+    store._ensure_loaded()
+    with store._lock:
+        user.password_hash = bcrypt.hashpw(new_pw.encode(), bcrypt.gensalt()).decode()
+        store._save()
+    return {"status": "ok", "message": "密码已更新"}
+
+# ---- 全局组件（懒加载 + 双重检查锁） ----
+
+_connector: DatabaseConnector | None = None
+_executor: SQLExecutor | None = None
+_validator: SQLValidator | None = None
+_schema_retriever: SchemaRetriever | None = None
+_fewshot_store: FewShotStore | None = None
+_fewshot_retriever: FewShotRetriever | None = None
+_engine: LangChainSQLAgent | None = None
+_cache: SemanticCache | None = None
+_history_store: QueryHistoryStore | None = None
+_annotation_store: AnnotationStore | None = None
+_stats_aggregator: StatsAggregator | None = None
+_conversation_store: ConversationStore | None = None
+_prompt_store: PromptTemplateStore | None = None
+
+_lock_connector = threading.Lock()
+_lock_executor = threading.Lock()
+_lock_validator = threading.Lock()
+_lock_schema_retriever = threading.Lock()
+_lock_fewshot_store = threading.Lock()
+_lock_fewshot_retriever = threading.Lock()
+_lock_engine = threading.Lock()
+_lock_cache = threading.Lock()
+_lock_history = threading.Lock()
+_lock_annotation = threading.Lock()
+_lock_stats = threading.Lock()
+_lock_conversation = threading.Lock()
+_lock_prompt = threading.Lock()
+_lock_validators_dialect = threading.Lock()
+_validators_by_dialect: dict[str, SQLValidator] = {}
+
+
+def _get_connector() -> DatabaseConnector:
+    global _connector
+    if _connector is None:
+        with _lock_connector:
+            if _connector is None:
+                _connector = DatabaseConnector()
+    return _connector
+
+
+def _get_executor() -> SQLExecutor:
+    global _executor
+    if _executor is None:
+        with _lock_executor:
+            if _executor is None:
+                _executor = SQLExecutor(_get_connector().engine)
+    return _executor
+
+
+def _get_validator(dialect: str | None = None) -> SQLValidator:
+    """获取校验器：无方言用共享实例，有方言按 dialect 缓存。"""
+    global _validator
+    if dialect is None:
+        if _validator is None:
+            with _lock_validator:
+                if _validator is None:
+                    _validator = SQLValidator()
+        return _validator
+
+    # 按方言名小写缓存
+    key = dialect.lower()
+    if key not in _validators_by_dialect:
+        with _lock_validators_dialect:
+            if key not in _validators_by_dialect:
+                _validators_by_dialect[key] = SQLValidator(dialect=dialect)
+    return _validators_by_dialect[key]
+
+
+# 租户级实例缓存
+_t_cache: dict[str, dict] = {}
+_t_cache_lock = threading.RLock()
+
+def _get_tenant_instance(key: str, tid: str, factory):
+    """按租户缓存实例（线程安全）。"""
+    if tid in _t_cache.get(key, {}):
+        return _t_cache[key][tid]
+    with _t_cache_lock:
+        if key not in _t_cache:
+            _t_cache[key] = {}
+        if tid not in _t_cache[key]:
+            _t_cache[key][tid] = factory()
+        return _t_cache[key][tid]
+
+def _get_schema_retriever(tid: str = "default") -> SchemaRetriever:
+    return _get_tenant_instance("schema", tid, lambda: SchemaRetriever(tenant_id=tid))
+
+def _get_fewshot_store(tid: str = "default") -> FewShotStore:
+    def _make():
+        s = FewShotStore(tenant_id=tid)
+        s.load()
+        return s
+    return _get_tenant_instance("fewshot", tid, _make)
+
+def _get_fewshot_retriever(tid: str = "default") -> FewShotRetriever:
+    return _get_tenant_instance("fewshotr", tid, lambda: FewShotRetriever(store=_get_fewshot_store(tid), tenant_id=tid))
+
+def _get_engine() -> LangChainSQLAgent:
+    global _engine
+    if _engine is None:
+        _engine = LangChainSQLAgent(mode=settings.sql_gen_mode)
+    return _engine
+
+def _get_cache(tid: str = "default") -> SemanticCache | None:
+    if not settings.cache_enabled:
+        return None
+    return _get_tenant_instance("cache", tid, lambda: SemanticCache(provider=_get_schema_retriever(tid).provider, tenant_id=tid))
+
+
+def _get_history_store(tid: str = "default") -> QueryHistoryStore:
+    """获取查询历史存储实例。"""
+    return _get_tenant_instance("hist", tid, lambda: QueryHistoryStore(tenant_id=tid))
+
+
+def _get_annotation_store(tid: str = "default") -> AnnotationStore:
+    return _get_tenant_instance("anno", tid, lambda: AnnotationStore(tenant_id=tid))
+
+
+def _get_stats_aggregator(tid: str = "default") -> StatsAggregator:
+    return _get_tenant_instance("stats", tid, lambda: StatsAggregator(
+        history_store=_get_history_store(tid),
+        cache=_get_cache(tid),
+        annotation_store=_get_annotation_store(tid),
+    ))
+
+
+def _get_conversation_store(tid: str = "default") -> ConversationStore:
+    return _get_tenant_instance("conv", tid, lambda: ConversationStore(tenant_id=tid))
+
+
+def _get_prompt_store(tid: str = "default") -> PromptTemplateStore:
+    return _get_tenant_instance("prompt", tid, lambda: PromptTemplateStore(tenant_id=tid))
+
+
+def shutdown_resources() -> None:
+    """优雅关闭所有已初始化的资源（供 lifespan shutdown 调用）。"""
+    global _connector, _executor, _schema_retriever, _fewshot_retriever, _engine
+
+    # 1. 关闭 Embedding Provider 的线程池
+    for retriever in (_schema_retriever, _fewshot_retriever):
+        if retriever is not None:
+            try:
+                retriever.provider.close()
+            except Exception as e:
+                logger.warning(f"关闭 Embedding Provider 失败: {e}")
+
+    # 2. 释放数据库连接池
+    if _connector is not None and _connector._engine is not None:
+        try:
+            _connector._engine.dispose()
+        except Exception as e:
+            logger.warning(f"释放数据库连接池失败: {e}")
+
+    # 3. ChromaDB client（通过 SchemaRetriever 访问）
+    for retriever in (_schema_retriever, _fewshot_retriever):
+        if retriever is not None:
+            try:
+                retriever._client._system.stop()
+            except Exception as e:
+                logger.warning(f"关闭 ChromaDB client 失败: {e}")
+
+    logger.info("所有资源已清理完毕")
+
+
+# ---- Middleware: 确保 schema 已索引 ----
+
+_SCHEMA_INDEXED: dict[str, bool] = {}
+
+
+async def _ensure_schema_indexed(tid: str = "default") -> SchemaRetriever:
+    retriever = _get_schema_retriever(tid)
+    if not _SCHEMA_INDEXED.get(tid):
+        connector = _get_connector()
+        tables = connector.get_all_tables_info()
+        if tables:
+            await retriever.index_tables(tables)
+            _SCHEMA_INDEXED[tid] = True
+    return retriever
+
+
+# ---- Routes ----
+
+import platform as _platform
+_start_time = time.time()
+
+@router.get("/system")
+async def system_info():
+    """系统信息。"""
+    return {
+        "version": "0.2.0",
+        "python": _platform.python_version(),
+        "platform": _platform.platform(),
+        "uptime_seconds": round(time.time() - _start_time),
+        "modules": {
+            "auth": "JWT",
+            "embedding": settings.embedding_provider,
+            "llm": settings.llm_provider,
+        },
+    }
+
+
+@router.get("/health", response_model=HealthResponse)
+async def health_check():
+    """健康检查 —— 数据库 + ChromaDB + Embedding + LLM 配置。"""
+    from ..config import settings
+
+    # 1. 数据库
+    db_ok = False
+    db_dialect = ""
+    table_count = 0
+    try:
+        connector = _get_connector()
+        db_ok = connector.test_connection()
+        db_dialect = connector._get_dialect_name()
+        table_count = len(connector.get_table_names()) if db_ok else 0
+    except Exception as e:
+        logger.warning(f"数据库健康检查失败: {e}")
+
+    # 2. ChromaDB
+    chroma_ok = False
+    try:
+        retriever = _get_schema_retriever()
+        # 尝试访问 collection 验证 ChromaDB 可用
+        _ = retriever._collection.count()
+        chroma_ok = True
+    except Exception as e:
+        logger.warning(f"ChromaDB 健康检查失败: {e}")
+
+    # 3. Embedding（仅检查配置，不实际加载模型避免阻塞）
+    embedding_ok = True
+    embedding_model = settings.embedding_model
+    if settings.embedding_provider == "local":
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError:
+            embedding_ok = False
+    elif settings.embedding_provider == "openai":
+        embedding_ok = bool(settings.openai_api_key)
+
+    # 4. LLM 配置检查（不实际调用，省钱）
+    llm_configured = False
+    engine_mode = ""
+    engine_model = ""
+    try:
+        engine = _get_engine()
+        engine_mode = engine.mode
+        engine_model = engine.model
+        if settings.llm_provider == "openai":
+            llm_configured = bool(settings.openai_api_key)
+        elif settings.llm_provider == "anthropic":
+            llm_configured = bool(settings.anthropic_api_key)
+    except Exception as e:
+        logger.warning(f"LLM 配置检查失败: {e}")
+
+    # 综合判定
+    if db_ok and chroma_ok and embedding_ok:
+        status = "ok"
+    elif db_ok:
+        status = "degraded"
+    else:
+        status = "down"
+
+    return HealthResponse(
+        status=status,
+        database_connected=db_ok,
+        database_dialect=db_dialect,
+        table_count=table_count,
+        engine=engine_mode,
+        model=engine_model,
+        llm_configured=llm_configured,
+        chroma_ok=chroma_ok,
+        embedding_ok=embedding_ok,
+        embedding_model=embedding_model,
+    )
+
+
+@router.get("/schema", response_model=SchemaInfo)
+async def get_schema():
+    """获取数据库完整 schema 信息。"""
+    connector = _get_connector()
+    tables = connector.get_all_tables_info()
+    return SchemaInfo(
+        tables=[{
+            "name": t.name,
+            "columns": t.columns,
+            "foreign_keys": t.foreign_keys,
+        } for t in tables],
+        ddl=connector.get_full_ddl(),
+    )
+
+
+@router.post("/schema/index")
+async def index_schema():
+    """手动重建 schema 向量索引。"""
+    connector = _get_connector()
+    retriever = _get_schema_retriever()
+    tables = connector.get_all_tables_info()
+    retriever.clear_index()
+    await retriever.index_tables(tables)
+    _SCHEMA_INDEXED["default"] = True
+    return {"status": "ok", "indexed_tables": len(tables)}
+
+
+@router.get("/schema/profile")
+async def get_schema_profile(table: str | None = None):
+    """获取表数据画像：行数、列 NULL 比例、去重值数。
+
+    不传 table 返回空列表（快速），传 table 只查该表（按需加载）。
+    """
+    if not table:
+        return {"tables": []}
+
+    connector = _get_connector()
+    executor = _get_executor()
+
+    # 取该表的列信息
+    try:
+        table_info = connector.get_table_info(table)
+    except Exception:
+        raise HTTPException(status_code=404, detail=f"Table {table} not found")
+
+    tp: dict = {"name": table, "row_count": 0, "columns": []}
+    try:
+        row_res = executor.execute(f"SELECT COUNT(*) FROM {table}")
+        tp["row_count"] = row_res.rows[0][0] if row_res.success and row_res.rows else 0
+    except Exception:
+        pass
+
+    for col in table_info.columns:
+        cn = col["name"]
+        cp: dict = {"name": cn, "type": col.get("type",""), "pk": col.get("primary_key",False),
+                    "null_pct": 0.0, "distinct_count": 0}
+        try:
+            nr = executor.execute(f"SELECT COUNT(*) FROM {table} WHERE {cn} IS NULL")
+            nc = nr.rows[0][0] if nr.success and nr.rows else 0
+            cp["null_pct"] = round(nc / max(tp["row_count"], 1) * 100, 1)
+        except Exception:
+            pass
+        try:
+            dr = executor.execute(f"SELECT COUNT(DISTINCT {cn}) FROM {table}")
+            cp["distinct_count"] = dr.rows[0][0] if dr.success and dr.rows else 0
+        except Exception:
+            pass
+        tp["columns"].append(cp)
+
+    return {"tables": [tp]}
+
+
+# 闲聊关键词——直接走 LLM 回复，不触发 SQL 流水线
+_CHAT_KEYWORDS = [
+    "你好", "谢谢", "帮助", "怎么用", "功能", "是什么", "能做什么",
+    "介绍", "说明", "解释", "请问", "谁是", "有什么", "哪些",
+    "hello", "hi", "help", "what can", "who are", "thanks",
+    "你是谁", "你能", "你会", "怎么样", "如何",
+]
+
+
+async def _classify_intent(question: str) -> str:
+    """快速判断意图：chat（闲聊）或 sql（查询）。"""
+    q_lower = question.lower().strip()
+    # 关键词快速判断
+    for kw in _CHAT_KEYWORDS:
+        if kw in q_lower:
+            return "chat"
+    # SQL 特征：包含数字、日期、统计、查询等
+    sql_hints = ["查询", "统计", "多少", "平均", "最大", "最小", "数量", "排名",
+                 "select", "count", "sum", "avg", "max", "min",
+                 "大于", "小于", "等于", "筛选", "分组", "排序", "对比",
+                 "昨天", "今天", "本月", "上月", "今年", "去年"]
+    for kw in sql_hints:
+        if kw in q_lower:
+            return "sql"
+    # 模糊边界：短问题可能是闲聊，长问题可能是 SQL
+    if len(question) < 8:
+        return "chat"
+    return "sql"
+
+
+async def _run_query_pipeline(
+    req: NLQueryRequest,
+    request_id: str,
+    on_event: "Callable[[dict], None] | None" = None,
+) -> dict:
+    """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
+
+    Args:
+        req: 查询请求
+        request_id: 日志追踪 ID
+        on_event: 可选 SSE 事件回调，每阶段结束时调用
+
+    Returns:
+        dict 包含 SQLResult 所需的所有字段
+    """
+    def _emit(data: dict) -> None:
+        if on_event:
+            on_event(data)
+
+    # 1. Schema 检索
+    t1 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 1: Schema indexing start...")
+    schema_retriever = await _ensure_schema_indexed()
+    logger.info(f"[{request_id}] Step 1 done: {time.perf_counter()-t1:.1f}s, retrieving prompt...")
+    schema_prompt = await schema_retriever.retrieve_prompt(req.question, top_k=req.top_k_schema)
+    if not schema_prompt:
+        schema_prompt = _get_connector().get_schema_prompt()
+    _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
+
+    # 2. Few-shot 检索（复用 Schema 的 provider 避免重复加载模型）
+    t2 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 2a: getting fewshot retriever...")
+    fewshot_retriever = _get_fewshot_retriever()
+    logger.info(f"[{request_id}] Step 2b: swapping provider...")
+    fewshot_retriever._provider = schema_retriever.provider  # 共享 provider
+    logger.info(f"[{request_id}] Step 2c: calling retrieve_prompt...")
+    fewshot_prompt = await fewshot_retriever.retrieve_prompt(req.question, top_k=req.top_k_fewshot)
+    logger.info(f"[{request_id}] Step 2 done: {time.perf_counter()-t2:.1f}s")
+    _emit({"stage": "fewshot", "status": "done", "elapsed_ms": round((time.perf_counter()-t2)*1000)})
+    logger.info(f"[{request_id}] Step 2.5: Cache check start...")
+
+    # 2.5. 语义缓存
+    from_cache = False
+    gen_result = GenerationResult(sql="")
+    cache = _get_cache()
+    if cache is not None:
+        t_cache = time.perf_counter()
+        cache_result = await cache.lookup(req.question)
+        if cache_result.source in ("cache_direct", "cache_substituted"):
+            from_cache = True
+            gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
+            _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+        elif cache_result.source == "cache_llm_fill_needed":
+            fill_sql = await _llm_fill_variables(
+                engine=_get_engine(), sql_template=cache_result.cached_sql_template or "",
+                cached_question=cache_result.cached_original_q or "",
+                new_question=req.question, new_var_map=cache_result.var_map or {},
+            )
+            if fill_sql:
+                from_cache = True
+                gen_result = GenerationResult(sql=fill_sql, tokens_used=0, model="cache+llm_fill")
+                _emit({"stage": "cache", "status": "fill", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+            else:
+                _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+        else:
+            _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+
+    # 2.75. 多轮对话上下文
+    conv_history = ""
+    if req.conversation_id:
+        conv_store = _get_conversation_store()
+        conv_history = conv_store.build_context_prompt(req.conversation_id)
+
+    # 2.8. Prompt 模板
+    sys_tpl, usr_tpl = None, None
+    if req.prompt_template_id:
+        tpl = _get_prompt_store().get(req.prompt_template_id)
+        if tpl:
+            sys_tpl, usr_tpl = tpl.system_prompt, tpl.user_prompt
+    if sys_tpl is None:
+        default_tpl = _get_prompt_store().get_default()
+        sys_tpl, usr_tpl = default_tpl.system_prompt, default_tpl.user_prompt
+
+    # 3. LLM 生成
+    t3 = time.perf_counter()
+    engine = _get_engine()
+    if not from_cache:
+        gen_result = await engine.generate_sql(
+            question=req.question, schema_prompt=schema_prompt,
+            fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+            conversation_history=conv_history,
+            system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+        )
+        _emit({"stage": "llm", "status": "done", "tokens": gen_result.tokens_used, "model": gen_result.model, "elapsed_ms": round((time.perf_counter()-t3)*1000)})
+    else:
+        _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
+
+    # 4. 校验 + 自动修复
+    t4 = time.perf_counter()
+    validator = _get_validator(dialect=req.dialect) if req.dialect != "SQL" else _get_validator()
+    validation_errors: list[str] = []
+    retry_count = 0
+    validation = validator.validate_syntax(gen_result.sql)
+
+    if not validation.is_valid and from_cache:
+        gen_result = await engine.generate_sql(
+            question=req.question, schema_prompt=schema_prompt,
+            fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+            conversation_history=conv_history,
+            system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+        )
+        from_cache = False
+        validation = validator.validate_syntax(gen_result.sql)
+
+    if not from_cache:
+        while not validation.is_valid and retry_count < 2:
+            retry_count += 1
+            fix_result = await engine.fix_sql(sql=gen_result.sql, error_message="; ".join(validation.errors), schema_prompt=schema_prompt)
+            if fix_result.sql and fix_result.sql != gen_result.sql:
+                gen_result = fix_result
+            else:
+                break
+            validation = validator.validate_syntax(gen_result.sql)
+
+    validation_errors = validation.errors if not validation.is_valid else []
+    _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t4)*1000)})
+
+    # Cache write (non-cached, valid SQL only)
+    if not from_cache and gen_result.sql and not validation_errors and cache is not None:
+        await cache.store(req.question, gen_result.sql)
+
+    # 5. 解释
+    explanation = ""
+    if req.include_explanation and gen_result.sql:
+        explanation = await engine.explain_sql(gen_result.sql, schema_prompt)
+
+    # 6. 执行
+    executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
+    if req.execute and gen_result.sql and not validation_errors:
+        t6 = time.perf_counter()
+        exec_result = await _get_executor().execute_async(gen_result.sql)
+        executed = True
+        if exec_result.success:
+            columns = exec_result.columns
+            rows_data = []
+            for r in exec_result.rows:
+                clean_row = []
+                for v in r:
+                    if isinstance(v, (bytes, bytearray)):
+                        clean_row.append(v.decode('utf-8', errors='replace'))
+                    elif isinstance(v, (datetime, date)):
+                        clean_row.append(v.isoformat())
+                    elif isinstance(v, Decimal):
+                        clean_row.append(float(v))
+                    elif v is None:
+                        clean_row.append(None)
+                    else:
+                        clean_row.append(v)
+                rows_data.append(clean_row)
+            row_count = exec_result.row_count
+            truncated = exec_result.truncated
+            _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
+        else:
+            exec_err = exec_result.error
+            _emit({"stage": "execution", "status": "error", "error": exec_err})
+    else:
+        _emit({"stage": "execution", "status": "skipped"})
+
+    # 7-8. History + Conversation recording
+    if gen_result.sql:
+        try:
+            _get_history_store().add(question=req.question, sql=gen_result.sql, dialect=req.dialect, row_count=row_count if executed else 0, from_cache=from_cache)
+        except Exception as e:
+            logger.warning(f"[{request_id}] 记录历史/对话失败: {e}")
+    conv_id_out = req.conversation_id
+    if gen_result.sql and req.conversation_id:
+        try:
+            conv_store = _get_conversation_store()
+            conv = conv_store.get(req.conversation_id)
+            if conv is None:
+                conv = conv_store.create(title=req.question[:40])
+                conv_id_out = conv.id
+            conv_store.add_turn(conv_id_out, req.question, gen_result.sql)
+        except Exception:
+            pass
+
+    return dict(
+        sql=gen_result.sql, explanation=explanation, executed=executed,
+        columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
+        execution_error=exec_err, validation_errors=validation_errors,
+        retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
+    )
+
+
+@router.post("/query", response_model=SQLResult)
+async def natural_language_query(req: NLQueryRequest):
+    """核心接口：自然语言 → SQL → (可选执行)。"""
+    request_id = uuid.uuid4().hex[:8]
+    logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
+    t0 = time.perf_counter()
+    try:
+        # 意图分类：闲聊直接走 LLM，不触发 SQL 流水线
+        intent = await _classify_intent(req.question)
+        if intent == "chat":
+            engine = _get_engine()
+            chat_result = await engine.generate_sql(
+                question=req.question,
+                schema_prompt="(chat mode)",
+                fewshot_prompt="",
+            )
+            # 提取 LLM 回复文本（非 SQL）
+            import re as _re
+            chat_text = chat_result.raw_response or ""
+            # 如果包含代码块，说明 LLM 误判为 SQL，走正常流水线
+            if "```sql" not in chat_text.lower() and "```" not in chat_text:
+                return SQLResult(
+                    sql="",
+                    explanation=chat_text[:500] or "你好！我是 NL2SQL 助手，可以帮你把自然语言转成 SQL 查询。试试输入「查询所有用户」吧！",
+                    executed=False,
+                )
+
+        data = await _run_query_pipeline(req, request_id)
+        logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
+        return SQLResult(**data)
+    except Exception as e:
+        logger.exception(f"[{request_id}] 查询失败")
+        raise HTTPException(status_code=500, detail="查询处理失败，请检查服务日志或稍后重试")
+
+
+@router.post("/query/stream")
+async def natural_language_query_stream(req: NLQueryRequest):
+    """SSE 流式查询：每个阶段实时推送进度事件。
+
+    事件格式：`data: {"stage":"...", ...}\n\n`
+    阶段：schema → fewshot → cache → llm → validation → execution → done
+    """
+    async def event_stream() -> AsyncGenerator[str, None]:
+        request_id = uuid.uuid4().hex[:8]
+        logger.info(f"[{request_id}] SSE 流式查询: {req.question[:100]}...")
+        t0 = time.perf_counter()
+
+        # SSE 事件收集队列
+        events: list[dict] = []
+
+        def _collect_event(data: dict) -> None:
+            events.append(data)
+
+        try:
+            data = await _run_query_pipeline(req, request_id, on_event=_collect_event)
+            total_ms = round((time.perf_counter()-t0)*1000)
+
+            # 回放所有阶段事件
+            for ev in events:
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+            # 发送 done 事件
+            yield f"data: {json.dumps({'stage': 'done', 'sql': data['sql'], 'executed': data['executed'], 'columns': data['columns'], 'rows': data['rows'][:20] if data['rows'] else [], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
+
+        except Exception as e:
+            logger.exception(f"[{request_id}] SSE 查询失败")
+            yield f"data: {json.dumps({'stage': 'error', 'error': '查询处理失败，请检查服务日志'}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/export")
+async def export_data(req: ExportRequest):
+    """导出查询结果为 XLSX 或 CSV 文件。"""
+    if req.format == "csv":
+        # CSV with BOM for Excel compatibility
+        bom = "﻿"
+        lines = [bom + ",".join(req.columns)]
+        for row in req.rows:
+            lines.append(",".join(f'"{str(v).replace(chr(34), chr(34)+chr(34))}"' for v in row))
+        csv_data = "\n".join(lines)
+        return Response(
+            content=csv_data.encode("utf-8-sig"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=query_result.csv"},
+        )
+
+    # XLSX
+    try:
+        import io
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "查询结果"
+
+        # Header row
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill(start_color="4F46E5", end_color="4F46E5", fill_type="solid")
+        for col_idx, col_name in enumerate(req.columns, 1):
+            cell = ws.cell(row=1, column=col_idx, value=col_name)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center")
+
+        # Data rows
+        for row_idx, row in enumerate(req.rows, 2):
+            for col_idx, val in enumerate(row, 1):
+                ws.cell(row=row_idx, column=col_idx, value=val if val is not None else "")
+
+        # Auto-fit column width
+        for col_idx in range(1, len(req.columns) + 1):
+            max_width = len(str(req.columns[col_idx - 1]))
+            for row in req.rows[:100]:  # 只看前 100 行估算
+                cell_val = str(row[col_idx - 1]) if col_idx - 1 < len(row) else ""
+                max_width = max(max_width, min(len(cell_val), 50))
+            ws.column_dimensions[ws.cell(row=1, column=col_idx).column_letter].width = max_width + 2
+
+        output = io.BytesIO()
+        wb.save(output)
+        output.seek(0)
+
+        return Response(
+            content=output.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": "attachment; filename=query_result.xlsx"},
+        )
+    except ImportError:
+        raise HTTPException(status_code=501, detail="openpyxl not installed. pip install openpyxl")
+
+
+@router.post("/format-sql")
+async def format_sql(req: dict):
+    """格式化 SQL（用于前端 SQL 编辑器美化）。"""
+    from ..validator.sql_validator import SQLValidator
+    sql = req.get("sql", "")
+    if not sql:
+        raise HTTPException(status_code=400, detail="sql is required")
+    v = SQLValidator()
+    formatted = v.format(sql, pretty=True)
+    return {"original": sql, "formatted": formatted}
+
+
+@router.post("/execute", response_model=SQLResult)
+async def execute_sql(req: ExecuteSQLRequest):
+    """直接执行 SQL（安全模式：只读 + 超时 + 行数限制）。"""
+    validator = _get_validator()
+    validation = validator.validate_syntax(req.sql)
+    if not validation.is_valid:
+        return SQLResult(sql=req.sql, validation_errors=validation.errors)
+
+    executor = _get_executor()
+    result = await executor.execute_async(req.sql)
+
+    clean_rows = []
+    if result.success:
+        for r in result.rows:
+            clean_row = []
+            for v in r:
+                if isinstance(v, (bytes, bytearray)):
+                    clean_row.append(v.decode('utf-8', errors='replace'))
+                elif isinstance(v, (datetime, date)):
+                    clean_row.append(v.isoformat())
+                elif isinstance(v, Decimal):
+                    clean_row.append(float(v))
+                elif v is None:
+                    clean_row.append(None)
+                else:
+                    clean_row.append(v)
+            clean_rows.append(clean_row)
+
+    return SQLResult(
+        sql=req.sql,
+        executed=True,
+        columns=result.columns if result.success else [],
+        rows=clean_rows,
+        row_count=result.row_count if result.success else 0,
+        truncated=result.truncated if result.success else False,
+        execution_error=result.error if not result.success else None,
+    )
+
+
+# ---- Layer 3: LLM 变量填值（轻量调用） ----
+
+async def _llm_fill_variables(
+    engine: LangChainSQLAgent,
+    sql_template: str,
+    cached_question: str,
+    new_question: str,
+    new_var_map: dict[str, str],
+) -> str | None:
+    """用 LLM 将 SQL 模板中的变量值替换为新的值。
+
+    这是一个极轻量的 LLM 调用（~150-250 token），
+    只做变量替换不做完整 SQL 生成。
+    """
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    prompt = f"""You are an SQL variable substitution tool. Replace the variables in the SQL template
+based on the new question. ONLY change literal values (numbers, strings, dates, time expressions).
+Do NOT change any SQL keywords, table names, column names, or structure.
+
+## Old Question
+{cached_question}
+
+## Cached SQL Template
+{sql_template}
+
+## New Question
+{new_question}
+
+## Variables extracted from new question
+{json.dumps(new_var_map, ensure_ascii=False)}
+
+## Rules
+1. Replace only literal values that correspond to the changed variables
+2. Keep all SQL keywords, table names, column names, joins, GROUP BY, ORDER BY exactly as-is
+3. Adapt date/time expressions to the target database format
+4. Preserve the exact SQL dialect and formatting
+5. Return ONLY the modified SQL, wrapped in ```sql ... ```
+
+## Example
+Template: SELECT * FROM orders WHERE amount > 100 AND date = '2024-06-22'
+Old Q: 查询金额大于100且日期为2024-06-22的订单
+New Q: 查询金额大于500且日期为2024-06-21的订单
+Output: ```sql
+SELECT * FROM orders WHERE amount > 500 AND date = '2024-06-21';
+```"""
+
+    try:
+        llm = engine._llm  # 复用引擎的 LLM 实例
+        messages = [
+            SystemMessage(content=prompt),
+            HumanMessage(content="Fill variables in the SQL template based on the new question."),
+        ]
+        response = await llm.ainvoke(messages)
+        content = response.content if hasattr(response, "content") else str(response)
+
+        # 提取 SQL
+        import re
+        match = re.search(r"```(?:sql)?\s*\n?(.*?)```", content, re.DOTALL | re.IGNORECASE)
+        if match:
+            return match.group(1).strip()
+        return content.strip()
+    except Exception as e:
+        logger.warning(f"LLM 填值调用失败: {e}")
+        return None
+
+
+# ---- 语义缓存管理 ----
+
+@router.get("/cache/stats")
+async def cache_stats():
+    """获取语义缓存统计信息。"""
+    cache = _get_cache()
+    if cache is None:
+        return {"enabled": False}
+    return {"enabled": True, **cache.stats()}
+
+
+@router.delete("/cache")
+async def clear_cache():
+    """清空语义缓存。"""
+    cache = _get_cache()
+    if cache is None:
+        return {"status": "disabled", "cleared": 0}
+    count = cache.clear()
+    logger.info(f"语义缓存已清空，删除 {count} 条")
+    return {"status": "ok", "cleared": count}
+
+
+# ---- 查询历史 & 收藏 ----
+
+@router.get("/history", response_model=HistoryListOut)
+async def list_history(
+    limit: int = 50,
+    offset: int = 0,
+    search: str = "",
+    favorite_only: bool = False,
+):
+    """列出查询历史记录（支持搜索和收藏过滤）。"""
+    store = _get_history_store()
+    entries = store.list_all(limit=limit, offset=offset, search=search, favorite_only=favorite_only)
+    total = store.count(favorite_only=favorite_only)
+    fav_count = store.count(favorite_only=True)
+    return HistoryListOut(
+        entries=[HistoryEntryOut(**e.to_dict()) for e in entries],
+        total=total,
+        favorite_count=fav_count,
+    )
+
+
+@router.get("/history/stats", response_model=HistoryStatsOut)
+async def history_stats():
+    """获取查询历史统计信息。"""
+    store = _get_history_store()
+    return HistoryStatsOut(
+        total=store.count(),
+        favorite_count=store.count(favorite_only=True),
+    )
+
+
+@router.delete("/history/{entry_id}")
+async def delete_history(entry_id: str):
+    """删除单条历史记录。"""
+    store = _get_history_store()
+    if store.delete(entry_id):
+        return {"status": "deleted", "id": entry_id}
+    raise HTTPException(status_code=404, detail="History entry not found")
+
+
+@router.delete("/history")
+async def clear_history():
+    """清空所有历史记录。"""
+    store = _get_history_store()
+    count = store.clear()
+    logger.info(f"查询历史已清空，删除 {count} 条")
+    return {"status": "ok", "cleared": count}
+
+
+@router.post("/history/{entry_id}/favorite")
+async def toggle_favorite(entry_id: str):
+    """切换收藏状态。"""
+    store = _get_history_store()
+    new_state = store.toggle_favorite(entry_id)
+    if new_state is None:
+        raise HTTPException(status_code=404, detail="History entry not found")
+    return {"status": "ok", "id": entry_id, "favorite": new_state}
+
+
+# ---- Prompt 模板管理 ----
+
+@router.get("/prompts/variables", response_model=PromptVariablesOut)
+async def prompt_variables():
+    """获取 Prompt 模板可用变量说明。"""
+    return PromptVariablesOut(variables=PromptTemplateStore.get_variables())
+
+
+@router.get("/prompts", response_model=list[PromptTemplateOut])
+async def list_prompts():
+    """列出所有 Prompt 模板。"""
+    store = _get_prompt_store()
+    return [PromptTemplateOut(**t.to_dict()) for t in store.list_all()]
+
+
+@router.post("/prompts", response_model=PromptTemplateOut)
+async def create_prompt(req: PromptTemplateCreate):
+    """创建 Prompt 模板。"""
+    store = _get_prompt_store()
+    tpl = store.create(
+        name=req.name,
+        system_prompt=req.system_prompt,
+        user_prompt=req.user_prompt,
+        description=req.description,
+        is_default=req.is_default,
+    )
+    return PromptTemplateOut(**tpl.to_dict())
+
+
+@router.get("/prompts/{tpl_id}", response_model=PromptTemplateOut)
+async def get_prompt(tpl_id: str):
+    """获取 Prompt 模板详情。"""
+    store = _get_prompt_store()
+    tpl = store.get(tpl_id)
+    if tpl is None:
+        raise HTTPException(status_code=404, detail="Prompt template not found")
+    return PromptTemplateOut(**tpl.to_dict())
+
+
+@router.put("/prompts/{tpl_id}", response_model=PromptTemplateOut)
+async def update_prompt(tpl_id: str, req: PromptTemplateUpdate):
+    """更新 Prompt 模板。"""
+    store = _get_prompt_store()
+    kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
+    if not kwargs:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    tpl = store.update(tpl_id, **kwargs)
+    if tpl is None:
+        raise HTTPException(status_code=404, detail="Prompt template not found")
+    return PromptTemplateOut(**tpl.to_dict())
+
+
+@router.delete("/prompts/{tpl_id}")
+async def delete_prompt(tpl_id: str):
+    """删除 Prompt 模板（内置默认不可删除）。"""
+    if tpl_id == "builtin_default":
+        raise HTTPException(status_code=400, detail="Cannot delete builtin default template")
+    store = _get_prompt_store()
+    if store.delete(tpl_id):
+        return {"status": "deleted", "id": tpl_id}
+    raise HTTPException(status_code=404, detail="Prompt template not found")
+
+
+@router.post("/prompts/{tpl_id}/default")
+async def set_default_prompt(tpl_id: str):
+    """设为默认 Prompt 模板。"""
+    store = _get_prompt_store()
+    if store.set_default(tpl_id):
+        return {"status": "ok", "id": tpl_id, "is_default": True}
+    raise HTTPException(status_code=404, detail="Prompt template not found")
+
+
+# ---- 多轮对话 ----
+
+@router.get("/conversations", response_model=list[ConversationOut])
+async def list_conversations():
+    """列出所有对话会话（按更新时间倒序）。"""
+    store = _get_conversation_store()
+    convs = store.list_all()
+    return [
+        ConversationOut(
+            id=c.id, title=c.title, created_at=c.created_at,
+            updated_at=c.updated_at, turn_count=store.count_turns(c.id),
+        )
+        for c in convs
+    ]
+
+
+@router.post("/conversations", response_model=ConversationOut)
+async def create_conversation():
+    """创建新对话。"""
+    store = _get_conversation_store()
+    conv = store.create()
+    return ConversationOut(
+        id=conv.id, title=conv.title, created_at=conv.created_at,
+        updated_at=conv.updated_at, turn_count=0,
+    )
+
+
+@router.get("/conversations/{conv_id}", response_model=ConversationDetailOut)
+async def get_conversation(conv_id: str):
+    """获取对话详情（含所有轮次）。"""
+    store = _get_conversation_store()
+    conv = store.get(conv_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    turns = store.get_all_turns(conv_id)
+    return ConversationDetailOut(
+        id=conv.id, title=conv.title, created_at=conv.created_at,
+        updated_at=conv.updated_at,
+        turns=[ConversationTurnOut(**t.to_dict()) for t in turns],
+    )
+
+
+@router.delete("/conversations/{conv_id}")
+async def delete_conversation(conv_id: str):
+    """删除对话及其所有轮次。"""
+    store = _get_conversation_store()
+    if store.delete(conv_id):
+        return {"status": "deleted", "id": conv_id}
+    raise HTTPException(status_code=404, detail="Conversation not found")
+
+
+@router.delete("/conversations")
+async def clear_all_conversations():
+    """批量删除所有对话。"""
+    store = _get_conversation_store()
+    convs = store.list_all()
+    count = 0
+    for c in convs:
+        if store.delete(c.id):
+            count += 1
+    logger.info(f"已删除 {count} 个对话")
+    return {"status": "ok", "deleted": count}
+
+
+@router.patch("/conversations/{conv_id}")
+async def update_conversation_title(conv_id: str, title: str):
+    """更新对话标题。"""
+    store = _get_conversation_store()
+    conv = store.get(conv_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    store.update_title(conv_id, title)
+    return {"status": "ok", "id": conv_id, "title": title}
+
+
+# ---- 标注平台 ----
+
+@router.get("/annotations", response_model=AnnotationListOut)
+async def list_annotations(
+    limit: int = 50,
+    offset: int = 0,
+    status: str | None = None,
+    search: str = "",
+    min_rating: int = 0,
+):
+    """列出标注记录（支持按状态、评分过滤）。"""
+    store = _get_annotation_store()
+    entries = store.list_all(limit=limit, offset=offset, status=status, search=search, min_rating=min_rating)
+    return AnnotationListOut(
+        entries=[AnnotationOut(**e.to_dict()) for e in entries],
+        total=store.count(status=status),
+        stats=store.stats(),
+    )
+
+
+@router.post("/annotations", response_model=AnnotationOut)
+async def create_annotation(req: AnnotationCreate):
+    """创建标注记录（从查询结果提交待审核）。"""
+    store = _get_annotation_store()
+    entry = store.add(question=req.question, original_sql=req.original_sql, tags=req.tags)
+    return AnnotationOut(**entry.to_dict())
+
+
+@router.put("/annotations/{entry_id}", response_model=AnnotationOut)
+async def update_annotation(entry_id: str, req: AnnotationUpdate):
+    """更新标注（修正 SQL、评分、审核状态）。"""
+    store = _get_annotation_store()
+    kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
+    if not kwargs:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    entry = store.update(entry_id, **kwargs)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Annotation not found")
+    return AnnotationOut(**entry.to_dict())
+
+
+@router.delete("/annotations/{entry_id}")
+async def delete_annotation(entry_id: str):
+    """删除标注记录。"""
+    store = _get_annotation_store()
+    if store.delete(entry_id):
+        return {"status": "deleted", "id": entry_id}
+    raise HTTPException(status_code=404, detail="Annotation not found")
+
+
+@router.get("/annotations/export")
+async def export_annotations(status: str | None = None):
+    """导出标注数据为 fine-tuning 格式 (JSONL compatible)。
+
+    默认只导出 approved + corrected 状态的记录。
+    """
+    store = _get_annotation_store()
+    status_list = [s.strip() for s in status.split(",")] if status else None
+    data = store.export_training_data(status_filter=status_list)
+    return {"count": len(data), "data": data}
+
+
+# ---- 监控大盘 & 报表 ----
+
+@router.get("/stats/dashboard", response_model=DashboardOut)
+async def dashboard():
+    """完整监控仪表盘数据。"""
+    agg = _get_stats_aggregator()
+    return DashboardOut(**agg.dashboard())
+
+
+@router.get("/stats/overview")
+async def stats_overview():
+    """核心指标总览。"""
+    agg = _get_stats_aggregator()
+    return agg.overview()
+
+
+@router.get("/stats/daily")
+async def stats_daily(days: int = 30):
+    """每日查询趋势。"""
+    agg = _get_stats_aggregator()
+    return agg.daily_trend(days=min(days, 90))
+
+
+@router.get("/stats/tables")
+async def stats_top_tables(limit: int = 10):
+    """最常查询的表。"""
+    agg = _get_stats_aggregator()
+    return agg.top_tables(limit=min(limit, 50))
+
+
+# ---- Few-shot 管理 ----
+
+@router.get("/examples")
+async def list_examples(tag: str | None = None):
+    """列出所有 few-shot 示例。"""
+    store = _get_fewshot_store()
+    if tag:
+        return [e.to_dict() for e in store.search_by_tag(tag)]
+    return [e.to_dict() for e in store.list_all()]
+
+
+@router.post("/examples")
+async def add_example(req: TrainExampleRequest):
+    """添加单条 few-shot 示例。"""
+    store = _get_fewshot_store()
+    retriever = _get_fewshot_retriever()
+    example = FewShotExample(
+        question=req.question,
+        sql=req.sql,
+        description=req.description,
+        tags=[req.tag] if req.tag else [],
+    )
+    store.add(example)
+    store.save()
+    await retriever.add_example(example)
+    return {"status": "ok", "id": example.id}
+
+
+@router.post("/examples/batch")
+async def add_examples_batch(req: TrainBatchRequest):
+    """批量添加 few-shot 示例。"""
+    store = _get_fewshot_store()
+    retriever = _get_fewshot_retriever()
+    examples = [
+        FewShotExample(
+            question=ex.question,
+            sql=ex.sql,
+            tags=[req.tag] if req.tag else [],
+        )
+        for ex in req.examples
+    ]
+    store.add_batch(examples)
+    store.save()
+    await retriever.build_index(examples)
+    return {"status": "ok", "count": len(examples)}
+
+
+@router.delete("/examples/{example_id}")
+async def delete_example(example_id: str):
+    """删除一条 few-shot 示例。"""
+    store = _get_fewshot_store()
+    if store.remove(example_id):
+        store.save()
+        return {"status": "deleted", "id": example_id}
+    raise HTTPException(status_code=404, detail="Example not found")

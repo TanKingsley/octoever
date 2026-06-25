@@ -1,0 +1,36 @@
+"""
+Embedding 提供者 —— 本地模型 + 远程 API，统一异步接口。
+"""
+
+from .base import EmbeddingProvider
+from .local import SentenceTransformerProvider
+from .openai import OpenAIEmbeddingProvider
+
+
+def create_embedding_provider(provider: str | None = None, model: str | None = None) -> EmbeddingProvider:
+    """根据配置创建 embedding 提供者实例。
+
+    Args:
+        provider: "local" | "openai"（默认从 settings 读取）
+        model: 模型名（默认从 settings 读取）
+
+    Returns:
+        EmbeddingProvider 实例
+    """
+    from ..config import settings
+
+    provider = provider or settings.embedding_provider
+    model = model or settings.embedding_model
+
+    if provider == "openai":
+        return OpenAIEmbeddingProvider(model=model or "text-embedding-3-small")
+    else:
+        return SentenceTransformerProvider(model_name=model or "all-MiniLM-L6-v2")
+
+
+__all__ = [
+    "EmbeddingProvider",
+    "SentenceTransformerProvider",
+    "OpenAIEmbeddingProvider",
+    "create_embedding_provider",
+]

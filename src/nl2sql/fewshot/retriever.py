@@ -1,0 +1,137 @@
+"""
+Few-shot 检索器 —— 向量化问答对，按语义相似度检索最相关的示例。
+"""
+
+from __future__ import annotations
+
+import chromadb
+
+from ..chroma import get_chroma_client
+from ..config import settings
+from ..embedding import EmbeddingProvider, create_embedding_provider
+from .store import FewShotExample, FewShotStore
+
+
+class FewShotRetriever:
+    """管理 few-shot 示例的向量索引与检索。"""
+
+    COLLECTION_NAME = "fewshot_examples"
+
+    def __init__(
+        self,
+        store: FewShotStore | None = None,
+        provider: EmbeddingProvider | None = None,
+        persist_dir: str | None = None,
+        tenant_id: str = "default",
+    ):
+        self.store = store or FewShotStore()
+        self._provider = provider  # 允许延迟注入，不在此处创建
+        self._client = None  # ChromaDB 延迟初始化
+        self._persist_dir = persist_dir
+        self._tenant_id = tenant_id
+        self._collection = None
+
+    def _ensure_init(self):
+        """延迟初始化 ChromaDB（避免阻塞事件循环）。"""
+        if self._collection is None:
+            if self._provider is None:
+                self._provider = create_embedding_provider()
+            if self._client is None:
+                self._client = get_chroma_client(self._persist_dir)
+            self._collection = self._client.get_or_create_collection(
+                name=f"{self._tenant_id}_{self.COLLECTION_NAME}",
+                metadata={"hnsw:space": "cosine"},
+            )
+
+    @property
+    def provider(self) -> EmbeddingProvider:
+        return self._provider
+
+    # ---- 建索引 ----
+
+    async def build_index(self, examples: list[FewShotExample] | None = None) -> None:
+        """将所有示例向量化存入 ChromaDB（批量编码）。"""
+        self._ensure_init()
+        if examples is None:
+            examples = self.store.list_all()
+
+        if not examples:
+            return
+
+        ids = [ex.id for ex in examples]
+        docs = [ex.question for ex in examples]
+        embeddings = await self._provider.embed(docs)
+
+        metadatas = [
+            {"sql": ex.sql, "tables": ",".join(ex.tables), "tags": ",".join(ex.tags)}
+            for ex in examples
+        ]
+
+        self._collection.upsert(
+            ids=ids,
+            embeddings=embeddings,
+            documents=docs,
+            metadatas=metadatas,
+        )
+
+    async def add_example(self, example: FewShotExample) -> None:
+        """增量添加单条示例到向量库。"""
+        emb = await self._provider.embed_single(example.question)
+        self._collection.upsert(
+            ids=[example.id],
+            embeddings=[emb],
+            documents=[example.question],
+            metadatas=[{
+                "sql": example.sql,
+                "tables": ",".join(example.tables),
+                "tags": ",".join(example.tags),
+            }],
+        )
+
+    # ---- 检索 ----
+
+    async def retrieve(self, question: str, top_k: int = 5) -> list[FewShotExample]:
+        """检索最相似的 few-shot 示例。"""
+        self._ensure_init()
+        import logging, time
+        logger = logging.getLogger(__name__)
+        logger.info(f"FewShot: embedding question...")
+        t0 = time.perf_counter()
+        query_emb = await self._provider.embed_single(question)
+        logger.info(f"FewShot: embed done in {time.perf_counter()-t0:.1f}s, querying ChromaDB...")
+
+        results = self._collection.query(
+            query_embeddings=[query_emb],
+            n_results=top_k,
+            include=["metadatas", "documents", "distances"],
+        )
+
+        examples: list[FewShotExample] = []
+        ids = results.get("ids", [[]])[0]
+        docs = results.get("documents", [[]])[0]
+        metas = results.get("metadatas", [[]])[0]
+
+        for ex_id, question_text, meta in zip(ids, docs, metas):
+            if meta is None:
+                continue
+            examples.append(FewShotExample(
+                id=ex_id,
+                question=question_text,
+                sql=meta.get("sql", ""),
+                tables=meta.get("tables", "").split(",") if meta.get("tables") else [],
+                tags=meta.get("tags", "").split(",") if meta.get("tags") else [],
+            ))
+
+        return examples
+
+    async def retrieve_prompt(self, question: str, top_k: int = 5) -> str:
+        """检索并直接生成 prompt 文本。"""
+        examples = await self.retrieve(question, top_k=top_k)
+        if not examples:
+            return ""
+        lines = ["-- 以下是一些参考示例："]
+        for i, ex in enumerate(examples, 1):
+            lines.append(f"-- 示例 {i}:")
+            lines.append(f"-- Q: {ex.question}")
+            lines.append(f"-- SQL: {ex.sql}")
+        return "\n".join(lines)

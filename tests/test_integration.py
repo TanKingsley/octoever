@@ -1,0 +1,361 @@
+"""
+集成测试 —— 端到端测试新 API 端点。
+"""
+
+import io
+import pytest
+import tempfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+def _make_test_app():
+    """构建独立测试应用，不依赖真实数据库。"""
+    import threading
+    from fastapi import FastAPI
+
+    app = FastAPI()
+
+    @app.get("/api/v1/health")
+    async def health():
+        return {"status": "ok"}
+
+    return app
+
+
+class TestExportEndpoint:
+    """测试数据导出端点。"""
+
+    def test_export_csv(self):
+        """CSV 导出应返回带 BOM 的 UTF-8 文本。"""
+        import nl2sql.api.routes as m
+        from nl2sql.main import app
+
+        # 使用 monkeypatch 避免真实依赖
+        client = TestClient(app)
+
+        # 直接 POST 到导出端点
+        # 注意：此测试需要完整的 app context。用独立测试:
+        from nl2sql.api.routes import router
+        test_app = FastAPI()
+        test_app.include_router(router)
+        client = TestClient(test_app)
+
+        resp = client.post("/api/v1/export", json={
+            "columns": ["id", "name", "email"],
+            "rows": [[1, "Alice", "alice@e.com"], [2, "Bob", "bob@e.com"]],
+            "format": "csv",
+        })
+        assert resp.status_code == 200
+        assert "id" in resp.text
+        assert "Alice" in resp.text
+        assert "text/csv" in resp.headers.get("content-type", "")
+
+    def test_export_xlsx(self):
+        """XLSX 导出应返回有效的 Excel 文件。"""
+        from nl2sql.api.routes import router
+        test_app = FastAPI()
+        test_app.include_router(router)
+        client = TestClient(test_app)
+
+        resp = client.post("/api/v1/export", json={
+            "columns": ["id", "name"],
+            "rows": [[1, "Alice"], [2, "Bob"]],
+            "format": "xlsx",
+        })
+        assert resp.status_code == 200
+        assert "spreadsheet" in resp.headers.get("content-type", "")
+        # 验证是有效的 xlsx (ZIP 文件头)
+        assert resp.content[:2] == b"PK"
+
+    def test_export_xlsx_empty_rows(self):
+        """空行 XLSX 也应正常导出。"""
+        from nl2sql.api.routes import router
+        test_app = FastAPI()
+        test_app.include_router(router)
+        client = TestClient(test_app)
+
+        resp = client.post("/api/v1/export", json={
+            "columns": ["col1", "col2"],
+            "rows": [],
+            "format": "xlsx",
+        })
+        assert resp.status_code == 200
+
+
+class TestConfigValidator:
+    """测试启动配置校验。"""
+
+    def test_validate_empty_db_url(self, monkeypatch):
+        from nl2sql.config_validator import validate_config
+        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "")
+        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "sk-test")
+        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", "/tmp/nl2sql_test_chroma")
+        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "")
+
+        result = validate_config()
+        assert result.ok is False  # 空 DB URL 是错误
+        assert any("DATABASE_URL" in e for e in result.errors)
+
+    def test_validate_missing_api_key(self, monkeypatch):
+        from nl2sql.config_validator import validate_config
+        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "sqlite:///:memory:")
+        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "")
+        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", "/tmp/nl2sql_test_chroma")
+        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "")
+
+        result = validate_config()
+        assert result.ok is False
+        assert any("OPENAI_API_KEY" in e for e in result.errors)
+
+    def test_validate_all_ok(self, monkeypatch, tmp_path):
+        from nl2sql.config_validator import validate_config
+        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "sqlite:///:memory:")
+        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "sk-test-key-12345")
+        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", str(tmp_path / "chroma"))
+        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "")
+
+        result = validate_config()
+        assert result.ok is True
+        assert len(result.errors) == 0
+
+    def test_validate_warns_on_small_api_key(self, monkeypatch, tmp_path):
+        from nl2sql.config_validator import validate_config
+        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "sqlite:///:memory:")
+        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "sk-12")
+        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", str(tmp_path / "chroma"))
+        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "short")
+
+        result = validate_config()
+        assert any("API Key" in w for w in result.warnings)
+
+
+class TestConversationAPI:
+    """测试对话 API 端点。"""
+
+    def test_list_conversations_empty(self):
+        from nl2sql.api.routes import router
+        from nl2sql.conversation.store import ConversationStore
+        import nl2sql.api.routes as m
+        import threading
+
+        # Reset singleton
+        m._conversation_store = None
+        m._lock_conversation = threading.Lock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m._get_conversation_store = lambda: ConversationStore(file_path=str(Path(tmp)))
+
+            test_app = FastAPI()
+            test_app.include_router(router)
+            client = TestClient(test_app)
+
+            resp = client.get("/api/v1/conversations")
+            assert resp.status_code == 200
+            assert resp.json() == []
+
+    def test_create_and_list(self):
+        from nl2sql.api.routes import router
+        from nl2sql.conversation.store import ConversationStore
+        import nl2sql.api.routes as m
+        import threading
+
+        m._conversation_store = None
+        m._lock_conversation = threading.Lock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m._get_conversation_store = lambda: ConversationStore(file_path=str(Path(tmp)))
+
+            test_app = FastAPI()
+            test_app.include_router(router)
+            client = TestClient(test_app)
+
+            # Create
+            resp = client.post("/api/v1/conversations")
+            assert resp.status_code == 200
+            conv_id = resp.json()["id"]
+
+            # List
+            resp = client.get("/api/v1/conversations")
+            assert len(resp.json()) == 1
+
+            # Delete
+            resp = client.delete(f"/api/v1/conversations/{conv_id}")
+            assert resp.status_code == 200
+
+            # List again
+            resp = client.get("/api/v1/conversations")
+            assert resp.json() == []
+
+
+class TestPromptAPI:
+    """测试 Prompt 模板 API 端点。"""
+
+    def test_list_prompts(self):
+        from nl2sql.api.routes import router
+        from nl2sql.prompt.store import PromptTemplateStore
+        import nl2sql.api.routes as m
+        import threading
+
+        m._prompt_store = None
+        m._lock_prompt = threading.Lock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m._get_prompt_store = lambda: PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+
+            test_app = FastAPI()
+            test_app.include_router(router)
+            client = TestClient(test_app)
+
+            resp = client.get("/api/v1/prompts")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert len(data) >= 1  # 至少内置默认
+            assert data[0]["id"] == "builtin_default"
+            assert data[0]["is_default"] is True
+
+    def test_get_variables(self):
+        from nl2sql.api.routes import router
+        from nl2sql.prompt.store import PromptTemplateStore
+        import nl2sql.api.routes as m
+        import threading
+
+        m._prompt_store = None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m._get_prompt_store = lambda: PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+
+            test_app = FastAPI()
+            test_app.include_router(router)
+            client = TestClient(test_app)
+
+            resp = client.get("/api/v1/prompts/variables")
+            assert resp.status_code == 200
+            vars = resp.json()["variables"]
+            assert "schema_prompt" in vars
+            assert "question" in vars
+
+
+class TestSSEStreaming:
+    """测试 SSE 流式查询端点。"""
+
+    def test_sse_returns_event_stream(self):
+        """SSE 端点应返回 text/event-stream 并包含阶段事件。"""
+        import nl2sql.api.routes as m
+        import threading
+        from nl2sql.db.connector import DatabaseConnector
+        from nl2sql.db.executor import SQLExecutor
+        from nl2sql.schema.retriever import SchemaRetriever
+        from nl2sql.fewshot.retriever import FewShotRetriever
+        from nl2sql.fewshot.store import FewShotStore
+        from nl2sql.conversation.store import ConversationStore
+        from nl2sql.prompt.store import PromptTemplateStore
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import tempfile
+        from pathlib import Path
+
+        # Setup mocks similar to test_api.py
+        class MockEngine:
+            mode, model = "direct", "mock"
+            async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
+                             conversation_history="", system_prompt_template=None, user_prompt_template=None):
+                from nl2sql.llm.base import GenerationResult
+                return GenerationResult(sql="SELECT * FROM users", tokens_used=10, model="mock")
+            async def explain_sql(self, sql, schema_prompt):
+                return "explanation"
+            async def fix_sql(self, sql, error_message, schema_prompt):
+                from nl2sql.llm.base import GenerationResult
+                return GenerationResult(sql=sql, tokens_used=5, model="mock")
+
+        # Reset globals
+        for attr in ("_connector", "_executor", "_schema_retriever", "_fewshot_store",
+                     "_fewshot_retriever", "_cache", "_conversation_store", "_prompt_store",
+                     "_history_store", "_annotation_store", "_SCHEMA_INDEXED"):
+            if hasattr(m, attr):
+                setattr(m, attr, None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Setup test DB
+            import tempfile as tf
+            dbfile = tf.NamedTemporaryFile(suffix=".db", delete=False)
+            from sqlalchemy import create_engine, text
+            eng = create_engine(f"sqlite:///{dbfile.name}")
+            with eng.connect() as conn:
+                conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"))
+                conn.execute(text("INSERT INTO users VALUES (1, 'Alice')"))
+                conn.commit()
+
+            mock_emb = __import__('tests.conftest', fromlist=['MockEmbeddingProvider']).MockEmbeddingProvider(dimension=64)
+
+            # Wire up singletons
+            m._connector = DatabaseConnector(f"sqlite:///{dbfile.name}")
+            m._executor = SQLExecutor(m._connector.engine)
+            m._schema_retriever = SchemaRetriever(provider=mock_emb)
+            m._fewshot_store = FewShotStore(file_path=str(Path(tmp)/"fewshot.json"))
+            m._fewshot_store._examples = {}
+            m._fewshot_retriever = FewShotRetriever(store=m._fewshot_store, provider=mock_emb)
+            m._conversation_store = ConversationStore(file_path=str(Path(tmp)))
+            m._prompt_store = PromptTemplateStore(file_path=str(Path(tmp)/"prompts.json"))
+            m._SCHEMA_INDEXED = {"default": False}
+            # 租户感知 getter 走 _t_cache
+            m._t_cache = {"schema":{"default":m._schema_retriever},"fewshot":{"default":m._fewshot_store},"fewshotr":{"default":m._fewshot_retriever},"cache":{"default":None},"hist":{"default":None},"anno":{"default":None},"conv":{"default":m._conversation_store},"prompt":{"default":m._prompt_store},"stats":{"default":None}}
+            monkeypatch = pytest.MonkeyPatch()
+            monkeypatch.setattr(m, "_get_engine", lambda: MockEngine())
+
+            test_app = FastAPI()
+            test_app.include_router(m.router)
+            client = TestClient(test_app)
+
+            # Perform SSE request
+            with client.stream("POST", "/api/v1/query/stream", json={
+                "question": "查询所有用户", "execute": False, "dialect": "SQL",
+            }) as resp:
+                assert resp.status_code == 200
+                assert "text/event-stream" in resp.headers.get("content-type", "")
+
+                # Read all events
+                body = b""
+                for chunk in resp.iter_bytes():
+                    body += chunk
+                text = body.decode("utf-8")
+
+                # Verify event structure
+                assert "stage" in text
+                assert "schema" in text
+                assert "llm" in text
+                assert "validation" in text
+                assert "done" in text
+                assert "SELECT * FROM users" in text
+
+            monkeypatch.undo()
+
+
+# Helper for test apps
+from fastapi import FastAPI
