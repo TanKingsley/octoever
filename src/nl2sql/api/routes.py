@@ -601,7 +601,7 @@ async def _run_query_pipeline(
 
     # 4. 校验 + 自动修复
     t4 = time.perf_counter()
-    validator = _get_validator(dialect=req.dialect) if req.dialect != "SQL" else _get_validator()
+    validator = _get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else _get_validator()
     validation_errors: list[str] = []
     retry_count = 0
     validation = validator.validate_syntax(gen_result.sql)
@@ -1172,8 +1172,11 @@ async def clear_all_conversations():
 
 
 @router.patch("/conversations/{conv_id}")
-async def update_conversation_title(conv_id: str, title: str):
+async def update_conversation_title(conv_id: str, req: dict):
     """更新对话标题。"""
+    title = req.get("title", "")
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
     store = _get_conversation_store()
     conv = store.get(conv_id)
     if conv is None:

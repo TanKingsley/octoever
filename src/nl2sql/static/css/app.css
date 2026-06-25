@@ -10,6 +10,14 @@
   --mono: 'JetBrains Mono','Fira Code',monospace;
   --transition: .15s ease;
 }
+/* scrollbar */
+::-webkit-scrollbar { width:6px; height:6px; }
+::-webkit-scrollbar-track { background:transparent; }
+::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:3px; }
+::-webkit-scrollbar-thumb:hover { background:#94a3b8; }
+[data-theme="dark"]::-webkit-scrollbar-thumb { background:#475569; }
+[data-theme="dark"]::-webkit-scrollbar-thumb:hover { background:#64748b; }
+
 [data-theme="dark"] {
   --bg: #0f172a; --surface: #1e293b; --border: #334155;
   --text: #e2e8f0; --text-muted: #94a3b8; --text-dim: #64748b;
