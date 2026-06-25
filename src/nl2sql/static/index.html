@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NL2SQL 工作台</title>
+<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=75">
+<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=75">
+<link rel="stylesheet" href="/css/app.css?v=75">
+</head>
+<body>
+
+<div id="app">
+  <status-bar></status-bar>
+  <div id="app-body">
+    <schema-panel></schema-panel>
+    <div id="main">
+      <div id="chat">
+        <welcome-view v-if="!Q.messages.length" @query="Q.doQuery($event)"></welcome-view>
+        <template v-for="m in Q.messages" :key="m.id">
+          <msg-question v-if="m.type==='q'" :text="m.text"></msg-question>
+          <msg-loading v-else-if="m.type==='loading'" :stage="m.stage" :text="m.text"></msg-loading>
+          <msg-error v-else-if="m.type==='error'" :text="m.text"></msg-error>
+          <msg-chat v-else-if="m.type==='chat'" :text="m.text"></msg-chat>
+          <result-card v-else-if="m.type==='result'" :data="m.data"></result-card>
+          <div v-else-if="m.type==='hist-sql'" class="chat-a">
+            <sql-block :sql="m.sql"></sql-block>
+          </div>
+        </template>
+      </div>
+      <query-controls></query-controls>
+      <div id="input-area" style="flex-direction:column;align-items:stretch;gap:4px">
+        <div v-if="Q._contextTable" style="display:flex;align-items:center;gap:6px;padding:0 4px">
+          <span style="font-size:10px;color:var(--text-muted)">📌 当前表:</span>
+          <span style="background:var(--primary-light);color:var(--primary-dark);padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600">{{ Q._contextTable }}</span>
+          <button @click="Q._contextTable=''" style="background:none;border:none;cursor:pointer;font-size:12px;color:var(--text-muted)">✕</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:flex-end">
+          <div style="position:relative;flex:1">
+            <div id="question-input" contenteditable="true" @input="Q.onInput()" @keydown="Q.onKey($event)" @keydown.enter.exact.prevent="Q.doQuery()"
+                 style="border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px;font-size:14px;min-height:40px;max-height:100px;font-family:inherit;outline:none;background:var(--bg);color:var(--text);overflow-y:auto;word-break:break-word;white-space:pre-wrap"></div>
+            <div v-if="Q.atMenu.show" :style="{position:'absolute',bottom:'100%',left:Q.atMenu.x+'px',background:'var(--surface)',border:'1px solid var(--primary)',borderRadius:'6px',boxShadow:'0 4px 12px rgba(0,0,0,.12)',maxHeight:'180px',overflowY:'auto',zIndex:50,minWidth:'160px',fontSize:'12px'}">
+              <div v-if="Q.atMenu.tables.length===0" style="padding:8px 12px;color:var(--text-dim)">无匹配</div>
+              <div v-for="t in Q.atMenu.tables" :key="t.name" @mousedown.prevent="Q.insertAt(t.name)" style="padding:6px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center"><span>{{ Q.atMenu.columns ? '📌' : '📋' }} {{ t.name }}</span><span style="color:var(--text-dim);font-size:10px">{{ Q.atMenu.columns ? (t.type||'') : ((t.columns||[]).length+' 列') }}</span></div>
+            </div>
+          </div>
+          <button class="btn btn-primary" @click="Q.doQuery()" :disabled="Q.executing">🔍 查询</button>
+        </div>
+      </div>
+    </div>
+    <history-panel></history-panel>
+  </div>
+  <toast-container></toast-container>
+  <er-modal></er-modal>
+  <shortcuts-modal :open="App.shortcutsOpen" @close="App.shortcutsOpen=false"></shortcuts-modal>
+  <param-templates :open="App.paramModalOpen" @close="App.paramModalOpen=false"></param-templates>
+  <profile-modal v-if="App.profileOpen" :open="App.profileOpen" @close="App.profileOpen=false"></profile-modal>
+  <settings-modal v-if="App.settingsOpen" :open="App.settingsOpen" @close="App.settingsOpen=false"></settings-modal>
+  <tpl-modal v-if="App.tplModalOpen" :open="App.tplModalOpen" @close="App.tplModalOpen=false"></tpl-modal>
+</div>
+
+<script src="/js/lib/vue/vue.global.prod.js?v=75"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=75"></script>
+<script src="/js/lib/codemirror/codemirror.min.js?v=75"></script>
+<script src="/js/lib/codemirror/mode/sql/sql.js?v=75"></script>
+<script src="/js/stores/app-store.js?v=75"></script>
+<script src="/js/stores/query-store.js?v=75"></script>
+<script src="/js/app.js?v=75"></script>
+</body>
+</html>

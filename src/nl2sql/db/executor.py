@@ -1,0 +1,230 @@
+"""
+安全 SQL 执行器 —— AST 级别只读校验、超时控制、结果集上限。
+支持 PostgreSQL / MySQL / SQLite / Oracle / MSSQL。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
+
+from ..config import settings
+
+# sqlglot AST 节点类型：只允许只读语句
+_ALLOWED_STATEMENT_TYPES = {
+    "Select",       # SELECT
+    "CTE",          # WITH ... AS (...)
+    "Explain",      # EXPLAIN
+    "Describe",     # DESCRIBE
+    "Show",         # SHOW
+    "Command",      # EXPLAIN/SHOW 等方言无关命令
+    "Set",          # SET (用于超时/只读配置)
+    "Use",          # USE database
+    "Commit",       # COMMIT (只读事务)
+    "Rollback",     # ROLLBACK
+}
+
+# Command 类型需额外检查 SQL 前缀（防止 DROP/ALTER 被误解析为 Command）
+_ALLOWED_COMMAND_PREFIXES = (
+    "EXPLAIN", "DESCRIBE", "DESC ", "SHOW", "SET ", "USE ",
+    "COMMIT", "ROLLBACK",
+)
+
+# 明确禁止的语句类型（即使出现在子查询中也拒绝）
+_FORBIDDEN_STATEMENT_TYPES = {
+    "Insert", "Update", "Delete", "Drop", "Alter", "Create",
+    "Truncate", "Replace", "Grant", "Revoke", "Execute", "Exec",
+    "Merge", "Lock", "Unlock", "Call",
+}
+
+
+@dataclass
+class ExecuteResult:
+    success: bool
+    sql: str
+    columns: list[str] = field(default_factory=list)
+    rows: list[tuple[Any, ...]] = field(default_factory=list)
+    row_count: int = 0
+    error: str | None = None
+    truncated: bool = False
+
+    def to_dicts(self) -> list[dict[str, Any]]:
+        return [dict(zip(self.columns, row)) for row in self.rows]
+
+
+def _detect_dialect(engine: Engine) -> str:
+    """从 engine URL 检测数据库方言。"""
+    url = str(engine.url)
+    for dialect in ["postgresql", "mysql", "sqlite", "oracle", "mssql"]:
+        if dialect in url:
+            return dialect
+    return "unknown"
+
+
+class SQLExecutor:
+    """带安全策略的 SQL 执行器 —— AST 级别只读校验 + 方言适配。"""
+
+    def __init__(self, engine: Engine, allow_execution: bool | None = None):
+        self.engine = engine
+        self.allow_execution = allow_execution if allow_execution is not None else settings.allow_execution
+        self._dialect = _detect_dialect(engine)
+
+        # Oracle: 注册事件在每次连接时设置 call_timeout（毫秒）
+        if self._dialect == "oracle":
+            timeout_ms = settings.sql_timeout * 1000
+
+            @event.listens_for(engine, "connect")
+            def _set_oracle_timeout(dbapi_connection, _connection_record):
+                try:
+                    dbapi_connection.call_timeout = timeout_ms
+                except AttributeError:
+                    pass  # 旧版 oracledb 可能不支持
+
+    def validate(self, sql: str) -> tuple[bool, str | None]:
+        """基于 AST 的 SQL 安全校验 —— 只允许只读语句类型。
+
+        使用 sqlglot 解析 SQL 为抽象语法树，遍历顶层语句，
+        拒绝任何非只读操作（INSERT/UPDATE/DELETE/DROP/CREATE/ALTER 等）。
+        比正则黑名单更安全，不受注释或编码绕过影响。
+        """
+        import sqlglot
+        from sqlglot import exp
+
+        if not sql or not sql.strip():
+            return False, "SQL 为空"
+
+        try:
+            statements = sqlglot.parse(sql, read=self._dialect, error_level=sqlglot.ErrorLevel.RAISE)
+        except Exception as e:
+            return False, f"SQL 解析失败: {e}"
+
+        if not statements:
+            return False, "SQL 解析结果为空"
+
+        for stmt in statements:
+            if stmt is None:
+                continue
+
+            # 取节点类型名（如 "Select", "Insert", "Create" 等）
+            stmt_type = type(stmt).__qualname__
+
+            # 1. 检查是否为禁止类型
+            for forbidden in _FORBIDDEN_STATEMENT_TYPES:
+                if forbidden in stmt_type:
+                    return False, f"禁止的 SQL 操作: {forbidden}"
+
+            # 2. 检查是否为允许类型
+            allowed = any(allowed_type in stmt_type for allowed_type in _ALLOWED_STATEMENT_TYPES)
+            if not allowed:
+                return False, f"不允许的 SQL 语句类型: {stmt_type}"
+
+            # 2.5 Command 类型额外检查 SQL 前缀
+            if "Command" in stmt_type:
+                sql_upper = sql.upper().strip()
+                if not sql_upper.startswith(_ALLOWED_COMMAND_PREFIXES):
+                    return False, f"不允许的命令: {sql_upper[:50]}"
+
+            # 3. 深度遍历子查询，确保无写操作
+            for node in stmt.walk():
+                node_type = type(node).__qualname__
+                for forbidden in _FORBIDDEN_STATEMENT_TYPES:
+                    if forbidden in node_type:
+                        return False, f"子查询中包含禁止操作: {forbidden}"
+
+        return True, None
+
+    def execute(self, sql: str) -> ExecuteResult:
+        """安全执行 SQL，返回结构化结果（方言级超时 + 只读控制）。"""
+        # 1. 安全校验（始终执行，不受 allow_execution 影响）
+        valid, err = self.validate(sql)
+        if not valid:
+            return ExecuteResult(success=False, sql=sql, error=err)
+
+        # 2. 执行权限检查
+        if not self.allow_execution:
+            return ExecuteResult(success=False, sql=sql, error="SQL 执行已被禁用 (allow_execution=false)")
+
+        # 3. 执行
+        try:
+            with self.engine.connect() as conn:
+                conn = self._configure_connection(conn)
+                stmt = self._build_statement(sql)
+                result = conn.execute(stmt)
+
+                rows = result.fetchmany(settings.max_result_rows + 1)
+                truncated = len(rows) > settings.max_result_rows
+                if truncated:
+                    rows = rows[: settings.max_result_rows]
+
+                return ExecuteResult(
+                    success=True,
+                    sql=sql,
+                    columns=list(result.keys()),
+                    rows=[tuple(row) for row in rows],
+                    row_count=len(rows),
+                    truncated=truncated,
+                )
+        except Exception as e:
+            return ExecuteResult(success=False, sql=sql, error=str(e))
+
+    async def execute_async(self, sql: str) -> ExecuteResult:
+        """异步安全执行 SQL —— 在独立线程中运行同步 execute()。
+
+        调用此方法不会阻塞 FastAPI 事件循环。
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self.execute, sql)
+
+    # ---- 方言适配 ----
+
+    def _configure_connection(self, conn):
+        """配置连接级选项：只读模式 + 隔离级别。"""
+        exec_opts: dict[str, Any] = {"isolation_level": "AUTOCOMMIT"}
+
+        if self._dialect == "postgresql":
+            exec_opts["postgresql_readonly"] = True
+        elif self._dialect == "oracle":
+            # Oracle 的只读需要在事务中执行
+            try:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+            except Exception:
+                pass  # 非事务场景可能失败，忽略
+
+        return conn.execution_options(**exec_opts)
+
+    def _build_statement(self, sql: str):
+        """构建带方言超时的 SQL 语句。"""
+        stmt = text(sql)
+        timeout_opts = self._get_timeout_options()
+        if timeout_opts:
+            stmt = stmt.execution_options(**timeout_opts)
+        return stmt
+
+    def _get_timeout_options(self) -> dict:
+        """根据数据库方言返回语句级超时配置。
+
+        支持情况：
+        - PostgreSQL: statement_timeout (秒)
+        - MySQL: max_execution_time (毫秒)
+        - Oracle: 连接级 call_timeout (在 __init__ 中通过事件注册)
+        - MSSQL: 不支持通用语句超时，可选 SET LOCK_TIMEOUT
+        - SQLite: 连接级 timeout（在 connector 中设置）
+        """
+        if self._dialect == "postgresql":
+            return {
+                "postgresql_execution_options": {
+                    "statement_timeout": f"{settings.sql_timeout}s",
+                }
+            }
+        if self._dialect == "mysql":
+            return {
+                "mysql_execution_options": {
+                    "max_execution_time": settings.sql_timeout * 1000,
+                }
+            }
+        # Oracle / MSSQL / SQLite：语句级超时由连接级机制兜底
+        return {}

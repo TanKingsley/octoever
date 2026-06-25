@@ -1,0 +1,541 @@
+/* Query & conversation state */
+var reactive = Vue.reactive, ref = Vue.ref, computed = Vue.computed;
+
+var QueryStore = reactive({
+  /* Current query */
+  question: '',
+  executing: false,
+  currentResult: null,
+
+  /* Conversation */
+  currentConvId: null,
+  conversations: [],
+
+  /* Schema */
+  schema: [],
+  schemaLoading: false,
+  schemaProfiles: {},
+  _hoveredTable: null,  // schema hover tooltip
+
+  /* History */
+  history: [],
+  favorites: [],
+  historyLoading: false,
+
+  /* Templates */
+  templates: [],
+  selectedTplId: '',
+
+  /* Options */
+  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false },
+
+  /* Chat messages (for rendering) */
+  messages: [],
+
+  /* Result pagination */
+  pageSize: 20,
+  currentPage: 1,
+
+  /* Chart */
+  chartType: 'bar',
+  xCol: 0,
+  yCol: 1,
+  _lastDurationMs: 0,  // last query duration
+  _inputFocused: false,
+  _contextTable: '',  // 当前选中的上下文表
+
+  /* @mention for table names */
+  atMenu: { show: false, x: 0, tables: [], filter: '' },
+
+  _getAtPos() {
+    const el = document.getElementById('question-input');
+    if (!el) return null;
+    const sel = window.getSelection();
+    if (!sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    const node = range.startContainer;
+    const offset = range.startOffset;
+    if (node.nodeType !== 3) return null;
+    const text = node.textContent;
+    let atIdx = -1;
+    for (let i = offset - 1; i >= 0; i--) {
+      if (text[i] === '@' || text[i] === '.') { atIdx = i; break; }
+      if (text[i] === ' ' || text[i] === '\n') break;
+    }
+    if (atIdx >= 0) {
+      const prefix = text[atIdx];
+      const filter = text.slice(atIdx + 1, offset).toLowerCase();
+      // `.` 在 span 后的文本节点：查找前面的 span 取表名
+      if (prefix === '.' && atIdx === 0 && node.previousSibling && node.previousSibling.nodeName === 'SPAN') {
+        const tableName = node.previousSibling.textContent || '';
+        return { node, atIdx, filter, offset, prefix, tableHint: tableName };
+      }
+      return { node, atIdx, filter, offset, prefix };
+    }
+    return null;
+  },
+
+  onInput() {
+    const pos = this._getAtPos();
+    if (pos) {
+      this._savedAtPos = pos;
+      this.atMenu.filter = pos.filter;
+      if (pos.prefix === '.') {
+        // 优先用 tableHint，否则查文本节点或前一个 span
+        var tableName = pos.tableHint || '';
+        if (!tableName) {
+          const text = pos.node.textContent;
+          for (let i = pos.atIdx - 1; i >= 0; i--) {
+            if (text[i] === ' ' || text[i] === '\n' || text[i] === '@') break;
+            tableName = text[i] + tableName;
+          }
+        }
+        if (!tableName && pos.node.previousSibling && pos.node.previousSibling.nodeName === 'SPAN') {
+          tableName = pos.node.previousSibling.textContent || '';
+        }
+        const table = (this.schema||[]).find(function(t){return t.name.toLowerCase()===tableName.toLowerCase();});
+        this.atMenu.columns = true;
+        this.atMenu.tables = (table?.columns||[]).filter(function(c){return c.name.toLowerCase().includes(pos.filter);}).map(function(c){return {name:c.name, type:c.type, columns:[]};});
+      } else {
+        this.atMenu.columns = false;
+        this.atMenu.tables = (this.schema||[]).filter(function(t){return t.name.toLowerCase().includes(pos.filter);});
+      }
+      this.atMenu.show = true;
+      this.atMenu.x = Math.min(pos.atIdx * 8, 280);
+    } else {
+      this.atMenu.show = false;
+    }
+  },
+
+  onKey(e) {
+    if (this.atMenu.show) {
+      if (e.key === 'Escape') { this.atMenu.show = false; e.preventDefault(); return; }
+      if (e.key === 'Enter') {
+        e.preventDefault(); e.stopPropagation();
+        const sel = this.atMenu._selected >= 0 ? this.atMenu._selected : 0;
+        if (this.atMenu.tables[sel]) this.insertAt(this.atMenu.tables[sel].name);
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.atMenu._selected = Math.min((this.atMenu._selected||0) + 1, this.atMenu.tables.length - 1);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.atMenu._selected = Math.max((this.atMenu._selected||0) - 1, 0);
+        return;
+      }
+    }
+    // / 键聚焦输入框（非编辑状态下）
+    if (e.key === '/' && document.activeElement?.tagName !== 'DIV') {
+      e.preventDefault();
+      const el = document.getElementById('question-input');
+      if (el) { el.focus(); }
+    }
+    // Escape 清上下文表
+    if (e.key === 'Escape' && this._contextTable) {
+      this._contextTable = ''; e.preventDefault();
+    }
+  },
+
+  insertAt(name) {
+    const pos = this._savedAtPos;
+    if (!pos || !pos.node.parentNode) { this.atMenu.show = false; return; }
+    const el = document.getElementById('question-input');
+    el.focus();
+    const text = pos.node.textContent;
+    const filter = pos.filter;
+    // 删除 @xxx 或 .xxx
+    pos.node.textContent = text.slice(0, pos.atIdx) + text.slice(pos.atIdx + filter.length + 1);
+    // 插入高亮标签
+    const span = document.createElement('span');
+    span.textContent = name;
+    span.contentEditable = 'false';
+    const colors = ['#4f46e5','#0891b2','#059669','#d97706','#dc2626','#7c3aed','#db2777','#2563eb','#65a30d','#ea580c'];
+    const ci = (this._chipCount = (this._chipCount||0) + 1) % colors.length;
+    span.style.cssText = 'background:'+colors[ci]+'18;color:'+colors[ci]+';padding:1px 5px;border-radius:3px;font-weight:600;font-size:13px;margin:0 2px;vertical-align:middle;display:inline-block;border:1px solid '+colors[ci]+'40;';
+    const range = document.createRange();
+    range.setStart(pos.node, pos.atIdx);
+    range.collapse(true);
+    range.insertNode(span);
+    const space = document.createTextNode(' ');
+    range.setStartAfter(span);
+    range.insertNode(space);
+    range.setStartAfter(space);
+    range.collapse(true);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    this.atMenu.show = false;
+    // 只对表名设置上下文
+    if (!this.atMenu.columns) this._contextTable = name;
+    el.focus();
+  },
+
+  /* ---- Actions ---- */
+
+  _getInputText() {
+    const el = document.getElementById('question-input');
+    return el ? (el.textContent || '').trim() : '';
+  },
+
+  async _executeSql(sql) {
+    try {
+      const resp = await fetch('/api/v1/execute', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ sql })
+      });
+      const data = await resp.json();
+      if (resp.ok && data.columns) {
+        this.currentResult = data;
+        this.addMessage({ type:'result', data });
+      } else {
+        this.toast(data.execution_error || data.detail || '执行失败', 'error');
+      }
+    } catch(e) { this.toast('执行失败: '+e.message, 'error'); }
+  },
+
+  _clearInput() {
+    const el = document.getElementById('question-input');
+    if (el) el.textContent = '';
+  },
+
+  _fillInput(text) {
+    const el = document.getElementById('question-input');
+    if (!el) return;
+    el.textContent = text;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  },
+
+  async doQuery(presetQ) {
+    const q = presetQ || this._getInputText();
+    if (!q || this.executing) return;
+
+    this.executing = true;
+    // 如果有上下文表，自动拼到问题前
+    const fullQ = this._contextTable ? `[表:${this._contextTable}] ${q}` : q;
+    this.addMessage({ type:'q', text:q, context:this._contextTable });
+    if (!presetQ) { this._clearInput(); this._contextTable = ''; }
+    const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询' };
+    const msgIdx = this.addMessage({ type:'loading', stage:'schema', text:'正在检索相关表...' });
+
+    try {
+      const body = {
+        question: fullQ, dialect: this.opts.dialect, execute: this.opts.execute,
+        include_explanation: this.opts.explain, top_k_schema: 8, top_k_fewshot: 5,
+        conversation_id: this.currentConvId,
+        prompt_template_id: this.selectedTplId || undefined,
+      };
+
+      // 使用 SSE 流式端点（60s 超时兜底）
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60000);
+      let resp;
+      try {
+        resp = await fetch('/api/v1/query/stream', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify(body), signal: ctrl.signal,
+        });
+      } catch(e) {
+        clearTimeout(timer);
+        // SSE 不可用时降级到普通查询
+        this.messages[msgIdx].text = 'SSE 不可用，降级到普通查询...';
+        const t0 = Date.now();
+        const fallback = await fetch('/api/v1/query', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+        const data = await fallback.json();
+        this._lastDurationMs = Date.now() - t0;
+        this.messages.splice(msgIdx, 1);
+        if (data.sql) {
+          this.currentResult = data; this.currentPage = 1;
+          this.addMessage({ type:'result', data });
+        } else {
+          this.addMessage({ type:'error', text: data.detail || '查询失败' });
+        }
+        this.executing = false; return;
+      }
+      clearTimeout(timer);
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '', finalData = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const evt = JSON.parse(line.slice(6));
+            if (evt.stage === 'done') {
+              finalData = evt;
+            } else if (evt.stage === 'error') {
+              this.messages[msgIdx].text = '查询失败: ' + (evt.error || '未知错误');
+              this.messages[msgIdx].stage = 'error';
+            } else if (stageLabels[evt.stage]) {
+              this.messages[msgIdx].stage = evt.stage;
+              this.messages[msgIdx].text = stageLabels[evt.stage] + '...';
+            }
+          } catch(e) {}
+        }
+      }
+
+      this.messages.splice(msgIdx, 1);
+
+      if (finalData && finalData.sql) {
+        if (finalData.conversation_id && !this.currentConvId) {
+          this.currentConvId = finalData.conversation_id;
+        }
+        this._lastDurationMs = finalData.total_elapsed_ms || 0;
+        this.currentResult = finalData;
+        this.currentPage = 1;
+        // 闲聊回复（无 SQL，有 explanation）
+        if (!finalData.sql && finalData.explanation) {
+          this.addMessage({ type:'chat', text:finalData.explanation });
+          if (this.currentConvId) this.loadConversations();
+          this.loadHistory();
+          this.executing = false;
+          return;
+        }
+        // Smart chart Y axis: pick first numeric column
+        if (finalData.columns && finalData.rows && finalData.rows.length) {
+          this.yCol = finalData.columns.findIndex((c,i) => finalData.rows.some(r => typeof r[i] === 'number'));
+          if (this.yCol < 0) this.yCol = 1;
+          this.xCol = this.yCol === 0 ? 1 : 0;
+        }
+        this.addMessage({ type:'result', data: finalData });
+        if (this.currentConvId) this.loadConversations();
+        this.loadHistory();
+      } else {
+        this.addMessage({ type:'error', text: '查询未返回有效 SQL' });
+      }
+    } catch(e) {
+      this.messages.splice(msgIdx, 1);
+      this.addMessage({ type:'error', text: '网络错误: ' + e.message });
+    }
+    this.executing = false;
+  },
+
+  addMessage(msg) {
+    msg.id = Date.now() + Math.random();
+    this.messages.push(msg);
+    setTimeout(() => {
+      const el = document.getElementById('chat');
+      if (el) el.scrollTop = el.scrollHeight;
+    }, 50);
+    return this.messages.length - 1;
+  },
+
+  /* Conversation */
+  async loadConversations() {
+    try {
+      this.conversations = await fetch('/api/v1/conversations').then(r => r.json());
+    } catch(e) {}
+  },
+
+  async newConversation() {
+    try {
+      const r = await fetch('/api/v1/conversations', { method:'POST' }).then(r => r.json());
+      this.currentConvId = r.id;
+      this.messages = [];
+      this.currentResult = null;
+      await this.loadConversations();
+    } catch(e) {}
+  },
+
+  async switchConversation(id) {
+    this.currentConvId = id;
+    this.messages = [];
+    this.currentResult = null;
+    try {
+      const r = await fetch(`/api/v1/conversations/${id}`).then(r => r.json());
+      (r.turns || []).forEach(t => {
+        this.messages.push({ type:'q', text:t.question, id:Date.now()+Math.random() });
+        this.messages.push({ type:'hist-sql', sql:t.sql, date:t.created_at, id:Date.now()+Math.random() });
+      });
+      setTimeout(() => { const el = document.getElementById('chat'); if (el) el.scrollTop = el.scrollHeight; }, 100);
+    } catch(e) {}
+  },
+
+  async deleteConversation(id) {
+    if (!confirm('确定删除此对话？')) return;
+    await fetch(`/api/v1/conversations/${id}`, { method:'DELETE' });
+    if (this.currentConvId === id) { this.currentConvId = null; this.messages = []; }
+    await this.loadConversations();
+  },
+
+  /* Schema */
+  async loadSchema() {
+    console.log('[NL2SQL] loadSchema called');
+    this.schemaLoading = true;
+    try {
+      const r = await fetch('/api/v1/schema');
+      console.log('[NL2SQL] schema response:', r.status);
+      const data = await r.json();
+      this.schema = data.tables || [];
+      console.log('[NL2SQL] schema loaded:', this.schema.length, 'tables');
+    } catch(e) { console.error('[NL2SQL] schema load error:', e); }
+    this.schemaLoading = false;
+  },
+
+  async loadProfiles(tableName) {
+    if (!tableName || this.schemaProfiles[tableName]) return;  // 已缓存，跳过
+    try {
+      const r = await fetch('/api/v1/schema/profile?table=' + encodeURIComponent(tableName));
+      const data = await r.json();
+      (data.tables||[]).forEach(t => { this.schemaProfiles[t.name] = t; });
+    } catch(e) {}
+  },
+
+  /* History */
+  async loadHistory() {
+    this.historyLoading = true;
+    try {
+      const r = await fetch('/api/v1/history?limit=100').then(r => r.json());
+      this.history = r.entries || [];
+      this.favorites = (r.entries || []).filter(e => e.favorite);
+    } catch(e) {}
+    this.historyLoading = false;
+  },
+
+  async toggleFav(id) {
+    try {
+      const r = await fetch(`/api/v1/history/${id}/favorite`, { method:'POST' });
+      await this.loadHistory();
+    } catch(e) {}
+  },
+
+  async deleteHistory(id) {
+    await fetch(`/api/v1/history/${id}`, { method:'DELETE' });
+    await this.loadHistory();
+  },
+
+  async clearHistory() {
+    if (!confirm('确定清空全部历史？')) return;
+    await fetch('/api/v1/history', { method:'DELETE' });
+    await this.loadHistory();
+  },
+
+  /* Templates */
+  async loadTemplates() {
+    try {
+      this.templates = await fetch('/api/v1/prompts').then(r => r.json());
+    } catch(e) {}
+  },
+
+  /* Toast notifications */
+  toasts: [],
+
+  toast(text, type='info', duration=3000) {
+    const id = Date.now() + Math.random();
+    this.toasts.push({ id, text, type });
+    setTimeout(() => {
+      const idx = this.toasts.findIndex(t => t.id === id);
+      if (idx >= 0) this.toasts.splice(idx, 1);
+    }, duration);
+  },
+
+  /* Parameter templates */
+  paramTemplates: JSON.parse(localStorage.getItem('nl2sql-params') || '[]'),
+
+  saveParamTemplate(name, question, sql) {
+    const tpl = { name, question, sql, id:Date.now(), createdAt:new Date().toISOString() };
+    this.paramTemplates.unshift(tpl);
+    if (this.paramTemplates.length > 50) this.paramTemplates.length = 50;
+    localStorage.setItem('nl2sql-params', JSON.stringify(this.paramTemplates));
+    this.toast('参数模板已保存: ' + name, 'success');
+  },
+
+  async formatSql(sql) {
+    try {
+      const r = await fetch('/api/v1/format-sql', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sql}) });
+      const d = await r.json();
+      return d.formatted || sql;
+    } catch(e) { return sql; }
+  },
+
+  async exportConv() {
+    if (!this.currentConvId) { this.toast('请先选择对话', 'error'); return; }
+    try {
+      const r = await fetch(`/api/v1/conversations/${this.currentConvId}`).then(r=>r.json());
+      const blob = new Blob([JSON.stringify(r, null, 2)], {type:'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = `conversation_${this.currentConvId}.json`; a.click();
+      URL.revokeObjectURL(url);
+      this.toast('对话已导出', 'success');
+    } catch(e) { this.toast('导出失败', 'error'); }
+  },
+
+  resetAll() {
+    this.messages = [];
+    this.currentResult = null;
+    this.currentConvId = null;
+    this._contextTable = '';
+    this._chipCount = 0;
+    this._clearInput();
+    this.toast('工作区已重置', 'success');
+  },
+
+  deleteParamTemplate(id) {
+    this.paramTemplates = this.paramTemplates.filter(t => t.id !== id);
+    localStorage.setItem('nl2sql-params', JSON.stringify(this.paramTemplates));
+  },
+
+  applyParamTemplate(tpl) {
+    this.question = tpl.question;
+    this.toast('已加载模板: ' + tpl.name);
+  },
+
+  copyFormat(fmt) {
+    const d = this.currentResult;
+    if (!d?.columns) return;
+    let text = '';
+    if (fmt === 'markdown') {
+      text = '| ' + d.columns.join(' | ') + ' |\n| ' + d.columns.map(()=>'---').join(' | ') + ' |\n';
+      (d.rows||[]).forEach(r => { text += '| ' + r.map(v => String(v??'').replace(/\|/g,'\\|')).join(' | ') + ' |\n'; });
+    } else if (fmt === 'json') {
+      text = JSON.stringify((d.rows||[]).map(r => { const obj={}; d.columns.forEach((c,i)=>{obj[c]=r[i];}); return obj; }), null, 2);
+    }
+    navigator.clipboard.writeText(text).then(() => this.toast('已复制 ' + fmt.toUpperCase(), 'success'));
+  },
+
+  /* Export */
+  exportCSV() {
+    const d = this.currentResult;
+    if (!d?.columns) return;
+    const BOM = '﻿';
+    let csv = BOM + d.columns.join(',') + '\n';
+    d.rows.forEach(r => { csv += r.map(v => '"'+String(v??'').replace(/"/g,'""')+'"').join(',') + '\n'; });
+    const blob = new Blob([csv], { type:'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'query_result.csv'; a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  async exportXLSX() {
+    const d = this.currentResult;
+    if (!d?.columns) return;
+    const resp = await fetch('/api/v1/export', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ columns:d.columns, rows:d.rows, format:'xlsx' })
+    });
+    if (!resp.ok) { alert('导出失败'); return; }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'query_result.xlsx'; a.click();
+    URL.revokeObjectURL(url);
+  },
+});
+
+console.log('[NL2SQL] QueryStore loaded, messages:', QueryStore.messages.length);
+window.QueryStore = QueryStore;

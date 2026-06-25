@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Git
+.git/
+.gitignore
+
+# Tests & coverage
+.pytest_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Data (mounted as volume)
+data/chroma/
+data/*.db
+
+# Env (injected via docker-compose)
+.env.local
+.env.dev
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docs
+docs/

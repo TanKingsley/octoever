@@ -1,0 +1,160 @@
+"""
+ConversationStore 测试。
+"""
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from nl2sql.conversation.store import ConversationStore, MAX_CONTEXT_TURNS
+
+
+class TestConversationStore:
+    """测试多轮对话存储的 CRUD 操作。"""
+
+    @pytest.fixture
+    def store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yield ConversationStore(file_path=str(Path(tmp)))
+
+    def test_create_conversation(self, store):
+        conv = store.create()
+        assert conv.id is not None
+        assert conv.title == "新对话"
+        assert store.count_turns(conv.id) == 0
+
+    def test_create_with_title(self, store):
+        conv = store.create(title="测试对话")
+        assert conv.title == "测试对话"
+
+    def test_list_empty(self, store):
+        assert store.list_all() == []
+
+    def test_list_conversations(self, store):
+        store.create(title="对话1")
+        store.create(title="对话2")
+        convs = store.list_all()
+        assert len(convs) == 2
+
+    def test_get_conversation(self, store):
+        conv = store.create(title="my conv")
+        found = store.get(conv.id)
+        assert found.title == "my conv"
+        assert store.get("nonexistent") is None
+
+    def test_delete_conversation(self, store):
+        conv = store.create()
+        store.add_turn(conv.id, "q1", "SELECT 1")
+        assert store.delete(conv.id) is True
+        assert store.delete(conv.id) is False
+        # Turns should be deleted too
+        assert store.get_turns(conv.id) == []
+
+    def test_update_title(self, store):
+        conv = store.create(title="old")
+        store.update_title(conv.id, "new title")
+        found = store.get(conv.id)
+        assert found.title == "new title"
+
+    def test_add_turn_updates_title(self, store):
+        conv = store.create()
+        store.add_turn(conv.id, "查询所有用户的订单统计", "SELECT * FROM orders")
+        found = store.get(conv.id)
+        assert "查询所有用户的订单统计" in found.title
+
+    def test_add_turn_invalid_conv(self, store):
+        assert store.add_turn("nonexistent", "q", "SELECT 1") is None
+
+    def test_get_turns(self, store):
+        conv = store.create()
+        store.add_turn(conv.id, "q1", "SELECT 1")
+        store.add_turn(conv.id, "q2", "SELECT 2")
+        turns = store.get_turns(conv.id)
+        assert len(turns) == 2
+        assert turns[0].question == "q1"
+        assert turns[1].question == "q2"
+
+    def test_get_turns_respects_limit(self, store):
+        conv = store.create()
+        for i in range(MAX_CONTEXT_TURNS + 3):
+            store.add_turn(conv.id, f"q{i}", f"SELECT {i}")
+
+        turns = store.get_turns(conv.id)
+        # Should return only the last MAX_CONTEXT_TURNS
+        assert len(turns) == MAX_CONTEXT_TURNS
+        # Should be the most recent ones
+        assert turns[0].question == "q3"
+        assert turns[-1].question == f"q{MAX_CONTEXT_TURNS + 2}"
+
+    def test_get_all_turns(self, store):
+        conv = store.create()
+        for i in range(5):
+            store.add_turn(conv.id, f"q{i}", f"SELECT {i}")
+
+        all_turns = store.get_all_turns(conv.id)
+        assert len(all_turns) == 5
+
+    def test_count_turns(self, store):
+        conv = store.create()
+        assert store.count_turns(conv.id) == 0
+        store.add_turn(conv.id, "q", "SELECT 1")
+        assert store.count_turns(conv.id) == 1
+
+    def test_build_context_prompt(self, store):
+        conv = store.create()
+        store.add_turn(conv.id, "查询所有用户", "SELECT * FROM users")
+        store.add_turn(conv.id, "筛选北京的", "SELECT * FROM users WHERE city='北京'")
+
+        prompt = store.build_context_prompt(conv.id)
+        assert "Conversation History" in prompt
+        assert "查询所有用户" in prompt
+        assert "SELECT * FROM users" in prompt
+        assert "筛选北京的" in prompt
+
+    def test_build_context_prompt_empty(self, store):
+        conv = store.create()
+        prompt = store.build_context_prompt(conv.id)
+        assert prompt == ""
+
+    def test_max_turns_limit(self, store):
+        """超过 MAX_TURNS_PER_CONVERSATION 时，最旧的应被删除。"""
+        from nl2sql.conversation.store import MAX_TURNS_PER_CONVERSATION
+        conv = store.create()
+        for i in range(MAX_TURNS_PER_CONVERSATION + 10):
+            store.add_turn(conv.id, f"q{i}", f"SELECT {i}")
+
+        all_turns = store.get_all_turns(conv.id)
+        assert len(all_turns) == MAX_TURNS_PER_CONVERSATION
+
+    def test_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp))
+            s1 = ConversationStore(file_path=path)
+            conv = s1.create(title="初始标题")
+            s1.add_turn(conv.id, "持久化测试问题", "SELECT 1")
+
+            s2 = ConversationStore(file_path=path)
+            found = s2.get(conv.id)
+            # 第一轮问题自动成为标题
+            assert found.title == "持久化测试问题"
+            turns = s2.get_all_turns(conv.id)
+            assert len(turns) == 1
+            assert turns[0].question == "持久化测试问题"
+
+    def test_turn_to_dict(self):
+        from nl2sql.conversation.store import ConversationTurn
+        turn = ConversationTurn(
+            id="t1", conversation_id="c1",
+            question="test", sql="SELECT 1", created_at="2024-01-01",
+        )
+        d = turn.to_dict()
+        assert d["id"] == "t1"
+        assert d["question"] == "test"
+
+    def test_turn_from_dict(self):
+        from nl2sql.conversation.store import ConversationTurn
+        d = {"id": "t2", "conversation_id": "c2", "question": "q", "sql": "SELECT 2", "created_at": ""}
+        turn = ConversationTurn.from_dict(d)
+        assert turn.id == "t2"
+        assert turn.sql == "SELECT 2"

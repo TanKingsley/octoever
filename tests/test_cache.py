@@ -1,0 +1,168 @@
+"""
+语义缓存测试 —— 含变量掩码 + Layer 1-3 覆盖。
+"""
+
+import tempfile
+
+import pytest
+
+from nl2sql.cache import SemanticCache
+
+
+class TestSemanticCache:
+    """语义缓存核心逻辑。"""
+
+    @pytest.fixture
+    def cache(self, mock_embedding_provider):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            c = SemanticCache(
+                provider=mock_embedding_provider,
+                persist_dir=tmpdir,
+                threshold=0.5,
+            )
+            yield c
+            try:
+                c._client.delete_collection(c.COLLECTION_NAME)
+            except Exception:
+                pass
+
+    @pytest.mark.asyncio
+    async def test_lookup_empty_cache(self, cache):
+        result = await cache.lookup("查询所有用户")
+        assert result.source == "miss"
+        assert result.from_cache is False
+
+    @pytest.mark.asyncio
+    async def test_store_and_lookup_direct(self, cache):
+        """无变量问题 → 直接命中。"""
+        await cache.store("统计每个部门的员工人数", "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;")
+        result = await cache.lookup("统计每个部门的员工人数")
+        assert result.source == "cache_direct"
+        assert result.from_cache is True
+        assert "COUNT" in result.sql
+
+    @pytest.mark.asyncio
+    async def test_store_empty_skipped(self, cache):
+        await cache.store("", "SELECT 1;")
+        await cache.store("test", "")
+        assert cache.stats()["total_entries"] == 0
+
+    @pytest.mark.asyncio
+    async def test_dissimilar_misses(self, cache):
+        await cache.store("查询用户", "SELECT * FROM users;")
+        result = await cache.lookup("统计订单总额")  # 完全不同
+        assert result.source == "miss"
+
+    def test_stats(self, cache):
+        stats = cache.stats()
+        assert "total_entries" in stats
+
+    @pytest.mark.asyncio
+    async def test_clear(self, cache):
+        assert cache.clear() == 0
+        await cache.store("test", "SELECT 1;")
+        assert cache.clear() == 1
+        assert cache.stats()["total_entries"] == 0
+
+    def test_masker_accessible(self, cache):
+        from nl2sql.cache.variable_masker import VariableMasker
+        assert isinstance(cache.masker, VariableMasker)
+
+
+class TestCacheWithVariableSubstitution:
+    """变量掩码 + 替换端到端测试。"""
+
+    @pytest.fixture
+    def cache(self, mock_embedding_provider):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            c = SemanticCache(
+                provider=mock_embedding_provider,
+                persist_dir=tmpdir,
+                threshold=0.5,
+            )
+            yield c
+            try:
+                c._client.delete_collection(c.COLLECTION_NAME)
+            except Exception:
+                pass
+
+    @pytest.mark.asyncio
+    async def test_number_variable_substitution(self, cache):
+        """数值变量替换: 100→500。"""
+        await cache.store(
+            "查询金额大于100的订单",
+            "SELECT * FROM orders WHERE amount > 100;",
+        )
+        result = await cache.lookup("查询金额大于500的订单")
+        assert result.source == "cache_substituted"
+        assert "amount > 500" in result.sql
+        assert result.from_cache is True
+
+    @pytest.mark.asyncio
+    async def test_string_variable_substitution(self, cache):
+        """字符串变量替换: '张三'→'李四'。"""
+        await cache.store(
+            "查询'张三'的订单",
+            "SELECT * FROM orders WHERE user_name = '张三';",
+        )
+        result = await cache.lookup("查询'李四'的订单")
+        assert result.source == "cache_substituted"
+        assert "'李四'" in result.sql
+
+    @pytest.mark.asyncio
+    async def test_date_variable_substitution(self, cache):
+        """日期变量替换。"""
+        await cache.store(
+            "查询2024-06-22的订单",
+            "SELECT * FROM orders WHERE date = '2024-06-22';",
+        )
+        result = await cache.lookup("查询2024-06-21的订单")
+        assert result.source == "cache_substituted"
+        assert "2024-06-21" in result.sql
+
+    @pytest.mark.asyncio
+    async def test_multiple_variable_substitution(self, cache):
+        """多变量同时替换。"""
+        await cache.store(
+            "查询2024-06-22金额大于100的订单",
+            "SELECT * FROM orders WHERE date = '2024-06-22' AND amount > 100;",
+        )
+        result = await cache.lookup("查询2024-06-15金额大于500的订单")
+        assert result.source == "cache_substituted"
+        assert "2024-06-15" in result.sql
+        assert "amount > 500" in result.sql
+
+    @pytest.mark.asyncio
+    async def test_time_expression_triggers_layer3(self, cache):
+        """时间表达式替换失败 → Layer 3。"""
+        await cache.store(
+            "查询昨天的订单",
+            "SELECT * FROM orders WHERE date = '2024-06-22';",
+        )
+        result = await cache.lookup("查询前天的订单")
+        # 时间表达式不可直接替换，应触发 Layer 3
+        assert result.source in ("cache_llm_fill_needed", "miss")
+        if result.source == "cache_llm_fill_needed":
+            assert result.cached_sql_template is not None
+            assert result.cached_original_q is not None
+
+    @pytest.mark.asyncio
+    async def test_different_variable_structure_misses(self, cache):
+        """不同变量结构的问题不应命中替换。"""
+        await cache.store(
+            "查询金额大于100的订单",
+            "SELECT * FROM orders WHERE amount > 100;",
+        )
+        result = await cache.lookup("查询'张三'的订单")  # STR 替换 NUM
+        assert result.source == "miss"
+
+    @pytest.mark.asyncio
+    async def test_hit_count_increments(self, cache):
+        """多次命中应递增计数。"""
+        await cache.store("查询所有用户", "SELECT * FROM users;")
+        await cache.lookup("查询所有用户")
+        await cache.lookup("查询所有用户")
+        col = cache._collection
+        res = col.get(include=["metadatas"])
+        if res["metadatas"]:
+            assert res["metadatas"][0].get("hits", 0) >= 2
