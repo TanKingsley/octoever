@@ -244,6 +244,32 @@ class LangChainSQLAgent(LLMProvider):
         except Exception as e:
             return f"Explanation failed: {e}"
 
+    async def interpret_results(
+        self,
+        question: str,
+        sql: str,
+        columns: list[str],
+        rows: list[list],
+        row_count: int,
+        schema_prompt: str = "",
+    ) -> str:
+        """将 SQL 执行结果解读为自然语言业务洞察。
+
+        使用轻量模型（light_model）以节省成本。
+        """
+        from ..interpreter.insight_analyzer import InsightAnalyzer
+
+        analyzer = InsightAnalyzer()
+        result = await analyzer.analyze(
+            question=question,
+            sql=sql,
+            columns=columns,
+            rows=rows,
+            row_count=row_count,
+            schema_prompt=schema_prompt,
+        )
+        return result.insight_text
+
     async def fix_sql(self, sql: str, error_message: str, schema_prompt: str) -> GenerationResult:
         """根据错误信息修复 SQL。"""
         messages = [

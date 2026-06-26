@@ -16,6 +16,7 @@ class NLQueryRequest(BaseModel):
     dialect: str = Field(default="SQL", description="目标 SQL 方言，如 MySQL, PostgreSQL, SQLite")
     execute: bool = Field(default=False, description="是否直接执行生成的 SQL")
     include_explanation: bool = Field(default=False, description="是否返回 SQL 的解释")
+    include_insight: bool = Field(default=True, description="是否生成数据洞察和推荐追问")
     top_k_schema: int = Field(default=8, ge=1, le=50, description="Schema 检索的 Top-K 表数")
     top_k_fewshot: int = Field(default=5, ge=0, le=20, description="Few-shot 检索的 Top-K 示例数")
     conversation_id: str | None = Field(default=None, description="多轮对话 ID，为空则单次查询")
@@ -60,6 +61,9 @@ class SQLResult(BaseModel):
     retry_count: int = 0
     from_cache: bool = False
     conversation_id: str | None = None
+    insight: str = ""
+    followup_questions: list[str] = []
+    analysis_type: str = ""
 
 
 class SchemaInfo(BaseModel):

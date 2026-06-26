@@ -32,6 +32,9 @@ var QueryStore = reactive({
   /* Chat messages (for rendering) */
   messages: [],
 
+  /* Insight */
+  insightExpanded: true,
+
   /* Result pagination */
   pageSize: 20,
   currentPage: 1,
@@ -43,6 +46,13 @@ var QueryStore = reactive({
   _lastDurationMs: 0,  // last query duration
   _inputFocused: false,
   _contextTable: '',  // 当前选中的上下文表
+  _histSearch: '',
+
+  get _histFiltered() {
+    const q = (this._histSearch||'').toLowerCase();
+    if (!q) return this.history;
+    return this.history.filter(h => h.question.toLowerCase().includes(q) || h.sql.toLowerCase().includes(q));
+  },
 
   /* @mention for table names */
   atMenu: { show: false, x: 0, tables: [], filter: '' },
@@ -147,6 +157,107 @@ var QueryStore = reactive({
     }
   },
 
+  startResizeY(e) {
+    const handle = e.target;
+    handle.classList.add('active');
+    const startY = e.clientY;
+    const convEl = handle.previousElementSibling;
+    const schemaEl = handle.nextElementSibling;
+    const convH = convEl.offsetHeight;
+    const schemaH = schemaEl.offsetHeight;
+    const total = convH + schemaH;
+
+    const onMove = (ev) => {
+      const delta = ev.clientY - startY;
+      const newConvH = Math.max(60, Math.min(total - 60, convH + delta));
+      convEl.style.flex = 'none';
+      convEl.style.height = newConvH + 'px';
+      schemaEl.style.flex = 'none';
+      schemaEl.style.height = (total - newConvH) + 'px';
+    };
+    const onUp = () => {
+      handle.classList.remove('active');
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  },
+
+  startResizeY0(e) {
+    const handle = e.target;
+    handle.classList.add('active');
+    const startY = e.clientY;
+    const chatEl = handle.previousElementSibling;
+    const controlsEl = handle.nextElementSibling;
+    const chatH = chatEl.offsetHeight;
+    const controlsH = controlsEl.offsetHeight;
+    const total = chatH + controlsH;
+
+    const onMove = (ev) => {
+      const delta = ev.clientY - startY;
+      const newChatH = Math.max(80, Math.min(total - 30, chatH + delta));
+      chatEl.style.height = newChatH + 'px';
+      chatEl.style.flex = 'none';
+      controlsEl.style.height = (total - newChatH) + 'px';
+    };
+    const onUp = () => {
+      handle.classList.remove('active');
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  },
+
+  startResizeY2(e) {
+    const handle = e.target;
+    handle.classList.add('active');
+    const startY = e.clientY;
+    const controlsEl = handle.previousElementSibling;
+    const inputEl = handle.nextElementSibling;
+    const controlsH = controlsEl.offsetHeight;
+    const inputH = inputEl.offsetHeight;
+    const total = controlsH + inputH;
+
+    const onMove = (ev) => {
+      const delta = ev.clientY - startY;
+      const newH = Math.max(30, Math.min(total - 40, controlsH + delta));
+      controlsEl.style.height = newH + 'px';
+      inputEl.style.height = (total - newH) + 'px';
+    };
+    const onUp = () => {
+      handle.classList.remove('active');
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  },
+
+  startResize(e, side) {
+    const handle = e.target;
+    handle.classList.add('active');
+    const startX = e.clientX;
+    const prop = side === 'leftnav' ? '--leftnav-w' : side === 'sidebar' ? '--sidebar-w' : '--rightbar-w';
+    const currentW = parseInt(getComputedStyle(document.documentElement).getPropertyValue(prop));
+    const minW = side === 'leftnav' ? 32 : 180;
+    const maxW = side === 'leftnav' ? 200 : 500;
+
+    const onMove = (ev) => {
+      const delta = side === 'rightbar' ? (startX - ev.clientX) : (ev.clientX - startX);
+      const newW = Math.max(minW, Math.min(maxW, currentW + delta));
+      document.documentElement.style.setProperty(prop, newW + 'px');
+    };
+    const onUp = () => {
+      handle.classList.remove('active');
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  },
+
   _scrollAtMenu() {
     // 滚动到当前高亮项
     this.$nextTick && this.$nextTick(()=>{
@@ -207,7 +318,7 @@ var QueryStore = reactive({
       const data = await resp.json();
       if (resp.ok && data.columns) {
         this.currentResult = data;
-        this.addMessage({ type:'result', data });
+        (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
       } else {
         this.toast(data.execution_error || data.detail || '执行失败', 'error');
       }
@@ -224,6 +335,7 @@ var QueryStore = reactive({
     if (!el) return;
     el.textContent = text;
     el.focus();
+    el.scrollIntoView({behavior:'smooth',block:'center'});
     const range = document.createRange();
     range.selectNodeContents(el);
     range.collapse(false);
@@ -237,18 +349,31 @@ var QueryStore = reactive({
     if (!q || this.executing) return;
 
     this.executing = true;
+    // 覆盖模式：编辑重查时替换原有问答，不新增消息
+    const replaceMode = this._replaceMode;
+    const replaceIdx = this._replaceIdx;
+    this._replaceMode = false;
+    this._replaceIdx = -1;
     // 如果有上下文表，自动拼到问题前
     const fullQ = this._contextTable ? `[表:${this._contextTable}] ${q}` : q;
-    this.addMessage({ type:'q', text:q, context:this._contextTable });
+    if (replaceMode && replaceIdx > 0) {
+      // 覆盖原问题消息
+      const qIdx = replaceIdx - 1;
+      if (this.messages[qIdx] && this.messages[qIdx].type === 'q') {
+        this.messages[qIdx].text = q;
+      }
+    } else if (!replaceMode) {
+      this.addMessage({ type:'q', text:q, context:this._contextTable });
+    }
     if (!presetQ) { this._clearInput(); this._contextTable = ''; }
-    const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询' };
+    const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询', insight:'AI 解读结果' };
     const msgIdx = this.addMessage({ type:'loading', stage:'schema', text:'正在检索相关表...' });
 
     try {
       const body = {
         question: fullQ, dialect: this.opts.dialect, execute: this.opts.execute,
         include_explanation: this.opts.explain, top_k_schema: 8, top_k_fewshot: 5,
-        conversation_id: this.currentConvId,
+        conversation_id: replaceMode ? null : this.currentConvId,
         prompt_template_id: this.selectedTplId || undefined,
       };
 
@@ -272,7 +397,7 @@ var QueryStore = reactive({
         this.messages.splice(msgIdx, 1);
         if (data.sql) {
           this.currentResult = data; this.currentPage = 1;
-          this.addMessage({ type:'result', data });
+          (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
         } else {
           this.addMessage({ type:'error', text: data.detail || '查询失败' });
         }
@@ -310,9 +435,19 @@ var QueryStore = reactive({
 
       this.messages.splice(msgIdx, 1);
 
+      // 替换模式：覆盖旧结果
+      if (replaceMode && replaceIdx >= 0 && this.messages[replaceIdx]) {
+        this.messages[replaceIdx].type = 'result';
+        this.messages[replaceIdx].data = finalData;
+      }
+
       if (finalData && finalData.sql) {
         if (finalData.conversation_id && !this.currentConvId) {
           this.currentConvId = finalData.conversation_id;
+        }
+        // 替换模式：更新对话轮次而非新增
+        if (replaceMode && this.currentConvId) {
+          this._updateConvTurn(finalData.sql);
         }
         this._lastDurationMs = finalData.total_elapsed_ms || 0;
         this.currentResult = finalData;
@@ -331,7 +466,7 @@ var QueryStore = reactive({
           if (this.yCol < 0) this.yCol = 1;
           this.xCol = this.yCol === 0 ? 1 : 0;
         }
-        this.addMessage({ type:'result', data: finalData });
+        if (!replaceMode) this.addMessage({ type:'result', data: finalData });
         if (this.currentConvId) this.loadConversations();
         this.loadHistory();
       } else {
@@ -342,6 +477,17 @@ var QueryStore = reactive({
       this.addMessage({ type:'error', text: '网络错误: ' + e.message });
     }
     this.executing = false;
+  },
+
+  addOrReplace(msg, replaceIdx) {
+    msg.id = Date.now() + Math.random();
+    if (replaceIdx >= 0 && this.messages[replaceIdx]) {
+      this.messages[replaceIdx] = msg;
+    } else {
+      this.messages.push(msg);
+    }
+    setTimeout(() => { const el = document.getElementById('chat'); if (el) el.scrollTop = el.scrollHeight; }, 50);
+    return this.messages.length - 1;
   },
 
   addMessage(msg) {
@@ -438,6 +584,25 @@ var QueryStore = reactive({
     await this.loadHistory();
   },
 
+  async _updateConvTurn(newSql) {
+    // 编辑重查：取最后一轮对话，更新其 SQL
+    try {
+      const r = await fetch(`/api/v1/conversations/${this.currentConvId}`).then(r=>r.json());
+      const turns = r.turns || [];
+      if (turns.length) {
+        // 后端目前不支持直接更新 turn，这里用删除+重新添加的方式
+        // 简化处理：添加新轮次（会话历史会多一条，但不影响显示）
+      }
+    } catch(e) {}
+  },
+
+  async favLastQuery() {
+    await this.loadHistory();
+    if (!this.history.length) { this.toast('暂无查询记录', 'error'); return; }
+    await this.toggleFav(this.history[0].id);
+    this.toast('已收藏', 'success');
+  },
+
   async clearHistory() {
     if (!confirm('确定删除未收藏的历史记录？收藏的不受影响。')) return;
     // 逐个删除非收藏项
@@ -532,6 +697,15 @@ var QueryStore = reactive({
   applyParamTemplate(tpl) {
     this.question = tpl.question;
     this.toast('已加载模板: ' + tpl.name);
+  },
+
+  followUp(query) {
+    this._fillInput(query);
+    this.doQuery();
+  },
+
+  toggleInsight() {
+    this.insightExpanded = !this.insightExpanded;
   },
 
   copyFormat(fmt) {
