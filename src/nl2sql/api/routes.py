@@ -313,7 +313,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.2.0",
+        "version": "0.5.0",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -670,6 +670,50 @@ async def _run_query_pipeline(
     else:
         _emit({"stage": "execution", "status": "skipped"})
 
+    # 6.5. 结果解读 + 推荐追问（使用轻量模型）
+    insight = ""
+    followup_questions: list[str] = []
+    analysis_type = ""
+    if req.include_insight and executed and rows_data and gen_result.sql:
+        t65 = time.perf_counter()
+        try:
+            from ..interpreter.insight_analyzer import InsightAnalyzer
+            from ..interpreter.followup_generator import FollowupGenerator
+
+            analyzer = InsightAnalyzer()
+            insight_result = await analyzer.analyze(
+                question=req.question,
+                sql=gen_result.sql,
+                columns=columns,
+                rows=rows_data,
+                row_count=row_count,
+                schema_prompt=schema_prompt,
+            )
+            insight = insight_result.insight_text
+            analysis_type = insight_result.analysis_type
+
+            generator = FollowupGenerator()
+            followup_result = await generator.generate(
+                question=req.question,
+                sql=gen_result.sql,
+                columns=columns,
+                rows=rows_data,
+                row_count=row_count,
+                insight_text=insight,
+            )
+            followup_questions = followup_result.questions
+
+            _emit({
+                "stage": "insight",
+                "status": "done",
+                "analysis_type": analysis_type,
+                "followup_count": len(followup_questions),
+                "elapsed_ms": round((time.perf_counter() - t65) * 1000),
+            })
+        except Exception as e:
+            logger.warning(f"[{request_id}] 解读失败: {e}")
+            _emit({"stage": "insight", "status": "error", "error": str(e)})
+
     # 7-8. History + Conversation recording
     if gen_result.sql:
         try:
@@ -684,7 +728,14 @@ async def _run_query_pipeline(
             if conv is None:
                 conv = conv_store.create(title=req.question[:40])
                 conv_id_out = conv.id
-            conv_store.add_turn(conv_id_out, req.question, gen_result.sql)
+            columns_summary = ", ".join(str(c) for c in columns[:5]) if columns else ""
+            key_insight = insight[:200] if insight else ""
+            conv_store.add_turn(
+                conv_id_out, req.question, gen_result.sql,
+                row_count=row_count if executed else 0,
+                columns_summary=columns_summary,
+                key_insight=key_insight,
+            )
         except Exception:
             pass
 
@@ -693,6 +744,7 @@ async def _run_query_pipeline(
         columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
         execution_error=exec_err, validation_errors=validation_errors,
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
+        insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
     )
 
 
@@ -758,7 +810,7 @@ async def natural_language_query_stream(req: NLQueryRequest):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
             # 发送 done 事件
-            yield f"data: {json.dumps({'stage': 'done', 'sql': data['sql'], 'executed': data['executed'], 'columns': data['columns'], 'rows': data['rows'][:20] if data['rows'] else [], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'stage': 'done', 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:500], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
 
         except Exception as e:
             logger.exception(f"[{request_id}] SSE 查询失败")

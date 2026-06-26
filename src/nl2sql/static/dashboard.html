@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 监控大盘</title>
-<link rel="stylesheet" href="/css/app.css?v=6">
+<link rel="stylesheet" href="/css/app.css?v=7">
 <style>
 body { overflow-y:auto; }
 header { padding:10px 24px; display:flex; align-items:center; justify-content:space-between; background:var(--surface); border-bottom:1px solid var(--border); }
@@ -44,6 +44,7 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
   <div class="refresh-bar">
     <span style="color:var(--text-muted)">{{ lastUpdate }}</span>
     <span style="color:var(--text-dim);font-size:11px">下次刷新: {{ countdown }}s</span>
+    <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:11px"><input type="checkbox" v-model="autoRefresh" style="accent-color:var(--primary)"> 自动刷新</label>
     <button class="btn btn-sm btn-ghost" @click="load" :disabled="loading">{{ loading ? '⏳' : '🔄 刷新' }}</button>
   </div>
 
@@ -66,8 +67,8 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 </main>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=6"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=6"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=7"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=7"></script>
 <script>
 const { createApp, ref, reactive, onMounted, onBeforeUnmount, watch, nextTick } = Vue;
 const API = '/api/v1';
@@ -79,6 +80,7 @@ createApp({
     const loading = ref(false);
     const lastUpdate = ref('加载中...');
     const countdown = ref(60);
+    const autoRefresh = ref(true);
     const sysInfo = ref({version:'',uptime_seconds:0});
     const charts = {};
     let timer, cdTimer;
@@ -188,13 +190,13 @@ createApp({
         }
       });
       load();
-      cdTimer = setInterval(() => { countdown.value = Math.max(0, countdown.value - 1); }, 1000);
-      timer = setInterval(load, 60000);
+      cdTimer = setInterval(() => { if(autoRefresh.value){countdown.value=Math.max(0,countdown.value-1);} }, 1000);
+      timer = setInterval(() => { if(autoRefresh.value){load();countdown.value=60;} }, 60000);
       window.addEventListener('resize', () => Object.values(charts).forEach(c => c.resize()));
     });
     onBeforeUnmount(() => { clearInterval(timer); clearInterval(cdTimer); Object.values(charts).forEach(c => c.dispose()); });
 
-    return { theme, data, sysInfo, loading, lastUpdate, countdown, toggleTheme, load, fmt, colorRate, fmtUptime };
+    return { theme, data, sysInfo, loading, lastUpdate, countdown, autoRefresh, toggleTheme, load, fmt, colorRate, fmtUptime };
   }
 }).mount('#app');
 </script>

@@ -31,13 +31,16 @@ class ConversationTurn:
     question: str
     sql: str
     created_at: str = ""
+    row_count: int = 0
+    columns_summary: str = ""
+    key_insight: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "ConversationTurn":
-        return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
+        return cls(**{k: d.get(k, "" if k in ("created_at", "columns_summary", "key_insight") else 0 if k == "row_count" else "") for k in cls.__dataclass_fields__.keys()})
 
 
 @dataclass
@@ -164,7 +167,10 @@ class ConversationStore:
 
     # ---- Turns ----
 
-    def add_turn(self, conv_id: str, question: str, sql: str) -> ConversationTurn | None:
+    def add_turn(
+        self, conv_id: str, question: str, sql: str,
+        row_count: int = 0, columns_summary: str = "", key_insight: str = "",
+    ) -> ConversationTurn | None:
         """添加一轮对话。自动更新对话标题（第一轮）+ 时间戳。"""
         self._ensure_loaded()
         with self._lock:
@@ -190,6 +196,9 @@ class ConversationStore:
                 question=question,
                 sql=sql,
                 created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                row_count=row_count,
+                columns_summary=columns_summary,
+                key_insight=key_insight,
             )
             self._turns.append(turn)
 
@@ -226,7 +235,11 @@ class ConversationStore:
             return sum(1 for t in self._turns if t.conversation_id == conv_id)
 
     def build_context_prompt(self, conv_id: str) -> str:
-        """构建对话上下文字符串，供 LLM prompt 使用。"""
+        """构建对话上下文字符串，供 LLM prompt 使用。
+
+        包含历史问答对和执行结果摘要，帮助 LLM 理解指代关系：
+        "这个品类"、"按周拆分" 等代词可以通过上一轮结果中的列名和数据来解析。
+        """
         turns = self.get_turns(conv_id, limit=MAX_CONTEXT_TURNS)
         if not turns:
             return ""
@@ -235,7 +248,14 @@ class ConversationStore:
         for i, t in enumerate(turns, 1):
             lines.append(f"Q{i}: {t.question}")
             lines.append(f"SQL{i}: {t.sql}")
+            if t.key_insight:
+                # 截断过长的洞察
+                insight = t.key_insight[:200] + "..." if len(t.key_insight) > 200 else t.key_insight
+                lines.append(f"Result{i}: {insight}")
+            elif t.columns_summary:
+                lines.append(f"Result{i}: [{t.row_count} rows, columns: {t.columns_summary}]")
         lines.append("")
         lines.append("Use the conversation history to understand pronouns, references, and context.")
-        lines.append("The current question may refer to entities or conditions mentioned in previous turns.")
+        lines.append("When the user says 'this', 'that', 'these', 'it', refer to the most recent result columns and data.")
+        lines.append("The current question may refer to entities, categories, or conditions from previous results.")
         return "\n".join(lines)

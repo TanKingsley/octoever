@@ -61,3 +61,28 @@ class LLMProvider(ABC):
     async def fix_sql(self, sql: str, error_message: str, schema_prompt: str) -> GenerationResult:
         """根据错误信息尝试修复 SQL。"""
         ...
+
+    @abstractmethod
+    async def interpret_results(
+        self,
+        question: str,
+        sql: str,
+        columns: list[str],
+        rows: list[list],
+        row_count: int,
+        schema_prompt: str = "",
+    ) -> str:
+        """将 SQL 执行结果解读为自然语言业务洞察。
+
+        Args:
+            question: 用户的原始自然语言问题
+            sql: 生成并执行的 SQL
+            columns: 结果列名列表
+            rows: 结果数据行（可能被截断，用于 LLM 预览）
+            row_count: 完整结果行数
+            schema_prompt: 数据库 schema 文本（可选）
+
+        Returns:
+            自然语言洞察文本（markdown 格式）
+        """
+        ...
