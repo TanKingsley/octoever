@@ -350,10 +350,14 @@ var QueryStore = reactive({
 
     this.executing = true;
     // 覆盖模式：编辑重查时替换原有问答，不新增消息
-    const replaceMode = this._replaceMode;
+    let replaceMode = this._replaceMode;
     const replaceIdx = this._replaceIdx;
     this._replaceMode = false;
     this._replaceIdx = -1;
+    // 校验 replaceIdx：必须指向已存在的 result 类型消息
+    if (replaceMode && (!this.messages[replaceIdx] || this.messages[replaceIdx].type !== 'result')) {
+      replaceMode = false;
+    }
     // 如果有上下文表，自动拼到问题前
     const fullQ = this._contextTable ? `[表:${this._contextTable}] ${q}` : q;
     if (replaceMode && replaceIdx > 0) {
@@ -361,6 +365,10 @@ var QueryStore = reactive({
       const qIdx = replaceIdx - 1;
       if (this.messages[qIdx] && this.messages[qIdx].type === 'q') {
         this.messages[qIdx].text = q;
+      } else {
+        // 结果前没有对应的问题，降级为新增
+        replaceMode = false;
+        this.addMessage({ type:'q', text:q, context:this._contextTable });
       }
     } else if (!replaceMode) {
       this.addMessage({ type:'q', text:q, context:this._contextTable });

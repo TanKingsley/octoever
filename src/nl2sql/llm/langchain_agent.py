@@ -66,6 +66,8 @@ def _build_llm(
             api_key=settings.anthropic_api_key,
         )
     else:
+        import httpx
+
         kwargs: dict[str, Any] = dict(
             model=model or settings.sql_gen_model,
             temperature=temperature,
@@ -73,6 +75,8 @@ def _build_llm(
         )
         if settings.openai_base_url:
             kwargs["base_url"] = settings.openai_base_url
+        # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
+        kwargs["http_client"] = httpx.Client(trust_env=False, timeout=60.0)
         return ChatOpenAI(**kwargs)
 
 
