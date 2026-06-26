@@ -254,12 +254,15 @@ async def test_llm_connection(req: dict, request: Request):
     if not api_key:
         return {"ok": False, "error": "API Key 未填写"}
     try:
+        import httpx
         from langchain_openai import ChatOpenAI
-        kwargs = {"model": model, "temperature": 0, "api_key": api_key, "max_tokens": 10}
+        kwargs: dict = {"model": model, "temperature": 0, "api_key": api_key, "max_tokens": 50}
         if base_url and base_url.strip():
             kwargs["base_url"] = base_url.strip()
+        # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
+        kwargs["http_client"] = httpx.Client(trust_env=False, timeout=15.0)
         llm = ChatOpenAI(**kwargs)
-        response = llm.invoke("Reply with just: OK")
+        response = await llm.ainvoke("Reply with just: OK")
         text = response.content if hasattr(response, "content") else str(response)
         return {"ok": True, "response": text.strip(), "model": model}
     except Exception as e:

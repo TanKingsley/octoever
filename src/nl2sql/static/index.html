@@ -24,8 +24,8 @@
     <div id="main">
       <div id="chat">
         <welcome-view v-if="!Q.messages.length" @query="Q.doQuery($event)"></welcome-view>
-        <template v-for="m in Q.messages" :key="m.id">
-          <msg-question v-if="m.type==='q'" :text="m.text" @edit="Q._fillInput($event)" @favorite="Q.favLastQuery()"></msg-question>
+        <template v-for="(m, i) in Q.messages" :key="m.id">
+          <msg-question v-if="m.type==='q'" :text="m.text" :index="i" @edit="Q._fillInput($event)" @favorite="Q.favLastQuery()"></msg-question>
           <msg-loading v-else-if="m.type==='loading'" :stage="m.stage" :text="m.text"></msg-loading>
           <msg-error v-else-if="m.type==='error'" :text="m.text"></msg-error>
           <msg-chat v-else-if="m.type==='chat'" :text="m.text"></msg-chat>
