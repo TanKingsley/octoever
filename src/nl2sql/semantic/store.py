@@ -1,0 +1,258 @@
+"""
+语义层配置存储 —— JSON 文件持久化，线程安全。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from ..config import settings
+
+
+@dataclass
+class Term:
+    """业务术语：如"高价值客户"、"大促期间"、"活跃用户"。"""
+    id: str
+    name: str                # 术语名
+    aliases: str = ""        # 别名，逗号分隔
+    definition: str = ""     # 一句话定义
+    sql_fragment: str = ""   # 对应的 SQL 片段
+    tags: str = ""           # 标签，逗号分隔
+    category: str = ""       # 分组/文件夹
+    created_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Term":
+        return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
+
+
+@dataclass
+class Metric:
+    """业务指标：如"毛利率"、"销售额"、"客单价"。"""
+    id: str
+    name: str                # 指标名
+    aliases: str = ""        # 别名
+    expr: str = ""           # SQL 表达式
+    default_table: str = ""  # 默认关联表
+    default_filter: str = "" # 默认过滤条件
+    format: str = ""         # number / percentage / currency
+    target: str = ""         # 目标值
+    category: str = ""       # 分组/文件夹
+    created_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Metric":
+        return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
+
+
+@dataclass
+class Relation:
+    """表关联关系。"""
+    id: str
+    from_col: str = ""       # 来源列，如 orders.user_id
+    to_col: str = ""         # 目标列，如 users.id
+    join_type: str = "LEFT JOIN"  # LEFT JOIN / INNER JOIN
+    description: str = ""    # 说明
+    created_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Relation":
+        return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
+
+
+class SemanticStore:
+    """线程安全的语义层存储。"""
+
+    def __init__(self, tenant_id: str = "default"):
+        base = settings.project_root / "data" / tenant_id
+        base.mkdir(parents=True, exist_ok=True)
+        self._path = base / "semantic.json"
+        self._lock = threading.Lock()
+        self.terms: list[Term] = []
+        self.metrics: list[Metric] = []
+        self.relations: list[Relation] = []
+        self.term_folders: list[str] = []
+        self.metric_folders: list[str] = []
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        with self._lock:
+            if self._loaded:
+                return
+            if self._path.exists():
+                try:
+                    raw = json.loads(self._path.read_text(encoding="utf-8"))
+                    self.terms = [Term.from_dict(t) for t in raw.get("terms", [])]
+                    self.metrics = [Metric.from_dict(m) for m in raw.get("metrics", [])]
+                    self.relations = [Relation.from_dict(r) for r in raw.get("relations", [])]
+                    self.term_folders = raw.get("term_folders", [])
+                    self.metric_folders = raw.get("metric_folders", [])
+                except (json.JSONDecodeError, KeyError):
+                    pass
+            self._loaded = True
+
+    def _save(self) -> None:
+        data = {
+            "terms": [t.to_dict() for t in self.terms],
+            "metrics": [m.to_dict() for m in self.metrics],
+            "relations": [r.to_dict() for r in self.relations],
+            "term_folders": self.term_folders,
+            "metric_folders": self.metric_folders,
+        }
+        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def add_folder(self, folder_type: str, name: str) -> bool:
+        """添加分组文件夹（追加到末尾，保持顺序）。"""
+        self._ensure_loaded()
+        name = name.strip()
+        if not name:
+            return False
+        with self._lock:
+            target = self.term_folders if folder_type == 'term' else self.metric_folders
+            if name not in target:
+                target.append(name)  # 追加到末尾
+                self._save()
+            return True
+
+    def delete_folder(self, folder_type: str, name: str) -> bool:
+        """删除分组文件夹。"""
+        self._ensure_loaded()
+        with self._lock:
+            target = self.term_folders if folder_type == 'term' else self.metric_folders
+            if name in target:
+                target.remove(name)
+                # 该分组下的条目移到空分组
+                items = self.terms if folder_type == 'term' else self.metrics
+                for item in items:
+                    if item.category == name:
+                        item.category = ''
+                self._save()
+                return True
+            return False
+
+    # ---- Terms ----
+
+    def add_term(self, name: str, **kwargs) -> Term:
+        self._ensure_loaded()
+        with self._lock:
+            t = Term(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
+            self.terms.append(t)
+            self._save()
+            return t
+
+    def update_term(self, tid: str, **kwargs) -> Term | None:
+        self._ensure_loaded()
+        with self._lock:
+            for t in self.terms:
+                if t.id == tid:
+                    for k, v in kwargs.items():
+                        if hasattr(t, k) and v is not None:
+                            setattr(t, k, v)
+                    self._save()
+                    return t
+            return None
+
+    def delete_term(self, tid: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            before = len(self.terms)
+            self.terms = [t for t in self.terms if t.id != tid]
+            if len(self.terms) < before:
+                self._save()
+                return True
+            return False
+
+    # ---- Metrics ----
+
+    def add_metric(self, name: str, **kwargs) -> Metric:
+        self._ensure_loaded()
+        with self._lock:
+            m = Metric(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
+            self.metrics.append(m)
+            self._save()
+            return m
+
+    def update_metric(self, mid: str, **kwargs) -> Metric | None:
+        self._ensure_loaded()
+        with self._lock:
+            for m in self.metrics:
+                if m.id == mid:
+                    for k, v in kwargs.items():
+                        if hasattr(m, k) and v is not None:
+                            setattr(m, k, v)
+                    self._save()
+                    return m
+            return None
+
+    def delete_metric(self, mid: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            before = len(self.metrics)
+            self.metrics = [m for m in self.metrics if m.id != mid]
+            if len(self.metrics) < before:
+                self._save()
+                return True
+            return False
+
+    # ---- Relations ----
+
+    def add_relation(self, from_col: str = "", to_col: str = "", **kwargs) -> Relation:
+        self._ensure_loaded()
+        with self._lock:
+            r = Relation(id=uuid.uuid4().hex[:8], from_col=from_col, to_col=to_col,
+                         created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
+            self.relations.append(r)
+            self._save()
+            return r
+
+    def update_relation(self, rid: str, **kwargs) -> Relation | None:
+        self._ensure_loaded()
+        with self._lock:
+            for r in self.relations:
+                if r.id == rid:
+                    for k, v in kwargs.items():
+                        if hasattr(r, k) and v is not None:
+                            setattr(r, k, v)
+                    self._save()
+                    return r
+            return None
+
+    def delete_relation(self, rid: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            before = len(self.relations)
+            self.relations = [r for r in self.relations if r.id != rid]
+            if len(self.relations) < before:
+                self._save()
+                return True
+            return False
+
+
+# 全局单例
+_store: SemanticStore | None = None
+_lock = threading.Lock()
+
+
+def get_semantic_store() -> SemanticStore:
+    global _store
+    if _store is None:
+        with _lock:
+            if _store is None:
+                _store = SemanticStore()
+    return _store

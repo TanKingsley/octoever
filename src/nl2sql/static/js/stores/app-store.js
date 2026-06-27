@@ -59,6 +59,7 @@ var AppStore = reactive({
   settingsOpen: false,
   profileOpen: false,
   insightTplOpen: false,
+  semanticOpen: false,
 
   toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; },
   toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; },

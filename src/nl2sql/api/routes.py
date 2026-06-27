@@ -314,7 +314,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.7.0",
+        "version": "0.8.0",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -523,9 +523,25 @@ async def _run_query_pipeline(
             on_event(data)
 
     # ============================================================
-    #  Step 1 — Schema 检索
+    #  Step 0 — 语义解析
     # ============================================================
     t0 = time.perf_counter()
+    semantic_context = ""
+    try:
+        from ..semantic.resolver import SemanticResolver
+        resolver = SemanticResolver()
+        resolve_result = resolver.resolve(req.question)
+        if resolve_result.prompt_snippet:
+            semantic_context = resolve_result.prompt_snippet
+            logger.info(f"[{request_id}] Step 0/8 — 语义匹配: {len(resolve_result.matched_terms)} terms, {len(resolve_result.matched_metrics)} metrics")
+        else:
+            logger.info(f"[{request_id}] Step 0/8 — 无语义词匹配")
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 0/8 — 语义解析失败（非致命）: {e}")
+
+    # ============================================================
+    #  Step 1 — Schema 检索
+    # ============================================================
     t1 = time.perf_counter()
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索开始 (top_k={req.top_k_schema})")
     schema_prompt = ""
@@ -539,6 +555,9 @@ async def _run_query_pipeline(
         _emit({"stage": "schema", "status": "degraded", "reason": "fallback_ddl"})
     else:
         _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
+    # 注入语义上下文
+    if semantic_context:
+        schema_prompt = semantic_context + "\n" + schema_prompt
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索完成 ({time.perf_counter()-t1:.2f}s, {len(schema_prompt)} chars)")
 
     # ============================================================
@@ -1365,6 +1384,149 @@ async def insight_feedback_list():
     store = get_insight_feedback_store()
     store._ensure_loaded()
     return [f.to_dict() for f in store._items]
+
+
+# ---- 文本润色 ----
+
+@router.post("/polish-text")
+async def polish_text(req: dict):
+    """用轻量 LLM 润色文本（静默，不记录历史）。"""
+    text = req.get("text", "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="文本不能为空")
+    from ..llm.langchain_agent import _build_llm
+    from langchain_core.messages import SystemMessage, HumanMessage
+    llm = _build_llm(model=settings.light_model, temperature=0.3)
+    messages = [
+        SystemMessage(content="你是文本润色助手。优化输入文本为更专业、更清晰的业务语言。直接输出优化后的文本，不要解释，不要加引号。"),
+        HumanMessage(content=text),
+    ]
+    response = await llm.ainvoke(messages)
+    return {"original": text, "polished": (response.content or "").strip()}
+
+
+# ---- 语义层 ----
+
+@router.get("/semantic")
+async def get_semantic():
+    """获取语义层完整配置。"""
+    from ..semantic.store import get_semantic_store
+    store = get_semantic_store()
+    store._ensure_loaded()
+    return {
+        "terms": [t.to_dict() for t in store.terms],
+        "metrics": [m.to_dict() for m in store.metrics],
+        "relations": [r.to_dict() for r in store.relations],
+        "term_folders": store.term_folders,
+        "metric_folders": store.metric_folders,
+    }
+
+@router.post("/semantic/folders/{ftype}")
+async def add_folder(ftype: str, req: dict):
+    """添加术语/指标分组文件夹。ftype: 'terms' | 'metrics'"""
+    from ..semantic.store import get_semantic_store
+    name = req.get("name", "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="名称不能为空")
+    folder_type = 'term' if ftype == 'terms' else 'metric'
+    if get_semantic_store().add_folder(folder_type, name):
+        return {"status": "ok", "name": name}
+    raise HTTPException(status_code=409, detail="分组已存在")
+
+@router.delete("/semantic/folders/{ftype}/{name}")
+async def delete_folder(ftype: str, name: str):
+    """删除分组文件夹。"""
+    from ..semantic.store import get_semantic_store
+    folder_type = 'term' if ftype == 'terms' else 'metric'
+    if get_semantic_store().delete_folder(folder_type, name):
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="分组不存在")
+
+@router.post("/semantic/auto-discover")
+async def auto_discover_relations():
+    """从数据库自动发现外键关联。"""
+    from ..semantic.store import get_semantic_store
+    from ..db.connector import DatabaseConnector
+    connector = DatabaseConnector()
+    tables = connector.get_table_names()
+    store = get_semantic_store()
+    discovered = 0
+    for table_name in tables:
+        try:
+            info = connector.get_table_info(table_name)
+            for fk in info.foreign_keys:
+                from_col = f"{table_name}.{fk['column']}"
+                to_col = fk['referred_table'] + "." + (fk.get('referred_column', 'id'))
+                # 检查是否已存在
+                existing = [r for r in store.relations if r.from_col == from_col and r.to_col == to_col]
+                if not existing:
+                    store.add_relation(from_col=from_col, to_col=to_col,
+                                       join_type="LEFT JOIN",
+                                       description=f"自动发现: {table_name} → {fk['referred_table']}")
+                    discovered += 1
+        except Exception:
+            pass
+    return {"status": "ok", "discovered": discovered, "note": f"已从 {len(tables)} 张表中发现 {discovered} 条新关联"}
+
+@router.post("/semantic/terms")
+async def create_term(req: dict):
+    from ..semantic.store import get_semantic_store
+    allowed = {"name", "aliases", "definition", "sql_fragment", "tags", "category"}
+    return get_semantic_store().add_term(req.get("name", ""), **{k: v for k, v in req.items() if k in allowed and k != "name"}).to_dict()
+
+@router.put("/semantic/terms/{tid}")
+async def update_term(tid: str, req: dict):
+    from ..semantic.store import get_semantic_store
+    allowed = {"name", "aliases", "definition", "sql_fragment", "tags", "category"}
+    t = get_semantic_store().update_term(tid, **{k: v for k, v in req.items() if k in allowed})
+    if t: return t.to_dict()
+    raise HTTPException(status_code=404, detail="术语不存在")
+
+@router.delete("/semantic/terms/{tid}")
+async def delete_term(tid: str):
+    from ..semantic.store import get_semantic_store
+    if get_semantic_store().delete_term(tid): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="术语不存在")
+
+@router.post("/semantic/metrics")
+async def create_metric(req: dict):
+    from ..semantic.store import get_semantic_store
+    allowed = {"name", "aliases", "expr", "default_table", "default_filter", "format", "target", "category"}
+    return get_semantic_store().add_metric(req.get("name", ""), **{k: v for k, v in req.items() if k in allowed and k != "name"}).to_dict()
+
+@router.put("/semantic/metrics/{mid}")
+async def update_metric(mid: str, req: dict):
+    from ..semantic.store import get_semantic_store
+    allowed = {"name", "aliases", "expr", "default_table", "default_filter", "format", "target", "category"}
+    m = get_semantic_store().update_metric(mid, **{k: v for k, v in req.items() if k in allowed})
+    if m: return m.to_dict()
+    raise HTTPException(status_code=404, detail="指标不存在")
+
+@router.delete("/semantic/metrics/{mid}")
+async def delete_metric(mid: str):
+    from ..semantic.store import get_semantic_store
+    if get_semantic_store().delete_metric(mid): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="指标不存在")
+
+@router.post("/semantic/relations")
+async def create_relation(req: dict):
+    from ..semantic.store import get_semantic_store
+    allowed = {"from_col", "to_col", "join_type", "description"}
+    return get_semantic_store().add_relation(**{k: v for k, v in req.items() if k in allowed}).to_dict()
+
+@router.put("/semantic/relations/{rid}")
+async def update_relation(rid: str, req: dict):
+    from ..semantic.store import get_semantic_store
+    allowed = {"from_col", "to_col", "join_type", "description"}
+    r = get_semantic_store().update_relation(rid, **{k: v for k, v in req.items() if k in allowed})
+    if r: return r.to_dict()
+    raise HTTPException(status_code=404, detail="关联不存在")
+
+@router.delete("/semantic/relations/{rid}")
+async def delete_relation(rid: str):
+    from ..semantic.store import get_semantic_store
+    if get_semantic_store().delete_relation(rid): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="关联不存在")
 
 
 # ---- 收藏夹 ----
