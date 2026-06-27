@@ -1,0 +1,193 @@
+"""
+查询收藏夹存储 —— 保存常用问题+SQL，支持分组。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from ..config import settings
+
+
+@dataclass
+class Favorite:
+    """一条收藏。"""
+    id: str
+    name: str            # 展示名称
+    question: str        # 原始自然语言问题
+    sql: str             # 生成的 SQL
+    group: str = "默认"   # 分组名
+    created_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Favorite":
+        return cls(**{k: d.get(k, "" if k != "group" else "默认")
+                      for k in cls.__dataclass_fields__.keys()})
+
+
+class FavoritesStore:
+    """线程安全的收藏夹存储（JSON 文件持久化）。"""
+
+    def __init__(self, tenant_id: str = "default"):
+        base = settings.project_root / "data" / tenant_id
+        base.mkdir(parents=True, exist_ok=True)
+        self._path = base / "favorites.json"
+        self._lock = threading.Lock()
+        self._items: list[Favorite] = []
+        self._groups: list[str] = ["默认"]
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        with self._lock:
+            if self._loaded:
+                return
+            if self._path.exists():
+                try:
+                    raw = json.loads(self._path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        self._items = [Favorite.from_dict(e) for e in raw.get("items", [])]
+                        self._groups = raw.get("groups", ["默认"])
+                    else:
+                        # 兼容旧格式（纯列表）
+                        self._items = [Favorite.from_dict(e) for e in raw]
+                        self._groups = list(set(f.group for f in self._items))
+                        if "默认" not in self._groups:
+                            self._groups.insert(0, "默认")
+                except (json.JSONDecodeError, KeyError):
+                    self._items = []
+                    self._groups = ["默认"]
+            self._loaded = True
+
+    def _save(self) -> None:
+        data = {
+            "items": [f.to_dict() for f in self._items],
+            "groups": self._groups,
+        }
+        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def list_all(self, group: str = "") -> list[Favorite]:
+        self._ensure_loaded()
+        with self._lock:
+            items = [f for f in self._items if not group or f.group == group]
+            return sorted(items, key=lambda f: f.created_at, reverse=True)
+
+    def list_groups(self) -> list[str]:
+        self._ensure_loaded()
+        with self._lock:
+            return list(self._groups)
+
+    def add_group(self, name: str) -> bool:
+        self._ensure_loaded()
+        name = name.strip()
+        if not name or name in self._groups:
+            return False
+        with self._lock:
+            self._groups.append(name)
+            self._save()
+            return True
+
+    def rename_group(self, old_name: str, new_name: str) -> bool:
+        self._ensure_loaded()
+        if old_name == "默认" or new_name in self._groups:
+            return False
+        with self._lock:
+            if old_name in self._groups:
+                idx = self._groups.index(old_name)
+                self._groups[idx] = new_name
+                for f in self._items:
+                    if f.group == old_name:
+                        f.group = new_name
+                self._save()
+                return True
+            return False
+
+    def delete_group(self, name: str) -> bool:
+        self._ensure_loaded()
+        if name == "默认":
+            return False
+        with self._lock:
+            if name in self._groups:
+                self._groups.remove(name)
+                # 把该分组下的收藏移回"默认"
+                for f in self._items:
+                    if f.group == name:
+                        f.group = "默认"
+                self._save()
+                return True
+            return False
+
+    def add(self, name: str, question: str, sql: str,
+            group: str = "默认") -> Favorite:
+        self._ensure_loaded()
+        group = (group or "默认").strip()
+        with self._lock:
+            if group not in self._groups:
+                self._groups.append(group)
+            fav = Favorite(
+                id=uuid.uuid4().hex[:12],
+                name=name,
+                question=question,
+                sql=sql,
+                group=group,
+                created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            )
+            self._items.append(fav)
+            self._save()
+            return fav
+
+    def update(self, fav_id: str, **kwargs) -> Favorite | None:
+        self._ensure_loaded()
+        with self._lock:
+            for f in self._items:
+                if f.id == fav_id:
+                    for k, v in kwargs.items():
+                        if hasattr(f, k) and v is not None:
+                            setattr(f, k, v)
+                    self._save()
+                    return f
+            return None
+
+    def delete(self, fav_id: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            before = len(self._items)
+            self._items = [f for f in self._items if f.id != fav_id]
+            if len(self._items) < before:
+                self._save()
+                return True
+            return False
+
+    def delete_by_question(self, question: str) -> bool:
+        """按问题文本删除收藏。"""
+        self._ensure_loaded()
+        with self._lock:
+            before = len(self._items)
+            self._items = [f for f in self._items if f.question != question]
+            if len(self._items) < before:
+                self._save()
+                return True
+            return False
+
+
+# 全局单例
+_store: FavoritesStore | None = None
+_lock = threading.Lock()
+
+
+def get_favorites_store() -> FavoritesStore:
+    global _store
+    if _store is None:
+        with _lock:
+            if _store is None:
+                _store = FavoritesStore()
+    return _store

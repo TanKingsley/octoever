@@ -317,8 +317,29 @@ async def update_config(req: dict, request: Request):
             except (ValueError, TypeError):
                 pass
 
+    # 热更新：失效缓存的 LLM 实例，下次调用自动用新配置
+    _needs_restart: list[str] = []
+    changed = {k.lower() for k in updates}
+    if changed & {"light_model", "openai_base_url", "openai_api_key", "llm_provider"}:
+        try:
+            from nl2sql.interpreter import reset_light_llm
+            reset_light_llm()
+            logger.info("🔧 轻量 LLM 缓存已失效，下次调用将使用新配置")
+        except Exception:
+            pass
+    if changed & {"database_url"}:
+        _needs_restart.append("数据库连接")
+    if changed & {"embedding_provider", "embedding_model"}:
+        _needs_restart.append("嵌入模型")
+
     logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
-    return {"status": "ok", "updated": list(updates.keys()), "note": "某些配置需重启服务后生效"}
+    return {
+        "status": "ok",
+        "updated": list(updates.keys()),
+        "hot_reloaded": True,
+        "needs_restart": _needs_restart or None,
+        "note": "LLM 模型/Key/代理配置立即生效" + (f"；{'、'.join(_needs_restart)}需重启" if _needs_restart else ""),
+    }
 
 
 @router.put("/config")

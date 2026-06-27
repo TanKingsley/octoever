@@ -46,6 +46,84 @@ If you need to explain anything, put it in SQL comments (-- comment)."""
 
 BUILTIN_USER_PROMPT = "Question: {question}\n\nGenerate {dialect} query:"
 
+# 内置 Preset 模板（始终存在，不可删除）
+BUILTIN_PRESETS = {
+    "builtin_default": {
+        "id": "builtin_default",
+        "name": "默认通用",
+        "description": "通用 SQL 生成模板，适用于大多数场景",
+        "system_prompt": BUILTIN_SYSTEM_PROMPT,
+        "user_prompt": BUILTIN_USER_PROMPT,
+        "is_default": True,
+    },
+    "builtin_conservative": {
+        "id": "builtin_conservative",
+        "name": "保守严谨",
+        "description": "严格限制输出格式，减少 LLM 自由发挥",
+        "system_prompt": (
+            "You are a strict SQL query generator. Follow these rules exactly:\n\n"
+            "## Database Schema\n{schema_prompt}\n\n"
+            "## Reference Examples\n{fewshot_prompt}\n\n"
+            "## Strict Rules\n"
+            "1. Return ONLY the SQL, no explanation, no markdown outside the code block.\n"
+            "2. Always fully qualify column names (table.column).\n"
+            "3. Always use explicit JOIN syntax, never implicit joins.\n"
+            "4. Always add WHERE 1=1 before appending dynamic conditions.\n"
+            "5. Use COALESCE for nullable columns in comparisons.\n"
+            "6. Add LIMIT 1000 if no LIMIT is specified.\n"
+            "{conversation_history}\n\n"
+            "## Output Format\n"
+            "```sql\nSELECT ...\n```"
+        ),
+        "user_prompt": "Task: {question}\nDialect: {dialect}\nGenerate SQL:",
+        "is_default": False,
+    },
+    "builtin_expert": {
+        "id": "builtin_expert",
+        "name": "专家模式",
+        "description": "允许生成复杂 SQL（CTE/窗口函数/子查询），适合高级分析",
+        "system_prompt": (
+            "You are an expert SQL developer. Generate sophisticated, production-quality SQL.\n\n"
+            "## Database Schema\n{schema_prompt}\n\n"
+            "## Reference Examples\n{fewshot_prompt}\n\n"
+            "## Capabilities\n"
+            "- Use CTEs (WITH clauses) for complex multi-step queries.\n"
+            "- Use window functions (ROW_NUMBER, RANK, LAG, LEAD, SUM OVER) when appropriate.\n"
+            "- Use subqueries, lateral joins, and correlated subqueries where needed.\n"
+            "- Optimize for performance: prefer EXISTS over IN, use appropriate indexes hints.\n"
+            "- Add meaningful table aliases and column comments.\n"
+            "{conversation_history}\n\n"
+            "## Output Format\n"
+            "```sql\n-- 简要说明查询思路\nWITH ...\nSELECT ...\n```"
+        ),
+        "user_prompt": "Question: {question}\n\nDialect: {dialect}\n\nWrite an expert-level query:",
+        "is_default": False,
+    },
+    "builtin_zh": {
+        "id": "builtin_zh",
+        "name": "中文友好",
+        "description": "中文 Prompt 模板，适合国产模型 (DeepSeek/Qwen 等)",
+        "system_prompt": (
+            "你是一个 SQL 查询生成专家。根据用户的自然语言问题生成高效、正确的 SQL。\n\n"
+            "## 数据库结构\n{schema_prompt}\n\n"
+            "## 参考示例\n{fewshot_prompt}\n\n"
+            "## 规则\n"
+            "1. 严格使用 Schema 中的表名和列名，不要编造。\n"
+            "2. 跨表查询时使用规范的 JOIN 语法。\n"
+            "3. 添加清晰的中文注释。\n"
+            "4. 对可能返回大量数据的查询添加 LIMIT。\n"
+            "5. 使用 {dialect} 方言特有的语法优化。\n"
+            "6. 如果问题模糊，做出合理假设并在注释中说明。\n"
+            "{conversation_history}\n\n"
+            "## 输出格式\n"
+            "只输出 SQL，放在一个 markdown 代码块中。\n"
+            "```sql\nSELECT ...\n```"
+        ),
+        "user_prompt": "问题：{question}\n\n请生成 {dialect} 查询：",
+        "is_default": False,
+    },
+}
+
 # 模板可用变量说明
 TEMPLATE_VARIABLES = {
     "schema_prompt": "数据库 Schema 的文本描述（自动检索）",
@@ -112,25 +190,37 @@ class PromptTemplateStore:
                 logger.warning(f"加载 Prompt 模板失败: {e}")
                 self._templates = []
 
-        # 如果没有模板，创建内置默认
-        if not self._templates:
-            self._templates = [
-                PromptTemplate(
-                    id="builtin_default",
-                    name="默认模板",
-                    description="内置通用 SQL 生成模板，适用于大多数场景。",
-                    system_prompt=BUILTIN_SYSTEM_PROMPT,
-                    user_prompt=BUILTIN_USER_PROMPT,
-                    is_default=True,
+        # 合并内置模板（不覆盖用户自定义同名 ID）
+        existing_ids = {t.id for t in self._templates}
+        for tid, tdata in BUILTIN_PRESETS.items():
+            if tid not in existing_ids:
+                self._templates.append(PromptTemplate(
+                    id=tid,
+                    name=tdata["name"],
+                    description=tdata["description"],
+                    system_prompt=tdata["system_prompt"],
+                    user_prompt=tdata["user_prompt"],
+                    is_default=tdata["is_default"],
                     created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                     updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                )
-            ]
+                ))
+
+        # 确保至少有一个默认模板
+        has_default = any(t.is_default for t in self._templates)
+        if not has_default:
+            for t in self._templates:
+                if t.id == "builtin_default":
+                    t.is_default = True
+                    break
+
+        if self._templates:
             self._save()
 
     def _save(self) -> None:
         try:
-            data = [t.to_dict() for t in self._templates]
+            # 只持久化非内置模板 + 内置默认
+            data = [t.to_dict() for t in self._templates
+                    if not t.id.startswith("builtin_") or t.id == "builtin_default"]
             atomic_write_json(self._file_path, data)
         except Exception as e:
             logger.error(f"保存 Prompt 模板失败: {e}")
@@ -213,8 +303,8 @@ class PromptTemplateStore:
         return None
 
     def delete(self, template_id: str) -> bool:
-        """删除模板（不允许删除内置默认）。"""
-        if template_id == "builtin_default":
+        """删除模板（内置模板不可删除）。"""
+        if template_id in BUILTIN_PRESETS:
             return False
         self._ensure_loaded()
         with self._lock:
