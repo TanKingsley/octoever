@@ -845,6 +845,30 @@ var QueryStore = reactive({
     this.doQuery();
   },
 
+  async pinToBoard(data) {
+    if (!data || !data.sql) {
+      this.toast('没有可固定的图表数据', 'error'); return;
+    }
+    try {
+      const boards = await fetch('/api/v1/boards').then(r=>r.json());
+      if (!boards || !boards.length) {
+        // 自动创建默认看板
+        try {
+          const b = await fetch('/api/v1/boards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name:'我的看板'}) }).then(r=>r.json());
+          boards.push(b);
+        } catch(e) { this.toast('创建看板失败，请先访问 /board', 'error'); return; }
+      }
+      const bid = boards[0].id;
+      const r = await fetch('/api/v1/boards/'+bid+'/cards', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ question: data.question || '', sql: data.sql,
+          chart_type: this.chartType || 'bar', x_col: this.xCol||0, y_col: this.yCol||1 })
+      });
+      if (r.ok) this.toast('📌 已固定到看板', 'success');
+      else this.toast('固定失败', 'error');
+    } catch(e) { this.toast('固定失败', 'error'); }
+  },
+
   async _executeSavedFav(f) {
     if (this.executing) return;
     this.executing = true;

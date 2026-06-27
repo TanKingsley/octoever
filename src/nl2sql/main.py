@@ -88,7 +88,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="NL2SQL",
     description="Natural Language to SQL — 自然语言查询数据库",
-    version="0.8.0",
+    version="0.9.0",
     lifespan=lifespan,
 )
 
@@ -152,6 +152,11 @@ if static_dir.exists():
         """监控大盘。"""
         return FileResponse(str(static_dir / "dashboard.html"))
 
+    @app.get("/board", include_in_schema=False)
+    async def board():
+        """业务看板。"""
+        return FileResponse(str(static_dir / "board.html"))
+
 
 def _init_wizard():
     """交互式配置向导 ── 生成 .env 文件。"""
@@ -211,7 +216,7 @@ def main():
     """nl2sql 命令行入口"""
     import sys
     if "--version" in sys.argv or "-V" in sys.argv:
-        print("NL2SQL v0.8.0")
+        print("NL2SQL v0.9.0")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         _init_wizard()
@@ -235,11 +240,27 @@ def main():
     import uvicorn
     host = sys.argv[sys.argv.index("--host") + 1] if "--host" in sys.argv else settings.api_host
     port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else settings.api_port
+
+    # 启动前自动释放被占用的端口
+    import subprocess, os as _os, signal as _signal
+    try:
+        result = subprocess.run(["lsof", "-ti", f":{port}"], capture_output=True, text=True)
+        for pid_str in result.stdout.strip().split("\n"):
+            if pid_str and pid_str != str(_os.getpid()):
+                try:
+                    _os.kill(int(pid_str), _signal.SIGKILL)
+                    logger.info(f"🔪 已清理端口 {port} 上的旧进程 PID={pid_str}")
+                except Exception:
+                    pass
+        import time as _time; _time.sleep(0.5)
+    except Exception:
+        pass
+
     uvicorn.run(
         "nl2sql.main:app",
         host=host,
         port=port,
-        reload=True,
+        reload=False,
         log_level="info",
     )
 

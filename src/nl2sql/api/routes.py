@@ -314,7 +314,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.8.0",
+        "version": "0.9.0",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -925,35 +925,17 @@ async def natural_language_query_stream(req: NLQueryRequest):
         request_id = uuid.uuid4().hex[:8]
         logger.info(f"[{request_id}] SSE 流式查询: {req.question[:100]}...")
         t0 = time.perf_counter()
+        events: list[dict] = []
 
-        # 真流式：asyncio.Queue 实时推送，不再收集后回放
-        queue: "asyncio.Queue[dict]" = asyncio.Queue()
-
-        def _emit_real_time(data: dict) -> None:
-            queue.put_nowait(data)
-
-        # 后台运行 pipeline，主协程实时读取 queue 推送
-        pipeline_task = asyncio.create_task(
-            _run_query_pipeline(req, request_id, on_event=_emit_real_time)
-        )
+        def _collect(data: dict) -> None:
+            events.append(data)
 
         try:
-            # 实时读取 queue 事件并推送
-            while not pipeline_task.done():
-                try:
-                    ev = await asyncio.wait_for(queue.get(), timeout=0.1)
-                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-                except asyncio.TimeoutError:
-                    continue
-
-            # 清空 queue 中的剩余事件
-            while not queue.empty():
-                ev = queue.get_nowait()
-                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-
-            # 获取 pipeline 结果
-            data = await pipeline_task
+            data = await _run_query_pipeline(req, request_id, on_event=_collect)
             total_ms = round((time.perf_counter()-t0)*1000)
+
+            for ev in events:
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
             yield f"data: {json.dumps({'stage': 'done', 'question': data['question'], 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:500], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
 
@@ -1613,6 +1595,47 @@ async def delete_favorite_by_question(req: dict):
     if store.delete_by_question(question):
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="收藏不存在")
+
+
+# ---- 业务看板 ----
+
+@router.get("/boards")
+async def list_boards():
+    from ..utils.board_store import get_board_store
+    return [b.to_dict() for b in get_board_store().list_boards()]
+
+@router.post("/boards")
+async def create_board(req: dict):
+    from ..utils.board_store import get_board_store
+    return get_board_store().create_board(req.get("name", "新看板")).to_dict()
+
+@router.delete("/boards/{bid}")
+async def delete_board(bid: str):
+    from ..utils.board_store import get_board_store
+    if get_board_store().delete_board(bid): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="看板不存在")
+
+@router.post("/boards/{bid}/cards")
+async def add_board_card(bid: str, req: dict):
+    from ..utils.board_store import get_board_store
+    card = get_board_store().add_card(bid,
+        question=req.get("question", ""), sql=req.get("sql", ""),
+        chart_type=req.get("chart_type", "bar"),
+        x_col=req.get("x_col", 0), y_col=req.get("y_col", 1))
+    if card: return card.to_dict()
+    raise HTTPException(status_code=404, detail="看板不存在")
+
+@router.delete("/boards/{bid}/cards/{cid}")
+async def delete_board_card(bid: str, cid: str):
+    from ..utils.board_store import get_board_store
+    if get_board_store().delete_card(bid, cid): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="卡片不存在")
+
+@router.put("/boards/{bid}/reorder")
+async def reorder_cards(bid: str, req: dict):
+    from ..utils.board_store import get_board_store
+    if get_board_store().reorder_cards(bid, req.get("card_ids", [])): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="看板不存在")
 
 
 # ---- 多轮对话 ----
