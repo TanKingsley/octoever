@@ -297,6 +297,7 @@ body { font:14px/1.6 var(--font); background:var(--bg); color:var(--text); heigh
 .followup-chip { padding:6px 12px; background:var(--bg); border:1px solid var(--border); border-radius:16px; cursor:pointer; font-size:12px; color:var(--text); transition:all var(--transition); white-space:nowrap; }
 .followup-chip:hover { border-color:var(--primary); color:var(--primary); background:var(--primary-light); }
 .fav-card:hover .fav-card-del { opacity:1 !important; }
+.sem-item:hover .sem-item-del { opacity:1 !important; }
 
 /* ===== Misc ===== */
 .text-muted { color:var(--text-muted); }
