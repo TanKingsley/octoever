@@ -286,7 +286,15 @@ async def update_config(req: dict, request: Request):
         if k == "db" or k not in _ALLOWED_FIELDS:
             continue
         if v is not None:
-            updates[k.upper()] = str(v)
+            val = str(v)
+            # 打码值不写入：保留 .env 现有值或 settings 默认值
+            if "***" in val:
+                existing = _read_env_file().get(k.upper(), "")
+                if existing and "***" not in existing:
+                    val = existing
+                else:
+                    val = str(getattr(settings, k, ""))
+            updates[k.upper()] = val
 
     if not updates:
         raise HTTPException(status_code=400, detail="No valid config fields")

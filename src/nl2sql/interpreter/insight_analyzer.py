@@ -59,7 +59,7 @@ class InsightAnalyzer:
         # 无数据：跳过 LLM 调用
         if not rows or not columns:
             return InsightResult(
-                insight_text="该查询未返回任何数据，请尝试调整查询条件。",
+                insight_text="该查询未返回任何数据，请尝试调整查询条件或扩大查询范围。",
                 analysis_type="empty",
                 confidence="high",
             )

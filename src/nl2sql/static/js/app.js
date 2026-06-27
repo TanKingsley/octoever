@@ -34,7 +34,7 @@ app.component('left-nav-bar', {
 app.component('status-bar', {
   template: `<div id="status-bar">
     <span class="brand">🧠 NL2SQL</span>
-    <span style="font-size:9px;color:var(--text-dim)">v0.5.0</span>
+    <span style="font-size:9px;color:var(--text-dim)">v0.6.0</span>
     <span><span class="dot" :class="App.health.database_connected?'ok':'down'"></span>DB</span>
     <span><span class="dot" :class="App.health.llm_configured?'ok':'degraded'"></span>LLM</span>
     <span><span class="dot" :class="App.health.chroma_ok?'ok':'down'"></span>Cache</span>
@@ -177,7 +177,7 @@ app.component('result-card', {
     async formatAndUpdate(d) { const f=await Q.formatSql(d.sql); if(f!==d.sql){d.sql=f;if(Q.currentResult===d)Q.currentResult.sql=f; Q.toast('SQL 已格式化','success');} },
   },
   template: `<div class="chat-a">
-    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span></div>
+    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span></div>
     <div v-if="!editing&&data.sql"><sql-block :sql="data.sql"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">📋 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">📋 cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">✏️ 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">✨ 格式化</button></div></div>
     <div v-if="editing"><textarea v-model="editedSql" rows="6" style="width:100%;font-family:var(--mono);font-size:13px;padding:10px;border:2px solid var(--primary);border-radius:6px;resize:vertical"></textarea><div style="display:flex;gap:6px;margin-top:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
