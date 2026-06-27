@@ -5,8 +5,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+
+# macOS 失效代理会导致 HuggingFace 下载卡死，强制离线模式
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 from sentence_transformers import SentenceTransformer
 

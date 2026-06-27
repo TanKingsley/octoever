@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nl2sql"
-version = "0.8.0"
+version = "0.9.0"
 description = "A production-ready NL2SQL (Natural Language to SQL) system"
 readme = "README.md"
 requires-python = ">=3.11"

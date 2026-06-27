@@ -34,12 +34,13 @@ app.component('left-nav-bar', {
 app.component('status-bar', {
   template: `<div id="status-bar">
     <span class="brand">🧠 NL2SQL</span>
-    <span style="font-size:9px;color:var(--text-dim)">v0.8.0</span>
+    <span style="font-size:9px;color:var(--text-dim)">v0.9.0</span>
     <span><span class="dot" :class="App.health.database_connected?'ok':'down'"></span>DB</span>
     <span><span class="dot" :class="App.health.llm_configured?'ok':'degraded'"></span>LLM</span>
     <span><span class="dot" :class="App.health.chroma_ok?'ok':'down'"></span>Cache</span>
     <span><span class="dot" :class="App.health.embedding_ok?'ok':'down'"></span>Embed</span>
-    <a href="/dashboard" style="font-size:11px;color:var(--text-muted);text-decoration:none">📊</a>
+    <a href="/dashboard" title="运维大盘" style="font-size:11px;color:var(--text-muted);text-decoration:none">📊</a>
+    <a href="/board" title="业务看板" style="font-size:11px;color:var(--text-muted);text-decoration:none;margin-left:-6px">📈</a>
     <button @click="App.toggleTheme()" style="background:none;border:none;cursor:pointer;font-size:14px">{{ App.theme==='light'?'🌙':'☀️' }}</button>
     <button @click="App.logout()" style="background:none;border:none;cursor:pointer;font-size:11px;color:var(--text-muted)">🚪</button>
     <button @click="App.toggleSidebar()" style="background:none;border:none;cursor:pointer;color:var(--text-muted)">☰</button>
@@ -223,7 +224,7 @@ app.component('result-card', {
   },
   template: `<div class="chat-a">
     <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span></div>
-    <div v-if="!editing&&data.sql"><sql-block :sql="data.sql"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">📋 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">📋 cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">✏️ 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">✨ 格式化</button></div></div>
+    <div v-if="!editing&&data.sql"><sql-block :sql="data.sql"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">📋 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">📋 cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">✏️ 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">✨ 格式化</button><button class="btn btn-sm btn-ghost" @click="Q.pinToBoard(data); $event.target.textContent='📌 ✓'" title="固定到看板">📌</button></div></div>
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
     <div v-if="data.executed&&data.columns&&data.columns.length&&data.rows&&data.rows.length">

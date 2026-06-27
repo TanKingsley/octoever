@@ -36,30 +36,30 @@ docker:
 
 db-init:
 	@echo "📦 创建测试数据..."
-	$(PYTHON) -c "
-from sqlalchemy import create_engine, text, inspect
-from nl2sql.config import settings
-e = create_engine(settings.database_url)
-insp = inspect(e)
-tables = insp.get_table_names()
-with e.connect() as c:
-    if 'users' not in tables:
-        c.execute(text('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT)'))
-        c.execute(text(\"INSERT INTO users VALUES (1,'Alice','a@e.com'),(2,'Bob','b@e.com')\"))
-        print('  ✅ users 表已创建')
-    else: print('  ⏭ users 已存在')
-    if 'orders' not in tables:
-        c.execute(text('CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, total REAL, created_at TEXT)'))
-        c.execute(text(\"INSERT INTO orders VALUES (1,1,99.9,'2024-01-15'),(2,2,199,'2024-03-10')\"))
-        print('  ✅ orders 表已创建')
-    else: print('  ⏭ orders 已存在')
-    c.commit()
-print('✅ 完成')
+	$(PYTHON) -c "\
+from sqlalchemy import create_engine, text, inspect;\
+from nl2sql.config import settings;\
+e = create_engine(settings.database_url);\
+insp = inspect(e);\
+tables = insp.get_table_names();\
+with e.connect() as c:\
+    if 'users' not in tables:\
+        c.execute(text('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT)'));\
+        c.execute(text(\"INSERT INTO users VALUES (1,'Alice','a@e.com'),(2,'Bob','b@e.com')\"));\
+        print('users created');\
+    else: print('users exists');\
+    if 'orders' not in tables:\
+        c.execute(text('CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, total REAL, created_at TEXT)'));\
+        c.execute(text(\"INSERT INTO orders VALUES (1,1,99.9,'2024-01-15'),(2,2,199,'2024-03-10')\"));\
+        print('orders created');\
+    else: print('orders exists');\
+    c.commit();\
+print('OK')\
 "
 
 shell:
 	@echo "🐍 Python shell (nl2sql 已导入)..."
-	PYTHONPATH=src $(PYTHON) -c "import nl2sql; print('NL2SQL v0.8.0 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
+	PYTHONPATH=src $(PYTHON) -c "import nl2sql; print('NL2SQL v0.9.0 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
 
 logs:
 	tail -f data/*.log 2>/dev/null || echo "无日志文件，服务日志在终端输出"

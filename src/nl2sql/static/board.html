@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>业务看板 — NL2SQL</title>
+<link rel="stylesheet" href="/css/app.css?v=166">
+<style>
+:root { --card-radius:12px; }
+.board-page { max-width:1400px; margin:0 auto; padding:20px 24px; height:100vh; display:flex; flex-direction:column; }
+.board-top { display:flex; align-items:center; gap:14px; margin-bottom:20px; flex-shrink:0; flex-wrap:wrap; }
+.board-top .back { font-size:14px; color:var(--text-muted); text-decoration:none; padding:6px 10px; border-radius:6px; transition:background .15s; }
+.board-top .back:hover { background:var(--primary-light); }
+.board-top .title { font-size:22px; font-weight:700; }
+.board-top .title-input { font-size:22px; font-weight:700; border:1px solid var(--primary); border-radius:6px; padding:2px 10px; outline:none; background:var(--bg); color:var(--text); width:240px; }
+.board-top select { padding:6px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; background:var(--bg); color:var(--text); outline:none; cursor:pointer; }
+.board-top .btn-sm { padding:6px 14px; border-radius:8px; font-size:12px; cursor:pointer; }
+.board-top .btn-dash { border:1px dashed var(--border); background:none; color:var(--text-muted); }
+.board-top .btn-dash:hover { border-color:var(--primary); color:var(--primary); }
+.board-grid { flex:1; display:grid; grid-template-columns:repeat(auto-fill,minmax(480px,1fr)); gap:20px; overflow-y:auto; padding:4px; align-content:start; }
+.board-card { background:var(--surface); border:1px solid var(--border); border-radius:16px; overflow:hidden; display:flex; flex-direction:column; transition:box-shadow .2s,border-color .2s; cursor:grab; height:460px; }
+.board-card.wide { grid-column:span 2; }
+@media (max-width:1100px) { .board-grid { grid-template-columns:1fr; } .board-card.wide { grid-column:span 1; } }
+.board-card:active { cursor:grabbing; }
+.board-card:hover { box-shadow:0 6px 24px rgba(0,0,0,.08); border-color:var(--primary); }
+.board-card .card-hd { display:flex; align-items:center; padding:14px 16px 0; gap:10px; flex-shrink:0; }
+.board-card .card-hd .q { font-size:14px; font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.board-card .card-hd .badge { font-size:10px; padding:3px 10px; border-radius:10px; font-weight:500; white-space:nowrap; }
+.badge-bar { background:#eef2ff; color:#4f46e5; }
+.badge-line { background:#fef3c7; color:#92400e; }
+.badge-pie { background:#fce7f3; color:#9d174d; }
+[data-theme="dark"] .badge-bar { background:#1e1b4b; color:#818cf8; }
+[data-theme="dark"] .badge-line { background:#451a03; color:#fbbf24; }
+[data-theme="dark"] .badge-pie { background:#4a1942; color:#f472b6; }
+.board-card .card-body { flex:1; position:relative; min-height:0; margin:8px 16px 0; }
+.board-card .card-body .chart-loading { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--text-dim); font-size:13px; }
+.board-card .card-ft { display:flex; align-items:center; padding:10px 16px 12px; gap:10px; border-top:1px solid var(--border); font-size:11px; color:var(--text-dim); flex-shrink:0; }
+.board-card .card-ft button { background:none; border:none; cursor:pointer; font-size:13px; padding:3px 8px; color:var(--text-muted); border-radius:4px; transition:background .1s; }
+.board-card .card-ft button:hover { background:var(--primary-light); color:var(--primary); }
+.board-card .card-ft button.del:hover { background:#fee2e2; color:var(--danger); }
+.empty-state { grid-column:1/-1; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:460px; color:var(--text-dim); gap:16px; }
+.empty-state .icon { font-size:72px; opacity:.2; }
+.empty-state .title { font-size:16px; font-weight:600; color:var(--text-muted); }
+.empty-state .hint { font-size:12px; text-align:center; line-height:1.8; }
+.empty-state .hint code { background:var(--primary-light); padding:2px 6px; border-radius:4px; font-size:11px; color:var(--primary); }
+@media (max-width:768px) { .board-grid { grid-template-columns:1fr; } .board-page { padding:10px 12px; } .board-top { gap:8px; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="board-page">
+    <div class="board-top">
+      <a href="/" class="back">← 工作台</a>
+      <span v-if="!editingName" class="title" @dblclick="startRename()">{{ board.name||'业务看板' }}</span>
+      <input v-else v-model="renameText" class="title-input" @keydown.enter="finishRename()" @blur="finishRename()" autofocus>
+      <select v-model="currentBoardId" @change="switchBoard()"><option v-for="b in boards" :value="b.id">{{ b.name }} ({{ b.cards.length }})</option></select>
+      <button class="btn-sm btn-dash" @click="addBoard()">+ 看板</button>
+      <span style="flex:1"></span>
+      <button class="btn-sm" style="border:1px solid var(--primary);background:var(--primary);color:#fff" @click="refreshAll()">🔄 刷新全部</button>
+    </div>
+    <div class="board-grid">
+      <template v-if="board.cards && board.cards.length">
+        <div v-for="card in sortedCards" :key="card.id" class="board-card" draggable="true" @dragstart="onDragStart($event,card)" @dragover.prevent @drop="onDrop($event,card)">
+          <div class="card-hd">
+            <span class="q" :title="card.question">{{ card.question||'未命名' }}</span>
+            <span class="badge" :class="'badge-'+card.chart_type">{{ card.chart_type==='line'?'折线':card.chart_type==='pie'?'饼图':'柱状' }}</span>
+          </div>
+          <div class="card-body" :id="'chart-'+card.id">
+            <div class="chart-loading">⏳ 加载图表...</div>
+          </div>
+          <div class="card-ft">
+            <span>{{ card.created_at?.slice(0,10) }}</span>
+            <span style="flex:1"></span>
+            <button @click.stop="refreshCard(card)" title="刷新数据">🔄</button>
+            <button class="del" @click.stop="removeCard(card.id)" title="移除卡片">🗑</button>
+          </div>
+        </div>
+      </template>
+      <div v-else class="empty-state">
+        <div class="icon">📈</div>
+        <div class="title">业务看板为空</div>
+        <div class="hint">在工作台执行查询后，点击结果下方的 <code>📌</code> 按钮<br>即可将图表卡片固定到此处，随时刷新查看最新数据</div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/lib/vue/vue.global.prod.js?v=166"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=166"></script>
+<script>
+const { createApp, reactive, nextTick } = Vue;
+const app = createApp({
+  setup() {
+    var state = reactive({
+      boards: [], currentBoardId: '', board: { cards: [] },
+      editingName: false, renameText: '', dragCard: null,
+      get sortedCards() { return [...(state.board.cards||[])].sort((a,b)=>a.position-b.position); },
+      async load() {
+        try { state.boards = await fetch('/api/v1/boards').then(r=>r.json()); } catch(e) {}
+        if (!state.boards.length) {
+          try { var b = await fetch('/api/v1/boards', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:'我的看板'}) }).then(r=>r.json());
+            state.boards = [b]; } catch(e) {}
+        }
+        if (!state.currentBoardId && state.boards.length) state.currentBoardId = state.boards[0].id;
+        await state.loadBoard();
+      },
+      async loadBoard() {
+        var b = state.boards.find(function(x){return x.id===state.currentBoardId;});
+        state.board = b || { id:'', name:'', cards: [] };
+        await nextTick();
+        // 逐个渲染图表,间隔200ms避免并发
+        var cards = state.board.cards||[];
+        for (var i=0; i<cards.length; i++) {
+          setTimeout(function(c) { state.renderChart(c); }, i*250, cards[i]);
+        }
+      },
+      async renderChart(card) {
+        await nextTick();
+        var el = document.getElementById('chart-'+card.id);
+        if (!el) return;
+        if (card._chart) card._chart.dispose();
+        try {
+          var r = await fetch('/api/v1/execute', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sql:card.sql}) });
+          var d = await r.json();
+          if (!d.columns || !d.rows) { el.innerHTML='<div class="chart-loading">暂无数据</div>'; return; }
+          el.style.width='100%'; el.style.height='100%';
+          var chart = echarts.init(el); card._chart = chart;
+          var xD = d.rows.map(function(r){return r[card.x_col||0];});
+          var yD = d.rows.map(function(r){return parseFloat(r[card.y_col||1])||0;});
+          var opt = {
+            tooltip:{trigger:'axis'}, grid:{left:50,right:20,top:12,bottom:40},
+            xAxis:card.chart_type==='pie'?null:{type:'category',data:xD,axisLabel:{rotate:20,fontSize:10}},
+            yAxis:card.chart_type==='pie'?null:{type:'value',axisLabel:{fontSize:10}},
+            series:[card.chart_type==='pie'
+              ?{type:'pie',radius:['35%','65%'],center:['50%','55%'],data:xD.map(function(n,i){return {name:String(n),value:yD[i]};}),label:{fontSize:10}}
+              :{type:card.chart_type,data:yD,smooth:card.chart_type==='line'}]
+          };
+          chart.setOption(opt);
+        } catch(e) { el.innerHTML='<div class="chart-loading">加载失败</div>'; }
+      },
+      async addBoard() { var n=prompt('看板名称：','新看板'); if(!n)return; var b=await fetch('/api/v1/boards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(function(r){return r.json();}); state.boards.push(b); state.currentBoardId=b.id; await state.loadBoard(); },
+      async switchBoard() { await state.loadBoard(); },
+      async deleteBoard() { if(!confirm('删除此看板？'))return; await fetch('/api/v1/boards/'+state.currentBoardId,{method:'DELETE'}); state.boards=state.boards.filter(function(b){return b.id!==state.currentBoardId;}); state.currentBoardId=state.boards[0]?state.boards[0].id:''; await state.loadBoard(); },
+      async removeCard(cid) { await fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+cid,{method:'DELETE'}); state.board.cards=state.board.cards.filter(function(c){return c.id!==cid;}); },
+      async refreshAll() { var cards=state.board.cards||[]; for(var i=0;i<cards.length;i++){await state.renderChart(cards[i]);} },
+      async refreshCard(card) { await state.renderChart(card); },
+      startRename() { state.editingName=true; state.renameText=state.board.name; },
+      finishRename() { state.editingName=false; var n=state.renameText.trim(); if(n)state.board.name=n; },
+      onDragStart(e,card) { state.dragCard=card; e.dataTransfer.effectAllowed='move'; },
+      async onDrop(e,target) { if(!state.dragCard||state.dragCard.id===target.id)return; var cards=state.sortedCards; var fi=cards.findIndex(function(c){return c.id===state.dragCard.id;}); var ti=cards.findIndex(function(c){return c.id===target.id;}); cards.splice(fi,1); cards.splice(ti,0,state.dragCard); state.board.cards=cards.map(function(c,i){c.position=i;return c;}); state.dragCard=null; await fetch('/api/v1/boards/'+state.currentBoardId+'/reorder',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({card_ids:cards.map(function(c){return c.id;})})}); },
+    });
+    state.load();
+    return {
+      state, get board(){return state.board;}, get boards(){return state.boards;},
+      get currentBoardId(){return state.currentBoardId;}, set currentBoardId(v){state.currentBoardId=v;},
+      get editingName(){return state.editingName;}, set editingName(v){state.editingName=v;},
+      get renameText(){return state.renameText;}, set renameText(v){state.renameText=v;},
+      get sortedCards(){return state.sortedCards;},
+      addBoard:function(){return state.addBoard();}, deleteBoard:function(){return state.deleteBoard();},
+      switchBoard:function(){return state.switchBoard();}, removeCard:function(id){return state.removeCard(id);},
+      refreshAll:function(){return state.refreshAll();}, refreshCard:function(c){return state.refreshCard(c);},
+      startRename:function(){return state.startRename();}, finishRename:function(){return state.finishRename();},
+      onDragStart:function(e,c){return state.onDragStart(e,c);}, onDrop:function(e,c){return state.onDrop(e,c);},
+    };
+  }
+});
+app.mount('#app');
+</script>
+</body>
+</html>
