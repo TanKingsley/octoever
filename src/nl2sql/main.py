@@ -76,9 +76,50 @@ async def lifespan(app: FastAPI):
         import asyncio as _asyncio
         _asyncio.create_task(_warmup())
 
+    # 后台邮件定时推送
+    import asyncio as _asyncio3, time as _time
+    _stop_scheduler = False
+
+    async def _email_scheduler():
+        while not _stop_scheduler:
+            await _asyncio3.sleep(60)  # 每分钟检查一次
+            try:
+                from nl2sql.utils.email_scheduler import get_email_scheduler
+                sched = get_email_scheduler()
+                cfg = sched.get_config()
+                if not cfg.get("enabled") or not cfg.get("to"):
+                    continue
+                now = _time.localtime()
+                if now.tm_hour == cfg.get("hour", 9) and now.tm_min == cfg.get("minute", 0):
+                    period = cfg.get("period", "daily")
+                    should_send = False
+                    if period == "daily":
+                        should_send = True
+                    elif period == "weekly":
+                        should_send = now.tm_wday in cfg.get("weekdays", [0,1,2,3,4])
+                    elif period == "monthly":
+                        should_send = now.tm_mday == cfg.get("monthday", 1)
+                    if not should_send: continue
+                    import json as _json
+                    last_key = f"{now.tm_yday}_{now.tm_hour}"
+                    last_path = settings.project_root / "data" / "default" / ".last_email"
+                    try: last = _json.loads(last_path.read_text()) if last_path.exists() else {}
+                    except: last = {}
+                    if last.get("key") == last_key: continue
+                    last["key"] = last_key
+                    last_path.parent.mkdir(parents=True, exist_ok=True)
+                    last_path.write_text(_json.dumps(last))
+                    logger.info(f"📧 定时推送触发: {cfg.get('subject')}")
+                    sched.send_daily_report()
+            except Exception as e:
+                logger.warning(f"邮件调度异常: {e}")
+
+    _asyncio.create_task(_email_scheduler())
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
+    _stop_scheduler = True
     logger.info("🛑 NL2SQL 服务关闭中...")
     shutdown_resources()
 
@@ -88,7 +129,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="NL2SQL",
     description="Natural Language to SQL — 自然语言查询数据库",
-    version="0.9.0",
+    version="0.10.0",
     lifespan=lifespan,
 )
 
@@ -157,6 +198,11 @@ if static_dir.exists():
         """业务看板。"""
         return FileResponse(str(static_dir / "board.html"))
 
+    @app.get("/share/{sid}", include_in_schema=False)
+    async def share_page(sid: str):
+        """分享页面。"""
+        return FileResponse(str(static_dir / "share.html"))
+
 
 def _init_wizard():
     """交互式配置向导 ── 生成 .env 文件。"""
@@ -216,7 +262,7 @@ def main():
     """nl2sql 命令行入口"""
     import sys
     if "--version" in sys.argv or "-V" in sys.argv:
-        print("NL2SQL v0.9.0")
+        print("NL2SQL v0.10.0")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         _init_wizard()

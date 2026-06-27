@@ -89,10 +89,84 @@ var QueryStore = reactive({
   insightTemplateId: '',
 
   /* Options */
-  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false },
+  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false, masking: localStorage.getItem('nl2sql_mask')==='1' },
 
   /* Chat messages (for rendering) */
   messages: [],
+
+  /* Masking */
+  _originalRows: null,  // 原始数据，用于脱敏切换
+  _maskedCols: [],      // 当前脱敏列名列表
+
+  _setResult(data) {
+    this.currentResult = data;
+    this._originalRows = (data && data.rows) ? data.rows.map(r=>[...r]) : null;
+    if (this.opts.masking) this._refreshMasking();
+  },
+
+  toggleMasking() {
+    this.opts.masking = !this.opts.masking;
+    localStorage.setItem('nl2sql_mask', this.opts.masking ? '1' : '0');
+    this._refreshMasking();
+  },
+
+  initMaskDefault() {
+    if (localStorage.getItem('nl2sql_mask') === null) {
+      const role = localStorage.getItem('nl2sql_role') || '';
+      this.opts.masking = role !== 'admin';
+    }
+  },
+
+  async _refreshMasking() {
+    if (!this.currentResult || !this.currentResult.columns || !this._originalRows) return;
+    if (this.opts.masking) {
+      // 加载手动配置
+      let manualRules = {};
+      try { manualRules = await fetch('/api/v1/masking/config').then(r=>r.json()); } catch(e) {}
+      const flat = {};
+      Object.values(manualRules||{}).forEach(tbl => Object.entries(tbl||{}).forEach(([col,rule]) => flat[col]=rule));
+      // 手动规则强制脱敏，自动检测正则匹配
+      const rules = [
+        { name:'手机号', pattern:/^1[3-9]\d{9}$/, mask:v=>v.slice(0,3)+'****'+v.slice(-4) },
+        { name:'身份证', pattern:/^\d{17}[\dXx]$/, mask:v=>v.slice(0,6)+'********'+v.slice(-4) },
+        { name:'邮箱', pattern:/^[^@]+@[^@]+$/, mask:v=>v[0]+'****@'+v.split('@')[1] },
+        { name:'银行卡', pattern:/^\d{16,19}$/, mask:v=>v.slice(0,4)+'********'+v.slice(-4) },
+        { name:'姓名', pattern:/^[一-龥]{2,4}$/, mask:v=>v.length>2?v[0]+'*'.repeat(v.length-2)+v[v.length-1]:v[0]+'*' },
+      ];
+      const cols = this.currentResult.columns;
+      this.currentResult.rows = this._originalRows.map(r => r.map((v, ci) => {
+        if (v == null) return v;
+        const sv = String(v); const col = cols[ci];
+        // 手动规则 → 强制脱敏
+        if (flat[col]) { const rl = rules.find(r=>r.name===flat[col]); if (rl) return rl.mask(sv); }
+        // 自动检测 → 正则匹配
+        const colL = (col||'').toLowerCase().replace(/_/g,'');
+        const kwMap = { phone:0, mobile:0, '手机':0, tel:0, id_card:1, 身份证:1, email:2, 邮箱:2, mail:2, bank_card:3, 银行卡:3, name:4, 姓名:4 };
+        for (const [kw,ri] of Object.entries(kwMap)) { if (colL.includes(kw) && rules[ri].pattern.test(sv)) return rules[ri].mask(sv); }
+        for (const rl of rules) { if (rl.pattern.test(sv)) return rl.mask(sv); }
+        return v;
+      }));
+    } else {
+      this.currentResult.rows = [...this._originalRows.map(r=>[...r])];
+    }
+    const msg = this.messages.find(m => m.type==='result' && m.data === this.currentResult);
+    if (msg) msg.data.rows = this.currentResult.rows;
+    // 标记脱敏列
+    this._maskedCols = this.opts.masking ? this._detectMaskedCols(this.currentResult.columns, this._originalRows, this.currentResult.rows) : [];
+  },
+
+  _detectMaskedCols(columns, originalRows, maskedRows) {
+    if (!originalRows || !maskedRows || originalRows.length !== maskedRows.length) return [];
+    const masked = [];
+    for (let ci = 0; ci < columns.length; ci++) {
+      for (let ri = 0; ri < Math.min(originalRows.length, 5); ri++) {
+        if (originalRows[ri] && maskedRows[ri] && String(originalRows[ri][ci]||'') !== String(maskedRows[ri][ci]||'')) {
+          masked.push(columns[ci]); break;
+        }
+      }
+    }
+    return masked;
+  },
 
   /* Insight */
   insightExpanded: true,
@@ -379,7 +453,7 @@ var QueryStore = reactive({
       });
       const data = await resp.json();
       if (resp.ok && data.columns) {
-        this.currentResult = data;
+        this._setResult(data);
         (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
       } else {
         this.toast(data.execution_error || data.detail || '执行失败', 'error');
@@ -442,7 +516,8 @@ var QueryStore = reactive({
     try {
       const body = {
         question: fullQ, dialect: this.opts.dialect, execute: this.opts.execute,
-        include_explanation: this.opts.explain, top_k_schema: 8, top_k_fewshot: 5,
+        include_explanation: this.opts.explain, enable_masking: false,
+        top_k_schema: 8, top_k_fewshot: 5,
         conversation_id: replaceMode ? null : this.currentConvId,
         prompt_template_id: this.selectedTplId || undefined,
         insight_template_id: this.insightTemplateId || undefined,
@@ -467,7 +542,7 @@ var QueryStore = reactive({
         this._lastDurationMs = Date.now() - t0;
         this.messages.splice(msgIdx, 1);
         if (data.sql) {
-          this.currentResult = data; this.currentPage = 1;
+          this._setResult(data); this.currentPage = 1;
           (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
         } else {
           this.addMessage({ type:'error', text: data.detail || '查询失败' });
@@ -521,7 +596,7 @@ var QueryStore = reactive({
           this._updateConvTurn(finalData.sql);
         }
         this._lastDurationMs = finalData.total_elapsed_ms || 0;
-        this.currentResult = finalData;
+        this._setResult(finalData);
         this.currentPage = 1;
         // 闲聊回复（无 SQL，有 explanation）
         if (!finalData.sql && finalData.explanation) {
@@ -845,6 +920,47 @@ var QueryStore = reactive({
     this.doQuery();
   },
 
+  async shareResult(data) {
+    if (!data) data = this.currentResult;
+    if (!data || !data.sql) { this.toast('无数据可分享', 'error'); return; }
+    let chartImg = '';
+    try { const cs = document.querySelectorAll('canvas'); for (const c of cs) { if (c.width>100&&c.height>100&&c.style.width!=='0px') { chartImg=c.toDataURL('image/png'); break; } } } catch(e) {}
+    try {
+      const r = await fetch('/api/v1/shares', { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ question: data.question||'', sql: data.sql, insight: data.insight||'',
+          columns: data.columns||[], rows: this._originalRows||data.rows||[], chart_img: chartImg, expire_days: 7 }) });
+      if (!r.ok) { this.toast('分享失败: '+r.status, 'error'); return; }
+      const d = await r.json();
+      const url = location.origin + d.url;
+      try { await navigator.clipboard.writeText(url); this.toast('🔗 链接已复制，7天后过期', 'success', 4000); }
+      catch(e) { this.toast('链接: ' + url, 'success', 6000); }
+    } catch(e) { this.toast('分享失败: ' + e.message, 'error'); }
+  },
+
+  async exportReport(data) {
+    if (!data) data = this.currentResult;
+    if (!data || !data.sql) { this.toast('无数据可导出', 'error'); return; }
+    // 捕获当前图表截图（搜索所有 ECharts canvas）
+    let chartImg = '';
+    try {
+      const canvases = document.querySelectorAll('canvas');
+      for (const c of canvases) {
+        if (c.width > 100 && c.height > 100 && c.style.width !== '0px') {
+          chartImg = c.toDataURL('image/png'); break;
+        }
+      }
+    } catch(e) {}
+    try {
+      const r = await fetch('/api/v1/export-report', { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ question: data.question||'', sql: data.sql, insight: data.insight||'',
+          columns: data.columns||[], rows: this._originalRows||data.rows||[], chart_img: chartImg }) });
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href=url; a.download='report.html'; a.click();
+      URL.revokeObjectURL(url);
+    } catch(e) { this.toast('导出失败', 'error'); }
+  },
+
   async pinToBoard(data) {
     if (!data || !data.sql) {
       this.toast('没有可固定的图表数据', 'error'); return;
@@ -862,7 +978,7 @@ var QueryStore = reactive({
       const r = await fetch('/api/v1/boards/'+bid+'/cards', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ question: data.question || '', sql: data.sql,
-          chart_type: this.chartType || 'bar', x_col: this.xCol||0, y_col: this.yCol||1 })
+          chart_type: this.chartType || 'bar', x_col: this.xCol||0, y_col: this.yCol||1, width: 2 })
       });
       if (r.ok) this.toast('📌 已固定到看板', 'success');
       else this.toast('固定失败', 'error');
@@ -882,7 +998,7 @@ var QueryStore = reactive({
       const d = await r.json();
       this.messages.splice(msgIdx, 1);
       if (d.columns && d.rows) {
-        this.currentResult = d;
+        this._setResult(d);
         this.currentPage = 1;
         this.addMessage({ type:'result', data: Object.assign({}, d, { question: f.question, from_cache: false, insight: d.insight||'', followup_questions: d.followup_questions||[], analysis_type: d.analysis_type||'' }) });
       } else {

@@ -27,6 +27,8 @@ var AppStore = reactive({
   /* Auth */
   username: localStorage.getItem('nl2sql_user') || '',
   tenant_id: localStorage.getItem('nl2sql_tenant') || 'default',
+  role: localStorage.getItem('nl2sql_role') || 'viewer',
+  roleLevel: parseInt(localStorage.getItem('nl2sql_level')) || 0,
   get userInfo() { return this.username ? `${this.username} @ ${this.tenant_id}` : ''; },
   logout() { localStorage.clear(); window.location.href = '/login'; },
 
@@ -60,6 +62,13 @@ var AppStore = reactive({
   profileOpen: false,
   insightTplOpen: false,
   semanticOpen: false,
+  maskConfigOpen: false,
+  emailScheduleOpen: false,
+  shareListOpen: false,
+  userManageOpen: false,
+
+  can(permission) { const levels={query:20,favorite:20,export:20,share:20,board_view:20,board_create:40,board_delete:60,semantic:60,masking_config:60,system_config:100,user_manage:100}; return this.roleLevel >= (levels[permission]||100); },
+  async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); } catch(e) {} },
 
   toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; },
   toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; },

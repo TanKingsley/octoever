@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>业务看板 — NL2SQL</title>
-<link rel="stylesheet" href="/css/app.css?v=166">
+<link rel="stylesheet" href="/css/app.css?v=186">
 <style>
 :root { --card-radius:12px; }
 .board-page { max-width:1400px; margin:0 auto; padding:20px 24px; height:100vh; display:flex; flex-direction:column; }
@@ -56,14 +56,15 @@
       <select v-model="currentBoardId" @change="switchBoard()"><option v-for="b in boards" :value="b.id">{{ b.name }} ({{ b.cards.length }})</option></select>
       <button class="btn-sm btn-dash" @click="addBoard()">+ 看板</button>
       <span style="flex:1"></span>
-      <button class="btn-sm" style="border:1px solid var(--primary);background:var(--primary);color:#fff" @click="refreshAll()">🔄 刷新全部</button>
+      <select @change="setRefreshInterval(parseInt($event.target.value))" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="0">⏸ 关闭</option><option value="60">🕐 1分钟</option><option value="300">🕔 5分钟</option><option value="600">🕙 10分钟</option><option value="1800">🕧 30分钟</option></select>
+<button class="btn-sm" style="border:1px solid var(--primary);background:var(--primary);color:#fff" @click="refreshAll()">🔄 刷新</button>
     </div>
     <div class="board-grid">
       <template v-if="board.cards && board.cards.length">
         <div v-for="card in sortedCards" :key="card.id" class="board-card" draggable="true" @dragstart="onDragStart($event,card)" @dragover.prevent @drop="onDrop($event,card)">
           <div class="card-hd">
             <span class="q" :title="card.question">{{ card.question||'未命名' }}</span>
-            <span class="badge" :class="'badge-'+card.chart_type">{{ card.chart_type==='line'?'折线':card.chart_type==='pie'?'饼图':'柱状' }}</span>
+            <span class="badge" :class="'badge-'+(card.chart_type||'bar')">{{ card.chart_type==='line'?'折线':card.chart_type==='pie'?'饼图':card.chart_type==='area'?'面积':card.chart_type==='funnel'?'漏斗':card.chart_type==='scatter'?'散点':card.chart_type==='stackBar'?'堆叠':card.chart_type==='metric-gauge'?'仪表':'柱状' }}</span>
           </div>
           <div class="card-body" :id="'chart-'+card.id">
             <div class="chart-loading">⏳ 加载图表...</div>
@@ -84,15 +85,15 @@
     </div>
   </div>
 </div>
-<script src="/js/lib/vue/vue.global.prod.js?v=166"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=166"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=186"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=186"></script>
 <script>
 const { createApp, reactive, nextTick } = Vue;
 const app = createApp({
   setup() {
     var state = reactive({
       boards: [], currentBoardId: '', board: { cards: [] },
-      editingName: false, renameText: '', dragCard: null,
+      editingName: false, renameText: '', dragCard: null, refreshInterval: 0, _refreshTimer: null,
       get sortedCards() { return [...(state.board.cards||[])].sort((a,b)=>a.position-b.position); },
       async load() {
         try { state.boards = await fetch('/api/v1/boards').then(r=>r.json()); } catch(e) {}
@@ -128,12 +129,15 @@ const app = createApp({
           var yD = d.rows.map(function(r){return parseFloat(r[card.y_col||1])||0;});
           var opt = {
             tooltip:{trigger:'axis'}, grid:{left:50,right:20,top:12,bottom:40},
-            xAxis:card.chart_type==='pie'?null:{type:'category',data:xD,axisLabel:{rotate:20,fontSize:10}},
-            yAxis:card.chart_type==='pie'?null:{type:'value',axisLabel:{fontSize:10}},
-            series:[card.chart_type==='pie'
-              ?{type:'pie',radius:['35%','65%'],center:['50%','55%'],data:xD.map(function(n,i){return {name:String(n),value:yD[i]};}),label:{fontSize:10}}
-              :{type:card.chart_type,data:yD,smooth:card.chart_type==='line'}]
-          };
+            xAxis:card.chart_type==='pie'||card.chart_type==='funnel'?null:{type:'category',data:xD,axisLabel:{rotate:20,fontSize:10}},
+            yAxis:card.chart_type==='pie'||card.chart_type==='funnel'?null:{type:'value',axisLabel:{fontSize:10}} };
+          if(card.chart_type==='pie'){ opt.series=[{type:'pie',radius:['35%','65%'],center:['50%','55%'],data:xD.map(function(n,i){return {name:String(n),value:yD[i]};}),label:{fontSize:10}}]; }
+          else if(card.chart_type==='funnel'){ opt.series=[{type:'funnel',sort:'descending',data:xD.map(function(n,i){return {name:String(n),value:yD[i]};})}]; }
+          else if(card.chart_type==='scatter'){ opt.series=[{type:'scatter',data:yD.map(function(v,i){return [xD[i],v];})}]; opt.xAxis={type:'value'}; }
+          else if(card.chart_type==='area'){ opt.series=[{type:'line',areaStyle:{},data:yD,smooth:true}]; }
+          else if(card.chart_type==='stackBar'){ opt.series=[{type:'bar',data:yD,stack:'total'}]; }
+          else if(card.chart_type==='metric-gauge'){ opt.series=[{type:'gauge',detail:{formatter:'{value}',fontSize:28},data:[{value:yD[0]||0,name:xD[0]||'值'}]}]; }
+          else { opt.series=[{type:card.chart_type,data:yD,smooth:card.chart_type==='line'}]; }
           chart.setOption(opt);
         } catch(e) { el.innerHTML='<div class="chart-loading">加载失败</div>'; }
       },
@@ -141,6 +145,7 @@ const app = createApp({
       async switchBoard() { await state.loadBoard(); },
       async deleteBoard() { if(!confirm('删除此看板？'))return; await fetch('/api/v1/boards/'+state.currentBoardId,{method:'DELETE'}); state.boards=state.boards.filter(function(b){return b.id!==state.currentBoardId;}); state.currentBoardId=state.boards[0]?state.boards[0].id:''; await state.loadBoard(); },
       async removeCard(cid) { await fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+cid,{method:'DELETE'}); state.board.cards=state.board.cards.filter(function(c){return c.id!==cid;}); },
+      setRefreshInterval(val) { state.refreshInterval=val; if(state._refreshTimer){clearInterval(state._refreshTimer);state._refreshTimer=null;} if(val>0){state._refreshTimer=setInterval(function(){state.refreshAll();},val*1000);} },
       async refreshAll() { var cards=state.board.cards||[]; for(var i=0;i<cards.length;i++){await state.renderChart(cards[i]);} },
       async refreshCard(card) { await state.renderChart(card); },
       startRename() { state.editingName=true; state.renameText=state.board.name; },
@@ -158,6 +163,7 @@ const app = createApp({
       addBoard:function(){return state.addBoard();}, deleteBoard:function(){return state.deleteBoard();},
       switchBoard:function(){return state.switchBoard();}, removeCard:function(id){return state.removeCard(id);},
       refreshAll:function(){return state.refreshAll();}, refreshCard:function(c){return state.refreshCard(c);},
+      setRefreshInterval:function(v){return state.setRefreshInterval(v);},
       startRename:function(){return state.startRename();}, finishRename:function(){return state.finishRename();},
       onDragStart:function(e,c){return state.onDragStart(e,c);}, onDrop:function(e,c){return state.onDrop(e,c);},
     };

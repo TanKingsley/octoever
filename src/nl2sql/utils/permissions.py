@@ -1,0 +1,63 @@
+"""
+角色权限定义与校验。
+"""
+
+from __future__ import annotations
+
+from fastapi import HTTPException, Request
+
+ROLES = {
+    "admin":    {"level": 100, "name": "管理员"},
+    "analyst":  {"level": 60,  "name": "分析师"},
+    "editor":   {"level": 40,  "name": "编辑者"},
+    "viewer":   {"level": 20,  "name": "查看者"},
+}
+
+# 能力所需最低角色级别
+PERMISSIONS = {
+    "query":        20,  # viewer+
+    "favorite":     20,  # viewer+
+    "export":       20,  # viewer+
+    "share":        20,  # viewer+
+    "board_view":   20,  # viewer+
+    "board_create": 40,  # editor+
+    "board_delete": 60,  # analyst+
+    "semantic":     60,  # analyst+
+    "masking_config": 60, # analyst+
+    "system_config": 100, # admin only
+    "user_manage":   100, # admin only
+}
+
+
+def _get_auth_from_req(request: Request) -> tuple[str, str, str]:
+    """从请求中提取 (username, tenant_id, role)。"""
+    # 复用 admin 模块的 _get_auth
+    from ..admin.routes import _get_auth
+    return _get_auth(request)
+
+
+def get_role_level(role: str) -> int:
+    return ROLES.get(role, {}).get("level", 0) if ROLES.get(role) else 0
+
+
+def require_permission(request: Request, permission: str) -> str:
+    """检查当前用户是否有指定权限。返回 username。"""
+    try:
+        username, tenant_id, role = _get_auth_from_req(request)
+    except Exception:
+        raise HTTPException(status_code=401, detail="请先登录")
+
+    required = PERMISSIONS.get(permission, 100)
+    if get_role_level(role) < required:
+        raise HTTPException(status_code=403, detail=f"权限不足（需要 {ROLES.get('analyst',{}).get('name','')} 或以上）")
+
+    return username
+
+
+def get_user_info(request: Request) -> dict:
+    """获取当前用户信息（用于前端）。"""
+    try:
+        username, tenant_id, role = _get_auth_from_req(request)
+        return {"username": username, "tenant_id": tenant_id, "role": role, "level": get_role_level(role)}
+    except Exception:
+        return {"username": "", "tenant_id": "default", "role": "viewer", "level": 0}

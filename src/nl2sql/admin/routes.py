@@ -178,6 +178,17 @@ async def create_user(req: dict, request: Request):
     return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
 
+@router.put("/users/{username}")
+async def update_user(username: str, req: dict, request: Request):
+    _require_admin(request)
+    user = _user_store.get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if "role" in req:
+        user.role = req["role"]
+        _user_store._save()
+    return {"username": user.username, "role": user.role}
+
 @router.delete("/users/{username}")
 async def delete_user(username: str, request: Request):
     _require_admin(request)

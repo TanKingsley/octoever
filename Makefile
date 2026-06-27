@@ -59,7 +59,7 @@ print('OK')\
 
 shell:
 	@echo "🐍 Python shell (nl2sql 已导入)..."
-	PYTHONPATH=src $(PYTHON) -c "import nl2sql; print('NL2SQL v0.9.0 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
+	PYTHONPATH=src $(PYTHON) -c "import nl2sql; print('NL2SQL v0.10.0 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
 
 logs:
 	tail -f data/*.log 2>/dev/null || echo "无日志文件，服务日志在终端输出"

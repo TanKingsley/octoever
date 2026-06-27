@@ -1,0 +1,119 @@
+"""
+分享存储 —— JSON 文件持久化，生成唯一链接。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from ..config import settings
+
+
+@dataclass
+class Share:
+    """一条分享。"""
+    id: str
+    question: str
+    sql: str
+    insight: str = ""
+    columns: list = None
+    rows: list = None
+    chart_img: str = ""
+    created_at: str = ""
+    expires_at: str = ""
+
+    def __post_init__(self):
+        if self.columns is None: self.columns = []
+        if self.rows is None: self.rows = []
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["rows"] = d["rows"][:500]  # 最多展示500行
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Share":
+        return cls(**{k: d.get(k, "" if k not in ("columns", "rows") else []) for k in cls.__dataclass_fields__.keys()})
+
+
+class ShareStore:
+    """线程安全的分享存储。"""
+
+    def __init__(self, tenant_id: str = "default"):
+        base = settings.project_root / "data" / tenant_id
+        base.mkdir(parents=True, exist_ok=True)
+        self._path = base / "shares.json"
+        self._lock = threading.Lock()
+        self._items: dict[str, Share] = {}
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded: return
+        with self._lock:
+            if self._loaded: return
+            if self._path.exists():
+                try:
+                    raw = json.loads(self._path.read_text(encoding="utf-8"))
+                    self._items = {k: Share.from_dict(v) for k, v in raw.items()}
+                except Exception:
+                    self._items = {}
+            self._loaded = True
+
+    def _save(self) -> None:
+        data = {k: v.to_dict() for k, v in self._items.items()}
+        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def create(self, question: str, sql: str, insight: str = "",
+               columns: list | None = None, rows: list | None = None,
+               chart_img: str = "", expire_days: int = 0) -> Share:
+        self._ensure_loaded()
+        with self._lock:
+            sid = uuid.uuid4().hex[:8]
+            expires = ""
+            if expire_days > 0:
+                expires = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + expire_days * 86400))
+            s = Share(id=sid, question=question, sql=sql, insight=insight,
+                      columns=columns or [], rows=rows or [], chart_img=chart_img,
+                      created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), expires_at=expires)
+            self._items[sid] = s
+            # 最多100条
+            if len(self._items) > 100:
+                oldest = sorted(self._items.keys())[:len(self._items) - 100]
+                for k in oldest: del self._items[k]
+            self._save()
+            return s
+
+    def get(self, sid: str) -> Share | None:
+        self._ensure_loaded()
+        with self._lock:
+            s = self._items.get(sid)
+            if s and s.expires_at and s.expires_at < time.strftime("%Y-%m-%dT%H:%M:%S"):
+                return None  # 已过期
+            return s
+
+    def delete(self, sid: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            if sid in self._items:
+                del self._items[sid]
+                self._save()
+                return True
+            return False
+
+
+_store: ShareStore | None = None
+_lock = threading.Lock()
+
+
+def get_share_store() -> ShareStore:
+    global _store
+    if _store is None:
+        with _lock:
+            if _store is None:
+                _store = ShareStore()
+    return _store

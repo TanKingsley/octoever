@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light"><script>const t=localStorage.getItem('nl2sql-theme')||'light';document.documentElement.setAttribute('data-theme',t)</script>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分享 — NL2SQL</title>
+<style>
+:root { --bg:#f5f7fa; --surface:#fff; --border:#e2e8f0; --text:#1a202c; --text-muted:#718096; --text-dim:#a0aec0; --primary:#4f46e5; --primary-light:#eef2ff; --danger:#ef4444; --success:#10b981; }
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+.container { max-width:900px; margin:0 auto; padding:30px 20px; }
+.card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.04); }
+.card h1 { font-size:18px; margin-bottom:12px; }
+.meta { font-size:11px; color:var(--text-dim); margin-bottom:16px; }
+.insight { background:var(--primary-light); padding:14px 16px; border-radius:8px; font-size:13px; line-height:1.8; margin-bottom:16px; white-space:pre-wrap; }
+.insight strong { color:var(--primary); }
+.sql { background:#1e293b; color:#e2e8f0; padding:12px 16px; border-radius:8px; font:12px/1.5 'JetBrains Mono', monospace; overflow-x:auto; margin-bottom:16px; white-space:pre-wrap; }
+table { width:100%; border-collapse:collapse; font-size:11px; }
+th { background:var(--bg); padding:8px 10px; text-align:left; border-bottom:2px solid var(--border); font-weight:600; }
+td { padding:6px 10px; border-bottom:1px solid var(--border); }
+tr:hover td { background:var(--bg); }
+.footer { text-align:center; color:var(--text-dim); font-size:10px; margin-top:24px; padding:16px; }
+.error { text-align:center; padding:60px; color:var(--text-muted); }
+.spinner { width:24px; height:24px; border:2px solid var(--border); border-top-color:var(--primary); border-radius:50%; animation:spin .6s linear infinite; margin:60px auto; }
+@keyframes spin { to{transform:rotate(360deg)} }
+[data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --border:#334155; --text:#e2e8f0; --text-muted:#94a3b8; --text-dim:#64748b; --primary:#818cf8; --primary-light:#1e1b4b; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div v-if="loading" class="container"><div class="spinner"></div></div>
+  <div v-else-if="error" class="container"><div class="card error"><h2>🔗 分享不存在或已过期</h2><p style="margin-top:8px;font-size:13px">{{ error }}</p></div></div>
+  <div v-else class="container">
+    <div class="card">
+      <h1>📊 {{ data.question||'数据分享' }}</h1>
+      <div class="meta">生成时间: {{ data.created_at?.slice(0,16) }} | {{ data.rows?.length||0 }} 条记录</div>
+      <div v-if="data.insight" class="insight" v-html="renderedInsight"></div>
+      <div v-if="data.chart_img" style="text-align:center;margin-bottom:16px"><img :src="data.chart_img" style="max-width:100%;border:1px solid var(--border);border-radius:8px" alt="图表"></div>
+      <div class="sql">{{ data.sql }}</div>
+      <table v-if="data.columns&&data.columns.length">
+        <thead><tr><th v-for="c in data.columns">{{ c }}</th></tr></thead>
+        <tbody><tr v-for="(r,ri) in (data.rows||[]).slice(0,200)" :key="ri"><td v-for="v in r">{{ v??'' }}</td></tr></tbody>
+      </table>
+    </div>
+    <div class="footer">NL2SQL · 数据分享链接</div>
+  </div>
+</div>
+<script src="/js/lib/vue/vue.global.prod.js?v=183"></script>
+<script>
+const { createApp, reactive } = Vue;
+const app = createApp({
+  setup() {
+    const state = reactive({ loading:true, error:'', data:{}, renderedInsight:'' });
+    const sid = location.pathname.split('/share/')[1]||'';
+    (async () => {
+      try {
+        const r = await fetch('/api/v1/shares/'+sid);
+        if (!r.ok) { state.error='分享不存在或已过期'; state.loading=false; return; }
+        state.data = await r.json();
+        let t = (state.data.insight||'').replace(/&/g,'&amp;').replace(/</g,'<').replace(/>/g,'>');
+        t = t.replace(/\n/g,'<br>'); t = t.replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
+        t = t.replace(/^- (.+)/gm,'<li>$1</li>');
+        state.renderedInsight = t;
+      } catch(e) { state.error = '加载失败'; }
+      state.loading = false;
+    })();
+    return { state, get data() { return state.data; }, get loading() { return state.loading; },
+             get error() { return state.error; }, get renderedInsight() { return state.renderedInsight; } };
+  }
+});
+app.mount('#app');
+</script>
+</body>
+</html>
