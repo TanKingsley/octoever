@@ -92,14 +92,6 @@ async def auth_login(req: dict, request: Request):
     token = create_token(user.username, user.tenant_id, user.role)
     return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role}
 
-@router.get("/auth/me")
-async def auth_me(request: Request):
-    """获取当前用户信息。"""
-    tid = _get_tenant(request)
-    user = _get_user_store().get(request.scope.get("username", ""))
-    if not user:
-        raise HTTPException(status_code=404)
-    return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
 
 @router.put("/auth/password")
@@ -314,7 +306,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.9.0",
+        "version": "0.10.0",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -748,6 +740,14 @@ async def _run_query_pipeline(
                 rows_data.append(clean_row)
             row_count = exec_result.row_count
             truncated = exec_result.truncated
+            # 数据脱敏
+            if req.enable_masking and rows_data:
+                try:
+                    from ..utils.data_masking import get_masker
+                    rows_data = get_masker().apply(columns, rows_data)
+                    logger.info(f"[{request_id}] Step 7/8 — 数据脱敏已应用")
+                except Exception as e:
+                    logger.warning(f"[{request_id}] Step 7/8 — 脱敏失败: {e}")
             _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t7)*1000)})
             logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
         else:
@@ -1368,6 +1368,60 @@ async def insight_feedback_list():
     return [f.to_dict() for f in store._items]
 
 
+# ---- PDF / 报告导出 ----
+
+@router.post("/export-report")
+async def export_report(req: dict):
+    """生成 HTML 数据报告（浏览器打印为 PDF）。"""
+    from datetime import datetime as _dt
+    question = req.get("question", "")
+    sql = req.get("sql", "")
+    insight = req.get("insight", "")
+    columns = req.get("columns", [])
+    rows = req.get("rows", [])
+    chart_img = req.get("chart_img", "")
+    title = question or "数据报告"
+
+    # 构建 HTML 报告
+    row_html = ""
+    if columns and rows:
+        row_html = '<table><thead><tr>' + ''.join(f'<th>{c}</th>' for c in columns) + '</tr></thead><tbody>'
+        for row in rows[:200]:
+            row_html += '<tr>' + ''.join(f'<td>{v if v is not None else ""}</td>' for v in row) + '</tr>'
+        row_html += '</tbody></table>'
+
+    insight_html = f'<div class="insight">{insight}</div>' if insight else ''
+    chart_html = f'<div style="text-align:center;margin:16px 0"><img src="{chart_img}" style="max-width:100%;border:1px solid #e2e8f0;border-radius:8px" alt="图表"></div>' if chart_img else ''
+
+    html = f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>{title}</title>
+<style>
+body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:900px;margin:30px auto;padding:0 20px;color:#1a202c;line-height:1.6}}
+h1{{font-size:20px;border-bottom:2px solid #4f46e5;padding-bottom:8px}}
+.meta{{color:#718096;font-size:11px;margin-bottom:16px}}
+.insight{{background:#eef2ff;padding:12px 16px;border-radius:8px;margin:16px 0;font-size:13px;white-space:pre-wrap}}
+.insight strong{{color:#4f46e5}}
+.sql{{background:#1e293b;color:#e2e8f0;padding:10px 14px;border-radius:6px;font-family:monospace;font-size:11px;overflow-x:auto;margin:10px 0}}
+table{{width:100%;border-collapse:collapse;margin:16px 0;font-size:11px}}
+th{{background:#f5f7fa;padding:8px 10px;text-align:left;border-bottom:2px solid #e2e8f0}}
+td{{padding:6px 10px;border-bottom:1px solid #e2e8f0}}
+tr:hover td{{background:#f8fafc}}
+.footer{{text-align:center;color:#a0aec0;font-size:10px;margin-top:30px;border-top:1px solid #e2e8f0;padding-top:10px}}
+@media print{{body{{margin:0}}}}
+</style></head><body>
+<h1>{title}</h1>
+<div class="meta">生成时间: {_dt.now().strftime("%Y-%m-%d %H:%M")} | 共 {len(rows)} 条记录</div>
+{insight_html}
+{chart_html}
+<div class="sql">{sql}</div>
+{row_html}
+<div class="footer">NL2SQL 数据报告 · 由 AI 自动生成</div>
+</body></html>"""
+
+    return Response(content=html, media_type="text/html; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename=report_{_dt.now().strftime('%Y%m%d_%H%M')}.html"})
+
+
 # ---- 文本润色 ----
 
 @router.post("/polish-text")
@@ -1385,6 +1439,14 @@ async def polish_text(req: dict):
     ]
     response = await llm.ainvoke(messages)
     return {"original": text, "polished": (response.content or "").strip()}
+
+
+# ---- 用户信息 ----
+
+@router.get("/auth/me")
+async def get_me(request: Request):
+    from ..utils.permissions import get_user_info
+    return get_user_info(request)
 
 
 # ---- 语义层 ----
@@ -1595,6 +1657,84 @@ async def delete_favorite_by_question(req: dict):
     if store.delete_by_question(question):
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="收藏不存在")
+
+
+# ---- 分享 ----
+
+@router.post("/shares")
+async def create_share(req: dict):
+    from ..utils.share_store import get_share_store
+    s = get_share_store().create(
+        question=req.get("question", ""), sql=req.get("sql", ""),
+        insight=req.get("insight", ""), columns=req.get("columns", []),
+        rows=req.get("rows", []), chart_img=req.get("chart_img", ""),
+        expire_days=req.get("expire_days", 7))
+    return {"id": s.id, "url": f"/share/{s.id}"}
+
+@router.get("/shares/list")
+async def list_shares():
+    from ..utils.share_store import get_share_store
+    store = get_share_store()
+    store._ensure_loaded()
+    return [{"id": k, "question": v.question, "created_at": v.created_at, "expires_at": v.expires_at} for k, v in store._items.items()]
+
+@router.get("/shares/{sid}")
+async def get_share(sid: str):
+    from ..utils.share_store import get_share_store
+    s = get_share_store().get(sid)
+    if s: return s.to_dict()
+    raise HTTPException(status_code=404, detail="分享不存在或已过期")
+
+@router.delete("/shares/{sid}")
+async def delete_share_admin(sid: str):
+    from ..utils.share_store import get_share_store
+    if get_share_store().delete(sid): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="分享不存在")
+
+
+# ---- 邮件推送 ----
+
+@router.get("/email-schedule")
+async def get_email_schedule():
+    from ..utils.email_scheduler import get_email_scheduler
+    return get_email_scheduler().get_config()
+
+@router.put("/email-schedule")
+async def set_email_schedule(req: dict):
+    from ..utils.email_scheduler import get_email_scheduler
+    return get_email_scheduler().set_config(**req)
+
+@router.post("/email-schedule/test")
+async def test_email():
+    from ..utils.email_scheduler import get_email_scheduler
+    return {"result": get_email_scheduler().send_test()}
+
+
+# ---- 数据脱敏 ----
+
+@router.get("/masking/config")
+async def get_masking_config():
+    from ..utils.data_masking import get_masker
+    return get_masker().get_config()
+
+@router.post("/masking/config")
+async def set_masking_config(req: dict):
+    from ..utils.data_masking import get_masker
+    masker = get_masker()
+    table = req.get("table", "")
+    column = req.get("column", "")
+    rule = req.get("rule", "")
+    if not table or not column:
+        raise HTTPException(status_code=400, detail="table and column required")
+    masker.set_config(table, column, rule)
+    return {"status": "ok"}
+
+@router.post("/masking/detect")
+async def detect_masking(req: dict):
+    from ..utils.data_masking import get_masker
+    columns = req.get("columns", [])
+    rows = req.get("rows", [])
+    return {"detected": get_masker().auto_detect(columns, rows)}
 
 
 # ---- 业务看板 ----

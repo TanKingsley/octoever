@@ -22,6 +22,7 @@ class NLQueryRequest(BaseModel):
     conversation_id: str | None = Field(default=None, description="多轮对话 ID，为空则单次查询")
     prompt_template_id: str | None = Field(default=None, description="Prompt 模板 ID，为空则使用默认模板")
     insight_template_id: str | None = Field(default=None, description="洞察模板 ID，为空则使用默认模板")
+    enable_masking: bool = Field(default=False, description="是否启用数据脱敏")
 
 
 class TrainExampleRequest(BaseModel):

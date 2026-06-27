@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 工作台</title>
-<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=161">
-<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=161">
-<link rel="stylesheet" href="/css/app.css?v=161">
+<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=190">
+<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=190">
+<link rel="stylesheet" href="/css/app.css?v=190">
 </head>
 <body>
 
@@ -69,14 +69,18 @@
   <tpl-modal v-if="App.tplModalOpen" :open="App.tplModalOpen" @close="App.tplModalOpen=false"></tpl-modal>
   <insight-tpl-modal v-if="App.insightTplOpen" :open="App.insightTplOpen" @close="App.insightTplOpen=false"></insight-tpl-modal>
   <semantic-modal v-if="App.semanticOpen" :open="App.semanticOpen" @close="App.semanticOpen=false"></semantic-modal>
+  <mask-config-modal v-if="App.maskConfigOpen" :open="App.maskConfigOpen" @close="App.maskConfigOpen=false"></mask-config-modal>
+  <email-schedule-modal v-if="App.emailScheduleOpen" :open="App.emailScheduleOpen" @close="App.emailScheduleOpen=false"></email-schedule-modal>
+  <share-list-modal v-if="App.shareListOpen" :open="App.shareListOpen" @close="App.shareListOpen=false"></share-list-modal>
+  <user-manage-modal v-if="App.userManageOpen" :open="App.userManageOpen" @close="App.userManageOpen=false"></user-manage-modal>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=161"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=161"></script>
-<script src="/js/lib/codemirror/codemirror.min.js?v=161"></script>
-<script src="/js/lib/codemirror/mode/sql/sql.js?v=161"></script>
-<script src="/js/stores/app-store.js?v=161"></script>
-<script src="/js/stores/query-store.js?v=161"></script>
-<script src="/js/app.js?v=161"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=190"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=190"></script>
+<script src="/js/lib/codemirror/codemirror.min.js?v=190"></script>
+<script src="/js/lib/codemirror/mode/sql/sql.js?v=190"></script>
+<script src="/js/stores/app-store.js?v=190"></script>
+<script src="/js/stores/query-store.js?v=190"></script>
+<script src="/js/app.js?v=190"></script>
 </body>
 </html>
