@@ -21,6 +21,7 @@ class NLQueryRequest(BaseModel):
     top_k_fewshot: int = Field(default=5, ge=0, le=20, description="Few-shot 检索的 Top-K 示例数")
     conversation_id: str | None = Field(default=None, description="多轮对话 ID，为空则单次查询")
     prompt_template_id: str | None = Field(default=None, description="Prompt 模板 ID，为空则使用默认模板")
+    insight_template_id: str | None = Field(default=None, description="洞察模板 ID，为空则使用默认模板")
 
 
 class TrainExampleRequest(BaseModel):
@@ -49,6 +50,7 @@ class ExportRequest(BaseModel):
 # ---- Response ----
 
 class SQLResult(BaseModel):
+    question: str = ""
     sql: str
     explanation: str = ""
     executed: bool = False

@@ -1,0 +1,220 @@
+"""
+洞察 Prompt 模板存储 —— JSON 文件持久化，支持 CRUD。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from ..config import settings
+from .prompts import INTERPRET_SYSTEM_PROMPT, FOLLOWUP_SYSTEM_PROMPT
+
+
+# 默认模板 ID
+BUILTIN_DEFAULT = "builtin_default"
+
+# 内置默认模板
+BUILTIN_TEMPLATES = {
+    BUILTIN_DEFAULT: {
+        "id": BUILTIN_DEFAULT,
+        "name": "默认通用",
+        "description": "适用于所有场景的通用业务洞察风格",
+        "insight_system_prompt": INTERPRET_SYSTEM_PROMPT,
+        "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
+        "is_default": True,
+    },
+    "builtin_finance": {
+        "id": "builtin_finance",
+        "name": "财务分析",
+        "description": "侧重数字精度、同比环比、成本收益，适合财务/经营分析",
+        "insight_system_prompt": (
+            "你是一位资深财务分析师。将 SQL 查询结果转化为精确的财务洞察，用中文输出。\n\n"
+            "## 准则\n"
+            "1. **结论先行**：用一句话总结核心财务指标。\n"
+            "2. **关键指标**：列出收入、成本、利润、增长率等核心数字，标注同比/环比变化。\n"
+            "3. **异常检测**：识别异常波动、超预算项，给出预警。\n"
+            "4. **精确到分**：金额保留 2 位小数，百分比保留 1 位。\n"
+            "5. **格式**：使用 markdown，`**粗体**` 标注关键数字，`- ` 列出要点。\n"
+        ),
+        "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
+        "is_default": False,
+    },
+    "builtin_ops": {
+        "id": "builtin_ops",
+        "name": "运营分析",
+        "description": "侧重用户行为、转化漏斗、增长趋势，适合产品/运营分析",
+        "insight_system_prompt": (
+            "你是一位资深运营数据分析师。将 SQL 查询结果转化为可执行的运营洞察，用中文输出。\n\n"
+            "## 准则\n"
+            "1. **结论先行**：用一句话点出核心运营指标表现。\n"
+            "2. **用户视角**：从用户行为、留存、转化角度解读数据。\n"
+            "3. **趋势判断**：标注上升/下降趋势，给出可能原因。\n"
+            "4. **行动建议**：每条发现附带 1 句可执行建议。\n"
+            "5. **格式**：使用 markdown，`**粗体**` 标注关键数字，`- ` 列出要点。\n"
+        ),
+        "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
+        "is_default": False,
+    },
+    "builtin_brief": {
+        "id": "builtin_brief",
+        "name": "简洁摘要",
+        "description": "极简风格，只输出结论 + 3 条以内关键数字",
+        "insight_system_prompt": (
+            "你是一位数据分析助手。用最简洁的语言总结 SQL 查询结果，用中文输出。\n\n"
+            "## 准则\n"
+            "1. 一句话结论。\n"
+            "2. 不超过 3 条关键数字。\n"
+            "3. 不输出多余文字，不输出标题。\n"
+        ),
+        "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
+        "is_default": False,
+    },
+}
+
+
+@dataclass
+class InsightTemplate:
+    """洞察 Prompt 模板。"""
+    id: str
+    name: str
+    description: str = ""
+    insight_system_prompt: str = ""
+    followup_system_prompt: str = ""
+    is_default: bool = False
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "InsightTemplate":
+        return cls(**{k: d.get(k, "" if k != "is_default" else False)
+                      for k in cls.__dataclass_fields__.keys()})
+
+
+class InsightTemplateStore:
+    """线程安全的洞察模板存储（JSON 文件持久化）。"""
+
+    def __init__(self, tenant_id: str = "default"):
+        base = settings.project_root / "data" / tenant_id
+        base.mkdir(parents=True, exist_ok=True)
+        self._path = base / "insight_templates.json"
+        self._lock = threading.Lock()
+        self._templates: dict[str, InsightTemplate] = {}
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        with self._lock:
+            if self._loaded:
+                return
+            if self._path.exists():
+                try:
+                    data = json.loads(self._path.read_text(encoding="utf-8"))
+                    for item in data:
+                        tpl = InsightTemplate.from_dict(item)
+                        self._templates[tpl.id] = tpl
+                except (json.JSONDecodeError, KeyError):
+                    self._templates = {}
+            # 合并内置模板（不覆盖用户自定义同名 ID）
+            for tid, tdata in BUILTIN_TEMPLATES.items():
+                if tid not in self._templates:
+                    self._templates[tid] = InsightTemplate.from_dict(tdata)
+            self._loaded = True
+
+    def _save(self) -> None:
+        items = [t.to_dict() for t in self._templates.values()
+                 if not t.id.startswith("builtin_") or t.id == BUILTIN_DEFAULT]
+        self._path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def list_all(self) -> list[InsightTemplate]:
+        self._ensure_loaded()
+        with self._lock:
+            return sorted(self._templates.values(), key=lambda t: (not t.is_default, t.name))
+
+    def get(self, template_id: str) -> InsightTemplate | None:
+        self._ensure_loaded()
+        with self._lock:
+            return self._templates.get(template_id)
+
+    def get_default(self) -> InsightTemplate:
+        self._ensure_loaded()
+        with self._lock:
+            for t in self._templates.values():
+                if t.is_default:
+                    return t
+            return self._templates.get(BUILTIN_DEFAULT, InsightTemplate.from_dict(
+                BUILTIN_TEMPLATES[BUILTIN_DEFAULT]))
+
+    def create(self, name: str, description: str = "",
+               insight_system_prompt: str = "",
+               followup_system_prompt: str = "") -> InsightTemplate:
+        self._ensure_loaded()
+        with self._lock:
+            import time as _time
+            tpl = InsightTemplate(
+                id=uuid.uuid4().hex[:12],
+                name=name,
+                description=description,
+                insight_system_prompt=insight_system_prompt,
+                followup_system_prompt=followup_system_prompt or FOLLOWUP_SYSTEM_PROMPT,
+                created_at=_time.strftime("%Y-%m-%dT%H:%M:%S"),
+                updated_at=_time.strftime("%Y-%m-%dT%H:%M:%S"),
+            )
+            self._templates[tpl.id] = tpl
+            self._save()
+            return tpl
+
+    def update(self, template_id: str, **kwargs) -> InsightTemplate | None:
+        self._ensure_loaded()
+        with self._lock:
+            tpl = self._templates.get(template_id)
+            if tpl is None or template_id.startswith("builtin_"):
+                return None
+            import time as _time
+            for k, v in kwargs.items():
+                if hasattr(tpl, k) and v is not None:
+                    setattr(tpl, k, v)
+            tpl.updated_at = _time.strftime("%Y-%m-%dT%H:%M:%S")
+            self._save()
+            return tpl
+
+    def delete(self, template_id: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            if template_id not in self._templates or template_id.startswith("builtin_"):
+                return False
+            del self._templates[template_id]
+            self._save()
+            return True
+
+    def set_default(self, template_id: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            if template_id not in self._templates:
+                return False
+            for t in self._templates.values():
+                t.is_default = False
+            self._templates[template_id].is_default = True
+            self._save()
+            return True
+
+
+# 全局单例（线程安全）
+_store: InsightTemplateStore | None = None
+_lock = threading.Lock()
+
+
+def get_insight_template_store() -> InsightTemplateStore:
+    global _store
+    if _store is None:
+        with _lock:
+            if _store is None:
+                _store = InsightTemplateStore()
+    return _store

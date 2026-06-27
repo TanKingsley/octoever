@@ -11,8 +11,6 @@ from dataclasses import dataclass, field
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from ..config import settings
-from ..llm.langchain_agent import _build_llm
 from .prompts import FOLLOWUP_SYSTEM_PROMPT, FOLLOWUP_USER_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -28,7 +26,8 @@ class FollowupGenerator:
     """使用轻量模型生成推荐追问。"""
 
     def __init__(self):
-        self._llm = _build_llm(model=settings.light_model, temperature=0.5)
+        from . import _get_light_llm_creative
+        self._llm = _get_light_llm_creative()
 
     async def generate(
         self,
@@ -38,6 +37,7 @@ class FollowupGenerator:
         rows: list[list],
         row_count: int,
         insight_text: str = "",
+        template_id: str | None = None,
     ) -> FollowupResult:
         """根据查询结果生成推荐追问。
 
@@ -48,6 +48,7 @@ class FollowupGenerator:
             rows: 数据行
             row_count: 总行数
             insight_text: 已生成的洞察文本
+            template_id: 洞察模板 ID，为空则使用默认模板
 
         Returns:
             FollowupResult 包含 3-5 个推荐追问
@@ -59,11 +60,19 @@ class FollowupGenerator:
                 "最近一周的数据趋势如何？",
             ])
 
+        # 加载自定义模板（如果有）
+        followup_prompt = FOLLOWUP_SYSTEM_PROMPT
+        if template_id:
+            from .template_store import get_insight_template_store
+            tpl = get_insight_template_store().get(template_id)
+            if tpl and tpl.followup_system_prompt:
+                followup_prompt = tpl.followup_system_prompt
+
         insight_preview = (insight_text or "")[:800]
 
         try:
             messages = [
-                SystemMessage(content=FOLLOWUP_SYSTEM_PROMPT),
+                SystemMessage(content=followup_prompt),
                 HumanMessage(content=FOLLOWUP_USER_PROMPT.format(
                     question=question,
                     sql=sql,

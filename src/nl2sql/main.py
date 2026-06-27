@@ -55,16 +55,24 @@ async def lifespan(app: FastAPI):
     if not validation.ok:
         logger.warning("⚠️  配置校验未通过，部分功能可能不可用。请检查上述错误。")
 
-    # 后台预热嵌入模型（不阻塞启动）
+    # 后台预热嵌入模型（不阻塞启动，最多重试 3 次）
     if settings.embedding_provider == "local":
         async def _warmup():
-            try:
-                from nl2sql.embedding import create_embedding_provider
-                p = create_embedding_provider()
-                await p.embed_single("warmup")
-                logger.info("✅ 嵌入模型预热完成")
-            except Exception as e:
-                logger.warning(f"⚠️  模型预热失败: {e}")
+            import asyncio as _asyncio2
+            from nl2sql.embedding import create_embedding_provider
+            for attempt in range(1, 4):
+                try:
+                    p = create_embedding_provider()
+                    await p.embed_single("warmup")
+                    logger.info(f"✅ 嵌入模型预热完成 (attempt {attempt})")
+                    return
+                except Exception as e:
+                    if attempt < 3:
+                        wait = 2 ** attempt
+                        logger.warning(f"⚠️  模型预热失败 (attempt {attempt}/3): {e}，{wait}s 后重试...")
+                        await _asyncio2.sleep(wait)
+                    else:
+                        logger.warning(f"⚠️  模型预热最终失败 (attempt {attempt}/3): {e}")
         import asyncio as _asyncio
         _asyncio.create_task(_warmup())
 
@@ -80,7 +88,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="NL2SQL",
     description="Natural Language to SQL — 自然语言查询数据库",
-    version="0.6.0",
+    version="0.7.0",
     lifespan=lifespan,
 )
 
@@ -203,7 +211,7 @@ def main():
     """nl2sql 命令行入口"""
     import sys
     if "--version" in sys.argv or "-V" in sys.argv:
-        print("NL2SQL v0.6.0")
+        print("NL2SQL v0.7.0")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         _init_wizard()

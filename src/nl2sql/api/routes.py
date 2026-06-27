@@ -4,6 +4,7 @@ FastAPI 路由定义 —— 对外暴露 REST API。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -313,7 +314,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.6.0",
+        "version": "0.7.0",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -527,23 +528,36 @@ async def _run_query_pipeline(
     t0 = time.perf_counter()
     t1 = time.perf_counter()
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索开始 (top_k={req.top_k_schema})")
-    schema_retriever = await _ensure_schema_indexed()
-    schema_prompt = await schema_retriever.retrieve_prompt(req.question, top_k=req.top_k_schema)
+    schema_prompt = ""
+    try:
+        schema_retriever = await _ensure_schema_indexed()
+        schema_prompt = await schema_retriever.retrieve_prompt(req.question, top_k=req.top_k_schema)
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
     if not schema_prompt:
         schema_prompt = _get_connector().get_schema_prompt()
-    _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
-    logger.info(f"[{request_id}] Step 1/8 — Schema 检索完成 ({time.perf_counter()-t1:.2f}s)")
+        _emit({"stage": "schema", "status": "degraded", "reason": "fallback_ddl"})
+    else:
+        _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
+    logger.info(f"[{request_id}] Step 1/8 — Schema 检索完成 ({time.perf_counter()-t1:.2f}s, {len(schema_prompt)} chars)")
 
     # ============================================================
     #  Step 2 — Few-shot 检索（复用 Schema 的 provider）
     # ============================================================
     t2 = time.perf_counter()
     logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索开始 (top_k={req.top_k_fewshot})")
-    fewshot_retriever = _get_fewshot_retriever()
-    fewshot_retriever._provider = schema_retriever.provider
-    fewshot_prompt = await fewshot_retriever.retrieve_prompt(req.question, top_k=req.top_k_fewshot)
-    _emit({"stage": "fewshot", "status": "done", "elapsed_ms": round((time.perf_counter()-t2)*1000)})
-    logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索完成 ({time.perf_counter()-t2:.2f}s)")
+    fewshot_prompt = ""
+    try:
+        fewshot_retriever = _get_fewshot_retriever()
+        fewshot_retriever._provider = schema_retriever.provider if 'schema_retriever' in dir() else None
+        fewshot_prompt = await fewshot_retriever.retrieve_prompt(req.question, top_k=req.top_k_fewshot)
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 2/8 — Few-shot 检索失败，降级为空: {e}")
+    if fewshot_prompt:
+        _emit({"stage": "fewshot", "status": "done", "elapsed_ms": round((time.perf_counter()-t2)*1000)})
+    else:
+        _emit({"stage": "fewshot", "status": "degraded", "reason": "fallback_empty"})
+    logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索完成 ({time.perf_counter()-t2:.2f}s, {len(fewshot_prompt)} chars)")
 
     # ============================================================
     #  Step 3 — 语义缓存
@@ -554,29 +568,33 @@ async def _run_query_pipeline(
     if cache is not None:
         t_cache = time.perf_counter()
         logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
-        cache_result = await cache.lookup(req.question)
-        if cache_result.source in ("cache_direct", "cache_substituted"):
-            from_cache = True
-            gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
-            _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
-            logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
-        elif cache_result.source == "cache_llm_fill_needed":
-            fill_sql = await _llm_fill_variables(
-                engine=_get_engine(), sql_template=cache_result.cached_sql_template or "",
-                cached_question=cache_result.cached_original_q or "",
-                new_question=req.question, new_var_map=cache_result.var_map or {},
-            )
-            if fill_sql:
+        try:
+            cache_result = await cache.lookup(req.question)
+            if cache_result.source in ("cache_direct", "cache_substituted"):
                 from_cache = True
-                gen_result = GenerationResult(sql=fill_sql, tokens_used=0, model="cache+llm_fill")
-                _emit({"stage": "cache", "status": "fill", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
-                logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充成功 ({time.perf_counter()-t_cache:.2f}s)")
+                gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
+                _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
+            elif cache_result.source == "cache_llm_fill_needed":
+                fill_sql = await _llm_fill_variables(
+                    engine=_get_engine(), sql_template=cache_result.cached_sql_template or "",
+                    cached_question=cache_result.cached_original_q or "",
+                    new_question=req.question, new_var_map=cache_result.var_map or {},
+                )
+                if fill_sql:
+                    from_cache = True
+                    gen_result = GenerationResult(sql=fill_sql, tokens_used=0, model="cache+llm_fill")
+                    _emit({"stage": "cache", "status": "fill", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                    logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充成功 ({time.perf_counter()-t_cache:.2f}s)")
+                else:
+                    _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                    logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充失败")
             else:
-                _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
-                logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充失败")
-        else:
-            _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
-            logger.info(f"[{request_id}] Step 3/8 — 缓存未命中 ({time.perf_counter()-t_cache:.2f}s)")
+                _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                logger.info(f"[{request_id}] Step 3/8 — 缓存未命中 ({time.perf_counter()-t_cache:.2f}s)")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 3/8 — 缓存查询失败，跳过: {e}")
+            _emit({"stage": "cache", "status": "degraded", "reason": "error"})
     else:
         logger.info(f"[{request_id}] Step 3/8 — 缓存未启用，跳过")
 
@@ -657,13 +675,19 @@ async def _run_query_pipeline(
             validation = validator.validate_syntax(gen_result.sql)
 
     validation_errors = validation.errors if not validation.is_valid else []
+    if validation_errors:
+        from ..utils.error_i18n import translate_validation_errors
+        validation_errors = translate_validation_errors(validation_errors)
     _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
     # Cache write
     if not from_cache and gen_result.sql and not validation_errors and cache is not None:
-        await cache.store(req.question, gen_result.sql)
-        logger.info(f"[{request_id}] Step 6/8 — 有效 SQL 已写入缓存")
+        try:
+            await cache.store(req.question, gen_result.sql)
+            logger.info(f"[{request_id}] Step 6/8 — 有效 SQL 已写入缓存")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 6/8 — 缓存写入失败（非致命）: {e}")
 
     # 6.5. SQL 解释（可选）
     t65 = time.perf_counter()
@@ -708,7 +732,8 @@ async def _run_query_pipeline(
             _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t7)*1000)})
             logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
         else:
-            exec_err = exec_result.error
+            from ..utils.error_i18n import translate
+            exec_err = translate(exec_result.error, context="db")
             _emit({"stage": "execution", "status": "error", "error": exec_err})
             logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
     elif not req.execute:
@@ -724,36 +749,42 @@ async def _run_query_pipeline(
     analysis_type = ""
     if req.include_insight and executed and rows_data and gen_result.sql:
         t_insight = time.perf_counter()
-        logger.info(f"[{request_id}] Step 7/8 — 结果解读开始 (model={settings.light_model})")
+        logger.info(f"[{request_id}] Step 7/8 — 结果解读 + 推荐追问开始 (model={settings.light_model}, parallel)")
         try:
             from ..interpreter.insight_analyzer import InsightAnalyzer
             from ..interpreter.followup_generator import FollowupGenerator
 
             analyzer = InsightAnalyzer()
-            insight_result = await analyzer.analyze(
+            generator = FollowupGenerator()
+
+            # 并行执行解读和追问（互不依赖）
+            insight_task = analyzer.analyze(
                 question=req.question,
                 sql=gen_result.sql,
                 columns=columns,
                 rows=rows_data,
                 row_count=row_count,
                 schema_prompt=schema_prompt,
+                template_id=req.insight_template_id,
             )
-            insight = insight_result.insight_text
-            analysis_type = insight_result.analysis_type
-            t_insight_done = time.perf_counter()
-            logger.info(f"[{request_id}] Step 7/8 — 解读完成 (type={analysis_type}, {t_insight_done-t_insight:.2f}s)")
-
-            generator = FollowupGenerator()
-            followup_result = await generator.generate(
+            followup_task = generator.generate(
                 question=req.question,
                 sql=gen_result.sql,
                 columns=columns,
                 rows=rows_data,
                 row_count=row_count,
-                insight_text=insight,
+                insight_text="",  # 不依赖洞察，并行执行
+                template_id=req.insight_template_id,
             )
+
+            insight_result, followup_result = await asyncio.gather(
+                insight_task, followup_task
+            )
+
+            insight = insight_result.insight_text
+            analysis_type = insight_result.analysis_type
             followup_questions = followup_result.questions
-            logger.info(f"[{request_id}] Step 7/8 — 推荐追问完成 ({len(followup_questions)} questions, {time.perf_counter()-t_insight_done:.2f}s)")
+            logger.info(f"[{request_id}] Step 7/8 — 解读+追问并行完成 (insight={analysis_type}, followup={len(followup_questions)} questions, {time.perf_counter()-t_insight:.2f}s)")
 
             _emit({
                 "stage": "insight",
@@ -764,7 +795,20 @@ async def _run_query_pipeline(
             })
         except Exception as e:
             logger.warning(f"[{request_id}] Step 7/8 — 解读失败: {e}")
-            _emit({"stage": "insight", "status": "error", "error": str(e)})
+            # 降级：生成基本数据摘要，确保前端洞察 tab 有内容
+            col_names = "、".join(str(c) for c in columns[:5]) if columns else ""
+            if len(columns) > 5:
+                col_names += f" 等 {len(columns)} 列"
+            insight = (
+                f"> ⚠️ AI 解读暂时不可用，以下为数据摘要\n\n"
+                f"**基本信息**：\n"
+                f"- 查询返回 **{row_count}** 条记录\n"
+                f"- 包含字段：{col_names}\n\n"
+                f"可在 📊 表格 标签页查看详细数据并进行排序筛选。"
+            )
+            analysis_type = "summary"
+            followup_questions = []
+            _emit({"stage": "insight", "status": "degraded", "error": str(e)[:100]})
     elif not req.include_insight:
         logger.info(f"[{request_id}] Step 7/8 — 解读跳过 (include_insight=false)")
     elif not rows_data:
@@ -806,6 +850,7 @@ async def _run_query_pipeline(
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
     return dict(
+        question=req.question,
         sql=gen_result.sql, explanation=explanation, executed=executed,
         columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
         execution_error=exec_err, validation_errors=validation_errors,
@@ -862,22 +907,36 @@ async def natural_language_query_stream(req: NLQueryRequest):
         logger.info(f"[{request_id}] SSE 流式查询: {req.question[:100]}...")
         t0 = time.perf_counter()
 
-        # SSE 事件收集队列
-        events: list[dict] = []
+        # 真流式：asyncio.Queue 实时推送，不再收集后回放
+        queue: "asyncio.Queue[dict]" = asyncio.Queue()
 
-        def _collect_event(data: dict) -> None:
-            events.append(data)
+        def _emit_real_time(data: dict) -> None:
+            queue.put_nowait(data)
+
+        # 后台运行 pipeline，主协程实时读取 queue 推送
+        pipeline_task = asyncio.create_task(
+            _run_query_pipeline(req, request_id, on_event=_emit_real_time)
+        )
 
         try:
-            data = await _run_query_pipeline(req, request_id, on_event=_collect_event)
-            total_ms = round((time.perf_counter()-t0)*1000)
+            # 实时读取 queue 事件并推送
+            while not pipeline_task.done():
+                try:
+                    ev = await asyncio.wait_for(queue.get(), timeout=0.1)
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    continue
 
-            # 回放所有阶段事件
-            for ev in events:
+            # 清空 queue 中的剩余事件
+            while not queue.empty():
+                ev = queue.get_nowait()
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
-            # 发送 done 事件
-            yield f"data: {json.dumps({'stage': 'done', 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:500], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
+            # 获取 pipeline 结果
+            data = await pipeline_task
+            total_ms = round((time.perf_counter()-t0)*1000)
+
+            yield f"data: {json.dumps({'stage': 'done', 'question': data['question'], 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:500], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
 
         except Exception as e:
             logger.exception(f"[{request_id}] SSE 查询失败")
@@ -1224,6 +1283,174 @@ async def set_default_prompt(tpl_id: str):
     if store.set_default(tpl_id):
         return {"status": "ok", "id": tpl_id, "is_default": True}
     raise HTTPException(status_code=404, detail="Prompt template not found")
+
+
+# ---- 洞察 Prompt 模板 ----
+
+@router.get("/insight-templates")
+async def list_insight_templates():
+    """列出所有洞察模板。"""
+    from ..interpreter.template_store import get_insight_template_store
+    store = get_insight_template_store()
+    return [t.to_dict() for t in store.list_all()]
+
+@router.post("/insight-templates")
+async def create_insight_template(req: dict):
+    """创建洞察模板。"""
+    from ..interpreter.template_store import get_insight_template_store
+    store = get_insight_template_store()
+    tpl = store.create(
+        name=req.get("name", ""),
+        description=req.get("description", ""),
+        insight_system_prompt=req.get("insight_system_prompt", ""),
+        followup_system_prompt=req.get("followup_system_prompt", ""),
+    )
+    return tpl.to_dict()
+
+@router.put("/insight-templates/{tpl_id}")
+async def update_insight_template(tpl_id: str, req: dict):
+    """更新洞察模板。"""
+    from ..interpreter.template_store import get_insight_template_store
+    store = get_insight_template_store()
+    tpl = store.update(tpl_id, **req)
+    if tpl:
+        return tpl.to_dict()
+    raise HTTPException(status_code=404, detail="模板不存在或不可编辑")
+
+@router.delete("/insight-templates/{tpl_id}")
+async def delete_insight_template(tpl_id: str):
+    """删除洞察模板。"""
+    from ..interpreter.template_store import get_insight_template_store
+    store = get_insight_template_store()
+    if store.delete(tpl_id):
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="模板不存在或不可删除")
+
+@router.post("/insight-templates/{tpl_id}/default")
+async def set_default_insight_template(tpl_id: str):
+    """设为默认洞察模板。"""
+    from ..interpreter.template_store import get_insight_template_store
+    store = get_insight_template_store()
+    if store.set_default(tpl_id):
+        return {"status": "ok", "id": tpl_id, "is_default": True}
+    raise HTTPException(status_code=404, detail="模板不存在")
+
+
+# ---- 洞察反馈 ----
+
+@router.post("/insight-feedback")
+async def submit_insight_feedback(req: dict):
+    """提交洞察质量反馈（👍/👎）。"""
+    from ..utils.insight_feedback import get_insight_feedback_store
+    store = get_insight_feedback_store()
+    fb = store.add(
+        question=req.get("question", ""),
+        sql=req.get("sql", ""),
+        insight_text=req.get("insight", ""),
+        rating=req.get("rating", "up"),
+        comment=req.get("comment", ""),
+    )
+    return {"status": "ok", "id": fb.id}
+
+@router.get("/insight-feedback/stats")
+async def insight_feedback_stats():
+    """获取洞察反馈统计。"""
+    from ..utils.insight_feedback import get_insight_feedback_store
+    return get_insight_feedback_store().stats()
+
+@router.get("/insight-feedback/list")
+async def insight_feedback_list():
+    """列出所有洞察反馈（用于复盘优化）。"""
+    from ..utils.insight_feedback import get_insight_feedback_store
+    store = get_insight_feedback_store()
+    store._ensure_loaded()
+    return [f.to_dict() for f in store._items]
+
+
+# ---- 收藏夹 ----
+
+@router.post("/favorites/groups")
+async def create_favorite_group(req: dict):
+    """创建分组（持久化）。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    name = req.get("name", "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="分组名不能为空")
+    if store.add_group(name):
+        return {"status": "ok", "name": name}
+    raise HTTPException(status_code=409, detail="分组已存在")
+
+@router.put("/favorites/groups/{name}")
+async def rename_favorite_group(name: str, req: dict):
+    """重命名分组。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    new_name = req.get("name", "").strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="新名称不能为空")
+    if store.rename_group(name, new_name):
+        return {"status": "ok", "name": new_name}
+    raise HTTPException(status_code=404, detail="分组不存在或不可重命名")
+
+@router.delete("/favorites/groups/{name}")
+async def delete_favorite_group(name: str):
+    """删除分组（收藏移回默认）。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    if store.delete_group(name):
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="分组不存在或不可删除")
+
+@router.get("/favorites")
+async def list_favorites(group: str = ""):
+    """列出收藏夹（支持按分组过滤）。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    return {"items": [f.to_dict() for f in store.list_all(group=group if group != "__all__" else "")],
+            "groups": store.list_groups()}
+
+@router.post("/favorites")
+async def create_favorite(req: dict):
+    """添加收藏。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    fav = store.add(
+        name=req.get("name", req.get("question", "")[:50]),
+        question=req.get("question", ""),
+        sql=req.get("sql", ""),
+        group=req.get("group", "默认"),
+    )
+    return fav.to_dict()
+
+@router.put("/favorites/{fav_id}")
+async def update_favorite(fav_id: str, req: dict):
+    """更新收藏（名称/分组）。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    fav = store.update(fav_id, **req)
+    if fav:
+        return fav.to_dict()
+    raise HTTPException(status_code=404, detail="收藏不存在")
+
+@router.delete("/favorites/{fav_id}")
+async def delete_favorite(fav_id: str):
+    """删除收藏。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    if store.delete(fav_id):
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="收藏不存在")
+
+@router.delete("/favorites/by-question")
+async def delete_favorite_by_question(req: dict):
+    """按问题文本删除收藏（取消收藏用）。"""
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    question = req.get("question", "")
+    if store.delete_by_question(question):
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="收藏不存在")
 
 
 # ---- 多轮对话 ----

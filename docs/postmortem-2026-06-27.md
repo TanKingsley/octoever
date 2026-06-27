@@ -93,3 +93,30 @@ Cache Hit 实际节省：
 | LLM 调用成本 | 新增 LLM 调用时评估并发压力，优先使用不同模型分散 |
 | httpx 系统代理陷阱 | 服务端应用中 httpx client 统一设置 `trust_env=False` |
 | 测试端点健壮性 | 测试端点应使用与生产一致的 http client 配置 |
+
+---
+
+## 问题 6：模板弹窗打开后左侧列表为空，看不到已有模板
+
+**现象**：点击 📝 模板 或 📝 洞察，弹窗左侧模板列表空白，需要点「+ 新建」才能看到编辑区。
+
+**根因**：`watch` 回调里调用了 `async load()` 但没 `await`，模板列表还在加载中就去判断 `tplList.length`，始终为 0，走到 `else newTpl()` 分支。
+
+**解决**：
+- 抽取 `_initModal()` 方法，内部 `await this.load()` 确保 API 返回后再判断
+- watch 改为 `if(v)this._initModal()`
+- save / setDefault / del 方法中 `Q.loadTemplates()` / `Q.loadInsightTemplates()` 加 `await`，确保保存后下拉框同步更新
+
+## 问题 7：模板列表「内置」标记导致 JS 语法错误
+
+**现象**：浏览器报 `Uncaught SyntaxError: Unexpected identifier 'builtin_'`，页面无法加载。
+
+**根因**：Vue 模板字符串为单引号 `'...'` 包裹，内部 `v-if="t.id.startsWith('builtin_')"` 中的 `'builtin_'` 单引号未转义，直接打断了外层 JS 字符串。
+
+**解决**：模板内部改用 `(t.id||'').indexOf('builtin_')===0`，所有字符串统一用 `\'` 转义。Regular JS 代码（methods 内）不受影响，保持 `startsWith('builtin_')`。
+
+## 问题 8：Prompt 模板只有 1 套内置，缺少预设
+
+**现象**：Prompt 模板只有「默认模板」一套，缺少像洞察模板那样的多套预设。
+
+**解决**：在 `prompt/store.py` 新增 3 套内置模板（保守严谨、专家模式、中文友好），与洞察模板对齐为 4 套。Merge 逻辑改为始终合并内置模板，不覆盖用户自定义。内置模板不可删除。

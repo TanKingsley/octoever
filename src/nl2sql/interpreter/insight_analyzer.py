@@ -9,8 +9,6 @@ from dataclasses import dataclass, field
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from ..config import settings
-from ..llm.langchain_agent import _build_llm
 from .prompts import INTERPRET_SYSTEM_PROMPT, INTERPRET_USER_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -32,7 +30,8 @@ class InsightAnalyzer:
     """使用轻量模型将 SQL 查询结果解读为业务洞察。"""
 
     def __init__(self):
-        self._llm = _build_llm(model=settings.light_model, temperature=0.3)
+        from . import _get_light_llm
+        self._llm = _get_light_llm()
 
     async def analyze(
         self,
@@ -42,6 +41,7 @@ class InsightAnalyzer:
         rows: list[list],
         row_count: int,
         schema_prompt: str = "",
+        template_id: str | None = None,
     ) -> InsightResult:
         """分析查询结果并生成自然语言洞察。
 
@@ -52,6 +52,7 @@ class InsightAnalyzer:
             rows: 数据行（完整或截断）
             row_count: 总行数
             schema_prompt: 数据库 schema（可选，用于上下文）
+            template_id: 洞察模板 ID，为空则使用默认模板
 
         Returns:
             InsightResult 包含洞察文本和分析元信息
@@ -64,13 +65,21 @@ class InsightAnalyzer:
                 confidence="high",
             )
 
+        # 加载自定义模板（如果有）
+        system_prompt = INTERPRET_SYSTEM_PROMPT
+        if template_id:
+            from .template_store import get_insight_template_store
+            tpl = get_insight_template_store().get(template_id)
+            if tpl and tpl.insight_system_prompt:
+                system_prompt = tpl.insight_system_prompt
+
         # 构建结果预览（截断行数和字符数）
         preview_rows = self._build_preview_table(columns, rows)
         results_table = self._trim_preview(preview_rows)
 
         try:
             messages = [
-                SystemMessage(content=INTERPRET_SYSTEM_PROMPT),
+                SystemMessage(content=system_prompt),
                 HumanMessage(content=INTERPRET_USER_PROMPT.format(
                     question=question,
                     sql=sql,

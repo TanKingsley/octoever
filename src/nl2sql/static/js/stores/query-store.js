@@ -20,11 +20,73 @@ var QueryStore = reactive({
   /* History */
   history: [],
   favorites: [],
+  favoriteGroups: [],
+  favoriteGroupFilter: '',
+  favoriteSearch: '',
+  _editingFav: null,
+  _editFavName: '',
+  _showNewGroup: false,
+  _newGroup: '',
+  _renamingGroup: null,
+  _renameGroupName: '',
+
+  async doCreateGroup() {
+    const g = (this._newGroup||'').trim();
+    if (!g) return;
+    try {
+      await fetch('/api/v1/favorites/groups', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ name: g })
+      });
+    } catch(e) {}
+    await this.loadFavorites();
+    this.favoriteGroupFilter = g;
+    this._showNewGroup = false;
+    this._newGroup = '';
+  },
+
+  async deleteGroup(name) {
+    if (name === '默认' || !confirm('删除分组「' + name + '」？收藏将移回默认。')) return;
+    try {
+      await fetch('/api/v1/favorites/groups/' + encodeURIComponent(name), { method:'DELETE' });
+    } catch(e) {}
+    if (this.favoriteGroupFilter === name) this.favoriteGroupFilter = '';
+    await this.loadFavorites();
+  },
+
+  startRenameGroup(g) {
+    this._renamingGroup = g;
+    this._renameGroupName = g;
+    this.$nextTick && this.$nextTick(() => {
+      const el = document.querySelector('.rename-group-input');
+      if (el) { el.focus(); el.select(); }
+    });
+    // fallback if $nextTick not available
+    setTimeout(() => { const el = document.querySelector('.rename-group-input'); if (el && document.activeElement !== el) { el.focus(); el.select(); } }, 50);
+  },
+
+  async finishRenameGroup(oldName) {
+    const newName = (this._renameGroupName || '').trim();
+    this._renamingGroup = null;
+    if (!newName || newName === oldName) return;
+    try {
+      await fetch('/api/v1/favorites/groups/' + encodeURIComponent(oldName), {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ name: newName })
+      });
+      if (this.favoriteGroupFilter === oldName) this.favoriteGroupFilter = newName;
+      await this.loadFavorites();
+    } catch(e) { alert('重命名失败，名称可能已存在'); }
+  },
   historyLoading: false,
 
   /* Templates */
   templates: [],
   selectedTplId: '',
+
+  /* Insight Templates */
+  insightTemplates: [],
+  insightTemplateId: '',
 
   /* Options */
   opts: { execute:true, dialect:'SQL', maxRows:100, explain:false },
@@ -383,6 +445,7 @@ var QueryStore = reactive({
         include_explanation: this.opts.explain, top_k_schema: 8, top_k_fewshot: 5,
         conversation_id: replaceMode ? null : this.currentConvId,
         prompt_template_id: this.selectedTplId || undefined,
+        insight_template_id: this.insightTemplateId || undefined,
       };
 
       // 使用 SSE 流式端点（60s 超时兜底）
@@ -580,11 +643,75 @@ var QueryStore = reactive({
     this.historyLoading = false;
   },
 
-  async toggleFav(id) {
+  async toggleFav(h) {
     try {
-      const r = await fetch(`/api/v1/history/${id}/favorite`, { method:'POST' });
-      await this.loadHistory();
+      const wasFav = h.favorite;
+      if (!wasFav) {
+        // 收藏：写入收藏 API + 标记历史
+        await fetch('/api/v1/favorites', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ name: (h.question||'').slice(0,40), question: h.question, sql: h.sql, group: this.favoriteGroupFilter || '默认' })
+        });
+        await fetch(`/api/v1/history/${h.id}/favorite`, { method:'POST' });
+        h.favorite = true;
+      } else {
+        // 取消：删除收藏 API + 取消历史标记
+        await fetch('/api/v1/favorites/by-question', {
+          method:'DELETE', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ question: h.question })
+        });
+        await fetch(`/api/v1/history/${h.id}/favorite`, { method:'POST' });
+        h.favorite = false;
+      }
+      await this.loadFavorites(this.favoriteGroupFilter);
     } catch(e) {}
+  },
+
+  /* Favorites */
+  async loadFavorites(group) {
+    try {
+      const url = '/api/v1/favorites' + (group ? '?group=' + encodeURIComponent(group) : '');
+      const r = await fetch(url).then(r => r.json());
+      this.favorites = r.items || [];
+      this.favoriteGroups = r.groups || [];
+    } catch(e) {}
+  },
+  async saveFavorite(name, question, sql, group) {
+    try {
+      const r = await fetch('/api/v1/favorites', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ name, question, sql, group: group||'默认' })
+      });
+      if (r.ok) {
+        this.toast('已收藏 ⭐', 'success');
+        await this.loadFavorites(this.favoriteGroupFilter);
+      }
+    } catch(e) { this.toast('收藏失败', 'error'); }
+  },
+  async deleteFavorite(id) {
+    try {
+      await fetch('/api/v1/favorites/' + id, { method:'DELETE' });
+      await this.loadFavorites(this.favoriteGroupFilter);
+    } catch(e) {}
+  },
+  async updateFavorite(id, data) {
+    try {
+      await fetch('/api/v1/favorites/' + id, {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(data)
+      });
+      await this.loadFavorites(this.favoriteGroupFilter);
+    } catch(e) {}
+  },
+
+  get filteredFavorites() {
+    const q = (this.favoriteSearch||'').toLowerCase();
+    if (!q) return this.favorites;
+    return this.favorites.filter(f =>
+      f.name.toLowerCase().includes(q) ||
+      f.question.toLowerCase().includes(q) ||
+      f.sql.toLowerCase().includes(q)
+    );
   },
 
   async deleteHistory(id) {
@@ -606,9 +733,8 @@ var QueryStore = reactive({
 
   async favLastQuery() {
     await this.loadHistory();
-    if (!this.history.length) { this.toast('暂无查询记录', 'error'); return; }
-    await this.toggleFav(this.history[0].id);
-    this.toast('已收藏', 'success');
+    if (!this.history.length) return;
+    await this.toggleFav(this.history[0]);
   },
 
   async clearHistory() {
@@ -623,10 +749,17 @@ var QueryStore = reactive({
     this.toast(`已清空 ${toDelete.length} 条，收藏保留`, 'success');
   },
 
-  /* Templates */
+  /* Prompt Templates */
   async loadTemplates() {
     try {
       this.templates = await fetch('/api/v1/prompts').then(r => r.json());
+    } catch(e) {}
+  },
+
+  /* Insight Templates */
+  async loadInsightTemplates() {
+    try {
+      this.insightTemplates = await fetch('/api/v1/insight-templates').then(r => r.json());
     } catch(e) {}
   },
 
@@ -710,6 +843,32 @@ var QueryStore = reactive({
   followUp(query) {
     this._fillInput(query);
     this.doQuery();
+  },
+
+  async _executeSavedFav(f) {
+    if (this.executing) return;
+    this.executing = true;
+    this.addMessage({ type:'q', text: f.question });
+    const msgIdx = this.addMessage({ type:'loading', stage:'execution', text:'正在执行收藏的 SQL...' });
+    try {
+      const r = await fetch('/api/v1/execute', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ sql: f.sql })
+      });
+      const d = await r.json();
+      this.messages.splice(msgIdx, 1);
+      if (d.columns && d.rows) {
+        this.currentResult = d;
+        this.currentPage = 1;
+        this.addMessage({ type:'result', data: Object.assign({}, d, { question: f.question, from_cache: false, insight: d.insight||'', followup_questions: d.followup_questions||[], analysis_type: d.analysis_type||'' }) });
+      } else {
+        this.addMessage({ type:'error', text: d.execution_error || d.detail || '执行失败' });
+      }
+    } catch(e) {
+      this.messages.splice(msgIdx, 1);
+      this.addMessage({ type:'error', text: '执行失败: ' + e.message });
+    }
+    this.executing = false;
   },
 
   toggleInsight() {
