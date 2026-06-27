@@ -80,7 +80,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="NL2SQL",
     description="Natural Language to SQL — 自然语言查询数据库",
-    version="0.5.0",
+    version="0.6.0",
     lifespan=lifespan,
 )
 
@@ -203,7 +203,7 @@ def main():
     """nl2sql 命令行入口"""
     import sys
     if "--version" in sys.argv or "-V" in sys.argv:
-        print("NL2SQL v0.5.0")
+        print("NL2SQL v0.6.0")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         _init_wizard()

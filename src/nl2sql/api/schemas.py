@@ -64,6 +64,7 @@ class SQLResult(BaseModel):
     insight: str = ""
     followup_questions: list[str] = []
     analysis_type: str = ""
+    total_elapsed_ms: int = 0
 
 
 class SchemaInfo(BaseModel):

@@ -313,7 +313,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.5.0",
+        "version": "0.6.0",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -521,39 +521,45 @@ async def _run_query_pipeline(
         if on_event:
             on_event(data)
 
-    # 1. Schema 检索
+    # ============================================================
+    #  Step 1 — Schema 检索
+    # ============================================================
+    t0 = time.perf_counter()
     t1 = time.perf_counter()
-    logger.info(f"[{request_id}] Step 1: Schema indexing start...")
+    logger.info(f"[{request_id}] Step 1/8 — Schema 检索开始 (top_k={req.top_k_schema})")
     schema_retriever = await _ensure_schema_indexed()
-    logger.info(f"[{request_id}] Step 1 done: {time.perf_counter()-t1:.1f}s, retrieving prompt...")
     schema_prompt = await schema_retriever.retrieve_prompt(req.question, top_k=req.top_k_schema)
     if not schema_prompt:
         schema_prompt = _get_connector().get_schema_prompt()
     _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
+    logger.info(f"[{request_id}] Step 1/8 — Schema 检索完成 ({time.perf_counter()-t1:.2f}s)")
 
-    # 2. Few-shot 检索（复用 Schema 的 provider 避免重复加载模型）
+    # ============================================================
+    #  Step 2 — Few-shot 检索（复用 Schema 的 provider）
+    # ============================================================
     t2 = time.perf_counter()
-    logger.info(f"[{request_id}] Step 2a: getting fewshot retriever...")
+    logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索开始 (top_k={req.top_k_fewshot})")
     fewshot_retriever = _get_fewshot_retriever()
-    logger.info(f"[{request_id}] Step 2b: swapping provider...")
-    fewshot_retriever._provider = schema_retriever.provider  # 共享 provider
-    logger.info(f"[{request_id}] Step 2c: calling retrieve_prompt...")
+    fewshot_retriever._provider = schema_retriever.provider
     fewshot_prompt = await fewshot_retriever.retrieve_prompt(req.question, top_k=req.top_k_fewshot)
-    logger.info(f"[{request_id}] Step 2 done: {time.perf_counter()-t2:.1f}s")
     _emit({"stage": "fewshot", "status": "done", "elapsed_ms": round((time.perf_counter()-t2)*1000)})
-    logger.info(f"[{request_id}] Step 2.5: Cache check start...")
+    logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索完成 ({time.perf_counter()-t2:.2f}s)")
 
-    # 2.5. 语义缓存
+    # ============================================================
+    #  Step 3 — 语义缓存
+    # ============================================================
     from_cache = False
     gen_result = GenerationResult(sql="")
     cache = _get_cache()
     if cache is not None:
         t_cache = time.perf_counter()
+        logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
         cache_result = await cache.lookup(req.question)
         if cache_result.source in ("cache_direct", "cache_substituted"):
             from_cache = True
             gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
             _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+            logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
         elif cache_result.source == "cache_llm_fill_needed":
             fill_sql = await _llm_fill_variables(
                 engine=_get_engine(), sql_template=cache_result.cached_sql_template or "",
@@ -564,49 +570,72 @@ async def _run_query_pipeline(
                 from_cache = True
                 gen_result = GenerationResult(sql=fill_sql, tokens_used=0, model="cache+llm_fill")
                 _emit({"stage": "cache", "status": "fill", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充成功 ({time.perf_counter()-t_cache:.2f}s)")
             else:
                 _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充失败")
         else:
             _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+            logger.info(f"[{request_id}] Step 3/8 — 缓存未命中 ({time.perf_counter()-t_cache:.2f}s)")
+    else:
+        logger.info(f"[{request_id}] Step 3/8 — 缓存未启用，跳过")
 
-    # 2.75. 多轮对话上下文
+    # ============================================================
+    #  Step 4 — 上下文 + Prompt 模板
+    # ============================================================
+    t4 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板构建开始")
     conv_history = ""
     if req.conversation_id:
         conv_store = _get_conversation_store()
         conv_history = conv_store.build_context_prompt(req.conversation_id)
+        logger.info(f"[{request_id}] Step 4/8 — 对话上下文: {len(conv_history)} chars")
+    else:
+        logger.info(f"[{request_id}] Step 4/8 — 无对话上下文")
 
-    # 2.8. Prompt 模板
     sys_tpl, usr_tpl = None, None
     if req.prompt_template_id:
         tpl = _get_prompt_store().get(req.prompt_template_id)
         if tpl:
             sys_tpl, usr_tpl = tpl.system_prompt, tpl.user_prompt
+            logger.info(f"[{request_id}] Step 4/8 — Prompt 模板: {tpl.name}")
     if sys_tpl is None:
         default_tpl = _get_prompt_store().get_default()
         sys_tpl, usr_tpl = default_tpl.system_prompt, default_tpl.user_prompt
+        logger.info(f"[{request_id}] Step 4/8 — Prompt 模板: 默认")
+    logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板完成 ({time.perf_counter()-t4:.2f}s)")
 
-    # 3. LLM 生成
-    t3 = time.perf_counter()
+    # ============================================================
+    #  Step 5 — LLM 生成 SQL
+    # ============================================================
     engine = _get_engine()
     if not from_cache:
+        t5 = time.perf_counter()
+        logger.info(f"[{request_id}] Step 5/8 — LLM 生成 SQL 开始 (model={settings.sql_gen_model})")
         gen_result = await engine.generate_sql(
             question=req.question, schema_prompt=schema_prompt,
             fewshot_prompt=fewshot_prompt, dialect=req.dialect,
             conversation_history=conv_history,
             system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
         )
-        _emit({"stage": "llm", "status": "done", "tokens": gen_result.tokens_used, "model": gen_result.model, "elapsed_ms": round((time.perf_counter()-t3)*1000)})
+        _emit({"stage": "llm", "status": "done", "tokens": gen_result.tokens_used, "model": gen_result.model, "elapsed_ms": round((time.perf_counter()-t5)*1000)})
+        logger.info(f"[{request_id}] Step 5/8 — LLM 生成完成 ({time.perf_counter()-t5:.2f}s, tokens={gen_result.tokens_used})")
     else:
         _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
+        logger.info(f"[{request_id}] Step 5/8 — LLM 生成跳过（缓存命中）")
 
-    # 4. 校验 + 自动修复
-    t4 = time.perf_counter()
+    # ============================================================
+    #  Step 6 — 校验 + 自动修复
+    # ============================================================
+    t6 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始")
     validator = _get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else _get_validator()
     validation_errors: list[str] = []
     retry_count = 0
     validation = validator.validate_syntax(gen_result.sql)
 
     if not validation.is_valid and from_cache:
+        logger.info(f"[{request_id}] Step 6/8 — 缓存 SQL 校验失败，重新生成...")
         gen_result = await engine.generate_sql(
             question=req.question, schema_prompt=schema_prompt,
             fewshot_prompt=fewshot_prompt, dialect=req.dialect,
@@ -619,6 +648,7 @@ async def _run_query_pipeline(
     if not from_cache:
         while not validation.is_valid and retry_count < 2:
             retry_count += 1
+            logger.info(f"[{request_id}] Step 6/8 — 修复尝试 {retry_count}/2: {validation.errors}")
             fix_result = await engine.fix_sql(sql=gen_result.sql, error_message="; ".join(validation.errors), schema_prompt=schema_prompt)
             if fix_result.sql and fix_result.sql != gen_result.sql:
                 gen_result = fix_result
@@ -627,21 +657,33 @@ async def _run_query_pipeline(
             validation = validator.validate_syntax(gen_result.sql)
 
     validation_errors = validation.errors if not validation.is_valid else []
-    _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t4)*1000)})
+    _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
+    logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
-    # Cache write (non-cached, valid SQL only)
+    # Cache write
     if not from_cache and gen_result.sql and not validation_errors and cache is not None:
         await cache.store(req.question, gen_result.sql)
+        logger.info(f"[{request_id}] Step 6/8 — 有效 SQL 已写入缓存")
 
-    # 5. 解释
+    # 6.5. SQL 解释（可选）
+    t65 = time.perf_counter()
     explanation = ""
     if req.include_explanation and gen_result.sql:
+        logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释生成开始")
         explanation = await engine.explain_sql(gen_result.sql, schema_prompt)
+        logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释完成 ({time.perf_counter()-t65:.2f}s)")
+    else:
+        logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释跳过")
 
-    # 6. 执行
+    # ============================================================
+    #  Step 7 — 执行 + 结果解读 + 推荐追问
+    # ============================================================
+    t7 = time.perf_counter()
     executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
+
+    # 7a. 执行 SQL
     if req.execute and gen_result.sql and not validation_errors:
-        t6 = time.perf_counter()
+        logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
         exec_result = await _get_executor().execute_async(gen_result.sql)
         executed = True
         if exec_result.success:
@@ -663,19 +705,26 @@ async def _run_query_pipeline(
                 rows_data.append(clean_row)
             row_count = exec_result.row_count
             truncated = exec_result.truncated
-            _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
+            _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t7)*1000)})
+            logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
         else:
             exec_err = exec_result.error
             _emit({"stage": "execution", "status": "error", "error": exec_err})
+            logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
+    elif not req.execute:
+        _emit({"stage": "execution", "status": "skipped"})
+        logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (execute=false)")
     else:
         _emit({"stage": "execution", "status": "skipped"})
+        logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (缺少 SQL 或校验失败)")
 
-    # 6.5. 结果解读 + 推荐追问（使用轻量模型）
+    # 7b. 结果解读 + 推荐追问
     insight = ""
     followup_questions: list[str] = []
     analysis_type = ""
     if req.include_insight and executed and rows_data and gen_result.sql:
-        t65 = time.perf_counter()
+        t_insight = time.perf_counter()
+        logger.info(f"[{request_id}] Step 7/8 — 结果解读开始 (model={settings.light_model})")
         try:
             from ..interpreter.insight_analyzer import InsightAnalyzer
             from ..interpreter.followup_generator import FollowupGenerator
@@ -691,6 +740,8 @@ async def _run_query_pipeline(
             )
             insight = insight_result.insight_text
             analysis_type = insight_result.analysis_type
+            t_insight_done = time.perf_counter()
+            logger.info(f"[{request_id}] Step 7/8 — 解读完成 (type={analysis_type}, {t_insight_done-t_insight:.2f}s)")
 
             generator = FollowupGenerator()
             followup_result = await generator.generate(
@@ -702,24 +753,34 @@ async def _run_query_pipeline(
                 insight_text=insight,
             )
             followup_questions = followup_result.questions
+            logger.info(f"[{request_id}] Step 7/8 — 推荐追问完成 ({len(followup_questions)} questions, {time.perf_counter()-t_insight_done:.2f}s)")
 
             _emit({
                 "stage": "insight",
                 "status": "done",
                 "analysis_type": analysis_type,
                 "followup_count": len(followup_questions),
-                "elapsed_ms": round((time.perf_counter() - t65) * 1000),
+                "elapsed_ms": round((time.perf_counter() - t_insight) * 1000),
             })
         except Exception as e:
-            logger.warning(f"[{request_id}] 解读失败: {e}")
+            logger.warning(f"[{request_id}] Step 7/8 — 解读失败: {e}")
             _emit({"stage": "insight", "status": "error", "error": str(e)})
+    elif not req.include_insight:
+        logger.info(f"[{request_id}] Step 7/8 — 解读跳过 (include_insight=false)")
+    elif not rows_data:
+        logger.info(f"[{request_id}] Step 7/8 — 解读跳过 (无数据)")
 
-    # 7-8. History + Conversation recording
+    # ============================================================
+    #  Step 8 — 记录历史 + 对话
+    # ============================================================
+    t8 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 8/8 — 记录历史 + 对话开始")
     if gen_result.sql:
         try:
             _get_history_store().add(question=req.question, sql=gen_result.sql, dialect=req.dialect, row_count=row_count if executed else 0, from_cache=from_cache)
+            logger.info(f"[{request_id}] Step 8/8 — 历史已记录")
         except Exception as e:
-            logger.warning(f"[{request_id}] 记录历史/对话失败: {e}")
+            logger.warning(f"[{request_id}] Step 8/8 — 历史记录失败: {e}")
     conv_id_out = req.conversation_id
     if gen_result.sql and req.conversation_id:
         try:
@@ -728,6 +789,7 @@ async def _run_query_pipeline(
             if conv is None:
                 conv = conv_store.create(title=req.question[:40])
                 conv_id_out = conv.id
+                logger.info(f"[{request_id}] Step 8/8 — 新对话已创建: {conv.id}")
             columns_summary = ", ".join(str(c) for c in columns[:5]) if columns else ""
             key_insight = insight[:200] if insight else ""
             conv_store.add_turn(
@@ -736,15 +798,20 @@ async def _run_query_pipeline(
                 columns_summary=columns_summary,
                 key_insight=key_insight,
             )
+            logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
         except Exception:
             pass
+    logger.info(f"[{request_id}] Step 8/8 — 记录完成 ({time.perf_counter()-t8:.2f}s)")
 
+    total_ms = round((time.perf_counter() - t0) * 1000)
+    logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
     return dict(
         sql=gen_result.sql, explanation=explanation, executed=executed,
         columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
         execution_error=exec_err, validation_errors=validation_errors,
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
         insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
+        total_elapsed_ms=total_ms,
     )
 
 
