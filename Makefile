@@ -1,10 +1,19 @@
-.PHONY: dev test lint clean install
+.PHONY: dev test lint clean install frontend frontend-dev
 
 PYTHON := $(shell which python3.11 2>/dev/null || which python3)
 
 install:
 	$(PYTHON) -m pip install -e ".[dev]" -q
 	@echo "✅ 依赖安装完成"
+
+frontend:
+	@echo "🏗️  构建前端..."
+	cd frontend && npm install --silent && npx vite build
+	@echo "✅ 前端构建完成 → src/nl2sql/static/dist/"
+
+frontend-dev:
+	@echo "🔥 启动前端开发服务器 → http://localhost:5173"
+	cd frontend && npx vite
 
 dev:
 	@echo "🚀 启动开发服务器 → http://localhost:8000"
