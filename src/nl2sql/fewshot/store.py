@@ -87,8 +87,8 @@ class FewShotStore:
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
             data = [ex.to_dict() for ex in self._examples.values()]
-            with open(self.file_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            from ..utils.atomic_write import atomic_write_json
+            atomic_write_json(self.file_path, data)
 
     # ---- CRUD ----
 

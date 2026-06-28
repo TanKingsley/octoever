@@ -68,46 +68,61 @@ pytest tests/ -v
 ```
 nl2sql-project/
 ├── src/nl2sql/
-│   ├── main.py                  # FastAPI 入口 + 静态文件
-│   ├── config.py                # pydantic-settings 配置
+│   ├── main.py                  # FastAPI 入口 + CLI + lifespan 管理
+│   ├── config.py                # pydantic-settings 配置管理
 │   ├── config_validator.py      # 启动配置校验
-│   ├── chroma.py                # ChromaDB 客户端工厂
+│   ├── chroma.py                # ChromaDB PersistentClient 单例
 │   ├── db/
-│   │   ├── connector.py         # 数据库连接 + Schema 提取
-│   │   └── executor.py          # AST 级安全 SQL 执行
+│   │   ├── connector.py         # 数据库连接 + Schema 自省
+│   │   └── executor.py          # AST 级安全 SQL 执行器
 │   ├── llm/
 │   │   ├── base.py              # LLM 抽象接口
-│   │   └── langchain_agent.py   # LangChain SQL Agent
-│   ├── embedding/
-│   │   ├── base.py              # Embedding 抽象
-│   │   ├── local.py             # SentenceTransformer 本地
-│   │   └── openai.py            # OpenAI Embedding API
+│   │   └── langchain_agent.py   # LangChain SQL Agent (Direct/Agent)
+│   ├── embedding/               # Embedding 抽象 + 本地/远程实现
 │   ├── cache/
-│   │   ├── semantic_cache.py    # 三层语义缓存
-│   │   └── variable_masker.py   # 变量掩码 + 替换
-│   ├── schema/retriever.py      # Schema 向量检索
-│   ├── fewshot/
-│   │   ├── store.py             # Few-shot JSON 存储
-│   │   └── retriever.py         # Few-shot 向量检索
-│   ├── validator/sql_validator.py # sqlglot 校验
-│   ├── history/store.py         # 查询历史
-│   ├── conversation/store.py    # 多轮对话
-│   ├── annotation/__init__.py   # 标注存储
-│   ├── prompt/store.py          # Prompt 模板
-│   ├── stats/aggregator.py      # 监控统计
+│   │   ├── semantic_cache.py    # 三层语义缓存 (L1/L2/L3)
+│   │   └── variable_masker.py   # 变量掩码 + 参数化替换
+│   ├── schema/retriever.py      # 表结构向量索引 + ChromaDB 检索
+│   ├── fewshot/                 # Few-shot 示例管理 + 向量检索
+│   ├── semantic/
+│   │   ├── store.py             # 语义层 CRUD (术语/指标/关联)
+│   │   ├── resolver.py          # 问题语义匹配 (精确/Token/模糊)
+│   │   └── presets.py           # 6 大行业预设 (公安/金融/电商等)
+│   ├── validator/sql_validator.py # sqlglot SQL 校验 + 自动修复
+│   ├── interpreter/
+│   │   ├── insight_analyzer.py  # LLM 结果洞察分析
+│   │   └── followup_generator.py # LLM 追问推荐生成
+│   ├── history/store.py         # 查询历史 (JSON, 500 条)
+│   ├── conversation/store.py    # 多轮对话管理
+│   ├── annotation/              # 标注数据收集 (微调数据)
+│   ├── prompt/store.py          # 提示词模板 (4 套内置预设)
+│   ├── stats/aggregator.py      # 监控大盘统计
+│   ├── auth/
+│   │   ├── jwt_handler.py       # JWT 签发与验证 (HS256)
+│   │   └── user_store.py        # JSON 用户存储 (bcrypt)
+│   ├── admin/routes.py          # 管理后台 API (用户/配置/备份)
 │   ├── middleware/
-│   │   ├── auth.py              # API Key 鉴权
-│   │   └── rate_limit.py        # IP 限流
-│   ├── utils/atomic_write.py    # 原子文件写入
-│   └── api/
-│       ├── routes.py            # REST API (30+ 端点)
-│       └── schemas.py           # Pydantic 模型
+│   │   ├── tenant.py            # JWT 多租户中间件
+│   │   ├── auth.py              # API Key 鉴权 (Legacy)
+│   │   └── rate_limit.py        # 滑动窗口 IP 限流
+│   ├── utils/                   # 工具集 (原子写/权限/脱敏/邮件/审计等)
+│   ├── api/
+│   │   ├── routes.py            # REST API (60+ 端点)
+│   │   └── schemas.py           # Pydantic 请求/响应模型
+│   └── static/                  # Vue 3 SPA (无构建步骤)
+├── data/                        # 运行时数据 (JSON + ChromaDB)
 ├── alembic/                     # 数据库迁移
-├── tests/                       # 248 个测试
+├── tests/                       # 测试套件
+├── docs/                        # 文档
+│   ├── architecture.md          # 架构文档
+│   ├── pipeline.md              # 管线文档
+│   └── api.md                   # API 参考
 ├── Dockerfile                   # 多阶段构建
 ├── docker-compose.yml           # App + ChromaDB
 └── .github/workflows/ci.yml     # CI Pipeline
 ```
+
+> 完整架构说明见 [docs/architecture.md](docs/architecture.md)
 
 ## API 端点
 

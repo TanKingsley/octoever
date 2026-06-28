@@ -4,9 +4,12 @@
 
 from __future__ import annotations
 
+import logging
 import sqlglot
 from sqlglot import errors as sqlglot_errors
 from sqlglot import exp
+
+logger = logging.getLogger(__name__)
 
 
 class ValidationResult:
@@ -71,7 +74,8 @@ class SQLValidator:
 
         try:
             parsed = sqlglot.parse(sql, read=self.dialect)
-        except Exception:
+        except Exception as e:
+            logger.warning(f"sqlglot 解析失败: {e}")
             return ValidationResult(is_valid=False, sql=sql, errors=["解析失败"])
 
         for statement in parsed:
@@ -98,7 +102,8 @@ class SQLValidator:
         """格式化 SQL（缩进、大写关键字等）。"""
         try:
             return sqlglot.transpile(sql, read=self.dialect, pretty=pretty)[0]
-        except Exception:
+        except Exception as e:
+            logger.warning(f"SQL 格式化失败: {e}")
             return sql  # 格式化失败返回原文
 
     # ---- 转译 ----
@@ -107,7 +112,8 @@ class SQLValidator:
         """SQL 方言转译，如 sqlite -> postgres。"""
         try:
             return sqlglot.transpile(sql, read=self.dialect, write=to_dialect)[0]
-        except Exception:
+        except Exception as e:
+            logger.warning(f"SQL 方言转译失败: {e}")
             return sql
 
     # ---- 快速解析 ----
@@ -122,5 +128,6 @@ class SQLValidator:
                     if t.name:
                         tables.append(t.name)
             return list(dict.fromkeys(tables))  # 去重保序
-        except Exception:
+        except Exception as e:
+            logger.warning(f"SQL 表名提取失败: {e}")
             return []

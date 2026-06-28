@@ -81,8 +81,8 @@ class SemanticResolver:
             for m in result.matched_metrics:
                 stats[m.id] = stats.get(m.id, 0) + 1
             path.write_text(json.dumps(stats, ensure_ascii=False))
-        except Exception:
-            pass  # 统计不阻塞主流程
+        except Exception as e:
+            logger.warning(f"语义匹配统计写入失败（非致命）: {e}")
 
     def _get_keywords(self, name: str, aliases: str) -> list[str]:
         """从名称和别名中提取所有搜索关键词。自动生成短词变体。"""

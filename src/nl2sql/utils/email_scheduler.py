@@ -36,7 +36,8 @@ class EmailScheduler:
         if self._path.exists():
             try:
                 self._config = json.loads(self._path.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as e:
+                logger.warning(f"邮件配置读取失败，使用默认值: {e}")
                 self._config = {"enabled": False, "to": "", "subject": "NL2SQL 数据日报",
                                 "smtp_host": "", "smtp_port": 587, "smtp_user": "",
                                 "smtp_pass": "", "hour": 9, "minute": 0, "board_id": "",
@@ -84,8 +85,8 @@ class EmailScheduler:
                                 rows_html += '<tr>' + ''.join(f'<td>{v if v is not None else ""}</td>' for v in row[:6]) + '</tr>'
                             rows_html += '</table>'
                             cards_html += f'<div style="margin:12px 0"><h4>{card.question}</h4>{rows_html}</div>'
-                        except Exception:
-                            pass
+                        except Exception as card_err:
+                            logger.warning(f"邮件日报卡片查询失败 (card={card.question[:30]}): {card_err}")
             except Exception as e:
                 cards_html = f"<p>看板数据加载失败: {e}</p>"
 

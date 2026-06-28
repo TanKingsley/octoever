@@ -115,7 +115,8 @@ class SemanticStore:
             "term_folders": self.term_folders,
             "metric_folders": self.metric_folders,
         }
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        from ..utils.atomic_write import atomic_write_json
+        atomic_write_json(self._path, data)
 
     def add_folder(self, folder_type: str, name: str) -> bool:
         """添加分组文件夹（追加到末尾，保持顺序）。"""

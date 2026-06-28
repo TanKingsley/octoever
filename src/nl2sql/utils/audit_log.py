@@ -11,9 +11,12 @@ import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import logging
+
 from ..config import settings
 
-MAX_ENTRIES = 500
+logger = logging.getLogger(__name__)
+MAX_ENTRIES = settings.audit_max_entries
 
 
 @dataclass
@@ -49,13 +52,15 @@ class AuditLog:
                 try:
                     raw = json.loads(self._path.read_text(encoding="utf-8"))
                     self._entries = [AuditEntry(**e) for e in raw[-MAX_ENTRIES:]]
-                except Exception:
+                except Exception as e:
+                    logger.warning(f"审计日志读取失败: {e}")
                     self._entries = []
             self._loaded = True
 
     def _save(self) -> None:
         data = [e.to_dict() for e in self._entries[-MAX_ENTRIES:]]
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        from .atomic_write import atomic_write_json
+        atomic_write_json(self._path, data)
 
     def log(self, user: str, action: str, detail: str, ip: str = "") -> AuditEntry:
         self._ensure_loaded()
@@ -95,5 +100,5 @@ def audit(user: str, action: str, detail: str, ip: str = "") -> None:
     """便捷记录函数。"""
     try:
         get_audit_log().log(user, action, detail, ip)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"审计日志写入失败: {e}")

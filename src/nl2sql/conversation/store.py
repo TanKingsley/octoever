@@ -18,7 +18,7 @@ from ..utils.atomic_write import atomic_write_json
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONVERSATION_FILE = "conversations.json"
-MAX_TURNS_PER_CONVERSATION = 50  # 每个对话最多保留轮次
+MAX_TURNS_PER_CONVERSATION = settings.conversation_max_turns
 MAX_CONTEXT_TURNS = 5            # LLM 上下文最多包含的历史轮次
 
 

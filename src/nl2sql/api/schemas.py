@@ -216,3 +216,155 @@ class PromptTemplateOut(BaseModel):
 
 class PromptVariablesOut(BaseModel):
     variables: dict[str, str]
+
+
+# ---- Auth ----
+
+class AuthLoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=1)
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=1)
+
+
+# ---- SQL ----
+
+class FormatSQLRequest(BaseModel):
+    sql: str = Field(..., min_length=1, max_length=10000)
+
+
+# ---- Conversation ----
+
+class ConversationUpdateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+
+
+# ---- Insight Templates ----
+
+class InsightTemplateCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
+    insight_system_prompt: str = ""
+    followup_system_prompt: str = ""
+    is_default: bool = False
+
+
+class InsightTemplateUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    insight_system_prompt: str | None = None
+    followup_system_prompt: str | None = None
+    is_default: bool | None = None
+
+
+# ---- Semantic Layer ----
+
+class SemanticTermCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    aliases: str = ""
+    definition: str = ""
+    sql_fragment: str = ""
+    tags: str = ""
+    category: str = ""
+
+
+class SemanticTermUpdate(BaseModel):
+    name: str | None = None
+    aliases: str | None = None
+    definition: str | None = None
+    sql_fragment: str | None = None
+    tags: str | None = None
+    category: str | None = None
+
+
+class SemanticMetricCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    aliases: str = ""
+    expr: str = ""
+    default_table: str = ""
+    default_filter: str = ""
+    format: str = ""
+    target: str = ""
+    category: str = ""
+
+
+class SemanticMetricUpdate(BaseModel):
+    name: str | None = None
+    aliases: str | None = None
+    expr: str | None = None
+    default_table: str | None = None
+    default_filter: str | None = None
+    format: str | None = None
+    target: str | None = None
+    category: str | None = None
+
+
+class SemanticRelationCreate(BaseModel):
+    from_col: str = Field(..., min_length=1)
+    to_col: str = Field(..., min_length=1)
+    join_type: str = "LEFT JOIN"
+    description: str = ""
+
+
+class SemanticRelationUpdate(BaseModel):
+    from_col: str | None = None
+    to_col: str | None = None
+    join_type: str | None = None
+    description: str | None = None
+
+
+# ---- Admin ----
+
+class AdminCreateUserRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=1)
+    tenant_id: str = "default"
+    role: str = "user"
+
+
+# ---- Masking ----
+
+class MaskingConfigRequest(BaseModel):
+    rules: dict[str, str] = Field(default_factory=dict)
+
+
+# ---- Email Schedule ----
+
+class EmailScheduleRequest(BaseModel):
+    enabled: bool = False
+    to: str = ""
+    subject: str = "NL2SQL 数据日报"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    hour: int = Field(default=9, ge=0, le=23)
+    minute: int = Field(default=0, ge=0, le=59)
+    board_id: str = ""
+    period: str = "daily"
+    weekdays: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
+    monthday: int = Field(default=1, ge=1, le=28)
+
+
+# ---- Board ----
+
+class BoardCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
+    cards: list[dict] = Field(default_factory=list)
+
+
+class BoardUpdateRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    cards: list[dict] | None = None
+
+
+# ---- Pagination ----
+
+class PaginationParams(BaseModel):
+    limit: int = Field(default=50, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)

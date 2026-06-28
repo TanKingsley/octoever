@@ -48,7 +48,8 @@ class DataMasker:
             self._loaded = True
 
     def _save(self) -> None:
-        self._path.write_text(json.dumps(self._config, ensure_ascii=False, indent=2), encoding="utf-8")
+        from .atomic_write import atomic_write_json
+        atomic_write_json(self._path, self._config)
 
     def auto_detect(self, columns: list[str], rows: list[list]) -> dict[str, str]:
         """自动检测需要脱敏的列。返回 {column_name: rule_name}。"""

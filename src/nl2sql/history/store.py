@@ -18,7 +18,7 @@ from ..utils.atomic_write import atomic_write_json
 logger = logging.getLogger(__name__)
 
 DEFAULT_HISTORY_FILE = "query_history.json"
-MAX_HISTORY_ENTRIES = 500  # 最多保留 500 条历史
+MAX_HISTORY_ENTRIES = settings.history_max_entries
 
 
 @dataclass
