@@ -151,6 +151,10 @@ class SemanticStore:
     def add_term(self, name: str, **kwargs) -> Term:
         self._ensure_loaded()
         with self._lock:
+            # 去重：同名已存在则跳过
+            for existing in self.terms:
+                if existing.name == name:
+                    return existing
             t = Term(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
             self.terms.append(t)
             self._save()
@@ -183,6 +187,9 @@ class SemanticStore:
     def add_metric(self, name: str, **kwargs) -> Metric:
         self._ensure_loaded()
         with self._lock:
+            for existing in self.metrics:
+                if existing.name == name:
+                    return existing
             m = Metric(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
             self.metrics.append(m)
             self._save()

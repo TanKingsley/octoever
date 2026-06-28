@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 0
 
     # ---- 多租户 ----
-    jwt_secret: str = "nl2sql-dev-secret-min-32-bytes!!"
+    jwt_secret: str = "e08ea32648310506587c1fcf495d8b23"
     # 租户配置: {"tenant_a": {"database_url": "postgresql://..."}}
     # 为空则所有用户共享默认数据库
     tenants: str = ""
