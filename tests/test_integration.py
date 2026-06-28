@@ -314,10 +314,10 @@ class TestSSEStreaming:
             # Wire up singletons
             m._connector = DatabaseConnector(f"sqlite:///{dbfile.name}")
             m._executor = SQLExecutor(m._connector.engine)
-            _schema_retriever = SchemaRetriever(provider=mock_emb)
+            _schema_retriever = SchemaRetriever(provider=mock_emb, persist_dir=str(Path(tmp)/"chroma"))
             _fewshot_store = FewShotStore(file_path=str(Path(tmp)/"fewshot.json"))
             _fewshot_store._examples = {}
-            _fewshot_retriever = FewShotRetriever(store=_fewshot_store, provider=mock_emb)
+            _fewshot_retriever = FewShotRetriever(store=_fewshot_store, provider=mock_emb, persist_dir=str(Path(tmp)/"chroma"))
             _conversation_store = ConversationStore(file_path=str(Path(tmp)))
             _prompt_store = PromptTemplateStore(file_path=str(Path(tmp)/"prompts.json"))
             m._SCHEMA_INDEXED = {"default": False}
