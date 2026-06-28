@@ -73,3 +73,21 @@ Icons.loading = SVG('<path d="M12 2a10 10 0 1 0 10 10" stroke-width="2.5"><anima
 
 console.log('[NL2SQL] Icons loaded, count:', Object.keys(Icons).length)
 window.Icons = Icons
+
+// Register Vue component for safe inline SVG rendering
+setTimeout(() => {
+  const { createApp, h } = Vue
+  if (typeof app !== 'undefined' && app.component) {
+    app.component('icon-svg', {
+      props: { name: String, size: { type: Number, default: 18 } },
+      template: '<span v-html="svg" style="display:inline-flex;align-items:center;vertical-align:middle"></span>',
+      computed: {
+        svg() { 
+          const s = Icons[this.name] || '';
+          return s.replace('width:18px;height:18px', `width:${this.size}px;height:${this.size}px`);
+        }
+      }
+    })
+    console.log('[NL2SQL] icon-svg component registered')
+  }
+}, 10)
