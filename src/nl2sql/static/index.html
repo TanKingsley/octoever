@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 工作台</title>
-<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=212">
-<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=212">
-<link rel="stylesheet" href="/css/app.css?v=212">
+<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=213">
+<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=213">
+<link rel="stylesheet" href="/css/app.css?v=213">
 </head>
 <body>
 
@@ -73,14 +73,15 @@
   <email-schedule-modal v-if="App.emailScheduleOpen" :open="App.emailScheduleOpen" @close="App.emailScheduleOpen=false"></email-schedule-modal>
   <share-list-modal v-if="App.shareListOpen" :open="App.shareListOpen" @close="App.shareListOpen=false"></share-list-modal>
   <user-manage-modal v-if="App.userManageOpen" :open="App.userManageOpen" @close="App.userManageOpen=false"></user-manage-modal>
+  <audit-log-modal v-if="App.auditLogOpen" :open="App.auditLogOpen" @close="App.auditLogOpen=false"></audit-log-modal>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=212"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=212"></script>
-<script src="/js/lib/codemirror/codemirror.min.js?v=212"></script>
-<script src="/js/lib/codemirror/mode/sql/sql.js?v=212"></script>
-<script src="/js/stores/app-store.js?v=212"></script>
-<script src="/js/stores/query-store.js?v=212"></script>
-<script src="/js/app.js?v=212"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=213"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=213"></script>
+<script src="/js/lib/codemirror/codemirror.min.js?v=213"></script>
+<script src="/js/lib/codemirror/mode/sql/sql.js?v=213"></script>
+<script src="/js/stores/app-store.js?v=213"></script>
+<script src="/js/stores/query-store.js?v=213"></script>
+<script src="/js/app.js?v=213"></script>
 </body>
 </html>

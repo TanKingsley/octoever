@@ -66,6 +66,7 @@ var AppStore = reactive({
   emailScheduleOpen: false,
   shareListOpen: false,
   userManageOpen: false,
+  auditLogOpen: false,
 
   can(permission) { const levels={query:20,favorite:20,export:20,share:20,board_view:20,board_create:40,board_delete:60,semantic:60,masking_config:60,system_config:100,user_manage:100}; return this.roleLevel >= (levels[permission]||100); },
   async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); } catch(e) {} },
