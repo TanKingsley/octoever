@@ -690,11 +690,19 @@ var QueryStore = reactive({
     this.schemaLoading = true;
     try {
       const r = await fetch('/api/v1/schema');
-      console.log('[NL2SQL] schema response:', r.status);
       const data = await r.json();
       this.schema = data.tables || [];
-      console.log('[NL2SQL] schema loaded:', this.schema.length, 'tables');
     } catch(e) { console.error('[NL2SQL] schema load error:', e); }
+    this.schemaLoading = false;
+  },
+
+  async reindexSchema() {
+    this.schemaLoading = true;
+    try {
+      await fetch('/api/v1/schema/index', { method:'POST' });
+      await this.loadSchema();
+      this.toast('Schema 索引已重建', 'success');
+    } catch(e) { this.toast('重建失败', 'error'); }
     this.schemaLoading = false;
   },
 

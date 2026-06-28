@@ -34,7 +34,7 @@ app.component('left-nav-bar', {
 app.component('status-bar', {
   template: `<div id="status-bar">
     <span class="brand">🧠 NL2SQL</span>
-    <span style="font-size:9px;color:var(--text-dim)">v0.10.0</span>
+    <span style="font-size:9px;color:var(--text-dim)">v0.10.1</span>
     <span><span class="dot" :class="App.health.database_connected?'ok':'down'"></span>DB</span>
     <span><span class="dot" :class="App.health.llm_configured?'ok':'degraded'"></span>LLM</span>
     <span><span class="dot" :class="App.health.chroma_ok?'ok':'down'"></span>Cache</span>
@@ -72,7 +72,7 @@ app.component('schema-panel', {
     </div>
     <div class="side-divider" @mousedown="Q.startResizeY($event)"></div>
     <div class="side-section schema" style="flex:2;display:flex;flex-direction:column;overflow:hidden">
-      <div class="side-header">📊 Schema <button class="btn-icon" @click="Q.loadSchema()" title="刷新" style="font-size:11px">🔄</button></div>
+      <div class="side-header">📊 Schema <button class="btn-icon" @click="Q.reindexSchema()" title="重建索引" style="font-size:11px">🔄</button></div>
       <div class="schema-actions"><button @click="expandAll">📂</button><button @click="collapseAll">📁</button><button @click="showER">🔗</button></div>
       <input class="schema-search" v-model="search" placeholder="搜索表或字段...">
       <div class="schema-wrap"><div v-if="Q.schemaLoading" class="empty-state"><span class="spinner"></span></div>
@@ -425,7 +425,9 @@ app.component('insight-tpl-modal', {
 app.component('semantic-modal', {
   props: ['open'], emits: ['close'],
   data() { return { tab:'terms', sdata:{terms:[],metrics:[],relations:[]}, loading:false, aiBusy:false,
-    selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false,
+    selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
+    selectedItems:[], batchMode:false, showBatchMove:false, testQuery:'', testResult:null,
+    suggestions:[], showSuggest:false, suggestLoading:false,
     editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',
       expr:'',default_table:'',default_filter:'',format:'',target:'',
       from_col:'',to_col:'',join_type:'LEFT JOIN',description:''} }; },
@@ -442,13 +444,20 @@ app.component('semantic-modal', {
       const cat = this.selectedFolder || '';
       const list = this.tab==='terms'?this.sdata.terms:this.tab==='metrics'?this.sdata.metrics:[];
       if (!cat) return [];
-      return list.filter(x => x.category === cat);
+      const q = this.search.toLowerCase();
+      return list.filter(x => x.category === cat && (!q || x.name.toLowerCase().includes(q) || (x.aliases||'').toLowerCase().includes(q) || (x.definition||'').toLowerCase().includes(q)));
     },
   },
   methods: {
-    async load() { this.loading=true; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; }catch(e){} this.loading=false; },
+    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; },
+    heat(id) { const n= (this.stats||{})[id]||0; if(n>=20)return'🔥🔥🔥'; if(n>=10)return'🔥🔥'; if(n>=5)return'🔥'; return''; },
     resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
-    selectFolder(f) { this.selectedFolder=f; this.resetForm(); },
+    selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
+    toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
+    toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
+    async batchDelete() { const t=this.tab==='terms'?'term':'metric'; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'DELETE'});} this.selectedItems=[];this.batchMode=false; await this.load(); },
+    toggleBatchMove() { this.showBatchMove=!this.showBatchMove; },
+    async batchMoveTo(cat) { const t=this.tab==='terms'?'term':'metric'; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cat})});} this.selectedItems=[];this.batchMode=false;this.showBatchMove=false; await this.load(); },
     editTerm(t) { this.resetForm(); this.editing={type:'term',id:t.id}; Object.assign(this.form,t); this.showForm=true; },
     editMetric(m) { this.resetForm(); this.editing={type:'metric',id:m.id}; Object.assign(this.form,m); this.showForm=true; },
     editRelation(r) { this.resetForm(); this.editing={type:'relation',id:r.id}; Object.assign(this.form,r); this.showForm=true; },
@@ -470,7 +479,7 @@ app.component('semantic-modal', {
         this.resetForm();
       }
     },
-    async del() { if(!this.editing||!confirm('确定删除？'))return; await fetch('/api/v1/semantic/'+this.tab+'/'+this.editing.id,{method:'DELETE'}); this.resetForm(); await this.load(); },
+    async del() { if(!this.editing)return; await fetch('/api/v1/semantic/'+this.tab+'/'+this.editing.id,{method:'DELETE'}); this.resetForm(); await this.load(); },
     async autoDiscover() {
       try {
         const r = await fetch('/api/v1/semantic/auto-discover', { method:'POST' });
@@ -490,6 +499,127 @@ app.component('semantic-modal', {
       } catch(e) {}
       this.aiBusy = false;
     },
+    async importPreset(name) {
+      try {
+        if (!confirm('导入「'+name+'」预设？已有数据不会被覆盖。')) return;
+        const r = await fetch('/api/v1/semantic/presets/'+encodeURIComponent(name), { method:'POST' });
+        const d = await r.json();
+        if (r.ok) { Q.toast('已导入 '+d.imported.terms+' 术语, '+d.imported.metrics+' 指标', 'success'); await this.load(); }
+        else Q.toast('导入失败', 'error');
+      } catch(e) { Q.toast('导入失败', 'error'); }
+    },
+    async exportSemantic() {
+      try {
+        const r = await fetch('/api/v1/semantic/export');
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href=url; a.download='semantic_export.xlsx'; a.click();
+        URL.revokeObjectURL(url);
+      } catch(e) { Q.toast('导出失败', 'error'); }
+    },
+    async aiSuggest() {
+      if (!this.selectedFolder) { Q.toast('请先选择左侧分组', 'error'); return; }
+      this.suggestLoading = true; this.showSuggest = true;
+      const t = this.tab==='terms'?'term':'metric';
+      const items = this.folderItems.map(x=>x.name);
+      try {
+        const r = await fetch('/api/v1/semantic/suggest/'+t, { method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ category: this.selectedFolder, existing: items }) });
+        const d = await r.json();
+        this.suggestions = (d.suggestions||[]).map(s => {
+          const parts = String(s).split(/[,，]/);
+          return { raw: s, name: (parts[0]||'').trim(), alias: (parts[1]||'').trim(), detail: (parts[2]||'').trim(), editing: false, added: false };
+        });
+      } catch(e) { this.suggestions = []; }
+      this.suggestLoading = false;
+    },
+    highlight(text) {
+      if (!this.search || !text) return text;
+      const q = this.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp('('+q+')', 'gi');
+      return String(text).replace(re, '<mark style="background:#fde68a;color:#92400e;padding:0 2px;border-radius:2px">$1</mark>');
+    },
+    renderGraph() {
+      const el = document.getElementById('semantic-graph'); if (!el) return;
+      if (this._graph) this._graph.dispose();
+      const hasData = (this.sdata.terms||[]).length + (this.sdata.metrics||[]).length + (this.sdata.relations||[]).length > 0;
+      if (!hasData) {
+        el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px"><div style="text-align:center">🕸️<br><br>暂无术语/指标/关联数据<br><br><span style="font-size:11px">请在术语/指标 tab 配置数据后查看</span></div></div>'; return;
+      }
+      el.style.width = '100%'; el.style.height = '100%';
+      const nodes = [], links = [], nameSet = new Set();
+        const colors = { term: '#4f46e5', metric: '#059669', table: '#d97706' };
+        // 术语节点
+        this.sdata.terms.forEach(t => {
+          if (nameSet.has(t.name)) return; nameSet.add(t.name);
+          nodes.push({ name: t.name, category: 'term', symbolSize: 28, itemStyle: { color: colors.term } });
+        });
+        // 指标节点
+        this.sdata.metrics.forEach(m => {
+          if (nameSet.has(m.name)) return; nameSet.add(m.name);
+          nodes.push({ name: m.name, category: 'metric', symbolSize: 28, itemStyle: { color: colors.metric } });
+        });
+        // 关系：术语↔指标 同分组
+        this.sdata.terms.forEach(t => {
+          this.sdata.metrics.forEach(m => {
+            if (t.category === m.category && t.category) {
+              links.push({ source: t.name, target: m.name, lineStyle: { color: '#94a3b8', width: 1, type: 'dashed' } });
+            }
+          });
+        });
+        // 关系：指标→表
+        this.sdata.metrics.forEach(m => {
+          if (m.default_table) {
+            const tbl = m.default_table.split(' ')[0];
+            if (!nameSet.has(tbl)) { nameSet.add(tbl); nodes.push({ name: tbl, category: 'table', symbolSize: 22, itemStyle: { color: colors.table } }); }
+            links.push({ source: m.name, target: tbl, lineStyle: { color: colors.table, width: 2 } });
+          }
+        });
+        // 关系：表↔表 (来自表关联)
+        (this.sdata.relations||[]).forEach(r => {
+          const fromTbl = (r.from_col||'').split('.')[0];
+          const toTbl = (r.to_col||'').split('.')[0];
+          if (fromTbl && toTbl) {
+            if (!nameSet.has(fromTbl)) { nameSet.add(fromTbl); nodes.push({ name: fromTbl, category: 'table', symbolSize: 22, itemStyle: { color: colors.table } }); }
+            if (!nameSet.has(toTbl)) { nameSet.add(toTbl); nodes.push({ name: toTbl, category: 'table', symbolSize: 22, itemStyle: { color: colors.table } }); }
+            links.push({ source: fromTbl, target: toTbl, label: { show: true, formatter: r.join_type.replace(' JOIN',''), fontSize: 9 }, lineStyle: { color: '#f59e0b', width: 2, curveness: 0.2 } });
+          }
+        });
+        this._graph = echarts.init(el);
+        this._graph.setOption({
+          tooltip: { formatter: p => p.dataType==='edge'?p.data.source+' → '+p.data.target:p.data.name },
+          legend: { data: [{name:'术语',itemStyle:{color:colors.term}},{name:'指标',itemStyle:{color:colors.metric}},{name:'表',itemStyle:{color:colors.table}}], bottom: 0 },
+          series: [{ type: 'graph', layout: 'force', roam: true, force: { repulsion: 200, edgeLength: [100, 250] }, data: nodes, links, label: { show: true, fontSize: 10, formatter: p => p.name.length>8?p.name.slice(0,8)+'...':p.name }, emphasis: { focus: 'adjacency' } }]
+        });
+    },
+    async doTest() {
+      const q = this.testQuery.trim(); if (!q) { this.testResult=null; return; }
+      try { const r = await fetch('/api/v1/semantic/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})}); this.testResult = await r.json(); } catch(e) { this.testResult = null; }
+    },
+    async addSuggestion(sug) {
+      const t = this.tab==='terms'?'term':'metric';
+      try {
+        const body = t==='term'
+          ? { name: sug.name, aliases: sug.alias, definition: sug.detail, category: this.selectedFolder }
+          : { name: sug.name, aliases: sug.alias, expr: sug.detail, category: this.selectedFolder };
+        const r = await fetch('/api/v1/semantic/'+t+'s', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+        if (r.ok) { sug.added = true; await this.load(); }
+      } catch(e) {}
+    },
+    async importSemanticFile() {
+      const input = document.createElement('input'); input.type='file'; input.accept='.xlsx';
+      input.onchange = async () => {
+        const file = input.files[0]; if (!file) return;
+        const form = new FormData(); form.append('file', file);
+        try {
+          const r = await fetch('/api/v1/semantic/import', { method:'POST', body: form });
+          const d = await r.json();
+          if (r.ok) { Q.toast('已导入 '+d.imported.terms+' 术语, '+d.imported.metrics+' 指标', 'success'); await this.load(); }
+          else Q.toast('导入失败', 'error');
+        } catch(e) { Q.toast('导入失败', 'error'); }
+      };
+      input.click();
+    },
     async createFolder() {
       const name = (this.newFolderName||'').trim();
       if (!name) return;
@@ -503,58 +633,93 @@ app.component('semantic-modal', {
     },
   },
   mounted() { this.load(); },
-  watch: { open(v) { if(v){this.load();this.resetForm();this.selectedFolder='';} }, tab() { this.selectedFolder=''; this.resetForm(); } },
+  watch: { open(v) { if(v){this.load();this.resetForm();this.selectedFolder='';} }, tab() { this.selectedFolder=''; this.resetForm(); if (this.tab==='graph') setTimeout(()=>this.renderGraph(), 100); } },
   template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:860px;height:80vh"><h2>🏷️ 语义层配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div style="display:flex;gap:0;border-bottom:2px solid var(--border);margin-bottom:0">
       <button @click="tab='terms'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='terms'?'var(--primary)':'transparent'),color:tab==='terms'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='terms'?'600':'400'}">📝 业务术语 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
       <button @click="tab='metrics'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='metrics'?'var(--primary)':'transparent'),color:tab==='metrics'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='metrics'?'600':'400'}">📊 业务指标 <span style="font-size:10px;opacity:.6">({{ sdata.metrics.length }})</span></button>
       <button @click="tab='relations'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='relations'?'var(--primary)':'transparent'),color:tab==='relations'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='relations'?'600':'400'}">🔗 表关联 <span style="font-size:10px;opacity:.6">({{ sdata.relations.length }})</span></button>
+      <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400'}">🕸️ 图谱</button>
     </div>
+    <div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">📥 预设:</span><button v-for="p in ['公安','金融','电商','医疗','制造','法律']" :key="p" @click="importPreset(p)" style="font-size:10px;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text-muted);cursor:pointer;padding:3px 10px;white-space:nowrap;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)';$event.currentTarget.style.color='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-muted)'">{{ p }}</button><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap">📤 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap">📥 Excel</button></div>
+    <div v-show="!loading" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button></div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
-    <div v-else style="display:flex;gap:0;flex:1;overflow:hidden;margin-top:10px">
-      <!-- 左侧目录 -->
-      <div v-if="tab!=='relations'" style="width:175px;border-right:1px solid var(--border);overflow-y:auto;flex-shrink:0;padding-right:10px;display:flex;flex-direction:column">
-        <div style="font-size:9px;color:var(--text-dim);padding:0 8px 6px;letter-spacing:.5px;text-transform:uppercase">分组目录</div>
-        <!-- 新建分组 -->
-        <div v-if="!showNewFolder" style="margin-bottom:8px">
-          <button @click="showNewFolder=true;newFolderName=''" style="width:100%;padding:6px;border:1px dashed var(--primary);border-radius:6px;background:var(--primary-light);color:var(--primary);cursor:pointer;font-size:11px;text-align:center;transition:all .15s">+ 新建分组</button>
-        </div>
-        <div v-if="showNewFolder" style="display:flex;gap:4px;margin-bottom:8px">
-          <input v-model="newFolderName" @keydown.enter="createFolder()" @keydown.escape="showNewFolder=false;newFolderName=''" placeholder="分组名称" autofocus style="flex:1;font-size:11px;padding:5px 8px;border:1px solid var(--primary);border-radius:4px;outline:none;background:var(--bg);color:var(--text)">
-          <button @click="createFolder()" style="font-size:11px;border:none;border-radius:4px;background:var(--primary);color:#fff;cursor:pointer;padding:5px 10px;white-space:nowrap">创建</button>
-          <button @click="showNewFolder=false" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer;padding:5px 4px">✕</button>
-        </div>
-        <!-- 分组列表 -->
-        <div v-for="f in folders" :key="f" @click="selectFolder(f)" style="padding:7px 10px;cursor:pointer;border-radius:6px;font-size:12px;margin-bottom:2px;display:flex;align-items:center;gap:6px;transition:all .1s" :style="{background:selectedFolder===f?'var(--primary-light)':'transparent',color:selectedFolder===f?'var(--primary)':'var(--text)'}">
-          <span style="font-size:14px">{{ selectedFolder===f?'📂':'📁' }}</span>
-          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ f }}</span>
-          <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ (tab==='terms'?sdata.terms:sdata.metrics).filter(x=>x.category===f).length }}</span>
-        </div>
-      </div>
-      <!-- 右侧内容 -->
-      <div v-if="tab!=='relations'" style="flex:1;overflow-y:auto;padding-left:14px;display:flex;flex-direction:column;gap:10px">
-        <div v-if="!selectedFolder" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:13px">
-          <div style="text-align:center">
-            <div style="font-size:32px;margin-bottom:8px;opacity:.4">📁</div>
-            <div>选择左侧分组或新建一个</div>
+    <div v-else style="flex:1;overflow-y:auto;margin-top:10px">
+      <!-- 术语/指标：左右布局 -->
+      <div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;gap:0;height:100%">
+        <div style="width:175px;border-right:1px solid var(--border);overflow-y:auto;flex-shrink:0;padding-right:10px;display:flex;flex-direction:column">
+          <div style="font-size:9px;color:var(--text-dim);padding:0 8px 6px;letter-spacing:.5px;text-transform:uppercase">分组目录</div>
+          <div v-if="!showNewFolder" style="margin-bottom:8px">
+            <button @click="showNewFolder=true;newFolderName=''" style="width:100%;padding:6px;border:1px dashed var(--primary);border-radius:6px;background:var(--primary-light);color:var(--primary);cursor:pointer;font-size:11px;text-align:center;transition:all .15s">+ 新建分组</button>
+          </div>
+          <div v-if="showNewFolder" style="display:flex;gap:4px;margin-bottom:8px">
+            <input v-model="newFolderName" @keydown.enter="createFolder()" @keydown.escape="showNewFolder=false;newFolderName=''" placeholder="分组名称" autofocus style="flex:1;font-size:11px;padding:5px 8px;border:1px solid var(--primary);border-radius:4px;outline:none;background:var(--bg);color:var(--text)">
+            <button @click="createFolder()" style="font-size:11px;border:none;border-radius:4px;background:var(--primary);color:#fff;cursor:pointer;padding:5px 10px;white-space:nowrap">创建</button>
+            <button @click="showNewFolder=false" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer;padding:5px 4px">✕</button>
+          </div>
+          <div v-for="f in folders" :key="f" @click="selectFolder(f)" style="padding:7px 10px;cursor:pointer;border-radius:6px;font-size:12px;margin-bottom:2px;display:flex;align-items:center;gap:6px;transition:all .1s" :style="{background:selectedFolder===f?'var(--primary-light)':'transparent',color:selectedFolder===f?'var(--primary)':'var(--text)'}">
+            <span style="font-size:14px">{{ selectedFolder===f?'📂':'📁' }}</span>
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(f)"></span>
+            <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ (tab==='terms'?sdata.terms:sdata.metrics).filter(x=>x.category===f).length }}</span>
           </div>
         </div>
-        <template v-if="selectedFolder">
+        <div style="flex:1;overflow-y:auto;padding-left:14px;display:flex;flex-direction:column;gap:10px">
+          <div v-if="!selectedFolder" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:13px">
+            <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px;opacity:.4">📁</div><div>选择左侧分组或新建一个</div></div>
+          </div>
+          <template v-if="selectedFolder">
           <div style="display:flex;align-items:center;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--border)">
-            <span style="font-size:14px;font-weight:600;color:var(--text)">{{ selectedFolder }}</span>
-            <span style="font-size:10px;color:var(--text-dim)">{{ folderItems.length }} 项</span>
+            <span style="font-size:14px;font-weight:600;color:var(--text)" v-html="highlight(selectedFolder)"></span>
+            <span @click="toggleSelectAll()" style="font-size:10px;color:var(--text-dim);cursor:pointer;user-select:none" :title="'全选/取消'">{{ folderItems.length }} 项{{ selectedItems.length?' (已选'+selectedItems.length+')':'' }}</span>
+            <button @click="aiSuggest()" style="padding:5px 10px;border:1px dashed var(--primary);border-radius:5px;background:none;color:var(--primary);cursor:pointer;font-size:10px;white-space:nowrap" title="AI 根据分组和已有数据生成建议">🤖 生成</button>
             <button @click="newItem()" style="margin-left:auto;padding:5px 12px;border:none;border-radius:5px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">+ 新增</button>
           </div>
           <!-- 条目卡片 -->
           <div v-if="folderItems.length" style="display:flex;flex-direction:column;gap:4px">
-            <div v-for="item in folderItems" :key="item.id" @click="tab==='terms'?editTerm(item):editMetric(item)" style="padding:10px 12px;cursor:pointer;border-radius:8px;border:1px solid var(--border);font-size:12px;display:flex;align-items:center;gap:8px;transition:all .15s;background:var(--surface)" :style="{borderColor:editing&&editing.id===item.id?'var(--primary)':'var(--border)'}">
+            <div v-for="item in folderItems" :key="item.id" style="padding:10px 12px;cursor:pointer;border-radius:8px;border:1px solid var(--border);font-size:12px;display:flex;align-items:center;gap:8px;transition:all .15s;background:var(--surface)" :style="{borderColor:editing&&editing.id===item.id?'var(--primary)':selectedItems.some(x=>x.id===item.id)?'var(--primary)':'var(--border)'}">
+              <input type="checkbox" :checked="selectedItems.some(x=>x.id===item.id)" @click.stop="toggleSelect(item)" style="flex-shrink:0;accent-color:var(--primary);cursor:pointer">
+              <div @click="tab==='terms'?editTerm(item):editMetric(item)" style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
               <span style="font-size:16px;flex-shrink:0">{{ tab==='terms'?'📝':'📊' }}</span>
               <div style="flex:1;min-width:0">
-                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.name }}</div>
+                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'">{{ heat(item.id) }}</span>
                 <div v-if="item.aliases" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.aliases }}</div>
                 <div v-if="item.definition" style="font-size:9px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px">{{ item.definition }}</div>
               </div>
               <button @click.stop="tab==='terms'?editTerm(item):editMetric(item);del()" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:13px;padding:2px 4px;flex-shrink:0;opacity:0;transition:opacity .15s" :style="{opacity:''}">🗑</button>
+            </div>
+              </div>
+            </div>
+          </div>
+          <!-- 批量工具栏 -->
+          <div v-if="batchMode" style="display:flex;flex-direction:column;gap:6px;padding:8px 12px;background:var(--primary-light);border-radius:8px;font-size:11px">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="color:var(--primary);font-weight:600">已选 {{ selectedItems.length }} 项</span>
+              <button @click="toggleBatchMove()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:3px 8px">📁 移动到</button>
+              <button @click="batchDelete()" style="font-size:10px;border:1px solid var(--danger);border-radius:4px;background:none;color:var(--danger);cursor:pointer;padding:3px 8px">🗑 删除</button>
+              <button @click="selectedItems=[];batchMode=false;showBatchMove=false" style="margin-left:auto;font-size:10px;border:none;background:none;color:var(--text-dim);cursor:pointer">取消选择</button>
+            </div>
+            <div v-if="showBatchMove" style="display:flex;gap:4px;flex-wrap:wrap">
+              <button v-for="f in folders" :key="f" @click="batchMoveTo(f)" style="font-size:9px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);cursor:pointer;padding:2px 10px;white-space:nowrap;transition:all .1s" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)';$event.currentTarget.style.color='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text)'">{{ f }}</button>
+            </div>
+          </div>
+          <!-- AI 建议面板 -->
+          <div v-if="showSuggest" style="background:var(--surface);border:1px solid var(--primary);border-radius:10px;padding:12px;margin-top:4px">
+            <div style="display:flex;align-items:center;margin-bottom:8px"><span style="font-size:12px;font-weight:600;color:var(--primary)">🤖 AI 建议</span><span style="font-size:9px;color:var(--text-dim);margin-left:6px">点击添加或编辑后添加</span><button @click="showSuggest=false;suggestions=[]" style="margin-left:auto;background:none;border:none;font-size:16px;cursor:pointer;color:var(--text-dim)">✕</button></div>
+            <div v-if="suggestLoading" style="text-align:center;padding:16px"><span class="spinner"></span> 生成中...</div>
+            <div v-else-if="!suggestions.length" style="font-size:11px;color:var(--text-muted);padding:8px">未能生成建议，请重试</div>
+            <div v-else v-for="(sug,i) in suggestions" :key="i" style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--border);font-size:11px">
+              <template v-if="!sug.editing">
+                <span style="flex:1;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ sug.name||'未命名' }}</span>
+                <span v-if="sug.alias" style="font-size:9px;color:var(--text-dim);flex-shrink:0;max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ sug.alias }}</span>
+                <button @click="sug.editing=true" style="background:none;border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:10px;padding:2px 6px;color:var(--text-muted);flex-shrink:0">✏️</button>
+                <button v-if="!sug.added" @click="addSuggestion(sug)" style="background:var(--primary);color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:10px;padding:3px 10px;flex-shrink:0;white-space:nowrap">+ 添加</button>
+                <span v-else style="font-size:10px;color:var(--success);flex-shrink:0;white-space:nowrap">✅ 已添加</span>
+              </template>
+              <template v-else>
+                <input v-model="sug.name" placeholder="名称" style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--primary);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+                <input v-model="sug.alias" placeholder="别名" style="width:80px;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+                <button @click="sug.editing=false" style="background:none;border:none;cursor:pointer;font-size:14px;color:var(--primary);flex-shrink:0">✓</button>
+              </template>
             </div>
           </div>
           <!-- 表单 -->
@@ -604,31 +769,44 @@ app.component('semantic-modal', {
         </template>
       </div>
       <!-- 关联关系 -->
-      <div v-if="tab==='relations'" style="flex:1;overflow-y:auto;display:flex;gap:14px">
-        <div style="width:200px;border-right:1px solid var(--border);overflow-y:auto;flex-shrink:0;padding-right:10px">
-          <div style="font-size:9px;color:var(--text-dim);padding:0 8px 6px;letter-spacing:.5px;text-transform:uppercase">表关联列表</div>
-          <div style="font-size:10px;color:var(--text-muted);padding:0 8px 8px;line-height:1.5">定义表之间的 JOIN 方式，LLM 生成跨表查询时自动使用。</div>
-          <button @click="autoDiscover()" style="width:100%;padding:6px;border:1px dashed var(--primary);border-radius:6px;background:var(--primary-light);color:var(--primary);cursor:pointer;font-size:11px;margin-bottom:4px">🔍 自动发现外键</button>
-          <button @click="resetForm();showForm=true" style="width:100%;padding:7px;border:none;border-radius:6px;background:transparent;color:var(--text-muted);cursor:pointer;font-size:11px;margin-bottom:8px;text-align:center">+ 手动新增关联</button>
-          <div v-for="r in sdata.relations" :key="r.id" @click="editRelation(r)" style="padding:8px 10px;cursor:pointer;border-radius:6px;font-size:11px;margin-bottom:3px;border:1px solid transparent;transition:all .1s" :style="{background:editing&&editing.id===r.id?'var(--primary-light)':'var(--surface)',borderColor:editing&&editing.id===r.id?'var(--primary)':'var(--border)'}">
-            <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.from_col }}</div>
-            <div style="color:var(--primary);font-size:10px;margin:2px 0">↓ {{ r.join_type }}</div>
-            <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.to_col }}</div>
+      <div v-if="tab==='relations'" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
+        <!-- 说明卡片 -->
+        <div style="background:var(--primary-light);border:1px solid var(--primary);border-radius:10px;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-shrink:0">
+          <span style="font-size:24px;flex-shrink:0">💡</span>
+          <div style="flex:1;font-size:11px;line-height:1.6">
+            <b style="color:var(--primary)">表关联</b> 告诉 LLM 两张表如何 JOIN。<br>
+            问 <b>「每个用户的订单总额」</b> → LLM 自动写出 <code style="background:var(--bg);padding:1px 4px;border-radius:3px;font-size:10px">orders LEFT JOIN users ON orders.user_id = users.id</code>
+          </div>
+          <span style="font-size:9px;color:var(--text-dim);flex-shrink:0;writing-mode:vertical-rl;letter-spacing:2px">🕸️ 图谱可见</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-shrink:0">
+          <button @click="autoDiscover()" style="padding:6px 12px;border:none;border-radius:6px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">🔍 发现外键</button>
+          <button @click="resetForm();showForm=true" style="padding:6px 12px;border:1px dashed var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;font-size:11px">+ 手动添加</button>
+        </div>
+        <!-- 关联卡片列表 -->
+        <div v-if="sdata.relations.length" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:6px">
+          <div v-for="r in sdata.relations" :key="r.id" @click="editRelation(r)" style="padding:10px 14px;cursor:pointer;border-radius:8px;font-size:11px;border:1px solid var(--border);background:var(--surface);display:flex;align-items:center;gap:8px;transition:all .1s" :style="{borderColor:editing&&editing.id===r.id?'var(--primary)':'var(--border)'}">
+            <span style="font-size:9px;padding:1px 6px;border-radius:6px;background:#eef2ff;color:#4f46e5;flex-shrink:0;font-weight:500" :title="r.from_col">{{ (r.from_col||'').split('.')[0] }}</span>
+            <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:right">{{ (r.from_col||'').split('.').slice(1).join('.') }}</span>
+            <span style="color:var(--primary);font-size:9px;flex-shrink:0;font-weight:600">{{ r.join_type.replace(' JOIN','') }}</span>
+            <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">{{ (r.to_col||'').split('.').slice(1).join('.') }}</span>
+            <span style="font-size:9px;padding:1px 6px;border-radius:6px;background:#fef3c7;color:#92400e;flex-shrink:0;font-weight:500" :title="r.to_col">{{ (r.to_col||'').split('.')[0] }}</span>
+            <button @click.stop="editRelation(r);del()" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:12px;padding:2px;flex-shrink:0;opacity:0" :style="{opacity:''}">🗑</button>
           </div>
         </div>
-        <div v-if="showForm" style="flex:1;background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:14px;align-self:flex-start">
-          <div style="font-size:11px;font-weight:600;color:var(--primary);margin-bottom:10px">{{ editing?'编辑关联':'新增关联' }}</div>
-          <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">来源列 *</label>
-          <input v-model="form.from_col" placeholder="orders.user_id" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;margin-bottom:8px;background:var(--surface);color:var(--text);outline:none">
-          <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">目标列 *</label>
-          <input v-model="form.to_col" placeholder="users.id" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;margin-bottom:8px;background:var(--surface);color:var(--text);outline:none">
-          <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">JOIN 类型</label>
-          <select v-model="form.join_type" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;margin-bottom:8px;background:var(--surface);color:var(--text);outline:none"><option>LEFT JOIN</option><option>INNER JOIN</option><option>RIGHT JOIN</option></select>
-          <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">说明</label>
-          <input v-model="form.description" placeholder="订单表关联用户表" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;margin-bottom:12px;background:var(--surface);color:var(--text);outline:none">
-          <div style="display:flex;gap:8px;justify-content:flex-end">
-            <button v-if="editing" @click="del()" class="btn btn-sm btn-ghost" style="color:var(--danger)">🗑 删除</button>
-            <button @click="save" class="btn btn-sm btn-primary" :disabled="!form.from_col">💾 保存</button>
+        <div v-else style="padding:30px;text-align:center;color:var(--text-muted);font-size:12px;border:1px dashed var(--border);border-radius:10px">
+          <div style="font-size:24px;margin-bottom:8px;opacity:.4">🔗</div>
+          <div>还没有表关联，点「🔍 发现外键」从数据库读取</div>
+          <div style="font-size:10px;color:var(--text-dim);margin-top:4px">读取后，查询跨表问题时 LLM 自动知道怎么 JOIN</div>
+        </div>
+        <!-- 编辑表单 -->
+        <div v-if="showForm" style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:12px;flex-shrink:0">
+          <div style="font-size:12px;font-weight:600;color:var(--primary);margin-bottom:8px">{{ editing?'编辑':'添加' }}关联</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input v-model="form.from_col" placeholder="来源列: orders.user_id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+            <select v-model="form.join_type" style="width:90px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none;flex-shrink:0"><option>LEFT JOIN</option><option>INNER JOIN</option></select>
+            <input v-model="form.to_col" placeholder="目标列: users.id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+            <button @click="save" class="btn btn-sm btn-primary" :disabled="!form.from_col" style="flex-shrink:0">💾 保存</button>
           </div>
         </div>
       </div>
@@ -775,6 +953,20 @@ app.component('user-manage-modal', {
           <button v-if="u.username!=='admin'" @click="delUser(u.username)" style="background:none;border:none;cursor:pointer;font-size:14px;color:var(--text-dim);padding:2px 4px" title="删除">🗑</button>
         </div>
       </div>
+    </div>
+      <!-- 图谱 -->
+      <div v-if="tab==='graph'" style="width:100%;height:calc(100vh - 200px);min-height:400px" id="semantic-graph"></div>
+    </div>
+    <div v-if="tab!=='relations'&&tab!=='graph'" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;flex-shrink:0">
+      <div style="display:flex;gap:6px;align-items:center">
+        <span style="font-size:10px;color:var(--text-dim);white-space:nowrap">🧪 测试:</span>
+        <input v-model="testQuery" @input="doTest()" placeholder="输入问题测试会匹配到哪些术语/指标..." style="flex:1;font-size:11px;padding:5px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)">
+      </div>
+      <div v-if="testResult&&(testResult.terms.length||testResult.metrics.length)" style="display:flex;gap:16px;margin-top:6px;font-size:10px">
+        <div v-if="testResult.terms.length" style="flex:1"><span style="color:var(--primary);font-weight:600">📝 匹配术语:</span> <span v-for="t in testResult.terms" style="display:inline-block;margin:2px 4px;padding:1px 6px;background:var(--primary-light);color:var(--primary);border-radius:3px">{{ t.name }}<span style="opacity:.5">@{{ t.category }}</span></span></div>
+        <div v-if="testResult.metrics.length" style="flex:1"><span style="color:var(--success);font-weight:600">📊 匹配指标:</span> <span v-for="m in testResult.metrics" style="display:inline-block;margin:2px 4px;padding:1px 6px;background:#d1fae5;color:#065f46;border-radius:3px">{{ m.name }}<span style="opacity:.5">@{{ m.category }}</span></span></div>
+      </div>
+      <div v-else-if="testQuery&&testResult" style="font-size:10px;color:var(--text-dim);margin-top:4px">未匹配到任何术语或指标</div>
     </div>
   </div></div>`,
 });

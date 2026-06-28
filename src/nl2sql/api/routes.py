@@ -14,8 +14,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, AsyncGenerator
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse, Response
+import openpyxl
 
 from ..cache import CacheResult, SemanticCache
 from ..config import settings
@@ -285,6 +286,10 @@ def shutdown_resources() -> None:
 
 _SCHEMA_INDEXED: dict[str, bool] = {}
 
+def reset_schema_index(tid: str = "default") -> None:
+    """强制重建 Schema 索引（数据库结构变更后调用）。"""
+    _SCHEMA_INDEXED.pop(tid, None)
+
 
 async def _ensure_schema_indexed(tid: str = "default") -> SchemaRetriever:
     retriever = _get_schema_retriever(tid)
@@ -306,7 +311,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.10.0",
+        "version": "0.10.1",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -1464,6 +1469,128 @@ async def get_semantic():
         "term_folders": store.term_folders,
         "metric_folders": store.metric_folders,
     }
+
+@router.post("/semantic/suggest/{ftype}")
+async def suggest_semantic(ftype: str, req: dict):
+    """AI 智能生成术语/指标建议（基于分组和已有数据）。"""
+    from ..llm.langchain_agent import _build_llm
+    from langchain_core.messages import SystemMessage, HumanMessage
+    category = req.get("category", "")
+    existing = req.get("existing", [])
+    existing_text = "\n".join(f"- {e}" for e in existing[:20]) if existing else "无"
+    cat_text = f"在「{category}」分组下" if category else ""
+    prompt_type = "术语" if ftype == "term" else "业务指标"
+    example = "名称,别名,一句话定义" if ftype == "term" else "名称,别名,SQL表达式"
+    llm = _build_llm(model=settings.light_model, temperature=0.5)
+    messages = [
+        SystemMessage(content=f"你是{prompt_type}专家。基于已有{prompt_type}，{cat_text}生成5条可能的{prompt_type}建议。只返回JSON数组：[\"{example}\"]，不要其他文字。"),
+        HumanMessage(content=f"已有{prompt_type}：\n{existing_text}\n\n请生成5条新{prompt_type}建议："),
+    ]
+    response = await llm.ainvoke(messages)
+    text = (response.content or "").strip()
+    import json as _json, re as _re
+    try: suggestions = _json.loads(text) if text.startswith("[") else _json.loads(_re.search(r'\[.*\]', text, _re.DOTALL).group(0))
+    except: suggestions = [s.strip() for s in text.split("\n") if s.strip() and len(s) > 3][:5]
+    return {"suggestions": suggestions[:5]}
+
+
+@router.post("/semantic/test")
+async def test_semantic(req: dict):
+    """测试语义匹配：输入问题，返回匹配到的术语/指标。"""
+    from ..semantic.resolver import SemanticResolver
+    question = req.get("question", "")
+    if not question:
+        return {"terms": [], "metrics": []}
+    resolver = SemanticResolver()
+    result = resolver.resolve(question)
+    return {
+        "terms": [{"name": t.name, "id": t.id, "category": t.category} for t in result.matched_terms],
+        "metrics": [{"name": m.name, "id": m.id, "category": m.category} for m in result.matched_metrics],
+        "prompt": result.prompt_snippet[:500] if result.prompt_snippet else "",
+    }
+
+@router.get("/semantic/stats")
+async def semantic_stats():
+    """获取语义命中统计。"""
+    from ..config import settings
+    import json as _json
+    path = settings.project_root / "data" / "default" / "semantic_stats.json"
+    if path.exists():
+        return _json.loads(path.read_text())
+    return {}
+
+
+@router.get("/semantic/presets")
+async def list_presets():
+    """列出可用的行业预设。"""
+    from ..semantic.presets import INDUSTRY_PRESETS
+    return [{"name": k, "terms": len(v["terms"]), "metrics": len(v["metrics"])} for k, v in INDUSTRY_PRESETS.items()]
+
+@router.get("/semantic/export")
+async def export_semantic():
+    """导出语义层为 Excel（xlsx）。"""
+    from ..semantic.store import get_semantic_store
+    import io as _io
+    store = get_semantic_store(); store._ensure_loaded()
+    wb = openpyxl.Workbook()
+    # Terms sheet
+    ws1 = wb.active; ws1.title = "术语"
+    ws1.append(["名称", "别名", "定义", "SQL片段", "分组", "标签"])
+    for t in store.terms: ws1.append([t.name, t.aliases, t.definition, t.sql_fragment, t.category, t.tags])
+    # Metrics sheet
+    ws2 = wb.create_sheet("指标")
+    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组"])
+    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category])
+    output = _io.BytesIO(); wb.save(output); output.seek(0)
+    return Response(content=output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=semantic_export.xlsx"})
+
+@router.post("/semantic/import")
+async def import_semantic(file: UploadFile = File(...)):
+    """从 Excel 导入语义层。"""
+    from ..semantic.store import get_semantic_store
+    import io as _io
+    store = get_semantic_store()
+    data = await file.read()
+    wb = openpyxl.load_workbook(_io.BytesIO(data))
+    imported = {"terms": 0, "metrics": 0}
+    if "术语" in wb.sheetnames:
+        ws = wb["术语"]
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if row[0]:
+                store.add_term(str(row[0]), aliases=str(row[1] or ""), definition=str(row[2] or ""),
+                               sql_fragment=str(row[3] or ""), category=str(row[4] or ""), tags=str(row[5] or ""))
+                imported["terms"] += 1
+    if "指标" in wb.sheetnames:
+        ws = wb["指标"]
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if row[0]:
+                store.add_metric(str(row[0]), aliases=str(row[1] or ""), expr=str(row[2] or ""),
+                                 default_table=str(row[3] or ""), default_filter=str(row[4] or ""),
+                                 format=str(row[5] or ""), target=str(row[6] or ""), category=str(row[7] or ""))
+                imported["metrics"] += 1
+    return {"status": "ok", "imported": imported}
+
+@router.post("/semantic/presets/{name}")
+async def import_preset(name: str):
+    """导入行业预设包。"""
+    from ..semantic.presets import INDUSTRY_PRESETS
+    from ..semantic.store import get_semantic_store
+    if name not in INDUSTRY_PRESETS:
+        raise HTTPException(status_code=404, detail="预设包不存在")
+    preset = INDUSTRY_PRESETS[name]
+    store = get_semantic_store()
+    imported = {"terms": 0, "metrics": 0}
+    for t in preset["terms"]:
+        store.add_term(t["name"], aliases=t.get("aliases",""), definition=t.get("definition",""),
+                       sql_fragment=t.get("sql_fragment",""), category=t.get("category",""), tags=t.get("tags",""))
+        imported["terms"] += 1
+    for m in preset["metrics"]:
+        store.add_metric(m["name"], aliases=m.get("aliases",""), expr=m.get("expr",""),
+                         default_table=m.get("default_table",""), default_filter=m.get("default_filter",""),
+                         format=m.get("format",""), target=m.get("target",""), category=m.get("category",""))
+        imported["metrics"] += 1
+    return {"status": "ok", "imported": imported, "name": name}
 
 @router.post("/semantic/folders/{ftype}")
 async def add_folder(ftype: str, req: dict):
