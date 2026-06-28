@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     # ---- LLM ----
     llm_provider: Literal["openai", "anthropic"] = "openai"
-    openai_api_key: str = "***REDACTED***"
+    openai_api_key: str = "sk-your-api-key"
     anthropic_api_key: str = ""
     openai_base_url: str | None = "https://api.deepseek.com/v1"
     sql_gen_model: str = "deepseek-chat"
@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     light_model: str = "deepseek-chat"
 
     # ---- 数据库 ----
-    database_url: str = "mysql+pymysql://root:***REDACTED***@localhost:3306/crawler"
+    database_url: str = "sqlite:///./data/dev.db"
 
     # ---- Embedding ----
     embedding_provider: Literal["local", "openai"] = "local"
@@ -49,11 +49,22 @@ class Settings(BaseSettings):
 
     # API 鉴权（为空则不启用）
     api_key: str = ""
-    # 速率限制：每分钟每 IP 最大请求数（0=不限）
-    rate_limit_per_minute: int = 0
+    # 速率限制：每分钟每 IP 最大请求数（0=不限，默认 120）
+    rate_limit_per_minute: int = 120
+    # 日志格式：text=纯文本（默认）| json=结构化 JSON
+    log_format: str = "text"
+
+    # ---- 限制与阈值 ----
+    sql_fix_max_retries: int = 2        # SQL 修复最大重试次数
+    sse_rows_cap: int = 500             # SSE 流式响应行数截断
+    stats_max_trend_days: int = 90      # 监控趋势最大天数
+    stats_top_tables_limit: int = 50    # 热门表 Top N
+    history_max_entries: int = 500      # 查询历史最大条数
+    conversation_max_turns: int = 50    # 每对话最大轮数
+    audit_max_entries: int = 500        # 审计日志最大条数
 
     # ---- 多租户 ----
-    jwt_secret: str = "e08ea32648310506587c1fcf495d8b23"
+    jwt_secret: str = "nl2sql-dev-secret-change-in-production"
     # 租户配置: {"tenant_a": {"database_url": "postgresql://..."}}
     # 为空则所有用户共享默认数据库
     tenants: str = ""

@@ -9,9 +9,11 @@ import logging
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 
-from ..auth.user_store import UserStore
+from ..api.schemas import AdminCreateUserRequest
+from ..auth.user_store import UserStore, validate_password_strength
 from ..config import settings
 
 _user_store = UserStore()
@@ -80,7 +82,8 @@ def _read_env_file() -> dict[str, str]:
 
 
 def _write_env_file(updates: dict[str, str]) -> None:
-    """增量更新 .env 文件。"""
+    """原子增量更新 .env 文件。"""
+    from ..utils.atomic_write import atomic_write_text
     env_path = _env_path()
     current = _read_env_file()
     current.update(updates)
@@ -92,7 +95,7 @@ def _write_env_file(updates: dict[str, str]) -> None:
         else:
             lines.append(f"{k}={v}")
 
-    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(env_path, "\n".join(lines) + "\n")
     logger.info(f"配置已更新: {list(updates.keys())}")
 
 
@@ -128,8 +131,8 @@ def _parse_db_url(url: str) -> dict:
                 result["db_name"] = dbname.split("?")[0]
             else:
                 result["db_host"] = hostpart
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"数据库连接串解析失败: {e}")
     return result
 
 
@@ -166,16 +169,69 @@ async def list_users(request: Request):
 
 
 @router.post("/users")
-async def create_user(req: dict, request: Request):
+async def create_user(req: AdminCreateUserRequest, request: Request):
     _require_admin(request)
-    u = req.get("username", "").strip()
-    p = req.get("password", "")
-    t = req.get("tenant_id", "default")
-    r = req.get("role", "user")
-    if not u or not p:
-        raise HTTPException(status_code=400, detail="username and password required")
-    user = _user_store.create(u, p, t, r)
+    err = validate_password_strength(req.password)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    user = _user_store.create(req.username.strip(), req.password, req.tenant_id, req.role)
     return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
+
+
+@router.get("/backup")
+async def backup_data(request: Request):
+    """备份全部配置数据为 ZIP（递归包含子目录）。"""
+    _require_admin(request)
+    import io, zipfile
+    buf = io.BytesIO()
+    data_dir = settings.project_root / "data" / "default"
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        if data_dir.exists():
+            for f in sorted(data_dir.rglob("*")):
+                if f.is_file() and not f.name.startswith(".") and f.suffix in ('.json', '.db'):
+                    # 保留 data/default 下的相对路径
+                    arcname = str(f.relative_to(data_dir))
+                    zf.write(f, arcname)
+        # 也备份 .env
+        env_path = settings.project_root / ".env"
+        if env_path.exists():
+            zf.write(env_path, "dot_env")
+    buf.seek(0)
+    return Response(content=buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=nl2sql_backup.zip"})
+
+@router.post("/restore")
+async def restore_data(file: UploadFile = File(...), request: Request = None):
+    """从 ZIP 恢复配置数据（含路径穿越防护）。"""
+    _require_admin(request)
+    import io, zipfile, os as _os
+    data_dir = settings.project_root / "data" / "default"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    content = await file.read()
+    restored: list[str] = []
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        for name in zf.namelist():
+            if name == "dot_env":
+                # 还原 .env
+                target = settings.project_root / ".env"
+                with zf.open(name) as src:
+                    target.write_bytes(src.read())
+                restored.append(".env")
+            elif not name.startswith(".") and not name.startswith("/"):
+                # Zip Slip 防护：确保解压路径在 data_dir 内
+                target = (data_dir / name).resolve()
+                if not str(target).startswith(str(data_dir.resolve())):
+                    logger.warning(f"备份恢复拒绝路径穿越: {name}")
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(name) as src:
+                    target.write_bytes(src.read())
+                restored.append(name)
+    # 清除所有内存缓存
+    from ..api.routes import reset_schema_index, _clear_tenant_caches
+    reset_schema_index()
+    _clear_tenant_caches()
+    return {"status": "ok", "restored": restored}
 
 
 @router.put("/users/{username}")
@@ -336,8 +392,8 @@ async def update_config(req: dict, request: Request):
             from nl2sql.interpreter import reset_light_llm
             reset_light_llm()
             logger.info("🔧 轻量 LLM 缓存已失效，下次调用将使用新配置")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"LLM 缓存重置失败（非致命）: {e}")
     if changed & {"database_url"}:
         _needs_restart.append("数据库连接")
     if changed & {"embedding_provider", "embedding_model"}:
@@ -351,37 +407,3 @@ async def update_config(req: dict, request: Request):
         "needs_restart": _needs_restart or None,
         "note": "LLM 模型/Key/代理配置立即生效" + (f"；{'、'.join(_needs_restart)}需重启" if _needs_restart else ""),
     }
-
-
-@router.put("/config")
-async def update_config(req: dict, request: Request):
-    """更新系统配置（写入 .env，需重启生效）。"""
-    _require_admin(request)
-    updates = {}
-    for k, v in req.items():
-        if k in _ALLOWED_FIELDS and v is not None:
-            updates[k.upper()] = str(v)
-
-    if not updates:
-        raise HTTPException(status_code=400, detail="No valid config fields")
-
-    _write_env_file(updates)
-    # 同步更新运行时 settings
-    for k, v in req.items():
-        if k in _ALLOWED_FIELDS and hasattr(settings, k):
-            try:
-                # 类型转换
-                field_type = type(getattr(settings, k))
-                if field_type == bool:
-                    setattr(settings, k, v.lower() in ("true", "1", "yes"))
-                elif field_type == int:
-                    setattr(settings, k, int(v))
-                elif field_type == float:
-                    setattr(settings, k, float(v))
-                else:
-                    setattr(settings, k, v)
-            except (ValueError, TypeError):
-                pass
-
-    logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
-    return {"status": "ok", "updated": list(updates.keys()), "note": "某些配置需重启服务后生效"}

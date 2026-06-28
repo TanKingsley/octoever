@@ -163,5 +163,7 @@ class DatabaseConnector:
             with self.engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             return True
-        except Exception:
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"数据库连接测试失败: {e}")
             return False

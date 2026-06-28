@@ -27,6 +27,22 @@ class User:
     role: str = "user"  # "admin" | "user"
 
 
+_MIN_PASSWORD_LENGTH = 8
+
+
+def validate_password_strength(password: str) -> str | None:
+    """校验密码强度。返回 None=通过，否则返回错误提示。"""
+    if len(password) < _MIN_PASSWORD_LENGTH:
+        return f"密码至少 {_MIN_PASSWORD_LENGTH} 个字符"
+    has_alpha = any(c.isalpha() for c in password)
+    has_digit = any(c.isdigit() for c in password)
+    if not has_alpha:
+        return "密码需包含字母"
+    if not has_digit:
+        return "密码需包含数字"
+    return None
+
+
 class UserStore:
     """线程安全的用户存储。"""
 
@@ -97,6 +113,17 @@ class UserStore:
         self._ensure_loaded()
         with self._lock:
             return list(self._users.values())
+
+    def change_password(self, username: str, old_password: str, new_password: str) -> bool:
+        """修改用户密码（验证旧密码 + 写入新哈希）。返回 True=成功。"""
+        ok, user = self.authenticate(username, old_password)
+        if not ok or user is None:
+            return False
+        self._ensure_loaded()
+        with self._lock:
+            user.password_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
+            self._save()
+        return True
 
     def delete(self, username: str) -> bool:
         if username == "admin":

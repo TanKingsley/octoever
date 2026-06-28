@@ -17,6 +17,9 @@ var QueryStore = reactive({
   schemaProfiles: {},
   _hoveredTable: null,  // schema hover tooltip
 
+  /* Hot queries */
+  hotQueries: [],
+
   /* History */
   history: [],
   favorites: [],
@@ -716,6 +719,8 @@ var QueryStore = reactive({
   },
 
   /* History */
+  async loadHotQueries() { try{this.hotQueries=await fetch('/api/v1/history/hot?limit=8').then(r=>r.json());}catch(e){} },
+
   async loadHistory() {
     this.historyLoading = true;
     try {

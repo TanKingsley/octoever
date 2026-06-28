@@ -5,6 +5,7 @@ FastAPI 路由定义 —— 对外暴露 REST API。
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import threading
@@ -35,29 +36,21 @@ from ..validator.sql_validator import SQLValidator
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from .schemas import (
-    AnnotationCreate,
-    AnnotationListOut,
-    AnnotationOut,
-    AnnotationUpdate,
-    ConversationDetailOut,
-    ConversationOut,
-    ConversationTurnOut,
-    DashboardOut,
-    ExportRequest,
-    HealthResponse,
-    HistoryEntryOut,
-    HistoryListOut,
-    HistoryStatsOut,
-    NLQueryRequest,
-    ExecuteSQLRequest,
-    PromptTemplateCreate,
-    PromptTemplateOut,
-    PromptTemplateUpdate,
-    PromptVariablesOut,
-    SQLResult,
-    SchemaInfo,
-    TrainBatchRequest,
-    TrainExampleRequest,
+    AnnotationCreate, AnnotationListOut, AnnotationOut, AnnotationUpdate,
+    AuthLoginRequest, ChangePasswordRequest,
+    ConversationDetailOut, ConversationOut, ConversationTurnOut,
+    ConversationUpdateRequest,
+    DashboardOut, ExportRequest, FormatSQLRequest,
+    HealthResponse, HistoryEntryOut, HistoryListOut, HistoryStatsOut,
+    InsightTemplateCreate, InsightTemplateUpdate,
+    NLQueryRequest, ExecuteSQLRequest,
+    PaginationParams,
+    PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut,
+    SemanticTermCreate, SemanticTermUpdate,
+    SemanticMetricCreate, SemanticMetricUpdate,
+    SemanticRelationCreate, SemanticRelationUpdate,
+    SQLResult, SchemaInfo,
+    TrainBatchRequest, TrainExampleRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,11 +76,9 @@ def _get_user_store() -> UserStore:
     return _user_store
 
 @router.post("/auth/login")
-async def auth_login(req: dict, request: Request):
+async def auth_login(req: AuthLoginRequest, request: Request):
     """登录 → 返回 JWT Token。"""
-    username = req.get("username", "")
-    password = req.get("password", "")
-    ok, user = _get_user_store().authenticate(username, password)
+    ok, user = _get_user_store().authenticate(req.username, req.password)
     if not ok:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     token = create_token(user.username, user.tenant_id, user.role)
@@ -97,25 +88,17 @@ async def auth_login(req: dict, request: Request):
 
 
 @router.put("/auth/password")
-async def change_password(req: dict, request: Request):
+async def change_password(req: ChangePasswordRequest, request: Request):
     """修改当前用户密码。"""
     username = request.scope.get("username", "")
-    old_pw = req.get("old_password", "")
-    new_pw = req.get("new_password", "")
-    if not old_pw or not new_pw:
-        raise HTTPException(status_code=400, detail="旧密码和新密码不能为空")
-    if len(new_pw) < 3:
-        raise HTTPException(status_code=400, detail="新密码至少 3 个字符")
+    from ..auth.user_store import validate_password_strength
+    err = validate_password_strength(req.new_password)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
     store = _get_user_store()
-    ok, user = store.authenticate(username, old_pw)
+    ok = store.change_password(username, req.old_password, req.new_password)
     if not ok:
         raise HTTPException(status_code=403, detail="旧密码错误")
-    # 更新密码
-    import bcrypt
-    store._ensure_loaded()
-    with store._lock:
-        user.password_hash = bcrypt.hashpw(new_pw.encode(), bcrypt.gensalt()).decode()
-        store._save()
     return {"status": "ok", "message": "密码已更新"}
 
 # ---- 全局组件（懒加载 + 双重检查锁） ----
@@ -123,30 +106,12 @@ async def change_password(req: dict, request: Request):
 _connector: DatabaseConnector | None = None
 _executor: SQLExecutor | None = None
 _validator: SQLValidator | None = None
-_schema_retriever: SchemaRetriever | None = None
-_fewshot_store: FewShotStore | None = None
-_fewshot_retriever: FewShotRetriever | None = None
 _engine: LangChainSQLAgent | None = None
-_cache: SemanticCache | None = None
-_history_store: QueryHistoryStore | None = None
-_annotation_store: AnnotationStore | None = None
-_stats_aggregator: StatsAggregator | None = None
-_conversation_store: ConversationStore | None = None
-_prompt_store: PromptTemplateStore | None = None
 
 _lock_connector = threading.Lock()
 _lock_executor = threading.Lock()
 _lock_validator = threading.Lock()
-_lock_schema_retriever = threading.Lock()
-_lock_fewshot_store = threading.Lock()
-_lock_fewshot_retriever = threading.Lock()
 _lock_engine = threading.Lock()
-_lock_cache = threading.Lock()
-_lock_history = threading.Lock()
-_lock_annotation = threading.Lock()
-_lock_stats = threading.Lock()
-_lock_conversation = threading.Lock()
-_lock_prompt = threading.Lock()
 _lock_validators_dialect = threading.Lock()
 _validators_by_dialect: dict[str, SQLValidator] = {}
 
@@ -188,33 +153,31 @@ def _get_validator(dialect: str | None = None) -> SQLValidator:
     return _validators_by_dialect[key]
 
 
-# 租户级实例缓存
-_t_cache: dict[str, dict] = {}
-_t_cache_lock = threading.RLock()
+# 租户级实例缓存 (LRU 上限 64 租户/组件，防止内存无限增长)
+_TENANT_CACHE_MAXSIZE = 64
 
-def _get_tenant_instance(key: str, tid: str, factory):
-    """按租户缓存实例（线程安全）。"""
-    if tid in _t_cache.get(key, {}):
-        return _t_cache[key][tid]
-    with _t_cache_lock:
-        if key not in _t_cache:
-            _t_cache[key] = {}
-        if tid not in _t_cache[key]:
-            _t_cache[key][tid] = factory()
-        return _t_cache[key][tid]
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_schema_retriever_cached(tid: str) -> SchemaRetriever:
+    return SchemaRetriever(tenant_id=tid)
 
 def _get_schema_retriever(tid: str = "default") -> SchemaRetriever:
-    return _get_tenant_instance("schema", tid, lambda: SchemaRetriever(tenant_id=tid))
+    return _get_schema_retriever_cached(tid)
+
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_fewshot_store_cached(tid: str) -> FewShotStore:
+    s = FewShotStore(tenant_id=tid)
+    s.load()
+    return s
 
 def _get_fewshot_store(tid: str = "default") -> FewShotStore:
-    def _make():
-        s = FewShotStore(tenant_id=tid)
-        s.load()
-        return s
-    return _get_tenant_instance("fewshot", tid, _make)
+    return _get_fewshot_store_cached(tid)
+
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_fewshot_retriever_cached(tid: str) -> FewShotRetriever:
+    return FewShotRetriever(store=_get_fewshot_store(tid), tenant_id=tid)
 
 def _get_fewshot_retriever(tid: str = "default") -> FewShotRetriever:
-    return _get_tenant_instance("fewshotr", tid, lambda: FewShotRetriever(store=_get_fewshot_store(tid), tenant_id=tid))
+    return _get_fewshot_retriever_cached(tid)
 
 def _get_engine() -> LangChainSQLAgent:
     global _engine
@@ -225,62 +188,90 @@ def _get_engine() -> LangChainSQLAgent:
 def _get_cache(tid: str = "default") -> SemanticCache | None:
     if not settings.cache_enabled:
         return None
-    return _get_tenant_instance("cache", tid, lambda: SemanticCache(provider=_get_schema_retriever(tid).provider, tenant_id=tid))
+    return _get_cache_cached(tid)
 
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_cache_cached(tid: str) -> SemanticCache:
+    return SemanticCache(provider=_get_schema_retriever(tid).provider, tenant_id=tid)
+
+
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_history_store_cached(tid: str) -> QueryHistoryStore:
+    return QueryHistoryStore(tenant_id=tid)
 
 def _get_history_store(tid: str = "default") -> QueryHistoryStore:
     """获取查询历史存储实例。"""
-    return _get_tenant_instance("hist", tid, lambda: QueryHistoryStore(tenant_id=tid))
+    return _get_history_store_cached(tid)
 
+
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_annotation_store_cached(tid: str) -> AnnotationStore:
+    return AnnotationStore(tenant_id=tid)
 
 def _get_annotation_store(tid: str = "default") -> AnnotationStore:
-    return _get_tenant_instance("anno", tid, lambda: AnnotationStore(tenant_id=tid))
+    return _get_annotation_store_cached(tid)
 
 
-def _get_stats_aggregator(tid: str = "default") -> StatsAggregator:
-    return _get_tenant_instance("stats", tid, lambda: StatsAggregator(
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_stats_aggregator_cached(tid: str) -> StatsAggregator:
+    return StatsAggregator(
         history_store=_get_history_store(tid),
         cache=_get_cache(tid),
         annotation_store=_get_annotation_store(tid),
-    ))
+    )
 
+def _get_stats_aggregator(tid: str = "default") -> StatsAggregator:
+    return _get_stats_aggregator_cached(tid)
+
+
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_conversation_store_cached(tid: str) -> ConversationStore:
+    return ConversationStore(tenant_id=tid)
 
 def _get_conversation_store(tid: str = "default") -> ConversationStore:
-    return _get_tenant_instance("conv", tid, lambda: ConversationStore(tenant_id=tid))
+    return _get_conversation_store_cached(tid)
 
+
+@functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
+def _get_prompt_store_cached(tid: str) -> PromptTemplateStore:
+    return PromptTemplateStore(tenant_id=tid)
 
 def _get_prompt_store(tid: str = "default") -> PromptTemplateStore:
-    return _get_tenant_instance("prompt", tid, lambda: PromptTemplateStore(tenant_id=tid))
+    return _get_prompt_store_cached(tid)
 
 
 def shutdown_resources() -> None:
     """优雅关闭所有已初始化的资源（供 lifespan shutdown 调用）。"""
-    global _connector, _executor, _schema_retriever, _fewshot_retriever, _engine
+    global _connector, _executor, _engine
 
-    # 1. 关闭 Embedding Provider 的线程池
-    for retriever in (_schema_retriever, _fewshot_retriever):
-        if retriever is not None:
-            try:
-                retriever.provider.close()
-            except Exception as e:
-                logger.warning(f"关闭 Embedding Provider 失败: {e}")
-
-    # 2. 释放数据库连接池
+    # 1. 关闭 DB 连接池
     if _connector is not None and _connector._engine is not None:
         try:
             _connector._engine.dispose()
         except Exception as e:
             logger.warning(f"释放数据库连接池失败: {e}")
 
-    # 3. ChromaDB client（通过 SchemaRetriever 访问）
-    for retriever in (_schema_retriever, _fewshot_retriever):
-        if retriever is not None:
-            try:
-                retriever._client._system.stop()
-            except Exception as e:
-                logger.warning(f"关闭 ChromaDB client 失败: {e}")
+    # 2. 清除所有租户缓存（lru_cache 管理的实例会在 GC 时释放）
+    _clear_tenant_caches()
 
     logger.info("所有资源已清理完毕")
+
+
+def _clear_tenant_caches() -> None:
+    """清除所有租户级 LRU 缓存（用于关闭和重置）。"""
+    for fn in [_get_schema_retriever_cached, _get_fewshot_store_cached,
+               _get_fewshot_retriever_cached, _get_cache_cached,
+               _get_history_store_cached, _get_annotation_store_cached,
+               _get_stats_aggregator_cached, _get_conversation_store_cached,
+               _get_prompt_store_cached]:
+        fn.cache_clear()
+
+
+def _quote_identifier(name: str) -> str:
+    """安全引用 SQL 标识符（表名/列名），只允许字母数字下划线。"""
+    if not name or not name.replace("_", "").replace("-", "").isalnum():
+        raise ValueError(f"Invalid identifier: {name}")
+    return f'"{name}"' if not name.isidentifier() else name
 
 
 # ---- Middleware: 确保 schema 已索引 ----
@@ -431,6 +422,7 @@ async def get_schema_profile(table: str | None = None):
     """获取表数据画像：行数、列 NULL 比例、去重值数。
 
     不传 table 返回空列表（快速），传 table 只查该表（按需加载）。
+    优化为单条聚合 SQL，避免 N+1 查询。
     """
     if not table:
         return {"tables": []}
@@ -445,28 +437,38 @@ async def get_schema_profile(table: str | None = None):
         raise HTTPException(status_code=404, detail=f"Table {table} not found")
 
     tp: dict = {"name": table, "row_count": 0, "columns": []}
-    try:
-        row_res = executor.execute(f"SELECT COUNT(*) FROM {table}")
-        tp["row_count"] = row_res.rows[0][0] if row_res.success and row_res.rows else 0
-    except Exception:
-        pass
 
+    if not table_info.columns:
+        return {"tables": [tp]}
+
+    # 构建单条聚合 SQL，一次性获取行数 + 每列的 NULL 数 + DISTINCT 数
+    quoted_table = _quote_identifier(table)
+    agg_parts = ["COUNT(*) AS __row_count__"]
+    col_names = []
     for col in table_info.columns:
         cn = col["name"]
-        cp: dict = {"name": cn, "type": col.get("type",""), "pk": col.get("primary_key",False),
-                    "null_pct": 0.0, "distinct_count": 0}
-        try:
-            nr = executor.execute(f"SELECT COUNT(*) FROM {table} WHERE {cn} IS NULL")
-            nc = nr.rows[0][0] if nr.success and nr.rows else 0
-            cp["null_pct"] = round(nc / max(tp["row_count"], 1) * 100, 1)
-        except Exception:
-            pass
-        try:
-            dr = executor.execute(f"SELECT COUNT(DISTINCT {cn}) FROM {table}")
-            cp["distinct_count"] = dr.rows[0][0] if dr.success and dr.rows else 0
-        except Exception:
-            pass
-        tp["columns"].append(cp)
+        col_names.append(cn)
+        qcn = _quote_identifier(cn)
+        agg_parts.append(f"COUNT(*) - COUNT({qcn}) AS __null_{len(col_names)}__")
+        agg_parts.append(f"COUNT(DISTINCT {qcn}) AS __distinct_{len(col_names)}__")
+
+    agg_sql = f"SELECT {', '.join(agg_parts)} FROM {quoted_table}"
+
+    try:
+        agg_res = executor.execute(agg_sql)
+        if agg_res.success and agg_res.rows:
+            row = agg_res.rows[0]
+            tp["row_count"] = row[0] if row[0] is not None else 0
+            for i, cn in enumerate(col_names):
+                null_count = row[1 + i * 2] if row[1 + i * 2] is not None else 0
+                distinct_count = row[2 + i * 2] if row[2 + i * 2] is not None else 0
+                cp: dict = {"name": cn, "type": table_info.columns[i].get("type", ""),
+                            "pk": table_info.columns[i].get("primary_key", False),
+                            "null_pct": round(null_count / max(tp["row_count"], 1) * 100, 1),
+                            "distinct_count": distinct_count}
+                tp["columns"].append(cp)
+    except Exception as e:
+        logger.warning(f"Schema 画像聚合查询失败 (table={table}): {e}")
 
     return {"tables": [tp]}
 
@@ -681,7 +683,7 @@ async def _run_query_pipeline(
         validation = validator.validate_syntax(gen_result.sql)
 
     if not from_cache:
-        while not validation.is_valid and retry_count < 2:
+        while not validation.is_valid and retry_count < settings.sql_fix_max_retries:
             retry_count += 1
             logger.info(f"[{request_id}] Step 6/8 — 修复尝试 {retry_count}/2: {validation.errors}")
             fix_result = await engine.fix_sql(sql=gen_result.sql, error_message="; ".join(validation.errors), schema_prompt=schema_prompt)
@@ -868,8 +870,8 @@ async def _run_query_pipeline(
                 key_insight=key_insight,
             )
             logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 8/8 — 对话记录失败（非致命）: {e}")
     logger.info(f"[{request_id}] Step 8/8 — 记录完成 ({time.perf_counter()-t8:.2f}s)")
 
     total_ms = round((time.perf_counter() - t0) * 1000)
@@ -945,7 +947,7 @@ async def natural_language_query_stream(req: NLQueryRequest):
             for ev in events:
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
-            yield f"data: {json.dumps({'stage': 'done', 'question': data['question'], 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:500], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'stage': 'done', 'question': data['question'], 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:settings.sse_rows_cap], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
 
         except Exception as e:
             logger.exception(f"[{request_id}] SSE 查询失败")
@@ -1024,15 +1026,12 @@ async def export_data(req: ExportRequest):
 
 
 @router.post("/format-sql")
-async def format_sql(req: dict):
+async def format_sql(req: FormatSQLRequest):
     """格式化 SQL（用于前端 SQL 编辑器美化）。"""
     from ..validator.sql_validator import SQLValidator
-    sql = req.get("sql", "")
-    if not sql:
-        raise HTTPException(status_code=400, detail="sql is required")
     v = SQLValidator()
-    formatted = v.format(sql, pretty=True)
-    return {"original": sql, "formatted": formatted}
+    formatted = v.format(req.sql, pretty=True)
+    return {"original": req.sql, "formatted": formatted}
 
 
 @router.post("/execute", response_model=SQLResult)
@@ -1164,6 +1163,21 @@ async def clear_cache():
 
 
 # ---- 查询历史 & 收藏 ----
+
+@router.get("/history/hot")
+async def hot_queries(limit: int = 10):
+    """查询热榜：高频问题 Top N。"""
+    store = _get_history_store()
+    store._ensure_loaded()
+    from collections import Counter
+    counter = Counter()
+    for e in store._entries:
+        q = e.question.strip()
+        if len(q) > 3:
+            counter[q] += 1
+    top = counter.most_common(limit)
+    return [{"question": q, "count": c, "sql": "", "id": ""} for q, c in top if c >= 2]
+
 
 @router.get("/history", response_model=HistoryListOut)
 async def list_history(
@@ -1304,24 +1318,23 @@ async def list_insight_templates():
     return [t.to_dict() for t in store.list_all()]
 
 @router.post("/insight-templates")
-async def create_insight_template(req: dict):
+async def create_insight_template(req: InsightTemplateCreate):
     """创建洞察模板。"""
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store()
     tpl = store.create(
-        name=req.get("name", ""),
-        description=req.get("description", ""),
-        insight_system_prompt=req.get("insight_system_prompt", ""),
-        followup_system_prompt=req.get("followup_system_prompt", ""),
+        name=req.name, description=req.description,
+        insight_system_prompt=req.insight_system_prompt,
+        followup_system_prompt=req.followup_system_prompt,
     )
     return tpl.to_dict()
 
 @router.put("/insight-templates/{tpl_id}")
-async def update_insight_template(tpl_id: str, req: dict):
+async def update_insight_template(tpl_id: str, req: InsightTemplateUpdate):
     """更新洞察模板。"""
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store()
-    tpl = store.update(tpl_id, **req)
+    tpl = store.update(tpl_id, **req.model_dump(exclude_none=True))
     if tpl:
         return tpl.to_dict()
     raise HTTPException(status_code=404, detail="模板不存在或不可编辑")
@@ -1638,21 +1651,19 @@ async def auto_discover_relations():
                                        join_type="LEFT JOIN",
                                        description=f"自动发现: {table_name} → {fk['referred_table']}")
                     discovered += 1
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"FK 自动发现失败 (table={table_name}): {e}")
     return {"status": "ok", "discovered": discovered, "note": f"已从 {len(tables)} 张表中发现 {discovered} 条新关联"}
 
 @router.post("/semantic/terms")
-async def create_term(req: dict):
+async def create_term(req: SemanticTermCreate):
     from ..semantic.store import get_semantic_store
-    allowed = {"name", "aliases", "definition", "sql_fragment", "tags", "category"}
-    return get_semantic_store().add_term(req.get("name", ""), **{k: v for k, v in req.items() if k in allowed and k != "name"}).to_dict()
+    return get_semantic_store().add_term(req.name, **req.model_dump(exclude={"name"})).to_dict()
 
 @router.put("/semantic/terms/{tid}")
-async def update_term(tid: str, req: dict):
+async def update_term(tid: str, req: SemanticTermUpdate):
     from ..semantic.store import get_semantic_store
-    allowed = {"name", "aliases", "definition", "sql_fragment", "tags", "category"}
-    t = get_semantic_store().update_term(tid, **{k: v for k, v in req.items() if k in allowed})
+    t = get_semantic_store().update_term(tid, **req.model_dump(exclude_none=True))
     if t: return t.to_dict()
     raise HTTPException(status_code=404, detail="术语不存在")
 
@@ -1663,16 +1674,14 @@ async def delete_term(tid: str):
     raise HTTPException(status_code=404, detail="术语不存在")
 
 @router.post("/semantic/metrics")
-async def create_metric(req: dict):
+async def create_metric(req: SemanticMetricCreate):
     from ..semantic.store import get_semantic_store
-    allowed = {"name", "aliases", "expr", "default_table", "default_filter", "format", "target", "category"}
-    return get_semantic_store().add_metric(req.get("name", ""), **{k: v for k, v in req.items() if k in allowed and k != "name"}).to_dict()
+    return get_semantic_store().add_metric(req.name, **req.model_dump(exclude={"name"})).to_dict()
 
 @router.put("/semantic/metrics/{mid}")
-async def update_metric(mid: str, req: dict):
+async def update_metric(mid: str, req: SemanticMetricUpdate):
     from ..semantic.store import get_semantic_store
-    allowed = {"name", "aliases", "expr", "default_table", "default_filter", "format", "target", "category"}
-    m = get_semantic_store().update_metric(mid, **{k: v for k, v in req.items() if k in allowed})
+    m = get_semantic_store().update_metric(mid, **req.model_dump(exclude_none=True))
     if m: return m.to_dict()
     raise HTTPException(status_code=404, detail="指标不存在")
 
@@ -1683,16 +1692,14 @@ async def delete_metric(mid: str):
     raise HTTPException(status_code=404, detail="指标不存在")
 
 @router.post("/semantic/relations")
-async def create_relation(req: dict):
+async def create_relation(req: SemanticRelationCreate):
     from ..semantic.store import get_semantic_store
-    allowed = {"from_col", "to_col", "join_type", "description"}
-    return get_semantic_store().add_relation(**{k: v for k, v in req.items() if k in allowed}).to_dict()
+    return get_semantic_store().add_relation(**req.model_dump()).to_dict()
 
 @router.put("/semantic/relations/{rid}")
-async def update_relation(rid: str, req: dict):
+async def update_relation(rid: str, req: SemanticRelationUpdate):
     from ..semantic.store import get_semantic_store
-    allowed = {"from_col", "to_col", "join_type", "description"}
-    r = get_semantic_store().update_relation(rid, **{k: v for k, v in req.items() if k in allowed})
+    r = get_semantic_store().update_relation(rid, **req.model_dump(exclude_none=True))
     if r: return r.to_dict()
     raise HTTPException(status_code=404, detail="关联不存在")
 
@@ -1739,11 +1746,12 @@ async def delete_favorite_group(name: str):
     raise HTTPException(status_code=404, detail="分组不存在或不可删除")
 
 @router.get("/favorites")
-async def list_favorites(group: str = ""):
-    """列出收藏夹（支持按分组过滤）。"""
+async def list_favorites(group: str = "", limit: int = 100, offset: int = 0):
+    """列出收藏夹（支持按分组过滤和分页）。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
-    return {"items": [f.to_dict() for f in store.list_all(group=group if group != "__all__" else "")],
+    items = [f.to_dict() for f in store.list_all(group=group if group != "__all__" else "")]
+    return {"items": items[offset:offset + limit], "total": len(items),
             "groups": store.list_groups()}
 
 @router.post("/favorites")
@@ -1906,17 +1914,18 @@ async def generate_report(req: dict):
 # ---- 操作日志 ----
 
 @router.get("/audit-log")
-async def get_audit_log(action: str = "", limit: int = 100):
+async def get_audit_log(action: str = "", limit: int = 100, offset: int = 0):
     from ..utils.audit_log import get_audit_log
-    return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)]
+    return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)[offset:offset + limit]]
 
 
 # ---- 业务看板 ----
 
 @router.get("/boards")
-async def list_boards():
+async def list_boards(limit: int = 50, offset: int = 0):
     from ..utils.board_store import get_board_store
-    return [b.to_dict() for b in get_board_store().list_boards()]
+    boards = get_board_store().list_boards()
+    return [b.to_dict() for b in boards[offset:offset + limit]]
 
 @router.post("/boards")
 async def create_board(req: dict):
@@ -2016,18 +2025,15 @@ async def clear_all_conversations():
     return {"status": "ok", "deleted": count}
 
 
-@router.patch("/conversations/{conv_id}")
-async def update_conversation_title(conv_id: str, req: dict):
+@router.put("/conversations/{conv_id}")
+async def update_conversation_title(conv_id: str, req: ConversationUpdateRequest):
     """更新对话标题。"""
-    title = req.get("title", "")
-    if not title:
-        raise HTTPException(status_code=400, detail="title is required")
     store = _get_conversation_store()
     conv = store.get(conv_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    store.update_title(conv_id, title)
-    return {"status": "ok", "id": conv_id, "title": title}
+    store.update_title(conv_id, req.title)
+    return {"status": "ok", "id": conv_id, "title": req.title}
 
 
 # ---- 标注平台 ----
@@ -2112,14 +2118,14 @@ async def stats_overview():
 async def stats_daily(days: int = 30):
     """每日查询趋势。"""
     agg = _get_stats_aggregator()
-    return agg.daily_trend(days=min(days, 90))
+    return agg.daily_trend(days=min(days, settings.stats_max_trend_days))
 
 
 @router.get("/stats/tables")
 async def stats_top_tables(limit: int = 10):
     """最常查询的表。"""
     agg = _get_stats_aggregator()
-    return agg.top_tables(limit=min(limit, 50))
+    return agg.top_tables(limit=min(limit, settings.stats_top_tables_limit))
 
 
 # ---- Few-shot 管理 ----

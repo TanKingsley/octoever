@@ -66,7 +66,8 @@ class ShareStore:
 
     def _save(self) -> None:
         data = {k: v.to_dict() for k, v in self._items.items()}
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        from .atomic_write import atomic_write_json
+        atomic_write_json(self._path, data)
 
     def create(self, question: str, sql: str, insight: str = "",
                columns: list | None = None, rows: list | None = None,

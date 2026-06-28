@@ -25,11 +25,8 @@ from .middleware import RateLimitMiddleware
 from .middleware.tenant import TenantMiddleware
 
 # ---- Logging ----
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)],
-)
+from .utils.log_setup import setup_logging
+setup_logging(settings.log_format)
 
 logger = logging.getLogger(__name__)
 
@@ -296,11 +293,11 @@ def main():
                 try:
                     _os.kill(int(pid_str), _signal.SIGKILL)
                     logger.info(f"🔪 已清理端口 {port} 上的旧进程 PID={pid_str}")
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning(f"端口清理失败 (PID={pid_str}): {e}")
         import time as _time; _time.sleep(0.5)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"端口扫描失败（非致命）: {e}")
 
     uvicorn.run(
         "nl2sql.main:app",
