@@ -1,6 +1,6 @@
 # NL2SQL 项目架构文档
 
-> 最后更新：2026-06-28 | 当前版本：v0.10.2
+> 最后更新：2026-06-28 | 当前版本：v0.10.3
 
 本文档梳理项目整体架构，管线细节见 [pipeline.md](pipeline.md)，API 参考见 [api.md](api.md)。
 
@@ -11,7 +11,8 @@
 ```
 nl2sql-project/
 ├── src/nl2sql/              ← 主应用 Python 包
-├── tests/                   ← 22 个测试文件
+├── frontend/                ← Vue 3 + Vite 前端项目 (14 SFC 组件)
+├── tests/                   ← 29 个测试文件 (385 tests)
 ├── data/                    ← 运行时数据
 │   ├── default/             ←   默认租户 JSON 文件存储
 │   ├── chroma/              ←   ChromaDB 向量数据库（持久化）
@@ -138,11 +139,12 @@ nl2sql-project/
 | **监控大盘** | `static/dashboard.html` | 仪表盘页面 |
 | **业务看板** | `static/board.html` | 看板页面 |
 | **分享** | `static/share.html` | 分享结果查看页 |
-| **主应用** | `static/js/app.js` | ~4000 行 Vue 3 应用，所有组件内联定义 |
-| **状态管理** | `static/js/stores/app-store.js` | 全局状态（认证/主题/健康/权限/弹窗） |
-| **查询状态** | `static/js/stores/query-store.js` | 查询相关状态（问题/对话/Schema/历史/收藏/消息） |
-| **第三方库** | `static/js/lib/` | Vue 3 CDN + ECharts + CodeMirror（SQL 编辑器） |
-| **样式** | `static/css/app.css` | 完整设计系统（~2000 行），亮/暗主题 CSS 变量 |
+| **主应用 (Vite)** | `frontend/src/` | 14 个 Vue 3 SFC 组件 + scoped CSS，Vite 5 构建到 `static/dist/` |
+| **主应用 (旧)** | `static/js/app.js` | 旧版 CDN 模式（dist 不存在时降级使用） |
+| **状态管理** | `frontend/src/stores/` | ES module 化：app-store.js + query-store.js |
+| **独页 (CDN)** | `static/login.html` 等 4 页 | 独立 HTML 页面，保留 CDN 模式 |
+| **第三方库** | `static/js/lib/` | CodeMirror（SQL 编辑器，ECharts/Vue 由 Vite 打包） |
+| **样式** | `static/css/app.css` | 设计系统基础（~330 行），组件样式收归 scoped CSS |
 
 ---
 

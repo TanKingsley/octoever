@@ -4,17 +4,24 @@
 ## 快速启动（开发环境）
 
 ```bash
-# 1. 安装依赖
+# 1. 安装 Python 依赖
 pip install -e ".[dev]"
 
 # 2. 配置
 cp .env.example .env
 # 编辑 .env，填入 OPENAI_API_KEY 和 DATABASE_URL
 
-# 3. 启动
+# 3. 构建前端 (首次)
+make frontend
+# Vite 打包 → src/nl2sql/static/dist/
+
+# 4. 启动
 ./run.sh
 # → http://localhost:8000
 ```
+
+> **注意**：不构建前端也能启动，系统会自动使用旧版 CDN 模式的 index.html。
+> 推荐构建以获得更好的性能（133KB vs CDN Vue ~200KB）。
 
 ## Docker 部署
 
@@ -48,11 +55,13 @@ nl2sql init
 ## 日常运维
 
 ```bash
-make dev      # 启动开发服务
-make test     # 运行测试
-make clean    # 清除数据重来
-make logs     # 查看日志（需配置日志文件）
-make docker   # 构建并启动 Docker
+make frontend      # 构建前端（首次 + 改前端代码后）
+make frontend-dev  # 启动前端开发服务器 (localhost:5173, 热更新)
+make dev           # 启动 Python 后端
+make test          # 运行测试 (385 tests)
+make clean         # 清除数据重来
+make logs          # 查看日志（需配置日志文件）
+make docker        # 构建并启动 Docker
 ```
 
 ## 故障排查
