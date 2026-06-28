@@ -1,0 +1,79 @@
+import { reactive } from 'vue'
+
+function initAuth() {
+  if (window.location.pathname !== '/login' && window.location.pathname !== '/login.html') {
+    if (!localStorage.getItem('nl2sql_token')) {
+      window.location.href = '/login'
+      return
+    }
+  }
+  const orig = window.fetch
+  window.fetch = function (url, opts = {}) {
+    const token = localStorage.getItem('nl2sql_token')
+    if (token && typeof url === 'string' && url.startsWith('/api/')) {
+      opts.headers = { ...(opts.headers || {}), Authorization: 'Bearer ' + token }
+    }
+    return orig(url, opts).then(r => {
+      if (r.status === 401) { localStorage.clear(); window.location.href = '/login' }
+      return r
+    })
+  }
+}
+
+export const AppStore = reactive({
+  username: localStorage.getItem('nl2sql_user') || '',
+  tenant_id: localStorage.getItem('nl2sql_tenant') || 'default',
+  role: localStorage.getItem('nl2sql_role') || 'viewer',
+  roleLevel: parseInt(localStorage.getItem('nl2sql_level')) || 0,
+  get userInfo() { return this.username ? `${this.username} @ ${this.tenant_id}` : '' },
+
+  logout() { localStorage.clear(); window.location.href = '/login' },
+
+  theme: localStorage.getItem('nl2sql-theme') || 'light',
+
+  toggleTheme() {
+    this.theme = this.theme === 'light' ? 'dark' : 'light'
+    document.documentElement.setAttribute('data-theme', this.theme)
+    localStorage.setItem('nl2sql-theme', this.theme)
+  },
+
+  health: { status: 'loading', database_connected: false, database_dialect: '', llm_configured: false, chroma_ok: false, embedding_ok: false },
+
+  async checkHealth() {
+    try {
+      const r = await fetch('/api/v1/health').then(r => r.json())
+      this.health = r
+    } catch (e) { this.health.status = 'down' }
+  },
+
+  sidebarOpen: true,
+  rightbarOpen: true,
+  rightTab: 'history',
+  tplModalOpen: false,
+  paramModalOpen: false,
+  shortcutsOpen: false,
+  settingsOpen: false,
+  profileOpen: false,
+  insightTplOpen: false,
+  semanticOpen: false,
+  maskConfigOpen: false,
+  emailScheduleOpen: false,
+  shareListOpen: false,
+  userManageOpen: false,
+  auditLogOpen: false,
+
+  can(permission) {
+    const levels = { query: 20, favorite: 20, export: 20, share: 20, board_view: 20, board_create: 40, board_delete: 60, semantic: 60, masking_config: 60, system_config: 100, user_manage: 100 }
+    return this.roleLevel >= (levels[permission] || 100)
+  },
+
+  async loadRole() {
+    try { const r = await fetch('/api/v1/auth/me'); const d = await r.json(); this.role = d.role || 'viewer'; this.roleLevel = d.level || 0; localStorage.setItem('nl2sql_role', this.role); localStorage.setItem('nl2sql_level', this.roleLevel) } catch (e) { }
+  },
+
+  toggleSidebar() { this.sidebarOpen = !this.sidebarOpen },
+  toggleRightbar() { this.rightbarOpen = !this.rightbarOpen },
+})
+
+initAuth()
+document.documentElement.setAttribute('data-theme', AppStore.theme)

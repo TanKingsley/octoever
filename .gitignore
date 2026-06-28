@@ -25,3 +25,6 @@ htmlcov/
 .env
 crawler
 data/examples/
+frontend/node_modules/
+src/nl2sql/static/dist/
+frontend/data/
