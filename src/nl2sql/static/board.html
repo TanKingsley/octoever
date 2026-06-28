@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>业务看板 — NL2SQL</title>
-<link rel="stylesheet" href="/css/app.css?v=186">
+<link rel="stylesheet" href="/css/app.css?v=214">
 <style>
 :root { --card-radius:12px; }
 .board-page { max-width:1400px; margin:0 auto; padding:20px 24px; height:100vh; display:flex; flex-direction:column; }
@@ -58,6 +58,7 @@
       <span style="flex:1"></span>
       <select @change="setRefreshInterval(parseInt($event.target.value))" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="0">⏸ 关闭</option><option value="60">🕐 1分钟</option><option value="300">🕔 5分钟</option><option value="600">🕙 10分钟</option><option value="1800">🕧 30分钟</option></select>
 <button class="btn-sm" style="border:1px solid var(--primary);background:var(--primary);color:#fff" @click="refreshAll()">🔄 刷新</button>
+<button class="btn-sm" style="border:1px solid var(--primary);color:var(--primary);background:none" @click="generateReport()">📝 生成报告</button>
     </div>
     <div class="board-grid">
       <template v-if="board.cards && board.cards.length">
@@ -83,10 +84,18 @@
         <div class="hint">在工作台执行查询后，点击结果下方的 <code>📌</code> 按钮<br>即可将图表卡片固定到此处，随时刷新查看最新数据</div>
       </div>
     </div>
+    <!-- Report Modal -->
+    <div :style="{display:showReport?'flex':'none',position:'fixed',top:0,left:0,width:'100%',height:'100%',background:'rgba(0,0,0,.4)',zIndex:200,alignItems:'center',justifyContent:'center'}" @click.self="closeReport()">
+      <div style="background:var(--surface);border-radius:14px;padding:24px;max-width:750px;width:92%;max-height:85vh;overflow-y:auto;box-shadow:0 10px 40px rgba(0,0,0,.2)">
+        <h2 style="margin-bottom:16px">📝 数据报告 <button @click="closeReport()" style="float:right;background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-dim)">✕</button></h2>
+        <div v-if="reportLoading" style="text-align:center;padding:40px"><span class="spinner"></span> AI 正在生成报告...</div>
+        <div v-else style="font-size:13px;line-height:1.8;white-space:pre-wrap" v-html="reportText"></div>
+      </div>
+    </div>
   </div>
 </div>
-<script src="/js/lib/vue/vue.global.prod.js?v=186"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=186"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=214"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=214"></script>
 <script>
 const { createApp, reactive, nextTick } = Vue;
 const app = createApp({
@@ -94,6 +103,7 @@ const app = createApp({
     var state = reactive({
       boards: [], currentBoardId: '', board: { cards: [] },
       editingName: false, renameText: '', dragCard: null, refreshInterval: 0, _refreshTimer: null,
+      reportText:'', showReport:false, reportLoading:false,
       get sortedCards() { return [...(state.board.cards||[])].sort((a,b)=>a.position-b.position); },
       async load() {
         try { state.boards = await fetch('/api/v1/boards').then(r=>r.json()); } catch(e) {}
@@ -164,6 +174,9 @@ const app = createApp({
       switchBoard:function(){return state.switchBoard();}, removeCard:function(id){return state.removeCard(id);},
       refreshAll:function(){return state.refreshAll();}, refreshCard:function(c){return state.refreshCard(c);},
       setRefreshInterval:function(v){return state.setRefreshInterval(v);},
+      async generateReport() { state.reportLoading=true; state.showReport=true; state.reportText=''; try{var cards=(state.board.cards||[]).map(function(c){return {question:c.question,sql:c.sql,columns:[],rows:[]};}); var r=await fetch('/api/v1/generate-report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:state.board.name||'数据报告',cards:cards})}); var d=await r.json(); state.reportText=d.report||''; }catch(e){state.reportText='生成失败: '+e.message;} state.reportLoading=false; },
+      showReport: state.showReport, reportText: state.reportText, reportLoading: state.reportLoading,
+      closeReport: function(){ state.showReport=false; },
       startRename:function(){return state.startRename();}, finishRename:function(){return state.finishRename();},
       onDragStart:function(e,c){return state.onDragStart(e,c);}, onDrop:function(e,c){return state.onDrop(e,c);},
     };

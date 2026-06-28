@@ -91,6 +91,7 @@ async def auth_login(req: dict, request: Request):
     if not ok:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     token = create_token(user.username, user.tenant_id, user.role)
+    from ..utils.audit_log import audit; audit(user.username, "login", f"用户 {user.username} 登录", request.client.host if request.client else "")
     return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role}
 
 
@@ -311,7 +312,7 @@ _start_time = time.time()
 async def system_info():
     """系统信息。"""
     return {
-        "version": "0.10.1",
+        "version": "0.10.2",
         "python": _platform.python_version(),
         "platform": _platform.platform(),
         "uptime_seconds": round(time.time() - _start_time),
@@ -873,6 +874,8 @@ async def _run_query_pipeline(
 
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
+    # 操作日志
+    from ..utils.audit_log import audit; audit("system", "query", f"查询: {req.question[:80]}", "")
     return dict(
         question=req.question,
         sql=gen_result.sql, explanation=explanation, executed=executed,
@@ -1862,6 +1865,50 @@ async def detect_masking(req: dict):
     columns = req.get("columns", [])
     rows = req.get("rows", [])
     return {"detected": get_masker().auto_detect(columns, rows)}
+
+
+# ---- 自然语言报告 ----
+
+@router.post("/generate-report")
+async def generate_report(req: dict):
+    """基于看板数据生成自然语言周报/月报。"""
+    cards = req.get("cards", [])
+    title = req.get("title", "数据报告")
+    if not cards:
+        raise HTTPException(status_code=400, detail="无看板数据")
+    # 构建卡片数据摘要
+    summary_lines = [f"## {title}"]
+    for i, card in enumerate(cards[:10]):
+        summary_lines.append(f"### 卡片{i+1}: {card.get('question','')}")
+        summary_lines.append(f"SQL: {card.get('sql','')}")
+        if card.get("rows"):
+            rows = card["rows"][:5]
+            cols = card.get("columns", [])
+            if cols:
+                summary_lines.append("| " + " | ".join(str(c) for c in cols) + " |")
+                summary_lines.append("| " + " | ".join("---" for _ in cols) + " |")
+                for row in rows:
+                    summary_lines.append("| " + " | ".join(str(v) if v is not None else "" for v in row) + " |")
+        summary_lines.append("")
+    data_text = "\n".join(summary_lines)
+    # 调用轻量模型生成报告
+    from ..llm.langchain_agent import _build_llm
+    from langchain_core.messages import SystemMessage, HumanMessage
+    llm = _build_llm(model=settings.light_model, temperature=0.3)
+    messages = [
+        SystemMessage(content="你是数据分析报告撰写专家。根据看板数据生成一份简洁的周报/月报摘要。用中文输出，包含：总体概览、关键指标、趋势分析、需要关注的问题。使用 markdown 格式。"),
+        HumanMessage(content=data_text + "\n\n请生成数据报告摘要："),
+    ]
+    response = await llm.ainvoke(messages)
+    return {"report": (response.content or "").strip()}
+
+
+# ---- 操作日志 ----
+
+@router.get("/audit-log")
+async def get_audit_log(action: str = "", limit: int = 100):
+    from ..utils.audit_log import get_audit_log
+    return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)]
 
 
 # ---- 业务看板 ----
