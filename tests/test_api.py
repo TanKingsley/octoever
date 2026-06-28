@@ -86,6 +86,8 @@ def client(monkeypatch, mock_embedding_provider):
     from nl2sql.fewshot.store import FewShotStore
 
     engine, db_url = _create_test_engine()
+    import tempfile as _tmp
+    _chroma_tmpdir = _tmp.mkdtemp(prefix="nl2sql_test_chroma_")
 
     def _mock_connector():
         if m._connector is None:
@@ -101,12 +103,8 @@ def client(monkeypatch, mock_embedding_provider):
     def _mock_schema_retriever(tid="default"):
         nonlocal _schema_retriever_cache
         if _schema_retriever_cache is None:
-            sr = SchemaRetriever(provider=mock_embedding_provider, tenant_id="default")
-            # 清掉可能残留的 384 维旧数据
-            try: sr._client.delete_collection(f"{tid}_table_schemas")
-            except: pass
-            sr._collection = sr._client.get_or_create_collection(
-                name=f"{tid}_table_schemas", metadata={"hnsw:space": "cosine"})
+            sr = SchemaRetriever(provider=mock_embedding_provider, tenant_id=tid,
+                                 persist_dir=_chroma_tmpdir)
             _schema_retriever_cache = sr
         return _schema_retriever_cache
 
@@ -124,14 +122,10 @@ def client(monkeypatch, mock_embedding_provider):
             _fewshot_retriever_cache = FewShotRetriever(
                 store=_mock_fewshot_store(),
                 provider=mock_embedding_provider,
-                tenant_id="default",
+                tenant_id=tid,
+                persist_dir=_chroma_tmpdir,
             )
-            # 延迟初始化 ChromaDB
             _fewshot_retriever_cache._ensure_init()
-            try: _fewshot_retriever_cache._client.delete_collection(f"{tid}_fewshots")
-            except: pass
-            _fewshot_retriever_cache._collection = _fewshot_retriever_cache._client.get_or_create_collection(
-                name=f"{tid}_fewshots", metadata={"hnsw:space": "cosine"})
         return _fewshot_retriever_cache
 
     # 用 monkeypatch 替换所有懒加载函数
