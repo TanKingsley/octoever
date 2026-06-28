@@ -166,11 +166,10 @@ class TestConversationAPI:
         import threading
 
         # Reset singleton
-        m._conversation_store = None
-        m._lock_conversation = threading.Lock()
+        m._get_conversation_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_conversation_store = lambda: ConversationStore(file_path=str(Path(tmp)))
+            m._get_conversation_store = lambda tid="default": ConversationStore(file_path=str(Path(tmp)))
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -186,11 +185,10 @@ class TestConversationAPI:
         import nl2sql.api.routes as m
         import threading
 
-        m._conversation_store = None
-        m._lock_conversation = threading.Lock()
+        m._get_conversation_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_conversation_store = lambda: ConversationStore(file_path=str(Path(tmp)))
+            m._get_conversation_store = lambda tid="default": ConversationStore(file_path=str(Path(tmp)))
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -223,11 +221,10 @@ class TestPromptAPI:
         import nl2sql.api.routes as m
         import threading
 
-        m._prompt_store = None
-        m._lock_prompt = threading.Lock()
+        m._get_prompt_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_prompt_store = lambda: PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+            m._get_prompt_store = lambda tid="default": PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -246,10 +243,10 @@ class TestPromptAPI:
         import nl2sql.api.routes as m
         import threading
 
-        m._prompt_store = None
+        m._get_prompt_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_prompt_store = lambda: PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+            m._get_prompt_store = lambda tid="default": PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -294,12 +291,12 @@ class TestSSEStreaming:
                 from nl2sql.llm.base import GenerationResult
                 return GenerationResult(sql=sql, tokens_used=5, model="mock")
 
-        # Reset globals
-        for attr in ("_connector", "_executor", "_schema_retriever", "_fewshot_store",
-                     "_fewshot_retriever", "_cache", "_conversation_store", "_prompt_store",
-                     "_history_store", "_annotation_store", "_SCHEMA_INDEXED"):
+        # Reset globals (适配 v0.10.3 LRU 缓存重构)
+        for attr in ("_connector", "_executor", "_engine", "_validator"):
             if hasattr(m, attr):
                 setattr(m, attr, None)
+        m._clear_tenant_caches()
+        m._SCHEMA_INDEXED = {}
 
         with tempfile.TemporaryDirectory() as tmp:
             # Setup test DB
@@ -317,16 +314,26 @@ class TestSSEStreaming:
             # Wire up singletons
             m._connector = DatabaseConnector(f"sqlite:///{dbfile.name}")
             m._executor = SQLExecutor(m._connector.engine)
-            m._schema_retriever = SchemaRetriever(provider=mock_emb)
-            m._fewshot_store = FewShotStore(file_path=str(Path(tmp)/"fewshot.json"))
-            m._fewshot_store._examples = {}
-            m._fewshot_retriever = FewShotRetriever(store=m._fewshot_store, provider=mock_emb)
-            m._conversation_store = ConversationStore(file_path=str(Path(tmp)))
-            m._prompt_store = PromptTemplateStore(file_path=str(Path(tmp)/"prompts.json"))
+            _schema_retriever = SchemaRetriever(provider=mock_emb)
+            _fewshot_store = FewShotStore(file_path=str(Path(tmp)/"fewshot.json"))
+            _fewshot_store._examples = {}
+            _fewshot_retriever = FewShotRetriever(store=_fewshot_store, provider=mock_emb)
+            _conversation_store = ConversationStore(file_path=str(Path(tmp)))
+            _prompt_store = PromptTemplateStore(file_path=str(Path(tmp)/"prompts.json"))
             m._SCHEMA_INDEXED = {"default": False}
-            # 租户感知 getter 走 _t_cache
-            m._t_cache = {"schema":{"default":m._schema_retriever},"fewshot":{"default":m._fewshot_store},"fewshotr":{"default":m._fewshot_retriever},"cache":{"default":None},"hist":{"default":None},"anno":{"default":None},"conv":{"default":m._conversation_store},"prompt":{"default":m._prompt_store},"stats":{"default":None}}
+            # 用 monkeypatch 替换 LRU 缓存的 getter 函数
             monkeypatch = pytest.MonkeyPatch()
+            monkeypatch.setattr(m, "_get_connector", lambda: m._connector)
+            monkeypatch.setattr(m, "_get_executor", lambda: m._executor)
+            monkeypatch.setattr(m, "_get_schema_retriever", lambda tid="default": _schema_retriever)
+            monkeypatch.setattr(m, "_get_fewshot_store", lambda tid="default": _fewshot_store)
+            monkeypatch.setattr(m, "_get_fewshot_retriever", lambda tid="default": _fewshot_retriever)
+            monkeypatch.setattr(m, "_get_conversation_store", lambda tid="default": _conversation_store)
+            monkeypatch.setattr(m, "_get_prompt_store", lambda tid="default": _prompt_store)
+            monkeypatch.setattr(m, "_get_cache", lambda tid="default": None)
+            monkeypatch.setattr(m, "_get_history_store", lambda tid="default": None)
+            monkeypatch.setattr(m, "_get_annotation_store", lambda tid="default": None)
+            monkeypatch.setattr(m, "_get_stats_aggregator", lambda tid="default": None)
             monkeypatch.setattr(m, "_get_engine", lambda: MockEngine())
 
             test_app = FastAPI()

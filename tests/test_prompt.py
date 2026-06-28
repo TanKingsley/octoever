@@ -26,7 +26,7 @@ class TestPromptTemplateStore:
     def test_builtin_default_created(self, store):
         """空存储应自动创建内置默认模板。"""
         templates = store.list_all()
-        assert len(templates) == 1
+        assert len(templates) >= 4  # 4 builtins: default, conservative, expert, Chinese
         assert templates[0].id == "builtin_default"
         assert templates[0].is_default is True
         assert "expert SQL query generator" in templates[0].system_prompt
@@ -98,15 +98,17 @@ class TestPromptTemplateStore:
         assert len(vars) == 5
 
     def test_count(self, store):
-        assert store.count() == 1  # 内置默认
+        builtin_ct = store.count()
+        assert builtin_ct >= 4  # 4 builtins
         store.create(name="t2", system_prompt="p")
-        assert store.count() == 2
+        assert store.count() == builtin_ct + 1
 
     def test_list_all(self, store):
+        builtin_ct = len(store.list_all())
         store.create(name="A", system_prompt="a")
         store.create(name="B", system_prompt="b")
         templates = store.list_all()
-        assert len(templates) == 3  # builtin + A + B
+        assert len(templates) == builtin_ct + 2  # builtins + A + B
 
     def test_persistence(self):
         with tempfile.TemporaryDirectory() as tmp:
