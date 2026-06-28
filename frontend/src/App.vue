@@ -7,6 +7,7 @@
       <RightPanel />
     </div>
     <StatusBar />
+    <Modals />
   </div>
 </template>
 
@@ -19,6 +20,7 @@ import SchemaPanel from './components/SchemaPanel.vue'
 import ChatArea from './components/ChatArea.vue'
 import RightPanel from './components/RightPanel.vue'
 import StatusBar from './components/StatusBar.vue'
+import Modals from './components/Modals.vue'
 
 onMounted(() => {
   const el = document.getElementById('app-loading')
