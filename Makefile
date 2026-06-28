@@ -8,12 +8,12 @@ install:
 
 frontend:
 	@echo "🏗️  构建前端..."
-	cd frontend && npm install --silent && npx vite build
+	cd frontend && npm install --silent && ./node_modules/.bin/vite build
 	@echo "✅ 前端构建完成 → src/nl2sql/static/dist/"
 
 frontend-dev:
 	@echo "🔥 启动前端开发服务器 → http://localhost:5173"
-	cd frontend && npx vite
+	cd frontend && ./node_modules/.bin/vite
 
 dev:
 	@echo "🚀 启动开发服务器 → http://localhost:8000"
