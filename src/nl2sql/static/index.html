@@ -4,21 +4,21 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 工作台</title>
-<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=234">
-<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=234">
-<link rel="stylesheet" href="/css/app.css?v=234">
+<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=240">
+<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=240">
+<link rel="stylesheet" href="/css/app.css?v=240">
 </head>
 <body>
 
 <div id="app">
-  <!-- 加载骨架（Vue 挂载后消失） -->
   <div id="app-loading" style="display:flex;align-items:center;justify-content:center;height:100vh;background:var(--bg);color:var(--text-muted);font-size:14px;transition:opacity .3s">
     <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px">🧠</div><span class="spinner"></span> NL2SQL 加载中...</div>
   </div>
-  <status-bar></status-bar>
-  <div id="app-body">
+  <header id="app-header">
+    <status-bar></status-bar>
     <left-nav-bar></left-nav-bar>
-    <div class="resize-handle" @mousedown="Q.startResize($event,'leftnav')"></div>
+  </header>
+  <div id="app-body">
     <schema-panel></schema-panel>
     <div class="resize-handle" @mousedown="Q.startResize($event,'sidebar')"></div>
     <div id="main">
@@ -82,14 +82,14 @@
   <audit-log-modal v-if="App.auditLogOpen" :open="App.auditLogOpen" @close="App.auditLogOpen=false"></audit-log-modal>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=234"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=234"></script>
-<script src="/js/lib/codemirror/codemirror.min.js?v=234"></script>
-<script src="/js/lib/codemirror/mode/sql/sql.js?v=234"></script>
-<script src="/js/stores/app-store.js?v=234"></script>
-<script src="/js/stores/query-store.js?v=234"></script>
-<script src="/js/icons.js?v=234"></script>
-<script src="/js/app.js?v=234"></script>
-<script src="/js/icons.js?v=234"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=240"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=240"></script>
+<script src="/js/lib/codemirror/codemirror.min.js?v=240"></script>
+<script src="/js/lib/codemirror/mode/sql/sql.js?v=240"></script>
+<script src="/js/stores/app-store.js?v=240"></script>
+<script src="/js/stores/query-store.js?v=240"></script>
+<script src="/js/icons.js?v=240"></script>
+<script src="/js/app.js?v=240"></script>
+<script src="/js/icons.js?v=240"></script>
 </body>
 </html>
