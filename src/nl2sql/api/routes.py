@@ -912,7 +912,7 @@ async def natural_language_query(req: NLQueryRequest):
             if "```sql" not in chat_text.lower() and "```" not in chat_text:
                 return SQLResult(
                     sql="",
-                    explanation=chat_text[:500] or "你好！我是 NL2SQL 助手，可以帮你把自然语言转成 SQL 查询。试试输入「查询所有用户」吧！",
+                    explanation=chat_text[:settings.sse_rows_cap] or "你好！我是 NL2SQL 助手，可以帮你把自然语言转成 SQL 查询。试试输入「查询所有用户」吧！",
                     executed=False,
                 )
 

@@ -44,7 +44,8 @@ class EmailScheduler:
                                 "period": "daily", "weekdays": [0,1,2,3,4], "monthday": 1}
 
     def _save(self) -> None:
-        self._path.write_text(json.dumps(self._config, ensure_ascii=False, indent=2), encoding="utf-8")
+        from .atomic_write import atomic_write_json
+        atomic_write_json(self._path, self._config)
 
     def get_config(self) -> dict:
         self._ensure_loaded()

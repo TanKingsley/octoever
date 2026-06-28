@@ -80,7 +80,8 @@ class SemanticResolver:
                 stats[t.id] = stats.get(t.id, 0) + 1
             for m in result.matched_metrics:
                 stats[m.id] = stats.get(m.id, 0) + 1
-            path.write_text(json.dumps(stats, ensure_ascii=False))
+            from ..utils.atomic_write import atomic_write_json
+            atomic_write_json(path, stats)
         except Exception as e:
             logger.warning(f"语义匹配统计写入失败（非致命）: {e}")
 
