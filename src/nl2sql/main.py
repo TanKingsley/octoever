@@ -166,22 +166,12 @@ except ImportError:
 # ---- 静态文件（前端页面） ----
 
 static_dir = Path(__file__).parent / "static"
-dist_dir = static_dir / "dist"
-_use_dist = dist_dir.exists()  # 若已构建前端则使用 Vite 产出
-
 if static_dir.exists():
     # 子目录挂载（必须在 /static 之前，否则会被拦截）
     for sub in ("js", "css"):
         sub_dir = static_dir / sub
         if sub_dir.exists():
             app.mount(f"/{sub}", StaticFiles(directory=str(sub_dir)), name=f"root_{sub}")
-
-    # Vite 构建产出的静态资源
-    if _use_dist:
-        for sub in ("js", "css"):
-            dist_sub = dist_dir / sub
-            if dist_sub.exists():
-                app.mount(f"/dist/{sub}", StaticFiles(directory=str(dist_sub)), name=f"dist_{sub}")
 
     # 主挂载点
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
@@ -192,9 +182,8 @@ if static_dir.exists():
 
     @app.get("/", include_in_schema=False)
     async def root():
-        """首页 → 工作台（优先使用 Vite 构建版本）。"""
-        target = dist_dir / "index.html" if _use_dist else static_dir / "index.html"
-        return FileResponse(str(target), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+        """首页 → 工作台。"""
+        return FileResponse(str(static_dir / "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
     @app.get("/dashboard", include_in_schema=False)
     async def dashboard():
