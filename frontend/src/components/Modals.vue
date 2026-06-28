@@ -13,6 +13,9 @@
 
   <!-- Shortcuts Modal -->
   <ShortcutsModal :open="App.shortcutsOpen" @close="App.shortcutsOpen = false" />
+
+  <!-- Settings Modal -->
+  <SettingsModal :open="App.settingsOpen" @close="App.settingsOpen = false" />
 </template>
 
 <script setup>
@@ -22,4 +25,5 @@ import InsightTplModal from './InsightTplModal.vue'
 import SemanticModal from './SemanticModal.vue'
 import ParamModal from './ParamModal.vue'
 import ShortcutsModal from './ShortcutsModal.vue'
+import SettingsModal from './SettingsModal.vue'
 </script>
