@@ -24,8 +24,8 @@ const app = createApp({
 app.component('left-nav-bar', {
   template: `<nav id="leftnav" style="height:100%">
     <div style="flex:1"></div>
-    <button @click="App.settingsOpen=true" title="系统配置">\${Icons.settings}</button>
-    <button @click="App.shortcutsOpen=true" title="快捷键">\${Icons.keyboard}</button>
+    <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
+    <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
     <button @click="App.userManageOpen=true" :title="App.username+' @ '+App.tenant_id">${Icons.user}</button>
   </nav>`,
 });
