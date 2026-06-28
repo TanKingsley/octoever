@@ -126,6 +126,12 @@ def client(monkeypatch, mock_embedding_provider):
                 provider=mock_embedding_provider,
                 tenant_id="default",
             )
+            # 延迟初始化 ChromaDB
+            _fewshot_retriever_cache._ensure_init()
+            try: _fewshot_retriever_cache._client.delete_collection(f"{tid}_fewshots")
+            except: pass
+            _fewshot_retriever_cache._collection = _fewshot_retriever_cache._client.get_or_create_collection(
+                name=f"{tid}_fewshots", metadata={"hnsw:space": "cosine"})
         return _fewshot_retriever_cache
 
     # 用 monkeypatch 替换所有懒加载函数
@@ -148,14 +154,13 @@ def client(monkeypatch, mock_embedding_provider):
     monkeypatch.setattr(m, "_get_prompt_store", _mock_prompt_store)
     monkeypatch.setattr(m, "_get_annotation_store", lambda tid="default": None)
     monkeypatch.setattr(m, "_get_stats_aggregator", lambda tid="default": None)
-    # 重置所有可能泄漏状态的单例
-    for attr_name in ("_cache", "_history_store", "_annotation_store", "_conversation_store", "_prompt_store", "_executor"):
+    # 重置单例 + 清除 LRU 缓存（适配 v0.10.3 重构）
+    for attr_name in ("_connector", "_executor", "_engine", "_validator"):
         monkeypatch.setattr(m, attr_name, None)
+    m._clear_tenant_caches()
     monkeypatch.setattr(m.settings, "cache_enabled", False)
 
-    # Mock PromptTemplateStore 以避免文件系统依赖
-    monkeypatch.setattr(m, "_prompt_store", None)
-    monkeypatch.setattr(m, "_lock_prompt", threading.Lock())
+    # Mock PromptTemplateStore 以避免文件系统依赖（lru_cache 已处理）
 
     # 跳过 JWT 鉴权（测试环境直接注入默认租户）
     monkeypatch.setattr(m.settings, "api_key", "")
