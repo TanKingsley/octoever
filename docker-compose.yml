@@ -26,6 +26,14 @@ services:
       timeout: 5s
       retries: 3
       start_period: 45s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "2"
+        reservations:
+          memory: 256M
+          cpus: "1"
 
   # ChromaDB Server —— 独立向量数据库，多实例共享
   chromadb:
@@ -45,6 +53,14 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1"
+        reservations:
+          memory: 128M
+          cpus: "0.5"
 
   # ---- Optional: PostgreSQL for demo (uncomment if needed) ----
   # postgres:
