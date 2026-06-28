@@ -13,7 +13,7 @@
 <div id="app">
   <!-- 加载骨架（Vue 挂载后消失） -->
   <div id="app-loading" style="display:flex;align-items:center;justify-content:center;height:100vh;background:var(--bg);color:var(--text-muted);font-size:14px;transition:opacity .3s">
-    <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px">🧠</div><span class="spinner"></span> NL2SQL 加载中...</div>
+    <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px;color:var(--primary)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="width:32px;height:32px"><path d="M12 2a7 7 0 0 0-7 7c0 2.4 1.2 4.5 3 5.7V17c0 1.1.9 2 2 2h4c1.1 0 2-.9 2-2v-2.3c1.8-1.2 3-3.3 3-5.7a7 7 0 0 0-7-7z"/><path d="M9 21h6"/><path d="M10 3.5V2"/><path d="M14 3.5V2"/></svg></div><span class="spinner"></span> NL2SQL 加载中...</div>
   </div>
   <status-bar></status-bar>
   <div id="app-body">
@@ -88,6 +88,7 @@
 <script src="/js/lib/codemirror/mode/sql/sql.js?v=219"></script>
 <script src="/js/stores/app-store.js?v=219"></script>
 <script src="/js/stores/query-store.js?v=219"></script>
+<script src="/js/icons.js?v=219"></script>
 <script src="/js/app.js?v=219"></script>
 </body>
 </html>
