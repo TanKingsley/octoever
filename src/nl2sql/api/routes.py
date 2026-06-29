@@ -785,6 +785,7 @@ async def _run_query_pipeline(
             generator = FollowupGenerator()
 
             # 并行执行解读和追问（互不依赖）
+            logger.info(f"[{request_id}] Step 7/8 — 洞察: template_id={req.insight_template_id or '(默认)'}")
             insight_task = analyzer.analyze(
                 question=req.question,
                 sql=gen_result.sql,
