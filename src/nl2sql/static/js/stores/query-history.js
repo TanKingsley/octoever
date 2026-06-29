@@ -10,7 +10,6 @@
     try {
       const r = await fetch('/api/v1/history?limit=100').then(r => r.json());
       this.history = r.entries || [];
-      this.favorites = (r.entries || []).filter(e => e.favorite);
     } catch(e) {}
     this.historyLoading = false;
   };
