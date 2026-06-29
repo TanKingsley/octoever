@@ -263,12 +263,18 @@ app.component('insight-card', {
       return t;
     },
     renderCardBody(body, dotColor) {
-      let html = this.md2html(body||'');
-      if (!html) return '';
+      // 先给 • 染色（在 \n→<br> 之前，^ 才能匹配所有行头）
+      let t = (body||'').trim();
+      if (!t) return '';
+      t = t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
       const dc = dotColor || 'var(--primary)';
-      html = html.replace(/^• (.+)/gm, '<span style="color:'+dc+';margin-right:4px">●</span> $1');
-      html = html.replace(/^🚨\s*(.+)/gm, '<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
-      return html;
+      t = t.replace(/^[-•·●○▪▸]\s+(.+)/gm, '<span style="color:'+dc+';margin-right:4px">●</span> $1');
+      t = t.replace(/^\d+[\.\)、]\s*(.+)/gm, '<span style="color:'+dc+';margin-right:4px">●</span> $1');
+      t = t.replace(/^🚨\s*(.+)/gm, '<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
+      t = t.replace(/\*\*(.+?)\*\*/g,'<strong style="color:var(--primary-dark)">$1</strong>');
+      t = t.replace(/\n{2,}/g,'<br><br>');
+      t = t.replace(/\n/g,'<br>');
+      return t;
     }
   },
   computed: {
