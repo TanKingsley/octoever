@@ -269,8 +269,11 @@ app.component('insight-card', {
       t = t.replace(/^- (.+)/gm,'<div style="padding:2px 0 2px 12px">• $1</div>');
       t = t.replace(/^🚨\s*(.+)/gm,'<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
       t = t.replace(/^> (.+)/gm,'<div style="background:var(--primary-light);padding:8px 12px;border-radius:6px;margin:8px 0;font-weight:600;border-left:3px solid var(--primary)">$1</div>');
+      // 换行：双换行=段落间距，单换行=换行
       t = t.replace(/\n{2,}/g,'<br><br>');
       t = t.replace(/\n/g,'<br>');
+      // 清理 block 元素 (div/h3/h4) 后面的多余 <br>
+      t = t.replace(/<\/(div|h3|h4)><br>/g,'</$1>');
       return t;
     },
     renderCardBody(body, dotColor) {
