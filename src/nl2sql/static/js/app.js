@@ -248,21 +248,20 @@ app.component('insight-card', {
       return t.replace(/((?:^\|.+\|\n?)+)/gm, function(block) {
         const lines = block.trim().split('\n').filter(function(l) { return l.trim(); });
         if (lines.length < 2) return block;
-        let html = '<table style="width:100%;border-collapse:collapse;font-size:11px;margin:8px 0;border:1.5px solid #94a3b8;border-radius:6px;overflow:hidden">';
+        let html = '<div style="border:1px dashed #2563eb;border-radius:6px;overflow:hidden;margin:8px 0"><table style="width:100%;border-collapse:collapse;font-size:11px">';
         for (let i = 0; i < lines.length; i++) {
           const cells = lines[i].split('|').filter(function(c) { return c.trim(); });
           if (cells.length === 0) continue;
-          const tag = (i === 1 && /^[\s\-:]+$/.test(cells.join(''))) ? 'th' : 'td';
-          if (tag === 'th') continue; // skip separator row
+          if (i === 1 && /^[\s\-:]+$/.test(cells.join(''))) continue; // skip separator
           const isHeader = i === 0;
           html += '<tr>';
           cells.forEach(function(c) {
-            html += '<'+tag+' style="padding:4px 8px;border:1.5px solid #94a3b8;' +
-                    (isHeader ? 'background:var(--bg);font-weight:600;text-align:left;' : '') + '">' + c.trim() + '</'+tag+'>';
+            html += '<td style="padding:4px 8px;border-bottom:1px dashed #2563eb;' +
+                    (isHeader ? 'background:#2563eb;color:#fff;font-weight:600' : '') + '">' + c.trim() + '</td>';
           });
           html += '</tr>';
         }
-        html += '</table>';
+        html += '</table></div>';
         return html;
       });
     },
