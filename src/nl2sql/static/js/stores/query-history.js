@@ -30,7 +30,7 @@
         await fetch('/api/v1/favorites/by-question', {
           method:'DELETE', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ question: h.question })
-        }).then(r => { if (!r.ok) throw new Error('delete failed'); });
+        }).then(r => { if (!r.ok && r.status !== 404) throw new Error('delete failed'); });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
       }
       await this.loadFavorites(this.favoriteGroupFilter);
