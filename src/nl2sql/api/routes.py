@@ -878,7 +878,7 @@ async def _run_query_pipeline(
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
     # 操作日志
-    from ..utils.audit_log import audit; audit(_username or "匿名", "query", f"查询: {req.question[:80]}", "")
+    from ..utils.audit_log import audit; audit("用户", "query", f"查询: {req.question[:80]}", "")
     return dict(
         question=req.question,
         sql=gen_result.sql, explanation=explanation, executed=executed,
@@ -891,10 +891,9 @@ async def _run_query_pipeline(
 
 
 @router.post("/query", response_model=SQLResult)
-async def natural_language_query(req: NLQueryRequest, request: Request = None):
+async def natural_language_query(req: NLQueryRequest):
     """核心接口：自然语言 → SQL → (可选执行)。"""
     request_id = uuid.uuid4().hex[:8]
-    _username = request.scope.get("username", "") if request else ""
     logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
     t0 = time.perf_counter()
     try:
