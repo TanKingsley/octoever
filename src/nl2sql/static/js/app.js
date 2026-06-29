@@ -181,7 +181,7 @@ app.component('insight-card', {
         });
       } catch(e) {}
     },
-            parseCards(text) {
+            parseCards(text) { this._usedColors = [];
       // 优先 JSON 解析
       try {
         const trimmed = (text||'').trim();
@@ -196,7 +196,8 @@ app.component('insight-card', {
               title: c.title || '',
               body: c.body || '',
               bg: this._cardBg((c.title||'') + ' ' + (c.body||'').slice(0,50)),
-              icon: this._cardIcon((c.title||'') + ' ' + (c.body||'').slice(0,50))
+              icon: this._cardIcon((c.title||'') + ' ' + (c.body||'').slice(0,50)),
+              dot: this._cardDot((c.title||'') + ' ' + (c.body||'').slice(0,50))
             }));
           }
         }
@@ -214,7 +215,7 @@ app.component('insight-card', {
           let title = lines[0].replace(/^#{2,3}\s*/, '').replace(/^>\s*/, '').replace(/\*\*/g, '').replace(/[：:]$/, '').trim();
           if (!title) continue;
           const body = lines.slice(1).join('\n').trim();
-          cards.push({ title, body, bg: this._cardBg(title + ' ' + (body||'').slice(0,50)), icon: this._cardIcon(title + ' ' + (body||'').slice(0,50)) });
+          cards.push({ title, body, bg: this._cardBg(title + ' ' + (body||'').slice(0,50)), icon: this._cardIcon(title + ' ' + (body||'').slice(0,50)), dot: this._cardDot(title + ' ' + (body||'').slice(0,50)) });
         }
         if (cards.length >= 1) return cards;
       }
@@ -313,7 +314,7 @@ app.component('insight-card', {
     <div v-if="useCard && cards" class="card-grid">
       <div v-for="c in cards" :key="c.title" class="insight-card-item" :style="{background:c.bg}">
         <div class="card-title">{{ c.icon }} {{ c.title }}</div>
-        <div class="card-body" v-html="renderCardBody(c.body, c.bg === '#dcfce7' ? '#16a34a' : c.bg === '#dbeafe' ? '#2563eb' : c.bg === '#fee2e2' ? '#dc2626' : c.bg === '#fef9c3' ? '#ca8a04' : c.bg === '#ede9fe' ? '#7c3aed' : c.bg === '#e0f2fe' ? '#0284c7' : c.bg === '#ffedd5' ? '#ea580c' : c.bg === '#e2e8f0' ? '#64748b' : 'var(--primary)')"></div>
+        <div class="card-body" v-html="renderCardBody(c.body, c.dot)"></div>
       </div>
     </div>
     <div v-if="useCard && !cards" style="padding:12px;background:#fefce8;border-radius:8px;font-size:12px;color:#92400e">💡 提示：当前洞察内容无明确板块结构，已自动降级为文字模式。如需卡片展示，请在 Prompt 模板中优化 Prompt 模板以生成结构化内容。</div><div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight"></div>
