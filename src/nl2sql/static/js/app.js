@@ -279,24 +279,18 @@ app.component('insight-card', {
     renderCardBody(body) {
       let html = (body||'').trim();
       if (!html) return '';
-      // Escape HTML
       html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      // Bold
       html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-      // Inline code
       html = html.replace(/`([^`]+)`/g, '<code style="background:rgba(0,0,0,.06);padding:1px 4px;border-radius:3px;font-family:var(--mono);font-size:10px">$1</code>');
-      // Collapse multiple newlines into paragraph breaks
+      // Convert list markers
+      html = html.replace(/^[-•●○▪▸]\s+(.+)/gm, '<span class="card-dot">●</span> $1');
+      html = html.replace(/^🚨\s*(.+)/gm, '<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
+      // Collapse 3+ newlines → 2
       html = html.replace(/\n{3,}/g, '\n\n');
-      // List markers → uniform bullets
-      html = html.replace(/^[•●○▪▸]\s*(.+)/gm, '<div class="card-li">● <span>$1</span></div>');
-      html = html.replace(/^[-–—]\s+(.+)/gm, '<div class="card-li">● <span>$1</span></div>');
-      // Alert lines
-      html = html.replace(/^🚨\s*(.+)/gm, '<div class="card-alert">🚨 $1</div>');
-      // Remaining newlines: single → <br>, double → paragraph
-      html = html.replace(/\n\n/g, '<p class="card-p">');
+      // Double newline → paragraph break
+      html = html.replace(/\n\n/g, '<br><br>');
+      // Single newline → line break
       html = html.replace(/\n/g, '<br>');
-      // Wrap
-      html = '<div class="card-body-wrap">' + html + '</div>';
       return html;
     }
   },
