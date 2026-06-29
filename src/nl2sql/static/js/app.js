@@ -25,6 +25,8 @@ app.component('left-nav-bar', {
   template: `<nav id="leftnav" style="height:100%">
     <button @click="App.layoutConfigOpen=true" title="前端布局">🎨</button>
     <div style="flex:1"></div>
+    <button @click="App.toggleSidebar()" title="切换Schema面板">☰</button>
+    <button @click="App.toggleRightbar()" title="切换历史面板">📋</button>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">?</button>
     <button @click="App.userManageOpen=true" :title="App.username+' @ '+App.tenant_id">${Icons.user}</button>
@@ -44,8 +46,7 @@ app.component('status-bar', {
     <a href="/board" title="业务看板" style="font-size:11px;color:var(--text-muted);text-decoration:none;margin-left:-6px">📈</a>
     <button @click="App.toggleTheme()" style="background:none;border:none;cursor:pointer;font-size:14px">{{ App.theme==='light'?'🌙':'☀️' }}</button>
     <button @click="App.logout()" style="background:none;border:none;cursor:pointer;font-size:11px;color:var(--text-muted)">🚪</button>
-    <button @click="App.toggleSidebar()" style="background:none;border:none;cursor:pointer;color:var(--text-muted)">☰</button>
-    <button @click="App.toggleRightbar()" style="background:none;border:none;cursor:pointer;color:var(--text-muted)">📋</button>
+    <!-- panel toggles moved to left-nav-bar -->
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层" style="background:none;border:none;cursor:pointer;font-size:13px;color:var(--text-muted)">🏷️</button>
   </div>`,
 });
