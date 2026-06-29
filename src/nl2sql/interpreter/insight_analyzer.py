@@ -92,16 +92,7 @@ class InsightAnalyzer:
                 ']}\n'
                 "板块数量和标题可根据分析内容灵活调整，2-5个板块。\n\n"
             ) + system_prompt
-        else:
-            system_prompt = (
-                "## 输出格式\n"
-                "请使用 ## 二级标题组织内容，## 标题独占一行，下方为具体内容。\n"
-                "示例：\n"
-                "## 核心结论\n一句话总结\n\n"
-                "## 关键发现\n- **指标**：数值\n\n"
-                "## 数据摘要\n- 总量：xxx\n\n"
-                "## 需要关注\n- 异常点\n\n"
-            ) + system_prompt
+        # json_format=false → 不注入任何格式指令，完全遵循模板自身 Prompt
 
         # 构建结果预览（截断行数和字符数）
         preview_rows = self._build_preview_table(columns, rows)
