@@ -297,6 +297,7 @@ app.component('insight-card', {
       t = t.replace(/^\d+[\.\)、]\s*(.+)/gm, '<span style="color:'+dc+';margin-right:4px">●</span> $1');
       t = t.replace(/^🚨\s*(.+)/gm, '<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
       t = t.replace(/\*\*(.+?)\*\*/g,'<strong style="color:var(--primary-dark)">$1</strong>');
+      t = this._renderTable(t);
       t = t.replace(/\n{2,}/g,'<br><br>');
       t = t.replace(/\n/g,'<br>');
       return t;
