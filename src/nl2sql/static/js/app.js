@@ -237,10 +237,12 @@ app.component('insight-card', {
       return this._colorCache[key] = PALETTE[7];
     },
     _cardStyle(t) {
-      // 一次调用，bg/icon/dot 来自同一调色板条目
       const c = this._pickColor(t);
       return { bg: c.bg, icon: c.icon, dot: c.dot };
     },
+    _cardBg(t) { return this._pickColor(t).bg; },
+    _cardIcon(t) { return this._pickColor(t).icon; },
+    _cardDot(t) { return this._pickColor(t).dot; },
     md2html(t) {
       if (!t) return '';
       t = t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
