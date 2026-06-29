@@ -116,27 +116,9 @@ app.component('msg-question', {
       this.favorited = !wasFav;
       const sql = (this.index!=null && Q.messages[this.index+1] && Q.messages[this.index+1].data)
         ? Q.messages[this.index+1].data.sql : '';
-      try {
-        if (!wasFav) {
-          // 收藏
-          await fetch('/api/v1/favorites', {
-            method:'POST', headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({ name: (this.text||'').slice(0,40), question: this.text||'', sql: sql||'', group: Q.favoriteGroupFilter || '默认' })
-          });
-        } else {
-          // 取消
-          await fetch('/api/v1/favorites/by-question', {
-            method:'DELETE', headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({ question: this.text||'' })
-          });
-        }
-        // 同步历史标记
-        await Q.loadHistory();
-        const h = Q.history.find(x => x.question === this.text || (this.text && x.question && x.question.includes(this.text.slice(0,20))));
-        if (h) await fetch('/api/v1/history/'+h.id+'/favorite', { method:'POST' });
-        await Q.loadFavorites(Q.favoriteGroupFilter);
-        await Q.loadHistory();
-      } catch(e) { this.favorited = wasFav; }
+      const h = { question: this.text||'', sql: sql||'', favorite: wasFav, id: '' };
+      await Q.toggleFav(h);
+      this.favorited = h.favorite;
     },
   },
   template: `
