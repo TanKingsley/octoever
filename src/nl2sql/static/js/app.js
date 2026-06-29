@@ -182,15 +182,14 @@ app.component('insight-card', {
       } catch(e) {}
     },
     parseCards(text) {
-      if (!text) return null;
+      if (!text || text.indexOf('## ') === -1) return null;
       const cards = [];
-      const sections = text.replace(/\r/g, '').split(/\n(?=##)/);
-      for (const sec of sections) {
-        const lines = sec.trim().split('\n');
+      const parts = text.split(/\n?(?=## )/);
+      for (const part of parts) {
+        const lines = part.trim().split('\n');
         const title = lines[0].replace(/^##\s*/, '').trim();
-        if (!title || title === lines[0].trim()) continue;
         const body = lines.slice(1).join('\n').trim();
-        if (!body) continue;
+        if (!title) continue;
         let bg = '#f8fafc', icon = '📋';
         const t = title.toLowerCase();
         if (/结论|总结|概述/i.test(t)) { bg = '#f0fdf4'; icon = '🟢'; }
@@ -235,7 +234,7 @@ app.component('insight-card', {
         <div class="card-body" v-html="renderCardBody(c.body)"></div>
       </div>
     </div>
-    <div v-if="useCard && !cards" style="padding:12px;background:#fefce8;border-radius:8px;font-size:12px;color:#92400e">💡 提示：当前洞察内容不含 ## 标题格式，已自动降级为文字模式。如需卡片展示，请在 Prompt 模板中配置 ## 标题 格式输出。</div><div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight"></div>
+    <div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight" style="opacity:.6"></div>
     <div style="display:flex;justify-content:flex-end;gap:2px;margin-top:6px">
       <button @click="sendFeedback('up')" :style="{background:'none',border:'none',cursor:'pointer',padding:'1px 3px',fontSize:'13px',opacity:myRating==='down'?'0.35':'1'}" title="有帮助">👍</button>
       <button @click="sendFeedback('down')" :style="{background:'none',border:'none',cursor:'pointer',padding:'1px 3px',fontSize:'13px',opacity:myRating==='up'?'0.35':'1'}" title="不够好">👎</button>
