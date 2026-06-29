@@ -181,7 +181,7 @@ app.component('insight-card', {
         });
       } catch(e) {}
     },
-            parseCards(text) { this._usedColors = [];
+            parseCards(text) { let _usedColors = [];
       // 优先 JSON 解析
       try {
         const trimmed = (text||'').trim();
