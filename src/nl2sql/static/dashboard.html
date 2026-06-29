@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 监控大盘</title>
-<link rel="stylesheet" href="/css/app.css?v=276">
+<link rel="stylesheet" href="/css/app.css?v=296">
 <style>
 body { overflow-y:auto; }
 header { padding:10px 24px; display:flex; align-items:center; justify-content:space-between; background:var(--surface); border-bottom:1px solid var(--border); }
@@ -49,11 +49,12 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
   </div>
 
   <div class="cards">
-    <div class="card"><div class="label">📝 总查询量</div><div class="value">{{ fmt(data.overview?.total_queries) }}</div><div class="sub">今日 +{{ fmt(data.overview?.today_queries) }}</div></div>
-    <div class="card"><div class="label">⚡ 缓存命中率</div><div class="value" :style="{color:colorRate(data.overview?.cache_hit_rate,50,20)}">{{ data.overview?.cache_hit_rate ?? 0 }}%</div><div class="sub">命中 {{ Math.round((data.overview?.total_queries||0)*(data.overview?.cache_hit_rate||0)/100) }} 次</div></div>
-    <div class="card"><div class="label">❌ 错误率</div><div class="value" :style="{color:colorRate(data.overview?.error_rate,5,15,true)}">{{ data.overview?.error_rate ?? 0 }}%</div><div class="sub">执行 {{ fmt(data.overview?.executed_queries) }} 次</div></div>
-    <div class="card"><div class="label">📋 返回行数</div><div class="value">{{ (data.overview?.total_rows_returned||0).toLocaleString() }}</div><div class="sub">累计数据行</div></div>
-    <div class="card"><div class="label">✏️ 已标注</div><div class="value" :style="{color:(data.annotations?.rated_count||0)>0?'var(--success)':''}">{{ data.annotations?.rated_count || 0 }}</div><div class="sub">平均 {{ data.annotations?.avg_rating||0 }} 分 | 待审 {{ data.annotations?.pending||0 }}</div></div>
+    <div class="card" style="border-left:3px solid #1E90FF"><div class="label">📝 总查询量</div><div class="value">{{ fmt(data.overview?.total_queries) }}</div><div class="sub">今日 +{{ fmt(data.overview?.today_queries) }}</div></div>
+    <div class="card" style="border-left:3px solid #10b981"><div class="label">⚡ 缓存命中率</div><div class="value" :style="{color:colorRate(data.overview?.cache_hit_rate,50,20)}">{{ data.overview?.cache_hit_rate ?? 0 }}%</div><div class="sub">命中 {{ Math.round((data.overview?.total_queries||0)*(data.overview?.cache_hit_rate||0)/100) }} 次</div></div>
+    <div class="card" style="border-left:3px solid #ef4444"><div class="label">❌ 错误率</div><div class="value" :style="{color:colorRate(data.overview?.error_rate,5,15,true)}">{{ data.overview?.error_rate ?? 0 }}%</div><div class="sub">执行 {{ fmt(data.overview?.executed_queries) }} 次</div></div>
+    <div class="card" style="border-left:3px solid #f59e0b"><div class="label">📋 返回行数</div><div class="value">{{ (data.overview?.total_rows_returned||0).toLocaleString() }}</div><div class="sub">累计数据行</div></div>
+    <div class="card" style="border-left:3px solid #8b5cf6"><div class="label">✏️ 已标注</div><div class="value" :style="{color:(data.annotations?.rated_count||0)>0?'var(--success)':''}">{{ data.annotations?.rated_count || 0 }}</div><div class="sub">平均 {{ data.annotations?.avg_rating||0 }} 分 | 待审 {{ data.annotations?.pending||0 }}</div></div>
+  </div><div class="value" :style="{color:(data.annotations?.rated_count||0)>0?'var(--success)':''}">{{ data.annotations?.rated_count || 0 }}</div><div class="sub">平均 {{ data.annotations?.avg_rating||0 }} 分 | 待审 {{ data.annotations?.pending||0 }}</div></div>
   </div>
 
   <div class="charts">
@@ -67,8 +68,8 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 </main>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=7"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=7"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=296"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=296"></script>
 <script>
 const { createApp, ref, reactive, onMounted, onBeforeUnmount, watch, nextTick } = Vue;
 const API = '/api/v1';
@@ -116,7 +117,7 @@ createApp({
           xAxis:{type:'category',data:data.daily_trend.map(d=>d.date.slice(5)),axisLabel:{rotate:30,fontSize:9}},
           yAxis:{type:'value'},
           series:[
-            {name:'总量',type:'line',data:data.daily_trend.map(d=>d.total),smooth:true,itemStyle:{color:'#4f46e5'}},
+            {name:'总量',type:'line',data:data.daily_trend.map(d=>d.total),smooth:true,itemStyle:{color:'#1E90FF'}},
             {name:'缓存命中',type:'line',data:data.daily_trend.map(d=>d.cache_hits),smooth:true,itemStyle:{color:'#10b981'}},
             {name:'错误',type:'line',data:data.daily_trend.map(d=>d.errors),smooth:true,itemStyle:{color:'#ef4444'}},
           ]
@@ -138,7 +139,7 @@ createApp({
         cb.setOption({
           tooltip:{trigger:'axis'}, grid:{left:110,right:30,top:6,bottom:16},
           xAxis:{type:'value'}, yAxis:{type:'category',data:data.top_tables.map(d=>d.table).reverse(),axisLabel:{fontSize:10}},
-          series:[{type:'bar',data:data.top_tables.map(d=>d.count).reverse(),itemStyle:{color:'#4f46e5'},label:{show:true,position:'right',fontSize:9}}]
+          series:[{type:'bar',data:data.top_tables.map(d=>d.count).reverse(),itemStyle:{color:'#1E90FF'},label:{show:true,position:'right',fontSize:9}}]
         });
       }
 
@@ -153,7 +154,7 @@ createApp({
             data:[
               {name:'待审核',value:d.pending||0},{name:'已通过',value:d.approved||0},
               {name:'已拒绝',value:d.rejected||0},{name:'已修正',value:d.corrected||0}
-            ],label:{fontSize:9},color:['#f59e0b','#10b981','#ef4444','#4f46e5']}]
+            ],label:{fontSize:9},color:['#f59e0b','#10b981','#ef4444','#1E90FF']}]
         });
       }
     }
