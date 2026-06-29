@@ -167,6 +167,19 @@ app.component('sql-block', {
 });
 
 /* Insight Card */
+const PALETTE = [
+  { bg:'#dcfce7', dot:'#16a34a', icon:'🟢' },
+  { bg:'#dbeafe', dot:'#2563eb', icon:'🔵' },
+  { bg:'#fee2e2', dot:'#dc2626', icon:'🔴' },
+  { bg:'#fef9c3', dot:'#ca8a04', icon:'🟡' },
+  { bg:'#ede9fe', dot:'#7c3aed', icon:'🟣' },
+  { bg:'#e0f2fe', dot:'#0284c7', icon:'💰' },
+  { bg:'#ffedd5', dot:'#ea580c', icon:'👤' },
+  { bg:'#e2e8f0', dot:'#64748b', icon:'⚪' },
+  { bg:'#fce7f3', dot:'#db2777', icon:'📌' },
+  { bg:'#d1fae5', dot:'#059669', icon:'✅' },
+];
+
 app.component('insight-card', {
   props: ['insight', 'questions', 'analysisType', 'question', 'sql'],
   emits: ['followup'],
@@ -181,11 +194,9 @@ app.component('insight-card', {
         });
       } catch(e) {}
     },
-            parseCards(text) { this._usedColors = [];
-      // 优先 JSON 解析
+    parseCards(text) { this._usedColors = [];
       try {
         const trimmed = (text||'').trim();
-        // 支持纯 JSON 或 markdown code block 包裹的 JSON
         let jsonStr = trimmed;
         const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
         if (match) jsonStr = match[1].trim();
@@ -202,11 +213,8 @@ app.component('insight-card', {
           }
         }
       } catch(e) {}
-      // 降级: ## 标题解析
       if (!text) return null;
       const cleaned = text.replace(/\r/g, '').trim();
-
-      // --- primary: ## / ### / 📌 / > headers ---
       const headingSplit = cleaned.split(/\n(?=(?:#{2,3}[\s\S]|[📌🔴🟢🔵🟡🟣⚪💰👤]\s|>\s))/);
       if (headingSplit.length >= 2) {
         const cards = [];
@@ -215,84 +223,40 @@ app.component('insight-card', {
           let title = lines[0].replace(/^#{2,3}\s*/, '').replace(/^>\s*/, '').replace(/\*\*/g, '').replace(/[：:]$/, '').trim();
           if (!title) continue;
           const body = lines.slice(1).join('\n').trim();
-          cards.push({ title, body, bg: this._cardBg(title + ' ' + (body||'').slice(0,50)), icon: this._cardIcon(title + ' ' + (body||'').slice(0,50)), dot: this._cardDot(title + ' ' + (body||'').slice(0,50)) });
+          cards.push({ title, body, bg: this._cardBg(title), icon: this._cardIcon(title), dot: this._cardDot(title) });
         }
         if (cards.length >= 1) return cards;
       }
-
-      // --- fallback: **bold** line headers ---
-      const boldSplit = cleaned.split(/\n(?=\*\*[^*]+\*\*)/);
-      if (boldSplit.length >= 2) {
-        const cards = [];
-        for (const sec of boldSplit) {
-          const lines = sec.trim().split('\n');
-          let title = lines[0].replace(/\*\*/g, '').replace(/[：:]$/, '').trim();
-          if (!title || title.length > 30) continue;
-          const body = lines.slice(1).join('\n').trim();
-          if (!body) continue;
-          cards.push({ title, body, bg: this._cardBg(title + ' ' + body.slice(0,50)), icon: this._cardIcon(title + ' ' + body.slice(0,50)) });
-        }
-        if (cards.length >= 1) return cards;
-      }
-
-      // --- fallback: blank-line blocks (3+ lines each) ---
-      const blocks = cleaned.split(/\n\n+/).filter(b => b.trim().length > 20);
-      if (blocks.length >= 2) {
-        const cards = [];
-        for (const b of blocks) {
-          const lines = b.trim().split('\n');
-          const first = lines[0].trim();
-          if (first.length > 40) continue;
-          const body = (lines.length > 1 ? lines.slice(1) : lines).join('\n').trim();
-          cards.push({ title: first, body, bg: this._cardBg(first + ' ' + body.slice(0,50)), icon: this._cardIcon(first + ' ' + body.slice(0,50)) });
-        }
-        if (cards.length >= 1) return cards;
-      }
-
       return null;
     },
-    // 颜色调色板: {bg, dot, icon}, _pickColor 保证同一批次不重复
-    _colorPalette: [
-      { bg:'#dcfce7', dot:'#16a34a', icon:'🟢' },
-      { bg:'#dbeafe', dot:'#2563eb', icon:'🔵' },
-      { bg:'#fee2e2', dot:'#dc2626', icon:'🔴' },
-      { bg:'#fef9c3', dot:'#ca8a04', icon:'🟡' },
-      { bg:'#ede9fe', dot:'#7c3aed', icon:'🟣' },
-      { bg:'#e0f2fe', dot:'#0284c7', icon:'💰' },
-      { bg:'#ffedd5', dot:'#ea580c', icon:'👤' },
-      { bg:'#e2e8f0', dot:'#64748b', icon:'⚪' },
-      { bg:'#fce7f3', dot:'#db2777', icon:'📌' },
-      { bg:'#d1fae5', dot:'#059669', icon:'✅' },
-    ],
-    _keywordMap: [
-      { re:/结论|总结|概述|判定/i, idx:0 },
-      { re:/发现|分析|洞察|关键|特征|规律/i, idx:1 },
-      { re:/关注|风险|预警|警告|异常|高危|嫌疑/i, idx:2 },
-      { re:/建议|措施|方案|行动|对策|处置/i, idx:3 },
-      { re:/趋势|变化|走势|对比|环比/i, idx:4 },
-      { re:/资金|金额|交易|流水|账户/i, idx:5 },
-      { re:/人员|身份|关系|团伙/i, idx:6 },
-      { re:/摘要|概览|统计|数据|汇总|概况|总览/i, idx:7 },
-    ],
     _pickColor(text) {
-      const t = text.toLowerCase();
-      for (const m of this._keywordMap) {
+      const t = (text||'').toLowerCase();
+      // keyword priority
+      const kw = [
+        { re:/结论|总结|概述|判定/i, idx:0 },
+        { re:/发现|分析|洞察|关键|特征|规律/i, idx:1 },
+        { re:/关注|风险|预警|警告|异常|高危|嫌疑/i, idx:2 },
+        { re:/建议|措施|方案|行动|对策|处置/i, idx:3 },
+        { re:/趋势|变化|走势|对比|环比/i, idx:4 },
+        { re:/资金|金额|交易|流水|账户/i, idx:5 },
+        { re:/人员|身份|关系|团伙/i, idx:6 },
+        { re:/摘要|概览|统计|数据|汇总|概况|总览/i, idx:7 },
+      ];
+      for (const m of kw) {
         if (m.re.test(t) && !this._usedColors.includes(m.idx)) {
-          this._usedColors.push(m.idx);
-          return this._colorPalette[m.idx];
+          this._usedColors.push(m.idx); return PALETTE[m.idx];
         }
       }
-      for (let i = 0; i < this._colorPalette.length; i++) {
+      for (let i = 0; i < PALETTE.length; i++) {
         if (!this._usedColors.includes(i)) {
-          this._usedColors.push(i);
-          return this._colorPalette[i];
+          this._usedColors.push(i); return PALETTE[i];
         }
       }
-      return this._colorPalette[7];
+      return PALETTE[7];
     },
-    _cardBg(text) { return this._pickColor(text).bg; },
-    _cardIcon(text) { return this._pickColor(text).icon; },
-    _cardDot(text) { return this._pickColor(text).dot; },
+    _cardBg(t) { return this._pickColor(t).bg; },
+    _cardIcon(t) { return this._pickColor(t).icon; },
+    _cardDot(t) { return this._pickColor(t).dot; },
     renderCardBody(body, dotColor) {
       let html = (body||'').trim();
       if (!html) return '';
