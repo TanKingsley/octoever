@@ -256,7 +256,7 @@ app.component('insight-card', {
           const isHeader = i === 0;
           html += '<tr>';
           cells.forEach(function(c) {
-            html += '<td style="padding:4px 8px;border-bottom:1px dashed #2563eb;' +
+            html += '<td style="padding:4px 8px;border:1px dashed #2563eb;' +
                     (isHeader ? 'background:#2563eb;color:#fff;font-weight:600' : '') + '">' + c.trim() + '</td>';
           });
           html += '</tr>';
