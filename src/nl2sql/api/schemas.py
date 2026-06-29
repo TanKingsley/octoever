@@ -250,6 +250,7 @@ class InsightTemplateCreate(BaseModel):
     insight_system_prompt: str = ""
     followup_system_prompt: str = ""
     is_default: bool = False
+    json_format: bool = False  # 是否启用 JSON 格式输出
 
 
 class InsightTemplateUpdate(BaseModel):
@@ -258,6 +259,7 @@ class InsightTemplateUpdate(BaseModel):
     insight_system_prompt: str | None = None
     followup_system_prompt: str | None = None
     is_default: bool | None = None
+    json_format: bool | None = None
 
 
 # ---- Semantic Layer ----
