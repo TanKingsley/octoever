@@ -110,10 +110,15 @@ class EmailScheduler:
             msg["From"] = cfg.get("smtp_user", "")
             msg["To"] = cfg["to"]
             msg.attach(MIMEText(html_body, "html", "utf-8"))
-            with smtplib.SMTP(cfg["smtp_host"], int(cfg.get("smtp_port", 587)), timeout=10) as server:
+            port = int(cfg.get("smtp_port", 587))
+            if port == 465:
+                server = smtplib.SMTP_SSL(cfg["smtp_host"], port, timeout=10)
+            else:
+                server = smtplib.SMTP(cfg["smtp_host"], port, timeout=10)
                 server.starttls()
-                server.login(cfg["smtp_user"], cfg.get("smtp_pass", ""))
-                server.sendmail(cfg["smtp_user"], [cfg["to"]], msg.as_string())
+            server.login(cfg["smtp_user"], cfg.get("smtp_pass", ""))
+            server.sendmail(cfg["smtp_user"], [cfg["to"]], msg.as_string())
+            server.quit()
             return "邮件发送成功"
         except Exception as e:
             return f"发送失败: {e}"
