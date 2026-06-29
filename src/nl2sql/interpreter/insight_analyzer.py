@@ -82,20 +82,14 @@ class InsightAnalyzer:
         import sys
         print(f"[INSIGHT] 模板={_tpl_name} JSON={_json_format} prompt={system_prompt[:100]}", file=sys.stderr, flush=True)
 
-        # 根据 json_format 前置格式指令（最高优先级）
+        # json_format 前置 JSON 输出指令
         if _json_format:
             system_prompt = (
-                "## 输出格式（最高优先级，严格遵循）\n"
-                "你必须只输出以下 JSON 格式，不要包含任何 markdown 标记、代码块或其他文字：\n"
-                '{"cards":[\n'
-                '  {"title":"核心结论","body":"一句话总结最重要的发现"},\n'
-                '  {"title":"关键发现","body":"- **指标名**：具体数值及含义\\n- **指标名**：具体数值"},'
-                '{"title":"数据摘要","body":"- 总记录数：xxx\\n- 时间范围：xxx"},'
-                '{"title":"需要关注","body":"- 异常或风险点"}\n'
-                ']}\n'
-                "板块数量和标题可根据分析内容灵活调整，2-5个板块。\n\n"
+                "## 输出格式要求\n"
+                '你必须只输出 JSON 格式：{"cards":[{"title":"标题","body":"内容"}]}\n'
+                "title 和 body 的内容根据下方 Prompt 要求自行决定。\n"
+                "不要包含任何 markdown 标记或其他文字。\n\n"
             ) + system_prompt
-        # json_format=false → 不注入任何格式指令，完全遵循模板自身 Prompt
 
         # 构建结果预览（截断行数和字符数）
         preview_rows = self._build_preview_table(columns, rows)
