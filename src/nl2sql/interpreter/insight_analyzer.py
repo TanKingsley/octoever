@@ -82,12 +82,20 @@ class InsightAnalyzer:
 
         # json_format 前置 JSON 输出指令
         if _json_format:
-            system_prompt = (
-                "## 输出格式要求\n"
-                '你必须只输出 JSON 格式：{"cards":[{"title":"标题","body":"内容"}]}\n'
-                "title 和 body 的内容根据下方 Prompt 要求自行决定。\n"
-                "不要包含任何 markdown 标记或其他文字。\n\n"
-            ) + system_prompt
+            _tpl_json = getattr(tpl, 'json_template', '') if tpl else ''
+            if _tpl_json:
+                system_prompt = (
+                    "## 输出格式要求\n"
+                    f'必须只输出 JSON 格式，严格遵循以下模板：{_tpl_json}\n'
+                    "不要包含任何 markdown 标记或其他文字。\n\n"
+                ) + system_prompt
+            else:
+                system_prompt = (
+                    "## 输出格式要求\n"
+                    '你必须只输出 JSON 格式：{"cards":[{"title":"标题","body":"内容"}]}\n'
+                    "title 和 body 的内容根据下方 Prompt 要求自行决定。\n"
+                    "不要包含任何 markdown 标记或其他文字。\n\n"
+                ) + system_prompt
 
         # 构建结果预览（截断行数和字符数）
         preview_rows = self._build_preview_table(columns, rows)

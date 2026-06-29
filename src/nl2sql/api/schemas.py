@@ -250,7 +250,8 @@ class InsightTemplateCreate(BaseModel):
     insight_system_prompt: str = ""
     followup_system_prompt: str = ""
     is_default: bool = False
-    json_format: bool = False  # 是否启用 JSON 格式输出
+    json_format: bool = False
+    json_template: str = ""  # 自定义 JSON 卡片模板
 
 
 class InsightTemplateUpdate(BaseModel):
@@ -260,6 +261,7 @@ class InsightTemplateUpdate(BaseModel):
     followup_system_prompt: str | None = None
     is_default: bool | None = None
     json_format: bool | None = None
+    json_template: str | None = None
 
 
 # ---- Semantic Layer ----
