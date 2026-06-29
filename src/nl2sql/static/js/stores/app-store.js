@@ -62,7 +62,6 @@ var AppStore = reactive({
   profileOpen: false,
   insightTplOpen: false,
   semanticOpen: false,
-  layoutConfigOpen: false, // 前端布局配置
   maskConfigOpen: false,
   emailScheduleOpen: false,
   shareListOpen: false,
