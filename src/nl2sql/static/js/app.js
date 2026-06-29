@@ -185,13 +185,13 @@ app.component('insight-card', {
       if (!text) return null;
       const cleaned = text.replace(/\r/g, '').trim();
 
-      // --- primary: ## / ### / 📌 / > headers ---
-      const headingSplit = cleaned.split(/\n(?=(?:#{2,3}[\s\S]|[📌🔴🟢🔵🟡🟣⚪💰👤]\s|>\s))/);
+      // --- primary: ##  or ### headers ---
+      const headingSplit = cleaned.split(/\n(?=#{2,3}[\s\S])/);
       if (headingSplit.length >= 2) {
         const cards = [];
         for (const sec of headingSplit) {
           const lines = sec.trim().split('\n');
-          let title = lines[0].replace(/^#{2,3}\s*/, '').replace(/^>\s*/, '').replace(/\*\*/g, '').replace(/[：:]$/, '').trim();
+          let title = lines[0].replace(/^#{2,3}\s*/, '').replace(/[：:]$/, '').trim();
           if (!title) continue;
           const body = lines.slice(1).join('\n').trim();
           cards.push({ title, body, bg: this._cardBg(title + ' ' + (body||'').slice(0,50)), icon: this._cardIcon(title + ' ' + (body||'').slice(0,50)) });
@@ -205,7 +205,7 @@ app.component('insight-card', {
         const cards = [];
         for (const sec of boldSplit) {
           const lines = sec.trim().split('\n');
-          let title = lines[0].replace(/\*\*/g, '').replace(/[：:]$/, '').trim();
+          let title = lines[0].replace(/^\*\*/, '').replace(/\*\*$/, '').trim();
           if (!title || title.length > 30) continue;
           const body = lines.slice(1).join('\n').trim();
           if (!body) continue;
@@ -235,8 +235,7 @@ app.component('insight-card', {
       if (/结论|总结|概述|判定/i.test(t)) return '#f0fdf4';
       if (/发现|分析|洞察|关键|特征|规律/i.test(t)) return '#eff6ff';
       if (/摘要|概览|统计|数据|汇总|概况|总览/i.test(t)) return '#f8fafc';
-      if (/风险|预警|警告|异常|高危|嫌疑/i.test(t)) return '#fef2f2';
-      if (/关注|建议|措施|方案|行动|对策|处置/i.test(t)) return '#fefce8';
+      if (/风险|预警|警告|异常|关注|高危|嫌疑/i.test(t)) return '#fef2f2';
       if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '#fefce8';
       if (/趋势|变化|走势|对比|环比/i.test(t)) return '#f5f3ff';
       if (/资金|金额|交易|流水|账户/i.test(t)) return '#f0f9ff';
@@ -248,8 +247,7 @@ app.component('insight-card', {
       if (/结论|总结|概述|判定/i.test(t)) return '🟢';
       if (/发现|分析|洞察|关键|特征/i.test(t)) return '🔵';
       if (/摘要|概览|统计|数据|汇总/i.test(t)) return '⚪';
-      if (/风险|预警|警告|异常/i.test(t)) return '🔴';
-      if (/关注|建议|措施|方案|行动/i.test(t)) return '🟡';
+      if (/风险|预警|警告|异常|关注/i.test(t)) return '🔴';
       if (/建议|措施|方案|行动/i.test(t)) return '🟡';
       if (/趋势|变化|走势|对比/i.test(t)) return '🟣';
       if (/资金|金额|交易|流水/i.test(t)) return '💰';
@@ -257,19 +255,12 @@ app.component('insight-card', {
       return '📋';
     },
     renderCardBody(body) {
-      let html = body
+      return body
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br>')
         .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/`([^`]+)`/g, '<code style="background:rgba(0,0,0,.06);padding:1px 4px;border-radius:3px;font-family:var(--mono);font-size:10px">$1</code>');
-      // Convert all list markers to uniform bullet format
-      html = html.replace(/^[•●○▪▸]\s*(.+)/gm, '<div style="padding:2px 0;display:flex;align-items:flex-start;gap:6px"><span style="color:var(--primary);flex-shrink:0">●</span><span>$1</span></div>');
-      html = html.replace(/^[-–—]\s+(.+)/gm, '<div style="padding:2px 0;display:flex;align-items:flex-start;gap:6px"><span style="color:var(--primary);flex-shrink:0">●</span><span>$1</span></div>');
-      html = html.replace(/^🚨\s*(.+)/gm, '<div style="color:var(--danger);font-weight:700;padding:4px 0">🚨 $1</div>');
-      // Line breaks: single \n → <br>, double \n\n → paragraph break
-      html = html.replace(/\n\n/g, '</p><p style="margin:4px 0">');
-      html = html.replace(/\n/g, '<br>');
-      html = '<p style="margin:4px 0">' + html + '</p>';
-      return html;
+        .replace(/^- (.+)/gm, '<div style="padding:2px 0;display:flex;align-items:flex-start;gap:6px"><span style="color:var(--primary);flex-shrink:0">●</span><span>$1</span></div>')
+        .replace(/^🚨\s*(.+)/gm, '<div style="color:var(--danger);font-weight:700;padding:4px 0">🚨 $1</div>');
     }
   },
   computed: {
