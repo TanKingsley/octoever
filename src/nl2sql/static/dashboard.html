@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 监控大盘</title>
-<link rel="stylesheet" href="/css/app.css?v=298">
+<link rel="stylesheet" href="/css/app.css?v=299">
 <style>
 body { overflow-y:auto; }
 header { padding:10px 24px; display:flex; align-items:center; justify-content:space-between; background:var(--surface); border-bottom:1px solid var(--border); }
@@ -68,8 +68,8 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 </main>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=298"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=298"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=299"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=299"></script>
 <script>
 (function(){
   const token = localStorage.getItem('nl2sql_token');
@@ -118,11 +118,11 @@ createApp({
       const el = document.getElementById(id);
       if (!el) return null;
       if (charts[id]) charts[id].dispose();
-      console.log('[Dashboard] initChart '+id, el.offsetWidth+'x'+el.offsetHeight); charts[id] = echarts.init(el);
+      charts[id] = echarts.init(el);
       return charts[id];
     }
 
-    console.log('[Dashboard] renderCharts called, trend:', data.daily_trend.length, 'dialect:', data.dialect_distribution.length); function renderCharts() {
+    function renderCharts() {
       // Trend
       const ct = initChart('c-trend');
       if (ct && data.daily_trend.length) {
@@ -181,7 +181,11 @@ createApp({
           fetch(API + '/stats/dashboard').then(r => r.json()),
           fetch(API + '/system').then(r => r.json()).catch(() => ({}))
         ]);
-        console.log('[Dashboard] data loaded:', dash.overview); Object.assign(data, dash);
+        data.overview = dash.overview || {};
+        data.daily_trend = dash.daily_trend || [];
+        data.dialect_distribution = dash.dialect_distribution || [];
+        data.top_tables = dash.top_tables || [];
+        data.annotations = dash.annotations || {};
         Object.assign(sysInfo, sys);
         lastUpdate.value = '最后更新: ' + new Date().toLocaleString('zh-CN', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
         countdown.value = 60;
@@ -197,7 +201,6 @@ createApp({
       return h > 0 ? `${h}h${m}m` : `${m}m`;
     }
 
-    console.log('[Dashboard] mounted, loading data...');
     onMounted(() => {
       document.documentElement.setAttribute('data-theme', theme.value);
       window.addEventListener('storage', e => {
