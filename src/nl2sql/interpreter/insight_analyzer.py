@@ -77,8 +77,10 @@ class InsightAnalyzer:
             system_prompt = tpl.insight_system_prompt
             _json_format = getattr(tpl, 'json_format', False)
 
-        logger.info(f"洞察模板: {tpl.name if (tpl and hasattr(tpl,'name')) else '默认'} | JSON输出: {_json_format} | template_id: {template_id or '(未指定,使用默认)'}")
-        logger.info(f"system_prompt前200字: {system_prompt[:200]}")
+        _tpl_name = tpl.name if (tpl and hasattr(tpl,'name')) else '默认'
+        _log_msg = f"[INSIGHT] 模板={_tpl_name} | JSON={_json_format} | id={template_id or '默认'} | prompt前100字={system_prompt[:100]}"
+        logger.info(_log_msg)
+        print(_log_msg, flush=True)
 
         # 根据 json_format 前置格式指令（最高优先级）
         if _json_format:
