@@ -986,7 +986,7 @@ app.component('email-schedule-modal', {
   methods: {
     async load() { try{this.cfg=await fetch('/api/v1/email-schedule').then(r=>r.json());}catch(e){} },
     async save() { await fetch('/api/v1/email-schedule',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)}); this.msg='已保存'; },
-    async test() { this.testing=true; try{const r=await fetch('/api/v1/email-schedule/test',{method:'POST'});const d=await r.json();this.msg=d.result||'';}catch(e){this.msg='测试失败';} this.testing=false; },
+    async test() { this.testing=true; this.msg=''; await this.save(); try{const r=await fetch('/api/v1/email-schedule/test',{method:'POST'});const d=await r.json();this.msg=d.result||'';}catch(e){this.msg='测试失败: '+e.message;} this.testing=false; },
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
