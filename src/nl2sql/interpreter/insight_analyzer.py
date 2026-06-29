@@ -114,6 +114,7 @@ class InsightAnalyzer:
             ]
             response = await self._llm.ainvoke(messages)
             insight_text = (response.content or "").strip()
+            logger.info(f"LLM原始输出: {insight_text[:300]}")
             analysis_type = self._detect_analysis_type(question, columns, rows)
 
             return InsightResult(

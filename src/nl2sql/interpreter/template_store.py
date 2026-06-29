@@ -27,7 +27,7 @@ BUILTIN_TEMPLATES = {
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": True,
         "json_format": True,
-        "json_template": '{"cards":[{"title":"核心结论","body":"一句话总结"},{"title":"关键发现","body":"- 发现1\\n- 发现2"},{"title":"数据摘要","body":"- 总量：xxx"},{"title":"需要关注","body":"- 异常点"}]}',
+        "json_template": '{"cards":[{"title":"核心结论","body":"[一句话总结最重要的发现]"},{"title":"关键发现","body":"[列出数据分析中的关键发现, 每条用 - 开头]"},{"title":"数据摘要","body":"[列出统计摘要: 总记录数/时间范围等]"},{"title":"需要关注","body":"[列出需要关注的异常或风险点]"}]}',
     },
     "builtin_finance": {
         "id": "builtin_finance",
