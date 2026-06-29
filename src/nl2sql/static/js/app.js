@@ -23,6 +23,7 @@ const app = createApp({
 /* LeftNavBar — 最左侧图标导航栏 */
 app.component('left-nav-bar', {
   template: `<nav id="leftnav" style="height:100%">
+    <button @click="App.layoutConfigOpen=true" title="前端布局">🎨</button>
     <div style="flex:1"></div>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">?</button>
@@ -1041,6 +1042,12 @@ app.component('profile-modal', {
     },
   },
   template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:380px"><h2>👤 {{ App.username }} <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">租户: {{ App.tenant_id }}</div><div style="display:flex;flex-direction:column;gap:8px"><input v-model="oldPw" type="password" placeholder="旧密码" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><input v-model="newPw" type="password" placeholder="新密码" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><button @click="changePw" :disabled="loading" class="btn btn-primary" style="width:100%">{{ loading?"⏳":"🔒" }} 修改密码</button><div v-if="msg" style="font-size:11px" :style="{color:msg.includes(\'✅\')?\'var(--success)\':\'var(--danger)\'}">{{ msg }}</div></div></div></div>',
+});
+
+/* Layout Config Modal */
+app.component('layout-config-modal', {
+  props: ['open'], emits: ['close'],
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:500px"><h2>🎨 前端布局配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div class="empty-state"><div class="empty-icon">🛠️</div><p>布局切换功能开发中...</p></div></div></div>',
 });
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });
