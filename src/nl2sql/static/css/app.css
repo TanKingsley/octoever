@@ -398,3 +398,5 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 
 /* Card body */
 .card-dot { color:var(--primary); margin-right:4px; }
+
+[data-theme="dark"] .insight-card-item { background-opacity:0.15; }
