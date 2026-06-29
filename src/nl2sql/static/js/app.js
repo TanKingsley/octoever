@@ -251,42 +251,48 @@ app.component('insight-card', {
 
       return null;
     },
-    _cardBg(text) {
+    // 颜色调色板: {bg, dot, icon}, _pickColor 保证同一批次不重复
+    _colorPalette: [
+      { bg:'#dcfce7', dot:'#16a34a', icon:'🟢' },
+      { bg:'#dbeafe', dot:'#2563eb', icon:'🔵' },
+      { bg:'#fee2e2', dot:'#dc2626', icon:'🔴' },
+      { bg:'#fef9c3', dot:'#ca8a04', icon:'🟡' },
+      { bg:'#ede9fe', dot:'#7c3aed', icon:'🟣' },
+      { bg:'#e0f2fe', dot:'#0284c7', icon:'💰' },
+      { bg:'#ffedd5', dot:'#ea580c', icon:'👤' },
+      { bg:'#e2e8f0', dot:'#64748b', icon:'⚪' },
+      { bg:'#fce7f3', dot:'#db2777', icon:'📌' },
+      { bg:'#d1fae5', dot:'#059669', icon:'✅' },
+    ],
+    _keywordMap: [
+      { re:/结论|总结|概述|判定/i, idx:0 },
+      { re:/发现|分析|洞察|关键|特征|规律/i, idx:1 },
+      { re:/关注|风险|预警|警告|异常|高危|嫌疑/i, idx:2 },
+      { re:/建议|措施|方案|行动|对策|处置/i, idx:3 },
+      { re:/趋势|变化|走势|对比|环比/i, idx:4 },
+      { re:/资金|金额|交易|流水|账户/i, idx:5 },
+      { re:/人员|身份|关系|团伙/i, idx:6 },
+      { re:/摘要|概览|统计|数据|汇总|概况|总览/i, idx:7 },
+    ],
+    _pickColor(text) {
       const t = text.toLowerCase();
-      if (/结论|总结|概述|判定/i.test(t)) return '#dcfce7';
-      if (/发现|分析|洞察|关键|特征|规律/i.test(t)) return '#dbeafe';
-      if (/摘要|概览|统计|数据|汇总|概况|总览/i.test(t)) return '#e2e8f0';
-      if (/关注|风险|预警|警告|异常|高危|嫌疑/i.test(t)) return '#fee2e2';
-      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '#fef9c3';
-      if (/趋势|变化|走势|对比|环比/i.test(t)) return '#ede9fe';
-      if (/资金|金额|交易|流水|账户/i.test(t)) return '#e0f2fe';
-      if (/人员|身份|关系|团伙/i.test(t)) return '#ffedd5';
-      return '#e2e8f0';
+      for (const m of this._keywordMap) {
+        if (m.re.test(t) && !this._usedColors.includes(m.idx)) {
+          this._usedColors.push(m.idx);
+          return this._colorPalette[m.idx];
+        }
+      }
+      for (let i = 0; i < this._colorPalette.length; i++) {
+        if (!this._usedColors.includes(i)) {
+          this._usedColors.push(i);
+          return this._colorPalette[i];
+        }
+      }
+      return this._colorPalette[7];
     },
-    _cardIcon(text) {
-      const t = text.toLowerCase();
-      if (/结论|总结|概述|判定/i.test(t)) return '🟢';
-      if (/发现|分析|洞察|关键|特征/i.test(t)) return '🔵';
-      if (/摘要|概览|统计|数据|汇总/i.test(t)) return '⚪';
-      if (/关注|风险|预警|警告|异常/i.test(t)) return '🔴';
-      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '🟡';
-      if (/趋势|变化|走势|对比/i.test(t)) return '🟣';
-      if (/资金|金额|交易|流水|账户/i.test(t)) return '💰';
-      if (/人员|身份|关系|团伙/i.test(t)) return '👤';
-      return '📋';
-    },
-    _cardDot(text) {
-      const t = text.toLowerCase();
-      if (/结论|总结|概述|判定/i.test(t)) return '#16a34a';
-      if (/发现|分析|洞察|关键|特征/i.test(t)) return '#2563eb';
-      if (/摘要|概览|统计|数据|汇总/i.test(t)) return '#64748b';
-      if (/关注|风险|预警|警告|异常/i.test(t)) return '#dc2626';
-      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '#ca8a04';
-      if (/趋势|变化|走势|对比/i.test(t)) return '#7c3aed';
-      if (/资金|金额|交易|流水|账户/i.test(t)) return '#0284c7';
-      if (/人员|身份|关系|团伙/i.test(t)) return '#ea580c';
-      return '#64748b';
-    },
+    _cardBg(text) { return this._pickColor(text).bg; },
+    _cardIcon(text) { return this._pickColor(text).icon; },
+    _cardDot(text) { return this._pickColor(text).dot; },
     renderCardBody(body, dotColor) {
       let html = (body||'').trim();
       if (!html) return '';
