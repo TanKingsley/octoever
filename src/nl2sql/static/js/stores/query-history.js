@@ -27,13 +27,14 @@
         });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
       } else {
-        // 先本地删除，再异步 API
-        this.favorites = (this.favorites||[]).filter(f => f.question !== h.question);
+        // 从收藏列表移除
+        const idx = (this.favorites||[]).findIndex(f => f.question === h.question);
+        if (idx >= 0) this.favorites.splice(idx, 1);
         fetch('/api/v1/favorites/by-question', {
           method:'DELETE', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ question: h.question })
-        });
-        fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
+        }).catch(()=>{});
+        fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' }).catch(()=>{});
       }
     } catch(e) {
       // API 失败时回滚本地状态
