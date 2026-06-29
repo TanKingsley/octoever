@@ -182,23 +182,19 @@ app.component('insight-card', {
       } catch(e) {}
     },
     parseCards(text) {
-      if (!text || text.indexOf('## ') === -1) return null;
       const cards = [];
-      const parts = text.split(/\n?(?=## )/);
-      for (const part of parts) {
-        const lines = part.trim().split('\n');
-        const title = lines[0].replace(/^##\s*/, '').trim();
+      const sections = text.split(/^##\s+/gm);
+      for (const s of sections) {
+        if (!s.trim()) continue;
+        const lines = s.trim().split('\n');
+        const title = lines[0].trim();
         const body = lines.slice(1).join('\n').trim();
-        if (!title) continue;
-        let bg = '#f8fafc', icon = '📋';
-        const t = title.toLowerCase();
-        if (/结论|总结|概述/i.test(t)) { bg = '#f0fdf4'; icon = '🟢'; }
-        else if (/发现|分析|洞察|关键/i.test(t)) { bg = '#eff6ff'; icon = '🔵'; }
-        else if (/摘要|概览|统计|数据|汇总/i.test(t)) { bg = '#f8fafc'; icon = '⚪'; }
-        else if (/风险|预警|警告|异常|关注/i.test(t)) { bg = '#fef2f2'; icon = '🔴'; }
-        else if (/建议|措施|方案|行动/i.test(t)) { bg = '#fefce8'; icon = '🟡'; }
-        else if (/趋势|变化|走势/i.test(t)) { bg = '#f5f3ff'; icon = '🟣'; }
-        cards.push({ title, body, bg, icon });
+        let type = 'default', icon = '📌', bg = 'var(--surface)';
+        if (title.includes('结论')) { type = 'conclusion'; icon = '🟢'; bg = '#f0fdf4'; }
+        else if (title.includes('发现')) { type = 'finding'; icon = '🔵'; bg = '#eff6ff'; }
+        else if (title.includes('摘要')) { type = 'summary'; icon = '⚪'; bg = '#f8fafc'; }
+        else if (title.includes('风险')||title.includes('预警')) { type = 'alert'; icon = '🔴'; bg = '#fef2f2'; }
+        cards.push({ title, body, type, icon, bg });
       }
       return cards.length ? cards : null;
     },
@@ -212,7 +208,7 @@ app.component('insight-card', {
     }
   },
   computed: {
-    useCard() { return this.App.insightFormat === 'card'; },
+    useCard() { return AppStore.insightFormat === 'card'; },
     cards() { return this.useCard ? this.parseCards(this.insight) : null; },
     renderedInsight() {
       if (this.useCard) return '';
@@ -1083,9 +1079,8 @@ app.component('profile-modal', {
 /* Layout Config Modal */
 app.component('layout-config-modal', {
   props: ['open'], emits: ['close'],
-  setup() { const App = window.AppStore; return { App }; },
-  computed: { fmt() { return this.App.insightFormat; } },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:420px"><h2>🎨 前端布局配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;flex-direction:column;gap:16px"><div class="settings-card"><div class="settings-card-title">📊 数据洞察输出格式</div><div style="display:flex;gap:8px"><button @click="fmt=\'text\';this.App.setInsightFormat(\'text\')" :style="{flex:1,padding:\'12px\',border:fmt===\'text\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'8px\',background:fmt===\'text\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',textAlign:\'center\',transition:\'all .15s\'}"><div style="font-size:20px;margin-bottom:4px">📝</div><div style="font-weight:600;font-size:12px">文字输出</div><div style="font-size:10px;color:var(--text-muted);margin-top:2px">连续段落</div></button><button @click="fmt=\'card\';this.App.setInsightFormat(\'card\')" :style="{flex:1,padding:\'12px\',border:fmt===\'card\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'8px\',background:fmt===\'card\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',textAlign:\'center\',transition:\'all .15s\'}"><div style="font-size:20px;margin-bottom:4px">🃏</div><div style="font-weight:600;font-size:12px">卡片输出</div><div style="font-size:10px;color:var(--text-muted);margin-top:2px">按模板动态</div></button></div></div></div></div></div>',
+  data() { return { fmt: AppStore.insightFormat }; },
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:420px"><h2>🎨 前端布局配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;flex-direction:column;gap:16px"><div class="settings-card"><div class="settings-card-title">📊 数据洞察输出格式</div><div style="display:flex;gap:8px"><button @click="fmt=\'text\';AppStore.setInsightFormat(\'text\')" :style="{flex:1,padding:\'12px\',border:fmt===\'text\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'8px\',background:fmt===\'text\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',textAlign:\'center\',transition:\'all .15s\'}"><div style="font-size:20px;margin-bottom:4px">📝</div><div style="font-weight:600;font-size:12px">文字输出</div><div style="font-size:10px;color:var(--text-muted);margin-top:2px">连续段落</div></button><button @click="fmt=\'card\';AppStore.setInsightFormat(\'card\')" :style="{flex:1,padding:\'12px\',border:fmt===\'card\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'8px\',background:fmt===\'card\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',textAlign:\'center\',transition:\'all .15s\'}"><div style="font-size:20px;margin-bottom:4px">🃏</div><div style="font-weight:600;font-size:12px">卡片输出</div><div style="font-size:10px;color:var(--text-muted);margin-top:2px">4 块结构化</div></button></div></div></div></div></div>',
 });
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });
