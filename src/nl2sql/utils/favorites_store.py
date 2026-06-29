@@ -131,6 +131,10 @@ class FavoritesStore:
         self._ensure_loaded()
         group = (group or "默认").strip()
         with self._lock:
+            # 防重复：同 question+sql 已存在则直接返回
+            for existing in self._items:
+                if existing.question == question and existing.sql == sql:
+                    return existing
             if group not in self._groups:
                 self._groups.append(group)
             fav = Favorite(

@@ -27,10 +27,10 @@
         });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
       } else {
-        // 从收藏夹找到对应 ID，用 ID 删除
-        const fav = (this.favorites||[]).find(f => f.question === h.question);
-        if (fav) {
-          await fetch('/api/v1/favorites/' + fav.id, { method:'DELETE' });
+        // 删除所有匹配的收藏（可能有重复）
+        const matches = (this.favorites||[]).filter(f => f.question === h.question);
+        for (const fav of matches) {
+          await fetch('/api/v1/favorites/' + fav.id, { method:'DELETE' }).catch(()=>{});
         }
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
         await this.loadFavorites(this.favoriteGroupFilter);
