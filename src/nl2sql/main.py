@@ -103,17 +103,17 @@ async def lifespan(app: FastAPI):
                     should_send = now.tm_mday == cfg.get("monthday", 1)
                 if not should_send: continue
                 logger.info(f"📧 邮件触发: {now.tm_hour:02d}:{now.tm_min:02d} 周期={period}")
-                    import json as _json
-                    last_key = f"{now.tm_yday}_{now.tm_hour}"
-                    last_path = settings.project_root / "data" / "default" / ".last_email"
-                    try: last = _json.loads(last_path.read_text()) if last_path.exists() else {}
-                    except: last = {}
-                    if last.get("key") == last_key: continue
-                    last["key"] = last_key
-                    last_path.parent.mkdir(parents=True, exist_ok=True)
-                    last_path.write_text(_json.dumps(last))
-                    logger.info(f"📧 定时推送触发: {cfg.get('subject')}")
-                    sched.send_daily_report()
+                import json as _json
+                last_key = f"{now.tm_yday}_{now.tm_hour}"
+                last_path = settings.project_root / "data" / "default" / ".last_email"
+                try: last = _json.loads(last_path.read_text()) if last_path.exists() else {}
+                except: last = {}
+                if last.get("key") == last_key: continue
+                last["key"] = last_key
+                last_path.parent.mkdir(parents=True, exist_ok=True)
+                last_path.write_text(_json.dumps(last))
+                logger.info(f"📧 定时推送触发: {cfg.get('subject')}")
+                sched.send_daily_report()
             except Exception as e:
                 logger.warning(f"邮件调度异常: {e}")
 
