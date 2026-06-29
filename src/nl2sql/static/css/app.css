@@ -386,7 +386,7 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 .insight-card-item:hover { transform:translateY(-2px); box-shadow:0 4px 12px rgba(0,0,0,.08); }
 .card-title { font-weight:700; font-size:var(--text-md); margin-bottom:var(--sp-sm); display:flex; align-items:center; gap:6px; }
 .card-body { font-size:var(--text-base); line-height:1.7; color:var(--text); }
-.card-body strong { color:var(--primary-dark); font-weight:700; }
+.card-body strong, .insight-body strong { color:var(--primary-dark); font-weight:700; }
 [data-theme="dark"] .insight-card-item { border-color:rgba(255,255,255,.04); }
 
 /* ===== JSON Preview Card ===== */

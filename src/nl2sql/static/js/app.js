@@ -276,20 +276,17 @@ app.component('insight-card', {
       if (/人员|身份|关系|团伙/i.test(t)) return '👤';
       return '📋';
     },
-    renderCardBody(body) {
+    renderCardBody(body, dotColor) {
       let html = (body||'').trim();
       if (!html) return '';
       html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      html = html.replace(/\*\*(.+?)\*\*/g, '<strong style="color:var(--primary-dark)">$1</strong>');
       html = html.replace(/`([^`]+)`/g, '<code style="background:rgba(0,0,0,.06);padding:1px 4px;border-radius:3px;font-family:var(--mono);font-size:10px">$1</code>');
-      // Convert list markers
-      html = html.replace(/^[-•●○▪▸]\s+(.+)/gm, '<span class="card-dot">●</span> $1');
+      const dc = dotColor || 'var(--primary)';
+      html = html.replace(/^[-•●○▪▸]\s+(.+)/gm, '<span style="color:' + dc + ';margin-right:4px">●</span> $1');
       html = html.replace(/^🚨\s*(.+)/gm, '<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
-      // Collapse 3+ newlines → 2
       html = html.replace(/\n{3,}/g, '\n\n');
-      // Double newline → paragraph break
       html = html.replace(/\n\n/g, '<br><br>');
-      // Single newline → line break
       html = html.replace(/\n/g, '<br>');
       return html;
     }
@@ -317,7 +314,7 @@ app.component('insight-card', {
     <div v-if="useCard && cards" class="card-grid">
       <div v-for="c in cards" :key="c.title" class="insight-card-item" :style="{background:c.bg}">
         <div class="card-title">{{ c.icon }} {{ c.title }}</div>
-        <div class="card-body" v-html="renderCardBody(c.body)"></div>
+        <div class="card-body" v-html="renderCardBody(c.body, c.bg === '#f0fdf4' ? '#16a34a' : c.bg === '#eff6ff' ? '#2563eb' : c.bg === '#fef2f2' ? '#dc2626' : c.bg === '#fefce8' ? '#ca8a04' : c.bg === '#f5f3ff' ? '#7c3aed' : c.bg === '#f0f9ff' ? '#0284c7' : c.bg === '#fff7ed' ? '#ea580c' : 'var(--primary)')"></div>
       </div>
     </div>
     <div v-if="useCard && !cards" style="padding:12px;background:#fefce8;border-radius:8px;font-size:12px;color:#92400e">💡 提示：当前洞察内容无明确板块结构，已自动降级为文字模式。如需卡片展示，请在 Prompt 模板中优化 Prompt 模板以生成结构化内容。</div><div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight"></div>
