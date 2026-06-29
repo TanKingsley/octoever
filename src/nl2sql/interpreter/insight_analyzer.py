@@ -79,8 +79,6 @@ class InsightAnalyzer:
 
         _tpl_name = tpl.name if (tpl and hasattr(tpl,'name')) else '默认'
         logger.info(f"洞察模板: {_tpl_name} | JSON: {_json_format} | id: {template_id or '默认'}")
-        import sys
-        print(f"[INSIGHT] 模板={_tpl_name} JSON={_json_format} prompt={system_prompt[:100]}", file=sys.stderr, flush=True)
 
         # json_format 前置 JSON 输出指令
         if _json_format:
