@@ -206,9 +206,7 @@ app.component('insight-card', {
             return data.cards.map(c => ({
               title: c.title || '',
               body: c.body || '',
-              bg: this._cardBg((c.title||'') + ' ' + (c.body||'').slice(0,50)),
-              icon: this._cardIcon((c.title||'') + ' ' + (c.body||'').slice(0,50)),
-              dot: this._cardDot((c.title||'') + ' ' + (c.body||'').slice(0,50))
+...(s => ({ bg:s.bg, icon:s.icon, dot:s.dot }))(this._cardStyle(c.title||''))
             }));
           }
         }
@@ -254,9 +252,11 @@ app.component('insight-card', {
       }
       return PALETTE[7];
     },
-    _cardBg(t) { return this._pickColor(t).bg; },
-    _cardIcon(t) { return this._pickColor(t).icon; },
-    _cardDot(t) { return this._pickColor(t).dot; },
+    _cardStyle(t) {
+      // 一次调用，bg/icon/dot 来自同一调色板条目
+      const c = this._pickColor(t);
+      return { bg: c.bg, icon: c.icon, dot: c.dot };
+    },
     renderCardBody(body, dotColor) {
       let html = (body||'').trim();
       if (!html) return '';
