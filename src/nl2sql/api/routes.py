@@ -1843,6 +1843,7 @@ async def get_email_schedule():
 @router.put("/email-schedule")
 async def set_email_schedule(req: dict):
     from ..utils.email_scheduler import get_email_scheduler
+    from ..utils.audit_log import audit; audit('system', 'email', '更新邮件推送配置', '')
     return get_email_scheduler().set_config(**req)
 
 @router.post("/email-schedule/test")
