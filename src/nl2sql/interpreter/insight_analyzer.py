@@ -75,20 +75,29 @@ class InsightAnalyzer:
                 system_prompt = tpl.insight_system_prompt
                 _json_format = getattr(tpl, 'json_format', True)
 
-        # JSON 格式输出（模板标记 json_format=true 时启用）
+        # 根据 json_format 前置格式指令（最高优先级）
         if _json_format:
-            system_prompt += (
-                "\n\n## 输出格式要求\n"
-                "你必须严格按照 JSON 格式输出，不要包含任何额外文字。\n"
-                "格式如下：\n"
-                '{"cards":['
-                '{"title":"核心结论","body":"一句话总结"},'
-                '{"title":"关键发现","body":"- **指标**：数值\\n- **指标**：数值"},'
-                '{"title":"数据摘要","body":"- 总量：xxx\\n- 时间：xxx"},'
-                '{"title":"关注事项","body":"- 异常点"}'
+            system_prompt = (
+                "## 输出格式（最高优先级，严格遵循）\n"
+                "你必须只输出以下 JSON 格式，不要包含任何 markdown 标记、代码块或其他文字：\n"
+                '{"cards":[\n'
+                '  {"title":"核心结论","body":"一句话总结最重要的发现"},\n'
+                '  {"title":"关键发现","body":"- **指标名**：具体数值及含义\\n- **指标名**：具体数值"},'
+                '{"title":"数据摘要","body":"- 总记录数：xxx\\n- 时间范围：xxx"},'
+                '{"title":"关注事项","body":"- 异常或风险点"}\n'
                 ']}\n'
-                "板块数量和标题可根据分析内容灵活调整。"
-            )
+                "板块数量和标题可根据分析内容灵活调整，2-5个板块。\n\n"
+            ) + system_prompt
+        else:
+            system_prompt = (
+                "## 输出格式\n"
+                "请使用 ## 二级标题组织内容，## 标题独占一行，下方为具体内容。\n"
+                "示例：\n"
+                "## 核心结论\n一句话总结\n\n"
+                "## 关键发现\n- **指标**：数值\n\n"
+                "## 数据摘要\n- 总量：xxx\n\n"
+                "## 关注事项\n- 异常点\n\n"
+            ) + system_prompt
 
         # 构建结果预览（截断行数和字符数）
         preview_rows = self._build_preview_table(columns, rows)
