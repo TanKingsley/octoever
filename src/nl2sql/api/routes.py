@@ -1326,6 +1326,7 @@ async def create_insight_template(req: InsightTemplateCreate):
         name=req.name, description=req.description,
         insight_system_prompt=req.insight_system_prompt,
         followup_system_prompt=req.followup_system_prompt,
+        json_format=req.json_format,
     )
     return tpl.to_dict()
 
