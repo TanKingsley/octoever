@@ -252,16 +252,15 @@ app.component('insight-card', {
     },
     _cardBg(text) {
       const t = text.toLowerCase();
-      if (/结论|总结|概述|判定/i.test(t)) return '#f0fdf4';
-      if (/发现|分析|洞察|关键|特征|规律/i.test(t)) return '#eff6ff';
-      if (/摘要|概览|统计|数据|汇总|概况|总览/i.test(t)) return '#f8fafc';
-      if (/风险|预警|警告|异常|高危|嫌疑/i.test(t)) return '#fef2f2';
-      if (/关注|建议|措施|方案|行动|对策|处置/i.test(t)) return '#fefce8';
-      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '#fefce8';
-      if (/趋势|变化|走势|对比|环比/i.test(t)) return '#f5f3ff';
-      if (/资金|金额|交易|流水|账户/i.test(t)) return '#f0f9ff';
-      if (/人员|身份|关系|团伙/i.test(t)) return '#fff7ed';
-      return '#f8fafc';
+      if (/结论|总结|概述|判定/i.test(t)) return '#dcfce7';
+      if (/发现|分析|洞察|关键|特征|规律/i.test(t)) return '#dbeafe';
+      if (/摘要|概览|统计|数据|汇总|概况|总览/i.test(t)) return '#e2e8f0';
+      if (/关注|风险|预警|警告|异常|高危|嫌疑/i.test(t)) return '#fee2e2';
+      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '#fef9c3';
+      if (/趋势|变化|走势|对比|环比/i.test(t)) return '#ede9fe';
+      if (/资金|金额|交易|流水|账户/i.test(t)) return '#e0f2fe';
+      if (/人员|身份|关系|团伙/i.test(t)) return '#ffedd5';
+      return '#e2e8f0';
     },
     _cardIcon(text) {
       const t = text.toLowerCase();
@@ -314,7 +313,7 @@ app.component('insight-card', {
     <div v-if="useCard && cards" class="card-grid">
       <div v-for="c in cards" :key="c.title" class="insight-card-item" :style="{background:c.bg}">
         <div class="card-title">{{ c.icon }} {{ c.title }}</div>
-        <div class="card-body" v-html="renderCardBody(c.body, c.bg === '#dcfce7' ? '#16a34a' : c.bg === '#dbeafe' ? '#2563eb' : c.bg === '#fee2e2' ? '#dc2626' : c.bg === '#fef9c3' ? '#ca8a04' : c.bg === '#ede9fe' ? '#7c3aed' : c.bg === '#e0f2fe' ? '#0284c7' : c.bg === '#ffedd5' ? '#ea580c' : c.bg === '#f1f5f9' ? '#64748b' : 'var(--primary)')"></div>
+        <div class="card-body" v-html="renderCardBody(c.body, c.bg === '#dcfce7' ? '#16a34a' : c.bg === '#dbeafe' ? '#2563eb' : c.bg === '#fee2e2' ? '#dc2626' : c.bg === '#fef9c3' ? '#ca8a04' : c.bg === '#ede9fe' ? '#7c3aed' : c.bg === '#e0f2fe' ? '#0284c7' : c.bg === '#ffedd5' ? '#ea580c' : c.bg === '#e2e8f0' ? '#64748b' : 'var(--primary)')"></div>
       </div>
     </div>
     <div v-if="useCard && !cards" style="padding:12px;background:#fefce8;border-radius:8px;font-size:12px;color:#92400e">💡 提示：当前洞察内容无明确板块结构，已自动降级为文字模式。如需卡片展示，请在 Prompt 模板中优化 Prompt 模板以生成结构化内容。</div><div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight"></div>
