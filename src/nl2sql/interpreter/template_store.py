@@ -26,7 +26,8 @@ BUILTIN_TEMPLATES = {
         "insight_system_prompt": INTERPRET_SYSTEM_PROMPT,
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": True,
-            "json_format": False,
+        "json_format": False,
+        "json_template": '{"cards":[{"title":"核心结论","body":"一句话总结"},{"title":"关键发现","body":"- 发现1\\n- 发现2"},{"title":"数据摘要","body":"- 总量：xxx"},{"title":"需要关注","body":"- 异常点"}]}',
     },
     "builtin_finance": {
         "id": "builtin_finance",
@@ -44,7 +45,8 @@ BUILTIN_TEMPLATES = {
         ),
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": False,
-            "json_format": False,
+        "json_format": False,
+        "json_template": '{"cards":[{"title":"核心结论","body":"一句话总结"},{"title":"关键指标","body":"- 收入：xxx\\n- 成本：xxx\\n- 利润：xxx"},{"title":"异常检测","body":"- 异常项"},{"title":"需要关注","body":"- 关注点"}]}',
     },
     "builtin_ops": {
         "id": "builtin_ops",
@@ -62,7 +64,8 @@ BUILTIN_TEMPLATES = {
         ),
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": False,
-            "json_format": False,
+        "json_format": False,
+        "json_template": '{"cards":[{"title":"核心结论","body":"一句话总结"},{"title":"用户洞察","body":"- 用户指标1\\n- 用户指标2"},{"title":"趋势判断","body":"- 趋势1"},{"title":"行动建议","body":"- 建议1"}]}',
     },
     "builtin_brief": {
         "id": "builtin_brief",
@@ -77,7 +80,8 @@ BUILTIN_TEMPLATES = {
         ),
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": False,
-            "json_format": False,
+        "json_format": False,
+        "json_template": '{"cards":[{"title":"结论","body":"一句话总结，包含3条以内关键数字"}]}',
     },
 }
 
