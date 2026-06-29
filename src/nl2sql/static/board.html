@@ -113,6 +113,22 @@
 <script src="/js/lib/vue/vue.global.prod.js?v=296"></script>
 <script src="/js/lib/echarts/echarts.min.js?v=296"></script>
 <script>
+// 自动附加 JWT Token（独立页面需要）
+(function(){
+  const token = localStorage.getItem('nl2sql_token');
+  if (!token) { window.location.href = '/login'; }
+  const orig = window.fetch;
+  window.fetch = function(url, opts={}) {
+    if (typeof url === 'string' && url.startsWith('/api/')) {
+      opts.headers = { ...(opts.headers||{}), 'Authorization': 'Bearer ' + token };
+    }
+    return orig(url, opts).then(r => {
+      if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; }
+      return r;
+    });
+  };
+})();
+
 const { createApp, reactive, nextTick } = Vue;
 const app = createApp({
   setup() {
