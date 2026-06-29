@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 监控大盘</title>
-<link rel="stylesheet" href="/css/app.css?v=299">
+<link rel="stylesheet" href="/css/app.css?v=300">
 <style>
 body { overflow-y:auto; }
 header { padding:10px 24px; display:flex; align-items:center; justify-content:space-between; background:var(--surface); border-bottom:1px solid var(--border); }
@@ -54,7 +54,6 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
     <div class="card" style="border-left:3px solid #ef4444"><div class="label">❌ 错误率</div><div class="value" :style="{color:colorRate(data.overview?.error_rate,5,15,true)}">{{ data.overview?.error_rate ?? 0 }}%</div><div class="sub">执行 {{ fmt(data.overview?.executed_queries) }} 次</div></div>
     <div class="card" style="border-left:3px solid #f59e0b"><div class="label">📋 返回行数</div><div class="value">{{ (data.overview?.total_rows_returned||0).toLocaleString() }}</div><div class="sub">累计数据行</div></div>
     <div class="card" style="border-left:3px solid #8b5cf6"><div class="label">✏️ 已标注</div><div class="value" :style="{color:(data.annotations?.rated_count||0)>0?'var(--success)':''}">{{ data.annotations?.rated_count || 0 }}</div><div class="sub">平均 {{ data.annotations?.avg_rating||0 }} 分 | 待审 {{ data.annotations?.pending||0 }}</div></div>
-  </div><div class="value" :style="{color:(data.annotations?.rated_count||0)>0?'var(--success)':''}">{{ data.annotations?.rated_count || 0 }}</div><div class="sub">平均 {{ data.annotations?.avg_rating||0 }} 分 | 待审 {{ data.annotations?.pending||0 }}</div></div>
   </div>
 
   <div class="charts">
@@ -68,8 +67,8 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 </main>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=299"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=299"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=300"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=300"></script>
 <script>
 (function(){
   const token = localStorage.getItem('nl2sql_token');
@@ -181,11 +180,7 @@ createApp({
           fetch(API + '/stats/dashboard').then(r => r.json()),
           fetch(API + '/system').then(r => r.json()).catch(() => ({}))
         ]);
-        data.overview = dash.overview || {};
-        data.daily_trend = dash.daily_trend || [];
-        data.dialect_distribution = dash.dialect_distribution || [];
-        data.top_tables = dash.top_tables || [];
-        data.annotations = dash.annotations || {};
+        Object.assign(data, dash);
         Object.assign(sysInfo, sys);
         lastUpdate.value = '最后更新: ' + new Date().toLocaleString('zh-CN', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
         countdown.value = 60;
