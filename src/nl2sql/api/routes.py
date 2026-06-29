@@ -878,7 +878,7 @@ async def _run_query_pipeline(
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
     # 操作日志
-    from ..utils.audit_log import audit; audit("system", "query", f"查询: {req.question[:80]}", "")
+    from ..utils.audit_log import audit; audit(_username or "匿名", "query", f"查询: {req.question[:80]}", "")
     return dict(
         question=req.question,
         sql=gen_result.sql, explanation=explanation, executed=executed,
@@ -891,9 +891,10 @@ async def _run_query_pipeline(
 
 
 @router.post("/query", response_model=SQLResult)
-async def natural_language_query(req: NLQueryRequest):
+async def natural_language_query(req: NLQueryRequest, request: Request = None):
     """核心接口：自然语言 → SQL → (可选执行)。"""
     request_id = uuid.uuid4().hex[:8]
+    _username = request.scope.get("username", "") if request else ""
     logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
     t0 = time.perf_counter()
     try:
@@ -1841,9 +1842,11 @@ async def get_email_schedule():
     return get_email_scheduler().get_config()
 
 @router.put("/email-schedule")
-async def set_email_schedule(req: dict):
+async def set_email_schedule(req: dict, request: Request):
     from ..utils.email_scheduler import get_email_scheduler
-    from ..utils.audit_log import audit; audit('system', 'email', '更新邮件推送配置', '')
+    from ..utils.audit_log import audit
+    u = request.scope.get("username", "") if request else ""
+    audit(u or "匿名", "email", "更新邮件推送配置", request.client.host if request.client else "")
     return get_email_scheduler().set_config(**req)
 
 @router.post("/email-schedule/test")
