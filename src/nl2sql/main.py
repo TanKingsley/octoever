@@ -78,25 +78,31 @@ async def lifespan(app: FastAPI):
     _stop_scheduler = False
 
     async def _email_scheduler():
+        logger.info("📧 邮件调度器已启动 (每60s检查一次)")
         while not _stop_scheduler:
             await _asyncio3.sleep(60)  # 每分钟检查一次
             try:
                 from nl2sql.utils.email_scheduler import get_email_scheduler
                 sched = get_email_scheduler()
                 cfg = sched.get_config()
-                if not cfg.get("enabled") or not cfg.get("to"):
+                if not cfg.get("enabled"):
+                    continue
+                if not cfg.get("to") or "@" not in str(cfg.get("to","")):
+                    logger.warning(f"📧 邮件调度: 收件人未配置或格式无效 (to={cfg.get('to','')})")
                     continue
                 now = _time.localtime()
-                if now.tm_hour == cfg.get("hour", 9) and now.tm_min == cfg.get("minute", 0):
-                    period = cfg.get("period", "daily")
-                    should_send = False
-                    if period == "daily":
-                        should_send = True
-                    elif period == "weekly":
-                        should_send = now.tm_wday in cfg.get("weekdays", [0,1,2,3,4])
-                    elif period == "monthly":
-                        should_send = now.tm_mday == cfg.get("monthday", 1)
-                    if not should_send: continue
+                if not (now.tm_hour == cfg.get("hour", 9) and now.tm_min == cfg.get("minute", 0)):
+                    continue
+                period = cfg.get("period", "daily")
+                should_send = False
+                if period == "daily":
+                    should_send = True
+                elif period == "weekly":
+                    should_send = now.tm_wday in cfg.get("weekdays", [0,1,2,3,4])
+                elif period == "monthly":
+                    should_send = now.tm_mday == cfg.get("monthday", 1)
+                if not should_send: continue
+                logger.info(f"📧 邮件触发: {now.tm_hour:02d}:{now.tm_min:02d} 周期={period}")
                     import json as _json
                     last_key = f"{now.tm_yday}_{now.tm_hour}"
                     last_path = settings.project_root / "data" / "default" / ".last_email"
