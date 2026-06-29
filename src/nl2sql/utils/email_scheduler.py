@@ -112,9 +112,9 @@ class EmailScheduler:
             msg.attach(MIMEText(html_body, "html", "utf-8"))
             port = int(cfg.get("smtp_port", 587))
             if port == 465:
-                server = smtplib.SMTP_SSL(cfg["smtp_host"], port, timeout=10)
+                server = smtplib.SMTP_SSL(cfg["smtp_host"], port, timeout=30)
             else:
-                server = smtplib.SMTP(cfg["smtp_host"], port, timeout=10)
+                server = smtplib.SMTP(cfg["smtp_host"], port, timeout=30)
                 server.starttls()
             server.login(cfg["smtp_user"], cfg.get("smtp_pass", ""))
             server.sendmail(cfg["smtp_user"], [cfg["to"]], msg.as_string())
