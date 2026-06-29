@@ -56,7 +56,7 @@
                  style="border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px;font-size:14px;min-height:40px;max-height:100px;font-family:inherit;outline:none;background:var(--bg);color:var(--text);overflow-y:auto;word-break:break-word;white-space:pre-wrap"></div>
             <div v-if="Q.atMenu.show" :style="{position:'absolute',bottom:'100%',left:Q.atMenu.x+'px',background:'var(--surface)',border:'1px solid var(--primary)',borderRadius:'6px',boxShadow:'0 4px 12px rgba(0,0,0,.12)',maxHeight:'180px',overflowY:'auto',zIndex:50,minWidth:'160px',fontSize:'12px'}">
               <div v-if="Q.atMenu.tables.length===0" style="padding:8px 12px;color:var(--text-dim)">无匹配</div>
-              <div v-for="(t,i) in Q.atMenu.tables" :key="t.name" @mousedown.prevent="Q.insertAt(t.name)" :style="{padding:'6px 12px',cursor:'pointer',display:'flex',justifyContent:'space-between',alignItems:'center',background:(Q.atMenu._selected===i)?'var(--primary-light)':''}"><span>{{ Q.atMenu.columns ? '📌' : '📋' }} {{ t.name }}</span><span style="color:var(--text-dim);font-size:10px">{{ Q.atMenu.columns ? (t.type||'') : ((t.columns||[]).length+' 列') }}</span></div>
+              <div v-for="(t,i) in Q.atMenu.tables" :key="t.name" @mousedown.prevent="Q.insertAt(t.name)" :style="{padding:'6px 12px',cursor:'pointer',display:'flex',justifyContent:'space-between',alignItems:'center',background:(Q.atMenu._selected===i)?'var(--primary-light)':''}"><span>{{ Q.atMenu.columns ? '📌' : '◀' }} {{ t.name }}</span><span style="color:var(--text-dim);font-size:10px">{{ Q.atMenu.columns ? (t.type||'') : ((t.columns||[]).length+' 列') }}</span></div>
             </div>
           </div>
           <button class="btn btn-primary" @click="Q.doQuery()" :disabled="Q.executing">🔍 查询</button>
@@ -64,7 +64,7 @@
       </div>
     </div>
     <div class="resize-handle" @mousedown="Q.startResize($event,'rightbar')"></div>
-    <div class="rightbar-toggle" @click="App.toggleRightbar()" v-show="!App.rightbarOpen" title="展开历史面板">📋</div>
+    <div class="rightbar-toggle" @click="App.toggleRightbar()" v-show="!App.rightbarOpen" title="展开历史面板">◀</div>
     <history-panel></history-panel>
   </div>
   <toast-container></toast-container>
