@@ -73,23 +73,16 @@ class InsightAnalyzer:
             if tpl and tpl.insight_system_prompt:
                 system_prompt = tpl.insight_system_prompt
 
-        # 智能注入结构化输出要求（仅当模板未定义结构时）
-        _has_structure = any(kw in system_prompt for kw in (
-            '## ', '板块', '输出格式', '结构化', '小标题', '标题划分',
-            '一级标题', '二级标题', '###', '卡片',
-        ))
-        if not _has_structure:
-            _format_hint = (
-                "\n\n## 输出格式要求\n"
-                "请使用 ## 二级标题划分内容板块，每个板块包含标题和对应的分析内容。\n"
-                "示例结构：\n"
-                "## 核心结论\n一句话总结最重要的发现。\n"
-                "## 关键数据\n- **指标名**：具体数值及含义\n"
-                "## 风险提示\n列出需要关注的异常或风险点\n\n"
-                "根据实际分析内容灵活调整板块数量和标题，2-5 个板块为宜。"
-            )
-            # 放在 system_prompt 开头（优先级高于末尾追加）
-            system_prompt = _format_hint + "\n\n" + system_prompt
+        # 注入结构化输出要求（前端卡片模式依赖 ## 标题解析）
+        system_prompt += (
+            "\n\n## 输出格式要求\n"
+            "请使用 ## 二级标题划分内容板块，每个板块包含标题和对应的分析内容。\n"
+            "示例结构：\n"
+            "## 核心结论\n一句话总结最重要的发现。\n"
+            "## 关键数据\n- **指标名**：具体数值及含义\n"
+            "## 风险提示\n列出需要关注的异常或风险点\n\n"
+            "根据实际分析内容灵活调整板块数量和标题，2-5 个板块为宜。"
+        )
 
         # 构建结果预览（截断行数和字符数）
         preview_rows = self._build_preview_table(columns, rows)
