@@ -245,7 +245,7 @@ app.component('insight-card', {
     _cardDot(t) { return this._pickColor(t).dot; },
     _renderTable(t) {
       // 将 markdown 表格 ( | col | col | ) 渲染为 HTML table
-      return t.replace(/((?:^\|.+\|\n)+)/gm, function(block) {
+      return t.replace(/((?:^\|.+\|\n?)+)/gm, function(block) {
         const lines = block.trim().split('\n').filter(function(l) { return l.trim(); });
         if (lines.length < 2) return block;
         let html = '<table style="width:100%;border-collapse:collapse;font-size:11px;margin:8px 0">';
