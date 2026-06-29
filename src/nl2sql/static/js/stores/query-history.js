@@ -16,28 +16,28 @@
   };
 
   Q.toggleFav = async function(h) {
+    const wasFav = h.favorite;
+    // 先立即更新本地状态（UI 即时响应）
+    h.favorite = !wasFav;
     try {
-      const wasFav = h.favorite;
       if (!wasFav) {
         await fetch('/api/v1/favorites', {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ name: (h.question||'').slice(0,40), question: h.question, sql: h.sql, group: this.favoriteGroupFilter || '默认' })
         });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
-        h.favorite = true;
       } else {
         await fetch('/api/v1/favorites/by-question', {
           method:'DELETE', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ question: h.question })
-        });
+        }).then(r => { if (!r.ok) throw new Error('delete failed'); });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
-        h.favorite = false;
       }
       await this.loadFavorites(this.favoriteGroupFilter);
-      // 同步历史列表中的收藏状态
-      const favQs = new Set((this.favorites||[]).map(f => f.question));
-      this.history.forEach(hi => { hi.favorite = favQs.has(hi.question); });
-    } catch(e) {}
+    } catch(e) {
+      // API 失败时回滚本地状态
+      h.favorite = wasFav;
+    }
   };
 
   Q.loadFavorites = async function(group) {
@@ -46,9 +46,6 @@
       const r = await fetch(url).then(r => r.json());
       this.favorites = r.items || [];
       this.favoriteGroups = r.groups || [];
-      // 同步：收藏列表 → 历史记录的 favorite 标记
-      const favQs = new Set((this.favorites||[]).map(f => f.question));
-      (this.history||[]).forEach(h => { h.favorite = favQs.has(h.question); });
     } catch(e) {}
   };
 
