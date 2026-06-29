@@ -181,72 +181,80 @@ app.component('insight-card', {
         });
       } catch(e) {}
     },
-        parseCards(text) {
+            parseCards(text) {
       if (!text) return null;
       const cleaned = text.replace(/\r/g, '').trim();
-      let sections = [];
 
-      // Strategy 1: ## markdown headers
-      const mdParts = cleaned.split(/\n(?=##\s)/);
-      if (mdParts.length >= 2 && mdParts.every(p => /^##\s/.test(p.trim()))) {
-        sections = mdParts;
-      }
-
-      // Strategy 2: **Bold headers** (line starting with ** and ending with **)
-      if (!sections.length) {
-        const boldParts = cleaned.split(/\n(?=\*\*[^*]+\*\*)/);
-        if (boldParts.length >= 2) sections = boldParts;
-      }
-
-      // Strategy 3: Numbered sections (1. / 一、/ ① etc)
-      if (!sections.length) {
-        const numParts = cleaned.split(/\n(?=(?:\d+[\.\)、]\s*|【|[①②③④⑤⑥⑦⑧⑨⑩]))/);
-        if (numParts.length >= 2) sections = numParts;
-      }
-
-      // Strategy 4: Emoji-led sections
-      if (!sections.length) {
-        const emojiParts = cleaned.split(/\n(?=[\u{1F300}-\u{1F9FF}\u{2600}-\u{27BF}\u{2702}-\u{27B0}🔴🟢🔵🟡🟣⚪🟠]\s)/u);
-        if (emojiParts.length >= 2) sections = emojiParts;
-      }
-
-      // Strategy 5: Blank-line separated blocks with header-like first lines
-      if (!sections.length) {
-        const blocks = cleaned.split(/\n\n+/);
-        if (blocks.length >= 2) {
-          const validBlocks = blocks.filter(b => {
-            const firstLine = b.trim().split('\n')[0];
-            return firstLine.length <= 40 && firstLine.length >= 2;
-          });
-          if (validBlocks.length >= 2) sections = validBlocks;
+      // --- primary: ##  or ### headers ---
+      const headingSplit = cleaned.split(/\n(?=#{2,3}[\s\S])/);
+      if (headingSplit.length >= 2) {
+        const cards = [];
+        for (const sec of headingSplit) {
+          const lines = sec.trim().split('\n');
+          let title = lines[0].replace(/^#{2,3}\s*/, '').replace(/[：:]$/, '').trim();
+          if (!title) continue;
+          const body = lines.slice(1).join('\n').trim();
+          cards.push({ title, body, bg: this._cardBg(title + ' ' + (body||'').slice(0,50)), icon: this._cardIcon(title + ' ' + (body||'').slice(0,50)) });
         }
+        if (cards.length >= 1) return cards;
       }
 
-      if (!sections.length) return null;
-
-      const cards = [];
-      for (const sec of sections) {
-        const lines = sec.trim().split('\n');
-        let title = lines[0].replace(/^##\s*/, '').replace(/^\*\*/, '').replace(/\*\*$/, '').replace(/^\d+[\.\)、]\s*/, '').trim();
-        if (!title) title = lines[0].substring(0, 30) + '...';
-        const body = lines.slice(1).join('\n').trim();
-        if (!body && lines.length === 1) continue;
-
-        let bg = '#f8fafc', icon = '📋';
-        const t = title + body.substring(0, 50);
-        if (/结论|总结|概述|判定/i.test(t)) { bg = '#f0fdf4'; icon = '🟢'; }
-        else if (/发现|分析|洞察|关键|特征|规律/i.test(t)) { bg = '#eff6ff'; icon = '🔵'; }
-        else if (/摘要|概览|统计|数据|汇总|概况|总览/i.test(t)) { bg = '#f8fafc'; icon = '⚪'; }
-        else if (/风险|预警|警告|异常|关注|高危|嫌疑/i.test(t)) { bg = '#fef2f2'; icon = '🔴'; }
-        else if (/建议|措施|方案|行动|对策|处置/i.test(t)) { bg = '#fefce8'; icon = '🟡'; }
-        else if (/趋势|变化|走势|对比|环比/i.test(t)) { bg = '#f5f3ff'; icon = '🟣'; }
-        else if (/资金|金额|交易|流水|账户/i.test(t)) { bg = '#f0f9ff'; icon = '💰'; }
-        else if (/人员|身份|关系|团伙/i.test(t)) { bg = '#fff7ed'; icon = '👤'; }
-
-        cards.push({ title, body, bg, icon });
+      // --- fallback: **bold** line headers ---
+      const boldSplit = cleaned.split(/\n(?=\*\*[^*]+\*\*)/);
+      if (boldSplit.length >= 2) {
+        const cards = [];
+        for (const sec of boldSplit) {
+          const lines = sec.trim().split('\n');
+          let title = lines[0].replace(/^\*\*/, '').replace(/\*\*$/, '').trim();
+          if (!title || title.length > 30) continue;
+          const body = lines.slice(1).join('\n').trim();
+          if (!body) continue;
+          cards.push({ title, body, bg: this._cardBg(title + ' ' + body.slice(0,50)), icon: this._cardIcon(title + ' ' + body.slice(0,50)) });
+        }
+        if (cards.length >= 1) return cards;
       }
-      return cards.length >= 1 ? cards : null;
-    },renderCardBody(body) {
+
+      // --- fallback: blank-line blocks (3+ lines each) ---
+      const blocks = cleaned.split(/\n\n+/).filter(b => b.trim().length > 20);
+      if (blocks.length >= 2) {
+        const cards = [];
+        for (const b of blocks) {
+          const lines = b.trim().split('\n');
+          const first = lines[0].trim();
+          if (first.length > 40) continue;
+          const body = (lines.length > 1 ? lines.slice(1) : lines).join('\n').trim();
+          cards.push({ title: first, body, bg: this._cardBg(first + ' ' + body.slice(0,50)), icon: this._cardIcon(first + ' ' + body.slice(0,50)) });
+        }
+        if (cards.length >= 1) return cards;
+      }
+
+      return null;
+    },
+    _cardBg(text) {
+      const t = text.toLowerCase();
+      if (/结论|总结|概述|判定/i.test(t)) return '#f0fdf4';
+      if (/发现|分析|洞察|关键|特征|规律/i.test(t)) return '#eff6ff';
+      if (/摘要|概览|统计|数据|汇总|概况|总览/i.test(t)) return '#f8fafc';
+      if (/风险|预警|警告|异常|关注|高危|嫌疑/i.test(t)) return '#fef2f2';
+      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '#fefce8';
+      if (/趋势|变化|走势|对比|环比/i.test(t)) return '#f5f3ff';
+      if (/资金|金额|交易|流水|账户/i.test(t)) return '#f0f9ff';
+      if (/人员|身份|关系|团伙/i.test(t)) return '#fff7ed';
+      return '#f8fafc';
+    },
+    _cardIcon(text) {
+      const t = text.toLowerCase();
+      if (/结论|总结|概述|判定/i.test(t)) return '🟢';
+      if (/发现|分析|洞察|关键|特征/i.test(t)) return '🔵';
+      if (/摘要|概览|统计|数据|汇总/i.test(t)) return '⚪';
+      if (/风险|预警|警告|异常|关注/i.test(t)) return '🔴';
+      if (/建议|措施|方案|行动/i.test(t)) return '🟡';
+      if (/趋势|变化|走势|对比/i.test(t)) return '🟣';
+      if (/资金|金额|交易|流水/i.test(t)) return '💰';
+      if (/人员|身份|关系|团伙/i.test(t)) return '👤';
+      return '📋';
+    },
+    renderCardBody(body) {
       return body
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/\n/g, '<br>')
