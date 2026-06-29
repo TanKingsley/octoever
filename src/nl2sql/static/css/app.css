@@ -413,3 +413,8 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 .hot-queries-list { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; }
 .hot-queries-list span { padding:5px 12px; background:var(--surface); border:1px solid var(--border); border-radius:16px; cursor:pointer; font-size:11px; transition:all .15s; white-space:nowrap; }
 .hot-queries-list span:hover { border-color:var(--primary); color:var(--primary); }
+
+/* Dark mode card backgrounds */
+[data-theme="dark"] .insight-card-item { background:rgba(255,255,255,.03) !important; border-color:rgba(255,255,255,.06); }
+[data-theme="dark"] .card-body strong,
+[data-theme="dark"] .insight-body strong { color:var(--primary); }
