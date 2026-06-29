@@ -243,6 +243,29 @@ app.component('insight-card', {
     _cardBg(t) { return this._pickColor(t).bg; },
     _cardIcon(t) { return this._pickColor(t).icon; },
     _cardDot(t) { return this._pickColor(t).dot; },
+    _renderTable(t) {
+      // 将 markdown 表格 ( | col | col | ) 渲染为 HTML table
+      return t.replace(/((?:^\|.+\|\n)+)/gm, function(block) {
+        const lines = block.trim().split('\n').filter(function(l) { return l.trim(); });
+        if (lines.length < 2) return block;
+        let html = '<table style="width:100%;border-collapse:collapse;font-size:11px;margin:8px 0">';
+        for (let i = 0; i < lines.length; i++) {
+          const cells = lines[i].split('|').filter(function(c) { return c.trim(); });
+          if (cells.length === 0) continue;
+          const tag = (i === 1 && /^[\s\-:]+$/.test(cells.join(''))) ? 'th' : 'td';
+          if (tag === 'th') continue; // skip separator row
+          const isHeader = i === 0;
+          html += '<tr>';
+          cells.forEach(function(c) {
+            html += '<'+tag+' style="padding:4px 8px;border:1px solid var(--border);' +
+                    (isHeader ? 'background:var(--bg);font-weight:600;text-align:left;' : '') + '">' + c.trim() + '</'+tag+'>';
+          });
+          html += '</tr>';
+        }
+        html += '</table>';
+        return html;
+      });
+    },
     md2html(t) {
       if (!t) return '';
       t = t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -254,6 +277,8 @@ app.component('insight-card', {
       t = t.replace(/^[-•·●○▪▸]\s+(.+)/gm,'• $1');
       t = t.replace(/^\d+[\.\)、]\s*(.+)/gm,'• $1');
       t = t.replace(/^🚨\s*(.+)/gm,'<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
+      t = this._renderTable(t);
+      t = this._renderTable(t);
       t = t.replace(/^> (.+)/gm,'<div style="background:var(--primary-light);padding:8px 12px;border-radius:6px;margin:8px 0;font-weight:600;border-left:3px solid var(--primary)">$1</div>');
       // 换行：双换行=段落间距，单换行=换行
       t = t.replace(/\n{2,}/g,'<br><br>');
