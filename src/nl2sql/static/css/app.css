@@ -400,3 +400,16 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 .card-dot { color:var(--primary); margin-right:4px; }
 
 [data-theme="dark"] .insight-card-item { background-opacity:0.15; }
+
+/* Settings modal tabs */
+.modal-tabs button.modal-tab-sub,
+.modal-tabs button { flex:1; padding:10px 6px; border:none; background:transparent; border-bottom:2px solid transparent; cursor:pointer; font-size:var(--text-sm); color:var(--text-muted); white-space:nowrap; transition:all var(--transition); }
+.modal-tabs button.active { background:var(--surface); color:var(--primary); border-bottom-color:var(--primary); font-weight:600; }
+.modal-tabs button.modal-tab-sub:hover { color:var(--text); }
+
+/* Hot queries */
+.hot-queries { max-width:600px; margin:0 auto; padding:0 24px 16px; }
+.hot-queries-title { font-size:11px; color:var(--text-dim); margin-bottom:6px; text-align:center; }
+.hot-queries-list { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; }
+.hot-queries-list span { padding:5px 12px; background:var(--surface); border:1px solid var(--border); border-radius:16px; cursor:pointer; font-size:11px; transition:all .15s; white-space:nowrap; }
+.hot-queries-list span:hover { border-color:var(--primary); color:var(--primary); }
