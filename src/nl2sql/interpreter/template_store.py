@@ -135,10 +135,15 @@ class InsightTemplateStore:
                         self._templates[tpl.id] = tpl
                 except (json.JSONDecodeError, KeyError):
                     self._templates = {}
-            # 合并内置模板（不覆盖用户自定义同名 ID）
+            # 合并内置模板：新增或更新 json_template/json_format
             for tid, tdata in BUILTIN_TEMPLATES.items():
                 if tid not in self._templates:
                     self._templates[tid] = InsightTemplate.from_dict(tdata)
+                else:
+                    # 已存在则同步 json_template 和 json_format（其他字段保留磁盘值）
+                    bt = InsightTemplate.from_dict(tdata)
+                    self._templates[tid].json_template = bt.json_template
+                    self._templates[tid].json_format = bt.json_format
             self._loaded = True
 
     def _save(self) -> None:
