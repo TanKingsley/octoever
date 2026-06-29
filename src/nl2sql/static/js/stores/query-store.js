@@ -688,35 +688,7 @@ var QueryStore = reactive({
   },
 
   /* Schema */
-  async loadSchema() {
-    console.log('[NL2SQL] loadSchema called');
-    this.schemaLoading = true;
-    try {
-      const r = await fetch('/api/v1/schema');
-      const data = await r.json();
-      this.schema = data.tables || [];
-    } catch(e) { console.error('[NL2SQL] schema load error:', e); }
-    this.schemaLoading = false;
-  },
-
-  async reindexSchema() {
-    this.schemaLoading = true;
-    try {
-      await fetch('/api/v1/schema/index', { method:'POST' });
-      await this.loadSchema();
-      this.toast('Schema 索引已重建', 'success');
-    } catch(e) { this.toast('重建失败', 'error'); }
-    this.schemaLoading = false;
-  },
-
-  async loadProfiles(tableName) {
-    if (!tableName || this.schemaProfiles[tableName]) return;  // 已缓存，跳过
-    try {
-      const r = await fetch('/api/v1/schema/profile?table=' + encodeURIComponent(tableName));
-      const data = await r.json();
-      (data.tables||[]).forEach(t => { this.schemaProfiles[t.name] = t; });
-    } catch(e) {}
-  },
+  // Schema methods moved to query-schema.js
 
   /* History */
   async loadHotQueries() { try{this.hotQueries=await fetch('/api/v1/history/hot?limit=8').then(r=>r.json());}catch(e){} },
