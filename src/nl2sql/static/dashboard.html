@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 监控大盘</title>
-<link rel="stylesheet" href="/css/app.css?v=296">
+<link rel="stylesheet" href="/css/app.css?v=297">
 <style>
 body { overflow-y:auto; }
 header { padding:10px 24px; display:flex; align-items:center; justify-content:space-between; background:var(--surface); border-bottom:1px solid var(--border); }
@@ -68,8 +68,8 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 </main>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=296"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=296"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=297"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=297"></script>
 <script>
 (function(){
   const token = localStorage.getItem('nl2sql_token');
@@ -181,7 +181,7 @@ createApp({
           fetch(API + '/stats/dashboard').then(r => r.json()),
           fetch(API + '/system').then(r => r.json()).catch(() => ({}))
         ]);
-        Object.assign(data, dash);
+        console.log('[Dashboard] data loaded:', dash.overview); Object.assign(data, dash);
         Object.assign(sysInfo, sys);
         lastUpdate.value = '最后更新: ' + new Date().toLocaleString('zh-CN', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
         countdown.value = 60;
@@ -197,6 +197,7 @@ createApp({
       return h > 0 ? `${h}h${m}m` : `${m}m`;
     }
 
+    console.log('[Dashboard] mounted, loading data...');
     onMounted(() => {
       document.documentElement.setAttribute('data-theme', theme.value);
       window.addEventListener('storage', e => {
