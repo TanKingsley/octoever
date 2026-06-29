@@ -51,12 +51,12 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 #app-body { display:flex; flex:1; overflow:hidden; }
 
 /* ===== Status Bar ===== */
-#status-bar { display:flex; align-items:center; gap:var(--sp-md); padding:0 var(--sp-xl); background:var(--surface); border-bottom:1px solid var(--border); font-size:var(--text-sm); height:34px; }
-.dot { width:7px; height:7px; border-radius:50%; display:inline-block; margin-right:5px; flex-shrink:0; }
+#status-bar { display:flex; align-items:center; gap:var(--sp-md); padding:0 var(--sp-xl); background:var(--surface); border-bottom:1px solid var(--border); font-size:var(--text-base); height:36px; }
+.dot { width:8px; height:8px; border-radius:50%; display:inline-block; margin-right:5px; flex-shrink:0; }
 .dot.ok { background:var(--success); }
 .dot.degraded { background:var(--warning); }
 .dot.down { background:var(--danger); }
-.brand { font-weight:700; font-size:var(--text-base); color:var(--primary); cursor:pointer; display:flex; align-items:center; gap:6px; margin-right:auto; user-select:none; }
+.brand { font-weight:700; font-size:var(--text-md); color:var(--primary); cursor:pointer; display:flex; align-items:center; gap:6px; margin-right:auto; user-select:none; }
 
 /* ===== Left Nav ===== */
 #leftnav { width:var(--leftnav-w); background:var(--surface); border-right:1px solid var(--border); display:flex; flex-direction:column; align-items:center; gap:2px; padding:var(--sp-sm) 0; flex-shrink:0; }
