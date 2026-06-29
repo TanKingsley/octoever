@@ -314,7 +314,7 @@ app.component('insight-card', {
     <div v-if="useCard && cards" class="card-grid">
       <div v-for="c in cards" :key="c.title" class="insight-card-item" :style="{background:c.bg}">
         <div class="card-title">{{ c.icon }} {{ c.title }}</div>
-        <div class="card-body" v-html="renderCardBody(c.body, c.bg === '#f0fdf4' ? '#16a34a' : c.bg === '#eff6ff' ? '#2563eb' : c.bg === '#fef2f2' ? '#dc2626' : c.bg === '#fefce8' ? '#ca8a04' : c.bg === '#f5f3ff' ? '#7c3aed' : c.bg === '#f0f9ff' ? '#0284c7' : c.bg === '#fff7ed' ? '#ea580c' : 'var(--primary)')"></div>
+        <div class="card-body" v-html="renderCardBody(c.body, c.bg === '#dcfce7' ? '#16a34a' : c.bg === '#dbeafe' ? '#2563eb' : c.bg === '#fee2e2' ? '#dc2626' : c.bg === '#fef9c3' ? '#ca8a04' : c.bg === '#ede9fe' ? '#7c3aed' : c.bg === '#e0f2fe' ? '#0284c7' : c.bg === '#ffedd5' ? '#ea580c' : c.bg === '#f1f5f9' ? '#64748b' : 'var(--primary)')"></div>
       </div>
     </div>
     <div v-if="useCard && !cards" style="padding:12px;background:#fefce8;border-radius:8px;font-size:12px;color:#92400e">💡 提示：当前洞察内容无明确板块结构，已自动降级为文字模式。如需卡片展示，请在 Prompt 模板中优化 Prompt 模板以生成结构化内容。</div><div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight"></div>
