@@ -170,7 +170,7 @@ app.component('sql-block', {
 app.component('insight-card', {
   props: ['insight', 'questions', 'analysisType', 'question', 'sql'],
   emits: ['followup'],
-  data() { return { myRating: '' }; },
+  data() { return { myRating: '', _usedColors: [] }; },
   methods: {
     async sendFeedback(rating) {
       this.myRating = rating;
@@ -181,7 +181,7 @@ app.component('insight-card', {
         });
       } catch(e) {}
     },
-            parseCards(text) { let _usedColors = [];
+            parseCards(text) { this._usedColors = [];
       // 优先 JSON 解析
       try {
         const trimmed = (text||'').trim();
@@ -268,13 +268,24 @@ app.component('insight-card', {
       if (/结论|总结|概述|判定/i.test(t)) return '🟢';
       if (/发现|分析|洞察|关键|特征/i.test(t)) return '🔵';
       if (/摘要|概览|统计|数据|汇总/i.test(t)) return '⚪';
-      if (/风险|预警|警告|异常/i.test(t)) return '🔴';
-      if (/关注|建议|措施|方案|行动/i.test(t)) return '🟡';
-      if (/建议|措施|方案|行动/i.test(t)) return '🟡';
+      if (/关注|风险|预警|警告|异常/i.test(t)) return '🔴';
+      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '🟡';
       if (/趋势|变化|走势|对比/i.test(t)) return '🟣';
-      if (/资金|金额|交易|流水/i.test(t)) return '💰';
+      if (/资金|金额|交易|流水|账户/i.test(t)) return '💰';
       if (/人员|身份|关系|团伙/i.test(t)) return '👤';
       return '📋';
+    },
+    _cardDot(text) {
+      const t = text.toLowerCase();
+      if (/结论|总结|概述|判定/i.test(t)) return '#16a34a';
+      if (/发现|分析|洞察|关键|特征/i.test(t)) return '#2563eb';
+      if (/摘要|概览|统计|数据|汇总/i.test(t)) return '#64748b';
+      if (/关注|风险|预警|警告|异常/i.test(t)) return '#dc2626';
+      if (/建议|措施|方案|行动|对策|处置/i.test(t)) return '#ca8a04';
+      if (/趋势|变化|走势|对比/i.test(t)) return '#7c3aed';
+      if (/资金|金额|交易|流水|账户/i.test(t)) return '#0284c7';
+      if (/人员|身份|关系|团伙/i.test(t)) return '#ea580c';
+      return '#64748b';
     },
     renderCardBody(body, dotColor) {
       let html = (body||'').trim();
