@@ -16,7 +16,6 @@
 
   Q.toggleFav = async function(h) {
     const wasFav = h.favorite;
-    // 先立即更新本地状态（UI 即时响应）
     h.favorite = !wasFav;
     try {
       if (!wasFav) {
@@ -26,7 +25,6 @@
         });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
       } else {
-        // 删除所有匹配的收藏 + 本地清除
         const matches = (this.favorites||[]).filter(f => f.question === h.question);
         for (const fav of matches) {
           fetch('/api/v1/favorites/' + fav.id, { method:'DELETE' }).catch(()=>{});
@@ -34,8 +32,10 @@
         this.favorites = (this.favorites||[]).filter(f => f.question !== h.question);
         fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' }).catch(()=>{});
       }
+      // 同步刷新：确保历史 + 收藏列表一致
+      await this.loadFavorites(this.favoriteGroupFilter);
+      await this.loadHistory();
     } catch(e) {
-      // API 失败时回滚本地状态
       h.favorite = wasFav;
     }
   };
