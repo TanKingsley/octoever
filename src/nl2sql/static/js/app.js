@@ -259,6 +259,20 @@ app.component('insight-card', {
       const c = this._pickColor(t);
       return { bg: c.bg, icon: c.icon, dot: c.dot };
     },
+    md2html(t) {
+      if (!t) return '';
+      t = t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      t = t.replace(/`([^`]+)`/g,'<code style="background:rgba(0,0,0,.06);padding:1px 5px;border-radius:3px;font-family:var(--mono);font-size:10px">$1</code>');
+      t = t.replace(/\*\*(.+?)\*\*/g,'<strong style="color:var(--primary-dark)">$1</strong>');
+      t = t.replace(/^### (.+)/gm,'<h4 style="margin:8px 0 4px;font-size:13px">$1</h4>');
+      t = t.replace(/^## (.+)/gm,'<h3 style="margin:10px 0 4px;font-size:14px;color:var(--primary-dark)">$1</h3>');
+      t = t.replace(/^- (.+)/gm,'<div style="padding:2px 0 2px 12px">• $1</div>');
+      t = t.replace(/^🚨\s*(.+)/gm,'<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
+      t = t.replace(/^> (.+)/gm,'<div style="background:var(--primary-light);padding:8px 12px;border-radius:6px;margin:8px 0;font-weight:600;border-left:3px solid var(--primary)">$1</div>');
+      t = t.replace(/\n{2,}/g,'<br><br>');
+      t = t.replace(/\n/g,'<br>');
+      return t;
+    },
     renderCardBody(body, dotColor) {
       let html = this.md2html(body||'');
       if (!html) return '';
@@ -283,18 +297,13 @@ app.component('insight-card', {
         if (js.startsWith('{')) {
           const data = JSON.parse(js);
           if (data.cards && Array.isArray(data.cards)) {
-            return data.cards.map(c => {
-              const body = (c.body||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>').replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
-              return '<div style="margin-bottom:14px"><div style="font-weight:700;color:var(--primary-dark);margin-bottom:4px;font-size:13px">' + (c.title||'') + '</div><div style="font-size:12px;line-height:1.7">' + body + '</div></div>';
-            }).join('');
+            return data.cards.map(c =>
+              '<div style="margin-bottom:16px"><div style="font-weight:700;color:var(--primary-dark);margin-bottom:4px;font-size:13px">'+(c.title||'')+'</div><div style="font-size:12px;line-height:1.8">'+this.md2html(c.body||'')+'</div></div>'
+            ).join('');
           }
         }
       } catch(e) {}
-      // 纯文本降级
-      t = t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      t = t.replace(/\n/g, '<br>');
-      t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-      return t;
+      return this.md2html(t);
     }
   },
   template: `<div class="insight-card">
