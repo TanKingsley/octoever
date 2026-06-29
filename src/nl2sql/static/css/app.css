@@ -51,7 +51,7 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 #app-body { display:flex; flex:1; overflow:hidden; }
 
 /* ===== Status Bar ===== */
-#status-bar { display:flex; align-items:center; gap:var(--sp-md); padding:0 var(--sp-xl); background:var(--surface); border-bottom:1px solid var(--border); font-size:var(--text-sm); height:32px; }
+#status-bar { display:flex; align-items:center; gap:var(--sp-md); padding:0 var(--sp-xl); background:var(--surface); border-bottom:1px solid var(--border); font-size:var(--text-sm); height:34px; }
 .dot { width:7px; height:7px; border-radius:50%; display:inline-block; margin-right:5px; flex-shrink:0; }
 .dot.ok { background:var(--success); }
 .dot.degraded { background:var(--warning); }
