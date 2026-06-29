@@ -162,7 +162,8 @@ class InsightTemplateStore:
 
     def create(self, name: str, description: str = "",
                insight_system_prompt: str = "",
-               followup_system_prompt: str = "") -> InsightTemplate:
+               followup_system_prompt: str = "",
+               json_format: bool = False) -> InsightTemplate:
         self._ensure_loaded()
         with self._lock:
             import time as _time
@@ -172,6 +173,7 @@ class InsightTemplateStore:
                 description=description,
                 insight_system_prompt=insight_system_prompt,
                 followup_system_prompt=followup_system_prompt or FOLLOWUP_SYSTEM_PROMPT,
+                json_format=json_format,
                 created_at=_time.strftime("%Y-%m-%dT%H:%M:%S"),
                 updated_at=_time.strftime("%Y-%m-%dT%H:%M:%S"),
             )
