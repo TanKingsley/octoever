@@ -529,12 +529,12 @@ app.component('tpl-modal', {
 /* Insight Template Modal */
 app.component('insight-tpl-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { editingId:null, name:'', desc:'', insightPrompt:'', followupPrompt:'', jsonFormat:false, tplList:[] }; },
+  data() { return { editingId:null, name:'', desc:'', insightPrompt:'', followupPrompt:'', jsonFormat:true, tplList:[] }; },
   methods: {
     async _initModal() { await this.load(); if(this.tplList.length)this.select(this.tplList[0].id); else this.newTpl(); },
     async load() { try{this.tplList=await fetch('/api/v1/insight-templates').then(r=>r.json());}catch(e){} },
-    select(id) { const t=this.tplList.find(x=>x.id===id); if(!t)return; this.editingId=id; this.name=t.name; this.desc=t.description; this.insightPrompt=t.insight_system_prompt; this.followupPrompt=t.followup_system_prompt; this.jsonFormat=!!t.json_format; },
-    newTpl() { this.editingId='__new__'; this.name=''; this.desc=''; this.insightPrompt=''; this.followupPrompt=''; this.jsonFormat=false; },
+    select(id) { const t=this.tplList.find(x=>x.id===id); if(!t)return; this.editingId=id; this.name=t.name; this.desc=t.description; this.insightPrompt=t.insight_system_prompt; this.followupPrompt=t.followup_system_prompt; this.jsonFormat=t.json_format==null?true:!!t.json_format; },
+    newTpl() { this.editingId='__new__'; this.name=''; this.desc=''; this.insightPrompt=''; this.followupPrompt=''; this.jsonFormat=true; },
     async save() { if(!this.name||!this.insightPrompt)return alert('名称和洞察 Prompt 不能为空'); const body=JSON.stringify({name:this.name,description:this.desc,insight_system_prompt:this.insightPrompt,followup_system_prompt:this.followupPrompt,json_format:this.jsonFormat}); if(this.editingId==='__new__'){const r=await fetch('/api/v1/insight-templates',{method:'POST',headers:{'Content-Type':'application/json'},body});const t=await r.json();this.editingId=t.id;}else{await fetch('/api/v1/insight-templates/'+this.editingId,{method:'PUT',headers:{'Content-Type':'application/json'},body});} await this.load(); await Q.loadInsightTemplates(); alert('✅ 已保存'); },
     async setDefault() { if(!this.editingId||this.editingId==='__new__')return; await fetch('/api/v1/insight-templates/'+this.editingId+'/default',{method:'POST'}); await this.load(); await Q.loadInsightTemplates(); },
     async del() { if(!this.editingId||this.editingId==='__new__'||this.editingId.startsWith('builtin_'))return; if(!confirm('确定删除?'))return; await fetch('/api/v1/insight-templates/'+this.editingId,{method:'DELETE'}); this.editingId=null; await this.load(); await Q.loadInsightTemplates(); },
