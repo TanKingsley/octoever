@@ -259,14 +259,11 @@ app.component('insight-card', {
     useCard() { return this.App.insightFormat === 'card'; },
     cards() { return this.useCard ? this.parseCards(this.insight) : null; },
     renderedInsight() {
-      let t = (this.insight || '');
-      if (!t) return '';
-      // escape HTML
-      t = t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      // basic formatting
-      t = t.replace(/\n/g, '<br>');
-      t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-      return t;
+      if (this.useCard) return '';
+      let text = (this.insight || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      text = text.replace(/\n/g, '<br>');
+      text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      return text;
     }
   },
   template: `<div class="insight-card">
