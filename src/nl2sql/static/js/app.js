@@ -277,18 +277,26 @@ app.component('insight-card', {
       return '📋';
     },
     renderCardBody(body) {
-      let html = body
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/`([^`]+)`/g, '<code style="background:rgba(0,0,0,.06);padding:1px 4px;border-radius:3px;font-family:var(--mono);font-size:10px">$1</code>');
-      // Convert all list markers to uniform bullet format
-      html = html.replace(/^[•●○▪▸]\s*(.+)/gm, '<div style="padding:2px 0;display:flex;align-items:flex-start;gap:6px"><span style="color:var(--primary);flex-shrink:0">●</span><span>$1</span></div>');
-      html = html.replace(/^[-–—]\s+(.+)/gm, '<div style="padding:2px 0;display:flex;align-items:flex-start;gap:6px"><span style="color:var(--primary);flex-shrink:0">●</span><span>$1</span></div>');
-      html = html.replace(/^🚨\s*(.+)/gm, '<div style="color:var(--danger);font-weight:700;padding:4px 0">🚨 $1</div>');
-      // Line breaks: single \n → <br>, double \n\n → paragraph break
-      html = html.replace(/\n\n/g, '</p><p style="margin:4px 0">');
+      let html = (body||'').trim();
+      if (!html) return '';
+      // Escape HTML
+      html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      // Bold
+      html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      // Inline code
+      html = html.replace(/`([^`]+)`/g, '<code style="background:rgba(0,0,0,.06);padding:1px 4px;border-radius:3px;font-family:var(--mono);font-size:10px">$1</code>');
+      // Collapse multiple newlines into paragraph breaks
+      html = html.replace(/\n{3,}/g, '\n\n');
+      // List markers → uniform bullets
+      html = html.replace(/^[•●○▪▸]\s*(.+)/gm, '<div class="card-li">● <span>$1</span></div>');
+      html = html.replace(/^[-–—]\s+(.+)/gm, '<div class="card-li">● <span>$1</span></div>');
+      // Alert lines
+      html = html.replace(/^🚨\s*(.+)/gm, '<div class="card-alert">🚨 $1</div>');
+      // Remaining newlines: single → <br>, double → paragraph
+      html = html.replace(/\n\n/g, '<p class="card-p">');
       html = html.replace(/\n/g, '<br>');
-      html = '<p style="margin:4px 0">' + html + '</p>';
+      // Wrap
+      html = '<div class="card-body-wrap">' + html + '</div>';
       return html;
     }
   },
