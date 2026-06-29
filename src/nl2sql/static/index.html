@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 工作台</title>
-<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=243">
-<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=243">
-<link rel="stylesheet" href="/css/app.css?v=243">
+<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=278">
+<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=278">
+<link rel="stylesheet" href="/css/app.css?v=278">
 </head>
 <body>
 
@@ -24,9 +24,9 @@
     <div id="main">
       <div id="chat">
         <welcome-view v-if="!Q.messages.length" @query="Q.doQuery($event)"></welcome-view>
-        <div v-if="!Q.messages.length<div v-if="!Q.messages.length&&Q.hotQueries.length" style="max-width:600px;margin:0 auto;padding:0 24px 16px"><div v-if="!Q.messages.length&&Q.hotQueries.length" style="max-width:600px;margin:0 auto;padding:0 24px 16px">Q.hotQueries.length" class="hot-queries">
-          <div class="hot-queries-title">🔥 大家都在问</div>
-          <div class="hot-queries-list">
+        <div v-if="!Q.messages.length&&Q.hotQueries.length" style="max-width:600px;margin:0 auto;padding:0 24px 16px">
+          <div style="font-size:11px;color:var(--text-dim);margin-bottom:6px;text-align:center">🔥 大家都在问</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center">
             <span v-for="h in Q.hotQueries.slice(0,8)" :key="h.question" @click="Q._fillInput(h.question);Q.doQuery()" style="padding:5px 12px;background:var(--surface);border:1px solid var(--border);border-radius:16px;cursor:pointer;font-size:11px;transition:all .15s;white-space:nowrap" onmouseenter="this.style.borderColor='var(--primary)';this.style.color='var(--primary)'" onmouseleave="this.style.borderColor='var(--border)';this.style.color=''">{{ h.question }} <span style="font-size:9px;color:var(--text-dim)">{{ h.count }}次</span></span>
           </div>
         </div>
@@ -83,13 +83,13 @@
   <layout-config-modal v-if="App.layoutConfigOpen" :open="App.layoutConfigOpen" @close="App.layoutConfigOpen=false"></layout-config-modal>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=243"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=243"></script>
-<script src="/js/lib/codemirror/codemirror.min.js?v=243"></script>
-<script src="/js/lib/codemirror/mode/sql/sql.js?v=243"></script>
-<script src="/js/stores/app-store.js?v=243"></script>
-<script src="/js/stores/query-store.js?v=243"></script>
-<script src="/js/icons.js?v=243"></script>
-<script src="/js/app.js?v=243"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=278"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=278"></script>
+<script src="/js/lib/codemirror/codemirror.min.js?v=278"></script>
+<script src="/js/lib/codemirror/mode/sql/sql.js?v=278"></script>
+<script src="/js/stores/app-store.js?v=278"></script>
+<script src="/js/stores/query-store.js?v=278"></script>
+<script src="/js/icons.js?v=278"></script>
+<script src="/js/app.js?v=278"></script>
 </body>
 </html>
