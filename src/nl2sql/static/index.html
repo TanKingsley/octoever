@@ -24,9 +24,9 @@
     <div id="main">
       <div id="chat">
         <welcome-view v-if="!Q.messages.length" @query="Q.doQuery($event)"></welcome-view>
-        <div v-if="!Q.messages.length&&Q.hotQueries.length" style="max-width:600px;margin:0 auto;padding:0 24px 16px">
-          <div style="font-size:11px;color:var(--text-dim);margin-bottom:6px;text-align:center">🔥 大家都在问</div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center">
+        <div v-if="!Q.messages.length<div v-if="!Q.messages.length&&Q.hotQueries.length" style="max-width:600px;margin:0 auto;padding:0 24px 16px"><div v-if="!Q.messages.length&&Q.hotQueries.length" style="max-width:600px;margin:0 auto;padding:0 24px 16px">Q.hotQueries.length" class="hot-queries">
+          <div class="hot-queries-title">🔥 大家都在问</div>
+          <div class="hot-queries-list">
             <span v-for="h in Q.hotQueries.slice(0,8)" :key="h.question" @click="Q._fillInput(h.question);Q.doQuery()" style="padding:5px 12px;background:var(--surface);border:1px solid var(--border);border-radius:16px;cursor:pointer;font-size:11px;transition:all .15s;white-space:nowrap" onmouseenter="this.style.borderColor='var(--primary)';this.style.color='var(--primary)'" onmouseleave="this.style.borderColor='var(--border)';this.style.color=''">{{ h.question }} <span style="font-size:9px;color:var(--text-dim)">{{ h.count }}次</span></span>
           </div>
         </div>
