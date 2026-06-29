@@ -29,6 +29,7 @@
       } else {
         // 从收藏列表移除
         const idx = (this.favorites||[]).findIndex(f => f.question === h.question);
+        console.log('[toggleFav] cancel', { hQ: h.question, idx, favCount: this.favorites.length });
         if (idx >= 0) this.favorites.splice(idx, 1);
         fetch('/api/v1/favorites/by-question', {
           method:'DELETE', headers:{'Content-Type':'application/json'},
