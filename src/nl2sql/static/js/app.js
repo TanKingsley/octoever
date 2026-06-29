@@ -260,17 +260,11 @@ app.component('insight-card', {
       return { bg: c.bg, icon: c.icon, dot: c.dot };
     },
     renderCardBody(body, dotColor) {
-      let html = (body||'').trim();
+      let html = this.md2html(body||'');
       if (!html) return '';
-      html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      html = html.replace(/\*\*(.+?)\*\*/g, '<strong style="color:var(--primary-dark)">$1</strong>');
-      html = html.replace(/`([^`]+)`/g, '<code style="background:rgba(0,0,0,.06);padding:1px 4px;border-radius:3px;font-family:var(--mono);font-size:10px">$1</code>');
       const dc = dotColor || 'var(--primary)';
-      html = html.replace(/^[-•●○▪▸]\s+(.+)/gm, '<span style="color:' + dc + ';margin-right:4px">●</span> $1');
+      html = html.replace(/^• (.+)/gm, '<span style="color:'+dc+';margin-right:4px">●</span> $1');
       html = html.replace(/^🚨\s*(.+)/gm, '<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
-      html = html.replace(/\n{3,}/g, '\n\n');
-      html = html.replace(/\n\n/g, '<br><br>');
-      html = html.replace(/\n/g, '<br>');
       return html;
     }
   },
