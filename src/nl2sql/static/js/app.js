@@ -26,7 +26,6 @@ app.component('left-nav-bar', {
     <button @click="App.layoutConfigOpen=true" title="前端布局">🎨</button>
     <div style="flex:1"></div>
     <button @click="App.toggleSidebar()" title="切换Schema面板">☰</button>
-    <button @click="App.toggleRightbar()" title="切换历史面板">📋</button>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">?</button>
     <button @click="App.userManageOpen=true" :title="App.username+' @ '+App.tenant_id">${Icons.user}</button>
