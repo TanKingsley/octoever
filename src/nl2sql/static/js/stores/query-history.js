@@ -34,6 +34,9 @@
         h.favorite = false;
       }
       await this.loadFavorites(this.favoriteGroupFilter);
+      // 同步历史列表中的收藏状态
+      const favQs = new Set((this.favorites||[]).map(f => f.question));
+      this.history.forEach(hi => { hi.favorite = favQs.has(hi.question); });
     } catch(e) {}
   };
 
@@ -43,6 +46,9 @@
       const r = await fetch(url).then(r => r.json());
       this.favorites = r.items || [];
       this.favoriteGroups = r.groups || [];
+      // 同步：收藏列表 → 历史记录的 favorite 标记
+      const favQs = new Set((this.favorites||[]).map(f => f.question));
+      (this.history||[]).forEach(h => { h.favorite = favQs.has(h.question); });
     } catch(e) {}
   };
 
