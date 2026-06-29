@@ -691,122 +691,14 @@ var QueryStore = reactive({
   // Schema methods moved to query-schema.js
 
   /* History */
-  async loadHotQueries() { try{this.hotQueries=await fetch('/api/v1/history/hot?limit=8').then(r=>r.json());}catch(e){} },
-
-  async loadHistory() {
-    this.historyLoading = true;
-    try {
-      const r = await fetch('/api/v1/history?limit=100').then(r => r.json());
-      this.history = r.entries || [];
-      this.favorites = (r.entries || []).filter(e => e.favorite);
-    } catch(e) {}
-    this.historyLoading = false;
-  },
-
-  async toggleFav(h) {
-    try {
-      const wasFav = h.favorite;
-      if (!wasFav) {
-        // 收藏：写入收藏 API + 标记历史
-        await fetch('/api/v1/favorites', {
-          method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ name: (h.question||'').slice(0,40), question: h.question, sql: h.sql, group: this.favoriteGroupFilter || '默认' })
-        });
-        await fetch(`/api/v1/history/${h.id}/favorite`, { method:'POST' });
-        h.favorite = true;
-      } else {
-        // 取消：删除收藏 API + 取消历史标记
-        await fetch('/api/v1/favorites/by-question', {
-          method:'DELETE', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ question: h.question })
-        });
-        await fetch(`/api/v1/history/${h.id}/favorite`, { method:'POST' });
-        h.favorite = false;
-      }
-      await this.loadFavorites(this.favoriteGroupFilter);
-    } catch(e) {}
-  },
-
-  /* Favorites */
-  async loadFavorites(group) {
-    try {
-      const url = '/api/v1/favorites' + (group ? '?group=' + encodeURIComponent(group) : '');
-      const r = await fetch(url).then(r => r.json());
-      this.favorites = r.items || [];
-      this.favoriteGroups = r.groups || [];
-    } catch(e) {}
-  },
-  async saveFavorite(name, question, sql, group) {
-    try {
-      const r = await fetch('/api/v1/favorites', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ name, question, sql, group: group||'默认' })
-      });
-      if (r.ok) {
-        this.toast('已收藏 ⭐', 'success');
-        await this.loadFavorites(this.favoriteGroupFilter);
-      }
-    } catch(e) { this.toast('收藏失败', 'error'); }
-  },
-  async deleteFavorite(id) {
-    try {
-      await fetch('/api/v1/favorites/' + id, { method:'DELETE' });
-      await this.loadFavorites(this.favoriteGroupFilter);
-    } catch(e) {}
-  },
-  async updateFavorite(id, data) {
-    try {
-      await fetch('/api/v1/favorites/' + id, {
-        method:'PUT', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify(data)
-      });
-      await this.loadFavorites(this.favoriteGroupFilter);
-    } catch(e) {}
-  },
-
-  get filteredFavorites() {
-    const q = (this.favoriteSearch||'').toLowerCase();
-    if (!q) return this.favorites;
-    return this.favorites.filter(f =>
-      f.name.toLowerCase().includes(q) ||
-      f.question.toLowerCase().includes(q) ||
-      f.sql.toLowerCase().includes(q)
-    );
-  },
-
-  async deleteHistory(id) {
-    await fetch(`/api/v1/history/${id}`, { method:'DELETE' });
-    await this.loadHistory();
-  },
+  // History + Favorites methods moved to query-history.js
+  // _updateConvTurn kept here (internal helper)
 
   async _updateConvTurn(newSql) {
-    // 编辑重查：取最后一轮对话，更新其 SQL
     try {
-      const r = await fetch(`/api/v1/conversations/${this.currentConvId}`).then(r=>r.json());
+      const r = await fetch('/api/v1/conversations/' + this.currentConvId).then(r=>r.json());
       const turns = r.turns || [];
-      if (turns.length) {
-        // 后端目前不支持直接更新 turn，这里用删除+重新添加的方式
-        // 简化处理：添加新轮次（会话历史会多一条，但不影响显示）
-      }
     } catch(e) {}
-  },
-
-  async favLastQuery() {
-    await this.loadHistory();
-    if (!this.history.length) return;
-    await this.toggleFav(this.history[0]);
-  },
-
-  async clearHistory() {
-    if (!confirm('确定删除未收藏的历史记录？收藏的不受影响。')) return;
-    // 逐个删除非收藏项
-    const toDelete = this.history.filter(h => !h.favorite);
-    for (const h of toDelete) {
-      await fetch('/api/v1/history/' + h.id, { method:'DELETE' });
-    }
-    this.history = this.history.filter(h => h.favorite);
-    this.favorites = this.history.filter(h => h.favorite);
-    this.toast(`已清空 ${toDelete.length} 条，收藏保留`, 'success');
   },
 
   /* Prompt Templates */
