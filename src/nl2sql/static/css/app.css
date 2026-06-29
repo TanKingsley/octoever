@@ -110,8 +110,9 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .table-node:hover { background:var(--primary-light); color:var(--primary); }
 .table-node .col-count { font-size:9px; color:var(--text-muted); background:var(--bg); padding:1px 6px; border-radius:var(--r-full); margin-left:auto; }
 .table-node .fk-badge { font-size:var(--text-xs); color:var(--warning); }
-.col-list { display:none; padding-left:var(--sp-lg); border-left:1px solid var(--border-light); margin-left:8px; }
+.col-list { display:none; padding-left:var(--sp-lg); border-left:1px solid var(--border); margin-left:8px; position:relative; }
 .col-list.open { display:block; }
+.col-list::before { content:''; position:absolute; left:-1px; top:0; bottom:0; width:1px; background:var(--border); }
 .col-item { font-size:var(--text-xs); color:var(--text-secondary); padding:2px 0; display:flex; gap:6px; align-items:center; }
 .col-item .pk { color:var(--warning); font-size:9px; }
 .col-item .col-type { font-size:9px; color:var(--text-muted); margin-left:auto; font-family:var(--mono); }
@@ -175,7 +176,8 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 /* ===== Input Area ===== */
 #input-area { padding:var(--sp-md) var(--sp-2xl) var(--sp-lg); background:var(--surface); border-top:1px solid var(--border); }
 #question-input { flex:1; border:1.5px solid var(--border); border-radius:var(--r-md); padding:var(--sp-sm) var(--sp-md); font-size:var(--text-lg); resize:none; min-height:42px; max-height:100px; font-family:inherit; outline:none; background:var(--bg); color:var(--text); transition:all var(--transition); line-height:1.5; }
-#question-input:focus { border-color:var(--primary); box-shadow:0 0 0 3px rgba(30,144,255,.1); }
+#question-input { transition:border-color var(--transition),box-shadow var(--transition); }
+#question-input:focus { border-color:var(--primary); box-shadow:0 0 0 3px rgba(30,144,255,.2), 0 0 12px rgba(30,144,255,.08); }
 
 /* ===== Controls ===== */
 .controls { display:flex; gap:var(--sp-md); align-items:center; flex-wrap:wrap; padding:6px var(--sp-2xl); background:var(--surface); border-top:1px solid var(--border); font-size:var(--text-sm); }

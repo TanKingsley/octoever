@@ -35,7 +35,7 @@ app.component('left-nav-bar', {
 app.component('status-bar', {
   template: `<div id="status-bar">
     <span class="brand">${Icons.brain} NL2SQL</span>
-    <span style="font-size:9px;color:var(--text-dim)">v0.10.2</span>
+    <span style="font-size:9px;color:var(--text-dim)">v0.11.0</span>
     <span><span class="dot" :class="App.health.database_connected?'ok':'down'"></span>DB</span>
     <span><span class="dot" :class="App.health.llm_configured?'ok':'degraded'"></span>LLM</span>
     <span><span class="dot" :class="App.health.chroma_ok?'ok':'down'"></span>Cache</span>
