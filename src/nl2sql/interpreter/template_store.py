@@ -26,6 +26,7 @@ BUILTIN_TEMPLATES = {
         "insight_system_prompt": INTERPRET_SYSTEM_PROMPT,
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": True,
+            "json_format": False,
     },
     "builtin_finance": {
         "id": "builtin_finance",
@@ -43,6 +44,7 @@ BUILTIN_TEMPLATES = {
         ),
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": False,
+            "json_format": False,
     },
     "builtin_ops": {
         "id": "builtin_ops",
@@ -60,6 +62,7 @@ BUILTIN_TEMPLATES = {
         ),
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": False,
+            "json_format": False,
     },
     "builtin_brief": {
         "id": "builtin_brief",
@@ -74,6 +77,7 @@ BUILTIN_TEMPLATES = {
         ),
         "followup_system_prompt": FOLLOWUP_SYSTEM_PROMPT,
         "is_default": False,
+            "json_format": False,
     },
 }
 
@@ -87,6 +91,7 @@ class InsightTemplate:
     insight_system_prompt: str = ""
     followup_system_prompt: str = ""
     is_default: bool = False
+    json_format: bool = False
     created_at: str = ""
     updated_at: str = ""
 
@@ -95,7 +100,8 @@ class InsightTemplate:
 
     @classmethod
     def from_dict(cls, d: dict) -> "InsightTemplate":
-        return cls(**{k: d.get(k, "" if k != "is_default" else False)
+        defaults = {"is_default": False, "json_format": False}
+        return cls(**{k: d.get(k, defaults.get(k, ""))
                       for k in cls.__dataclass_fields__.keys()})
 
 

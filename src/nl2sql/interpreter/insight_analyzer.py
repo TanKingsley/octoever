@@ -67,11 +67,28 @@ class InsightAnalyzer:
 
         # 加载自定义模板（如果有）
         system_prompt = INTERPRET_SYSTEM_PROMPT
+        _json_format = False
         if template_id:
             from .template_store import get_insight_template_store
             tpl = get_insight_template_store().get(template_id)
             if tpl and tpl.insight_system_prompt:
                 system_prompt = tpl.insight_system_prompt
+                _json_format = getattr(tpl, 'json_format', False)
+
+        # JSON 格式输出（模板标记 json_format=true 时启用）
+        if _json_format:
+            system_prompt += (
+                "\n\n## 输出格式要求\n"
+                "你必须严格按照 JSON 格式输出，不要包含任何额外文字。\n"
+                "格式如下：\n"
+                '{"cards":['
+                '{"title":"核心结论","body":"一句话总结"},'
+                '{"title":"关键发现","body":"- **指标**：数值\\n- **指标**：数值"},'
+                '{"title":"数据摘要","body":"- 总量：xxx\\n- 时间：xxx"},'
+                '{"title":"关注事项","body":"- 异常点"}'
+                ']}\n'
+                "板块数量和标题可根据分析内容灵活调整。"
+            )
 
         # 构建结果预览（截断行数和字符数）
         preview_rows = self._build_preview_table(columns, rows)
