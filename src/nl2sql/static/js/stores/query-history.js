@@ -27,15 +27,13 @@
         });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
       } else {
-        // 从收藏列表移除
-        const idx = (this.favorites||[]).findIndex(f => f.question === h.question);
-        console.log('[toggleFav] cancel', { hQ: h.question, idx, favCount: this.favorites.length });
-        if (idx >= 0) this.favorites.splice(idx, 1);
-        fetch('/api/v1/favorites/by-question', {
-          method:'DELETE', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ question: h.question })
-        }).catch(()=>{});
-        fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' }).catch(()=>{});
+        // 从收藏夹找到对应 ID，用 ID 删除
+        const fav = (this.favorites||[]).find(f => f.question === h.question);
+        if (fav) {
+          await fetch('/api/v1/favorites/' + fav.id, { method:'DELETE' });
+        }
+        await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
+        await this.loadFavorites(this.favoriteGroupFilter);
       }
     } catch(e) {
       // API 失败时回滚本地状态
