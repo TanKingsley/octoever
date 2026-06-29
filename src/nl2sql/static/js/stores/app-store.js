@@ -63,6 +63,8 @@ var AppStore = reactive({
   insightTplOpen: false,
   semanticOpen: false,
   layoutConfigOpen: false, // 前端布局配置
+  insightFormat: localStorage.getItem('nl2sql_insight_format') || 'text', // 'text' | 'card'
+  setInsightFormat(f) { this.insightFormat = f; localStorage.setItem('nl2sql_insight_format', f); },
   maskConfigOpen: false,
   emailScheduleOpen: false,
   shareListOpen: false,

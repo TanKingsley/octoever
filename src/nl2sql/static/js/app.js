@@ -181,14 +181,40 @@ app.component('insight-card', {
         });
       } catch(e) {}
     },
+    parseCards(text) {
+      const cards = [];
+      const sections = text.split(/^##\s+/gm);
+      for (const s of sections) {
+        if (!s.trim()) continue;
+        const lines = s.trim().split('\n');
+        const title = lines[0].trim();
+        const body = lines.slice(1).join('\n').trim();
+        let type = 'default', icon = '📌', bg = 'var(--surface)';
+        if (title.includes('结论')) { type = 'conclusion'; icon = '🟢'; bg = '#f0fdf4'; }
+        else if (title.includes('发现')) { type = 'finding'; icon = '🔵'; bg = '#eff6ff'; }
+        else if (title.includes('摘要')) { type = 'summary'; icon = '⚪'; bg = '#f8fafc'; }
+        else if (title.includes('风险')||title.includes('预警')) { type = 'alert'; icon = '🔴'; bg = '#fef2f2'; }
+        cards.push({ title, body, type, icon, bg });
+      }
+      return cards.length ? cards : null;
+    },
+    renderCardBody(body) {
+      return body
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br>')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/^- (.+)/gm, '<div style="padding:2px 0;display:flex;align-items:flex-start;gap:6px"><span style="color:var(--primary);flex-shrink:0">●</span><span>$1</span></div>')
+        .replace(/^🚨\s*(.+)/gm, '<div style="color:var(--danger);font-weight:700;padding:4px 0">🚨 $1</div>');
+    }
   },
   computed: {
+    useCard() { return AppStore.insightFormat === 'card'; },
+    cards() { return this.useCard ? this.parseCards(this.insight) : null; },
     renderedInsight() {
+      if (this.useCard) return '';
       let text = (this.insight || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       text = text.replace(/\n/g, '<br>');
       text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-      text = text.replace(/^- (.+)/gm, '<li style="margin-left:16px">$1</li>');
-      text = text.replace(/^> (.+)/gm, '<div style="background:var(--primary-light);padding:8px 12px;border-radius:6px;margin:8px 0;font-weight:600">$1</div>');
       return text;
     }
   },
@@ -197,10 +223,17 @@ app.component('insight-card', {
       <span class="insight-badge" :class="analysisType">💡 数据洞察</span>
       <span class="insight-type-tag">{{ analysisType }}</span>
     </div>
-    <div class="insight-body" v-html="renderedInsight"></div>
+    <div v-if="!useCard" class="insight-body" v-html="renderedInsight"></div>
+    <div v-if="useCard && cards" class="card-grid">
+      <div v-for="c in cards" :key="c.title" class="insight-card-item" :style="{background:c.bg}">
+        <div class="card-title">{{ c.icon }} {{ c.title }}</div>
+        <div class="card-body" v-html="renderCardBody(c.body)"></div>
+      </div>
+    </div>
+    <div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight" style="opacity:.6"></div>
     <div style="display:flex;justify-content:flex-end;gap:2px;margin-top:6px">
-      <button @click="sendFeedback(\'up\')" :style="{background:\'none\',border:\'none\',cursor:\'pointer\',padding:\'1px 3px\',fontSize:\'13px\',opacity:myRating===\'down\'?\'0.35\':\'1\'}" title="有帮助">👍</button>
-      <button @click="sendFeedback(\'down\')" :style="{background:\'none\',border:\'none\',cursor:\'pointer\',padding:\'1px 3px\',fontSize:\'13px\',opacity:myRating===\'up\'?\'0.35\':\'1\'}" title="不够好">👎</button>
+      <button @click="sendFeedback('up')" :style="{background:'none',border:'none',cursor:'pointer',padding:'1px 3px',fontSize:'13px',opacity:myRating==='down'?'0.35':'1'}" title="有帮助">👍</button>
+      <button @click="sendFeedback('down')" :style="{background:'none',border:'none',cursor:'pointer',padding:'1px 3px',fontSize:'13px',opacity:myRating==='up'?'0.35':'1'}" title="不够好">👎</button>
     </div>
     <div v-if="questions && questions.length" class="followup-section">
       <div class="followup-title">💭 继续探索:</div>
@@ -212,7 +245,6 @@ app.component('insight-card', {
   </div>`,
 });
 
-/* Result Card */
 app.component('result-card', {
   props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'' }; },
   methods: {
@@ -1047,7 +1079,8 @@ app.component('profile-modal', {
 /* Layout Config Modal */
 app.component('layout-config-modal', {
   props: ['open'], emits: ['close'],
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:500px"><h2>🎨 前端布局配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div class="empty-state"><div class="empty-icon">🛠️</div><p>布局切换功能开发中...</p></div></div></div>',
+  data() { return { fmt: AppStore.insightFormat }; },
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:420px"><h2>🎨 前端布局配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;flex-direction:column;gap:16px"><div class="settings-card"><div class="settings-card-title">📊 数据洞察输出格式</div><div style="display:flex;gap:8px"><button @click="fmt=\'text\';AppStore.setInsightFormat(\'text\')" :style="{flex:1,padding:\'12px\',border:fmt===\'text\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'8px\',background:fmt===\'text\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',textAlign:\'center\',transition:\'all .15s\'}"><div style="font-size:20px;margin-bottom:4px">📝</div><div style="font-weight:600;font-size:12px">文字输出</div><div style="font-size:10px;color:var(--text-muted);margin-top:2px">连续段落</div></button><button @click="fmt=\'card\';AppStore.setInsightFormat(\'card\')" :style="{flex:1,padding:\'12px\',border:fmt===\'card\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'8px\',background:fmt===\'card\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',textAlign:\'center\',transition:\'all .15s\'}"><div style="font-size:20px;margin-bottom:4px">🃏</div><div style="font-weight:600;font-size:12px">卡片输出</div><div style="font-size:10px;color:var(--text-muted);margin-top:2px">4 块结构化</div></button></div></div></div></div></div>',
 });
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });
