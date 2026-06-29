@@ -250,7 +250,9 @@ app.component('insight-card', {
       t = t.replace(/\*\*(.+?)\*\*/g,'<strong style="color:var(--primary-dark)">$1</strong>');
       t = t.replace(/^### (.+)/gm,'<h4 style="margin:8px 0 4px;font-size:13px">$1</h4>');
       t = t.replace(/^## (.+)/gm,'<h3 style="margin:10px 0 4px;font-size:14px;color:var(--primary-dark)">$1</h3>');
-      t = t.replace(/^- (.+)/gm,'<div style="padding:2px 0 2px 12px">• $1</div>');
+            // 列表项统一为 • 前缀（- / · / ● / 数字序号）
+      t = t.replace(/^[-•·●○▪▸]\s+(.+)/gm,'• $1');
+      t = t.replace(/^\d+[\.\)、]\s*(.+)/gm,'• $1');
       t = t.replace(/^🚨\s*(.+)/gm,'<span style="color:var(--danger);font-weight:700">🚨 $1</span>');
       t = t.replace(/^> (.+)/gm,'<div style="background:var(--primary-light);padding:8px 12px;border-radius:6px;margin:8px 0;font-weight:600;border-left:3px solid var(--primary)">$1</div>');
       // 换行：双换行=段落间距，单换行=换行
