@@ -692,6 +692,17 @@ var QueryStore = reactive({
 
   /* History */
   // History + Favorites methods moved to query-history.js
+  // getter must stay here (Vue reactive requires getter at creation time)
+  get filteredFavorites() {
+    const q = (this.favoriteSearch||'').toLowerCase();
+    if (!q) return this.favorites;
+    return this.favorites.filter(f =>
+      f.name.toLowerCase().includes(q) ||
+      f.question.toLowerCase().includes(q) ||
+      f.sql.toLowerCase().includes(q)
+    );
+  },
+
   // _updateConvTurn kept here (internal helper)
 
   async _updateConvTurn(newSql) {
