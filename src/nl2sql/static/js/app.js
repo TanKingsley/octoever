@@ -248,7 +248,7 @@ app.component('insight-card', {
       return t.replace(/((?:^\|.+\|\n?)+)/gm, function(block) {
         const lines = block.trim().split('\n').filter(function(l) { return l.trim(); });
         if (lines.length < 2) return block;
-        let html = '<table style="width:100%;border-collapse:collapse;font-size:11px;margin:8px 0">';
+        let html = '<table style="width:100%;border-collapse:collapse;font-size:11px;margin:8px 0;border:1px solid #cbd5e1;border-radius:6px;overflow:hidden">';
         for (let i = 0; i < lines.length; i++) {
           const cells = lines[i].split('|').filter(function(c) { return c.trim(); });
           if (cells.length === 0) continue;
