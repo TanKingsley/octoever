@@ -280,9 +280,24 @@ app.component('insight-card', {
     renderedInsight() {
       let t = (this.insight || '');
       if (!t) return '';
-      // escape HTML
+      // 尝试解析 JSON cards → 格式化为文本
+      try {
+        const trimmed = t.trim();
+        let js = trimmed;
+        const m = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
+        if (m) js = m[1].trim();
+        if (js.startsWith('{')) {
+          const data = JSON.parse(js);
+          if (data.cards && Array.isArray(data.cards)) {
+            return data.cards.map(c => {
+              const body = (c.body||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>').replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
+              return '<div style="margin-bottom:14px"><div style="font-weight:700;color:var(--primary-dark);margin-bottom:4px;font-size:13px">' + (c.title||'') + '</div><div style="font-size:12px;line-height:1.7">' + body + '</div></div>';
+            }).join('');
+          }
+        }
+      } catch(e) {}
+      // 纯文本降级
       t = t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      // basic formatting
       t = t.replace(/\n/g, '<br>');
       t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
       return t;
