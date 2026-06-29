@@ -175,6 +175,7 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
     if err:
         raise HTTPException(status_code=400, detail=err)
     user = _user_store.create(req.username.strip(), req.password, req.tenant_id, req.role)
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"创建用户: {user.username} 角色={user.role}", request.client.host if request.client else "")
     return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
 
@@ -249,6 +250,7 @@ async def update_user(username: str, req: dict, request: Request):
 async def delete_user(username: str, request: Request):
     _require_admin(request)
     if _user_store.delete(username):
+        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"删除用户: {username}", request.client.host if request.client else "")
         return {"status": "deleted", "username": username}
     raise HTTPException(status_code=404, detail="User not found")
 
@@ -400,6 +402,7 @@ async def update_config(req: dict, request: Request):
         _needs_restart.append("嵌入模型")
 
     logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "config", f"更新配置: {list(updates.keys())}", request.client.host if request.client else "")
     return {
         "status": "ok",
         "updated": list(updates.keys()),
