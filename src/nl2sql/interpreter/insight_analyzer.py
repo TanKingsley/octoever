@@ -68,14 +68,14 @@ class InsightAnalyzer:
         # 加载自定义模板（如果有）
         from .template_store import get_insight_template_store
         system_prompt = INTERPRET_SYSTEM_PROMPT
-        _json_format = True
+        _json_format = False
         if template_id:
             tpl = get_insight_template_store().get(template_id)
         else:
             tpl = get_insight_template_store().get_default()
         if tpl and tpl.insight_system_prompt:
             system_prompt = tpl.insight_system_prompt
-            _json_format = getattr(tpl, 'json_format', True)
+            _json_format = getattr(tpl, 'json_format', False)
 
         # 根据 json_format 前置格式指令（最高优先级）
         if _json_format:
