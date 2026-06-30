@@ -705,7 +705,7 @@ var QueryStore = reactive({
             analysis_type: t.analysis_type || '',
             executed: t.executed || false,
             columns: t.columns || [],
-            rows: [], row_count: t.row_count || 0,
+            rows: t.rows || [], row_count: t.row_count || 0,
             execution_error: t.execution_error || '',
           }, id:Date.now()+Math.random() });
         });

@@ -949,6 +949,7 @@ async def _run_query_pipeline(
             insight=_insight_to_text(insight),
             followup_questions=followup_questions,
             analysis_type=analysis_type,
+            rows=(rows_data or [])[:200],  # 每轮最多存储 200 行，防文件膨胀
         )
         logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
     except Exception as e:
