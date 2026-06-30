@@ -674,7 +674,16 @@ var QueryStore = reactive({
       const r = await fetch(`/api/v1/conversations/${id}`).then(r => r.json());
       (r.turns || []).forEach(t => {
         this.messages.push({ type:'q', text:t.question, id:Date.now()+Math.random() });
-        this.messages.push({ type:'hist-sql', sql:t.sql, date:t.created_at, id:Date.now()+Math.random() });
+        this.messages.push({ type:'result', data: {
+          sql: t.sql,
+          insight: t.insight || t.key_insight || '',
+          followup_questions: t.followup_questions || [],
+          analysis_type: t.analysis_type || '',
+          executed: t.executed || false,
+          columns: t.columns || [],
+          rows: [], row_count: t.row_count || 0,
+          execution_error: t.execution_error || '',
+        }, id:Date.now()+Math.random() });
       });
       setTimeout(() => { const el = document.getElementById('chat'); if (el) el.scrollTop = el.scrollHeight; }, 100);
     } catch(e) {}

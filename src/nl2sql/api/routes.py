@@ -8,6 +8,7 @@ import asyncio
 import functools
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -61,6 +62,36 @@ router = APIRouter(prefix="/api/v1", tags=["nl2sql"])
 def _get_tenant(request: Request) -> str:
     """从请求上下文提取 tenant_id。"""
     return request.scope.get("tenant_id", "default")
+
+
+def _insight_to_text(insight: str) -> str:
+    """将洞察内容（JSON cards 或 markdown）转为纯文本 markdown。"""
+    if not insight:
+        return ""
+    text = insight.strip()
+
+    # 去掉 ```json ... ``` 包裹
+    match = re.match(r'```(?:json)?\s*([\s\S]*?)```', text)
+    if match:
+        text = match.group(1).strip()
+
+    # JSON cards → markdown
+    if text.startswith('{'):
+        try:
+            data = json.loads(text)
+            cards = data.get('cards') if isinstance(data, dict) else None
+            if isinstance(cards, list) and cards:
+                parts = []
+                for c in cards:
+                    title = (c.get('title') or '').strip()
+                    body = (c.get('body') or '').strip()
+                    parts.append(f"**{title}**\n{body}")
+                return "\n\n".join(parts)
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    # 已是 markdown / 纯文本
+    return insight.strip()
 
 
 # ---- Auth 端点 (无需鉴权) ----
@@ -849,8 +880,9 @@ async def _run_query_pipeline(
     logger.info(f"[{request_id}] Step 8/8 — 记录历史 + 对话开始")
     if gen_result.sql:
         try:
-            _get_history_store().add(question=req.question, sql=gen_result.sql, dialect=req.dialect, row_count=row_count if executed else 0, from_cache=from_cache)
-            logger.info(f"[{request_id}] Step 8/8 — 历史已记录")
+            history_entry = _get_history_store().add(question=req.question, sql=gen_result.sql, dialect=req.dialect, row_count=row_count if executed else 0, from_cache=from_cache, insight=_insight_to_text(insight), followup_questions=followup_questions, analysis_type=analysis_type)
+            history_id = history_entry.id
+            logger.info(f"[{request_id}] Step 8/8 — 历史已记录 (id={history_id})")
         except Exception as e:
             logger.warning(f"[{request_id}] Step 8/8 — 历史记录失败: {e}")
     conv_id_out = req.conversation_id
@@ -867,8 +899,14 @@ async def _run_query_pipeline(
             conv_store.add_turn(
                 conv_id_out, req.question, gen_result.sql,
                 row_count=row_count if executed else 0,
+                columns=columns,
                 columns_summary=columns_summary,
+                executed=executed,
+                execution_error=exec_err or "",
                 key_insight=key_insight,
+                insight=_insight_to_text(insight),
+                followup_questions=followup_questions,
+                analysis_type=analysis_type,
             )
             logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
         except Exception as e:
@@ -886,7 +924,7 @@ async def _run_query_pipeline(
         execution_error=exec_err, validation_errors=validation_errors,
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
         insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
-        total_elapsed_ms=total_ms,
+        total_elapsed_ms=total_ms, history_id=history_id,
     )
 
 
@@ -948,7 +986,7 @@ async def natural_language_query_stream(req: NLQueryRequest):
             for ev in events:
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
-            yield f"data: {json.dumps({'stage': 'done', 'question': data['question'], 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:settings.sse_rows_cap], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'stage': 'done', 'question': data['question'], 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:settings.sse_rows_cap], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms, 'history_id': data.get('history_id', '')}, ensure_ascii=False)}\n\n"
 
         except Exception as e:
             logger.exception(f"[{request_id}] SSE 查询失败")
@@ -1767,6 +1805,9 @@ async def create_favorite(req: dict):
         question=req.get("question", ""),
         sql=req.get("sql", ""),
         group=req.get("group", "默认"),
+        insight=req.get("insight", ""),
+        followup_questions=req.get("followup_questions", []),
+        analysis_type=req.get("analysis_type", ""),
     )
     return fav.to_dict()
 

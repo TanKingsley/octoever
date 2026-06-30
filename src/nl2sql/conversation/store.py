@@ -32,15 +32,30 @@ class ConversationTurn:
     sql: str
     created_at: str = ""
     row_count: int = 0
+    columns: list = field(default_factory=list)
     columns_summary: str = ""
+    executed: bool = False
+    execution_error: str = ""
     key_insight: str = ""
+    insight: str = ""
+    followup_questions: list = field(default_factory=list)
+    analysis_type: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "ConversationTurn":
-        return cls(**{k: d.get(k, "" if k in ("created_at", "columns_summary", "key_insight") else 0 if k == "row_count" else "") for k in cls.__dataclass_fields__.keys()})
+        str_fields = ("created_at", "columns_summary", "key_insight", "insight", "analysis_type", "execution_error")
+        list_fields = ("columns", "followup_questions")
+        turn = cls(**{k: d.get(k, "" if k in str_fields else 0 if k == "row_count" else False if k == "executed" else [] if k in list_fields else "") for k in cls.__dataclass_fields__.keys()})
+        for f in list_fields:
+            if not isinstance(getattr(turn, f), list):
+                setattr(turn, f, [])
+        for f in ("insight", "analysis_type", "execution_error"):
+            if not isinstance(getattr(turn, f), str):
+                setattr(turn, f, "")
+        return turn
 
 
 @dataclass
@@ -170,6 +185,10 @@ class ConversationStore:
     def add_turn(
         self, conv_id: str, question: str, sql: str,
         row_count: int = 0, columns_summary: str = "", key_insight: str = "",
+        insight: str = "", followup_questions: list | None = None,
+        analysis_type: str = "",
+        columns: list | None = None, executed: bool = False,
+        execution_error: str = "",
     ) -> ConversationTurn | None:
         """添加一轮对话。自动更新对话标题（第一轮）+ 时间戳。"""
         self._ensure_loaded()
@@ -197,8 +216,14 @@ class ConversationStore:
                 sql=sql,
                 created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                 row_count=row_count,
+                columns=columns or [],
                 columns_summary=columns_summary,
+                executed=executed,
+                execution_error=execution_error or "",
                 key_insight=key_insight,
+                insight=insight,
+                followup_questions=followup_questions or [],
+                analysis_type=analysis_type,
             )
             self._turns.append(turn)
 
