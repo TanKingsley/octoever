@@ -188,6 +188,7 @@ class ConversationTurnOut(BaseModel):
     insight: str = ""
     followup_questions: list[str] = []
     analysis_type: str = ""
+    rows: list = []
 
 
 class ConversationDetailOut(BaseModel):

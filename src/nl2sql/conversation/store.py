@@ -40,6 +40,7 @@ class ConversationTurn:
     insight: str = ""
     followup_questions: list = field(default_factory=list)
     analysis_type: str = ""
+    rows: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -47,7 +48,7 @@ class ConversationTurn:
     @classmethod
     def from_dict(cls, d: dict) -> "ConversationTurn":
         str_fields = ("created_at", "columns_summary", "key_insight", "insight", "analysis_type", "execution_error")
-        list_fields = ("columns", "followup_questions")
+        list_fields = ("columns", "followup_questions", "rows")
         turn = cls(**{k: d.get(k, "" if k in str_fields else 0 if k == "row_count" else False if k == "executed" else [] if k in list_fields else "") for k in cls.__dataclass_fields__.keys()})
         for f in list_fields:
             if not isinstance(getattr(turn, f), list):
@@ -189,6 +190,7 @@ class ConversationStore:
         analysis_type: str = "",
         columns: list | None = None, executed: bool = False,
         execution_error: str = "",
+        rows: list | None = None,
     ) -> ConversationTurn | None:
         """添加一轮对话。自动更新对话标题（第一轮）+ 时间戳。"""
         self._ensure_loaded()
@@ -224,6 +226,7 @@ class ConversationStore:
                 insight=insight,
                 followup_questions=followup_questions or [],
                 analysis_type=analysis_type,
+                rows=rows or [],
             )
             self._turns.append(turn)
 
