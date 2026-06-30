@@ -33,14 +33,24 @@ class HistoryEntry:
     dialect: str = "SQL"
     row_count: int = 0
     from_cache: bool = False
+    insight: str = ""
+    followup_questions: list[str] = field(default_factory=list)
+    analysis_type: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "HistoryEntry":
-        return cls(**{k: d.get(k, v.default if v.default is not field(default_factory=...) else None)
+        entry = cls(**{k: d.get(k, v.default if v.default is not field(default_factory=...) else None)
                        for k, v in cls.__dataclass_fields__.items()})
+        if not isinstance(entry.followup_questions, list):
+            entry.followup_questions = []
+        if not isinstance(entry.insight, str):
+            entry.insight = ""
+        if not isinstance(entry.analysis_type, str):
+            entry.analysis_type = ""
+        return entry
 
 
 class QueryHistoryStore:
@@ -88,7 +98,9 @@ class QueryHistoryStore:
     # ---- CRUD ----
 
     def add(self, question: str, sql: str, dialect: str = "SQL",
-            row_count: int = 0, from_cache: bool = False) -> HistoryEntry:
+            row_count: int = 0, from_cache: bool = False,
+            insight: str = "", followup_questions: list[str] | None = None,
+            analysis_type: str = "") -> HistoryEntry:
         """添加一条查询历史。"""
         self._ensure_loaded()
         entry = HistoryEntry(
@@ -99,6 +111,9 @@ class QueryHistoryStore:
             dialect=dialect,
             row_count=row_count,
             from_cache=from_cache,
+            insight=insight,
+            followup_questions=followup_questions or [],
+            analysis_type=analysis_type,
         )
         with self._lock:
             self._entries.insert(0, entry)  # 最新在前

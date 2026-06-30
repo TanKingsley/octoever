@@ -68,6 +68,7 @@ class SQLResult(BaseModel):
     followup_questions: list[str] = []
     analysis_type: str = ""
     total_elapsed_ms: int = 0
+    history_id: str = ""
 
 
 class SchemaInfo(BaseModel):
@@ -99,6 +100,9 @@ class HistoryEntryOut(BaseModel):
     dialect: str = "SQL"
     row_count: int = 0
     from_cache: bool = False
+    insight: str = ""
+    followup_questions: list[str] = []
+    analysis_type: str = ""
 
 
 class HistoryListOut(BaseModel):
@@ -175,6 +179,15 @@ class ConversationTurnOut(BaseModel):
     question: str
     sql: str
     created_at: str = ""
+    row_count: int = 0
+    columns: list[str] = []
+    columns_summary: str = ""
+    executed: bool = False
+    execution_error: str = ""
+    key_insight: str = ""
+    insight: str = ""
+    followup_questions: list[str] = []
+    analysis_type: str = ""
 
 
 class ConversationDetailOut(BaseModel):

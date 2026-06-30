@@ -91,7 +91,7 @@ app.component('status-bar', {
   },
   template: `<div id="status-bar">
     <span class="brand">${Icons.brain} NL2SQL</span>
-    <span class="sb-version">v0.11.1</span>
+    <span class="sb-version">v0.11.2</span>
     <span class="sb-indicator" @click="clickDot('db')" @mouseenter="tooltip='db'" @mouseleave="tooltip=null">
       <span class="dot" :class="statusCls('db')"></span><span class="sb-label">DB</span>
       <span class="sb-tip" v-if="tooltip==='db'" v-text="h('db')"></span>
@@ -182,9 +182,18 @@ app.component('msg-question', {
     async saveFav() {
       const wasFav = this.favorited;
       this.favorited = !wasFav;
-      const sql = (this.index!=null && Q.messages[this.index+1] && Q.messages[this.index+1].data)
-        ? Q.messages[this.index+1].data.sql : '';
-      const h = { question: this.text||'', sql: sql||'', favorite: wasFav, id: '' };
+      // 从相邻结果消息中取 history_id（后端查询接口返回）和 sql
+      const resultMsg = (this.index != null) ? Q.messages[this.index + 1] : null;
+      const data = (resultMsg && resultMsg.type === 'result') ? resultMsg.data : null;
+      const h = {
+        question: this.text || '',
+        sql: data?.sql || '',
+        favorite: wasFav,
+        id: data?.history_id || '',
+        insight: data?.insight || '',
+        followup_questions: data?.followup_questions || [],
+        analysis_type: data?.analysis_type || '',
+      };
       await Q.toggleFav(h);
       this.favorited = h.favorite;
     },
@@ -512,6 +521,9 @@ app.component('result-card', {
     <div v-if="!editing&&data.sql"><sql-block :sql="data.sql"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">${Icons.copy} 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">📋 cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button class="btn btn-sm btn-ghost" @click="Q.pinToBoard(data); $event.target.textContent='📌 ✓'" title="固定到看板">📌</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">📄</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接">🔗</button></div></div>
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
+    <!-- 对话回放 / 无数据行但有洞察 -->
+    <insight-card v-if="data.insight && !(data.executed&&data.rows&&data.rows.length)" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
+    <!-- 正常查询：有数据时带 tab 切换 -->
     <div v-if="data.executed&&data.columns&&data.columns.length&&data.rows&&data.rows.length">
       <div class="result-tabs"><button v-if="data.insight" class="result-tab" :class="{active:tab==='insight'}" @click="tab='insight'">${Icons.bulb} 洞察</button><button class="result-tab" :class="{active:tab==='table'}" @click="tab='table'">📊 表格</button><button class="result-tab" :class="{active:tab==='chart'}" @click="tab='chart'">📈 图表</button></div>
       <insight-card v-if="tab==='insight' && data.insight" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
@@ -552,10 +564,29 @@ app.component('chart-view', {
 
 /* HistoryPanel */
 app.component('history-panel', {
+  data() { return { expandedId: null, expandedFavId: null }; },
+  methods: {
+    toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
+    toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
+    fillInput(text) { Q._fillInput(text); this.expandedId = null; },
+    fillFav(text) { Q._fillInput(text); this.expandedFavId = null; },
+    executeFav(text, fav) { Q._fillInput(text); this.expandedFavId = null; Q._executeSavedFav(fav); },
+  },
   template: `<aside id="rightbar" :class="{closed:!App.rightbarOpen}">
     <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button></div>
     <div class="panel-content">
-      <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div><div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" @click="Q._fillInput(h.question)"><button class="star" :class="{on:h.favorite}" @click.stop="Q.toggleFav(h)">{{ h.favorite?'★':'☆' }}</button><div class="q">{{ h.question }}</div><div class="sql">{{ h.sql }}</div><div class="meta">{{ h.created_at?.slice(0,16) }} {{ h.row_count?h.row_count+'行':'' }} {{ h.from_cache?'⚡':'' }}</div></div></div>
+      <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
+        <div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" :class="{expanded: expandedId===h.id}" @click="toggleExpand(h.id)">
+          <button class="star" :class="{on:h.favorite}" @click.stop="Q.toggleFav(h)">{{ h.favorite?'★':'☆' }}</button>
+          <div class="q" @dblclick.stop="fillInput(h.question)" :title="'双击直接填入'">{{ h.question }}</div>
+          <div class="sql" :class="{expanded: expandedId===h.id}" @contextmenu.stop>{{ h.sql }}</div>
+          <div v-if="expandedId===h.id && h.insight" class="hist-insight" @contextmenu.stop><span class="hist-insight-tag">{{ h.analysis_type||'洞察' }}</span>{{ h.insight }}</div>
+          <div class="hist-expand" v-if="expandedId===h.id">
+            <button class="hist-fill-btn" @click.stop="fillInput(h.question)" title="填入输入框"><span class="hist-fill-icon"></span> 填入</button>
+          </div>
+          <div class="meta">{{ h.created_at?.slice(0,16) }} {{ h.row_count?h.row_count+'行':'' }} {{ h.from_cache?'⚡':'' }}</div>
+        </div>
+      </div>
       <div v-if="App.rightTab==='favorites'" style="display:flex;flex-direction:column;height:100%">
         <!-- 搜索 + 分组管理 -->
         <div style="padding:6px 8px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--border);margin-bottom:2px">
@@ -592,18 +623,24 @@ app.component('history-panel', {
             <div style="font-size:11px;color:var(--text-muted)">{{ Q.favorites.length ? '无匹配结果' : '还没有收藏' }}</div>
             <div v-if="!Q.favorites.length" style="font-size:10px;color:var(--text-dim);margin-top:2px">悬停问题气泡，点击 ☆ 即可收藏</div>
           </div>
-          <div v-for="f in Q.filteredFavorites" :key="f.id" class="fav-card" style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:6px;cursor:pointer;transition:all .15s" @click="Q._fillInput(f.question);Q._executeSavedFav(f)" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)'">
+          <div v-for="f in Q.filteredFavorites" :key="f.id" class="fav-card" :class="{expanded: expandedFavId===f.id}" @click="toggleFavExpand(f.id)" @dblclick="executeFav(f.question, f)">
             <!-- 标题行 -->
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
-              <div v-if="Q._editingFav!==f.id" @click.stop="Q._editingFav=f.id;Q._editFavName=f.name" style="flex:1;font-weight:600;font-size:12px;color:var(--text);cursor:text;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0" title="点击改名">{{ f.name }}</div>
+              <div v-if="Q._editingFav!==f.id" @click.stop="Q._editingFav=f.id;Q._editFavName=f.name" style="flex:1;font-weight:600;font-size:12px;color:var(--text);cursor:text;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0" :title="'双击执行查询'">{{ f.name }}</div>
               <input v-else v-model="Q._editFavName" @keydown.enter="Q.updateFavorite(f.id,{name:Q._editFavName});Q._editingFav=null" @keydown.escape="Q._editingFav=null" @blur="Q.updateFavorite(f.id,{name:Q._editFavName});Q._editingFav=null" @click.stop style="flex:1;font-size:11px;padding:2px 4px;border:1px solid var(--primary);border-radius:4px;outline:none;background:var(--bg);color:var(--text)" autofocus>
               <span style="font-size:9px;padding:1px 6px;border-radius:8px;background:var(--primary-light);color:var(--primary);white-space:nowrap;flex-shrink:0">{{ f.group }}</span>
-              <button @click.stop="Q.deleteFavorite(f.id)" class="fav-card-del" style="background:none;border:none;cursor:pointer;font-size:12px;color:var(--text-dim);padding:1px 3px;flex-shrink:0;opacity:0;transition:opacity .15s" title="删除">${Icons.trash}</button>
+              <button @click.stop="Q.deleteFavorite(f.id)" class="fav-card-del" title="删除">${Icons.trash}</button>
             </div>
             <!-- 问题 -->
-            <div style="font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:3px">💬 {{ f.question }}</div>
+            <div class="fav-q" style="font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:3px">💬 {{ f.question }}</div>
             <!-- SQL 预览 -->
-            <div style="font-size:9px;color:var(--text-dim);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--bg);padding:3px 6px;border-radius:4px">{{ f.sql }}</div>
+            <div class="fav-sql" :class="{expanded: expandedFavId===f.id}" @contextmenu.stop style="font-size:9px;color:var(--text-dim);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--bg);padding:3px 6px;border-radius:4px">{{ f.sql }}</div>
+            <div v-if="expandedFavId===f.id && f.insight" class="hist-insight" @contextmenu.stop><span class="hist-insight-tag">{{ f.analysis_type||'洞察' }}</span>{{ f.insight }}</div>
+            <!-- 展开操作 -->
+            <div v-if="expandedFavId===f.id" class="hist-expand" style="justify-content:flex-end;gap:6px">
+              <button class="hist-fill-btn" @click.stop="fillFav(f.question)" title="仅填入输入框"><span class="hist-fill-icon"></span> 填入</button>
+              <button class="hist-exec-btn" @click.stop="executeFav(f.question, f)" title="填入并执行">▶</button>
+            </div>
             <!-- 底部操作 -->
             <div style="display:flex;align-items:center;gap:6px;margin-top:6px;padding-top:4px;border-top:1px solid var(--border)">
               <select @click.stop @change="Q.updateFavorite(f.id,{group:$event.target.value})" :value="f.group" style="font-size:10px;border:1px solid var(--border);border-radius:4px;padding:2px 4px;background:var(--bg);color:var(--text-muted);flex-shrink:0;cursor:pointer;outline:none">

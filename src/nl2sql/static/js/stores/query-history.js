@@ -21,7 +21,7 @@
       if (!wasFav) {
         await fetch('/api/v1/favorites', {
           method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ name: (h.question||'').slice(0,40), question: h.question, sql: h.sql, group: this.favoriteGroupFilter || '默认' })
+          body: JSON.stringify({ name: (h.question||'').slice(0,40), question: h.question, sql: h.sql, group: this.favoriteGroupFilter || '默认', insight: h.insight||'', followup_questions: h.followup_questions||[], analysis_type: h.analysis_type||'' })
         });
         await fetch('/api/v1/history/' + h.id + '/favorite', { method:'POST' });
       } else {

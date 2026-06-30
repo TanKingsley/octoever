@@ -8,7 +8,7 @@ import json
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..config import settings
@@ -23,14 +23,24 @@ class Favorite:
     sql: str             # 生成的 SQL
     group: str = "默认"   # 分组名
     created_at: str = ""
+    insight: str = ""
+    followup_questions: list[str] = field(default_factory=list)
+    analysis_type: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Favorite":
-        return cls(**{k: d.get(k, "" if k != "group" else "默认")
+        fav = cls(**{k: d.get(k, "" if k not in ("group", "followup_questions") else ("默认" if k == "group" else []))
                       for k in cls.__dataclass_fields__.keys()})
+        if not isinstance(fav.followup_questions, list):
+            fav.followup_questions = []
+        if not isinstance(fav.insight, str):
+            fav.insight = ""
+        if not isinstance(fav.analysis_type, str):
+            fav.analysis_type = ""
+        return fav
 
 
 class FavoritesStore:
@@ -127,13 +137,21 @@ class FavoritesStore:
             return False
 
     def add(self, name: str, question: str, sql: str,
-            group: str = "默认") -> Favorite:
+            group: str = "默认",
+            insight: str = "",
+            followup_questions: list[str] | None = None,
+            analysis_type: str = "") -> Favorite:
         self._ensure_loaded()
         group = (group or "默认").strip()
         with self._lock:
-            # 防重复：同 question+sql 已存在则直接返回
+            # 防重复：同 question+sql 已存在则更新 insight 后返回
             for existing in self._items:
                 if existing.question == question and existing.sql == sql:
+                    if insight and not existing.insight:
+                        existing.insight = insight
+                        existing.followup_questions = followup_questions or []
+                        existing.analysis_type = analysis_type or ""
+                        self._save()
                     return existing
             if group not in self._groups:
                 self._groups.append(group)
@@ -144,6 +162,9 @@ class FavoritesStore:
                 sql=sql,
                 group=group,
                 created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                insight=insight,
+                followup_questions=followup_questions or [],
+                analysis_type=analysis_type,
             )
             self._items.append(fav)
             self._save()

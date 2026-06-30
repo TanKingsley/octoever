@@ -38,6 +38,7 @@ language questions into valid, efficient SQL queries.
 6. Prefer standard SQL that works across databases unless a dialect is specified.
 7. If the question is ambiguous, make reasonable assumptions and note them.
 8. If the question cannot be answered with the given schema, explain why.
+9. When using GROUP BY, EVERY non-aggregated column in SELECT must appear in GROUP BY. Use aggregate functions (COUNT/SUM/MAX/MIN/AVG) for all other columns.
 {conversation_history}
 
 ## Output Format
@@ -71,6 +72,7 @@ BUILTIN_PRESETS = {
             "4. Always add WHERE 1=1 before appending dynamic conditions.\n"
             "5. Use COALESCE for nullable columns in comparisons.\n"
             "6. Add LIMIT 1000 if no LIMIT is specified.\n"
+            "7. In GROUP BY queries, every non-aggregated SELECT column must appear in GROUP BY (MySQL ONLY_FULL_GROUP_BY requirement).\n"
             "{conversation_history}\n\n"
             "## Output Format\n"
             "```sql\nSELECT ...\n```"
@@ -114,6 +116,7 @@ BUILTIN_PRESETS = {
             "4. 对可能返回大量数据的查询添加 LIMIT。\n"
             "5. 使用 {dialect} 方言特有的语法优化。\n"
             "6. 如果问题模糊，做出合理假设并在注释中说明。\n"
+            "7. GROUP BY 查询时，SELECT 中所有非聚合列必须出现在 GROUP BY 中，其他列使用聚合函数包裹（COUNT/SUM/MAX/MIN/AVG）。\n"
             "{conversation_history}\n\n"
             "## 输出格式\n"
             "只输出 SQL，放在一个 markdown 代码块中。\n"
@@ -204,6 +207,14 @@ class PromptTemplateStore:
                     created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                     updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                 ))
+            else:
+                # 刷新内置模板内容到最新版本（如新增 GROUP BY 规则）
+                for t in self._templates:
+                    if t.id == tid and t.system_prompt != tdata["system_prompt"]:
+                        t.system_prompt = tdata["system_prompt"]
+                        t.user_prompt = tdata["user_prompt"]
+                        t.description = tdata["description"]
+                        break
 
         # 确保至少有一个默认模板
         has_default = any(t.is_default for t in self._templates)

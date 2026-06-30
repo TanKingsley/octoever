@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     stats_max_trend_days: int = 90      # 监控趋势最大天数
     stats_top_tables_limit: int = 50    # 热门表 Top N
     history_max_entries: int = 500      # 查询历史最大条数
-    conversation_max_turns: int = 50    # 每对话最大轮数
+    conversation_max_turns: int = 100   # 每对话最大轮数
     conversation_context_turns: int = 5 # LLM 上下文最近轮数
     audit_max_entries: int = 500        # 审计日志最大条数
 
