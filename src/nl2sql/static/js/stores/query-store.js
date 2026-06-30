@@ -547,6 +547,12 @@ var QueryStore = reactive({
         if (data.sql) {
           this._setResult(data); this.currentPage = 1;
           (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
+          await this.loadHistory();
+          if (this._pendingFav && data.history_id) {
+            const match = this.history.find(e => e.id === data.history_id);
+            if (match) { match.favorite = false; await this.toggleFav(match); }
+            this._pendingFav = null;
+          }
         } else {
           this.addMessage({ type:'error', text: data.detail || '查询失败' });
         }
@@ -617,7 +623,13 @@ var QueryStore = reactive({
         }
         if (!replaceMode) this.addMessage({ type:'result', data: finalData });
         if (this.currentConvId) this.loadConversations();
-        this.loadHistory();
+        await this.loadHistory();
+        // 补标记：pipeline 中途点击收藏，现在历史已入库
+        if (this._pendingFav && finalData.history_id) {
+          const match = this.history.find(e => e.id === finalData.history_id);
+          if (match) { match.favorite = false; await this.toggleFav(match); }
+          this._pendingFav = null;
+        }
       } else {
         this.addMessage({ type:'error', text: '查询未返回有效 SQL' });
       }
