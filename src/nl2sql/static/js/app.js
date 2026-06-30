@@ -91,7 +91,7 @@ app.component('status-bar', {
   },
   template: `<div id="status-bar">
     <span class="brand">${Icons.brain} NL2SQL</span>
-    <span class="sb-version">v0.11.2</span>
+    <span class="sb-version">v0.11.3</span>
     <span class="sb-indicator" @click="clickDot('db')" @mouseenter="tooltip='db'" @mouseleave="tooltip=null">
       <span class="dot" :class="statusCls('db')"></span><span class="sb-label">DB</span>
       <span class="sb-tip" v-if="tooltip==='db'" v-text="h('db')"></span>

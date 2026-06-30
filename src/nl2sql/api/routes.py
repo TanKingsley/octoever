@@ -64,6 +64,36 @@ def _get_tenant(request: Request) -> str:
     return request.scope.get("tenant_id", "default")
 
 
+def _fix_llm_json(text: str) -> str:
+    """修复 LLM JSON 中 body 内未转义 ASCII 双引号：内部 \" 替换为中文引号。"""
+    import re as _re3
+    result = []
+    i = 0
+    body_prefix = '"body": "'
+    while i < len(text):
+        m = _re3.search(r'"body"\s*:\s*"', text[i:])
+        if not m:
+            result.append(text[i:])
+            break
+        result.append(text[i:i + m.end()])
+        i += m.end()
+        # 扫描 body 值：遇到 " 时，看后面是否紧跟 JSON 结构符
+        while i < len(text):
+            ch = text[i]
+            if ch == '\\' and i + 1 < len(text):
+                result.append(text[i:i+2]); i += 2; continue
+            if ch == '"':
+                after = text[i+1:].lstrip()
+                if after[:1] in ('', ',', '}', ']', '\n') or after.startswith('"title"'):
+                    break  # 真正的 JSON 结束引号
+                result.append('“')  # 内部 " → "
+                i += 1; continue
+            result.append(ch); i += 1
+        if i < len(text):
+            result.append(text[i]); i += 1  # 结束引号
+    return ''.join(result)
+
+
 def _insight_to_text(insight: str) -> str:
     """将洞察内容（JSON cards 或 markdown）转为纯文本 markdown。"""
     if not insight:
@@ -77,18 +107,31 @@ def _insight_to_text(insight: str) -> str:
 
     # JSON cards → markdown
     if text.startswith('{'):
+        # 先尝试标准 JSON 解析
+        parts = None
         try:
             data = json.loads(text)
             cards = data.get('cards') if isinstance(data, dict) else None
             if isinstance(cards, list) and cards:
                 parts = []
                 for c in cards:
-                    title = (c.get('title') or '').strip()
-                    body = (c.get('body') or '').strip()
-                    parts.append(f"## {title}\n\n{body}")
-                return "\n\n".join(parts)
+                    parts.append(f"## {(c.get('title') or '').strip()}\n\n{(c.get('body') or '').strip()}")
         except (json.JSONDecodeError, TypeError):
             pass
+        # JSON 解析失败 → 修复 LLM 常见错误（body 内未转义引号）后重试
+        if parts is None:
+            try:
+                fixed = _fix_llm_json(text)
+                data = json.loads(fixed)
+                cards = data.get('cards') if isinstance(data, dict) else None
+                if isinstance(cards, list) and cards:
+                    parts = []
+                    for c in cards:
+                        parts.append(f"## {(c.get('title') or '').strip()}\n\n{(c.get('body') or '').strip()}")
+            except (json.JSONDecodeError, TypeError):
+                pass
+        if parts:
+            return "\n\n".join(parts)
 
     # 已是 markdown / 纯文本
     return insight.strip()
@@ -886,31 +929,30 @@ async def _run_query_pipeline(
         except Exception as e:
             logger.warning(f"[{request_id}] Step 8/8 — 历史记录失败: {e}")
     conv_id_out = req.conversation_id
-    if gen_result.sql and req.conversation_id:
-        try:
-            conv_store = _get_conversation_store()
-            conv = conv_store.get(req.conversation_id)
-            if conv is None:
-                conv = conv_store.create(title=req.question[:40])
-                conv_id_out = conv.id
-                logger.info(f"[{request_id}] Step 8/8 — 新对话已创建: {conv.id}")
-            columns_summary = ", ".join(str(c) for c in columns[:5]) if columns else ""
-            key_insight = insight[:200] if insight else ""
-            conv_store.add_turn(
-                conv_id_out, req.question, gen_result.sql,
-                row_count=row_count if executed else 0,
-                columns=columns,
-                columns_summary=columns_summary,
-                executed=executed,
-                execution_error=exec_err or "",
-                key_insight=key_insight,
-                insight=_insight_to_text(insight),
-                followup_questions=followup_questions,
-                analysis_type=analysis_type,
-            )
-            logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
-        except Exception as e:
-            logger.warning(f"[{request_id}] Step 8/8 — 对话记录失败（非致命）: {e}")
+    try:
+        conv_store = _get_conversation_store()
+        if not conv_id_out:
+            # 首次查询 → 自动创建对话，以问题为标题
+            conv = conv_store.create(title=req.question[:40])
+            conv_id_out = conv.id
+            logger.info(f"[{request_id}] Step 8/8 — 新对话已创建: {conv.id}")
+        columns_summary = ", ".join(str(c) for c in columns[:5]) if columns else ""
+        key_insight = insight[:200] if insight else ""
+        conv_store.add_turn(
+            conv_id_out, req.question, gen_result.sql,
+            row_count=row_count if executed else 0,
+            columns=columns,
+            columns_summary=columns_summary,
+            executed=executed,
+            execution_error=exec_err or "",
+            key_insight=key_insight,
+            insight=_insight_to_text(insight),
+            followup_questions=followup_questions,
+            analysis_type=analysis_type,
+        )
+        logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 8/8 — 对话记录失败（非致命）: {e}")
     logger.info(f"[{request_id}] Step 8/8 — 记录完成 ({time.perf_counter()-t8:.2f}s)")
 
     total_ms = round((time.perf_counter() - t0) * 1000)
