@@ -85,7 +85,7 @@ def _insight_to_text(insight: str) -> str:
                 for c in cards:
                     title = (c.get('title') or '').strip()
                     body = (c.get('body') or '').strip()
-                    parts.append(f"**{title}**\n{body}")
+                    parts.append(f"## {title}\n\n{body}")
                 return "\n\n".join(parts)
         except (json.JSONDecodeError, TypeError):
             pass

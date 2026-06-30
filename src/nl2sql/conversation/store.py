@@ -202,9 +202,9 @@ class ConversationStore:
             if conv is None:
                 return None
 
-            # 如果是第一轮，用问题作为标题
+            # 第一轮且未手动命名时，用问题作为标题
             existing_turns = [t for t in self._turns if t.conversation_id == conv_id]
-            if not existing_turns:
+            if not existing_turns and not conv.title.strip():
                 conv.title = question[:40] + ("..." if len(question) > 40 else "")
 
             conv.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")

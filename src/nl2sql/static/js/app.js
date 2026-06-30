@@ -174,17 +174,22 @@ app.component('welcome-view', {
 /* Messages */
 app.component('msg-question', {
   props: ['text', 'index', 'sql'],
-  data() { return { editing: false, editText: '', hover: false, favorited: false }; },
+  data() { return { editing: false, editText: '', hover: false }; },
+  computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); } },
   methods: {
     startEdit() { this.editText = this.text; this.editing = true; this.$nextTick(() => { const el = this.$el.querySelector('.edit-input'); if (el) { el.focus(); el.select(); } }); },
     confirmEdit() { if (!this.editText.trim()) return; this.editing = false; Q._replaceMode = true; Q._replaceIdx = (this.index != null) ? this.index + 1 : Q.messages.findIndex(m => m.type==='result'); Q._fillInput(this.editText.trim()); Q.doQuery(); },
     cancelEdit() { this.editing = false; },
     async saveFav() {
       const wasFav = this.favorited;
-      this.favorited = !wasFav;
-      // 从相邻结果消息中取 history_id（后端查询接口返回）和 sql
       const resultMsg = (this.index != null) ? Q.messages[this.index + 1] : null;
       const data = (resultMsg && resultMsg.type === 'result') ? resultMsg.data : null;
+      if (!data && !wasFav) {
+        Q._pendingFav = this.text;
+        Q.toast('收藏已保存，查询完成后同步 ⭐', 'success');
+        return;
+      }
+      if (!data && wasFav) return;
       const h = {
         question: this.text || '',
         sql: data?.sql || '',
@@ -195,7 +200,6 @@ app.component('msg-question', {
         analysis_type: data?.analysis_type || '',
       };
       await Q.toggleFav(h);
-      this.favorited = h.favorite;
     },
   },
   template: `
