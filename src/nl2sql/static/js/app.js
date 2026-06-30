@@ -15,7 +15,27 @@ const app = createApp({
       if (mod && e.key === 'k') { e.preventDefault(); App.toggleTheme(); }
       if (mod && e.key === 'b') { e.preventDefault(); App.toggleSidebar(); }
       if (mod && e.key === 'h') { e.preventDefault(); App.toggleRightbar(); }
-      if (e.key === 'Escape') { ERModal.open = false; }
+      if (e.key === 'Escape') {
+        // 优先关弹窗（后进先出不够精确，按列表顺序即可——通常只开一个）
+        if (App.settingsOpen) { App.settingsOpen = false; return; }
+        if (App.semanticOpen) { App.semanticOpen = false; return; }
+        if (App.tplModalOpen) { App.tplModalOpen = false; return; }
+        if (App.insightTplOpen) { App.insightTplOpen = false; return; }
+        if (App.paramModalOpen) { App.paramModalOpen = false; return; }
+        if (App.maskConfigOpen) { App.maskConfigOpen = false; return; }
+        if (App.emailScheduleOpen) { App.emailScheduleOpen = false; return; }
+        if (App.shareListOpen) { App.shareListOpen = false; return; }
+        if (App.userManageOpen) { App.userManageOpen = false; return; }
+        if (App.auditLogOpen) { App.auditLogOpen = false; return; }
+        if (App.layoutConfigOpen) { App.layoutConfigOpen = false; return; }
+        if (App.profileOpen) { App.profileOpen = false; return; }
+        if (App.shortcutsOpen) { App.shortcutsOpen = false; return; }
+        if (ERModal.open) { ERModal.open = false; return; }
+        // 关侧边面板
+        if (App.rightbarOpen) { App.rightbarOpen = false; return; }
+        if (App.sidebarOpen) { App.sidebarOpen = false; return; }
+        // 交给输入框层接着处理 @菜单 和 上下文表
+      }
     });
   },
 });
@@ -34,25 +54,71 @@ app.component('left-nav-bar', {
 
 /* StatusBar */
 app.component('status-bar', {
+  data() { return { tooltip: null, tooltipTimer: null }; },
+  methods: {
+    h(ok, details) {
+      const h = App.health;
+      if (h.status === 'loading') return '正在检查...';
+      if (ok === 'db') return h.database_connected
+        ? `${h.database_dialect || '已连接'} · ${h.table_count ?? 0} 张表`
+        : '数据库断开，请检查配置';
+      if (ok === 'llm') return h.llm_configured
+        ? `${h.model || h.engine || '已配置'}`
+        : 'LLM 未配置，请设置 API Key';
+      if (ok === 'cache') return h.chroma_ok
+        ? '语义缓存正常'
+        : 'ChromaDB 不可用，缓存功能已降级';
+      if (ok === 'embed') return h.embedding_ok
+        ? (h.embedding_model || '已就绪')
+        : '嵌入模型未配置或不可用';
+      return '';
+    },
+    statusCls(ok) {
+      const h = App.health;
+      if (h.status === 'loading') return 'loading';
+      if (ok === 'db') return h.database_connected ? 'ok' : 'down';
+      if (ok === 'llm') return h.llm_configured ? 'ok' : 'degraded';
+      if (ok === 'cache') return h.chroma_ok ? 'ok' : 'down';
+      if (ok === 'embed') return h.embedding_ok ? 'ok' : 'down';
+      return 'down';
+    },
+    clickDot(ok) {
+      if (ok === 'db') { Q.loadSchema(); App.checkHealth(); Q.toast('已刷新 Schema','success'); }
+      else if (ok === 'llm') { App.settingsOpen = true; }
+      else if (ok === 'cache') { Q.reindexSchema(); Q.toast('已提交重建索引','success'); }
+      else if (ok === 'embed') { App.settingsOpen = true; }
+    },
+  },
   template: `<div id="status-bar">
     <span class="brand">${Icons.brain} NL2SQL</span>
-    <span style="font-size:9px;color:var(--text-dim)">v0.11.1</span>
-    <span><span class="dot" :class="App.health.database_connected?'ok':'down'"></span>DB</span>
-    <span><span class="dot" :class="App.health.llm_configured?'ok':'degraded'"></span>LLM</span>
-    <span><span class="dot" :class="App.health.chroma_ok?'ok':'down'"></span>Cache</span>
-    <span><span class="dot" :class="App.health.embedding_ok?'ok':'down'"></span>Embed</span>
-    <a href="/dashboard" title="运维大盘" style="font-size:11px;color:var(--text-muted);text-decoration:none">📊</a>
-    <a href="/board" title="业务看板" style="font-size:11px;color:var(--text-muted);text-decoration:none;margin-left:-6px">📈</a>
-    <button @click="App.toggleTheme()" style="background:none;border:none;cursor:pointer;font-size:14px">{{ App.theme==='light'?'🌙':'☀️' }}</button>
-    <button @click="App.logout()" style="background:none;border:none;cursor:pointer;font-size:11px;color:var(--text-muted)">🚪</button>
-    <!-- panel toggles moved to left-nav-bar -->
-    <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层" style="background:none;border:none;cursor:pointer;font-size:13px;color:var(--text-muted)">🏷️</button>
+    <span class="sb-version">v0.11.1</span>
+    <span class="sb-indicator" @click="clickDot('db')" @mouseenter="tooltip='db'" @mouseleave="tooltip=null">
+      <span class="dot" :class="statusCls('db')"></span><span class="sb-label">DB</span>
+      <span class="sb-tip" v-if="tooltip==='db'" v-text="h('db')"></span>
+    </span>
+    <span class="sb-indicator" @click="clickDot('llm')" @mouseenter="tooltip='llm'" @mouseleave="tooltip=null">
+      <span class="dot" :class="statusCls('llm')"></span><span class="sb-label">LLM</span>
+      <span class="sb-tip" v-if="tooltip==='llm'" v-text="h('llm')"></span>
+    </span>
+    <span class="sb-indicator" @click="clickDot('cache')" @mouseenter="tooltip='cache'" @mouseleave="tooltip=null">
+      <span class="dot" :class="statusCls('cache')"></span><span class="sb-label">Cache</span>
+      <span class="sb-tip" v-if="tooltip==='cache'" v-text="h('cache')"></span>
+    </span>
+    <span class="sb-indicator" @click="clickDot('embed')" @mouseenter="tooltip='embed'" @mouseleave="tooltip=null">
+      <span class="dot" :class="statusCls('embed')"></span><span class="sb-label">Embed</span>
+      <span class="sb-tip" v-if="tooltip==='embed'" v-text="h('embed')"></span>
+    </span>
+    <a href="/dashboard" class="sb-link" title="运维大盘">📊</a>
+    <a href="/board" class="sb-link" title="业务看板">📈</a>
+    <button class="sb-btn" @click="App.toggleTheme()" :title="App.theme==='light'?'暗色模式':'亮色模式'">{{ App.theme==='light'?'🌙':'☀️' }}</button>
+    <button class="sb-btn sb-btn-logout" @click="App.logout()" title="退出登录">🚪</button>
+    <button v-if="App.can('semantic')" class="sb-btn sb-btn-semantic" @click="App.semanticOpen=true" title="语义层">🏷️</button>
   </div>`,
 });
 
 /* SchemaPanel */
 app.component('schema-panel', {
-  data() { return { search:'', expanded:{}, renamingId:null, renameTitle:'' }; },
+  data() { return { search:'', convSearch:'', expanded:{}, renamingId:null, renameTitle:'' }; },
   methods: {
     toggle(id) { this.expanded[id] = !this.expanded[id]; if(this.expanded[id]){const t=this.filtered[id];if(t)Q.loadProfiles(t.name);} },
     showER() { ERModal.schema=Q.schema; ERModal.open=true; setTimeout(()=>ERModal.render(),300); },
@@ -64,11 +130,13 @@ app.component('schema-panel', {
   },
   computed: {
     filtered() { if (!this.search) return Q.schema; const q = this.search.toLowerCase(); return Q.schema.filter(t => t.name.toLowerCase().includes(q) || (t.columns||[]).some(c => c.name.toLowerCase().includes(q))); },
+    filteredConvs() { const q = (this.convSearch || '').toLowerCase(); if (!q) return Q.conversations; return Q.conversations.filter(c => (c.title||'新对话').toLowerCase().includes(q)); },
   },
   template: `<aside id="sidebar" :class="{closed:!App.sidebarOpen}">
     <div class="side-section conv"><div class="side-header">💬 对话 <span><button class="btn-icon" @click="Q.exportConv('md')" style="font-size:10px" title="导出 Markdown">📝</button><button class="btn-icon" @click="Q.exportConv('json')" style="font-size:10px" title="导出 JSON">📥</button><button class="btn-icon" @click="clearAllConvs()" style="font-size:11px">${Icons.trash}</button><button class="btn-icon" @click="Q.newConversation()">+</button></span></div>
-      <div class="conv-list"><div v-if="!Q.conversations.length" class="empty-state">暂无对话</div>
-        <div v-for="c in Q.conversations" :key="c.id" class="conv-item" :class="{active:c.id===Q.currentConvId}" @click="Q.switchConversation(c.id)"><span class="title" v-if="renamingId!==c.id" @dblclick.stop="startRename(c)">{{ c.title||'新对话' }}</span><input v-else v-model="renameTitle" @keydown.enter.prevent="finishRename(c.id)" @keydown.escape="renamingId=null;renameTitle=''" style="flex:1;font-size:11px;padding:2px 4px;border:1px solid var(--primary);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><span class="count">{{ c.turn_count }}轮</span><span style="font-size:9px;color:var(--text-dim);margin-left:4px">{{ (c.updated_at||c.created_at||'').slice(0,10) }}</span><button class="del" @click.stop="Q.deleteConversation(c.id)">${Icons.trash}</button></div>
+      <input class="conv-search" v-model="convSearch" placeholder="搜索对话..." @keydown.escape="convSearch=''">
+      <div class="conv-list"><div v-if="!filteredConvs.length" class="empty-state">{{ Q.conversations.length?'无匹配对话':'暂无对话' }}</div>
+        <div v-for="c in filteredConvs" :key="c.id" class="conv-item" :class="{active:c.id===Q.currentConvId}" @click="Q.switchConversation(c.id)"><span class="title" v-if="renamingId!==c.id" @dblclick.stop="startRename(c)">{{ c.title||'新对话' }}</span><input v-else v-model="renameTitle" @keydown.enter.prevent="finishRename(c.id)" @keydown.escape="renamingId=null;renameTitle=''" style="flex:1;font-size:11px;padding:2px 4px;border:1px solid var(--primary);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><span class="count">{{ c.turn_count }}轮</span><span style="font-size:9px;color:var(--text-dim);margin-left:4px">{{ (c.updated_at||c.created_at||'').slice(0,10) }}</span><button class="del" @click.stop="Q.deleteConversation(c.id)">${Icons.trash}</button></div>
       </div>
     </div>
     <div class="side-divider" @mousedown="Q.startResizeY($event)"></div>
@@ -141,10 +209,65 @@ app.component('msg-loading', { props:['stage','text'], template: `<div class="ch
 app.component('msg-error', { props:['text'], template: `<div class="error-box"><strong>❌ 请求失败</strong><br>{{ text }}</div>` });
 app.component('msg-chat', { props:['text'], template: `<div class="chat-a"><div style="font-size:13px;white-space:pre-wrap">{{ text }}</div></div>` });
 
+/* Scroll-to-bottom FAB + auto-scroll */
+app.component('scroll-bottom-fab', {
+  data() { return { show: false }; },
+  methods: {
+    check() {
+      if (!this._el) this._el = document.getElementById('chat');
+      if (!this._el) return;
+      const dist = this._el.scrollHeight - this._el.scrollTop - this._el.clientHeight;
+      this._lastDist = dist;
+      this.show = dist > 200;
+    },
+    autoScrollIfNearBottom() {
+      if (!this._el) this._el = document.getElementById('chat');
+      if (!this._el) { this.check(); return; }
+      // _lastDist 记录的是 DOM 变化前的距离；首次加载/发查询时为 undefined
+      if (this._lastDist == null || this._lastDist <= 200) {
+        this._el.scrollTo({ top: this._el.scrollHeight, behavior: 'instant' });
+        this.show = false;
+      } else {
+        this.show = true;
+      }
+    },
+    scrollToBottom() {
+      const el = this._el || document.getElementById('chat');
+      if (el) { el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); this.show = false; }
+    },
+  },
+  mounted() {
+    this._el = document.getElementById('chat');
+    if (this._el) {
+      this._el.addEventListener('scroll', this.check, { passive: true });
+      this._el.addEventListener('wheel', this.check, { passive: true });
+      this.$nextTick(() => this.check());
+    }
+    // 内容变化时：近底部自动跟滚，远离底部显示 FAB
+    this._observer = new MutationObserver(() => { this.$nextTick(() => this.autoScrollIfNearBottom()); });
+    if (this._el) this._observer.observe(this._el, { childList: true, subtree: true });
+    this._timer = setInterval(() => {
+      if (!this._el) this._el = document.getElementById('chat');
+      if (this._el && this._el.scrollHeight > 0) { this.check(); }
+    }, 800);
+  },
+  beforeUnmount() {
+    if (this._el) {
+      this._el.removeEventListener('scroll', this.check);
+      this._el.removeEventListener('wheel', this.check);
+    }
+    if (this._observer) this._observer.disconnect();
+    if (this._timer) clearInterval(this._timer);
+  },
+  template: `<button v-show="show" class="scroll-bottom-fab" @click="scrollToBottom" title="回到底部"><span class="sb-fab-circle"></span></button>`,
+});
+
 /* SQL Block with CodeMirror */
 app.component('sql-block', {
-  props: ['sql'], mounted() { this.$nextTick(() => { const el=this.$el.querySelector('.cm-wrapper'); if(el&&!this._cm){this._cm=CodeMirror(el,{value:this.sql||'',mode:'text/x-sql',theme:App.theme==='dark'?'dracula':'default',lineNumbers:true,readOnly:true,viewportMargin:10,tabSize:2});this._cm.setSize(null,'auto');} }); },
-  watch: { sql(v) { if(this._cm&&v!==this._cm.getValue())this._cm.setValue(v||''); } },
+  props: ['sql'],
+  computed: { cmTheme() { return App.theme; } },
+  mounted() { this.$nextTick(() => { const el=this.$el.querySelector('.cm-wrapper'); if(el&&!this._cm){this._cm=CodeMirror(el,{value:this.sql||'',mode:'text/x-sql',theme:App.theme==='dark'?'dracula':'default',lineNumbers:true,readOnly:true,viewportMargin:10,tabSize:2});this._cm.setSize(null,'auto');} }); },
+  watch: { sql(v) { if(this._cm&&v!==this._cm.getValue())this._cm.setValue(v||''); }, cmTheme() { if(this._cm) this._cm.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   template: `<div v-if="sql" style="margin-bottom:10px"><div class="cm-wrapper" style="border-radius:6px;overflow:hidden;font-size:13px"></div></div>`,
 });
 
@@ -355,13 +478,34 @@ app.component('insight-card', {
 
 app.component('result-card', {
   props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'' }; },
+  computed: { cmTheme() { return App.theme; } },
+  watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
     startEdit() { this.editedSql=this.data.sql; this.editing=true; this.$nextTick(()=>{ const el=this.$el.querySelector('.sql-edit-cm'); if(el&&!this._editCM){ this._editCM=CodeMirror(el,{value:this.editedSql,mode:'text/x-sql',theme:App.theme==='dark'?'dracula':'default',lineNumbers:true,viewportMargin:10,tabSize:2}); this._editCM.setSize(null,'auto'); this._editCM.focus(); } }); },
-    _destroyEditCM() { if(this._editCM){this._editCM.toTextArea();this._editCM=null;} },
-    cancelEdit() { this.editing=false; this._destroyEditCM(); },
+    _destroyEditCM() { if(this._editCM){ const cm=this._editCM; this._editCM=null; try { cm.toTextArea(); } catch(e) { /* DOM already removed */ } } },
+    cancelEdit() { this._destroyEditCM(); this.editing=false; },
     async reRun() { if(this._editCM)this.editedSql=this._editCM.getValue(); if(!this.editedSql.trim())return; try{const r=await fetch('/api/v1/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql:this.editedSql.trim()})});const d=await r.json();Q.currentResult=d; const idx=Q.messages.findIndex(m=>m.type==='result'&&m.data===this.data); if(idx>=0)Q.messages[idx].data=d; this._destroyEditCM(); this.editing=false; Q.toast('SQL 已重新执行','success');}catch(e){this._destroyEditCM(); this.editing=false; Q.toast('执行失败: '+e.message,'error');} },
     copyCurl(sql) { const s=sql.replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\n/g,' '); navigator.clipboard.writeText('curl -X POST '+location.origin+'/api/v1/execute -H "Content-Type: application/json" -d \'{"sql":"'+s+'"}\''); Q.toast('cURL 已复制','success'); },
-    async formatAndUpdate(d) { const f=await Q.formatSql(d.sql); if(f!==d.sql){d.sql=f;if(Q.currentResult===d)Q.currentResult.sql=f;if(this._editCM)this._editCM.setValue(d.sql); Q.toast('SQL 已格式化','success');} },
+    async formatAndUpdate(d) {
+      const f = await Q.formatSql(d.sql);
+      if (f !== d.sql) {
+        // 记录原始 SQL 以便复原
+        if (!d._origSql) d._origSql = d.sql;
+        d.sql = f;
+        if (Q.currentResult === d) Q.currentResult.sql = f;
+        if (this._editCM) this._editCM.setValue(d.sql);
+        Q.toast('SQL 已格式化 — 再次点击复原', 'success');
+      } else if (d._origSql) {
+        // 二次点击：复原原始 SQL
+        d.sql = d._origSql;
+        d._origSql = null;
+        if (Q.currentResult === d) Q.currentResult.sql = d.sql;
+        if (this._editCM) this._editCM.setValue(d.sql);
+        Q.toast('已复原原始 SQL', 'success');
+      } else {
+        Q.toast('SQL 已是最简格式', 'success');
+      }
+    },
   },
   template: `<div class="chat-a">
     <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span></div>
