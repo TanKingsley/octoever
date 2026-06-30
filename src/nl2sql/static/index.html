@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NL2SQL 工作台</title>
-<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=295">
-<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=295">
-<link rel="stylesheet" href="/css/app.css?v=295">
+<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=296">
+<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=296">
+<link rel="stylesheet" href="/css/app.css?v=296">
 </head>
 <body>
 
@@ -40,6 +40,7 @@
             <sql-block :sql="m.sql"></sql-block>
           </div>
         </template>
+        <scroll-bottom-fab></scroll-bottom-fab>
       </div>
       <div class="h-divider" @mousedown="Q.startResizeY0($event)"></div>
       <query-controls></query-controls>
@@ -85,15 +86,15 @@
   <layout-config-modal v-if="App.layoutConfigOpen" :open="App.layoutConfigOpen" @close="App.layoutConfigOpen=false"></layout-config-modal>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=295"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=295"></script>
-<script src="/js/lib/codemirror/codemirror.min.js?v=295"></script>
-<script src="/js/lib/codemirror/mode/sql/sql.js?v=295"></script>
-<script src="/js/stores/app-store.js?v=295"></script>
-<script src="/js/stores/query-store.js?v=295"></script>
-<script src="/js/stores/query-schema.js?v=295"></script>
-<script src="/js/stores/query-history.js?v=295"></script>
-<script src="/js/icons.js?v=295"></script>
-<script src="/js/app.js?v=295"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=296"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=296"></script>
+<script src="/js/lib/codemirror/codemirror.min.js?v=296"></script>
+<script src="/js/lib/codemirror/mode/sql/sql.js?v=296"></script>
+<script src="/js/stores/app-store.js?v=296"></script>
+<script src="/js/stores/query-store.js?v=296"></script>
+<script src="/js/stores/query-schema.js?v=296"></script>
+<script src="/js/stores/query-history.js?v=296"></script>
+<script src="/js/icons.js?v=296"></script>
+<script src="/js/app.js?v=296"></script>
 </body>
 </html>
