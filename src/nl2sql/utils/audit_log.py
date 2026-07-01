@@ -102,3 +102,12 @@ def audit(user: str, action: str, detail: str, ip: str = "") -> None:
         get_audit_log().log(user, action, detail, ip)
     except Exception as e:
         logger.warning(f"审计日志写入失败: {e}")
+
+
+def list_audit_logs(limit: int = 500, action: str = "") -> list[dict]:
+    """获取审计日志列表（供 API 使用）。返回 dict 列表以便 JSON 序列化。"""
+    try:
+        entries = get_audit_log().list(limit=limit, action=action)
+        return [e.to_dict() for e in entries]
+    except Exception:
+        return []

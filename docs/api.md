@@ -1,4 +1,4 @@
-# NL2SQL API 参考
+# OctoEver API 参考
 
 Base URL: `http://localhost:8000/api/v1`
 

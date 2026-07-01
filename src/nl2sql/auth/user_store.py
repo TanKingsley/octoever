@@ -24,7 +24,17 @@ class User:
     username: str
     password_hash: str
     tenant_id: str
-    role: str = "user"  # "admin" | "user"
+    role: str = "user"          # admin | analyst | editor | viewer
+    # 账户概览
+    nickname: str = ""          # 显示名
+    email: str = ""             # 邮箱（用于邀请）
+    avatar: str = ""            # 头像（base64 data URL）
+    created_at: str = ""        # ISO datetime，注册时间
+    last_login_at: str = ""     # ISO datetime，最近登录
+    # 安全
+    token_version: int = 1      # JWT 失效控制，密码修改时递增
+    totp_secret: str = ""       # TOTP 密钥
+    totp_enabled: bool = False  # 是否已启用二次验证
 
 
 _MIN_PASSWORD_LENGTH = 8
@@ -114,24 +124,72 @@ class UserStore:
         with self._lock:
             return list(self._users.values())
 
-    def change_password(self, username: str, old_password: str, new_password: str) -> bool:
-        """修改用户密码（验证旧密码 + 写入新哈希）。返回 True=成功。"""
+    def change_password(self, username: str, old_password: str, new_password: str) -> tuple[bool, str | None]:
+        """修改用户密码（验证旧密码 + 写入新哈希 + 递增 token_version）。
+        返回 (True, new_token) 或 (False, None)。"""
         ok, user = self.authenticate(username, old_password)
         if not ok or user is None:
-            return False
+            return False, None
         self._ensure_loaded()
         with self._lock:
             user.password_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
+            user.token_version += 1
+            self._save()
+        # 签发新 token（旧 token 因 tv 不匹配立即失效）
+        from .jwt_handler import create_token
+        new_token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+        return True, new_token
+
+    def record_login(self, username: str):
+        """记录登录时间。"""
+        self._ensure_loaded()
+        import datetime
+        with self._lock:
+            user = self._users.get(username)
+            if user:
+                user.last_login_at = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+                self._save()
+
+    def update_profile(self, username: str, nickname: str | None = None,
+                       email: str | None = None, avatar: str | None = None) -> bool:
+        """更新用户账户信息。返回 True=成功。"""
+        self._ensure_loaded()
+        with self._lock:
+            user = self._users.get(username)
+            if not user:
+                return False
+            if nickname is not None:
+                user.nickname = nickname
+            if email is not None:
+                # 检查邮箱唯一性
+                for other in self._users.values():
+                    if other.username != username and other.email == email and email:
+                        return False
+                user.email = email
+            if avatar is not None:
+                user.avatar = avatar
             self._save()
         return True
 
-    def delete(self, username: str) -> bool:
-        if username == "admin":
-            return False  # 保护默认管理员
+    def get_by_email(self, email: str) -> User | None:
+        """按邮箱查找用户。"""
         self._ensure_loaded()
         with self._lock:
-            if username in self._users:
-                del self._users[username]
-                self._save()
-                return True
-        return False
+            for u in self._users.values():
+                if u.email == email and email:
+                    return u
+        return None
+
+    def delete(self, username: str) -> bool:
+        """删除用户。保护最后一位 admin 不可删除。"""
+        self._ensure_loaded()
+        with self._lock:
+            if username not in self._users:
+                return False
+            # 至少保留 1 名 admin
+            admins = [u for u in self._users.values() if u.role == "admin"]
+            if len(admins) <= 1 and username in {a.username for a in admins}:
+                return False
+            del self._users[username]
+            self._save()
+            return True

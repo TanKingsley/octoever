@@ -13,6 +13,7 @@
       <button @click="App.toggleTheme()" :title="App.theme==='light'?'暗色':'亮色'">{{ App.theme === 'light' ? '🌙' : '☀️' }}</button>
       <button @click="App.shortcutsOpen = true" title="快捷键">⌨️</button>
       <button v-if="App.role === 'admin'" @click="App.settingsOpen = true" title="系统设置">⚙️</button>
+      <a href="/user" class="nav-user-btn" :title="App.username+' @ '+App.tenant_id">👤</a>
     </div>
   </nav>
 </template>
@@ -28,10 +29,11 @@ import { AppStore as App } from '../stores/app-store.js'
 }
 .nav-top, .nav-bottom { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .nav-bottom { margin-top: auto; }
-#leftnav button {
+.nav-user-btn, #leftnav button {
   width: 32px; height: 32px; border: none; background: transparent;
   border-radius: 6px; cursor: pointer; font-size: 14px; color: var(--text-muted);
   display: flex; align-items: center; justify-content: center; transition: all 0.15s;
+  text-decoration: none;
 }
-#leftnav button:hover, #leftnav button.active { background: var(--primary-light); color: var(--primary); }
+.nav-user-btn:hover, #leftnav button:hover, #leftnav button.active { background: var(--primary-light); color: var(--primary); }
 </style>

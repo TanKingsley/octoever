@@ -52,6 +52,15 @@ async def lifespan(app: FastAPI):
     if not validation.ok:
         logger.warning("⚠️  配置校验未通过，部分功能可能不可用。请检查上述错误。")
 
+    # 用户数据迁移（幂等 — 补齐 v0.12 新增字段）
+    try:
+        from nl2sql.auth.migrate import migrate_all_tenants
+        results = migrate_all_tenants()
+        if results:
+            logger.info(f"✅ 用户数据迁移完成: {results}")
+    except Exception as e:
+        logger.warning(f"⚠️  用户数据迁移失败（非致命）: {e}")
+
     # 后台预热嵌入模型（不阻塞启动，最多重试 3 次）
     if settings.embedding_provider == "local":
         async def _warmup():
@@ -185,6 +194,10 @@ if static_dir.exists():
     @app.get("/login", include_in_schema=False)
     async def login_page():
         return FileResponse(str(static_dir / "login.html"))
+
+    @app.get("/user", include_in_schema=False)
+    async def user_page():
+        return FileResponse(str(static_dir / "user.html"))
 
     @app.get("/", include_in_schema=False)
     async def root():

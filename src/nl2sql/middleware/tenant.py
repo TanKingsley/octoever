@@ -17,14 +17,23 @@ from ..auth.jwt_handler import verify_token
 logger = logging.getLogger(__name__)
 
 # 公开路径（不需鉴权）
-_PUBLIC = (
-    "/api/v1/auth/",      # 登录/注册
-    "/api/v1/health",      # 健康检查
+_PUBLIC_PREFIXES = (
+    "/api/v1/auth/login",
+    "/api/v1/health",
     "/docs", "/openapi.json", "/redoc",
-    "/static", "/js", "/css",
-    "/login", "/dashboard", "/",
+    "/static/", "/js/", "/css/", "/img/",
     "/favicon.ico", "/metrics",
 )
+# 完整路径匹配（避免 "/" 误匹配所有路径）
+_PUBLIC_EXACT = {
+    "/login", "/user", "/dashboard", "/", "/board", "/share",
+    "/login.html", "/dashboard.html", "/board.html", "/share.html",
+}
+
+def _is_public(path: str) -> bool:
+    if path in _PUBLIC_EXACT:
+        return True
+    return any(path.startswith(p) for p in _PUBLIC_PREFIXES)
 
 
 class TenantMiddleware(BaseHTTPMiddleware):
@@ -42,13 +51,13 @@ class TenantMiddleware(BaseHTTPMiddleware):
         path = request.url.path
 
         # 公开路径放行
-        if any(path.startswith(p) for p in _PUBLIC):
+        if _is_public(path):
             return await call_next(request)
 
         if request.method == "OPTIONS":
             return await call_next(request)
 
-        if any(path.endswith(ext) for ext in (".js", ".css", ".html", ".png", ".ico", ".svg", ".json")):
+        if any(path.endswith(ext) for ext in (".js", ".css", ".html", ".png", ".ico", ".svg", ".json", ".mp4", ".woff2", ".woff", ".ttf", ".map")):
             return await call_next(request)
 
         # 测试环境旁路
@@ -68,6 +77,12 @@ class TenantMiddleware(BaseHTTPMiddleware):
         payload = verify_token(token)
         if not payload:
             return JSONResponse(status_code=401, content={"detail": "Invalid or expired token"})
+
+        # 校验 token_version：密码修改后旧 token 立即失效
+        from ..auth.user_store import UserStore
+        user = UserStore().get(payload.username)
+        if user and payload.token_version != user.token_version:
+            return JSONResponse(status_code=401, content={"detail": "Token revoked (password changed)"})
 
         # 存入 scope（跨中间件不会丢失）
         request.scope["tenant_id"] = payload.tenant_id

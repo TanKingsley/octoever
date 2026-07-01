@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     conversation_context_turns: int = 5 # LLM 上下文最近轮数
     audit_max_entries: int = 500        # 审计日志最大条数
 
+    # ---- 成员管理 ----
+    max_users_per_tenant: int = 50       # 每租户最大用户数
+    invite_token_expire_hours: int = 24  # 邀请链接有效时长
+
+    # ---- 安全 ----
+    max_login_attempts: int = 5          # 密码错误次数上限
+    login_lockout_minutes: int = 15      # 锁定时间（分钟）
+
     # ---- 多租户 ----
     jwt_secret: str = "nl2sql-dev-secret-change-in-production"
     # 租户配置: {"tenant_a": {"database_url": "postgresql://..."}}

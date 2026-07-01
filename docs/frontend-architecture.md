@@ -1,6 +1,6 @@
-# NL2SQL 前端架构文档
+# OctoEver 前端架构文档
 
-> 版本：v0.10.4 | 最后更新：2026-06-28
+> 版本：v0.11.4 | 最后更新：2026-07-02
 
 本文档梳理前端完整的文件结构、模块映射、组件树、数据流和设计决策。
 
@@ -16,23 +16,24 @@ src/nl2sql/static/
 ├── board.html                  ← 业务看板
 ├── share.html                  ← 分享结果查看
 │
+├── img/                        ← 品牌资源 (OctoEver Logo + 欢迎视频)
+│
 ├── js/
-│   ├── app.js                  ← 主应用，15 个组件内联定义 (~1000行)
+│   ├── app.js                  ← 主应用，15 个组件内联定义 (~1419行)
+│   ├── icons.js                ← SVG 图标库，40+ 自定义图标 (~49行)
 │   └── stores/
-│       ├── app-store.js        ← 全局状态 (82行)
-│       └── query-store.js      ← 查询相关状态 (1073行)
+│       ├── app-store.js        ← 全局状态 (~85行)
+│       ├── query-store.js      ← 查询核心状态 (~1028行)
+│       ├── query-history.js    ← 历史列表状态 (~104行)
+│       └── query-schema.js     ← Schema 面板状态 (~35行)
 │
 ├── css/
-│   └── app.css                 ← 设计系统，CSS 变量 + 亮暗主题 (330行)
+│   └── app.css                 ← 设计系统，CSS 变量 + 亮暗主题 (~574行)
 │
 └── js/lib/
     ├── vue/                    ← Vue 3 CDN (vue.global.prod.js)
-    ├── echarts/                ← ECharts 5 (图表)
+    ├── echarts/                ← ECharts 5 (图表 CDN)
     └── codemirror/             ← CodeMirror (SQL 编辑器)
-        ├── codemirror.css
-        ├── dracula.css         ← 暗色主题
-        ├── default.css         ← 亮色主题
-        └── mode/sql.js         ← SQL 语法高亮
 ```
 
 > 重构源码（14 个 Vue SFC 组件）位于 `frontend/src/components/`，详见 [第 7 节](#7-组件化重构源码)。
@@ -202,7 +203,7 @@ index.html
    ...                ...              ...
 ```
 
-**状态管理方案**：Vue 3 `reactive()`，非 Pinia/Vuex。两个 store 挂 `window` 全局可用。
+**状态管理方案**：Vue 3 `reactive()`，非 Pinia/Vuex。4 个 store 挂 `window` 全局可用（app-store / query-store / query-history / query-schema）。
 
 **持久化**：
 | 数据 | 存储位置 |
@@ -329,7 +330,7 @@ fetch() → JWT 拦截器 (自动附 Bearer Token)
 
 | 优先级 | 项 | 说明 |
 |---|---|---|
-| 🟡 | `query-store.js` 拆分 | 1073 行，可拆为 query/schema/history/favorites 子模块 |
+| 🟢 | `query-store.js` 拆分 | 1028 行，已拆出 query-history.js (104行) + query-schema.js (35行)，可继续拆 |
 | 🟡 | `board.html` JS 外置 | 内联脚本 ~200 行，可抽到独立文件 |
 | 🟡 | `dashboard.html` JS 外置 | 同上 |
 | 🟢 | CDN → Vite 生产构建 | `frontend/` 源码已就绪，需多页构建配置 |

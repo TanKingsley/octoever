@@ -49,6 +49,7 @@ dependencies = [
     # ---- Auth ----
     "PyJWT>=2.8.0",
     "bcrypt>=4.1.0",
+    "pyotp>=2.9.0",
 
     # ---- Export & Monitoring ----
     "openpyxl>=3.1.0",

@@ -12,7 +12,11 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 
-from ..api.schemas import AdminCreateUserRequest
+from ..api.schemas import (
+    AdminCreateUserRequest, AdminUpdateUserRequest,
+    InviteRequest, InviteAcceptRequest, AuditQueryParams,
+)
+from ..auth.jwt_handler import create_token
 from ..auth.user_store import UserStore, validate_password_strength
 from ..config import settings
 
@@ -165,7 +169,11 @@ def _mask_value(key: str, val: str) -> str:
 @router.get("/users")
 async def list_users(request: Request):
     _require_admin(request)
-    return [{"username": u.username, "tenant_id": u.tenant_id, "role": u.role} for u in _user_store.list_all()]
+    return [{
+        "username": u.username, "tenant_id": u.tenant_id, "role": u.role,
+        "nickname": u.nickname or u.username, "email": u.email,
+        "created_at": u.created_at, "last_login_at": u.last_login_at,
+    } for u in _user_store.list_all()]
 
 
 @router.post("/users")
@@ -174,10 +182,132 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
     err = validate_password_strength(req.password)
     if err:
         raise HTTPException(status_code=400, detail=err)
+    # 检查成员数上限
+    if len(_user_store.list_all()) >= settings.max_users_per_tenant:
+        raise HTTPException(status_code=400, detail=f"成员数已达上限 ({settings.max_users_per_tenant})")
     user = _user_store.create(req.username.strip(), req.password, req.tenant_id, req.role)
+    if req.nickname or req.email:
+        _user_store.update_profile(user.username, nickname=req.nickname, email=req.email)
     from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"创建用户: {user.username} 角色={user.role}", request.client.host if request.client else "")
     return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
+
+@router.put("/users/{username}")
+async def update_user(username: str, req: AdminUpdateUserRequest, request: Request):
+    _require_admin(request)
+    user = _user_store.get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if req.role is not None:
+        old_role = user.role
+        user.role = req.role
+        _user_store._save()
+        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "role_change", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
+    if req.nickname is not None or req.email is not None:
+        ok = _user_store.update_profile(username, nickname=req.nickname, email=req.email)
+        if not ok and req.email:
+            raise HTTPException(status_code=409, detail="邮箱已被占用")
+    return {"username": user.username, "role": user.role, "nickname": user.nickname, "email": user.email}
+
+
+@router.delete("/users/{username}")
+async def delete_user(username: str, request: Request):
+    _require_admin(request)
+    if _user_store.delete(username):
+        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"删除用户: {username}", request.client.host if request.client else "")
+        return {"status": "deleted", "username": username}
+    raise HTTPException(status_code=400, detail="无法删除: 用户不存在或为最后一位管理员")
+
+
+# ---- 邀请系统 ----
+
+@router.post("/invite")
+async def invite_user(req: InviteRequest, request: Request):
+    """发送邀请邮件（含注册链接）。"""
+    admin_user = _require_admin(request)
+    # 检查邮箱是否已注册
+    if _user_store.get_by_email(req.email):
+        raise HTTPException(status_code=409, detail="该邮箱已注册")
+    # 生成邀请 token（24h 有效）
+    from ..auth.jwt_handler import create_token as _ct
+    import time as _time
+    invite_token = _ct(
+        username=f"invite:{req.email}",
+        tenant_id=req.tenant_id,
+        role=req.role,
+        expire_hours=settings.invite_token_expire_hours,
+        token_version=0,
+    )
+    invite_link = f"http://{settings.api_host}:{settings.api_port}/api/v1/admin/invite/{invite_token}"
+    # 尝试发送邮件（复用 SMTP 配置）
+    try:
+        from ..utils.email_scheduler import EmailScheduler
+        scheduler = EmailScheduler()
+        scheduler.send_single(
+            to=req.email,
+            subject="OctoEver — 邀请加入团队",
+            body=f"您好！\n\n您被邀请加入 OctoEver 数据平台。\n\n角色: {req.role}\n请在 24 小时内点击以下链接完成注册：\n\n{invite_link}\n\n如果链接无法点击，请复制到浏览器中打开。",
+        )
+    except Exception as e:
+        logger.warning(f"邀请邮件发送失败: {e}，返回链接供手动发送")
+    from ..utils.audit_log import audit; audit(admin_user, "user_invite", f"邀请: {req.email} 角色={req.role}", request.client.host if request.client else "")
+    return {"status": "sent", "email": req.email, "invite_link": invite_link}
+
+
+@router.post("/invite/{token}")
+async def accept_invite(token: str, req: InviteAcceptRequest):
+    """接受邀请，设置密码并激活账户。"""
+    from ..auth.jwt_handler import verify_token as _vt
+    payload = _vt(token)
+    if not payload:
+        raise HTTPException(status_code=400, detail="邀请链接无效或已过期")
+    if not payload.username.startswith("invite:"):
+        raise HTTPException(status_code=400, detail="无效的邀请 token")
+    email = payload.username.replace("invite:", "")
+    # 检查是否已注册
+    if _user_store.get_by_email(email):
+        raise HTTPException(status_code=409, detail="该邮箱已注册，请直接登录")
+    # 密码校验
+    err = validate_password_strength(req.password)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    # 生成用户名（邮箱前缀）
+    uname = email.split("@")[0]
+    base_name = uname
+    counter = 1
+    while _user_store.get(uname):
+        uname = f"{base_name}{counter}"
+        counter += 1
+    user = _user_store.create(uname, req.password, payload.tenant_id, payload.role)
+    _user_store.update_profile(uname, nickname=req.nickname or uname, email=email)
+    new_token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    return {"token": new_token, "username": user.username, "tenant_id": user.tenant_id, "role": user.role}
+
+
+# ---- 审计日志 ----
+
+@router.get("/audit")
+async def query_audit(request: Request, type: str = "", username: str = "",
+                       date_from: str = "", date_to: str = "",
+                       limit: int = 50, offset: int = 0):
+    """查询审计日志（支持筛选和分页）。"""
+    _require_admin(request)
+    from ..utils.audit_log import list_audit_logs
+    entries = list_audit_logs()
+    # 筛选
+    if type:
+        entries = [e for e in entries if e.get("type") == type]
+    if username:
+        entries = [e for e in entries if e.get("username") == username]
+    if date_from:
+        entries = [e for e in entries if e.get("timestamp", "") >= date_from]
+    if date_to:
+        entries = [e for e in entries if e.get("timestamp", "") <= date_to]
+    total = len(entries)
+    return {"entries": entries[offset:offset + limit], "total": total}
+
+
+# ---- 备份恢复 ----
 
 @router.get("/backup")
 async def backup_data(request: Request):
@@ -190,10 +320,8 @@ async def backup_data(request: Request):
         if data_dir.exists():
             for f in sorted(data_dir.rglob("*")):
                 if f.is_file() and not f.name.startswith(".") and f.suffix in ('.json', '.db'):
-                    # 保留 data/default 下的相对路径
                     arcname = str(f.relative_to(data_dir))
                     zf.write(f, arcname)
-        # 也备份 .env
         env_path = settings.project_root / ".env"
         if env_path.exists():
             zf.write(env_path, "dot_env")
@@ -213,13 +341,11 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
         for name in zf.namelist():
             if name == "dot_env":
-                # 还原 .env
                 target = settings.project_root / ".env"
                 with zf.open(name) as src:
                     target.write_bytes(src.read())
                 restored.append(".env")
             elif not name.startswith(".") and not name.startswith("/"):
-                # Zip Slip 防护：确保解压路径在 data_dir 内
                 target = (data_dir / name).resolve()
                 if not str(target).startswith(str(data_dir.resolve())):
                     logger.warning(f"备份恢复拒绝路径穿越: {name}")
@@ -228,31 +354,10 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
                 with zf.open(name) as src:
                     target.write_bytes(src.read())
                 restored.append(name)
-    # 清除所有内存缓存
     from ..api.routes import reset_schema_index, _clear_tenant_caches
     reset_schema_index()
     _clear_tenant_caches()
     return {"status": "ok", "restored": restored}
-
-
-@router.put("/users/{username}")
-async def update_user(username: str, req: dict, request: Request):
-    _require_admin(request)
-    user = _user_store.get(username)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    if "role" in req:
-        user.role = req["role"]
-        _user_store._save()
-    return {"username": user.username, "role": user.role}
-
-@router.delete("/users/{username}")
-async def delete_user(username: str, request: Request):
-    _require_admin(request)
-    if _user_store.delete(username):
-        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"删除用户: {username}", request.client.host if request.client else "")
-        return {"status": "deleted", "username": username}
-    raise HTTPException(status_code=404, detail="User not found")
 
 
 # ---- 配置管理 ----

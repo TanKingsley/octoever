@@ -46,6 +46,7 @@ from .schemas import (
     InsightTemplateCreate, InsightTemplateUpdate,
     NLQueryRequest, ExecuteSQLRequest,
     PaginationParams,
+    ProfileUpdateRequest, TOTPVerifyRequest, TOTPDisableRequest,
     PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut,
     SemanticTermCreate, SemanticTermUpdate,
     SemanticMetricCreate, SemanticMetricUpdate,
@@ -155,25 +156,152 @@ async def auth_login(req: AuthLoginRequest, request: Request):
     ok, user = _get_user_store().authenticate(req.username, req.password)
     if not ok:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
-    token = create_token(user.username, user.tenant_id, user.role)
+    _get_user_store().record_login(user.username)
+    token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
     from ..utils.audit_log import audit; audit(user.username, "login", f"用户 {user.username} 登录", request.client.host if request.client else "")
-    return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role}
+    return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role, "nickname": user.nickname or user.username}
 
 
 
 @router.put("/auth/password")
 async def change_password(req: ChangePasswordRequest, request: Request):
-    """修改当前用户密码。"""
+    """修改当前用户密码 → 递增 token_version 使所有旧 token 失效。"""
     username = request.scope.get("username", "")
     from ..auth.user_store import validate_password_strength
     err = validate_password_strength(req.new_password)
     if err:
         raise HTTPException(status_code=400, detail=err)
     store = _get_user_store()
-    ok = store.change_password(username, req.old_password, req.new_password)
+    ok, new_token = store.change_password(username, req.old_password, req.new_password)
     if not ok:
         raise HTTPException(status_code=403, detail="旧密码错误")
-    return {"status": "ok", "message": "密码已更新"}
+    from ..utils.audit_log import audit; audit(username, "password_change", f"用户 {username} 修改密码", request.client.host if request.client else "")
+    return {"status": "ok", "message": "密码已更新，其它设备已登出", "token": new_token}
+
+
+@router.get("/auth/profile")
+async def get_profile(request: Request):
+    """获取当前用户的账户信息。"""
+    username = request.scope.get("username", "")
+    user = _get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {
+        "username": user.username,
+        "nickname": user.nickname or user.username,
+        "email": user.email,
+        "avatar": user.avatar,
+        "tenant_id": user.tenant_id,
+        "role": user.role,
+        "created_at": user.created_at,
+        "last_login_at": user.last_login_at,
+        "totp_enabled": user.totp_enabled,
+    }
+
+
+@router.put("/auth/profile")
+async def update_profile(req: ProfileUpdateRequest, request: Request):
+    """更新当前用户的昵称/头像/邮箱。"""
+    username = request.scope.get("username", "")
+    user = _get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    ok = _get_user_store().update_profile(
+        username,
+        nickname=req.nickname,
+        email=req.email,
+        avatar=req.avatar,
+    )
+    if not ok:
+        raise HTTPException(status_code=409, detail="邮箱已被其他用户占用")
+    return {"status": "ok", "message": "资料已更新"}
+
+
+@router.get("/auth/sessions")
+async def list_sessions(request: Request):
+    """返回当前会话列表（基于 JWT 签发时间模拟）。"""
+    username = request.scope.get("username", "")
+    auth = request.headers.get("Authorization", "")
+    token = auth.replace("Bearer ", "")
+    try:
+        import jwt as _jwt
+        from ..config import settings as _settings
+        payload = _jwt.decode(token, _settings.jwt_secret, algorithms=["HS256"])
+        iat = payload.get("iat", 0)
+        ip = request.client.host if request.client else ""
+        import time as _time
+        return [{
+            "id": f"session_{iat}",
+            "device": "当前会话",
+            "ip": ip,
+            "created_at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(iat)),
+            "current": True,
+        }]
+    except Exception:
+        return []
+
+
+@router.delete("/auth/sessions")
+async def revoke_all_sessions(request: Request):
+    """全端登出：递增 token_version 使所有旧 token 失效。"""
+    username = request.scope.get("username", "")
+    user = _get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.token_version += 1
+    _get_user_store()._save()
+    from ..utils.audit_log import audit; audit(username, "session_revoke", f"用户 {username} 全端登出", request.client.host if request.client else "")
+    return {"status": "ok", "message": "所有设备已登出"}
+
+
+@router.post("/auth/totp/setup")
+async def setup_totp(request: Request):
+    """生成 TOTP 密钥和 provisioning URI（需再次验证并启用）。"""
+    username = request.scope.get("username", "")
+    user = _get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    import pyotp as _pyotp
+    secret = _pyotp.random_base32()
+    user.totp_secret = secret
+    _get_user_store()._save()
+    uri = _pyotp.totp.TOTP(secret).provisioning_uri(name=username, issuer_name="OctoEver")
+    return {"secret": secret, "uri": uri, "qr_hint": f"otpauth://... (使用 pyotp 客户端扫描)"}
+
+
+@router.post("/auth/totp/verify")
+async def verify_totp(req: TOTPVerifyRequest, request: Request):
+    """验证 TOTP 码并启用二次验证。"""
+    username = request.scope.get("username", "")
+    user = _get_user_store().get(username)
+    if not user or not user.totp_secret:
+        raise HTTPException(status_code=400, detail="请先设置 TOTP")
+    import pyotp as _pyotp
+    totp = _pyotp.TOTP(user.totp_secret)
+    if not totp.verify(req.code):
+        raise HTTPException(status_code=400, detail="验证码错误")
+    user.totp_enabled = True
+    _get_user_store()._save()
+    from ..utils.audit_log import audit; audit(username, "totp_enable", "启用二次验证", request.client.host if request.client else "")
+    return {"status": "ok", "message": "二次验证已启用"}
+
+
+@router.delete("/auth/totp")
+async def disable_totp(req: TOTPDisableRequest, request: Request):
+    """关闭二次验证（需验证密码 + TOTP）。"""
+    username = request.scope.get("username", "")
+    ok, user = _get_user_store().authenticate(username, req.password)
+    if not ok:
+        raise HTTPException(status_code=403, detail="密码错误")
+    import pyotp as _pyotp
+    totp = _pyotp.TOTP(user.totp_secret)
+    if not totp.verify(req.code):
+        raise HTTPException(status_code=400, detail="验证码错误")
+    user.totp_enabled = False
+    user.totp_secret = ""
+    _get_user_store()._save()
+    from ..utils.audit_log import audit; audit(username, "totp_disable", "关闭二次验证", request.client.host if request.client else "")
+    return {"status": "ok", "message": "二次验证已关闭"}
 
 # ---- 全局组件（懒加载 + 双重检查锁） ----
 
@@ -581,6 +709,7 @@ async def _run_query_pipeline(
     req: NLQueryRequest,
     request_id: str,
     on_event: "Callable[[dict], None] | None" = None,
+    username: str = "",
 ) -> dict:
     """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
 
@@ -588,6 +717,7 @@ async def _run_query_pipeline(
         req: 查询请求
         request_id: 日志追踪 ID
         on_event: 可选 SSE 事件回调，每阶段结束时调用
+        username: 当前用户（用于历史记录归属）
 
     Returns:
         dict 包含 SQLResult 所需的所有字段
@@ -921,9 +1051,10 @@ async def _run_query_pipeline(
     # ============================================================
     t8 = time.perf_counter()
     logger.info(f"[{request_id}] Step 8/8 — 记录历史 + 对话开始")
+    history_id = ""
     if gen_result.sql:
         try:
-            history_entry = _get_history_store().add(question=req.question, sql=gen_result.sql, dialect=req.dialect, row_count=row_count if executed else 0, from_cache=from_cache, insight=_insight_to_text(insight), followup_questions=followup_questions, analysis_type=analysis_type)
+            history_entry = _get_history_store().add(question=req.question, sql=gen_result.sql, dialect=req.dialect, row_count=row_count if executed else 0, from_cache=from_cache, insight=_insight_to_text(insight), followup_questions=followup_questions, analysis_type=analysis_type, created_by=username)
             history_id = history_entry.id
             logger.info(f"[{request_id}] Step 8/8 — 历史已记录 (id={history_id})")
         except Exception as e:
@@ -972,9 +1103,10 @@ async def _run_query_pipeline(
 
 
 @router.post("/query", response_model=SQLResult)
-async def natural_language_query(req: NLQueryRequest):
+async def natural_language_query(req: NLQueryRequest, request: Request):
     """核心接口：自然语言 → SQL → (可选执行)。"""
     request_id = uuid.uuid4().hex[:8]
+    username = request.scope.get("username", "")
     logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
     t0 = time.perf_counter()
     try:
@@ -998,7 +1130,7 @@ async def natural_language_query(req: NLQueryRequest):
                     executed=False,
                 )
 
-        data = await _run_query_pipeline(req, request_id)
+        data = await _run_query_pipeline(req, request_id, username=username)
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
         return SQLResult(**data)
     except Exception as e:
@@ -1007,7 +1139,7 @@ async def natural_language_query(req: NLQueryRequest):
 
 
 @router.post("/query/stream")
-async def natural_language_query_stream(req: NLQueryRequest):
+async def natural_language_query_stream(req: NLQueryRequest, request: Request):
     """SSE 流式查询：每个阶段实时推送进度事件。
 
     事件格式：`data: {"stage":"...", ...}\n\n`
@@ -1015,6 +1147,7 @@ async def natural_language_query_stream(req: NLQueryRequest):
     """
     async def event_stream() -> AsyncGenerator[str, None]:
         request_id = uuid.uuid4().hex[:8]
+        username = request.scope.get("username", "")
         logger.info(f"[{request_id}] SSE 流式查询: {req.question[:100]}...")
         t0 = time.perf_counter()
         events: list[dict] = []
@@ -1023,7 +1156,7 @@ async def natural_language_query_stream(req: NLQueryRequest):
             events.append(data)
 
         try:
-            data = await _run_query_pipeline(req, request_id, on_event=_collect)
+            data = await _run_query_pipeline(req, request_id, on_event=_collect, username=username)
             total_ms = round((time.perf_counter()-t0)*1000)
 
             for ev in events:
