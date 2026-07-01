@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NL2SQL 监控大盘</title>
+<title>OctoEver 监控大盘</title>
 <link rel="stylesheet" href="/css/app.css?v=300">
 <style>
 body { overflow-y:auto; }
@@ -31,7 +31,7 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 
 <div id="app">
 <header>
-  <h1>📊 NL2SQL 监控大盘 <span v-if="sysInfo.version" style="font-size:11px;color:var(--text-dim);font-weight:400">v{{ sysInfo.version }}</span></h1>
+  <h1>📊 OctoEver 监控大盘 <span v-if="sysInfo.version" style="font-size:11px;color:var(--text-dim);font-weight:400">v{{ sysInfo.version }}</span></h1>
   <span v-if="sysInfo.uptime_seconds" style="font-size:11px;color:var(--text-dim)">运行 {{ fmtUptime(sysInfo.uptime_seconds) }}</span>
   <nav>
     <button @click="toggleTheme" style="background:none;border:none;cursor:pointer;font-size:14px"><span v-if="theme==='light'">🌙</span><span v-else>☀️</span></button>

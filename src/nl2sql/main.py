@@ -174,7 +174,7 @@ except ImportError:
 static_dir = Path(__file__).parent / "static"
 if static_dir.exists():
     # 子目录挂载（必须在 /static 之前，否则会被拦截）
-    for sub in ("js", "css"):
+    for sub in ("js", "css", "img"):
         sub_dir = static_dir / sub
         if sub_dir.exists():
             app.mount(f"/{sub}", StaticFiles(directory=str(sub_dir)), name=f"root_{sub}")

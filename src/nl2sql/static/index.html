@@ -3,17 +3,17 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NL2SQL 工作台</title>
-<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=301">
-<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=301">
-<link rel="stylesheet" href="/css/app.css?v=301">
+<title>OctoEver 工作台</title>
+<link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=314">
+<link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=314">
+<link rel="stylesheet" href="/css/app.css?v=314">
 </head>
 <body>
 
 <div id="app">
   <!-- 加载骨架（Vue 挂载后消失） -->
   <div id="app-loading" style="display:flex;align-items:center;justify-content:center;height:100vh;background:var(--bg);color:var(--text-muted);font-size:14px;transition:opacity .3s">
-    <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px">🧠</div><span class="spinner"></span> NL2SQL 加载中...</div>
+    <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px">🧠</div><span class="spinner"></span> OctoEver 加载中...</div>
   </div>
   <status-bar></status-bar>
   <div id="app-body">
@@ -24,12 +24,6 @@
     <div id="main">
       <div id="chat">
         <welcome-view v-if="!Q.messages.length" @query="Q.doQuery($event)"></welcome-view>
-        <div v-if="!Q.messages.length&&Q.hotQueries.length" style="max-width:600px;margin:0 auto;padding:0 24px 16px">
-          <div style="font-size:11px;color:var(--text-dim);margin-bottom:6px;text-align:center">🔥 大家都在问</div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center">
-            <span v-for="h in Q.hotQueries.slice(0,8)" :key="h.question" @click="Q._fillInput(h.question);Q.doQuery()" style="padding:5px 12px;background:var(--surface);border:1px solid var(--border);border-radius:16px;cursor:pointer;font-size:11px;transition:all .15s;white-space:nowrap" onmouseenter="this.style.borderColor='var(--primary)';this.style.color='var(--primary)'" onmouseleave="this.style.borderColor='var(--border)';this.style.color=''">{{ h.question }} <span style="font-size:9px;color:var(--text-dim)">{{ h.count }}次</span></span>
-          </div>
-        </div>
         <template v-for="(m, i) in Q.messages" :key="m.id">
           <msg-question v-if="m.type==='q'" :text="m.text" :index="i" @edit="Q._fillInput($event)" @favorite="Q.favLastQuery()"></msg-question>
           <msg-loading v-else-if="m.type==='loading'" :stage="m.stage" :text="m.text"></msg-loading>
@@ -45,22 +39,20 @@
       <div class="h-divider" @mousedown="Q.startResizeY0($event)"></div>
       <query-controls></query-controls>
       <div class="h-divider" @mousedown="Q.startResizeY2($event)"></div>
-      <div id="input-area" style="flex-direction:column;align-items:stretch;gap:4px">
-        <div v-if="Q._contextTable" style="display:flex;align-items:center;gap:6px;padding:0 4px">
-          <span style="font-size:10px;color:var(--text-muted)">📌 当前表:</span>
-          <span style="background:var(--primary-light);color:var(--primary-dark);padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600">{{ Q._contextTable }}</span>
-          <button @click="Q._contextTable=''" style="background:none;border:none;cursor:pointer;font-size:12px;color:var(--text-muted)">✕</button>
+      <div id="input-area">
+        <div v-if="Q._contextTable" class="context-chip-row">
+          <span class="context-chip-label">📌</span>
+          <span class="context-chip">{{ Q._contextTable }}</span>
+          <button @click="Q._contextTable=''" class="context-chip-close">✕</button>
         </div>
-        <div style="display:flex;gap:8px;align-items:flex-end">
-          <div style="position:relative;flex:1">
-            <div id="question-input" contenteditable="true" @input="Q.onInput()" @keydown="Q.onKey($event)" @keydown.enter.exact.prevent="Q.doQuery()"
-                 style="border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px;font-size:14px;min-height:40px;max-height:100px;font-family:inherit;outline:none;background:var(--bg);color:var(--text);overflow-y:auto;word-break:break-word;white-space:pre-wrap"></div>
-            <div v-if="Q.atMenu.show" :style="{position:'absolute',bottom:'100%',left:Q.atMenu.x+'px',background:'var(--surface)',border:'1px solid var(--primary)',borderRadius:'6px',boxShadow:'0 4px 12px rgba(0,0,0,.12)',maxHeight:'180px',overflowY:'auto',zIndex:50,minWidth:'160px',fontSize:'12px'}">
-              <div v-if="Q.atMenu.tables.length===0" style="padding:8px 12px;color:var(--text-dim)">无匹配</div>
-              <div v-for="(t,i) in Q.atMenu.tables" :key="t.name" @mousedown.prevent="Q.insertAt(t.name)" :style="{padding:'6px 12px',cursor:'pointer',display:'flex',justifyContent:'space-between',alignItems:'center',background:(Q.atMenu._selected===i)?'var(--primary-light)':''}"><span>{{ Q.atMenu.columns ? '📌' : '◀' }} {{ t.name }}</span><span style="color:var(--text-dim);font-size:10px">{{ Q.atMenu.columns ? (t.type||'') : ((t.columns||[]).length+' 列') }}</span></div>
-            </div>
+        <div class="input-capsule" :class="{sending: Q.executing}">
+          <div id="question-input" contenteditable="true" @input="Q.onInput()" @keydown="Q.onKey($event)" @keydown.enter.exact.prevent="Q.doQuery()"
+               placeholder="输入查询问题... Enter 发送"></div>
+          <div class="at-menu" v-if="Q.atMenu.show" :style="{left:Q.atMenu.x+'px'}">
+            <div v-if="Q.atMenu.tables.length===0" class="at-menu-empty">无匹配</div>
+            <div v-for="(t,i) in Q.atMenu.tables" :key="t.name" class="at-menu-item" :class="{selected:Q.atMenu._selected===i}" @mousedown.prevent="Q.insertAt(t.name)"><span>{{ Q.atMenu.columns ? '📌' : '◀' }} {{ t.name }}</span><span class="at-menu-sub">{{ Q.atMenu.columns ? (t.type||'') : ((t.columns||[]).length+' 列') }}</span></div>
           </div>
-          <button class="btn btn-primary" @click="Q.doQuery()" :disabled="Q.executing">🔍 查询</button>
+          <button class="send-btn" @click="Q.doQuery()" :disabled="Q.executing" title="发送 (Enter)"></button>
         </div>
       </div>
     </div>
@@ -86,15 +78,15 @@
   <layout-config-modal v-if="App.layoutConfigOpen" :open="App.layoutConfigOpen" @close="App.layoutConfigOpen=false"></layout-config-modal>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=301"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=301"></script>
-<script src="/js/lib/codemirror/codemirror.min.js?v=301"></script>
-<script src="/js/lib/codemirror/mode/sql/sql.js?v=301"></script>
-<script src="/js/stores/app-store.js?v=301"></script>
-<script src="/js/stores/query-store.js?v=301"></script>
-<script src="/js/stores/query-schema.js?v=301"></script>
-<script src="/js/stores/query-history.js?v=301"></script>
-<script src="/js/icons.js?v=301"></script>
-<script src="/js/app.js?v=301"></script>
+<script src="/js/lib/vue/vue.global.prod.js?v=314"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=314"></script>
+<script src="/js/lib/codemirror/codemirror.min.js?v=314"></script>
+<script src="/js/lib/codemirror/mode/sql/sql.js?v=314"></script>
+<script src="/js/stores/app-store.js?v=314"></script>
+<script src="/js/stores/query-store.js?v=314"></script>
+<script src="/js/stores/query-schema.js?v=314"></script>
+<script src="/js/stores/query-history.js?v=314"></script>
+<script src="/js/icons.js?v=314"></script>
+<script src="/js/app.js?v=314"></script>
 </body>
 </html>
