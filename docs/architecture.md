@@ -1,6 +1,6 @@
-# NL2SQL 项目架构文档
+# OctoEver (NL2SQL) 项目架构文档
 
-> 最后更新：2026-06-28 | 当前版本：v0.10.4
+> 最后更新：2026-07-02 | 当前版本：v0.11.4
 
 本文档梳理项目整体架构，管线细节见 [pipeline.md](pipeline.md)，API 参考见 [api.md](api.md)。
 
@@ -12,10 +12,11 @@
 nl2sql-project/
 ├── src/nl2sql/              ← 主应用 Python 包
 ├── frontend/                ← Vue 3 + Vite 前端项目 (14 SFC 组件)
-├── tests/                   ← 29 个测试文件 (385 tests)
+├── tests/                   ← 30 个测试文件
 ├── data/                    ← 运行时数据
 │   ├── default/             ←   默认租户 JSON 文件存储
 │   ├── chroma/              ←   ChromaDB 向量数据库（持久化）
+│   ├── chroma_server/       ←   Docker ChromaDB Server 持久化目录
 │   ├── examples/            ←   示例数据
 │   └── dev.db               ←   SQLite 开发数据库（空模板）
 ├── alembic/                 ← 数据库迁移目录（1 条基线，未激活使用）
@@ -110,7 +111,7 @@ nl2sql-project/
 | 模块 | 文件 | 职责 |
 |------|------|------|
 | **查询历史** | `history/store.py` | JSON 持久化，最多 500 条，支持搜索、收藏 |
-| **多轮对话** | `conversation/store.py` | JSON 持久化，每对话最多 50 轮 |
+| **多轮对话** | `conversation/store.py` | JSON 持久化，每对话最多 100 轮（可配置 `conversation_max_turns`），LLM 上下文最近 5 轮 |
 | **提示词模板** | `prompt/store.py` | 可定制 System/User Prompt 模板，4 套内置预设 |
 | **标注数据** | `annotation/` | 标注存储 + 导出训练数据（JSONL），用于模型微调 |
 | **收藏** | `utils/` | 收藏夹 + 分组管理 |
@@ -139,12 +140,14 @@ nl2sql-project/
 | **监控大盘** | `static/dashboard.html` | 仪表盘页面 |
 | **业务看板** | `static/board.html` | 看板页面 |
 | **分享** | `static/share.html` | 分享结果查看页 |
+| **主应用 (CDN)** | `static/js/app.js` | 主 Vue 3 应用 (~1419 行)，15 个组件内联定义 |
+| **图标库** | `static/js/icons.js` | 40+ SVG 图标 (~49 行) |
+| **状态管理** | `static/js/stores/` | 4 个 ES module：app-store.js (85行) + query-store.js (1028行) + query-history.js (104行) + query-schema.js (35行) |
 | **主应用 (Vite)** | `frontend/src/` | 14 个 Vue 3 SFC 组件 + scoped CSS，Vite 5 构建到 `static/dist/` |
-| **主应用 (旧)** | `static/js/app.js` | 旧版 CDN 模式（dist 不存在时降级使用） |
-| **状态管理** | `frontend/src/stores/` | ES module 化：app-store.js + query-store.js |
 | **独页 (CDN)** | `static/login.html` 等 4 页 | 独立 HTML 页面，保留 CDN 模式 |
-| **第三方库** | `static/js/lib/` | CodeMirror（SQL 编辑器，ECharts/Vue 由 Vite 打包） |
-| **样式** | `static/css/app.css` | 设计系统基础（~330 行），组件样式收归 scoped CSS |
+| **第三方库** | `static/js/lib/` | CodeMirror（SQL 编辑器）+ ECharts（图表）+ Vue 3（CDN 加载） |
+| **样式** | `static/css/app.css` | 设计系统基础（~574 行），CSS 变量 + 亮/暗主题，组件样式收归 scoped CSS |
+| **品牌资源** | `static/img/` | OctoEver Logo (octopus.png) + 欢迎视频 |
 
 ---
 
@@ -208,7 +211,7 @@ SSE 流式响应 → { sql, columns, rows, insight, followup_questions, ... }
 data/{tenant_id}/
 ├── users.json           ← 用户信息（bcrypt 密码）
 ├── history.json         ← 查询历史（最近 500 条）
-├── conversations.json   ← 多轮对话（每对话 50 轮上限）
+├── conversations.json   ← 多轮对话（每对话 100 轮上限，可配置）
 ├── semantic.json        ← 语义层配置（术语/指标/关系）
 ├── fewshots.json        ← Few-shot 示例
 ├── prompts.json         ← 提示词模板
@@ -222,6 +225,7 @@ data/{tenant_id}/
 └── ...
 
 data/chroma/             ← ChromaDB 向量索引（Schema + Few-shot + 缓存）
+data/chroma_server/      ← Docker ChromaDB Server 持久化目录
 ```
 
 ### 4.3 线程安全
@@ -306,8 +310,10 @@ static/
 ├── board.html          ← 业务看板
 ├── share.html          ← 分享结果查看
 │
+├── img/                ← 品牌资源（OctoEver Logo + 欢迎视频）
+│
 ├── js/
-│   ├── app.js          ← 主 Vue 3 应用 (~4000 行)
+│   ├── app.js          ← 主 Vue 3 应用 (~1419 行)
 │   │   ├── 组件：left-nav-bar, status-bar, schema-panel,
 │   │   │        welcome-view, result-card, query-controls,
 │   │   │        history-panel, 多个 modal
@@ -318,17 +324,20 @@ static/
 │   │   │   Ctrl+H      右侧面板
 │   │   └── 功能弹窗：设置、语义层编辑器、Prompt 模板编辑器、
 │   │                洞察模板、数据脱敏、邮件调度、用户管理、审计日志
+│   ├── icons.js        ← SVG 图标库 (~49 行, 40+ 自定义图标)
 │   ├── stores/
-│   │   ├── app-store.js   ← Vue reactive() 全局状态
-│   │   └── query-store.js ← 查询相关响应式状态
-│   └── lib/               ← Vue 3 + ECharts + CodeMirror（CDN 加载）
+│   │   ├── app-store.js      ← Vue reactive() 全局状态 (~85 行)
+│   │   ├── query-store.js    ← 查询相关响应式状态 (~1028 行)
+│   │   ├── query-history.js  ← 历史列表状态 (~104 行)
+│   │   └── query-schema.js   ← Schema 面板状态 (~35 行)
+│   └── lib/                  ← Vue 3 + ECharts + CodeMirror（CDN 加载）
 │
 ├── css/
-│   ├── app.css            ← 完整设计系统 (~2000 行)
-│   └── lib/codemirror/    ← CodeMirror 样式
+│   ├── app.css               ← 完整设计系统 (~574 行)
+│   └── lib/codemirror/       ← CodeMirror 样式
 ```
 
-**技术选型理由**：Vue 3 CDN 加载 + 组件内联，**无需构建步骤**，修改 JS/CSS 即可直接生效。
+**技术选型理由**：Vue 3 CDN 加载 + 组件内联，**无需构建步骤**，修改 JS/CSS 即可直接生效。另有 Vite 构建模式（`frontend/` 源码 → `static/dist/`）用于生产优化。
 
 **交互流程**：
 1. 用户在聊天区输入自然语言问题
@@ -368,14 +377,19 @@ static/
 ```
 docker-compose.yml
 ├── nl2sql (端口 8000)
-│   ├── restart: unless-stopped     ← 终端关闭后自动保持运行！
+│   ├── restart: unless-stopped     ← 终端关闭后自动保持运行
 │   ├── env_file: .env
 │   ├── volumes: ./data:/app/data
-│   └── depends_on: chromadb
+│   ├── healthcheck: curl /api/v1/health (30s interval)
+│   ├── resources: 1G memory / 2 CPU limit
+│   └── depends_on: chromadb (healthy)
 │
 └── chromadb (端口 8001)
+    ├── image: chromadb/chroma:latest
     ├── restart: unless-stopped
-    └── volumes: chroma_data
+    ├── volumes: ./data/chroma_server:/chroma/chroma
+    ├── environment: IS_PERSISTENT=TRUE, ANONYMIZED_TELEMETRY=FALSE
+    └── healthcheck: /api/v1/heartbeat (10s interval)
 ```
 
 **Dockerfile** 为多阶段构建：builder 阶段编译安装依赖 + 预下载 Embedding 模型，runtime 阶段最小化镜像 + 非 root 用户 `nl2sql` 运行。
@@ -389,6 +403,7 @@ tests/
 ├── conftest.py              ← Mock LLM + 内存 SQLite fixture（3 张表 + 示例数据）
 ├── test_api.py              ← 完整 API 集成测试
 ├── test_integration.py      ← 端到端管线测试
+├── test_admin_routes.py     ← 管理后台 API 测试
 ├── test_validator.py        ← SQL 校验（语法/表名/字段名）
 ├── test_executor.py         ← SQL 执行器（AST 只读安全）
 ├── test_connector.py        ← DB 连接器（表结构自省）
@@ -397,19 +412,27 @@ tests/
 ├── test_variable_masker.py  ← 变量掩码
 ├── test_schema_retriever.py ← Schema 向量检索
 ├── test_fewshot_retriever.py← Few-shot 检索
-├── test_embedding.py        ← Embedding Provider
+├── test_embedding.py        ← Embedding Provider (本地)
+├── test_openai_embedding.py ← Embedding Provider (OpenAI)
+├── test_semantic_store.py   ← 语义层存储 CRUD
+├── test_semantic_resolver.py← 语义解析匹配
 ├── test_history.py          ← 查询历史 CRUD
 ├── test_conversation.py     ← 对话 CRUD
 ├── test_annotation.py       ← 标注 CRUD
 ├── test_prompt.py           ← Prompt 模板 CRUD
+├── test_insight_template_store.py ← 洞察模板存储
 ├── test_stats.py            ← 统计聚合
-├── test_middleware.py        ← 中间件（限流/认证）
+├── test_middleware.py       ← 中间件（限流/认证）
+├── test_config_validator.py ← 配置校验
+├── test_data_masking.py     ← 数据脱敏
+├── test_board_store.py      ← 业务看板
+├── test_permissions.py      ← 角色权限
 ├── test_utils.py            ← 工具函数
 └── benchmark.py             ← 性能基准测试
 ```
 
 运行：`make test` 或 `PYTHONPATH=src python -m pytest tests/ -v`
-覆盖率阈值：60%（`--cov-fail-under=60`）
+覆盖率阈值：60%（`--cov-fail-under=60`），当前 30 个测试文件
 
 ---
 
@@ -419,17 +442,18 @@ tests/
 |------|------|------|
 | **Web 框架** | FastAPI + Uvicorn | async/await，自动 OpenAPI |
 | **LLM 接入** | LangChain | OpenAI 兼容 API + Anthropic Claude 双通道 |
-| **LLM 模型** | deepseek-chat（主）/ deepseek-v4-flash（轻量） | 可配置 `sql_gen_model` / `light_model` |
+| **LLM 模型** | deepseek-chat（主/轻量通用） | 可配置 `sql_gen_model` / `light_model` |
 | **向量数据库** | ChromaDB | Schema 索引 + Few-shot 检索 + 语义缓存 |
 | **Embedding** | SentenceTransformer（本地）/ OpenAI（远程） | 默认 `all-MiniLM-L6-v2` |
 | **SQL 解析** | sqlglot | AST 校验 + 格式化 |
-| **DB 连接** | SQLAlchemy | MySQL / PostgreSQL / SQLite / Oracle |
-| **配置** | pydantic-settings | `.env` 文件驱动 |
+| **DB 连接** | SQLAlchemy 2.0 | MySQL / PostgreSQL / SQLite / Oracle |
+| **DB 迁移** | Alembic | 版本管理（基线已建立） |
+| **配置** | pydantic-settings | `.env` 文件驱动 + API 热更新 |
 | **认证** | JWT (HS256) | 24h 过期，多租户 payload |
 | **密码** | bcrypt | JSON 文件存储 |
-| **前端** | Vue 3 CDN + ECharts + CodeMirror | 无构建步骤 |
-| **样式** | CSS Variables | 亮/暗主题切换 |
-| **容器化** | Docker 多阶段构建 + docker-compose | restart: unless-stopped |
+| **前端** | Vue 3 CDN + ECharts + CodeMirror | 无构建步骤，另有 Vite 构建模式 |
+| **样式** | CSS Variables | Dodger Blue (#1E90FF) 主题 + 亮/暗切换 |
+| **容器化** | Docker 多阶段构建 + docker-compose | restart: unless-stopped，资源限制 1G/2CPU |
 | **CI** | GitHub Actions | ruff lint + mypy + pytest + Docker build |
-| **测试** | pytest + 内存 SQLite | 60% 覆盖率底线 |
-| **监控** | Prometheus（可选） | `/metrics` 端点 |
+| **测试** | pytest + 内存 SQLite | 30 测试文件，60% 覆盖率底线 |
+| **监控** | Prometheus | `/metrics` 端点 (prometheus-fastapi-instrumentator) |

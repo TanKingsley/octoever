@@ -62,6 +62,39 @@ class EmailScheduler:
         self._ensure_loaded()
         return self._send_email("<h3>NL2SQL 邮件推送测试</h3><p>配置成功！</p>")
 
+    def send_single(self, to: str, subject: str, body: str) -> str:
+        """发送单封邮件（用于邀请等场景）。"""
+        self._ensure_loaded()
+        html = f"<div style='font-family:sans-serif;max-width:600px;margin:0 auto'><p>{body.replace(chr(10), '<br>')}</p></div>"
+        cfg = self._config.copy()
+        cfg["to"] = to
+        cfg["subject"] = subject
+        # 临时覆盖配置
+        import smtplib
+        from email.mime.text import MIMEText
+        smtp_host = cfg.get("smtp_host", "")
+        smtp_port = int(cfg.get("smtp_port", 587))
+        smtp_user = cfg.get("smtp_user", "")
+        smtp_pass = cfg.get("smtp_pass", "")
+        if not smtp_host or not smtp_user:
+            return "SMTP 未配置"
+        msg = MIMEText(html, "html", "utf-8")
+        msg["Subject"] = subject
+        msg["From"] = smtp_user
+        msg["To"] = to
+        try:
+            if smtp_port == 465:
+                server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10)
+            else:
+                server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
+                server.starttls()
+            server.login(smtp_user, smtp_pass)
+            server.sendmail(smtp_user, [to], msg.as_string())
+            server.quit()
+            return "ok"
+        except Exception as e:
+            return str(e)
+
     def send_daily_report(self) -> str:
         """发送日报（包含看板数据）。"""
         self._ensure_loaded()

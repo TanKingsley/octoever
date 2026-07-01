@@ -340,7 +340,64 @@ class AdminCreateUserRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=100)
     password: str = Field(..., min_length=1)
     tenant_id: str = "default"
-    role: str = "user"
+    role: str = "viewer"
+    nickname: str = ""
+    email: str = ""
+
+
+class AdminUpdateUserRequest(BaseModel):
+    role: str | None = None
+    nickname: str | None = None
+    email: str | None = None
+
+
+# ---- Auth / Profile ----
+
+class ProfileUpdateRequest(BaseModel):
+    nickname: str | None = None
+    email: str | None = None
+    avatar: str | None = None
+
+
+class TOTPVerifyRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=6)
+
+
+class TOTPDisableRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+    code: str = Field(..., min_length=6, max_length=6)
+
+
+class SessionOut(BaseModel):
+    id: str
+    device: str = "Current session"
+    ip: str = ""
+    created_at: str = ""
+    current: bool = True
+
+
+# ---- Admin Invite ----
+
+class InviteRequest(BaseModel):
+    email: str = Field(..., min_length=1, max_length=200)
+    role: str = Field(default="viewer")
+    tenant_id: str = "default"
+
+
+class InviteAcceptRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+    nickname: str = ""
+
+
+# ---- Audit ----
+
+class AuditQueryParams(BaseModel):
+    type: str = ""
+    username: str = ""
+    date_from: str = ""
+    date_to: str = ""
+    limit: int = Field(default=50, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
 
 
 # ---- Masking ----

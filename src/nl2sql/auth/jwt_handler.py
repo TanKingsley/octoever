@@ -1,5 +1,5 @@
 """
-JWT 令牌签发与验证。
+JWT 令牌签发与验证 —— 支持 token_version 做密码修改后全端登出。
 """
 
 from __future__ import annotations
@@ -19,17 +19,20 @@ ALGORITHM = "HS256"
 class TokenPayload:
     username: str
     tenant_id: str
-    role: str  # "admin" | "user"
+    role: str          # admin | analyst | editor | viewer
+    token_version: int = 1  # 与用户当前 tv 比较，不匹配则拒绝
 
 
 def create_token(username: str, tenant_id: str, role: str = "user",
-                 expire_hours: int = DEFAULT_EXPIRE_HOURS) -> str:
+                 expire_hours: int = DEFAULT_EXPIRE_HOURS,
+                 token_version: int = 1) -> str:
     """签发 JWT 令牌。"""
     now = int(time.time())
     payload = {
         "sub": username,
         "tenant": tenant_id,
         "role": role,
+        "tv": token_version,
         "iat": now,
         "exp": now + expire_hours * 3600,
     }
@@ -44,6 +47,7 @@ def verify_token(token: str) -> TokenPayload | None:
             username=payload["sub"],
             tenant_id=payload["tenant"],
             role=payload.get("role", "user"),
+            token_version=payload.get("tv", 1),
         )
     except (jwt.ExpiredSignatureError, jwt.InvalidTokenError, KeyError):
         return None

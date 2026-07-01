@@ -1,5 +1,5 @@
 
-# NL2SQL 部署指南
+# OctoEver 部署指南
 
 ## 快速启动（开发环境）
 
@@ -35,8 +35,8 @@ docker compose up -d
 
 | 检查项 | 说明 |
 |--------|------|
-| `.env` | `jwt_secret` 改为 32 字节以上随机字符串 |
-| `.env` | `api_key` 留空 = 不启用以 JWT 为准 |
+| `.env` | `jwt_secret` 改为 32 字节以上随机字符串（生产必须） |
+| `.env` | `api_key` 留空，认证以 JWT 多租户模式运行 |
 | 数据库 | 确认 `DATABASE_URL` 指向生产库 |
 | 模型 | `EMBEDDING_PROVIDER=local` 首次需下载 ~100MB |
 | 端口 | 默认 8000，可通过 `--port` 修改 |

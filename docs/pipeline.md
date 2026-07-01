@@ -1,4 +1,4 @@
-# NL2SQL Pipeline 文档 — v0.6.0
+# OctoEver Pipeline 文档 — v0.11.4
 
 ## 架构总览
 
@@ -7,22 +7,24 @@
       │
       ▼
 ┌──────────────────────────────────────────────────────────────┐
+│ Step 0   语义解析             SemanticResolver                │  0 LLM
+│          匹配业务术语/指标/关系，注入 LLM 上下文                │
 │ Step 1   Schema 检索           ChromaDB 向量检索 Top-K 表      │  0 LLM
 │ Step 2   Few-shot 检索         ChromaDB 向量检索相似示例       │  0 LLM
 │ Step 3   语义缓存查找           ChromaDB 余弦相似度匹配         │  0 LLM
 │ Step 4   上下文 + Prompt 模板   读取历史 Q/A + 加载 Prompt      │  0 LLM
 ├──────────────────────────────────────────────────────────────┤
-│ Step 5   🤖 LLM 生成 SQL       deepseek-chat                 │  第 1 次 LLM
+│ Step 5   🤖 LLM 生成 SQL       sql_gen_model                 │  第 1 次 LLM
 │            缓存命中 → 跳过                                    │
 ├──────────────────────────────────────────────────────────────┤
 │ Step 6   校验 + 自动修复        sqlglot AST 解析               │  0 LLM
-│            失败 → fix_sql (deepseek-chat，最多 2 次)          │  +0~2 LLM
-│          SQL 解释 (可选)        deepseek-chat                 │  +0~1 LLM
+│            失败 → fix_sql (sql_gen_model，最多 2 次)          │  +0~2 LLM
+│          SQL 解释 (可选)        sql_gen_model                 │  +0~1 LLM
 │            仅 include_explanation=true 时执行                 │
 ├──────────────────────────────────────────────────────────────┤
 │ Step 7   执行 SQL              DB 查询                        │  0 LLM
-│          🧠 结果解读            deepseek-v4-flash              │  +1 LLM
-│          💭 推荐追问            deepseek-v4-flash              │  +1 LLM
+│          🧠 结果解读            light_model                    │  +1 LLM
+│          💭 推荐追问            light_model                    │  +1 LLM
 │            仅 include_insight=true 且有数据时执行              │
 ├──────────────────────────────────────────────────────────────┤
 │ Step 8   记录历史 + 对话        JSON 文件持久化                │  0 LLM
@@ -42,12 +44,14 @@ SSE 流式响应 → 前端渲染
 
 | 模型 | 调用场景 | 特点 |
 |------|----------|------|
-| `deepseek-chat` | SQL 生成、SQL 修复、SQL 解释 | 主模型，需高精度 |
-| `deepseek-v4-flash` | 结果解读、推荐追问 | 轻量模型，快速便宜 |
+| `sql_gen_model` (默认 deepseek-chat) | SQL 生成、SQL 修复、SQL 解释 | 主模型，需高精度 |
+| `light_model` (默认 deepseek-chat) | 结果解读、推荐追问 | 轻量模型，快速便宜 |
+
+> 可通过 `.env` 的 `SQL_GEN_MODEL` / `LIGHT_MODEL` 分别配置。
 
 ### 各场景调用次数
 
-| 场景 | deepseek-chat | deepseek-v4-flash | 合计 |
+| 场景 | sql_gen_model | light_model | 合计 |
 |------|:---:|:---:|:---:|
 | 正常查询 | 1 | 2 | **3** |
 | 缓存命中 | 0 | 2 | **2** |
@@ -126,15 +130,14 @@ Result2: 周环比数据显示...          ← v0.5.0 新增
 |------|------|------|
 | AST 校验 | sqlglot 解析语法树 | 拒绝 INSERT/UPDATE/DELETE/DROP 等写操作 |
 | 执行限制 | `sql_timeout=30s` `max_result_rows=1000` | 超时 + 行数截断 |
-| API 鉴权 | JWT 多租户 + API Key | 可选启用 |
-| IP 限流 | 滑动窗口 | 可选启用 |
+| API 鉴权 | JWT 多租户 | HS256 签名，24h 过期，role 权限控制 |
+| IP 限流 | 滑动窗口 | 默认 120 req/min |
 
 ## 版本历史
 
 | 版本 | 日期 | 关键变化 |
 |------|------|----------|
-| v0.2.0 | - | 全功能稳定版 |
-| v0.3.0 | 2026-06-25 | @表名补全、对话重命名、面板拖拽 |
-| v0.4.0 | 2026-06-26 | 左侧导航栏、控制栏双边界拖拽、状态栏精简 |
-| v0.5.0 | 2026-06-26 | 商业问数系统：结果解读 + 推荐追问 + 对话增强 + light_model |
 | v0.6.0 | 2026-06-27 | 稳定性增强：Pipeline 分步日志、前端耗时显示、中文洞察、macOS 代理修复 |
+| v0.10.0 | 2026-06-28 | 品牌更名 OctoEver、欢迎页重设计、左侧栏优化、SQL 解释中文化 |
+| v0.11.0 | 2026-06-29 | 卡片渲染增强、Dashboard/Board 修复、表格样式优化 |
+| v0.11.4 | 2026-07-01 | 对话回放存储 rows、对话自动创建、JSON 引号修复、Prompt GROUP BY 规则 |

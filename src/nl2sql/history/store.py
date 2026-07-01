@@ -29,6 +29,7 @@ class HistoryEntry:
     question: str
     sql: str
     created_at: str  # ISO 8601
+    created_by: str = ""        # 执行查询的用户名
     favorite: bool = False
     dialect: str = "SQL"
     row_count: int = 0
@@ -100,7 +101,7 @@ class QueryHistoryStore:
     def add(self, question: str, sql: str, dialect: str = "SQL",
             row_count: int = 0, from_cache: bool = False,
             insight: str = "", followup_questions: list[str] | None = None,
-            analysis_type: str = "") -> HistoryEntry:
+            analysis_type: str = "", created_by: str = "") -> HistoryEntry:
         """添加一条查询历史。"""
         self._ensure_loaded()
         entry = HistoryEntry(
@@ -108,6 +109,7 @@ class QueryHistoryStore:
             question=question,
             sql=sql,
             created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            created_by=created_by,
             dialect=dialect,
             row_count=row_count,
             from_cache=from_cache,

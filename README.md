@@ -1,4 +1,4 @@
-# NL2SQL
+# OctoEver (NL2SQL)
 
 自然语言 → SQL 查询系统。输入"查一下昨天的订单总数"，输出 `SELECT COUNT(*) FROM orders WHERE date = ...` 并返回结果。
 
