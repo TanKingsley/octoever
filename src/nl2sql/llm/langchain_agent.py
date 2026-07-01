@@ -237,8 +237,8 @@ class LangChainSQLAgent(LLMProvider):
         """解释 SQL 的含义。"""
         messages = [
             SystemMessage(
-                content=f"You are an SQL expert. Explain the following SQL in plain, "
-                f"business-friendly language.\n\nSchema:\n{schema_prompt}"
+                content=f"You are an SQL expert. Explain the following SQL in plain "
+                f"business-friendly Chinese (中文).\n\nSchema:\n{schema_prompt}"
             ),
             HumanMessage(content=f"Explain this SQL:\n```sql\n{sql}\n```"),
         ]

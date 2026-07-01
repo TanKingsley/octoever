@@ -256,7 +256,14 @@ var QueryStore = reactive({
         this.atMenu.tables = (this.schema||[]).filter(function(t){return t.name.toLowerCase().includes(pos.filter);});
       }
       this.atMenu.show = true;
-      this.atMenu.x = Math.min(pos.atIdx * 8, 280);
+      // 用 Range API 获取 @ 字符的实际像素位置
+      const range = document.createRange();
+      range.setStart(pos.node, pos.atIdx);
+      range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      const capsuleEl = document.querySelector('.input-capsule');
+      const capsuleRect = capsuleEl ? capsuleEl.getBoundingClientRect() : {left:0};
+      this.atMenu.x = Math.min(rect.left - capsuleRect.left, 320);
     } else {
       this.atMenu.show = false;
     }
@@ -283,6 +290,36 @@ var QueryStore = reactive({
         this._scrollAtMenu();
         return;
       }
+    }
+    // ↑↓ 历史输入回溯（非 @ 菜单状态下）
+    if (!this.atMenu.show && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      const el = document.getElementById('question-input');
+      if (!el || document.activeElement !== el) return;
+      if (!this._inputHistory) this._inputHistory = [];
+      if (this._inputHistory.length === 0) return;
+      if (this._historyIdx == null) {
+        this._historyIdx = this._inputHistory.length;
+        this._savedInput = el.textContent;
+      }
+      if (e.key === 'ArrowUp') {
+        this._historyIdx = Math.max(0, this._historyIdx - 1);
+      } else {
+        this._historyIdx = Math.min(this._inputHistory.length, this._historyIdx + 1);
+      }
+      if (this._historyIdx < this._inputHistory.length) {
+        el.textContent = this._inputHistory[this._historyIdx];
+        // cursor to end
+        const r = document.createRange(); r.selectNodeContents(el); r.collapse(false);
+        const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      } else {
+        el.textContent = this._savedInput || '';
+        this._historyIdx = null;
+      }
+      e.preventDefault(); return;
+    }
+    // 用户手动输入时重置回溯位置
+    if (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete') {
+      this._historyIdx = null;
     }
     // / 键聚焦输入框（非编辑状态下）
     if (e.key === '/' && document.activeElement?.tagName !== 'DIV') {
@@ -488,6 +525,12 @@ var QueryStore = reactive({
     if (!q || this.executing) return;
 
     this.executing = true;
+    // 记录输入历史（去重，最多 30 条）
+    if (!this._inputHistory) this._inputHistory = [];
+    this._inputHistory = this._inputHistory.filter(h => h !== q);
+    this._inputHistory.push(q);
+    if (this._inputHistory.length > 30) this._inputHistory.shift();
+    this._historyIdx = null;
     // 覆盖模式：编辑重查时替换原有问答，不新增消息
     let replaceMode = this._replaceMode;
     const replaceIdx = this._replaceIdx;
@@ -653,6 +696,7 @@ var QueryStore = reactive({
 
   addMessage(msg) {
     msg.id = Date.now() + Math.random();
+    msg.time = msg.time || new Date().toISOString();
     this.messages.push(msg);
     setTimeout(() => {
       const el = document.getElementById('chat');
@@ -697,7 +741,7 @@ var QueryStore = reactive({
       try {
         const r = await fetch(`/api/v1/conversations/${id}`).then(r => r.json());
         (r.turns || []).forEach(t => {
-          this.messages.push({ type:'q', text:t.question, id:Date.now()+Math.random() });
+          this.messages.push({ type:'q', text:t.question, id:Date.now()+Math.random(), time:t.created_at });
           this.messages.push({ type:'result', data: {
             sql: t.sql,
             insight: t.insight || t.key_insight || '',
@@ -980,5 +1024,5 @@ var QueryStore = reactive({
   },
 });
 
-console.log('[NL2SQL] QueryStore loaded, messages:', QueryStore.messages.length);
+console.log('[OctoEver] QueryStore loaded, messages:', QueryStore.messages.length);
 window.QueryStore = QueryStore;

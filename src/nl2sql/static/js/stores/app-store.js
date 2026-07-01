@@ -81,5 +81,5 @@ var AppStore = reactive({
 /* Init theme on load */
 document.documentElement.setAttribute('data-theme', AppStore.theme);
 
-console.log('[NL2SQL] AppStore loaded, theme:', AppStore.theme);
+console.log('[OctoEver] AppStore loaded, theme:', AppStore.theme);
 window.AppStore = AppStore;

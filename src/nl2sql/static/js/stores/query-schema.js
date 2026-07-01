@@ -3,13 +3,13 @@
   // Moved from query-store.js: schema loading + profile cache
 
   Q.loadSchema = async function() {
-    console.log('[NL2SQL] loadSchema called');
+    console.log('[OctoEver] loadSchema called');
     this.schemaLoading = true;
     try {
       const r = await fetch('/api/v1/schema');
       const data = await r.json();
       this.schema = data.tables || [];
-    } catch(e) { console.error('[NL2SQL] schema load error:', e); }
+    } catch(e) { console.error('[OctoEver] schema load error:', e); }
     this.schemaLoading = false;
   };
 
