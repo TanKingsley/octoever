@@ -161,7 +161,7 @@ class FavoritesStore:
                 question=question,
                 sql=sql,
                 group=group,
-                created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
                 insight=insight,
                 followup_questions=followup_questions or [],
                 analysis_type=analysis_type,

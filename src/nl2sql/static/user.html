@@ -9,14 +9,33 @@
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
-.user-layout { display: flex; min-height: 100vh; }
+.user-layout { display: flex; height: 100vh; }
 /* Sidebar */
-.user-sidebar { width: 200px; background: var(--surface); border-right: 1px solid var(--border); padding: 20px 0; display: flex; flex-direction: column; flex-shrink: 0; }
-.sidebar-header { padding: 0 16px 16px; font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; color: var(--primary); border-bottom: 1px solid var(--border); margin-bottom: 8px; }
-.sidebar-tab { padding: 10px 16px; cursor: pointer; font-size: 13px; display: flex; align-items: center; gap: 8px; color: var(--text-muted); transition: all 0.15s; border-left: 3px solid transparent; }
-.sidebar-tab:hover { background: var(--bg); }
+.user-sidebar { width: 170px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 0; display: flex; flex-direction: column; flex-shrink: 0; }
+.sidebar-header { padding: 0 14px 14px; font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; color: var(--primary); border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.sidebar-tab { padding: 9px 14px; cursor: pointer; font-size: 12px; display: flex; align-items: center; gap: 7px; color: var(--text-muted); transition: all 0.15s; border-left: 3px solid transparent; position: relative; }
+.sidebar-tab:hover { background: var(--bg); color: var(--text); }
 .sidebar-tab.active { color: var(--primary); background: var(--primary-light); border-left-color: var(--primary); font-weight: 600; }
-.sidebar-footer { margin-top: auto; padding: 16px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text-dim); }
+.sidebar-tab svg { opacity: 0.55; flex-shrink: 0; }
+.sidebar-tab.active svg { opacity: 1; }
+.sidebar-tab:hover svg { opacity: 0.8; }
+.sidebar-tab .tab-dot { display: none; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); margin-left: auto; flex-shrink: 0; }
+.sidebar-tab.active .tab-dot { display: block; }
+.sidebar-tab .tab-count { font-size: 10px; color: var(--text-dim); margin-left: auto; background: var(--bg); padding: 1px 6px; border-radius: 8px; font-weight: 500; }
+.sidebar-tab.active .tab-count { background: var(--primary); color: #fff; }
+.sidebar-divider { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 1px; padding: 8px 14px 4px; }
+.sidebar-footer { margin-top: auto; padding: 10px 12px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.sidebar-footer .btn-back { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; padding: 5px 0; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; text-decoration: none; transition: all 0.15s; }
+.sidebar-footer .btn-back:hover { background: var(--bg); color: var(--primary); border-color: var(--primary); }
+.footer-profile { display: flex; align-items: center; gap: 8px; }
+.footer-profile .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--primary-light); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; flex-shrink: 0; overflow: hidden; }
+.footer-profile .avatar img { width: 100%; height: 100%; object-fit: cover; }
+.footer-text { display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.3; }
+.footer-name { font-weight: 600; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.footer-logout { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; padding: 5px 0; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; transition: all 0.15s; user-select: none; }
+.footer-logout:hover { background: #fef2f2; color: var(--danger); border-color: var(--danger); }
+.footer-logout svg { width: 14px; height: 14px; opacity: 0.5; }
+.footer-logout:hover svg { opacity: 1; }
 /* Main content */
 .user-main { flex: 1; padding: 24px 32px; overflow-y: auto; max-height: 100vh; }
 .page-title { font-size: 22px; font-weight: 700; margin-bottom: 20px; }
@@ -38,7 +57,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 .btn-sm { padding: 5px 10px; font-size: 11px; }
 /* Table */
 .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.data-table th { text-align: left; padding: 8px 10px; border-bottom: 2px solid var(--border); color: var(--text-muted); font-weight: 600; font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; }
+.data-table th { text-align: left; padding: 8px 10px; background: var(--primary-light); border-bottom: 2px solid var(--primary); color: var(--primary); font-weight: 600; font-size: 11px; text-transform: none; letter-spacing: 0; }
+.data-table th .th-select { font-size: 9px; padding: 2px 4px; border: 1px solid var(--primary); border-radius: 3px; background: var(--surface); color: var(--primary); outline: none; max-width: 85px; margin-left: 4px; cursor: pointer; font-weight: 500; }
+.data-table th .th-select:focus { box-shadow: 0 0 0 2px var(--primary-light); }
 .data-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .data-table tr:hover td { background: var(--bg); }
 /* Badge */
@@ -65,169 +86,295 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 .empty { text-align:center; padding:30px; color:var(--text-dim); font-size:13px }
 .spinner { display:inline-block;width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin 0.6s linear infinite }
 @keyframes spin { to{transform:rotate(360deg)} }
+/* Avatar overlay */
+.avatar-overlay { position:absolute;inset:0;border-radius:50%;background:rgba(0,0,0,0.45);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;opacity:0;transition:opacity 0.2s }
+.avatar-overlay:hover, div[style*="position:relative"]:hover .avatar-overlay { opacity:1 }
+/* Info grid */
+.info-grid { display:grid;grid-template-columns:1fr 1fr;gap:12px 24px }
+.info-item { display:flex;flex-direction:column;gap:2px }
+.info-label { font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px }
+.info-value { font-size:13px;font-weight:500;color:var(--text) }
+/* Session row */
+.session-row { display:flex;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);gap:12px }
+.session-row:last-child { border-bottom:none }
+.session-info { flex:1 }
+.session-device { font-size:13px;font-weight:500;margin-bottom:2px }
+.session-meta { font-size:10px;color:var(--text-dim);display:flex;gap:16px }
+.session-badge { font-size:9px;background:var(--success);color:#fff;padding:2px 8px;border-radius:10px;font-weight:600;white-space:nowrap }
+/* Save button states */
+.btn-saved { background:var(--success);color:#fff;opacity:0.8 }
+/* Add user tab */
+.add-user-tab { flex:1;padding:8px 12px;border:none;background:transparent;color:var(--text-muted);cursor:pointer;font-size:13px;font-weight:500;border-bottom:2px solid transparent;transition:all 0.15s }
+.add-user-tab.active { color:var(--primary);border-bottom-color:var(--primary) }
+.add-user-tab:hover { color:var(--text) }
+/* Role stats */
+.role-stats { display:flex;gap:8px;flex-wrap:wrap }
+.role-stat { font-size:10px;color:var(--text-dim);white-space:nowrap }
+.role-stat strong { color:var(--text) }
+/* User avatar small */
+.user-avatar-sm { width:28px;height:28px;border-radius:50%;background:var(--primary-light);color:var(--primary);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0 }
+/* Inline password change */
+.pw-inline { margin-top:12px;padding:10px 12px;background:var(--bg);border-radius:8px;border:1px solid var(--border) }
+/* Audit badges */
+.audit-badge { display:inline-block;padding:1px 7px;border-radius:8px;font-size:10px;font-weight:500;white-space:nowrap }
+.audit-login,.audit-query { background:#dbeafe;color:#1e40af }
+.audit-config,.audit-user_mgmt,.audit-role_change,.audit-password_change,.audit-user_invite { background:#fef3c7;color:#92400e }
+.audit-session_revoke,.audit-totp_enable,.audit-totp_disable { background:#f3e8ff;color:#6b21a8 }
+/* Filterable table headers */
+.th-filter { cursor:pointer;user-select:none;transition:color 0.15s }
+.th-filter:hover { color:var(--primary) }
+.filter-dropdown-row td { padding:6px 10px;background:var(--bg);border-bottom:1px solid var(--border) }
 </style>
 </head>
 <body>
-<div id="app">
+<div id="user-app">
   <div class="user-layout">
     <!-- Sidebar -->
     <nav class="user-sidebar">
-      <div class="sidebar-header">👤 用户中心</div>
-      <div class="sidebar-tab" :class="{active:tab==='overview'}" @click="tab='overview'">📋 账户概览</div>
-      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='members'}" @click="tab='members'">👥 成员管理</div>
-      <div class="sidebar-tab" :class="{active:tab==='security'}" @click="tab='security'">🔒 安全设置</div>
-      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">📜 操作审计</div>
+      <div class="sidebar-header">用户中心</div>
+      <div class="sidebar-tab" :class="{active:tab==='overview'}" @click="tab='overview'">
+        <span v-html="Icons.user"></span>账户概览<span class="tab-dot"></span>
+      </div>
+      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='members'}" @click="tab='members'">
+        <span v-html="Icons.users"></span>成员管理<span v-if="tab!=='members'" class="tab-count">{{ users.length }}</span><span class="tab-dot"></span>
+      </div>
+      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">
+        <span v-html="Icons.doc"></span>操作审计<span class="tab-dot"></span>
+      </div>
       <div class="sidebar-footer">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
-          <div class="avatar" style="width:36px;height:36px;font-size:16px;cursor:default" :title="profile.username">
-            <img v-if="profile.avatar" :src="profile.avatar" alt="" style="width:100%;height:100%;object-fit:cover">
+        <div class="footer-logout" @click="doLogout">
+          <span v-html="Icons.logout"></span>退出登录
+        </div>
+        <div class="footer-profile">
+          <div class="avatar" :title="profile.username">
+            <img v-if="profile.avatar" :src="profile.avatar" alt="">
             <span v-else>{{ initial }}</span>
           </div>
-          <div>
-            <div style="font-weight:600;font-size:13px;color:var(--text);line-height:1.2">{{ profile.nickname || profile.username }}</div>
-            <div style="font-size:10px;color:var(--text-dim)">@{{ profile.username }}</div>
+          <div class="footer-text">
+            <div class="footer-name">{{ profile.nickname || profile.username }}</div>
+            <span :class="'badge badge-'+profile.role">{{ roleName(profile.role) }}</span>
           </div>
         </div>
-        <div style="margin-bottom:8px;font-size:11px"><span :class="'badge badge-'+profile.role">{{ roleName(profile.role) }}</span><span style="color:var(--text-dim);margin-left:6px">{{ profile.tenant_id }}</span></div>
-        <button class="btn btn-ghost btn-sm" @click="doLogout" style="width:100%;margin-bottom:6px;color:var(--danger);border-color:var(--danger)">🚪 退出登录</button>
-        <a href="/" style="color:var(--primary);text-decoration:none;font-size:11px">← 返回工作台</a>
+        <a href="/" class="btn-back">← 返回工作台</a>
       </div>
     </nav>
     <!-- Main -->
     <div class="user-main">
+      <div v-if="pageLoading" style="display:flex;align-items:center;justify-content:center;height:100%"><span class="spinner" style="width:28px;height:28px;border-width:3px"></span></div>
+      <template v-else>
       <!-- Tab: 账户概览 -->
       <div v-if="tab==='overview'">
         <div class="page-title">账户概览</div>
-        <div class="card" style="display:flex;gap:20px;align-items:center">
-          <div class="avatar" @click="pickAvatar" style="cursor:pointer" :title="'点击修改头像'">
-            <img v-if="profile.avatar" :src="profile.avatar" alt="">
-            <span v-else>{{ initial }}</span>
+        <!-- 头像 + 基本信息 -->
+        <div class="card" style="display:flex;gap:24px;align-items:flex-start">
+          <div style="position:relative;cursor:pointer;flex-shrink:0" @click="pickAvatar">
+            <div class="avatar" style="width:80px;height:80px;font-size:36px">
+              <img v-if="profile.avatar" :src="profile.avatar" alt="">
+              <span v-else>{{ initial }}</span>
+            </div>
+            <div class="avatar-overlay">
+              <span style="font-size:20px">📷</span>
+              <span style="font-size:9px;margin-top:2px">更换</span>
+            </div>
           </div>
-          <div style="flex:1">
+          <div style="flex:1;min-width:0">
             <div class="form-row">
-              <div class="form-group">
+              <div class="form-group" style="flex:1">
                 <label>昵称</label>
-                <input class="form-input" v-model="profile.nickname" @blur="saveProfile" placeholder="你的显示名称">
+                <input class="form-input" v-model="profile.nickname" @input="profileSaved=false" placeholder="你的显示名称" style="width:100%">
               </div>
-            </div>
-            <div class="form-row">
-              <div class="form-group">
+              <div class="form-group" style="flex:1">
                 <label>邮箱</label>
-                <input class="form-input" v-model="profile.email" @blur="saveProfile" placeholder="用于邀请和通知">
+                <input class="form-input" v-model="profile.email" @input="profileSaved=false;emailError=''" placeholder="用于邀请和通知" :style="{width:'100%',borderColor:emailError?'var(--danger)':'var(--border)'}">
+                <span v-if="emailError" style="font-size:9px;color:var(--danger)">{{ emailError }}</span>
               </div>
             </div>
-            <div class="form-row" style="font-size:11px;color:var(--text-dim);gap:24px;margin-top:4px">
-              <span>用户名：{{ profile.username }}</span>
-              <span>角色：<span :class="'badge badge-'+profile.role">{{ roleName(profile.role) }}</span></span>
-              <span>注册时间：{{ profile.created_at || '-' }}</span>
+            <div class="form-row" style="align-items:center">
+              <button class="btn" :class="saveBtnClass" @click="saveProfile" :disabled="profileSaving || !isDirty">
+                {{ profileSaving ? '⏳ 保存中...' : profileSaved ? '✅ 已保存' : '💾 保存资料' }}
+              </button>
+              <button v-if="profile.avatar" class="btn btn-ghost btn-sm" @click="removeAvatar" style="font-size:10px">🗑 移除头像</button>
+              <span v-if="isDirty" style="font-size:10px;color:var(--warning)">有未保存的修改</span>
             </div>
           </div>
         </div>
+        <!-- 账户信息网格 -->
+        <div class="card">
+          <h3>📋 账户信息</h3>
+          <div class="info-grid">
+            <div class="info-item"><span class="info-label">用户名</span><span class="info-value">{{ profile.username }}</span></div>
+            <div class="info-item"><span class="info-label">角色</span><span class="info-value"><span :class="'badge badge-'+profile.role">{{ roleName(profile.role) }}</span></span></div>
+            <div class="info-item"><span class="info-label">注册时间</span><span class="info-value">{{ fmtTime(profile.created_at) || '暂无' }}</span></div>
+            <div class="info-item"><span class="info-label">最近登录</span><span class="info-value">{{ fmtTime(profile.last_login_at) || '暂无记录' }}</span></div>
+          </div>
+          <div @click="showPwChange=true" v-if="!showPwChange" style="margin-top:12px;font-size:11px;color:var(--primary);cursor:pointer;user-select:none">🔑 修改密码</div>
+          <div v-if="showPwChange" class="pw-inline">
+            <div class="form-row">
+              <div style="position:relative">
+                <input class="form-input" v-model="pw.old" :type="pwVisible.old?'text':'password'" placeholder="旧密码" autocomplete="off" style="padding-right:30px;width:150px">
+                <span @click="pwVisible.old=!pwVisible.old" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:13px;user-select:none">{{ pwVisible.old ? '🙈' : '👁️' }}</span>
+              </div>
+              <div style="position:relative">
+                <input class="form-input" v-model="pw.new1" :type="pwVisible.new1?'text':'password'" placeholder="新密码" autocomplete="new-password" style="padding-right:30px;width:150px">
+                <span @click="pwVisible.new1=!pwVisible.new1" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:13px;user-select:none">{{ pwVisible.new1 ? '🙈' : '👁️' }}</span>
+              </div>
+              <button class="btn btn-primary btn-sm" @click="changePw" :disabled="pwLoading">{{ pwLoading?'⏳':'确认修改' }}</button>
+              <button class="btn btn-ghost btn-sm" @click="showPwChange=false;pwMsg=''">取消</button>
+            </div>
+            <div v-if="pwMsg" class="msg" :class="pwMsg.includes('✅')?'msg-ok':'msg-err'">{{ pwMsg }}</div>
+          </div>
+        </div>
+        <!-- 登录设备 -->
         <div class="card">
           <h3>🖥️ 登录设备</h3>
           <div v-if="sessions.length">
-            <div v-for="s in sessions" :key="s.id" style="display:flex;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px">
-              <span style="flex:1">💻 {{ s.device }} · IP: {{ s.ip }} · {{ s.created_at }}</span>
-              <span v-if="s.current" style="font-size:10px;color:var(--success)">当前</span>
+            <div v-for="s in sessions" :key="s.id" class="session-row">
+              <div class="session-info">
+                <div class="session-device">💻 {{ s.device }}</div>
+                <div class="session-meta">
+                  <span v-if="s.ip">IP {{ s.ip }}</span>
+                  <span v-if="s.created_at">{{ (s.created_at||'').replace('T',' ') }}</span>
+                </div>
+              </div>
+              <span v-if="s.current" class="session-badge">当前</span>
             </div>
-            <button class="btn btn-ghost" @click="revokeAll" style="margin-top:10px;font-size:11px">🚪 退出所有设备</button>
+            <button class="btn btn-ghost btn-sm" @click="revokeAll" style="margin-top:12px;color:var(--danger)">🚪 退出所有设备</button>
           </div>
-          <div v-else class="empty">仅显示当前会话</div>
+          <div v-else class="empty">暂无设备信息</div>
         </div>
       </div>
 
       <!-- Tab: 成员管理 (admin only) -->
       <div v-if="tab==='members'">
         <div class="page-title">成员管理</div>
+        <!-- 添加用户（合并卡片） -->
         <div class="card">
-          <h3>➕ 邀请成员</h3>
-          <div class="form-row">
-            <div class="form-group">
-              <label>邮箱</label>
-              <input class="form-input" v-model="invite.email" placeholder="member@example.com" style="width:220px">
-            </div>
-            <div class="form-group">
-              <label>角色</label>
-              <select class="form-input" v-model="invite.role" style="min-width:auto">
-                <option value="viewer">👁️ 查看者</option>
-                <option value="editor">✏️ 编辑者</option>
-                <option value="analyst">📊 分析师</option>
-                <option value="admin">🔑 管理员</option>
-              </select>
-            </div>
-            <button class="btn btn-primary" @click="doInvite" :disabled="inviting">{{ inviting ? '发送中...' : '发送邀请' }}</button>
+          <div style="display:flex;gap:0;margin-bottom:12px;border-bottom:1px solid var(--border)">
+            <button class="add-user-tab" :class="{active:addUserTab==='create'}" @click="addUserTab='create';createMsg=''">➕ 新建用户</button>
+            <button class="add-user-tab" :class="{active:addUserTab==='invite'}" @click="addUserTab='invite';inviteMsg=''">📧 邀请成员</button>
           </div>
-          <div v-if="inviteMsg" class="msg" :class="inviteMsg.includes('✅')?'msg-ok':'msg-err'">{{ inviteMsg }}</div>
+          <!-- 新建用户 -->
+          <div v-if="addUserTab==='create'">
+            <div class="form-row">
+              <div class="form-group">
+                <label>用户名 *</label>
+                <input class="form-input" v-model="newUser.username" placeholder="登录账号" style="width:140px">
+              </div>
+              <div class="form-group">
+                <label>密码 *</label>
+                <input class="form-input" v-model="newUser.password" type="password" placeholder="至少8位，含字母+数字" autocomplete="new-password" style="width:200px">
+              </div>
+              <div class="form-group">
+                <label>角色</label>
+                <select class="form-input" v-model="newUser.role" style="min-width:auto">
+                  <option value="viewer">👁️ 查看者</option>
+                  <option value="editor">✏️ 编辑者</option>
+                  <option value="analyst">📊 分析师</option>
+                  <option value="admin">🔑 管理员</option>
+                </select>
+              </div>
+              <button class="btn btn-primary" @click="doCreateUser" :disabled="creating">{{ creating ? '⏳' : '创建用户' }}</button>
+            </div>
+            <div v-if="createMsg" class="msg" :class="createMsg.includes('✅')?'msg-ok':'msg-err'">{{ createMsg }}</div>
+          </div>
+          <!-- 邀请成员 -->
+          <div v-if="addUserTab==='invite'">
+            <div class="form-row">
+              <div class="form-group">
+                <label>邮箱</label>
+                <input class="form-input" v-model="invite.email" placeholder="member@example.com" style="width:220px">
+              </div>
+              <div class="form-group">
+                <label>角色</label>
+                <select class="form-input" v-model="invite.role" style="min-width:auto">
+                  <option value="viewer">👁️ 查看者</option>
+                  <option value="editor">✏️ 编辑者</option>
+                  <option value="analyst">📊 分析师</option>
+                  <option value="admin">🔑 管理员</option>
+                </select>
+              </div>
+              <button class="btn btn-primary" @click="doInvite" :disabled="inviting">{{ inviting ? '⏳' : '发送邀请' }}</button>
+            </div>
+            <div v-if="inviteMsg" class="msg" :class="inviteMsg.includes('✅')?'msg-ok':'msg-err'">{{ inviteMsg }}</div>
+          </div>
         </div>
+        <!-- 用户列表 -->
         <div class="card">
-          <h3>👥 用户列表 ({{ users.length }})</h3>
-          <table class="data-table">
-            <thead><tr><th>用户</th><th>邮箱</th><th>租户</th><th>角色</th><th>注册时间</th><th>操作</th></tr></thead>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+            <div style="display:flex;align-items:center;gap:12px">
+              <h3 style="margin:0">👥 用户列表 ({{ filteredUsers.length }}/{{ userLimit }})</h3>
+              <div class="role-stats">
+                <span class="role-stat" v-for="s in roleStats" :key="s.role">{{ s.emoji }} {{ s.label }} <strong>{{ s.count }}</strong></span>
+              </div>
+            </div>
+            <input class="form-input" v-model="userSearch" placeholder="搜索用户名或昵称..." style="width:200px;min-width:auto;padding:5px 10px;font-size:11px">
+          </div>
+          <div v-if="usersLoading" style="text-align:center;padding:20px"><span class="spinner"></span></div>
+          <table v-else class="data-table">
+            <thead><tr><th>用户</th><th>邮箱</th><th>角色</th><th>注册时间</th><th>最近登录</th><th style="width:80px">操作</th></tr></thead>
             <tbody>
-              <tr v-for="u in users" :key="u.username">
-                <td><strong>{{ u.nickname || u.username }}</strong><br><span style="font-size:10px;color:var(--text-dim)">@{{ u.username }}</span></td>
-                <td>{{ u.email || '-' }}</td>
-                <td>{{ u.tenant_id }}</td>
+              <template v-for="u in filteredUsers" :key="u.username">
+              <tr>
                 <td>
-                  <select :value="u.role" @change="changeRole(u.username, $event.target.value)" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="user-avatar-sm">
+                      <img v-if="u.avatar" :src="u.avatar" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:50%">
+                      <span v-else>{{ (u.nickname||u.username||'?')[0].toUpperCase() }}</span>
+                    </span>
+                    <div>
+                      <div style="font-weight:600;font-size:12px">{{ u.nickname || u.username }}</div>
+                      <div style="font-size:10px;color:var(--text-dim)">@{{ u.username }}</div>
+                    </div>
+                  </div>
+                </td>
+                <td style="font-size:11px">{{ u.email || '-' }}</td>
+                <td>
+                  <template v-if="roleChanging[u.username]">
+                    <span style="font-size:10px">改为 {{ roleName(roleChanging[u.username]) }}？</span>
+                    <button class="btn btn-primary btn-sm" style="font-size:10px;padding:2px 6px" @click="changeRole(u.username, roleChanging[u.username])">确认</button>
+                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="$set(roleChanging, u.username, null)">取消</button>
+                  </template>
+                  <select v-else :value="u.role" @change="onRoleSelect(u.username, $event.target.value)" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer">
                     <option value="admin">🔑 管理员</option>
                     <option value="analyst">📊 分析师</option>
                     <option value="editor">✏️ 编辑者</option>
                     <option value="viewer">👁️ 查看者</option>
                   </select>
                 </td>
-                <td style="font-size:10px;color:var(--text-dim)">{{ u.created_at || '-' }}</td>
-                <td>
-                  <button v-if="u.username!==profile.username" class="btn btn-danger btn-sm" @click="removeUser(u.username)">移除</button>
+                <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(u.created_at) || '-' }}</td>
+                <td style="font-size:10px;color:var(--text-dim)">
+                  <span v-if="u.last_login_at" :title="u.last_login_at">{{ timeAgo(u.last_login_at) }}</span>
+                  <span v-else style="color:var(--text-dim)">从未登录</span>
+                </td>
+                <td style="white-space:nowrap">
+                  <button v-if="resettingPw!==u.username && removingUser!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:var(--primary);border-color:var(--primary)" @click="resettingPw=u.username;resetPw='';resetPwMsg=''">改密</button>
+                  <template v-if="u.username!==profile.username">
+                    <button v-if="removingUser!==u.username && resettingPw!==u.username" class="btn btn-danger btn-sm" @click="removingUser=u.username">移除</button>
+                    <span v-else-if="removingUser===u.username" style="font-size:10px;display:inline-flex;align-items:center;gap:3px">
+                      确定？
+                      <button class="btn btn-danger btn-sm" style="font-size:10px;padding:2px 6px" @click="removeUser(u.username)">确认</button>
+                      <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="removingUser=null">取消</button>
+                    </span>
+                  </template>
                 </td>
               </tr>
+              <!-- 改密内联行 -->
+              <tr v-if="resettingPw===u.username" style="background:var(--bg)">
+                <td colspan="6">
+                  <div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px">
+                    <span style="color:var(--text);white-space:nowrap">🔑 重置 {{ u.username }} 的密码：</span>
+                    <input class="form-input" v-model="resetPw" type="password" placeholder="新密码（8位含字母+数字）" autocomplete="new-password" style="width:200px;padding:4px 8px;font-size:11px" @keyup.enter="doResetPw(u.username)">
+                    <button class="btn btn-primary btn-sm" style="font-size:10px;padding:3px 8px" @click="doResetPw(u.username)">确认</button>
+                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 8px" @click="resettingPw=null">取消</button>
+                    <span v-if="resetPwMsg" :class="resetPwMsg.includes('✅')?'msg-ok':'msg-err'" class="msg" style="margin:0">{{ resetPwMsg }}</span>
+                  </div>
+                </td>
+              </tr>
+              </template>
             </tbody>
           </table>
-        </div>
-      </div>
-
-      <!-- Tab: 安全设置 -->
-      <div v-if="tab==='security'">
-        <div class="page-title">安全设置</div>
-        <div class="card">
-          <h3>🔑 修改密码</h3>
-          <div class="form-row">
-            <input class="form-input" v-model="pw.old" type="password" placeholder="旧密码" autocomplete="off">
-            <input class="form-input" v-model="pw.new1" type="password" placeholder="新密码（8-20位含大小写+数字）" autocomplete="new-password">
-            <input class="form-input" v-model="pw.new2" type="password" placeholder="确认新密码" autocomplete="new-password">
-            <button class="btn btn-primary" @click="changePw" :disabled="pwLoading">{{ pwLoading?'⏳':'修改密码' }}</button>
-          </div>
-          <div v-if="pwMsg" class="msg" :class="pwMsg.includes('✅')?'msg-ok':'msg-err'">{{ pwMsg }}</div>
-          <div style="font-size:10px;color:var(--text-dim);margin-top:8px">修改后所有其它设备将自动登出</div>
-        </div>
-        <div class="card">
-          <h3>📱 二次验证</h3>
-          <div v-if="!profile.totp_enabled && !totp.setup">
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:12px">开启后登录需输入动态验证码，推荐使用 Google Authenticator 或类似应用</p>
-            <button class="btn btn-primary" @click="setupTOTP">开启二次验证</button>
-          </div>
-          <div v-if="totp.setup && !profile.totp_enabled">
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:8px">请使用验证器应用扫描下方二维码，输入生成的 6 位验证码完成绑定</p>
-            <div class="qr-box" ref="qrBox"></div>
-            <div style="font-size:10px;color:var(--text-dim);margin:8px 0">密钥：{{ totp.secret }}</div>
-            <div class="form-row">
-              <input class="form-input" v-model="totp.code" placeholder="6 位验证码" maxlength="6" style="width:120px">
-              <button class="btn btn-primary" @click="verifyTOTP">验证并启用</button>
-            </div>
-            <div v-if="totp.msg" class="msg" :class="totp.msg.includes('✅')?'msg-ok':'msg-err'">{{ totp.msg }}</div>
-          </div>
-          <div v-if="profile.totp_enabled">
-            <p style="font-size:12px;color:var(--success);margin-bottom:8px">✅ 二次验证已开启</p>
-            <button class="btn btn-ghost" @click="totp.disable=true">关闭二次验证</button>
-            <div v-if="totp.disable" style="margin-top:12px">
-              <div class="form-row">
-                <input class="form-input" v-model="totp.disablePw" type="password" placeholder="密码" style="width:140px">
-                <input class="form-input" v-model="totp.disableCode" placeholder="验证码" maxlength="6" style="width:100px">
-                <button class="btn btn-danger" @click="disableTOTP">确认关闭</button>
-                <button class="btn btn-ghost btn-sm" @click="totp.disable=false">取消</button>
-              </div>
-              <div v-if="totp.msg" class="msg" :class="totp.msg.includes('✅')?'msg-ok':'msg-err'">{{ totp.msg }}</div>
-            </div>
+          <div v-if="!usersLoading && !filteredUsers.length" class="empty">
+            {{ userSearch ? '无匹配用户' : '暂无成员' }}
           </div>
         </div>
       </div>
@@ -236,39 +383,72 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
       <div v-if="tab==='audit'">
         <div class="page-title">操作审计</div>
         <div class="card">
-          <div class="form-row" style="margin-bottom:12px">
-            <div class="form-group"><label>操作类型</label>
-              <select class="form-input" v-model="auditFilter.type" @change="loadAudit" style="min-width:auto">
-                <option value="">全部</option>
-                <option value="login">登录</option>
-                <option value="query">查询</option>
-                <option value="config">配置</option>
-                <option value="user_mgmt">用户管理</option>
-                <option value="role_change">角色变更</option>
-                <option value="password_change">密码变更</option>
-                <option value="session_revoke">会话撤销</option>
-              </select>
+          <!-- 快捷时间 + 筛选 -->
+          <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:12px">
+            <div class="form-group" style="width:240px"><label style="text-align:center">快捷</label>
+              <div style="display:flex;gap:4px">
+                <button v-for="p in timePresets" :key="p.key" class="btn btn-ghost btn-sm" :style="{fontSize:'10px',padding:'3px 0',width:'56px',textAlign:'center',display:'inline-flex',alignItems:'center',justifyContent:'center',background:auditFilter._preset===p.key?'var(--primary-light)':'',color:auditFilter._preset===p.key?'var(--primary)':''}" @click="applyTimePreset(p.key)">{{ p.label }}</button>
+              </div>
             </div>
-            <div class="form-group"><label>操作人</label>
-              <input class="form-input" v-model="auditFilter.username" @change="loadAudit" placeholder="用户名" style="width:120px">
+            <div class="form-group" style="min-width:280px"><label>日期</label>
+              <div style="display:flex;gap:6px;align-items:center">
+                <input class="form-input" v-model="auditFilter.date_from" @change="loadAudit" type="date" style="min-width:auto;width:130px;padding:5px 6px;font-size:10px">
+                <span style="font-size:10px;color:var(--text-dim)">至</span>
+                <input class="form-input" v-model="auditFilter.date_to" @change="loadAudit" type="date" style="min-width:auto;width:130px;padding:5px 6px;font-size:10px">
+              </div>
             </div>
-            <button class="btn btn-ghost btn-sm" @click="exportAuditCSV" style="margin-top:auto">📥 导出 CSV</button>
+            <div style="display:flex;gap:4px;margin-left:auto">
+              <button class="btn btn-ghost btn-sm" @click="clearAuditFilter" style="font-size:10px;display:inline-flex;align-items:center;gap:3px"><span v-html="Icons.close"></span>清除</button>
+              <button class="btn btn-ghost btn-sm" @click="exportAuditCSV" style="font-size:10px;display:inline-flex;align-items:center;gap:3px"><span v-html="Icons.download"></span>导出</button>
+            </div>
           </div>
-          <table class="data-table">
-            <thead><tr><th>时间</th><th>操作人</th><th>类型</th><th>详情</th><th>IP</th></tr></thead>
+          <!-- 统计行 -->
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:10px;color:var(--text-dim)">
+            <span>
+              {{ auditLoading ? '加载中...' : '共 '+auditLogs.length+' 条记录' }}
+              <span v-if="auditFilter.type || auditFilter.username" style="color:var(--primary)">（已筛选）</span>
+              <span style="margin-left:8px">最多保留 500 条</span>
+            </span>
+            <span v-if="auditFilter._preset" style="color:var(--primary);font-size:10px">{{ timePresetLabel }}</span>
+          </div>
+          <!-- 表格 -->
+          <div v-if="auditLoading" style="text-align:center;padding:30px"><span class="spinner"></span></div>
+          <table v-else class="data-table">
+            <thead><tr>
+              <th style="width:130px">时间</th>
+              <th style="width:200px;text-align:center">
+                操作人
+                <select class="th-select" v-model="auditFilter.username" @change="loadAudit()">
+                  <option value="">全部</option>
+                  <option v-for="u in uniqueUsers" :key="u" :value="u">{{ u }}</option>
+                </select>
+              </th>
+              <th style="width:200px;text-align:center">
+                类型
+                <select class="th-select" v-model="auditFilter.type" @change="loadAudit()">
+                  <option value="">全部</option>
+                  <option v-for="t in actionTypes" :key="t.key" :value="t.key">{{ t.label }}</option>
+                </select>
+              </th>
+              <th>详情</th>
+              <th style="width:90px">IP</th>
+            </tr></thead>
             <tbody>
+              
+              
               <tr v-for="a in auditLogs" :key="a.id">
-                <td style="font-size:10px;white-space:nowrap">{{ a.timestamp }}</td>
-                <td>{{ a.user }}</td>
-                <td><span class="badge" :class="'badge-'+(a.action==='login'?'analyst':a.action==='config'?'admin':a.action.includes('user')?'admin':'viewer')">{{ a.action }}</span></td>
-                <td style="font-size:11px">{{ a.detail }}</td>
-                <td style="font-size:10px;color:var(--text-dim)">{{ a.ip }}</td>
+                <td style="font-size:10px;white-space:nowrap;color:var(--text-dim)">{{ fmtTime(a.timestamp) }}</td>
+                <td style="text-align:center"><span style="font-weight:500">{{ a.user }}</span></td>
+                <td style="text-align:center"><span class="audit-badge" :class="'audit-'+a.action">{{ actionLabel(a.action) }}</span></td>
+                <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="a.detail">{{ a.detail }}</td>
+                <td style="font-size:10px;color:var(--text-dim);font-family:var(--mono)">{{ a.ip || '-' }}</td>
               </tr>
             </tbody>
           </table>
-          <div v-if="!auditLogs.length" class="empty">暂无审计记录</div>
+          <div v-if="!auditLoading && !auditLogs.length" class="empty">暂无审计记录</div>
         </div>
       </div>
+      </template>
     </div>
   </div>
 </div>
@@ -276,12 +456,25 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 <script src="/js/icons.js"></script>
 <script>
 const app = Vue.createApp({
+  setup() { return { Icons } },
   data() {
     return {
       tab: 'overview',
+      pageLoading: true,
       profile: { username:'', nickname:'', email:'', avatar:'', tenant_id:'default', role:'viewer', created_at:'', last_login_at:'', totp_enabled:false },
+      profileOrig: {},           // 原始值，用于判断是否修改
+      profileSaving: false,
+      profileSaved: false,
+      emailError: '',
       sessions: [],
       users: [],
+      usersLoading: false,
+      userSearch: '',
+      addUserTab: 'create',  // 'create' | 'invite'
+      // 新建用户
+      newUser: { username:'', password:'', role:'viewer' },
+      creating: false,
+      createMsg: '',
       // 邀请
       invite: { email:'', role:'viewer' },
       inviting: false,
@@ -290,22 +483,75 @@ const app = Vue.createApp({
       pw: { old:'', new1:'', new2:'' },
       pwLoading: false,
       pwMsg: '',
+      pwVisible: { old:false, new1:false, new2:false },
+      showPwChange: false,
+      // Admin 重置密码
+      resettingPw: null,
+      resetPw: '',
+      resetPwMsg: '',
       // TOTP
       totp: { setup:false, secret:'', uri:'', code:'', msg:'', disable:false, disablePw:'', disableCode:'' },
       // 审计
       auditLogs: [],
-      auditFilter: { type:'', username:'' },
+      auditLoading: false,
+      filterOpen: null,
+      auditFilter: { type:'', username:'', date_from:'', date_to:'', _preset:null },
+      timePresets: [
+        {key:'today',label:'今日'},{key:'yesterday',label:'昨日'},
+        {key:'7d',label:'近7天'},{key:'30d',label:'近30天'},
+      ],
+      actionTypes: [
+        {key:'login',label:'登录'},{key:'query',label:'查询'},{key:'config',label:'配置'},
+        {key:'user_mgmt',label:'用户管理'},{key:'role_change',label:'角色变更'},
+        {key:'password_change',label:'密码变更'},{key:'session_revoke',label:'会话撤销'},
+        {key:'user_invite',label:'邀请'},{key:'totp_enable',label:'2FA开启'},{key:'totp_disable',label:'2FA关闭'},
+      ],
+      // 角色变更确认
+      roleChanging: {},
+      // 移除确认（内联）
+      removingUser: null,
     }
   },
   computed: {
     isAdmin() { return window.AppStore?.role === 'admin' },
     initial() { return (this.profile.nickname || this.profile.username || '?').charAt(0).toUpperCase() },
+    filteredUsers() {
+      if (!this.userSearch) return this.users
+      const q = this.userSearch.toLowerCase()
+      return this.users.filter(u => u.username.toLowerCase().includes(q) || (u.nickname||'').toLowerCase().includes(q))
+    },
+    userLimit() { return 50 },
+    timePresetLabel() {
+      const m = {today:'今日',yesterday:'昨日','7d':'近7天','30d':'近30天'}
+      return m[this.auditFilter._preset] || ''
+    },
+    uniqueUsers() {
+      const seen = new Set()
+      return this.auditLogs.map(a => a.user).filter(u => { if (seen.has(u) || !u) return false; seen.add(u); return true }).sort()
+    },
+    roleStats() {
+      const order = ['admin','analyst','editor','viewer']
+      const emoji = {admin:'🔑',analyst:'📊',editor:'✏️',viewer:'👁️'}
+      const label = {admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}
+      const counts = {}
+      this.users.forEach(u => { counts[u.role] = (counts[u.role]||0) + 1 })
+      return order.map(r => ({role:r, emoji:emoji[r], label:label[r], count:counts[r]||0}))
+    },
+    isDirty() {
+      return this.profile.nickname !== this.profileOrig.nickname ||
+             this.profile.email !== this.profileOrig.email ||
+             this.profile.avatar !== this.profileOrig.avatar
+    },
+    saveBtnClass() {
+      if (this.profileSaved) return 'btn-saved'
+      return 'btn-primary'
+    },
   },
   async mounted() {
-    // 检查登录
     if (!localStorage.getItem('nl2sql_token')) { window.location.href='/login'; return }
     await this.loadProfile()
     await this.loadSessions()
+    this.pageLoading = false
   },
   methods: {
     roleName(r) { return {admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
@@ -320,14 +566,23 @@ const app = Vue.createApp({
 
     // Profile
     async loadProfile() {
-      try { const r = await fetch('/api/v1/auth/profile'); this.profile = await r.json() } catch(e) {}
+      try { const r = await fetch('/api/v1/auth/profile'); const d = await r.json(); this.profile = d; this.profileOrig = {...d} } catch(e) {}
     },
     async saveProfile() {
+      if (this.profile.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.profile.email)) { this.emailError='邮箱格式不正确'; return }
+      this.profileSaving = true; this.profileSaved = false; this.emailError = ''
       try {
-        const r = await fetch('/api/v1/auth/profile', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({nickname:this.profile.nickname,email:this.profile.email}) })
-        if (r.ok) this.toast('资料已更新','ok'); else { const d=await r.json(); this.toast(d.detail||'更新失败','err') }
+        const r = await fetch('/api/v1/auth/profile', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({nickname:this.profile.nickname,email:this.profile.email,avatar:this.profile.avatar}) })
+        if (r.ok) { this.profileSaved = true; this.profileOrig = {...this.profile} }
+        else { const d=await r.json(); this.toast(d.detail||'更新失败','err') }
       } catch(e) { this.toast('网络错误','err') }
+      this.profileSaving = false
     },
+    async removeAvatar() {
+      this.profile.avatar = ''; this.profileSaved = false
+      await this.saveProfile()
+    },
+    fmtTime(t) { return t ? (t||'').replace('T',' ') : '' },
     pickAvatar() {
       const input = document.createElement('input'); input.type='file'; input.accept='image/*'
       input.onchange = async () => {
@@ -357,7 +612,39 @@ const app = Vue.createApp({
 
     // Members
     async loadUsers() {
+      this.usersLoading = true
       try { const r = await fetch('/api/v1/admin/users'); this.users = await r.json() } catch(e) {}
+      this.usersLoading = false
+    },
+    timeAgo(t) {
+      if (!t) return ''
+      // 手动解析 "2026-07-02 17:30:00" 避免 Safari new Date() 兼容问题
+      const m = (t||'').match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/)
+      if (!m) return (t||'').slice(0,16)
+      const then = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]).getTime()
+      if (isNaN(then)) return t.slice(0,16)
+      const diff = Date.now() - then
+      const mins = Math.floor(diff/60000)
+      if (mins < 1) return '刚刚'
+      if (mins < 60) return mins+'分钟前'
+      const hours = Math.floor(mins/60)
+      if (hours < 24) return hours+'小时前'
+      const days = Math.floor(hours/24)
+      if (days < 30) return days+'天前'
+      return t.slice(0,10)
+    },
+    async doCreateUser() {
+      const u = this.newUser
+      if (!u.username || !u.password) { this.createMsg='请填写用户名和密码'; return }
+      if (u.password.length < 8 || !/[a-zA-Z]/.test(u.password) || !/[0-9]/.test(u.password)) { this.createMsg='密码需8位以上，含字母和数字'; return }
+      this.creating = true; this.createMsg = ''
+      try {
+        const r = await fetch('/api/v1/admin/users', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(u) })
+        const d = await r.json()
+        if (r.ok) { this.createMsg='✅ 用户 '+d.username+' 已创建'; this.newUser={username:'',password:'',role:'viewer'}; await this.loadUsers() }
+        else this.createMsg = '❌ ' + (d.detail||'失败')
+      } catch(e) { this.createMsg='❌ 网络错误' }
+      this.creating = false
     },
     async doInvite() {
       if (!this.invite.email) { this.inviteMsg='请输入邮箱'; return }
@@ -370,14 +657,18 @@ const app = Vue.createApp({
       } catch(e) { this.inviteMsg='❌ 网络错误' }
       this.inviting = false
     },
+    onRoleSelect(uname, newRole) {
+      this.$set(this.roleChanging, uname, newRole)
+    },
     async changeRole(uname, newRole) {
+      this.$set(this.roleChanging, uname, null)
       try {
         await fetch('/api/v1/admin/users/'+uname, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({role:newRole}) })
         await this.loadUsers(); this.toast('角色已更新','ok')
       } catch(e) { this.toast('更新失败','err') }
     },
     async removeUser(uname) {
-      if (!confirm('确定移除用户 '+uname+'？此操作不可恢复。')) return
+      this.removingUser = null
       try {
         const r = await fetch('/api/v1/admin/users/'+uname, { method:'DELETE' })
         if (r.ok) { await this.loadUsers(); this.toast('已移除','ok') }
@@ -385,6 +676,16 @@ const app = Vue.createApp({
       } catch(e) { this.toast('网络错误','err') }
     },
 
+    // Admin reset password
+    async doResetPw(uname) {
+      if (!this.resetPw || this.resetPw.length < 8) { this.resetPwMsg='❌ 密码至少8位'; return }
+      if (!/[a-zA-Z]/.test(this.resetPw) || !/[0-9]/.test(this.resetPw)) { this.resetPwMsg='❌ 需包含字母和数字'; return }
+      try {
+        const r = await fetch('/api/v1/admin/users/'+uname+'/password', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:this.resetPw}) })
+        if (r.ok) { this.resetPwMsg='✅ 已重置'; this.resettingPw=null; this.resetPw=''; this.toast(uname+' 密码已重置','ok') }
+        else { const d=await r.json(); this.resetPwMsg='❌ '+(d.detail||'失败') }
+      } catch(e) { this.resetPwMsg='❌ 网络错误' }
+    },
     // Password
     async changePw() {
       if (!this.pw.old || !this.pw.new1 || !this.pw.new2) { this.pwMsg='请填写完整'; return }
@@ -396,7 +697,7 @@ const app = Vue.createApp({
         const d = await r.json()
         if (r.ok) {
           this.pwMsg='✅ 密码已更新'
-          if (d.token) { localStorage.setItem('nl2sql_token', d.token); this.pw = { old:'', new1:'', new2:'' } }
+          if (d.token) { localStorage.setItem('nl2sql_token', d.token); this.pw = { old:'', new1:'', new2:'' }; setTimeout(()=>{this.showPwChange=false;this.pwMsg=''},1500) }
         } else this.pwMsg = '❌ ' + (d.detail||'失败')
       } catch(e) { this.pwMsg='❌ 网络错误' }
       this.pwLoading = false
@@ -449,14 +750,39 @@ const app = Vue.createApp({
     },
 
     // Audit
+    actionLabel(a) {
+      const t = this.actionTypes.find(x => x.key === a)
+      return t ? t.label : a
+    },
+    toggleFilter(which) {
+      this.filterOpen = this.filterOpen === which ? null : which
+    },
+    applyTimePreset(key) {
+      const now = new Date()
+      const fmt = d => d.toISOString().slice(0,10)
+      this.auditFilter._preset = key
+      if (key === 'today') { this.auditFilter.date_from = fmt(now); this.auditFilter.date_to = fmt(now) }
+      else if (key === 'yesterday') { const y = new Date(now-86400000); this.auditFilter.date_from = fmt(y); this.auditFilter.date_to = fmt(y) }
+      else if (key === '7d') { this.auditFilter.date_from = fmt(new Date(now-7*86400000)); this.auditFilter.date_to = fmt(now) }
+      else if (key === '30d') { this.auditFilter.date_from = fmt(new Date(now-30*86400000)); this.auditFilter.date_to = fmt(now) }
+      this.loadAudit()
+    },
     async loadAudit() {
+      this.auditLoading = true
       try {
         let url = '/api/v1/admin/audit?limit=200'
         if (this.auditFilter.type) url += '&type='+encodeURIComponent(this.auditFilter.type)
         if (this.auditFilter.username) url += '&username='+encodeURIComponent(this.auditFilter.username)
+        if (this.auditFilter.date_from) url += '&date_from='+encodeURIComponent(this.auditFilter.date_from)
+        if (this.auditFilter.date_to) url += '&date_to='+encodeURIComponent(this.auditFilter.date_to)
         const r = await fetch(url); const d = await r.json()
         this.auditLogs = d.entries || []
       } catch(e) {}
+      this.auditLoading = false
+    },
+    clearAuditFilter() {
+      this.auditFilter = { type:'', username:'', date_from:'', date_to:'', _preset:null }
+      this.loadAudit()
     },
     exportAuditCSV() {
       if (!this.auditLogs.length) { this.toast('无数据可导出','err'); return }
@@ -477,7 +803,7 @@ const app = Vue.createApp({
     }
   }
 })
-app.mount('#app')
+app.mount('#user-app')
 </script>
 </body>
 </html>

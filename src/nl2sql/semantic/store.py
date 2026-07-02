@@ -156,7 +156,7 @@ class SemanticStore:
             for existing in self.terms:
                 if existing.name == name:
                     return existing
-            t = Term(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
+            t = Term(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
             self.terms.append(t)
             self._save()
             return t
@@ -191,7 +191,7 @@ class SemanticStore:
             for existing in self.metrics:
                 if existing.name == name:
                     return existing
-            m = Metric(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
+            m = Metric(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
             self.metrics.append(m)
             self._save()
             return m
@@ -224,7 +224,7 @@ class SemanticStore:
         self._ensure_loaded()
         with self._lock:
             r = Relation(id=uuid.uuid4().hex[:8], from_col=from_col, to_col=to_col,
-                         created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), **kwargs)
+                         created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
             self.relations.append(r)
             self._save()
             return r

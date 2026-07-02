@@ -108,7 +108,7 @@ class QueryHistoryStore:
             id=uuid.uuid4().hex[:12],
             question=question,
             sql=sql,
-            created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
             created_by=created_by,
             dialect=dialect,
             row_count=row_count,

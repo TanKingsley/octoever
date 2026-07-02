@@ -43,7 +43,7 @@ def migrate_users(tenant_id: str = "default") -> int:
         logger.warning(f"[migrate] 读取 {file_path} 失败: {e}")
         return 0
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     changed = 0
 
     for u in raw:
@@ -102,7 +102,7 @@ def _migrate_file(file_path: Path) -> int:
         logger.warning(f"[migrate] 读取 {file_path} 失败: {e}")
         return 0
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     changed = 0
 
     for u in raw:

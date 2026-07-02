@@ -65,7 +65,7 @@ class AuditLog:
     def log(self, user: str, action: str, detail: str, ip: str = "") -> AuditEntry:
         self._ensure_loaded()
         with self._lock:
-            e = AuditEntry(id=uuid.uuid4().hex[:8], timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            e = AuditEntry(id=uuid.uuid4().hex[:8], timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
                            user=user, action=action, detail=detail, ip=ip)
             self._entries.append(e)
             if len(self._entries) > MAX_ENTRIES:

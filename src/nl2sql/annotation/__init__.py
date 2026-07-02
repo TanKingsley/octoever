@@ -105,7 +105,7 @@ class AnnotationStore:
             original_sql=original_sql,
             tags=tags or [],
             status="pending",
-            created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
         )
         with self._lock:
             self._entries.insert(0, entry)
@@ -123,7 +123,7 @@ class AnnotationStore:
                             setattr(e, k, v)
                     # 如果状态变更且非 pending，记录审核时间
                     if "status" in kwargs and kwargs["status"] != "pending":
-                        e.reviewed_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+                        e.reviewed_at = time.strftime("%Y-%m-%d %H:%M:%S")
                     self._save()
                     return e
         return None

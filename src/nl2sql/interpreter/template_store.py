@@ -186,8 +186,8 @@ class InsightTemplateStore:
                 followup_system_prompt=followup_system_prompt or FOLLOWUP_SYSTEM_PROMPT,
                 json_format=json_format,
                 json_template=json_template,
-                created_at=_time.strftime("%Y-%m-%dT%H:%M:%S"),
-                updated_at=_time.strftime("%Y-%m-%dT%H:%M:%S"),
+                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                updated_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
             )
             self._templates[tpl.id] = tpl
             self._save()
@@ -203,7 +203,7 @@ class InsightTemplateStore:
             for k, v in kwargs.items():
                 if hasattr(tpl, k) and v is not None:
                     setattr(tpl, k, v)
-            tpl.updated_at = _time.strftime("%Y-%m-%dT%H:%M:%S")
+            tpl.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
             self._save()
             return tpl
 
