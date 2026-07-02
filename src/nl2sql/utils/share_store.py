@@ -77,10 +77,10 @@ class ShareStore:
             sid = uuid.uuid4().hex[:8]
             expires = ""
             if expire_days > 0:
-                expires = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + expire_days * 86400))
+                expires = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + expire_days * 86400))
             s = Share(id=sid, question=question, sql=sql, insight=insight,
                       columns=columns or [], rows=rows or [], chart_img=chart_img,
-                      created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), expires_at=expires)
+                      created_at=time.strftime("%Y-%m-%d %H:%M:%S"), expires_at=expires)
             self._items[sid] = s
             # 最多100条
             if len(self._items) > 100:
@@ -93,7 +93,7 @@ class ShareStore:
         self._ensure_loaded()
         with self._lock:
             s = self._items.get(sid)
-            if s and s.expires_at and s.expires_at < time.strftime("%Y-%m-%dT%H:%M:%S"):
+            if s and s.expires_at and s.expires_at < time.strftime("%Y-%m-%d %H:%M:%S"):
                 return None  # 已过期
             return s
 

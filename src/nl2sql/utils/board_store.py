@@ -20,9 +20,10 @@ class BoardCard:
     id: str
     question: str           # 原始问题
     sql: str                # SQL
-    chart_type: str = "bar" # bar | line | pie
+    chart_type: str = "bar" # bar | line | pie | combo | ...
     x_col: int = 0
     y_col: int = 1
+    y2_col: int = 2         # 组合图第二 Y 轴
     width: int = 2          # 卡片宽度 (1-4, 共4列)
     position: int = 0       # 排序位置
     created_at: str = ""
@@ -107,8 +108,8 @@ class BoardStore:
         self._ensure_loaded()
         with self._lock:
             b = Board(id=uuid.uuid4().hex[:8], name=name,
-                      created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                      updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+                      created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                      updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
             self._boards.append(b)
             self._save()
             return b
@@ -137,11 +138,26 @@ class BoardStore:
             card = BoardCard(id=uuid.uuid4().hex[:8], question=question, sql=sql,
                              chart_type=chart_type, x_col=x_col, y_col=y_col,
                              position=len(board.cards), width=2,
-                             created_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+                             created_at=time.strftime("%Y-%m-%d %H:%M:%S"))
             board.cards.append(card)
-            board.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+            board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
             self._save()
             return card
+
+    def update_card(self, bid: str, cid: str, **kwargs) -> bool:
+        """更新卡片字段（question, chart_type, x_col, y_col 等）。"""
+        self._ensure_loaded()
+        with self._lock:
+            for b in self._boards:
+                if b.id == bid:
+                    for c in b.cards:
+                        if c.id == cid:
+                            for k, v in kwargs.items():
+                                if hasattr(c, k):
+                                    setattr(c, k, v)
+                            self._save()
+                            return True
+        return False
 
     def delete_card(self, bid: str, cid: str) -> bool:
         self._ensure_loaded()
@@ -156,7 +172,7 @@ class BoardStore:
             before = len(board.cards)
             board.cards = [c for c in board.cards if c.id != cid]
             if len(board.cards) < before:
-                board.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+                board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
                 self._save()
                 return True
             return False
@@ -179,7 +195,7 @@ class BoardStore:
                     reordered.append(id_map[cid])
                     id_map[cid].position = len(reordered)
             board.cards = reordered
-            board.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+            board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
             self._save()
             return True
 

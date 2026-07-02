@@ -13,8 +13,19 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ..auth.jwt_handler import verify_token
+from ..auth.user_store import UserStore
 
 logger = logging.getLogger(__name__)
+
+# 中间件级别缓存 UserStore，避免每次请求重复读磁盘
+_user_store_cache: UserStore | None = None
+
+
+def _get_cached_user_store() -> UserStore:
+    global _user_store_cache
+    if _user_store_cache is None:
+        _user_store_cache = UserStore()
+    return _user_store_cache
 
 # 公开路径（不需鉴权）
 _PUBLIC_PREFIXES = (
@@ -79,8 +90,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=401, content={"detail": "Invalid or expired token"})
 
         # 校验 token_version：密码修改后旧 token 立即失效
-        from ..auth.user_store import UserStore
-        user = UserStore().get(payload.username)
+        user = _get_cached_user_store().get(payload.username)
         if user and payload.token_version != user.token_version:
             return JSONResponse(status_code=401, content={"detail": "Token revoked (password changed)"})
 

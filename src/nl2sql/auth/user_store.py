@@ -143,11 +143,11 @@ class UserStore:
     def record_login(self, username: str):
         """记录登录时间。"""
         self._ensure_loaded()
-        import datetime
+        import time
         with self._lock:
             user = self._users.get(username)
             if user:
-                user.last_login_at = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+                user.last_login_at = time.strftime("%Y-%m-%d %H:%M:%S")
                 self._save()
 
     def update_profile(self, username: str, nickname: str | None = None,

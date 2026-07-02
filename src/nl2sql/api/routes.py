@@ -234,7 +234,7 @@ async def list_sessions(request: Request):
             "id": f"session_{iat}",
             "device": "当前会话",
             "ip": ip,
-            "created_at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(iat)),
+            "created_at": _time.strftime("%Y-%m-%d %H:%M:%SZ", _time.gmtime(iat)),
             "current": True,
         }]
     except Exception:
@@ -1090,7 +1090,7 @@ async def _run_query_pipeline(
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
     # 操作日志
-    from ..utils.audit_log import audit; audit("用户", "query", f"查询: {req.question[:80]}", "")
+    from ..utils.audit_log import audit; audit(username or "用户", "query", f"查询: {req.question[:80]}", "")
     return dict(
         question=req.question,
         sql=gen_result.sql, explanation=explanation, executed=executed,
@@ -2134,6 +2134,29 @@ async def generate_report(req: dict):
     return {"report": (response.content or "").strip()}
 
 
+# ---- 轻量分析（直接调 LLM，不走 SQL 管线） ----
+
+@router.post("/analyze")
+async def analyze_data(req: dict):
+    """直接调 LLM 分析数据，不触发 SQL 管线。"""
+    from ..llm.langchain_agent import _build_llm
+    from langchain_core.messages import HumanMessage
+    prompt = req.get("prompt", "")
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Missing prompt")
+    try:
+        llm = _build_llm(model=settings.light_model, temperature=0.3)
+        logger.info(f"[analyze] 请求分析，prompt 长度={len(prompt)}")
+        logger.debug(f"[analyze] prompt:\n{prompt}")
+        response = await llm.ainvoke([HumanMessage(content=prompt)])
+        text = response.content if hasattr(response, "content") else str(response)
+        logger.info(f"[analyze] 分析完成，结果长度={len(text)}")
+        return {"analysis": text}
+    except Exception as e:
+        logger.error(f"[analyze] 分析失败: {e}")
+        raise HTTPException(status_code=500, detail=f"分析失败: {str(e)[:200]}")
+
+
 # ---- 操作日志 ----
 
 @router.get("/audit-log")
@@ -2170,6 +2193,12 @@ async def add_board_card(bid: str, req: dict):
         x_col=req.get("x_col", 0), y_col=req.get("y_col", 1))
     if card: return card.to_dict()
     raise HTTPException(status_code=404, detail="看板不存在")
+
+@router.put("/boards/{bid}/cards/{cid}")
+async def update_board_card(bid: str, cid: str, req: dict):
+    from ..utils.board_store import get_board_store
+    if get_board_store().update_card(bid, cid, **req): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="卡片不存在")
 
 @router.delete("/boards/{bid}/cards/{cid}")
 async def delete_board_card(bid: str, cid: str):

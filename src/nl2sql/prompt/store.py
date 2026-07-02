@@ -204,8 +204,8 @@ class PromptTemplateStore:
                     system_prompt=tdata["system_prompt"],
                     user_prompt=tdata["user_prompt"],
                     is_default=tdata["is_default"],
-                    created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                    updated_at=time.strftime("%Y-%m-%d %H:%M:%S"),
                 ))
             else:
                 # 刷新内置模板内容到最新版本（如新增 GROUP BY 规则）
@@ -275,7 +275,7 @@ class PromptTemplateStore:
                description: str = "", is_default: bool = False) -> PromptTemplate:
         """创建新模板。"""
         self._ensure_loaded()
-        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
         template = PromptTemplate(
             id=uuid.uuid4().hex[:12],
             name=name,
@@ -304,7 +304,7 @@ class PromptTemplateStore:
                     for k, v in kwargs.items():
                         if hasattr(t, k):
                             setattr(t, k, v)
-                    t.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    t.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
                     if kwargs.get("is_default"):
                         for other in self._templates:
                             if other.id != template_id:

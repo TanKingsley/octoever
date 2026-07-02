@@ -16,11 +16,10 @@ from ..api.schemas import (
     AdminCreateUserRequest, AdminUpdateUserRequest,
     InviteRequest, InviteAcceptRequest, AuditQueryParams,
 )
+from ..api.routes import _get_user_store  # 共享实例，避免多实例缓存不同步
 from ..auth.jwt_handler import create_token
-from ..auth.user_store import UserStore, validate_password_strength
+from ..auth.user_store import validate_password_strength
 from ..config import settings
-
-_user_store = UserStore()
 
 logger = logging.getLogger(__name__)
 
@@ -171,9 +170,9 @@ async def list_users(request: Request):
     _require_admin(request)
     return [{
         "username": u.username, "tenant_id": u.tenant_id, "role": u.role,
-        "nickname": u.nickname or u.username, "email": u.email,
+        "nickname": u.nickname or u.username, "email": u.email, "avatar": u.avatar,
         "created_at": u.created_at, "last_login_at": u.last_login_at,
-    } for u in _user_store.list_all()]
+    } for u in _get_user_store().list_all()]
 
 
 @router.post("/users")
@@ -183,11 +182,11 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
     if err:
         raise HTTPException(status_code=400, detail=err)
     # 检查成员数上限
-    if len(_user_store.list_all()) >= settings.max_users_per_tenant:
+    if len(_get_user_store().list_all()) >= settings.max_users_per_tenant:
         raise HTTPException(status_code=400, detail=f"成员数已达上限 ({settings.max_users_per_tenant})")
-    user = _user_store.create(req.username.strip(), req.password, req.tenant_id, req.role)
+    user = _get_user_store().create(req.username.strip(), req.password, req.tenant_id, req.role)
     if req.nickname or req.email:
-        _user_store.update_profile(user.username, nickname=req.nickname, email=req.email)
+        _get_user_store().update_profile(user.username, nickname=req.nickname, email=req.email)
     from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"创建用户: {user.username} 角色={user.role}", request.client.host if request.client else "")
     return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
@@ -195,16 +194,16 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
 @router.put("/users/{username}")
 async def update_user(username: str, req: AdminUpdateUserRequest, request: Request):
     _require_admin(request)
-    user = _user_store.get(username)
+    user = _get_user_store().get(username)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     if req.role is not None:
         old_role = user.role
         user.role = req.role
-        _user_store._save()
+        _get_user_store()._save()
         from ..utils.audit_log import audit; audit(_get_auth(request)[0], "role_change", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
     if req.nickname is not None or req.email is not None:
-        ok = _user_store.update_profile(username, nickname=req.nickname, email=req.email)
+        ok = _get_user_store().update_profile(username, nickname=req.nickname, email=req.email)
         if not ok and req.email:
             raise HTTPException(status_code=409, detail="邮箱已被占用")
     return {"username": user.username, "role": user.role, "nickname": user.nickname, "email": user.email}
@@ -213,10 +212,28 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
 @router.delete("/users/{username}")
 async def delete_user(username: str, request: Request):
     _require_admin(request)
-    if _user_store.delete(username):
+    if _get_user_store().delete(username):
         from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"删除用户: {username}", request.client.host if request.client else "")
         return {"status": "deleted", "username": username}
     raise HTTPException(status_code=400, detail="无法删除: 用户不存在或为最后一位管理员")
+
+
+@router.put("/users/{username}/password")
+async def reset_user_password(username: str, req: dict, request: Request):
+    """Admin 重置用户密码（无需旧密码）。"""
+    _require_admin(request)
+    user = _get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    new_pw = req.get("password", "")
+    err = validate_password_strength(new_pw)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    user.password_hash = __import__('bcrypt').hashpw(new_pw.encode(), __import__('bcrypt').gensalt()).decode()
+    user.token_version += 1  # 使该用户所有旧 token 失效
+    _get_user_store()._save()
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "password_change", f"重置密码: {username}", request.client.host if request.client else "")
+    return {"status": "ok", "message": f"已重置 {username} 的密码"}
 
 
 # ---- 邀请系统 ----
@@ -226,7 +243,7 @@ async def invite_user(req: InviteRequest, request: Request):
     """发送邀请邮件（含注册链接）。"""
     admin_user = _require_admin(request)
     # 检查邮箱是否已注册
-    if _user_store.get_by_email(req.email):
+    if _get_user_store().get_by_email(req.email):
         raise HTTPException(status_code=409, detail="该邮箱已注册")
     # 生成邀请 token（24h 有效）
     from ..auth.jwt_handler import create_token as _ct
@@ -265,7 +282,7 @@ async def accept_invite(token: str, req: InviteAcceptRequest):
         raise HTTPException(status_code=400, detail="无效的邀请 token")
     email = payload.username.replace("invite:", "")
     # 检查是否已注册
-    if _user_store.get_by_email(email):
+    if _get_user_store().get_by_email(email):
         raise HTTPException(status_code=409, detail="该邮箱已注册，请直接登录")
     # 密码校验
     err = validate_password_strength(req.password)
@@ -275,11 +292,11 @@ async def accept_invite(token: str, req: InviteAcceptRequest):
     uname = email.split("@")[0]
     base_name = uname
     counter = 1
-    while _user_store.get(uname):
+    while _get_user_store().get(uname):
         uname = f"{base_name}{counter}"
         counter += 1
-    user = _user_store.create(uname, req.password, payload.tenant_id, payload.role)
-    _user_store.update_profile(uname, nickname=req.nickname or uname, email=email)
+    user = _get_user_store().create(uname, req.password, payload.tenant_id, payload.role)
+    _get_user_store().update_profile(uname, nickname=req.nickname or uname, email=email)
     new_token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
     return {"token": new_token, "username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
@@ -296,13 +313,15 @@ async def query_audit(request: Request, type: str = "", username: str = "",
     entries = list_audit_logs()
     # 筛选
     if type:
-        entries = [e for e in entries if e.get("type") == type]
+        entries = [e for e in entries if e.get("action") == type]
     if username:
-        entries = [e for e in entries if e.get("username") == username]
+        entries = [e for e in entries if e.get("user") == username]
     if date_from:
         entries = [e for e in entries if e.get("timestamp", "") >= date_from]
     if date_to:
-        entries = [e for e in entries if e.get("timestamp", "") <= date_to]
+        # date_to 只有日期时补上 23:59:59，确保当天记录被包含
+        dt = date_to + " 23:59:59" if " " not in date_to else date_to
+        entries = [e for e in entries if e.get("timestamp", "") <= dt]
     total = len(entries)
     return {"entries": entries[offset:offset + limit], "total": total}
 

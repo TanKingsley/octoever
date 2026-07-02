@@ -135,8 +135,8 @@ class ConversationStore:
         conv = Conversation(
             id=uuid.uuid4().hex[:12],
             title=title or "新对话",
-            created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
-            updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+            updated_at=time.strftime("%Y-%m-%d %H:%M:%S"),
         )
         with self._lock:
             self._conversations.insert(0, conv)
@@ -177,7 +177,7 @@ class ConversationStore:
             for c in self._conversations:
                 if c.id == conv_id:
                     c.title = title
-                    c.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    c.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
                     self._save()
                     return
 
@@ -209,14 +209,14 @@ class ConversationStore:
             if not existing_turns and not conv.title.strip():
                 conv.title = question[:40] + ("..." if len(question) > 40 else "")
 
-            conv.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+            conv.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
 
             turn = ConversationTurn(
                 id=uuid.uuid4().hex[:12],
                 conversation_id=conv_id,
                 question=question,
                 sql=sql,
-                created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
                 row_count=row_count,
                 columns=columns or [],
                 columns_summary=columns_summary,

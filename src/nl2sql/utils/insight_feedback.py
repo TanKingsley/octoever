@@ -71,7 +71,7 @@ class InsightFeedbackStore:
                 if existing.question == question and existing.insight_text[:200] == insight_text[:200]:
                     existing.rating = rating
                     existing.comment = comment[:200]
-                    existing.created_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    existing.created_at = time.strftime("%Y-%m-%d %H:%M:%S")
                     self._save()
                     return existing
             # 新记录
@@ -82,7 +82,7 @@ class InsightFeedbackStore:
                 insight_text=insight_text[:500],
                 rating=rating,
                 comment=comment[:200],
-                created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
             )
             self._items.append(fb)
             if len(self._items) > 200:
