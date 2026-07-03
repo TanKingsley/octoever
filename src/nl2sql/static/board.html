@@ -24,6 +24,7 @@
 @media (max-width:800px) { .board-grid { grid-template-columns:1fr; } .board-card.wide { grid-column:span 1; } .board-page { padding:12px 16px; } }
 .board-card:active { cursor:grabbing; }
 .board-card:hover { box-shadow:0 6px 24px rgba(0,0,0,.08); border-color:var(--primary); }
+.board-card.drag-over { border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-light); transform:scale(1.02); }
 .board-card .card-hd { display:flex; align-items:center; padding:14px 16px 0; gap:10px; flex-shrink:0; }
 .board-card .card-hd .q { font-size:14px; font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; }
 .board-card .card-hd .badge { font-size:10px; padding:3px 10px; border-radius:10px; font-weight:500; white-space:nowrap; }
@@ -55,6 +56,8 @@
 .card-analysis { margin-top:8px; padding:10px 14px; border:1px solid var(--c,var(--primary)); background:var(--c-bg,var(--primary-light)); border-radius:10px; color:var(--text); }
 .modal-mask { position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:200;display:flex;align-items:center;justify-content:center }
 .modal-box { background:var(--surface);border-radius:12px;width:94%;box-shadow:0 16px 48px rgba(0,0,0,0.25);overflow:hidden }
+.report-toolbar button { background:none;border:1px solid transparent;border-radius:4px;cursor:pointer;padding:3px 7px;font-size:12px;color:var(--text-muted);transition:all 0.15s }
+.report-toolbar button:hover { background:var(--primary-light);color:var(--primary);border-color:var(--primary) }
 .board-card .card-ft button { background:none; border:none; cursor:pointer; font-size:13px; padding:3px 8px; color:var(--text-muted); border-radius:4px; transition:background .1s; }
 .board-card .card-ft button:hover { background:var(--primary-light); color:var(--primary); }
 .board-card .card-ft button.del:hover { background:#fee2e2; color:var(--danger); }
@@ -73,20 +76,26 @@
       <a href="/" class="back">← 工作台</a>
       <span v-if="!editingName&&board" class="title" @dblclick="startRename()">{{ (board&&board.name)||'业务看板' }}</span>
       <input v-else-if="editingName" v-model="renameText" class="title-input" @keydown.enter="finishRename()" @blur="finishRename()" autofocus>
-      <select v-model="currentBoardId" @change="switchBoard()"><option v-for="b in boards||[]" :value="b.id">{{ (b&&b.name)||'未命名' }} ({{ (b&&b.cards&&b.cards.length)||0 }})</option></select>
+      <select v-model="currentBoardId" @change="switchBoard()"><option v-for="b in liveBoards" :value="b.id">{{ (b&&b.name)||'未命名' }} ({{ (b&&b.cards&&b.cards.length)||0 }})</option></select>
       <button class="btn-sm btn-dash" @click="addBoard()">+ 看板</button>
       <button v-if="boards.length>1" class="btn-sm btn-dash" @click="deleteBoard()" style="color:var(--danger);border-color:var(--danger)" title="删除当前看板"><span v-html="Icons.trash"></span></button>
+      <button v-if="(trashedCards.length+trashedBoards.length)" class="btn-sm btn-dash" @click="showTrash=!showTrash" :style="{color:showTrash?'var(--primary)':'',borderColor:showTrash?'var(--primary)':''}">🗑 回收站 ({{ trashedCards.length+trashedBoards.length }})</button>
+      <button class="btn-sm btn-dash" @click="toggleSelect()" :style="{background:selectMode?'var(--primary-light)':'',color:selectMode?'var(--primary)':'',borderColor:selectMode?'var(--primary)':''}">☐ 选择</button>
+      <button v-if="selectMode&&selectedCards.length" class="btn-sm" style="background:var(--primary);color:#fff;border:none;display:inline-flex;align-items:center;gap:4px" @click="generateMultiReport()"><span v-html="Icons.doc"></span>生成综合报告 ({{ selectedCards.length }})</button>
       <span style="flex:1"></span>
-      <select @change="setRefreshInterval(parseInt($event.target.value))" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="0">⏸ 关闭</option><option value="60">🕐 1分钟</option><option value="300">🕔 5分钟</option><option value="600">🕙 10分钟</option><option value="1800">🕧 30分钟</option></select>
+      <select @change="setRefreshInterval(parseInt($event.target.value))" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="0">关闭自动刷新</option><option value="60">每 1 分钟</option><option value="300">每 5 分钟</option><option value="600">每 10 分钟</option><option value="1800">每 30 分钟</option></select>
 <button class="btn-sm" style="border:1px solid var(--primary);background:var(--primary);color:#fff;display:inline-flex;align-items:center;gap:4px" @click="refreshAll()"><span v-html="Icons.refresh"></span>刷新</button>
-<button class="btn-sm" style="border:1px solid var(--primary);color:var(--primary);background:none;display:inline-flex;align-items:center;gap:4px" @click="showTmplModal=true"><span v-html="Icons.edit"></span>分析模板</button>
+<button class="btn-sm" style="border:1px solid var(--primary);color:var(--primary);background:none;display:inline-flex;align-items:center;gap:4px;font-size:11px" @click="showTmplModal=true"><span v-html="Icons.edit"></span>分析模板<span v-if="editTmpl" style="color:var(--text-dim);font-size:9px">·{{ editTmpl.name }}</span></button>
 <button class="btn-sm" :style="{border:'1px solid var(--primary)',color:((board.cards&&board.cards.length)?'var(--primary)':'var(--text-dim)'),background:'none',display:'inline-flex',alignItems:'center',gap:'4px',cursor:(board.cards&&board.cards.length)?'pointer':'not-allowed',opacity:(board.cards&&board.cards.length)?1:0.5}" @click="generateReport()" :disabled="!(board.cards&&board.cards.length)"><span v-html="Icons.doc"></span>生成报告</button>
     </div>
     <div class="board-grid" :style="gridStyle">
       <template v-if="board.cards && board.cards.length">
         <div v-for="card in sortedCards" :key="card.id" class="card-wrapper">
-          <div :class="'board-card card-'+(card.chart_type||'bar')" draggable="true" @dragstart="onDragStart($event,card)" @dragover.prevent @drop="onDrop($event,card)">
+          <div :class="'board-card card-'+(card.chart_type||'bar')" :style="{position:'relative'}" draggable="true" @click="onCardClick($event,card)" @dragstart="onDragStart($event,card)" @dragover.prevent @dragenter.prevent="onDragEnter($event,card)" @dragleave="onDragLeave($event,card)" @drop="onDrop($event,card)" @dragend="onDragEnd($event)">
             <div class="card-hd">
+              <div v-if="selectMode" @click.stop="toggleCardSelect(card)" style="cursor:pointer;flex-shrink:0;width:18px;height:18px;border-radius:4px;border:2px solid" :style="{background:card._selected?'var(--primary)':'transparent',borderColor:card._selected?'var(--primary)':'var(--text-dim)'}">
+                <span v-if="card._selected" style="color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;line-height:1">✓</span>
+              </div>
               <span v-if="card._editing!==true" class="q" :title="card.question" @dblclick="startEditTitle(card)">{{ card.question||'未命名' }}</span>
               <input v-else v-model="card._editText" class="title-input" style="font-size:13px;padding:2px 8px;width:100%" @keydown.enter="finishEditTitle(card)" @blur="finishEditTitle(card)" autofocus>
               <select :value="card.chart_type||'bar'" @change="setChartType(card,$event.target.value)" class="badge" :class="'badge-'+(card.chart_type||'bar')" style="cursor:pointer;font-size:10px;padding:2px 8px;border:none;border-radius:10px;font-weight:500;outline:none" :style="{background:card._cssBg||'',color:card._cssColor||''}">
@@ -118,7 +127,7 @@
             <div style="display:flex;align-items:flex-start;gap:8px">
               <div v-if="card._analyzing" style="flex:1;color:var(--text-dim);font-size:12px;padding:2px 0">⏳ AI 分析中...</div>
               <div v-else style="flex:1;font-size:12px;line-height:1.8;white-space:pre-wrap;max-height:200px;overflow-y:auto">{{ card._analysis }}</div>
-              <button @click.stop="card._analysis='';card._analyzing=false" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:2px;flex-shrink:0;line-height:1" title="关闭分析"><span v-html="Icons.close"></span></button>
+              <button @click.stop="clearAnalysis(card)" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:2px;flex-shrink:0;line-height:1" title="关闭分析"><span v-html="Icons.close"></span></button>
             </div>
           </div>
         </div>
@@ -129,9 +138,34 @@
         <div class="hint">在工作台执行查询后，点击结果下方的 <code>📌</code> 按钮<br>即可将图表卡片固定到此处，随时刷新查看最新数据</div>
       </div>
     </div>
+    <!-- 回收站 -->
+    <div v-if="showTrash&&(trashedCards.length||trashedBoards.length)" style="margin-top:12px;padding:12px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px">
+      <div style="display:flex;align-items:center;margin-bottom:8px">
+        <span style="font-weight:600;font-size:13px">🗑 回收站 ({{ trashedCards.length+trashedBoards.length }})</span>
+        <span style="font-size:10px;color:var(--text-dim);margin-left:8px">7天后自动清理</span>
+        <span style="flex:1"></span>
+        <button class="btn btn-ghost btn-sm" @click="emptyTrash()" style="font-size:10px;color:var(--danger)">清空</button>
+        <button @click="showTrash=false" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:2px 6px"><span v-html="Icons.close"></span></button>
+      </div>
+      <div v-if="trashedBoards.length" style="margin-bottom:6px;font-size:10px;color:var(--text-muted)">看板</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <div v-for="b in trashedBoards" :key="'b'+b.id" style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:11px">
+          <span>{{ b.name||'未命名' }}</span>
+          <button @click="restoreBoard(b.id)" style="background:none;border:none;cursor:pointer;color:var(--primary);font-size:11px;padding:0 4px;white-space:nowrap">恢复</button>
+        </div>
+      </div>
+      <div v-if="trashedCards.length" style="font-size:10px;color:var(--text-muted);margin-bottom:6px">卡片</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div v-for="c in trashedCards" :key="c.id" style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:11px">
+          <span style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c.question||'未命名' }}</span>
+          <span style="font-size:9px;color:var(--text-dim)">{{ (c._deleted_at||'').slice(0,10) }}</span>
+          <button @click="restoreCard(c.id)" style="background:none;border:none;cursor:pointer;color:var(--primary);font-size:11px;padding:0 4px;white-space:nowrap">恢复</button>
+        </div>
+      </div>
+    </div>
     <!-- Report Modal -->
-    <div v-if="state.showReport" class="modal-mask" @click.self="state.showReport=false">
-      <div style="background:var(--surface);border-radius:16px;max-width:820px;width:94%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 16px 48px rgba(0,0,0,.25)">
+    <div v-if="state.showReport" class="modal-mask">
+      <div style="background:var(--surface);border-radius:16px;max-width:1200px;width:96%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 16px 48px rgba(0,0,0,.25)">
         <!-- Header -->
         <div style="display:flex;align-items:center;padding:16px 20px;border-bottom:1px solid var(--border);flex-shrink:0">
           <span style="font-size:16px;font-weight:700;display:inline-flex;align-items:center;gap:6px"><span v-html="Icons.doc"></span>数据报告</span>
@@ -140,38 +174,97 @@
           <button @click="downloadReport('html')" title="下载 HTML" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.download"></span> HTML</button>
           <button @click="downloadReport('pdf')" title="下载 PDF" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.doc"></span> PDF</button>
           <button @click="downloadReport('word')" title="下载 Word" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.edit"></span> Word</button>
-          <button @click="state.showReport=false" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-dim);padding:4px 8px">✕</button>
+          <button @click="state.showReport=false" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:4px"><span v-html="Icons.close"></span></button>
         </div>
         <!-- Body -->
         <div v-if="state.reportLoading" style="text-align:center;padding:60px;flex:1"><span class="spinner"></span><div style="margin-top:12px;color:var(--text-muted);font-size:13px">AI 正在分析数据并生成报告...</div></div>
-        <textarea v-else v-model="state.reportText" style="flex:1;padding:20px;border:none;outline:none;resize:none;font-size:14px;line-height:1.8;font-family:inherit;background:var(--surface);color:var(--text);min-height:300px" placeholder="报告内容..."></textarea>
+        <div v-else style="flex:1;display:flex;min-height:300px;overflow:hidden">
+          <!-- 编辑区 -->
+          <div style="flex:1;display:flex;flex-direction:column;border-right:1px solid var(--border)">
+            <div class="report-toolbar" style="display:flex;gap:2px;padding:6px 12px;border-bottom:1px solid var(--border);background:var(--bg);flex-shrink:0;flex-wrap:wrap">
+              <button @click="insertMd('**','**')" title="加粗" style="font-weight:700;min-width:28px">B</button>
+              <button @click="insertMd('*','*')" title="斜体" style="font-style:italic;min-width:28px">I</button>
+              <button @click="insertMd('__','__')" title="下划线" style="text-decoration:underline;min-width:28px">U</button>
+              <span style="width:1px;background:var(--border);margin:2px 4px"></span>
+              <select @change="insertMd($event.target.value,'')" style="padding:2px 4px;border:1px solid var(--border);border-radius:4px;font-size:11px;background:var(--bg);color:var(--text);cursor:pointer;min-width:auto" title="标题级别">
+                <option value="">标题</option>
+                <option value="# ">H1 一级</option>
+                <option value="## ">H2 二级</option>
+                <option value="### ">H3 三级</option>
+                <option value="#### ">H4 四级</option>
+                <option value="##### ">H5 五级</option>
+              </select>
+              <span style="width:1px;background:var(--border);margin:2px 4px"></span>
+              <button @click="insertMd('<center>','</center>')" title="居中" style="min-width:28px">≡</button>
+              <button @click="insertMd('- ','')" title="无序列表" style="min-width:28px">•</button>
+              <button @click="insertMd('1. ','')" title="有序列表" style="min-width:28px">1.</button>
+              <button @click="insertMd('> ','')" title="引用" style="min-width:28px">❝</button>
+              <span style="width:1px;background:var(--border);margin:2px 4px"></span>
+              <button @click="insertMd('~~','~~')" title="删除线" style="min-width:28px;text-decoration:line-through">S</button>
+              <button @click="insertMd('`','`')" title="行内代码" style="min-width:28px;font-family:monospace"><></button>
+              <button @click="insertMd('\n```\n','\n```\n')" title="代码块" style="min-width:32px;font-size:10px;font-family:monospace">{ }</button>
+              <span style="width:1px;background:var(--border);margin:2px 4px"></span>
+              <button @click="insertMd('\n---\n','')" title="分割线" style="min-width:28px">—</button>
+              <button @click="insertMd('\n| 列1 | 列2 |\n| --- | --- |\n| 值 | 值 |\n','')" title="插入表格模板" style="min-width:28px;font-size:10px">⊞</button>
+              <span style="width:1px;background:var(--border);margin:2px 4px"></span>
+              <button @click="insertMd('\n[图表:','\\n')" title="插入图表占位符" style="min-width:28px;font-size:10px">📊</button>
+              <span style="flex:1"></span>
+              <button @click="undoEdit()" title="撤销" style="min-width:28px">↩</button>
+              <button @click="redoEdit()" title="重做" style="min-width:28px">↪</button>
+              <span style="font-size:9px;color:var(--text-dim);padding:4px 0;margin-left:4px">Markdown</span>
+            </div>
+            <textarea id="report-modal" v-model="state.reportText" style="flex:1;padding:16px 20px;border:none;outline:none;resize:none;font-size:14px;line-height:1.8;font-family:inherit;background:var(--bg);color:var(--text)" placeholder="报告内容..."></textarea>
+          </div>
+          <!-- 预览区 -->
+          <div style="flex:1;padding:20px;overflow-y:auto;line-height:1.8;font-size:14px;color:var(--text);background:var(--surface)" v-html="previewHtml"></div>
+        </div>
         <!-- Footer -->
-        <div style="display:flex;align-items:center;padding:10px 20px;border-top:1px solid var(--border);font-size:10px;color:var(--text-dim);flex-shrink:0">
-          <span>可自由编辑报告内容，编辑后点击上方按钮下载</span>
+        <div style="display:flex;align-items:center;padding:10px 20px;border-top:1px solid var(--border);font-size:10px;color:var(--text-dim);flex-shrink:0;gap:8px;flex-wrap:wrap">
+          <span v-if="state._reportCards&&state._reportCards.length" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+            <span style="white-space:nowrap">📊 插入图表：</span>
+            <button v-for="c in state._reportCards" :key="c.id" @click="insertChartToReport(c)" style="font-size:10px;padding:2px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="c.question">{{ c.question||'未命名' }}</button>
+          </span>
           <span style="flex:1"></span>
+          <span>可编辑后下载</span>
           <button @click="state.showReport=false" style="background:var(--primary);color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px;padding:6px 16px">关闭</button>
         </div>
       </div>
     </div>
     <!-- 分析模板弹窗 -->
     <div v-if="showTmplModal" class="modal-mask" @click.self="showTmplModal=false">
-      <div class="modal-box" style="max-width:700px;max-height:85vh;display:flex;flex-direction:column">
-        <div style="display:flex;align-items:center;padding:14px 20px;border-bottom:1px solid var(--border)">
-          <span style="font-size:16px;font-weight:700;display:inline-flex;align-items:center;gap:6px"><span v-html="Icons.edit"></span>分析模板</span>
+      <div class="modal-box" style="max-width:720px;max-height:85vh;display:flex;flex-direction:column">
+        <div style="display:flex;align-items:center;padding:14px 20px;border-bottom:1px solid var(--border);flex-shrink:0">
+          <span style="display:flex;gap:0;margin-right:16px;border:1px solid var(--border);border-radius:6px;overflow:hidden"><button @click="tmplTab='analysis'" :style="{padding:'4px 12px',fontSize:'12px',border:'none',cursor:'pointer',background:tmplTab==='analysis'?'var(--primary)':'transparent',color:tmplTab==='analysis'?'#fff':'var(--text-muted)'}">分析模板</button><button @click="tmplTab='report'" :style="{padding:'4px 12px',fontSize:'12px',border:'none',cursor:'pointer',background:tmplTab==='report'?'var(--primary)':'transparent',color:tmplTab==='report'?'#fff':'var(--text-muted)'}">报告模板</button></span>
           <span style="flex:1"></span>
-          <button @click="showTmplModal=false" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-dim)">✕</button>
+          <span v-if="tmplSaved" style="font-size:11px;color:var(--success);margin-right:10px">✓ 已保存</span>
+          <button @click="showTmplModal=false" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:4px"><span v-html="Icons.close"></span></button>
         </div>
         <div style="display:flex;flex:1;overflow:hidden">
-          <div style="width:180px;border-right:1px solid var(--border);padding:8px;overflow-y:auto">
-            <div v-for="(t,i) in analysisTemplates" :key="i" @click="currentTmplIdx=i" :style="{padding:'8px 10px',cursor:'pointer',borderRadius:'6px',fontSize:'12px',background:currentTmplIdx===i?'var(--primary-light)':'',color:currentTmplIdx===i?'var(--primary)':''}">{{ t.name }}</div>
-            <button @click="addTmpl()" style="margin-top:8px;width:100%;padding:6px;border:1px dashed var(--border);border-radius:6px;background:none;cursor:pointer;font-size:11px;color:var(--text-muted)">+ 新建</button>
+          <!-- 左侧模板列表 -->
+          <div style="width:180px;border-right:1px solid var(--border);padding:10px 8px;overflow-y:auto;display:flex;flex-direction:column;gap:2px">
+            <div v-for="(t,i) in (tmplTab==='report'?reportTemplates:analysisTemplates)" :key="i" @click="(tmplTab==='report'?reportTmplIdx=currentTmplIdx=i:currentTmplIdx=i)" :style="{padding:'8px 10px',cursor:'pointer',borderRadius:'6px',fontSize:'12px',background:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?'var(--primary-light)':'',color:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?'var(--primary)':'var(--text)',fontWeight:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?600:400,display:'flex',alignItems:'center',gap:'6px'}">
+              <span v-html="Icons.doc" style="opacity:0.5;flex-shrink:0"></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.name }}</span>
+              <span v-if="(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)" style="font-size:8px;margin-left:auto;flex-shrink:0">✓</span>
+            </div>
+            <button @click="addTmpl()" style="margin-top:4px;width:100%;padding:6px;border:1px dashed var(--border);border-radius:6px;background:none;cursor:pointer;font-size:11px;color:var(--text-muted);display:flex;align-items:center;justify-content:center;gap:4px"><span v-html="Icons.plus"></span>新建</button>
           </div>
-          <div style="flex:1;padding:12px 16px;overflow-y:auto">
-            <div class="form-group" style="margin-bottom:8px"><label>模板名称</label><input class="form-input" v-model="editTmpl.name" style="width:100%"></div>
-            <div class="form-group" style="margin-bottom:8px"><label>提示词（可用变量：{title} {question} {columns} {data}）</label><textarea v-model="editTmpl.prompt" rows="10" style="width:100%;font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:6px;resize:vertical;background:var(--bg);color:var(--text)"></textarea></div>
+          <!-- 右侧编辑区 -->
+          <div style="flex:1;padding:16px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:14px">
+            <div class="form-group">
+              <label style="font-weight:600;font-size:11px;margin-bottom:4px">模板名称</label>
+              <input class="form-input" v-model="editTmpl.name" style="width:100%" placeholder="输入模板名称">
+            </div>
+            <div class="form-group">
+              <label style="font-weight:600;font-size:11px;margin-bottom:4px">提示词</label>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px">
+                <span v-for="v in promptVars" :key="v.key" @click="insertVar(v.key)" :title="v.desc" style="font-size:10px;background:var(--primary-light);color:var(--primary);padding:2px 8px;border-radius:10px;cursor:pointer;font-weight:500;user-select:none">{{ '{'+v.key+'}' }} {{ v.label }}</span>
+              </div>
+              <textarea ref="promptTextarea" v-model="editTmpl.prompt" rows="10" style="width:100%;font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:6px;resize:vertical;background:var(--bg);color:var(--text);outline:none" placeholder="输入提示词，点击上方变量插入..."></textarea>
+            </div>
             <div style="display:flex;gap:8px;justify-content:flex-end">
-              <button class="btn btn-ghost btn-sm" @click="deleteTmpl()" v-if="analysisTemplates.length>1" style="color:var(--danger)">🗑 删除</button>
-              <button class="btn btn-primary btn-sm" @click="saveTmpl()">💾 保存</button>
+              <button class="btn btn-ghost btn-sm" @click="deleteTmpl()" v-if="analysisTemplates.length>1" style="color:var(--danger);display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.trash"></span>删除</button>
+              <button class="btn btn-primary btn-sm" @click="saveTmpl()" style="display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.save"></span>保存</button>
             </div>
           </div>
         </div>
@@ -212,17 +305,45 @@ var allChartTypes = types.map(function(k){ return {key:k,label:chartNameFn(k)}; 
 var state = reactive({
       boards: [], currentBoardId: '', board: { cards: [] },
       editingName: false, renameText: '', dragCard: null, refreshInterval: 0, _refreshTimer: null,
-      reportText:'', showReport:false, reportLoading:false,
-      showTmplModal: false, currentTmplIdx: 0,
+      reportText:'', showReport:false, reportLoading:false, _undoStack: [], _redoStack: [],
+      showTmplModal: false, currentTmplIdx: 0, tmplSaved: false, showTrash: false, selectMode: false,
+      promptVars: [
+        {key:'title',label:'标题',desc:'卡片的图表标题'},
+        {key:'question',label:'问题',desc:'原始查询问题'},
+        {key:'columns',label:'列名',desc:'所有列名，| 分隔'},
+        {key:'data',label:'数据',desc:'前100行数据，| 分隔'},
+      ],
       analysisTemplates: JSON.parse(localStorage.getItem('nl2sql_analysis_templates')||'[{"name":"默认分析","prompt":"请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据列：{columns}\\n数据：\\n{data}\\n\\n请从趋势、异常、规律三个角度进行简要分析（200字内）。"},{"name":"深入解读","prompt":"你是一个数据分析专家。请对以下数据进行深入解读：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}\\n\\n请分析：\\n1. 核心发现\\n2. 数据趋势\\n3. 异常值\\n4. 业务建议"},{"name":"一句话总结","prompt":"请用一句话总结以下数据（30字内）：\\n\\n{title}\\n{data}"}]'),
-      get sortedCards() { return [...(state.board.cards||[])].sort((a,b)=>a.position-b.position); },
+      reportTemplates: JSON.parse(localStorage.getItem('nl2sql_report_templates')||'[{"name":"综合报告","prompt":"请基于以下 {count} 组数据分析结果，生成一份综合数据报告。\\n\\n要求：\\n1. 先写一份总体概述（2-3句话）\\n2. 逐项分析每组数据（趋势、关键发现）\\n3. 最后给出综合建议\\n4. 每组分析前标注序号标题，如\\"### 1. xxx\\"\\n5. 语言专业简洁，300-500字\\n\\n{sections}"},{"name":"精简摘要","prompt":"请用200字以内总结以下{count}组数据的关键发现：\\n\\n{sections}"},{"name":"详细报告","prompt":"你是一位资深数据分析师，请基于以下{count}组数据撰写一份正式的数据分析报告。\\n\\n结构要求：\\n# 总体概述\\n（2-3句话概括核心发现）\\n\\n## 详细分析\\n{sections}\\n\\n## 综合建议\\n（3-5条可执行的业务建议）\\n\\n## 风险提示\\n（指出需要关注的风险点）\\n\\n语言专业、数据引用准确。"}]'),
+      reportTmplIdx: 0, showReportTmpl: false,
+      get sortedCards() { return [...(state.board.cards||[])].filter(function(c){ return !c._deleted_at; }).sort((a,b)=>a.position-b.position); },
+      get liveBoards() { return (state.boards||[]).filter(function(b){ return !b._deleted_at; }); },
+      get trashedCards() { return [...(state.board.cards||[])].filter(function(c){ return c._deleted_at; }); },
       get gridStyle() {
         var total = Math.max(1, (state.board.cards||[]).length);
         var rows = Math.ceil(total / 3);
         var cardH = Math.max(400, Math.floor((window.innerHeight - 180 - (rows-1)*20) / rows));
         return { gridTemplateColumns: 'repeat(3,1fr)', '--card-h': cardH+'px' };
       },
-      get editTmpl() { return (state.analysisTemplates||[])[state.currentTmplIdx] || {name:'',prompt:''}; },
+      get editTmpl() { var list = state.tmplTab==='report' ? state.reportTemplates : state.analysisTemplates; var idx = state.tmplTab==='report' ? state.reportTmplIdx : state.currentTmplIdx; return (list||[])[idx] || {name:'',prompt:''}; },
+      get previewHtml() {
+        var text = state.reportText||'';
+        // 先替换图表占位符为提示
+        // 图表占位符 → 缓存缩略图（仅首次生成，避免每次按键重绘）
+        var reportCards = state._reportCards || [];
+        text = text.replace(/\[图表:(.+?)\]/g, function(m, cid) {
+          var card = reportCards.find(function(c){ return c.id === cid; });
+          if (card && card._chart) {
+            try {
+              if (!card._thumbUrl) card._thumbUrl = card._chart.getDataURL({type:'png',pixelRatio:0.5});
+              return '<img src="'+card._thumbUrl+'" style="max-width:100%;border-radius:8px;margin:8px 0;box-shadow:0 2px 8px rgba(0,0,0,0.08)" alt="'+(card.question||'')+'">';
+            } catch(e) {}
+          }
+          return '<div style="text-align:center;padding:10px;margin:8px 0;border:1px dashed var(--border);border-radius:6px;color:var(--text-dim);font-size:11px">📊 图表（下载时替换）</div>';
+        });
+        // Markdown → HTML
+        return state.md2html(text);
+      },
       async load() {
         try { state.boards = await fetch('/api/v1/boards').then(r=>r.json()); } catch(e) {}
         if (!state.boards.length) {
@@ -236,6 +357,8 @@ var state = reactive({
         var b = state.boards.find(function(x){return x.id===state.currentBoardId;});
         state.board = b || { id:'', name:'', cards: [] };
         await nextTick();
+        // 恢复回收站标记
+        state._loadTrash();
         // 并行渲染所有图表
         var cards = state.board.cards||[];
         await Promise.all(cards.map(function(c){ return state.renderChart(c); }));
@@ -295,12 +418,28 @@ var state = reactive({
           else if(ct==='wordcloud'){ opt.series=[{type:'wordCloud',shape:'circle',sizeRange:[14,48],rotationRange:[-45,45],gridSize:6,drawOutOfBound:false,data:xD.map(function(n,i){return {name:String(n),value:Math.max(yD[i],1)};})}]; opt.xAxis=null;opt.yAxis=null; }
           else { opt.series=[{type:ct,data:yD,smooth:ct==='line'}]; }
           chart.setOption(opt);
-        } catch(e) { el.innerHTML='<div class="chart-loading">加载失败</div>'; }
+        } catch(e) { el.innerHTML='<div class="chart-loading" style="font-size:11px;line-height:1.6;padding:12px">加载失败<br><span style="color:var(--danger);font-size:10px">'+ (e.message||e) +'</span></div>'; }
+        // 恢复持久化的分析结果
+        if (!card._analysis) {
+          var cache = JSON.parse(localStorage.getItem('nl2sql_analysis_cache')||'{}');
+          if (cache[card.id]) card._analysis = cache[card.id];
+        }
       },
       async addBoard() { var n=prompt('看板名称：','新看板'); if(!n)return; var b=await fetch('/api/v1/boards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(function(r){return r.json();}); state.boards.push(b); state.currentBoardId=b.id; await state.loadBoard(); },
       async switchBoard() { await state.loadBoard(); },
-      async deleteBoard() { if(!confirm('确定删除看板「'+(state.board.name||'未命名')+'」？此操作不可恢复。'))return; await fetch('/api/v1/boards/'+state.currentBoardId,{method:'DELETE'}); state.boards=state.boards.filter(function(b){return b.id!==state.currentBoardId;}); if(!state.boards.length){ state.board={cards:[]}; state.currentBoardId=''; } else { state.currentBoardId=state.boards[0].id; await state.loadBoard(); } },
-      async removeCard(cid) { await fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+cid,{method:'DELETE'}); state.board.cards=state.board.cards.filter(function(c){return c.id!==cid;}); },
+      async deleteBoard() { if(!confirm('确定删除看板「'+(state.board.name||'未命名')+'」？可在回收站恢复。'))return; var bid = state.currentBoardId; (state.boards||[]).forEach(function(b){ if(b.id===bid) b._deleted_at = new Date().toISOString(); }); var live = state.boards.filter(function(b){ return !b._deleted_at; }); if(live.length){ state.currentBoardId=live[0].id; await state.loadBoard(); } else { state.board={cards:[]}; state.currentBoardId=''; } },
+      async restoreBoard(bid) { (state.boards||[]).forEach(function(b){ if(b.id===bid) delete b._deleted_at; }); state.currentBoardId=bid; await state.loadBoard(); },
+      get trashedBoards() { return (state.boards||[]).filter(function(b){ return b._deleted_at; }); },
+            toggleSelect() { state.selectMode=!state.selectMode; if(!state.selectMode){(state.board.cards||[]).forEach(function(c){c._selected=false;});} },
+      onCardClick(e, card) { if (state.selectMode) { card._selected = !card._selected; } },
+      toggleCardSelect(card) { card._selected = !card._selected; },
+      get selectedCards() { return (state.board.cards||[]).filter(function(c){ return c._selected && !c._deleted_at; }); },
+      _saveTrash() { var trashed = {}; (state.board.cards||[]).forEach(function(c){ if(c._deleted_at) trashed[c.id]=c._deleted_at; }); localStorage.setItem('nl2sql_trash', JSON.stringify(trashed)); },
+      _loadTrash() { var trashed = JSON.parse(localStorage.getItem('nl2sql_trash')||'{}'); var now = Date.now(); (state.board.cards||[]).forEach(function(c){ if (trashed[c.id]) { var ts = new Date(trashed[c.id]).getTime(); if (now - ts < 7*86400000) c._deleted_at = trashed[c.id]; } }); },
+      async removeCard(cid) { var card = (state.board.cards||[]).find(function(c){return c.id===cid;}); if(card){ card._deleted_at = new Date().toISOString(); state._saveTrash(); } },
+      async restoreCard(cid) { var card = (state.board.cards||[]).find(function(c){return c.id===cid;}); if(card){ delete card._deleted_at; state._saveTrash(); state.showTrash = state.trashedCards.length > 0; } },
+      async emptyTrash() { state.board.cards = (state.board.cards||[]).filter(function(c){return !c._deleted_at;}); state._saveTrash(); state.showTrash = false; },
+      async deleteBoard() { if(!confirm('确定删除看板「'+(state.board.name||'未命名')+'」？可在回收站恢复。'))return; var bid = state.currentBoardId; (state.boards||[]).forEach(function(b){ if(b.id===bid) b._deleted_at = new Date().toISOString(); }); var live = state.boards.filter(function(b){ return !b._deleted_at; }); if(live.length){ state.currentBoardId=live[0].id; await state.loadBoard(); } else { state.board={cards:[]}; state.currentBoardId=''; } state._saveTrash(); },
       setRefreshInterval(val) { state.refreshInterval=val; if(state._refreshTimer){clearInterval(state._refreshTimer);state._refreshTimer=null;} if(val>0){state._refreshTimer=setInterval(function(){state.refreshAll();},val*1000);} },
       async refreshAll() { var cards=state.board.cards||[]; await Promise.all(cards.map(function(c){ return state.renderChart(c,true); })); },
       async refreshCard(card) { await state.renderChart(card, true); },
@@ -315,17 +454,102 @@ var state = reactive({
       },
       chartName: function(t) { return chartNameFn(t); },
       addTmpl() {
-        state.analysisTemplates.push({name:'新模板',prompt:'请分析以下数据：\n\n标题：{title}\n问题：{question}\n\n数据：\n{data}'});
-        state.currentTmplIdx = state.analysisTemplates.length - 1;
+        state._tmplList().push({name:'新模板',prompt:state.tmplTab==='report'?'请基于{count}组数据生成报告：\\n\\n{sections}':'请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}'});
+        var k=state.tmplTab==='report'?'reportTmplIdx':'currentTmplIdx'; state[k]=state._tmplList().length-1;
       },
       saveTmpl() {
-        localStorage.setItem('nl2sql_analysis_templates', JSON.stringify(state.analysisTemplates));
+        localStorage.setItem(state._tmplKey(), JSON.stringify(state._tmplList()));
+        state.tmplSaved=true;
+        setTimeout(function(){state.tmplSaved=false;},2000);
+      },
+      insertVar(key) {
+        var ta = document.querySelector('.modal-box textarea');
+        if (!ta) return;
+        var v = '{'+key+'}';
+        var start = ta.selectionStart, end = ta.selectionEnd;
+        var text = state.editTmpl.prompt || '';
+        state.editTmpl.prompt = text.slice(0,start) + v + text.slice(end);
+        setTimeout(function(){ ta.selectionStart = ta.selectionEnd = start + v.length; ta.focus(); }, 50);
+        state.tmplSaved = false;
       },
       deleteTmpl() {
-        if (state.analysisTemplates.length <= 1) return;
-        state.analysisTemplates.splice(state.currentTmplIdx, 1);
-        if (state.currentTmplIdx >= state.analysisTemplates.length) state.currentTmplIdx = state.analysisTemplates.length - 1;
+        if (state._tmplList().length <= 1) return;
+        state._tmplList().splice(state.tmplTab==='report'?state.reportTmplIdx:state.currentTmplIdx, 1);
+        if (state.currentTmplIdx >= state.analysisTemplates.length) var k=state.tmplTab==='report'?'reportTmplIdx':'currentTmplIdx'; state[k]=state._tmplList().length-1;
         state.saveTmpl();
+      },
+      async generateMultiReport() {
+        var cards = state.selectedCards;
+        if (!cards.length) return;
+        // 缓存选中卡片引用，供插入图表使用
+        state._reportCards = cards;
+        state.reportLoading = true; state.showReport = true; state.reportText = '';
+        var sections = cards.map(function(c,i){
+          var cols = (c._cols||[]).join(' | ');
+          var rows = (c._rows||[]).slice(0,30).map(function(r){return r.join(' | ');}).join('\n');
+          return '## '+(i+1)+'. '+(c.question||'未命名')+'\n列: '+cols+'\n数据:\n'+rows;
+        }).join('\n\n');
+        var rt = (state.reportTemplates||[])[state.reportTmplIdx||0]; var prompt = (rt&&rt.prompt||'{sections}').replace(/\{count\}/g, cards.length).replace(/\{sections\}/g, sections);
+        try {
+          var r = await fetch('/api/v1/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:prompt})});
+          var d = await r.json();
+          state.reportText = d.analysis || '生成完成';
+        } catch(e) { state.reportText = '生成失败: '+e.message; }
+        state.reportLoading = false;
+      },
+      insertMd(before, after) {
+        var ta = document.querySelector('#report-modal');
+        if (!ta) return;
+        state._undoStack.push(state.reportText||'');
+        state._redoStack = [];
+        var start = ta.selectionStart, end = ta.selectionEnd;
+        var full = state.reportText||'';
+        var sel = full.slice(start, end) || '文本';
+        // 如果已包裹相同标记，则取消（toggle）
+        if (before && after && full.slice(start-before.length, start) === before && full.slice(end, end+after.length) === after) {
+          state.reportText = full.slice(0, start-before.length) + sel + full.slice(end+after.length);
+          ta.selectionStart = start - before.length;
+          ta.selectionEnd = end - before.length;
+          ta.focus(); return;
+        }
+        if (!after && before && full.slice(start-before.length, start) === before) {
+          state.reportText = full.slice(0, start-before.length) + sel + full.slice(end);
+          ta.selectionStart = start - before.length;
+          ta.selectionEnd = end - before.length;
+          ta.focus(); return;
+        }
+        var text = before + sel + after;
+        state.reportText = full.slice(0,start) + text + full.slice(end);
+        setTimeout(function(){ ta.selectionStart = start + before.length; ta.selectionEnd = start + before.length + sel.length; ta.focus(); }, 50);
+      },
+      _undoStack: [], _redoStack: [],
+      undoEdit() {
+        var ta = document.querySelector('#report-modal');
+        if (!ta || !state._undoStack.length) return;
+        state._redoStack.push(state.reportText);
+        state.reportText = state._undoStack.pop();
+        ta.focus();
+      },
+      redoEdit() {
+        var ta = document.querySelector('#report-modal');
+        if (!ta || !state._redoStack.length) return;
+        state._undoStack.push(state.reportText);
+        state.reportText = state._redoStack.pop();
+        ta.focus();
+      },
+      insertChartToReport(card) {
+        var ta = document.querySelector('#report-modal');
+        if (!ta) return;
+        var placeholder = '\n[图表:'+card.id+']\n';
+        var start = ta.selectionStart, end = ta.selectionEnd;
+        state.reportText = (state.reportText||'').slice(0,start) + placeholder + (state.reportText||'').slice(end);
+        setTimeout(function(){ ta.selectionStart = ta.selectionEnd = start + placeholder.length; ta.focus(); }, 50);
+      },
+      clearAnalysis(card) {
+        card._analysis = ''; card._analyzing = false;
+        var cache = JSON.parse(localStorage.getItem('nl2sql_analysis_cache')||'{}');
+        delete cache[card.id];
+        localStorage.setItem('nl2sql_analysis_cache', JSON.stringify(cache));
       },
       async analyzeCard(card) {
         if (!card._rows || !card._rows.length) { return; }
@@ -342,6 +566,10 @@ var state = reactive({
           var r = await fetch('/api/v1/analyze', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt:prompt}) });
           var d = await r.json();
           card._analysis = d.analysis || '分析完成，暂无内容';
+          // 持久化分析结果
+          var cache = JSON.parse(localStorage.getItem('nl2sql_analysis_cache')||'{}');
+          cache[card.id] = card._analysis;
+          localStorage.setItem('nl2sql_analysis_cache', JSON.stringify(cache));
         } catch(e) { card._analysis = '分析失败: ' + e.message; }
         card._analyzing = false;
       },
@@ -352,13 +580,75 @@ var state = reactive({
       },
       
       startRename() { state.editingName=true; state.renameText=(state.board&&state.board.name)||''; },
-      finishRename() { state.editingName=false; var n=state.renameText.trim(); if(n)state.board.name=n; },
+      finishRename() { state.editingName=false; var n=state.renameText.trim(); if(n&&n!==state.board.name){ state.board.name=n; fetch('/api/v1/boards/'+state.currentBoardId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).catch(function(){}); } },
       startEditTitle(card) { card._editing=true; card._editText=card.question||''; },
       async finishEditTitle(card) { card._editing=false; var n=(card._editText||'').trim(); if(n && n!==card.question){ card.question=n; try{await fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+card.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:n})});}catch(e){} } },
       onDragStart(e,card) { state.dragCard=card; e.dataTransfer.effectAllowed='move'; },
+      onDragEnter(e,card) { if (state.dragCard && state.dragCard.id !== card.id) { e.currentTarget.classList.add('drag-over'); } },
+      onDragLeave(e) { e.currentTarget.classList.remove('drag-over'); },
+      onDragEnd(e) { document.querySelectorAll('.drag-over').forEach(function(el){ el.classList.remove('drag-over'); }); },
       async onDrop(e,target) { if(!state.dragCard||state.dragCard.id===target.id)return; var cards=state.sortedCards; var fi=cards.findIndex(function(c){return c.id===state.dragCard.id;}); var ti=cards.findIndex(function(c){return c.id===target.id;}); cards.splice(fi,1); cards.splice(ti,0,state.dragCard); state.board.cards=cards.map(function(c,i){c.position=i;return c;}); state.dragCard=null; await fetch('/api/v1/boards/'+state.currentBoardId+'/reorder',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({card_ids:cards.map(function(c){return c.id;})})}); },
+      md2html(text) {
+        var lines = text.split('\n'), out = [], inBlock = null;
+        function close() { if (inBlock==='p') { out.push('</p>'); inBlock=null; } else if (inBlock) { out.push('</'+inBlock+'>'); inBlock=null; } }
+        for (var i=0; i<lines.length; i++) {
+          var line = lines[i], t = line.trim();
+          if (t.startsWith('```')) { close(); if (inBlock!=='pre') { out.push('<pre><code>'); inBlock='pre'; } else { out.push('</code></pre>'); inBlock=null; } continue; }
+          if (inBlock==='pre') { out.push(line); continue; }
+          if (t.startsWith('|') && t.endsWith('|')) { close();
+            var cells = t.split('|').filter(function(c){return c!=='';}).map(function(c){return c.trim();});
+            if (/^[-:]+$/.test(cells[0])) continue;
+            if (inBlock!=='table') { out.push('<table>'); inBlock='table'; }
+            var tag = inBlock==='table'&&out.length>2?'td':'th';
+            out.push('<tr>'+cells.map(function(c){ return '<'+tag+'>'+c+'</'+tag+'>'; }).join('')+'</tr>'); continue;
+          } else if (inBlock==='table') { close(); }
+          // 空行：结束当前段落
+          if (!t) { close(); continue; }
+          // 块级元素
+          var h = t.match(/^(#{1,5})\s+(.+)/); if (h) { close(); out.push('<h'+h[1].length+'>'+h[2]+'</h'+h[1].length+'>'); continue; }
+          var bq = t.match(/^>\s?(.*)/); if (bq) { if (inBlock!=='blockquote') { close(); out.push('<blockquote>'); inBlock='blockquote'; } out.push('<p>'+bq[1]+'</p>'); continue; }
+          if (/^[-*_]{3,}$/.test(t)) { close(); out.push('<hr>'); continue; }
+          var ul = t.match(/^[-*+]\s+(.+)/); if (ul) { if (inBlock!=='ul') { close(); out.push('<ul>'); inBlock='ul'; } out.push('<li>'+ul[1]+'</li>'); continue; }
+          var ol = t.match(/^\d+\.\s+(.+)/); if (ol) { if (inBlock!=='ol') { close(); out.push('<ol>'); inBlock='ol'; } out.push('<li>'+ol[1]+'</li>'); continue; }
+          // 普通段落：连续行用<br>连接
+          if (inBlock==='p') { out.push('<br>'+t); }
+          else { out.push('<p>'+t); inBlock='p'; }
+        }
+        close();
+        return out.join('\n').replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\*(.+?)\*/g,'<i>$1</i>').replace(/`([^`]+)`/g,'<code>$1</code>').replace(/__(.+?)__/g,'<u>$1</u>').replace(/\[(.+?)\]\((.+?)\)/g,'<a href="$2">$1</a>');
+      },
+
+      downloadReport(fmt) {
+        var text = state.reportText||'', title = state.board.name||'数据报告';
+        // 替换 [图表:cardId] 占位符为高分辨率截图
+        var cards = state._reportCards || [];
+        cards.forEach(function(c){
+          if (c._chart) {
+            try { var url = c._chart.getDataURL({type:'png',pixelRatio:2}); text = text.replace('[图表:'+c.id+']', '<img src="'+url+'" style="max-width:100%;border-radius:8px;margin:12px 0" alt="'+(c.question||'')+'">'); }
+            catch(e) { text = text.replace('[图表:'+c.id+']', '<p style="color:#999">[图表: '+(c.question||'')+']</p>'); }
+          }
+        });
+        var body = state.md2html(text);
+        var html='<html><head><meta charset="UTF-8"><title>'+title+'</title><style>body{font-family:sans-serif;max-width:800px;margin:30px auto;padding:20px;line-height:1.8;color:#1a202c} h1{font-size:22px;border-bottom:2px solid #1E90FF;padding-bottom:8px} h2{font-size:17px;margin-top:20px;color:#1e293b} h3{font-size:14px;margin-top:16px;color:#4f46e5} h4{font-size:13px;margin-top:12px;color:#64748b} p{margin:6px 0} ul,ol{margin:6px 0;padding-left:20px} li{margin:3px 0} b,strong{color:#1E90FF} blockquote{margin:8px 0;padding:8px 14px;border-left:3px solid #1E90FF;background:#f8fafc;color:#475569} table{border-collapse:collapse;width:100%;margin:10px 0} th{background:#eef2ff;color:#4f46e5;padding:6px 10px;border:1px solid #e2e8f0;text-align:left} td{padding:5px 10px;border:1px solid #e2e8f0} code{background:#f1f5f9;padding:1px 5px;border-radius:3px;font-family:monospace;font-size:0.9em} pre{background:#1e293b;color:#e2e8f0;padding:12px 16px;border-radius:6px;overflow-x:auto;font-size:13px;line-height:1.6} pre code{background:none;padding:0;color:inherit} hr{border:none;border-top:1px solid #e2e8f0;margin:16px 0} img{display:block;max-width:100%;box-shadow:0 2px 8px rgba(0,0,0,0.1)} .footer{text-align:center;color:#999;font-size:10px;margin-top:40px;border-top:1px solid #e2e8f0;padding-top:10px}</style></head><body><h1>'+title+'</h1>'+body+'<div class="footer">OctoEver 自动生成 · '+new Date().toISOString().slice(0,10)+'</div></body></html>';
+        if(fmt==='html'){ var blob=new Blob([html],{type:'text/html;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='report_'+new Date().toISOString().slice(0,10)+'.html'; a.click(); }
+        else if(fmt==='word'){ var blob2=new Blob([html],{type:'application/msword'}); var b=document.createElement('a'); b.href=URL.createObjectURL(blob2); b.download='report_'+new Date().toISOString().slice(0,10)+'.doc'; b.click(); }
+        else if(fmt==='pdf'){ var w=window.open('','_blank','width=900,height=700'); w.document.write(html); w.document.close(); setTimeout(function(){ w.print(); },500); }
+      },
     });
-    state.load();
+    state.load().then(function(){
+      state._loadTrash();
+      // 自动清理 7 天前的回收站
+      var now = Date.now(), cards = state.board.cards||[];
+      for (var i=cards.length-1; i>=0; i--) {
+        if (cards[i]._deleted_at && (now - new Date(cards[i]._deleted_at).getTime()) > 7*86400000) {
+          cards.splice(i,1);
+        }
+      }
+      state._saveTrash();
+    });
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape' && state.showReport) { state.showReport = false; }
+    });
     window.addEventListener('resize', function() {
       var cards = state.board.cards || [];
       cards.forEach(function(c) { if (c._chart) c._chart.resize(); });
@@ -370,22 +660,30 @@ var state = reactive({
       get renameText(){return state.renameText;}, set renameText(v){state.renameText=v;},
       get sortedCards(){return state.sortedCards;},
       get gridStyle(){return state.gridStyle;},
-      addBoard:function(){return state.addBoard();}, deleteBoard:function(){return state.deleteBoard();},
-      switchBoard:function(){return state.switchBoard();}, removeCard:function(id){return state.removeCard(id);},
-      refreshAll:function(){return state.refreshAll();}, refreshCard:function(c){return state.refreshCard(c);}, setCol:function(c,a,v){return state.setCol(c,a,v);}, setChartType:function(c,t){return state.setChartType(c,t);}, analyzeCard:function(c){return state.analyzeCard(c);}, chartName:function(t){return chartNameFn(t);}, allChartTypes:allChartTypes,
+      get showTrash(){return state.showTrash;}, set showTrash(v){state.showTrash=v;},
+      get selectMode(){return state.selectMode;}, get selectedCards(){return state.selectedCards;},
+      toggleSelect:function(){state.toggleSelect();}, onCardClick:function(e,c){state.onCardClick(e,c);}, toggleCardSelect:function(c){state.toggleCardSelect(c);}, generateMultiReport:function(){return state.generateMultiReport();}, insertChartToReport:function(c){state.insertChartToReport(c);}, insertMd:function(b,a){state.insertMd(b,a);}, undoEdit:function(){state.undoEdit();}, redoEdit:function(){state.redoEdit();},
+      get trashedCards(){return state.trashedCards;},
+      addBoard:function(){return state.addBoard();}, deleteBoard:function(){return state.deleteBoard();}, restoreBoard:function(id){return state.restoreBoard(id);},
+      get liveBoards(){return state.liveBoards;}, get trashedBoards(){return state.trashedBoards;},
+      switchBoard:function(){return state.switchBoard();}, removeCard:function(id){return state.removeCard(id);}, restoreCard:function(id){return state.restoreCard(id);}, emptyTrash:function(){return state.emptyTrash();},
+      refreshAll:function(){return state.refreshAll();}, refreshCard:function(c){return state.refreshCard(c);}, setCol:function(c,a,v){return state.setCol(c,a,v);}, setChartType:function(c,t){return state.setChartType(c,t);}, analyzeCard:function(c){return state.analyzeCard(c);}, clearAnalysis:function(c){state.clearAnalysis(c);}, chartName:function(t){return chartNameFn(t);}, allChartTypes:allChartTypes,
       get showTmplModal(){return state.showTmplModal;}, set showTmplModal(v){state.showTmplModal=v;},
-      get analysisTemplates(){return state.analysisTemplates;},
+      get analysisTemplates(){return state.analysisTemplates;}, get reportTemplates(){return state.reportTemplates;}, get tmplTab(){return state.tmplTab;}, set tmplTab(v){state.tmplTab=v;}, get reportTmplIdx(){return state.reportTmplIdx;}, set reportTmplIdx(v){state.reportTmplIdx=v;},
       get currentTmplIdx(){return state.currentTmplIdx;}, set currentTmplIdx(v){state.currentTmplIdx=v;},
-      get editTmpl(){return state.editTmpl;},
-      addTmpl:function(){state.addTmpl();}, saveTmpl:function(){state.saveTmpl();}, deleteTmpl:function(){state.deleteTmpl();},
+      get editTmpl(){return state.editTmpl;}, get previewHtml(){return state.previewHtml;},
+      addTmpl:function(){state.addTmpl();}, saveTmpl:function(){state.saveTmpl();}, deleteTmpl:function(){state.deleteTmpl();}, insertVar:function(k){state.insertVar(k);},
+      get tmplSaved(){return state.tmplSaved;}, get promptVars(){return state.promptVars;},
       setRefreshInterval:function(v){return state.setRefreshInterval(v);},
       async generateReport() { state.reportLoading=true; state.showReport=true; state.reportText=''; try{var cards=(state.board.cards||[]).map(function(c){return {question:c.question,sql:c.sql,columns:[],rows:[]};}); var r=await fetch('/api/v1/generate-report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:state.board.name||'数据报告',cards:cards})}); var d=await r.json(); state.reportText=d.report||''; }catch(e){state.reportText='生成失败: '+e.message;} state.reportLoading=false; },
-      downloadReport(fmt) { var text=state.reportText||''; var title=state.board.name||'数据报告'; var html='<html><head><meta charset="UTF-8"><title>'+title+'</title><style>body{font-family:sans-serif;max-width:800px;margin:30px auto;padding:20px;line-height:1.8;color:#1a202c} h1{font-size:22px;border-bottom:2px solid #1E90FF;padding-bottom:8px} h2{font-size:16px;margin-top:16px} li{margin:4px 0} strong{color:#1E90FF} .footer{text-align:center;color:#999;font-size:10px;margin-top:40px;border-top:1px solid #e2e8f0;padding-top:10px}</style></head><body><h1>'+title+'</h1>'+text.replace(/\n/g,'<br>').replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/^- (.+)/gm,'<li>$1</li>').replace(/^## (.+)/gm,'<h2>$1</h2>').replace(/^# (.+)/gm,'<h1>$1</h1>')+'<div class="footer">OctoEver 自动生成 · '+new Date().toISOString().slice(0,10)+'</div></body></html>'; if(fmt==='html'){ var blob=new Blob([html],{type:'text/html;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='report_'+new Date().toISOString().slice(0,10)+'.html'; a.click(); }else if(fmt==='word'){ var blob2=new Blob([html],{type:'application/msword'}); var b=document.createElement('a'); b.href=URL.createObjectURL(blob2); b.download='report_'+new Date().toISOString().slice(0,10)+'.doc'; b.click(); }else if(fmt==='pdf'){ window.print(); } },
+      downloadReport: function(fmt){ return state.downloadReport(fmt); },
+      md2html: function(text) { return state.md2html(text); },
+
       showReport: state.showReport, reportText: state.reportText, reportLoading: state.reportLoading,
       closeReport: function(){ state.showReport=false; },
       startRename:function(){return state.startRename();}, finishRename:function(){return state.finishRename();},
       startEditTitle:function(c){return state.startEditTitle(c);}, finishEditTitle:function(c){return state.finishEditTitle(c);},
-      onDragStart:function(e,c){return state.onDragStart(e,c);}, onDrop:function(e,c){return state.onDrop(e,c);},
+      onDragStart:function(e,c){return state.onDragStart(e,c);}, onDragEnter:function(e,c){return state.onDragEnter(e,c);}, onDragLeave:function(e){return state.onDragLeave(e);}, onDragEnd:function(e){return state.onDragEnd(e);}, onDrop:function(e,c){return state.onDrop(e,c);},
       Icons: IconsRef,
     };
   }
