@@ -58,6 +58,25 @@
 .modal-box { background:var(--surface);border-radius:12px;width:94%;box-shadow:0 16px 48px rgba(0,0,0,0.25);overflow:hidden }
 .report-toolbar button { background:none;border:1px solid transparent;border-radius:4px;cursor:pointer;padding:3px 7px;font-size:12px;color:var(--text-muted);transition:all 0.15s }
 .report-toolbar button:hover { background:var(--primary-light);color:var(--primary);border-color:var(--primary) }
+/* 预览区表格样式 */
+.preview-pane table { border-collapse:collapse;width:100%;margin:10px 0;font-size:13px;border:1px solid #e2e8f0 }
+.preview-pane th { background:#eef2ff;color:#4f46e5;padding:6px 10px;border:1px solid #d0d5dd;text-align:left;font-weight:600;font-size:12px }
+.preview-pane td { padding:5px 10px;border:1px solid #d0d5dd;font-size:12px }
+.preview-pane tr:nth-child(even) td { background:#f8fafc }
+.preview-pane ol,.preview-pane ul { margin:6px 0;padding-left:24px }
+.preview-pane li { margin:3px 0 }
+.preview-pane blockquote { margin:8px 0;padding:8px 14px;border-left:3px solid var(--primary);background:var(--bg);color:var(--text-muted) }
+.preview-pane pre { background:#1e293b;color:#e2e8f0;padding:12px 16px;border-radius:6px;overflow-x:auto;font-size:13px;line-height:1.6 }
+.preview-pane pre code { background:none;padding:0;color:inherit }
+.preview-pane code { background:var(--primary-light);padding:1px 5px;border-radius:3px;font-family:monospace;font-size:0.9em }
+.preview-pane hr { border:none;border-top:1px solid var(--border);margin:16px 0 }
+.preview-pane img { max-width:100%;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.08) }
+.preview-pane h1 { font-size:20px;border-bottom:2px solid var(--primary);padding-bottom:6px;margin:12px 0 8px }
+.preview-pane h2 { font-size:17px;margin:16px 0 6px }
+.preview-pane h2 { font-size:17px;margin:16px 0 6px;color:#1e293b }
+.preview-pane h3 { font-size:14px;margin:12px 0 4px;color:#4f46e5 }
+.preview-pane h4,.preview-pane h5 { font-size:13px;margin:10px 0 4px;color:#64748b }
+.preview-pane p { margin:6px 0 }
 .board-card .card-ft button { background:none; border:none; cursor:pointer; font-size:13px; padding:3px 8px; color:var(--text-muted); border-radius:4px; transition:background .1s; }
 .board-card .card-ft button:hover { background:var(--primary-light); color:var(--primary); }
 .board-card .card-ft button.del:hover { background:#fee2e2; color:var(--danger); }
@@ -182,9 +201,9 @@
           <!-- 编辑区 -->
           <div style="flex:1;display:flex;flex-direction:column;border-right:1px solid var(--border)">
             <div class="report-toolbar" style="display:flex;gap:2px;padding:6px 12px;border-bottom:1px solid var(--border);background:var(--bg);flex-shrink:0;flex-wrap:wrap">
-              <button @click="insertMd('**','**')" title="加粗" style="font-weight:700;min-width:28px">B</button>
-              <button @click="insertMd('*','*')" title="斜体" style="font-style:italic;min-width:28px">I</button>
-              <button @click="insertMd('__','__')" title="下划线" style="text-decoration:underline;min-width:28px">U</button>
+              <button @click="insertMd('**','**',true)" title="加粗" style="font-weight:700;min-width:28px">B</button>
+              <button @click="insertMd('*','*',true)" title="斜体" style="font-style:italic;min-width:28px">I</button>
+              <button @click="insertMd('<u>','</u>',true)" title="下划线" style="text-decoration:underline;min-width:28px">U</button>
               <span style="width:1px;background:var(--border);margin:2px 4px"></span>
               <select @change="insertMd($event.target.value,'')" style="padding:2px 4px;border:1px solid var(--border);border-radius:4px;font-size:11px;background:var(--bg);color:var(--text);cursor:pointer;min-width:auto" title="标题级别">
                 <option value="">标题</option>
@@ -195,19 +214,31 @@
                 <option value="##### ">H5 五级</option>
               </select>
               <span style="width:1px;background:var(--border);margin:2px 4px"></span>
-              <button @click="insertMd('<center>','</center>')" title="居中" style="min-width:28px">≡</button>
+              <button @click="insertMd('<div style=text-align:left>','</div>')" title="左对齐" style="min-width:28px">⇤</button>
+              <button @click="insertMd('<div style=text-align:center>','</div>')" title="居中" style="min-width:28px">≡</button>
+              <button @click="insertMd('<div style=text-align:right>','</div>')" title="右对齐" style="min-width:28px">⇥</button>
               <button @click="insertMd('- ','')" title="无序列表" style="min-width:28px">•</button>
               <button @click="insertMd('1. ','')" title="有序列表" style="min-width:28px">1.</button>
               <button @click="insertMd('> ','')" title="引用" style="min-width:28px">❝</button>
               <span style="width:1px;background:var(--border);margin:2px 4px"></span>
-              <button @click="insertMd('~~','~~')" title="删除线" style="min-width:28px;text-decoration:line-through">S</button>
+              <button @click="insertMd('~~','~~',true)" title="删除线" style="min-width:28px;text-decoration:line-through">S</button>
               <button @click="insertMd('`','`')" title="行内代码" style="min-width:28px;font-family:monospace"><></button>
               <button @click="insertMd('\n```\n','\n```\n')" title="代码块" style="min-width:32px;font-size:10px;font-family:monospace">{ }</button>
               <span style="width:1px;background:var(--border);margin:2px 4px"></span>
               <button @click="insertMd('\n---\n','')" title="分割线" style="min-width:28px">—</button>
               <button @click="insertMd('\n| 列1 | 列2 |\n| --- | --- |\n| 值 | 值 |\n','')" title="插入表格模板" style="min-width:28px;font-size:10px">⊞</button>
+              <button @click="insertMd('[','](url)')" title="插入链接" style="min-width:28px">🔗</button>
+              <button @click="insertMd('<br>','')" title="换行" style="min-width:28px">↵</button>
+              <button @click="insertBrIndent()" title="缩进两个字符" style="min-width:28px">→</button>
               <span style="width:1px;background:var(--border);margin:2px 4px"></span>
-              <button @click="insertMd('\n[图表:','\\n')" title="插入图表占位符" style="min-width:28px;font-size:10px">📊</button>
+              <button @click="insertMd('<span style=font-size:18px>','</span>')" title="放大字号" style="min-width:28px;font-size:11px">A+</button>
+              <button @click="insertMd('<span style=font-size:11px>','</span>')" title="缩小字号" style="min-width:28px;font-size:8px">A-</button>
+              <span style="position:relative">
+                <button @click="showColorPicker=!showColorPicker" title="文字颜色" style="min-width:24px;font-size:11px;position:relative">A<span style="position:absolute;bottom:1px;left:50%;transform:translateX(-50%);width:14px;height:2px;background:var(--text)"></span></button>
+                <div v-if="showColorPicker" @click.stop style="position:absolute;top:100%;left:0;z-index:300;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px;display:grid;grid-template-columns:repeat(5,1fr);gap:3px;box-shadow:0 4px 16px rgba(0,0,0,0.15)">
+                  <span v-for="c in colorPalette" :key="c" @click="insertMd('<span style=color:'+c+'>','</span>');showColorPicker=false" :title="c" style="width:20px;height:20px;border-radius:3px;cursor:pointer;display:block;border:1px solid rgba(0,0,0,0.1)" :style="{background:c}"></span>
+                </div>
+              </span>
               <span style="flex:1"></span>
               <button @click="undoEdit()" title="撤销" style="min-width:28px">↩</button>
               <button @click="redoEdit()" title="重做" style="min-width:28px">↪</button>
@@ -216,7 +247,7 @@
             <textarea id="report-modal" v-model="state.reportText" style="flex:1;padding:16px 20px;border:none;outline:none;resize:none;font-size:14px;line-height:1.8;font-family:inherit;background:var(--bg);color:var(--text)" placeholder="报告内容..."></textarea>
           </div>
           <!-- 预览区 -->
-          <div style="flex:1;padding:20px;overflow-y:auto;line-height:1.8;font-size:14px;color:var(--text);background:var(--surface)" v-html="previewHtml"></div>
+          <div class="preview-pane" style="flex:1;padding:20px;overflow-y:auto;line-height:1.8;font-size:14px;color:var(--text);background:var(--surface)" v-html="previewHtml"></div>
         </div>
         <!-- Footer -->
         <div style="display:flex;align-items:center;padding:10px 20px;border-top:1px solid var(--border);font-size:10px;color:var(--text-dim);flex-shrink:0;gap:8px;flex-wrap:wrap">
@@ -225,46 +256,62 @@
             <button v-for="c in state._reportCards" :key="c.id" @click="insertChartToReport(c)" style="font-size:10px;padding:2px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="c.question">{{ c.question||'未命名' }}</button>
           </span>
           <span style="flex:1"></span>
-          <span>可编辑后下载</span>
+          <label style="font-size:10px;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" v-model="showTitle" style="accent-color:var(--primary)">页眉</label>
+          <label style="font-size:10px;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" v-model="showFooter" style="accent-color:var(--primary)">页脚</label>
+          <label style="font-size:10px;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" v-model="showDate" style="accent-color:var(--primary)">日期</label>
+          <span style="font-size:10px;color:var(--text-dim)">下载</span>
           <button @click="state.showReport=false" style="background:var(--primary);color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px;padding:6px 16px">关闭</button>
         </div>
       </div>
     </div>
-    <!-- 分析模板弹窗 -->
+    <!-- 分析/报告模板弹窗 -->
     <div v-if="showTmplModal" class="modal-mask" @click.self="showTmplModal=false">
-      <div class="modal-box" style="max-width:720px;max-height:85vh;display:flex;flex-direction:column">
-        <div style="display:flex;align-items:center;padding:14px 20px;border-bottom:1px solid var(--border);flex-shrink:0">
-          <span style="display:flex;gap:0;margin-right:16px;border:1px solid var(--border);border-radius:6px;overflow:hidden"><button @click="tmplTab='analysis'" :style="{padding:'4px 12px',fontSize:'12px',border:'none',cursor:'pointer',background:tmplTab==='analysis'?'var(--primary)':'transparent',color:tmplTab==='analysis'?'#fff':'var(--text-muted)'}">分析模板</button><button @click="tmplTab='report'" :style="{padding:'4px 12px',fontSize:'12px',border:'none',cursor:'pointer',background:tmplTab==='report'?'var(--primary)':'transparent',color:tmplTab==='report'?'#fff':'var(--text-muted)'}">报告模板</button></span>
+      <div class="modal-box" style="max-width:780px;max-height:85vh;display:flex;flex-direction:column">
+        <div style="display:flex;align-items:center;padding:16px 24px;border-bottom:1px solid var(--border);flex-shrink:0;gap:20px">
+          <span style="display:flex;gap:0;background:var(--bg);border-radius:8px;padding:2px">
+            <button @click="tmplTab='analysis'" :style="{padding:'6px 16px',fontSize:'12px',border:'none',borderRadius:'6px',cursor:'pointer',fontWeight:tmplTab==='analysis'?600:400,background:tmplTab==='analysis'?'#4f46e5':'#eef2ff',color:tmplTab==='analysis'?'#fff':'#4f46e5',transition:'all 0.15s'}"><span v-html='Icons.brain' style='width:14px;height:14px'></span> 分析模板</button>
+            <button @click="tmplTab='report'" :style="{padding:'6px 16px',fontSize:'12px',border:'none',borderRadius:'6px',cursor:'pointer',fontWeight:tmplTab==='report'?600:400,background:tmplTab==='report'?'#7c3aed':'#f5f3ff',color:tmplTab==='report'?'#fff':'#7c3aed',transition:'all 0.15s'}"><span v-html='Icons.doc' style='width:14px;height:14px'></span> 报告模板</button>
+          </span>
           <span style="flex:1"></span>
-          <span v-if="tmplSaved" style="font-size:11px;color:var(--success);margin-right:10px">✓ 已保存</span>
-          <button @click="showTmplModal=false" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:4px"><span v-html="Icons.close"></span></button>
+          <span v-if="tmplSaved" style="font-size:11px;color:var(--success);display:flex;align-items:center;gap:4px"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--success)"></span>已保存</span>
+          <button @click="showTmplModal=false" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:4px;border-radius:4px;transition:all 0.15s" :style="{':hover':{background:'var(--bg)'}}"><span v-html="Icons.close"></span></button>
         </div>
         <div style="display:flex;flex:1;overflow:hidden">
           <!-- 左侧模板列表 -->
-          <div style="width:180px;border-right:1px solid var(--border);padding:10px 8px;overflow-y:auto;display:flex;flex-direction:column;gap:2px">
-            <div v-for="(t,i) in (tmplTab==='report'?reportTemplates:analysisTemplates)" :key="i" @click="(tmplTab==='report'?reportTmplIdx=currentTmplIdx=i:currentTmplIdx=i)" :style="{padding:'8px 10px',cursor:'pointer',borderRadius:'6px',fontSize:'12px',background:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?'var(--primary-light)':'',color:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?'var(--primary)':'var(--text)',fontWeight:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?600:400,display:'flex',alignItems:'center',gap:'6px'}">
-              <span v-html="Icons.doc" style="opacity:0.5;flex-shrink:0"></span>
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.name }}</span>
-              <span v-if="(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)" style="font-size:8px;margin-left:auto;flex-shrink:0">✓</span>
+          <div style="width:190px;border-right:1px solid var(--border);padding:12px 10px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;background:var(--bg)" >
+            <div style="font-size:10px;color:var(--text-dim);padding:4px 10px 8px;text-transform:uppercase;letter-spacing:1px">模板列表</div>
+            <div v-for="(t,i) in (tmplTab==='report'?reportTemplates:analysisTemplates)" :key="i" @click="(tmplTab==='report'?reportTmplIdx=currentTmplIdx=i:currentTmplIdx=i)" :style="{padding:'9px 12px',cursor:'pointer',borderRadius:'8px',fontSize:'12px',background:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?'var(--surface)':(tmplTab==='report'?'#f5f3ff':'#eef2ff'),color:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?'var(--primary)':'var(--text)',fontWeight:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?600:400,display:'flex',alignItems:'center',gap:'8px',border:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?'1px solid var(--primary)':'1px solid transparent',transition:'all 0.1s'}">
+              <span v-html="tmplTab==='report'?Icons.doc:Icons.brain" :style="{opacity:(tmplTab==='report'?reportTmplIdx===i:currentTmplIdx===i)?1:0.4,flexShrink:0}"></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">{{ t.name }}</span>
             </div>
-            <button @click="addTmpl()" style="margin-top:4px;width:100%;padding:6px;border:1px dashed var(--border);border-radius:6px;background:none;cursor:pointer;font-size:11px;color:var(--text-muted);display:flex;align-items:center;justify-content:center;gap:4px"><span v-html="Icons.plus"></span>新建</button>
+            <button @click="addTmpl()" style="margin-top:8px;width:100%;padding:8px;border:1px dashed var(--border);border-radius:8px;background:var(--surface);cursor:pointer;font-size:11px;color:var(--text-muted);display:flex;align-items:center;justify-content:center;gap:5px;transition:all 0.15s"><span v-html="Icons.plus" style="width:14px;height:14px"></span>新建</button>
           </div>
           <!-- 右侧编辑区 -->
-          <div style="flex:1;padding:16px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:14px">
-            <div class="form-group">
-              <label style="font-weight:600;font-size:11px;margin-bottom:4px">模板名称</label>
-              <input class="form-input" v-model="editTmpl.name" style="width:100%" placeholder="输入模板名称">
-            </div>
-            <div class="form-group">
-              <label style="font-weight:600;font-size:11px;margin-bottom:4px">提示词</label>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px">
-                <span v-for="v in promptVars" :key="v.key" @click="insertVar(v.key)" :title="v.desc" style="font-size:10px;background:var(--primary-light);color:var(--primary);padding:2px 8px;border-radius:10px;cursor:pointer;font-weight:500;user-select:none">{{ '{'+v.key+'}' }} {{ v.label }}</span>
+          <div style="flex:1;padding:20px 24px;overflow-y:auto;display:flex;flex-direction:column;gap:16px">
+            <div style="display:flex;gap:12px">
+              <div class="form-group" style="flex:1">
+                <label style="font-weight:600;font-size:11px;margin-bottom:6px;color:var(--text)">模板名称</label>
+                <input v-model="editTmpl.name" style="width:100%;padding:8px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:var(--bg);color:var(--text);outline:none;transition:border-color 0.15s" placeholder="输入模板名称" :style="{background:tmplTab==='report'?'#faf8ff':'#f0f7ff'}" @focus="event.target.style.borderColor='var(--primary)'" @blur="event.target.style.borderColor='var(--border)'">
               </div>
-              <textarea ref="promptTextarea" v-model="editTmpl.prompt" rows="10" style="width:100%;font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:6px;resize:vertical;background:var(--bg);color:var(--text);outline:none" placeholder="输入提示词，点击上方变量插入..."></textarea>
+              <div class="form-group" style="width:180px">
+                <label style="font-weight:600;font-size:11px;margin-bottom:6px;color:var(--text)">输出格式</label>
+                <select v-model="editTmpl.format" :style="{width:'100%',padding:'8px 12px',border:'1px solid var(--border)',borderRadius:'8px',fontSize:'13px',background:tmplTab==='report'?'#faf8ff':'#f0f7ff',color:'var(--text)',outline:'none',cursor:'pointer',appearance:'none'}" style="background-image:url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2212%22 height=%2212%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%2394a3b8%22 stroke-width=%222%22><path d=%22M6 9l6 6 6-6%22/></svg>');background-repeat:no-repeat;background-position:right 10px center;padding-right:30px"background-image:url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2212%22 height=%2212%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%2394a3b8%22 stroke-width=%222%22><path d=%22M6 9l6 6 6-6%22/></svg>');background-repeat:no-repeat;background-position:right 10px center;padding-right:30px" @change="state.tmplSaved=false">
+                  <option value="markdown">Markdown</option>
+                  <option value="html">HTML</option>
+                  <option value="text">纯文本</option>
+                </select>
+              </div>
             </div>
-            <div style="display:flex;gap:8px;justify-content:flex-end">
-              <button class="btn btn-ghost btn-sm" @click="deleteTmpl()" v-if="analysisTemplates.length>1" style="color:var(--danger);display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.trash"></span>删除</button>
-              <button class="btn btn-primary btn-sm" @click="saveTmpl()" style="display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.save"></span>保存</button>
+            <div class="form-group">
+              <label style="font-weight:600;font-size:11px;margin-bottom:6px;color:var(--text)">提示词</label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                <span v-for="v in promptVars" :key="v.key" @click="insertVar(v.key)" :title="v.desc" style="font-size:10px;background:var(--surface);color:var(--primary);padding:3px 10px;border-radius:12px;cursor:pointer;font-weight:500;user-select:none;border:1px solid var(--primary);transition:all 0.1s">{{ '{'+v.key+'}' }}</span>
+              </div>
+              <textarea ref="promptTextarea" v-model="editTmpl.prompt" rows="10" :style="{width:'100%',fontFamily:'var(--mono)',fontSize:'11px',padding:'10px 12px',border:'1px solid var(--border)',borderRadius:'8px',resize:'vertical',background:tmplTab==='report'?'#faf8ff':'#f0f7ff',color:'var(--text)',outline:'none',lineHeight:'1.7'}" placeholder="输入提示词...&#10;&#10;点击上方变量标签插入变量"></textarea>
+            </div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;padding-top:4px;border-top:1px solid var(--border)">
+              <button class="btn btn-ghost btn-sm" @click="deleteTmpl()" v-if="(tmplTab==='report'?reportTemplates:analysisTemplates).length>1" style="color:var(--danger);display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.trash"></span>删除</button>
+              <button class="btn btn-primary btn-sm" @click="saveTmpl()" style="display:inline-flex;align-items:center;gap:6px;padding:6px 18px"><span v-html="Icons.save"></span>保存模板</button>
             </div>
           </div>
         </div>
@@ -305,8 +352,9 @@ var allChartTypes = types.map(function(k){ return {key:k,label:chartNameFn(k)}; 
 var state = reactive({
       boards: [], currentBoardId: '', board: { cards: [] },
       editingName: false, renameText: '', dragCard: null, refreshInterval: 0, _refreshTimer: null,
-      reportText:'', showReport:false, reportLoading:false, _undoStack: [], _redoStack: [],
-      showTmplModal: false, currentTmplIdx: 0, tmplSaved: false, showTrash: false, selectMode: false,
+      reportText:'', showReport:false, reportLoading:false, reportFormat:'markdown', showTitle: true, showFooter: true, showDate: true, _undoStack: [], _redoStack: [],
+      showTmplModal: false, currentTmplIdx: 0, tmplSaved: false, showTrash: false, selectMode: false, showColorPicker: false,
+      colorPalette: ['#1e293b','#475569','#94a3b8','#cbd5e1','#f1f5f9','#dc2626','#ea580c','#d97706','#ca8a04','#16a34a','#059669','#0891b2','#0284c7','#2563eb','#4f46e5','#7c3aed','#9333ea','#c026d3','#db2777','#be185d'],
       promptVars: [
         {key:'title',label:'标题',desc:'卡片的图表标题'},
         {key:'question',label:'问题',desc:'原始查询问题'},
@@ -314,7 +362,7 @@ var state = reactive({
         {key:'data',label:'数据',desc:'前100行数据，| 分隔'},
       ],
       analysisTemplates: JSON.parse(localStorage.getItem('nl2sql_analysis_templates')||'[{"name":"默认分析","prompt":"请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据列：{columns}\\n数据：\\n{data}\\n\\n请从趋势、异常、规律三个角度进行简要分析（200字内）。"},{"name":"深入解读","prompt":"你是一个数据分析专家。请对以下数据进行深入解读：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}\\n\\n请分析：\\n1. 核心发现\\n2. 数据趋势\\n3. 异常值\\n4. 业务建议"},{"name":"一句话总结","prompt":"请用一句话总结以下数据（30字内）：\\n\\n{title}\\n{data}"}]'),
-      reportTemplates: JSON.parse(localStorage.getItem('nl2sql_report_templates')||'[{"name":"综合报告","prompt":"请基于以下 {count} 组数据分析结果，生成一份综合数据报告。\\n\\n要求：\\n1. 先写一份总体概述（2-3句话）\\n2. 逐项分析每组数据（趋势、关键发现）\\n3. 最后给出综合建议\\n4. 每组分析前标注序号标题，如\\"### 1. xxx\\"\\n5. 语言专业简洁，300-500字\\n\\n{sections}"},{"name":"精简摘要","prompt":"请用200字以内总结以下{count}组数据的关键发现：\\n\\n{sections}"},{"name":"详细报告","prompt":"你是一位资深数据分析师，请基于以下{count}组数据撰写一份正式的数据分析报告。\\n\\n结构要求：\\n# 总体概述\\n（2-3句话概括核心发现）\\n\\n## 详细分析\\n{sections}\\n\\n## 综合建议\\n（3-5条可执行的业务建议）\\n\\n## 风险提示\\n（指出需要关注的风险点）\\n\\n语言专业、数据引用准确。"}]'),
+      reportTemplates: JSON.parse(localStorage.getItem('nl2sql_report_templates')||'[{"name":"综合报告","format":"markdown","prompt":"请基于以下 {count} 组数据分析结果，生成一份综合数据报告。\\n\\n你必须严格使用 Markdown 格式输出，规则：\\n- 用 ## 表示大标题，### 表示小节标题\\n- 数据表格用 | 列1 | 列2 | 格式，必须有表头分隔行 | --- | --- |\\n- 序号用 1. 2. 3.，每项独占一行\\n- 加粗用 **文字**\\n- 不要一行内放多个序号\\n\\n内容要求：\\n1. 先写总体概述（2-3句）\\n2. 逐项分析每组数据\\n3. 最后给出综合建议\\n4. 300-500字\\n\\n{sections}"},{"name":"精简摘要","format":"markdown","prompt":"请用200字以内总结以下{count}组数据的关键发现。必须用Markdown格式，加粗关键数字。\\n\\n{sections}"},{"name":"详细报告","format":"markdown","prompt":"你是一位资深数据分析师，请基于以下{count}组数据撰写正式分析报告。\\n\\n必须严格用Markdown格式：\\n# 标题\\n## 二级标题\\n### 小节标题\\n| 表格 |\\n1. 序号独占一行\\n- 无序列表\\n**加粗关键数据**\\n\\n结构：\\n# 总体概述\\n## 详细分析\\n{sections}\\n## 综合建议\\n## 风险提示\\n\\n{sections}"}]'),
       reportTmplIdx: 0, showReportTmpl: false,
       get sortedCards() { return [...(state.board.cards||[])].filter(function(c){ return !c._deleted_at; }).sort((a,b)=>a.position-b.position); },
       get liveBoards() { return (state.boards||[]).filter(function(b){ return !b._deleted_at; }); },
@@ -325,7 +373,7 @@ var state = reactive({
         var cardH = Math.max(400, Math.floor((window.innerHeight - 180 - (rows-1)*20) / rows));
         return { gridTemplateColumns: 'repeat(3,1fr)', '--card-h': cardH+'px' };
       },
-      get editTmpl() { var list = state.tmplTab==='report' ? state.reportTemplates : state.analysisTemplates; var idx = state.tmplTab==='report' ? state.reportTmplIdx : state.currentTmplIdx; return (list||[])[idx] || {name:'',prompt:''}; },
+      get editTmpl() { var list = state.tmplTab==='report' ? state.reportTemplates : state.analysisTemplates; var idx = state.tmplTab==='report' ? state.reportTmplIdx : state.currentTmplIdx; var t = (list||[])[idx] || {name:'',prompt:'',format:'markdown'}; if (!t.format) t.format='markdown'; return t; },
       get previewHtml() {
         var text = state.reportText||'';
         // 先替换图表占位符为提示
@@ -453,8 +501,10 @@ var state = reactive({
         await state.renderChart(card);
       },
       chartName: function(t) { return chartNameFn(t); },
+      _tmplList() { return state.tmplTab==='report' ? state.reportTemplates : state.analysisTemplates; },
+      _tmplKey() { return state.tmplTab==='report' ? 'nl2sql_report_templates' : 'nl2sql_analysis_templates'; },
       addTmpl() {
-        state._tmplList().push({name:'新模板',prompt:state.tmplTab==='report'?'请基于{count}组数据生成报告：\\n\\n{sections}':'请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}'});
+        state._tmplList().push({name:'新模板',format:'markdown',prompt:state.tmplTab==='report'?'请基于{count}组数据生成报告：\\n\\n{sections}':'请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}'});
         var k=state.tmplTab==='report'?'reportTmplIdx':'currentTmplIdx'; state[k]=state._tmplList().length-1;
       },
       saveTmpl() {
@@ -475,7 +525,7 @@ var state = reactive({
       deleteTmpl() {
         if (state._tmplList().length <= 1) return;
         state._tmplList().splice(state.tmplTab==='report'?state.reportTmplIdx:state.currentTmplIdx, 1);
-        if (state.currentTmplIdx >= state.analysisTemplates.length) var k=state.tmplTab==='report'?'reportTmplIdx':'currentTmplIdx'; state[k]=state._tmplList().length-1;
+        var k2=state.tmplTab==='report'?'reportTmplIdx':'currentTmplIdx'; if (state[k2] >= state._tmplList().length) state[k2]=state._tmplList().length-1;
         state.saveTmpl();
       },
       async generateMultiReport() {
@@ -483,13 +533,18 @@ var state = reactive({
         if (!cards.length) return;
         // 缓存选中卡片引用，供插入图表使用
         state._reportCards = cards;
-        state.reportLoading = true; state.showReport = true; state.reportText = '';
+        state.reportFormat = fmt; state.reportLoading = true; state.showReport = true; state.reportText = '';
         var sections = cards.map(function(c,i){
           var cols = (c._cols||[]).join(' | ');
           var rows = (c._rows||[]).slice(0,30).map(function(r){return r.join(' | ');}).join('\n');
           return '## '+(i+1)+'. '+(c.question||'未命名')+'\n列: '+cols+'\n数据:\n'+rows;
         }).join('\n\n');
-        var rt = (state.reportTemplates||[])[state.reportTmplIdx||0]; var prompt = (rt&&rt.prompt||'{sections}').replace(/\{count\}/g, cards.length).replace(/\{sections\}/g, sections);
+        var rt = (state.reportTemplates||[])[state.reportTmplIdx||0];
+        var prompt = (rt&&rt.prompt||'{sections}').replace(/\{count\}/g, cards.length).replace(/\{sections\}/g, sections);
+        // 根据输出格式追加指令
+        var fmt = (rt&&rt.format)||'markdown';
+        if (fmt==='html') prompt = '请直接输出HTML格式（不要用Markdown），可内嵌style属性。\n\n' + prompt;
+        else if (fmt==='text') prompt = '请输出纯文本，不要使用任何标记语言（Markdown/HTML都不要）。\n\n' + prompt;
         try {
           var r = await fetch('/api/v1/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:prompt})});
           var d = await r.json();
@@ -497,25 +552,35 @@ var state = reactive({
         } catch(e) { state.reportText = '生成失败: '+e.message; }
         state.reportLoading = false;
       },
-      insertMd(before, after) {
+      insertBrIndent() {
+        var ta = document.querySelector('#report-modal');
+        if (!ta) return;
+        state._undoStack.push(state.reportText||'');
+        state._redoStack = [];
+        var text = '&nbsp;&nbsp;';
+        var start = ta.selectionStart;
+        state.reportText = (state.reportText||'').slice(0,start) + text + (state.reportText||'').slice(start);
+        setTimeout(function(){ ta.selectionStart = ta.selectionEnd = start + text.length; ta.focus(); }, 50);
+      },
+      insertMd(before, after, toggle) {
         var ta = document.querySelector('#report-modal');
         if (!ta) return;
         state._undoStack.push(state.reportText||'');
         state._redoStack = [];
         var start = ta.selectionStart, end = ta.selectionEnd;
         var full = state.reportText||'';
-        var sel = full.slice(start, end) || '文本';
-        // 如果已包裹相同标记，则取消（toggle）
-        if (before && after && full.slice(start-before.length, start) === before && full.slice(end, end+after.length) === after) {
+        var hasSel = start !== end;
+        // 无选中时：行内工具用"文本"占位，块级/定位工具直接插入标记
+        var sel = full.slice(start, end) || (toggle ? '文本' : '');
+        // toggle 模式：仅加粗/斜体/下划线/删除线使用
+        if (toggle && before && after && full.slice(start-before.length, start) === before && full.slice(end, end+after.length) === after) {
           state.reportText = full.slice(0, start-before.length) + sel + full.slice(end+after.length);
-          ta.selectionStart = start - before.length;
-          ta.selectionEnd = end - before.length;
+          ta.selectionStart = start - before.length; ta.selectionEnd = end - before.length;
           ta.focus(); return;
         }
-        if (!after && before && full.slice(start-before.length, start) === before) {
+        if (toggle && !after && before && full.slice(start-before.length, start) === before) {
           state.reportText = full.slice(0, start-before.length) + sel + full.slice(end);
-          ta.selectionStart = start - before.length;
-          ta.selectionEnd = end - before.length;
+          ta.selectionStart = start - before.length; ta.selectionEnd = end - before.length;
           ta.focus(); return;
         }
         var text = before + sel + after;
@@ -589,33 +654,50 @@ var state = reactive({
       onDragEnd(e) { document.querySelectorAll('.drag-over').forEach(function(el){ el.classList.remove('drag-over'); }); },
       async onDrop(e,target) { if(!state.dragCard||state.dragCard.id===target.id)return; var cards=state.sortedCards; var fi=cards.findIndex(function(c){return c.id===state.dragCard.id;}); var ti=cards.findIndex(function(c){return c.id===target.id;}); cards.splice(fi,1); cards.splice(ti,0,state.dragCard); state.board.cards=cards.map(function(c,i){c.position=i;return c;}); state.dragCard=null; await fetch('/api/v1/boards/'+state.currentBoardId+'/reorder',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({card_ids:cards.map(function(c){return c.id;})})}); },
       md2html(text) {
-        var lines = text.split('\n'), out = [], inBlock = null;
-        function close() { if (inBlock==='p') { out.push('</p>'); inBlock=null; } else if (inBlock) { out.push('</'+inBlock+'>'); inBlock=null; } }
+        var lines = text.split('\n'), out = [], inBlock = null, _tableRows = 0;
+        function close() { if (inBlock==='p') { out.push('</p>'); inBlock=null; } else if (inBlock) { out.push('</'+inBlock+'>'); inBlock=null; _tableRows=0; } }
         for (var i=0; i<lines.length; i++) {
           var line = lines[i], t = line.trim();
           if (t.startsWith('```')) { close(); if (inBlock!=='pre') { out.push('<pre><code>'); inBlock='pre'; } else { out.push('</code></pre>'); inBlock=null; } continue; }
           if (inBlock==='pre') { out.push(line); continue; }
-          if (t.startsWith('|') && t.endsWith('|')) { close();
+          if (t.startsWith('|') && t.endsWith('|')) {
+            if (inBlock!=='table') close();
             var cells = t.split('|').filter(function(c){return c!=='';}).map(function(c){return c.trim();});
-            if (/^[-:]+$/.test(cells[0])) continue;
-            if (inBlock!=='table') { out.push('<table>'); inBlock='table'; }
-            var tag = inBlock==='table'&&out.length>2?'td':'th';
-            out.push('<tr>'+cells.map(function(c){ return '<'+tag+'>'+c+'</'+tag+'>'; }).join('')+'</tr>'); continue;
+            if (/^[-:]+$/.test(cells[0])) { _tableRows=1; continue; }
+            if (inBlock!=='table') { out.push('<table>'); inBlock='table'; _tableRows=0; }
+            var tag = _tableRows===0 ? 'th' : 'td';
+            out.push('<tr>'+cells.map(function(c){ return '<'+tag+'>'+c+'</'+tag+'>'; }).join('')+'</tr>');
+            _tableRows++; continue;
           } else if (inBlock==='table') { close(); }
-          // 空行：结束当前段落
-          if (!t) { close(); continue; }
+          // 空行：列表/引用/表格内不打断，其余关闭
+          if (!t) {
+            if (inBlock==='ul'||inBlock==='ol'||inBlock==='blockquote'||inBlock==='table') continue;
+            if (inBlock==='p') { out.push('</p>'); inBlock=null; }
+            continue;
+          }
           // 块级元素
           var h = t.match(/^(#{1,5})\s+(.+)/); if (h) { close(); out.push('<h'+h[1].length+'>'+h[2]+'</h'+h[1].length+'>'); continue; }
           var bq = t.match(/^>\s?(.*)/); if (bq) { if (inBlock!=='blockquote') { close(); out.push('<blockquote>'); inBlock='blockquote'; } out.push('<p>'+bq[1]+'</p>'); continue; }
           if (/^[-*_]{3,}$/.test(t)) { close(); out.push('<hr>'); continue; }
-          var ul = t.match(/^[-*+]\s+(.+)/); if (ul) { if (inBlock!=='ul') { close(); out.push('<ul>'); inBlock='ul'; } out.push('<li>'+ul[1]+'</li>'); continue; }
-          var ol = t.match(/^\d+\.\s+(.+)/); if (ol) { if (inBlock!=='ol') { close(); out.push('<ol>'); inBlock='ol'; } out.push('<li>'+ol[1]+'</li>'); continue; }
+          var ul = t.match(/^[-*+]\s*(.+)/); if (ul) { if (inBlock!=='ul') { close(); out.push('<ul>'); inBlock='ul'; } out.push('<li>'+ul[1]+'</li>'); continue; }
+          var ol = t.match(/^\d+\.\s*(.+)/); if (ol) {
+            if (inBlock!=='ol') { close(); out.push('<ol>'); inBlock='ol'; }
+            // 拆开同一行内的多个序号：1. xxx 2. xxx → 两个<li>
+            var parts = ol[1].split(/\s+\d+\.\s+/);
+            parts.forEach(function(p){ out.push('<li>'+p+'</li>'); });
+            continue;
+          }
           // 普通段落：连续行用<br>连接
           if (inBlock==='p') { out.push('<br>'+t); }
           else { out.push('<p>'+t); inBlock='p'; }
         }
         close();
-        return out.join('\n').replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\*(.+?)\*/g,'<i>$1</i>').replace(/`([^`]+)`/g,'<code>$1</code>').replace(/__(.+?)__/g,'<u>$1</u>').replace(/\[(.+?)\]\((.+?)\)/g,'<a href="$2">$1</a>');
+        return out.join('\n')
+          .replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/__(.+?)__/g,'<b>$1</b>')
+          .replace(/\*(.+?)\*/g,'<i>$1</i>').replace(/_(.+?)_/g,'<i>$1</i>')
+          .replace(/~~(.+?)~~/g,'<s>$1</s>')
+          .replace(/`([^`]+)`/g,'<code>$1</code>')
+          .replace(/\[(.+?)\]\((.+?)\)/g,'<a href="$2">$1</a>');
       },
 
       downloadReport(fmt) {
@@ -628,11 +710,13 @@ var state = reactive({
             catch(e) { text = text.replace('[图表:'+c.id+']', '<p style="color:#999">[图表: '+(c.question||'')+']</p>'); }
           }
         });
-        var body = state.md2html(text);
-        var html='<html><head><meta charset="UTF-8"><title>'+title+'</title><style>body{font-family:sans-serif;max-width:800px;margin:30px auto;padding:20px;line-height:1.8;color:#1a202c} h1{font-size:22px;border-bottom:2px solid #1E90FF;padding-bottom:8px} h2{font-size:17px;margin-top:20px;color:#1e293b} h3{font-size:14px;margin-top:16px;color:#4f46e5} h4{font-size:13px;margin-top:12px;color:#64748b} p{margin:6px 0} ul,ol{margin:6px 0;padding-left:20px} li{margin:3px 0} b,strong{color:#1E90FF} blockquote{margin:8px 0;padding:8px 14px;border-left:3px solid #1E90FF;background:#f8fafc;color:#475569} table{border-collapse:collapse;width:100%;margin:10px 0} th{background:#eef2ff;color:#4f46e5;padding:6px 10px;border:1px solid #e2e8f0;text-align:left} td{padding:5px 10px;border:1px solid #e2e8f0} code{background:#f1f5f9;padding:1px 5px;border-radius:3px;font-family:monospace;font-size:0.9em} pre{background:#1e293b;color:#e2e8f0;padding:12px 16px;border-radius:6px;overflow-x:auto;font-size:13px;line-height:1.6} pre code{background:none;padding:0;color:inherit} hr{border:none;border-top:1px solid #e2e8f0;margin:16px 0} img{display:block;max-width:100%;box-shadow:0 2px 8px rgba(0,0,0,0.1)} .footer{text-align:center;color:#999;font-size:10px;margin-top:40px;border-top:1px solid #e2e8f0;padding-top:10px}</style></head><body><h1>'+title+'</h1>'+body+'<div class="footer">OctoEver 自动生成 · '+new Date().toISOString().slice(0,10)+'</div></body></html>';
+        var body = state.reportFormat==='html' ? text : state.reportFormat==='text' ? '<pre>'+text+'</pre>' : state.md2html(text);
+        var titleHtml = state.showTitle ? '<h1>'+title+'</h1>' : '';
+        var dateStr = state.showDate ? (' · '+new Date().toISOString().slice(0,10)) : ''; var footerHtml = state.showFooter ? '<div class="footer">OctoEver 自动生成'+dateStr+'</div>' : '';
+        var html='<html><head><meta charset="UTF-8"><title>'+title+'</title><style>body{font-family:sans-serif;max-width:800px;margin:30px auto;padding:20px;line-height:1.8;color:#1a202c} .footer{text-align:center;color:#999;font-size:10px;margin-top:40px;border-top:1px solid #e2e8f0;padding-top:10px} h1{font-size:22px;border-bottom:2px solid #1E90FF;padding-bottom:8px} h2{font-size:17px;margin-top:20px;color:#1e293b} h3{font-size:14px;margin-top:16px;color:#4f46e5} h4{font-size:13px;margin-top:12px;color:#64748b} p{margin:6px 0} ul,ol{margin:6px 0;padding-left:20px} li{margin:3px 0} b,strong{color:#1E90FF} blockquote{margin:8px 0;padding:8px 14px;border-left:3px solid #1E90FF;background:#f8fafc;color:#475569} table{border-collapse:collapse;width:100%;margin:10px 0;border:1px solid #d0d5dd} th{background:#eef2ff;color:#4f46e5;padding:7px 10px;border:1px solid #d0d5dd;text-align:left;font-size:13px} td{padding:6px 10px;border:1px solid #d0d5dd;font-size:12px} tr:nth-child(even) td{background:#f8fafc} code{background:#f1f5f9;padding:1px 5px;border-radius:3px;font-family:monospace;font-size:0.9em} pre{background:#1e293b;color:#e2e8f0;padding:12px 16px;border-radius:6px;overflow-x:auto;font-size:13px;line-height:1.6} pre code{background:none;padding:0;color:inherit} hr{border:none;border-top:1px solid #e2e8f0;margin:16px 0} img{display:block;max-width:100%;box-shadow:0 2px 8px rgba(0,0,0,0.1)}</style></head><body>'+titleHtml+body+footerHtml+'</body></html>';
         if(fmt==='html'){ var blob=new Blob([html],{type:'text/html;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='report_'+new Date().toISOString().slice(0,10)+'.html'; a.click(); }
         else if(fmt==='word'){ var blob2=new Blob([html],{type:'application/msword'}); var b=document.createElement('a'); b.href=URL.createObjectURL(blob2); b.download='report_'+new Date().toISOString().slice(0,10)+'.doc'; b.click(); }
-        else if(fmt==='pdf'){ var w=window.open('','_blank','width=900,height=700'); w.document.write(html); w.document.close(); setTimeout(function(){ w.print(); },500); }
+        else if(fmt==='pdf'){ var blob=new Blob([html],{type:'text/html'}); var w=window.open(URL.createObjectURL(blob)); w.onload=function(){ w.print(); }; }
       },
     });
     state.load().then(function(){
@@ -648,6 +732,12 @@ var state = reactive({
     });
     document.addEventListener('keydown', function(e) {
       if (e.key === 'Escape' && state.showReport) { state.showReport = false; }
+      // 报告编辑区快捷键
+      if (state.showReport && document.activeElement && document.activeElement.id === 'report-modal') {
+        if (e.key === 'Tab') { e.preventDefault(); state.insertBrIndent(); }
+        else if ((e.ctrlKey||e.metaKey) && e.key === 'z') { e.preventDefault(); state.undoEdit(); }
+        else if ((e.ctrlKey||e.metaKey) && e.key === 'y') { e.preventDefault(); state.redoEdit(); }
+      }
     });
     window.addEventListener('resize', function() {
       var cards = state.board.cards || [];
@@ -662,7 +752,7 @@ var state = reactive({
       get gridStyle(){return state.gridStyle;},
       get showTrash(){return state.showTrash;}, set showTrash(v){state.showTrash=v;},
       get selectMode(){return state.selectMode;}, get selectedCards(){return state.selectedCards;},
-      toggleSelect:function(){state.toggleSelect();}, onCardClick:function(e,c){state.onCardClick(e,c);}, toggleCardSelect:function(c){state.toggleCardSelect(c);}, generateMultiReport:function(){return state.generateMultiReport();}, insertChartToReport:function(c){state.insertChartToReport(c);}, insertMd:function(b,a){state.insertMd(b,a);}, undoEdit:function(){state.undoEdit();}, redoEdit:function(){state.redoEdit();},
+      toggleSelect:function(){state.toggleSelect();}, onCardClick:function(e,c){state.onCardClick(e,c);}, toggleCardSelect:function(c){state.toggleCardSelect(c);}, generateMultiReport:function(){return state.generateMultiReport();}, insertChartToReport:function(c){state.insertChartToReport(c);}, insertMd:function(b,a,t){state.insertMd(b,a,t);}, insertBrIndent:function(){state.insertBrIndent();}, undoEdit:function(){state.undoEdit();}, redoEdit:function(){state.redoEdit();},
       get trashedCards(){return state.trashedCards;},
       addBoard:function(){return state.addBoard();}, deleteBoard:function(){return state.deleteBoard();}, restoreBoard:function(id){return state.restoreBoard(id);},
       get liveBoards(){return state.liveBoards;}, get trashedBoards(){return state.trashedBoards;},
@@ -673,13 +763,13 @@ var state = reactive({
       get currentTmplIdx(){return state.currentTmplIdx;}, set currentTmplIdx(v){state.currentTmplIdx=v;},
       get editTmpl(){return state.editTmpl;}, get previewHtml(){return state.previewHtml;},
       addTmpl:function(){state.addTmpl();}, saveTmpl:function(){state.saveTmpl();}, deleteTmpl:function(){state.deleteTmpl();}, insertVar:function(k){state.insertVar(k);},
-      get tmplSaved(){return state.tmplSaved;}, get promptVars(){return state.promptVars;},
+      get tmplSaved(){return state.tmplSaved;}, get promptVars(){return state.promptVars;}, get showColorPicker(){return state.showColorPicker;}, set showColorPicker(v){state.showColorPicker=v;}, get colorPalette(){return state.colorPalette;},
       setRefreshInterval:function(v){return state.setRefreshInterval(v);},
       async generateReport() { state.reportLoading=true; state.showReport=true; state.reportText=''; try{var cards=(state.board.cards||[]).map(function(c){return {question:c.question,sql:c.sql,columns:[],rows:[]};}); var r=await fetch('/api/v1/generate-report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:state.board.name||'数据报告',cards:cards})}); var d=await r.json(); state.reportText=d.report||''; }catch(e){state.reportText='生成失败: '+e.message;} state.reportLoading=false; },
       downloadReport: function(fmt){ return state.downloadReport(fmt); },
       md2html: function(text) { return state.md2html(text); },
 
-      showReport: state.showReport, reportText: state.reportText, reportLoading: state.reportLoading,
+      showReport: state.showReport, reportText: state.reportText, reportLoading: state.reportLoading, reportFormat: state.reportFormat, get showTitle(){return state.showTitle;}, set showTitle(v){state.showTitle=v;}, get showFooter(){return state.showFooter;}, set showFooter(v){state.showFooter=v;}, get showDate(){return state.showDate;}, set showDate(v){state.showDate=v;},
       closeReport: function(){ state.showReport=false; },
       startRename:function(){return state.startRename();}, finishRename:function(){return state.finishRename();},
       startEditTitle:function(c){return state.startEditTitle(c);}, finishEditTitle:function(c){return state.finishEditTitle(c);},
