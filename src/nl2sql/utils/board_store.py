@@ -114,6 +114,18 @@ class BoardStore:
             self._save()
             return b
 
+    def update_board(self, bid: str, **kwargs) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            for b in self._boards:
+                if b.id == bid:
+                    for k, v in kwargs.items():
+                        if hasattr(b, k):
+                            setattr(b, k, v)
+                    self._save()
+                    return True
+        return False
+
     def delete_board(self, bid: str) -> bool:
         self._ensure_loaded()
         with self._lock:

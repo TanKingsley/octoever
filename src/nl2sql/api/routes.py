@@ -2194,6 +2194,12 @@ async def add_board_card(bid: str, req: dict):
     if card: return card.to_dict()
     raise HTTPException(status_code=404, detail="看板不存在")
 
+@router.put("/boards/{bid}")
+async def update_board(bid: str, req: dict):
+    from ..utils.board_store import get_board_store
+    if get_board_store().update_board(bid, **req): return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="看板不存在")
+
 @router.put("/boards/{bid}/cards/{cid}")
 async def update_board_card(bid: str, cid: str, req: dict):
     from ..utils.board_store import get_board_store
