@@ -2,13 +2,13 @@
 
 import pytest
 
-from nl2sql.config_validator import ValidationResult, validate_config
+from octoever.config_validator import ValidationResult, validate_config
 
 
 @pytest.fixture
 def mock_settings(monkeypatch):
     """恢复默认设置。"""
-    from nl2sql.config import settings as s
+    from octoever.config import settings as s
     yield s
     # teardown handled by monkeypatch
 

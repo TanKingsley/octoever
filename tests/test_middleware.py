@@ -6,8 +6,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from nl2sql.middleware.auth import APIKeyMiddleware
-from nl2sql.middleware.rate_limit import RateLimitMiddleware
+from octoever.middleware.auth import APIKeyMiddleware
+from octoever.middleware.rate_limit import RateLimitMiddleware
 
 
 class TestAPIKeyMiddleware:

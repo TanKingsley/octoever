@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.utils.board_store import Board, BoardCard, BoardStore
+from octoever.utils.board_store import Board, BoardCard, BoardStore
 
 
 @pytest.fixture

@@ -4,7 +4,7 @@
 
 import pytest
 
-from nl2sql.db.connector import DatabaseConnector
+from octoever.db.connector import DatabaseConnector
 
 
 class TestDatabaseConnector:
@@ -89,6 +89,6 @@ class TestConnectorDialectDetection:
         ("duckdb:///test.duckdb", "unknown"),
     ])
     def test_get_dialect_name(self, url, expected):
-        from nl2sql.db.connector import DatabaseConnector
+        from octoever.db.connector import DatabaseConnector
         conn = DatabaseConnector(url)
         assert conn._get_dialect_name() == expected

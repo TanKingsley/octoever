@@ -3,7 +3,7 @@ SQL 校验器测试。
 """
 
 import pytest
-from nl2sql.validator import SQLValidator
+from octoever.validator import SQLValidator
 
 
 class TestSQLValidator:

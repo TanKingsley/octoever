@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.db.connector import TableInfo
-from nl2sql.schema.retriever import SchemaRetriever
+from octoever.db.connector import TableInfo
+from octoever.schema.retriever import SchemaRetriever
 
 
 def _make_table(name: str, columns: list[str], fks: list[dict] | None = None) -> TableInfo:

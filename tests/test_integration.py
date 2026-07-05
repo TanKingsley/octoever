@@ -30,15 +30,15 @@ class TestExportEndpoint:
 
     def test_export_csv(self):
         """CSV 导出应返回带 BOM 的 UTF-8 文本。"""
-        import nl2sql.api.routes as m
-        from nl2sql.main import app
+        import octoever.api.routes as m
+        from octoever.main import app
 
         # 使用 monkeypatch 避免真实依赖
         client = TestClient(app)
 
         # 直接 POST 到导出端点
         # 注意：此测试需要完整的 app context。用独立测试:
-        from nl2sql.api.routes import router
+        from octoever.api.routes import router
         test_app = FastAPI()
         test_app.include_router(router)
         client = TestClient(test_app)
@@ -55,7 +55,7 @@ class TestExportEndpoint:
 
     def test_export_xlsx(self):
         """XLSX 导出应返回有效的 Excel 文件。"""
-        from nl2sql.api.routes import router
+        from octoever.api.routes import router
         test_app = FastAPI()
         test_app.include_router(router)
         client = TestClient(test_app)
@@ -72,7 +72,7 @@ class TestExportEndpoint:
 
     def test_export_xlsx_empty_rows(self):
         """空行 XLSX 也应正常导出。"""
-        from nl2sql.api.routes import router
+        from octoever.api.routes import router
         test_app = FastAPI()
         test_app.include_router(router)
         client = TestClient(test_app)
@@ -89,68 +89,68 @@ class TestConfigValidator:
     """测试启动配置校验。"""
 
     def test_validate_empty_db_url(self, monkeypatch):
-        from nl2sql.config_validator import validate_config
-        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "")
-        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
-        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "sk-test")
-        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
-        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", "/tmp/nl2sql_test_chroma")
-        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
-        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "")
+        from octoever.config_validator import validate_config
+        monkeypatch.setattr("octoever.config_validator.settings.database_url", "")
+        monkeypatch.setattr("octoever.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("octoever.config_validator.settings.openai_api_key", "sk-test")
+        monkeypatch.setattr("octoever.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("octoever.config_validator.settings.chroma_persist_dir", "/tmp/nl2sql_test_chroma")
+        monkeypatch.setattr("octoever.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("octoever.config_validator.settings.api_key", "")
 
         result = validate_config()
         assert result.ok is False  # 空 DB URL 是错误
         assert any("DATABASE_URL" in e for e in result.errors)
 
     def test_validate_missing_api_key(self, monkeypatch):
-        from nl2sql.config_validator import validate_config
-        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "sqlite:///:memory:")
-        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
-        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "")
-        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
-        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", "/tmp/nl2sql_test_chroma")
-        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
-        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "")
+        from octoever.config_validator import validate_config
+        monkeypatch.setattr("octoever.config_validator.settings.database_url", "sqlite:///:memory:")
+        monkeypatch.setattr("octoever.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("octoever.config_validator.settings.openai_api_key", "")
+        monkeypatch.setattr("octoever.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("octoever.config_validator.settings.chroma_persist_dir", "/tmp/nl2sql_test_chroma")
+        monkeypatch.setattr("octoever.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("octoever.config_validator.settings.api_key", "")
 
         result = validate_config()
         assert result.ok is False
         assert any("OPENAI_API_KEY" in e for e in result.errors)
 
     def test_validate_all_ok(self, monkeypatch, tmp_path):
-        from nl2sql.config_validator import validate_config
-        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "sqlite:///:memory:")
-        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
-        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "sk-test-key-12345")
-        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
-        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", str(tmp_path / "chroma"))
-        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
-        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "")
+        from octoever.config_validator import validate_config
+        monkeypatch.setattr("octoever.config_validator.settings.database_url", "sqlite:///:memory:")
+        monkeypatch.setattr("octoever.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("octoever.config_validator.settings.openai_api_key", "sk-test-key-12345")
+        monkeypatch.setattr("octoever.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("octoever.config_validator.settings.chroma_persist_dir", str(tmp_path / "chroma"))
+        monkeypatch.setattr("octoever.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("octoever.config_validator.settings.api_key", "")
 
         result = validate_config()
         assert result.ok is True
         assert len(result.errors) == 0
 
     def test_validate_warns_on_small_api_key(self, monkeypatch, tmp_path):
-        from nl2sql.config_validator import validate_config
-        monkeypatch.setattr("nl2sql.config_validator.settings.database_url", "sqlite:///:memory:")
-        monkeypatch.setattr("nl2sql.config_validator.settings.llm_provider", "openai")
-        monkeypatch.setattr("nl2sql.config_validator.settings.openai_api_key", "sk-12")
-        monkeypatch.setattr("nl2sql.config_validator.settings.embedding_provider", "local")
-        monkeypatch.setattr("nl2sql.config_validator.settings.chroma_persist_dir", str(tmp_path / "chroma"))
-        monkeypatch.setattr("nl2sql.config_validator.settings.sql_timeout", 30)
-        monkeypatch.setattr("nl2sql.config_validator.settings.max_result_rows", 1000)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_enabled", True)
-        monkeypatch.setattr("nl2sql.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("nl2sql.config_validator.settings.api_key", "short")
+        from octoever.config_validator import validate_config
+        monkeypatch.setattr("octoever.config_validator.settings.database_url", "sqlite:///:memory:")
+        monkeypatch.setattr("octoever.config_validator.settings.llm_provider", "openai")
+        monkeypatch.setattr("octoever.config_validator.settings.openai_api_key", "sk-12")
+        monkeypatch.setattr("octoever.config_validator.settings.embedding_provider", "local")
+        monkeypatch.setattr("octoever.config_validator.settings.chroma_persist_dir", str(tmp_path / "chroma"))
+        monkeypatch.setattr("octoever.config_validator.settings.sql_timeout", 30)
+        monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
+        monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
+        monkeypatch.setattr("octoever.config_validator.settings.api_key", "short")
 
         result = validate_config()
         assert any("API Key" in w for w in result.warnings)
@@ -160,9 +160,9 @@ class TestConversationAPI:
     """测试对话 API 端点。"""
 
     def test_list_conversations_empty(self):
-        from nl2sql.api.routes import router
-        from nl2sql.conversation.store import ConversationStore
-        import nl2sql.api.routes as m
+        from octoever.api.routes import router
+        from octoever.conversation.store import ConversationStore
+        import octoever.api.routes as m
         import threading
 
         # Reset singleton
@@ -180,9 +180,9 @@ class TestConversationAPI:
             assert resp.json() == []
 
     def test_create_and_list(self):
-        from nl2sql.api.routes import router
-        from nl2sql.conversation.store import ConversationStore
-        import nl2sql.api.routes as m
+        from octoever.api.routes import router
+        from octoever.conversation.store import ConversationStore
+        import octoever.api.routes as m
         import threading
 
         m._get_conversation_store_cached.cache_clear()
@@ -216,9 +216,9 @@ class TestPromptAPI:
     """测试 Prompt 模板 API 端点。"""
 
     def test_list_prompts(self):
-        from nl2sql.api.routes import router
-        from nl2sql.prompt.store import PromptTemplateStore
-        import nl2sql.api.routes as m
+        from octoever.api.routes import router
+        from octoever.prompt.store import PromptTemplateStore
+        import octoever.api.routes as m
         import threading
 
         m._get_prompt_store_cached.cache_clear()
@@ -238,9 +238,9 @@ class TestPromptAPI:
             assert data[0]["is_default"] is True
 
     def test_get_variables(self):
-        from nl2sql.api.routes import router
-        from nl2sql.prompt.store import PromptTemplateStore
-        import nl2sql.api.routes as m
+        from octoever.api.routes import router
+        from octoever.prompt.store import PromptTemplateStore
+        import octoever.api.routes as m
         import threading
 
         m._get_prompt_store_cached.cache_clear()
@@ -264,15 +264,15 @@ class TestSSEStreaming:
 
     def test_sse_returns_event_stream(self):
         """SSE 端点应返回 text/event-stream 并包含阶段事件。"""
-        import nl2sql.api.routes as m
+        import octoever.api.routes as m
         import threading
-        from nl2sql.db.connector import DatabaseConnector
-        from nl2sql.db.executor import SQLExecutor
-        from nl2sql.schema.retriever import SchemaRetriever
-        from nl2sql.fewshot.retriever import FewShotRetriever
-        from nl2sql.fewshot.store import FewShotStore
-        from nl2sql.conversation.store import ConversationStore
-        from nl2sql.prompt.store import PromptTemplateStore
+        from octoever.db.connector import DatabaseConnector
+        from octoever.db.executor import SQLExecutor
+        from octoever.schema.retriever import SchemaRetriever
+        from octoever.fewshot.retriever import FewShotRetriever
+        from octoever.fewshot.store import FewShotStore
+        from octoever.conversation.store import ConversationStore
+        from octoever.prompt.store import PromptTemplateStore
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         import tempfile
@@ -283,12 +283,12 @@ class TestSSEStreaming:
             mode, model = "direct", "mock"
             async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
                              conversation_history="", system_prompt_template=None, user_prompt_template=None):
-                from nl2sql.llm.base import GenerationResult
+                from octoever.llm.base import GenerationResult
                 return GenerationResult(sql="SELECT * FROM users", tokens_used=10, model="mock")
             async def explain_sql(self, sql, schema_prompt):
                 return "explanation"
             async def fix_sql(self, sql, error_message, schema_prompt):
-                from nl2sql.llm.base import GenerationResult
+                from octoever.llm.base import GenerationResult
                 return GenerationResult(sql=sql, tokens_used=5, model="mock")
 
         # Reset globals (适配 v0.10.3 LRU 缓存重构)

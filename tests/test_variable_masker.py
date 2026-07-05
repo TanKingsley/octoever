@@ -4,7 +4,7 @@
 
 import pytest
 
-from nl2sql.cache.variable_masker import VariableMasker
+from octoever.cache.variable_masker import VariableMasker
 
 
 class TestMask:

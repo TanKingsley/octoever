@@ -4,7 +4,7 @@ OpenAI Embedding Provider 测试。
 
 import pytest
 
-from nl2sql.embedding.openai import OpenAIEmbeddingProvider, _OPENAI_DIMS
+from octoever.embedding.openai import OpenAIEmbeddingProvider, _OPENAI_DIMS
 
 
 class TestOpenAIEmbeddingProvider:
@@ -44,20 +44,20 @@ class TestEmbeddingFactory:
     """测试 create_embedding_provider 工厂函数。"""
 
     def test_create_local_provider(self):
-        from nl2sql.embedding import create_embedding_provider
+        from octoever.embedding import create_embedding_provider
         provider = create_embedding_provider(provider="local", model="all-MiniLM-L6-v2")
-        from nl2sql.embedding.local import SentenceTransformerProvider
+        from octoever.embedding.local import SentenceTransformerProvider
         assert isinstance(provider, SentenceTransformerProvider)
 
     def test_create_openai_provider(self):
-        from nl2sql.embedding import create_embedding_provider
+        from octoever.embedding import create_embedding_provider
         provider = create_embedding_provider(provider="openai", model="text-embedding-3-small")
         assert isinstance(provider, OpenAIEmbeddingProvider)
         assert provider.dimension == 1536
 
     def test_create_default(self):
         """默认应返回本地 provider。"""
-        from nl2sql.embedding import create_embedding_provider
+        from octoever.embedding import create_embedding_provider
         provider = create_embedding_provider()
-        from nl2sql.embedding.local import SentenceTransformerProvider
+        from octoever.embedding.local import SentenceTransformerProvider
         assert isinstance(provider, SentenceTransformerProvider)

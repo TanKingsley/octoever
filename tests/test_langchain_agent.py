@@ -4,7 +4,7 @@ LangChainSQLAgent 单元测试 —— SQL 提取、Prompt 构建。
 
 import pytest
 
-from nl2sql.llm.langchain_agent import LangChainSQLAgent, _looks_like_sql
+from octoever.llm.langchain_agent import LangChainSQLAgent, _looks_like_sql
 
 
 class TestSQLExtraction:

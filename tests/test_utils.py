@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.utils.atomic_write import atomic_write_json
+from octoever.utils.atomic_write import atomic_write_json
 
 
 class TestAtomicWrite:
@@ -72,14 +72,14 @@ class TestSQLValidatorCoverage:
 
     def test_validate_syntax_with_dialect(self):
         """测试带方言的语法校验。"""
-        from nl2sql.validator.sql_validator import SQLValidator
+        from octoever.validator.sql_validator import SQLValidator
         v = SQLValidator(dialect="mysql")
         result = v.validate_syntax("SELECT * FROM users")
         assert result.is_valid
 
     def test_validate_empty_sql_handled(self):
         """空 SQL —— sqlglot 30+ 对空字符串不抛异常，由上层处理。"""
-        from nl2sql.validator.sql_validator import SQLValidator
+        from octoever.validator.sql_validator import SQLValidator
         v = SQLValidator()
         result = v.validate_syntax("")
         # sqlglot 30+ 将空字符串解析为空语句列表，语法层面不报错
@@ -88,7 +88,7 @@ class TestSQLValidatorCoverage:
 
     def test_validate_references_no_columns(self):
         """validate_references 不传 column_names 时应只检查表名。"""
-        from nl2sql.validator.sql_validator import SQLValidator
+        from octoever.validator.sql_validator import SQLValidator
         v = SQLValidator()
         result = v.validate_references(
             "SELECT * FROM orders JOIN users ON orders.user_id = users.id",
@@ -98,7 +98,7 @@ class TestSQLValidatorCoverage:
 
     def test_transpile_dialect(self):
         """方言转译测试。"""
-        from nl2sql.validator.sql_validator import SQLValidator
+        from octoever.validator.sql_validator import SQLValidator
         v = SQLValidator(dialect="mysql")
         result = v.transpile("SELECT * FROM users LIMIT 1", to_dialect="postgresql")
         assert result is not None
@@ -107,7 +107,7 @@ class TestSQLValidatorCoverage:
 
     def test_transpile_failure_returns_original(self):
         """转译失败应返回原文。"""
-        from nl2sql.validator.sql_validator import SQLValidator
+        from octoever.validator.sql_validator import SQLValidator
         v = SQLValidator()
         result = v.transpile("not valid sql !!!", to_dialect="mysql")
         # 转译失败返回原文
@@ -115,14 +115,14 @@ class TestSQLValidatorCoverage:
 
     def test_format_pretty_preserves(self):
         """格式化测试。"""
-        from nl2sql.validator.sql_validator import SQLValidator
+        from octoever.validator.sql_validator import SQLValidator
         v = SQLValidator()
         formatted = v.format("select id,name from users where status=1")
         assert "SELECT" in formatted.upper() or "select" in formatted.lower()
 
     def test_get_referenced_tables_cte(self):
         """CTE 中的表名提取。"""
-        from nl2sql.validator.sql_validator import SQLValidator
+        from octoever.validator.sql_validator import SQLValidator
         v = SQLValidator()
         tables = v.get_referenced_tables(
             "WITH t AS (SELECT * FROM users) SELECT * FROM t JOIN orders ON t.id = orders.user_id"
@@ -135,7 +135,7 @@ class TestExecutorASTValidation:
     """测试新的 AST 级别 SQL 校验。"""
 
     def test_select_allowed(self):
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -143,7 +143,7 @@ class TestExecutorASTValidation:
         assert ok, err
 
     def test_insert_rejected(self):
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -151,7 +151,7 @@ class TestExecutorASTValidation:
         assert not ok
 
     def test_drop_rejected(self):
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -159,7 +159,7 @@ class TestExecutorASTValidation:
         assert not ok
 
     def test_delete_rejected(self):
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -167,7 +167,7 @@ class TestExecutorASTValidation:
         assert not ok
 
     def test_update_rejected(self):
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -176,7 +176,7 @@ class TestExecutorASTValidation:
 
     def test_multi_statement_rejected(self):
         """多条语句中包含写操作应拒绝。"""
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -184,7 +184,7 @@ class TestExecutorASTValidation:
         assert not ok
 
     def test_cte_allowed(self):
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -192,7 +192,7 @@ class TestExecutorASTValidation:
         assert ok, err
 
     def test_empty_sql_rejected(self):
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -201,7 +201,7 @@ class TestExecutorASTValidation:
 
     def test_subquery_with_write_in_cte_rejected(self):
         """CTE 内不能有写操作。"""
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         from sqlalchemy import create_engine
         e = create_engine("sqlite:///:memory:")
         ex = SQLExecutor(e)
@@ -213,8 +213,8 @@ class TestStatsAggregatorCoverage:
     """覆盖 stats/aggregator.py 中未测试的路径。"""
 
     def test_cache_stats_disabled(self):
-        from nl2sql.stats.aggregator import StatsAggregator
-        from nl2sql.history.store import QueryHistoryStore
+        from octoever.stats.aggregator import StatsAggregator
+        from octoever.history.store import QueryHistoryStore
         import tempfile
         from pathlib import Path
 
@@ -225,8 +225,8 @@ class TestStatsAggregatorCoverage:
             assert cs == {"enabled": False}
 
     def test_annotation_stats_empty(self):
-        from nl2sql.stats.aggregator import StatsAggregator
-        from nl2sql.history.store import QueryHistoryStore
+        from octoever.stats.aggregator import StatsAggregator
+        from octoever.history.store import QueryHistoryStore
         import tempfile
         from pathlib import Path
 

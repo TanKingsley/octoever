@@ -346,7 +346,7 @@ async def backup_data(request: Request):
             zf.write(env_path, "dot_env")
     buf.seek(0)
     return Response(content=buf.getvalue(), media_type="application/zip",
-                    headers={"Content-Disposition": "attachment; filename=nl2sql_backup.zip"})
+                    headers={"Content-Disposition": "attachment; filename=octoever_backup.zip"})
 
 @router.post("/restore")
 async def restore_data(file: UploadFile = File(...), request: Request = None):
@@ -515,7 +515,7 @@ async def update_config(req: dict, request: Request):
     changed = {k.lower() for k in updates}
     if changed & {"light_model", "openai_base_url", "openai_api_key", "llm_provider"}:
         try:
-            from nl2sql.interpreter import reset_light_llm
+            from octoever.interpreter import reset_light_llm
             reset_light_llm()
             logger.info("🔧 轻量 LLM 缓存已失效，下次调用将使用新配置")
         except Exception as e:

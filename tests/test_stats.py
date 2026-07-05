@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.stats.aggregator import StatsAggregator
-from nl2sql.history.store import QueryHistoryStore
+from octoever.stats.aggregator import StatsAggregator
+from octoever.history.store import QueryHistoryStore
 
 
 class TestStatsAggregator:

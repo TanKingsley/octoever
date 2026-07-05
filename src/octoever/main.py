@@ -2,9 +2,9 @@
 NL2SQL 服务入口 —— FastAPI 应用（lifespan 模式）。
 
 启动方式:
-    uv run uvicorn nl2sql.main:app --reload
+    uv run uvicorn octoever.main:app --reload
     或
-    python -m nl2sql.main
+    python -m octoever.main
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ async def lifespan(app: FastAPI):
 
     # 用户数据迁移（幂等 — 补齐 v0.12 新增字段）
     try:
-        from nl2sql.auth.migrate import migrate_all_tenants
+        from octoever.auth.migrate import migrate_all_tenants
         results = migrate_all_tenants()
         if results:
             logger.info(f"✅ 用户数据迁移完成: {results}")
@@ -65,7 +65,7 @@ async def lifespan(app: FastAPI):
     if settings.embedding_provider == "local":
         async def _warmup():
             import asyncio as _asyncio2
-            from nl2sql.embedding import create_embedding_provider
+            from octoever.embedding import create_embedding_provider
             for attempt in range(1, 4):
                 try:
                     p = create_embedding_provider()
@@ -91,7 +91,7 @@ async def lifespan(app: FastAPI):
         while not _stop_scheduler:
             await _asyncio3.sleep(60)  # 每分钟检查一次
             try:
-                from nl2sql.utils.email_scheduler import get_email_scheduler
+                from octoever.utils.email_scheduler import get_email_scheduler
                 sched = get_email_scheduler()
                 cfg = sched.get_config()
                 if not cfg.get("enabled"):
@@ -269,13 +269,13 @@ def _init_wizard():
     env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("")
     print(f"  ✅ 配置已保存到 {env_path}")
-    print(f"  🚀 运行 nl2sql 启动服务")
+    print(f"  🚀 运行 OctoEver 启动服务")
     print("")
 
 
 # ---- CLI 入口 ----
 def main():
-    """nl2sql 命令行入口"""
+    """OctoEver 命令行入口"""
     import sys
     if "--version" in sys.argv or "-V" in sys.argv:
         print("NL2SQL v0.10.2")
@@ -286,7 +286,7 @@ def main():
     if "--help" in sys.argv or "-h" in sys.argv:
         print("NL2SQL — 自然语言查询数据库")
         print("")
-        print("用法:  nl2sql [选项]")
+        print("用法:  octoever [选项]")
         print("")
         print("选项:")
         print("  --version, -V    显示版本号")
@@ -295,7 +295,7 @@ def main():
         print("  --port PORT       监听端口 (默认 8000)")
         print("")
         print("启动后访问 http://localhost:8000")
-        print("  nl2sql init       交互式初始化配置")
+        print("  octoever init       交互式初始化配置")
         print("默认账号: admin / admin123")
         return
 
@@ -319,7 +319,7 @@ def main():
         logger.warning(f"端口扫描失败（非致命）: {e}")
 
     uvicorn.run(
-        "nl2sql.main:app",
+        "octoever.main:app",
         host=host,
         port=port,
         reload=False,

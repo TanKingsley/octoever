@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.annotation import Annotation, AnnotationStore
+from octoever.annotation import Annotation, AnnotationStore
 
 
 class TestAnnotationStore:

@@ -5,7 +5,7 @@ SQL 执行器测试 —— 安全策略核心。
 import pytest
 from sqlalchemy import create_engine
 
-from nl2sql.db.executor import SQLExecutor
+from octoever.db.executor import SQLExecutor
 
 
 class TestSQLExecutorValidation:
@@ -114,7 +114,7 @@ class TestSQLExecutorExecution:
 
     def test_truncated_results(self, executor, monkeypatch):
         """测试行数截断。"""
-        from nl2sql import config
+        from octoever import config
         monkeypatch.setattr(config.settings, "max_result_rows", 1)
         result = executor.execute("SELECT * FROM users")
         assert result.success
@@ -135,7 +135,7 @@ class TestDialectDetection:
     ])
     def test_detect_dialect(self, url, expected):
         from sqlalchemy import create_engine
-        from nl2sql.db.executor import _detect_dialect
+        from octoever.db.executor import _detect_dialect
         try:
             engine = create_engine(url, echo=False)
         except ModuleNotFoundError:
@@ -155,7 +155,7 @@ class TestTimeoutOptions:
     ])
     def test_timeout_options(self, url, has_timeout):
         from sqlalchemy import create_engine
-        from nl2sql.db.executor import SQLExecutor
+        from octoever.db.executor import SQLExecutor
         try:
             engine = create_engine(url, echo=False)
         except ModuleNotFoundError:

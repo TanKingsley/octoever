@@ -6,7 +6,7 @@ import tempfile
 
 import pytest
 
-from nl2sql.cache import SemanticCache
+from octoever.cache import SemanticCache
 
 
 class TestSemanticCache:
@@ -65,7 +65,7 @@ class TestSemanticCache:
         assert cache.stats()["total_entries"] == 0
 
     def test_masker_accessible(self, cache):
-        from nl2sql.cache.variable_masker import VariableMasker
+        from octoever.cache.variable_masker import VariableMasker
         assert isinstance(cache.masker, VariableMasker)
 
 

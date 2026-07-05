@@ -4,7 +4,7 @@ Embedding Provider 测试。
 
 import pytest
 
-from nl2sql.embedding import SentenceTransformerProvider
+from octoever.embedding import SentenceTransformerProvider
 
 
 class TestSentenceTransformerProvider:

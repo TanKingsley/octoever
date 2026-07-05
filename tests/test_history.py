@@ -6,7 +6,7 @@ import pytest
 import tempfile
 from pathlib import Path
 
-from nl2sql.history.store import HistoryEntry, QueryHistoryStore
+from octoever.history.store import HistoryEntry, QueryHistoryStore
 
 
 class TestQueryHistoryStore:
@@ -119,7 +119,7 @@ class TestQueryHistoryStore:
 
     def test_max_entries_limit(self, store):
         # 添加超过上限的记录
-        from nl2sql.history.store import MAX_HISTORY_ENTRIES
+        from octoever.history.store import MAX_HISTORY_ENTRIES
         for i in range(MAX_HISTORY_ENTRIES + 10):
             store.add(f"查询{i}", f"SELECT {i}")
 

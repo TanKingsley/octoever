@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     login_lockout_minutes: int = 15      # 锁定时间（分钟）
 
     # ---- 多租户 ----
-    jwt_secret: str = "nl2sql-dev-secret-change-in-production"
+    jwt_secret: str = "octoever-dev-secret-change-in-production"
     # 租户配置: {"tenant_a": {"database_url": "postgresql://..."}}
     # 为空则所有用户共享默认数据库
     tenants: str = ""

@@ -9,7 +9,7 @@ install:
 frontend:
 	@echo "🏗️  构建前端..."
 	cd frontend && npm install --silent && ./node_modules/.bin/vite build
-	@echo "✅ 前端构建完成 → src/nl2sql/static/dist/"
+	@echo "✅ 前端构建完成 → src/octoever/static/dist/"
 
 frontend-dev:
 	@echo "🔥 启动前端开发服务器 → http://localhost:5173"
@@ -17,7 +17,7 @@ frontend-dev:
 
 dev:
 	@echo "🚀 启动开发服务器 → http://localhost:8000"
-	PYTHONPATH=src $(PYTHON) -m nl2sql.main
+	PYTHONPATH=src $(PYTHON) -m octoever.main
 
 test:
 	@echo "🧪 运行测试..."
@@ -25,7 +25,7 @@ test:
 
 test-cov:
 	@echo "📊 运行测试 + 覆盖率..."
-	PYTHONPATH=src $(PYTHON) -m pytest tests/ --cov=src/nl2sql --cov-report=term-missing
+	PYTHONPATH=src $(PYTHON) -m pytest tests/ --cov=src/octoever --cov-report=term-missing
 
 lint:
 	ruff check src/ tests/
@@ -37,17 +37,17 @@ clean:
 
 static:
 	@echo "🌐 仅前端 → http://localhost:8080"
-	$(PYTHON) -m http.server 8080 -d src/nl2sql/static
+	$(PYTHON) -m http.server 8080 -d src/octoever/static
 
 docker:
-	docker build -t nl2sql .
+	docker build -t octoever .
 	docker compose up -d
 
 db-init:
 	@echo "📦 创建测试数据..."
 	$(PYTHON) -c "\
 from sqlalchemy import create_engine, text, inspect;\
-from nl2sql.config import settings;\
+from octoever.config import settings;\
 e = create_engine(settings.database_url);\
 insp = inspect(e);\
 tables = insp.get_table_names();\
@@ -68,7 +68,7 @@ print('OK')\
 
 shell:
 	@echo "🐍 Python shell (nl2sql 已导入)..."
-	PYTHONPATH=src $(PYTHON) -c "import nl2sql; print('NL2SQL v0.10.2 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
+	PYTHONPATH=src $(PYTHON) -c "import octoever; print('NL2SQL v0.10.2 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
 
 logs:
 	tail -f data/*.log 2>/dev/null || echo "无日志文件，服务日志在终端输出"

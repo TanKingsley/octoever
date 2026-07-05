@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.fewshot.retriever import FewShotRetriever
-from nl2sql.fewshot.store import FewShotExample, FewShotStore
+from octoever.fewshot.retriever import FewShotRetriever
+from octoever.fewshot.store import FewShotExample, FewShotStore
 
 
 SAMPLE_EXAMPLES = [

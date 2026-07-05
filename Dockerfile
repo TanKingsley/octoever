@@ -33,12 +33,12 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
 # Non-root user
-RUN useradd --create-home --shell /bin/bash nl2sql && \
-    chown -R nl2sql:nl2sql /app
-USER nl2sql
+RUN useradd --create-home --shell /bin/bash octoever && \
+    chown -R octoever:octoever /app
+USER octoever
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -sf http://localhost:8000/api/v1/health || exit 1
 
-CMD ["python", "-m", "nl2sql.main"]
+CMD ["python", "-m", "octoever.main"]
