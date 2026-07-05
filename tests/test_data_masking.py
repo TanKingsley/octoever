@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.utils.data_masking import MASK_RULES, DataMasker
+from octoever.utils.data_masking import MASK_RULES, DataMasker
 
 
 @pytest.fixture

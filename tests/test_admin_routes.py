@@ -7,16 +7,16 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from nl2sql.main import app
+from octoever.main import app
 
 
 @pytest.fixture
 def admin_token():
     """使用 test-bypass 模式获取 token — 先登录获取 admin 凭证。"""
     # 使用 test-bypass secret 使得任意 JWT 都能通过
-    import nl2sql.config as _config
+    import octoever.config as _config
     _config.settings.jwt_secret = "test-secret-for-admin-tests"
-    from nl2sql.auth.jwt_handler import create_token
+    from octoever.auth.jwt_handler import create_token
     return create_token("admin", "default", "admin")
 
 
@@ -29,7 +29,7 @@ def client(admin_token):
 @pytest.fixture
 def tmp_data_dir():
     """临时数据目录。"""
-    import nl2sql.config as _config
+    import octoever.config as _config
     old_root = _config.settings._project_root_override if hasattr(_config.settings, '_project_root_override') else None
     tmpdir = tempfile.mkdtemp()
     data_dir = Path(tmpdir) / "data" / "default"
@@ -94,7 +94,7 @@ class TestHealthUnauth:
 class TestDBUrlParsing:
     """数据库连接串解析 / 拼接。"""
     def test_parse_mysql_url(self):
-        from nl2sql.admin.routes import _parse_db_url
+        from octoever.admin.routes import _parse_db_url
         result = _parse_db_url("mysql+pymysql://root:pass@localhost:3306/mydb")
         assert result["db_type"] == "mysql"
         assert result["db_user"] == "root"
@@ -104,12 +104,12 @@ class TestDBUrlParsing:
         assert result["db_name"] == "mydb"
 
     def test_parse_sqlite_url(self):
-        from nl2sql.admin.routes import _parse_db_url
+        from octoever.admin.routes import _parse_db_url
         result = _parse_db_url("sqlite:///data/test.db")
         assert result["db_type"] == "sqlite"
 
     def test_compose_mysql_url(self):
-        from nl2sql.admin.routes import _compose_db_url
+        from octoever.admin.routes import _compose_db_url
         url = _compose_db_url({
             "db_type": "mysql", "db_host": "localhost",
             "db_port": "3306", "db_user": "root", "db_pass": "pass",
@@ -120,12 +120,12 @@ class TestDBUrlParsing:
         assert "mydb" in url
 
     def test_compose_sqlite_url(self):
-        from nl2sql.admin.routes import _compose_db_url
+        from octoever.admin.routes import _compose_db_url
         url = _compose_db_url({"db_type": "sqlite", "db_name": "test.db"})
         assert url.startswith("sqlite:///")
 
     def test_roundtrip(self):
-        from nl2sql.admin.routes import _parse_db_url, _compose_db_url
+        from octoever.admin.routes import _parse_db_url, _compose_db_url
         original = "mysql+pymysql://user:pw@db.example.com:3307/testdb"
         parsed = _parse_db_url(original)
         composed = _compose_db_url(parsed)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.semantic.store import (
+from octoever.semantic.store import (
     Metric, Relation, SemanticStore, Term, get_semantic_store,
 )
 
@@ -15,7 +15,7 @@ def store():
     """使用临时文件创建语义存储实例。"""
     with tempfile.TemporaryDirectory() as tmpdir:
         # monkey-patch settings.project_root
-        import nl2sql.config as _config
+        import octoever.config as _config
         old_root = _config.settings.project_root
         _config.settings._project_root_override = Path(tmpdir)
         # Instead use a store with explicit path

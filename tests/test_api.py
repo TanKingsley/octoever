@@ -58,7 +58,7 @@ class MockEngine:
     model = "mock-model"
 
     async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL", conversation_history="", system_prompt_template=None, user_prompt_template=None):
-        from nl2sql.llm.base import GenerationResult
+        from octoever.llm.base import GenerationResult
         return GenerationResult(
             sql=MOCK_SQL, explanation="",
             raw_response=f"```sql\n{MOCK_SQL}\n```",
@@ -69,7 +69,7 @@ class MockEngine:
         return MOCK_EXPLANATION
 
     async def fix_sql(self, sql, error_message, schema_prompt):
-        from nl2sql.llm.base import GenerationResult
+        from octoever.llm.base import GenerationResult
         return GenerationResult(sql=sql, tokens_used=10, model="mock-model")
 
 
@@ -78,12 +78,12 @@ class MockEngine:
 @pytest.fixture
 def client(monkeypatch, mock_embedding_provider):
     """构建独立 TestClient，注入 mock engine 和测试 DB。"""
-    import nl2sql.api.routes as m
-    from nl2sql.db.connector import DatabaseConnector
-    from nl2sql.db.executor import SQLExecutor
-    from nl2sql.schema.retriever import SchemaRetriever
-    from nl2sql.fewshot.retriever import FewShotRetriever
-    from nl2sql.fewshot.store import FewShotStore
+    import octoever.api.routes as m
+    from octoever.db.connector import DatabaseConnector
+    from octoever.db.executor import SQLExecutor
+    from octoever.schema.retriever import SchemaRetriever
+    from octoever.fewshot.retriever import FewShotRetriever
+    from octoever.fewshot.store import FewShotStore
 
     engine, db_url = _create_test_engine()
     import tempfile as _tmp
@@ -141,7 +141,7 @@ def client(monkeypatch, mock_embedding_provider):
     def _mock_prompt_store(tid="default"):
         nonlocal _prompt_store_cache
         if _prompt_store_cache is None:
-            from nl2sql.prompt.store import PromptTemplateStore
+            from octoever.prompt.store import PromptTemplateStore
             import tempfile
             _prompt_store_cache = PromptTemplateStore(file_path=str(Path(tempfile.mkdtemp()) / "prompts.json"))
         return _prompt_store_cache
@@ -166,7 +166,7 @@ def client(monkeypatch, mock_embedding_provider):
     # 测试模式：跳过 JWT 鉴权
     monkeypatch.setattr(m.settings, "jwt_secret", "test-bypass")
 
-    from nl2sql.main import app
+    from octoever.main import app
     return TestClient(app)
 
 
@@ -237,11 +237,11 @@ class TestQueryEndpoint:
 
     def test_validation_failure_blocks_execution(self, client):
         """DELETE 等禁止语句应被 AST 校验拦截。"""
-        import nl2sql.api.routes as m
+        import octoever.api.routes as m
 
         class BadSQLEngine(MockEngine):
             async def generate_sql(self, *args, **kwargs):
-                from nl2sql.llm.base import GenerationResult
+                from octoever.llm.base import GenerationResult
                 return GenerationResult(
                     sql="DELETE FROM users WHERE id=1",
                     tokens_used=10, model="mock",

@@ -15,7 +15,7 @@ import pytest
 
 def _patch_project_root(monkeypatch, tmp_path):
     """让 settings.project_root 返回临时目录。"""
-    from nl2sql import config
+    from octoever import config
     # 替换 Settings 类的 project_root property
     monkeypatch.setattr(type(config.settings), "project_root", property(lambda self: tmp_path))
     # 同时确保 data 目录存在
@@ -26,7 +26,7 @@ def _patch_project_root(monkeypatch, tmp_path):
 
 def test_migrate_users_idempotent(monkeypatch, tmp_path):
     """迁移脚本幂等：重复执行不丢失数据、不重复补齐字段。"""
-    from nl2sql.auth.migrate import migrate_users, _NEW_FIELDS
+    from octoever.auth.migrate import migrate_users, _NEW_FIELDS
     _patch_project_root(monkeypatch, tmp_path)
 
     # 创建临时 users.json（模拟旧格式数据）
@@ -59,7 +59,7 @@ def test_migrate_users_idempotent(monkeypatch, tmp_path):
 
 def test_user_new_fields():
     """新字段默认值测试。"""
-    from nl2sql.auth.user_store import User
+    from octoever.auth.user_store import User
 
     u = User(username="test", password_hash="hash", tenant_id="default", role="analyst")
     assert u.nickname == ""
@@ -74,7 +74,7 @@ def test_user_new_fields():
 
 def test_last_admin_protection(monkeypatch, tmp_path):
     """删除最后一位 admin 被阻止。"""
-    from nl2sql.auth.user_store import UserStore
+    from octoever.auth.user_store import UserStore
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -97,7 +97,7 @@ def test_last_admin_protection(monkeypatch, tmp_path):
 
 def test_update_profile(monkeypatch, tmp_path):
     """更新用户资料。"""
-    from nl2sql.auth.user_store import UserStore
+    from octoever.auth.user_store import UserStore
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -115,7 +115,7 @@ def test_update_profile(monkeypatch, tmp_path):
 
 def test_change_password_increments_token_version(monkeypatch, tmp_path):
     """密码修改后 token_version 递增。"""
-    from nl2sql.auth.user_store import UserStore
+    from octoever.auth.user_store import UserStore
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -136,8 +136,8 @@ def test_change_password_increments_token_version(monkeypatch, tmp_path):
 
 def test_jwt_token_version_in_payload(monkeypatch):
     """JWT payload 包含 token_version。"""
-    from nl2sql.auth.jwt_handler import create_token, verify_token
-    monkeypatch.setattr("nl2sql.auth.jwt_handler.settings.jwt_secret", "test-secret")
+    from octoever.auth.jwt_handler import create_token, verify_token
+    monkeypatch.setattr("octoever.auth.jwt_handler.settings.jwt_secret", "test-secret")
 
     token = create_token("user1", "default", "viewer", token_version=3)
     payload = verify_token(token)
@@ -147,15 +147,15 @@ def test_jwt_token_version_in_payload(monkeypatch):
 
 def test_jwt_token_version_mismatch(monkeypatch, tmp_path):
     """token_version 不匹配时中间件返回 401。"""
-    from nl2sql.auth.user_store import UserStore
-    from nl2sql.auth.jwt_handler import create_token
+    from octoever.auth.user_store import UserStore
+    from octoever.auth.jwt_handler import create_token
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     users_file = data_dir / "users.json"
     _patch_project_root(monkeypatch, tmp_path)
-    monkeypatch.setattr("nl2sql.auth.jwt_handler.settings.jwt_secret", "test-secret")
-    monkeypatch.setattr("nl2sql.config.settings.jwt_secret", "test-secret")
+    monkeypatch.setattr("octoever.auth.jwt_handler.settings.jwt_secret", "test-secret")
+    monkeypatch.setattr("octoever.config.settings.jwt_secret", "test-secret")
 
     store = UserStore(file_path=str(users_file))
     store._ensure_loaded()
@@ -166,7 +166,7 @@ def test_jwt_token_version_mismatch(monkeypatch, tmp_path):
     assert user.token_version != 999  # 实际 tv 是 1
 
     # verify_token 本身不检查 tv，由中间件检查
-    from nl2sql.auth.jwt_handler import verify_token
+    from octoever.auth.jwt_handler import verify_token
     payload = verify_token(token)
     assert payload is not None
     assert payload.token_version == 999
@@ -176,7 +176,7 @@ def test_jwt_token_version_mismatch(monkeypatch, tmp_path):
 # ---- 密码强度校验 ----
 
 def test_password_strength():
-    from nl2sql.auth.user_store import validate_password_strength
+    from octoever.auth.user_store import validate_password_strength
 
     assert validate_password_strength("abc") is not None       # 太短
     assert validate_password_strength("12345678") is not None  # 无字母
@@ -187,7 +187,7 @@ def test_password_strength():
 # ---- 权限校验 ----
 
 def test_permission_levels():
-    from nl2sql.utils.permissions import get_role_level, ROLES
+    from octoever.utils.permissions import get_role_level, ROLES
 
     assert get_role_level("admin") == 100
     assert get_role_level("analyst") == 60
@@ -197,7 +197,7 @@ def test_permission_levels():
 
 
 def test_user_manage_admin_only():
-    from nl2sql.utils.permissions import PERMISSIONS
+    from octoever.utils.permissions import PERMISSIONS
 
     assert PERMISSIONS["user_manage"] == 100  # 仅 admin
 
@@ -205,7 +205,7 @@ def test_user_manage_admin_only():
 # ---- HistoryEntry created_by ----
 
 def test_history_entry_created_by():
-    from nl2sql.history.store import HistoryEntry
+    from octoever.history.store import HistoryEntry
 
     entry = HistoryEntry(id="1", question="q", sql="SELECT 1", created_at="2026-01-01T00:00:00", created_by="alice")
     assert entry.created_by == "alice"
@@ -222,11 +222,11 @@ def test_history_entry_created_by():
 # ---- 审计日志 ----
 
 def test_list_audit_logs(monkeypatch, tmp_path):
-    from nl2sql.utils.audit_log import audit, list_audit_logs
+    from octoever.utils.audit_log import audit, list_audit_logs
     _patch_project_root(monkeypatch, tmp_path)
 
     # 重置单例，指向临时目录
-    import nl2sql.utils.audit_log as al
+    import octoever.utils.audit_log as al
     al._store = None
 
     before = len(list_audit_logs())
@@ -245,9 +245,9 @@ def test_list_audit_logs(monkeypatch, tmp_path):
 
 def test_invite_token_flow(monkeypatch, tmp_path):
     """邀请流程：生成 token → 验证 → payload 包含 invite 标记。"""
-    from nl2sql.auth.jwt_handler import create_token, verify_token
+    from octoever.auth.jwt_handler import create_token, verify_token
 
-    monkeypatch.setattr("nl2sql.auth.jwt_handler.settings.jwt_secret", "test-secret")
+    monkeypatch.setattr("octoever.auth.jwt_handler.settings.jwt_secret", "test-secret")
 
     token = create_token("invite:test@example.com", "default", "viewer", expire_hours=24, token_version=0)
     payload = verify_token(token)
@@ -260,7 +260,7 @@ def test_invite_token_flow(monkeypatch, tmp_path):
 # ---- 配置项 ----
 
 def test_new_config_defaults():
-    from nl2sql.config import Settings
+    from octoever.config import Settings
 
     s = Settings()
     assert s.max_users_per_tenant == 50

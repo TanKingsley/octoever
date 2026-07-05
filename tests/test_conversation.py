@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.conversation.store import ConversationStore, MAX_CONTEXT_TURNS
+from octoever.conversation.store import ConversationStore, MAX_CONTEXT_TURNS
 
 
 class TestConversationStore:
@@ -119,7 +119,7 @@ class TestConversationStore:
 
     def test_max_turns_limit(self, store):
         """超过 MAX_TURNS_PER_CONVERSATION 时，最旧的应被删除。"""
-        from nl2sql.conversation.store import MAX_TURNS_PER_CONVERSATION
+        from octoever.conversation.store import MAX_TURNS_PER_CONVERSATION
         conv = store.create()
         for i in range(MAX_TURNS_PER_CONVERSATION + 10):
             store.add_turn(conv.id, f"q{i}", f"SELECT {i}")
@@ -143,7 +143,7 @@ class TestConversationStore:
             assert turns[0].question == "持久化测试问题"
 
     def test_turn_to_dict(self):
-        from nl2sql.conversation.store import ConversationTurn
+        from octoever.conversation.store import ConversationTurn
         turn = ConversationTurn(
             id="t1", conversation_id="c1",
             question="test", sql="SELECT 1", created_at="2024-01-01",
@@ -153,7 +153,7 @@ class TestConversationStore:
         assert d["question"] == "test"
 
     def test_turn_from_dict(self):
-        from nl2sql.conversation.store import ConversationTurn
+        from octoever.conversation.store import ConversationTurn
         d = {"id": "t2", "conversation_id": "c2", "question": "q", "sql": "SELECT 2", "created_at": ""}
         turn = ConversationTurn.from_dict(d)
         assert turn.id == "t2"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.prompt.store import (
+from octoever.prompt.store import (
     PromptTemplateStore,
     BUILTIN_SYSTEM_PROMPT,
     BUILTIN_USER_PROMPT,

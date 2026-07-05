@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.semantic.resolver import ResolveResult, SemanticResolver
-from nl2sql.semantic.store import SemanticStore
+from octoever.semantic.resolver import ResolveResult, SemanticResolver
+from octoever.semantic.store import SemanticStore
 
 
 @pytest.fixture
@@ -134,7 +134,7 @@ class TestResolveResult:
         assert r.prompt_snippet == ""
 
     def test_result_with_terms(self):
-        from nl2sql.semantic.store import Term
+        from octoever.semantic.store import Term
         t = Term(id="t1", name="Test")
         r = ResolveResult(matched_terms=[t])
         assert len(r.matched_terms) == 1

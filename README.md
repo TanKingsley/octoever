@@ -5,7 +5,7 @@
 ## 快速开始
 
 ```bash
-git clone <repo> && cd nl2sql-project
+git clone <repo> && cd octoever-project
 
 # 安装
 pip install -e ".[dev]"
@@ -66,8 +66,8 @@ pytest tests/ -v
 ## 项目结构
 
 ```
-nl2sql-project/
-├── src/nl2sql/
+octoever-project/
+├── src/octoever/
 │   ├── main.py                  # FastAPI 入口 + CLI + lifespan 管理
 │   ├── config.py                # pydantic-settings 配置管理
 │   ├── config_validator.py      # 启动配置校验

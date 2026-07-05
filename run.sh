@@ -18,7 +18,7 @@ if [ "$1" = "test" ]; then
     PYTHONPATH=src $PYTHON -m pytest tests/ -v
 elif [ "$1" = "static" ]; then
     echo "🌐 仅启动前端静态服务器 → http://localhost:8080"
-    $PYTHON -m http.server 8080 -d src/nl2sql/static
+    $PYTHON -m http.server 8080 -d src/octoever/static
 elif [ "$1" = "install" ]; then
     echo "📦 安装依赖..."
     $PYTHON -m pip install -e ".[dev]" -q
@@ -35,5 +35,5 @@ else
     echo "  ║  默认账号:  admin / admin123            ║"
     echo "  ╚══════════════════════════════════════════╝"
     echo ""
-    HF_HUB_OFFLINE=1 PYTHONPATH=src $PYTHON -m nl2sql.main
+    HF_HUB_OFFLINE=1 PYTHONPATH=src $PYTHON -m octoever.main
 fi

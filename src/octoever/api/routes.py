@@ -57,7 +57,7 @@ from .schemas import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1", tags=["nl2sql"])
+router = APIRouter(prefix="/api/v1", tags=["octoever"])
 
 # ---- 辅助 ----
 def _get_tenant(request: Request) -> str:

@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-from nl2sql.embedding import EmbeddingProvider
+from octoever.embedding import EmbeddingProvider
 
 
 # ---- Mock Embedding Provider ----

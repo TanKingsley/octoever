@@ -2,7 +2,7 @@
 
 import pytest
 
-from nl2sql.utils.permissions import (
+from octoever.utils.permissions import (
     PERMISSIONS, ROLES, get_role_level, get_user_info,
 )
 

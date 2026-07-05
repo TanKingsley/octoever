@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.interpreter.template_store import (
+from octoever.interpreter.template_store import (
     BUILTIN_TEMPLATES, BUILTIN_DEFAULT, InsightTemplate,
     InsightTemplateStore,
 )
