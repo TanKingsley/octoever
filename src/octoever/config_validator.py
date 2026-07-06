@@ -102,7 +102,12 @@ def validate_config() -> ValidationResult:
                 f"应在 0-1 之间，建议 0.05-0.15"
             )
 
-    # Auth
+    # Auth — JWT 密钥
+    if settings.jwt_secret == "octoever-dev-secret-change-in-production":
+        result.errors.append("JWT_SECRET 仍为默认开发密钥，请通过环境变量 JWT_SECRET 设置生产密钥（至少 32 字符随机字符串）")
+    elif len(settings.jwt_secret) < 16:
+        result.warnings.append(f"JWT_SECRET 长度 {len(settings.jwt_secret)} 字符，建议 >= 32 字符")
+
     if settings.api_key and len(settings.api_key) < 8:
         result.warnings.append("API Key 长度 < 8 字符，安全性较弱")
 
