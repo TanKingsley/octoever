@@ -47,6 +47,14 @@ async def lifespan(app: FastAPI):
     logger.info(f"   API:    http://{settings.api_host}:{settings.api_port}")
     logger.info(f"   Docs:   http://{settings.api_host}:{settings.api_port}/docs")
 
+    # JWT 密钥安全检查
+    import os as _os
+    if settings.jwt_secret == "octoever-dev-secret-change-in-production":
+        logger.critical("❌ JWT_SECRET 仍为默认开发密钥，服务拒绝启动。请通过环境变量 JWT_SECRET 设置密钥。")
+        logger.critical("   生成方式: python3 -c \"import secrets; print(secrets.token_hex(32))\"")
+        import sys as _sys
+        _sys.exit(1)
+
     # 配置校验
     validation = validate_config()
     if not validation.ok:

@@ -71,9 +71,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
         if any(path.endswith(ext) for ext in (".js", ".css", ".html", ".png", ".ico", ".svg", ".json", ".mp4", ".woff2", ".woff", ".ttf", ".map")):
             return await call_next(request)
 
-        # 测试环境旁路
+        # 测试环境旁路（仅 pytest 运行时生效）
+        import os as _os
         from ..config import settings
-        if settings.jwt_secret == "test-bypass":
+        if settings.jwt_secret == "test-bypass" and _os.environ.get("PYTEST_CURRENT_TEST"):
             request.scope["tenant_id"] = "default"
             request.scope["username"] = "test"
             request.scope["role"] = "admin"

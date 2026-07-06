@@ -13,8 +13,8 @@ COPY pyproject.toml README.md ./
 # Install into venv (仅安装运行时依赖，不装 dev)
 RUN python -m venv /opt/venv && \
     /opt/venv/bin/pip install --no-cache-dir -e . && \
-    # 预下载 embedding 模型（仅当使用本地 embedding 时需要）
-    /opt/venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" 2>/dev/null || true
+    # 预下载 embedding 模型（本地 embedding 时需要；失败不阻塞构建）
+    /opt/venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "[WARN] Embedding model pre-download skipped (will download at first run)"
 
 # ---- Stage 2: Runtime ----
 FROM python:3.11-slim-bookworm

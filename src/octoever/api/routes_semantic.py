@@ -1,0 +1,343 @@
+"""
+路由 —— 语义层配置
+"""
+from __future__ import annotations
+
+import asyncio, json, logging, re, time, uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, AsyncGenerator
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse, Response
+import openpyxl
+
+from ..config import settings
+from ..cache import CacheResult, SemanticCache
+from ..db.connector import DatabaseConnector
+from ..db.executor import SQLExecutor
+from ..fewshot.retriever import FewShotRetriever
+from ..fewshot.store import FewShotExample, FewShotStore
+from ..llm.base import GenerationResult
+from ..llm.langchain_agent import LangChainSQLAgent
+from ..auth import create_token, UserStore
+from .deps import (
+    get_tenant, fix_llm_json, insight_to_text,
+    get_connector, get_executor, get_validator, get_engine,
+    get_schema_retriever, get_fewshot_store, get_fewshot_retriever,
+    get_cache, get_history_store, get_annotation_store,
+    get_conversation_store, get_prompt_store, get_stats_aggregator,
+    shutdown_resources, reset_schema_index, ensure_schema_indexed,
+    quote_identifier, audit_action,
+)
+from .schemas import (
+    AnnotationCreate, AnnotationListOut, AnnotationOut, AnnotationUpdate,
+    AuthLoginRequest, ChangePasswordRequest,
+    ConversationDetailOut, ConversationOut, ConversationTurnOut, ConversationUpdateRequest,
+    DashboardOut, ExportRequest, FormatSQLRequest,
+    HealthResponse, HistoryEntryOut, HistoryListOut, HistoryStatsOut,
+    InsightTemplateCreate, InsightTemplateUpdate,
+    NLQueryRequest, ExecuteSQLRequest, PaginationParams,
+    ProfileUpdateRequest, TOTPVerifyRequest, TOTPDisableRequest,
+    PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut,
+    SemanticTermCreate, SemanticTermUpdate,
+    SemanticMetricCreate, SemanticMetricUpdate,
+    SemanticRelationCreate, SemanticRelationUpdate,
+    SQLResult, SchemaInfo,
+    TrainBatchRequest, TrainExampleRequest,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+@router.get("/semantic")
+async def get_semantic():
+    """获取语义层完整配置。"""
+    from ..semantic.store import get_semantic_store
+    store = get_semantic_store()
+    store._ensure_loaded()
+    return {
+        "terms": [t.to_dict() for t in store.terms],
+        "metrics": [m.to_dict() for m in store.metrics],
+        "relations": [r.to_dict() for r in store.relations],
+        "term_folders": store.term_folders,
+        "metric_folders": store.metric_folders,
+    }
+
+@router.post("/semantic/suggest/{ftype}")
+async def suggest_semantic(ftype: str, req: dict):
+    """AI 智能生成术语/指标建议（基于分组和已有数据）。"""
+    from ..llm.langchain_agent import _build_llm
+    from langchain_core.messages import SystemMessage, HumanMessage
+    category = req.get("category", "")
+    existing = req.get("existing", [])
+    existing_text = "\n".join(f"- {e}" for e in existing[:20]) if existing else "无"
+    cat_text = f"在「{category}」分组下" if category else ""
+    prompt_type = "术语" if ftype == "term" else "业务指标"
+    example = "名称,别名,一句话定义" if ftype == "term" else "名称,别名,SQL表达式"
+    llm = _build_llm(model=settings.light_model, temperature=0.5)
+    messages = [
+        SystemMessage(content=f"你是{prompt_type}专家。基于已有{prompt_type}，{cat_text}生成5条可能的{prompt_type}建议。只返回JSON数组：[\"{example}\"]，不要其他文字。"),
+        HumanMessage(content=f"已有{prompt_type}：\n{existing_text}\n\n请生成5条新{prompt_type}建议："),
+    ]
+    response = await llm.ainvoke(messages)
+    text = (response.content or "").strip()
+    import json as _json, re as _re
+    try: suggestions = _json.loads(text) if text.startswith("[") else _json.loads(_re.search(r'\[.*\]', text, _re.DOTALL).group(0))
+    except: suggestions = [s.strip() for s in text.split("\n") if s.strip() and len(s) > 3][:5]
+    return {"suggestions": suggestions[:5]}
+
+
+@router.post("/semantic/test")
+async def test_semantic(req: dict):
+    """测试语义匹配：输入问题，返回匹配到的术语/指标。"""
+    from ..semantic.resolver import SemanticResolver
+    question = req.get("question", "")
+    if not question:
+        return {"terms": [], "metrics": []}
+    resolver = SemanticResolver()
+    result = resolver.resolve(question)
+    return {
+        "terms": [{"name": t.name, "id": t.id, "category": t.category} for t in result.matched_terms],
+        "metrics": [{"name": m.name, "id": m.id, "category": m.category} for m in result.matched_metrics],
+        "prompt": result.prompt_snippet[:500] if result.prompt_snippet else "",
+    }
+
+@router.get("/semantic/stats")
+async def semantic_stats():
+    """获取语义命中统计。"""
+    from ..config import settings
+    import json as _json
+    path = settings.project_root / "data" / "default" / "semantic_stats.json"
+    if path.exists():
+        return _json.loads(path.read_text())
+    return {}
+
+
+@router.get("/semantic/presets")
+async def list_presets():
+    """列出可用的行业预设。"""
+    from ..semantic.presets import INDUSTRY_PRESETS
+    return [{"name": k, "terms": len(v["terms"]), "metrics": len(v["metrics"])} for k, v in INDUSTRY_PRESETS.items()]
+
+@router.get("/semantic/export")
+async def export_semantic():
+    """导出语义层为 Excel（xlsx）。"""
+    from ..semantic.store import get_semantic_store
+    import io as _io
+    store = get_semantic_store(); store._ensure_loaded()
+    wb = openpyxl.Workbook()
+    # Terms sheet
+    ws1 = wb.active; ws1.title = "术语"
+    ws1.append(["名称", "别名", "定义", "SQL片段", "分组", "标签"])
+    for t in store.terms: ws1.append([t.name, t.aliases, t.definition, t.sql_fragment, t.category, t.tags])
+    # Metrics sheet
+    ws2 = wb.create_sheet("指标")
+    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组"])
+    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category])
+    output = _io.BytesIO(); wb.save(output); output.seek(0)
+    return Response(content=output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=semantic_export.xlsx"})
+
+@router.post("/semantic/import")
+async def import_semantic(file: UploadFile = File(...)):
+    """从 Excel 导入语义层。"""
+    from ..semantic.store import get_semantic_store
+    import io as _io
+    store = get_semantic_store()
+    data = await file.read()
+    wb = openpyxl.load_workbook(_io.BytesIO(data))
+    imported = {"terms": 0, "metrics": 0}
+    if "术语" in wb.sheetnames:
+        ws = wb["术语"]
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if row[0]:
+                store.add_term(str(row[0]), aliases=str(row[1] or ""), definition=str(row[2] or ""),
+                               sql_fragment=str(row[3] or ""), category=str(row[4] or ""), tags=str(row[5] or ""))
+                imported["terms"] += 1
+    if "指标" in wb.sheetnames:
+        ws = wb["指标"]
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if row[0]:
+                store.add_metric(str(row[0]), aliases=str(row[1] or ""), expr=str(row[2] or ""),
+                                 default_table=str(row[3] or ""), default_filter=str(row[4] or ""),
+                                 format=str(row[5] or ""), target=str(row[6] or ""), category=str(row[7] or ""))
+                imported["metrics"] += 1
+    return {"status": "ok", "imported": imported}
+
+@router.post("/semantic/presets/{name}")
+async def import_preset(name: str, request: Request):
+    """导入行业预设包。"""
+    from ..semantic.presets import INDUSTRY_PRESETS
+    from ..semantic.store import get_semantic_store
+    if name not in INDUSTRY_PRESETS:
+        raise HTTPException(status_code=404, detail="预设包不存在")
+    preset = INDUSTRY_PRESETS[name]
+    store = get_semantic_store()
+    imported = {"terms": 0, "metrics": 0}
+    for t in preset["terms"]:
+        store.add_term(t["name"], aliases=t.get("aliases",""), definition=t.get("definition",""),
+                       sql_fragment=t.get("sql_fragment",""), category=t.get("category",""), tags=t.get("tags",""))
+        imported["terms"] += 1
+    for m in preset["metrics"]:
+        store.add_metric(m["name"], aliases=m.get("aliases",""), expr=m.get("expr",""),
+                         default_table=m.get("default_table",""), default_filter=m.get("default_filter",""),
+                         format=m.get("format",""), target=m.get("target",""), category=m.get("category",""))
+        imported["metrics"] += 1
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置",
+          f"导入预设包: {name}, 术语={imported['terms']}, 指标={imported['metrics']}",
+          request.client.host if request.client else "")
+    return {"status": "ok", "imported": imported, "name": name}
+
+@router.post("/semantic/folders/{ftype}")
+async def add_folder(ftype: str, req: dict, request: Request):
+    """添加术语/指标分组文件夹。ftype: 'terms' | 'metrics'"""
+    from ..semantic.store import get_semantic_store
+    name = req.get("name", "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="名称不能为空")
+    folder_type = 'term' if ftype == 'terms' else 'metric'
+    if get_semantic_store().add_folder(folder_type, name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"添加文件夹: {ftype}/{name}",
+              request.client.host if request.client else "")
+        return {"status": "ok", "name": name}
+    raise HTTPException(status_code=409, detail="分组已存在")
+
+@router.delete("/semantic/folders/{ftype}/{name}")
+async def delete_folder(ftype: str, name: str, request: Request):
+    """删除分组文件夹。"""
+    from ..semantic.store import get_semantic_store
+    folder_type = 'term' if ftype == 'terms' else 'metric'
+    if get_semantic_store().delete_folder(folder_type, name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除文件夹: {ftype}/{name}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="分组不存在")
+
+@router.post("/semantic/auto-discover")
+async def auto_discover_relations(request: Request):
+    """从数据库自动发现外键关联。"""
+    from ..semantic.store import get_semantic_store
+    from ..db.connector import DatabaseConnector
+    connector = DatabaseConnector()
+    tables = connector.get_table_names()
+    store = get_semantic_store()
+    discovered = 0
+    for table_name in tables:
+        try:
+            info = connector.get_table_info(table_name)
+            for fk in info.foreign_keys:
+                from_col = f"{table_name}.{fk['column']}"
+                to_col = fk['referred_table'] + "." + (fk.get('referred_column', 'id'))
+                # 检查是否已存在
+                existing = [r for r in store.relations if r.from_col == from_col and r.to_col == to_col]
+                if not existing:
+                    store.add_relation(from_col=from_col, to_col=to_col,
+                                       join_type="LEFT JOIN",
+                                       description=f"自动发现: {table_name} → {fk['referred_table']}")
+                    discovered += 1
+        except Exception as e:
+            logger.warning(f"FK 自动发现失败 (table={table_name}): {e}")
+    if discovered > 0:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置",
+              f"自动发现关联: {discovered} 条, 共扫描 {len(tables)} 张表",
+              request.client.host if request.client else "")
+    return {"status": "ok", "discovered": discovered, "note": f"已从 {len(tables)} 张表中发现 {discovered} 条新关联"}
+
+@router.post("/semantic/terms")
+async def create_term(req: SemanticTermCreate, request: Request):
+    from ..semantic.store import get_semantic_store
+    t = get_semantic_store().add_term(req.name, **req.model_dump(exclude={"name"}))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置", f"创建术语: {req.name}",
+          request.client.host if request.client else "")
+    return t.to_dict()
+
+@router.put("/semantic/terms/{tid}")
+async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
+    from ..semantic.store import get_semantic_store
+    t = get_semantic_store().update_term(tid, **req.model_dump(exclude_none=True))
+    if t:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"更新术语: {t.name} (id={tid})",
+              request.client.host if request.client else "")
+        return t.to_dict()
+    raise HTTPException(status_code=404, detail="术语不存在")
+
+@router.delete("/semantic/terms/{tid}")
+async def delete_term(tid: str, request: Request):
+    from ..semantic.store import get_semantic_store
+    if get_semantic_store().delete_term(tid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除术语: id={tid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="术语不存在")
+
+@router.post("/semantic/metrics")
+async def create_metric(req: SemanticMetricCreate, request: Request):
+    from ..semantic.store import get_semantic_store
+    m = get_semantic_store().add_metric(req.name, **req.model_dump(exclude={"name"}))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置", f"创建指标: {req.name}",
+          request.client.host if request.client else "")
+    return m.to_dict()
+
+@router.put("/semantic/metrics/{mid}")
+async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
+    from ..semantic.store import get_semantic_store
+    m = get_semantic_store().update_metric(mid, **req.model_dump(exclude_none=True))
+    if m:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"更新指标: {m.name} (id={mid})",
+              request.client.host if request.client else "")
+        return m.to_dict()
+    raise HTTPException(status_code=404, detail="指标不存在")
+
+@router.delete("/semantic/metrics/{mid}")
+async def delete_metric(mid: str, request: Request):
+    from ..semantic.store import get_semantic_store
+    if get_semantic_store().delete_metric(mid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除指标: id={mid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="指标不存在")
+
+@router.post("/semantic/relations")
+async def create_relation(req: SemanticRelationCreate, request: Request):
+    from ..semantic.store import get_semantic_store
+    r = get_semantic_store().add_relation(**req.model_dump())
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置",
+          f"创建关联: {r.from_col} \u2192 {r.to_col}",
+          request.client.host if request.client else "")
+    return r.to_dict()
+
+@router.put("/semantic/relations/{rid}")
+async def update_relation(rid: str, req: SemanticRelationUpdate, request: Request):
+    from ..semantic.store import get_semantic_store
+    r = get_semantic_store().update_relation(rid, **req.model_dump(exclude_none=True))
+    if r:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"更新关联: id={rid}",
+              request.client.host if request.client else "")
+        return r.to_dict()
+    raise HTTPException(status_code=404, detail="关联不存在")
+
+@router.delete("/semantic/relations/{rid}")
+async def delete_relation(rid: str, request: Request):
+    from ..semantic.store import get_semantic_store
+    if get_semantic_store().delete_relation(rid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除关联: id={rid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="关联不存在")
+

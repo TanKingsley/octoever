@@ -1,0 +1,212 @@
+"""
+路由 —— 认证/授权/健康检查
+"""
+from __future__ import annotations
+
+import asyncio, json, logging, re, time, uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, AsyncGenerator
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse, Response
+import openpyxl
+
+from ..config import settings
+from ..cache import CacheResult, SemanticCache
+from ..db.connector import DatabaseConnector
+from ..db.executor import SQLExecutor
+from ..fewshot.retriever import FewShotRetriever
+from ..fewshot.store import FewShotExample, FewShotStore
+from ..llm.base import GenerationResult
+from ..llm.langchain_agent import LangChainSQLAgent
+from ..auth import create_token, UserStore
+from .deps import (
+    get_tenant, fix_llm_json, insight_to_text,
+    get_connector, get_executor, get_validator, get_engine,
+    get_schema_retriever, get_fewshot_store, get_fewshot_retriever,
+    get_cache, get_history_store, get_annotation_store,
+    get_conversation_store, get_prompt_store, get_stats_aggregator,
+    shutdown_resources, reset_schema_index, ensure_schema_indexed,
+    quote_identifier, audit_action, get_user_store,
+)
+from .schemas import (
+    AnnotationCreate, AnnotationListOut, AnnotationOut, AnnotationUpdate,
+    AuthLoginRequest, ChangePasswordRequest,
+    ConversationDetailOut, ConversationOut, ConversationTurnOut, ConversationUpdateRequest,
+    DashboardOut, ExportRequest, FormatSQLRequest,
+    HealthResponse, HistoryEntryOut, HistoryListOut, HistoryStatsOut,
+    InsightTemplateCreate, InsightTemplateUpdate,
+    NLQueryRequest, ExecuteSQLRequest, PaginationParams,
+    ProfileUpdateRequest, TOTPVerifyRequest, TOTPDisableRequest,
+    PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut,
+    SemanticTermCreate, SemanticTermUpdate,
+    SemanticMetricCreate, SemanticMetricUpdate,
+    SemanticRelationCreate, SemanticRelationUpdate,
+    SQLResult, SchemaInfo,
+    TrainBatchRequest, TrainExampleRequest,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+# ---- Auth 端点 (无需鉴权) ----
+
+@router.post("/auth/login")
+async def auth_login(req: AuthLoginRequest, request: Request):
+    """登录 → 返回 JWT Token。"""
+    ok, user = get_user_store().authenticate(req.username, req.password)
+    if not ok:
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    get_user_store().record_login(user.username)
+    token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
+    return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role, "nickname": user.nickname or user.username}
+
+
+
+@router.put("/auth/password")
+async def change_password(req: ChangePasswordRequest, request: Request):
+    """修改当前用户密码 → 递增 token_version 使所有旧 token 失效。"""
+    username = request.scope.get("username", "")
+    from ..auth.user_store import validate_password_strength
+    err = validate_password_strength(req.new_password)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    store = get_user_store()
+    ok, new_token = store.change_password(username, req.old_password, req.new_password)
+    if not ok:
+        raise HTTPException(status_code=403, detail="旧密码错误")
+    from ..utils.audit_log import audit; audit(username, "密码修改", f"用户 {username} 修改密码", request.client.host if request.client else "")
+    return {"status": "ok", "message": "密码已更新，其它设备已登出", "token": new_token}
+
+
+@router.get("/auth/profile")
+async def get_profile(request: Request):
+    """获取当前用户的账户信息。"""
+    username = request.scope.get("username", "")
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {
+        "username": user.username,
+        "nickname": user.nickname or user.username,
+        "email": user.email,
+        "avatar": user.avatar,
+        "tenant_id": user.tenant_id,
+        "role": user.role,
+        "created_at": user.created_at,
+        "last_login_at": user.last_login_at,
+        "totp_enabled": user.totp_enabled,
+    }
+
+
+@router.put("/auth/profile")
+async def update_profile(req: ProfileUpdateRequest, request: Request):
+    """更新当前用户的昵称/头像/邮箱。"""
+    username = request.scope.get("username", "")
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    ok = get_user_store().update_profile(
+        username,
+        nickname=req.nickname,
+        email=req.email,
+        avatar=req.avatar,
+    )
+    if not ok:
+        raise HTTPException(status_code=409, detail="邮箱已被其他用户占用")
+    return {"status": "ok", "message": "资料已更新"}
+
+
+@router.get("/auth/sessions")
+async def list_sessions(request: Request):
+    """返回当前会话列表（基于 JWT 签发时间模拟）。"""
+    username = request.scope.get("username", "")
+    auth = request.headers.get("Authorization", "")
+    token = auth.replace("Bearer ", "")
+    try:
+        import jwt as _jwt
+        from ..config import settings as _settings
+        payload = _jwt.decode(token, _settings.jwt_secret, algorithms=["HS256"])
+        iat = payload.get("iat", 0)
+        ip = request.client.host if request.client else ""
+        import time as _time
+        return [{
+            "id": f"session_{iat}",
+            "device": "当前会话",
+            "ip": ip,
+            "created_at": _time.strftime("%Y-%m-%d %H:%M:%SZ", _time.gmtime(iat)),
+            "current": True,
+        }]
+    except Exception:
+        return []
+
+
+@router.delete("/auth/sessions")
+async def revoke_all_sessions(request: Request):
+    """全端登出：递增 token_version 使所有旧 token 失效。"""
+    username = request.scope.get("username", "")
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.token_version += 1
+    get_user_store()._save()
+    from ..utils.audit_log import audit; audit(username, "会话注销", f"用户 {username} 全端登出", request.client.host if request.client else "")
+    return {"status": "ok", "message": "所有设备已登出"}
+
+
+@router.post("/auth/totp/setup")
+async def setup_totp(request: Request):
+    """生成 TOTP 密钥和 provisioning URI（需再次验证并启用）。"""
+    username = request.scope.get("username", "")
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    import pyotp as _pyotp
+    secret = _pyotp.random_base32()
+    user.totp_secret = secret
+    get_user_store()._save()
+    uri = _pyotp.totp.TOTP(secret).provisioning_uri(name=username, issuer_name="OctoEver")
+    return {"secret": secret, "uri": uri, "qr_hint": f"otpauth://... (使用 pyotp 客户端扫描)"}
+
+
+@router.post("/auth/totp/verify")
+async def verify_totp(req: TOTPVerifyRequest, request: Request):
+    """验证 TOTP 码并启用二次验证。"""
+    username = request.scope.get("username", "")
+    user = get_user_store().get(username)
+    if not user or not user.totp_secret:
+        raise HTTPException(status_code=400, detail="请先设置 TOTP")
+    import pyotp as _pyotp
+    totp = _pyotp.TOTP(user.totp_secret)
+    if not totp.verify(req.code):
+        raise HTTPException(status_code=400, detail="验证码错误")
+    user.totp_enabled = True
+    get_user_store()._save()
+    return {"status": "ok", "message": "二次验证已启用"}
+
+
+@router.delete("/auth/totp")
+async def disable_totp(req: TOTPDisableRequest, request: Request):
+    """关闭二次验证（需验证密码 + TOTP）。"""
+    username = request.scope.get("username", "")
+    ok, user = get_user_store().authenticate(username, req.password)
+    if not ok:
+        raise HTTPException(status_code=403, detail="密码错误")
+    import pyotp as _pyotp
+    totp = _pyotp.TOTP(user.totp_secret)
+    if not totp.verify(req.code):
+        raise HTTPException(status_code=400, detail="验证码错误")
+    user.totp_enabled = False
+    user.totp_secret = ""
+    get_user_store()._save()
+    return {"status": "ok", "message": "二次验证已关闭"}
+
+
+@router.get("/auth/me")
+async def get_me(request: Request):
+    """返回当前登录用户信息（供前端初始化）。"""
+    from ..utils.permissions import get_user_info
+    return get_user_info(request)
