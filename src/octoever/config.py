@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     api_key: str = ""
     # 速率限制：每分钟每 IP 最大请求数（0=不限，默认 120）
     rate_limit_per_minute: int = 120
+    # CORS 允许来源：逗号分隔，如 "https://example.com,http://localhost:8000"。* 表示全部（仅开发）
+    cors_origins: str = "http://localhost:8000,http://localhost:5173"
     # 日志格式：text=纯文本（默认）| json=结构化 JSON
     log_format: str = "text"
 

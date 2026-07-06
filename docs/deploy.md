@@ -1,6 +1,6 @@
 # OctoEver 部署指南
 
-> 版本：v0.11.10 | 最后更新：2026-07-05
+> 版本：v0.11.12 | 最后更新：2026-07-06
 
 ## 快速启动（开发环境）
 
@@ -9,7 +9,7 @@
 
 # 2. 配置 cp .env.example .env
 
-# 编辑 .env，至少填入 LLM API Key 和数据库连接
+# 编辑 .env，至少填入 LLM API Key、数据库连接、JWT_SECRET
 
 # 3. 构建前端 (首次，可选 — 不构建也能用 CDN 模式) make frontend
 
@@ -27,8 +27,13 @@
 
 # → 业务看板: http://localhost:8000/board
 
-> **注意**：不构建前端也能启动，系统会自动使用 CDN 模式的 index.html。 推荐构建以获得更好的性能。
-> 首次启动会自动执行用户数据迁移（补齐新字段），幂等安全。
+> **注意**：不构建前端也能启动，系统会自动使用 CDN 模式的 index.html。推荐构建以获得更好的性能。首次启动会自动执行用户数据迁移（补齐新字段），幂等安全。
+
+**生成 JWT 密钥**（生产环境必做）：
+```bash
+python3 -c "import secrets; print(secrets.token_hex(32))"
+# 把输出填入 .env 的 JWT_SECRET
+```
 
 ---
 
@@ -57,17 +62,19 @@ Docker Compose 包含：
 
 | 检查项 | 说明 |
 |--------|------|
-| `.env` `JWT_SECRET` | **必须改为 32 字节以上随机字符串** |
+| `.env` `JWT_SECRET` | **必须改为 32 字节以上随机字符串**（v0.11.12+ 默认密钥拒绝启动） |
 | `.env` `OPENAI_API_KEY` | 填入 LLM API Key |
 | `.env` `DATABASE_URL` | 确认指向生产库（支持 MySQL/PG/SQLite/Oracle） |
+| `.env` `CORS_ORIGINS` | **公网部署必改**：设为 `https://你的域名`（v0.11.12+） |
+| `.env` `RATE_LIMIT_PER_MINUTE` | 建议 120-300，默认 120（v0.11.12+ 默认开启） |
 | `.env` `EMBEDDING_PROVIDER` | `local` 首次需下载模型 ~100MB，建议提前下载 |
 | `.env` `MAX_USERS_PER_TENANT` | 成员数上限，默认 50 |
-| `.env` `RATE_LIMIT_PER_MINUTE` | 建议生产环境设为 60-120 |
 | `.env` `LOG_FORMAT` | 生产建议 `json`（结构化日志） |
 | 前端构建 | 生产环境执行 `make frontend` 构建优化版 |
 | 静态资源 | 确保 `static/js/lib/echarts/` 下包含 `echarts-gl.min.js` 和 `echarts-wordcloud.min.js` |
 | 端口 | 默认 8000，可通过 `--port` 或 `.env` 中 `API_PORT` 修改 |
 | 默认账号 | `admin / admin123`，首次登录后立即修改密码 |
+| HTTPS | 建议前置 Nginx/Caddy 做 SSL 终止，JWT 不应明文传输 |
 
 ---
 
