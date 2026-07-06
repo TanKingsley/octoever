@@ -5,10 +5,13 @@ Few-shot 示例管理 —— 持久化存储问答对，支持 JSON 文件导入
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -66,21 +69,28 @@ class FewShotStore:
         self.file_path = Path(file_path)
         self._examples: dict[str, FewShotExample] = {}
         self._lock = threading.Lock()
+        logger.debug(f"📚 FewShotStore 初始化: tenant={tenant_id}, path={self.file_path}")
 
     # ---- 加载 / 保存 ----
 
     def load(self) -> list[FewShotExample]:
         """从 JSON 文件加载所有示例。"""
         if not self.file_path.exists():
+            logger.debug(f"📚 Few-shot 文件不存在，跳过加载: {self.file_path}")
             return []
         with self._lock:
-            with open(self.file_path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            self._examples = {}
-            for item in raw if isinstance(raw, list) else raw.values():
-                ex = FewShotExample.from_dict(item)
-                self._examples[ex.id] = ex
-            return list(self._examples.values())
+            try:
+                with open(self.file_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                self._examples = {}
+                for item in raw if isinstance(raw, list) else raw.values():
+                    ex = FewShotExample.from_dict(item)
+                    self._examples[ex.id] = ex
+                logger.info(f"📚 Few-shot 示例加载完成: {len(self._examples)} 条, path={self.file_path}")
+                return list(self._examples.values())
+            except Exception as e:
+                logger.error(f"❌ Few-shot 示例加载失败: {self.file_path}, error={e}")
+                raise
 
     def save(self) -> None:
         """保存到 JSON 文件。"""
@@ -88,18 +98,25 @@ class FewShotStore:
         with self._lock:
             data = [ex.to_dict() for ex in self._examples.values()]
             from ..utils.atomic_write import atomic_write_json
-            atomic_write_json(self.file_path, data)
+            try:
+                atomic_write_json(self.file_path, data)
+                logger.info(f"💾 Few-shot 示例保存成功: {len(data)} 条, path={self.file_path}")
+            except Exception as e:
+                logger.error(f"❌ Few-shot 示例保存失败: {self.file_path}, error={e}")
+                raise
 
     # ---- CRUD ----
 
     def add(self, example: FewShotExample) -> None:
         with self._lock:
             self._examples[example.id] = example
+            logger.debug(f"📚 Few-shot 添加示例: id={example.id}, question={example.question[:50]}...")
 
     def add_batch(self, examples: list[FewShotExample]) -> None:
         with self._lock:
             for ex in examples:
                 self._examples[ex.id] = ex
+            logger.info(f"📚 Few-shot 批量添加: {len(examples)} 条")
 
     def get(self, example_id: str) -> FewShotExample | None:
         with self._lock:
@@ -109,7 +126,9 @@ class FewShotStore:
         with self._lock:
             if example_id in self._examples:
                 del self._examples[example_id]
+                logger.debug(f"📚 Few-shot 删除示例: id={example_id}")
                 return True
+            logger.debug(f"📚 Few-shot 示例不存在，无法删除: id={example_id}")
             return False
 
     def list_all(self) -> list[FewShotExample]:
@@ -118,4 +137,6 @@ class FewShotStore:
 
     def search_by_tag(self, tag: str) -> list[FewShotExample]:
         with self._lock:
-            return [ex for ex in self._examples.values() if tag in ex.tags]
+            results = [ex for ex in self._examples.values() if tag in ex.tags]
+            logger.debug(f"📚 Few-shot 标签搜索: tag={tag}, 命中={len(results)}")
+            return results

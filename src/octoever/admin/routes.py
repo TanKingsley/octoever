@@ -187,7 +187,7 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
     user = _get_user_store().create(req.username.strip(), req.password, req.tenant_id, req.role)
     if req.nickname or req.email:
         _get_user_store().update_profile(user.username, nickname=req.nickname, email=req.email)
-    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"创建用户: {user.username} 角色={user.role}", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "用户管理", f"创建用户: {user.username} 角色={user.role}", request.client.host if request.client else "")
     return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
 
@@ -201,7 +201,7 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
         old_role = user.role
         user.role = req.role
         _get_user_store()._save()
-        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "role_change", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
+        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "角色变更", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
     if req.nickname is not None or req.email is not None:
         ok = _get_user_store().update_profile(username, nickname=req.nickname, email=req.email)
         if not ok and req.email:
@@ -213,7 +213,7 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
 async def delete_user(username: str, request: Request):
     _require_admin(request)
     if _get_user_store().delete(username):
-        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "user_mgmt", f"删除用户: {username}", request.client.host if request.client else "")
+        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "用户管理", f"删除用户: {username}", request.client.host if request.client else "")
         return {"status": "deleted", "username": username}
     raise HTTPException(status_code=400, detail="无法删除: 用户不存在或为最后一位管理员")
 
@@ -232,7 +232,7 @@ async def reset_user_password(username: str, req: dict, request: Request):
     user.password_hash = __import__('bcrypt').hashpw(new_pw.encode(), __import__('bcrypt').gensalt()).decode()
     user.token_version += 1  # 使该用户所有旧 token 失效
     _get_user_store()._save()
-    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "password_change", f"重置密码: {username}", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "密码修改", f"重置密码: {username}", request.client.host if request.client else "")
     return {"status": "ok", "message": f"已重置 {username} 的密码"}
 
 
@@ -267,7 +267,7 @@ async def invite_user(req: InviteRequest, request: Request):
         )
     except Exception as e:
         logger.warning(f"邀请邮件发送失败: {e}，返回链接供手动发送")
-    from ..utils.audit_log import audit; audit(admin_user, "user_invite", f"邀请: {req.email} 角色={req.role}", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(admin_user, "邀请用户", f"邀请: {req.email} 角色={req.role}", request.client.host if request.client else "")
     return {"status": "sent", "email": req.email, "invite_link": invite_link}
 
 
@@ -311,9 +311,22 @@ async def query_audit(request: Request, type: str = "", username: str = "",
     _require_admin(request)
     from ..utils.audit_log import list_audit_logs
     entries = list_audit_logs()
-    # 筛选
+    # 旧英文名 → 中文名兼容映射（反向）
+    _legacy_reverse = {
+        "login": "登录", "query": "查询", "config": "配置变更",
+        "user_mgmt": "用户管理", "role_change": "角色变更", "password_change": "密码修改",
+        "user_invite": "邀请用户", "session_revoke": "会话注销",
+        "totp_enable": "启用二次验证", "totp_disable": "关闭二次验证",
+        "email": "邮件配置", "execute": "SQL执行", "analyze": "轻量分析",
+        "semantic": "语义层配置", "board": "看板管理", "favorite": "收藏管理",
+        "share": "分享管理", "fewshot": "示例管理", "annotation": "标注管理",
+        "feedback": "洞察反馈", "report": "报告导出",
+    }
+    # 筛选：同时匹配中文名和对应旧英文名
     if type:
-        entries = [e for e in entries if e.get("action") == type]
+        legacy_keys = [k for k, v in _legacy_reverse.items() if v == type]
+        match_set = {type, *legacy_keys}
+        entries = [e for e in entries if e.get("action") in match_set]
     if username:
         entries = [e for e in entries if e.get("user") == username]
     if date_from:
@@ -526,7 +539,7 @@ async def update_config(req: dict, request: Request):
         _needs_restart.append("嵌入模型")
 
     logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
-    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "config", f"更新配置: {list(updates.keys())}", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "配置变更", f"更新配置: {list(updates.keys())}", request.client.host if request.client else "")
     return {
         "status": "ok",
         "updated": list(updates.keys()),

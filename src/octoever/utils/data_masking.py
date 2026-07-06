@@ -5,11 +5,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from pathlib import Path
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 # 预定义脱敏规则
 MASK_RULES = [
@@ -43,7 +46,10 @@ class DataMasker:
             if self._path.exists():
                 try:
                     self._config = json.loads(self._path.read_text(encoding="utf-8"))
-                except (json.JSONDecodeError, KeyError):
+                    total_rules = sum(len(rules) for rules in self._config.values())
+                    logger.debug(f"🔒 脱敏配置加载: {len(self._config)} 表, {total_rules} 规则, path={self._path}")
+                except (json.JSONDecodeError, KeyError) as e:
+                    logger.warning(f"⚠️ 脱敏配置文件解析失败: {self._path}, error={e}")
                     self._config = {}
             self._loaded = True
 
@@ -102,6 +108,11 @@ class DataMasker:
             if col_name not in manual_rules:
                 auto_rules[col_name] = rule_name
 
+        total_rules = {**auto_rules, **manual_rules}
+        if total_rules:
+            logger.info(f"🔒 脱敏规则应用: {len(total_rules)} 列, "
+                        f"手动={list(manual_rules.keys())}, 自动={list(auto_rules.keys())}")
+
         masked_rows = []
         for row in rows:
             new_row = list(row)
@@ -139,8 +150,10 @@ class DataMasker:
                 self._config[table] = {}
             if rule:
                 self._config[table][column] = rule
+                logger.info(f"🔒 脱敏规则设置: {table}.{column} -> {rule}")
             else:
                 self._config[table].pop(column, None)
+                logger.info(f"🔒 脱敏规则取消: {table}.{column}")
                 if not self._config[table]:
                     del self._config[table]
             self._save()

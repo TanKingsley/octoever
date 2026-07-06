@@ -4,9 +4,12 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 class StatsAggregator:
@@ -21,6 +24,8 @@ class StatsAggregator:
 
     def overview(self) -> dict[str, Any]:
         """总览面板核心指标（采样最近 1000 条记录计算）。"""
+        import time
+        t0 = time.perf_counter()
         history = self._history
         total = history.count()
         entries = history.list_all(limit=1000)  # 采样而非全量加载
@@ -37,7 +42,7 @@ class StatsAggregator:
         executed = sum(1 for e in entries if e.row_count > 0 or e.sql)
         total_rows = sum(e.row_count for e in entries)
 
-        return {
+        result = {
             "total_queries": total,
             "today_queries": today_count,
             "cache_hit_rate": hit_rate,
@@ -45,6 +50,8 @@ class StatsAggregator:
             "executed_queries": executed,
             "total_rows_returned": total_rows,
         }
+        logger.debug(f"📊 统计概览完成, 耗时 {time.perf_counter()-t0:.3f}s")
+        return result
 
     # ---- Daily Trend ----
 
@@ -133,7 +140,9 @@ class StatsAggregator:
 
     def dashboard(self) -> dict[str, Any]:
         """完整仪表盘数据（一次调用返回所有指标）。"""
-        return {
+        import time
+        t0 = time.perf_counter()
+        result = {
             "overview": self.overview(),
             "daily_trend": self.daily_trend(days=30),
             "top_tables": self.top_tables(limit=10),
@@ -141,3 +150,5 @@ class StatsAggregator:
             "cache": self.cache_stats(),
             "annotations": self.annotation_stats(),
         }
+        logger.info(f"📊 仪表盘数据聚合完成, 耗时 {time.perf_counter()-t0:.3f}s")
+        return result

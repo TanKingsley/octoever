@@ -158,7 +158,7 @@ async def auth_login(req: AuthLoginRequest, request: Request):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     _get_user_store().record_login(user.username)
     token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
-    from ..utils.audit_log import audit; audit(user.username, "login", f"用户 {user.username} 登录", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
     return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role, "nickname": user.nickname or user.username}
 
 
@@ -175,7 +175,7 @@ async def change_password(req: ChangePasswordRequest, request: Request):
     ok, new_token = store.change_password(username, req.old_password, req.new_password)
     if not ok:
         raise HTTPException(status_code=403, detail="旧密码错误")
-    from ..utils.audit_log import audit; audit(username, "password_change", f"用户 {username} 修改密码", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(username, "密码修改", f"用户 {username} 修改密码", request.client.host if request.client else "")
     return {"status": "ok", "message": "密码已更新，其它设备已登出", "token": new_token}
 
 
@@ -250,7 +250,7 @@ async def revoke_all_sessions(request: Request):
         raise HTTPException(status_code=404, detail="用户不存在")
     user.token_version += 1
     _get_user_store()._save()
-    from ..utils.audit_log import audit; audit(username, "session_revoke", f"用户 {username} 全端登出", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(username, "会话注销", f"用户 {username} 全端登出", request.client.host if request.client else "")
     return {"status": "ok", "message": "所有设备已登出"}
 
 
@@ -282,7 +282,6 @@ async def verify_totp(req: TOTPVerifyRequest, request: Request):
         raise HTTPException(status_code=400, detail="验证码错误")
     user.totp_enabled = True
     _get_user_store()._save()
-    from ..utils.audit_log import audit; audit(username, "totp_enable", "启用二次验证", request.client.host if request.client else "")
     return {"status": "ok", "message": "二次验证已启用"}
 
 
@@ -300,7 +299,6 @@ async def disable_totp(req: TOTPDisableRequest, request: Request):
     user.totp_enabled = False
     user.totp_secret = ""
     _get_user_store()._save()
-    from ..utils.audit_log import audit; audit(username, "totp_disable", "关闭二次验证", request.client.host if request.client else "")
     return {"status": "ok", "message": "二次验证已关闭"}
 
 # ---- 全局组件（懒加载 + 双重检查锁） ----
@@ -1090,7 +1088,7 @@ async def _run_query_pipeline(
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
     # 操作日志
-    from ..utils.audit_log import audit; audit(username or "用户", "query", f"查询: {req.question[:80]}", "")
+    from ..utils.audit_log import audit; audit(username or "用户", "查询", f"查询: {req.question[:80]}", "")
     return dict(
         question=req.question,
         sql=gen_result.sql, explanation=explanation, executed=executed,
@@ -1367,13 +1365,16 @@ async def cache_stats():
 
 
 @router.delete("/cache")
-async def clear_cache():
+async def clear_cache(request: Request):
     """清空语义缓存。"""
     cache = _get_cache()
     if cache is None:
         return {"status": "disabled", "cleared": 0}
     count = cache.clear()
     logger.info(f"语义缓存已清空，删除 {count} 条")
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "配置变更", f"清空语义缓存: {count} 条",
+          request.client.host if request.client else "")
     return {"status": "ok", "cleared": count}
 
 
@@ -1442,12 +1443,16 @@ async def clear_history():
 
 
 @router.post("/history/{entry_id}/favorite")
-async def toggle_favorite(entry_id: str):
+async def toggle_favorite(entry_id: str, request: Request):
     """切换收藏状态。"""
     store = _get_history_store()
     new_state = store.toggle_favorite(entry_id)
     if new_state is None:
         raise HTTPException(status_code=404, detail="History entry not found")
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "收藏管理",
+          f"切换收藏: entry_id={entry_id}, state={new_state}",
+          request.client.host if request.client else "")
     return {"status": "ok", "id": entry_id, "favorite": new_state}
 
 
@@ -1467,7 +1472,7 @@ async def list_prompts():
 
 
 @router.post("/prompts", response_model=PromptTemplateOut)
-async def create_prompt(req: PromptTemplateCreate):
+async def create_prompt(req: PromptTemplateCreate, request: Request):
     """创建 Prompt 模板。"""
     store = _get_prompt_store()
     tpl = store.create(
@@ -1477,6 +1482,9 @@ async def create_prompt(req: PromptTemplateCreate):
         description=req.description,
         is_default=req.is_default,
     )
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "配置变更", f"创建 Prompt 模板: {tpl.name}",
+          request.client.host if request.client else "")
     return PromptTemplateOut(**tpl.to_dict())
 
 
@@ -1491,7 +1499,7 @@ async def get_prompt(tpl_id: str):
 
 
 @router.put("/prompts/{tpl_id}", response_model=PromptTemplateOut)
-async def update_prompt(tpl_id: str, req: PromptTemplateUpdate):
+async def update_prompt(tpl_id: str, req: PromptTemplateUpdate, request: Request):
     """更新 Prompt 模板。"""
     store = _get_prompt_store()
     kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
@@ -1500,25 +1508,34 @@ async def update_prompt(tpl_id: str, req: PromptTemplateUpdate):
     tpl = store.update(tpl_id, **kwargs)
     if tpl is None:
         raise HTTPException(status_code=404, detail="Prompt template not found")
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "配置变更", f"更新 Prompt 模板: {tpl.name}",
+          request.client.host if request.client else "")
     return PromptTemplateOut(**tpl.to_dict())
 
 
 @router.delete("/prompts/{tpl_id}")
-async def delete_prompt(tpl_id: str):
+async def delete_prompt(tpl_id: str, request: Request):
     """删除 Prompt 模板（内置默认不可删除）。"""
     if tpl_id == "builtin_default":
         raise HTTPException(status_code=400, detail="Cannot delete builtin default template")
     store = _get_prompt_store()
     if store.delete(tpl_id):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "配置变更", f"删除 Prompt 模板: id={tpl_id}",
+              request.client.host if request.client else "")
         return {"status": "deleted", "id": tpl_id}
     raise HTTPException(status_code=404, detail="Prompt template not found")
 
 
 @router.post("/prompts/{tpl_id}/default")
-async def set_default_prompt(tpl_id: str):
+async def set_default_prompt(tpl_id: str, request: Request):
     """设为默认 Prompt 模板。"""
     store = _get_prompt_store()
     if store.set_default(tpl_id):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "配置变更", f"设置默认 Prompt 模板: id={tpl_id}",
+              request.client.host if request.client else "")
         return {"status": "ok", "id": tpl_id, "is_default": True}
     raise HTTPException(status_code=404, detail="Prompt template not found")
 
@@ -1533,7 +1550,7 @@ async def list_insight_templates():
     return [t.to_dict() for t in store.list_all()]
 
 @router.post("/insight-templates")
-async def create_insight_template(req: InsightTemplateCreate):
+async def create_insight_template(req: InsightTemplateCreate, request: Request):
     """创建洞察模板。"""
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store()
@@ -1544,33 +1561,45 @@ async def create_insight_template(req: InsightTemplateCreate):
         json_format=req.json_format,
         json_template=req.json_template,
     )
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "配置变更", f"创建洞察模板: {tpl.name}",
+          request.client.host if request.client else "")
     return tpl.to_dict()
 
 @router.put("/insight-templates/{tpl_id}")
-async def update_insight_template(tpl_id: str, req: InsightTemplateUpdate):
+async def update_insight_template(tpl_id: str, req: InsightTemplateUpdate, request: Request):
     """更新洞察模板。"""
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store()
     tpl = store.update(tpl_id, **req.model_dump(exclude_none=True))
     if tpl:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "配置变更", f"更新洞察模板: {tpl.name}",
+              request.client.host if request.client else "")
         return tpl.to_dict()
     raise HTTPException(status_code=404, detail="模板不存在或不可编辑")
 
 @router.delete("/insight-templates/{tpl_id}")
-async def delete_insight_template(tpl_id: str):
+async def delete_insight_template(tpl_id: str, request: Request):
     """删除洞察模板。"""
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store()
     if store.delete(tpl_id):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "配置变更", f"删除洞察模板: id={tpl_id}",
+              request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="模板不存在或不可删除")
 
 @router.post("/insight-templates/{tpl_id}/default")
-async def set_default_insight_template(tpl_id: str):
+async def set_default_insight_template(tpl_id: str, request: Request):
     """设为默认洞察模板。"""
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store()
     if store.set_default(tpl_id):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "配置变更", f"设置默认洞察模板: id={tpl_id}",
+              request.client.host if request.client else "")
         return {"status": "ok", "id": tpl_id, "is_default": True}
     raise HTTPException(status_code=404, detail="模板不存在")
 
@@ -1578,7 +1607,7 @@ async def set_default_insight_template(tpl_id: str):
 # ---- 洞察反馈 ----
 
 @router.post("/insight-feedback")
-async def submit_insight_feedback(req: dict):
+async def submit_insight_feedback(req: dict, request: Request):
     """提交洞察质量反馈（👍/👎）。"""
     from ..utils.insight_feedback import get_insight_feedback_store
     store = get_insight_feedback_store()
@@ -1589,6 +1618,10 @@ async def submit_insight_feedback(req: dict):
         rating=req.get("rating", "up"),
         comment=req.get("comment", ""),
     )
+    from ..utils.audit_log import audit
+    q_text = req.get("question", "")[:50]
+    audit(request.scope.get("username", ""), "洞察反馈", f"洞察反馈: rating={fb.rating}, question={q_text}...",
+          request.client.host if request.client else "")
     return {"status": "ok", "id": fb.id}
 
 @router.get("/insight-feedback/stats")
@@ -1609,12 +1642,16 @@ async def insight_feedback_list():
 # ---- PDF / 报告导出 ----
 
 @router.post("/export-report")
-async def export_report(req: dict):
+async def export_report(req: dict, request: Request):
     """生成 HTML 数据报告（浏览器打印为 PDF）。"""
     from datetime import datetime as _dt
     question = req.get("question", "")
     sql = req.get("sql", "")
     insight = req.get("insight", "")
+    from ..utils.audit_log import audit
+    _rows = req.get("rows", [])
+    audit(request.scope.get("username", ""), "报告导出", f"导出报告: {question or '数据报告'}, rows={len(_rows)}",
+          request.client.host if request.client else "")
     columns = req.get("columns", [])
     rows = req.get("rows", [])
     chart_img = req.get("chart_img", "")
@@ -1805,7 +1842,7 @@ async def import_semantic(file: UploadFile = File(...)):
     return {"status": "ok", "imported": imported}
 
 @router.post("/semantic/presets/{name}")
-async def import_preset(name: str):
+async def import_preset(name: str, request: Request):
     """导入行业预设包。"""
     from ..semantic.presets import INDUSTRY_PRESETS
     from ..semantic.store import get_semantic_store
@@ -1823,10 +1860,14 @@ async def import_preset(name: str):
                          default_table=m.get("default_table",""), default_filter=m.get("default_filter",""),
                          format=m.get("format",""), target=m.get("target",""), category=m.get("category",""))
         imported["metrics"] += 1
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置",
+          f"导入预设包: {name}, 术语={imported['terms']}, 指标={imported['metrics']}",
+          request.client.host if request.client else "")
     return {"status": "ok", "imported": imported, "name": name}
 
 @router.post("/semantic/folders/{ftype}")
-async def add_folder(ftype: str, req: dict):
+async def add_folder(ftype: str, req: dict, request: Request):
     """添加术语/指标分组文件夹。ftype: 'terms' | 'metrics'"""
     from ..semantic.store import get_semantic_store
     name = req.get("name", "").strip()
@@ -1834,20 +1875,26 @@ async def add_folder(ftype: str, req: dict):
         raise HTTPException(status_code=400, detail="名称不能为空")
     folder_type = 'term' if ftype == 'terms' else 'metric'
     if get_semantic_store().add_folder(folder_type, name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"添加文件夹: {ftype}/{name}",
+              request.client.host if request.client else "")
         return {"status": "ok", "name": name}
     raise HTTPException(status_code=409, detail="分组已存在")
 
 @router.delete("/semantic/folders/{ftype}/{name}")
-async def delete_folder(ftype: str, name: str):
+async def delete_folder(ftype: str, name: str, request: Request):
     """删除分组文件夹。"""
     from ..semantic.store import get_semantic_store
     folder_type = 'term' if ftype == 'terms' else 'metric'
     if get_semantic_store().delete_folder(folder_type, name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除文件夹: {ftype}/{name}",
+              request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="分组不存在")
 
 @router.post("/semantic/auto-discover")
-async def auto_discover_relations():
+async def auto_discover_relations(request: Request):
     """从数据库自动发现外键关联。"""
     from ..semantic.store import get_semantic_store
     from ..db.connector import DatabaseConnector
@@ -1870,67 +1917,109 @@ async def auto_discover_relations():
                     discovered += 1
         except Exception as e:
             logger.warning(f"FK 自动发现失败 (table={table_name}): {e}")
+    if discovered > 0:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置",
+              f"自动发现关联: {discovered} 条, 共扫描 {len(tables)} 张表",
+              request.client.host if request.client else "")
     return {"status": "ok", "discovered": discovered, "note": f"已从 {len(tables)} 张表中发现 {discovered} 条新关联"}
 
 @router.post("/semantic/terms")
-async def create_term(req: SemanticTermCreate):
+async def create_term(req: SemanticTermCreate, request: Request):
     from ..semantic.store import get_semantic_store
-    return get_semantic_store().add_term(req.name, **req.model_dump(exclude={"name"})).to_dict()
+    t = get_semantic_store().add_term(req.name, **req.model_dump(exclude={"name"}))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置", f"创建术语: {req.name}",
+          request.client.host if request.client else "")
+    return t.to_dict()
 
 @router.put("/semantic/terms/{tid}")
-async def update_term(tid: str, req: SemanticTermUpdate):
+async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
     from ..semantic.store import get_semantic_store
     t = get_semantic_store().update_term(tid, **req.model_dump(exclude_none=True))
-    if t: return t.to_dict()
+    if t:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"更新术语: {t.name} (id={tid})",
+              request.client.host if request.client else "")
+        return t.to_dict()
     raise HTTPException(status_code=404, detail="术语不存在")
 
 @router.delete("/semantic/terms/{tid}")
-async def delete_term(tid: str):
+async def delete_term(tid: str, request: Request):
     from ..semantic.store import get_semantic_store
-    if get_semantic_store().delete_term(tid): return {"status": "ok"}
+    if get_semantic_store().delete_term(tid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除术语: id={tid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="术语不存在")
 
 @router.post("/semantic/metrics")
-async def create_metric(req: SemanticMetricCreate):
+async def create_metric(req: SemanticMetricCreate, request: Request):
     from ..semantic.store import get_semantic_store
-    return get_semantic_store().add_metric(req.name, **req.model_dump(exclude={"name"})).to_dict()
+    m = get_semantic_store().add_metric(req.name, **req.model_dump(exclude={"name"}))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置", f"创建指标: {req.name}",
+          request.client.host if request.client else "")
+    return m.to_dict()
 
 @router.put("/semantic/metrics/{mid}")
-async def update_metric(mid: str, req: SemanticMetricUpdate):
+async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
     from ..semantic.store import get_semantic_store
     m = get_semantic_store().update_metric(mid, **req.model_dump(exclude_none=True))
-    if m: return m.to_dict()
+    if m:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"更新指标: {m.name} (id={mid})",
+              request.client.host if request.client else "")
+        return m.to_dict()
     raise HTTPException(status_code=404, detail="指标不存在")
 
 @router.delete("/semantic/metrics/{mid}")
-async def delete_metric(mid: str):
+async def delete_metric(mid: str, request: Request):
     from ..semantic.store import get_semantic_store
-    if get_semantic_store().delete_metric(mid): return {"status": "ok"}
+    if get_semantic_store().delete_metric(mid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除指标: id={mid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="指标不存在")
 
 @router.post("/semantic/relations")
-async def create_relation(req: SemanticRelationCreate):
+async def create_relation(req: SemanticRelationCreate, request: Request):
     from ..semantic.store import get_semantic_store
-    return get_semantic_store().add_relation(**req.model_dump()).to_dict()
+    r = get_semantic_store().add_relation(**req.model_dump())
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "语义层配置",
+          f"创建关联: {r.from_col} \u2192 {r.to_col}",
+          request.client.host if request.client else "")
+    return r.to_dict()
 
 @router.put("/semantic/relations/{rid}")
-async def update_relation(rid: str, req: SemanticRelationUpdate):
+async def update_relation(rid: str, req: SemanticRelationUpdate, request: Request):
     from ..semantic.store import get_semantic_store
     r = get_semantic_store().update_relation(rid, **req.model_dump(exclude_none=True))
-    if r: return r.to_dict()
+    if r:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"更新关联: id={rid}",
+              request.client.host if request.client else "")
+        return r.to_dict()
     raise HTTPException(status_code=404, detail="关联不存在")
 
 @router.delete("/semantic/relations/{rid}")
-async def delete_relation(rid: str):
+async def delete_relation(rid: str, request: Request):
     from ..semantic.store import get_semantic_store
-    if get_semantic_store().delete_relation(rid): return {"status": "ok"}
+    if get_semantic_store().delete_relation(rid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "语义层配置", f"删除关联: id={rid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="关联不存在")
 
 
 # ---- 收藏夹 ----
 
 @router.post("/favorites/groups")
-async def create_favorite_group(req: dict):
+async def create_favorite_group(req: dict, request: Request):
     """创建分组（持久化）。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
@@ -1938,11 +2027,14 @@ async def create_favorite_group(req: dict):
     if not name:
         raise HTTPException(status_code=400, detail="分组名不能为空")
     if store.add_group(name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"创建收藏分组: {name}",
+              request.client.host if request.client else "")
         return {"status": "ok", "name": name}
     raise HTTPException(status_code=409, detail="分组已存在")
 
 @router.put("/favorites/groups/{name}")
-async def rename_favorite_group(name: str, req: dict):
+async def rename_favorite_group(name: str, req: dict, request: Request):
     """重命名分组。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
@@ -1950,15 +2042,21 @@ async def rename_favorite_group(name: str, req: dict):
     if not new_name:
         raise HTTPException(status_code=400, detail="新名称不能为空")
     if store.rename_group(name, new_name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"重命名收藏分组: {name} \u2192 {new_name}",
+              request.client.host if request.client else "")
         return {"status": "ok", "name": new_name}
     raise HTTPException(status_code=404, detail="分组不存在或不可重命名")
 
 @router.delete("/favorites/groups/{name}")
-async def delete_favorite_group(name: str):
+async def delete_favorite_group(name: str, request: Request):
     """删除分组（收藏移回默认）。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
     if store.delete_group(name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"删除收藏分组: {name}",
+              request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="分组不存在或不可删除")
 
@@ -1972,7 +2070,7 @@ async def list_favorites(group: str = "", limit: int = 100, offset: int = 0):
             "groups": store.list_groups()}
 
 @router.post("/favorites")
-async def create_favorite(req: dict):
+async def create_favorite(req: dict, request: Request):
     """添加收藏。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
@@ -1985,34 +2083,47 @@ async def create_favorite(req: dict):
         followup_questions=req.get("followup_questions", []),
         analysis_type=req.get("analysis_type", ""),
     )
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "收藏管理", f"添加收藏: {fav.name}",
+          request.client.host if request.client else "")
     return fav.to_dict()
 
 @router.put("/favorites/{fav_id}")
-async def update_favorite(fav_id: str, req: dict):
+async def update_favorite(fav_id: str, req: dict, request: Request):
     """更新收藏（名称/分组）。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
     fav = store.update(fav_id, **req)
     if fav:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"更新收藏: {fav.name}",
+              request.client.host if request.client else "")
         return fav.to_dict()
     raise HTTPException(status_code=404, detail="收藏不存在")
 
 @router.delete("/favorites/{fav_id}")
-async def delete_favorite(fav_id: str):
+async def delete_favorite(fav_id: str, request: Request):
     """删除收藏。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
     if store.delete(fav_id):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"删除收藏: id={fav_id}",
+              request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="收藏不存在")
 
 @router.delete("/favorites/by-question")
-async def delete_favorite_by_question(req: dict):
+async def delete_favorite_by_question(req: dict, request: Request):
     """按问题文本删除收藏（取消收藏用）。"""
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store()
     question = req.get("question", "")
     if store.delete_by_question(question):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理",
+              f"取消收藏: {question[:50]}...",
+              request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="收藏不存在")
 
@@ -2020,13 +2131,16 @@ async def delete_favorite_by_question(req: dict):
 # ---- 分享 ----
 
 @router.post("/shares")
-async def create_share(req: dict):
+async def create_share(req: dict, request: Request):
     from ..utils.share_store import get_share_store
     s = get_share_store().create(
         question=req.get("question", ""), sql=req.get("sql", ""),
         insight=req.get("insight", ""), columns=req.get("columns", []),
         rows=req.get("rows", []), chart_img=req.get("chart_img", ""),
         expire_days=req.get("expire_days", 7))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "分享管理", f"创建分享: id={s.id}, expire={req.get('expire_days', 7)}天",
+          request.client.host if request.client else "")
     return {"id": s.id, "url": f"/share/{s.id}"}
 
 @router.get("/shares/list")
@@ -2044,9 +2158,13 @@ async def get_share(sid: str):
     raise HTTPException(status_code=404, detail="分享不存在或已过期")
 
 @router.delete("/shares/{sid}")
-async def delete_share_admin(sid: str):
+async def delete_share_admin(sid: str, request: Request):
     from ..utils.share_store import get_share_store
-    if get_share_store().delete(sid): return {"status": "ok"}
+    if get_share_store().delete(sid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "分享管理", f"删除分享: id={sid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="分享不存在")
 
 
@@ -2062,7 +2180,7 @@ async def set_email_schedule(req: dict, request: Request):
     from ..utils.email_scheduler import get_email_scheduler
     from ..utils.audit_log import audit
     u = request.scope.get("username", "") if request else ""
-    audit(u or "匿名", "email", "更新邮件推送配置", request.client.host if request.client else "")
+    audit(u or "匿名", "邮件配置", "更新邮件推送配置", request.client.host if request.client else "")
     return get_email_scheduler().set_config(**req)
 
 @router.post("/email-schedule/test")
@@ -2079,7 +2197,7 @@ async def get_masking_config():
     return get_masker().get_config()
 
 @router.post("/masking/config")
-async def set_masking_config(req: dict):
+async def set_masking_config(req: dict, request: Request):
     from ..utils.data_masking import get_masker
     masker = get_masker()
     table = req.get("table", "")
@@ -2088,6 +2206,10 @@ async def set_masking_config(req: dict):
     if not table or not column:
         raise HTTPException(status_code=400, detail="table and column required")
     masker.set_config(table, column, rule)
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "配置变更",
+          f"脱敏规则: {table}.{column} \u2192 {rule if rule else '取消'}",
+          request.client.host if request.client else "")
     return {"status": "ok"}
 
 @router.post("/masking/detect")
@@ -2101,7 +2223,7 @@ async def detect_masking(req: dict):
 # ---- 自然语言报告 ----
 
 @router.post("/generate-report")
-async def generate_report(req: dict):
+async def generate_report(req: dict, request: Request):
     """基于看板数据生成自然语言周报/月报。"""
     cards = req.get("cards", [])
     title = req.get("title", "数据报告")
@@ -2131,13 +2253,17 @@ async def generate_report(req: dict):
         HumanMessage(content=data_text + "\n\n请生成数据报告摘要："),
     ]
     response = await llm.ainvoke(messages)
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "报告导出",
+          f"生成看板报告: {title}, cards={len(cards)}",
+          request.client.host if request.client else "")
     return {"report": (response.content or "").strip()}
 
 
 # ---- 轻量分析（直接调 LLM，不走 SQL 管线） ----
 
 @router.post("/analyze")
-async def analyze_data(req: dict):
+async def analyze_data(req: dict, request: Request):
     """直接调 LLM 分析数据，不触发 SQL 管线。"""
     from ..llm.langchain_agent import _build_llm
     from langchain_core.messages import HumanMessage
@@ -2151,6 +2277,10 @@ async def analyze_data(req: dict):
         response = await llm.ainvoke([HumanMessage(content=prompt)])
         text = response.content if hasattr(response, "content") else str(response)
         logger.info(f"[analyze] 分析完成，结果长度={len(text)}")
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "轻量分析",
+              f"轻量分析: prompt={prompt[:80]}...",
+              request.client.host if request.client else "")
         return {"analysis": text}
     except Exception as e:
         logger.error(f"[analyze] 分析失败: {e}")
@@ -2165,6 +2295,13 @@ async def get_audit_log(action: str = "", limit: int = 100, offset: int = 0):
     return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)[offset:offset + limit]]
 
 
+@router.get("/audit-log/actions")
+async def get_audit_actions():
+    """返回已有的操作类型列表（含颜色和计数），供前端筛选按钮使用。"""
+    from ..utils.audit_log import get_action_types
+    return get_action_types()
+
+
 # ---- 业务看板 ----
 
 @router.get("/boards")
@@ -2174,48 +2311,78 @@ async def list_boards(limit: int = 50, offset: int = 0):
     return [b.to_dict() for b in boards[offset:offset + limit]]
 
 @router.post("/boards")
-async def create_board(req: dict):
+async def create_board(req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    return get_board_store().create_board(req.get("name", "新看板")).to_dict()
+    b = get_board_store().create_board(req.get("name", "新看板"))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "看板管理", f"创建看板: {b.name} (id={b.id})",
+          request.client.host if request.client else "")
+    return b.to_dict()
 
 @router.delete("/boards/{bid}")
-async def delete_board(bid: str):
+async def delete_board(bid: str, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().delete_board(bid): return {"status": "ok"}
+    if get_board_store().delete_board(bid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"删除看板: id={bid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="看板不存在")
 
 @router.post("/boards/{bid}/cards")
-async def add_board_card(bid: str, req: dict):
+async def add_board_card(bid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
     card = get_board_store().add_card(bid,
         question=req.get("question", ""), sql=req.get("sql", ""),
         chart_type=req.get("chart_type", "bar"),
         x_col=req.get("x_col", 0), y_col=req.get("y_col", 1))
-    if card: return card.to_dict()
+    if card:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理",
+              f"添加卡片: bid={bid}, cid={card.id}, question={req.get('question', '')[:50]}",
+              request.client.host if request.client else "")
+        return card.to_dict()
     raise HTTPException(status_code=404, detail="看板不存在")
 
 @router.put("/boards/{bid}")
-async def update_board(bid: str, req: dict):
+async def update_board(bid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().update_board(bid, **req): return {"status": "ok"}
+    if get_board_store().update_board(bid, **req):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"更新看板: id={bid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="看板不存在")
 
 @router.put("/boards/{bid}/cards/{cid}")
-async def update_board_card(bid: str, cid: str, req: dict):
+async def update_board_card(bid: str, cid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().update_card(bid, cid, **req): return {"status": "ok"}
+    if get_board_store().update_card(bid, cid, **req):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"更新卡片: bid={bid}, cid={cid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="卡片不存在")
 
 @router.delete("/boards/{bid}/cards/{cid}")
-async def delete_board_card(bid: str, cid: str):
+async def delete_board_card(bid: str, cid: str, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().delete_card(bid, cid): return {"status": "ok"}
+    if get_board_store().delete_card(bid, cid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"删除卡片: bid={bid}, cid={cid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="卡片不存在")
 
 @router.put("/boards/{bid}/reorder")
-async def reorder_cards(bid: str, req: dict):
+async def reorder_cards(bid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().reorder_cards(bid, req.get("card_ids", [])): return {"status": "ok"}
+    if get_board_store().reorder_cards(bid, req.get("card_ids", [])):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理",
+              f"卡片排序: bid={bid}, count={len(req.get('card_ids', []))}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
     raise HTTPException(status_code=404, detail="看板不存在")
 
 
@@ -2315,15 +2482,19 @@ async def list_annotations(
 
 
 @router.post("/annotations", response_model=AnnotationOut)
-async def create_annotation(req: AnnotationCreate):
+async def create_annotation(req: AnnotationCreate, request: Request):
     """创建标注记录（从查询结果提交待审核）。"""
     store = _get_annotation_store()
     entry = store.add(question=req.question, original_sql=req.original_sql, tags=req.tags)
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "标注管理",
+          f"创建标注: {entry.id}, question={req.question[:50]}...",
+          request.client.host if request.client else "")
     return AnnotationOut(**entry.to_dict())
 
 
 @router.put("/annotations/{entry_id}", response_model=AnnotationOut)
-async def update_annotation(entry_id: str, req: AnnotationUpdate):
+async def update_annotation(entry_id: str, req: AnnotationUpdate, request: Request):
     """更新标注（修正 SQL、评分、审核状态）。"""
     store = _get_annotation_store()
     kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
@@ -2332,14 +2503,21 @@ async def update_annotation(entry_id: str, req: AnnotationUpdate):
     entry = store.update(entry_id, **kwargs)
     if entry is None:
         raise HTTPException(status_code=404, detail="Annotation not found")
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "标注管理",
+          f"更新标注: {entry_id}, status={entry.status}",
+          request.client.host if request.client else "")
     return AnnotationOut(**entry.to_dict())
 
 
 @router.delete("/annotations/{entry_id}")
-async def delete_annotation(entry_id: str):
+async def delete_annotation(entry_id: str, request: Request):
     """删除标注记录。"""
     store = _get_annotation_store()
     if store.delete(entry_id):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "标注管理", f"删除标注: id={entry_id}",
+              request.client.host if request.client else "")
         return {"status": "deleted", "id": entry_id}
     raise HTTPException(status_code=404, detail="Annotation not found")
 
@@ -2398,7 +2576,7 @@ async def list_examples(tag: str | None = None):
 
 
 @router.post("/examples")
-async def add_example(req: TrainExampleRequest):
+async def add_example(req: TrainExampleRequest, request: Request):
     """添加单条 few-shot 示例。"""
     store = _get_fewshot_store()
     retriever = _get_fewshot_retriever()
@@ -2411,11 +2589,14 @@ async def add_example(req: TrainExampleRequest):
     store.add(example)
     store.save()
     await retriever.add_example(example)
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "示例管理", f"添加示例: {example.id}, question={req.question[:50]}...",
+          request.client.host if request.client else "")
     return {"status": "ok", "id": example.id}
 
 
 @router.post("/examples/batch")
-async def add_examples_batch(req: TrainBatchRequest):
+async def add_examples_batch(req: TrainBatchRequest, request: Request):
     """批量添加 few-shot 示例。"""
     store = _get_fewshot_store()
     retriever = _get_fewshot_retriever()
@@ -2430,14 +2611,20 @@ async def add_examples_batch(req: TrainBatchRequest):
     store.add_batch(examples)
     store.save()
     await retriever.build_index(examples)
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "示例管理", f"批量添加示例: {len(examples)} 条",
+          request.client.host if request.client else "")
     return {"status": "ok", "count": len(examples)}
 
 
 @router.delete("/examples/{example_id}")
-async def delete_example(example_id: str):
+async def delete_example(example_id: str, request: Request):
     """删除一条 few-shot 示例。"""
     store = _get_fewshot_store()
     if store.remove(example_id):
         store.save()
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "示例管理", f"删除示例: id={example_id}",
+              request.client.host if request.client else "")
         return {"status": "deleted", "id": example_id}
     raise HTTPException(status_code=404, detail="Example not found")

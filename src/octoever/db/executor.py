@@ -13,6 +13,9 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
 from ..config import settings
+import logging
+
+logger = logging.getLogger(__name__)
 
 # sqlglot AST 节点类型：只允许只读语句
 _ALLOWED_STATEMENT_TYPES = {
@@ -74,9 +77,14 @@ class SQLExecutor:
         self.allow_execution = allow_execution if allow_execution is not None else settings.allow_execution
         self._dialect = _detect_dialect(engine)
 
+        logger.info(f"🔧 SQL 执行器初始化: dialect={self._dialect}, "
+                     f"allow_execution={self.allow_execution}, "
+                     f"timeout={settings.sql_timeout}s, max_rows={settings.max_result_rows}")
+
         # Oracle: 注册事件在每次连接时设置 call_timeout（毫秒）
         if self._dialect == "oracle":
             timeout_ms = settings.sql_timeout * 1000
+            logger.info(f"🔧 Oracle call_timeout 已设置: {timeout_ms}ms")
 
             @event.listens_for(engine, "connect")
             def _set_oracle_timeout(dbapi_connection, _connection_record):
@@ -140,16 +148,22 @@ class SQLExecutor:
 
     def execute(self, sql: str) -> ExecuteResult:
         """安全执行 SQL，返回结构化结果（方言级超时 + 只读控制）。"""
+        import time as _time
         # 1. 安全校验（始终执行，不受 allow_execution 影响）
+        t_val = _time.perf_counter()
         valid, err = self.validate(sql)
+        val_elapsed = _time.perf_counter() - t_val
         if not valid:
+            logger.warning(f"❌ SQL 校验失败: {err[:100]}, 耗时 {val_elapsed:.3f}s")
             return ExecuteResult(success=False, sql=sql, error=err)
+        logger.debug(f"✅ SQL AST 校验通过, 耗时 {val_elapsed:.3f}s")
 
         # 2. 执行权限检查
         if not self.allow_execution:
             return ExecuteResult(success=False, sql=sql, error="SQL 执行已被禁用 (allow_execution=false)")
 
         # 3. 执行
+        t0 = _time.perf_counter()
         try:
             with self.engine.connect() as conn:
                 conn = self._configure_connection(conn)
@@ -161,6 +175,8 @@ class SQLExecutor:
                 if truncated:
                     rows = rows[: settings.max_result_rows]
 
+                elapsed = _time.perf_counter() - t0
+                logger.info(f"✅ SQL 执行成功: {len(rows)} 行, 截断={truncated}, 耗时 {elapsed:.3f}s")
                 return ExecuteResult(
                     success=True,
                     sql=sql,
@@ -170,6 +186,7 @@ class SQLExecutor:
                     truncated=truncated,
                 )
         except Exception as e:
+            logger.warning(f"⚠️ SQL 执行失败: {str(e)[:200]}, 耗时 {_time.perf_counter()-t0:.3f}s")
             return ExecuteResult(success=False, sql=sql, error=str(e))
 
     async def execute_async(self, sql: str) -> ExecuteResult:

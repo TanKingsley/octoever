@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -12,6 +13,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -103,8 +106,10 @@ class SemanticStore:
                     self.relations = [Relation.from_dict(r) for r in raw.get("relations", [])]
                     self.term_folders = raw.get("term_folders", [])
                     self.metric_folders = raw.get("metric_folders", [])
-                except (json.JSONDecodeError, KeyError):
-                    pass
+                    logger.debug(f"📖 语义层配置加载: {len(self.terms)} 术语, {len(self.metrics)} 指标, "
+                                 f"{len(self.relations)} 关联, path={self._path}")
+                except (json.JSONDecodeError, KeyError) as e:
+                    logger.warning(f"⚠️ 语义层配置文件解析失败: {self._path}, error={e}")
             self._loaded = True
 
     def _save(self) -> None:
@@ -116,7 +121,13 @@ class SemanticStore:
             "metric_folders": self.metric_folders,
         }
         from ..utils.atomic_write import atomic_write_json
-        atomic_write_json(self._path, data)
+        try:
+            atomic_write_json(self._path, data)
+            logger.debug(f"💾 语义层配置保存: {len(self.terms)} 术语, {len(self.metrics)} 指标, "
+                         f"{len(self.relations)} 关联")
+        except Exception as e:
+            logger.error(f"❌ 语义层配置保存失败: {self._path}, error={e}")
+            raise
 
     def add_folder(self, folder_type: str, name: str) -> bool:
         """添加分组文件夹（追加到末尾，保持顺序）。"""
@@ -129,6 +140,7 @@ class SemanticStore:
             if name not in target:
                 target.append(name)  # 追加到末尾
                 self._save()
+                logger.info(f"📁 语义层文件夹添加: type={folder_type}, name={name}")
             return True
 
     def delete_folder(self, folder_type: str, name: str) -> bool:
@@ -140,11 +152,15 @@ class SemanticStore:
                 target.remove(name)
                 # 该分组下的条目移到空分组
                 items = self.terms if folder_type == 'term' else self.metrics
+                moved = 0
                 for item in items:
                     if item.category == name:
                         item.category = ''
+                        moved += 1
                 self._save()
+                logger.info(f"📁 语义层文件夹删除: type={folder_type}, name={name}, 移动 {moved} 条目")
                 return True
+            logger.debug(f"📁 语义层文件夹不存在，无法删除: type={folder_type}, name={name}")
             return False
 
     # ---- Terms ----
@@ -155,10 +171,12 @@ class SemanticStore:
             # 去重：同名已存在则跳过
             for existing in self.terms:
                 if existing.name == name:
+                    logger.debug(f"📖 术语已存在，跳过: name={name}")
                     return existing
             t = Term(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
             self.terms.append(t)
             self._save()
+            logger.info(f"📖 术语添加: name={name}, id={t.id}")
             return t
 
     def update_term(self, tid: str, **kwargs) -> Term | None:
@@ -170,7 +188,9 @@ class SemanticStore:
                         if hasattr(t, k) and v is not None:
                             setattr(t, k, v)
                     self._save()
+                    logger.info(f"📖 术语更新: id={tid}, fields={list(kwargs.keys())}")
                     return t
+            logger.debug(f"📖 术语不存在，无法更新: id={tid}")
             return None
 
     def delete_term(self, tid: str) -> bool:
@@ -180,7 +200,9 @@ class SemanticStore:
             self.terms = [t for t in self.terms if t.id != tid]
             if len(self.terms) < before:
                 self._save()
+                logger.info(f"📖 术语删除: id={tid}")
                 return True
+            logger.debug(f"📖 术语不存在，无法删除: id={tid}")
             return False
 
     # ---- Metrics ----
@@ -190,10 +212,12 @@ class SemanticStore:
         with self._lock:
             for existing in self.metrics:
                 if existing.name == name:
+                    logger.debug(f"📏 指标已存在，跳过: name={name}")
                     return existing
             m = Metric(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
             self.metrics.append(m)
             self._save()
+            logger.info(f"📏 指标添加: name={name}, id={m.id}")
             return m
 
     def update_metric(self, mid: str, **kwargs) -> Metric | None:
@@ -205,7 +229,9 @@ class SemanticStore:
                         if hasattr(m, k) and v is not None:
                             setattr(m, k, v)
                     self._save()
+                    logger.info(f"📏 指标更新: id={mid}, fields={list(kwargs.keys())}")
                     return m
+            logger.debug(f"📏 指标不存在，无法更新: id={mid}")
             return None
 
     def delete_metric(self, mid: str) -> bool:
@@ -215,7 +241,9 @@ class SemanticStore:
             self.metrics = [m for m in self.metrics if m.id != mid]
             if len(self.metrics) < before:
                 self._save()
+                logger.info(f"📏 指标删除: id={mid}")
                 return True
+            logger.debug(f"📏 指标不存在，无法删除: id={mid}")
             return False
 
     # ---- Relations ----
@@ -227,6 +255,7 @@ class SemanticStore:
                          created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
             self.relations.append(r)
             self._save()
+            logger.info(f"🔗 关联添加: {from_col} -> {to_col}, id={r.id}")
             return r
 
     def update_relation(self, rid: str, **kwargs) -> Relation | None:
@@ -238,7 +267,9 @@ class SemanticStore:
                         if hasattr(r, k) and v is not None:
                             setattr(r, k, v)
                     self._save()
+                    logger.info(f"🔗 关联更新: id={rid}, fields={list(kwargs.keys())}")
                     return r
+            logger.debug(f"🔗 关联不存在，无法更新: id={rid}")
             return None
 
     def delete_relation(self, rid: str) -> bool:
@@ -248,7 +279,9 @@ class SemanticStore:
             self.relations = [r for r in self.relations if r.id != rid]
             if len(self.relations) < before:
                 self._save()
+                logger.info(f"🔗 关联删除: id={rid}")
                 return True
+            logger.debug(f"🔗 关联不存在，无法删除: id={rid}")
             return False
 
 
