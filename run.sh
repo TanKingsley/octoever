@@ -26,7 +26,7 @@ elif [ "$1" = "install" ]; then
 else
     echo ""
     echo "  ╔══════════════════════════════════════════╗"
-    echo "  ║       🐙  OctoEver  v0.14.0                ║"
+    echo "  ║       🐙  OctoEver  v0.11.11               ║"
     echo "  ║                                        ║"
     echo "  ║  工作台:    http://localhost:8000        ║"
     echo "  ║  API 文档:  http://localhost:8000/docs   ║"
