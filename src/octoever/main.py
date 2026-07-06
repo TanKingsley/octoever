@@ -149,7 +149,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="NL2SQL",
     description="Natural Language to SQL — 自然语言查询数据库",
-    version="0.11.11",
+    version="0.11.12",
     lifespan=lifespan,
 )
 

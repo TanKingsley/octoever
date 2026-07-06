@@ -12,4 +12,4 @@ NL2SQL —— 自然语言到 SQL 查询系统。
     print(result.sql)
 """
 
-__version__ = "0.11.11"
+__version__ = "0.11.12"
