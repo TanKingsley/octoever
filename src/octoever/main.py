@@ -175,13 +175,20 @@ if settings.rate_limit_per_minute > 0:
 else:
     logger.info("   Rate:   未启用（设置 rate_limit_per_minute 以启用）")
 
-# CORS（允许前端跨域访问）
-# 注意：allow_credentials=True 与 allow_origins=["*"] 互斥（浏览器规范），
-# 不设 credentials 以兼容所有来源。如需携带 cookie，请指定具体 origins。
+# CORS（前端跨域访问控制）
+# 开发/内网部署：CORS_ORIGINS=*  生产环境：CORS_ORIGINS=https://你的域名
+_cors_origins = settings.cors_origins.strip()
+if _cors_origins == "*" or not _cors_origins:
+    _cors_list = ["*"]
+    _cors_creds = False
+else:
+    _cors_list = [o.strip() for o in _cors_origins.split(",") if o.strip()]
+    _cors_creds = True
+logger.info(f"   CORS:   {_cors_origins}")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
+    allow_origins=_cors_list,
+    allow_credentials=_cors_creds,
     allow_methods=["*"],
     allow_headers=["*"],
 )
