@@ -76,19 +76,19 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .sb-tip::before { content:''; position:absolute; bottom:100%; left:50%; transform:translateX(-50%); border:5px solid transparent; border-bottom-color:var(--text); }
 
 /* Status Bar — links */
-.sb-link { font-size:11px; color:var(--text-muted); text-decoration:none; transition:color var(--transition); }
-.sb-link:hover { color:var(--primary); }
+.sb-link { font-size:11px; color:var(--primary); text-decoration:none; transition:opacity var(--transition); }
+.sb-link:hover { opacity:0.8; }
 
 /* Status Bar — buttons */
-.sb-btn { background:none; border:none; cursor:pointer; font-size:14px; padding:2px 6px; border-radius:var(--r-sm); transition:background var(--transition); color:var(--text); }
-.sb-btn:hover { background:var(--primary-light); }
+.sb-btn { background:none; border:none; cursor:pointer; font-size:14px; padding:2px 6px; border-radius:var(--r-sm); transition:all var(--transition); color:var(--primary); }
+.sb-btn:hover { background:var(--primary-light); opacity:0.8; }
 .sb-btn-logout { font-size:11px; color:var(--text-muted); }
-.sb-btn-semantic { font-size:13px; color:var(--text-muted); }
+.sb-btn-semantic { font-size:13px; color:var(--primary); }
 
 /* ===== Left Nav ===== */
 #leftnav { width:var(--leftnav-w); background:var(--surface); border-right:1px solid var(--border); display:flex; flex-direction:column; align-items:center; gap:2px; padding:var(--sp-sm) 0; flex-shrink:0; }
-#leftnav button { background:none; border:none; cursor:pointer; font-size:16px; color:var(--text-secondary); width:30px; height:30px; border-radius:var(--r-sm); display:flex; align-items:center; justify-content:center; transition:all var(--transition); }
-#leftnav button:hover { background:var(--primary-light); color:var(--primary); }
+#leftnav button { background:none; border:none; cursor:pointer; font-size:16px; color:var(--primary); width:30px; height:30px; border-radius:var(--r-sm); display:flex; align-items:center; justify-content:center; transition:all var(--transition); }
+#leftnav button:hover { background:var(--primary-light); opacity:0.8; }
 #leftnav button.active { background:var(--primary); color:#fff; }
 .nav-divider { width:22px; height:1px; background:var(--border); flex-shrink:0; margin:2px 0; }
 .nav-spacer { flex:1; }

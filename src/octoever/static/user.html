@@ -118,8 +118,6 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 /* Audit badges */
 .audit-badge { display:inline-block;padding:1px 7px;border-radius:8px;font-size:10px;font-weight:500;white-space:nowrap }
 .audit-login,.audit-query { background:#dbeafe;color:#1e40af }
-.audit-config,.audit-user_mgmt,.audit-role_change,.audit-password_change,.audit-user_invite { background:#fef3c7;color:#92400e }
-.audit-session_revoke,.audit-totp_enable,.audit-totp_disable { background:#f3e8ff;color:#6b21a8 }
 /* Filterable table headers */
 .th-filter { cursor:pointer;user-select:none;transition:color 0.15s }
 .th-filter:hover { color:var(--primary) }
@@ -427,7 +425,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
                 类型
                 <select class="th-select" v-model="auditFilter.type" @change="loadAudit()">
                   <option value="">全部</option>
-                  <option v-for="t in actionTypes" :key="t.key" :value="t.key">{{ t.label }}</option>
+                  <option v-for="t in actionTypes" :key="t.action" :value="t.action">{{ t.action }}</option>
                 </select>
               </th>
               <th>详情</th>
@@ -439,7 +437,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
               <tr v-for="a in auditLogs" :key="a.id">
                 <td style="font-size:10px;white-space:nowrap;color:var(--text-dim)">{{ fmtTime(a.timestamp) }}</td>
                 <td style="text-align:center"><span style="font-weight:500">{{ a.user }}</span></td>
-                <td style="text-align:center"><span class="audit-badge" :class="'audit-'+a.action">{{ actionLabel(a.action) }}</span></td>
+                <td style="text-align:center"><span class="audit-badge" :style="auditBadgeStyle(a.action)">{{ a.action }}</span></td>
                 <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="a.detail">{{ a.detail }}</td>
                 <td style="font-size:10px;color:var(--text-dim);font-family:var(--mono)">{{ a.ip || '-' }}</td>
               </tr>
@@ -500,12 +498,7 @@ const app = Vue.createApp({
         {key:'today',label:'今日'},{key:'yesterday',label:'昨日'},
         {key:'7d',label:'近7天'},{key:'30d',label:'近30天'},
       ],
-      actionTypes: [
-        {key:'login',label:'登录'},{key:'query',label:'查询'},{key:'config',label:'配置'},
-        {key:'user_mgmt',label:'用户管理'},{key:'role_change',label:'角色变更'},
-        {key:'password_change',label:'密码变更'},{key:'session_revoke',label:'会话撤销'},
-        {key:'user_invite',label:'邀请'},{key:'totp_enable',label:'2FA开启'},{key:'totp_disable',label:'2FA关闭'},
-      ],
+      actionTypes: [],
       // 角色变更确认
       roleChanging: {},
       // 移除确认（内联）
@@ -750,9 +743,14 @@ const app = Vue.createApp({
     },
 
     // Audit
-    actionLabel(a) {
-      const t = this.actionTypes.find(x => x.key === a)
-      return t ? t.label : a
+    auditBadgeStyle(action) {
+      const t = this.actionTypes.find(x => x.action === action)
+      return t ? {background:t.bg, color:t.fg} : {background:'#f5f5f4', color:'#78716c'}
+    },
+    async loadActionTypes() {
+      try {
+        this.actionTypes = await fetch('/api/v1/audit-log/actions').then(r => r.json())
+      } catch(e) { this.actionTypes = [] }
     },
     toggleFilter(which) {
       this.filterOpen = this.filterOpen === which ? null : which
@@ -799,7 +797,7 @@ const app = Vue.createApp({
   watch: {
     tab(v) {
       if (v==='members') this.loadUsers()
-      if (v==='audit') this.loadAudit()
+      if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
     }
   }
 })

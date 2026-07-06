@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -12,6 +13,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -60,14 +63,20 @@ class ShareStore:
                 try:
                     raw = json.loads(self._path.read_text(encoding="utf-8"))
                     self._items = {k: Share.from_dict(v) for k, v in raw.items()}
-                except Exception:
+                    logger.debug(f"🔗 分享数据加载: {len(self._items)} 条, path={self._path}")
+                except Exception as e:
+                    logger.warning(f"⚠️ 分享配置文件解析失败: {self._path}, error={e}")
                     self._items = {}
             self._loaded = True
 
     def _save(self) -> None:
         data = {k: v.to_dict() for k, v in self._items.items()}
         from .atomic_write import atomic_write_json
-        atomic_write_json(self._path, data)
+        try:
+            atomic_write_json(self._path, data)
+        except Exception as e:
+            logger.error(f"❌ 分享数据保存失败: {self._path}, error={e}")
+            raise
 
     def create(self, question: str, sql: str, insight: str = "",
                columns: list | None = None, rows: list | None = None,
@@ -87,6 +96,8 @@ class ShareStore:
                 oldest = sorted(self._items.keys())[:len(self._items) - 100]
                 for k in oldest: del self._items[k]
             self._save()
+            logger.info(f"🔗 分享创建: id={sid}, question={question[:50]}..., "
+                        f"expire_days={expire_days}")
             return s
 
     def get(self, sid: str) -> Share | None:
@@ -94,6 +105,7 @@ class ShareStore:
         with self._lock:
             s = self._items.get(sid)
             if s and s.expires_at and s.expires_at < time.strftime("%Y-%m-%d %H:%M:%S"):
+                logger.debug(f"🔗 分享已过期: id={sid}")
                 return None  # 已过期
             return s
 
@@ -103,7 +115,9 @@ class ShareStore:
             if sid in self._items:
                 del self._items[sid]
                 self._save()
+                logger.info(f"🔗 分享删除: id={sid}")
                 return True
+            logger.debug(f"🔗 分享不存在，无法删除: id={sid}")
             return False
 
 

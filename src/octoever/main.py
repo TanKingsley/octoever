@@ -145,6 +145,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 静态资源禁用缓存（开发阶段，js/css 修改后立即生效）
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request as StarletteRequest
+class NoCacheStaticMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: StarletteRequest, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path.endswith(('.js', '.css', '.html')):
+            response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        return response
+app.add_middleware(NoCacheStaticMiddleware)
+
 # Tenant 鉴权（JWT 验证 + 多租户上下文注入）
 app.add_middleware(TenantMiddleware)
 logger.info("   Auth:   JWT 多租户鉴权已启用")

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -12,6 +13,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -73,7 +76,9 @@ class FavoritesStore:
                         self._groups = list(set(f.group for f in self._items))
                         if "默认" not in self._groups:
                             self._groups.insert(0, "默认")
-                except (json.JSONDecodeError, KeyError):
+                    logger.debug(f"⭐ 收藏数据加载: {len(self._items)} 条, {len(self._groups)} 分组, path={self._path}")
+                except (json.JSONDecodeError, KeyError) as e:
+                    logger.warning(f"⚠️ 收藏配置文件解析失败: {self._path}, error={e}")
                     self._items = []
                     self._groups = ["默认"]
             self._loaded = True
@@ -83,7 +88,11 @@ class FavoritesStore:
             "items": [f.to_dict() for f in self._items],
             "groups": self._groups,
         }
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            logger.error(f"❌ 收藏数据保存失败: {self._path}, error={e}")
+            raise
 
     def list_all(self, group: str = "") -> list[Favorite]:
         self._ensure_loaded()
@@ -104,6 +113,7 @@ class FavoritesStore:
         with self._lock:
             self._groups.append(name)
             self._save()
+            logger.info(f"⭐ 收藏分组添加: name={name}")
             return True
 
     def rename_group(self, old_name: str, new_name: str) -> bool:
@@ -114,10 +124,13 @@ class FavoritesStore:
             if old_name in self._groups:
                 idx = self._groups.index(old_name)
                 self._groups[idx] = new_name
+                moved = 0
                 for f in self._items:
                     if f.group == old_name:
                         f.group = new_name
+                        moved += 1
                 self._save()
+                logger.info(f"⭐ 收藏分组重命名: {old_name} -> {new_name}, 移动 {moved} 条")
                 return True
             return False
 
@@ -129,10 +142,13 @@ class FavoritesStore:
             if name in self._groups:
                 self._groups.remove(name)
                 # 把该分组下的收藏移回"默认"
+                moved = 0
                 for f in self._items:
                     if f.group == name:
                         f.group = "默认"
+                        moved += 1
                 self._save()
+                logger.info(f"⭐ 收藏分组删除: name={name}, 移动 {moved} 条到默认")
                 return True
             return False
 
@@ -152,6 +168,7 @@ class FavoritesStore:
                         existing.followup_questions = followup_questions or []
                         existing.analysis_type = analysis_type or ""
                         self._save()
+                        logger.debug(f"⭐ 收藏已存在，更新 insight: id={existing.id}, name={name}")
                     return existing
             if group not in self._groups:
                 self._groups.append(group)
@@ -168,6 +185,7 @@ class FavoritesStore:
             )
             self._items.append(fav)
             self._save()
+            logger.info(f"⭐ 收藏添加: name={name}, id={fav.id}, group={group}")
             return fav
 
     def update(self, fav_id: str, **kwargs) -> Favorite | None:
@@ -179,7 +197,9 @@ class FavoritesStore:
                         if hasattr(f, k) and v is not None:
                             setattr(f, k, v)
                     self._save()
+                    logger.debug(f"⭐ 收藏更新: id={fav_id}, fields={list(kwargs.keys())}")
                     return f
+            logger.debug(f"⭐ 收藏不存在，无法更新: id={fav_id}")
             return None
 
     def delete(self, fav_id: str) -> bool:
@@ -189,7 +209,9 @@ class FavoritesStore:
             self._items = [f for f in self._items if f.id != fav_id]
             if len(self._items) < before:
                 self._save()
+                logger.info(f"⭐ 收藏删除: id={fav_id}")
                 return True
+            logger.debug(f"⭐ 收藏不存在，无法删除: id={fav_id}")
             return False
 
     def delete_by_question(self, question: str) -> bool:
@@ -198,8 +220,10 @@ class FavoritesStore:
         with self._lock:
             before = len(self._items)
             self._items = [f for f in self._items if f.question != question]
-            if len(self._items) < before:
+            removed = before - len(self._items)
+            if removed > 0:
                 self._save()
+                logger.info(f"⭐ 收藏按问题删除: question={question[:50]}..., 移除 {removed} 条")
                 return True
             return False
 

@@ -4,12 +4,15 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 
 import chromadb
 from chromadb.config import Settings as ChromaSettings
 
 from .config import settings
+
+logger = logging.getLogger(__name__)
 
 _client: chromadb.PersistentClient | None = None
 _lock = threading.Lock()
@@ -33,13 +36,20 @@ def get_chroma_client(persist_dir: str | None = None) -> chromadb.PersistentClie
         if _client is None:
             with _lock:
                 if _client is None:
-                    _client = chromadb.PersistentClient(
-                        path=target_dir,
-                        settings=ChromaSettings(anonymized_telemetry=False),
-                    )
+                    logger.info(f"📦 ChromaDB 客户端初始化: persist_dir={target_dir}")
+                    try:
+                        _client = chromadb.PersistentClient(
+                            path=target_dir,
+                            settings=ChromaSettings(anonymized_telemetry=False),
+                        )
+                        logger.info(f"✅ ChromaDB 客户端初始化成功")
+                    except Exception as e:
+                        logger.error(f"❌ ChromaDB 客户端初始化失败: {e}")
+                        raise
         return _client
 
     # 自定义目录：每次创建新实例（向后兼容）
+    logger.debug(f"📦 ChromaDB 自定义目录客户端: persist_dir={target_dir}")
     return chromadb.PersistentClient(
         path=target_dir,
         settings=ChromaSettings(anonymized_telemetry=False),

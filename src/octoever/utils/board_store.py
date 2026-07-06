@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -12,6 +13,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -83,13 +86,21 @@ class BoardStore:
                 try:
                     raw = json.loads(self._path.read_text(encoding="utf-8"))
                     self._boards = [Board.from_dict(b) for b in raw]
-                except (json.JSONDecodeError, KeyError):
+                    total_cards = sum(len(b.cards) for b in self._boards)
+                    logger.debug(f"📋 看板数据加载: {len(self._boards)} 看板, {total_cards} 卡片, path={self._path}")
+                except (json.JSONDecodeError, KeyError) as e:
+                    logger.warning(f"⚠️ 看板配置文件解析失败: {self._path}, error={e}")
                     self._boards = []
             self._loaded = True
 
     def _save(self) -> None:
         data = [b.to_dict() for b in self._boards]
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            logger.debug(f"💾 看板数据保存: {len(self._boards)} 看板")
+        except Exception as e:
+            logger.error(f"❌ 看板数据保存失败: {self._path}, error={e}")
+            raise
 
     def list_boards(self) -> list[Board]:
         self._ensure_loaded()
@@ -112,6 +123,7 @@ class BoardStore:
                       updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
             self._boards.append(b)
             self._save()
+            logger.info(f"📋 看板创建: name={name}, id={b.id}")
             return b
 
     def update_board(self, bid: str, **kwargs) -> bool:
@@ -123,7 +135,9 @@ class BoardStore:
                         if hasattr(b, k):
                             setattr(b, k, v)
                     self._save()
+                    logger.info(f"📋 看板更新: id={bid}, fields={list(kwargs.keys())}")
                     return True
+            logger.debug(f"📋 看板不存在，无法更新: id={bid}")
         return False
 
     def delete_board(self, bid: str) -> bool:
@@ -133,7 +147,9 @@ class BoardStore:
             self._boards = [b for b in self._boards if b.id != bid]
             if len(self._boards) < before:
                 self._save()
+                logger.info(f"📋 看板删除: id={bid}")
                 return True
+            logger.debug(f"📋 看板不存在，无法删除: id={bid}")
             return False
 
     def add_card(self, bid: str, question: str, sql: str,
@@ -146,6 +162,7 @@ class BoardStore:
                     board = b
                     break
             if not board:
+                logger.debug(f"📋 看板不存在，无法添加卡片: bid={bid}")
                 return None
             card = BoardCard(id=uuid.uuid4().hex[:8], question=question, sql=sql,
                              chart_type=chart_type, x_col=x_col, y_col=y_col,
@@ -154,6 +171,7 @@ class BoardStore:
             board.cards.append(card)
             board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
             self._save()
+            logger.info(f"📋 卡片添加: bid={bid}, cid={card.id}, question={question[:50]}...")
             return card
 
     def update_card(self, bid: str, cid: str, **kwargs) -> bool:
@@ -168,7 +186,9 @@ class BoardStore:
                                 if hasattr(c, k):
                                     setattr(c, k, v)
                             self._save()
+                            logger.debug(f"📋 卡片更新: bid={bid}, cid={cid}, fields={list(kwargs.keys())}")
                             return True
+            logger.debug(f"📋 卡片不存在，无法更新: bid={bid}, cid={cid}")
         return False
 
     def delete_card(self, bid: str, cid: str) -> bool:
@@ -180,13 +200,16 @@ class BoardStore:
                     board = b
                     break
             if not board:
+                logger.debug(f"📋 看板不存在，无法删除卡片: bid={bid}, cid={cid}")
                 return False
             before = len(board.cards)
             board.cards = [c for c in board.cards if c.id != cid]
             if len(board.cards) < before:
                 board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
                 self._save()
+                logger.info(f"📋 卡片删除: bid={bid}, cid={cid}")
                 return True
+            logger.debug(f"📋 卡片不存在，无法删除: bid={bid}, cid={cid}")
             return False
 
     def reorder_cards(self, bid: str, card_ids: list[str]) -> bool:
@@ -199,6 +222,7 @@ class BoardStore:
                     board = b
                     break
             if not board:
+                logger.debug(f"📋 看板不存在，无法排序卡片: bid={bid}")
                 return False
             id_map = {c.id: c for c in board.cards}
             reordered = []
@@ -209,6 +233,7 @@ class BoardStore:
             board.cards = reordered
             board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
             self._save()
+            logger.info(f"📋 卡片排序: bid={bid}, cards={len(reordered)}")
             return True
 
 

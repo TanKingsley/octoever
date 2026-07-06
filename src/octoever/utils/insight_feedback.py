@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -12,6 +13,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -54,13 +57,19 @@ class InsightFeedbackStore:
                 try:
                     raw = json.loads(self._path.read_text(encoding="utf-8"))
                     self._items = [InsightFeedback.from_dict(e) for e in raw]
-                except (json.JSONDecodeError, KeyError):
+                    logger.debug(f"💡 洞察反馈加载: {len(self._items)} 条, path={self._path}")
+                except (json.JSONDecodeError, KeyError) as e:
+                    logger.warning(f"⚠️ 洞察反馈文件解析失败: {self._path}, error={e}")
                     self._items = []
             self._loaded = True
 
     def _save(self) -> None:
         data = [f.to_dict() for f in self._items]
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            logger.error(f"❌ 洞察反馈保存失败: {self._path}, error={e}")
+            raise
 
     def add(self, question: str, sql: str, insight_text: str,
             rating: str, comment: str = "") -> InsightFeedback:
@@ -73,6 +82,7 @@ class InsightFeedbackStore:
                     existing.comment = comment[:200]
                     existing.created_at = time.strftime("%Y-%m-%d %H:%M:%S")
                     self._save()
+                    logger.debug(f"💡 洞察反馈更新(upsert): id={existing.id}, rating={rating}")
                     return existing
             # 新记录
             fb = InsightFeedback(
@@ -88,6 +98,7 @@ class InsightFeedbackStore:
             if len(self._items) > 200:
                 self._items = self._items[-200:]
             self._save()
+            logger.info(f"💡 洞察反馈添加: id={fb.id}, rating={rating}, question={question[:50]}...")
             return fb
 
     def stats(self) -> dict:
