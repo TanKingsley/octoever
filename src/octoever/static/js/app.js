@@ -94,7 +94,7 @@ app.component('status-bar', {
   },
   template: `<div id="status-bar">
     <span class="brand"><img src="/img/octopus.png" class="sb-logo"> OctoEver</span>
-    <span class="sb-version">v0.11.11</span>
+    <span class="sb-version">v0.11.12</span>
     <span class="sb-indicator" @click="clickDot('db')" @mouseenter="tooltip='db'" @mouseleave="tooltip=null">
       <span class="dot" :class="statusCls('db')"></span><span class="sb-label">DB</span>
       <span class="sb-tip" v-if="tooltip==='db'" v-text="h('db')"></span>

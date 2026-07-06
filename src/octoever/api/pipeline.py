@@ -1,0 +1,460 @@
+"""
+查询管线 —— schema → fewshot → cache → LLM → 校验 → 执行 → 洞察 → 记录。
+从 routes_query.py 中提取，独立可测试。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Callable
+
+from ..config import settings
+from ..llm.base import GenerationResult
+from ..llm.langchain_agent import LangChainSQLAgent
+from .deps import (
+    get_connector, get_executor, get_validator, get_engine,
+    get_schema_retriever, get_fewshot_retriever,
+    get_cache, get_history_store, get_conversation_store, get_prompt_store,
+    ensure_schema_indexed, insight_to_text,
+)
+from .schemas import NLQueryRequest
+
+logger = logging.getLogger(__name__)
+
+
+# ---- Layer 3: LLM 变量填值 ----
+
+async def _llm_fill_variables(
+    engine: LangChainSQLAgent,
+    sql_template: str,
+    cached_question: str,
+    new_question: str,
+    new_var_map: dict[str, str],
+) -> str | None:
+    """用 LLM 将 SQL 模板中的变量值替换为新的值。"""
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    prompt = f"""You are an SQL variable substitution tool. Replace the variables in the SQL template
+based on the new question. ONLY change literal values (numbers, strings, dates, time expressions).
+Do NOT change any SQL keywords, table names, column names, or structure.
+
+## Old Question
+{cached_question}
+
+## New Question
+{new_question}
+
+## Variable Mapping
+""" + "\n".join(f"- {{{k}}} → {v}" for k, v in new_var_map.items()) + f"""
+
+## SQL Template
+{sql_template}
+
+Return ONLY the modified SQL, no explanation."""
+
+    messages = [
+        SystemMessage(content="You are a precise SQL variable substitution tool. Return only SQL."),
+        HumanMessage(content=prompt),
+    ]
+    try:
+        result = await engine._llm.ainvoke(messages)
+        text = result.content if hasattr(result, "content") else str(result)
+        if text and text.strip():
+            return text.strip()
+    except Exception as e:
+        logger.warning(f"LLM 变量填值失败: {e}")
+    return None
+
+
+# ---- 意图分类 ----
+
+async def _classify_intent(question: str) -> str:
+    """快速判断：闲聊 or 查询。"""
+    chat_keywords = ["你好", "谢谢", "再见", "您好", "hi", "hello", "thanks", "bye", "你是谁", "帮助", "help"]
+    ql = question.lower().strip()
+    if any(ql == kw or ql.startswith(kw + " ") or ql == kw for kw in chat_keywords):
+        return "chat"
+    return "query"
+
+
+# ---- 主管线 ----
+
+async def run_pipeline(
+    req: NLQueryRequest,
+    request_id: str,
+    on_event: Callable[[dict], None] | None = None,
+    username: str = "",
+) -> dict:
+    """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
+
+    Args:
+        req: 查询请求
+        request_id: 日志追踪 ID
+        on_event: 可选 SSE 事件回调
+        username: 当前用户
+
+    Returns:
+        dict 包含 SQLResult 所需的所有字段
+    """
+    def _emit(data: dict) -> None:
+        if on_event:
+            on_event(data)
+
+    # ============================================================
+    #  Step 0 — 语义解析
+    # ============================================================
+    t0 = time.perf_counter()
+    semantic_context = ""
+    try:
+        from ..semantic.resolver import SemanticResolver
+        resolver = SemanticResolver()
+        resolve_result = resolver.resolve(req.question)
+        if resolve_result.prompt_snippet:
+            semantic_context = resolve_result.prompt_snippet
+            logger.info(f"[{request_id}] Step 0/8 — 语义匹配: {len(resolve_result.matched_terms)} terms, {len(resolve_result.matched_metrics)} metrics")
+        else:
+            logger.info(f"[{request_id}] Step 0/8 — 无语义词匹配")
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 0/8 — 语义解析失败（非致命）: {e}")
+
+    # ============================================================
+    #  Step 1 — Schema 检索
+    # ============================================================
+    t1 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 1/8 — Schema 检索开始 (top_k={req.top_k_schema})")
+    schema_prompt = ""
+    schema_retriever = None
+    try:
+        schema_retriever = await ensure_schema_indexed()
+        schema_prompt = await schema_retriever.retrieve_prompt(req.question, top_k=req.top_k_schema)
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
+    if not schema_prompt:
+        schema_prompt = get_connector().get_schema_prompt()
+        _emit({"stage": "schema", "status": "degraded", "reason": "fallback_ddl"})
+    else:
+        _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
+    if semantic_context:
+        schema_prompt = semantic_context + "\n" + schema_prompt
+    logger.info(f"[{request_id}] Step 1/8 — Schema 检索完成 ({time.perf_counter()-t1:.2f}s, {len(schema_prompt)} chars)")
+
+    # ============================================================
+    #  Step 2 — Few-shot 检索
+    # ============================================================
+    t2 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索开始 (top_k={req.top_k_fewshot})")
+    fewshot_prompt = ""
+    try:
+        fewshot_retriever = get_fewshot_retriever()
+        if schema_retriever is not None:
+            fewshot_retriever._provider = schema_retriever.provider
+        fewshot_prompt = await fewshot_retriever.retrieve_prompt(req.question, top_k=req.top_k_fewshot)
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 2/8 — Few-shot 检索失败，降级为空: {e}")
+    if fewshot_prompt:
+        _emit({"stage": "fewshot", "status": "done", "elapsed_ms": round((time.perf_counter()-t2)*1000)})
+    else:
+        _emit({"stage": "fewshot", "status": "degraded", "reason": "fallback_empty"})
+    logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索完成 ({time.perf_counter()-t2:.2f}s, {len(fewshot_prompt)} chars)")
+
+    # ============================================================
+    #  Step 3 — 语义缓存
+    # ============================================================
+    from_cache = False
+    gen_result = GenerationResult(sql="")
+    cache = get_cache()
+    if cache is not None:
+        t_cache = time.perf_counter()
+        logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
+        try:
+            cache_result = await cache.lookup(req.question)
+            if cache_result.source in ("cache_direct", "cache_substituted"):
+                from_cache = True
+                gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
+                _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
+            elif cache_result.source == "cache_llm_fill_needed":
+                fill_sql = await _llm_fill_variables(
+                    engine=get_engine(), sql_template=cache_result.cached_sql_template or "",
+                    cached_question=cache_result.cached_original_q or "",
+                    new_question=req.question, new_var_map=cache_result.var_map or {},
+                )
+                if fill_sql:
+                    from_cache = True
+                    gen_result = GenerationResult(sql=fill_sql, tokens_used=0, model="cache+llm_fill")
+                    _emit({"stage": "cache", "status": "fill", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                    logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充成功 ({time.perf_counter()-t_cache:.2f}s)")
+                else:
+                    _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                    logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充失败")
+            else:
+                _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                logger.info(f"[{request_id}] Step 3/8 — 缓存未命中 ({time.perf_counter()-t_cache:.2f}s)")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 3/8 — 缓存查询失败，跳过: {e}")
+            _emit({"stage": "cache", "status": "degraded", "reason": "error"})
+    else:
+        logger.info(f"[{request_id}] Step 3/8 — 缓存未启用，跳过")
+
+    # ============================================================
+    #  Step 4 — 上下文 + Prompt 模板
+    # ============================================================
+    t4 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板构建开始")
+    conv_history = ""
+    if req.conversation_id:
+        conv_store = get_conversation_store()
+        conv_history = conv_store.build_context_prompt(req.conversation_id)
+        logger.info(f"[{request_id}] Step 4/8 — 对话上下文: {len(conv_history)} chars")
+    else:
+        logger.info(f"[{request_id}] Step 4/8 — 无对话上下文")
+
+    sys_tpl, usr_tpl = None, None
+    if req.prompt_template_id:
+        tpl = get_prompt_store().get(req.prompt_template_id)
+        if tpl:
+            sys_tpl, usr_tpl = tpl.system_prompt, tpl.user_prompt
+            logger.info(f"[{request_id}] Step 4/8 — Prompt 模板: {tpl.name}")
+    if sys_tpl is None:
+        default_tpl = get_prompt_store().get_default()
+        sys_tpl, usr_tpl = default_tpl.system_prompt, default_tpl.user_prompt
+        logger.info(f"[{request_id}] Step 4/8 — Prompt 模板: 默认")
+    logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板完成 ({time.perf_counter()-t4:.2f}s)")
+
+    # ============================================================
+    #  Step 5 — LLM 生成 SQL
+    # ============================================================
+    engine = get_engine()
+    if not from_cache:
+        t5 = time.perf_counter()
+        logger.info(f"[{request_id}] Step 5/8 — LLM 生成 SQL 开始 (model={settings.sql_gen_model})")
+        gen_result = await engine.generate_sql(
+            question=req.question, schema_prompt=schema_prompt,
+            fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+            conversation_history=conv_history,
+            system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+        )
+        _emit({"stage": "llm", "status": "done", "tokens": gen_result.tokens_used, "model": gen_result.model, "elapsed_ms": round((time.perf_counter()-t5)*1000)})
+        logger.info(f"[{request_id}] Step 5/8 — LLM 生成完成 ({time.perf_counter()-t5:.2f}s, tokens={gen_result.tokens_used})")
+    else:
+        _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
+        logger.info(f"[{request_id}] Step 5/8 — LLM 生成跳过（缓存命中）")
+
+    # ============================================================
+    #  Step 6 — 校验 + 自动修复
+    # ============================================================
+    t6 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始")
+    validator = get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else get_validator()
+    validation_errors: list[str] = []
+    retry_count = 0
+    validation = validator.validate_syntax(gen_result.sql)
+
+    if not validation.is_valid and from_cache:
+        logger.info(f"[{request_id}] Step 6/8 — 缓存 SQL 校验失败，重新生成...")
+        gen_result = await engine.generate_sql(
+            question=req.question, schema_prompt=schema_prompt,
+            fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+            conversation_history=conv_history,
+            system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+        )
+        from_cache = False
+        validation = validator.validate_syntax(gen_result.sql)
+
+    if not from_cache:
+        while not validation.is_valid and retry_count < settings.sql_fix_max_retries:
+            retry_count += 1
+            logger.info(f"[{request_id}] Step 6/8 — 修复尝试 {retry_count}/2: {validation.errors}")
+            fix_result = await engine.fix_sql(sql=gen_result.sql, error_message="; ".join(validation.errors), schema_prompt=schema_prompt)
+            if fix_result.sql and fix_result.sql != gen_result.sql:
+                gen_result = fix_result
+            else:
+                break
+            validation = validator.validate_syntax(gen_result.sql)
+
+    validation_errors = validation.errors if not validation.is_valid else []
+    if validation_errors:
+        from ..utils.error_i18n import translate_validation_errors
+        validation_errors = translate_validation_errors(validation_errors)
+    _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
+    logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
+
+    # Cache write
+    if not from_cache and gen_result.sql and not validation_errors and cache is not None:
+        try:
+            await cache.store(req.question, gen_result.sql)
+            logger.info(f"[{request_id}] Step 6/8 — 有效 SQL 已写入缓存")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 6/8 — 缓存写入失败（非致命）: {e}")
+
+    # 6.5. SQL 解释（可选）
+    t65 = time.perf_counter()
+    explanation = ""
+    if req.include_explanation and gen_result.sql:
+        logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释生成开始")
+        explanation = await engine.explain_sql(gen_result.sql, schema_prompt)
+        logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释完成 ({time.perf_counter()-t65:.2f}s)")
+    else:
+        logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释跳过")
+
+    # ============================================================
+    #  Step 7 — 执行 + 结果解读 + 推荐追问
+    # ============================================================
+    t7 = time.perf_counter()
+    executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
+
+    # 7a. 执行 SQL
+    if req.execute and gen_result.sql and not validation_errors:
+        logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
+        exec_result = await get_executor().execute_async(gen_result.sql)
+        executed = True
+        if exec_result.success:
+            columns = exec_result.columns
+            rows_data = []
+            for r in exec_result.rows:
+                clean_row = []
+                for v in r:
+                    if isinstance(v, (bytes, bytearray)):
+                        clean_row.append(v.decode('utf-8', errors='replace'))
+                    elif isinstance(v, (datetime, date)):
+                        clean_row.append(v.isoformat())
+                    elif isinstance(v, Decimal):
+                        clean_row.append(float(v))
+                    elif v is None:
+                        clean_row.append(None)
+                    else:
+                        clean_row.append(v)
+                rows_data.append(clean_row)
+            row_count = exec_result.row_count
+            truncated = exec_result.truncated
+            if req.enable_masking and rows_data:
+                try:
+                    from ..utils.data_masking import get_masker
+                    rows_data = get_masker().apply(columns, rows_data)
+                    logger.info(f"[{request_id}] Step 7/8 — 数据脱敏已应用")
+                except Exception as e:
+                    logger.warning(f"[{request_id}] Step 7/8 — 脱敏失败: {e}")
+            _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t7)*1000)})
+            logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
+        else:
+            from ..utils.error_i18n import translate
+            exec_err = translate(exec_result.error, context="db")
+            _emit({"stage": "execution", "status": "error", "error": exec_err})
+            logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
+    elif not req.execute:
+        _emit({"stage": "execution", "status": "skipped"})
+        logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (execute=false)")
+    else:
+        _emit({"stage": "execution", "status": "skipped"})
+        logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (缺少 SQL 或校验失败)")
+
+    # 7b. 结果解读 + 推荐追问
+    insight = ""
+    followup_questions: list[str] = []
+    analysis_type = ""
+    if req.include_insight and executed and rows_data and gen_result.sql:
+        t_insight = time.perf_counter()
+        logger.info(f"[{request_id}] Step 7/8 — 结果解读 + 推荐追问开始 (model={settings.light_model}, parallel)")
+        try:
+            from ..interpreter.insight_analyzer import InsightAnalyzer
+            from ..interpreter.followup_generator import FollowupGenerator
+
+            analyzer = InsightAnalyzer()
+            generator = FollowupGenerator()
+
+            logger.info(f"[{request_id}] Step 7/8 — 洞察: template_id={req.insight_template_id or '(默认)'}")
+            insight_task = analyzer.analyze(
+                question=req.question, sql=gen_result.sql,
+                columns=columns, rows=rows_data, row_count=row_count,
+                schema_prompt=schema_prompt, template_id=req.insight_template_id,
+            )
+            followup_task = generator.generate(
+                question=req.question, sql=gen_result.sql,
+                columns=columns, rows=rows_data, row_count=row_count,
+                insight_text="", template_id=req.insight_template_id,
+            )
+
+            insight_result, followup_result = await asyncio.gather(insight_task, followup_task)
+
+            insight = insight_result.insight_text
+            analysis_type = insight_result.analysis_type
+            followup_questions = followup_result.questions
+            logger.info(f"[{request_id}] Step 7/8 — 解读+追问并行完成 (insight={analysis_type}, followup={len(followup_questions)} questions, {time.perf_counter()-t_insight:.2f}s)")
+
+            _emit({"stage": "insight", "status": "done", "analysis_type": analysis_type, "followup_count": len(followup_questions), "elapsed_ms": round((time.perf_counter()-t_insight)*1000)})
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 7/8 — 解读失败: {e}")
+            col_names = "、".join(str(c) for c in columns[:5]) if columns else ""
+            if len(columns) > 5:
+                col_names += f" 等 {len(columns)} 列"
+            insight = (f"> ⚠️ AI 解读暂时不可用，以下为数据摘要\n\n**基本信息**：\n- 查询返回 **{row_count}** 条记录\n- 包含字段：{col_names}\n\n可在 📊 表格 标签页查看详细数据并进行排序筛选。")
+            analysis_type = "summary"
+            followup_questions = []
+            _emit({"stage": "insight", "status": "degraded", "error": str(e)[:100]})
+    elif not req.include_insight:
+        logger.info(f"[{request_id}] Step 7/8 — 解读跳过 (include_insight=false)")
+    elif not rows_data:
+        logger.info(f"[{request_id}] Step 7/8 — 解读跳过 (无数据)")
+
+    # ============================================================
+    #  Step 8 — 记录历史 + 对话
+    # ============================================================
+    t8 = time.perf_counter()
+    logger.info(f"[{request_id}] Step 8/8 — 记录历史 + 对话开始")
+    history_id = ""
+    if gen_result.sql:
+        try:
+            history_entry = get_history_store().add(
+                question=req.question, sql=gen_result.sql, dialect=req.dialect,
+                row_count=row_count if executed else 0, from_cache=from_cache,
+                insight=insight_to_text(insight), followup_questions=followup_questions,
+                analysis_type=analysis_type, created_by=username,
+            )
+            history_id = history_entry.id
+            logger.info(f"[{request_id}] Step 8/8 — 历史已记录 (id={history_id})")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 8/8 — 历史记录失败: {e}")
+    conv_id_out = req.conversation_id
+    try:
+        conv_store = get_conversation_store()
+        if not conv_id_out:
+            conv = conv_store.create(title=req.question[:40])
+            conv_id_out = conv.id
+            logger.info(f"[{request_id}] Step 8/8 — 新对话已创建: {conv.id}")
+        columns_summary = ", ".join(str(c) for c in columns[:5]) if columns else ""
+        key_insight = insight[:200] if insight else ""
+        conv_store.add_turn(
+            conv_id_out, req.question, gen_result.sql,
+            row_count=row_count if executed else 0,
+            columns=columns, columns_summary=columns_summary,
+            executed=executed, execution_error=exec_err or "",
+            key_insight=key_insight,
+            insight=insight,  # 原始洞察（JSON/卡片），前端按格式渲染
+            followup_questions=followup_questions,
+            analysis_type=analysis_type,
+            rows=(rows_data or [])[:3],  # 仅存前 3 行预览，完整数据在查询历史
+        )
+        logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 8/8 — 对话记录失败（非致命）: {e}")
+    logger.info(f"[{request_id}] Step 8/8 — 记录完成 ({time.perf_counter()-t8:.2f}s)")
+
+    total_ms = round((time.perf_counter() - t0) * 1000)
+    logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
+
+    from ..utils.audit_log import audit
+    audit(username or "用户", "查询", f"查询: {req.question[:80]}", "")
+
+    return dict(
+        question=req.question,
+        sql=gen_result.sql, explanation=explanation, executed=executed,
+        columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
+        execution_error=exec_err, validation_errors=validation_errors,
+        retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
+        insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
+        total_elapsed_ms=total_ms, history_id=history_id,
+    )
