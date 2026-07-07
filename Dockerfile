@@ -9,10 +9,11 @@ RUN apt-get update && apt-get upgrade -y && \
     rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml README.md ./
+COPY src/ ./src/
 
 # Install into venv (仅安装运行时依赖，不装 dev)
 RUN python -m venv /opt/venv && \
-    /opt/venv/bin/pip install --no-cache-dir -e . && \
+    /opt/venv/bin/pip install --no-cache-dir . && \
     # 预下载 embedding 模型（本地 embedding 时需要；失败不阻塞构建）
     /opt/venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "[WARN] Embedding model pre-download skipped (will download at first run)"
 

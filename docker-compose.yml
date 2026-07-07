@@ -41,6 +41,7 @@ services:
     container_name: octoever-chromadb
     # ports:  # 仅调试时取消注释，生产环境 ChromaDB 仅内部访问
     #   - "8001:8000"
+    command: chroma run --path /chroma/chroma --host 0.0.0.0 --port 8000
     volumes:
       - ./data/chroma_server:/chroma/chroma
     environment:
@@ -62,6 +63,24 @@ services:
           memory: 128M
           cpus: "0.5"
 
+  # ---- Optional: MySQL for testing (uncomment to enable) ----
+  # mysql:
+  #   image: mysql:8.0
+  #   container_name: octoever-mysql
+  #   ports:
+  #     - "3306:3306"
+  #   environment:
+  #     MYSQL_ROOT_PASSWORD: root123
+  #     MYSQL_DATABASE: test
+  #   volumes:
+  #     - ./data/mysql:/var/lib/mysql
+  #   restart: unless-stopped
+  #   healthcheck:
+  #     test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+  #
   # ---- Optional: PostgreSQL for demo (uncomment if needed) ----
   # postgres:
   #   image: postgres:16-alpine
