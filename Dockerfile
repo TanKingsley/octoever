@@ -10,15 +10,19 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
 
 COPY . .
 
-# 安装依赖：torch CPU 版 + 项目
-# torch CPU 版只能从 pytorch.org 下载 (532MB), 国内较慢但仅此一次，Docker 层缓存后会跳过
+# 安装依赖：清华源为主，pytorch.org CPU 为辅
+# 这样 torch 的依赖 sympy/networkx 等从清华源下载，只有 torch 本体走 pytorch.org
 RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
-        --index-url https://download.pytorch.org/whl/cpu \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
         --trusted-host download.pytorch.org \
         torch && \
     pip install --no-cache-dir --default-timeout=120 --retries 5 \
         -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
         --trusted-host pypi.tuna.tsinghua.edu.cn \
+        --trusted-host download.pytorch.org \
         .
 
 # 预下载嵌入模型（失败不阻塞构建）
