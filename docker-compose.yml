@@ -50,7 +50,7 @@ services:
       - ANONYMIZED_TELEMETRY=FALSE
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "--timeout=5", "http://localhost:8000/api/v1/heartbeat"]
+      test: ["CMD", "bash", "-c", "echo >/dev/tcp/localhost/8000 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
