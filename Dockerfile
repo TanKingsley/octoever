@@ -10,11 +10,13 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
 
 COPY . .
 
-# 先装 CPU 版 torch，再装其他依赖（禁止 CUDA）
+# 安装依赖：torch CPU 版 + 项目
 # torch CPU 版只能从 pytorch.org 下载 (532MB), 国内较慢但仅此一次，Docker 层缓存后会跳过
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch && \
-    pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple . && \
-    HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
+    pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple .
+
+# 预下载嵌入模型（失败不阻塞构建）
+RUN HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
 
 RUN useradd octoever && chown -R octoever:octoever /app
 USER octoever
