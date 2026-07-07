@@ -27,6 +27,7 @@ RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 # Copy venv + code
 COPY --from=builder /opt/venv /opt/venv
+COPY pyproject.toml ./
 COPY src/ ./src/
 RUN mkdir -p /app/data
 
@@ -43,4 +44,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -sf http://localhost:8000/api/v1/health || exit 1
 
-CMD ["python", "-m", "octoever.main"]
+CMD ["/usr/local/bin/python", "-m", "octoever.main"]
