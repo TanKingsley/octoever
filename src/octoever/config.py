@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # ---- 向量库 ----
     chroma_persist_dir: str = "./data/chroma"
+    chroma_server_host: str = ""     # 为空则用本地 PersistentClient
+    chroma_server_port: int = 8000
 
     # ---- API ----
     api_host: str = "0.0.0.0"
