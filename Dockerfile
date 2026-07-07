@@ -31,7 +31,8 @@ COPY src/ ./src/
 RUN mkdir -p /app/data
 
 ENV PATH="/opt/venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src
 
 # Non-root user
 RUN useradd --create-home --shell /bin/bash octoever && \
