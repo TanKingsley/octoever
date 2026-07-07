@@ -10,8 +10,9 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
 
 COPY . .
 
-# 先装 CPU 版 torch（小 10 倍），再装项目依赖
-RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple torch --extra-index-url https://download.pytorch.org/whl/cpu && \
+# 先装 CPU 版 torch，再装其他依赖（禁止 CUDA）
+# torch CPU 版只能从 pytorch.org 下载 (532MB), 国内较慢但仅此一次，Docker 层缓存后会跳过
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch && \
     pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple . && \
     HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
 
