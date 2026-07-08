@@ -20,11 +20,6 @@ body { display:flex; align-items:center; justify-content:center; min-height:100v
 .login-box button:disabled { opacity:.6; cursor:not-allowed; }
 .login-box .error { color:var(--danger); font-size:12px; margin-top:8px; min-height:18px; }
 .login-box .hint { font-size:11px; color:var(--text-dim); margin-top:20px; border-top:1px solid var(--border); padding-top:12px; }
-.pw-wrap { position:relative; margin-bottom:14px; }
-.pw-wrap input { padding-right:34px !important; margin-bottom:0 !important; }
-.pw-toggle { position:absolute; right:8px; top:50%; transform:translateY(-50%); line-height:0; cursor:pointer; user-select:none; background:none; border:none; padding:2px; color:var(--text-muted); width:20px; height:20px; }
-.pw-toggle:hover { color:var(--text); }
-.pw-toggle svg { width:16px; height:16px; display:block; }
 </style>
 </head>
 <body>
@@ -35,12 +30,7 @@ body { display:flex; align-items:center; justify-content:center; min-height:100v
   <p>自然语言查询数据库</p>
   <form onsubmit="login();return false">
     <input type="text" id="username" placeholder="用户名" autofocus autocomplete="username">
-    <div class="pw-wrap">
-      <input type="password" id="password" placeholder="密码" autocomplete="current-password">
-      <button type="button" class="pw-toggle" onclick="togglePw()" title="显示密码">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/></svg>
-      </button>
-    </div>
+    <input type="password" id="password" placeholder="密码" autocomplete="current-password">
     <button type="submit" id="login-btn">登 录</button>
   </form>
   <div class="error" id="error"></div>
@@ -50,18 +40,6 @@ body { display:flex; align-items:center; justify-content:center; min-height:100v
 <script>
 // 记住上次用户名
 document.getElementById('username').value = localStorage.getItem('nl2sql_last_user') || '';
-
-// 密码显示/隐藏切换
-// 眼睛 SVGs: 开眼 / 闭眼（划线）
-const EYE_ON  = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/></svg>';
-const EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
-
-function togglePw() {
-  const pw = document.getElementById('password');
-  const btn = document.querySelector('.pw-toggle');
-  if (pw.type === 'password') { pw.type = 'text'; btn.innerHTML = EYE_OFF; btn.title = '隐藏密码'; }
-  else { pw.type = 'password'; btn.innerHTML = EYE_ON; btn.title = '显示密码'; }
-}
 
 async function login() {
   const u = document.getElementById('username').value.trim();
