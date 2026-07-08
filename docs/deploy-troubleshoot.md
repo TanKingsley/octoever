@@ -463,3 +463,101 @@ USER octoever
 EXPOSE 8000
 CMD ["python", "-m", "octoever.main"]
 ```
+
+---
+
+## 八、Git 工作流：本地 → GitHub → 服务器
+
+### 8.1 完整同步流程
+
+```
+本地 Mac                    GitHub                    服务器 Ubuntu
+─────────                  ────────                   ─────────────
+git add                     git push                  git pull
+git commit    ──────────►   origin/main   ──────────►  /opt/octoever
+git push                                         docker compose restart
+```
+
+每轮调试的标准操作：
+
+```bash
+# === 本地 (Mac) ===
+git add <files>
+git commit -m "fix: 修复xxx"
+git push origin main
+
+# === 服务器 (Ubuntu) ===
+cd /opt/octoever
+git pull origin main
+docker compose restart octoever   # 源码挂载后 2 秒重启
+```
+
+### 8.2 服务器首次克隆
+
+```bash
+cd /opt
+git clone https://github.com/TanKingsley/octoever.git
+cd octoever
+```
+
+> 如果是私有仓库，需要先配置 GitHub SSH Key 或 Personal Access Token。
+
+### 8.3 服务器上 git stash 处理冲突
+
+服务器上 `docker-compose.yml` 曾手动修改过，`git pull` 时冲突：
+
+```bash
+# 暂存本地修改 → 拉最新 → 恢复本地修改
+git stash
+git pull origin main
+git stash pop
+
+# 如有冲突标记 <<<<<< ====== >>>>>>，手动删除后再
+git add docker-compose.yml
+```
+
+### 8.4 部署期间全部提交记录
+
+以下为 2026-07-06 至 2026-07-08 部署相关的全部 commit，按时间倒序：
+
+| 日期 | Commit | 说明 |
+|------|--------|------|
+| 07-08 | `55f098d` | docs: 部署踩坑全记录——17个问题及解决方案 |
+| 07-07 | `31b4538` | feat: 添加 HF_ENDPOINT 国内镜像 + HF_HOME 缓存持久化 |
+| 07-07 | `179e76e` | feat: ChromaDB 支持 Server(HttpClient) 模式 |
+| 07-07 | `1518031` | fix: ChromaDB 健康检查改用 bash /dev/tcp |
+| 07-07 | `8321b22` | fix: ChromaDB 健康检查 curl → wget（镜像不含 curl） |
+| 07-07 | `b05a4a9` | feat: 源码挂载为 volume + PYTHONPATH，免重建 |
+| 07-07 | `0a12ac5` | fix: httpx 从 dev 移到主依赖 |
+| 07-07 | `7aedb12` | fix: python-multipart 从 dev 移到主依赖 |
+| 07-07 | `5fdf739` | fix: pip install 清华源为主 + pytorch CPU 为辅 |
+| 07-07 | `397d42b` | fix: pip 增加超时/重试/trusted-host 配置 |
+| 07-07 | `d11a0d4` | fix: 拆分 RUN 命令，防止 \|\| echo 掩盖失败 |
+| 07-07 | `6493da9` | fix: Dockerfile torch 强制 CPU 源 |
+| 07-07 | `697dcfa` | perf: CPU版 torch，减少构建内存和体积 |
+| 07-07 | `a86c73e` | refactor: Dockerfile 单阶段 + 国内镜像 |
+| 07-07 | `9af73b8` | fix: Dockerfile Stage 2 添加 pyproject.toml |
+| 07-07 | `3c2ab46` | fix: Dockerfile 添加 PYTHONPATH=/app/src |
+| 07-07 | `27a66f2` | fix: Dockerfile 源码未复制导致 octoever 找不到 |
+| 07-06 | `f4de5c1` | docs: 13步手把手部署手册 |
+| 07-06 | `fb3e1f1` | feat: CORS可配置 + 速率限制 + 部署文档 |
+| 07-06 | `1102c84` | feat: v0.11.12 管线拆分 + 会话优化 + 安全加固 |
+| 07-06 | `8bcab2c` | chore: 版本号统一为 0.11.11 |
+| 07-06 | `81b3ec9` | refactor: v0.11.11 路由拆分 + QueryStore 模块化 |
+| 07-06 | `10b6613` | feat: v0.11.11 操作审计 + 运行时日志 + 布局优化 |
+
+### 8.5 涉及的代码文件
+
+部署期间修改的核心文件：
+
+| 文件 | 改动次数 | 主要改动 |
+|------|----------|----------|
+| `Dockerfile` | ~10 次 | 单阶段、清华源、CPU torch、RUN 拆分、超时重试 |
+| `docker-compose.yml` | ~5 次 | ChromaDB 命令/健康检查、源码挂载、HF 镜像 |
+| `pyproject.toml` | 2 次 | python-multipart + httpx 移到主依赖 |
+| `src/octoever/config.py` | 1 次 | 添加 chroma_server_host/port 配置 |
+| `src/octoever/chroma.py` | 1 次 | 支持 HttpClient 远程模式 |
+| `.env` | 服务器手动 | DATABASE_URL 主机名、CORS_ORIGINS |
+| `.env.example` | 1 次 | CORS_ORIGINS 和 JWT 说明 |
+| `docs/deploy.md` | 1 次 | 13步部署手册 |
+| `docs/deploy-troubleshoot.md` | 1 次 | 本文档 |
