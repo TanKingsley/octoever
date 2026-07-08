@@ -1,0 +1,465 @@
+# OctoEver 部署踩坑全记录
+
+> 版本：v0.11.12 | 日期：2026-07-08 | 服务器：Ubuntu 22.04, Docker Compose
+
+本文档记录从零开始在腾讯云服务器上部署 OctoEver 遇到的所有问题及解决方案，按时间顺序排列。
+
+---
+
+## 一、构建阶段：Dockerfile 踩坑（5 个问题）
+
+### 1.1 pip install . 安装失败被静默吞掉
+
+**现象**：Docker 镜像构建成功，启动容器报 `ModuleNotFoundError: No module named 'octoever'`。
+
+**根因**：Dockerfile 中以下写法有 shell 陷阱：
+
+```dockerfile
+RUN pip install torch && \
+    pip install . && \              # ← 如果这里失败（返回非0）
+    python -c "..." || echo "skip"   # ← shell 左结合: 整个链失败时 || 执行，返回 0，构建继续
+```
+
+`cmd1 && cmd2 && cmd3 || echo` 等价于 `((cmd1 && cmd2) && cmd3) || echo`。如果 `cmd2` 失败 → `cmd3` 跳过 → `|| echo` 执行 → 整体返回成功 → 构建通过但 `pip install .` 根本没装上。
+
+**解决**：拆成独立 RUN，失败要让构建报错：
+
+```dockerfile
+RUN pip install torch && pip install .
+RUN python -c "..." || echo "skip"   # 模型下载单独一行，允许失败
+```
+
+**相关 commit**：`d11a0d4`
+
+---
+
+### 1.2 `--index-url` 覆盖清华源导致依赖下载超时
+
+**现象**：构建到 800 秒 `sympy-6.3MB` 下载超时，速度仅 4.9 kB/s。
+
+**根因**：
+
+```dockerfile
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch && \
+    pip install -i https://pypi.tuna.tsinghua.edu.cn/simple .
+```
+
+`--index-url` 让 torch 的**所有依赖**（sympy、networkx、fsspec 等）也从 pytorch.org 下载。pytorch.org CDN 在国内极慢（几 kB/s）。
+
+**解决**：清华源为主，pytorch CPU 源为辅：
+
+```dockerfile
+RUN pip install \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
+        --trusted-host download.pytorch.org \
+        torch && \
+    pip install \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
+        --trusted-host download.pytorch.org \
+        .
+```
+
+**相关 commit**：`5fdf739`, `397d42b`
+
+---
+
+### 1.3 `--extra-index-url` 可能拉 CUDA 版 torch
+
+**现象**：用 `--extra-index-url` 时 pip 可能从清华源选 CUDA 版 torch（2.5GB），而不是 CPU 版（192MB）。
+
+**解决**：确认 Dockerfile 最终用 `-i tsinghua --extra-index-url pytorch-cpu` 的组合。因为清华源有 CUDA torch（版本号带 `+cu121`），pytorch CPU 源有 CPU torch（版本号带 `+cpu`），pip 会按版本号解析。实际上清华源镜像的是标准 pypi（torch 不带 CUDA 后缀），`+cpu` 版本只在 pytorch.org/cpu 有，所以 pip 会正确选择。
+
+---
+
+### 1.4 python-multipart 放在 dev 依赖导致运行时缺失
+
+**现象**：容器启动失败，FastAPI 报错 `RuntimeError: Form data requires "python-multipart" to be installed`。
+
+**根因**：`pyproject.toml` 中 `python-multipart` 在 `[project.optional-dependencies] dev` 中。`pip install .` 默认不装 dev 依赖。但代码中有 `UploadFile = File(...)` 端点需要这个包。
+
+**解决**：移到主依赖 `dependencies` 中。
+
+```toml
+# 主依赖
+"python-multipart>=0.0.9",  # UploadFile 文件上传必需
+```
+
+**相关 commit**：`7aedb12`
+
+---
+
+### 1.5 httpx 同样放在 dev 依赖
+
+**现象**：后续排查发现 `httpx` 也在 dev 中，但 `langchain_agent.py` 和 `admin/routes.py` 运行时用到。
+
+**解决**：同样移到主依赖。
+
+```toml
+"httpx>=0.27.0",  # LLM 客户端 + admin 调试接口运行时依赖
+```
+
+**相关 commit**：`0a12ac5`
+
+---
+
+## 二、启动阶段：docker-compose.yml 踩坑（4 个问题）
+
+### 2.1 ChromaDB：`chroma run` 命令错误
+
+**现象**：ChromaDB 容器无限重启，日志 `error: unrecognized subcommand 'chroma'`。
+
+**根因**：ChromaDB 镜像的 entrypoint 已经是 `chroma`，但 docker-compose.yml 写了：
+
+```yaml
+command: chroma run --path /chroma/chroma --host 0.0.0.0 --port 8000
+```
+
+实际执行的是 `chroma chroma run ...`。
+
+**解决**：
+
+```yaml
+command: run --path /chroma/chroma --host 0.0.0.0 --port 8000
+```
+
+**相关 commit**：`1518031`（同一次修了健康检查）
+
+---
+
+### 2.2 ChromaDB 健康检查：curl/wget 都不存在
+
+**现象**：ChromaDB 容器状态一直 `unhealthy`，日志 `exec: "curl": executable file not found in $PATH`。
+
+**尝试过程**：
+| 方案 | 结果 |
+|------|------|
+| `curl` | 镜像没有 curl |
+| `wget` | 镜像也没有 wget |
+| `bash -c "echo >/dev/tcp/localhost/8000"` | ✅ bash 内置 TCP，不需要外部工具 |
+
+**最终方案**：
+
+```yaml
+healthcheck:
+  test: ["CMD", "bash", "-c", "echo >/dev/tcp/localhost/8000 || exit 1"]
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 10s
+```
+
+**相关 commit**：`1518031`, `8321b22`
+
+---
+
+### 2.3 docker-compose.yml version 字段废弃警告
+
+**现象**：每次 `docker compose` 命令输出 `WARN: the attribute "version" is obsolete`。
+
+**解决**：删除 `version: "3.8"` 行。
+
+---
+
+### 2.4 ChromaDB 代码只支持本地模式
+
+**现象**：ChromaDB Server 容器在跑，但 OctoEver 仍用 `PersistentClient` 访问本地文件，报 `Permission denied`。
+
+**根因**：`chroma.py` 中只实现了 `PersistentClient`（本地文件模式），docker-compose.yml 设置的 `CHROMA_SERVER_HOST` 环境变量从未被读取。
+
+**解决**：修改 `chroma.py` 支持双模式：
+
+```python
+if settings.chroma_server_host:
+    _client = chromadb.HttpClient(host=host, port=port, ...)
+else:
+    _client = chromadb.PersistentClient(path=target_dir, ...)
+```
+
+同时在 `config.py` 添加：
+
+```python
+chroma_server_host: str = ""     # 为空则用本地 PersistentClient
+chroma_server_port: int = 8000
+```
+
+**相关 commit**：`179e76e`
+
+---
+
+## 三、运行时踩坑（4 个问题）
+
+### 3.1 MySQL 主机名解析失败
+
+**现象**：日志 `Can't connect to MySQL server on 'mysql-test' ([Errno -3] Temporary failure in name resolution)`。
+
+**根因**：`.env` 中 `DATABASE_URL` 主机名写的是 `mysql-test`，这个域名不存在。
+
+**解决**：如果 MySQL 在宿主机上，用 docker0 网桥 IP 替代 `127.0.0.1`（容器内 `127.0.0.1` 指向容器自己）：
+
+```bash
+ip addr show docker0 | grep 'inet '
+# 172.17.0.1
+```
+
+然后 `.env`：
+
+```
+DATABASE_URL=mysql+pymysql://root:密码@172.17.0.1:3306/库名
+```
+
+> **为什么不用 `127.0.0.1`？** Docker 容器有独立网络栈，容器内的 `127.0.0.1` 是容器自己，不是宿主机。`docker0` 网桥地址（通常是 `172.17.0.1`）才是容器访问宿主机的地址。
+
+---
+
+### 3.2 HuggingFace 模型下载失败
+
+**现象**：日志 `We couldn't connect to 'https://huggingface.co' to load the files`。
+
+**根因**：Docker 容器无法直接访问 huggingface.co；Dockerfile 中的模型预下载因网络问题失败，被 `|| echo "embedding skip"` 兜底跳过。
+
+**解决**：在宿主机通过国内镜像下载，利用 `./data` 卷挂载共享给容器。
+
+1. 设置环境变量使用国内镜像（docker-compose.yml）：
+
+```yaml
+environment:
+  - HF_ENDPOINT=https://hf-mirror.com
+  - HF_HOME=/app/data/huggingface
+```
+
+2. 宿主机下载模型：
+
+```bash
+pip3 install sentence-transformers -q
+HF_ENDPOINT=https://hf-mirror.com python3 -c "
+from sentence_transformers import SentenceTransformer
+model = SentenceTransformer('all-MiniLM-L6-v2', cache_folder='/opt/octoever/data/huggingface')
+print('done')
+"
+```
+
+3. 修正缓存目录层级（sentence-transformers 期望 `hub/` 子目录）：
+
+```bash
+mkdir -p /opt/octoever/data/huggingface/hub
+mv /opt/octoever/data/huggingface/models--* /opt/octoever/data/huggingface/hub/
+```
+
+**相关 commit**：`31b4538`
+
+---
+
+### 3.3 data 目录权限问题
+
+**现象**：日志 `邮件调度异常: [Errno 13] Permission denied: '/app/data/default'`。
+
+**根因**：容器以 `octoever` 用户运行，但宿主机 `./data` 目录由 root 创建，权限为 `755`。
+
+**解决**：
+
+```bash
+chmod -R 777 /opt/octoever/data
+```
+
+---
+
+### 3.4 git stash 冲突
+
+**现象**：服务器上手动改过 `docker-compose.yml` 后 `git pull` 报冲突。
+
+**解决**：
+
+```bash
+git stash                    # 暂存本地改动
+git pull origin main         # 拉最新代码
+git stash pop                # 恢复本地改动，自动合并
+# 如有冲突标记，手动删除 <<<<<< ====== >>>>>> 行即可
+sed -i '1,4d' docker-compose.yml  # 删除冲突标记
+git add docker-compose.yml
+```
+
+---
+
+## 四、优化：避免反复重建镜像
+
+**问题**：调试期间每次改一行代码都需要 `docker compose build --no-cache`（~10 分钟），极大拖慢效率。
+
+**解决**：源码挂载为 volume + PYTHONPATH，依赖留在镜像里，代码从宿主机实时读取：
+
+```yaml
+environment:
+  - PYTHONPATH=/app/src
+volumes:
+  - ./src:/app/src:ro        # 源码挂载（只读）
+```
+
+效果：
+
+| 改动类型 | 之前 | 之后 |
+|----------|------|------|
+| `src/` 代码 | rebuild 10 分钟 | `git pull` + `restart` 2 秒 |
+| `pyproject.toml` 依赖 | rebuild 10 分钟 | rebuild 10 分钟（不变） |
+| `docker-compose.yml` | `up -d` 5 秒 | `up -d` 5 秒（不变） |
+
+> 只有改依赖或 Dockerfile 时才需要重建镜像。
+
+**相关 commit**：`b05a4a9`
+
+---
+
+## 五、部署步骤速查
+
+### 首次部署
+
+```bash
+# 1. 安装 Docker
+curl -fsSL https://get.docker.com | bash
+sudo usermod -aG docker $USER
+exit  # 重新登录
+
+# 2. 克隆代码
+cd /opt && git clone https://github.com/TanKingsley/octoever.git
+cd octoever
+
+# 3. 配置 .env
+cp .env.example .env
+nano .env
+# 必填：DATABASE_URL, OPENAI_API_KEY, JWT_SECRET
+
+# 4. 构建 + 启动
+chmod -R 777 data/
+docker compose build octoever
+docker compose up -d
+
+# 5. 下载 Embedding 模型（宿主机）
+pip3 install sentence-transformers -q
+HF_ENDPOINT=https://hf-mirror.com python3 -c "
+from sentence_transformers import SentenceTransformer
+SentenceTransformer('all-MiniLM-L6-v2', cache_folder='/opt/octoever/data/huggingface')
+"
+mkdir -p data/huggingface/hub
+mv data/huggingface/models--* data/huggingface/hub/
+docker compose restart octoever
+```
+
+### 日常更新代码
+
+```bash
+cd /opt/octoever
+git pull origin main
+docker compose restart octoever   # 2 秒
+```
+
+### 日常更新依赖
+
+```bash
+cd /opt/octoever
+git pull origin main
+docker compose build octoever      # ~10 分钟，仅 pyproject.toml 变更时需要
+docker compose up -d octoever
+```
+
+### 查看日志
+
+```bash
+docker compose logs -f octoever        # 实时
+docker compose logs octoever --tail 50 # 最近 50 行
+```
+
+---
+
+## 六、最终 docker-compose.yml
+
+```yaml
+services:
+  octoever:
+    build: .
+    image: octoever:latest
+    container_name: octoever
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - CHROMA_SERVER_HOST=chromadb
+      - CHROMA_SERVER_PORT=8000
+      - PYTHONPATH=/app/src
+      - HF_ENDPOINT=https://hf-mirror.com
+      - HF_HOME=/app/data/huggingface
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src:ro
+    restart: unless-stopped
+    depends_on:
+      chromadb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--max-time", "5", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: octoever-chromadb
+    command: run --path /chroma/chroma --host 0.0.0.0 --port 8000
+    volumes:
+      - ./data/chroma_server:/chroma/chroma
+    environment:
+      - IS_PERSISTENT=TRUE
+      - ANONYMIZED_TELEMETRY=FALSE
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo >/dev/tcp/localhost/8000 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+```
+
+---
+
+## 七、最终 Dockerfile
+
+```dockerfile
+FROM python:3.11-slim-bookworm
+
+WORKDIR /app
+
+RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY . .
+
+# 清华源为主，pytorch CPU 为辅
+RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
+        --trusted-host download.pytorch.org \
+        torch && \
+    pip install --no-cache-dir --default-timeout=120 --retries 5 \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
+        --trusted-host download.pytorch.org \
+        .
+
+# 预下载嵌入模型（失败不阻塞构建）
+RUN HF_ENDPOINT=https://hf-mirror.com python -c \
+    "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" \
+    || echo "embedding skip (will download on first run)"
+
+RUN useradd octoever && chown -R octoever:octoever /app
+USER octoever
+
+EXPOSE 8000
+CMD ["python", "-m", "octoever.main"]
+```
