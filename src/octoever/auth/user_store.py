@@ -108,8 +108,13 @@ class UserStore:
             self._loaded = True
 
     def _save(self):
+        """持久化并更新 mtime，避免后续 _ensure_loaded 误判为外部变更而回退数据。"""
         data = [asdict(u) for u in self._users.values()]
         atomic_write_json(self._file_path, data)
+        try:
+            self._mtime = self._file_path.stat().st_mtime
+        except FileNotFoundError:
+            self._mtime = 0
 
     def authenticate(self, username: str, password: str) -> tuple[bool, User | None, str]:
         """验证用户名密码。返回 (成功, 用户, 错误信息)。
