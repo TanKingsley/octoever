@@ -54,18 +54,30 @@ def validate_password_strength(password: str) -> str | None:
 
 
 class UserStore:
-    """线程安全的用户存储。"""
+    """线程安全的用户存储。支持跨进程 Token 失效（通过文件 mtime 检查）。"""
 
     def __init__(self, file_path: str | None = None):
         self._file_path = Path(file_path or settings.project_root / "data" / DEFAULT_USERS_FILE)
         self._lock = threading.Lock()
         self._users: dict[str, User] = {}
         self._loaded = False
+        self._mtime: float = 0  # 上次加载时文件的修改时间
 
     def _ensure_loaded(self):
+        # 1. 已加载但文件被其他进程修改 → 强制重读（保障跨进程 token_version 一致性）
+        if self._loaded:
+            try:
+                current_mtime = self._file_path.stat().st_mtime
+                if current_mtime > self._mtime + 0.01:  # 容忍浮点误差
+                    self._loaded = False
+            except FileNotFoundError:
+                pass  # 文件不存在则保持当前内存数据
+
         if self._loaded:
             return
+
         with self._lock:
+            # 2. 双重检查：防止多个线程同时发现过期后重复加载
             if self._loaded:
                 return
             if self._file_path.exists():
@@ -84,6 +96,11 @@ class UserStore:
                     role="admin",
                 )
                 self._save()
+            # 3. 记录加载时的 mtime
+            try:
+                self._mtime = self._file_path.stat().st_mtime
+            except FileNotFoundError:
+                self._mtime = 0
             self._loaded = True
 
     def _save(self):
