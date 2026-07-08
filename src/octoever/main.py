@@ -160,7 +160,7 @@ class NoCacheStaticMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: StarletteRequest, call_next):
         response = await call_next(request)
         path = request.url.path
-        if path.endswith(('.js', '.css', '.html')):
+        if path.endswith('.html'):
             response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
         return response
 app.add_middleware(NoCacheStaticMiddleware)
