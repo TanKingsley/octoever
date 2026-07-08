@@ -22,7 +22,8 @@ body { display:flex; align-items:center; justify-content:center; min-height:100v
 .login-box .hint { font-size:11px; color:var(--text-dim); margin-top:20px; border-top:1px solid var(--border); padding-top:12px; }
 .pw-wrap { position:relative; margin-bottom:14px; }
 .pw-wrap input { padding-right:36px !important; margin-bottom:0 !important; }
-.pw-toggle { position:absolute; right:10px; top:50%; transform:translateY(-50%); width:20px; height:20px; padding:0; border:none; background:none; cursor:pointer; color:var(--text-muted); line-height:0; }
+.pw-toggle { position:absolute; right:10px; top:50%; transform:translateY(-50%); width:20px; height:20px; padding:0; border:none; background:none; cursor:pointer; color:var(--text-muted); line-height:0; outline:none; -webkit-tap-highlight-color:transparent; }
+.pw-toggle:focus,.pw-toggle:active { outline:none; background:none; }
 .pw-toggle:hover { color:var(--text); }
 .pw-toggle svg { width:18px; height:18px; }
 </style>
