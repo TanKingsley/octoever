@@ -52,11 +52,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if any(path.startswith(p) for p in _UNLIMITED_PATHS):
             return await call_next(request)
 
-        # 获取客户端 IP
-        client_ip = (
-            request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            or (request.client.host if request.client else "unknown")
-        )
+        # 获取客户端 IP：优先用直连 IP，仅当请求来自本机 Nginx 时才采信 X-Forwarded-For
+        remote_ip = request.client.host if request.client else "unknown"
+        client_ip = remote_ip
+        if remote_ip == "127.0.0.1":
+            forwarded = request.headers.get("X-Forwarded-For", "")
+            if forwarded:
+                client_ip = forwarded.split(",")[0].strip()
 
         now = time.monotonic()
         window_start = now - 60.0  # 1 分钟滑动窗口
