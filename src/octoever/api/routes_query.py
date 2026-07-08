@@ -291,23 +291,50 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
         username = request.scope.get("username", "")
         logger.info(f"[{request_id}] SSE 流式查询: {req.question[:100]}...")
         t0 = time.perf_counter()
-        events: list[dict] = []
+        queue: asyncio.Queue[dict] = asyncio.Queue()
 
+        # 回调：pipeline 内部 _emit 触发时，实时入队
         def _collect(data: dict) -> None:
-            events.append(data)
+            try:
+                queue.put_nowait(data)
+            except asyncio.QueueFull:
+                pass  # 队列满则丢弃（理论上不会）
 
-        try:
-            data = await run_pipeline(req, request_id, on_event=_collect, username=username)
-            total_ms = round((time.perf_counter()-t0)*1000)
+        # 后台运行 pipeline，事件通过 queue 实时流出
+        async def _run_pipeline():
+            try:
+                data = await run_pipeline(req, request_id, on_event=_collect, username=username)
+                total_ms = round((time.perf_counter()-t0)*1000)
+                await queue.put({
+                    'stage': 'done', 'question': data['question'], 'sql': data['sql'],
+                    'explanation': data['explanation'], 'executed': data['executed'],
+                    'columns': data['columns'],
+                    'rows': (data['rows'] or [])[:settings.sse_rows_cap],
+                    'row_count': data['row_count'], 'truncated': data['truncated'],
+                    'execution_error': data['execution_error'],
+                    'validation_errors': data['validation_errors'],
+                    'retry_count': data['retry_count'], 'from_cache': data['from_cache'],
+                    'conversation_id': data['conversation_id'], 'insight': data['insight'],
+                    'followup_questions': data['followup_questions'],
+                    'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms,
+                    'history_id': data.get('history_id', ''),
+                })
+            except Exception as e:
+                logger.exception(f"[{request_id}] SSE 查询失败")
+                await queue.put({
+                    'stage': 'error',
+                    'error': '查询处理失败，请检查服务日志',
+                })
 
-            for ev in events:
-                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        task = asyncio.create_task(_run_pipeline())
 
-            yield f"data: {json.dumps({'stage': 'done', 'question': data['question'], 'sql': data['sql'], 'explanation': data['explanation'], 'executed': data['executed'], 'columns': data['columns'], 'rows': (data['rows'] or [])[:settings.sse_rows_cap], 'row_count': data['row_count'], 'truncated': data['truncated'], 'execution_error': data['execution_error'], 'validation_errors': data['validation_errors'], 'retry_count': data['retry_count'], 'from_cache': data['from_cache'], 'conversation_id': data['conversation_id'], 'insight': data['insight'], 'followup_questions': data['followup_questions'], 'analysis_type': data['analysis_type'], 'total_elapsed_ms': total_ms, 'history_id': data.get('history_id', '')}, ensure_ascii=False)}\n\n"
+        while True:
+            ev = await queue.get()
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            if ev.get('stage') in ('done', 'error'):
+                break
 
-        except Exception as e:
-            logger.exception(f"[{request_id}] SSE 查询失败")
-            yield f"data: {json.dumps({'stage': 'error', 'error': '查询处理失败，请检查服务日志'}, ensure_ascii=False)}\n\n"
+        await task  # 确保 task 完成，捕获未处理的异常
 
     return StreamingResponse(
         event_stream(),
