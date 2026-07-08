@@ -681,8 +681,7 @@ const app = Vue.createApp({
     },
     // Password
     async changePw() {
-      if (!this.pw.old || !this.pw.new1 || !this.pw.new2) { this.pwMsg='请填写完整'; return }
-      if (this.pw.new1 !== this.pw.new2) { this.pwMsg='两次新密码不一致'; return }
+      if (!this.pw.old || !this.pw.new1) { this.pwMsg='请填写完整'; return }
       if (this.pw.new1.length < 8) { this.pwMsg='密码至少8位'; return }
       this.pwLoading = true; this.pwMsg = ''
       try {
