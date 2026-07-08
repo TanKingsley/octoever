@@ -22,7 +22,7 @@ body { display:flex; align-items:center; justify-content:center; min-height:100v
 .login-box .hint { font-size:11px; color:var(--text-dim); margin-top:20px; border-top:1px solid var(--border); padding-top:12px; }
 .pw-wrap { position:relative; margin-bottom:14px; }
 .pw-wrap input { padding-right:36px !important; margin-bottom:0 !important; }
-.pw-toggle { position:absolute; right:10px; top:50%; transform:translateY(-50%); width:20px; height:20px; padding:0; border:none; background:none; cursor:pointer; color:var(--text-muted); line-height:0; outline:none; -webkit-tap-highlight-color:transparent; }
+.pw-toggle { position:absolute; right:10px; top:50%; transform:translateY(-50%); display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:none; background:none; cursor:pointer; color:var(--text-muted); line-height:0; outline:none; -webkit-tap-highlight-color:transparent; }
 .pw-toggle:focus,.pw-toggle:active { outline:none; background:none; }
 .pw-toggle:hover { color:var(--text); }
 .pw-toggle svg { width:18px; height:18px; }
@@ -38,9 +38,9 @@ body { display:flex; align-items:center; justify-content:center; min-height:100v
     <input type="text" id="username" placeholder="用户名" autofocus autocomplete="username">
     <div class="pw-wrap">
       <input type="password" id="password" placeholder="密码" autocomplete="current-password">
-      <button type="button" class="pw-toggle" id="pw-toggle" title="显示密码">
+      <span class="pw-toggle" id="pw-toggle" title="显示密码">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/></svg>
-      </button>
+      </span>
     </div>
     <button type="submit" id="login-btn">登 录</button>
   </form>
