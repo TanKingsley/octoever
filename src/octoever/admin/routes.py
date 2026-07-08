@@ -54,7 +54,7 @@ _ALLOWED_FIELDS = {
 }
 
 # 敏感字段：返回时打码
-_SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret"}
+_SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret", "smtp_pass", "database_url"}
 
 
 def _env_path() -> Path:
@@ -359,31 +359,49 @@ async def backup_data(request: Request):
     return Response(content=buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": "attachment; filename=octoever_backup.zip"})
 
+_MAX_RESTORE_SIZE = 50 * 1024 * 1024  # 50 MB
+_MAX_DECOMPRESSION_RATIO = 10         # 最大解压比，防 ZIP 炸弹
+
+
 @router.post("/restore")
 async def restore_data(file: UploadFile = File(...), request: Request = None):
-    """从 ZIP 恢复配置数据（含路径穿越防护）。"""
+    """从 ZIP 恢复配置数据（含路径穿越防护 + ZIP 炸弹防护）。"""
     _require_admin(request)
     import io, zipfile, os as _os
     data_dir = settings.project_root / "data" / "default"
     data_dir.mkdir(parents=True, exist_ok=True)
+
+    # 读取上传内容，限制大小
     content = await file.read()
+    compressed_size = len(content)
+    if compressed_size > _MAX_RESTORE_SIZE:
+        raise HTTPException(status_code=400, detail=f"文件过大（最大 50MB），当前 {compressed_size // 1024 // 1024}MB")
+
     restored: list[str] = []
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
         for name in zf.namelist():
+            # 不再恢复 .env（避免覆盖密钥配置）
             if name == "dot_env":
-                target = settings.project_root / ".env"
-                with zf.open(name) as src:
-                    target.write_bytes(src.read())
-                restored.append(".env")
-            elif not name.startswith(".") and not name.startswith("/"):
-                target = (data_dir / name).resolve()
-                if not str(target).startswith(str(data_dir.resolve())):
-                    logger.warning(f"备份恢复拒绝路径穿越: {name}")
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(name) as src:
-                    target.write_bytes(src.read())
-                restored.append(name)
+                logger.warning("备份恢复: 跳过 dot_env (密钥安全)")
+                continue
+            if name.startswith(".") or name.startswith("/"):
+                continue
+            target = (data_dir / name).resolve()
+            if not str(target).startswith(str(data_dir.resolve())):
+                logger.warning(f"备份恢复拒绝路径穿越: {name}")
+                continue
+
+            # 读取并写入，检查解压比（防 ZIP 炸弹）
+            with zf.open(name) as src:
+                entry_data = src.read()
+            entry_size = len(entry_data)
+            if entry_size > compressed_size * _MAX_DECOMPRESSION_RATIO and compressed_size > 1024:
+                raise HTTPException(status_code=400, detail=f"ZIP 解压比异常: {name} ({entry_size} vs {compressed_size})")
+
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(entry_data)
+            restored.append(name)
+
     from ..api.routes import reset_schema_index, _clear_tenant_caches
     reset_schema_index()
     _clear_tenant_caches()

@@ -35,6 +35,9 @@ class User:
     token_version: int = 1      # JWT 失效控制，密码修改时递增
     totp_secret: str = ""       # TOTP 密钥
     totp_enabled: bool = False  # 是否已启用二次验证
+    must_change_password: bool = False  # 首次登录强制修改密码
+    failed_login_attempts: int = 0      # 连续登录失败次数
+    locked_until: str = ""              # 锁定到期时间（ISO datetime）
 
 
 _MIN_PASSWORD_LENGTH = 8
@@ -94,6 +97,7 @@ class UserStore:
                     password_hash=bcrypt.hashpw(b"admin123", bcrypt.gensalt()).decode(),
                     tenant_id="default",
                     role="admin",
+                    must_change_password=True,  # 首次登录强制修改密码
                 )
                 self._save()
             # 3. 记录加载时的 mtime
@@ -107,16 +111,53 @@ class UserStore:
         data = [asdict(u) for u in self._users.values()]
         atomic_write_json(self._file_path, data)
 
-    def authenticate(self, username: str, password: str) -> tuple[bool, User | None]:
-        """验证用户名密码。"""
+    def authenticate(self, username: str, password: str) -> tuple[bool, User | None, str]:
+        """验证用户名密码。返回 (成功, 用户, 错误信息)。
+
+        错误信息可能为：
+        - "用户不存在"
+        - "账户已被锁定，请 {} 后重试"
+        - "密码错误，还可尝试 {} 次"
+        - "密码错误，账户已被锁定"
+        """
         self._ensure_loaded()
         with self._lock:
             user = self._users.get(username)
         if not user:
-            return False, None
+            return False, None, "用户不存在"
+
+        # 检查是否被锁定
+        if user.locked_until:
+            from datetime import datetime as _dt, timezone as _tz
+            try:
+                locked_dt = _dt.fromisoformat(user.locked_until)
+                if locked_dt > _dt.now(_tz.utc):
+                    return False, user, f"账户已被锁定，请 {locked_dt.strftime('%H:%M')} 后重试"
+            except (ValueError, TypeError):
+                pass  # 时间格式坏了，继续校验
+
+        max_attempts = settings.max_login_attempts
+        lockout_minutes = settings.login_lockout_minutes
+
         if bcrypt.checkpw(password.encode(), user.password_hash.encode()):
-            return True, user
-        return False, None
+            # 登录成功 → 重置失败计数
+            user.failed_login_attempts = 0
+            user.locked_until = ""
+            self._save()
+            return True, user, ""
+
+        # 登录失败 → 累加计数
+        user.failed_login_attempts = user.failed_login_attempts + 1
+        remaining = max_attempts - user.failed_login_attempts
+
+        if user.failed_login_attempts >= max_attempts:
+            from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+            user.locked_until = (_dt.now(_tz.utc) + _td(minutes=lockout_minutes)).isoformat()
+            self._save()
+            return False, user, f"密码错误，账户已被锁定 {lockout_minutes} 分钟"
+
+        self._save()
+        return False, user, f"密码错误，还可尝试 {remaining} 次"
 
     def get(self, username: str) -> User | None:
         self._ensure_loaded()
@@ -144,13 +185,14 @@ class UserStore:
     def change_password(self, username: str, old_password: str, new_password: str) -> tuple[bool, str | None]:
         """修改用户密码（验证旧密码 + 写入新哈希 + 递增 token_version）。
         返回 (True, new_token) 或 (False, None)。"""
-        ok, user = self.authenticate(username, old_password)
+        ok, user, _ = self.authenticate(username, old_password)
         if not ok or user is None:
             return False, None
         self._ensure_loaded()
         with self._lock:
             user.password_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
             user.token_version += 1
+            user.must_change_password = False  # 已修改密码，清除强制修改标记
             self._save()
         # 签发新 token（旧 token 因 tv 不匹配立即失效）
         from .jwt_handler import create_token
