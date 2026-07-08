@@ -169,6 +169,7 @@ async def list_users(request: Request):
         "username": u.username, "tenant_id": u.tenant_id, "role": u.role,
         "nickname": u.nickname or u.username, "email": u.email, "avatar": u.avatar,
         "created_at": u.created_at, "last_login_at": u.last_login_at,
+        "locked_until": u.locked_until, "failed_login_attempts": u.failed_login_attempts,
     } for u in get_user_store().list_all()]
 
 
@@ -228,9 +229,26 @@ async def reset_user_password(username: str, req: dict, request: Request):
         raise HTTPException(status_code=400, detail=err)
     user.password_hash = __import__('bcrypt').hashpw(new_pw.encode(), __import__('bcrypt').gensalt()).decode()
     user.token_version += 1  # 使该用户所有旧 token 失效
+    user.must_change_password = True  # 重置后需要用户自己改密码
+    user.failed_login_attempts = 0    # 清除锁定状态
+    user.locked_until = ""
     get_user_store()._save()
     from ..utils.audit_log import audit; audit(_get_auth(request)[0], "密码修改", f"重置密码: {username}", request.client.host if request.client else "")
     return {"status": "ok", "message": f"已重置 {username} 的密码"}
+
+
+@router.post("/users/{username}/unlock")
+async def unlock_user(username: str, request: Request):
+    """Admin 手动解锁被锁定的用户。"""
+    _require_admin(request)
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.failed_login_attempts = 0
+    user.locked_until = ""
+    get_user_store()._save()
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "用户管理", f"解锁用户: {username}", request.client.host if request.client else "")
+    return {"status": "ok", "message": f"已解锁 {username}"}
 
 
 # ---- 邀请系统 ----

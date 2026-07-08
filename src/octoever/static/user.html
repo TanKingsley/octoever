@@ -345,6 +345,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
                   <span v-else style="color:var(--text-dim)">从未登录</span>
                 </td>
                 <td style="white-space:nowrap">
+                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:#e53e3e;border-color:#e53e3e" @click="unlockUser(u.username)" title="该账户已被锁定">🔓 解锁</button>
                   <button v-if="resettingPw!==u.username && removingUser!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:var(--primary);border-color:var(--primary)" @click="resettingPw=u.username;resetPw='';resetPwMsg=''">改密</button>
                   <template v-if="u.username!==profile.username">
                     <button v-if="removingUser!==u.username && resettingPw!==u.username" class="btn btn-danger btn-sm" @click="removingUser=u.username">移除</button>
@@ -678,6 +679,13 @@ const app = Vue.createApp({
         if (r.ok) { this.resetPwMsg='✅ 已重置'; this.resettingPw=null; this.resetPw=''; this.toast(uname+' 密码已重置','ok') }
         else { const d=await r.json(); this.resetPwMsg='❌ '+(d.detail||'失败') }
       } catch(e) { this.resetPwMsg='❌ 网络错误' }
+    },
+    async unlockUser(uname) {
+      try {
+        const r = await fetch('/api/v1/admin/users/'+uname+'/unlock', { method:'POST' })
+        if (r.ok) { await this.loadUsers(); this.toast(uname+' 已解锁','ok') }
+        else { const d=await r.json(); this.toast('❌ '+(d.detail||'失败'),'error') }
+      } catch(e) { this.toast('❌ 网络错误','error') }
     },
     // Password
     async changePw() {
