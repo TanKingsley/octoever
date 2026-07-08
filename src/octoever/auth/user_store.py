@@ -131,8 +131,11 @@ class UserStore:
         if not user:
             return False, None, "用户不存在"
 
+        # admin 不参与锁定（防止唯一管理员被锁后无法解锁）
+        is_admin = (user.role == "admin")
+
         # 检查是否被锁定
-        if user.locked_until:
+        if not is_admin and user.locked_until:
             from datetime import datetime as _dt, timezone as _tz
             try:
                 locked_dt = _dt.fromisoformat(user.locked_until)
@@ -150,6 +153,10 @@ class UserStore:
             user.locked_until = ""
             self._save()
             return True, user, ""
+
+        # admin 不累加失败计数（防止唯一管理员被锁）
+        if is_admin:
+            return False, user, "密码错误"
 
         # 登录失败 → 累加计数
         user.failed_login_attempts = user.failed_login_attempts + 1
