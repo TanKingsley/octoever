@@ -351,9 +351,10 @@ async def backup_data(request: Request):
                 if f.is_file() and not f.name.startswith(".") and f.suffix in ('.json', '.db'):
                     arcname = str(f.relative_to(data_dir))
                     zf.write(f, arcname)
-        env_path = settings.project_root / ".env"
-        if env_path.exists():
-            zf.write(env_path, "dot_env")
+        # .env 包含密钥，不打包进备份
+        # env_path = settings.project_root / ".env"
+        # if env_path.exists():
+        #     zf.write(env_path, "dot_env")
     buf.seek(0)
     return Response(content=buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": "attachment; filename=octoever_backup.zip"})
