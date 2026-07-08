@@ -332,24 +332,28 @@ async def insight_feedback_list():
 async def export_report(req: dict, request: Request):
     """生成 HTML 数据报告（浏览器打印为 PDF）。"""
     from datetime import datetime as _dt
-    question = req.get("question", "")
-    sql = req.get("sql", "")
-    insight = req.get("insight", "")
+    import html as _html  # XSS 防护
+    question = _html.escape(req.get("question", ""))
+    sql = _html.escape(req.get("sql", ""))
+    insight = _html.escape(req.get("insight", ""))
     from ..utils.audit_log import audit
     _rows = req.get("rows", [])
     audit(request.scope.get("username", ""), "报告导出", f"导出报告: {question or '数据报告'}, rows={len(_rows)}",
           request.client.host if request.client else "")
-    columns = req.get("columns", [])
+    columns = [_html.escape(str(c)) for c in req.get("columns", [])]
     rows = req.get("rows", [])
     chart_img = req.get("chart_img", "")
+    # 仅允许 data:image 开头的 base64 图片
+    if chart_img and not chart_img.startswith("data:image/"):
+        chart_img = ""
     title = question or "数据报告"
 
-    # 构建 HTML 报告
+    # 构建 HTML 报告（所有用户数据已 html.escape）
     row_html = ""
     if columns and rows:
         row_html = '<table><thead><tr>' + ''.join(f'<th>{c}</th>' for c in columns) + '</tr></thead><tbody>'
         for row in rows[:200]:
-            row_html += '<tr>' + ''.join(f'<td>{v if v is not None else ""}</td>' for v in row) + '</tr>'
+            row_html += '<tr>' + ''.join(f'<td>{_html.escape(str(v)) if v is not None else ""}</td>' for v in row) + '</tr>'
         row_html += '</tbody></table>'
 
     insight_html = f'<div class="insight">{insight}</div>' if insight else ''

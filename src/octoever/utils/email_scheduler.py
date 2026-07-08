@@ -18,6 +18,28 @@ from ..config import settings
 logger = logging.getLogger(__name__)
 
 
+def _obfuscate(plain: str) -> str:
+    """用 JWT secret 对字符串做 XOR 混淆（非强加密，但避免明文存储）。"""
+    if not plain:
+        return ""
+    key = settings.jwt_secret.encode()[:32]  # 取前 32 字节
+    data = plain.encode()
+    result = bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+    return result.hex()
+
+
+def _deobfuscate(encoded: str) -> str:
+    """解混淆。"""
+    if not encoded:
+        return ""
+    key = settings.jwt_secret.encode()[:32]
+    try:
+        data = bytes.fromhex(encoded)
+        return bytes(b ^ key[i % len(key)] for i, b in enumerate(data)).decode()
+    except (ValueError, UnicodeDecodeError):
+        return ""  # 解码失败，返回空
+
+
 class EmailScheduler:
     """邮件定时推送调度器。"""
 
@@ -48,12 +70,19 @@ class EmailScheduler:
         atomic_write_json(self._path, self._config)
 
     def get_config(self) -> dict:
+        """返回配置，SMTP 密码已解密。"""
         self._ensure_loaded()
-        return dict(self._config)
+        cfg = dict(self._config)
+        if cfg.get("smtp_pass"):
+            cfg["smtp_pass"] = _deobfuscate(cfg["smtp_pass"])
+        return cfg
 
     def set_config(self, **kwargs) -> dict:
+        """保存配置，SMTP 密码自动混淆存储。"""
         self._ensure_loaded()
         self._config.update(kwargs)
+        if self._config.get("smtp_pass"):
+            self._config["smtp_pass"] = _obfuscate(self._config["smtp_pass"])
         self._save()
         return self._config
 
@@ -75,7 +104,7 @@ class EmailScheduler:
         smtp_host = cfg.get("smtp_host", "")
         smtp_port = int(cfg.get("smtp_port", 587))
         smtp_user = cfg.get("smtp_user", "")
-        smtp_pass = cfg.get("smtp_pass", "")
+        smtp_pass = _deobfuscate(cfg.get("smtp_pass", ""))
         if not smtp_host or not smtp_user:
             return "SMTP 未配置"
         msg = MIMEText(html, "html", "utf-8")
@@ -149,7 +178,7 @@ class EmailScheduler:
             else:
                 server = smtplib.SMTP(cfg["smtp_host"], port, timeout=30)
                 server.starttls()
-            server.login(cfg["smtp_user"], cfg.get("smtp_pass", ""))
+            server.login(cfg["smtp_user"], _deobfuscate(cfg.get("smtp_pass", "")))
             server.sendmail(cfg["smtp_user"], [cfg["to"]], msg.as_string())
             server.quit()
             return "邮件发送成功"

@@ -56,13 +56,17 @@ router = APIRouter()
 @router.post("/auth/login")
 async def auth_login(req: AuthLoginRequest, request: Request):
     """登录 → 返回 JWT Token。"""
-    ok, user = get_user_store().authenticate(req.username, req.password)
+    ok, user, err_msg = get_user_store().authenticate(req.username, req.password)
     if not ok:
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
+        raise HTTPException(status_code=401, detail=err_msg or "用户名或密码错误")
     get_user_store().record_login(user.username)
     token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
     from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
-    return {"token": token, "tenant_id": user.tenant_id, "username": user.username, "role": user.role, "nickname": user.nickname or user.username}
+    return {
+        "token": token, "tenant_id": user.tenant_id, "username": user.username,
+        "role": user.role, "nickname": user.nickname or user.username,
+        "must_change_password": user.must_change_password,
+    }
 
 
 
@@ -192,7 +196,7 @@ async def verify_totp(req: TOTPVerifyRequest, request: Request):
 async def disable_totp(req: TOTPDisableRequest, request: Request):
     """关闭二次验证（需验证密码 + TOTP）。"""
     username = request.scope.get("username", "")
-    ok, user = get_user_store().authenticate(username, req.password)
+    ok, user, _ = get_user_store().authenticate(username, req.password)
     if not ok:
         raise HTTPException(status_code=403, detail="密码错误")
     import pyotp as _pyotp
