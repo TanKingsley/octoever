@@ -57,8 +57,8 @@
       </div>
     </div>
     <div class="resize-handle" @mousedown="Q.startResize($event,'rightbar')"></div>
-    <div class="rightbar-toggle" @click="App.toggleRightbar()" v-show="!App.rightbarOpen" title="展开面板">◀</div>
-    <div class="rightbar-toggle rightbar-toggle-close" @click="App.toggleRightbar()" v-show="App.rightbarOpen" title="关闭面板">▶</div>
+    <button type="button" class="rightbar-toggle" @click="App.toggleRightbar()" v-show="!App.rightbarOpen" title="展开面板">◀</button>
+    <button type="button" class="rightbar-toggle rightbar-toggle-close" @click="App.toggleRightbar()" v-show="App.rightbarOpen" title="关闭面板">▶</button>
     <history-panel></history-panel>
   </div>
   <toast-container></toast-container>
