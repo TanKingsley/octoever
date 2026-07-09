@@ -342,6 +342,22 @@ async def run_pipeline(
     else:
         logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释跳过")
 
+    # 6.6. 置信度预评分（执行前信号：一致性+语法+列存在+表覆盖）
+    from ..confidence.scorer import ConfidenceScore, compute_signals, semantic_check, finalize as finalize_score
+    confidence: ConfidenceScore | None = None
+    if not from_cache and gen_result.sql:
+        signal = compute_signals(
+            candidates=candidate_results if 'candidate_results' in dir() else [gen_result],
+            chosen_sql=gen_result.sql,
+            is_valid=not validation_errors,
+            was_fixed=retry_count > 0,
+            schema_text=schema_prompt,
+            execution_success=True,  # 乐观假设（执行后修正）
+            row_count=0,
+        )
+        confidence = signal
+        logger.info(f"[{request_id}] Step 6.6/8 — 置信度预评分: {confidence.score}/100 ({confidence.level})")
+
     # ============================================================
     #  Step 7 — 执行 + 结果解读 + 推荐追问
     # ============================================================
@@ -392,6 +408,37 @@ async def run_pipeline(
     else:
         _emit({"stage": "execution", "status": "skipped"})
         logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (缺少 SQL 或校验失败)")
+
+    # 7a2. 置信度最终评分（补上执行+结果信号；中间分触发 LLM 语义校验）
+    if confidence is not None:
+        confidence = compute_signals(
+            candidates=candidate_results if 'candidate_results' in dir() else [gen_result],
+            chosen_sql=gen_result.sql,
+            is_valid=not validation_errors,
+            was_fixed=retry_count > 0,
+            schema_text=schema_prompt,
+            execution_success=executed and not exec_err,
+            row_count=row_count,
+        )
+        # 中间分 → 调轻量 LLM 做语义校验
+        if confidence.level == "medium":
+            logger.info(f"[{request_id}] Step 7a2/8 — LLM 语义校验（中间分 {confidence.score}）")
+            try:
+                decision, reason = await semantic_check(
+                    question=req.question, sql=gen_result.sql,
+                    columns=columns, rows=rows_data, row_count=row_count,
+                )
+                confidence = finalize_score(confidence, decision, reason)
+                logger.info(f"[{request_id}] Step 7a2/8 — 语义校验: {decision} ({reason})")
+            except Exception as e:
+                logger.warning(f"[{request_id}] Step 7a2/8 — 语义校验失败: {e}")
+        else:
+            confidence = finalize_score(confidence)
+        _emit({"stage": "confidence", "status": "done",
+               "score": confidence.score, "level": confidence.level,
+               "details": confidence.details, "warnings": confidence.warnings,
+               "semantic_check": confidence.semantic_check})
+        logger.info(f"[{request_id}] Step 7a2/8 — 置信度: {confidence.score}/100 ({confidence.level})")
 
     # 7b. 结果解读 + 推荐追问
     insight = ""
@@ -498,4 +545,7 @@ async def run_pipeline(
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
         insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
         total_elapsed_ms=total_ms, history_id=history_id,
+        confidence={"score": confidence.score, "level": confidence.level,
+                    "details": confidence.details, "warnings": confidence.warnings,
+                    "semantic_check": confidence.semantic_check} if confidence else None,
     )
