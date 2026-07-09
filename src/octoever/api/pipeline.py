@@ -281,6 +281,20 @@ async def run_pipeline(
 
     logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板完成 ({time.perf_counter()-t4:.2f}s)")
 
+    # 4.5. 时间智能：规则初筛 → LLM 解析时间表达
+    t45 = time.perf_counter()
+    time_context = ""
+    from ..utils.time_resolver import has_time_expression, resolve as resolve_time
+    if has_time_expression(req.question):
+        try:
+            time_context = await resolve_time(req.question)
+            if time_context:
+                schema_prompt = f"-- ⏰ 时间上下文: {time_context}\n\n{schema_prompt}"
+                logger.info(f"[{request_id}] Step 4.5/8 — 时间解析: {time_context[:80]}")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 4.5/8 — 时间解析失败: {e}")
+    logger.info(f"[{request_id}] Step 4.5/8 — 时间智能 ({time.perf_counter()-t45:.2f}s, {'hit' if time_context else 'skip'})")
+
     # ============================================================
     #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
     # ============================================================
