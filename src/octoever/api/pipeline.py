@@ -246,7 +246,8 @@ async def run_pipeline(
         logger.info(f"[{request_id}] Step 4/8 — 无对话上下文")
 
     # 编辑模式：取得上一轮 SQL 作为修改基础
-    is_edit = (intent == "edit" and conv_history)
+    _intent = await _classify_intent(req.question)
+    is_edit = (_intent == "edit" and conv_history)
     last_sql = ""
     if is_edit:
         conv_store = get_conversation_store()
