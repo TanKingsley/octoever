@@ -40,8 +40,8 @@ class TableInfo:
         lines.append(");")
         return "\n".join(lines)
 
-    def to_prompt_text(self) -> str:
-        """紧凑文本表示，适合放入 prompt。"""
+    def to_prompt_text(self, sample_rows: list[list] | None = None) -> str:
+        """紧凑文本表示，适合放入 prompt。可选附加样例数据。"""
         cols = ", ".join(
             f"{c['name']} ({c['type']})" + (" PK" if c.get("primary_key") else "")
             for c in self.columns
@@ -53,6 +53,13 @@ class TableInfo:
                 for fk in self.foreign_keys
             )
             text += f"  | FK: {fks}"
+        if sample_rows:
+            col_names = [c['name'] for c in self.columns]
+            sample_lines = []
+            for row in sample_rows[:3]:
+                vals = ", ".join(f"{col_names[i]}={repr(row[i])}" if i < len(row) else f"{col_names[i]}=NULL" for i in range(len(col_names)))
+                sample_lines.append(f"  ({vals})")
+            text += "\n-- 样例:\n" + "\n".join(sample_lines)
         return text
 
 
@@ -63,6 +70,7 @@ class DatabaseConnector:
         self.database_url = database_url or settings.database_url
         self._engine: Engine | None = None
         self._schema_cache: list[TableInfo] | None = None
+        self._sample_cache: dict[str, tuple[float, list[list]]] = {}  # {table: (timestamp, rows)}
 
     @property
     def engine(self) -> Engine:
@@ -193,15 +201,54 @@ class DatabaseConnector:
         self._schema_cache = None
         logger.info("🔄 Schema 缓存已失效")
 
-    def get_schema_prompt(self) -> str:
-        """生成可直接喂给 LLM 的 schema 描述。"""
+    def get_schema_prompt(self, include_samples: bool = False) -> str:
+        """生成可直接喂给 LLM 的 schema 描述。
+
+        Args:
+            include_samples: 是否包含每张表的样例数据（全表场景慎用，token 消耗大）。
+        """
         tables = self.get_all_tables_info()
-        return "\n".join(t.to_prompt_text() for t in tables)
+        lines: list[str] = []
+        for t in tables:
+            sample = self.get_table_sample(t.name) if include_samples else None
+            lines.append(t.to_prompt_text(sample_rows=sample))
+        return "\n".join(lines)
 
     def get_full_ddl(self) -> str:
         """生成完整 DDL 文本。"""
         tables = self.get_all_tables_info()
         return "\n\n".join(t.to_ddl() for t in tables)
+
+    _SAMPLE_TTL = 300  # 采样缓存 5 分钟
+
+    def get_table_sample(self, table_name: str, limit: int = 3) -> list[list] | None:
+        """获取表的样例数据（带缓存，5分钟内不重复查询）。"""
+        import time as _time
+        now = _time.time()
+        cached = self._sample_cache.get(table_name)
+        if cached and (now - cached[0]) < self._SAMPLE_TTL:
+            return cached[1]
+        try:
+            with self.engine.connect() as conn:
+                # 用反引号/双引号安全包裹表名（按方言）
+                dialect = self._get_dialect_name()
+                if dialect == "mysql":
+                    q = f"`{table_name}`"
+                elif dialect in ("postgresql", "sqlite"):
+                    q = f'"{table_name}"'
+                elif dialect == "mssql":
+                    q = f"[{table_name}]"
+                else:
+                    q = table_name
+                result = conn.execute(text(f"SELECT * FROM {q} LIMIT {limit}"))
+                rows = [list(row) for row in result.fetchall()]
+                self._sample_cache[table_name] = (now, rows)
+                logger.debug(f"📋 采样 {table_name}: {len(rows)} rows")
+                return rows
+        except Exception as e:
+            logger.warning(f"⚠️ 采样 {table_name} 失败: {e}")
+            self._sample_cache[table_name] = (now, [])  # 缓存失败结果也保留 TTL
+            return None
 
     # ---- 连接测试 ----
 
