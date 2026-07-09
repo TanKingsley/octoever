@@ -73,7 +73,7 @@ Return ONLY the modified SQL, no explanation."""
 # ---- 意图分类 ----
 
 async def _classify_intent(question: str) -> str:
-    """快速判断：闲聊 / 元数据 / 查询。"""
+    """快速判断：闲聊 / 元数据 / 迭代编辑 / 查询。"""
     ql = question.lower().strip()
     # 闲聊
     chat_keywords = ["你好", "谢谢", "再见", "您好", "hi", "hello", "thanks", "bye", "你是谁", "帮助", "help"]
@@ -90,6 +90,21 @@ async def _classify_intent(question: str) -> str:
     for pat in meta_patterns:
         if re.search(pat, ql):
             return "meta"
+    # 迭代编辑：对上一次 SQL 的微调指令
+    edit_patterns = [
+        r"^(只看|只要|仅看|只看|去掉|加上|改成|换成|换为|改为)",
+        r"(按|按照|用).*(排序|倒序|正序|分组|排列)",
+        r"^(再|还|也).*(看|查|统计|显示)",
+        r"(换|改|变成|转为).*(join|JOIN|子查询|CTE|子句)",
+        r"^(只看|只显示|只要).*(的|数据|记录)",
+        r"(加上|添加|增加).*(条件|筛选|过滤|列|字段)",
+        r"^(不要|去除|移除).*",
+        r"(按|以).*(升序|降序|从高到低|从低到高|从大到小|从小到大)",
+        r"^(限制|只要前|只要top|只要 TOP).*",
+    ]
+    for pat in edit_patterns:
+        if re.search(pat, ql):
+            return "edit"
     return "query"
 
 
@@ -230,6 +245,16 @@ async def run_pipeline(
     else:
         logger.info(f"[{request_id}] Step 4/8 — 无对话上下文")
 
+    # 编辑模式：取得上一轮 SQL 作为修改基础
+    is_edit = (intent == "edit" and conv_history)
+    last_sql = ""
+    if is_edit:
+        conv_store = get_conversation_store()
+        turns = conv_store.get_turns(req.conversation_id, limit=1)
+        if turns:
+            last_sql = turns[0].sql
+            logger.info(f"[{request_id}] Step 4/8 — 迭代编辑模式: last_sql={last_sql[:80]}...")
+
     sys_tpl, usr_tpl = None, None
     if req.prompt_template_id:
         tpl = get_prompt_store().get(req.prompt_template_id)
@@ -240,6 +265,20 @@ async def run_pipeline(
         default_tpl = get_prompt_store().get_default()
         sys_tpl, usr_tpl = default_tpl.system_prompt, default_tpl.user_prompt
         logger.info(f"[{request_id}] Step 4/8 — Prompt 模板: 默认")
+
+    # 编辑模式：替换 System Prompt（不从头生成，仅修改现有 SQL）
+    _EDIT_SYS = """You are a SQL editor. Your job is to MODIFY an existing SQL query based on a natural language instruction.
+- Keep the query structure unchanged when possible
+- Only change what the instruction asks for (add/remove conditions, change ordering, add columns, etc.)
+- Do NOT generate a completely new query unless the instruction requires it
+- Return ONLY the modified SQL, no explanation
+
+{schema_prompt}
+{fewshot_prompt}"""
+    if is_edit and last_sql:
+        sys_tpl = _EDIT_SYS
+        usr_tpl = "Existing SQL:\n{last_sql}\n\nInstruction: {question}\n\nReturn ONLY the modified SQL:"
+
     logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板完成 ({time.perf_counter()-t4:.2f}s)")
 
     # ============================================================
@@ -248,30 +287,47 @@ async def run_pipeline(
     engine = get_engine()
     if not from_cache:
         t5 = time.perf_counter()
-        logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, 3-way parallel)")
-        candidate_results = await asyncio.gather(
-            engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+        # 编辑模式：1 路生成（确定性高，省 token）
+        if is_edit:
+            logger.info(f"[{request_id}] Step 5/8 — 迭代编辑 SQL 生成 (model={settings.sql_gen_model})")
+            candidate_results = [await engine.generate_sql(
+                question=req.question, schema_prompt=schema_prompt,
                 fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                 conversation_history=conv_history,
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-                temperature=0),
-            engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
-                fewshot_prompt=fewshot_prompt, dialect=req.dialect,
-                conversation_history=conv_history,
-                system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-                temperature=0.3),
-            engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
-                fewshot_prompt=fewshot_prompt, dialect=req.dialect,
-                conversation_history=conv_history,
-                system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-                temperature=0.7),
-        )
-        total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
-        _emit({"stage": "llm", "status": "done",
-               "tokens": total_tokens, "model": engine.model,
-               "elapsed_ms": round((time.perf_counter()-t5)*1000),
-               "candidates": 3})
-        logger.info(f"[{request_id}] Step 5/8 — 3 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
+                temperature=0, last_sql=last_sql,
+            )]
+            total_tokens = candidate_results[0].tokens_used or 0
+            _emit({"stage": "llm", "status": "done",
+                   "tokens": total_tokens, "model": engine.model,
+                   "elapsed_ms": round((time.perf_counter()-t5)*1000),
+                   "candidates": 1, "mode": "edit"})
+            logger.info(f"[{request_id}] Step 5/8 — 编辑生成完成 ({time.perf_counter()-t5:.2f}s, tokens={total_tokens})")
+        else:
+            logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, 3-way parallel)")
+            candidate_results = await asyncio.gather(
+                engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+                    fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+                    conversation_history=conv_history,
+                    system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+                    temperature=0),
+                engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+                    fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+                    conversation_history=conv_history,
+                    system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+                    temperature=0.3),
+                engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+                    fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+                    conversation_history=conv_history,
+                    system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+                    temperature=0.7),
+            )
+            total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
+            _emit({"stage": "llm", "status": "done",
+                   "tokens": total_tokens, "model": engine.model,
+                   "elapsed_ms": round((time.perf_counter()-t5)*1000),
+                   "candidates": 3})
+            logger.info(f"[{request_id}] Step 5/8 — 3 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
     else:
         _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
         logger.info(f"[{request_id}] Step 5/8 — LLM 生成跳过（缓存命中）")
