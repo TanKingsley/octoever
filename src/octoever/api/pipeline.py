@@ -226,54 +226,95 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板完成 ({time.perf_counter()-t4:.2f}s)")
 
     # ============================================================
-    #  Step 5 — LLM 生成 SQL
+    #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
     # ============================================================
     engine = get_engine()
     if not from_cache:
         t5 = time.perf_counter()
-        logger.info(f"[{request_id}] Step 5/8 — LLM 生成 SQL 开始 (model={settings.sql_gen_model})")
-        gen_result = await engine.generate_sql(
-            question=req.question, schema_prompt=schema_prompt,
-            fewshot_prompt=fewshot_prompt, dialect=req.dialect,
-            conversation_history=conv_history,
-            system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+        logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, 3-way parallel)")
+        candidate_results = await asyncio.gather(
+            engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+                fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+                conversation_history=conv_history,
+                system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+                temperature=0),
+            engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+                fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+                conversation_history=conv_history,
+                system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+                temperature=0.3),
+            engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+                fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+                conversation_history=conv_history,
+                system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+                temperature=0.7),
         )
-        _emit({"stage": "llm", "status": "done", "tokens": gen_result.tokens_used, "model": gen_result.model, "elapsed_ms": round((time.perf_counter()-t5)*1000)})
-        logger.info(f"[{request_id}] Step 5/8 — LLM 生成完成 ({time.perf_counter()-t5:.2f}s, tokens={gen_result.tokens_used})")
+        total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
+        _emit({"stage": "llm", "status": "done",
+               "tokens": total_tokens, "model": engine.model,
+               "elapsed_ms": round((time.perf_counter()-t5)*1000),
+               "candidates": 3})
+        logger.info(f"[{request_id}] Step 5/8 — 3 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
     else:
         _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
         logger.info(f"[{request_id}] Step 5/8 — LLM 生成跳过（缓存命中）")
 
     # ============================================================
-    #  Step 6 — 校验 + 自动修复
+    #  Step 6 — 校验（多候选择优，替代串行修复）
     # ============================================================
     t6 = time.perf_counter()
-    logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始")
+    logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）")
     validator = get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else get_validator()
     validation_errors: list[str] = []
     retry_count = 0
-    validation = validator.validate_syntax(gen_result.sql)
-
-    if not validation.is_valid and from_cache:
-        logger.info(f"[{request_id}] Step 6/8 — 缓存 SQL 校验失败，重新生成...")
-        gen_result = await engine.generate_sql(
-            question=req.question, schema_prompt=schema_prompt,
-            fewshot_prompt=fewshot_prompt, dialect=req.dialect,
-            conversation_history=conv_history,
-            system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-        )
-        from_cache = False
-        validation = validator.validate_syntax(gen_result.sql)
 
     if not from_cache:
-        while not validation.is_valid and retry_count < settings.sql_fix_max_retries:
-            retry_count += 1
-            logger.info(f"[{request_id}] Step 6/8 — 修复尝试 {retry_count}/2: {validation.errors}")
-            fix_result = await engine.fix_sql(sql=gen_result.sql, error_message="; ".join(validation.errors), schema_prompt=schema_prompt)
+        # 并行校验所有候选，选第一条通过的
+        validations = [validator.validate_syntax(r.sql) for r in candidate_results]
+        best_idx = -1
+        best_error_count = 999
+        for i, (r, v) in enumerate(zip(candidate_results, validations)):
+            if v.is_valid and r.sql.strip():
+                best_idx = i
+                break  # 第一条通过的直接用
+            err_len = len(v.errors)
+            if err_len < best_error_count and r.sql.strip():
+                best_error_count = err_len
+                best_idx = i
+
+        if best_idx >= 0:
+            gen_result = candidate_results[best_idx]
+            validation = validations[best_idx]
+            chosen = "first-valid" if validation.is_valid else f"best-of-3 ({best_error_count} errors)"
+            logger.info(f"[{request_id}] Step 6/8 — 候选选择: {chosen} (idx={best_idx})")
+        else:
+            gen_result = candidate_results[0]
+            validation = validations[0]
+
+        # 如果选中的仍不合法，尝试一次修复
+        if not validation.is_valid:
+            retry_count = 1
+            logger.info(f"[{request_id}] Step 6/8 — 候选均不合法，尝试修复（{best_error_count} errors）")
+            fix_result = await engine.fix_sql(
+                sql=gen_result.sql,
+                error_message="; ".join(validation.errors),
+                schema_prompt=schema_prompt,
+            )
             if fix_result.sql and fix_result.sql != gen_result.sql:
                 gen_result = fix_result
-            else:
-                break
+                validation = validator.validate_syntax(gen_result.sql)
+    else:
+        # 缓存命中：直接校验
+        validation = validator.validate_syntax(gen_result.sql)
+        if not validation.is_valid:
+            logger.info(f"[{request_id}] Step 6/8 — 缓存 SQL 校验失败，重新生成...")
+            gen_result = await engine.generate_sql(
+                question=req.question, schema_prompt=schema_prompt,
+                fewshot_prompt=fewshot_prompt, dialect=req.dialect,
+                conversation_history=conv_history,
+                system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+            )
+            from_cache = False
             validation = validator.validate_syntax(gen_result.sql)
 
     validation_errors = validation.errors if not validation.is_valid else []

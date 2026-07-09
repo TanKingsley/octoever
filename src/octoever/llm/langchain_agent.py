@@ -142,6 +142,7 @@ class LangChainSQLAgent(LLMProvider):
         conversation_history: str = "",
         system_prompt_template: str | None = None,
         user_prompt_template: str | None = None,
+        temperature: float | None = None,
     ) -> GenerationResult:
         """生成 SQL（Direct 模式：异步 LLM 调用，不阻塞事件循环）。
 
@@ -149,6 +150,7 @@ class LangChainSQLAgent(LLMProvider):
             conversation_history: 多轮对话的上下文 prompt（可为空）。
             system_prompt_template: 自定义 System Prompt 模板（支持 {variables}）。
             user_prompt_template: 自定义 User Prompt 模板（支持 {variables}）。
+            temperature: 可选覆盖 LLM 温度（用于多候选并行生成）。
         """
         if self.mode == "agent" and self._agent is not None:
             return self._generate_via_agent(question)
@@ -196,7 +198,12 @@ class LangChainSQLAgent(LLMProvider):
         ]
 
         try:
+            old_temp = self._llm.temperature
+            if temperature is not None:
+                self._llm.temperature = temperature
             response = await self._llm.ainvoke(messages)
+            if temperature is not None:
+                self._llm.temperature = old_temp
             content = response.content if hasattr(response, "content") else str(response)
             sql = self._extract_sql(content)
 
