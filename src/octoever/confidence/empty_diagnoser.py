@@ -1,17 +1,18 @@
 """
-空结果诊断 —— 查询返回 0 行时，自动分析原因并给出建议。
+空结果诊断 —— 查询返回 0 行时，分析原因并用 LLM 生成具体重试建议。
 输出前端洞察卡片格式: {"cards": [{"title": "...", "body": "..."}]}
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 
-from ..db.connector import DatabaseConnector
+logger = logging.getLogger(__name__)
 
 
-def diagnose(
+async def diagnose(
     question: str,
     sql: str,
     columns: list[str],
@@ -20,7 +21,7 @@ def diagnose(
 ) -> str:
     """诊断空结果原因，返回 insight 文本（前端 card 格式 JSON）。
 
-    仅当 row_count == 0 时调用。
+    仅当 row_count == 0 时调用。使用轻量 LLM 生成个性化重试建议。
     """
     if row_count > 0:
         return ""
@@ -37,26 +38,16 @@ def diagnose(
     if data_card:
         cards.append(data_card)
 
-    # 3. 通用排查建议
-    cards.append({
-        "title": "🔍 排查建议",
-        "body": (
-            "• **检查数据范围**：确认查询的时间段 / 筛选条件是否包含有效数据\n"
-            "• **检查字段映射**：确认自然语言中的关键词 → SQL 字段的映射是否正确\n"
-            "• **试试放宽条件**：去掉部分 WHERE 条件，逐步缩小范围\n"
-            "• **查看表样例**：在用户管理 → Schema 管理 中查看表结构和示例数据"
-        ),
-    })
+    # 3. LLM 生成具体的重试建议（根据实际问题和 SQL 上下文）
+    retry_card = await _generate_retry_suggestions(question, sql, schema_text)
+    cards.append(retry_card)
 
-    # 4. 推荐重试方式
+    # 4. 通用排查建议（精简，避免跟 LLM 生成的重叠）
     cards.append({
-        "title": "💡 建议重试",
+        "title": "🔍 通用排查",
         "body": (
-            f"当前 SQL: `{_sql_short(sql[:200])}`\n\n"
-            "可以试试这样问：\n"
-            f"• 「{_relax_question(question)}」\n"
-            "• 「看看这张表有什么数据」\n"
-            "• 「统计一下有多少条记录」"
+            "• **查看表样例**：在用户中心 → Schema 管理中查看表结构和示例数据\n"
+            "• **逐步放宽**：每次只加一个条件，确认哪一步开始返回 0 行"
         ),
     })
 
@@ -122,24 +113,69 @@ def _suggest_data_preview(sql: str, schema_text: str) -> dict[str, str] | None:
     }
 
 
+_RETRY_PROMPT = """用户查询数据库返回了 **0 条结果**，请帮用户分析原因并给出 3 条具体的重试建议。
+
+用户问题: {question}
+SQL: {sql}
+相关表: {schema_context}
+
+要求:
+1. 简要分析为什么可能返回空结果（1-2 句话，针对性强）
+2. 给出 3 条具体的重试示例（必须是具体问题，包含字段名或值，用户可以直接复制提问）
+3. 输出格式: 分析原因|建议1|建议2|建议3（用 | 分隔每个部分）"""
+
+
+async def _generate_retry_suggestions(
+    question: str, sql: str, schema_text: str,
+) -> dict[str, str]:
+    """用轻量 LLM 生成具体的重试建议。"""
+    try:
+        from ..interpreter import _get_light_llm
+        from langchain_core.messages import HumanMessage
+
+        llm = _get_light_llm()
+        # 只取 schema 的前 500 字符做上下文（够 LLM 知道有哪些表和字段了）
+        schema_ctx = schema_text[:500] if schema_text else "(未知)"
+
+        prompt = _RETRY_PROMPT.format(
+            question=question, sql=sql, schema_context=schema_ctx,
+        )
+        response = await llm.ainvoke([HumanMessage(content=prompt)])
+        text = (response.content if hasattr(response, "content")
+                else str(response)).strip()
+
+        # 解析 LLM 输出: 原因|建议1|建议2|建议3
+        parts = text.split("|")
+        if len(parts) < 3:
+            return {
+                "title": "💡 建议重试",
+                "body": f"当前 SQL: `{_sql_short(sql[:200])}`\n\n{text}",
+            }
+
+        reason = parts[0].strip()
+        suggestions = [s.strip() for s in parts[1:4] if s.strip()]
+
+        body = f"**分析**：{reason}\n\n**试试这样问：**\n"
+        for s in suggestions:
+            body += f"• 「{s}」\n"
+        return {"title": "💡 分析 & 重试建议", "body": body}
+
+    except Exception as e:
+        logger.warning(f"LLM 重试建议生成失败: {e}")
+        return {
+            "title": "💡 建议重试",
+            "body": (
+                f"当前 SQL: `{_sql_short(sql[:200])}`\n\n"
+                "• 「看看这张表有什么数据」\n"
+                "• 「统计一下有多少条记录」\n"
+                "• 「查看表结构」"
+            ),
+        }
+
+
 def _sql_short(sql: str) -> str:
     """精简 SQL 用于展示。"""
     s = sql.strip().replace("\n", " ")
     if len(s) > 150:
         s = s[:147] + "..."
     return s
-
-
-def _relax_question(question: str) -> str:
-    """给原始问题一个放宽版本的建议。"""
-    # 去掉"最大"、"最高"、"最近"等限制性描述
-    relaxed = question
-    for word in ["最大", "最小", "最高", "最低", "最近", "大于", "小于", "等于",
-                 "不超过", "不低于", "排名", "前十", "前10", "top", "TOP"]:
-        relaxed = relaxed.replace(word, "")
-    # 去掉数字
-    relaxed = re.sub(r'\d+', '', relaxed)
-    relaxed = re.sub(r'\s+', ' ', relaxed).strip()
-    if len(relaxed) < 3:
-        return "查看所有数据"
-    return relaxed or "查看所有数据"

@@ -463,7 +463,7 @@ async def run_pipeline(
     analysis_type = ""
     if executed and row_count == 0 and gen_result.sql:
         from ..confidence.empty_diagnoser import diagnose
-        insight = diagnose(
+        insight = await diagnose(
             question=req.question, sql=gen_result.sql, columns=columns,
             schema_text=schema_prompt, row_count=row_count,
         )
