@@ -457,10 +457,21 @@ async def run_pipeline(
                "semantic_check": confidence.semantic_check})
         logger.info(f"[{request_id}] Step 7a2/8 — 置信度: {confidence.score}/100 ({confidence.level})")
 
-    # 7b. 结果解读 + 推荐追问
+    # 7b 前：空结果诊断（0 行输出，无需 LLM）
     insight = ""
     followup_questions: list[str] = []
     analysis_type = ""
+    if executed and row_count == 0 and gen_result.sql:
+        from ..confidence.empty_diagnoser import diagnose
+        insight = diagnose(
+            question=req.question, sql=gen_result.sql, columns=columns,
+            schema_text=schema_prompt, row_count=row_count,
+        )
+        analysis_type = "empty_diagnosis"
+        logger.info(f"[{request_id}] Step 7b/8 — 空结果诊断完成 ({len(insight)} chars)")
+        _emit({"stage": "insight", "status": "done", "analysis_type": "empty_diagnosis"})
+
+    # 7b. 结果解读 + 推荐追问
     if req.include_insight and executed and rows_data and gen_result.sql:
         t_insight = time.perf_counter()
         logger.info(f"[{request_id}] Step 7/8 — 结果解读 + 推荐追问开始 (model={settings.light_model}, parallel)")
