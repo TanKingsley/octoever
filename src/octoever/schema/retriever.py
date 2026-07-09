@@ -114,19 +114,27 @@ class SchemaRetriever:
 
     # ---- 检索 ----
 
-    async def retrieve(self, question: str, top_k: int = 5) -> list[TableInfo]:
-        """根据用户问题检索最相关的表。"""
+    async def retrieve(self, question: str, top_k: int = 5,
+                       expand_fk: bool = True) -> list[TableInfo]:
+        """根据用户问题检索最相关的表（含外键扩展）。
+
+        Args:
+            question: 用户问题
+            top_k: 向量检索返回的表数量
+            expand_fk: 是否自动扩展外键关联表（默认开）
+        """
         t0 = time.perf_counter()
-        logging.getLogger(__name__).info(f"Retrieve: embedding question '{question[:30]}...'")
+        logger = logging.getLogger(__name__)
+        logger.info(f"Retrieve: embedding question '{question[:30]}...'")
         query_emb = await self._provider.embed_single(question)
-        logging.getLogger(__name__).info(f"Retrieve: embed took {time.perf_counter()-t0:.1f}s, querying ChromaDB (count={self._collection.count()})...")
+        logger.info(f"Retrieve: embed took {time.perf_counter()-t0:.1f}s, querying ChromaDB (count={self._collection.count()})...")
 
         results = self._collection.query(
             query_embeddings=[query_emb],
             n_results=top_k,
             include=["metadatas", "documents", "distances"],
         )
-        logging.getLogger(__name__).info(f"Retrieve: ChromaDB query done in {time.perf_counter()-t0:.1f}s, got {len(results.get('metadatas',[[]])[0])} results")
+        logger.info(f"Retrieve: ChromaDB query done in {time.perf_counter()-t0:.1f}s, got {len(results.get('metadatas',[[]])[0])} results")
 
         tables: list[TableInfo] = []
         seen: set[str] = set()
@@ -143,6 +151,24 @@ class SchemaRetriever:
                 columns = json.loads(meta.get("columns_json", "[]"))
                 foreign_keys = json.loads(meta.get("fks_json", "[]"))
                 tables.append(TableInfo(name=name, columns=columns, foreign_keys=foreign_keys))
+
+        # 外键扩展：顺藤摸瓜补上关联表，让 LLM 知道 JOIN 关系
+        if expand_fk and tables:
+            from ..db.connector import DatabaseConnector
+            connector = DatabaseConnector()
+            all_tables = {t.name: t for t in connector.get_all_tables_info()}
+            fk_tables: list[TableInfo] = []
+            for t in tables:
+                for fk in t.foreign_keys:
+                    ref = fk.get("referred_table", "")
+                    if ref and ref not in seen:
+                        seen.add(ref)
+                        if ref in all_tables:
+                            fk_tables.append(all_tables[ref])
+                            logger.debug(f"🔗 FK 扩展: {t.name}.{fk['column']} → {ref}")
+            if fk_tables:
+                tables.extend(fk_tables)
+                logger.info(f"Retrieve: FK 扩展 +{len(fk_tables)} 表 → 共 {len(tables)} 表")
 
         return tables
 
