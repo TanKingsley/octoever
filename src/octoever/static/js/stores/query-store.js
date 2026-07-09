@@ -561,7 +561,7 @@ var QueryStore = reactive({
       this.addMessage({ type:'q', text:q, context:this._contextTable });
     }
     if (!presetQ) { this._clearInput(); this._contextTable = ''; }
-    const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询', insight:'AI 解读结果' };
+    const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询', insight:'AI 解读结果', confidence:'置信度评估' };
     const msgIdx = this.addMessage({ type:'loading', stage:'schema', text:'正在检索相关表...' });
 
     try {
@@ -637,6 +637,11 @@ var QueryStore = reactive({
       }
 
       this.messages.splice(msgIdx, 1);
+      // 兜底：SSE 未正常结束（如手机端连接中断）
+      if (!finalData) {
+        this.messages.push({ type:'error', text:'查询超时或连接中断，请重试' });
+        this.executing = false; return;
+      }
 
       // 替换模式：覆盖旧结果
       if (replaceMode && replaceIdx >= 0 && this.messages[replaceIdx]) {
