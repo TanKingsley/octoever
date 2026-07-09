@@ -69,6 +69,7 @@ class SQLResult(BaseModel):
     analysis_type: str = ""
     total_elapsed_ms: int = 0
     history_id: str = ""
+    confidence: dict[str, Any] | None = None  # 置信度评分 {score, level, details, warnings}
 
 
 class SchemaInfo(BaseModel):
