@@ -135,14 +135,15 @@ class EmailScheduler:
             try:
                 from ..utils.board_store import get_board_store
                 from ..db.connector import DatabaseConnector
+                from ..db.executor import SQLExecutor
                 store = get_board_store()
                 board = store.get_board(bid)
                 if board and board.cards:
-                    connector = DatabaseConnector()
+                    executor = SQLExecutor(DatabaseConnector().engine)
                     cards_html = '<h2>📊 看板数据</h2>'
                     for card in board.cards[:8]:
                         try:
-                            result = connector.execute(card.sql)
+                            result = executor.execute(card.sql)
                             rows_html = '<table><tr>' + ''.join(f'<th>{c}</th>' for c in (result.columns or [])[:6]) + '</tr>'
                             for row in (result.rows or [])[:10]:
                                 rows_html += '<tr>' + ''.join(f'<td>{v if v is not None else ""}</td>' for v in row[:6]) + '</tr>'
