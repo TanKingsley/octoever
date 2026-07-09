@@ -41,7 +41,7 @@ class TableInfo:
         return "\n".join(lines)
 
     def to_prompt_text(self, sample_rows: list[list] | None = None) -> str:
-        """紧凑文本表示，适合放入 prompt。可选附加样例数据。"""
+        """紧凑文本表示，适合放入 prompt。可选附加样例数据 + 低基数列值推断。"""
         cols = ", ".join(
             f"{c['name']} ({c['type']})" + (" PK" if c.get("primary_key") else "")
             for c in self.columns
@@ -60,7 +60,32 @@ class TableInfo:
                 vals = ", ".join(f"{col_names[i]}={repr(row[i])}" if i < len(row) else f"{col_names[i]}=NULL" for i in range(len(col_names)))
                 sample_lines.append(f"  ({vals})")
             text += "\n-- 样例:\n" + "\n".join(sample_lines)
+            # 低基数列标注：从样例推断可用值，帮助 LLM 写准确的 WHERE 条件
+            low_card_hints = _infer_low_cardinality_values(self.columns, sample_rows)
+            if low_card_hints:
+                text += "\n-- 可用值:\n" + "\n".join(low_card_hints)
         return text
+
+
+def _infer_low_cardinality_values(
+    columns: list[dict[str, Any]], sample_rows: list[list],
+) -> list[str]:
+    """从采样数据推断低基数列的可用值，帮助 LLM 写准确的 WHERE 条件。"""
+    hints: list[str] = []
+    for ci, col in enumerate(columns):
+        col_name = col["name"]
+        col_type = col.get("type", "").upper()
+        # 只关注字符串/枚举类列
+        if not any(t in col_type for t in ("VARCHAR", "CHAR", "TEXT", "ENUM")):
+            continue
+        col_values = [str(row[ci]) for row in sample_rows if ci < len(row) and row[ci] is not None]
+        if not col_values:
+            continue
+        unique = list(set(col_values))
+        if len(unique) <= 2 and len(col_values) >= 2:
+            # 3 行中只有 1-2 种值 → 很可能是枚举列
+            hints.append(f"  {col_name}: {', '.join(repr(v) for v in unique)}")
+    return hints
 
 
 class DatabaseConnector:
