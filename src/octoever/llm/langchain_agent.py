@@ -143,6 +143,7 @@ class LangChainSQLAgent(LLMProvider):
         system_prompt_template: str | None = None,
         user_prompt_template: str | None = None,
         temperature: float | None = None,
+        last_sql: str = "",
     ) -> GenerationResult:
         """生成 SQL（Direct 模式：异步 LLM 调用，不阻塞事件循环）。
 
@@ -151,6 +152,7 @@ class LangChainSQLAgent(LLMProvider):
             system_prompt_template: 自定义 System Prompt 模板（支持 {variables}）。
             user_prompt_template: 自定义 User Prompt 模板（支持 {variables}）。
             temperature: 可选覆盖 LLM 温度（用于多候选并行生成）。
+            last_sql: 上一轮 SQL（用于迭代编辑模式）。
         """
         if self.mode == "agent" and self._agent is not None:
             return self._generate_via_agent(question)
@@ -162,6 +164,7 @@ class LangChainSQLAgent(LLMProvider):
             "question": question,
             "dialect": dialect,
             "conversation_history": conversation_history or "",
+            "last_sql": last_sql or "",
         }
 
         # System prompt
