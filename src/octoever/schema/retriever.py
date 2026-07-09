@@ -152,6 +152,16 @@ class SchemaRetriever:
                 foreign_keys = json.loads(meta.get("fks_json", "[]"))
                 tables.append(TableInfo(name=name, columns=columns, foreign_keys=foreign_keys))
 
+        # TODO: Cross-Encoder Rerank
+        # 目前只用 ChromaDB cosine 距离排序，未来可用 rerank 模型精排。
+        # 伪代码：
+        #   from sentence_transformers import CrossEncoder
+        #   _reranker = CrossEncoder("BAAI/bge-reranker-v2-m3")  # 600MB, 支持中文
+        #   pairs = [(question, t.to_ddl()) for t in tables]
+        #   scores = _reranker.predict(pairs)
+        #   tables = [t for _, t in sorted(zip(scores, tables), key=lambda x: -x[0])]
+        #   tables = tables[:max(5, top_k//2)]  # 只保留高分表
+
         # 外键扩展：顺藤摸瓜补上关联表，让 LLM 知道 JOIN 关系
         if expand_fk and tables:
             from ..db.connector import DatabaseConnector
