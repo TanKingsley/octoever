@@ -146,8 +146,13 @@ async def run_pipeline(
     except Exception as e:
         logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
     if not schema_prompt:
-        schema_prompt = get_connector().get_schema_prompt()
-        _emit({"stage": "schema", "status": "degraded", "reason": "fallback_ddl"})
+        # 降级：直接取全表 DDL，但限制 15 张防止 token 爆炸
+        all_tables = get_connector().get_all_tables_info()
+        capped = all_tables[:15]
+        schema_prompt = "\n".join(t.to_prompt_text() for t in capped)
+        if len(all_tables) > 15:
+            schema_prompt += f"\n-- (共 {len(all_tables)} 张表，仅展示前 15 张)"
+        _emit({"stage": "schema", "status": "degraded", "reason": f"fallback_ddl ({len(capped)}/{len(all_tables)})"})
     else:
         _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
     if semantic_context:
