@@ -95,6 +95,32 @@ def _tables_score(sql: str, schema_text: str) -> tuple[int, list[str]]:
         return 2, [f"表 '{t}' 未在 schema 中" for t in missing]
 
 
+def _join_warnings(sql: str, schema_text: str) -> list[str]:
+    """检测 SQL 是否用了 FK 列但没 JOIN 关联表。"""
+    warnings: list[str] = []
+    # 从 schema 提取 FK 关系: col_name -> table(col)
+    fk_map: dict[str, str] = {}
+    for m in re.finditer(r'(\w+)\s*->\s*(\w+)\(', schema_text):
+        fk_map[m.group(1).lower()] = m.group(2)
+
+    if not fk_map:
+        return []
+
+    sql_lower = sql.lower()
+    joined_tables = set(re.findall(
+        r'\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)', sql, re.I))
+
+    for fk_col, ref_table in fk_map.items():
+        # 检查 SQL 是否引用了 FK 列
+        if re.search(rf'\b{re.escape(fk_col)}\b', sql_lower):
+            # 检查是否 JOIN 了关联表
+            if ref_table.lower() not in joined_tables:
+                warnings.append(
+                    f"SQL 使用了 '{fk_col}'，建议 JOIN {ref_table} 获取关联数据")
+
+    return warnings
+
+
 def _execution_score(success: bool) -> int:
     return 15 if success else 0
 
@@ -127,6 +153,7 @@ def compute_signals(
     t, tbl_warn = _tables_score(chosen_sql, schema_text)
     e = _execution_score(execution_success)
     r, res_warn = _result_score(row_count)
+    join_warn = _join_warnings(chosen_sql, schema_text)
 
     total = c + s + col + t + e + r
     level = "high" if total >= 80 else ("medium" if total >= 50 else "low")
@@ -142,7 +169,7 @@ def compute_signals(
             "execution": e,
             "result": r,
         },
-        warnings=col_warn + tbl_warn + res_warn,
+        warnings=col_warn + tbl_warn + res_warn + join_warn,
     )
 
 
