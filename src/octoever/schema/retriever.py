@@ -147,6 +147,12 @@ class SchemaRetriever:
         return tables
 
     async def retrieve_prompt(self, question: str, top_k: int = 8) -> str:
-        """检索相关表并直接生成 prompt 文本。"""
+        """检索相关表并直接生成 prompt 文本（含样例数据）。"""
         tables = await self.retrieve(question, top_k=top_k)
-        return "\n".join(t.to_prompt_text() for t in tables)
+        from ..db.connector import DatabaseConnector
+        connector = DatabaseConnector()
+        lines: list[str] = []
+        for t in tables:
+            sample = connector.get_table_sample(t.name)
+            lines.append(t.to_prompt_text(sample_rows=sample))
+        return "\n".join(lines)
