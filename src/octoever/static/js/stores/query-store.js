@@ -524,6 +524,11 @@ var QueryStore = reactive({
     const q = presetQ || this._getInputText();
     if (!q || this.executing) return;
 
+    // 手机端自动收起右侧栏，让用户看到查询结果
+    if (window.innerWidth < 768 && App.rightbarOpen) {
+      App.rightbarOpen = false;
+    }
+
     this.executing = true;
     // 记录输入历史（去重，最多 30 条）
     if (!this._inputHistory) this._inputHistory = [];
