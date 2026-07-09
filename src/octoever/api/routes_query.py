@@ -271,6 +271,26 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
                     executed=False,
                 )
 
+        # 元数据问题：直接返回内省结果，不调 LLM
+        if intent == "meta":
+            from ..db.connector import DatabaseConnector
+            connector = DatabaseConnector()
+            tables = connector.get_all_tables_info()
+            # 构建跟 SQL 执行结果一致的格式
+            columns = ["表名", "列数", "说明"]
+            rows: list[list] = []
+            for t in tables:
+                col_examples = ", ".join(c["name"] for c in t.columns[:4])
+                if len(t.columns) > 4:
+                    col_examples += f" (+{len(t.columns) - 4})"
+                rows.append([t.name, len(t.columns), col_examples])
+            return SQLResult(
+                sql="-- 系统内省（元数据直返，0 token）",
+                explanation=f"数据库共有 {len(tables)} 张表。点击表名可查看详细字段信息。",
+                columns=columns, rows=rows, row_count=len(rows),
+                executed=True, from_cache=False,
+            )
+
         data = await run_pipeline(req, request_id, username=username)
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
         return SQLResult(**data)

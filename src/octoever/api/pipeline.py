@@ -73,11 +73,23 @@ Return ONLY the modified SQL, no explanation."""
 # ---- 意图分类 ----
 
 async def _classify_intent(question: str) -> str:
-    """快速判断：闲聊 or 查询。"""
-    chat_keywords = ["你好", "谢谢", "再见", "您好", "hi", "hello", "thanks", "bye", "你是谁", "帮助", "help"]
+    """快速判断：闲聊 / 元数据 / 查询。"""
     ql = question.lower().strip()
+    # 闲聊
+    chat_keywords = ["你好", "谢谢", "再见", "您好", "hi", "hello", "thanks", "bye", "你是谁", "帮助", "help"]
     if any(ql == kw or ql.startswith(kw + " ") or ql == kw for kw in chat_keywords):
         return "chat"
+    # 元数据：有哪些表、表结构、字段列表
+    meta_patterns = [
+        r"(有哪些|都有哪些|所有|全部|列出).*表",
+        r"(数据库|db).*有.*表",
+        r"显示.*表",
+        r"(.*)表.*(结构|字段|列|有哪些列|有哪些字段|schema)",
+        r"(.*)表.*(长什么|什么样|有什么)",
+    ]
+    for pat in meta_patterns:
+        if re.search(pat, ql):
+            return "meta"
     return "query"
 
 
