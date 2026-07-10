@@ -93,12 +93,40 @@ class SQLExecutor:
                 except AttributeError:
                     pass  # 旧版 oracledb 可能不支持
 
-    def validate(self, sql: str) -> tuple[bool, str | None]:
+    _DML_TYPES = {"Insert", "Update", "Delete"}  # 允许的写操作类型
+
+    @classmethod
+    def is_dml(cls, sql: str) -> bool:
+        """检测 SQL 是否包含 DML 语句（INSERT/UPDATE/DELETE）。"""
+        try:
+            statements = sqlglot.parse(sql)
+            for stmt in statements:
+                if stmt is None:
+                    continue
+                stmt_type = type(stmt).__qualname__
+                for dml in cls._DML_TYPES:
+                    if dml in stmt_type:
+                        return True
+                # 深度遍历子查询
+                for node in stmt.walk():
+                    node_type = type(node).__qualname__
+                    for dml in cls._DML_TYPES:
+                        if dml in node_type:
+                            return True
+        except Exception:
+            pass
+        return False
+
+    def validate(self, sql: str, allow_dml: bool = False) -> tuple[bool, str | None]:
         """基于 AST 的 SQL 安全校验 —— 只允许只读语句类型。
 
         使用 sqlglot 解析 SQL 为抽象语法树，遍历顶层语句，
         拒绝任何非只读操作（INSERT/UPDATE/DELETE/DROP/CREATE/ALTER 等）。
         比正则黑名单更安全，不受注释或编码绕过影响。
+
+        Args:
+            sql: 待校验 SQL
+            allow_dml: True 时放行 INSERT/UPDATE/DELETE（仅 admin 审批通过后）
         """
         import sqlglot
         from sqlglot import exp
@@ -114,15 +142,19 @@ class SQLExecutor:
         if not statements:
             return False, "SQL 解析结果为空"
 
+        # allow_dml 时移除 INSERT/UPDATE/DELETE 的禁止标记
+        forbidden_set = set(_FORBIDDEN_STATEMENT_TYPES)
+        if allow_dml:
+            forbidden_set -= self._DML_TYPES
+
         for stmt in statements:
             if stmt is None:
                 continue
 
-            # 取节点类型名（如 "Select", "Insert", "Create" 等）
             stmt_type = type(stmt).__qualname__
 
             # 1. 检查是否为禁止类型
-            for forbidden in _FORBIDDEN_STATEMENT_TYPES:
+            for forbidden in forbidden_set:
                 if forbidden in stmt_type:
                     return False, f"禁止的 SQL 操作: {forbidden}"
 
@@ -140,7 +172,7 @@ class SQLExecutor:
             # 3. 深度遍历子查询，确保无写操作
             for node in stmt.walk():
                 node_type = type(node).__qualname__
-                for forbidden in _FORBIDDEN_STATEMENT_TYPES:
+                for forbidden in forbidden_set:
                     if forbidden in node_type:
                         return False, f"子查询中包含禁止操作: {forbidden}"
 
