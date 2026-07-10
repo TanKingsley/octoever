@@ -223,6 +223,16 @@ class SQLExecutor:
                 stmt = self._build_statement(sql)
                 result = conn.execute(stmt)
 
+                # DML 语句没有结果集，返回 rowcount
+                _is_dml = allow_dml and self.is_dml(sql)
+                if _is_dml:
+                    conn.commit()  # DML 需要显式提交
+                    return ExecuteResult(
+                        success=True, sql=sql,
+                        columns=["affected_rows"], rows=[[result.rowcount]],
+                        row_count=result.rowcount,
+                    )
+
                 rows = result.fetchmany(settings.max_result_rows + 1)
                 truncated = len(rows) > settings.max_result_rows
                 if truncated:
