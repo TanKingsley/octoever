@@ -192,7 +192,13 @@ class SQLExecutor:
             allow_dml: 是否放行 INSERT/UPDATE/DELETE（仅 admin 审批通过后）
         """
         import time as _time
-        # 1. 安全校验（始终执行，不受 allow_execution 影响）
+        # 0. DML 检测：非 allow_dml 模式下检测到增删改 → 直接拒绝，提示走审批
+        if not allow_dml and self.is_dml(sql):
+            return ExecuteResult(
+                success=False, sql=sql,
+                error="DML_REQUIRES_APPROVAL",
+            )
+        # 1. 安全校验
         t_val = _time.perf_counter()
         valid, err = self.validate(sql, allow_dml=allow_dml)
         val_elapsed = _time.perf_counter() - t_val

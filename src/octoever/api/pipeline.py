@@ -558,10 +558,17 @@ async def run_pipeline(
             _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t7)*1000)})
             logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
         else:
-            from ..utils.error_i18n import translate
-            exec_err = translate(exec_result.error, context="db")
-            _emit({"stage": "execution", "status": "error", "error": exec_err})
-            logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
+            # DML 需确认/审批 → 不是错误，标记跳过
+            if exec_result.error == "DML_REQUIRES_APPROVAL":
+                is_dml = True
+                exec_err = None
+                _emit({"stage": "execution", "status": "skipped", "reason": "dml_detected"})
+                logger.info(f"[{request_id}] Step 7/8 — DML 跳过自动执行，等待确认/审批")
+            else:
+                from ..utils.error_i18n import translate
+                exec_err = translate(exec_result.error, context="db")
+                _emit({"stage": "execution", "status": "error", "error": exec_err})
+                logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
     elif not req.execute:
         _emit({"stage": "execution", "status": "skipped"})
         logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (execute=false)")
