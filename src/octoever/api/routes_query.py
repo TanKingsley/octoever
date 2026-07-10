@@ -173,6 +173,7 @@ async def index_schema():
     tables = connector.get_all_tables_info()
     retriever.clear_index()
     await retriever.index_tables(tables)
+    from .deps import _SCHEMA_INDEXED
     _SCHEMA_INDEXED["default"] = True
     return {"status": "ok", "indexed_tables": len(tables)}
 
