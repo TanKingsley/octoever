@@ -165,18 +165,18 @@ app.component('schema-panel', {
       <!-- Header -->
       <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border);background:var(--bg);position:sticky;top:0;z-index:1">
         <div style="display:flex;align-items:center;gap:10px">
-          <span style="font-size:22px">📋</span>
+          <span style="color:var(--primary)" v-html="Icons.database"></span>
           <div>
             <div style="font-weight:700;font-size:16px;color:var(--text)">{{ previewData?.table_name }}</div>
             <div style="font-size:11px;color:var(--text-muted)">{{ previewData?.columns?.length || 0 }} 列{{ previewData?.foreign_keys?.length ? ' · '+previewData.foreign_keys.length+' FK' : '' }}{{ previewData?.sample_count ? ' · '+previewData.sample_count+' 行样例' : '' }}</div>
           </div>
         </div>
-        <button class="modal-close" @click="previewOpen=false" style="position:static">✕</button>
+        <button class="modal-close" @click="previewOpen=false" style="position:static" v-html="Icons.close"></button>
       </div>
       <div v-if="previewData" style="padding:20px">
         <!-- FK 关联 -->
         <div v-if="previewData.foreign_keys && previewData.foreign_keys.length" style="margin-bottom:20px">
-          <div style="font-weight:600;font-size:13px;margin-bottom:8px;display:flex;align-items:center;gap:6px">🔗 外键关联</div>
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.link" style="color:var(--primary)"></span> 外键关联</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px">
             <div v-for="fk in previewData.foreign_keys" style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;background:var(--primary-light);border:1px solid var(--primary);border-radius:6px;font-size:11px">
               <code style="font-weight:600">{{ fk.column }}</code>
@@ -189,22 +189,22 @@ app.component('schema-panel', {
         </div>
         <!-- 列信息 -->
         <div style="margin-bottom:20px">
-          <div style="font-weight:600;font-size:13px;margin-bottom:8px">📐 列定义</div>
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.table" style="color:var(--primary)"></span> 列定义</div>
           <table style="width:100%;border-collapse:collapse;font-size:12px;border-radius:8px;overflow:hidden;border:1px solid var(--border)">
             <thead><tr style="background:var(--bg)"><th style="padding:8px 12px;text-align:left;border-bottom:2px solid var(--border);font-weight:600">列名</th><th style="padding:8px 12px;text-align:left;border-bottom:2px solid var(--border);font-weight:600">类型</th><th style="padding:8px 12px;text-align:center;border-bottom:2px solid var(--border);font-weight:600;width:60px">必填</th><th style="padding:8px 12px;text-align:center;border-bottom:2px solid var(--border);font-weight:600;width:60px">主键</th></tr></thead>
             <tbody>
               <tr v-for="c in previewData.columns" :key="c.name" style="transition:background .1s" @mouseenter="$event.currentTarget.style.background='var(--bg)'" @mouseleave="$event.currentTarget.style.background=''">
                 <td style="padding:6px 12px;border-bottom:1px solid var(--border)"><code style="font-size:12px">{{ c.name }}</code></td>
                 <td style="padding:6px 12px;border-bottom:1px solid var(--border)"><span style="display:inline-block;padding:2px 8px;background:var(--bg);border-radius:4px;font-size:11px;color:var(--text-muted);font-family:var(--mono)">{{ c.type }}</span></td>
-                <td style="padding:6px 12px;border-bottom:1px solid var(--border);text-align:center">{{ c.nullable === false ? '✅' : '—' }}</td>
-                <td style="padding:6px 12px;border-bottom:1px solid var(--border);text-align:center">{{ c.primary_key ? '🔑' : '—' }}</td>
+                <td style="padding:6px 12px;border-bottom:1px solid var(--border);text-align:center"><span v-if="c.nullable === false" v-html="Icons.check" style="color:var(--success)"></span><span v-else style="color:var(--text-dim)">—</span></td>
+                <td style="padding:6px 12px;border-bottom:1px solid var(--border);text-align:center"><span v-if="c.primary_key" v-html="Icons.key" style="color:#eab308"></span><span v-else style="color:var(--text-dim)">—</span></td>
               </tr>
             </tbody>
           </table>
         </div>
         <!-- 样例数据 -->
         <div>
-          <div style="font-weight:600;font-size:13px;margin-bottom:8px">📊 数据样例 <span style="font-weight:400;color:var(--text-muted);font-size:11px" v-if="previewData.sample_rows && previewData.sample_rows.length">（前 {{ previewData.sample_count }} 行）</span></div>
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px"><span v-html="Icons.chart" style="color:var(--primary)"></span> 数据样例 <span style="font-weight:400;color:var(--text-muted);font-size:11px" v-if="previewData.sample_rows && previewData.sample_rows.length">（前 {{ previewData.sample_count }} 行）</span></div>
           <div v-if="previewData.sample_rows && previewData.sample_rows.length" style="overflow-x:auto;border:1px solid var(--border);border-radius:8px">
             <table style="width:100%;border-collapse:collapse;font-size:12px">
               <thead><tr style="background:var(--bg)"><th v-for="c in previewData.columns" :key="c.name" style="padding:8px 10px;text-align:left;border-bottom:2px solid var(--border);font-weight:600;white-space:nowrap;font-family:var(--mono);font-size:11px">{{ c.name }}</th></tr></thead>
@@ -219,7 +219,7 @@ app.component('schema-panel', {
               </tbody>
             </table>
           </div>
-          <div v-else style="padding:24px;text-align:center;background:var(--bg);border-radius:8px;color:var(--text-muted);font-size:12px">📭 表为空或暂无样例数据</div>
+          <div v-else style="padding:24px;text-align:center;background:var(--bg);border-radius:8px;color:var(--text-muted);font-size:12px"><span v-html="Icons.alert" style="color:var(--text-muted);margin-right:4px"></span>表为空或暂无样例数据</div>
         </div>
       </div>
       <div v-if="previewLoad" style="text-align:center;padding:40px"><span class="spinner"></span></div>
