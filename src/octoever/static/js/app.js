@@ -156,7 +156,7 @@ app.component('schema-panel', {
       <input class="schema-search" v-model="search" placeholder="搜索表或字段...">
       <div class="schema-wrap"><div v-if="Q.schemaLoading" class="empty-state"><span class="spinner"></span></div>
         <div v-for="(t,i) in filtered" :key="t.name">
-          <div class="table-node" @click="toggle(i)" @dblclick="previewTable(t)" :title="'双击预览 '+t.name">{{ t.name }} <span class="col-count">({{ (t.columns||[]).length }})</span><span style="font-size:10px;opacity:.5;margin-left:4px">👁</span></div>
+          <div class="table-node" @click="toggle(i)" @dblclick="previewTable(t)" :title="'单击展开列 / 双击预览数据'">{{ t.name }} <span class="col-count">({{ (t.columns||[]).length }})</span></div>
           <div class="col-list" :class="{open:expanded[i]}"><div v-for="c in (t.columns||[])" class="col-item" style="cursor:pointer" @click.stop="Q._fillInput('查询 '+t.name+' 的 '+c.name)" :title="'查询 '+t.name+' 的 '+c.name"><span class="pk" v-if="c.primary_key">🔑</span> {{ c.name }} <span style="color:var(--text-dim)">{{ c.type }}</span></div></div>
         </div>
       </div>
