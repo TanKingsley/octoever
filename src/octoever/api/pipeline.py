@@ -382,15 +382,20 @@ async def run_pipeline(
 
     # 6a. DML 提前检测：INSERT/UPDATE/DELETE 不参与语法校验，直接放行
     is_dml = False
+    logger.info(f"[{request_id}] Step 6/8 — DML检测: from_cache={from_cache}, "
+                f"gen_sql={'Y' if gen_result.sql else 'N'}, "
+                f"candidates={len(candidate_results) if candidate_results else 0}")
     if not from_cache and gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
         is_dml = True
-        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML，跳过语法校验")
+        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (gen_result)，跳过语法校验")
     elif not from_cache and candidate_results:
-        for r in candidate_results:
-            if r.sql and SQLExecutor.is_dml(r.sql):
+        for i, r in enumerate(candidate_results):
+            is_dml_result = SQLExecutor.is_dml(r.sql) if r.sql else False
+            logger.info(f"[{request_id}] Step 6/8 — candidate[{i}] is_dml={is_dml_result}, sql={r.sql[:50] if r.sql else 'empty'}...")
+            if r.sql and is_dml_result:
                 is_dml = True
                 gen_result = r
-                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML，跳过语法校验")
+                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (candidate[{i}])，跳过语法校验")
                 break
 
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）" + (" [DML已跳过]" if is_dml else ""))
