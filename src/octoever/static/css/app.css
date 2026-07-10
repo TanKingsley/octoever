@@ -210,6 +210,7 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .badge.retry { background:#fee2e2; color:#991b1b; }
 .badge.time { background:var(--bg); color:var(--text-secondary); }
 .badge.ml-auto { margin-left:auto; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
 .badge.conf-high { background:#dcfce7; color:#166534; }
 .badge.conf-medium { background:#fefce8; color:#92400e; }
 .badge.conf-low { background:#fee2e2; color:#991b1b; }
