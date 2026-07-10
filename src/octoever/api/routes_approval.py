@@ -15,7 +15,7 @@ from .deps import get_executor
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/dml", tags=["approval"])
+router = APIRouter(prefix="/dml", tags=["approval"])
 
 
 # ── SSE 通知流 ──
