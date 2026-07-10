@@ -85,7 +85,8 @@ async def _classify_intent(question: str) -> str:
         r"(数据库|db).*有.*表",
         r"显示.*表",
         r"(.*)表.*(结构|字段|列|有哪些列|有哪些字段|schema)",
-        r"(.*)表.*(长什么|什么样|有什么)",
+        r"(.*)表.*(长什么|什么样|有什么|有哪些信息|有哪些数据|包含什么|内容)",
+        r"^(表|table).*(信息|数据|内容|结构)",
     ]
     for pat in meta_patterns:
         if re.search(pat, ql):
