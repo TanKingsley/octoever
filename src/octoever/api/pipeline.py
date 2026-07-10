@@ -226,8 +226,12 @@ async def run_pipeline(
     # ============================================================
     from_cache = False
     gen_result = GenerationResult(sql="")
+    # DML 类问题跳过缓存（避免返回旧 SELECT）
+    _dml_keywords = ["修改", "删除", "插入", "更新", "添加", "新增", "改成", "改为", "改成", "删除掉",
+                     "update", "delete", "insert", "drop", "alter", "replace"]
+    _is_dml_question = any(kw in req.question.lower() for kw in _dml_keywords)
     cache = get_cache()
-    if cache is not None:
+    if cache is not None and not _is_dml_question:
         t_cache = time.perf_counter()
         logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
         try:
@@ -381,27 +385,17 @@ async def run_pipeline(
     t6 = time.perf_counter()
 
     # 6a. DML 提前检测：缓存和生成路径都需检查
-    import sys
-    print(">>> DML_DETECT_V3 running", file=sys.stderr)
     is_dml = False
-    _cand_sqls = [r.sql[:60] for r in (candidate_results or []) if r.sql]
-    logger.info(f"[{request_id}] Step 6/8 — DML检测入口: from_cache={from_cache}, "
-                f"gen_has_sql={'Y' if gen_result.sql else 'N'}, "
-                f"candidate_sqls={_cand_sqls}")
     if gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
         is_dml = True
-        from_cache = False
-        logger.info(f"[{request_id}] Step 6/8 — DML命中(gen_result)")
+        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (gen_result)")
     elif candidate_results:
-        for i, r in enumerate(candidate_results):
-            if r.sql:
-                check = SQLExecutor.is_dml(r.sql)
-                logger.info(f"[{request_id}] Step 6/8 — candidate[{i}] is_dml={check}, sql={r.sql[:50]}...")
-                if check:
-                    is_dml = True
-                    gen_result = r
-                    logger.info(f"[{request_id}] Step 6/8 — DML命中(candidate[{i}])")
-                    break
+        for r in candidate_results:
+            if r.sql and SQLExecutor.is_dml(r.sql):
+                is_dml = True
+                gen_result = r
+                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (candidate)")
+                break
 
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）" + (" [DML已跳过]" if is_dml else ""))
     validator = get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else get_validator()
