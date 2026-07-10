@@ -119,7 +119,7 @@ app.component('status-bar', {
 
 /* SchemaPanel */
 app.component('schema-panel', {
-  data() { return { search:'', convSearch:'', expanded:{}, renamingId:null, renameTitle:'', showExport:false, previewOpen:false, previewData:null, previewLoad:false, previewName:'' }; },
+  data() { return { Icons, search:'', convSearch:'', expanded:{}, renamingId:null, renameTitle:'', showExport:false, previewOpen:false, previewData:null, previewLoad:false, previewName:'' }; },
   methods: {
     toggle(id) { this.expanded[id] = !this.expanded[id]; if(this.expanded[id]){const t=this.filtered[id];if(t)Q.loadProfiles(t.name);} },
     showER() { ERModal.schema=Q.schema; ERModal.open=true; setTimeout(()=>ERModal.render(),300); },
