@@ -604,7 +604,16 @@ app.component('insight-card', {
 app.component('result-card', {
   props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'' }; },
   computed: { cmTheme() { return App.theme; }, sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
+  data() { return { dmlPreview:null, dmlLoading:false }; },
   methods: {
+    async previewDml(d) {
+      this.dmlLoading = true; this.dmlPreview = null;
+      try {
+        const r = await fetch('/api/v1/dml/preview', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sql:d.sql}) });
+        this.dmlPreview = await r.json();
+      } catch(e) { Q.toast('预估失败','error'); }
+      this.dmlLoading = false;
+    },
     async submitApproval(d) {
       try {
         const r = await fetch('/api/v1/dml/submit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:d.question, sql:d.sql}) });
@@ -613,7 +622,9 @@ app.component('result-card', {
       } catch(e) { Q.toast('网络错误','error'); }
     },
     async executeDmlAsAdmin(d) {
-      if (!confirm('作为管理员直接执行此修改操作？\n\n'+d.sql.slice(0,200))) return;
+      var msg = '确认执行此数据修改操作？\n\nSQL: '+d.sql.slice(0,200);
+      if (this.dmlPreview && this.dmlPreview.estimated_rows !== undefined) msg += '\n\n预估影响: '+this.dmlPreview.estimated_rows+' 行 ('+this.dmlPreview.type+')';
+      if (!confirm(msg)) return;
       try {
         const r = await fetch('/api/v1/dml/submit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:d.question, sql:d.sql}) });
         const j = await r.json();
@@ -662,11 +673,22 @@ app.component('result-card', {
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
     <div class="hint-warn" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong>⚠️ SQL 校验未通过</strong><div style="margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>
-    <!-- DML 操作：提交审批 -->
-    <div v-if="data.is_dml && !data.executed" class="hint-warn" style="padding:10px 14px;border-radius:8px;font-size:12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between">
-      <span><strong>⚠️ 这是一个数据修改操作</strong>（INSERT/UPDATE/DELETE），需要管理员审批后才能执行。</span>
-      <button v-if="App.role!=='admin'" class="btn btn-sm btn-primary" style="font-size:11px" @click="submitApproval(data)">📝 提交审批</button>
-      <button v-else class="btn btn-sm" style="font-size:11px;background:var(--success);color:#fff;border:none;border-radius:4px" @click="executeDmlAsAdmin(data)">⚡ 直接执行</button>
+    <!-- DML 操作确认 -->
+    <div v-if="data.is_dml && !data.executed" class="hint-warn" style="padding:10px 14px;border-radius:8px;font-size:12px;margin-bottom:8px">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span><strong>⚠️ 数据修改操作</strong>（{{ data.sql.slice(0,6).toUpperCase() }}），需确认后执行。</span>
+        <div style="display:flex;gap:4px">
+          <button v-if="App.role!=='admin'" class="btn btn-sm btn-primary" style="font-size:11px" @click="submitApproval(data)">📝 提交审批</button>
+          <template v-else>
+            <button class="btn btn-sm btn-ghost" style="font-size:11px" @click="previewDml(data)" :disabled="dmlLoading">{{ dmlLoading?'⏳':'🔍' }} 预估影响</button>
+            <button class="btn btn-sm" style="font-size:11px;background:var(--success);color:#fff;border:none;border-radius:4px" @click="executeDmlAsAdmin(data)">⚡ 确认执行</button>
+          </template>
+        </div>
+      </div>
+      <div v-if="dmlPreview" style="margin-top:8px;padding:6px 10px;background:var(--bg);border-radius:4px;font-size:11px">
+        <span v-if="dmlPreview.estimated_rows !== undefined">📊 预估影响: <strong>{{ dmlPreview.estimated_rows }}</strong> 行 ({{ dmlPreview.type }})</span>
+        <span v-else>{{ dmlPreview.note }}</span>
+      </div>
     </div>
     <!-- 对话回放 / 无数据行但有洞察 -->
     <insight-card v-if="data.insight && !(data.executed&&data.rows&&data.rows.length)" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
