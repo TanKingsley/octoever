@@ -349,6 +349,9 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
 
         task = asyncio.create_task(_run_pipeline())
 
+        # 首条 SSE 注释：强制 flush，防止 iOS Safari 缓冲
+        yield ":ok\n\n"
+
         while True:
             ev = await queue.get()
             yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
