@@ -15,6 +15,7 @@ from typing import Callable
 from ..config import settings
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
+from ..db.executor import SQLExecutor
 from .deps import (
     get_connector, get_executor, get_validator, get_engine,
     get_schema_retriever, get_fewshot_retriever,
@@ -478,9 +479,16 @@ async def run_pipeline(
     # ============================================================
     t7 = time.perf_counter()
     executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
+    is_dml = False
 
-    # 7a. 执行 SQL
-    if req.execute and gen_result.sql and not validation_errors:
+    # 7a. DML 检测（增删改不自动执行，需审批或 admin 显式操作）
+    if gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
+        is_dml = True
+        logger.info(f"[{request_id}] Step 7/8 — 检测到 DML 操作，跳过自动执行")
+        _emit({"stage": "execution", "status": "skipped", "reason": "dml_detected"})
+
+    # 7b. 执行 SQL
+    if req.execute and gen_result.sql and not validation_errors and not is_dml:
         logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
         exec_result = await get_executor().execute_async(gen_result.sql)
         executed = True
@@ -670,7 +678,7 @@ async def run_pipeline(
         execution_error=exec_err, validation_errors=validation_errors,
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
         insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
-        total_elapsed_ms=total_ms, history_id=history_id,
+        total_elapsed_ms=total_ms, history_id=history_id, is_dml=is_dml,
         confidence={"score": confidence.score, "level": confidence.level,
                     "details": confidence.details, "warnings": confidence.warnings,
                     "semantic_check": confidence.semantic_check} if confidence else None,
