@@ -516,9 +516,13 @@ async def run_pipeline(
     t7 = time.perf_counter()
     executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
 
-    # 7a. DML 跳过自动执行（需确认/审批）
+    # 7a. DML 检测并跳过自动执行（需确认/审批）
+    # 直接检查 gen_result.sql，不依赖 Step 6 is_dml 变量（可能因 markdown 未剥离漏检）
+    if not is_dml and gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
+        is_dml = True
     if is_dml:
         _emit({"stage": "execution", "status": "skipped", "reason": "dml_detected"})
+        logger.info(f"[{request_id}] Step 7/8 — DML 跳过自动执行，等待确认/审批")
 
     # 7b. 执行 SQL
     if req.execute and gen_result.sql and not validation_errors and not is_dml:
