@@ -253,125 +253,258 @@ ping 你的域名
 
 ---
 
-### 第 8 步：安装 Nginx 反向代理
+### 第 8 步：安装 Nginx 反向代理（详细版）
+
+> **前置知识**：
+> - **Nginx 是什么**：一个轻量级 Web 服务器，在这里充当"前台接待"——外面来的请求先到 Nginx，Nginx 再转发给后面的 OctoEver。
+> - **为什么要装**：有了 Nginx 才能配 HTTPS（🔒），而且可以隐藏 OctoEver 的 8000 端口，用户只需访问标准 80 端口。
+> - **不影响现有访问**：装完 Nginx 后，`http://IP:8000` 照样能直接访问 OctoEver。Nginx 只是多开了一条路：`http://IP` 也能访问。
+> - **执行位置**：以下所有命令都在**服务器终端**执行（SSH 进去）。
+
+#### 8.1 安装 Nginx
 
 ```bash
-# 安装 Nginx
+# ===== 在服务器上执行 =====
+
+# 更新软件包列表（养成习惯，装任何东西前先 update）
 sudo apt update
+
+# 安装 Nginx
 sudo apt install -y nginx
+#        ↑     ↑  ↑
+#        |     |  表示"对后续所有确认问题自动回答 yes"，不用手动确认
+#        |     要安装的软件包名
+#        安装命令（apt = Advanced Package Tool，Ubuntu 的软件商店）
 ```
 
-创建 Nginx 配置文件：
+**验证安装成功**：
 
 ```bash
-sudo nano /etc/nginx/sites-available/octoever
+# 查看 Nginx 是否在运行（应该显示绿色的 "active (running)"）
+sudo systemctl status nginx
+
+# 按 q 退出状态页面
 ```
 
-粘贴以下内容（**把 `你的域名` 全部替换成你的真实域名**）：
+> **如果没起来**，手动启动：`sudo systemctl start nginx`
+
+#### 8.2 创建 Nginx 配置文件
+
+Nginx 的配置放在 `/etc/nginx/sites-available/`，然后在 `/etc/nginx/sites-enabled/` 里创建一个快捷方式（软链接）来启用。
+
+```bash
+# ===== 在服务器上执行 =====
+
+# 用 nano 编辑器创建一个新配置文件
+sudo nano /etc/nginx/sites-available/octoever
+#        ↑          ↑                  ↑
+#        |          所有站点配置文件     你的站点配置文件名（随便取）
+#        Ubuntu 自带的文本编辑器
+```
+
+nano 打开后是空白的，**粘贴**以下内容（终端里用 `Ctrl+Shift+V` 粘贴，或鼠标右键粘贴）：
 
 ```nginx
-server {
-    listen 80;
-    server_name 你的域名;
+# ===== OctoEver 反向代理配置 =====
+# 这段配置的意思是：Nginx 监听 80 端口，把收到的请求都转发给本机 8000 端口的 OctoEver
 
-    # 上传文件大小限制
+server {
+    # 监听 80 端口（HTTP 标准端口）
+    listen 80;
+
+    # 用 "_" 表示"匹配所有域名和 IP"，等你有了域名再改成域名
+    server_name _;
+
+    # 允许上传最大 50MB 的文件
     client_max_body_size 50m;
 
+    # "/" 表示"所有 URL 路径"都走这个规则
     location / {
-        # 转发给本机的 OctoEver 容器（端口 8000）
+        # 把请求转发给本机（127.0.0.1）的 8000 端口，也就是 OctoEver
         proxy_pass http://127.0.0.1:8000;
 
-        # 把客户端的真实 IP 和域名传给后端
+        # ---- 下面四行：把客户端的真实信息传给 OctoEver ----
+        # 不然 OctoEver 看到的来源全是 127.0.0.1
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # SSE 流式查询必须关缓冲
+        # ---- SSE 流式查询专用配置 ----
+        # 必须关闭缓冲，否则 SSE 的实时推送会被 Nginx 攒起来延迟发送
         proxy_buffering off;
+
+        # 查询超时设为 120 秒（长查询不能断）
         proxy_read_timeout 120s;
     }
 }
 ```
 
-保存退出（`Ctrl+O` → `Ctrl+X`），然后启用：
+**保存退出**：
+
+```
+按 Ctrl+O  →  回车确认  →  Ctrl+X 退出
+   ↑               ↑              ↑
+  "WriteOut"    确认文件名     退出 nano
+ （写入文件）
+```
+
+> **nano 使用小贴士**：底部 `^O` 表示 `Ctrl+O`，`^X` 表示 `Ctrl+X`。"^" 就是 Ctrl 键。
+
+#### 8.3 启用配置
 
 ```bash
-# 启用这个站点
-sudo ln -sf /etc/nginx/sites-available/octoever /etc/nginx/sites-enabled/
+# ===== 在服务器上执行 =====
 
-# 删掉默认站点
+# 1. 创建软链接（相当于 Windows 的"创建快捷方式"）
+#    sites-available/ = 放配置文件的地方
+#    sites-enabled/   = 放启用的快捷方式
+sudo ln -sf /etc/nginx/sites-available/octoever /etc/nginx/sites-enabled/
+#    ↑  ↑   ↑                            ↑
+#    |  |   源文件                        快捷方式位置
+#    |  强制覆盖（如果已存在同名的）
+#    创建链接(link)
+
+# 2. 删除 Nginx 自带的默认站点（不删会干扰我们的配置）
 sudo rm -f /etc/nginx/sites-enabled/default
 
-# 检查配置有没有语法错误
+# 3. 检查配置语法有没有错误（非常重要！）
 sudo nginx -t
-# 应该输出 "syntax is ok" 和 "test is successful"
+# 应该输出两行：
+#   nginx: the configuration file ... syntax is ok
+#   nginx: configuration file ... test is successful
+# 如果不是，说明你粘贴的内容有问题，回到 8.2 检查
 
-# 重载 Nginx
+# 4. 重载 Nginx（加载新配置，不中断现有连接）
 sudo systemctl reload nginx
 ```
 
-现在浏览器访问 `http://你的域名` 应该能看到 OctoEver 了。
+**验证**：浏览器访问 `http://你的服务器IP`（不带 `:8000`），应该也能看到 OctoEver 登录页了。
+
+> **两种访问方式同时可用**：
+> - `http://服务器IP` → Nginx 转发 → OctoEver ✅（新方式）
+> - `http://服务器IP:8000` → 直连 OctoEver ✅（老方式，不受影响）
 
 ---
 
-### 第 9 步：配置 HTTPS（SSL 证书）
+### 第 9 步：配置 HTTPS（SSL 证书）— 等域名生效后再做
+
+> **SSL 证书是什么**：网站的数字身份证。有了它浏览器地址栏会显示 🔒，数据全程加密传输。
+>
+> **什么时候做这一步**：等你的域名 DNS 解析生效后（`ping 你的域名` 返回服务器 IP 就行）。
+
+#### 9.1 准备工作：确认域名解析生效
 
 ```bash
-# 安装 Certbot（Let's Encrypt 官方工具）
+# ===== 在服务器上执行 =====
+
+# 如果能 ping 通并显示你的服务器 IP，说明 DNS 已生效，可以继续
+ping -c 2 你的域名
+#     ↑ 只发2个包，够判断了
+```
+
+#### 9.2 更新 Nginx 配置中的 server_name
+
+```bash
+# ===== 在服务器上执行 =====
+
+sudo nano /etc/nginx/sites-available/octoever
+
+# 找到 server_name _; 这一行，把 _ 改成你的域名，例如：
+#   server_name nl2sql.yourcompany.com;
+#
+# 保存退出：Ctrl+O → 回车 → Ctrl+X
+
+# 检查语法 + 重载
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+#### 9.3 安装 Certbot + 签发免费 SSL 证书
+
+```bash
+# ===== 在服务器上执行 =====
+
+# 1. 安装 Certbot（Let's Encrypt 官方工具，免费签发 SSL 证书）
 sudo apt install -y certbot python3-certbot-nginx
 
-# 签发 SSL 证书
+# 2. 签发证书（一条命令搞定！）
 sudo certbot --nginx -d 你的域名
-
-# 执行过程中会问你：
-# 1. 输入邮箱（用于证书到期提醒）→ 输入你的邮箱回车
-# 2. 同意服务条款 → 输入 Y 回车
-# 3. 是否接收推广邮件 → 输入 N 回车
-# 完成后会显示 "Congratulations!"
 ```
 
-验证证书和自动续期：
+执行 `certbot --nginx` 过程中会问你三个问题：
+
+| 提示 | 你输入 | 说明 |
+|------|--------|------|
+| `Enter email address` | 你的邮箱 | 用于证书到期前 30 天邮件提醒你 |
+| `(A)gree/(C)ancel` | `Y` | 同意 Let's Encrypt 服务条款 |
+| `(Y)es/(N)o` → 是否接收推广邮件 | `N` | 建议不接收 |
+
+完成后会显示 **"Congratulations!"**——证书安装成功。Nginx 配置会自动更新，Certbot 会替你改好。
+
+#### 9.4 验证自动续期
 
 ```bash
-# 检查浏览器访问 https://你的域名 → 地址栏应显示 🔒
+# ===== 在服务器上执行 =====
 
-# 确认证书自动续期（Certbot 已自动添加定时任务）
+# Let's Encrypt 证书有效期 90 天，Certbot 安装时已自动加了续期定时任务
+# 模拟续期确认一切正常：
 sudo certbot renew --dry-run
-# 输出 "Congratulations, all renewals succeeded" 说明续期配置正确
+
+# 输出 "Congratulations, all renewal attempts succeeded" 就说明 OK
 ```
+
+#### 9.5 更新应用配置
+
+```bash
+# ===== 在服务器上执行 =====
+
+# 1. 更新 .env 中的 CORS 允许来源（从 httpIP 改成 https域名）
+sudo nano /opt/octoever/.env
+
+# 找到 CORS_ORIGINS 那一行，改成：
+#   CORS_ORIGINS=https://你的域名
+# （如果已经有其他值，用英文逗号分隔）
+
+# 2. 重启应用
+cd /opt/octoever
+docker compose restart octoever
+```
+
+**验证**：浏览器访问 `https://你的域名`，地址栏应显示 🔒。
 
 ---
 
-### 第 10 步：更新 CORS + 重启应用
+### 第 10 步：配置防火墙（只放必要的端口）
 
 ```bash
-# 更新 .env 中的域名（从 IP 改成 https 域名）
-nano .env
-# 找到 CORS_ORIGINS 那行，改成：
-# CORS_ORIGINS=https://你的域名
-# Ctrl+O 保存，Ctrl+X 退出
+# ===== 在服务器上执行 =====
 
-# 重启应用使配置生效
-docker compose up -d --force-recreate octoever
-```
-
----
-
-### 第 11 步：配置防火墙
-
-```bash
-# 安装 ufw
+# 1. 安装 ufw（Uncomplicated FireWall，Ubuntu 自带的简易防火墙）
 sudo apt install -y ufw
 
-# 放行必要端口
-sudo ufw allow 22/tcp        # SSH，别把自己锁外面
-sudo ufw allow 80/tcp        # HTTP
-sudo ufw allow 443/tcp       # HTTPS
+# 2. 放行必要端口
+sudo ufw allow 22/tcp         # SSH 远程登录（必须放行！不然下次连不上了）
+sudo ufw allow 80/tcp         # HTTP
+sudo ufw allow 443/tcp        # HTTPS
 
-# 开启防火墙
+# 3. 启用防火墙
 sudo ufw enable
-# 提示 "Command may disrupt existing ssh connections" 输入 y 回车
+# 提示 "Command may disrupt existing ssh connections" 时输入 y 回车
+# （不用担心，我们已经放了 22 端口，SSH 不会断）
+
+# 4. 查看当前规则，确认没问题
+sudo ufw status verbose
+# 应该看到：
+#   22/tcp   ALLOW IN  Anywhere
+#   80/tcp   ALLOW IN  Anywhere
+#   443/tcp  ALLOW IN  Anywhere
+```
+
+> **可选的**：确认 Nginx HTTPS 正常工作后，可以关闭 OctoEver 的 8000 端口直接暴露：
+> ```bash
+> # 编辑 docker-compose.yml，把 ports 的 "8000:8000" 改成 "127.0.0.1:8000:8000"
+> # 这样 8000 端口只监听本机，外面访问不了，更安全
+> ```
 
 # 确认规则
 sudo ufw status verbose
