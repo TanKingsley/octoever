@@ -351,7 +351,7 @@ async def run_pipeline(
                    "candidates": 1, "mode": "edit"})
             logger.info(f"[{request_id}] Step 5/8 — 编辑生成完成 ({time.perf_counter()-t5:.2f}s, tokens={total_tokens})")
         else:
-            logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, 3-way parallel)")
+            logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, 2-way parallel)")
             candidate_results = await asyncio.gather(
                 engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
                     fewshot_prompt=fewshot_prompt, dialect=req.dialect,
