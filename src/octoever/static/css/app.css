@@ -190,6 +190,10 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .chat-a:hover .actions { opacity:1; }
 .chat-a .act-btn { background:none; border:none; cursor:pointer; font-size:13px; padding:3px 6px; border-radius:var(--r-sm); color:var(--text-muted); }
 .chat-a .act-btn:hover { background:var(--primary-light); color:var(--primary); }
+.conf-badge { display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:3px 8px;border-radius:4px;margin-bottom:8px; }
+.conf-high { background:#dcfce7;color:#166534;border:1px solid #bbf7d0; }
+.conf-mid { background:#fefce8;color:#92400e;border:1px solid #fde68a; }
+.conf-low { background:#fee2e2;color:#991b1b;border:1px solid #fecaca; }
 
 /* ===== SQL Block ===== */
 .sql-block, .sql-block .cm-wrapper, .sql-block .CodeMirror { max-height:220px !important; }

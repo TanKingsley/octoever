@@ -603,7 +603,10 @@ app.component('insight-card', {
 
 app.component('result-card', {
   props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'' }; },
-  computed: { cmTheme() { return App.theme; }, sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); } },
+  computed: { cmTheme() { return App.theme; }, sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
+    confidenceClass() { const l=this.data?.confidence?.level; return l==='high'?'conf-high':l==='medium'?'conf-mid':'conf-low'; },
+    confidenceLabel() { const c=this.data?.confidence; if(!c)return''; const l=c.level; return (l==='high'?'高':l==='medium'?'中':'低')+'置信 '+c.score+'/100'; },
+  },
   watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
     startEdit() { this.editedSql=this.data.sql; this.editing=true; this.$nextTick(()=>{ const el=this.$el.querySelector('.sql-edit-cm'); if(el&&!this._editCM){ this._editCM=CodeMirror(el,{value:this.editedSql,mode:'text/x-sql',theme:App.theme==='dark'?'dracula':'default',lineNumbers:true,viewportMargin:10,tabSize:2}); this._editCM.setSize(null,'auto'); this._editCM.focus(); } }); },
@@ -638,6 +641,7 @@ app.component('result-card', {
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
     <div class="warn-box" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="background:#fefce8;border:1px solid #fde68a;padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong style="color:#92400e">⚠️ SQL 校验未通过</strong><div style="color:#a16207;margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>
+    <div class="conf-badge" :class="confidenceClass" v-if="data.confidence" :title="(data.confidence.warnings||[]).join('\n')">{{ confidenceLabel }}</div>
     <!-- 对话回放 / 无数据行但有洞察 -->
     <insight-card v-if="data.insight && !(data.executed&&data.rows&&data.rows.length)" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
     <!-- 正常查询：有数据时带 tab 切换 -->
