@@ -131,6 +131,9 @@ async def run_pipeline(
         if on_event:
             on_event(data)
 
+    gen_result = GenerationResult(sql="")  # 初始值，各分支覆盖
+    candidate_results: list[GenerationResult] = []
+
     # ============================================================
     #  Step 0 — 语义解析
     # ============================================================
@@ -435,7 +438,7 @@ async def run_pipeline(
     confidence: ConfidenceScore | None = None
     if not from_cache and gen_result.sql:
         signal = compute_signals(
-            candidates=candidate_results if 'candidate_results' in dir() else [gen_result],
+            candidates=candidate_results if candidate_results else [gen_result],
             chosen_sql=gen_result.sql,
             is_valid=not validation_errors,
             was_fixed=retry_count > 0,
@@ -500,7 +503,7 @@ async def run_pipeline(
     # 7a2. 置信度最终评分（补上执行+结果信号；中间分触发 LLM 语义校验）
     if confidence is not None:
         confidence = compute_signals(
-            candidates=candidate_results if 'candidate_results' in dir() else [gen_result],
+            candidates=candidate_results if candidate_results else [gen_result],
             chosen_sql=gen_result.sql,
             is_valid=not validation_errors,
             was_fixed=retry_count > 0,
