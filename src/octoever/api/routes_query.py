@@ -178,6 +178,15 @@ async def index_schema():
     return {"status": "ok", "indexed_tables": len(tables)}
 
 
+@router.get("/cache/stats")
+async def cache_stats():
+    """缓存命中率统计。"""
+    cache = get_cache()
+    if cache is None:
+        return {"enabled": False}
+    return {"enabled": True, **cache.stats()}
+
+
 @router.get("/schema/profile")
 async def get_schema_profile(table: str | None = None):
     """获取表数据画像：行数、列 NULL 比例、去重值数。

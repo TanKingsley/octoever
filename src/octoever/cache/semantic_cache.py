@@ -229,10 +229,25 @@ class SemanticCache:
 
     # ── 管理 ──
 
+    # 命中统计（类级计数器）
+    _hits: int = 0
+    _misses: int = 0
+
+    @classmethod
+    def record_hit(cls) -> None: cls._hits += 1
+    @classmethod
+    def record_miss(cls) -> None: cls._misses += 1
+
     def stats(self) -> dict:
         try:
             count = self._collection.count()
-            return {"total_entries": count, "threshold": self._threshold}
+            total = self._hits + self._misses
+            rate = round(self._hits / total * 100, 1) if total > 0 else 0
+            return {
+                "total_entries": count, "threshold": self._threshold,
+                "hits": self._hits, "misses": self._misses,
+                "total_queries": total, "hit_rate": rate,
+            }
         except Exception as e:
             return {"error": str(e)}
 
