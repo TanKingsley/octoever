@@ -151,7 +151,7 @@ async def approve_dml(entry_id: str, request: Request):
     valid, err = executor.validate(entry.sql, allow_dml=True)
     if not valid:
         return {"status": "validation_failed", "error": err}
-    result = executor.execute(entry.sql)
+    result = executor.execute(entry.sql, allow_dml=True)
 
     if result.success:
         get_approval_store().approve(entry_id, username)
