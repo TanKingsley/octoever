@@ -107,6 +107,9 @@ class DatabaseConnector:
                 self._engine = create_engine(
                     self.database_url,
                     echo=False,
+                    pool_size=5,
+                    max_overflow=10,
+                    pool_recycle=1800,  # 30 分钟回收旧连接，防止 DB 端超时断开
                     pool_pre_ping=True,
                     connect_args=connect_args,
                 )
