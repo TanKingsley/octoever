@@ -604,6 +604,27 @@ app.component('insight-card', {
 app.component('result-card', {
   props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'' }; },
   computed: { cmTheme() { return App.theme; }, sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
+  methods: {
+    async submitApproval(d) {
+      try {
+        const r = await fetch('/api/v1/dml/submit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:d.question, sql:d.sql}) });
+        if (r.ok) Q.toast('已提交审批，请等待管理员处理','success');
+        else { const j=await r.json(); Q.toast(j.detail||'提交失败','error'); }
+      } catch(e) { Q.toast('网络错误','error'); }
+    },
+    async executeDmlAsAdmin(d) {
+      if (!confirm('作为管理员直接执行此修改操作？\n\n'+d.sql.slice(0,200))) return;
+      try {
+        const r = await fetch('/api/v1/dml/submit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:d.question, sql:d.sql}) });
+        const j = await r.json();
+        if (j.id) {
+          const r2 = await fetch('/api/v1/dml/'+j.id+'/approve', { method:'POST' });
+          const j2 = await r2.json();
+          Q.toast(j2.status==='approved'?'✅ 已执行 '+j2.row_count+' 行':('❌ '+j2.error), j2.status==='approved'?'success':'error');
+        }
+      } catch(e) { Q.toast('执行失败','error'); }
+    },
+  },
     confidenceBadgeClass() { const l=this.data?.confidence?.level; return 'badge conf-'+l; },
     confidenceBadgeText() { const c=this.data?.confidence; if(!c)return''; const l=c.level; return (l==='high'?'🟢':l==='medium'?'🟡':'🔴')+' 置信度 '+(c.score||0); },
   },
@@ -641,6 +662,12 @@ app.component('result-card', {
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
     <div class="hint-warn" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong>⚠️ SQL 校验未通过</strong><div style="margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>
+    <!-- DML 操作：提交审批 -->
+    <div v-if="data.is_dml && !data.executed" class="hint-warn" style="padding:10px 14px;border-radius:8px;font-size:12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between">
+      <span><strong>⚠️ 这是一个数据修改操作</strong>（INSERT/UPDATE/DELETE），需要管理员审批后才能执行。</span>
+      <button v-if="App.role!=='admin'" class="btn btn-sm btn-primary" style="font-size:11px" @click="submitApproval(data)">📝 提交审批</button>
+      <button v-else class="btn btn-sm" style="font-size:11px;background:var(--success);color:#fff;border:none;border-radius:4px" @click="executeDmlAsAdmin(data)">⚡ 直接执行</button>
+    </div>
     <!-- 对话回放 / 无数据行但有洞察 -->
     <insight-card v-if="data.insight && !(data.executed&&data.rows&&data.rows.length)" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
     <!-- 正常查询：有数据时带 tab 切换 -->
@@ -684,16 +711,50 @@ app.component('chart-view', {
 
 /* HistoryPanel */
 app.component('history-panel', {
-  data() { return { expandedId: null, expandedFavId: null }; },
+  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null }; },
   methods: {
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
     fillInput(text) { Q._fillInput(text); this.expandedId = null; },
     fillFav(text) { Q._fillInput(text); this.expandedFavId = null; },
     executeFav(text, fav) { Q._fillInput(text); this.expandedFavId = null; Q._executeSavedFav(fav); },
+    async loadApprovals() {
+      try {
+        const [p, h] = await Promise.all([fetch('/api/v1/dml/pending'), fetch('/api/v1/dml/history')]);
+        this.pendingList = await p.json(); this.historyList = await h.json();
+        this.pendingCount = this.pendingList.length;
+      } catch(e) {}
+    },
+    async doApprove(id) {
+      try {
+        const r = await fetch('/api/v1/dml/'+id+'/approve', { method:'POST' });
+        const d = await r.json();
+        Q.toast(d.status==='approved'?'✅ 已通过并执行':('❌ '+d.error), d.status==='approved'?'success':'error');
+        this.loadApprovals();
+      } catch(e) { Q.toast('操作失败','error'); }
+    },
+    async doReject(id) {
+      try {
+        await fetch('/api/v1/dml/'+id+'/reject', { method:'POST' });
+        Q.toast('已拒绝','success'); this.loadApprovals();
+      } catch(e) { Q.toast('操作失败','error'); }
+    },
   },
+  mounted() {
+    // admin 订阅 SSE 审批通知
+    if (App.role === 'admin') {
+      var self = this;
+      var es = new EventSource('/api/v1/dml/notifications/stream');
+      es.onmessage = function(e) {
+        try { var d = JSON.parse(e.data); if (d.type==='new_approval') self.pendingCount++; } catch(ex) {}
+      };
+      es.onerror = function() { es.close(); };
+      this._approvalSub = es;
+    }
+  },
+  beforeUnmount() { if (this._approvalSub) this._approvalSub.close(); },
   template: `<aside id="rightbar" :class="{closed:!App.rightbarOpen}">
-    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button></div>
+    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button></div>
     <div class="panel-content">
       <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
         <div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" :class="{expanded: expandedId===h.id}" @click="toggleExpand(h.id)">
@@ -769,6 +830,32 @@ app.component('history-panel', {
               <span style="flex:1"></span>
               <span style="font-size:9px;color:var(--text-dim)">{{ f.created_at?.slice(0,10) }}</span>
             </div>
+          </div>
+        </div>
+      </div>
+      <div v-if="App.rightTab==='approvals'">
+        <div v-if="pendingList.length===0&&historyList.length===0" class="empty-state">暂无审批记录</div>
+        <!-- 待审批 -->
+        <div v-if="pendingList.length>0" style="margin-bottom:12px">
+          <div style="font-weight:600;font-size:11px;padding:4px 6px">⏳ 待审批 ({{ pendingList.length }})</div>
+          <div v-for="a in pendingList" :key="a.id" style="border:1px solid var(--border);border-radius:6px;padding:8px;margin:0 6px 8px;font-size:11px">
+            <div style="font-weight:600;margin-bottom:4px">{{ a.question||'（无问题描述）' }}</div>
+            <div class="sql-block" style="font-size:10px;margin-bottom:6px">{{ a.sql }}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;color:var(--text-muted);font-size:10px">
+              <span>{{ a.submitter }} · {{ (a.created_at||'').slice(0,16) }}</span>
+              <div style="display:flex;gap:4px">
+                <button class="btn btn-sm btn-primary" style="font-size:10px;padding:2px 8px" @click="doApprove(a.id)">✅ 通过</button>
+                <button class="btn btn-sm" style="font-size:10px;padding:2px 8px;background:var(--danger);color:#fff;border:none;border-radius:4px" @click="doReject(a.id)">❌ 拒绝</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- 审批历史 -->
+        <div v-if="historyList.length>0">
+          <div style="font-weight:600;font-size:11px;padding:4px 6px">📋 记录</div>
+          <div v-for="a in historyList" :key="a.id" style="padding:4px 6px;font-size:10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between">
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ a.question||a.sql.slice(0,40) }}</span>
+            <span :style="{color:a.status==='approved'?'var(--success)':'var(--danger)'}">{{ a.status==='approved'?'✅':'❌' }} {{ a.reviewer }}</span>
           </div>
         </div>
       </div>
