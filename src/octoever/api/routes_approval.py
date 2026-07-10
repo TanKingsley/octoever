@@ -61,6 +61,53 @@ async def submit_dml(request: Request):
     return {"status": "submitted", "id": entry.id}
 
 
+@router.post("/preview")
+async def preview_dml(request: Request):
+    """预估 DML 影响行数（不执行）。将 UPDATE/DELETE 转为 SELECT COUNT(*)。"""
+    body = await request.json()
+    sql = body.get("sql", "").strip()
+    if not sql:
+        raise HTTPException(status_code=400, detail="SQL 不能为空")
+
+    # 将 DML 转为 SELECT COUNT(*) 预估影响
+    import re
+    sql_upper = sql.upper().strip()
+    preview_sql = None
+    dml_type = "UNKNOWN"
+
+    if sql_upper.startswith("UPDATE"):
+        dml_type = "UPDATE"
+        m = re.match(r"UPDATE\s+(\S+)\s+SET\s+.+?\bWHERE\b\s+(.+)", sql, re.I | re.S)
+        if m:
+            preview_sql = f"SELECT COUNT(*) AS affected_rows FROM {m.group(1)} WHERE {m.group(2)}"
+    elif sql_upper.startswith("DELETE"):
+        dml_type = "DELETE"
+        m = re.match(r"DELETE\s+FROM\s+(\S+)\s*WHERE\s+(.+)", sql, re.I | re.S)
+        if m:
+            preview_sql = f"SELECT COUNT(*) AS affected_rows FROM {m.group(1)} WHERE {m.group(2)}"
+    elif sql_upper.startswith("INSERT"):
+        dml_type = "INSERT"
+        preview_sql = None  # INSERT 固定影响 1 行（或多行批量）
+
+    if preview_sql:
+        try:
+            executor = get_executor()
+            result = executor.execute(preview_sql)
+            if result.success and result.rows:
+                affected = result.rows[0][0] if result.rows[0] else 0
+                return {"type": dml_type, "estimated_rows": affected, "preview_sql": preview_sql}
+        except Exception as e:
+            pass
+
+    # INSERT 或无 WHERE 的情况
+    if dml_type == "INSERT":
+        return {"type": "INSERT", "estimated_rows": 1, "note": "新增操作，固定影响 1 行"}
+    elif not preview_sql:
+        return {"type": dml_type, "note": "无法解析 WHERE 条件，无法预估影响"}
+
+    return {"type": dml_type, "estimated_rows": 0}
+
+
 @router.get("/pending")
 async def list_pending(request: Request):
     """admin 查看待审批列表。"""

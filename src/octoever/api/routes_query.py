@@ -339,24 +339,6 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
             )
 
         data = await run_pipeline(req, request_id, username=username)
-        # admin 执行 DML：跳过审批，直接执行
-        role = request.scope.get("role", "")
-        if data.get("is_dml") and role == "admin":
-            executor = get_executor()
-            valid, err = executor.validate(data["sql"], allow_dml=True)
-            if valid:
-                exec_result = await executor.execute_async(data["sql"])
-                if exec_result.success:
-                    data["executed"] = True
-                    data["row_count"] = exec_result.row_count
-                    data["columns"] = exec_result.columns
-                    data["rows"] = [list(r) for r in exec_result.rows]
-                    data["is_dml"] = False  # 已执行，不再是 pending DML
-                    logger.info(f"[{request_id}] Admin DML 直接执行成功: {exec_result.row_count} 行")
-                else:
-                    data["execution_error"] = exec_result.error
-            else:
-                data["execution_error"] = err
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
         return SQLResult(**data)
     except Exception as e:
@@ -390,19 +372,6 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
             try:
                 data = await run_pipeline(req, request_id, on_event=_collect, username=username)
                 total_ms = round((time.perf_counter()-t0)*1000)
-                # admin 直接执行 DML
-                role = request.scope.get("role", "")
-                if data.get("is_dml") and role == "admin":
-                    executor = get_executor()
-                    valid, err = executor.validate(data["sql"], allow_dml=True)
-                    if valid:
-                        exec_result = await executor.execute_async(data["sql"])
-                        if exec_result.success:
-                            data["executed"] = True
-                            data["row_count"] = exec_result.row_count
-                            data["columns"] = exec_result.columns
-                            data["rows"] = [list(r) for r in exec_result.rows]
-                            data["is_dml"] = False
                 await queue.put({
                     'stage': 'done', 'question': data['question'], 'sql': data['sql'],
                     'explanation': data['explanation'], 'executed': data['executed'],
