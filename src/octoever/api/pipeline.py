@@ -72,40 +72,62 @@ Return ONLY the modified SQL, no explanation."""
 
 # ---- 意图分类 ----
 
+_INTENT_LLM_PROMPT = """判断以下用户输入的意图，只回答一个词: chat / meta / edit / query
+
+- chat: 闲聊、打招呼（"你好"、"谢谢"）
+- meta: 询问数据库结构（"有哪些表"、"表结构"、"字段"、"这个数据库有什么"）
+- edit: 对上一轮 SQL 做微调（"只看上个月的"、"按金额排序"、"加上条件"）
+- query: 数据查询（默认）
+
+只输出一个词，不要解释。"""
+
+
 async def _classify_intent(question: str) -> str:
-    """快速判断：闲聊 / 元数据 / 迭代编辑 / 查询。"""
+    """判断意图：规则初筛（0 token）+ LLM 兜底（~35 token）。"""
     ql = question.lower().strip()
-    # 闲聊
+    # 闲聊：关键词
     chat_keywords = ["你好", "谢谢", "再见", "您好", "hi", "hello", "thanks", "bye", "你是谁", "帮助", "help"]
     if any(ql == kw or ql.startswith(kw + " ") or ql == kw for kw in chat_keywords):
         return "chat"
-    # 元数据：有哪些表、表结构、字段列表
+    # 元数据：正则初筛
     meta_patterns = [
         r"(有哪些|都有哪些|所有|全部|列出).*表",
         r"(数据库|db).*有.*表",
         r"显示.*表",
-        r"(.*)表.*(结构|字段|列|有哪些列|有哪些字段|schema)",
-        r"(.*)表.*(长什么|什么样|有什么|有哪些信息|有哪些数据|包含什么|内容)",
+        r"(.*)表.*(结构|字段|列|有哪些列|有哪些字段|schema|信息|数据|内容)",
         r"^(表|table).*(信息|数据|内容|结构)",
     ]
     for pat in meta_patterns:
         if re.search(pat, ql):
             return "meta"
-    # 迭代编辑：对上一次 SQL 的微调指令
+    # 编辑：正则初筛
     edit_patterns = [
-        r"^(只看|只要|仅看|只看|去掉|加上|改成|换成|换为|改为)",
+        r"^(只看|只要|仅看|去掉|加上|改成|换成|换为|改为)",
         r"(按|按照|用).*(排序|倒序|正序|分组|排列)",
-        r"^(再|还|也).*(看|查|统计|显示)",
-        r"(换|改|变成|转为).*(join|JOIN|子查询|CTE|子句)",
-        r"^(只看|只显示|只要).*(的|数据|记录)",
-        r"(加上|添加|增加).*(条件|筛选|过滤|列|字段)",
         r"^(不要|去除|移除).*",
-        r"(按|以).*(升序|降序|从高到低|从低到高|从大到小|从小到大)",
         r"^(限制|只要前|只要top|只要 TOP).*",
     ]
     for pat in edit_patterns:
         if re.search(pat, ql):
             return "edit"
+
+    # 正则未命中 + 短问题（< 25 字或包含疑问词）→ LLM 兜底判断
+    is_short = len(ql) <= 25
+    has_question_words = any(w in ql for w in ("什么", "怎么", "如何", "哪些", "有没有", "可以", "能", "what", "how"))
+    if is_short or has_question_words:
+        try:
+            from ..interpreter import _get_light_llm
+            from langchain_core.messages import HumanMessage
+            llm = _get_light_llm()
+            prompt = _INTENT_LLM_PROMPT + f"\n\n用户输入: {question}"
+            response = await llm.ainvoke([HumanMessage(content=prompt)])
+            intent = (response.content if hasattr(response, "content")
+                      else str(response)).strip().lower()
+            if intent in ("chat", "meta", "edit", "query"):
+                return intent
+        except Exception:
+            pass
+
     return "query"
 
 
