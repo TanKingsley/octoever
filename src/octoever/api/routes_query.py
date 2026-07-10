@@ -276,17 +276,39 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
             from ..db.connector import DatabaseConnector
             connector = DatabaseConnector()
             tables = connector.get_all_tables_info()
-            # 构建跟 SQL 执行结果一致的格式
+            # 用轻量 LLM 给每张表生成一句话描述（~100 token，< 1s）
+            import asyncio as _asyncio
+            table_descriptions: dict[str, str] = {}
+            try:
+                from ..interpreter import _get_light_llm
+                from langchain_core.messages import HumanMessage
+                llm = _get_light_llm()
+                schema_summary = "\n".join(
+                    f"{t.name}: {', '.join(c['name']+'('+c['type']+')' for c in t.columns[:6])}"
+                    for t in tables
+                )
+                prompt = f"以下是一个数据库的所有表及字段。请为每张表写一句简短的中文说明（10字以内），描述这张表大概是做什么的。输出格式: 表名|说明，每行一个。\n\n{schema_summary}"
+                resp = await llm.ainvoke([HumanMessage(content=prompt)])
+                text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
+                for line in text.split("\n"):
+                    parts = line.strip().split("|", 1)
+                    if len(parts) == 2:
+                        table_descriptions[parts[0].strip()] = parts[1].strip()
+            except Exception:
+                pass  # LLM 不可用时降级为字段名
+
             columns = ["表名", "列数", "说明"]
             rows: list[list] = []
             for t in tables:
-                col_examples = ", ".join(c["name"] for c in t.columns[:4])
-                if len(t.columns) > 4:
-                    col_examples += f" (+{len(t.columns) - 4})"
-                rows.append([t.name, len(t.columns), col_examples])
+                desc = table_descriptions.get(t.name, "")
+                if not desc:
+                    desc = ", ".join(c["name"] for c in t.columns[:4])
+                    if len(t.columns) > 4:
+                        desc += f" (+{len(t.columns) - 4})"
+                rows.append([t.name, len(t.columns), desc])
             return SQLResult(
-                sql="-- 系统内省（元数据直返，0 token）",
-                explanation=f"数据库共有 {len(tables)} 张表。点击表名可查看详细字段信息。",
+                sql="-- 系统内省（元数据总结，~100 token）",
+                explanation=f"数据库共有 {len(tables)} 张表",
                 columns=columns, rows=rows, row_count=len(rows),
                 executed=True, from_cache=False,
             )
