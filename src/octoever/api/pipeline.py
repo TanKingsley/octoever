@@ -381,6 +381,8 @@ async def run_pipeline(
     t6 = time.perf_counter()
 
     # 6a. DML 提前检测：缓存和生成路径都需检查
+    import sys
+    print(">>> DML_DETECT_V3 running", file=sys.stderr)
     is_dml = False
     _cand_sqls = [r.sql[:60] for r in (candidate_results or []) if r.sql]
     logger.info(f"[{request_id}] Step 6/8 — DML检测入口: from_cache={from_cache}, "
