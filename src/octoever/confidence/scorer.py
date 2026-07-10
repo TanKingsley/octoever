@@ -36,13 +36,13 @@ def _sql_skeleton(sql: str) -> str:
 
 
 def _consistency_score(candidates: list[GenerationResult]) -> int:
-    """一致性：3 条候选 SQL 结构有多像。"""
+    """一致性：候选 SQL 结构有多像。"""
     skeletons = [_sql_skeleton(r.sql) for r in candidates if r.sql.strip()]
     unique = len(set(skeletons))
     if unique == 1:
         return 30
     elif unique == 2:
-        return 20
+        return 15
     else:
         return 10
 
