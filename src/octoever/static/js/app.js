@@ -119,10 +119,19 @@ app.component('status-bar', {
 
 /* SchemaPanel */
 app.component('schema-panel', {
-  data() { return { search:'', convSearch:'', expanded:{}, renamingId:null, renameTitle:'', showExport:false }; },
+  data() { return { search:'', convSearch:'', expanded:{}, renamingId:null, renameTitle:'', showExport:false, previewOpen:false, previewData:null, previewLoad:false, previewName:'' }; },
   methods: {
     toggle(id) { this.expanded[id] = !this.expanded[id]; if(this.expanded[id]){const t=this.filtered[id];if(t)Q.loadProfiles(t.name);} },
     showER() { ERModal.schema=Q.schema; ERModal.open=true; setTimeout(()=>ERModal.render(),300); },
+    async previewTable(t) {
+      this.previewLoad=true; this.previewName=t.name;
+      try {
+        const r=await fetch('/api/v1/schema/preview/'+encodeURIComponent(t.name));
+        if (r.ok) { this.previewData=await r.json(); this.previewOpen=true; }
+        else { Q.toast('加载失败','error'); }
+      } catch(e) { Q.toast('网络错误','error'); }
+      this.previewLoad=false;
+    },
     expandAll() { Q.schema.forEach((_,i) => this.expanded[i] = true); },
     collapseAll() { this.expanded = {}; },
     async clearAllConvs() { if(!confirm('删除所有对话?'))return; await fetch('/api/v1/conversations',{method:'DELETE'}); Q.currentConvId=null; Q.messages=[]; Q.currentResult=null; await Q.loadConversations(); Q.toast('已清空','success'); },
@@ -147,11 +156,26 @@ app.component('schema-panel', {
       <input class="schema-search" v-model="search" placeholder="搜索表或字段...">
       <div class="schema-wrap"><div v-if="Q.schemaLoading" class="empty-state"><span class="spinner"></span></div>
         <div v-for="(t,i) in filtered" :key="t.name">
-          <div class="table-node" @click="toggle(i)">{{ t.name }} <span class="col-count">({{ (t.columns||[]).length }})</span></div>
+          <div class="table-node" @click="toggle(i)" @dblclick="previewTable(t)" :title="'双击预览 '+t.name">{{ t.name }} <span class="col-count">({{ (t.columns||[]).length }})</span><span style="font-size:10px;opacity:.5;margin-left:4px">👁</span></div>
           <div class="col-list" :class="{open:expanded[i]}"><div v-for="c in (t.columns||[])" class="col-item" style="cursor:pointer" @click.stop="Q._fillInput('查询 '+t.name+' 的 '+c.name)" :title="'查询 '+t.name+' 的 '+c.name"><span class="pk" v-if="c.primary_key">🔑</span> {{ c.name }} <span style="color:var(--text-dim)">{{ c.type }}</span></div></div>
         </div>
       </div>
     </div>
+    <div v-if="previewOpen" class="modal-overlay open" @click.self="previewOpen=false"><div class="modal-box" style="max-width:600px;max-height:80vh;overflow-y:auto"><h2>📋 {{ previewData?.table_name }} <button class="modal-close" @click="previewOpen=false">✕</button></h2>
+      <div v-if="previewData" style="font-size:12px">
+        <div style="margin-bottom:12px"><strong>列信息</strong> ({{ previewData.columns.length }} 列)</div>
+        <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:16px"><tr style="background:var(--bg)"><th style="padding:4px 8px;text-align:left;border-bottom:2px solid var(--border)">列名</th><th style="padding:4px 8px;text-align:left;border-bottom:2px solid var(--border)">类型</th><th style="padding:4px 8px;text-align:left;border-bottom:2px solid var(--border)">键</th></tr>
+          <tr v-for="c in previewData.columns" :key="c.name"><td style="padding:3px 8px;border-bottom:1px solid var(--border);font-family:var(--mono)">{{ c.name }}</td><td style="padding:3px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.type }}</td><td style="padding:3px 8px;border-bottom:1px solid var(--border)"><span v-if="c.primary_key" style="color:#eab308">PK</span></td></tr></table>
+        <div v-if="previewData.foreign_keys && previewData.foreign_keys.length" style="margin-bottom:12px"><strong>外键</strong><div v-for="fk in previewData.foreign_keys" style="font-size:11px;color:var(--text-muted)">{{ fk.column }} → {{ fk.referred_table }}.{{ fk.referred_column }}</div></div>
+        <div v-if="previewData.sample_rows && previewData.sample_rows.length" style="margin-bottom:12px">
+          <strong>样例数据</strong> ({{ previewData.sample_count }} 行)
+          <div style="overflow-x:auto;margin-top:6px"><table style="width:100%;border-collapse:collapse;font-size:11px"><tr style="background:var(--bg)"><th v-for="c in previewData.columns" :key="c.name" style="padding:4px 6px;text-align:left;border-bottom:2px solid var(--border);white-space:nowrap">{{ c.name }}</th></tr>
+            <tr v-for="(row,ri) in previewData.sample_rows" :key="ri"><td v-for="(v,ci) in row" :key="ci" style="padding:3px 6px;border-bottom:1px solid var(--border);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ v != null ? v : 'NULL' }}</td></tr></table></div>
+        </div>
+        <div v-if="!previewData.sample_rows || !previewData.sample_rows.length" style="color:var(--text-muted);font-size:11px">（表为空或暂无样例数据）</div>
+      </div>
+      <div v-if="previewLoad" style="text-align:center;padding:20px"><span class="spinner"></span></div>
+    </div></div>
   </aside>`,
 });
 
