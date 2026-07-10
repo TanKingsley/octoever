@@ -150,5 +150,5 @@ class StatsAggregator:
             "cache": self.cache_stats(),
             "annotations": self.annotation_stats(),
         }
-        logger.info(f"📊 仪表盘数据聚合完成, 耗时 {time.perf_counter()-t0:.3f}s")
+        logger.debug(f"📊 仪表盘数据聚合完成, 耗时 {time.perf_counter()-t0:.3f}s")
         return result
