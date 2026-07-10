@@ -362,19 +362,14 @@ async def run_pipeline(
                     fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                     conversation_history=conv_history,
                     system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-                    temperature=0.3),
-                engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
-                    fewshot_prompt=fewshot_prompt, dialect=req.dialect,
-                    conversation_history=conv_history,
-                    system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-                    temperature=0.7),
+                    temperature=0.5),
             )
             total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
             _emit({"stage": "llm", "status": "done",
                    "tokens": total_tokens, "model": engine.model,
                    "elapsed_ms": round((time.perf_counter()-t5)*1000),
-                   "candidates": 3})
-            logger.info(f"[{request_id}] Step 5/8 — 3 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
+                   "candidates": 2})
+            logger.info(f"[{request_id}] Step 5/8 — 2 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
     else:
         _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
         logger.info(f"[{request_id}] Step 5/8 — LLM 生成跳过（缓存命中）")
