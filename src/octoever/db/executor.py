@@ -178,12 +178,17 @@ class SQLExecutor:
 
         return True, None
 
-    def execute(self, sql: str) -> ExecuteResult:
-        """安全执行 SQL，返回结构化结果（方言级超时 + 只读控制）。"""
+    def execute(self, sql: str, allow_dml: bool = False) -> ExecuteResult:
+        """安全执行 SQL，返回结构化结果（方言级超时 + 只读控制）。
+
+        Args:
+            sql: 待执行的 SQL
+            allow_dml: 是否放行 INSERT/UPDATE/DELETE（仅 admin 审批通过后）
+        """
         import time as _time
         # 1. 安全校验（始终执行，不受 allow_execution 影响）
         t_val = _time.perf_counter()
-        valid, err = self.validate(sql)
+        valid, err = self.validate(sql, allow_dml=allow_dml)
         val_elapsed = _time.perf_counter() - t_val
         if not valid:
             logger.warning(f"❌ SQL 校验失败: {err[:100]}, 耗时 {val_elapsed:.3f}s")
