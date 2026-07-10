@@ -16,10 +16,11 @@ class Settings(BaseSettings):
     )
 
     # ---- LLM ----
-    llm_provider: Literal["openai", "anthropic"] = "openai"
+    llm_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     openai_api_key: str = "sk-your-api-key"
     anthropic_api_key: str = ""
     openai_base_url: str | None = "https://api.deepseek.com/v1"
+    ollama_base_url: str = "http://localhost:11434"
     sql_gen_model: str = "deepseek-chat"
     sql_gen_mode: Literal["direct", "agent"] = "direct"
     light_model: str = "deepseek-chat"
