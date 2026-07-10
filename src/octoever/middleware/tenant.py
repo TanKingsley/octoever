@@ -83,6 +83,9 @@ class TenantMiddleware(BaseHTTPMiddleware):
         # 验证 JWT
         auth = request.headers.get("Authorization", "")
         token = auth.replace("Bearer ", "") if auth.startswith("Bearer ") else ""
+        # SSE EventSource 不支持自定义 header，允许 URL 参数传 token
+        if not token:
+            token = request.query_params.get("token", "")
         if not token:
             return JSONResponse(status_code=401, content={"detail": "Missing authentication token"})
 
