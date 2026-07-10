@@ -602,8 +602,15 @@ app.component('insight-card', {
 });
 
 app.component('result-card', {
-  props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false }; },
-  computed: { cmTheme() { return App.theme; }, sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
+  props: ['data'],
+  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false }; },
+  computed: {
+    cmTheme() { return App.theme; },
+    sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
+    confidenceBadgeClass() { const l=this.data?.confidence?.level; return 'badge conf-'+l; },
+    confidenceBadgeText() { const c=this.data?.confidence; if(!c)return''; const l=c.level; return (l==='high'?'🟢':l==='medium'?'🟡':'🔴')+' 置信度 '+(c.score||0); },
+  },
+  watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
     async previewDml(d) {
       this.dmlLoading = true; this.dmlPreview = null;
@@ -634,12 +641,6 @@ app.component('result-card', {
         }
       } catch(e) { Q.toast('执行失败','error'); }
     },
-  },
-    confidenceBadgeClass() { const l=this.data?.confidence?.level; return 'badge conf-'+l; },
-    confidenceBadgeText() { const c=this.data?.confidence; if(!c)return''; const l=c.level; return (l==='high'?'🟢':l==='medium'?'🟡':'🔴')+' 置信度 '+(c.score||0); },
-  },
-  watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
-  methods: {
     startEdit() { this.editedSql=this.data.sql; this.editing=true; this.$nextTick(()=>{ const el=this.$el.querySelector('.sql-edit-cm'); if(el&&!this._editCM){ this._editCM=CodeMirror(el,{value:this.editedSql,mode:'text/x-sql',theme:App.theme==='dark'?'dracula':'default',lineNumbers:true,viewportMargin:10,tabSize:2}); this._editCM.setSize(null,'auto'); this._editCM.focus(); } }); },
     _destroyEditCM() { if(this._editCM){ const cm=this._editCM; this._editCM=null; try { cm.toTextArea(); } catch(e) { /* DOM already removed */ } } },
     cancelEdit() { this._destroyEditCM(); this.editing=false; },
