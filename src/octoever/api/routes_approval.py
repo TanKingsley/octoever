@@ -18,6 +18,38 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/dml", tags=["approval"])
 
 
+# ── Admin 直接执行（不记录审批） ──
+
+@router.post("/execute")
+async def execute_dml_directly(request: Request):
+    """admin 确认后直接执行 DML，不产生审批记录。Body: {question, sql}"""
+    role = request.scope.get("role", "")
+    if role != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可直接执行 DML")
+
+    body = await request.json()
+    sql = body.get("sql", "").strip()
+    question = body.get("question", "").strip()
+    username = request.scope.get("username", "")
+
+    if not sql:
+        raise HTTPException(status_code=400, detail="SQL 不能为空")
+
+    executor = get_executor()
+    valid, err = executor.validate(sql, allow_dml=True)
+    if not valid:
+        return {"status": "validation_failed", "error": err}
+
+    result = executor.execute(sql, allow_dml=True)
+    from ..utils.audit_log import audit
+    if result.success:
+        audit(username, "DML执行", f"DML 直接执行: {sql[:60]}", request.client.host if request.client else "")
+        return {"status": "executed", "row_count": result.row_count, "columns": result.columns, "rows": result.rows}
+    else:
+        audit(username, "DML失败", f"DML 失败: {result.error[:80]}", request.client.host if request.client else "")
+        return {"status": "failed", "error": result.error}
+
+
 # ── SSE 通知流 ──
 
 @router.get("/notifications/stream")

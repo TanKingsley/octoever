@@ -632,13 +632,9 @@ app.component('result-card', {
       if (this.dmlPreview && this.dmlPreview.estimated_rows !== undefined) msg += '\n\n预估影响: '+this.dmlPreview.estimated_rows+' 行 ('+this.dmlPreview.type+')';
       if (!confirm(msg)) return;
       try {
-        const r = await fetch('/api/v1/dml/submit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:d.question, sql:d.sql}) });
+        const r = await fetch('/api/v1/dml/execute', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:d.question, sql:d.sql}) });
         const j = await r.json();
-        if (j.id) {
-          const r2 = await fetch('/api/v1/dml/'+j.id+'/approve', { method:'POST' });
-          const j2 = await r2.json();
-          Q.toast(j2.status==='approved'?'✅ 已执行 '+j2.row_count+' 行':('❌ '+j2.error), j2.status==='approved'?'success':'error');
-        }
+        Q.toast(j.status==='executed'?'✅ 已执行 '+j.row_count+' 行':('❌ '+(j.error||'失败')), j.status==='executed'?'success':'error');
       } catch(e) { Q.toast('执行失败','error'); }
     },
     startEdit() { this.editedSql=this.data.sql; this.editing=true; this.$nextTick(()=>{ const el=this.$el.querySelector('.sql-edit-cm'); if(el&&!this._editCM){ this._editCM=CodeMirror(el,{value:this.editedSql,mode:'text/x-sql',theme:App.theme==='dark'?'dracula':'default',lineNumbers:true,viewportMargin:10,tabSize:2}); this._editCM.setSize(null,'auto'); this._editCM.focus(); } }); },
@@ -733,10 +729,11 @@ app.component('chart-view', {
 
 /* HistoryPanel */
 app.component('history-panel', {
-  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null }; },
+  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null }; },
   methods: {
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
+    toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
     fillInput(text) { Q._fillInput(text); this.expandedId = null; },
     fillFav(text) { Q._fillInput(text); this.expandedFavId = null; },
     executeFav(text, fav) { Q._fillInput(text); this.expandedFavId = null; Q._executeSavedFav(fav); },
@@ -861,24 +858,32 @@ app.component('history-panel', {
         <!-- 待审批 -->
         <div v-if="pendingList.length>0" style="margin-bottom:12px">
           <div style="font-weight:600;font-size:11px;padding:4px 6px">⏳ 待审批 ({{ pendingList.length }})</div>
-          <div v-for="a in pendingList" :key="a.id" style="border:1px solid var(--border);border-radius:6px;padding:8px;margin:0 6px 8px;font-size:11px">
-            <div style="font-weight:600;margin-bottom:4px">{{ a.question||'（无问题描述）' }}</div>
-            <div class="sql-block" style="font-size:10px;margin-bottom:6px">{{ a.sql }}</div>
-            <div style="display:flex;justify-content:space-between;align-items:center;color:var(--text-muted);font-size:10px">
-              <span>{{ a.submitter }} · {{ (a.created_at||'').slice(0,16) }}</span>
-              <div style="display:flex;gap:4px">
-                <button class="btn btn-sm btn-primary" style="font-size:10px;padding:2px 8px" @click="doApprove(a.id)">✅ 通过</button>
-                <button class="btn btn-sm" style="font-size:10px;padding:2px 8px;background:var(--danger);color:#fff;border:none;border-radius:4px" @click="doReject(a.id)">❌ 拒绝</button>
+          <div v-for="a in pendingList" :key="a.id" style="border:1px solid var(--border);border-radius:6px;padding:8px;margin:0 6px 8px;font-size:11px;cursor:pointer" @click="toggleApprovalExpand(a.id)">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">{{ a.question||a.sql.slice(0,40) }}</div>
+              <div style="display:flex;gap:4px;flex-shrink:0;margin-left:8px">
+                <button class="btn btn-sm btn-primary" style="font-size:10px;padding:2px 8px" @click.stop="doApprove(a.id)">✅ 通过</button>
+                <button class="btn btn-sm" style="font-size:10px;padding:2px 8px;background:var(--danger);color:#fff;border:none;border-radius:4px" @click.stop="doReject(a.id)">❌ 拒绝</button>
               </div>
+            </div>
+            <div v-if="expandedApprovalId===a.id" style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border)">
+              <div style="color:var(--text-muted);font-size:10px;margin-bottom:4px">提交人: {{ a.submitter }} · {{ (a.created_at||'').slice(0,16) }}</div>
+              <div class="sql-block" style="font-size:10px;max-height:120px;overflow-y:auto">{{ a.sql }}</div>
             </div>
           </div>
         </div>
         <!-- 审批历史 -->
         <div v-if="historyList.length>0">
           <div style="font-weight:600;font-size:11px;padding:4px 6px">📋 记录</div>
-          <div v-for="a in historyList" :key="a.id" style="padding:4px 6px;font-size:10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between">
-            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ a.question||a.sql.slice(0,40) }}</span>
-            <span :style="{color:a.status==='approved'?'var(--success)':'var(--danger)'}">{{ a.status==='approved'?'✅':'❌' }} {{ a.reviewer }}</span>
+          <div v-for="a in historyList" :key="a.id" style="padding:4px 6px;font-size:10px;border-bottom:1px solid var(--border);cursor:pointer" @click="toggleApprovalExpand(a.id)">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ a.question||a.sql.slice(0,40) }}</span>
+              <span style="flex-shrink:0;margin-left:8px" :style="{color:a.status==='approved'?'var(--success)':'var(--danger)'}">{{ a.status==='approved'?'✅ 通过':'❌ 拒绝' }}</span>
+            </div>
+            <div v-if="expandedApprovalId===a.id" style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border)">
+              <div style="color:var(--text-muted);margin-bottom:2px">👤 {{ a.submitter }} · {{ (a.created_at||'').slice(0,16) }}{{ a.reviewer?' · 审批: '+a.reviewer+' · '+ (a.reviewed_at||'').slice(0,16):'' }}</div>
+              <div class="sql-block" style="font-size:10px;max-height:80px;overflow-y:auto">{{ a.sql }}</div>
+            </div>
           </div>
         </div>
       </div>

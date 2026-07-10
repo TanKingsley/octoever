@@ -70,7 +70,7 @@ class ApprovalEntry:
 class ApprovalStore:
     """线程安全的审批存储。"""
 
-    _MAX_ENTRIES = 500
+    _MAX_ENTRIES = 200
 
     def __init__(self, tenant_id: str = "default"):
         from pathlib import Path
