@@ -386,16 +386,20 @@ async def run_pipeline(
 
     # 6a. DML 提前检测：缓存和生成路径都需检查
     is_dml = False
-    if gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
-        is_dml = True
-        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (gen_result)")
-    elif candidate_results:
-        for r in candidate_results:
-            if r.sql and SQLExecutor.is_dml(r.sql):
+    import sys
+    if candidate_results:
+        for i, r in enumerate(candidate_results):
+            sql_preview = r.sql[:60] if r.sql else 'EMPTY'
+            is_d = SQLExecutor.is_dml(r.sql) if r.sql else False
+            print(f">>> DML_CHECK candidate[{i}]: is_dml={is_d}, sql={sql_preview}", file=sys.stderr)
+            if r.sql and is_d:
                 is_dml = True
                 gen_result = r
-                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (candidate)")
+                print(f">>> DML_HIT candidate[{i}]", file=sys.stderr)
                 break
+    print(f">>> DML_FINAL is_dml={is_dml}", file=sys.stderr)
+    if is_dml:
+        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML，跳过语法校验")
 
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）" + (" [DML已跳过]" if is_dml else ""))
     validator = get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else get_validator()
