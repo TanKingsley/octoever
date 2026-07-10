@@ -209,6 +209,7 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .badge.llm { background:#fef3c7; color:#92400e; }
 .badge.retry { background:#fee2e2; color:#991b1b; }
 .badge.time { background:var(--bg); color:var(--text-secondary); }
+.badge.ml-auto { margin-left:auto; }
 .badge.conf-high { background:#dcfce7; color:#166534; }
 .badge.conf-medium { background:#fefce8; color:#92400e; }
 .badge.conf-low { background:#fee2e2; color:#991b1b; }
