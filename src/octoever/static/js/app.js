@@ -766,7 +766,8 @@ app.component('history-panel', {
     // admin 订阅 SSE 审批通知
     if (App.role === 'admin') {
       var self = this;
-      var es = new EventSource('/api/v1/dml/notifications/stream');
+      var token = localStorage.getItem('nl2sql_token')||'';
+      var es = new EventSource('/api/v1/dml/notifications/stream?token='+encodeURIComponent(token));
       es.onmessage = function(e) {
         try { var d = JSON.parse(e.data); if (d.type==='new_approval') self.pendingCount++; } catch(ex) {}
       };
