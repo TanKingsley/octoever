@@ -382,17 +382,24 @@ async def run_pipeline(
 
     # 6a. DML 提前检测：缓存和生成路径都需检查
     is_dml = False
+    _cand_sqls = [r.sql[:60] for r in (candidate_results or []) if r.sql]
+    logger.info(f"[{request_id}] Step 6/8 — DML检测入口: from_cache={from_cache}, "
+                f"gen_has_sql={'Y' if gen_result.sql else 'N'}, "
+                f"candidate_sqls={_cand_sqls}")
     if gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
         is_dml = True
-        from_cache = False  # DML 不使用缓存
-        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (缓存命中)，跳过语法校验")
-    elif not from_cache and candidate_results:
-        for r in candidate_results:
-            if r.sql and SQLExecutor.is_dml(r.sql):
-                is_dml = True
-                gen_result = r
-                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (新生成)，跳过语法校验")
-                break
+        from_cache = False
+        logger.info(f"[{request_id}] Step 6/8 — DML命中(gen_result)")
+    elif candidate_results:
+        for i, r in enumerate(candidate_results):
+            if r.sql:
+                check = SQLExecutor.is_dml(r.sql)
+                logger.info(f"[{request_id}] Step 6/8 — candidate[{i}] is_dml={check}, sql={r.sql[:50]}...")
+                if check:
+                    is_dml = True
+                    gen_result = r
+                    logger.info(f"[{request_id}] Step 6/8 — DML命中(candidate[{i}])")
+                    break
 
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）" + (" [DML已跳过]" if is_dml else ""))
     validator = get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else get_validator()
