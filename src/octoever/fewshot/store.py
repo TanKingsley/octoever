@@ -54,8 +54,8 @@ def _sql_skeleton(sql: str) -> str:
     return s
 
 
-@dataclass
-class FewShotExample:
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "FewShotExample":
         return cls(
             id=d.get("id", ""),
             question=d["question"],
