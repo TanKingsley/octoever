@@ -379,12 +379,34 @@ async def run_pipeline(
     #  Step 6 — 校验（多候选择优，替代串行修复）
     # ============================================================
     t6 = time.perf_counter()
-    logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）")
+
+    # 6a. DML 提前检测：INSERT/UPDATE/DELETE 不参与语法校验，直接放行
+    is_dml = False
+    if not from_cache and gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
+        is_dml = True
+        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML，跳过语法校验")
+    elif not from_cache and candidate_results:
+        for r in candidate_results:
+            if r.sql and SQLExecutor.is_dml(r.sql):
+                is_dml = True
+                gen_result = r
+                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML，跳过语法校验")
+                break
+
+    logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）" + (" [DML已跳过]" if is_dml else ""))
     validator = get_validator(dialect=req.dialect.lower()) if req.dialect and req.dialect.upper() != "SQL" else get_validator()
     validation_errors: list[str] = []
     retry_count = 0
 
-    if not from_cache:
+    if is_dml:
+        # DML 操作：跳过语法校验，直接标记通过
+        from ..validator.sql_validator import ValidationResult as _VR
+        validation = _VR(is_valid=True, sql=gen_result.sql)
+        validation_errors: list[str] = []
+        retry_count = 0
+        logger.info(f"[{request_id}] Step 6/8 — DML 跳过校验")
+
+    elif not from_cache:
         # 并行校验所有候选，选第一条通过的
         validations = [validator.validate_syntax(r.sql) for r in candidate_results]
         best_idx = -1
@@ -392,7 +414,7 @@ async def run_pipeline(
         for i, (r, v) in enumerate(zip(candidate_results, validations)):
             if v.is_valid and r.sql.strip():
                 best_idx = i
-                break  # 第一条通过的直接用
+                break
             err_len = len(v.errors)
             if err_len < best_error_count and r.sql.strip():
                 best_error_count = err_len
@@ -407,7 +429,6 @@ async def run_pipeline(
             gen_result = candidate_results[0]
             validation = validations[0]
 
-        # 如果选中的仍不合法，尝试一次修复
         if not validation.is_valid:
             retry_count = 1
             logger.info(f"[{request_id}] Step 6/8 — 候选均不合法，尝试修复（{best_error_count} errors）")
@@ -419,6 +440,7 @@ async def run_pipeline(
             if fix_result.sql and fix_result.sql != gen_result.sql:
                 gen_result = fix_result
                 validation = validator.validate_syntax(gen_result.sql)
+        validation_errors = validation.errors if not validation.is_valid else []
     else:
         # 缓存命中：直接校验
         validation = validator.validate_syntax(gen_result.sql)
@@ -432,8 +454,7 @@ async def run_pipeline(
             )
             from_cache = False
             validation = validator.validate_syntax(gen_result.sql)
-
-    validation_errors = validation.errors if not validation.is_valid else []
+        validation_errors = validation.errors if not validation.is_valid else []
     if validation_errors:
         from ..utils.error_i18n import translate_validation_errors
         validation_errors = translate_validation_errors(validation_errors)
@@ -479,12 +500,9 @@ async def run_pipeline(
     # ============================================================
     t7 = time.perf_counter()
     executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
-    is_dml = False
 
-    # 7a. DML 检测（增删改不自动执行，需审批或 admin 显式操作）
-    if gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
-        is_dml = True
-        logger.info(f"[{request_id}] Step 7/8 — 检测到 DML 操作，跳过自动执行")
+    # 7a. DML 跳过自动执行（需确认/审批）
+    if is_dml:
         _emit({"stage": "execution", "status": "skipped", "reason": "dml_detected"})
 
     # 7b. 执行 SQL
