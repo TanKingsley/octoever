@@ -238,13 +238,61 @@ app.component('welcome-view', {
     examples() {
       const tables = Q.schema || [];
       const ex = [];
-      if (tables.length) {
-        ex.push({q:'查询所有' + tables[0].name, d:'查看 '+tables[0].name+' 全表数据'});
-        if (tables.length > 1) ex.push({q:'关联' + tables[0].name + '和' + tables[1].name, d:'跨表 JOIN 查询'});
+      // 从 schema 中查找表的信息
+      const findCol = (typeKeyword) => {
+        for (const t of tables) {
+          for (const c of t.columns || []) {
+            const ct = (c.type||'').toLowerCase();
+            const cn = (c.name||'').toLowerCase();
+            if (ct.includes(typeKeyword) || cn.includes(typeKeyword)) return {table:t.name, col:c.name};
+          }
+        }
+        return null;
+      };
+      const hasType = (typeKeyword) => {
+        for (const t of tables) {
+          for (const c of t.columns || []) {
+            if ((c.type||'').toLowerCase().includes(typeKeyword)) return t.name;
+          }
+        }
+        return null;
+      };
+
+      // 1. 数值列 → 统计/排名
+      const numCol = findCol('decimal') || findCol('int') || findCol('number') || findCol('double') || findCol('float');
+      if (numCol) {
+        ex.push({q: '统计各分类的' + numCol.col + '总和', d: '按维度汇总 ' + numCol.table + ' 的 ' + numCol.col});
+        ex.push({q: '查询' + numCol.table + '中' + numCol.col + '最高的前10条', d: numCol.col + ' 排名分析'});
       }
-      ex.push({q:'统计本月数据', d:'按时间范围汇总'});
-      if (ex.length < 3) ex.push({q:'查询最近30天的新增记录', d:'筛选近期变更'});
-      return ex.slice(0, 3);
+
+      // 2. 时间列 → 趋势/范围
+      const timeCol = findCol('date') || findCol('time') || findCol('timestamp');
+      if (timeCol) {
+        ex.push({q: '最近30天' + timeCol.table + '的每日趋势', d: timeCol.col + ' 时间序列分析'});
+        ex.push({q: '本月' + timeCol.table + '新增了多少', d: '按' + timeCol.col + '筛选本月数据'});
+      }
+
+      // 3. 多表 → JOIN 关联
+      if (tables.length >= 2) {
+        for (const t of tables) {
+          for (const fk of (t.foreign_keys || [])) {
+            if (ex.length < 5) {
+              ex.push({q: '关联' + t.name + '和' + fk.referred_table + '查询', d: '通过 ' + fk.column + ' → ' + fk.referred_column + ' JOIN'});
+            }
+          }
+        }
+      }
+
+      // 4. 兜底
+      if (ex.length < 2 && tables.length) {
+        ex.push({q: '查询所有' + tables[0].name, d: '查看 ' + tables[0].name + ' 全表数据'});
+        if (tables.length > 1) {
+          ex.push({q: '查看' + tables[1].name + '表结构', d: '了解 ' + tables[1].name + ' 有哪些字段'});
+        }
+      }
+      if (ex.length < 3) ex.push({q: '有哪些表', d: '查看数据库表清单'});
+
+      return ex.slice(0, 4);
     },
   },
   template: `<div class="welcome">
