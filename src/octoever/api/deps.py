@@ -42,6 +42,7 @@ _validators_by_dialect: dict[str, SQLValidator] = {}
 _lock_validators_dialect = threading.Lock()
 
 _engine: LangChainSQLAgent | None = None
+_embedding_provider: Any = None
 
 
 def get_tenant(request: Request) -> str:
@@ -144,6 +145,14 @@ def get_engine() -> LangChainSQLAgent:
     return _engine
 
 
+def get_embedding_provider() -> Any:
+    global _embedding_provider
+    if _embedding_provider is None:
+        from ..embedding import create_embedding_provider as _cep
+        _embedding_provider = _cep()
+    return _embedding_provider
+
+
 # ---- 租户级 LRU 缓存 ----
 
 _TENANT_CACHE_MAXSIZE = 64
@@ -151,7 +160,7 @@ _TENANT_CACHE_MAXSIZE = 64
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
 def _get_schema_retriever_cached(tid: str) -> SchemaRetriever:
-    return SchemaRetriever(tenant_id=tid)
+    return SchemaRetriever(provider=get_embedding_provider(), tenant_id=tid)
 
 
 def get_schema_retriever(tid: str = "default") -> SchemaRetriever:
@@ -243,11 +252,24 @@ def get_stats_aggregator(tid: str = "default") -> StatsAggregator:
 def shutdown_resources() -> None:
     """优雅关闭所有已初始化的资源（供 lifespan shutdown 调用）。"""
     global _connector, _executor, _engine
+    # 数据库连接池
     if _connector is not None and _connector._engine is not None:
         try:
             _connector._engine.dispose()
         except Exception as e:
             logger.warning(f"释放数据库连接池失败: {e}")
+    # LLM 引擎（httpx 客户端）
+    if _engine is not None:
+        try:
+            _engine.close()
+        except Exception as e:
+            logger.warning(f"释放 LLM 引擎资源失败: {e}")
+    # Embedding 提供者（ThreadPoolExecutor）
+    if _embedding_provider is not None:
+        try:
+            _embedding_provider.close()
+        except Exception as e:
+            logger.warning(f"释放 Embedding 资源失败: {e}")
     _clear_tenant_caches()
     logger.info("所有资源已清理完毕")
 

@@ -226,6 +226,15 @@ class LangChainSQLAgent(LLMProvider):
             logger.error(f"SQL generation failed: {e}")
             return GenerationResult(sql="", explanation=str(e))
 
+    def close(self) -> None:
+        """释放 httpx 连接池等底层资源。"""
+        try:
+            client = getattr(self._llm, 'client', None)
+            if client and hasattr(client, 'close'):
+                client.close()
+        except Exception:
+            pass
+
     def _generate_via_agent(self, question: str) -> GenerationResult:
         """通过 LangChain SQL Agent 生成 SQL（工具调用模式）。"""
         if self._agent is None:
