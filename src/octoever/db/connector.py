@@ -287,7 +287,7 @@ class DatabaseConnector:
             with self.engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             elapsed = time.perf_counter() - t0
-            logger.info(f"✅ 数据库连接测试成功, 耗时 {elapsed:.3f}s")
+            logger.debug(f"✅ 数据库连接测试成功, 耗时 {elapsed:.3f}s")
             return True
         except Exception as e:
             elapsed = time.perf_counter() - t0
