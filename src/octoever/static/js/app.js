@@ -602,9 +602,8 @@ app.component('insight-card', {
 });
 
 app.component('result-card', {
-  props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'' }; },
+  props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false }; },
   computed: { cmTheme() { return App.theme; }, sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
-  data() { return { dmlPreview:null, dmlLoading:false }; },
   methods: {
     async previewDml(d) {
       this.dmlLoading = true; this.dmlPreview = null;
