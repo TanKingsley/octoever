@@ -625,6 +625,7 @@ var QueryStore = reactive({
             const evt = JSON.parse(line.slice(6));
             if (evt.stage === 'done') {
               finalData = evt;
+              console.log('[SSE] done received, sql='+(evt.sql||'').slice(0,60)+' rows='+evt.row_count+' columns='+(evt.columns||[]).length);
             } else if (evt.stage === 'error') {
               this.messages[msgIdx].text = '查询失败: ' + (evt.error || '未知错误');
               this.messages[msgIdx].stage = 'error';
@@ -637,6 +638,7 @@ var QueryStore = reactive({
       }
 
       this.messages.splice(msgIdx, 1);
+      console.log('[SSE] stream ended, finalData='+(finalData?'YES':'NULL'));
       // 兜底：SSE 未正常结束（如手机端连接中断）
       if (!finalData) {
         this.messages.push({ type:'error', text:'查询超时或连接中断，请重试' });
@@ -674,6 +676,7 @@ var QueryStore = reactive({
           if (this.yCol < 0) this.yCol = 1;
           this.xCol = this.yCol === 0 ? 1 : 0;
         }
+        console.log('[SSE] adding result message, replaceMode='+replaceMode);
         if (!replaceMode) this.addMessage({ type:'result', data: finalData });
         if (this.currentConvId) this.loadConversations();
         await this.loadHistory();
