@@ -98,8 +98,14 @@ class SQLExecutor:
     @classmethod
     def is_dml(cls, sql: str) -> bool:
         """检测 SQL 是否包含 DML 语句（INSERT/UPDATE/DELETE）。"""
+        # 先剥 markdown 代码块（LLM 输出通常带 ```sql ... ```）
+        clean = sql.strip()
+        import re as _re
+        m = _re.match(r"```(?:sql)?\s*\n?(.*?)```", clean, _re.S)
+        if m:
+            clean = m.group(1).strip()
         try:
-            statements = sqlglot.parse(sql)
+            statements = sqlglot.parse(clean)
             for stmt in statements:
                 if stmt is None:
                     continue
