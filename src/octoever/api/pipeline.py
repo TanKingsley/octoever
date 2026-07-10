@@ -16,7 +16,6 @@ from ..config import settings
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..db.executor import SQLExecutor
-from ..cache.semantic_cache import SemanticCache
 from .deps import (
     get_connector, get_executor, get_validator, get_engine,
     get_schema_retriever, get_fewshot_retriever,
@@ -240,7 +239,6 @@ async def run_pipeline(
             if cache_result.source in ("cache_direct", "cache_substituted"):
                 from_cache = True
                 gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
-                SemanticCache.record_hit()
                 _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                 logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
             elif cache_result.source == "cache_llm_fill_needed":
@@ -258,7 +256,6 @@ async def run_pipeline(
                     _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                     logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充失败")
             else:
-                SemanticCache.record_miss()
                 _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                 logger.info(f"[{request_id}] Step 3/8 — 缓存未命中 ({time.perf_counter()-t_cache:.2f}s)")
         except Exception as e:
