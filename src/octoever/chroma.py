@@ -1,5 +1,6 @@
 """
 共享 ChromaDB 客户端 —— 支持本地 PersistentClient 和远程 Server(HttpClient) 模式。
+Server 不可达时自动降级为桩客户端（空返回），不阻塞主查询流程。
 """
 
 from __future__ import annotations
@@ -18,41 +19,52 @@ _client: chromadb.PersistentClient | chromadb.HttpClient | None = None
 _lock = threading.Lock()
 
 
-def get_chroma_client(persist_dir: str | None = None) -> chromadb.PersistentClient | chromadb.HttpClient:
+class _StubCollection:
+    """桩集合：ChromaDB 不可达时返回空结果，保证查询不中断。"""
+    def query(self, **kwargs):
+        return {"ids": [[]], "distances": [[]], "metadatas": [[]], "documents": [[]]}
+    def upsert(self, **kwargs): pass
+    def count(self): return 0
+    def get(self, **kwargs): return {"ids": [], "metadatas": []}
+    def update(self, **kwargs): pass
+    def delete(self, **kwargs): pass
+
+
+class _StubClient:
+    """桩客户端：所有操作返回空，不抛异常。"""
+    def get_or_create_collection(self, **kwargs): return _StubCollection()
+    def delete_collection(self, name): pass
+    def heartbeat(self): return True
+
+
+def get_chroma_client(persist_dir: str | None = None) -> chromadb.PersistentClient | chromadb.HttpClient | _StubClient:
     """获取共享的 ChromaDB 客户端。
 
     优先使用 Server 模式（CHROMA_SERVER_HOST），否则使用本地 PersistentClient。
-
-    Args:
-        persist_dir: 可选覆盖持久化目录，仅本地模式生效。
+    Server/本地均不可达时降级为桩客户端，Schema 检索回退全表 DDL，缓存跳过。
     """
     global _client
-
     target_dir = persist_dir or settings.chroma_persist_dir
 
-    # 未指定自定义目录 → 返回共享实例
     if persist_dir is None:
         if _client is None:
             with _lock:
                 if _client is None:
                     if settings.chroma_server_host:
-                        # ---- Server 模式 ----
                         host = settings.chroma_server_host
                         port = settings.chroma_server_port
                         logger.info(f"📦 ChromaDB Server 客户端: http://{host}:{port}")
                         try:
                             _client = chromadb.HttpClient(
-                                host=host,
-                                port=port,
+                                host=host, port=port,
                                 settings=ChromaSettings(anonymized_telemetry=False),
                             )
                             _client.heartbeat()
                             logger.info(f"✅ ChromaDB Server 连接成功")
                         except Exception as e:
-                            logger.error(f"❌ ChromaDB Server 连接失败: {e}")
-                            raise
+                            logger.warning(f"⚠️ ChromaDB Server 不可达，降级为空桩: {e}")
+                            _client = _StubClient()
                     else:
-                        # ---- 本地模式 ----
                         logger.info(f"📦 ChromaDB 本地客户端: persist_dir={target_dir}")
                         try:
                             _client = chromadb.PersistentClient(
@@ -61,13 +73,17 @@ def get_chroma_client(persist_dir: str | None = None) -> chromadb.PersistentClie
                             )
                             logger.info(f"✅ ChromaDB 本地客户端初始化成功")
                         except Exception as e:
-                            logger.error(f"❌ ChromaDB 本地客户端初始化失败: {e}")
-                            raise
+                            logger.warning(f"⚠️ ChromaDB 本地客户端初始化失败，降级为空桩: {e}")
+                            _client = _StubClient()
         return _client
 
     # 自定义目录：每次都创建新实例（向后兼容，仅本地模式）
     logger.debug(f"📦 ChromaDB 自定义目录客户端: persist_dir={target_dir}")
-    return chromadb.PersistentClient(
-        path=target_dir,
-        settings=ChromaSettings(anonymized_telemetry=False),
-    )
+    try:
+        return chromadb.PersistentClient(
+            path=target_dir,
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
+    except Exception as e:
+        logger.warning(f"⚠️ ChromaDB 自定义目录初始化失败，降级为空桩: {e}")
+        return _StubClient()
