@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "octoever"
-version = "0.11.12"
+version = "0.12.1"
 description = "A production-ready NL2SQL (Natural Language to SQL) system"
 readme = "README.md"
 requires-python = ">=3.11"
