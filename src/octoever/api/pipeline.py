@@ -704,6 +704,26 @@ async def run_pipeline(
         logger.warning(f"[{request_id}] Step 8/8 — 对话记录失败（非致命）: {e}")
     logger.info(f"[{request_id}] Step 8/8 — 记录完成 ({time.perf_counter()-t8:.2f}s)")
 
+    # 8b. 知识库自动积累：优质查询自动入库
+    _conf_score = confidence.score if confidence else 0
+    if (executed and row_count > 0 and not is_dml and not from_cache
+            and _conf_score >= 80 and gen_result.sql):
+        try:
+            from ..fewshot.store import FewShotExample
+            example = FewShotExample(question=req.question, sql=gen_result.sql, tags=["auto"])
+            store = get_fewshot_store()
+            if store.add_auto(example):
+                store.save()
+                # 同步到向量检索器
+                try:
+                    retriever = get_fewshot_retriever()
+                    await retriever.add_example(example)
+                except Exception:
+                    pass
+                logger.info(f"[{request_id}] Step 8b/8 — 知识库自动入库 (confidence={_conf_score})")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 8b/8 — 知识库入库失败: {e}")
+
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
 
