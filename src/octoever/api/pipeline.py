@@ -399,12 +399,21 @@ async def run_pipeline(
     retry_count = 0
 
     if is_dml:
-        # DML 操作：跳过语法校验，直接标记通过
-        from ..validator.sql_validator import ValidationResult as _VR
-        validation = _VR(is_valid=True, sql=gen_result.sql)
-        validation_errors: list[str] = []
+        # DML 操作：只做语法校验，不拦增删改类型
+        validation = validator.validate_syntax(gen_result.sql)
+        if not validation.is_valid:
+            logger.info(f"[{request_id}] Step 6/8 — DML 语法错误，尝试修复")
+            fix_result = await engine.fix_sql(
+                sql=gen_result.sql,
+                error_message="; ".join(validation.errors),
+                schema_prompt=schema_prompt,
+            )
+            if fix_result.sql and fix_result.sql != gen_result.sql:
+                gen_result = fix_result
+                validation = validator.validate_syntax(gen_result.sql)
+        validation_errors = validation.errors if not validation.is_valid else []
         retry_count = 0
-        logger.info(f"[{request_id}] Step 6/8 — DML 跳过校验")
+        logger.info(f"[{request_id}] Step 6/8 — DML 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'}")
 
     elif not from_cache:
         # 并行校验所有候选，选第一条通过的
