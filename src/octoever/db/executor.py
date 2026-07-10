@@ -93,7 +93,7 @@ class SQLExecutor:
                 except AttributeError:
                     pass  # 旧版 oracledb 可能不支持
 
-    _DML_TYPES = {"Insert", "Update", "Delete"}  # 允许的写操作类型
+    _DML_TYPES = {"Insert", "Update", "Delete", "Alter", "Create"}  # allow_dml 时放行的写操作
 
     @classmethod
     def is_dml(cls, sql: str) -> bool:
