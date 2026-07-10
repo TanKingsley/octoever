@@ -219,6 +219,22 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 [data-theme="dark"] .badge.conf-high { background:#064e3b; color:#6ee7b7; }
 [data-theme="dark"] .badge.conf-medium { background:#78350f; color:#fcd34d; }
 [data-theme="dark"] .badge.conf-low { background:#7f1d1d; color:#fca5a5; }
+/* 黄色提示框（校验错误/洞察降级等） */
+.hint-warn { background:#fefce8; border:1px solid #fde68a; color:#92400e; }
+.hint-warn strong { color:#92400e; }
+.hint-warn div { color:#a16207; }
+[data-theme="dark"] .hint-warn { background:#422006; border-color:#78350f; color:#fcd34d; }
+[data-theme="dark"] .hint-warn strong { color:#fcd34d; }
+[data-theme="dark"] .hint-warn div { color:#fbbf24; }
+/* 信息提示框（内置模板等） */
+.hint-info { background:#fef3c7; border:1px solid #fcd34d; color:#92400e; }
+[data-theme="dark"] .hint-info { background:#422006; border-color:#78350f; color:#fcd34d; }
+/* ER 图关系标签 */
+.er-tag { background:#fef3c7; color:#92400e; }
+[data-theme="dark"] .er-tag { background:#422006; color:#fcd34d; }
+/* 搜索高亮 */
+mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
+[data-theme="dark"] mark.hl { background:#78350f; color:#fcd34d; }
 
 /* ===== Results ===== */
 .result-tabs { display:flex; gap:0; margin-bottom:var(--sp-md); border-bottom:2px solid var(--border); }
