@@ -65,6 +65,16 @@ def _build_llm(
             temperature=temperature,
             api_key=settings.anthropic_api_key,
         )
+    elif provider == "ollama":
+        try:
+            from langchain_ollama import ChatOllama
+        except ImportError:
+            raise ImportError("使用 Ollama 需要安装 langchain-ollama: pip install langchain-ollama")
+        return ChatOllama(
+            model=model or settings.sql_gen_model,
+            temperature=temperature,
+            base_url=settings.ollama_base_url,
+        )
     else:
         import httpx
 
