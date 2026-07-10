@@ -604,7 +604,8 @@ app.component('insight-card', {
 app.component('result-card', {
   props: ['data'], data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'' }; },
   computed: { cmTheme() { return App.theme; }, sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
-    confidenceHtml() { const c=this.data?.confidence; if(!c)return''; const l=c.level; const colors={high:['#dcfce7','#166534','#bbf7d0'],medium:['#fefce8','#92400e','#fde68a'],low:['#fee2e2','#991b1b','#fecaca']}; const cl=colors[l]||colors.low; const emoji=l==='high'?'🟢':l==='medium'?'🟡':'🔴'; return'<span style=\"display:inline-block;padding:3px 8px;border-radius:4px;font-size:11px;background:'+cl[0]+';color:'+cl[1]+';border:1px solid '+cl[2]+'\">'+emoji+' '+(l==='high'?'高':l==='medium'?'中':'低')+'置信 '+c.score+'/100</span>'; },
+    confidenceBadgeClass() { const l=this.data?.confidence?.level; return 'badge conf-'+l; },
+    confidenceBadgeText() { const c=this.data?.confidence; if(!c)return''; const l=c.level; return (l==='high'?'🟢':l==='medium'?'🟡':'🔴')+' 置信 '+(c.score||0); },
   },
   watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
@@ -635,12 +636,11 @@ app.component('result-card', {
     },
   },
   template: `<div class="chat-a">
-    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span></div>
+    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span><span :class="confidenceBadgeClass" v-if="data.confidence">{{ confidenceBadgeText }}</span></div>
     <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">${Icons.copy} 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">📋 cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button class="btn btn-sm btn-ghost" @click="Q.pinToBoard(data); $event.target.textContent='📌 ✓'" title="固定到看板">📌</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">📄</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接">🔗</button></div></div>
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
     <div class="warn-box" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="background:#fefce8;border:1px solid #fde68a;padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong style="color:#92400e">⚠️ SQL 校验未通过</strong><div style="color:#a16207;margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>
-    <span v-if="data.confidence" v-html="confidenceHtml"></span>
     <!-- 对话回放 / 无数据行但有洞察 -->
     <insight-card v-if="data.insight && !(data.executed&&data.rows&&data.rows.length)" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
     <!-- 正常查询：有数据时带 tab 切换 -->

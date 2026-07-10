@@ -209,9 +209,15 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .badge.llm { background:#fef3c7; color:#92400e; }
 .badge.retry { background:#fee2e2; color:#991b1b; }
 .badge.time { background:var(--bg); color:var(--text-secondary); }
+.badge.conf-high { background:#dcfce7; color:#166534; }
+.badge.conf-medium { background:#fefce8; color:#92400e; }
+.badge.conf-low { background:#fee2e2; color:#991b1b; }
 [data-theme="dark"] .badge.cache { background:#064e3b; color:#6ee7b7; }
 [data-theme="dark"] .badge.llm { background:#78350f; color:#fcd34d; }
 [data-theme="dark"] .badge.retry { background:#7f1d1d; color:#fca5a5; }
+[data-theme="dark"] .badge.conf-high { background:#064e3b; color:#6ee7b7; }
+[data-theme="dark"] .badge.conf-medium { background:#78350f; color:#fcd34d; }
+[data-theme="dark"] .badge.conf-low { background:#7f1d1d; color:#fca5a5; }
 
 /* ===== Results ===== */
 .result-tabs { display:flex; gap:0; margin-bottom:var(--sp-md); border-bottom:2px solid var(--border); }
