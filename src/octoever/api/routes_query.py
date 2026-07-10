@@ -242,6 +242,31 @@ _CHAT_KEYWORDS = [
 ]
 
 
+@router.get("/schema/preview/{table_name}")
+async def preview_table(table_name: str):
+    """预览单张表：列信息 + 样例数据（0 LLM 调用，复用采样缓存）。"""
+    connector = get_connector()
+    # 查找表
+    tables = connector.get_all_tables_info()
+    target = None
+    for t in tables:
+        if t.name.lower() == table_name.lower():
+            target = t
+            break
+    if not target:
+        raise HTTPException(status_code=404, detail=f"表 '{table_name}' 不存在")
+
+    # 复用已有采样缓存（5 分钟 TTL）
+    sample_rows = connector.get_table_sample(target.name, limit=5) or []
+
+    return {
+        "table_name": target.name,
+        "columns": target.columns,
+        "foreign_keys": target.foreign_keys,
+        "sample_rows": sample_rows,
+        "sample_count": len(sample_rows),
+    }
+
 
 @router.post("/query", response_model=SQLResult)
 async def natural_language_query(req: NLQueryRequest, request: Request):
