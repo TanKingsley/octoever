@@ -380,22 +380,18 @@ async def run_pipeline(
     # ============================================================
     t6 = time.perf_counter()
 
-    # 6a. DML 提前检测：INSERT/UPDATE/DELETE 不参与语法校验，直接放行
+    # 6a. DML 提前检测：缓存和生成路径都需检查
     is_dml = False
-    logger.info(f"[{request_id}] Step 6/8 — DML检测: from_cache={from_cache}, "
-                f"gen_sql={'Y' if gen_result.sql else 'N'}, "
-                f"candidates={len(candidate_results) if candidate_results else 0}")
-    if not from_cache and gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
+    if gen_result.sql and SQLExecutor.is_dml(gen_result.sql):
         is_dml = True
-        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (gen_result)，跳过语法校验")
+        from_cache = False  # DML 不使用缓存
+        logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (缓存命中)，跳过语法校验")
     elif not from_cache and candidate_results:
-        for i, r in enumerate(candidate_results):
-            is_dml_result = SQLExecutor.is_dml(r.sql) if r.sql else False
-            logger.info(f"[{request_id}] Step 6/8 — candidate[{i}] is_dml={is_dml_result}, sql={r.sql[:50] if r.sql else 'empty'}...")
-            if r.sql and is_dml_result:
+        for r in candidate_results:
+            if r.sql and SQLExecutor.is_dml(r.sql):
                 is_dml = True
                 gen_result = r
-                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (candidate[{i}])，跳过语法校验")
+                logger.info(f"[{request_id}] Step 6/8 — 检测到 DML (新生成)，跳过语法校验")
                 break
 
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验开始（多候选择优）" + (" [DML已跳过]" if is_dml else ""))
@@ -476,7 +472,7 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
     # Cache write
-    if not from_cache and gen_result.sql and not validation_errors and cache is not None:
+    if not from_cache and gen_result.sql and not validation_errors and not is_dml and cache is not None:
         try:
             await cache.store(req.question, gen_result.sql)
             logger.info(f"[{request_id}] Step 6/8 — 有效 SQL 已写入缓存")
