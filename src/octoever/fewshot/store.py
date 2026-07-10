@@ -44,8 +44,18 @@ class FewShotExample:
             "tags": self.tags,
         }
 
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "FewShotExample":
+def _sql_skeleton(sql: str) -> str:
+    """提取 SQL 骨架（去值、归空白），用于比较结构相似度。"""
+    import re
+    s = sql.upper().strip()
+    s = re.sub(r"'[^']*'", "'?'", s)
+    s = re.sub(r'\b\d+(?:\.\d+)?\b', '?', s)
+    s = re.sub(r'\s+', ' ', s)
+    return s
+
+
+@dataclass
+class FewShotExample:
         return cls(
             id=d.get("id", ""),
             question=d["question"],
@@ -140,3 +150,32 @@ class FewShotStore:
             results = [ex for ex in self._examples.values() if tag in ex.tags]
             logger.debug(f"📚 Few-shot 标签搜索: tag={tag}, 命中={len(results)}")
             return results
+
+    # ---- 知识库自动积累 ----
+    _MAX_AUTO_EXAMPLES = 200
+
+    def add_auto(self, example: FewShotExample) -> bool:
+        """自动积累知识库。去重 + 仅覆盖同骨架 auto 条目 + 超限淘汰。"""
+        with self._lock:
+            # 1. 手动添加的条目不动
+            for existing in self._examples.values():
+                if "auto" not in existing.tags and existing.id == example.id:
+                    return False  # 已存在相同 ID 的手动条目
+            # 2. 去找相同骨架的 auto 条目
+            skeleton = _sql_skeleton(example.sql)
+            for eid, existing in list(self._examples.items()):
+                if "auto" in existing.tags and _sql_skeleton(existing.sql) == skeleton:
+                    # 覆盖旧的 auto 条目
+                    del self._examples[eid]
+                    break
+            # 3. 添加
+            example.tags = list(set(example.tags or []) | {"auto"})
+            self._examples[example.id] = example
+            # 4. auto 条目超限淘汰
+            auto_entries = [(eid, ex) for eid, ex in self._examples.items() if "auto" in ex.tags]
+            if len(auto_entries) > self._MAX_AUTO_EXAMPLES:
+                excess = len(auto_entries) - self._MAX_AUTO_EXAMPLES
+                for eid, _ in auto_entries[:excess]:
+                    del self._examples[eid]
+                logger.info(f"📚 知识库自动淘汰: {excess} 条")
+            return True
