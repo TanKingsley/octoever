@@ -777,11 +777,12 @@ app.component('chart-view', {
 
 /* HistoryPanel */
 app.component('history-panel', {
-  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null }; },
+  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null, knowledgeList:[] }; },
   methods: {
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
     toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
+    async loadKnowledge() { try { this.knowledgeList = await fetch('/api/v1/examples').then(r=>r.json()); } catch(e) {} },
     fillInput(text) { Q._fillInput(text); this.expandedId = null; },
     fillFav(text) { Q._fillInput(text); this.expandedFavId = null; },
     executeFav(text, fav) { Q._fillInput(text); this.expandedFavId = null; Q._executeSavedFav(fav); },
@@ -822,7 +823,7 @@ app.component('history-panel', {
   },
   beforeUnmount() { if (this._approvalSub) this._approvalSub.close(); },
   template: `<aside id="rightbar" :class="{closed:!App.rightbarOpen}">
-    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button></div>
+    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button><button class="right-tab" :class="{active:App.rightTab==='knowledge'}" @click="App.rightTab='knowledge';loadKnowledge()">📚 知识库</button></div>
     <div class="panel-content">
       <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
         <div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" :class="{expanded: expandedId===h.id}" @click="toggleExpand(h.id)">
@@ -946,6 +947,15 @@ app.component('history-panel', {
               <div class="sql-block" style="font-size:10px;max-height:100px;overflow-y:auto;padding:6px 8px">{{ a.sql }}</div>
             </div>
           </div>
+        </div>
+      <div v-if="App.rightTab==='knowledge'">
+        <div v-if="knowledgeList.length===0" class="empty-state">知识库为空<br><small style="color:var(--text-dim)">优质查询（置信≥80）会自动积累</small></div>
+        <div v-for="k in knowledgeList" :key="k.id" style="margin:0 6px 4px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:10px">
+          <div style="display:flex;align-items:center;gap:4px;margin-bottom:3px">
+            <span style="font-size:9px;padding:1px 5px;border-radius:8px" :style="{background:(k.tags||[]).includes('auto')?'var(--primary-light)':'var(--bg)',color:(k.tags||[]).includes('auto')?'var(--primary)':'var(--text-muted)'}">{{ (k.tags||[]).includes('auto')?'自动':'手动' }}</span>
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500">{{ k.question }}</span>
+          </div>
+          <div class="sql-block" style="font-size:10px;padding:4px 6px;max-height:60px;overflow-y:auto">{{ k.sql }}</div>
         </div>
       </div>
     </div>
