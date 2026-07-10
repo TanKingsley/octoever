@@ -150,10 +150,12 @@ class SQLExecutor:
         if not statements:
             return False, "SQL 解析结果为空"
 
-        # allow_dml 时移除 INSERT/UPDATE/DELETE 的禁止标记
+        # allow_dml 时放行 INSERT/UPDATE/DELETE
         forbidden_set = set(_FORBIDDEN_STATEMENT_TYPES)
+        allowed_set = set(_ALLOWED_STATEMENT_TYPES)
         if allow_dml:
             forbidden_set -= self._DML_TYPES
+            allowed_set |= self._DML_TYPES
 
         for stmt in statements:
             if stmt is None:
@@ -167,7 +169,7 @@ class SQLExecutor:
                     return False, f"禁止的 SQL 操作: {forbidden}"
 
             # 2. 检查是否为允许类型
-            allowed = any(allowed_type in stmt_type for allowed_type in _ALLOWED_STATEMENT_TYPES)
+            allowed = any(allowed_type in stmt_type for allowed_type in allowed_set)
             if not allowed:
                 return False, f"不允许的 SQL 语句类型: {stmt_type}"
 
