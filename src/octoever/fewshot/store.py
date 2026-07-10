@@ -44,16 +44,6 @@ class FewShotExample:
             "tags": self.tags,
         }
 
-def _sql_skeleton(sql: str) -> str:
-    """提取 SQL 骨架（去值、归空白），用于比较结构相似度。"""
-    import re
-    s = sql.upper().strip()
-    s = re.sub(r"'[^']*'", "'?'", s)
-    s = re.sub(r'\b\d+(?:\.\d+)?\b', '?', s)
-    s = re.sub(r'\s+', ' ', s)
-    return s
-
-
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "FewShotExample":
         return cls(
@@ -64,6 +54,16 @@ def _sql_skeleton(sql: str) -> str:
             description=d.get("description", ""),
             tags=d.get("tags", []),
         )
+
+
+def _sql_skeleton(sql: str) -> str:
+    """提取 SQL 骨架（去值、归空白），用于比较结构相似度。"""
+    import re
+    s = sql.upper().strip()
+    s = re.sub(r"'[^']*'", "'?'", s)
+    s = re.sub(r'\b\d+(?:\.\d+)?\b', '?', s)
+    s = re.sub(r'\s+', ' ', s)
+    return s
 
 
 class FewShotStore:
