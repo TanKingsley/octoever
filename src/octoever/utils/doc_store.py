@@ -1,5 +1,9 @@
 """
-业务文档存储 —— Markdown/文本文件分段向量化存入 ChromaDB，查询时检索注入 Prompt。
+业务文档存储 —— 三层分离：文件系统(原始文件) + JSON(元数据) + ChromaDB(向量)。
+
+上传: 保存原始文件 → 解析文本 → 分块 → Embedding → ChromaDB
+查询: 问题 → Embedding → ChromaDB top-K → 注入 Prompt
+删除: 清理三处
 """
 
 from __future__ import annotations
@@ -8,8 +12,9 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..chroma import get_chroma_client
@@ -18,31 +23,45 @@ from ..embedding import EmbeddingProvider, create_embedding_provider
 
 logger = logging.getLogger(__name__)
 
-_CHUNK_SIZE = 500   # 每段最大字符数
-_CHUNK_OVERLAP = 50 # 段间重叠字符数
+_DEFAULT_CHUNK_SIZE = 500
+_DEFAULT_CHUNK_OVERLAP = 50
+_DEFAULT_TOP_K = 3
+_MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
 
 
 @dataclass
 class DocEntry:
     id: str = ""
     filename: str = ""
-    content: str = ""       # 原始全文
+    file_type: str = ""      # md, csv, xlsx, pdf, docx, txt
+    file_size: int = 0       # 字节
     chunk_count: int = 0
     created_at: str = ""
 
 
+def _detect_type(filename: str) -> str:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    return ext if ext in ("md", "csv", "xlsx", "pdf", "docx", "txt") else "txt"
+
+
 class DocStore:
-    """文档存储 + 向量索引。"""
+    """文档存储：文件系统 + JSON + ChromaDB。"""
 
     COLLECTION_NAME = "business_docs"
 
     def __init__(self, tenant_id: str = "default", provider: EmbeddingProvider | None = None):
-        self._path = settings.project_root / "data" / tenant_id / "docs.json"
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._tenant_id = tenant_id
+        self._base = Path(settings.project_root) / "data" / tenant_id
+        self._meta_path = self._base / "docs.json"
+        self._files_dir = self._base / "docs"
+        self._files_dir.mkdir(parents=True, exist_ok=True)
+        self._config_path = self._base / "doc_config.json"
+
         self._lock = threading.Lock()
         self._entries: dict[str, DocEntry] = {}
         self._loaded = False
-        self._provider = provider  # 外部注入，与 Schema 检索共用
+
+        self._provider = provider
         self._client = get_chroma_client()
         self._collection = self._client.get_or_create_collection(
             name=f"{tenant_id}_{self.COLLECTION_NAME}",
@@ -55,88 +74,147 @@ class DocStore:
             self._provider = create_embedding_provider()
         return self._provider
 
+    # ── 配置 ──
+
+    def get_config(self) -> dict:
+        if self._config_path.exists():
+            try:
+                return json.loads(self._config_path.read_text())
+            except Exception:
+                pass
+        return {"chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K}
+
+    def set_config(self, cfg: dict) -> None:
+        self._config_path.parent.mkdir(parents=True, exist_ok=True)
+        self._config_path.write_text(json.dumps(cfg, ensure_ascii=False))
+
+    # ── 元数据 ──
+
     def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
+        if self._loaded: return
         with self._lock:
-            if self._loaded:
-                return
-            if self._path.exists():
+            if self._loaded: return
+            if self._meta_path.exists():
                 try:
-                    raw = json.loads(self._path.read_text(encoding="utf-8"))
-                    self._entries = {e["id"]: DocEntry(**e) for e in raw}
+                    self._entries = {e["id"]: DocEntry(**e) for e in json.loads(self._meta_path.read_text())}
                 except Exception:
                     self._entries = {}
             self._loaded = True
 
-    def _save(self) -> None:
-        data = [{"id": e.id, "filename": e.filename, "content": e.content,
-                 "chunk_count": e.chunk_count, "created_at": e.created_at}
-                for e in self._entries.values()]
+    def _save_meta(self) -> None:
+        data = [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
+                 "file_size": e.file_size, "chunk_count": e.chunk_count,
+                 "created_at": e.created_at} for e in self._entries.values()]
         from .atomic_write import atomic_write_json
-        atomic_write_json(self._path, data)
+        atomic_write_json(self._meta_path, data)
 
     # ── CRUD ──
 
-    def add(self, filename: str, content: str) -> DocEntry:
-        """添加/更新文档（按文件名去重）。"""
+    def add(self, filename: str, content: str | bytes) -> DocEntry:
+        """上传文档：保存原始文件 → 解析 → 分块 → 索引。"""
         import time as _time
         self._ensure_loaded()
-        # 查找已有同文件名的
+
+        file_type = _detect_type(filename)
+        raw = content if isinstance(content, bytes) else content.encode("utf-8")
+
+        if len(raw) > _MAX_FILE_SIZE:
+            raise ValueError(f"文件过大（最大 5MB），当前 {len(raw)//1024//1024}MB")
+
+        # 解析文本（按文件类型）
+        text = _parse_content(filename, raw)
+
+        # 去重：同名覆盖
         existing_id = None
         for eid, e in self._entries.items():
             if e.filename == filename:
                 existing_id = eid
                 break
+        doc_id = existing_id or _hash_text(text)
 
-        chunk_ids = []
-        chunks = _split_chunks(content)
-        # 删除旧向量
+        # 保存原始文件
+        ext = filename.rsplit(".", 1)[-1] if "." in filename else "txt"
+        file_path = self._files_dir / f"{doc_id}.{ext}"
+        file_path.write_bytes(raw)
+
+        # 分块 + 向量化
+        cfg = self.get_config()
+        chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP))
+        chunk_count = len(chunks)
+
+        # 清理旧向量
         if existing_id:
-            old = self._entries[existing_id]
-            old_ids = [f"{existing_id}_{i}" for i in range(old.chunk_count)]
             try:
+                old_ids = [f"{existing_id}_{i}" for i in range(999)]
                 self._collection.delete(ids=old_ids)
             except Exception:
                 pass
 
-        # 向量化新分段
+        # 写入新向量
         if chunks:
             try:
                 import asyncio
-                embs = asyncio.run(asyncio.wait_for(
-                    self.provider.embed(chunks), timeout=60))
-                ids = [f"{existing_id or _hash_text(content)}_{i}" for i in range(len(chunks))]
+                embs = asyncio.run(asyncio.wait_for(self.provider.embed(chunks), timeout=120))
+                ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
                 self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
-                chunk_ids = ids
             except Exception as e:
                 logger.warning(f"文档向量化失败: {e}")
 
-        entry_id = existing_id or _hash_text(content)
-        entry = DocEntry(
-            id=entry_id, filename=filename, content=content,
-            chunk_count=len(chunk_ids),
-            created_at=_time.strftime("%Y-%m-%d %H:%M"),
-        )
+        entry = DocEntry(id=doc_id, filename=filename, file_type=file_type,
+                         file_size=len(raw), chunk_count=chunk_count,
+                         created_at=_time.strftime("%Y-%m-%d %H:%M"))
         with self._lock:
-            self._entries[entry_id] = entry
-            self._save()
-        logger.info(f"📄 文档已索引: {filename}, {len(chunk_ids)} 个分段")
+            self._entries[doc_id] = entry
+            self._save_meta()
+        logger.info(f"📄 文档已索引: {filename}, {chunk_count} 块, {len(raw)} bytes")
         return entry
+
+    def get(self, doc_id: str) -> DocEntry | None:
+        self._ensure_loaded()
+        return self._entries.get(doc_id)
+
+    def get_content(self, doc_id: str) -> str:
+        """读取原始文件内容（供预览）。"""
+        entry = self.get(doc_id)
+        if not entry:
+            return ""
+        ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
+        fp = self._files_dir / f"{doc_id}.{ext}"
+        if fp.exists():
+            raw = fp.read_bytes()
+            return _parse_content(entry.filename, raw)
+        return ""
+
+    def get_chunks(self, doc_id: str) -> list[dict]:
+        """返回文档的分块列表（从 ChromaDB 读取）。"""
+        try:
+            results = self._collection.get(ids=[f"{doc_id}_{i}" for i in range(999)],
+                                           include=["documents"])
+            docs = results.get("documents") or []
+            return [{"index": i, "text": d[:200] + ("..." if len(d) > 200 else ""),
+                     "full": d} for i, d in enumerate(docs) if d]
+        except Exception:
+            return []
 
     def remove(self, doc_id: str) -> bool:
         self._ensure_loaded()
         if doc_id not in self._entries:
             return False
         entry = self._entries[doc_id]
-        chunk_ids = [f"{doc_id}_{i}" for i in range(entry.chunk_count)]
+        # 删文件
+        ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
+        fp = self._files_dir / f"{doc_id}.{ext}"
+        if fp.exists():
+            fp.unlink()
+        # 删向量
         try:
-            self._collection.delete(ids=chunk_ids)
+            self._collection.delete(ids=[f"{doc_id}_{i}" for i in range(entry.chunk_count + 10)])
         except Exception:
             pass
+        # 删元数据
         with self._lock:
             del self._entries[doc_id]
-            self._save()
+            self._save_meta()
         logger.info(f"📄 文档已删除: {entry.filename}")
         return True
 
@@ -146,55 +224,50 @@ class DocStore:
 
     # ── 检索 ──
 
-    async def retrieve(self, question: str, top_k: int = 3) -> str:
-        """检索相关文档片段，返回拼好的 prompt 文本。"""
+    async def retrieve(self, question: str) -> str:
+        """检索相关文档片段拼成 prompt。"""
         if self._collection.count() == 0:
             return ""
         try:
+            cfg = self.get_config()
+            top_k = cfg.get("top_k", _DEFAULT_TOP_K)
             emb = await self.provider.embed_single(question)
-            results = self._collection.query(
-                query_embeddings=[emb], n_results=top_k,
-                include=["documents", "distances"],
-            )
+            results = self._collection.query(query_embeddings=[emb], n_results=top_k,
+                                             include=["documents", "distances"])
             docs = results.get("documents", [[]])[0]
             distances = results.get("distances", [[]])[0]
-            threshold = 0.5  # 余弦距离阈值，超过此值认为不相关
             lines = []
             for i, doc in enumerate(docs):
-                if doc and (not distances or distances[i] < threshold):
+                if doc and (not distances or distances[i] < 0.5):
                     lines.append(f"-- 📄 业务文档: {doc[:300]}")
             return "\n".join(lines) if lines else ""
         except Exception as e:
             logger.warning(f"文档检索失败: {e}")
             return ""
 
-
-def _split_chunks(text: str) -> list[str]:
-    """按段落+大小分块。"""
-    # 先按空行分段
-    paragraphs = re.split(r'\n\s*\n', text.strip())
-    chunks: list[str] = []
-    current = ""
-    for p in paragraphs:
-        p = p.strip()
-        if not p:
-            continue
-        if len(current) + len(p) < _CHUNK_SIZE:
-            current = (current + "\n\n" + p).strip()
-        else:
-            if current:
-                chunks.append(current)
-            current = p
-    if current:
-        chunks.append(current)
-    return chunks
-
-
-def _hash_text(text: str) -> str:
-    return hashlib.md5(text[:200].strip().encode()).hexdigest()[:12]
+    def test_retrieve(self, question: str) -> list[dict]:
+        """检索测试：返回 top-K 块 + 分数。"""
+        import asyncio
+        try:
+            cfg = self.get_config()
+            top_k = cfg.get("top_k", _DEFAULT_TOP_K)
+            emb = asyncio.run(asyncio.wait_for(self.provider.embed_single(question), timeout=30))
+            results = self._collection.query(query_embeddings=[emb], n_results=top_k,
+                                             include=["documents", "distances"])
+            docs = results.get("documents", [[]])[0]
+            distances = results.get("distances", [[]])[0]
+            items = []
+            for i, doc in enumerate(docs):
+                if doc:
+                    items.append({"text": doc[:300], "score": round(1 - distances[i], 3) if distances else 0})
+            return items
+        except Exception as e:
+            logger.warning(f"检索测试失败: {e}")
+            return [{"error": str(e)}]
 
 
-# 全局单例
+# ── 全局单例（用于 API 路由，不带 provider） ──
+
 _store: DocStore | None = None
 _lock = threading.Lock()
 
@@ -206,3 +279,92 @@ def get_doc_store() -> DocStore:
             if _store is None:
                 _store = DocStore()
     return _store
+
+
+# ── 解析器 ──
+
+def _parse_content(filename: str, raw: bytes) -> str:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext in ("md", "txt", ""):
+        return raw.decode("utf-8", errors="replace")
+    elif ext == "csv":
+        return _parse_csv(raw.decode("utf-8", errors="replace"))
+    elif ext in ("xlsx", "xls"):
+        return _parse_xlsx(raw)
+    elif ext == "pdf":
+        return _parse_pdf(raw)
+    elif ext == "docx":
+        return _parse_docx(raw)
+    return raw.decode("utf-8", errors="replace")
+
+
+def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
+                  overlap: int = _DEFAULT_CHUNK_OVERLAP) -> list[str]:
+    paragraphs = re.split(r'\n\s*\n', text.strip())
+    chunks: list[str] = []
+    current = ""
+    for p in paragraphs:
+        p = p.strip()
+        if not p: continue
+        if len(current) + len(p) < chunk_size:
+            current = (current + "\n\n" + p).strip()
+        else:
+            if current:
+                chunks.append(current[:chunk_size])
+            current = current[-overlap:] + "\n\n" + p if overlap and current else p
+    if current:
+        chunks.append(current[:chunk_size])
+    return chunks or [text[:chunk_size]]
+
+
+def _hash_text(text: str) -> str:
+    return hashlib.md5(text[:500].strip().encode()).hexdigest()[:12]
+
+
+def _parse_csv(text: str) -> str:
+    lines = text.strip().split("\n")
+    return "\n".join(lines[:51]) if len(lines) > 1 else text
+
+
+def _parse_xlsx(data: bytes) -> str:
+    try:
+        from io import BytesIO
+        import openpyxl
+        wb = openpyxl.load_workbook(BytesIO(data), read_only=True)
+        parts = []
+        for name in wb.sheetnames:
+            ws = wb[name]
+            rows = list(ws.iter_rows(values_only=True))
+            if rows:
+                parts.append(f"## Sheet: {name} ({len(rows)} 行)")
+                for row in rows[:51]:
+                    parts.append(" | ".join(str(v or "") for v in row))
+        return "\n".join(parts) if parts else "[XLSX 为空]"
+    except Exception as e:
+        return f"[XLSX 解析失败: {e}]"
+
+
+def _parse_pdf(data: bytes) -> str:
+    try:
+        from io import BytesIO
+        import pypdf
+        reader = pypdf.PdfReader(BytesIO(data))
+        texts = [p.extract_text() for p in reader.pages[:20] if p.extract_text()]
+        return "\n\n".join(texts) if texts else "[PDF 解析为空]"
+    except ImportError:
+        return "[需安装 pypdf: pip install pypdf]"
+    except Exception as e:
+        return f"[PDF 解析失败: {e}]"
+
+
+def _parse_docx(data: bytes) -> str:
+    try:
+        from io import BytesIO
+        import docx
+        doc = docx.Document(BytesIO(data))
+        texts = [p.text for p in doc.paragraphs if p.text.strip()]
+        return "\n\n".join(texts) if texts else "[DOCX 解析为空]"
+    except ImportError:
+        return "[需安装 python-docx: pip install python-docx]"
+    except Exception as e:
+        return f"[DOCX 解析失败: {e}]"
