@@ -9,6 +9,28 @@ from ..utils.doc_store import DocStore, get_doc_store
 router = APIRouter(prefix="/docs", tags=["docs"])
 
 
+def _doc_meta(e) -> dict:
+    """提取文档元信息（Excel 的 Sheet 数/行数等）。"""
+    meta = {}
+    if e.file_type in ("xlsx", "xls", "csv"):
+        try:
+            # 从分块内容推断元信息
+            store = get_doc_store()
+            chunks = store.get_chunks(e.id)
+            if chunks:
+                first = chunks[0].get("full", "") or chunks[0].get("text", "")
+                import re
+                sheets = re.findall(r"## Sheet: (.+) \((\d+) 行", first)
+                if not sheets:
+                    sheets = re.findall(r"## Sheet: (.+) \(Q&A 格式, (\d+) 对", first)
+                if sheets:
+                    meta["sheets"] = len(sheets)
+                    meta["total_rows"] = sum(int(s[1]) for s in sheets)
+        except Exception:
+            pass
+    return meta
+
+
 def _require_upload(request: Request) -> None:
     role = request.scope.get("role", "")
     if role not in ("admin", "analyst"):
@@ -38,7 +60,8 @@ async def list_docs():
     store = get_doc_store()
     return [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
              "file_size": e.file_size, "chunk_count": e.chunk_count,
-             "status": e.status, "created_at": e.created_at} for e in store.list_all()]
+             "status": e.status, "created_at": e.created_at,
+             "meta": _doc_meta(e)} for e in store.list_all()]
 
 
 @router.post("/upload")

@@ -1728,10 +1728,17 @@ app.component('docs-panel', {
     statusIcon(s) { return s==='completed'?'✅':s==='failed'?'❌':s==='processing'?'⏳':'⏳'; },
     triggerUpload() { var i=document.createElement('input'); i.type='file'; i.multiple=true; i.accept='.pdf,.docx,.txt,.md,.html,.csv,.xlsx,.xls'; i.onchange=e=>{ if(e.target.files.length) this.confirmUpload(e.target.files); }; i.click(); },
     confirmUpload(files) {
-      var self=this, names=[], totalSize=0;
-      for (var i=0;i<files.length;i++) { names.push(files[i].name); totalSize+=files[i].size; }
-      var maxSize=50*1024*1024;
-      if (totalSize>maxSize) { alert('文件总大小超过50MB，请分批上传'); return; }
+      var self=this, names=[], totalSize=0, rejected=[];
+      var maxSize=50*1024*1024, maxBatch=10;
+      if (files.length>maxBatch) { alert('单次最多10个文件，已选择'+files.length+'个'); return; }
+      for (var i=0;i<files.length;i++) {
+        var f=files[i], ext=f.name.split('.').pop().toLowerCase();
+        if (f.size>maxSize) rejected.push(f.name+' ('+self.fmtSize(f.size)+')');
+        else if (['pdf','docx','txt','md','html','csv','xlsx','xls'].indexOf(ext)===-1) rejected.push(f.name+' (格式不支持)');
+        else { names.push(f.name); totalSize+=f.size; }
+      }
+      if (rejected.length) { alert('以下文件不符合要求:\n'+rejected.join('\n')); }
+      if (!names.length) return;
       var sizeStr=totalSize<1048576?(totalSize/1024).toFixed(0)+'KB':(totalSize/1048576).toFixed(1)+'MB';
       var msg='确认上传以下文件？\n\n'+names.join('\n')+'\n\n共 '+files.length+' 个文件，'+sizeStr;
       if (confirm(msg)) self.doUpload(files);
