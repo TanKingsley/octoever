@@ -1717,16 +1717,18 @@ app.component('docs-panel', {
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup() { const Q = window.QueryStore; return { Q, Icons }; },
-  data() { return {
-    tab: 'upload', docs:[], config:{chunk_size:500,chunk_overlap:50,top_k:3},
-    previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[],
-    dragging:false, uploadMsg:'',
-  }; },
+  data() {
+    return {
+      tab: 'upload', docs: [], config: {chunk_size: 500, chunk_overlap: 50, top_k: 3},
+      previewId: null, previewContent: '', previewChunks: [], testQ: '', testResults: [],
+      dragging: false, uploadMsg: '',
+    };
+  },
   watch: { open(v) { if (v) this.loadData(); } },
   methods: {
     async loadData() {
-      try { const r=await fetch('/api/v1/docs'); this.docs=await r.json(); } catch(e) {}
-      try { const r=await fetch('/api/v1/docs/config'); this.config=await r.json()||this.config; } catch(e) {}
+      try { var r=await fetch('/api/v1/docs'); var d=await r.json(); if (Array.isArray(d)) this.docs=d; } catch(e) {}
+      try { var r2=await fetch('/api/v1/docs/config'); var c=await r2.json(); if (c&&typeof c.chunk_size==='number') this.config=c; } catch(e) {}
     },
     async uploadFiles(files) {
       var fd=new FormData(); for (var f of files) fd.append('files',f);
