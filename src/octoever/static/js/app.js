@@ -1704,6 +1704,7 @@ app.component('docs-panel', {
   data: function() { return { tab:'upload', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
   computed: {
     uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
+    templateHtml: function() { return DocsPanelTemplate; },
     templateHtml: function() { return DocsPanelTemplate||'<div class="modal-overlay open"><div class="modal-box" style="text-align:center;padding:40px">加载中...</div></div>'; },
   },
   watch: { open: function(v) { if(v) { this.loadAll(); this.loadTemplate(); } } },
