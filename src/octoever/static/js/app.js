@@ -971,16 +971,19 @@ app.component('history-panel', {
           </div>
           <div class="sql-block" style="font-size:10px;padding:4px 6px;max-height:60px;overflow-y:auto">{{ k.sql }}</div>
         </div>
-      <div v-if="App.rightTab==='docs'">
-        <div v-if="docList.length===0" class="empty-state">暂无文档<br><small style="color:var(--text-dim)">上传 Markdown/CSV/PDF 等描述业务含义</small></div>
-        <div v-for="d in docList" :key="d.id" style="margin:0 6px 4px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:10px;display:flex;align-items:center;justify-content:space-between">
-          <div style="flex:1;min-width:0">
-            <div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ d.filename }}</div>
-            <div style="color:var(--text-muted)">{{ d.chunk_count }} 段 · {{ (d.size/1024).toFixed(1) }} KB · {{ d.created_at }}</div>
+      <div v-if="App.rightTab==='docs'" style="display:flex;flex-direction:column;height:100%">
+        <div style="flex:1;overflow-y:auto">
+          <div v-if="docList.length===0" class="empty-state">暂无文档<br><small style="color:var(--text-dim)">上传 MD/CSV/PDF 等描述业务含义</small></div>
+          <div v-for="d in docList" :key="d.id" style="margin:6px;padding:8px;border-radius:6px;border:1px solid var(--border);font-size:11px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <div style="flex:1;min-width:0"><div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ d.filename }}</div><div style="color:var(--text-muted);font-size:10px">{{ d.chunk_count }}段 {{ d.created_at }}</div></div>
+              <button class="btn btn-sm btn-ghost" style="color:var(--danger);font-size:10px;flex-shrink:0" @click="deleteDoc(d.id)">🗑</button>
+            </div>
           </div>
-          <button class="btn btn-sm btn-ghost" style="color:var(--danger);font-size:10px" @click="deleteDoc(d.id)">🗑</button>
         </div>
-        <div style="padding:8px"><button class="btn btn-sm btn-primary" style="width:100%;font-size:11px" @click="uploadDoc()">📤 上传文档</button></div>
+        <div style="padding:8px;border-top:1px solid var(--border)">
+          <button class="btn btn-sm btn-primary" style="width:100%" @click="uploadDoc()">上传文档</button>
+        </div>
       </div>
     </div>
   </aside>`,
