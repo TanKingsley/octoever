@@ -49,6 +49,7 @@ app.component('left-nav-bar', {
     <div style="flex:1"></div>
     <button @click="App.layoutConfigOpen=true" title="布局配置">${Icons.table}</button>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
+    <button @click="App.docsOpen=!App.docsOpen" :class="{active:App.docsOpen}" title="业务文档">${Icons.doc}</button>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
@@ -777,22 +778,11 @@ app.component('chart-view', {
 
 /* HistoryPanel */
 app.component('history-panel', {
-  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null, knowledgeList:[], docList:[] }; },
+  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null, knowledgeList:[] }; },
   methods: {
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
     toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
-    async loadDocs() { try { this.docList = await fetch('/api/v1/docs').then(r=>r.json()); } catch(e) {} },
-    async uploadDoc() {
-      var inp = document.createElement('input'); inp.type='file'; inp.accept='.md,.txt,.csv,.xlsx,.pdf,.docx';
-      inp.onchange = async function(e) {
-        var f = e.target.files[0]; if (!f) return;
-        var fd = new FormData(); fd.append('file', f);
-        try { await fetch('/api/v1/docs/upload', { method:'POST', body:fd }); Q.toast('✅ 已上传','success'); this.loadDocs(); } catch(e) { Q.toast('上传失败','error'); }
-      }.bind(this);
-      inp.click();
-    },
-    async deleteDoc(id) { if (!confirm('确定删除此文档？')) return; try { await fetch('/api/v1/docs/'+id, { method:'DELETE' }); Q.toast('已删除','success'); this.loadDocs(); } catch(e) { Q.toast('删除失败','error'); } },
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
     toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
@@ -837,7 +827,7 @@ app.component('history-panel', {
   },
   beforeUnmount() { if (this._approvalSub) this._approvalSub.close(); },
   template: `<aside id="rightbar" :class="{closed:!App.rightbarOpen}">
-    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button><button class="right-tab" :class="{active:App.rightTab==='knowledge'}" @click="App.rightTab='knowledge';loadKnowledge()">📚 知识库</button><button class="right-tab" :class="{active:App.rightTab==='docs'}" @click="App.rightTab='docs';loadDocs()">📄 文档</button></div>
+    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button><button class="right-tab" :class="{active:App.rightTab==='knowledge'}" @click="App.rightTab='knowledge';loadKnowledge()">📚 知识库</button></div>
     <div class="panel-content">
       <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
         <div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" :class="{expanded: expandedId===h.id}" @click="toggleExpand(h.id)">
@@ -971,14 +961,6 @@ app.component('history-panel', {
           </div>
           <div class="sql-block" style="font-size:10px;padding:4px 6px;max-height:60px;overflow-y:auto">{{ k.sql }}</div>
         </div>
-      </div>
-      <div v-if="App.rightTab==='docs'" style="padding:12px">
-        <div v-if="docList.length===0" style="text-align:center;padding:20px;color:var(--text-muted)">暂无文档，<small>上传 MD/CSV/PDF 描述业务含义</small></div>
-        <div v-for="d in docList" :key="d.id" style="margin-bottom:6px;padding:8px;border-radius:6px;border:1px solid var(--border);font-size:11px;display:flex;align-items:center;justify-content:space-between">
-          <span>{{ d.filename }}</span>
-          <button class="btn btn-sm btn-ghost" style="color:var(--danger)" @click="deleteDoc(d.id)">🗑</button>
-        </div>
-        <button class="btn btn-sm btn-primary" style="width:100%;margin-top:8px" @click="uploadDoc()">上传文档</button>
       </div>
     </div>
   </aside>`,
@@ -1711,6 +1693,24 @@ app.component('layout-config-modal', {
   setup() { const App = window.AppStore; const Q = window.QueryStore; return { App, Q, Icons }; },
   computed: { fmt() { return this.App.insightFormat; } },
   template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:440px"><h2><span v-html="Icons.bulb" style="margin-right:6px"></span>布局配置 <button class="modal-close" @click="$emit(\'close\')"><span v-html="Icons.close"></span></button></h2><div style="display:flex;flex-direction:column;gap:20px"><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.edit" style="color:var(--primary)"></span> 洞察输出风格</div><div style="display:flex;gap:10px"><button @click="App.setInsightFormat(\'text\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'text\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'text\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'text\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.doc" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">文字段落</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">自然语言连续段落<br>适合阅读型报告</div></button><button @click="App.setInsightFormat(\'card\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'card\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'card\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'card\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.table" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">结构化卡片</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">按模板分块展示<br>适合仪表盘视图</div></button></div><div v-if="fmt===\'card\'" style="margin-top:10px;padding:10px 12px;background:var(--warning-light,#fefce8);border:1px solid var(--warning-border,#fde68a);border-radius:8px;font-size:11px;color:var(--warning-text,#92400e);line-height:1.5"><span v-html="Icons.bulb" style="width:14px;height:14px;margin-right:4px"></span> 卡片模式需配合 JSON 格式洞察模板使用，请在洞察模板编辑器中启用 JSON 输出格式</div></div><div style="border-top:1px solid var(--border)"></div><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.eye" style="color:var(--primary)"></span> SQL 解释</div><div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px"><div style="flex:1"><div style="font-size:12px;color:var(--text);font-weight:500;margin-bottom:4px">LLM 自然语言解释</div><div style="font-size:10px;color:var(--text-muted);line-height:1.4">在生成的 SQL 代码块上方显示中文解释，帮助理解查询逻辑</div></div><label class="toggle"><input type="checkbox" v-model="Q.opts.explain"><span class="slider"></span></label></div><div v-if="Q.opts.explain" style="margin-top:8px;padding:6px 8px;background:var(--bg);border-radius:6px;font-size:10px;color:var(--text-dim)"><span v-html="Icons.alert" style="width:12px;height:12px;margin-right:2px"></span> 会增加一次 LLM 调用，查询响应可能变慢</div></div></div></div></div>',
+});
+
+/* Docs Panel */
+app.component('docs-panel', {
+  props: ['open'], emits: ['close'],
+  setup() { const Q = window.QueryStore; return { Q, Icons }; },
+  data() { return { docList:[], _load:false }; },
+  watch: { open(v) { if (v && !this._load) { this._load=true; this.loadDocs(); } } },
+  methods: {
+    async loadDocs() { try { this.docList = await fetch('/api/v1/docs').then(r=>r.json()); } catch(e) {} },
+    async uploadDoc() {
+      var inp = document.createElement('input'); inp.type='file'; inp.accept='.md,.txt,.csv,.xlsx,.pdf,.docx';
+      inp.onchange = async e => { var f = e.target.files[0]; if (!f) return; var fd = new FormData(); fd.append('file', f); try { await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); await this.loadDocs(); Q.toast('已上传','success'); } catch(e) { Q.toast('上传失败','error'); } };
+      inp.click();
+    },
+    async deleteDoc(id) { if (!confirm('确定删除？')) return; try { await fetch('/api/v1/docs/'+id,{method:'DELETE'}); await this.loadDocs(); Q.toast('已删除','success'); } catch(e) { Q.toast('删除失败','error'); } },
+  },
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:600px;max-height:80vh"><h2><span v-html="Icons.doc" style="margin-right:6px;color:var(--primary)"></span>业务文档 <button class="modal-close" @click="$emit(\'close\')"><span v-html="Icons.close"></span></button></h2><div style="margin-bottom:12px;display:flex;gap:8px"><button class="btn btn-sm btn-primary" @click="uploadDoc">上传文档</button></div><div v-if="docList.length===0" style="text-align:center;padding:30px;color:var(--text-muted);font-size:13px">暂无业务文档<br><small style="font-size:11px">上传 Markdown/CSV/PDF/XLSX 等文件，描述业务术语、表含义、常见查询模式</small></div><div v-for="d in docList" :key="d.id" style="padding:8px 10px;margin-bottom:4px;border:1px solid var(--border);border-radius:6px;font-size:12px;display:flex;align-items:center;justify-content:space-between"><div style="flex:1;min-width:0"><div style="font-weight:500">{{ d.filename }}</div><div style="color:var(--text-muted);font-size:10px">{{ d.chunk_count }} 段 · {{ (d.size/1024).toFixed(1) }} KB · {{ d.created_at }}</div></div><button class="btn btn-sm btn-ghost" style="color:var(--danger);flex-shrink:0" @click="deleteDoc(d.id)">删除</button></div></div></div>',
 });
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });

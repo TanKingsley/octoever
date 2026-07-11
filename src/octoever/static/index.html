@@ -75,6 +75,7 @@
   <share-list-modal v-if="App.shareListOpen" :open="App.shareListOpen" @close="App.shareListOpen=false"></share-list-modal>
   <audit-log-modal v-if="App.auditLogOpen" :open="App.auditLogOpen" @close="App.auditLogOpen=false"></audit-log-modal>
   <layout-config-modal v-if="App.layoutConfigOpen" :open="App.layoutConfigOpen" @close="App.layoutConfigOpen=false"></layout-config-modal>
+  <docs-panel v-if="App.docsOpen" :open="App.docsOpen" @close="App.docsOpen=false"></docs-panel>
 </div>
 
 <script src="/js/lib/vue/vue.global.prod.js?v=314"></script>
@@ -87,6 +88,6 @@
 <script src="/js/stores/query-schema.js?v=314"></script>
 <script src="/js/stores/query-history.js?v=314"></script>
 <script src="/js/icons.js?v=314"></script>
-<script src="/js/app.js?v=20250711e"></script>
+<script src="/js/app.js?v=20250711f"></script>
 </body>
 </html>
