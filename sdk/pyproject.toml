@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "octoever-client"
+version = "0.1.0"
+description = "OctoEver NL2SQL 轻量 HTTP 客户端 —— pip install 即用"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Your Name", email = "you@example.com" }]
+dependencies = ["requests>=2.28"]
+
+[project.urls]
+Homepage = "https://github.com/TanKingsley/octoever"
