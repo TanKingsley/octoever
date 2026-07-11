@@ -782,8 +782,8 @@ app.component('history-panel', {
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
     toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
-    async loadDocs() { console.log('>>> loadDocs called'); try { this.docList = await fetch('/api/v1/docs').then(r=>r.json()); console.log('>>> docs loaded:', this.docList); } catch(e) { console.error('>>> docs error:', e); } },
-    async uploadDoc() { console.log('>>> uploadDoc clicked');
+    async loadDocs() { try { this.docList = await fetch('/api/v1/docs').then(r=>r.json()); } catch(e) {} },
+    async uploadDoc() {
       var inp = document.createElement('input'); inp.type='file'; inp.accept='.md,.txt,.csv,.xlsx,.pdf,.docx';
       inp.onchange = async function(e) {
         var f = e.target.files[0]; if (!f) return;
@@ -972,19 +972,13 @@ app.component('history-panel', {
           <div class="sql-block" style="font-size:10px;padding:4px 6px;max-height:60px;overflow-y:auto">{{ k.sql }}</div>
         </div>
       </div>
-      <div v-if="(console.log('>>> docs tab render:',App.rightTab), App.rightTab==='docs')" style="display:flex;flex-direction:column;height:100%">
-        <div style="flex:1;overflow-y:auto">
-          <div v-if="docList.length===0" class="empty-state">暂无文档<br><small style="color:var(--text-dim)">上传 MD/CSV/PDF 等描述业务含义</small></div>
-          <div v-for="d in docList" :key="d.id" style="margin:6px;padding:8px;border-radius:6px;border:1px solid var(--border);font-size:11px">
-            <div style="display:flex;align-items:center;justify-content:space-between">
-              <div style="flex:1;min-width:0"><div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ d.filename }}</div><div style="color:var(--text-muted);font-size:10px">{{ d.chunk_count }}段 {{ d.created_at }}</div></div>
-              <button class="btn btn-sm btn-ghost" style="color:var(--danger);font-size:10px;flex-shrink:0" @click="deleteDoc(d.id)">🗑</button>
-            </div>
-          </div>
+      <div v-if="App.rightTab==='docs'" style="padding:12px">
+        <div v-if="docList.length===0" style="text-align:center;padding:20px;color:var(--text-muted)">暂无文档，<small>上传 MD/CSV/PDF 描述业务含义</small></div>
+        <div v-for="d in docList" :key="d.id" style="margin-bottom:6px;padding:8px;border-radius:6px;border:1px solid var(--border);font-size:11px;display:flex;align-items:center;justify-content:space-between">
+          <span>{{ d.filename }}</span>
+          <button class="btn btn-sm btn-ghost" style="color:var(--danger)" @click="deleteDoc(d.id)">🗑</button>
         </div>
-        <div style="padding:8px;border-top:1px solid var(--border)">
-          <button class="btn btn-sm btn-primary" style="width:100%" @click="uploadDoc()">上传文档</button>
-        </div>
+        <button class="btn btn-sm btn-primary" style="width:100%;margin-top:8px" @click="uploadDoc()">上传文档</button>
       </div>
     </div>
   </aside>`,
