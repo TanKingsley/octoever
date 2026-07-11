@@ -777,8 +777,22 @@ app.component('chart-view', {
 
 /* HistoryPanel */
 app.component('history-panel', {
-  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null, knowledgeList:[] }; },
+  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null, knowledgeList:[], docList:[] }; },
   methods: {
+    toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
+    toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
+    toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
+    async loadDocs() { try { this.docList = await fetch('/api/v1/docs').then(r=>r.json()); } catch(e) {} },
+    async uploadDoc() {
+      var inp = document.createElement('input'); inp.type='file'; inp.accept='.md,.txt,.csv,.xlsx,.pdf,.docx';
+      inp.onchange = async function(e) {
+        var f = e.target.files[0]; if (!f) return;
+        var fd = new FormData(); fd.append('file', f);
+        try { await fetch('/api/v1/docs/upload', { method:'POST', body:fd }); Q.toast('✅ 已上传','success'); this.loadDocs(); } catch(e) { Q.toast('上传失败','error'); }
+      }.bind(this);
+      inp.click();
+    },
+    async deleteDoc(id) { if (!confirm('确定删除此文档？')) return; try { await fetch('/api/v1/docs/'+id, { method:'DELETE' }); Q.toast('已删除','success'); this.loadDocs(); } catch(e) { Q.toast('删除失败','error'); } },
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
     toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
@@ -823,7 +837,7 @@ app.component('history-panel', {
   },
   beforeUnmount() { if (this._approvalSub) this._approvalSub.close(); },
   template: `<aside id="rightbar" :class="{closed:!App.rightbarOpen}">
-    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button><button class="right-tab" :class="{active:App.rightTab==='knowledge'}" @click="App.rightTab='knowledge';loadKnowledge()">📚 知识库</button></div>
+    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button><button class="right-tab" :class="{active:App.rightTab==='knowledge'}" @click="App.rightTab='knowledge';loadKnowledge()">📚 知识库</button><button class="right-tab" :class="{active:App.rightTab==='docs'}" @click="App.rightTab='docs';loadDocs()">📄 文档</button></div>
     <div class="panel-content">
       <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
         <div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" :class="{expanded: expandedId===h.id}" @click="toggleExpand(h.id)">
@@ -957,6 +971,16 @@ app.component('history-panel', {
           </div>
           <div class="sql-block" style="font-size:10px;padding:4px 6px;max-height:60px;overflow-y:auto">{{ k.sql }}</div>
         </div>
+      <div v-if="App.rightTab==='docs'">
+        <div v-if="docList.length===0" class="empty-state">暂无文档<br><small style="color:var(--text-dim)">上传 Markdown/CSV/PDF 等描述业务含义</small></div>
+        <div v-for="d in docList" :key="d.id" style="margin:0 6px 4px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:10px;display:flex;align-items:center;justify-content:space-between">
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ d.filename }}</div>
+            <div style="color:var(--text-muted)">{{ d.chunk_count }} 段 · {{ (d.size/1024).toFixed(1) }} KB · {{ d.created_at }}</div>
+          </div>
+          <button class="btn btn-sm btn-ghost" style="color:var(--danger);font-size:10px" @click="deleteDoc(d.id)">🗑</button>
+        </div>
+        <div style="padding:8px"><button class="btn btn-sm btn-primary" style="width:100%;font-size:11px" @click="uploadDoc()">📤 上传文档</button></div>
       </div>
     </div>
   </aside>`,
