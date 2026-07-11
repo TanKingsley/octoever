@@ -1697,8 +1697,7 @@ app.component('layout-config-modal', {
 
 /* Docs Panel */
 /* Docs Panel - template loaded from /docs-panel.html */
-var DocsPanelTemplate = '';
-fetch('/static/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(html){DocsPanelTemplate=html;});
+var DocsPanelTemplate = '<div class="modal-box" style="text-align:center;padding:40px">加载模板中...</div>';
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
@@ -1707,8 +1706,16 @@ app.component('docs-panel', {
     uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
     templateHtml: function() { return DocsPanelTemplate||'<div class="modal-overlay open"><div class="modal-box" style="text-align:center;padding:40px">加载中...</div></div>'; },
   },
-  watch: { open: function(v) { if(v) this.loadAll(); } },
+  watch: { open: function(v) { if(v) { this.loadAll(); this.loadTemplate(); } } },
   methods: {
+    loadTemplate: function() {
+      if (this._templateLoaded) return;
+      var self = this;
+      fetch('/static/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(html){
+        DocsPanelTemplate = html; self.$forceUpdate();
+        self._templateLoaded = true;
+      });
+    },
     loadAll: async function() {
       try { var r=await fetch('/api/v1/docs'); this.docs=(await r.json())||[]; } catch(e) {}
       try { var r2=await fetch('/api/v1/docs/config'); var c=await r2.json(); if(c && c.chunk_size) this.config=c; } catch(e) {}
