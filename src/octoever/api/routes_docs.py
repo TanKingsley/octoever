@@ -38,7 +38,7 @@ async def list_docs():
     store = get_doc_store()
     return [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
              "file_size": e.file_size, "chunk_count": e.chunk_count,
-             "created_at": e.created_at} for e in store.list_all()]
+             "status": e.status, "created_at": e.created_at} for e in store.list_all()]
 
 
 @router.post("/upload")
