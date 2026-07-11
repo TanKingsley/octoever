@@ -1716,7 +1716,7 @@ app.component('docs-panel', {
 /* Docs Panel */
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
-  data() { return { tab:'upload', docs:[], config:{chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploadMsg:'' }; },
+  data() { return { Icons: window.Icons||{}, tab:'upload', docs:[], config:{chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploadMsg:'' }; },
   watch: { open(v) { if(v) this.loadAll(); } },
   methods: {
     async loadAll() {
