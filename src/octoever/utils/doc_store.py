@@ -23,6 +23,70 @@ from ..embedding import EmbeddingProvider, create_embedding_provider
 
 logger = logging.getLogger(__name__)
 
+# ── BM25 关键词检索 ──
+
+def _tokenize(text: str) -> list[str]:
+    """简单中文+英文分词。"""
+    import re
+    # 中文按字符拆分，英文按空格
+    tokens = []
+    for part in re.split(r'[^一-鿿\w]+', text.lower()):
+        if not part:
+            continue
+        if re.search(r'[一-鿿]', part):
+            # 中文：逐字符
+            tokens.extend(list(part))
+        else:
+            # 英文：按单词
+            tokens.extend(part.split())
+    return tokens
+
+
+class _BM25:
+    """BM25 关键词检索器（零依赖）。"""
+
+    def __init__(self, k1: float = 1.5, b: float = 0.75):
+        self.k1 = k1
+        self.b = b
+        self._docs: list[list[str]] = []
+        self._avgdl: float = 0
+        self._df: dict[str, int] = {}  # document frequency
+        self._idf: dict[str, float] = {}
+
+    def index(self, documents: list[str]) -> None:
+        """构建索引。"""
+        self._docs = [_tokenize(d) for d in documents]
+        if not self._docs:
+            return
+        self._avgdl = sum(len(d) for d in self._docs) / len(self._docs)
+        self._df = {}
+        for doc in self._docs:
+            for token in set(doc):
+                self._df[token] = self._df.get(token, 0) + 1
+        N = len(self._docs)
+        self._idf = {t: max(0, (N - df + 0.5) / (df + 0.5)) for t, df in self._df.items()}
+
+    def search(self, query: str, top_k: int = 3) -> list[tuple[int, float]]:
+        """检索，返回 (doc_index, score) 列表。"""
+        if not self._docs:
+            return []
+        q_tokens = _tokenize(query)
+        scores: list[tuple[int, float]] = []
+        for i, doc in enumerate(self._docs):
+            doc_len = len(doc)
+            score = 0.0
+            for token in q_tokens:
+                if token not in self._df:
+                    continue
+                tf = doc.count(token)
+                idf = self._idf.get(token, 0)
+                score += idf * (tf * (self.k1 + 1)) / (tf + self.k1 * (1 - self.b + self.b * doc_len / self._avgdl))
+            if score > 0:
+                scores.append((i, score))
+        scores.sort(key=lambda x: -x[1])
+        return scores[:top_k]
+
+
 _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 3
@@ -83,7 +147,7 @@ class DocStore:
                 return json.loads(self._config_path.read_text())
             except Exception:
                 pass
-        return {"strategy": "recursive", "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K}
+        return {"strategy": "recursive", "search_method": "vector", "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K}
 
     def set_config(self, cfg: dict) -> None:
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -242,20 +306,36 @@ class DocStore:
     # ── 检索 ──
 
     async def retrieve(self, question: str) -> str:
-        """检索相关文档片段拼成 prompt。"""
+        """检索相关文档片段（支持向量/混合模式）。"""
         if self._collection.count() == 0:
             return ""
         try:
             cfg = self.get_config()
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
+            # 向量检索
             emb = await self.provider.embed_single(question)
-            results = self._collection.query(query_embeddings=[emb], n_results=top_k,
+            results = self._collection.query(query_embeddings=[emb], n_results=top_k * 2,
                                              include=["documents", "distances"])
-            docs = results.get("documents", [[]])[0]
-            distances = results.get("distances", [[]])[0]
+            vec_docs = results.get("documents", [[]])[0]
+            # 混合模式：BM25 关键词检索
+            if cfg.get("search_method") == "hybrid":
+                bm25 = _BM25()
+                all_docs = self._collection.get(include=["documents"]).get("documents") or []
+                bm25.index(all_docs)
+                bm_results = bm25.search(question, top_k)
+                bm_docs = [all_docs[i] for i, _ in bm_results]
+                # 合并去重
+                seen = set()
+                merged = []
+                for d in vec_docs + bm_docs:
+                    if d and d not in seen:
+                        seen.add(d)
+                        merged.append(d)
+                vec_docs = merged
+            # 拼 prompt
             lines = []
-            for i, doc in enumerate(docs):
-                if doc and (not distances or distances[i] < 0.5):
+            for doc in vec_docs[:top_k]:
+                if doc:
                     lines.append(f"-- 📄 业务文档: {doc[:300]}")
             return "\n".join(lines) if lines else ""
         except Exception as e:
@@ -263,20 +343,34 @@ class DocStore:
             return ""
 
     async def test_retrieve(self, question: str) -> list[dict]:
-        """检索测试：返回 top-K 块 + 分数。"""
+        """检索测试：返回 top-K 块 + 分数（支持向量/混合模式）。"""
         try:
             cfg = self.get_config()
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
+            # 向量检索
             emb = await self.provider.embed_single(question)
-            results = self._collection.query(query_embeddings=[emb], n_results=top_k,
+            results = self._collection.query(query_embeddings=[emb], n_results=top_k * 2,
                                              include=["documents", "distances"])
-            docs = results.get("documents", [[]])[0]
-            distances = results.get("distances", [[]])[0]
+            vec_docs = results.get("documents", [[]])[0]
+            vec_scores = results.get("distances", [[]])[0] or [1] * len(vec_docs)
             items = []
-            for i, doc in enumerate(docs):
+            for i, doc in enumerate(vec_docs):
                 if doc:
-                    items.append({"text": doc[:300], "score": round(1 - distances[i], 3) if distances else 0})
-            return items
+                    items.append({"text": doc[:300], "score": round(1 - vec_scores[i], 3) if i < len(vec_scores) else 0, "source": "vector"})
+            # 混合模式：关键词检索
+            if cfg.get("search_method") == "hybrid":
+                bm25 = _BM25()
+                all_docs = self._collection.get(include=["documents"]).get("documents") or []
+                bm25.index(all_docs)
+                bm_results = bm25.search(question, top_k)
+                seen = {it["text"] for it in items}
+                for idx, score in bm_results:
+                    doc = all_docs[idx]
+                    if doc and doc not in seen:
+                        items.append({"text": doc[:300], "score": round(score / max(1, max(s[1] for s in bm_results)), 3), "source": "bm25"})
+                        seen.add(doc)
+            items.sort(key=lambda x: -x["score"])
+            return items[:top_k]
         except Exception as e:
             logger.warning(f"检索测试失败: {e}")
             return [{"error": str(e)}]
