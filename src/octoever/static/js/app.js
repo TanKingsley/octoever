@@ -971,6 +971,7 @@ app.component('history-panel', {
           </div>
           <div class="sql-block" style="font-size:10px;padding:4px 6px;max-height:60px;overflow-y:auto">{{ k.sql }}</div>
         </div>
+      </div>
       <div v-if="App.rightTab==='docs'" style="display:flex;flex-direction:column;height:100%">
         <div style="flex:1;overflow-y:auto">
           <div v-if="docList.length===0" class="empty-state">暂无文档<br><small style="color:var(--text-dim)">上传 MD/CSV/PDF 等描述业务含义</small></div>
