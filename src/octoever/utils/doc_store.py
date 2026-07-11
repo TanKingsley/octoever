@@ -338,7 +338,22 @@ def _parse_xlsx(data: bytes) -> str:
         for name in wb.sheetnames:
             ws = wb[name]
             rows = list(ws.iter_rows(values_only=True))
-            if rows:
+            if not rows:
+                continue
+            headers = [str(h).strip().lower() if h else "" for h in rows[0]]
+            # Q&A 格式检测：首行列名包含 q/question 和 a/answer/sql
+            q_col = next((i for i, h in enumerate(headers) if h in ("q", "question", "问题")), None)
+            a_col = next((i for i, h in enumerate(headers) if h in ("a", "answer", "sql", "答案")), None)
+            if q_col is not None and a_col is not None:
+                # Q&A 格式：每行一对问答
+                parts.append(f"## Sheet: {name} (Q&A 格式, {len(rows)-1} 对)")
+                for row in rows[1:301]:  # 最多 300 对
+                    q = str(row[q_col] or "").strip()
+                    a = str(row[a_col] or "").strip()
+                    if q and a:
+                        parts.append(f"Q: {q}\nA: {a}")
+            else:
+                # 普通表格格式
                 parts.append(f"## Sheet: {name} ({len(rows)} 行)")
                 for row in rows[:51]:
                     parts.append(" | ".join(str(v or "") for v in row))
