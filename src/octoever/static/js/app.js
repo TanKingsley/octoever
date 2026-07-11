@@ -1521,7 +1521,7 @@ app.component('email-schedule-modal', {
         <span style="font-size:11px;color:var(--text-muted)">时间</span><div style="display:flex;gap:4px;align-items:center"><input v-model.number="cfg.hour" type="number" min="0" max="23" style="width:45px;padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px;text-align:center;background:var(--bg);color:var(--text);outline:none"><span>:</span><input v-model.number="cfg.minute" type="number" min="0" max="59" style="width:45px;padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px;text-align:center;background:var(--bg);color:var(--text);outline:none"></div>
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center">
-        <span v-if="msg" style="font-size:11px;flex:1" :style="{color:msg.includes('成功')?'var(--success)':msg.includes('失败')?'var(--danger)':'var(--text-muted)'}">{{ msg }}</span>
+        <span v-if="msg" style="font-size:11px;flex:1" :style="{color:msg.includes('成功')?'var(--success)':msg.includes(\'失败\')?'var(--danger)':'var(--text-muted)'}">{{ msg }}</span>
         <button @click="test()" :disabled="testing" class="btn btn-sm btn-ghost">{{ testing?'发送中...':'📧 测试' }}</button>
         <button @click="save()" class="btn btn-sm btn-primary">💾 保存</button>
       </div>
@@ -1696,65 +1696,56 @@ app.component('layout-config-modal', {
 });
 
 /* Docs Panel */
+/* Docs Panel - template loaded from /docs-panel.html */
+var DocsPanelTemplate = '';
+fetch('/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(html){DocsPanelTemplate=html;});
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
-  setup() { const Q = window.QueryStore; return { Q, Icons }; },
-  data() { return { docList:[], _load:false }; },
-  watch: { open(v) { if (v && !this._load) { this._load=true; this.loadDocs(); } } },
-  methods: {
-    async loadDocs() { try { this.docList = await fetch('/api/v1/docs').then(r=>r.json()); } catch(e) {} },
-    async uploadDoc() {
-      var inp = document.createElement('input'); inp.type='file'; inp.accept='.md,.txt,.csv,.xlsx,.pdf,.docx';
-      inp.onchange = async e => { var f = e.target.files[0]; if (!f) return; var fd = new FormData(); fd.append('file', f); try { await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); await this.loadDocs(); Q.toast('已上传','success'); } catch(e) { Q.toast('上传失败','error'); } };
-      inp.click();
-    },
-    async deleteDoc(id) { if (!confirm('确定删除？')) return; try { await fetch('/api/v1/docs/'+id,{method:'DELETE'}); await this.loadDocs(); Q.toast('已删除','success'); } catch(e) { Q.toast('删除失败','error'); } },
+  setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
+  data: function() { return { tab:'upload', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
+  computed: {
+    uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
+    templateHtml: function() { return DocsPanelTemplate||'<div class="modal-overlay open"><div class="modal-box" style="text-align:center;padding:40px">加载中...</div></div>'; },
   },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:600px;max-height:80vh"><h2><span v-html="Icons.doc" style="margin-right:6px;color:var(--primary)"></span>业务文档 <button class="modal-close" @click="$emit(\'close\')"><span v-html="Icons.close"></span></button></h2><div style="margin-bottom:12px;display:flex;gap:8px"><button class="btn btn-sm btn-primary" @click="uploadDoc">上传文档</button></div><div v-if="docList.length===0" style="text-align:center;padding:30px;color:var(--text-muted);font-size:13px">暂无业务文档<br><small style="font-size:11px">上传 Markdown/CSV/PDF/XLSX 等文件，描述业务术语、表含义、常见查询模式</small></div><div v-for="d in docList" :key="d.id" style="padding:8px 10px;margin-bottom:4px;border:1px solid var(--border);border-radius:6px;font-size:12px;display:flex;align-items:center;justify-content:space-between"><div style="flex:1;min-width:0"><div style="font-weight:500">{{ d.filename }}</div><div style="color:var(--text-muted);font-size:10px">{{ d.chunk_count }} 段 · {{ (d.size/1024).toFixed(1) }} KB · {{ d.created_at }}</div></div><button class="btn btn-sm btn-ghost" style="color:var(--danger);flex-shrink:0" @click="deleteDoc(d.id)">删除</button></div></div></div>',
-});
-
-/* Docs Panel */
-app.component('docs-panel', {
-  props: ['open'], emits: ['close'],
-  data() { return { Icons: window.Icons||{}, tab:'upload', docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
-  watch: { open(v) { if(v) this.loadAll(); } },
+  watch: { open: function(v) { if(v) this.loadAll(); } },
   methods: {
-    async loadAll() {
-      try { this.docs = (await (await fetch('/api/v1/docs')).json()) || []; } catch(e) {}
-      try { var c = await (await fetch('/api/v1/docs/config')).json(); if (c && c.chunk_size) this.config = c; } catch(e) {}
-      // 自动轮询：有处理中的文档时，3秒刷新
-      var self=this; clearInterval(this._poll); if (this.docs.some(function(d){return d.status==='processing'||d.status==='pending'})) { this._poll=setInterval(function(){self.loadAll();},3000); }
+    loadAll: async function() {
+      try { var r=await fetch('/api/v1/docs'); this.docs=(await r.json())||[]; } catch(e) {}
+      try { var r2=await fetch('/api/v1/docs/config'); var c=await r2.json(); if(c && c.chunk_size) this.config=c; } catch(e) {}
+      var self=this; clearInterval(this._poll);
+      if (this.docs.some(function(d){return d.status==='processing'||d.status==='pending'})) this._poll=setInterval(function(){self.loadAll();},3000);
     },
-    statusIcon(s) { return s==='completed'?'✅':s==='failed'?'❌':s==='processing'?'⏳':'⏳'; },
-    triggerUpload() { var i=document.createElement('input'); i.type='file'; i.multiple=true; i.accept='.pdf,.docx,.txt,.md,.html,.csv,.xlsx,.xls'; i.onchange=e=>{ if(e.target.files.length) this.confirmUpload(e.target.files); }; i.click(); },
-    confirmUpload(files) {
+    statusIcon: function(s) { return s==='completed'?'✅':s==='failed'?'❌':s==='processing'?'⏳':'⏳'; },
+    statusText: function(d) { return d.status==='processing'||d.status==='pending'?'处理中':d.status==='failed'?'失败':'就绪'; },
+    triggerUpload: function() { var i=document.createElement('input'); i.type='file'; i.multiple=true; i.accept='.pdf,.docx,.txt,.md,.html,.csv,.xlsx,.xls'; i.onchange=function(e){ if(e.target.files.length) this.confirmUpload(e.target.files); }.bind(this); i.click(); },
+    confirmUpload: function(files) {
       var self=this, names=[], totalSize=0, rejected=[];
       var maxSize=50*1024*1024, maxBatch=10;
-      if (files.length>maxBatch) { alert('单次最多10个文件，已选择'+files.length+'个'); return; }
+      if (files.length>maxBatch) { alert('最多10个文件'); return; }
       for (var i=0;i<files.length;i++) {
         var f=files[i], ext=f.name.split('.').pop().toLowerCase();
-        if (f.size>maxSize) rejected.push(f.name+' ('+self.fmtSize(f.size)+')');
-        else if (['pdf','docx','txt','md','html','csv','xlsx','xls'].indexOf(ext)===-1) rejected.push(f.name+' (格式不支持)');
-        else { names.push(f.name); totalSize+=f.size; }
+        if (f.size>maxSize) rejected.push(f.name); else if (['pdf','docx','txt','md','html','csv','xlsx','xls'].indexOf(ext)===-1) rejected.push(f.name); else { names.push(f.name); totalSize+=f.size; }
       }
       if (rejected.length) { alert('以下文件不符合要求:\n'+rejected.join('\n')); }
       if (!names.length) return;
       var sizeStr=totalSize<1048576?(totalSize/1024).toFixed(0)+'KB':(totalSize/1048576).toFixed(1)+'MB';
-      var msg='确认上传以下文件？\n\n'+names.join('\n')+'\n\n共 '+files.length+' 个文件，'+sizeStr;
-      if (confirm(msg)) self.doUpload(files);
+      if (confirm('确认上传？\n\n'+names.join('\n')+'\n\n共'+files.length+'个，'+sizeStr)) self.doUpload(files);
     },
-    async doUpload(files) { this.uploading=true; this.uploadMsg=''; var ok=0,total=files.length; try { var fd=new FormData(); for(var f of files) fd.append('files',f); var r=await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); var j=await r.json(); ok=j.results.filter(function(x){return x.status==='ok'}).length; this.uploadMsg='已提交 '+ok+'/'+total+'，后台处理中'; this.tab='list'; this.loadAll(); } catch(e) { this.uploadMsg='上传失败'; } this.uploading=false; },
-    async preview(id) { var d=this.docs.find(x=>x.id===id); if(!d) return; this.previewId=id; this.tab='preview'; try { this.previewContent = ((await (await fetch('/api/v1/docs/'+id+'/content')).json()).content||''); } catch(e) {} try { this.previewChunks = await (await fetch('/api/v1/docs/'+id+'/chunks')).json(); } catch(e) {} },
-    async deleteDoc(id) { if(!confirm('确定删除？')) return; try { await fetch('/api/v1/docs/'+id,{method:'DELETE'}); this.previewId=null; this.loadAll(); } catch(e) {} },
-    async deleteSelected() { var sel=this.docs.filter(d=>d._sel); if(!sel.length) return; if(!confirm('删除选中 '+sel.length+' 个？')) return; try { await fetch('/api/v1/docs/batch-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(d=>d.id)})}); this.loadAll(); } catch(e) {} },
-    async reprocess(id) { if(!confirm('重新处理此文档？')) return; try { await fetch('/api/v1/docs/'+id+'/reprocess',{method:'POST'}); this.loadAll(); } catch(e) {} },
-    async saveConfig() { try { await fetch('/api/v1/docs/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.config)}); this.Q?this.Q.toast('已保存','success'):alert('已保存'); } catch(e) {} },
-    async doTest() { if(!this.testQ.trim()) return; try { this.testResults = await (await fetch('/api/v1/docs/test-retrieve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:this.testQ})})).json(); } catch(e) {} },
-    fmtSize(b) { return b<1024?b+'B':b<1048576?(b/1024).toFixed(1)+'KB':(b/1048576).toFixed(1)+'MB'; },
-    fmtIcon(t) { return ({pdf:'📕',docx:'📘',txt:'📄',md:'📝',html:'🌐',csv:'📊',xlsx:'📈'})[t]||'📄'; },
+    doUpload: async function(files) { this.uploading=true; this.uploadMsg=''; var ok=0; try { var fd=new FormData(); for(var i=0;i<files.length;i++) fd.append('files',files[i]); var r=await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); var j=await r.json(); ok=j.results.filter(function(x){return x.status==='ok'}).length; this.uploadMsg='已提交 '+ok+'/'+files.length+'，后台处理中'; this.tab='list'; this.loadAll(); } catch(e) { this.uploadMsg='上传失败'; } this.uploading=false; },
+    preview: async function(id) { this.previewId=id; this.tab='preview'; try { this.previewContent=((await(await fetch('/api/v1/docs/'+id+'/content')).json()).content||''); } catch(e){} try { this.previewChunks=await(await fetch('/api/v1/docs/'+id+'/chunks')).json(); } catch(e){} },
+    deleteDoc: async function(id) { if(!confirm('确定删除？'))return; try{await fetch('/api/v1/docs/'+id,{method:'DELETE'});this.previewId=null;this.loadAll();}catch(e){} },
+    deleteSelected: async function() { var s=this,sel=this.docs.filter(function(d){return d._sel}); if(!sel.length)return; if(!confirm('删除选中'+sel.length+'个？'))return; try{await fetch('/api/v1/docs/batch-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(function(d){return d.id})})});this.loadAll();}catch(e){} },
+    saveConfig: async function() { try{await fetch('/api/v1/docs/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.config)});this.Q.toast('已保存','success');}catch(e){} },
+    doTest: async function() { if(!this.testQ.trim())return; try{this.testResults=await(await fetch('/api/v1/docs/test-retrieve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:this.testQ})})).json();}catch(e){} },
+    reprocess: async function(id) { if(!confirm('重新处理？'))return; try{await fetch('/api/v1/docs/'+id+'/reprocess',{method:'POST'});this.loadAll();}catch(e){} },
+    fmtSize: function(b) { return b<1024?b+'B':b<1048576?(b/1024).toFixed(1)+'KB':(b/1048576).toFixed(1)+'MB'; },
+    iconForType: function(t) { return ({pdf:'📕',docx:'📘',txt:'📄',md:'📝',html:'🌐',csv:'📊',xlsx:'📈'})[t]||'📄'; },
+    toggleAll: function(e) { var v=e.target.checked; this.docs.forEach(function(d){d._sel=v;}); },
   },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:920px;height:85vh;padding:0;display:flex;flex-direction:column"><div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border)"><h2 style="margin:0;font-size:16px"><span v-html="Icons.doc" style="color:var(--primary);margin-right:6px"></span>业务文档管理</h2><button class="modal-close" @click="$emit(\'close\')" style="position:static" v-html="Icons.close"></button></div><div style="display:flex;flex:1;overflow:hidden"><div style="width:150px;border-right:1px solid var(--border);padding:8px 0;flex-shrink:0"><div v-for="t in [{k:\'upload\',n:\'上传文档\'},{k:\'list\',n:\'我的文档\'},{k:\'config\',n:\'分块配置\'},{k:\'test\',n:\'检索测试\'}]" :key="t.k" style="padding:8px 14px;cursor:pointer;font-size:13px" :style="{background:tab===t.k?\'var(--primary-light)\':\'\',color:tab===t.k?\'var(--primary)\':\'var(--text)\',fontWeight:tab===t.k?\'600\':\'400\',borderRight:tab===t.k?\'2px solid var(--primary)\':\'2px solid transparent\'}" @click="tab=t.k">{{ t.n }}</div></div><div style="flex:1;overflow-y:auto;padding:16px 20px"><div v-if="tab===\'upload\'"><div class="upload-zone" style="border:2px dashed var(--border);border-radius:10px;padding:50px;text-align:center;cursor:pointer" @click="triggerUpload"><div style="font-size:36px;margin-bottom:8px">📤</div><div style="font-size:14px;font-weight:600">拖拽文件或点击上传</div><div style="font-size:11px;color:var(--text-muted);margin-top:6px">PDF · DOCX · TXT · MD · HTML · CSV · XLSX · 最多10个 · 50MB</div></div><div v-if="uploading" style="margin-top:16px;text-align:center"><div style="width:100%;height:4px;background:var(--border);border-radius:2px;overflow:hidden"><div style="height:100%;width:60%;background:var(--primary);border-radius:2px;animation:upload-progress 1.5s ease-in-out infinite"></div></div><div style="font-size:12px;color:var(--text-muted);margin-top:6px">上传处理中...</div></div><div v-if="uploadMsg" style="margin-top:12px;text-align:center;font-size:13px" :style="{color:uploadMsg.includes('失败')?'var(--danger)':uploadMsg.includes('完成')?'var(--success)':'var(--text)'}">{{ uploadMsg }}</div></div><div v-if="tab===\'list\'"><div v-if="!docs.length" class="empty-state">暂无文档</div><div v-else><div style="margin-bottom:8px"><label><input type="checkbox" @change="docs.forEach(d=>d._sel=$event.target.checked)"> 全选</label><button class="btn btn-sm" style="background:var(--danger);color:#fff;border:none;border-radius:4px;font-size:11px;margin-left:8px" @click="deleteSelected">批量删除</button></div><table style="width:100%;border-collapse:collapse;font-size:12px"><tr style="background:var(--bg);text-align:left"><th style="padding:6px 8px"></th><th style="padding:6px 8px">文档</th><th style="padding:6px 8px">类型</th><th style="padding:6px 8px">大小</th><th style="padding:6px 8px">状态</th><th style="padding:6px 8px">分块</th><th style="padding:6px 8px">时间</th><th style="padding:6px 8px">操作</th></tr><tr v-for="d in docs" :key="d.id" style="border-bottom:1px solid var(--border)"><td style="padding:6px 8px"><input type="checkbox" v-model="d._sel"></td><td style="padding:6px 8px;cursor:pointer" @click="preview(d.id)">{{ fmtIcon(d.file_type) }} {{ d.filename }}</td><td style="padding:6px 8px;color:var(--text-muted)">{{ d.file_type.toUpperCase() }}</td><td style="padding:6px 8px;color:var(--text-muted)">{{ fmtSize(d.file_size) }}</td><td style="padding:6px 8px;font-size:11px">{{ statusIcon(d.status) }} {{ d.status==='processing'||d.status==='pending'?'处理中':d.status==='failed'?'失败':'就绪' }}</td><td style="padding:6px 8px;font-size:11px">{{ d.chunk_count }}块</td><td style="padding:6px 8px;color:var(--text-muted);font-size:11px">{{ d.created_at }}</td><td style="padding:6px 8px;white-space:nowrap"><button class="btn btn-sm btn-ghost" @click="preview(d.id)" title="预览">👁</button> <button v-if="d.status==='failed'" class="btn btn-sm btn-ghost" style="color:var(--primary)" @click="reprocess(d.id)" title="重新处理">🔄</button> <button class="btn btn-sm btn-ghost" style="color:var(--danger)" @click="deleteDoc(d.id)" title="删除">🗑</button></td></tr></table></div></div><div v-if="tab===\'config\'"><div style="max-width:400px"><div style="margin-bottom:14px"><label style="font-weight:600;font-size:12px">分块策略</label><select v-model="config.strategy" style="width:100%;margin-top:4px;padding:6px;border:1px solid var(--border);border-radius:4px"><option value="recursive">Recursive — 按段落递归</option><option value="fixed">Fixed — 固定大小</option></select></div><div style="margin-bottom:14px"><label>块大小: {{ config.chunk_size }}</label><input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" style="width:100%"></div><div style="margin-bottom:14px"><label>重叠: {{ config.chunk_overlap }}</label><input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" style="width:100%"></div><div style="margin-bottom:14px"><label style="font-weight:600;font-size:12px">检索方式</label><select v-model="config.search_method" style="width:100%;margin-top:4px;padding:6px;border:1px solid var(--border);border-radius:4px"><option value="vector">向量检索</option><option value="hybrid">混合检索(向量+BM25)</option></select></div><div style="margin-bottom:14px"><label>检索 Top-K: {{ config.top_k }}</label><input type="range" min="1" max="10" v-model.number="config.top_k" style="width:100%"></div><button class="btn btn-sm btn-primary" @click="saveConfig">💾 保存配置</button></div></div><div v-if="tab===\'test\'"><div style="display:flex;gap:8px;margin-bottom:12px"><input v-model="testQ" placeholder="输入测试问题" style="flex:1;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px" @keyup.enter="doTest"><button class="btn btn-sm btn-primary" @click="doTest">检索</button></div><div v-if="testResults.length"><div v-for="(r,i) in testResults" :key="i" style="margin-bottom:8px;padding:10px;border:1px solid var(--border);border-radius:8px;font-size:12px"><div style="display:flex;justify-content:space-between;margin-bottom:4px"><b>#{{ i+1 }}</b><span style="font-size:9px;background:var(--bg);padding:1px 4px;border-radius:3px;margin-right:6px">{{ r.source||'vector' }}</span><span :style="{color:r.score>0.7?\'var(--success)\':r.score>0.4?\'#eab308\':\'var(--text-muted)\'}">{{ (r.score*100).toFixed(0) }}%</span></div><div style="line-height:1.6">{{ r.text }}</div></div></div><div v-else style="color:var(--text-muted);text-align:center;padding:40px">输入问题查看检索效果</div></div><div v-if="tab===\'preview\'&&previewId"><div style="display:flex;gap:12px"><div style="flex:1"><b>原始内容</b><pre style="font-size:11px;line-height:1.6;white-space:pre-wrap;background:var(--bg);padding:12px;border-radius:6px;max-height:400px;overflow:auto">{{ previewContent }}</pre></div><div style="flex:1;border-left:1px solid var(--border);padding-left:12px"><b>分块列表 ({{ previewChunks.length}})</b><div v-for="c in previewChunks" :key="c.index" style="margin-bottom:6px;padding:6px;background:var(--bg);border-radius:6px;font-size:11px"><span style="color:var(--text-muted)">#{{ c.index+1 }}</span> {{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}</div></div></div></div></div></div></div></div>',
+  template: '<div v-if="DocsPanelTemplate" v-html="templateHtml" :class="{open:open}" @click.self="$emit(\'close\')" @vue:mounted="$emit(\'ready\')"></div><div v-else class="modal-overlay" :class="{open:open}"><div class="modal-box" style="text-align:center;padding:40px">加载模板中...</div></div>',
 });
+
+      inp.click();
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });
 app.mount('#app');
