@@ -1,118 +1,139 @@
-"""业务文档 API —— 上传/列表/删除。"""
+"""业务文档 API —— 上传/列表/预览/检索测试/配置/删除。"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
-from ..utils.doc_store import get_doc_store
+from ..utils.doc_store import DocStore, get_doc_store
 
 router = APIRouter(prefix="/docs", tags=["docs"])
 
 
-def _require_analyst(request: Request) -> None:
+def _require_upload(request: Request) -> None:
     role = request.scope.get("role", "")
     if role not in ("admin", "analyst"):
         raise HTTPException(status_code=403, detail="需 admin 或 analyst 权限")
 
 
+# ── 配置 ──
+
+@router.get("/config")
+async def get_config():
+    return get_doc_store().get_config()
+
+
+@router.put("/config")
+async def update_config(request: Request):
+    _require_upload(request)
+    body = await request.json()
+    get_doc_store().set_config(body)
+    return {"status": "ok"}
+
+
+# ── 文档操作 ──
+
 @router.get("")
 async def list_docs():
-    """已上传文档列表。"""
-    return [{"id": e.id, "filename": e.filename, "chunk_count": e.chunk_count,
-             "created_at": e.created_at, "size": len(e.content)}
-            for e in get_doc_store().list_all()]
+    """文档列表。"""
+    store = get_doc_store()
+    return [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
+             "file_size": e.file_size, "chunk_count": e.chunk_count,
+             "created_at": e.created_at} for e in store.list_all()]
 
 
 @router.post("/upload")
-async def upload_doc(request: Request, file: UploadFile = File(...)):
-    """上传业务文档。支持 .md .txt .xlsx .csv .pdf .docx。"""
-    _require_analyst(request)
-    filename = file.filename or "untitled"
-    content = (await file.read()).decode("utf-8", errors="replace")
+async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
+    """上传文档（支持批量，最多 10 个）。"""
+    _require_upload(request)
+    if len(files) > 10:
+        raise HTTPException(status_code=400, detail="单次最多 10 个文件")
+    results = []
+    store = get_doc_store()
+    for file in files:
+        filename = file.filename or "untitled"
+        raw = await file.read()
+        if len(raw) > 50 * 1024 * 1024:
+            results.append({"filename": filename, "status": "rejected", "error": "超过 50MB 限制"})
+            continue
+        try:
+            entry = store.add(filename, raw)
+            results.append({"filename": filename, "id": entry.id, "status": "ok",
+                            "chunk_count": entry.chunk_count})
+        except Exception as e:
+            results.append({"filename": filename, "status": "error", "error": str(e)[:200]})
+    return {"results": results}
 
-    # 尝试解析非文本格式
-    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
-    if ext == "csv":
-        content = _parse_csv(content)
-    elif ext in ("xlsx", "xls"):
-        content = _parse_xlsx(await file.read())
-    elif ext == "pdf":
-        content = _parse_pdf(await file.read())
-    elif ext == "docx":
-        content = _parse_docx(await file.read())
 
-    if not content.strip():
-        raise HTTPException(status_code=400, detail="文件内容为空")
+@router.get("/{doc_id}")
+async def get_doc(doc_id: str):
+    """文档详情。"""
+    entry = get_doc_store().get(doc_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return {"id": entry.id, "filename": entry.filename, "file_type": entry.file_type,
+            "file_size": entry.file_size, "chunk_count": entry.chunk_count,
+            "created_at": entry.created_at}
 
-    entry = get_doc_store().add(filename, content)
-    return {"status": "ok", "id": entry.id, "filename": entry.filename,
-            "chunk_count": entry.chunk_count}
+
+@router.get("/{doc_id}/content")
+async def get_doc_content(doc_id: str):
+    """原始文本预览。"""
+    text = get_doc_store().get_content(doc_id)
+    if not text:
+        raise HTTPException(status_code=404, detail="文档不存在或为空")
+    return {"content": text[:10000]}  # 截断到 1 万字符
+
+
+@router.get("/{doc_id}/chunks")
+async def get_doc_chunks(doc_id: str):
+    """分块列表。"""
+    return get_doc_store().get_chunks(doc_id)
+
+
+@router.post("/test-retrieve")
+async def test_retrieve(request: Request):
+    """检索测试。"""
+    body = await request.json()
+    q = body.get("question", "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入测试问题")
+    return get_doc_store().test_retrieve(q)
 
 
 @router.delete("/{doc_id}")
 async def delete_doc(doc_id: str, request: Request):
-    """删除文档及其索引。"""
-    _require_analyst(request)
+    """删除文档及索引。"""
+    _require_upload(request)
     ok = get_doc_store().remove(doc_id)
     if not ok:
         raise HTTPException(status_code=404, detail="文档不存在")
     return {"status": "deleted"}
 
 
-def _parse_csv(text: str) -> str:
-    lines = text.strip().split("\n")
-    if len(lines) < 2:
-        return text
-    result = [f"CSV 文件 ({len(lines)-1} 行数据):"]
-    for line in lines[:51]:
-        result.append(line)
-    return "\n".join(result)
+@router.post("/batch-delete")
+async def batch_delete(request: Request):
+    """批量删除。"""
+    _require_upload(request)
+    body = await request.json()
+    ids = body.get("ids", [])
+    store = get_doc_store()
+    deleted = 0
+    for doc_id in ids:
+        if store.remove(doc_id):
+            deleted += 1
+    return {"deleted": deleted, "total": len(ids)}
 
 
-def _parse_xlsx(data: bytes) -> str:
-    try:
-        import openpyxl
-        wb = openpyxl.load_workbook(openpyxl.io.BytesIO(data), read_only=True)
-        result = []
-        for name in wb.sheetnames:
-            ws = wb[name]
-            rows = list(ws.iter_rows(values_only=True))
-            if rows:
-                result.append(f"Sheet: {name} ({len(rows)} 行)")
-                for row in rows[:51]:
-                    result.append(" | ".join(str(v) if v is not None else "" for v in row))
-        return "\n".join(result)
-    except Exception as e:
-        return f"[XLSX 解析失败: {e}]"
-
-
-def _parse_pdf(data: bytes) -> str:
-    try:
-        import pypdf
-        reader = pypdf.PdfReader(open("", "rb"))  # placeholder
-        # 用内存流
-        from io import BytesIO
-        reader = pypdf.PdfReader(BytesIO(data))
-        text = []
-        for page in reader.pages[:10]:
-            t = page.extract_text()
-            if t:
-                text.append(t)
-        return "\n\n".join(text) if text else "[PDF 解析为空]"
-    except ImportError:
-        return "[需安装 pypdf: pip install pypdf]"
-    except Exception as e:
-        return f"[PDF 解析失败: {e}]"
-
-
-def _parse_docx(data: bytes) -> str:
-    try:
-        import docx
-        from io import BytesIO
-        doc = docx.Document(BytesIO(data))
-        text = [p.text for p in doc.paragraphs if p.text.strip()]
-        return "\n\n".join(text) if text else "[DOCX 解析为空]"
-    except ImportError:
-        return "[需安装 python-docx: pip install python-docx]"
-    except Exception as e:
-        return f"[DOCX 解析失败: {e}]"
+@router.post("/{doc_id}/reprocess")
+async def reprocess_doc(doc_id: str, request: Request):
+    """重新处理文档（保留原始文件，重走全流程）。"""
+    _require_upload(request)
+    store = get_doc_store()
+    entry = store.get(doc_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    raw = store.get_content(doc_id)
+    if not raw:
+        raise HTTPException(status_code=400, detail="原始文件读取失败")
+    new_entry = store.add(entry.filename, raw)
+    return {"status": "ok", "id": new_entry.id, "chunk_count": new_entry.chunk_count}
