@@ -129,13 +129,44 @@
 - 预览弹窗
 - 分块查看 + 检索测试
 
-### 5.3 数据流
+### 5.3 存储架构
 
 ```
-上传: 文件 → 后端解析文本 → 分块 → Embedding → ChromaDB 存储
-                            → JSON 记录元数据
+data/{tenant_id}/
+├── docs.json              # 文档元数据列表（轻量）
+├── docs/                   # 原始文件存储
+│   ├── {doc_id}.md         # 保留原始文件，供预览/重新分块
+│   ├── {doc_id}.xlsx
+│   └── {doc_id}.pdf
+└── chroma/                 # ChromaDB 向量索引（已有）
+    └── {tenant_id}_business_docs/
+```
+
+| 存储介质 | 存什么 | 作用 |
+|----------|--------|------|
+| **JSON** `docs.json` | 元数据：id, filename, type, size, chunk_count, created_at | 列表展示、快速查询 |
+| **文件系统** `docs/` | 原始上传文件 | 预览原始内容、重新分块时不需要重新上传 |
+| **ChromaDB** | 分块文本 + Embedding 向量 | 查询时检索 top-K |
+
+**设计要点**：
+- `docs.json` 只存元数据（~200 字节/条），不存原始文本——避免 JSON 文件膨胀
+- 原始文件按 `{doc_id}.{ext}` 存于 `docs/` 目录，按租户隔离
+- ChromaDB 存向量索引，查询时用——和 Schema/Few-shot 共用同一个 ChromaDB 实例
+- 删除时**同时清理三处**：JSON 记录 + 原始文件 + ChromaDB 向量
+
+### 5.4 数据流
+
+```
+上传: 文件 → 保存原始文件到 docs/ → 解析文本 → 分块
+            → Embedding → ChromaDB 存储向量
+            → JSON 追加元数据记录
+
+预览: 读 docs/{doc_id}.ext → 返回原始内容
+      读 ChromaDB → 返回分块列表
+
 查询: 用户问题 → Embedding → ChromaDB top-3 → 注入 Prompt
-测试: 输入测试问题 → 实时返回匹配块 + 相似度分数
+
+删除: 删 JSON 记录 → 删 docs/{doc_id}.ext → 删 ChromaDB 向量 ID
 ```
 
 ## 六、改动量
