@@ -120,6 +120,19 @@ async def preview_dml(request: Request):
     elif sql_upper.startswith("INSERT"):
         dml_type = "INSERT"
         preview_sql = None  # INSERT 固定影响 1 行（或多行批量）
+    elif sql_upper.startswith("ALTER"):
+        dml_type = "ALTER"
+        # 提取 ALTER 信息描述
+        m = re.match(r"ALTER\s+TABLE\s+(\S+)\s+(.+)", sql, re.I)
+        if m:
+            return {"type": "ALTER", "table": m.group(1), "description": m.group(2).strip()[:100],
+                    "note": f"将修改 {m.group(1)} 表结构，不影响已有数据行"}
+    elif sql_upper.startswith("CREATE"):
+        dml_type = "CREATE"
+        m = re.match(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\S+)", sql, re.I)
+        if m:
+            return {"type": "CREATE", "table": m.group(1),
+                    "note": f"将创建新表 {m.group(1)}"}
 
     if preview_sql:
         try:
@@ -131,11 +144,10 @@ async def preview_dml(request: Request):
         except Exception as e:
             pass
 
-    # INSERT 或无 WHERE 的情况
     if dml_type == "INSERT":
         return {"type": "INSERT", "estimated_rows": 1, "note": "新增操作，固定影响 1 行"}
     elif not preview_sql:
-        return {"type": dml_type, "note": "无法解析 WHERE 条件，无法预估影响"}
+        return {"type": dml_type, "note": "无法预估影响行数"}
 
     return {"type": dml_type, "estimated_rows": 0}
 
