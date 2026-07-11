@@ -31,19 +31,49 @@ class SchemaRetriever:
 
     COLLECTION_NAME = "table_schemas"
 
+    # 类级 reranker 单例（所有实例共享，只加载一次）
+    _reranker: "CrossEncoder | None" = None
+
     def __init__(
         self,
         provider: EmbeddingProvider | None = None,
         persist_dir: str | None = None,
         tenant_id: str = "default",
+        enable_rerank: bool = True,
     ):
         self._provider = provider or create_embedding_provider()
         self._client = get_chroma_client(persist_dir)
         self._tenant_id = tenant_id
+        self._enable_rerank = enable_rerank
         self._collection = self._client.get_or_create_collection(
             name=f"{tenant_id}_{self.COLLECTION_NAME}",
             metadata={"hnsw:space": "cosine"},
         )
+
+    @classmethod
+    def _load_reranker(cls) -> "CrossEncoder | None":
+        """懒加载 reranker 模型（类级单例）。"""
+        if cls._reranker is not None:
+            return cls._reranker
+        try:
+            from sentence_transformers import CrossEncoder
+            from pathlib import Path
+            # 优先本地模型
+            local_path = Path(__file__).resolve().parent.parent.parent.parent / "data" / "models" / "bge-reranker"
+            if local_path.exists():
+                cls._reranker = CrossEncoder(str(local_path))
+            else:
+                import os
+                endpoint = os.environ.get("HF_ENDPOINT", "https://hf-mirror.com")
+                cls._reranker = CrossEncoder("BAAI/bge-reranker-v2-m3")
+            logging.getLogger(__name__).info("✅ Reranker 模型加载成功")
+            return cls._reranker
+        except ImportError:
+            logging.getLogger(__name__).warning("⚠️ sentence-transformers 未安装，Rerank 不可用")
+            return None
+        except Exception as e:
+            logging.getLogger(__name__).warning(f"⚠️ Reranker 加载失败: {e}")
+            return None
 
     @property
     def provider(self) -> EmbeddingProvider:
@@ -152,15 +182,21 @@ class SchemaRetriever:
                 foreign_keys = json.loads(meta.get("fks_json", "[]"))
                 tables.append(TableInfo(name=name, columns=columns, foreign_keys=foreign_keys))
 
-        # TODO: Cross-Encoder Rerank
-        # 目前只用 ChromaDB cosine 距离排序，未来可用 rerank 模型精排。
-        # 伪代码：
-        #   from sentence_transformers import CrossEncoder
-        #   _reranker = CrossEncoder("BAAI/bge-reranker-v2-m3")  # 600MB, 支持中文
-        #   pairs = [(question, t.to_ddl()) for t in tables]
-        #   scores = _reranker.predict(pairs)
-        #   tables = [t for _, t in sorted(zip(scores, tables), key=lambda x: -x[0])]
-        #   tables = tables[:max(5, top_k//2)]  # 只保留高分表
+        # Cross-Encoder Rerank：向量粗排 → 精排模型重打分
+        if self._enable_rerank and len(tables) > 3:
+            reranker = self._load_reranker()
+            if reranker is not None:
+                try:
+                    t_rerank = time.perf_counter()
+                    pairs = [(question, t.to_ddl()) for t in tables]
+                    scores = reranker.predict(pairs)
+                    tables = [t for _, t in sorted(zip(scores, tables), key=lambda x: -x[0])]
+                    # 只保留高分表（至少保留 3 张，最多保留 top_k）
+                    keep = max(3, top_k * 2 // 3)
+                    tables = tables[:keep]
+                    logger.info(f"Retrieve: Rerank done in {time.perf_counter()-t_rerank:.1f}s, kept {len(tables)}/{len(pairs)} tables")
+                except Exception as e:
+                    logger.warning(f"Rerank failed, fallback to cosine: {e}")
 
         # 外键扩展：顺藤摸瓜补上关联表，让 LLM 知道 JOIN 关系
         if expand_fk and tables:
