@@ -1726,8 +1726,17 @@ app.component('docs-panel', {
       var self=this; clearInterval(this._poll); if (this.docs.some(function(d){return d.status==='processing'||d.status==='pending'})) { this._poll=setInterval(function(){self.loadAll();},3000); }
     },
     statusIcon(s) { return s==='completed'?'✅':s==='failed'?'❌':s==='processing'?'⏳':'⏳'; },
-    triggerUpload() { var i=document.createElement('input'); i.type='file'; i.multiple=true; i.accept='.pdf,.docx,.txt,.md,.html,.csv,.xlsx,.xls'; i.onchange=e=>{ if(e.target.files.length) this.uploadFiles(e.target.files); }; i.click(); },
-    async uploadFiles(files) { this.uploading=true; this.uploadMsg=''; var ok=0,total=files.length; try { var fd=new FormData(); for(var f of files) fd.append('files',f); var r=await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); var j=await r.json(); ok=j.results.filter(function(x){return x.status==='ok'}).length; this.uploadMsg='上传完成: '+ok+'/'+total; this.loadAll(); } catch(e) { this.uploadMsg='上传失败'; } this.uploading=false; },
+    triggerUpload() { var i=document.createElement('input'); i.type='file'; i.multiple=true; i.accept='.pdf,.docx,.txt,.md,.html,.csv,.xlsx,.xls'; i.onchange=e=>{ if(e.target.files.length) this.confirmUpload(e.target.files); }; i.click(); },
+    confirmUpload(files) {
+      var self=this, names=[], totalSize=0;
+      for (var i=0;i<files.length;i++) { names.push(files[i].name); totalSize+=files[i].size; }
+      var maxSize=50*1024*1024;
+      if (totalSize>maxSize) { alert('文件总大小超过50MB，请分批上传'); return; }
+      var sizeStr=totalSize<1048576?(totalSize/1024).toFixed(0)+'KB':(totalSize/1048576).toFixed(1)+'MB';
+      var msg='确认上传以下文件？\n\n'+names.join('\n')+'\n\n共 '+files.length+' 个文件，'+sizeStr;
+      if (confirm(msg)) self.doUpload(files);
+    },
+    async doUpload(files) { this.uploading=true; this.uploadMsg=''; var ok=0,total=files.length; try { var fd=new FormData(); for(var f of files) fd.append('files',f); var r=await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); var j=await r.json(); ok=j.results.filter(function(x){return x.status==='ok'}).length; this.uploadMsg='已提交 '+ok+'/'+total+'，后台处理中'; this.tab='list'; this.loadAll(); } catch(e) { this.uploadMsg='上传失败'; } this.uploading=false; },
     async preview(id) { var d=this.docs.find(x=>x.id===id); if(!d) return; this.previewId=id; this.tab='preview'; try { this.previewContent = ((await (await fetch('/api/v1/docs/'+id+'/content')).json()).content||''); } catch(e) {} try { this.previewChunks = await (await fetch('/api/v1/docs/'+id+'/chunks')).json(); } catch(e) {} },
     async deleteDoc(id) { if(!confirm('确定删除？')) return; try { await fetch('/api/v1/docs/'+id,{method:'DELETE'}); this.previewId=null; this.loadAll(); } catch(e) {} },
     async deleteSelected() { var sel=this.docs.filter(d=>d._sel); if(!sel.length) return; if(!confirm('删除选中 '+sel.length+' 个？')) return; try { await fetch('/api/v1/docs/batch-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(d=>d.id)})}); this.loadAll(); } catch(e) {} },
