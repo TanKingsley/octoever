@@ -1698,7 +1698,7 @@ app.component('layout-config-modal', {
 /* Docs Panel */
 /* Docs Panel - template loaded from /docs-panel.html */
 var DocsPanelTemplate = '';
-fetch('/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(html){DocsPanelTemplate=html;});
+fetch('/static/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(html){DocsPanelTemplate=html;});
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
@@ -1745,7 +1745,6 @@ app.component('docs-panel', {
   template: '<div v-if="DocsPanelTemplate" v-html="templateHtml" :class="{open:open}" @click.self="$emit(\'close\')" @vue:mounted="$emit(\'ready\')"></div><div v-else class="modal-overlay" :class="{open:open}"><div class="modal-box" style="text-align:center;padding:40px">加载模板中...</div></div>',
 });
 
-      inp.click();
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });
 app.mount('#app');
