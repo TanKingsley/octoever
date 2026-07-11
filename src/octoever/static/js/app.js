@@ -1701,7 +1701,7 @@ var DocsPanelTemplate = '';
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
-  data: function() { return { tab:'upload', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
+  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
   computed: {
     uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
     
