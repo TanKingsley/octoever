@@ -1697,7 +1697,7 @@ app.component('layout-config-modal', {
 
 /* Docs Panel */
 /* Docs Panel - template loaded from /docs-panel.html */
-var DocsPanelTemplate = '<div class="modal-box" style="text-align:center;padding:40px">加载模板中...</div>';
+var DocsPanelTemplate = '';
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
@@ -1707,14 +1707,21 @@ app.component('docs-panel', {
     templateHtml: function() { return DocsPanelTemplate; },
     templateHtml: function() { return DocsPanelTemplate||'<div class="modal-overlay open"><div class="modal-box" style="text-align:center;padding:40px">加载中...</div></div>'; },
   },
-  watch: { open: function(v) { if(v) { this.loadAll(); this.loadTemplate(); } } },
+  watch: { open: function(v) { console.log('>>> docs watch open='+v); if(v) { this.loadAll(); this.loadTemplate(); } } },
   methods: {
     loadTemplate: function() {
+      console.log('>>> loadTemplate called, _loaded='+this._templateLoaded);
       if (this._templateLoaded) return;
       var self = this;
       fetch('/static/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(html){
-        DocsPanelTemplate = html; self.$forceUpdate();
+        DocsPanelTemplate = html;
+        self.$forceUpdate();
         self._templateLoaded = true;
+        console.log('DocsPanelTemplate loaded, length='+html.length);
+      }).catch(function(e){
+        console.error('DocsPanelTemplate load failed:', e);
+        DocsPanelTemplate = '<div class="modal-box" style="text-align:center;padding:40px;color:var(--danger)">模板加载失败: '+e.message+'</div>';
+        self.$forceUpdate();
       });
     },
     loadAll: async function() {
