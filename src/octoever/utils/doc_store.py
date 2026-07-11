@@ -36,6 +36,7 @@ class DocEntry:
     file_type: str = ""      # md, csv, xlsx, pdf, docx, txt
     file_size: int = 0       # 字节
     chunk_count: int = 0
+    status: str = "pending"  # pending → processing → completed / failed
     created_at: str = ""
 
 
@@ -104,25 +105,21 @@ class DocStore:
     def _save_meta(self) -> None:
         data = [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
                  "file_size": e.file_size, "chunk_count": e.chunk_count,
-                 "created_at": e.created_at} for e in self._entries.values()]
+                 "status": e.status, "created_at": e.created_at} for e in self._entries.values()]
         from .atomic_write import atomic_write_json
         atomic_write_json(self._meta_path, data)
 
     # ── CRUD ──
 
     async def add(self, filename: str, content: str | bytes) -> DocEntry:
-        """上传文档：保存原始文件 → 解析 → 分块 → 索引。"""
+        """上传文档：保存 → 返回 → 后台异步处理。"""
         import time as _time
         self._ensure_loaded()
 
         file_type = _detect_type(filename)
         raw = content if isinstance(content, bytes) else content.encode("utf-8")
-
         if len(raw) > _MAX_FILE_SIZE:
             raise ValueError(f"文件过大（最大 5MB），当前 {len(raw)//1024//1024}MB")
-
-        # 解析文本（按文件类型）
-        text = _parse_content(filename, raw)
 
         # 去重：同名覆盖
         existing_id = None
@@ -130,48 +127,64 @@ class DocStore:
             if e.filename == filename:
                 existing_id = eid
                 break
-        doc_id = existing_id or _hash_text(text)
+        doc_id = existing_id or _hash_text(filename + _time.strftime("%Y%m%d%H%M%S"))
 
         # 保存原始文件
         ext = filename.rsplit(".", 1)[-1] if "." in filename else "txt"
         file_path = self._files_dir / f"{doc_id}.{ext}"
         file_path.write_bytes(raw)
 
-        # 分块 + 向量化
-        cfg = self.get_config()
-        chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP))
-        chunk_count = len(chunks)
-
-        # 清理旧向量
-        if existing_id:
-            try:
-                old_ids = [f"{existing_id}_{i}" for i in range(999)]
-                self._collection.delete(ids=old_ids)
-            except Exception:
-                pass
-
-        # 写入新向量
-        if chunks:
-            try:
-                import asyncio
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    embs = await self.provider.embed(chunks)
-                else:
-                    embs = asyncio.run(asyncio.wait_for(self.provider.embed(chunks), timeout=120))
-                ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
-                self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
-            except Exception as e:
-                logger.warning(f"文档向量化失败: {e}")
-
+        # 创建立即返回（状态 pending）
         entry = DocEntry(id=doc_id, filename=filename, file_type=file_type,
-                         file_size=len(raw), chunk_count=chunk_count,
+                         file_size=len(raw), chunk_count=0, status="processing",
                          created_at=_time.strftime("%Y-%m-%d %H:%M"))
         with self._lock:
             self._entries[doc_id] = entry
             self._save_meta()
-        logger.info(f"📄 文档已索引: {filename}, {chunk_count} 块, {len(raw)} bytes")
+
+        # 后台异步处理
+        import asyncio
+        asyncio.create_task(self._process(doc_id, filename, raw, existing_id))
+
+        logger.info(f"📄 文档已接收: {filename}, 后台处理中")
         return entry
+
+    async def _process(self, doc_id: str, filename: str, raw: bytes, existing_id: str | None):
+        """后台处理：解析 → 分块 → 向量化。"""
+        try:
+            # 解析
+            text = _parse_content(filename, raw)
+            # 分块
+            cfg = self.get_config()
+            chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP))
+            # 清理旧向量
+            if existing_id:
+                try:
+                    self._collection.delete(ids=[f"{existing_id}_{i}" for i in range(999)])
+                except Exception:
+                    pass
+            # 向量化
+            if chunks:
+                embs = await self.provider.embed(chunks)
+                ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
+                self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
+            # 更新状态
+            self._ensure_loaded()
+            with self._lock:
+                e = self._entries.get(doc_id)
+                if e:
+                    e.chunk_count = len(chunks)
+                    e.status = "completed"
+                    self._save_meta()
+            logger.info(f"📄 文档处理完成: {filename}, {len(chunks)} 块")
+        except Exception as ex:
+            logger.error(f"📄 文档处理失败: {filename}, {ex}")
+            self._ensure_loaded()
+            with self._lock:
+                e = self._entries.get(doc_id)
+                if e:
+                    e.status = "failed"
+                    self._save_meta()
 
     def get(self, doc_id: str) -> DocEntry | None:
         self._ensure_loaded()
