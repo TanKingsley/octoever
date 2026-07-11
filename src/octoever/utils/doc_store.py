@@ -83,7 +83,7 @@ class DocStore:
                 return json.loads(self._config_path.read_text())
             except Exception:
                 pass
-        return {"chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K}
+        return {"strategy": "recursive", "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K}
 
     def set_config(self, cfg: dict) -> None:
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,7 +156,7 @@ class DocStore:
             text = _parse_content(filename, raw)
             # 分块
             cfg = self.get_config()
-            chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP))
+            chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP), cfg.get("strategy", "recursive"))
             # 清理旧向量
             if existing_id:
                 try:
@@ -315,9 +315,19 @@ def _parse_content(filename: str, raw: bytes) -> str:
 
 
 def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
-                  overlap: int = _DEFAULT_CHUNK_OVERLAP) -> list[str]:
+                  overlap: int = _DEFAULT_CHUNK_OVERLAP, strategy: str = "recursive") -> list[str]:
+    if strategy == "fixed":
+        # Fixed: 按固定字符数切割
+        chunks = []
+        start = 0
+        while start < len(text):
+            end = min(start + chunk_size, len(text))
+            chunks.append(text[start:end])
+            start = end - overlap if end < len(text) else end
+        return chunks or [text[:chunk_size]]
+    # Recursive: 按段落递归拆分
     paragraphs = re.split(r'\n\s*\n', text.strip())
-    chunks: list[str] = []
+    chunks = []
     current = ""
     for p in paragraphs:
         p = p.strip()
