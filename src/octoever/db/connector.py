@@ -164,6 +164,8 @@ class DatabaseConnector:
             return "oracle"
         if "mssql" in url_lower:
             return "mssql"
+        if "clickhouse" in url_lower:
+            return "clickhouse"
         return "unknown"
 
     # ---- Schema 提取 ----
@@ -260,7 +262,7 @@ class DatabaseConnector:
             with self.engine.connect() as conn:
                 # 用反引号/双引号安全包裹表名（按方言）
                 dialect = self._get_dialect_name()
-                if dialect == "mysql":
+                if dialect in ("mysql", "clickhouse"):
                     q = f"`{table_name}`"
                 elif dialect in ("postgresql", "sqlite"):
                     q = f'"{table_name}"'

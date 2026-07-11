@@ -28,7 +28,7 @@ class SQLValidator:
     _DIALECT_MAP = {
         'mysql': 'mysql', 'postgresql': 'postgres', 'postgres': 'postgres',
         'sqlite': 'sqlite', 'oracle': 'oracle', 'mssql': 'tsql', 'tsql': 'tsql',
-        'sql': None, '': None,
+        'clickhouse': 'clickhouse', 'sql': None, '': None,
     }
 
     def __init__(self, dialect: str | None = None):
