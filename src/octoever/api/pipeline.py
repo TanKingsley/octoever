@@ -18,7 +18,7 @@ from ..llm.langchain_agent import LangChainSQLAgent
 from ..db.executor import SQLExecutor
 from .deps import (
     get_connector, get_executor, get_validator, get_engine,
-    get_schema_retriever, get_fewshot_retriever,
+    get_schema_retriever, get_fewshot_retriever, get_fewshot_store,
     get_cache, get_history_store, get_conversation_store, get_prompt_store,
     ensure_schema_indexed, insight_to_text,
 )
