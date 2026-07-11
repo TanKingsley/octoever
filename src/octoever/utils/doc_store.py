@@ -36,13 +36,13 @@ class DocStore:
 
     COLLECTION_NAME = "business_docs"
 
-    def __init__(self, tenant_id: str = "default"):
+    def __init__(self, tenant_id: str = "default", provider: EmbeddingProvider | None = None):
         self._path = settings.project_root / "data" / tenant_id / "docs.json"
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._entries: dict[str, DocEntry] = {}
         self._loaded = False
-        self._provider: EmbeddingProvider | None = None
+        self._provider = provider  # 外部注入，与 Schema 检索共用
         self._client = get_chroma_client()
         self._collection = self._client.get_or_create_collection(
             name=f"{tenant_id}_{self.COLLECTION_NAME}",

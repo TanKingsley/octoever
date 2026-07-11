@@ -206,8 +206,9 @@ async def run_pipeline(
     t15 = time.perf_counter()
     doc_context = ""
     try:
-        from ..utils.doc_store import get_doc_store
-        doc_context = await get_doc_store().retrieve(req.question)
+        from ..utils.doc_store import DocStore
+        doc_store = DocStore(provider=schema_retriever.provider if schema_retriever else None)
+        doc_context = await doc_store.retrieve(req.question)
         if doc_context:
             schema_prompt = doc_context + "\n" + schema_prompt
             logger.info(f"[{request_id}] Step 1.5/8 — 文档检索: {len(doc_context)} chars")
