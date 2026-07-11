@@ -110,7 +110,7 @@ class DocStore:
 
     # ── CRUD ──
 
-    def add(self, filename: str, content: str | bytes) -> DocEntry:
+    async def add(self, filename: str, content: str | bytes) -> DocEntry:
         """上传文档：保存原始文件 → 解析 → 分块 → 索引。"""
         import time as _time
         self._ensure_loaded()
@@ -154,7 +154,11 @@ class DocStore:
         if chunks:
             try:
                 import asyncio
-                embs = asyncio.run(asyncio.wait_for(self.provider.embed(chunks), timeout=120))
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    embs = await self.provider.embed(chunks)
+                else:
+                    embs = asyncio.run(asyncio.wait_for(self.provider.embed(chunks), timeout=120))
                 ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
                 self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
             except Exception as e:
@@ -245,13 +249,12 @@ class DocStore:
             logger.warning(f"文档检索失败: {e}")
             return ""
 
-    def test_retrieve(self, question: str) -> list[dict]:
+    async def test_retrieve(self, question: str) -> list[dict]:
         """检索测试：返回 top-K 块 + 分数。"""
-        import asyncio
         try:
             cfg = self.get_config()
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
-            emb = asyncio.run(asyncio.wait_for(self.provider.embed_single(question), timeout=30))
+            emb = await self.provider.embed_single(question)
             results = self._collection.query(query_embeddings=[emb], n_results=top_k,
                                              include=["documents", "distances"])
             docs = results.get("documents", [[]])[0]

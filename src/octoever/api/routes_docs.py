@@ -56,7 +56,7 @@ async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
             results.append({"filename": filename, "status": "rejected", "error": "超过 50MB 限制"})
             continue
         try:
-            entry = store.add(filename, raw)
+            entry = await store.add(filename, raw)
             results.append({"filename": filename, "id": entry.id, "status": "ok",
                             "chunk_count": entry.chunk_count})
         except Exception as e:
@@ -97,7 +97,7 @@ async def test_retrieve(request: Request):
     q = body.get("question", "").strip()
     if not q:
         raise HTTPException(status_code=400, detail="请输入测试问题")
-    return get_doc_store().test_retrieve(q)
+    return await get_doc_store().test_retrieve(q)
 
 
 @router.delete("/{doc_id}")
@@ -135,5 +135,5 @@ async def reprocess_doc(doc_id: str, request: Request):
     raw = store.get_content(doc_id)
     if not raw:
         raise HTTPException(status_code=400, detail="原始文件读取失败")
-    new_entry = store.add(entry.filename, raw)
+    new_entry = await store.add(entry.filename, raw)
     return {"status": "ok", "id": new_entry.id, "chunk_count": new_entry.chunk_count}
