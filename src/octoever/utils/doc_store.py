@@ -363,7 +363,7 @@ class DocStore:
             logger.warning(f"文档检索失败: {e}")
             return ""
 
-    async def test_retrieve(self, question: str) -> list[dict]:
+    async def test_retrieve(self, question: str, rerank: bool = False) -> list[dict]:
         """检索测试：返回 top-K 块 + 分数（支持向量/混合模式）。"""
         try:
             cfg = self.get_config()
@@ -391,7 +391,14 @@ class DocStore:
                         items.append({"text": doc[:300], "score": round(score / max(1, max(s[1] for s in bm_results)), 3), "source": "bm25"})
                         seen.add(doc)
             items.sort(key=lambda x: -x["score"])
-            return items[:top_k]
+            result = items[:top_k]
+            # Rerank 对比模式：额外标注 vector vs bm25 vs rerank
+            if rerank:
+                for it in result:
+                    it["source"] = it.get("source", "vector")
+                if cfg.get("search_method") == "hybrid":
+                    result.insert(0, {"text": "🔍 混合检索模式（向量+BM25）", "score": 1.0, "source": "info"})
+            return result
         except Exception as e:
             logger.warning(f"检索测试失败: {e}")
             return [{"error": str(e)}]

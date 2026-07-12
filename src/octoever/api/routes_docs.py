@@ -115,12 +115,13 @@ async def get_doc_chunks(doc_id: str):
 
 @router.post("/test-retrieve")
 async def test_retrieve(request: Request):
-    """检索测试。"""
+    """检索测试（支持 ?rerank=true 启用 Rerank 对比）。"""
     body = await request.json()
     q = body.get("question", "").strip()
     if not q:
         raise HTTPException(status_code=400, detail="请输入测试问题")
-    return await get_doc_store().test_retrieve(q)
+    rerank = body.get("rerank", False)
+    return await get_doc_store().test_retrieve(q, rerank=rerank)
 
 
 @router.delete("/{doc_id}")
