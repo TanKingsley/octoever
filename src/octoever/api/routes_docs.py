@@ -147,6 +147,43 @@ async def batch_delete(request: Request):
     return {"deleted": deleted, "total": len(ids)}
 
 
+@router.get("/{doc_id}/table")
+async def get_doc_table(doc_id: str):
+    """Excel/CSV 文件返回结构化表格数据供前端渲染。"""
+    store = get_doc_store()
+    entry = store.get(doc_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    if entry.file_type not in ("xlsx", "xls", "csv"):
+        raise HTTPException(status_code=400, detail="仅 Excel/CSV 支持表格预览")
+    content = store.get_content(doc_id)
+    # 解析成表格结构
+    lines = content.strip().split("\n")
+    sheets = []
+    current_sheet = {"name": "", "headers": [], "rows": [], "row_count": 0}
+    import re
+    for line in lines:
+        m = re.match(r"## Sheet: (.+) \((\d+) 行", line)
+        if m:
+            if current_sheet["name"]:
+                sheets.append(current_sheet)
+            current_sheet = {"name": m.group(1), "headers": [], "rows": [], "row_count": int(m.group(2))}
+        elif line.startswith("Q: "):
+            # Q&A 格式跳过
+            continue
+        elif line.startswith("A: "):
+            continue
+        elif " | " in line:
+            row = [v.strip() for v in line.split(" | ")]
+            if not current_sheet["headers"]:
+                current_sheet["headers"] = row
+            else:
+                current_sheet["rows"].append(row)
+    if current_sheet["name"]:
+        sheets.append(current_sheet)
+    return {"file_type": entry.file_type, "sheets": sheets}
+
+
 @router.post("/{doc_id}/reprocess")
 async def reprocess_doc(doc_id: str, request: Request):
     """重新处理文档（保留原始文件，重走全流程）。"""
