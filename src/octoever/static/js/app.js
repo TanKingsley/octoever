@@ -1701,7 +1701,7 @@ var DocsPanelTemplate = '';
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
-  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
+  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], previewTable:null, testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
   computed: {
     uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
     
@@ -1747,7 +1747,7 @@ app.component('docs-panel', {
       if (confirm('确认上传？\n\n'+names.join('\n')+'\n\n共'+files.length+'个，'+sizeStr)) self.doUpload(files);
     },
     doUpload: async function(files) { this.uploading=true; this.uploadMsg=''; var ok=0; try { var fd=new FormData(); for(var i=0;i<files.length;i++) fd.append('files',files[i]); var r=await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); var j=await r.json(); ok=j.results.filter(function(x){return x.status==='ok'}).length; this.uploadMsg='已提交 '+ok+'/'+files.length+'，后台处理中'; this.tab='list'; this.loadAll(); } catch(e) { this.uploadMsg='上传失败'; } this.uploading=false; },
-    preview: async function(id) { this.previewId=id; this.tab='preview'; try { this.previewContent=((await(await fetch('/api/v1/docs/'+id+'/content')).json()).content||''); } catch(e){} try { this.previewChunks=await(await fetch('/api/v1/docs/'+id+'/chunks')).json(); } catch(e){} },
+    preview: async function(id) { this.previewId=id; this.tab='preview'; this.previewTable=null; try { this.previewContent=((await(await fetch('/api/v1/docs/'+id+'/content')).json()).content||''); } catch(e){} try { var r=await fetch('/api/v1/docs/'+id+'/chunks'); this.previewChunks=await r.json(); } catch(e){} try { var r2=await fetch('/api/v1/docs/'+id+'/table'); if(r2.ok)this.previewTable=await r2.json(); } catch(e){} },
     deleteDoc: async function(id) { if(!confirm('确定删除？'))return; try{await fetch('/api/v1/docs/'+id,{method:'DELETE'});this.previewId=null;this.loadAll();}catch(e){} },
     deleteSelected: async function() { var s=this,sel=this.docs.filter(function(d){return d._sel}); if(!sel.length)return; if(!confirm('删除选中'+sel.length+'个？'))return; try{await fetch('/api/v1/docs/batch-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(function(d){return d.id})})});this.loadAll();}catch(e){} },
     saveConfig: async function() { try{await fetch('/api/v1/docs/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.config)});this.Q.toast('已保存','success');}catch(e){} },
