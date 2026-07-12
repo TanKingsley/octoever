@@ -1701,29 +1701,17 @@ var DocsPanelTemplate = '';
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
-  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], previewTable:null, testQ:'', testResults:[], uploading:false, uploadMsg:'' }; },
+  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], previewTable:null, testQ:'', testResults:[], uploading:false, uploadMsg:'', docSearch:'', _templateHtml:'' }; },
   computed: {
+    filteredDocs: function() { var s=this.docSearch.trim().toLowerCase(); if(!s)return this.docs; return this.docs.filter(function(d){return d.filename.toLowerCase().indexOf(s)>=0;}); },
     uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
+    templateOk: function() { return !!this._templateHtml; }, function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
     
     templateHtml: function() { return DocsPanelTemplate||'<div class="modal-overlay open"><div class="modal-box" style="text-align:center;padding:40px">加载中...</div></div>'; },
   },
   watch: { open: function(v) { console.log('>>> docs watch open='+v); if(v) { this.loadAll();  } } },
   methods: {
-    loadTemplate: function() {
-      console.log('>>> loadTemplate called, _loaded='+this._templateLoaded);
-      if (this._templateLoaded) return;
-      var self = this;
-      fetch('/static/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(html){
-        DocsPanelTemplate = html;
-        self.$forceUpdate();
-        self._templateLoaded = true;
-        console.log('DocsPanelTemplate loaded, length='+html.length);
-      }).catch(function(e){
-        console.error('DocsPanelTemplate load failed:', e);
-        DocsPanelTemplate = '<div class="modal-box" style="text-align:center;padding:40px;color:var(--danger)">模板加载失败: '+e.message+'</div>';
-        self.$forceUpdate();
-      });
-    },
+    
     loadAll: async function() {
       try { var r=await fetch('/api/v1/docs'); this.docs=(await r.json())||[]; } catch(e) {}
       try { var r2=await fetch('/api/v1/docs/config'); var c=await r2.json(); if(c && c.chunk_size) this.config=c; } catch(e) {}

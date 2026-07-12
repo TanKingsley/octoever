@@ -15,8 +15,9 @@
           <div v-if="uploadMsg" style="margin-top:12px;text-align:center;font-size:13px" :class="uploadMsgClass">{{ uploadMsg }}</div>
         </div>
         <div v-if="tab=='list'">
-          <div v-if="!docs.length" class="empty-state">暂无文档</div>
+          <div v-if="!docs.length&&!docSearch" class="empty-state">暂无文档</div>
           <div v-else>
+            <div style="margin-bottom:8px;display:flex;gap:8px"><input v-model="docSearch" placeholder="搜索文档..." style="flex:1;padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px" @input="e=>docSearch=e.target.value"></div>
             <div style="margin-bottom:8px"><label><input type="checkbox" @change="toggleAll"> 全选</label><button class="btn btn-sm btn-danger" style="margin-left:8px" @click="deleteSelected">批量删除</button></div>
             <table class="docs-table">
               <tr><th></th><th>文档</th><th>类型</th><th>大小</th><th>状态</th><th>分块</th><th>时间</th><th>操作</th></tr>
@@ -70,7 +71,7 @@
           <div style="display:flex;gap:12px">
             <div style="flex:1"><b>原始内容</b><pre class="preview-content">{{ previewContent }}</pre></div>
             <div style="flex:1;border-left:1px solid var(--border);padding-left:12px"><b>分块列表 ({{ previewChunks.length }})</b>
-              <div v-for="c in previewChunks" :key="c.index" class="chunk-item"><span class="muted">#{{ c.index+1 }}</span> {{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}</div>
+              <div v-for="c in previewChunks" :key="c.index" class="chunk-item"><div style="display:flex;justify-content:space-between"><span><b>#{{ c.index+1 }}</b> <span class="muted">{{ c.meta?.source||'' }}</span></span><span class="muted">{{ c.char_count }}字</span></div><div style="margin-top:3px">{{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}</div></div>
             </div>
           </div>
         </div>
