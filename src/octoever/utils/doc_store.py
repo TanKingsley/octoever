@@ -267,13 +267,34 @@ class DocStore:
         return ""
 
     def get_chunks(self, doc_id: str) -> list[dict]:
-        """返回文档的分块列表（从 ChromaDB 读取）。"""
+        """返回文档的分块列表（含元数据：字符数、来源信息）。"""
         try:
             results = self._collection.get(ids=[f"{doc_id}_{i}" for i in range(999)],
                                            include=["documents"])
             docs = results.get("documents") or []
-            return [{"index": i, "text": d[:200] + ("..." if len(d) > 200 else ""),
-                     "full": d} for i, d in enumerate(docs) if d]
+            chunks = []
+            for i, d in enumerate(docs):
+                if not d:
+                    continue
+                meta = {}
+                # 从文本第一行提取 Sheet/表格元信息
+                first_line = d.split("\n")[0] if "\n" in d else d[:50]
+                if first_line.startswith("## Sheet: "):
+                    parts = first_line.split(" (")
+                    meta["source"] = parts[0].replace("## Sheet: ", "")
+                    meta["format"] = "table"
+                elif first_line.startswith("Q: "):
+                    meta["source"] = first_line[:50]
+                    meta["format"] = "qa"
+                else:
+                    meta["source"] = f"chunk_{i}"
+                    meta["format"] = "text"
+                chunks.append({
+                    "index": i, "char_count": len(d),
+                    "text": d[:200] + ("..." if len(d) > 200 else ""),
+                    "full": d, "meta": meta,
+                })
+            return chunks
         except Exception:
             return []
 
