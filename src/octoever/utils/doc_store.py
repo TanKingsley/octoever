@@ -508,12 +508,27 @@ def _parse_xlsx(data: bytes) -> str:
 def _parse_pdf(data: bytes) -> str:
     try:
         from io import BytesIO
-        import pypdf
-        reader = pypdf.PdfReader(BytesIO(data))
-        texts = [p.extract_text() for p in reader.pages[:20] if p.extract_text()]
+        import pymupdf  # PyMuPDF，解析质量优于 pypdf
+        doc = pymupdf.open(stream=data, filetype="pdf")
+        texts = []
+        for page in doc[:20]:
+            t = page.get_text()
+            if t and t.strip():
+                texts.append(t.strip())
+        doc.close()
         return "\n\n".join(texts) if texts else "[PDF 解析为空]"
     except ImportError:
-        return "[需安装 pypdf: pip install pypdf]"
+        # fallback to pypdf
+        try:
+            from io import BytesIO
+            import pypdf
+            reader = pypdf.PdfReader(BytesIO(data))
+            texts = [p.extract_text() for p in reader.pages[:20] if p.extract_text()]
+            return "\n\n".join(texts) if texts else "[PDF 解析为空]"
+        except ImportError:
+            return "[需安装 PyMuPDF 或 pypdf: pip install pymupdf]"
+        except Exception as e:
+            return f"[PDF 解析失败: {e}]"
     except Exception as e:
         return f"[PDF 解析失败: {e}]"
 
