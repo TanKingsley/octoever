@@ -43,6 +43,7 @@ class Settings(BaseSettings):
 
     # ---- 语义缓存 ----
     cache_enabled: bool = True
+    doc_retrieval_enabled: bool = True  # 管线是否整合文档检索
     cache_similarity_threshold: float = 0.08
 
     # ---- 安全 ----
