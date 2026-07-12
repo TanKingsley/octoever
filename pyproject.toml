@@ -74,8 +74,9 @@ clickhouse = [
     "clickhouse-connect>=0.7.0,<1.0.0",
 ]
 docs = [
-    "pypdf>=3.0,<5.0",
+    "pymupdf>=1.23,<2.0",
     "python-docx>=0.8,<2.0",
+    "pypdf>=3.0,<5.0",  # fallback
 ]
 
 [project.scripts]
