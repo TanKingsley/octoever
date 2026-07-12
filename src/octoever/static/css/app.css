@@ -238,6 +238,15 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .progress-bar { width:100%; height:4px; background:var(--border); border-radius:2px; overflow:hidden; }
 .progress-fill { height:100%; width:60%; background:var(--primary); border-radius:2px; animation:upload-progress 1.5s ease-in-out infinite; }
 .active { background:var(--primary-light); color:var(--primary); font-weight:600; border-right:2px solid var(--primary); }
+/* Docs config cards */
+.config-card { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:16px; }
+.config-card-title { font-size:13px; font-weight:600; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; }
+.config-value { font-size:12px; font-weight:700; color:var(--primary); background:var(--primary-light); padding:2px 8px; border-radius:10px; }
+.config-select { width:100%; padding:8px 10px; border:1.5px solid var(--border); border-radius:6px; font-size:12px; background:var(--surface); color:var(--text); outline:none; cursor:pointer; }
+.config-slider { width:100%; margin-top:4px; accent-color:var(--primary); }
+.config-hint { font-size:10px; color:var(--text-dim); margin-top:6px; }
+.btn-primary { background:var(--primary); color:#fff; border:none; border-radius:6px; cursor:pointer; font-weight:500; transition:filter .15s; }
+.btn-primary:hover { filter:brightness(1.1); }
 .badge.conf-high { background:#dcfce7; color:#166534; }
 .badge.conf-medium { background:#fefce8; color:#92400e; }
 .badge.conf-low { background:#fee2e2; color:#991b1b; }
