@@ -1,77 +1,174 @@
 <div class="modal-overlay open" @click.self="$emit('close')">
-  <div class="modal-box" style="max-width:920px;height:85vh;padding:0;display:flex;flex-direction:column">
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border)">
-      <h2 style="margin:0;font-size:16px"><span v-html="Icons.doc" style="color:var(--primary);margin-right:6px"></span>业务文档管理</h2>
-      <button class="modal-close" style="position:static" v-html="Icons.close" @click="$emit('close')"></button>
-    </div>
-    <div style="display:flex;flex:1;overflow:hidden">
-      <div style="width:150px;border-right:1px solid var(--border);padding:8px 0;flex-shrink:0">
-        <div v-for="t in tabs" :key="t.k" @click="tab=t.k" style="padding:8px 14px;cursor:pointer;font-size:13px" :class="{active:tab===t.k}">{{ t.n }}</div>
+  <div class="modal-box" style="max-width:960px;height:88vh;padding:0;display:flex;flex-direction:column;border-radius:12px;overflow:hidden">
+    <!-- Header -->
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid var(--border);background:linear-gradient(135deg,var(--primary-light,#eef2ff),transparent)">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span v-html="Icons.doc" style="color:var(--primary);width:22px;height:22px"></span>
+        <div>
+          <h2 style="margin:0;font-size:17px;font-weight:700">业务文档管理</h2>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:1px">{{ docs.length }} 个文档 · {{ config.strategy==='recursive'?'Recursive':'Fixed' }} 分块 · {{ config.search_method==='hybrid'?'混合':'向量' }}检索</div>
+        </div>
       </div>
-      <div style="flex:1;overflow-y:auto;padding:16px 20px">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span v-if="docs.some(d=>d.status==='processing')" style="font-size:11px;color:var(--warning,#eab308);display:flex;align-items:center;gap:4px"><span class="spinner" style="width:12px;height:12px;border-width:2px"></span> {{ docs.filter(d=>d.status==='processing').length }} 个处理中</span>
+        <button class="modal-close" style="position:static" v-html="Icons.close" @click="$emit('close')"></button>
+      </div>
+    </div>
+    <!-- Body -->
+    <div style="display:flex;flex:1;overflow:hidden">
+      <!-- Left Nav -->
+      <div style="width:170px;border-right:1px solid var(--border);padding:12px 0;flex-shrink:0;background:var(--bg)">
+        <div v-for="t in tabs" :key="t.k" @click="tab=t.k" style="display:flex;align-items:center;gap:8px;padding:10px 16px;margin:2px 8px;cursor:pointer;font-size:13px;border-radius:8px;transition:all .15s" :style="{background:tab===t.k?'var(--primary-light)':'transparent',color:tab===t.k?'var(--primary)':'var(--text)',fontWeight:tab===t.k?'600':'400'}">{{ t.n }}</div>
+      </div>
+      <!-- Content -->
+      <div style="flex:1;overflow-y:auto;padding:20px 24px;background:var(--surface)">
+        <!-- Upload Tab -->
         <div v-if="tab=='upload'">
-          <div class="upload-zone" @click="triggerUpload"><div style="font-size:36px;margin-bottom:8px">📤</div><div style="font-size:14px;font-weight:600">拖拽文件或点击上传</div><div style="font-size:11px;color:var(--text-muted);margin-top:6px">PDF · DOCX · TXT · MD · HTML · CSV · XLSX · 10个 · 50MB</div></div>
-          <div v-if="uploading" style="margin-top:16px;text-align:center"><div class="progress-bar"><div class="progress-fill"></div></div><div style="font-size:12px;color:var(--text-muted);margin-top:6px">上传处理中...</div></div>
-          <div v-if="uploadMsg" style="margin-top:12px;text-align:center;font-size:13px" :class="uploadMsgClass">{{ uploadMsg }}</div>
+          <div style="text-align:center;margin-bottom:16px">
+            <div style="font-size:15px;font-weight:600;margin-bottom:4px">上传业务文档</div>
+            <div style="font-size:12px;color:var(--text-muted)">支持 PDF·DOCX·TXT·MD·HTML·CSV·XLSX，单文件 50MB，最多 10 个</div>
+          </div>
+          <div class="upload-zone" @click="triggerUpload" @dragover.prevent @drop.prevent="e=>{if(e.dataTransfer.files.length)confirmUpload(e.dataTransfer.files)}" style="border:2.5px dashed var(--primary);border-radius:14px;padding:60px 40px;text-align:center;cursor:pointer;transition:all .2s;background:var(--primary-light,#f5f3ff);margin-bottom:12px">
+            <div style="font-size:48px;margin-bottom:12px;opacity:.8">📤</div>
+            <div style="font-size:15px;font-weight:600;color:var(--primary);margin-bottom:4px">拖拽文件到此处</div>
+            <div style="font-size:12px;color:var(--text-muted)">或点击选择文件</div>
+          </div>
+          <div v-if="uploading" style="margin-top:16px">
+            <div class="progress-bar"><div class="progress-fill"></div></div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:8px;text-align:center">上传处理中...</div>
+          </div>
+          <div v-if="uploadMsg" style="margin-top:12px;text-align:center;padding:10px 16px;border-radius:8px;font-size:13px" :class="uploadMsgClass" :style="{background:uploadMsgClass==='text-success'?'var(--success-light,#dcfce7)':uploadMsgClass==='text-danger'?'var(--danger-light,#fee2e2)':'var(--primary-light)'}">{{ uploadMsg }}</div>
         </div>
+        <!-- List Tab -->
         <div v-if="tab=='list'">
-          <div v-if="!docs.length&&!docSearch" class="empty-state">暂无文档</div>
+          <div v-if="!docs.length&&!docSearch" style="text-align:center;padding:60px 20px">
+            <div style="font-size:56px;margin-bottom:12px;opacity:.3">📭</div>
+            <div style="font-size:14px;color:var(--text-muted)">暂无文档</div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">点击左侧「上传文档」开始</div>
+          </div>
           <div v-else>
-            <div style="margin-bottom:8px;display:flex;gap:8px"><input v-model="docSearch" placeholder="搜索文档..." style="flex:1;padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px" @input="e=>docSearch=e.target.value"></div>
-            <div style="margin-bottom:8px"><label><input type="checkbox" @change="toggleAll"> 全选</label><button class="btn btn-sm btn-danger" style="margin-left:8px" @click="deleteSelected">批量删除</button></div>
-            <table class="docs-table">
-              <tr><th></th><th>文档</th><th>类型</th><th>大小</th><th>状态</th><th>分块</th><th>时间</th><th>操作</th></tr>
-              <tr v-for="d in docs" :key="d.id">
-                <td><input type="checkbox" v-model="d._sel"></td>
-                <td class="clickable" @click="preview(d.id)">{{ iconForType(d.file_type) }} {{ d.filename }}</td>
-                <td class="muted">{{ d.file_type.toUpperCase() }}</td>
-                <td class="muted">{{ fmtSize(d.file_size) }}</td>
-                <td class="small">{{ statusIcon(d.status) }} {{ statusText(d) }}</td>
-                <td class="small">{{ d.chunk_count }}块</td>
-                <td class="muted small">{{ d.created_at }}</td>
-                <td class="nowrap">
-                  <button class="btn btn-sm btn-ghost" @click="preview(d.id)">👁</button>
-                  <button v-if="d.status=='failed'" class="btn btn-sm btn-ghost" style="color:var(--primary)" @click="reprocess(d.id)">🔄</button>
-                  <button class="btn btn-sm btn-ghost" style="color:var(--danger)" @click="deleteDoc(d.id)">🗑</button>
-                </td>
-              </tr>
-            </table>
-          </div>
-        </div>
-        <div v-if="tab=='config'">
-          <div style="max-width:400px">
-            <div class="config-row"><label>分块策略</label><select v-model="config.strategy"><option value="recursive">Recursive — 按段落递归</option><option value="fixed">Fixed — 固定大小</option></select></div>
-            <div class="config-row"><label>块大小: {{ config.chunk_size }}</label><input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size"></div>
-            <div class="config-row"><label>重叠: {{ config.chunk_overlap }}</label><input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap"></div>
-            <div class="config-row"><label>检索方式</label><select v-model="config.search_method"><option value="vector">向量检索</option><option value="hybrid">混合检索(向量+BM25)</option></select></div>
-            <div class="config-row"><label>检索 Top-K: {{ config.top_k }}</label><input type="range" min="1" max="10" v-model.number="config.top_k"></div>
-            <button class="btn btn-sm btn-primary" @click="saveConfig">💾 保存配置</button>
-          </div>
-        </div>
-        <div v-if="tab=='test'">
-          <div style="display:flex;gap:8px;margin-bottom:12px"><input v-model="testQ" placeholder="输入测试问题" class="test-input" @keyup.enter="doTest"><button class="btn btn-sm btn-primary" @click="doTest">检索</button><label style="font-size:11px;display:flex;align-items:center;gap:4px;white-space:nowrap"><input type="checkbox" v-model="testRerank" @change="doTest"> Rerank对比</label></div>
-          <div v-if="testResults.length">
-            <div v-for="(r,i) in testResults" :key="i" class="test-card">
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px"><b>#{{ i+1 }}</b><span class="tag">{{ r.source||'vector' }}</span><span :style="{color:r.score>0.7?'var(--success)':r.score>0.4?'#eab308':'var(--text-muted)'}">{{ (r.score*100).toFixed(0) }}%</span></div>
-              <div style="line-height:1.6">{{ r.text }}</div>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+              <div style="flex:1;position:relative">
+                <span style="position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--text-muted)">🔍</span>
+                <input v-model="docSearch" placeholder="搜索文档..." style="width:100%;padding:8px 12px 8px 32px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
+              </div>
+              <label style="font-size:12px;display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer"><input type="checkbox" @change="toggleAll"> 全选</label>
+              <button class="btn btn-sm" style="background:var(--danger);color:#fff;border:none;border-radius:6px;font-size:12px;padding:6px 12px;cursor:pointer" @click="deleteSelected">删除选中</button>
+            </div>
+            <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
+              <table style="width:100%;border-collapse:collapse;font-size:12px">
+                <thead><tr style="background:var(--bg);text-align:left"><th style="padding:10px 12px;width:30px"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:60px">类型</th><th style="padding:10px 12px;width:70px">大小</th><th style="padding:10px 12px;width:80px">状态</th><th style="padding:10px 12px;width:60px">分块</th><th style="padding:10px 12px;width:100px">时间</th><th style="padding:10px 12px;width:90px">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--bg)':'transparent'}">
+                    <td style="padding:8px 12px"><input type="checkbox" v-model="d._sel"></td>
+                    <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500">{{ iconForType(d.file_type) }} {{ d.filename }}</td>
+                    <td style="padding:8px 12px;color:var(--text-muted);font-size:11px"><span style="display:inline-block;padding:2px 6px;background:var(--bg);border-radius:4px;text-transform:uppercase">{{ d.file_type }}</span></td>
+                    <td style="padding:8px 12px;color:var(--text-muted);font-size:11px">{{ fmtSize(d.file_size) }}</td>
+                    <td style="padding:8px 12px;font-size:11px"><span :style="{color:d.status==='completed'?'var(--success)':d.status==='failed'?'var(--danger)':d.status==='processing'?'var(--warning,#eab308)':''}" style="display:flex;align-items:center;gap:4px">{{ statusIcon(d.status) }} {{ statusText(d) }}</span></td>
+                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ d.chunk_count }}块</td>
+                    <td style="padding:8px 12px;color:var(--text-muted);font-size:11px">{{ d.created_at }}</td>
+                    <td style="padding:8px 12px;white-space:nowrap">
+                      <button class="btn btn-sm btn-ghost" @click="preview(d.id)" title="预览" style="padding:3px 6px">👁</button>
+                      <button v-if="d.status=='failed'" class="btn btn-sm btn-ghost" style="color:var(--primary);padding:3px 6px" @click="reprocess(d.id)" title="重新处理">🔄</button>
+                      <button class="btn btn-sm btn-ghost" style="color:var(--danger);padding:3px 6px" @click="deleteDoc(d.id)" title="删除">🗑</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
-          <div v-else style="color:var(--text-muted);text-align:center;padding:40px">输入问题查看检索效果</div>
         </div>
+        <!-- Config Tab -->
+        <div v-if="tab=='config'">
+          <div style="font-size:15px;font-weight:600;margin-bottom:16px">分块与检索配置</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
+            <div class="config-card">
+              <div class="config-card-title">分块策略</div>
+              <select v-model="config.strategy" class="config-select"><option value="recursive">Recursive — 段落递归拆分</option><option value="fixed">Fixed — 固定大小切割</option></select>
+            </div>
+            <div class="config-card">
+              <div class="config-card-title">检索方式</div>
+              <select v-model="config.search_method" class="config-select"><option value="vector">🔍 向量检索</option><option value="hybrid">🔍+📝 混合检索 (向量+BM25)</option></select>
+            </div>
+            <div class="config-card">
+              <div class="config-card-title">块大小 <span class="config-value">{{ config.chunk_size }}</span></div>
+              <input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" class="config-slider">
+              <div class="config-hint">每个 Chunk 的最大字符数，越小越精细</div>
+            </div>
+            <div class="config-card">
+              <div class="config-card-title">重叠大小 <span class="config-value">{{ config.chunk_overlap }}</span></div>
+              <input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" class="config-slider">
+              <div class="config-hint">相邻 Chunk 重叠字符，保证上下文连贯</div>
+            </div>
+            <div class="config-card">
+              <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
+              <input type="range" min="1" max="10" v-model.number="config.top_k" class="config-slider">
+              <div class="config-hint">每次查询返回的文档片段数</div>
+            </div>
+          </div>
+          <button class="btn btn-primary" @click="saveConfig" style="margin-top:16px;padding:8px 24px;font-size:13px">💾 保存配置</button>
+        </div>
+        <!-- Test Tab -->
+        <div v-if="tab=='test'">
+          <div style="font-size:15px;font-weight:600;margin-bottom:16px">检索测试</div>
+          <div style="display:flex;gap:10px;margin-bottom:16px">
+            <input v-model="testQ" placeholder="输入测试问题，如"大额订单的定义"" class="test-input" @keyup.enter="doTest" style="flex:1;padding:10px 14px;border:1.5px solid var(--border);border-radius:10px;font-size:14px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
+            <button class="btn btn-primary" @click="doTest" style="padding:10px 20px;font-size:13px">🔍 检索</button>
+            <label style="font-size:12px;display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;padding:8px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)"><input type="checkbox" v-model="testRerank" @change="doTest"> Rerank</label>
+          </div>
+          <div v-if="testResults.length">
+            <div v-for="(r,i) in testResults" :key="i" class="test-card" :style="{borderLeftColor:r.score>0.7?'var(--success)':r.score>0.4?'var(--warning,#eab308)':'var(--text-muted)',borderLeft:'4px solid '+(r.score>0.7?'var(--success)':r.score>0.4?'var(--warning,#eab308)':'var(--text-muted)')}">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="font-weight:700;font-size:13px;color:var(--primary)">#{{ i+1 }}</span>
+                  <span class="tag" :style="{background:r.source==='bm25'?'var(--warning-light,#fefce8)':'var(--primary-light)',color:r.source==='bm25'?'#92400e':'var(--primary)'}">{{ r.source==='bm25'?'BM25':'向量' }}</span>
+                </div>
+                <span style="font-weight:600;font-size:13px" :style="{color:r.score>0.7?'var(--success)':r.score>0.4?'var(--warning,#eab308)':'var(--text-muted)'}">{{ (r.score*100).toFixed(0) }}%</span>
+              </div>
+              <div style="line-height:1.7;font-size:12px;color:var(--text);white-space:pre-wrap">{{ r.text }}</div>
+            </div>
+          </div>
+          <div v-else style="text-align:center;padding:60px 20px">
+            <div style="font-size:48px;margin-bottom:12px;opacity:.3">🔬</div>
+            <div style="font-size:14px;color:var(--text-muted)">输入测试问题查看检索效果</div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">系统会检索最相关的文档片段并显示相似度</div>
+          </div>
+        </div>
+        <!-- Preview Tab -->
         <div v-if="tab=='preview'&&previewId">
-          <div v-if="previewTable&&previewTable.sheets" style="margin-bottom:16px">
-            <div v-for="(sh,si) in previewTable.sheets" :key="si" style="margin-bottom:12px;border:1px solid var(--border);border-radius:8px;overflow:hidden">
-              <div style="background:var(--bg);padding:8px 12px;font-weight:600;font-size:12px;border-bottom:1px solid var(--border)">📊 {{ sh.name }} ({{ sh.row_count }} 行)</div>
-              <div style="overflow-x:auto;max-height:300px;overflow-y:auto">
-                <table class="docs-table" style="font-size:11px"><thead><tr><th v-for="(h,i) in sh.headers" :key="i" style="position:sticky;top:0;background:var(--bg)">{{ h }}</th></tr></thead>
-                <tbody><tr v-for="(r,ri) in sh.rows.slice(0,100)" :key="ri"><td v-for="(c,ci) in r" :key="ci">{{ c }}</td></tr></tbody></table>
+          <div v-if="previewTable&&previewTable.sheets" style="margin-bottom:20px">
+            <div class="config-card" style="margin-bottom:14px"><div class="config-card-title">📊 表格预览</div></div>
+            <div v-for="(sh,si) in previewTable.sheets" :key="si" style="margin-bottom:16px;border:1px solid var(--border);border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.04)">
+              <div style="background:var(--bg);padding:10px 16px;font-weight:600;font-size:13px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between">{{ sh.name }}<span style="font-weight:400;color:var(--text-muted);font-size:11px">{{ sh.row_count }} 行</span></div>
+              <div style="overflow-x:auto;max-height:350px;overflow-y:auto">
+                <table style="width:100%;border-collapse:collapse;font-size:12px">
+                  <thead><tr style="background:var(--bg);position:sticky;top:0"><th v-for="(h,i) in sh.headers" :key="i" style="padding:8px 14px;text-align:left;border-bottom:2px solid var(--border);font-weight:600;white-space:nowrap">{{ h }}</th></tr></thead>
+                  <tbody><tr v-for="(r,ri) in sh.rows.slice(0,100)" :key="ri" :style="{background:ri%2===0?'var(--bg)':'transparent'}"><td v-for="(c,ci) in r" :key="ci" style="padding:6px 14px;border-bottom:1px solid var(--border);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c }}</td></tr></tbody>
+                </table>
               </div>
             </div>
           </div>
-          <div style="display:flex;gap:12px">
-            <div style="flex:1"><b>原始内容</b><pre class="preview-content">{{ previewContent }}</pre></div>
-            <div style="flex:1;border-left:1px solid var(--border);padding-left:12px"><b>分块列表 ({{ previewChunks.length }})</b>
-              <div v-for="c in previewChunks" :key="c.index" class="chunk-item"><div style="display:flex;justify-content:space-between"><span><b>#{{ c.index+1 }}</b> <span class="muted">{{ c.meta?.source||'' }}</span></span><span class="muted">{{ c.char_count }}字</span></div><div style="margin-top:3px">{{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}</div></div>
+          <div style="display:flex;gap:16px">
+            <div style="flex:1;min-width:0">
+              <div class="config-card-title" style="margin-bottom:8px">📄 原始文本</div>
+              <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:14px;font-size:12px;line-height:1.7;white-space:pre-wrap;max-height:450px;overflow:auto;font-family:var(--mono)">{{ previewContent||'(空)' }}</div>
+            </div>
+            <div style="flex:1;min-width:0">
+              <div class="config-card-title" style="margin-bottom:8px">🧩 分块列表 ({{ previewChunks.length }})</div>
+              <div style="max-height:450px;overflow-y:auto">
+                <div v-if="!previewChunks.length" style="color:var(--text-muted);text-align:center;padding:20px">暂无分块</div>
+                <div v-for="c in previewChunks" :key="c.index" style="margin-bottom:10px;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-size:12px;transition:border-color .15s" @mouseenter="e=>e.currentTarget.style.borderColor='var(--primary)'" @mouseleave="e=>e.currentTarget.style.borderColor='var(--border)'">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <span style="font-weight:700;color:var(--primary);font-size:11px">#{{ c.index+1 }}</span>
+                      <span class="tag" v-if="c.meta?.source">{{ c.meta.source }}</span>
+                      <span class="tag" v-if="c.meta?.format">{{ c.meta.format }}</span>
+                    </div>
+                    <span style="font-size:10px;color:var(--text-muted)">{{ c.char_count }} 字</span>
+                  </div>
+                  <div style="line-height:1.6;color:var(--text)">{{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}{{ (c.full||c.text||'').length>200?'...':'' }}</div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
