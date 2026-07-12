@@ -205,16 +205,17 @@ async def run_pipeline(
     # 1.5. 业务文档检索
     t15 = time.perf_counter()
     doc_context = ""
-    try:
-        from ..utils.doc_store import DocStore
-        doc_store = DocStore(provider=schema_retriever.provider if schema_retriever else None)
-        doc_context = await doc_store.retrieve(req.question)
-        if doc_context:
-            schema_prompt = doc_context + "\n" + schema_prompt
-            logger.info(f"[{request_id}] Step 1.5/8 — 文档检索: {len(doc_context)} chars")
-    except Exception as e:
-        logger.warning(f"[{request_id}] Step 1.5/8 — 文档检索失败: {e}")
-    logger.info(f"[{request_id}] Step 1.5/8 — 文档检索完成 ({time.perf_counter()-t15:.2f}s, {'hit' if doc_context else 'empty'})")
+    if settings.doc_retrieval_enabled:
+        try:
+            from ..utils.doc_store import DocStore
+            doc_store = DocStore(provider=schema_retriever.provider if schema_retriever else None)
+            doc_context = await doc_store.retrieve(req.question)
+            if doc_context:
+                schema_prompt = doc_context + "\n" + schema_prompt
+                logger.info(f"[{request_id}] Step 1.5/8 — 文档检索: {len(doc_context)} chars")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 1.5/8 — 文档检索失败: {e}")
+    logger.info(f"[{request_id}] Step 1.5/8 — 文档检索 ({time.perf_counter()-t15:.2f}s, {'hit' if doc_context else 'skip'})")
 
     # ============================================================
     #  Step 2 — Few-shot 检索
