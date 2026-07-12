@@ -1701,7 +1701,7 @@ var DocsPanelTemplate = '';
 app.component('docs-panel', {
   props: ['open'], emits: ['close'],
   setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
-  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], previewTable:null, testQ:'', testResults:[], uploading:false, uploadMsg:'', docSearch:'', _templateHtml:'' }; },
+  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3}, previewId:null, previewContent:'', previewChunks:[], previewTable:null, testQ:'', testResults:[], testRerank:false, uploading:false, uploadMsg:'', docSearch:'', _templateHtml:'' }; },
   computed: {
     filteredDocs: function() { var s=this.docSearch.trim().toLowerCase(); if(!s)return this.docs; return this.docs.filter(function(d){return d.filename.toLowerCase().indexOf(s)>=0;}); },
     uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
@@ -1739,7 +1739,7 @@ app.component('docs-panel', {
     deleteDoc: async function(id) { if(!confirm('确定删除？'))return; try{await fetch('/api/v1/docs/'+id,{method:'DELETE'});this.previewId=null;this.loadAll();}catch(e){} },
     deleteSelected: async function() { var s=this,sel=this.docs.filter(function(d){return d._sel}); if(!sel.length)return; if(!confirm('删除选中'+sel.length+'个？'))return; try{await fetch('/api/v1/docs/batch-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(function(d){return d.id})})});this.loadAll();}catch(e){} },
     saveConfig: async function() { try{await fetch('/api/v1/docs/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.config)});this.Q.toast('已保存','success');}catch(e){} },
-    doTest: async function() { if(!this.testQ.trim())return; try{this.testResults=await(await fetch('/api/v1/docs/test-retrieve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:this.testQ})})).json();}catch(e){} },
+    doTest: async function() { if(!this.testQ.trim())return; try{this.testResults=await(await fetch('/api/v1/docs/test-retrieve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:this.testQ,rerank:this.testRerank})})).json();}catch(e){} },
     reprocess: async function(id) { if(!confirm('重新处理？'))return; try{await fetch('/api/v1/docs/'+id+'/reprocess',{method:'POST'});this.loadAll();}catch(e){} },
     fmtSize: function(b) { return b<1024?b+'B':b<1048576?(b/1024).toFixed(1)+'KB':(b/1048576).toFixed(1)+'MB'; },
     iconForType: function(t) { return ({pdf:'📕',docx:'📘',txt:'📄',md:'📝',html:'🌐',csv:'📊',xlsx:'📈'})[t]||'📄'; },
