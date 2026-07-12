@@ -54,6 +54,7 @@
               </div>
               <label style="font-size:12px;display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer"><input type="checkbox" @change="toggleAll"> 全选</label>
               <button class="btn btn-sm" style="background:var(--danger);color:#fff;border:none;border-radius:6px;font-size:12px;padding:6px 12px;cursor:pointer" @click="deleteSelected">删除选中</button>
+              <button class="btn btn-sm" style="background:var(--primary);color:#fff;border:none;border-radius:6px;font-size:12px;padding:6px 12px;cursor:pointer" @click="reprocessAll">🔄 全部重处理</button>
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12px">
@@ -125,7 +126,7 @@
                 </div>
                 <span style="font-weight:600;font-size:13px" :style="{color:r.score>0.7?'var(--success)':r.score>0.4?'var(--warning,#eab308)':'var(--text-muted)'}">{{ (r.score*100).toFixed(0) }}%</span>
               </div>
-              <div style="line-height:1.7;font-size:12px;color:var(--text);white-space:pre-wrap">{{ r.text }}</div>
+              <div style="line-height:1.7;font-size:12px;color:var(--text);white-space:pre-wrap" v-html="r._html||r.text"></div>
             </div>
           </div>
           <div v-else style="text-align:center;padding:60px 20px">

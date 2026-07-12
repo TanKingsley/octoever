@@ -1732,14 +1732,16 @@ app.component('docs-panel', {
       if (rejected.length) { alert('以下文件不符合要求:\n'+rejected.join('\n')); }
       if (!names.length) return;
       var sizeStr=totalSize<1048576?(totalSize/1024).toFixed(0)+'KB':(totalSize/1048576).toFixed(1)+'MB';
-      if (confirm('确认上传？\n\n'+names.join('\n')+'\n\n共'+files.length+'个，'+sizeStr)) self.doUpload(files);
+      var ow=names.filter(function(n){return self.docs.some(function(d){return d.filename===n});}); var owMsg=ow.length?'\n\n⚠️ 以下文件已存在，将覆盖：\n'+ow.join('\n'):''; if(confirm('确认上传？\n\n'+names.join('\n')+owMsg+'\n\n共'+files.length+'个，'+sizeStr)) self.doUpload(files);
     },
     doUpload: async function(files) { this.uploading=true; this.uploadMsg=''; var ok=0; try { var fd=new FormData(); for(var i=0;i<files.length;i++) fd.append('files',files[i]); var r=await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); var j=await r.json(); ok=j.results.filter(function(x){return x.status==='ok'}).length; this.uploadMsg='已提交 '+ok+'/'+files.length+'，后台处理中'; this.tab='list'; this.loadAll(); } catch(e) { this.uploadMsg='上传失败'; } this.uploading=false; },
     preview: async function(id) { this.previewId=id; this.tab='preview'; this.previewTable=null; try { this.previewContent=((await(await fetch('/api/v1/docs/'+id+'/content')).json()).content||''); } catch(e){} try { var r=await fetch('/api/v1/docs/'+id+'/chunks'); this.previewChunks=await r.json(); } catch(e){} var doc=this.docs.find(function(x){return x.id===id}); if(doc&&['xlsx','xls','csv'].indexOf(doc.file_type)>=0){try{var r2=await fetch('/api/v1/docs/'+id+'/table');if(r2.ok)this.previewTable=await r2.json();}catch(e){}} },
     deleteDoc: async function(id) { if(!confirm('确定删除？'))return; try{await fetch('/api/v1/docs/'+id,{method:'DELETE'});this.previewId=null;this.loadAll();}catch(e){} },
     deleteSelected: async function() { var s=this,sel=this.docs.filter(function(d){return d._sel}); if(!sel.length)return; if(!confirm('删除选中'+sel.length+'个？'))return; try{await fetch('/api/v1/docs/batch-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(function(d){return d.id})})});this.loadAll();}catch(e){} },
-    saveConfig: async function() { try{await fetch('/api/v1/docs/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.config)});this.Q.toast('已保存','success');}catch(e){} },
-    doTest: async function() { if(!this.testQ.trim())return; try{this.testResults=await(await fetch('/api/v1/docs/test-retrieve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:this.testQ,rerank:this.testRerank})})).json();}catch(e){} },
+    saveConfig: async function() { try{await fetch('/api/v1/docs/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.config)});this.Q.toast('配置已保存','success'); if(confirm('配置已更新，是否对已有文档重新分块？'))this.reprocessAll(); }catch(e){} },
+    reprocessAll: async function() { var d=this.docs.filter(function(x){return x.status==='completed'}); if(!d.length)return; if(!confirm('将对全部'+d.length+'个已完成文档重新处理，继续？'))return; this.tab='list'; this.loadAll(); for(var i=0;i<d.length;i++){try{await fetch('/api/v1/docs/'+d[i].id+'/reprocess',{method:'POST'});}catch(e){}} this.loadAll(); this.Q.toast('已开始重新处理 '+d.length+' 个文档','success'); },
+    doTest: async function() { if(!this.testQ.trim())return; try{this.testResults=await(await fetch('/api/v1/docs/test-retrieve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:this.testQ,rerank:this.testRerank})})).json(); if(this.testQ){var qq=this.testQ; this.testResults.forEach(function(r){r._html=r.text;try{qq.split(/\s+/).filter(function(w){return w.length>1}).forEach(function(w){r._html=r._html.replace(new RegExp('('+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi'),'<mark style="background:#fde68a;color:#92400e;padding:0 2px;border-radius:2px">$1</mark>')});}catch(e){}}); }}catch(e){} },
+    highlight: function(text,q) { if(!q||!text)return text; var words=q.split(/\s+/).filter(function(w){return w.length>1}); var t=text; words.forEach(function(w){try{t=t.replace(new RegExp('('+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi'),'<mark style="background:#fde68a;color:#92400e;padding:0 2px;border-radius:2px">$1</mark>');}catch(e){}}); return t; },
     reprocess: async function(id) { if(!confirm('重新处理？'))return; try{await fetch('/api/v1/docs/'+id+'/reprocess',{method:'POST'});this.loadAll();}catch(e){} },
     fmtSize: function(b) { return b<1024?b+'B':b<1048576?(b/1024).toFixed(1)+'KB':(b/1048576).toFixed(1)+'MB'; },
     iconForType: function(t) { return ({pdf:'📕',docx:'📘',txt:'📄',md:'📝',html:'🌐',csv:'📊',xlsx:'📈'})[t]||'📄'; },
@@ -1801,6 +1803,7 @@ app.component('docs-panel', {
               </div>
               <label style="font-size:12px;display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer"><input type="checkbox" @change="toggleAll"> 全选</label>
               <button class="btn btn-sm" style="background:var(--danger);color:#fff;border:none;border-radius:6px;font-size:12px;padding:6px 12px;cursor:pointer" @click="deleteSelected">删除选中</button>
+              <button class="btn btn-sm" style="background:var(--primary);color:#fff;border:none;border-radius:6px;font-size:12px;padding:6px 12px;cursor:pointer" @click="reprocessAll">🔄 全部重处理</button>
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12px">
@@ -1872,7 +1875,7 @@ app.component('docs-panel', {
                 </div>
                 <span style="font-weight:600;font-size:13px" :style="{color:r.score>0.7?'var(--success)':r.score>0.4?'var(--warning,#eab308)':'var(--text-muted)'}">{{ (r.score*100).toFixed(0) }}%</span>
               </div>
-              <div style="line-height:1.7;font-size:12px;color:var(--text);white-space:pre-wrap">{{ r.text }}</div>
+              <div style="line-height:1.7;font-size:12px;color:var(--text);white-space:pre-wrap" v-html="r._html||r.text"></div>
             </div>
           </div>
           <div v-else style="text-align:center;padding:60px 20px">
