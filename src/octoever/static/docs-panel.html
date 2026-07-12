@@ -85,7 +85,8 @@
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
             <div class="config-card">
               <div class="config-card-title">分块策略</div>
-              <select v-model="config.strategy" class="config-select"><option value="recursive">Recursive — 段落递归拆分</option><option value="fixed">Fixed — 固定大小切割</option></select>
+              <select v-model="config.strategy" class="config-select"><option value="recursive">Recursive — 段落递归拆分</option><option value="fixed">Fixed — 固定大小切割</option><option value="row">Row — 表格按行拆分</option><option value="delimiter">Custom — 自定义分隔符</option></select>
+              <input v-if="config.strategy=='delimiter'" v-model="config.delimiter" placeholder="输入分隔符，如 +++ 或 ---" style="width:100%;margin-top:8px;padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px">
             </div>
             <div class="config-card">
               <div class="config-card-title">检索方式</div>

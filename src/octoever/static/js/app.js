@@ -1930,3 +1930,36 @@ app.component('docs-panel', {
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });
 app.mount('#app');
+
+/* Docs Panel */
+app.component('docs-panel', {
+  props: ['open'], emits: ['close'],
+  setup: function() { var Q = window.QueryStore; return { Q: Q, Icons: window.Icons||{} }; },
+  data: function() { return { tab:'list', tabs:[{k:'upload',n:'上传文档'},{k:'list',n:'我的文档'},{k:'config',n:'分块配置'},{k:'test',n:'检索测试'}], docs:[], config:{strategy:'recursive',search_method:'vector',chunk_size:500,chunk_overlap:50,top_k:3,delimiter:''}, previewId:null, previewContent:'', previewChunks:[], previewTable:null, testQ:'', testResults:[], testRerank:false, uploading:false, uploadMsg:'', docSearch:'', _templateHtml:'' }; },
+  computed: {
+    filteredDocs: function() { var s=this.docSearch.trim().toLowerCase(); if(!s)return this.docs; return this.docs.filter(function(d){return d.filename.toLowerCase().indexOf(s)>=0;}); },
+    uploadMsgClass: function() { var m=this.uploadMsg; if(!m)return''; return m.indexOf('失败')>=0?'text-danger':m.indexOf('完成')>=0?'text-success':''; },
+    templateOk: function() { return !!this._templateHtml; },
+  },
+  watch: { open: function(v) { if(v) { this.loadAll(); this.loadTemplate(); } } },
+  methods: {
+    loadTemplate: function() { var self=this; if(self._templateHtml) return; fetch('/static/docs-panel.html?v=20250712').then(function(r){return r.text()}).then(function(h){self._templateHtml=h;}).catch(function(e){self._templateHtml='<div class="modal-box" style="color:var(--danger);padding:40px">加载失败</div>';}); },
+    loadAll: async function() { try { var r=await fetch('/api/v1/docs'); this.docs=(await r.json())||[]; } catch(e) {} try { var r2=await fetch('/api/v1/docs/config'); var c=await r2.json(); if(c && c.chunk_size) this.config=c; } catch(e) {} var self=this; clearInterval(this._poll); if (this.docs.some(function(d){return d.status==='processing'||d.status==='pending'})) this._poll=setInterval(function(){self.loadAll();},3000); },
+    statusIcon: function(s) { return s==='completed'?'✅':s==='failed'?'❌':s==='processing'?'⏳':'⏳'; },
+    statusText: function(d) { return d.status==='processing'||d.status==='pending'?'处理中':d.status==='failed'?'失败':'就绪'; },
+    triggerUpload: function() { var i=document.createElement('input'); i.type='file'; i.multiple=true; i.accept='.pdf,.docx,.txt,.md,.html,.csv,.xlsx,.xls'; i.onchange=function(e){ if(e.target.files.length) this.confirmUpload(e.target.files); }.bind(this); i.click(); },
+    confirmUpload: function(files) { var self=this, names=[], totalSize=0, rejected=[]; var maxSize=50*1024*1024, maxBatch=10; if (files.length>maxBatch) { alert('最多10个文件'); return; } for (var i=0;i<files.length;i++) { var f=files[i], ext=f.name.split('.').pop().toLowerCase(); if (f.size>maxSize) rejected.push(f.name); else if (['pdf','docx','txt','md','html','csv','xlsx','xls'].indexOf(ext)===-1) rejected.push(f.name); else { names.push(f.name); totalSize+=f.size; } } if (rejected.length) { alert('以下文件不符合要求:\n'+rejected.join('\n')); } if (!names.length) return; var sizeStr=totalSize<1048576?(totalSize/1024).toFixed(0)+'KB':(totalSize/1048576).toFixed(1)+'MB'; var ow=names.filter(function(n){return self.docs.some(function(d){return d.filename===n});}); var owMsg=ow.length?'\n\n⚠️ 以下文件已存在，将覆盖：\n'+ow.join('\n'):''; if (confirm('确认上传？\n\n'+names.join('\n')+owMsg+'\n\n共'+files.length+'个，'+sizeStr)) self.doUpload(files); },
+    doUpload: async function(files) { this.uploading=true; this.uploadMsg=''; var ok=0; try { var fd=new FormData(); for(var i=0;i<files.length;i++) fd.append('files',files[i]); var r=await fetch('/api/v1/docs/upload',{method:'POST',body:fd}); var j=await r.json(); ok=j.results.filter(function(x){return x.status==='ok'}).length; this.uploadMsg='已提交 '+ok+'/'+files.length+'，后台处理中'; this.tab='list'; this.loadAll(); } catch(e) { this.uploadMsg='上传失败'; } this.uploading=false; },
+    preview: async function(id) { this.previewId=id; this.tab='preview'; this.previewTable=null; try { this.previewContent=((await(await fetch('/api/v1/docs/'+id+'/content')).json()).content||''); } catch(e){} try { var r=await fetch('/api/v1/docs/'+id+'/chunks'); this.previewChunks=await r.json(); } catch(e){} var doc=this.docs.find(function(x){return x.id===id}); if(doc&&['xlsx','xls','csv'].indexOf(doc.file_type)>=0){try{var r2=await fetch('/api/v1/docs/'+id+'/table');if(r2.ok)this.previewTable=await r2.json();}catch(e){}} },
+    deleteDoc: async function(id) { if(!confirm('确定删除？'))return; try{await fetch('/api/v1/docs/'+id,{method:'DELETE'});this.previewId=null;this.loadAll();}catch(e){} },
+    deleteSelected: async function() { var s=this,sel=this.docs.filter(function(d){return d._sel}); if(!sel.length)return; if(!confirm('删除选中'+sel.length+'个？'))return; try{await fetch('/api/v1/docs/batch-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(function(d){return d.id})})});this.loadAll();}catch(e){} },
+    reprocessAll: async function() { var d=this.docs.filter(function(x){return x.status==='completed'}); if(!d.length)return; if(!confirm('将对全部'+d.length+'个已完成文档重新处理，继续？'))return; this.tab='list'; this.loadAll(); for(var i=0;i<d.length;i++){try{await fetch('/api/v1/docs/'+d[i].id+'/reprocess',{method:'POST'});}catch(e){}} this.loadAll(); },
+    reprocess: async function(id) { if(!confirm('重新处理？'))return; try{await fetch('/api/v1/docs/'+id+'/reprocess',{method:'POST'});this.loadAll();}catch(e){} },
+    saveConfig: async function() { try{await fetch('/api/v1/docs/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.config)});this.Q.toast('配置已保存','success'); if(confirm('配置已更新，是否对已有文档重新分块？'))this.reprocessAll(); }catch(e){} },
+    doTest: async function() { if(!this.testQ.trim())return; try{this.testResults=await(await fetch('/api/v1/docs/test-retrieve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:this.testQ,rerank:this.testRerank})})).json(); if(this.testQ){var qq=this.testQ; this.testResults.forEach(function(r){r._html=r.text;try{qq.split(/\s+/).filter(function(w){return w.length>1}).forEach(function(w){r._html=r._html.replace(new RegExp('('+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi'),'<mark style="background:#fde68a;color:#92400e;padding:0 2px;border-radius:2px">$1</mark>')});}catch(e){}}); } }catch(e){} },
+    fmtSize: function(b) { return b<1024?b+'B':b<1048576?(b/1024).toFixed(1)+'KB':(b/1048576).toFixed(1)+'MB'; },
+    iconForType: function(t) { return ({pdf:'📕',docx:'📘',txt:'📄',md:'📝',html:'🌐',csv:'📊',xlsx:'📈'})[t]||'📄'; },
+    toggleAll: function(e) { var v=e.target.checked; this.docs.forEach(function(d){d._sel=v;}); },
+  },
+  template: '<div v-if="_templateHtml" v-html="_templateHtml" :class="{open:open}" @click.self="$emit(\'close\')"></div><div v-else class="modal-overlay" :class="{open:open}"><div class="modal-box" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div></div>',
+});

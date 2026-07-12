@@ -220,7 +220,8 @@ class DocStore:
             text = _parse_content(filename, raw)
             # 分块
             cfg = self.get_config()
-            chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP), cfg.get("strategy", "recursive"))
+            file_type = _detect_type(filename)
+            chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP), cfg.get("strategy", "recursive"), file_type=file_type, delimiter=cfg.get("delimiter", ""))
             # 清理旧向量
             if existing_id:
                 try:
@@ -451,31 +452,63 @@ def _parse_content(filename: str, raw: bytes) -> str:
 
 
 def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
-                  overlap: int = _DEFAULT_CHUNK_OVERLAP, strategy: str = "recursive") -> list[str]:
-    if strategy == "fixed":
-        # Fixed: 按固定字符数切割
+                  overlap: int = _DEFAULT_CHUNK_OVERLAP, strategy: str = "recursive",
+                  file_type: str = "", delimiter: str = "") -> list[str]:
+    # 表格类：每行一个 chunk，带表头上下文
+    if strategy == "row":
+        lines = text.strip().split("\n")
         chunks = []
-        start = 0
-        while start < len(text):
-            end = min(start + chunk_size, len(text))
-            chunks.append(text[start:end])
-            start = end - overlap if end < len(text) else end
+        headers = ""
+        for line in lines:
+            line = line.strip()
+            if not line: continue
+            # Q&A 格式
+            if line.startswith("Q: "):
+                chunks.append(line)
+            elif line.startswith("A: "):
+                if chunks:
+                    chunks[-1] = chunks[-1] + "\n" + line
+            elif line.startswith("## Sheet:"):
+                headers = line
+            elif " | " in line:
+                if headers and chunks:
+                    chunks.append(headers + "\n" + line)
+                else:
+                    chunks.append(line)
+            else:
+                # 非结构化表格行，按字符分块
+                chunks.append(line)
         return chunks or [text[:chunk_size]]
+    # 自定义分隔符
+    if strategy == "delimiter" and delimiter:
+        parts = re.split(delimiter, text)
+        chunks = [p.strip() for p in parts if p.strip() and len(p.strip()) > 10]
+        if chunks:
+            return chunks
     # Recursive: 按段落递归拆分
-    paragraphs = re.split(r'\n\s*\n', text.strip())
+    if strategy != "fixed":
+        paragraphs = re.split(r'\n\s*\n', text.strip())
+        chunks = []
+        current = ""
+        for p in paragraphs:
+            p = p.strip()
+            if not p: continue
+            if len(current) + len(p) < chunk_size:
+                current = (current + "\n\n" + p).strip()
+            else:
+                if current:
+                    chunks.append(current[:chunk_size])
+                current = current[-overlap:] + "\n\n" + p if overlap and current else p
+        if current:
+            chunks.append(current[:chunk_size])
+        return chunks or [text[:chunk_size]]
+    # Fixed: 按固定字符数切割
     chunks = []
-    current = ""
-    for p in paragraphs:
-        p = p.strip()
-        if not p: continue
-        if len(current) + len(p) < chunk_size:
-            current = (current + "\n\n" + p).strip()
-        else:
-            if current:
-                chunks.append(current[:chunk_size])
-            current = current[-overlap:] + "\n\n" + p if overlap and current else p
-    if current:
-        chunks.append(current[:chunk_size])
+    start = 0
+    while start < len(text):
+        end = min(start + chunk_size, len(text))
+        chunks.append(text[start:end])
+        start = end - overlap if end < len(text) else end
     return chunks or [text[:chunk_size]]
 
 
