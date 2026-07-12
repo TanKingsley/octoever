@@ -353,11 +353,25 @@ class DocStore:
                         seen.add(d)
                         merged.append(d)
                 vec_docs = merged
-            # 拼 prompt
+            # 拼 prompt + 邻块上下文
             lines = []
+            seen = set()
+            all_docs = self._collection.get(include=["documents"]).get("documents") or []
             for doc in vec_docs[:top_k]:
-                if doc:
-                    lines.append(f"-- 📄 业务文档: {doc[:300]}")
+                if not doc: continue
+                seen.add(doc)
+                lines.append(f"-- 📄 业务文档: {doc[:300]}")
+                # 查找邻块（前后各1块）
+                try:
+                    idx = all_docs.index(doc) if doc in all_docs else -1
+                    if idx > 0 and all_docs[idx-1] not in seen:
+                        lines.append(f"-- 📄 (上文): {all_docs[idx-1][:150]}")
+                        seen.add(all_docs[idx-1])
+                    if idx >= 0 and idx + 1 < len(all_docs) and all_docs[idx+1] not in seen:
+                        lines.append(f"-- 📄 (下文): {all_docs[idx+1][:150]}")
+                        seen.add(all_docs[idx+1])
+                except ValueError:
+                    pass
             return "\n".join(lines) if lines else ""
         except Exception as e:
             logger.warning(f"文档检索失败: {e}")
