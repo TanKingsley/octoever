@@ -181,6 +181,8 @@ _cors_origins = settings.cors_origins.strip()
 if _cors_origins == "*" or not _cors_origins:
     _cors_list = ["*"]
     _cors_creds = False
+    logger.warning("⚠️  CORS_ORIGINS=* 允许任意域名跨域访问。"
+                   "生产环境请设置为具体域名，如 CORS_ORIGINS=https://your-domain.com")
 else:
     _cors_list = [o.strip() for o in _cors_origins.split(",") if o.strip()]
     _cors_creds = True

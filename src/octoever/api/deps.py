@@ -307,10 +307,16 @@ async def ensure_schema_indexed(tid: str = "default"):
 
 
 def quote_identifier(name: str) -> str:
-    """安全引用 SQL 标识符（表名/列名），只允许字母数字下划线。"""
-    if not name or not name.replace("_", "").replace("-", "").isalnum():
+    """安全引用 SQL 标识符（表名/列名），只允许字母数字下划线。
+
+    使用 SQLAlchemy quoted_name 进行方言感知的引号包裹，
+    防止 SQL 注入。仅允许标准 SQL 标识符字符。
+    """
+    import re
+    from sqlalchemy.sql import quoted_name as _quoted_name
+    if not name or not re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', name):
         raise ValueError(f"Invalid identifier: {name}")
-    return f'"{name}"' if not name.isidentifier() else name
+    return str(_quoted_name(name, quote=True))
 
 
 # ---- User Store（共享实例，auth 和 admin 共用） ----

@@ -30,7 +30,7 @@ class TestExportEndpoint:
 
     def test_export_csv(self):
         """CSV 导出应返回带 BOM 的 UTF-8 文本。"""
-        import octoever.api.routes as m
+        import octoever.api.deps as m
         from octoever.main import app
 
         # 使用 monkeypatch 避免真实依赖
@@ -162,14 +162,18 @@ class TestConversationAPI:
     def test_list_conversations_empty(self):
         from octoever.api.routes import router
         from octoever.conversation.store import ConversationStore
-        import octoever.api.routes as m
+        import octoever.api.deps as m
+        import octoever.api.routes_crud as rc
         import threading
 
-        # Reset singleton
+        # Reset LRU cache in deps
         m._get_conversation_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_conversation_store = lambda tid="default": ConversationStore(file_path=str(Path(tmp)))
+            store = ConversationStore(file_path=str(Path(tmp)))
+            # 同时替换 deps 和 routes_crud 的 getter（routes_crud 直接 import 了引用）
+            m.get_conversation_store = lambda tid="default": store
+            rc.get_conversation_store = lambda tid="default": store
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -182,13 +186,16 @@ class TestConversationAPI:
     def test_create_and_list(self):
         from octoever.api.routes import router
         from octoever.conversation.store import ConversationStore
-        import octoever.api.routes as m
+        import octoever.api.deps as m
+        import octoever.api.routes_crud as rc
         import threading
 
         m._get_conversation_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_conversation_store = lambda tid="default": ConversationStore(file_path=str(Path(tmp)))
+            store = ConversationStore(file_path=str(Path(tmp)))
+            m.get_conversation_store = lambda tid="default": store
+            rc.get_conversation_store = lambda tid="default": store
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -218,13 +225,16 @@ class TestPromptAPI:
     def test_list_prompts(self):
         from octoever.api.routes import router
         from octoever.prompt.store import PromptTemplateStore
-        import octoever.api.routes as m
+        import octoever.api.deps as m
+        import octoever.api.routes_crud as rc
         import threading
 
         m._get_prompt_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_prompt_store = lambda tid="default": PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+            store = PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+            m.get_prompt_store = lambda tid="default": store
+            rc.get_prompt_store = lambda tid="default": store
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -240,13 +250,16 @@ class TestPromptAPI:
     def test_get_variables(self):
         from octoever.api.routes import router
         from octoever.prompt.store import PromptTemplateStore
-        import octoever.api.routes as m
+        import octoever.api.deps as m
+        import octoever.api.routes_crud as rc
         import threading
 
         m._get_prompt_store_cached.cache_clear()
 
         with tempfile.TemporaryDirectory() as tmp:
-            m._get_prompt_store = lambda tid="default": PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+            store = PromptTemplateStore(file_path=str(Path(tmp) / "prompts.json"))
+            m.get_prompt_store = lambda tid="default": store
+            rc.get_prompt_store = lambda tid="default": store
 
             test_app = FastAPI()
             test_app.include_router(router)
@@ -264,7 +277,8 @@ class TestSSEStreaming:
 
     def test_sse_returns_event_stream(self):
         """SSE 端点应返回 text/event-stream 并包含阶段事件。"""
-        import octoever.api.routes as m
+        import octoever.api.deps as m
+        from octoever.api.routes import router as _sse_router
         import threading
         from octoever.db.connector import DatabaseConnector
         from octoever.db.executor import SQLExecutor
@@ -282,7 +296,8 @@ class TestSSEStreaming:
         class MockEngine:
             mode, model = "direct", "mock"
             async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
-                             conversation_history="", system_prompt_template=None, user_prompt_template=None):
+                             conversation_history="", system_prompt_template=None,
+                             user_prompt_template=None, temperature=None, last_sql=""):
                 from octoever.llm.base import GenerationResult
                 return GenerationResult(sql="SELECT * FROM users", tokens_used=10, model="mock")
             async def explain_sql(self, sql, schema_prompt):
@@ -321,23 +336,29 @@ class TestSSEStreaming:
             _conversation_store = ConversationStore(file_path=str(Path(tmp)))
             _prompt_store = PromptTemplateStore(file_path=str(Path(tmp)/"prompts.json"))
             m._SCHEMA_INDEXED = {"default": False}
-            # 用 monkeypatch 替换 LRU 缓存的 getter 函数
+            # 用 monkeypatch 直接替换 deps 模块的 getter 函数
             monkeypatch = pytest.MonkeyPatch()
-            monkeypatch.setattr(m, "_get_connector", lambda: m._connector)
-            monkeypatch.setattr(m, "_get_executor", lambda: m._executor)
-            monkeypatch.setattr(m, "_get_schema_retriever", lambda tid="default": _schema_retriever)
-            monkeypatch.setattr(m, "_get_fewshot_store", lambda tid="default": _fewshot_store)
-            monkeypatch.setattr(m, "_get_fewshot_retriever", lambda tid="default": _fewshot_retriever)
-            monkeypatch.setattr(m, "_get_conversation_store", lambda tid="default": _conversation_store)
-            monkeypatch.setattr(m, "_get_prompt_store", lambda tid="default": _prompt_store)
-            monkeypatch.setattr(m, "_get_cache", lambda tid="default": None)
-            monkeypatch.setattr(m, "_get_history_store", lambda tid="default": None)
-            monkeypatch.setattr(m, "_get_annotation_store", lambda tid="default": None)
-            monkeypatch.setattr(m, "_get_stats_aggregator", lambda tid="default": None)
-            monkeypatch.setattr(m, "_get_engine", lambda: MockEngine())
+            # SchemaRetriever.retrieve_prompt() 内部 new DatabaseConnector() 使用此 URL
+            monkeypatch.setattr("octoever.config.settings.database_url", f"sqlite:///{dbfile.name}")
+            monkeypatch.setattr(m, "get_connector", lambda: m._connector)
+            monkeypatch.setattr(m, "get_executor", lambda: m._executor)
+            monkeypatch.setattr(m, "get_schema_retriever", lambda tid="default": _schema_retriever)
+            monkeypatch.setattr(m, "get_fewshot_store", lambda tid="default": _fewshot_store)
+            monkeypatch.setattr(m, "get_fewshot_retriever", lambda tid="default": _fewshot_retriever)
+            monkeypatch.setattr(m, "get_conversation_store", lambda tid="default": _conversation_store)
+            monkeypatch.setattr(m, "get_prompt_store", lambda tid="default": _prompt_store)
+            monkeypatch.setattr(m, "get_cache", lambda tid="default": None)
+            monkeypatch.setattr(m, "get_history_store", lambda tid="default": None)
+            monkeypatch.setattr(m, "get_annotation_store", lambda tid="default": None)
+            monkeypatch.setattr(m, "get_stats_aggregator", lambda tid="default": None)
+            monkeypatch.setattr(m, "get_engine", lambda: MockEngine())
+            # pipeline.py 直接 import 了这些函数，需额外 patch
+            monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda: MockEngine())
+            monkeypatch.setattr("octoever.api.pipeline.get_connector", lambda: m._connector)
+            monkeypatch.setattr("octoever.api.pipeline.get_executor", lambda: m._executor)
 
             test_app = FastAPI()
-            test_app.include_router(m.router)
+            test_app.include_router(_sse_router)
             client = TestClient(test_app)
 
             # Perform SSE request
