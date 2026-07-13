@@ -80,6 +80,8 @@ class Settings(BaseSettings):
 
     # ---- 多租户 ----
     jwt_secret: str = "octoever-dev-secret-change-in-production"
+    # 测试认证旁路：仅测试环境显式设为 "1" 时生效（配合 jwt_secret="test-bypass"）
+    test_auth_bypass: str = ""
     # 租户配置: {"tenant_a": {"database_url": "postgresql://..."}}
     # 为空则所有用户共享默认数据库
     tenants: str = ""

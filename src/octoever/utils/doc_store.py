@@ -14,7 +14,7 @@ import logging
 import re
 import shutil
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..chroma import get_chroma_client
@@ -92,6 +92,13 @@ _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 3
 _MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
 
+# 文件类型 → 默认分块策略
+_FILE_TYPE_STRATEGY = {
+    "csv": "row", "xlsx": "row", "xls": "row",
+    "pdf": "recursive", "docx": "recursive", "doc": "recursive",
+    "md": "recursive", "txt": "recursive",
+}
+
 
 @dataclass
 class DocEntry:
@@ -101,12 +108,14 @@ class DocEntry:
     file_size: int = 0       # 字节
     chunk_count: int = 0
     status: str = "pending"  # pending → processing → completed / failed
+    error: str = ""          # 失败原因（仅 status=failed 时有值）
+    stages: list = field(default_factory=list)  # [{stage, elapsed_ms, at}, ...]
     created_at: str = ""
 
 
 def _detect_type(filename: str) -> str:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    return ext if ext in ("md", "csv", "xlsx", "pdf", "docx", "txt") else "txt"
+    return ext if ext in ("md", "csv", "xlsx", "pdf", "docx", "doc", "txt") else "txt"
 
 
 class DocStore:
@@ -147,7 +156,7 @@ class DocStore:
                 return json.loads(self._config_path.read_text())
             except Exception:
                 pass
-        return {"strategy": "recursive", "search_method": "vector", "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K}
+        return {"strategy": "auto", "search_method": "vector", "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K, "delimiter": ""}
 
     def set_config(self, cfg: dict) -> None:
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,14 +178,19 @@ class DocStore:
     def _save_meta(self) -> None:
         data = [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
                  "file_size": e.file_size, "chunk_count": e.chunk_count,
-                 "status": e.status, "created_at": e.created_at} for e in self._entries.values()]
+                 "status": e.status, "error": e.error, "stages": e.stages,
+                 "created_at": e.created_at}
+                for e in self._entries.values()]
         from .atomic_write import atomic_write_json
         atomic_write_json(self._meta_path, data)
 
     # ── CRUD ──
 
-    async def add(self, filename: str, content: str | bytes) -> DocEntry:
-        """上传文档：保存 → 返回 → 后台异步处理。"""
+    async def add(self, filename: str, content: str | bytes, preview_only: bool = False) -> DocEntry:
+        """上传文档：保存 → 返回 → 可选后台异步处理。
+
+        preview_only=True 时仅保存不处理，需后续调用 process() 触发处理。
+        """
         import time as _time
         self._ensure_loaded()
 
@@ -198,57 +212,224 @@ class DocStore:
         file_path = self._files_dir / f"{doc_id}.{ext}"
         file_path.write_bytes(raw)
 
-        # 创建立即返回（状态 pending）
+        # 创建条目
         entry = DocEntry(id=doc_id, filename=filename, file_type=file_type,
-                         file_size=len(raw), chunk_count=0, status="processing",
+                         file_size=len(raw), chunk_count=0, status="pending",
                          created_at=_time.strftime("%Y-%m-%d %H:%M"))
         with self._lock:
             self._entries[doc_id] = entry
             self._save_meta()
 
-        # 后台异步处理
-        import asyncio
-        asyncio.create_task(self._process(doc_id, filename, raw, existing_id))
+        if not preview_only:
+            # 后台异步处理
+            import asyncio
+            asyncio.create_task(self._process(doc_id, filename, raw, existing_id))
+            logger.info(f"📄 文档已接收: {filename}, 后台处理中")
+        else:
+            logger.info(f"📄 文档已保存(待确认): {filename}")
 
-        logger.info(f"📄 文档已接收: {filename}, 后台处理中")
         return entry
 
+    async def process(self, doc_id: str) -> DocEntry | None:
+        """对已保存的待处理文档启动后台处理。"""
+        self._ensure_loaded()
+        entry = self._entries.get(doc_id)
+        if not entry:
+            return None
+        ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
+        fp = self._files_dir / f"{doc_id}.{ext}"
+        if not fp.exists():
+            raise ValueError(f"原始文件不存在: {fp.name}")
+        raw = fp.read_bytes()
+        # 清除旧状态
+        with self._lock:
+            entry.stages = []
+            entry.error = ""
+            entry.status = "pending"
+            self._save_meta()
+        import asyncio
+        asyncio.create_task(self._process(doc_id, entry.filename, raw, None))
+        logger.info(f"📄 已启动处理: {entry.filename}")
+        return entry
+
+    @staticmethod
+    def preview_content(filename: str, raw: bytes) -> dict:
+        """解析文件并返回预览数据（不保存，仅用于上传前预览）。"""
+        import time as _time
+        t0 = _time.perf_counter()
+        try:
+            text = _parse_content(filename, raw)
+        except Exception as e:
+            text = ""
+            logger.warning(f"预览解析失败: {filename}, {e}")
+        elapsed = round((_time.perf_counter() - t0) * 1000, 1)
+
+        file_type = _detect_type(filename)
+        is_table = file_type in ("csv", "xlsx", "xls")
+        preview_text = text[:2000] if len(text) > 2000 else text
+        lines = text.strip().split("\n") if text else []
+        table_rows = [l for l in lines if " | " in l or l.startswith("## Sheet:")]
+
+        warnings = []
+        error = None
+
+        # 检测1: 空文件/损坏文件
+        if len(raw) <= 10:
+            error = "文件内容为空或损坏（" + str(len(raw)) + " 字节），无法入库"
+        elif len(raw) < 1024 and not text.strip():
+            error = "文件过小且无有效文字内容，无法入库"
+        elif not text or not text.strip():
+            error = "文件解析后无文字内容，可能为图片型 PDF 或加密文件"
+
+        if not error:
+            # 检测2: 扫描件/OCR — PDF 文件大但文字密度极低（<5字/KB）
+            if file_type == "pdf":
+                char_per_kb = len(text) / max(len(raw) / 1024, 1)
+                if len(raw) > 30720 and char_per_kb < 5:
+                    warnings.append("检测到扫描件或图片型 PDF，文字密度极低（" + str(round(char_per_kb,1)) + "字/KB），建议 OCR 后重新上传")
+            elif len(raw) > 102400 and len(text) < 200:
+                warnings.append("文件较大但文字极少，可能为扫描件或加密文件")
+
+            # 检测3: 编码异常
+            text_sample = text[:500] if len(text) > 500 else text
+            garbage_count = sum(1 for c in text_sample if ord(c) > 0xFFFF or (0xDC80 <= ord(c) <= 0xDCFF))
+            if garbage_count > len(text_sample) * 0.1:
+                warnings.append("文件编码异常，建议重新保存为 UTF-8 后上传")
+
+            # 检测4: 表格结构损坏
+            if is_table and len(table_rows) == 0 and len(lines) > 10:
+                warnings.append("表格解析异常，未检测到有效行列结构，已按纯文本处理")
+
+        # 构建表格预览（前 10 行）
+        table_preview = None
+        if is_table and table_rows:
+            try:
+                tp_lines = []
+                for l in table_rows[:11]:  # 表头 + 10 行
+                    if l.startswith("## Sheet:"):
+                        tp_lines.append({"type": "header", "text": l.replace("## Sheet: ", "")})
+                    else:
+                        cells = [c.strip() for c in l.split(" | ")]
+                        tp_lines.append({"type": "row", "cells": cells})
+                table_preview = {"rows": tp_lines}
+            except Exception:
+                pass
+
+        return {
+            "filename": filename, "file_type": file_type,
+            "file_size": len(raw), "char_count": len(text),
+            "line_count": len(lines), "table_rows": len(table_rows),
+            "preview_text": preview_text,
+            "preview_type": "table" if is_table else "text",
+            "is_table": is_table,
+            "table_preview": table_preview,
+            "parse_ms": elapsed,
+            "warnings": warnings,
+            "error": error,
+        }
+
     async def _process(self, doc_id: str, filename: str, raw: bytes, existing_id: str | None):
-        """后台处理：解析 → 分块 → 向量化。"""
+        """后台处理：解析 → 分块 → 向量化，每阶段记录耗时。"""
+        import time as _time
+
+        # 标记处理开始
+        try:
+            self._ensure_loaded()
+            with self._lock:
+                e = self._entries.get(doc_id)
+                if e:
+                    e.status = "processing"
+                    self._save_meta()
+        except Exception:
+            pass
+
+        def _update_stage(stage: str, elapsed_ms: float):
+            """更新当前处理阶段到元数据（前端实时轮询可见）。"""
+            try:
+                self._ensure_loaded()
+                with self._lock:
+                    e = self._entries.get(doc_id)
+                    if e:
+                        e.stages.append({"stage": stage, "elapsed_ms": round(elapsed_ms, 1), "at": _time.strftime("%H:%M:%S")})
+                        self._save_meta()
+            except Exception:
+                pass
+
+        def _add_warning(msg: str):
+            try:
+                self._ensure_loaded()
+                with self._lock:
+                    e = self._entries.get(doc_id)
+                    if e:
+                        e.stages.append({"stage": "warn", "elapsed_ms": 0, "at": _time.strftime("%H:%M:%S"), "msg": msg})
+                        self._save_meta()
+            except Exception:
+                pass
+
+        file_size = len(raw)
+        stages = []
         try:
             # 解析
+            t0 = _time.perf_counter()
             text = _parse_content(filename, raw)
+            _update_stage("parse", (_time.perf_counter() - t0) * 1000)
+
+            # 解析异常检测：文件>100KB 但提取文字<200字符 → 可能是扫描件
+            if file_size > 102400 and len(text) < 200:
+                _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
+
             # 分块
+            t1 = _time.perf_counter()
             cfg = self.get_config()
             file_type = _detect_type(filename)
-            chunks = _split_chunks(text, cfg["chunk_size"], cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP), cfg.get("strategy", "recursive"), file_type=file_type, delimiter=cfg.get("delimiter", ""))
+            strategy = cfg.get("strategy", "auto") or "auto"
+            chunks = _split_chunks(
+                text, chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
+                overlap=cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP),
+                strategy=strategy, file_type=file_type,
+                delimiter=cfg.get("delimiter", ""),
+            )
+            _update_stage("chunk", (_time.perf_counter() - t1) * 1000)
+
+            # 分块异常：文件>100KB 但只产生 1 块 → 可能解析/分块配置有问题
+            if file_size > 102400 and len(chunks) <= 1:
+                _add_warning("文件较大但仅产出 " + str(len(chunks)) + " 个分块，检查解析结果或尝试调整分块策略（如减小块大小、切换分隔符）")
+
             # 清理旧向量
             if existing_id:
                 try:
                     self._collection.delete(ids=[f"{existing_id}_{i}" for i in range(999)])
                 except Exception:
                     pass
+
             # 向量化
             if chunks:
+                t2 = _time.perf_counter()
                 embs = await self.provider.embed(chunks)
                 ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
                 self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
-            # 更新状态
+                _update_stage("embed", (_time.perf_counter() - t2) * 1000)
+
+            # 完成
             self._ensure_loaded()
             with self._lock:
                 e = self._entries.get(doc_id)
                 if e:
                     e.chunk_count = len(chunks)
                     e.status = "completed"
+                    e.stages.append({"stage": "done", "elapsed_ms": round((_time.perf_counter() - t0) * 1000, 1), "at": _time.strftime("%H:%M:%S")})
                     self._save_meta()
             logger.info(f"📄 文档处理完成: {filename}, {len(chunks)} 块")
         except Exception as ex:
-            logger.error(f"📄 文档处理失败: {filename}, {ex}")
+            error_msg = str(ex)[:300]
+            logger.error(f"📄 文档处理失败: {filename}, {error_msg}")
             self._ensure_loaded()
             with self._lock:
                 e = self._entries.get(doc_id)
                 if e:
                     e.status = "failed"
+                    e.error = error_msg
+                    e.stages.append({"stage": "error", "elapsed_ms": 0, "at": _time.strftime("%H:%M:%S")})
                     self._save_meta()
 
     def get(self, doc_id: str) -> DocEntry | None:
@@ -266,6 +447,18 @@ class DocStore:
             raw = fp.read_bytes()
             return _parse_content(entry.filename, raw)
         return ""
+
+    async def update_chunk(self, doc_id: str, chunk_index: int, new_text: str) -> bool:
+        """更新单个分块的内容并重新向量化。"""
+        chunk_id = f"{doc_id}_{chunk_index}"
+        try:
+            emb = await self.provider.embed_single(new_text)
+            self._collection.upsert(ids=[chunk_id], embeddings=[emb], documents=[new_text])
+            logger.info(f"📄 分块已更新: {chunk_id}, {len(new_text)} 字符")
+            return True
+        except Exception as e:
+            logger.warning(f"📄 分块更新失败: {chunk_id}, {e}")
+            return False
 
     def get_chunks(self, doc_id: str) -> list[dict]:
         """返回文档的分块列表（含元数据：字符数、来源信息）。"""
@@ -452,8 +645,12 @@ def _parse_content(filename: str, raw: bytes) -> str:
 
 
 def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
-                  overlap: int = _DEFAULT_CHUNK_OVERLAP, strategy: str = "recursive",
+                  overlap: int = _DEFAULT_CHUNK_OVERLAP, strategy: str = "auto",
                   file_type: str = "", delimiter: str = "") -> list[str]:
+    # 自动选择：根据文件类型选最佳策略
+    if strategy == "auto":
+        strategy = _FILE_TYPE_STRATEGY.get(file_type, "recursive")
+
     # 表格类：每行一个 chunk，带表头上下文
     if strategy == "row":
         lines = text.strip().split("\n")
@@ -462,7 +659,6 @@ def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
         for line in lines:
             line = line.strip()
             if not line: continue
-            # Q&A 格式
             if line.startswith("Q: "):
                 chunks.append(line)
             elif line.startswith("A: "):
@@ -471,20 +667,26 @@ def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
             elif line.startswith("## Sheet:"):
                 headers = line
             elif " | " in line:
-                if headers and chunks:
+                if headers and not chunks:
                     chunks.append(headers + "\n" + line)
                 else:
                     chunks.append(line)
             else:
-                # 非结构化表格行，按字符分块
                 chunks.append(line)
         return chunks or [text[:chunk_size]]
-    # 自定义分隔符
+
+    # 自定义分隔符：对用户输入的符号做智能处理
     if strategy == "delimiter" and delimiter:
-        parts = re.split(delimiter, text)
-        chunks = [p.strip() for p in parts if p.strip() and len(p.strip()) > 10]
+        # 预设快捷名 → 实际正则
+        pat = _resolve_delimiter(delimiter)
+        parts = re.split(pat, text)
+        chunks = [p.strip() for p in parts if p.strip() and len(p.strip()) >= 2]
         if chunks:
+            logger.info(f"分隔符分块: pattern={delimiter}, 产生 {len(chunks)} 块")
             return chunks
+        # 分隔符切不出有效块 → 降级为 recursive
+        logger.info(f"分隔符分块无结果，降级为 recursive")
+
     # Recursive: 按段落递归拆分
     if strategy != "fixed":
         paragraphs = re.split(r'\n\s*\n', text.strip())
@@ -502,6 +704,7 @@ def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
         if current:
             chunks.append(current[:chunk_size])
         return chunks or [text[:chunk_size]]
+
     # Fixed: 按固定字符数切割
     chunks = []
     start = 0
@@ -510,6 +713,26 @@ def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
         chunks.append(text[start:end])
         start = end - overlap if end < len(text) else end
     return chunks or [text[:chunk_size]]
+
+
+def _resolve_delimiter(delimiter: str) -> str:
+    """将用户输入的快捷名或符号转为正则表达式。"""
+    import re as _re
+    # 预设快捷名
+    presets = {
+        "\\n": r'\n', "\\n\\n": r'\n\s*\n', "\\t": r'\t',
+    }
+    if delimiter in presets:
+        return presets[delimiter]
+    # 如果看起来是正则（含反斜杠或括号等），直接使用
+    if _re.search(r'[\\\[\](){}.*+?^$|]', delimiter):
+        return delimiter
+    # 普通字面符号：转义后作为分隔符（如 + → \+）
+    escaped = _re.escape(delimiter)
+    # 中文标点常见场景：分隔符前后可能有空格
+    if _re.search(r'[；;，,。、]', delimiter):
+        return _re.escape(delimiter) + r'\s*'
+    return escaped
 
 
 def _hash_text(text: str) -> str:
@@ -553,41 +776,113 @@ def _parse_xlsx(data: bytes) -> str:
 
 
 def _parse_pdf(data: bytes) -> str:
-    try:
-        from io import BytesIO
-        import pymupdf  # PyMuPDF，解析质量优于 pypdf
-        doc = pymupdf.open(stream=data, filetype="pdf")
+    from io import BytesIO
+
+    # 策略：PyMuPDF → pypdf → 报错，每层失败自动降级
+    def _try_pymupdf(buf: bytes) -> str:
+        import pymupdf
+        doc = pymupdf.open(stream=buf, filetype="pdf")
+        # 如果文档已加密，尝试空密码认证
+        if doc.is_encrypted:
+            try:
+                doc.authenticate("")
+                logger.info("PDF 已用空密码解密")
+            except Exception:
+                pass  # 密码不对也无妨，试试能否提取文字
         texts = []
-        for page in doc[:20]:
+        page_count = doc.page_count
+        limit = min(page_count, 50)
+        for page in doc[:limit]:
             t = page.get_text()
             if t and t.strip():
                 texts.append(t.strip())
         doc.close()
-        return "\n\n".join(texts) if texts else "[PDF 解析为空]"
-    except ImportError:
-        # fallback to pypdf
+        if not texts:
+            raise RuntimeError("PDF 无文字内容，可能是扫描件或纯图片 PDF")
+        logger.info(f"PDF 解析完成(PyMuPDF): {page_count} 页, {len(texts)} 页有文字, {sum(len(t) for t in texts)} 字符")
+        return "\n\n".join(texts)
+
+    def _try_pypdf(buf: bytes) -> str:
+        import pypdf
+        reader = pypdf.PdfReader(BytesIO(buf))
+        limit = min(len(reader.pages), 50)
+        texts = [p.extract_text() for p in reader.pages[:limit] if p.extract_text()]
+        if not texts:
+            raise RuntimeError("PDF 无文字内容，可能是扫描件或纯图片 PDF")
+        logger.info(f"PDF 解析完成(pypdf): {len(texts)} 页, {sum(len(t) for t in texts)} 字符")
+        return "\n\n".join(texts)
+
+    # 逐一尝试
+    last_err = None
+    for name, fn in [("PyMuPDF", _try_pymupdf), ("pypdf", _try_pypdf)]:
         try:
-            from io import BytesIO
-            import pypdf
-            reader = pypdf.PdfReader(BytesIO(data))
-            texts = [p.extract_text() for p in reader.pages[:20] if p.extract_text()]
-            return "\n\n".join(texts) if texts else "[PDF 解析为空]"
+            return fn(data)
         except ImportError:
-            return "[需安装 PyMuPDF 或 pypdf: pip install pymupdf]"
+            last_err = RuntimeError(
+                "PDF 解析需要 PyMuPDF（推荐）或 pypdf：\n"
+                "  pip install pymupdf    # 推荐（pip install pymupdf）\n"
+                "  pip install pypdf      # 备选（pip install pypdf）"
+            )
         except Exception as e:
-            return f"[PDF 解析失败: {e}]"
-    except Exception as e:
-        return f"[PDF 解析失败: {e}]"
+            last_err = e
+            logger.warning(f"PDF 解析 {name} 失败: {e}，尝试降级...")
+
+    raise RuntimeError(f"PDF 解析失败: {last_err}") from last_err
 
 
 def _parse_docx(data: bytes) -> str:
+    from io import BytesIO
     try:
-        from io import BytesIO
         import docx
+    except ImportError:
+        raise RuntimeError(
+            "Word 文档解析需要 python-docx：\n"
+            "  pip install python-docx"
+        )
+    try:
         doc = docx.Document(BytesIO(data))
         texts = [p.text for p in doc.paragraphs if p.text.strip()]
-        return "\n\n".join(texts) if texts else "[DOCX 解析为空]"
-    except ImportError:
-        return "[需安装 python-docx: pip install python-docx]"
+        if not texts:
+            raise RuntimeError("Word 文档解析为空（文档可能无文字内容）")
+        return "\n\n".join(texts)
     except Exception as e:
-        return f"[DOCX 解析失败: {e}]"
+        # python-docx 无法处理旧版 .doc 格式，尝试 LibreOffice 命令行转换
+        if shutil.which("soffice") or shutil.which("libreoffice"):
+            return _parse_doc_via_libreoffice(data)
+        raise RuntimeError(
+            "此文件为旧版 .doc 格式，python-docx 无法解析。请安装 LibreOffice：\n"
+            "  macOS: brew install --cask libreoffice\n"
+            "  Linux: sudo apt install libreoffice-writer\n"
+            "  或将文件用 Word/WPS 另存为 .docx 格式后重新上传"
+        ) from e
+
+
+def _parse_doc_via_libreoffice(data: bytes) -> str:
+    """通过 LibreOffice 命令行将 .doc 转为纯文本。"""
+    import tempfile, subprocess
+    with tempfile.NamedTemporaryFile(suffix=".doc", delete=False) as tmp_in:
+        tmp_in.write(data)
+        tmp_in.flush()
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            exe = "soffice" if shutil.which("soffice") else "libreoffice"
+            subprocess.run(
+                [exe, "--headless", "--convert-to", "txt:Text", "--outdir", tmp_dir, tmp_in.name],
+                timeout=30, capture_output=True,
+            )
+            txt_files = list(Path(tmp_dir).glob("*.txt"))
+            if txt_files:
+                text = txt_files[0].read_text(encoding="utf-8", errors="replace")
+                if text.strip():
+                    logger.info(f"LibreOffice 转换成功: {len(text)} 字符")
+                    return text
+            raise RuntimeError("LibreOffice 转换后无文字内容")
+        finally:
+            try:
+                Path(tmp_in.name).unlink()
+            except Exception:
+                pass
+            try:
+                shutil.rmtree(tmp_dir)
+            except Exception:
+                pass

@@ -111,6 +111,14 @@ def validate_config() -> ValidationResult:
     if settings.api_key and len(settings.api_key) < 8:
         result.warnings.append("API Key 长度 < 8 字符，安全性较弱")
 
+    # CORS
+    cors_origins = settings.cors_origins.strip()
+    if cors_origins == "*":
+        result.warnings.append(
+            "CORS_ORIGINS=* 允许任意域名跨域访问 API。"
+            "生产环境请设置为具体域名，如 CORS_ORIGINS=https://your-domain.com"
+        )
+
     # ---- Log results ----
     if result.errors:
         logger.error(f"配置校验发现 {len(result.errors)} 个错误:")

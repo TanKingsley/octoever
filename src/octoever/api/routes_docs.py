@@ -60,13 +60,14 @@ async def list_docs():
     store = get_doc_store()
     return [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
              "file_size": e.file_size, "chunk_count": e.chunk_count,
-             "status": e.status, "created_at": e.created_at,
+             "status": e.status, "error": e.error, "stages": e.stages,
+             "created_at": e.created_at,
              "meta": _doc_meta(e)} for e in store.list_all()]
 
 
 @router.post("/upload")
 async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
-    """上传文档（支持批量，最多 10 个）。"""
+    """上传文档（支持批量，最多 10 个）。返回预览数据，需调用 process 确认入库。"""
     _require_upload(request)
     if len(files) > 10:
         raise HTTPException(status_code=400, detail="单次最多 10 个文件")
@@ -79,12 +80,24 @@ async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
             results.append({"filename": filename, "status": "rejected", "error": "超过 50MB 限制"})
             continue
         try:
-            entry = await store.add(filename, raw)
-            results.append({"filename": filename, "id": entry.id, "status": "ok",
-                            "chunk_count": entry.chunk_count})
+            entry = await store.add(filename, raw, preview_only=True)
+            preview = DocStore.preview_content(filename, raw)
+            results.append({"filename": filename, "id": entry.id, "status": "pending",
+                            "preview": preview})
         except Exception as e:
             results.append({"filename": filename, "status": "error", "error": str(e)[:200]})
     return {"results": results}
+
+
+@router.post("/{doc_id}/process")
+async def process_doc(doc_id: str, request: Request):
+    """确认入库：对已上传的待处理文档启动后台处理。"""
+    _require_upload(request)
+    store = get_doc_store()
+    entry = await store.process(doc_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return {"status": "ok", "id": entry.id, "filename": entry.filename}
 
 
 @router.get("/{doc_id}")
@@ -185,6 +198,21 @@ async def get_doc_table(doc_id: str):
     return {"file_type": entry.file_type, "sheets": sheets}
 
 
+@router.put("/{doc_id}/chunks/{chunk_index}")
+async def update_chunk(doc_id: str, chunk_index: int, request: Request):
+    """更新单个分块的内容（重新向量化）。"""
+    _require_upload(request)
+    body = await request.json()
+    new_text = body.get("text", "")
+    if not new_text.strip():
+        raise HTTPException(status_code=400, detail="分块内容不能为空")
+    store = get_doc_store()
+    ok = await store.update_chunk(doc_id, chunk_index, new_text)
+    if not ok:
+        raise HTTPException(status_code=500, detail="分块更新失败")
+    return {"status": "ok"}
+
+
 @router.post("/{doc_id}/reprocess")
 async def reprocess_doc(doc_id: str, request: Request):
     """重新处理文档（保留原始文件，重走全流程）。"""
@@ -193,8 +221,13 @@ async def reprocess_doc(doc_id: str, request: Request):
     entry = store.get(doc_id)
     if not entry:
         raise HTTPException(status_code=404, detail="文档不存在")
-    raw = store.get_content(doc_id)
+    # 重新读取原始二进制文件（不能走 get_content，它返回的是解析后的文本）
+    ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
+    fp = store._files_dir / f"{doc_id}.{ext}"
+    if not fp.exists():
+        raise HTTPException(status_code=400, detail=f"原始文件不存在: {fp.name}")
+    raw = fp.read_bytes()
     if not raw:
-        raise HTTPException(status_code=400, detail="原始文件读取失败")
+        raise HTTPException(status_code=400, detail="原始文件为空")
     new_entry = await store.add(entry.filename, raw)
     return {"status": "ok", "id": new_entry.id, "chunk_count": new_entry.chunk_count}

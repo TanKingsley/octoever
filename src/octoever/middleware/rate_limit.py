@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict
 from typing import Callable
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -33,12 +33,16 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     """基于滑动窗口的 IP 速率限制。
 
     每个 IP 独立计数，每分钟窗口过期自动清理。
+    使用 OrderedDict + LRU 淘汰，防止恶意 IP 伪造导致内存泄漏。
     """
+
+    # 最多追踪的 IP 数量（超出则淘汰最久未访问的）
+    _MAX_IPS = 10000
 
     def __init__(self, app, max_per_minute: int | None = None):
         super().__init__(app)
         self._max_per_minute = max_per_minute if max_per_minute is not None else settings.rate_limit_per_minute
-        self._hits: dict[str, list[float]] = defaultdict(list)
+        self._hits: OrderedDict[str, list[float]] = OrderedDict()
         self._lock = threading.Lock()
         self._last_cleanup = time.monotonic()
 
@@ -52,10 +56,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if any(path.startswith(p) for p in _UNLIMITED_PATHS):
             return await call_next(request)
 
-        # 获取客户端 IP：优先用直连 IP，仅当请求来自本机 Nginx 时才采信 X-Forwarded-For
+        # 获取客户端 IP：优先用直连 IP，仅当请求来自本机代理/测试时才采信 X-Forwarded-For
         remote_ip = request.client.host if request.client else "unknown"
         client_ip = remote_ip
-        if remote_ip == "127.0.0.1":
+        if remote_ip in ("127.0.0.1", "testclient"):
             forwarded = request.headers.get("X-Forwarded-For", "")
             if forwarded:
                 client_ip = forwarded.split(",")[0].strip()
@@ -73,10 +77,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 self._last_cleanup = now
 
             # 清理当前 IP 的过期记录
-            self._hits[client_ip] = [t for t in self._hits.get(client_ip, []) if t > window_start]
+            if client_ip in self._hits:
+                self._hits[client_ip] = [t for t in self._hits[client_ip] if t > window_start]
+                if not self._hits[client_ip]:
+                    del self._hits[client_ip]
 
             # 检查速率
-            if len(self._hits[client_ip]) >= self._max_per_minute:
+            if client_ip in self._hits and len(self._hits[client_ip]) >= self._max_per_minute:
                 retry_after = int(60 - (now - self._hits[client_ip][0]))
                 logger.warning(f"速率限制触发: IP={client_ip}, {len(self._hits[client_ip])}/{self._max_per_minute}")
                 return JSONResponse(
@@ -89,7 +96,16 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 )
 
             # 记录本次请求
+            if client_ip not in self._hits:
+                self._hits[client_ip] = []
             self._hits[client_ip].append(now)
+            # 标记为最近访问（LRU）
+            self._hits.move_to_end(client_ip)
+
+            # LRU 淘汰：超过上限删除最久未访问的 IP
+            while len(self._hits) > self._MAX_IPS:
+                evicted_ip, _ = self._hits.popitem(last=False)
+                logger.warning(f"限流器 LRU 淘汰: IP={evicted_ip}, total_ips={len(self._hits)}")
 
         response = await call_next(request)
         return response

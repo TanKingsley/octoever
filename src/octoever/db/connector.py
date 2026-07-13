@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.schema import Column, ForeignKey, Table as SATable
+from sqlalchemy.sql import quoted_name as _quoted_name
 
 from ..config import settings
 import logging
@@ -254,23 +255,23 @@ class DatabaseConnector:
     def get_table_sample(self, table_name: str, limit: int = 3) -> list[list] | None:
         """获取表的样例数据（带缓存，5分钟内不重复查询）。"""
         import time as _time
+        import re as _re
         now = _time.time()
         cached = self._sample_cache.get(table_name)
         if cached and (now - cached[0]) < self._SAMPLE_TTL:
             return cached[1]
+
+        # 安全校验：表名仅允许标准 SQL 标识符字符，防止注入
+        if not _re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', table_name):
+            raise ValueError(f"非法表名: {table_name}")
+
         try:
             with self.engine.connect() as conn:
-                # 用反引号/双引号安全包裹表名（按方言）
-                dialect = self._get_dialect_name()
-                if dialect in ("mysql", "clickhouse"):
-                    q = f"`{table_name}`"
-                elif dialect in ("postgresql", "sqlite"):
-                    q = f'"{table_name}"'
-                elif dialect == "mssql":
-                    q = f"[{table_name}]"
-                else:
-                    q = table_name
-                result = conn.execute(text(f"SELECT * FROM {q} LIMIT {limit}"))
+                # 用 SQLAlchemy quoted_name 让方言自动处理引号包裹
+                q = str(_quoted_name(table_name, quote=True))
+                result = conn.execute(
+                    text(f"SELECT * FROM {q} LIMIT :lim").bindparams(lim=limit)
+                )
                 rows = [list(row) for row in result.fetchall()]
                 self._sample_cache[table_name] = (now, rows)
                 logger.debug(f"📋 采样 {table_name}: {len(rows)} rows")

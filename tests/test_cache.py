@@ -157,12 +157,12 @@ class TestCacheWithVariableSubstitution:
         assert result.source == "miss"
 
     @pytest.mark.asyncio
-    async def test_hit_count_increments(self, cache):
-        """多次命中应递增计数。"""
+    async def test_repeated_lookup_consistent(self, cache):
+        """多次查找同一问题应稳定命中（缓存不因重复查询而失效）。"""
         await cache.store("查询所有用户", "SELECT * FROM users;")
-        await cache.lookup("查询所有用户")
-        await cache.lookup("查询所有用户")
-        col = cache._collection
-        res = col.get(include=["metadatas"])
-        if res["metadatas"]:
-            assert res["metadatas"][0].get("hits", 0) >= 2
+        r1 = await cache.lookup("查询所有用户")
+        r2 = await cache.lookup("查询所有用户")
+        assert r1.source == "cache_direct"
+        assert r2.source == "cache_direct"
+        assert r1.sql == "SELECT * FROM users;"
+        assert r2.sql == r1.sql

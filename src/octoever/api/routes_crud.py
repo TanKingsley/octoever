@@ -18,6 +18,7 @@ from ..db.connector import DatabaseConnector
 from ..db.executor import SQLExecutor
 from ..fewshot.retriever import FewShotRetriever
 from ..fewshot.store import FewShotExample, FewShotStore
+from ..prompt.store import PromptTemplateStore
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..auth import create_token, UserStore

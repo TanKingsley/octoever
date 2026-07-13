@@ -57,7 +57,9 @@ class MockEngine:
     mode = "direct"
     model = "mock-model"
 
-    async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL", conversation_history="", system_prompt_template=None, user_prompt_template=None):
+    async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
+                           conversation_history="", system_prompt_template=None,
+                           user_prompt_template=None, temperature=None, last_sql=""):
         from octoever.llm.base import GenerationResult
         return GenerationResult(
             sql=MOCK_SQL, explanation="",
@@ -113,7 +115,11 @@ def client(monkeypatch, mock_embedding_provider):
     def _mock_fewshot_store(tid="default"):
         nonlocal _fewshot_store_cache
         if _fewshot_store_cache is None:
-            _fewshot_store_cache = FewShotStore(tenant_id="default")
+            # 使用临时文件，避免 data/default/fewshot.json 的持久化数据污染
+            import tempfile as _tmp_fs
+            _fewshot_store_cache = FewShotStore(
+                file_path=str(Path(_tmp_fs.mkdtemp(prefix="fewshot_test_")) / "fewshot.json")
+            )
         return _fewshot_store_cache
 
     _fewshot_retriever_cache = None
@@ -129,7 +135,12 @@ def client(monkeypatch, mock_embedding_provider):
             _fewshot_retriever_cache._ensure_init()
         return _fewshot_retriever_cache
 
-    monkeypatch.setattr("octoever.api.deps.get_engine", lambda: MockEngine())
+    mock_engine = MockEngine()
+    monkeypatch.setattr("octoever.api.deps.get_engine", lambda: mock_engine)
+    # routes_query / pipeline 通过 from .deps import get_engine 直接绑定了引用，
+    # 单独 patch deps 不生效，需同时 patch 各模块中的本地引用
+    monkeypatch.setattr("octoever.api.routes_query.get_engine", lambda: mock_engine)
+    monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda: mock_engine)
     monkeypatch.setattr("octoever.api.deps.get_connector", _mock_connector)
     monkeypatch.setattr("octoever.api.deps.get_executor", _mock_executor)
     monkeypatch.setattr("octoever.api.deps.get_schema_retriever", _mock_schema_retriever)
@@ -142,6 +153,12 @@ def client(monkeypatch, mock_embedding_provider):
     monkeypatch.setattr("octoever.api.deps.get_stats_aggregator", lambda tid="default": None)
     monkeypatch.setattr("octoever.api.deps._SCHEMA_INDEXED", {"default": False})
 
+    # routes_crud / routes_query 等直接 import 了这些函数，需额外 patch 本地引用
+    monkeypatch.setattr("octoever.api.routes_crud.get_fewshot_store", _mock_fewshot_store)
+    monkeypatch.setattr("octoever.api.routes_crud.get_fewshot_retriever", _mock_fewshot_retriever)
+    monkeypatch.setattr("octoever.api.routes_query.get_fewshot_store", _mock_fewshot_store)
+    monkeypatch.setattr("octoever.api.routes_query.get_fewshot_retriever", _mock_fewshot_retriever)
+
     for attr_name in ("_connector", "_executor", "_engine", "_validator"):
         monkeypatch.setattr(deps, attr_name, None)
     deps._clear_tenant_caches()
@@ -152,6 +169,9 @@ def client(monkeypatch, mock_embedding_provider):
     monkeypatch.setattr(_s, "openai_api_key", "")
     monkeypatch.setattr(_s, "anthropic_api_key", "")
     monkeypatch.setattr(_s, "jwt_secret", "test-bypass")
+    monkeypatch.setattr(_s, "test_auth_bypass", "1")
+    # SchemaRetriever.retrieve_prompt() 内部 new DatabaseConnector() 用此 URL
+    monkeypatch.setattr(_s, "database_url", db_url)
 
     from octoever.main import app
     return TestClient(app)
@@ -222,7 +242,7 @@ class TestQueryEndpoint:
         assert data["executed"] is True
         assert data["row_count"] == 2  # Alice + Bob
 
-    def test_validation_failure_blocks_execution(self, client):
+    def test_validation_failure_blocks_execution(self, client, monkeypatch):
         """DELETE 等禁止语句应被 AST 校验拦截。"""
         import octoever.api.routes as m
 
@@ -235,6 +255,7 @@ class TestQueryEndpoint:
                 )
 
         monkeypatch.setattr("octoever.api.deps.get_engine", lambda: BadSQLEngine())
+        monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda: BadSQLEngine())
         resp = client.post("/api/v1/query", json={
             "question": "查询所有用户",
             "execute": True,
