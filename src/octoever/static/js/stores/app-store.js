@@ -64,7 +64,7 @@ var AppStore = reactive({
   semanticOpen: false,
   layoutConfigOpen: false, // 前端布局配置
   docsOpen: false,  // 业务文档面板
-  insightFormat: localStorage.getItem('nl2sql_insight_format') || 'text', // 'text' | 'card'
+  insightFormat: localStorage.getItem('nl2sql_insight_format') || 'card', // 'text' | 'card'
   setInsightFormat(f) { this.insightFormat = f; localStorage.setItem('nl2sql_insight_format', f); },
   maskConfigOpen: false,
   emailScheduleOpen: false,

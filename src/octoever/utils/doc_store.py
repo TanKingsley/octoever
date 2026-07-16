@@ -90,7 +90,7 @@ class _BM25:
 _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 3
-_MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
+_MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 # 文件类型 → 默认分块策略
 _FILE_TYPE_STRATEGY = {
@@ -134,6 +134,9 @@ class DocStore:
         self._lock = threading.Lock()
         self._entries: dict[str, DocEntry] = {}
         self._loaded = False
+
+        self._bm25_cache = None       # (_BM25, doc_count) 缓存
+        self._bm25_docs_snapshot = 0  # 上次建索引时的文档数
 
         self._provider = provider
         self._client = get_chroma_client()
@@ -398,7 +401,9 @@ class DocStore:
             # 清理旧向量
             if existing_id:
                 try:
-                    self._collection.delete(ids=[f"{existing_id}_{i}" for i in range(999)])
+                    old = self._entries.get(existing_id)
+                    old_n = old.chunk_count if old and old.chunk_count > 0 else 999
+                    self._collection.delete(ids=[f"{existing_id}_{i}" for i in range(old_n)])
                 except Exception:
                     pass
 
@@ -462,8 +467,10 @@ class DocStore:
 
     def get_chunks(self, doc_id: str) -> list[dict]:
         """返回文档的分块列表（含元数据：字符数、来源信息）。"""
+        entry = self.get(doc_id)
+        n = entry.chunk_count if entry and entry.chunk_count > 0 else 999
         try:
-            results = self._collection.get(ids=[f"{doc_id}_{i}" for i in range(999)],
+            results = self._collection.get(ids=[f"{doc_id}_{i}" for i in range(n)],
                                            include=["documents"])
             docs = results.get("documents") or []
             chunks = []
@@ -520,50 +527,70 @@ class DocStore:
 
     # ── 检索 ──
 
+    def _get_bm25(self, all_docs: list[str]) -> _BM25:
+        """获取 BM25 索引（缓存，文档数变化时自动重建）。"""
+        n = len(all_docs)
+        if self._bm25_cache is None or self._bm25_docs_snapshot != n:
+            bm25 = _BM25()
+            bm25.index(all_docs)
+            self._bm25_cache = bm25
+            self._bm25_docs_snapshot = n
+        return self._bm25_cache
+
     async def retrieve(self, question: str) -> str:
-        """检索相关文档片段（支持向量/混合模式）。"""
+        """管线注入：精确匹配 + 向量 + BM25 + 邻块上下文。"""
         if self._collection.count() == 0:
             return ""
         try:
             cfg = self.get_config()
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
-            # 向量检索
+            method = cfg.get("search_method", "vector")
+            all_docs = self._collection.get(include=["documents"], limit=9999).get("documents") or []
+
+            merged = []
+
+            # 1. 精确子串匹配
+            q = question.strip()
+            if len(q) >= 3:
+                q_flat = re.sub(r'\s+', '', q)
+                for doc in all_docs:
+                    if q_flat in re.sub(r'\s+', '', doc):
+                        merged.append(doc)
+
+            # 2. 向量检索
             emb = await self.provider.embed_single(question)
-            results = self._collection.query(query_embeddings=[emb], n_results=top_k * 2,
-                                             include=["documents", "distances"])
+            results = self._collection.query(query_embeddings=[emb],
+                                             n_results=top_k * (3 if method == "hybrid" else 2),
+                                             include=["documents"])
             vec_docs = results.get("documents", [[]])[0]
-            # 混合模式：BM25 关键词检索
-            if cfg.get("search_method") == "hybrid":
-                bm25 = _BM25()
-                all_docs = self._collection.get(include=["documents"]).get("documents") or []
-                bm25.index(all_docs)
-                bm_results = bm25.search(question, top_k)
-                bm_docs = [all_docs[i] for i, _ in bm_results]
-                # 合并去重
-                seen = set()
-                merged = []
-                for d in vec_docs + bm_docs:
+            seen = set(merged)
+            for d in vec_docs:
+                if d and d not in seen:
+                    merged.append(d); seen.add(d)
+
+            # 3. BM25 关键词（混合模式，缓存索引）
+            if method == "hybrid":
+                bm25 = self._get_bm25(all_docs)
+                for idx, _ in bm25.search(question, top_k):
+                    d = all_docs[idx]
                     if d and d not in seen:
-                        seen.add(d)
-                        merged.append(d)
-                vec_docs = merged
+                        merged.append(d); seen.add(d)
+
             # 拼 prompt + 邻块上下文
             lines = []
-            seen = set()
-            all_docs = self._collection.get(include=["documents"]).get("documents") or []
-            for doc in vec_docs[:top_k]:
+            ctx_seen = set()
+            for doc in merged[:top_k]:
                 if not doc: continue
-                seen.add(doc)
+                ctx_seen.add(doc)
                 lines.append(f"-- 📄 业务文档: {doc[:300]}")
-                # 查找邻块（前后各1块）
                 try:
                     idx = all_docs.index(doc) if doc in all_docs else -1
-                    if idx > 0 and all_docs[idx-1] not in seen:
+                    if idx > 0 and all_docs[idx-1] not in ctx_seen:
                         lines.append(f"-- 📄 (上文): {all_docs[idx-1][:150]}")
-                        seen.add(all_docs[idx-1])
-                    if idx >= 0 and idx + 1 < len(all_docs) and all_docs[idx+1] not in seen:
+                        ctx_seen.add(all_docs[idx-1])
+                    if idx >= 0 and idx + 1 < len(all_docs) and all_docs[idx+1] not in ctx_seen:
                         lines.append(f"-- 📄 (下文): {all_docs[idx+1][:150]}")
-                        seen.add(all_docs[idx+1])
+                        ctx_seen.add(all_docs[idx+1])
                 except ValueError:
                     pass
             return "\n".join(lines) if lines else ""
@@ -572,40 +599,57 @@ class DocStore:
             return ""
 
     async def test_retrieve(self, question: str, rerank: bool = False) -> list[dict]:
-        """检索测试：返回 top-K 块 + 分数（支持向量/混合模式）。"""
+        """检索测试：向量 + BM25 混合 + 精确子串匹配。"""
         try:
             cfg = self.get_config()
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
-            # 向量检索
-            emb = await self.provider.embed_single(question)
-            results = self._collection.query(query_embeddings=[emb], n_results=top_k * 2,
-                                             include=["documents", "distances"])
-            vec_docs = results.get("documents", [[]])[0]
-            vec_scores = results.get("distances", [[]])[0] or [1] * len(vec_docs)
+            method = cfg.get("search_method", "vector")
+            all_docs = self._collection.get(include=["documents"], limit=9999).get("documents") or []
+
             items = []
-            for i, doc in enumerate(vec_docs):
-                if doc:
-                    items.append({"text": doc[:300], "score": round(1 - vec_scores[i], 3) if i < len(vec_scores) else 0, "source": "vector"})
-            # 混合模式：关键词检索
-            if cfg.get("search_method") == "hybrid":
-                bm25 = _BM25()
-                all_docs = self._collection.get(include=["documents"]).get("documents") or []
-                bm25.index(all_docs)
+
+            # 1. 精确子串匹配：忽略空白和换行，原文片段直接命中
+            q = question.strip()
+            if len(q) >= 3:
+                q_flat = re.sub(r'\s+', '', q)
+                for i, doc in enumerate(all_docs):
+                    doc_flat = re.sub(r'\s+', '', doc)
+                    if q_flat in doc_flat:
+                        # 命中位置越靠前分数越高
+                        pos = doc.index(q)
+                        score = round(0.95 - pos / max(len(doc), 1) * 0.3, 3)
+                        items.append({"text": doc[:300], "score": score, "source": "exact"})
+
+            # 2. 向量检索
+            if method in ("vector", "hybrid"):
+                emb = await self.provider.embed_single(question)
+                results = self._collection.query(query_embeddings=[emb], n_results=top_k * (3 if method == "hybrid" else 2),
+                                                 include=["documents", "distances"])
+                vec_docs = results.get("documents", [[]])[0]
+                vec_scores = results.get("distances", [[]])[0] or [1] * len(vec_docs)
+                seen = {it["text"] for it in items}
+                for i, doc in enumerate(vec_docs):
+                    if doc and doc not in seen:
+                        s = round(1 - vec_scores[i], 3) if i < len(vec_scores) else 0
+                        items.append({"text": doc[:300], "score": s, "source": "vector"})
+                        seen.add(doc)
+
+            # 3. 关键词检索（BM25，缓存索引）
+            if method == "hybrid":
+                bm25 = self._get_bm25(all_docs)
                 bm_results = bm25.search(question, top_k)
                 seen = {it["text"] for it in items}
                 for idx, score in bm_results:
                     doc = all_docs[idx]
                     if doc and doc not in seen:
-                        items.append({"text": doc[:300], "score": round(score / max(1, max(s[1] for s in bm_results)), 3), "source": "bm25"})
+                        items.append({"text": doc[:300], "score": round(score * 0.5, 3), "source": "bm25"})
                         seen.add(doc)
+
             items.sort(key=lambda x: -x["score"])
             result = items[:top_k]
-            # Rerank 对比模式：额外标注 vector vs bm25 vs rerank
+
             if rerank:
-                for it in result:
-                    it["source"] = it.get("source", "vector")
-                if cfg.get("search_method") == "hybrid":
-                    result.insert(0, {"text": "🔍 混合检索模式（向量+BM25）", "score": 1.0, "source": "info"})
+                result.insert(0, {"text": f"检索模式: {method} | 共 {len(all_docs)} 块 | 命中 {len(items)} 条", "score": 1.0, "source": "info"})
             return result
         except Exception as e:
             logger.warning(f"检索测试失败: {e}")
@@ -687,32 +731,107 @@ def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
         # 分隔符切不出有效块 → 降级为 recursive
         logger.info(f"分隔符分块无结果，降级为 recursive")
 
-    # Recursive: 按段落递归拆分
-    if strategy != "fixed":
-        paragraphs = re.split(r'\n\s*\n', text.strip())
-        chunks = []
-        current = ""
-        for p in paragraphs:
-            p = p.strip()
-            if not p: continue
-            if len(current) + len(p) < chunk_size:
-                current = (current + "\n\n" + p).strip()
-            else:
-                if current:
-                    chunks.append(current[:chunk_size])
-                current = current[-overlap:] + "\n\n" + p if overlap and current else p
-        if current:
-            chunks.append(current[:chunk_size])
-        return chunks or [text[:chunk_size]]
+    # Recursive / Fixed / delimiter-fallback → 统一走语义分块
+    return _smart_split(text, chunk_size, overlap)
 
-    # Fixed: 按固定字符数切割
+
+def _smart_split(text: str, chunk_size: int, overlap: int = 0,min_ratio: float = 0.25) -> list[str]:
+
+    min_chunk_size = int(chunk_size * min_ratio)
+    """先分句再拼块，保证语义完整。"""
+    # 参数校验
+    if chunk_size <= 0 or overlap < 0:
+        raise ValueError("chunk_size必须大于0，overlap不能为负数")
+    if overlap >= chunk_size:
+        raise ValueError("overlap 不能大于等于 chunk_size")
+    if min_chunk_size >= chunk_size:
+        raise ValueError("min_chunk_size 必须小于 chunk_size")
+
+    text = text.strip()
+    if not text:
+        return []
+
+    # 1. 基础分句：仅句末标点，通用文本，不包含笔录特殊标记
+    sep_sentence = r"([。！？；.!?;])"
+    raw_segments = re.split(sep_sentence, text)
+
+    # 组装完整句子（文字+标点成对）
+    sentence_list = []
+    buf = ""
+    for seg in raw_segments:
+        buf += seg
+        if re.fullmatch(sep_sentence, seg):
+            sentence_list.append(buf)
+            buf = ""
+    # 末尾剩余无标点片段
+    if buf.strip():
+        sentence_list.append(buf)
+
+    # 2. 处理超长句子：单句超过chunk_size，按逗号、顿号细分，杜绝超长块
+    fine_sentences = []
+    sub_split_pattern = r"([，、,])"
+    for sent in sentence_list:
+        if len(sent) <= chunk_size:
+            fine_sentences.append(sent)
+            continue
+        # 超长句子二次切分
+        sub_parts = re.split(sub_split_pattern, sent)
+        sub_buf = ""
+        for part in sub_parts:
+            sub_buf += part
+            if re.fullmatch(sub_split_pattern, part):
+                fine_sentences.append(sub_buf)
+                sub_buf = ""
+        if sub_buf:
+            fine_sentences.append(sub_buf)
+    sentence_list = fine_sentences
+    total_sents = len(sentence_list)
+
     chunks = []
-    start = 0
-    while start < len(text):
-        end = min(start + chunk_size, len(text))
-        chunks.append(text[start:end])
-        start = end - overlap if end < len(text) else end
-    return chunks or [text[:chunk_size]]
+    curr_start = 0
+
+    while curr_start < total_sents:
+        accumulate_len = 0
+        end_idx = curr_start
+
+        # 累加句子，不超过chunk_size
+        while end_idx < total_sents and accumulate_len + len(sentence_list[end_idx]) <= chunk_size:
+            accumulate_len += len(sentence_list[end_idx])
+            end_idx += 1
+
+        # 兜底：单个细分片段仍超限（极端长无标点短句）
+        if end_idx == curr_start:
+            end_idx += 1
+
+        # 拼接当前候选块
+        block_text = "".join(sentence_list[curr_start:end_idx])
+
+        # 3. 碎片合并：长度不足最小阈值，继续向后拼接消除小块
+        while len(block_text) < min_chunk_size and end_idx < total_sents:
+            block_text += sentence_list[end_idx]
+            end_idx += 1
+
+        chunks.append(block_text)
+
+        # 计算重叠区域，得到下一块起始位置
+        block_total_len = len(block_text)
+        cut_pos = max(0, block_total_len - overlap)
+        walk_len = 0
+        next_start = curr_start
+
+        for i in range(curr_start, end_idx):
+            sent_len = len(sentence_list[i])
+            if walk_len >= cut_pos:
+                break
+            walk_len += sent_len
+            next_start = i + 1
+
+        # 防死循环：至少前进1句
+        if next_start == curr_start:
+            next_start += 1
+        curr_start = next_start
+
+    return chunks
 
 
 def _resolve_delimiter(delimiter: str) -> str:
