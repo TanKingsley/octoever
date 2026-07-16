@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ..utils.data_masking import get_masker
 from .deps import audit_action
 
-router = APIRouter(prefix="/api/v1/masking", tags=["masking"])
+router = APIRouter(prefix="/masking", tags=["masking"])
 
 
 @router.get("/config")
