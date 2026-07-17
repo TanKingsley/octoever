@@ -1,0 +1,805 @@
+"""智能提取 API —— 任务管理 + 配置管理 + 模型管理 + 结果查询 + SSE 进度。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time as _time
+from typing import AsyncGenerator
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+
+from ..config import settings
+from ..extraction.store import (
+    ExtractionStore,
+    ExtractionConfig,
+    ModelConfig,
+    ExtractionTask,
+    FieldDef,
+    get_extraction_store,
+    _hash_id,
+    _now,
+)
+from ..extraction.engine import ExtractionEngine, get_extraction_engine
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/extraction", tags=["extraction"])
+
+
+# ── 权限检查 ──
+
+def _require_role(request: Request, min_role: str = "analyst") -> None:
+    role = request.scope.get("role", "")
+    levels = {"admin": 100, "analyst": 60, "editor": 40, "viewer": 20}
+    required = levels.get(min_role, 60)
+    current = levels.get(role, 0)
+    if current < required:
+        raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
+
+
+def _get_tenant(request: Request) -> str:
+    return request.scope.get("tenant_id", "default")
+
+
+# ═══════════════════════════════════════════════════════════
+# 提取配置 CRUD
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/configs")
+async def list_configs():
+    store = get_extraction_store()
+    return [{
+        "id": c.id, "name": c.name, "mode": c.mode,
+        "field_count": len(c.fields), "usage_count": c.usage_count,
+        "updated_at": c.updated_at, "created_at": c.created_at,
+    } for c in store.list_configs()]
+
+
+@router.get("/configs/{config_id}")
+async def get_config(config_id: str):
+    c = get_extraction_store().get_config(config_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="配置不存在")
+    return {
+        "id": c.id, "name": c.name, "mode": c.mode,
+        "fields": c.fields, "system_prompt": c.system_prompt,
+        "user_prompt": c.user_prompt, "output_example": c.output_example,
+        "rule_type": c.rule_type, "rule_mappings": c.rule_mappings,
+        "usage_count": c.usage_count, "created_at": c.created_at,
+        "updated_at": c.updated_at,
+    }
+
+
+@router.post("/configs")
+async def create_config(request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    cfg = ExtractionConfig(
+        name=body.get("name", ""),
+        mode=body.get("mode", "public"),
+        fields=body.get("fields", []),
+        system_prompt=body.get("system_prompt", ""),
+        user_prompt=body.get("user_prompt", ""),
+        output_example=body.get("output_example", ""),
+        rule_type=body.get("rule_type", "direct"),
+        rule_mappings=body.get("rule_mappings", []),
+    )
+    if not cfg.name:
+        raise HTTPException(status_code=400, detail="配置名称不能为空")
+    result = get_extraction_store().create_config(cfg)
+    return {"status": "ok", "id": result.id}
+
+
+@router.put("/configs/{config_id}")
+async def update_config(config_id: str, request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    result = get_extraction_store().update_config(config_id, body)
+    if not result:
+        raise HTTPException(status_code=404, detail="配置不存在")
+    return {"status": "ok"}
+
+
+@router.delete("/configs/{config_id}")
+async def delete_config(config_id: str, request: Request):
+    _require_role(request, "admin")
+    ok = get_extraction_store().delete_config(config_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="配置不存在")
+    return {"status": "deleted"}
+
+
+# ═══════════════════════════════════════════════════════════
+# 模型配置 CRUD
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/models")
+async def list_models():
+    store = get_extraction_store()
+    return [{
+        "id": m.id, "name": m.name, "mode": m.mode,
+        "base_url": m.base_url, "model_name": m.model_name,
+        "timeout": m.timeout,
+        "last_test_ok": m.last_test_ok, "last_test_msg": m.last_test_msg,
+        "created_at": m.created_at, "updated_at": m.updated_at,
+    } for m in store.list_models()]
+
+
+@router.get("/models/{model_id}")
+async def get_model(model_id: str):
+    m = get_extraction_store().get_model(model_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="模型配置不存在")
+    return {
+        "id": m.id, "name": m.name, "mode": m.mode,
+        "base_url": m.base_url, "api_key": m.api_key,
+        "model_name": m.model_name, "temperature": m.temperature,
+        "max_tokens": m.max_tokens,
+        "agent_id": m.agent_id, "task_id": m.task_id, "chat_id": m.chat_id,
+        "access_key": m.access_key, "secret_key": m.secret_key,
+        "sign_method": m.sign_method, "callback_url": m.callback_url,
+        "timeout": m.timeout, "created_at": m.created_at, "updated_at": m.updated_at,
+    }
+
+
+@router.post("/models")
+async def create_model(request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    m = ModelConfig(
+        name=body.get("name", ""),
+        mode=body.get("mode", "public"),
+        base_url=body.get("base_url", ""),
+        api_key=body.get("api_key", ""),
+        model_name=body.get("model_name", ""),
+        temperature=float(body.get("temperature", 0.1)),
+        max_tokens=int(body.get("max_tokens", 4096)),
+        agent_id=body.get("agent_id", ""),
+        task_id=body.get("task_id", ""),
+        chat_id=body.get("chat_id", ""),
+        access_key=body.get("access_key", ""),
+        secret_key=body.get("secret_key", ""),
+        sign_method=body.get("sign_method", "HMAC-SHA256"),
+        callback_url=body.get("callback_url", ""),
+        timeout=int(body.get("timeout", 60)),
+    )
+    if not m.name:
+        raise HTTPException(status_code=400, detail="模型名称不能为空")
+    result = get_extraction_store().create_model(m)
+    return {"status": "ok", "id": result.id}
+
+
+@router.put("/models/{model_id}")
+async def update_model(model_id: str, request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    result = get_extraction_store().update_model(model_id, body)
+    if not result:
+        raise HTTPException(status_code=404, detail="模型配置不存在")
+    return {"status": "ok"}
+
+
+@router.delete("/models/{model_id}")
+async def delete_model(model_id: str, request: Request):
+    _require_role(request, "admin")
+    ok = get_extraction_store().delete_model(model_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="模型配置不存在")
+    return {"status": "deleted"}
+
+
+@router.post("/models/_test_unsaved")
+async def test_unsaved_model(request: Request):
+    """测试未保存的模型配置——从表单直接传入参数。"""
+    import time as _time
+    body = await request.json()
+    logger.info(f"模型测试(未保存)入参: {json.dumps({k: v for k, v in body.items() if k not in ('api_key','secret_key','access_key')}, ensure_ascii=False)}")
+    try:
+        from ..llm.langchain_agent import _build_llm
+        from langchain_core.messages import HumanMessage
+        from ..extraction.engine import _PowerAgentLLM
+
+        mode = body.get("mode", "public")
+        logger.info(f"模型测试(未保存): mode={mode}, base_url={body.get('base_url','')}, model={body.get('model_name','')}")
+        model_name = body.get("model_name", "deepseek-chat")
+        temperature = float(body.get("temperature", 0.1))
+        timeout = int(body.get("timeout", 60))
+
+        if mode == "poweragent" and body.get("base_url"):
+            from ..extraction.store import ModelConfig
+            m = ModelConfig(**{k: body.get(k, "") for k in ["base_url","access_key","secret_key","agent_id","task_id","sign_method"]})
+            m.timeout = timeout
+            llm = _PowerAgentLLM(m, temperature)
+        elif mode == "anthropic":
+            from langchain_anthropic import ChatAnthropic
+            import httpx
+            kwargs = dict(model=model_name, temperature=temperature, api_key=body.get("api_key", ""))
+            if body.get("base_url"):
+                kwargs["base_url"] = body["base_url"]
+            kwargs["http_client"] = httpx.Client(trust_env=False, timeout=float(timeout))
+            llm = ChatAnthropic(**kwargs)
+        elif body.get("base_url"):
+            orig_base, orig_key = settings.openai_base_url, settings.openai_api_key
+            try:
+                settings.openai_base_url = body.get("base_url", "")
+                settings.openai_api_key = body.get("api_key", "") or orig_key
+                llm = _build_llm(model=model_name, temperature=temperature)
+            finally:
+                settings.openai_base_url = orig_base
+                settings.openai_api_key = orig_key
+        else:
+            llm = _build_llm(model=model_name, temperature=temperature)
+
+        t0 = _time.perf_counter()
+        response = await asyncio.wait_for(llm.ainvoke([HumanMessage(content="你好")]), timeout=timeout)
+        elapsed = round((_time.perf_counter() - t0) * 1000, 1)
+        content = response.content if hasattr(response, "content") else str(response)
+
+        tokens = 0
+        if hasattr(response, "response_metadata"):
+            tokens = response.response_metadata.get("token_usage", {}).get("total_tokens", 0)
+
+        logger.info(f"模型测试成功: mode={mode} elapsed={elapsed}ms tokens={tokens}")
+        return {"status": "success", "message": "连接正常", "duration_ms": elapsed, "token_usage": tokens, "response_preview": (content or "")[:100]}
+    except asyncio.TimeoutError:
+        logger.warning(f"模型测试超时: mode={mode} timeout={timeout}s")
+        return {"status": "failed", "error": f"连接超时（>{timeout}s），请检查 Base URL 是否正确"}
+    except Exception as e:
+        err = str(e)
+        logger.warning(f"模型测试失败: mode={mode} error={err[:200]}")
+        if "JSON" in err or "Unexpected token" in err:
+            err = "API 返回了非预期格式（可能是 Base URL 填错或厂商返回了错误页面），请检查地址和 Key"
+        return {"status": "failed", "error": err[:300]}
+
+
+@router.post("/models/{model_id}/test")
+async def test_model(model_id: str):
+    """测试模型连接——发送简单 ping，仅验证连通性和认证。"""
+    import time as _time
+    m = get_extraction_store().get_model(model_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="模型配置不存在")
+    try:
+        from ..llm.langchain_agent import _build_llm
+        from langchain_core.messages import HumanMessage
+        model_name = m.model_name if m.model_name else "deepseek-chat"
+        temperature = m.temperature if m.temperature is not None else 0.1
+        logger.info(f"模型测试: id={model_id} name={m.name} mode={m.mode} base_url={m.base_url} model={model_name}")
+
+        if m.mode == "poweragent" and m.base_url:
+            from ..extraction.engine import _PowerAgentLLM
+            llm = _PowerAgentLLM(m, temperature)
+        elif m.mode == "anthropic":
+            from langchain_anthropic import ChatAnthropic
+            import httpx
+            kwargs = dict(model=model_name, temperature=temperature, api_key=m.api_key)
+            if m.base_url:
+                kwargs["base_url"] = m.base_url
+            kwargs["http_client"] = httpx.Client(trust_env=False, timeout=float(m.timeout or 60))
+            llm = ChatAnthropic(**kwargs)
+        elif m.base_url:
+            # 自定义公网模型：临时替换 settings 字段
+            orig_base, orig_key = settings.openai_base_url, settings.openai_api_key
+            try:
+                settings.openai_base_url = m.base_url
+                settings.openai_api_key = m.api_key or orig_key
+                llm = _build_llm(model=model_name, temperature=temperature)
+            finally:
+                settings.openai_base_url = orig_base
+                settings.openai_api_key = orig_key
+        else:
+            llm = _build_llm(model=model_name, temperature=temperature)
+
+        t0 = _time.perf_counter()
+        timeout_s = m.timeout if m.timeout else 60
+        response = await asyncio.wait_for(llm.ainvoke([HumanMessage(content="你好")]), timeout=timeout_s)
+        elapsed = round((_time.perf_counter() - t0) * 1000, 1)
+        content = response.content if hasattr(response, "content") else str(response)
+
+        tokens = 0
+        if hasattr(response, "response_metadata"):
+            tokens = response.response_metadata.get("token_usage", {}).get("total_tokens", 0)
+
+        # 持久化测试结果
+        get_extraction_store().update_model(model_id, {"last_test_ok": True, "last_test_msg": f"{elapsed}ms"})
+        logger.info(f"模型测试成功: id={model_id} elapsed={elapsed}ms tokens={tokens}")
+
+        return {
+            "status": "success",
+            "message": "连接正常",
+            "duration_ms": elapsed,
+            "token_usage": tokens,
+            "response_preview": (content or "")[:100],
+        }
+    except Exception as e:
+        err = str(e)
+        logger.warning(f"模型测试失败: id={model_id} error={err[:200]}")
+        if "JSON" in err or "Unexpected token" in err:
+            err = "API 返回了非预期格式（可能 Base URL 填错或厂商返回错误），请检查地址和 Key"
+        get_extraction_store().update_model(model_id, {"last_test_ok": False, "last_test_msg": err[:100]})
+        return {"status": "failed", "error": err[:300]}
+
+
+# ═══════════════════════════════════════════════════════════
+# 任务管理
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/tasks")
+async def list_tasks(
+    request: Request,
+    status: str = Query("", description="状态筛选"),
+    type: str = Query("", description="类型筛选: once/hourly/daily/weekly/cron"),
+    search: str = Query("", description="搜索任务名称"),
+    source: str = Query("", description="数据源筛选: db_field/file_upload/server_dir"),
+    days: int = Query(7, description="最近N天"),
+    offset: int = Query(0), limit: int = Query(50),
+):
+    store = get_extraction_store()
+    all_tasks = store.list_tasks(
+        status=status, task_type=type, search=search,
+        days=days, offset=0, limit=0,
+    )
+    if source:
+        all_tasks = [t for t in all_tasks if t.source.get("type", "") == source]
+    total = len(all_tasks)
+    tasks = all_tasks[offset:offset + limit] if limit > 0 else all_tasks
+    return {"tasks": [{
+        "id": t.id, "name": t.name, "config_id": t.config_id,
+        "model_id": t.model_id, "source": t.source,
+        "status": t.status, "total_count": t.total_count,
+        "success_count": t.success_count, "failed_count": t.failed_count,
+        "pending_count": t.pending_count, "progress_pct": t.progress_pct,
+        "started_at": t.started_at, "finished_at": t.finished_at,
+        "total_duration_ms": t.total_duration_ms,
+        "avg_duration_ms": t.avg_duration_ms,
+        "schedule_type": t.exec_settings.get("schedule_type", "once"),
+        "schedule_next": t.exec_settings.get("schedule_next", ""),
+        "created_at": t.created_at, "created_by": t.created_by,
+    } for t in tasks], "total": total}
+
+
+@router.get("/tasks/{task_id}")
+async def get_task(task_id: str):
+    t = get_extraction_store().get_task(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {
+        "id": t.id, "name": t.name, "config_id": t.config_id,
+        "model_id": t.model_id, "source": t.source,
+        "exec_settings": t.exec_settings,
+        "status": t.status, "total_count": t.total_count,
+        "success_count": t.success_count, "failed_count": t.failed_count,
+        "pending_count": t.pending_count, "progress_pct": t.progress_pct,
+        "started_at": t.started_at, "finished_at": t.finished_at,
+        "total_duration_ms": t.total_duration_ms,
+        "avg_duration_ms": t.avg_duration_ms, "model_avg_ms": t.model_avg_ms,
+        "error": t.error,
+        "cursor": t.cursor,
+        "logs": t.logs,
+        "failure_items": t.failure_items,
+        "schedule_history": t.schedule_history,
+        "created_at": t.created_at, "created_by": t.created_by,
+    }
+
+
+@router.post("/tasks")
+async def create_task(request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    task = ExtractionTask(
+        name=body.get("name", ""),
+        config_id=body.get("config_id", ""),
+        model_id=body.get("model_id", ""),
+        source=body.get("source", {}),
+        exec_settings=body.get("exec_settings", {}),
+        created_by=request.scope.get("username", ""),
+    )
+    if not task.name:
+        raise HTTPException(status_code=400, detail="任务名称不能为空")
+
+    t = get_extraction_store().create_task(task)
+
+    # 异步执行
+    call_mode = task.exec_settings.get("call_mode", "async")
+    engine = get_extraction_engine()
+    if call_mode == "sync":
+        # 同步等待完成
+        await engine.run_task(t.id)
+    else:
+        asyncio.create_task(engine.run_task(t.id))
+
+    return {"status": "ok", "id": t.id}
+
+
+@router.delete("/tasks/{task_id}")
+async def delete_task(task_id: str, request: Request):
+    _require_role(request, "admin")
+    ok = get_extraction_store().delete_task(task_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"status": "deleted"}
+
+
+@router.post("/tasks/{task_id}/pause")
+async def pause_task(task_id: str, request: Request):
+    _require_role(request, "analyst")
+    ok = await get_extraction_engine().pause_task(task_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail="无法暂停（任务可能不在运行中）")
+    return {"status": "paused"}
+
+
+@router.post("/tasks/{task_id}/resume")
+async def resume_task(task_id: str, request: Request):
+    _require_role(request, "analyst")
+    ok = await get_extraction_engine().resume_task(task_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail="无法继续（任务已完成或已取消则无法恢复）")
+    return {"status": "resumed"}
+
+
+@router.post("/tasks/{task_id}/cancel")
+async def cancel_task(task_id: str, request: Request):
+    _require_role(request, "analyst")
+    ok = await get_extraction_engine().cancel_task(task_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail="无法取消")
+    return {"status": "cancelled"}
+
+
+@router.post("/tasks/{task_id}/retry")
+async def retry_task(task_id: str, request: Request):
+    """重试任务中的失败项。"""
+    _require_role(request, "analyst")
+    count = await get_extraction_engine().retry_failed(task_id)
+    return {"status": "ok", "retried": count}
+
+
+# ═══════════════════════════════════════════════════════════
+# 定时调度管理
+# ═══════════════════════════════════════════════════════════
+
+@router.post("/tasks/{task_id}/schedule/toggle")
+async def toggle_schedule(task_id: str, request: Request):
+    """启用/暂停定时调度。"""
+    _require_role(request, "analyst")
+    t = get_extraction_store().get_task(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    exec_s = t.exec_settings or {}
+    current = exec_s.get("schedule_enabled", True)
+    exec_s["schedule_enabled"] = not current
+    get_extraction_store().update_task(task_id, {"exec_settings": exec_s})
+    return {"status": "ok", "schedule_enabled": not current}
+
+
+@router.get("/tasks/{task_id}/schedule/next")
+async def get_next_run(task_id: str):
+    """获取定时任务的下次执行时间。"""
+    from ..extraction.scheduler import get_extraction_scheduler
+    t = get_extraction_store().get_task(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    scheduler = get_extraction_scheduler()
+    next_run = scheduler.calc_next_run(t)
+    return {"task_id": task_id, "next_run": next_run}
+
+
+@router.post("/tasks/_validate_dir")
+async def validate_dir(request: Request):
+    """校验服务器目录路径。"""
+    body = await request.json()
+    dir_path = body.get("dir_path", "").strip()
+    pattern = body.get("file_pattern", "*")
+    recursive = body.get("recursive", False)
+    if not dir_path:
+        return {"valid": False, "error": "路径为空"}
+    from pathlib import Path
+    p = Path(dir_path)
+    if not p.exists():
+        return {"valid": False, "error": "目录不存在"}
+    if not p.is_dir():
+        return {"valid": False, "error": "不是目录"}
+    files = list(p.rglob(pattern)) if recursive else list(p.glob(pattern))
+    files = [f for f in files if f.is_file()][:100]
+    return {"valid": True, "file_count": len(files), "sample": [str(f.relative_to(p))[:80] for f in files[:10]]}
+
+
+@router.get("/stats/overview")
+async def extraction_stats(request: Request):
+    """全局统计概览。"""
+    store = get_extraction_store()
+    tasks = store.list_tasks(limit=0)
+    total = len(tasks)
+    success = sum(1 for t in tasks if t.status == "completed")
+    failed = sum(1 for t in tasks if t.status == "failed")
+    running = sum(1 for t in tasks if t.status == "running")
+    scheduled = sum(1 for t in tasks if t.exec_settings.get("schedule_type", "once") != "once")
+    today = sum(1 for t in tasks if t.created_at >= _now()[:10])
+    total_processed = sum(t.success_count + t.failed_count for t in tasks)
+    return {
+        "total": total, "success": success, "failed": failed,
+        "running": running, "scheduled": scheduled, "today": today,
+        "total_processed": total_processed,
+    }
+
+
+@router.post("/tasks/_validate_cron")
+async def validate_cron(request: Request):
+    """验证 cron 表达式并返回下次执行时间。"""
+    from ..extraction.scheduler import _cron_match, _next_cron
+    import time as _time
+    body = await request.json()
+    cron = body.get("cron", "").strip()
+    if not cron:
+        return {"valid": False, "error": "cron 表达式为空"}
+    try:
+        now_ts = _time.time()
+        # 验证语法：尝试匹配当前分钟
+        now = _time.localtime(now_ts)
+        valid = True  # _cron_match 不会抛异常
+        next_run = _next_cron(cron, now_ts)
+        if not next_run:
+            return {"valid": False, "error": "无法计算下次执行时间，请检查表达式"}
+        return {"valid": True, "next_run": next_run}
+    except Exception as e:
+        return {"valid": False, "error": str(e)[:200]}
+
+
+@router.get("/schedules")
+async def list_scheduled_tasks():
+    """列出所有定时任务及其状态。"""
+    from ..extraction.scheduler import get_extraction_scheduler
+    store = get_extraction_store()
+    tasks = store.list_tasks(limit=9999)
+    scheduler = get_extraction_scheduler()
+    scheduled = []
+    for t in tasks:
+        exec_s = t.exec_settings or {}
+        if exec_s.get("schedule_type", "once") != "once":
+            scheduled.append({
+                "id": t.id, "name": t.name,
+                "schedule_type": exec_s.get("schedule_type"),
+                "schedule_enabled": exec_s.get("schedule_enabled", True),
+                "next_run": scheduler.calc_next_run(t),
+                "status": t.status,
+                "history": t.schedule_history[-10:] if t.schedule_history else [],
+                "created_at": t.created_at,
+            })
+    return scheduled
+
+
+# ═══════════════════════════════════════════════════════════
+# 结果查询
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/tasks/{task_id}/results")
+async def list_results(
+    task_id: str,
+    status: str = Query(""),
+    offset: int = Query(0), limit: int = Query(50),
+):
+    store = get_extraction_store()
+    results = store.get_results(
+        task_id, status=status, offset=offset, limit=limit,
+    )
+    all_results = store.get_results(task_id, status=status, limit=999999)
+    total = len(all_results)
+    return {"results": results, "total": total}
+
+
+@router.get("/tasks/{task_id}/results/{result_id}")
+async def get_result(task_id: str, result_id: str):
+    r = get_extraction_store().get_result(task_id, result_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="结果不存在")
+    return r
+
+
+@router.post("/tasks/{task_id}/results/{result_id}")
+async def update_result(task_id: str, result_id: str, request: Request):
+    """手动修正单条结果。"""
+    _require_role(request, "analyst")
+    body = await request.json()
+    ok = get_extraction_store().update_result(task_id, result_id, body)
+    if not ok:
+        raise HTTPException(status_code=404, detail="结果不存在")
+    return {"status": "ok"}
+
+
+@router.post("/tasks/{task_id}/save")
+async def save_results_to_db(task_id: str, request: Request):
+    """将指定结果写入数据库（批量）。"""
+    _require_role(request, "analyst")
+    body = await request.json()
+    result_ids = body.get("result_ids", [])
+    t = get_extraction_store().get_task(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    from ..extraction.engine import get_extraction_engine
+    engine = get_extraction_engine()
+    try:
+        saved = await engine._save_results_to_db(t)
+        return {"status": "ok", "saved": saved}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)[:300])
+
+
+@router.get("/tasks/{task_id}/stats")
+async def result_stats(task_id: str):
+    return get_extraction_store().get_result_stats(task_id)
+
+
+# ═══════════════════════════════════════════════════════════
+# 结果导出
+# ═══════════════════════════════════════════════════════════
+
+@router.post("/tasks/{task_id}/export")
+async def export_results(task_id: str, request: Request):
+    """导出结果（Excel/CSV/JSON/JSONLines）。"""
+    body = await request.json()
+    fmt = body.get("format", "json")
+
+    results = get_extraction_store().get_results(task_id, limit=99999)
+    task = get_extraction_store().get_task(task_id)
+
+    if fmt == "json":
+        return {"task_name": task.name if task else "", "count": len(results), "results": results}
+
+    elif fmt == "jsonl":
+        lines = "\n".join(json.dumps(r, ensure_ascii=False) for r in results)
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(lines, media_type="application/x-ndjson",
+                                 headers={"Content-Disposition": f"attachment; filename={task_id}.jsonl"})
+
+    elif fmt == "csv":
+        if not results:
+            return {"error": "无数据可导出"}
+        # 收集所有字段名
+        all_keys = set()
+        for r in results:
+            extracted = r.get("extracted", {})
+            all_keys.update(extracted.keys())
+        keys = sorted(all_keys)
+
+        import io, csv
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["index", "source_ref"] + keys + ["status", "error"])
+        for r in results:
+            extracted = r.get("extracted", {})
+            row = [r.get("index", ""), r.get("source_ref", "")]
+            row += [extracted.get(k, "") for k in keys]
+            row += [r.get("status", ""), r.get("error", "")]
+            writer.writerow(row)
+
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(output.getvalue(), media_type="text/csv",
+                                 headers={"Content-Disposition": f"attachment; filename={task_id}.csv"})
+
+    elif fmt == "xlsx":
+        if not results:
+            return {"error": "无数据可导出"}
+        try:
+            import openpyxl
+            from io import BytesIO
+        except ImportError:
+            raise HTTPException(status_code=500, detail="需安装 openpyxl: pip install openpyxl")
+
+        # 收集所有字段名
+        all_keys = set()
+        for r in results:
+            extracted = r.get("extracted", {})
+            all_keys.update(extracted.keys())
+        keys = sorted(all_keys)
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "提取结果"
+        ws.append(["序号", "数据源"] + keys + ["状态", "错误信息"])
+
+        for r in results:
+            extracted = r.get("extracted", {})
+            row = [r.get("index", ""), r.get("source_ref", "")]
+            row += [extracted.get(k, "") for k in keys]
+            row += [r.get("status", ""), r.get("error", "")]
+            ws.append(row)
+
+        buf = BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        from fastapi.responses import Response
+        return Response(buf.getvalue(),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f"attachment; filename={task_id}.xlsx"})
+
+    raise HTTPException(status_code=400, detail=f"不支持的导出格式: {fmt}")
+
+
+# ═══════════════════════════════════════════════════════════
+# SSE 实时进度
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/tasks/{task_id}/progress")
+async def task_progress_stream(task_id: str, request: Request):
+    """SSE 实时推送任务执行进度。"""
+    async def event_stream() -> AsyncGenerator[str, None]:
+        queue: asyncio.Queue[dict] = asyncio.Queue()
+
+        def _on_event(data: dict) -> None:
+            try:
+                queue.put_nowait(data)
+            except asyncio.QueueFull:
+                pass
+
+        # 检查任务状态
+        engine = get_extraction_engine()
+        task = get_extraction_store().get_task(task_id)
+        if not task:
+            yield f"data: {json.dumps({'stage': 'error', 'data': '任务不存在'})}\n\n"
+            return
+
+        # 如果任务已完成 → 直接返回当前状态
+        if task.status in ("completed", "partial", "failed", "cancelled"):
+            yield f"data: {json.dumps({'stage': 'done', 'data': {'status': task.status, 'total': task.total_count, 'success': task.success_count, 'failed': task.failed_count}})}\n\n"
+            return
+
+        # 如果任务正在运行 → 只做轮询（引擎已在另一个协程中运行）
+        if task.status == "running":
+            while True:
+                t = get_extraction_store().get_task(task_id)
+                if not t or t.status in ("completed", "partial", "failed", "cancelled"):
+                    yield f"data: {json.dumps({'stage': 'done', 'data': {'status': t.status if t else 'unknown', 'total': t.total_count if t else 0, 'success': t.success_count if t else 0, 'failed': t.failed_count if t else 0}})}\n\n"
+                    return
+                yield f"data: {json.dumps({'stage': 'progress', 'data': {'completed': t.success_count + t.failed_count, 'total': t.total_count, 'success': t.success_count, 'failed': t.failed_count, 'pct': t.progress_pct}})}\n\n"
+                await asyncio.sleep(1)
+
+        # 如果任务待执行 → 启动并推送进度
+        if task.status in ("pending", "paused"):
+            import asyncio as _aio
+            _aio.create_task(engine.run_task(task_id, on_event=_on_event))
+
+            while True:
+                ev = await queue.get()
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                if ev.get("stage") in ("done", "error"):
+                    break
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ═══════════════════════════════════════════════════════════
+# 日志查询
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/tasks/{task_id}/logs")
+async def get_task_logs(
+    task_id: str,
+    level: str = Query(""),
+    search: str = Query(""),
+    offset: int = Query(0), limit: int = Query(100),
+):
+    """查询任务执行日志（支持筛选和分页）。"""
+    t = get_extraction_store().get_task(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    logs = t.logs or []
+    if level:
+        logs = [l for l in logs if l.get("level") == level]
+    if search:
+        q = search.lower()
+        logs = [l for l in logs if q in l.get("msg", "").lower()]
+    total = len(logs)
+    logs = logs[offset:offset + limit]
+    return {"total": total, "logs": logs}

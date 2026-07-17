@@ -50,6 +50,7 @@ app.component('left-nav-bar', {
     <button @click="App.layoutConfigOpen=true" title="布局配置">${Icons.table}</button>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button @click="App.docsOpen=!App.docsOpen" :class="{active:App.docsOpen}" title="业务文档">${Icons.doc}</button>
+    <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--text-secondary);font-size:16px" title="智能提取">🏷️</a>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>

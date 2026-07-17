@@ -136,10 +136,24 @@ async def lifespan(app: FastAPI):
 
     _asyncio.create_task(_email_scheduler())
 
+    # 智能提取定时调度器
+    try:
+        from octoever.extraction.scheduler import get_extraction_scheduler
+        _extraction_scheduler = get_extraction_scheduler()
+        _asyncio.create_task(_extraction_scheduler.start())
+        logger.info("   Sched:  智能提取定时调度器已启动")
+    except Exception as e:
+        logger.warning(f"   Sched:  智能提取调度器启动失败（非致命）: {e}")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
     _stop_scheduler = True
+    # 停止智能提取调度器
+    try:
+        await _extraction_scheduler.stop()
+    except Exception:
+        pass
     logger.info("🛑 NL2SQL 服务关闭中...")
     shutdown_resources()
 
@@ -247,6 +261,11 @@ if static_dir.exists():
     async def share_page(sid: str):
         """分享页面。"""
         return FileResponse(str(static_dir / "share.html"))
+
+    @app.get("/extraction", include_in_schema=False)
+    async def extraction_page():
+        """智能提取。"""
+        return FileResponse(str(static_dir / "extraction.html"))
 
 
 def _init_wizard():

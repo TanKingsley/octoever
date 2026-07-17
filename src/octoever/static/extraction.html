@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>智能提取 - OctoEver</title>
+<script src="/js/lib/echarts/echarts.min.js?v=20250713"></script>
+<style>
+/* ═══════════ Design Tokens ═══════════ */
+:root {
+  --c-bg: #f6f8fb; --c-surface: #fff; --c-surface-alt: #f8fafc;
+  --c-border: #e9edf2; --c-border-light: #f1f4f8;
+  --c-text: #1a1d23; --c-text-secondary: #5b6270; --c-text-muted: #9499a6;
+  --c-accent: #4f6ef7; --c-accent-light: #eef1fe; --c-accent-hover: #3d5bd9;
+  --c-success: #10b981; --c-success-light: #ecfdf5;
+  --c-warning: #f59e0b; --c-warning-light: #fffbeb;
+  --c-danger: #ef4444; --c-danger-light: #fef2f2;
+  --c-info: #6366f1; --c-info-light: #eef2ff;
+  --radius: 12px; --radius-sm: 8px; --radius-xs: 6px;
+  --shadow-sm: 0 1px 2px rgba(0,0,0,.04); --shadow: 0 1px 3px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.04);
+  --shadow-md: 0 4px 12px rgba(0,0,0,.06); --shadow-lg: 0 12px 40px rgba(0,0,0,.1);
+  --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'SF Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+}
+[data-theme="dark"] {
+  --c-bg: #0f1117; --c-surface: #1a1d27; --c-surface-alt: #22262f;
+  --c-border: #2c303a; --c-border-light: #22262f;
+  --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #6b7080;
+  --c-accent-light: #1e2440;
+}
+
+/* ═══════════ Reset ═══════════ */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font);background:var(--c-bg);color:var(--c-text);height:100vh;display:flex;-webkit-font-smoothing:antialiased;}
+a{color:var(--c-accent);text-decoration:none}
+input,select,textarea,button{font-family:inherit}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--c-border);border-radius:3px}
+
+/* ═══════════ Layout ═══════════ */
+#app{display:flex;flex-direction:row;width:100%;height:100vh;overflow:hidden}
+.sidebar{width:200px;min-width:200px;background:var(--c-surface);border-right:1px solid var(--c-border);display:flex;flex-direction:column;flex-shrink:0;z-index:10}
+.main{flex:1;min-width:0;overflow-y:auto;display:flex;flex-direction:column}
+.sidebar-brand{padding:18px 16px 14px;display:flex;align-items:center;gap:8px}
+.sidebar-brand .logo{width:28px;height:28px;background:linear-gradient(135deg,var(--c-accent),#818cf8);border-radius:7px;display:flex;align-items:center;justify-content:center;font-size:14px;color:#fff}
+.sidebar-brand h1{font-size:14px;font-weight:700;letter-spacing:-0.3px}
+.sidebar-nav{flex:1;padding:4px 8px;display:flex;flex-direction:column;gap:1px}
+.nav-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:var(--radius-sm);cursor:pointer;font-size:13px;font-weight:500;color:var(--c-text-secondary);transition:all .15s;position:relative}
+.nav-item:hover{background:var(--c-surface-alt);color:var(--c-text)}
+.nav-item.active{background:var(--c-accent-light);color:var(--c-accent);font-weight:600}
+.nav-item.active::before{content:'';position:absolute;left:0;top:50%;transform:translateY(-50%);width:3px;height:20px;background:var(--c-accent);border-radius:0 3px 3px 0}
+.nav-item .badge{font-size:10px;background:var(--c-accent);color:#fff;padding:1px 6px;border-radius:10px;margin-left:auto}
+
+.main-header{padding:20px 24px 0;display:flex;align-items:flex-start;justify-content:space-between}
+.main-header h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
+.main-header p{font-size:12px;color:var(--c-text-muted)}
+.main-body{flex:1;padding:16px 24px 24px}
+
+/* ═══════════ Stat Cards ═══════════ */
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:16px}
+.stat-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:14px 16px;box-shadow:var(--shadow-sm);transition:box-shadow .2s;cursor:pointer}
+.stat-card:hover{box-shadow:var(--shadow-md)}
+.stat-card .stat-icon{font-size:18px;margin-bottom:4px}
+.stat-card .stat-val{font-size:24px;font-weight:700;letter-spacing:-1px;line-height:1}
+.stat-card .stat-lbl{font-size:11px;color:var(--c-text-muted);margin-top:2px;font-weight:500}
+.stat-card::after{content:'';position:absolute;top:0;right:0;width:80px;height:80px;border-radius:50%;transform:translate(20px,-20px);opacity:.06;pointer-events:none}
+
+/* ═══════════ Cards ═══════════ */
+.card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);box-shadow:var(--shadow-sm);margin-bottom:16px;overflow:hidden}
+.card-header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--c-border-light)}
+.card-header h3{font-size:14px;font-weight:600}
+.card-body{padding:20px}
+.card-toolbar{padding:12px 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--c-border-light);background:var(--c-surface-alt)}
+
+/* ═══════════ Buttons ═══════════ */
+.btn{display:inline-flex;align-items:center;gap:5px;padding:7px 14px;border:1px solid var(--c-border);border-radius:var(--radius-xs);background:var(--c-surface);color:var(--c-text);font-size:12.5px;font-weight:500;cursor:pointer;transition:all .15s;white-space:nowrap;line-height:1.4}
+.btn:hover{background:var(--c-surface-alt);border-color:var(--c-text-muted)}
+.btn:disabled{opacity:.5;cursor:not-allowed;pointer-events:none}
+.btn-primary{background:var(--c-accent);color:#fff;border-color:var(--c-accent)}
+.btn-primary:hover{background:var(--c-accent-hover)}
+.btn-success{background:var(--c-success);color:#fff;border-color:var(--c-success)}
+.btn-danger{background:var(--c-danger-light);color:var(--c-danger);border-color:var(--c-danger-light)}
+.btn-danger:hover{background:var(--c-danger);color:#fff}
+.btn-ghost{border:none;background:transparent;color:var(--c-text-secondary);padding:6px 8px}
+.btn-ghost:hover{background:var(--c-surface-alt);color:var(--c-text)}
+.btn-sm{padding:5px 10px;font-size:11.5px}
+.btn-xs{padding:3px 7px;font-size:10.5px;border-radius:5px}
+.btn-group{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+
+/* ═══════════ Tables ═══════════ */
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+thead th{padding:8px 10px;text-align:left;font-weight:600;font-size:11px;color:var(--c-text-muted);text-transform:uppercase;letter-spacing:.3px;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt);white-space:nowrap}
+tbody td{padding:8px 10px;border-bottom:1px solid var(--c-border-light);vertical-align:middle}
+tbody tr{transition:background .1s}
+tbody tr:hover{background:var(--c-surface-alt)}
+
+/* ═══════════ Tags & Badges ═══════════ */
+.tag{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:20px;font-size:11px;font-weight:500;line-height:1.4}
+.tag-pending{background:#f1f5f9;color:#64748b}.tag-running{background:var(--c-info-light);color:var(--c-info)}
+.tag-completed{background:var(--c-success-light);color:var(--c-success)}.tag-partial{background:var(--c-warning-light);color:var(--c-warning)}
+.tag-failed{background:var(--c-danger-light);color:var(--c-danger)}.tag-paused,.tag-cancelled{background:#f1f5f9;color:#94a3b8}
+.tag-dot{width:6px;height:6px;border-radius:50%}
+.tag-dot.running{background:var(--c-info);animation:pulse 1.5s infinite}
+.tag-dot.completed{background:var(--c-success)}.tag-dot.failed{background:var(--c-danger)}
+.tag-dot.partial{background:var(--c-warning)}.tag-dot.pending{background:#94a3b8}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+
+/* ═══════════ Forms ═══════════ */
+.form-group{margin-bottom:16px}
+.form-label{display:block;font-size:12px;font-weight:600;color:var(--c-text-secondary);margin-bottom:5px}
+.form-input,.form-select,.form-textarea{width:100%;padding:8px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);background:var(--c-surface);color:var(--c-text);font-size:13px;transition:border-color .15s,box-shadow .15s}
+.form-input:focus,.form-select:focus,.form-textarea:focus{outline:none;border-color:var(--c-accent);box-shadow:0 0 0 3px rgba(79,110,247,.1)}
+.form-textarea{min-height:90px;resize:vertical;font-family:var(--font-mono);font-size:12px}
+.form-row{display:flex;gap:14px}.form-row>*{flex:1}
+.form-inline{display:flex;gap:8px;align-items:center}
+.form-hint{font-size:11px;color:var(--c-text-muted);margin-top:4px}
+
+/* ═══════════ Modal ═══════════ */
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:9999;display:flex;align-items:center;justify-content:center;animation:fadeIn .15s}
+.modal-box{background:var(--c-surface);border-radius:var(--radius);box-shadow:var(--shadow-lg);max-width:820px;width:94vw;max-height:86vh;display:flex;flex-direction:column;overflow:hidden;animation:slideUp .2s}
+.modal-header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt)}
+.modal-header h3{font-size:15px;font-weight:700}
+.modal-body{flex:1;overflow-y:auto;padding:24px}
+.modal-footer{padding:14px 24px;border-top:1px solid var(--c-border);display:flex;justify-content:flex-end;gap:8px;background:var(--c-surface-alt)}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes slideUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+
+/* ═══════════ Progress ═══════════ */
+.progress{height:6px;background:var(--c-border-light);border-radius:3px;overflow:hidden}
+.progress-bar{height:100%;border-radius:3px;background:var(--c-accent);transition:width .4s}
+.progress-bar.success{background:var(--c-success)}.progress-bar.warning{background:var(--c-warning)}.progress-bar.danger{background:var(--c-danger)}
+.stage-item{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:12.5px}
+.stage-item .icon{width:20px;text-align:center}
+.stage-item .bar-wrap{flex:1;height:5px;background:var(--c-border-light);border-radius:3px;overflow:hidden}
+.stage-item .bar-fill{height:100%;border-radius:3px;transition:width .5s}
+
+/* ═══════════ Wizard ═══════════ */
+.wizard{display:flex;gap:0;margin-bottom:28px}
+.wizard-step{flex:1;text-align:center;padding:12px 8px;font-size:12.5px;font-weight:500;color:var(--c-text-muted);border-bottom:3px solid var(--c-border);cursor:pointer;transition:all .2s}
+.wizard-step.active{color:var(--c-accent);border-color:var(--c-accent)}
+.wizard-step.done{color:var(--c-success);border-color:var(--c-success)}
+
+/* ═══════════ Upload Zone ═══════════ */
+.upload-zone{border:2px dashed var(--c-border);border-radius:var(--radius);padding:28px;text-align:center;cursor:pointer;transition:all .2s;background:var(--c-surface-alt)}
+.upload-zone:hover{border-color:var(--c-accent);background:var(--c-accent-light)}
+.upload-zone.drag{border-color:var(--c-accent);background:var(--c-accent-light)}
+.file-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);margin-bottom:6px;font-size:12.5px;background:var(--c-surface)}
+.file-item .remove{color:var(--c-text-muted);cursor:pointer;padding:2px 6px;border-radius:4px}
+.file-item .remove:hover{color:var(--c-danger);background:var(--c-danger-light)}
+
+/* ═══════════ Log ═══════════ */
+.log-console{background:#111318;color:#c8ccd4;border-radius:var(--radius-sm);padding:14px;font-family:var(--font-mono);font-size:11.5px;max-height:380px;overflow-y:auto;line-height:1.7}
+.log-INFO{color:#8b92a0}.log-WARN{color:#f59e0b}.log-ERROR{color:#ef4444}.log-SUCCESS{color:#10b981}
+
+/* ═══════════ Charts ═══════════ */
+.chart-box{height:260px;background:var(--c-surface-alt);border-radius:var(--radius-sm)}
+
+/* ═══════════ Toast ═══════════ */
+.toast-container{position:fixed;top:80px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+.toast{padding:10px 24px;border-radius:var(--radius-xs);font-size:13px;box-shadow:var(--shadow-lg);animation:toastIn .25s;max-width:500px;font-weight:500;pointer-events:auto;text-align:center}
+.toast-success{background:var(--c-success-light);color:#065f46;border:1px solid #a7f3d0}
+.toast-error{background:var(--c-danger-light);color:#991b1b;border:1px solid #fecaca}
+.toast-warning{background:var(--c-warning-light);color:#92400e;border:1px solid #fde68a}
+@keyframes toastIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes slideIn{from{transform:translateX(100%);opacity:0}to{transform:translateX(0);opacity:1}}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ═══════════ Other ═══════════ */
+.empty-state{text-align:center;padding:56px 24px;color:var(--c-text-muted)}
+.empty-state .icon{font-size:52px;margin-bottom:16px;opacity:.35}
+.empty-state h3{font-size:16px;color:var(--c-text-secondary);margin-bottom:6px;font-weight:600}
+.empty-state p{font-size:13px;max-width:400px;margin:0 auto 20px;line-height:1.6}
+.empty-state .quick-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.preset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-bottom:20px}
+.preset-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:16px;cursor:pointer;transition:all .2s}
+.preset-card:hover{border-color:var(--c-accent);box-shadow:var(--shadow-md);transform:translateY(-1px)}
+.preset-card .preset-icon{font-size:28px;margin-bottom:8px}
+.preset-card .preset-name{font-size:13px;font-weight:600;margin-bottom:4px}
+.preset-card .preset-meta{font-size:11px;color:var(--c-text-muted)}
+.stat-trend{font-size:10px;margin-top:2px;font-weight:500}
+.stat-trend.up{color:var(--c-success)}.stat-trend.down{color:var(--c-danger)}.stat-trend.neutral{color:var(--c-text-muted)}
+.stat-card.pulse{border-color:var(--c-info);animation:statPulse 2s infinite}
+@keyframes statPulse{0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,.2)}50%{box-shadow:0 0 0 8px rgba(99,102,241,0)}}
+.wizard-step{transition:color .3s,border-color .3s}
+.wizard-content-enter{animation:slideRight .2s}
+@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
+.result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.result-panel{border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:16px;max-height:500px;overflow-y:auto;font-size:13px;line-height:1.6;background:var(--c-surface-alt)}
+.result-panel pre{white-space:pre-wrap;word-break:break-all;font-family:inherit}
+.field-row{display:flex;align-items:center;gap:6px;padding:5px 0}
+.field-row input,.field-row select{padding:5px 7px;border:1px solid var(--c-border);border-radius:5px;font-size:12px;background:var(--c-surface);color:var(--c-text)}
+.field-row input:focus,.field-row select:focus{outline:none;border-color:var(--c-accent)}
+.pagination{display:flex;align-items:center;justify-content:center;gap:6px;padding:12px;font-size:12.5px}
+.pagination button{padding:5px 12px;border:1px solid var(--c-border);border-radius:6px;cursor:pointer;background:var(--c-surface);font-size:12px}
+.pagination button:disabled{opacity:.4;cursor:default}
+.pagination .current{font-weight:600;color:var(--c-accent)}
+.banner{display:flex;align-items:center;gap:10px;padding:12px 18px;border-radius:var(--radius-sm);font-size:12.5px;margin-bottom:16px}
+.banner-info{background:var(--c-accent-light);border:1px solid rgba(79,110,247,.2);color:var(--c-accent)}
+.banner-warn{background:var(--c-warning-light);border:1px solid #fde68a;color:#92400e}
+</style>
+</head>
+<body>
+<div id="app">
+<!-- ═══════════ Sidebar ═══════════ -->
+<aside class="sidebar">
+  <div class="sidebar-brand"><a href="/" class="logo">←</a><h1>智能提取</h1></div>
+  <nav class="sidebar-nav">
+    <div class="nav-item" :class="{active:tab==='tasks'}" @click="tab='tasks';loadTasks();loadStats();">
+      <span style="font-size:16px;">📋</span> 任务中心
+      <span class="badge" v-if="extStats.running>0">{{extStats.running}}</span>
+    </div>
+    <div class="nav-item" :class="{active:tab==='schedules'}" @click="tab='schedules';loadSchedules();">
+      <span style="font-size:16px;">🕐</span> 定时任务
+      <span class="badge" v-if="extStats.scheduled>0" style="background:var(--c-warning);">{{extStats.scheduled}}</span>
+    </div>
+    <div class="nav-item" :class="{active:tab==='configs'}" @click="tab='configs';loadConfigs();">
+      <span style="font-size:16px;">⚙️</span> 提取配置
+    </div>
+    <div class="nav-item" :class="{active:tab==='models'}" @click="tab='models';loadModels();">
+      <span style="font-size:16px;">🤖</span> 模型配置
+    </div>
+  </nav>
+</aside>
+
+<!-- ═══════════ Main ═══════════ -->
+<div v-if="busy" style="position:fixed;top:0;left:0;right:0;z-index:150;height:2px;background:var(--c-accent);opacity:.8;"></div>
+<main class="main">
+
+<!-- ═══ 任务中心 ═══ -->
+<template v-if="tab==='tasks'">
+  <div class="main-header">
+    <div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div>
+    <button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;loadSchema();" :disabled="busy">＋ 新建任务</button>
+  </div>
+  <div class="main-body">
+    <!-- Stats -->
+    <div class="stat-grid">
+      <div class="stat-card" @click="taskFilter.status='';loadTasks();"><div class="stat-icon">📊</div><div class="stat-val">{{extStats.total||0}}</div><div class="stat-lbl">总任务</div><div class="stat-trend" :class="extStats.today>0?'up':'neutral'">{{extStats.today>0?'+'+extStats.today+' 今日':'—'}}</div></div>
+      <div class="stat-card" @click="taskFilter.status='running';loadTasks();" :class="{pulse:extStats.running>0}"><div class="stat-icon">🔄</div><div class="stat-val" style="color:var(--c-info);">{{extStats.running||0}}</div><div class="stat-lbl">运行中</div><div class="stat-trend" :class="extStats.running>0?'up':'neutral'">{{extStats.running>0?'● 活跃中':'-'}}</div></div>
+      <div class="stat-card" @click="taskFilter.status='completed';loadTasks();"><div class="stat-icon">✅</div><div class="stat-val" style="color:var(--c-success);">{{extStats.success||0}}</div><div class="stat-lbl">已完成</div><div class="stat-trend neutral">{{extStats.success>0?'● '+Math.round(extStats.success/Math.max(extStats.total,1)*100)+'%':'-'}}</div></div>
+      <div class="stat-card"><div class="stat-icon">🕐</div><div class="stat-val" style="color:var(--c-warning);">{{extStats.scheduled||0}}</div><div class="stat-lbl">定时任务</div><div class="stat-trend neutral">-</div></div>
+      <div class="stat-card"><div class="stat-icon">📅</div><div class="stat-val">{{extStats.today||0}}</div><div class="stat-lbl">今日新增</div><div class="stat-trend neutral">-</div></div>
+      <div class="stat-card"><div class="stat-icon">📦</div><div class="stat-val">{{extStats.total_processed||0}}</div><div class="stat-lbl">累计处理</div><div class="stat-trend neutral">-</div></div>
+    </div>
+    <!-- Toolbar -->
+    <div class="card"><div class="card-toolbar">
+      <select class="form-select" v-model="taskFilter.status" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部状态</option><option v-for="s in statusOptions" :value="s">{{sl(s)}}</option></select>
+      <select class="form-select" v-model="taskFilter.type" @change="page=1;loadTasks();" style="width:110px;"><option value="">全部类型</option><option value="once">一次性</option><option value="daily">每天</option><option value="hourly">每小时</option><option value="weekly">每周</option><option value="cron">Cron</option></select>
+      <select class="form-select" v-model="taskFilter.source" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
+      <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="taskFilter.search" @keyup.enter="loadTasks" placeholder="搜索任务名称..." style="padding-left:30px;"><span style="position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--c-text-muted);">🔍</span></div>
+      <div style="flex:1;"></div>
+      <button class="btn btn-danger btn-sm" v-if="selectedIds.length>0" @click="batchDelete">🗑 删除({{selectedIds.length}})</button>
+      <button class="btn btn-sm" v-if="selectedIds.length>0" @click="batchExport">📥 导出({{selectedIds.length}})</button>
+    </div>
+    <!-- Table -->
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th style="width:32px;"><input type="checkbox" @change="toggleSelectAll" :checked="allSelected"></th>
+        <th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th>进度</th><th>平均耗时</th><th>调度</th><th>创建时间</th><th style="width:130px;">操作</th>
+      </tr></thead>
+      <tbody>
+        <tr v-for="t in pagedTasks" :key="t.id">
+          <td><input type="checkbox" :value="t.id" v-model="selectedIds"></td>
+          <td><a href="javascript:void(0)" @click="openTaskDetail(t.id)" style="font-weight:600;">{{t.name}}</a></td>
+          <td style="font-size:12px;color:var(--c-text-secondary);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="sL(t.source)">{{sL(t.source)}}</td>
+          <td style="font-size:12px;">{{cfgName(t.config_id)}}</td>
+          <td style="font-size:12px;">{{mdlName(t.model_id)}}</td>
+          <td><span class="tag" :class="'tag-'+t.status"><span class="tag-dot" :class="t.status"></span>{{sl(t.status)}}</span></td>
+          <td style="min-width:110px;"><div class="progress"><div class="progress-bar" :class="t.failed_count>0&&t.status!=='failed'?'warning':t.status==='completed'?'success':''" :style="{width:(t.progress_pct||0)+'%'}"></div></div><div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">{{t.success_count}}/{{t.total_count}} · {{t.progress_pct||0}}%</div></td>
+          <td style="font-size:11px;color:var(--c-text-secondary);">{{t.avg_duration_ms?t.avg_duration_ms.toFixed(0)+'ms':'-'}}</td>
+          <td style="font-size:11px;">{{t.schedule_type&&t.schedule_type!=='once'?'🕐 '+t.schedule_next:''}}<span v-if="!t.schedule_type||t.schedule_type==='once'" style="color:var(--c-text-muted);">一次</span></td>
+          <td style="font-size:11px;color:var(--c-text-secondary);">{{(t.created_at||'').slice(0,10)}}</td>
+          <td><div class="btn-group">
+            <button class="btn btn-xs" @click="openTaskDetail(t.id)" title="详情">📋</button>
+            <button v-if="t.status==='running'" class="btn btn-xs" @click="controlTask(t.id,'pause')" title="暂停">⏸</button>
+            <button v-if="t.status==='paused'" class="btn btn-xs" @click="controlTask(t.id,'resume')" title="继续">▶</button>
+            <button class="btn btn-xs" @click="cloneTask(t.id)" title="克隆">📋</button>
+            <button class="btn btn-xs btn-danger" @click="deleteTask(t.id)" title="删除">🗑</button>
+          </div></td>
+        </tr>
+        <tr v-if="tasks.length===0"><td colspan="11"><div class="empty-state"><div class="icon">🦑</div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;loadSchema();newTask.source.type='db_field';">🗄️ 从数据库提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='file_upload';">📁 从文件提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='server_dir';">📂 从服务器目录</button></div></div></td></tr>
+      </tbody>
+    </table></div>
+    <div class="pagination" v-if="totalPages>1"><button :disabled="page<=1" @click="page--;loadTasks();">◀</button><span class="current">{{page}}</span><span style="color:var(--c-text-muted);">/ {{totalPages}}</span><button :disabled="page>=totalPages" @click="page++;loadTasks();">▶</button></div>
+    </div>
+  </div>
+</template>
+
+<!-- ═══ 任务详情 ═══ -->
+<template v-if="tab==='taskDetail'&&detailTask">
+  <div class="main-header">
+    <div style="display:flex;align-items:center;gap:12px;">
+      <button class="btn btn-ghost btn-sm" @click="tab='tasks';loadTasks();stopPoll();">← 返回</button>
+      <h2 style="margin:0;">{{detailTask.name}}</h2>
+      <span class="tag" :class="'tag-'+detailTask.status"><span class="tag-dot" :class="detailTask.status"></span>{{sl(detailTask.status)}}</span>
+      <span style="font-size:12px;color:var(--c-text-muted);">配置: {{cfgName(detailTask.config_id)}} · 模型: {{mdlName(detailTask.model_id)}}</span>
+      <span v-if="detailTask.status==='running'" style="font-size:11px;color:var(--c-info);">🟢 实时</span>
+    </div>
+    <div class="btn-group">
+      <button v-if="detailTask.status==='running'" class="btn btn-sm" @click="controlTask(detailTask.id,'pause')">⏸ 暂停</button>
+      <button v-if="detailTask.status==='paused'||detailTask.status==='partial'||detailTask.status==='failed'" class="btn btn-sm btn-primary" @click="controlTask(detailTask.id,'resume')">▶ 继续</button>
+      <button v-if="detailTask.status==='running'" class="btn btn-sm btn-danger" @click="controlTask(detailTask.id,'cancel')">⏹ 取消</button>
+      <button v-if="detailTask.status==='partial'||detailTask.status==='failed'" class="btn btn-sm" @click="controlTask(detailTask.id,'retry')">🔄 重试失败</button>
+    </div>
+  </div>
+  <div class="main-body">
+    <!-- Checkpoint banner -->
+    <div v-if="detailTask.cursor&&detailTask.cursor.last_idx>0&&(detailTask.status==='failed'||detailTask.status==='paused'||detailTask.status==='cancelled')" class="banner banner-warn">
+      💾 断点续传: 上次处理到第 {{detailTask.cursor.last_idx+1}}/{{detailTask.total_count}} 条
+      <button class="btn btn-sm btn-primary" @click="resumeFromCheckpoint" style="margin-left:auto;">▶ 从断点继续</button>
+    </div>
+    <!-- Stats -->
+    <div class="stat-grid">
+      <div class="stat-card"><div class="stat-val">{{detailTask.total_count||0}}</div><div class="stat-lbl">总数</div></div>
+      <div class="stat-card"><div class="stat-val" style="color:var(--c-success);">{{detailTask.success_count||0}}</div><div class="stat-lbl">✅ 成功</div></div>
+      <div class="stat-card"><div class="stat-val" style="color:var(--c-danger);">{{detailTask.failed_count||0}}</div><div class="stat-lbl">❌ 失败</div></div>
+      <div class="stat-card"><div class="stat-val">{{detailTask.pending_count||0}}</div><div class="stat-lbl">待处理</div></div>
+      <div class="stat-card"><div class="stat-val">{{detailTask.avg_duration_ms?detailTask.avg_duration_ms.toFixed(0)+'ms':'-'}}</div><div class="stat-lbl">单条平均</div></div>
+      <div class="stat-card"><div class="stat-val">{{detailTask.model_avg_ms?detailTask.model_avg_ms.toFixed(0)+'ms':'-'}}</div><div class="stat-lbl">模型耗时</div></div>
+      <div class="stat-card"><div class="stat-val">{{speedPerMin!=='-'?speedPerMin+'/min':'-'}}</div><div class="stat-lbl">处理速度</div></div>
+      <div class="stat-card"><div class="stat-val">{{detailTask.total_duration_ms?fmtMs(detailTask.total_duration_ms):'-'}}</div><div class="stat-lbl">总耗时</div></div>
+    </div>
+    <div v-if="detailTask.status==='running'&&speedPerMin!=='-'" style="text-align:center;font-size:12px;color:var(--c-text-muted);margin-bottom:16px;">⏱ 预计剩余: {{etaText}}</div>
+    <!-- Stage progress -->
+    <div class="card"><div class="card-body" style="padding:16px 20px;" v-if="detailTask.total_count>0">
+      <div style="font-weight:600;font-size:13px;margin-bottom:12px;">📊 执行进度</div>
+      <div class="stage-item"><span class="icon">📖</span><span style="width:70px;font-size:12px;color:var(--c-text-secondary);">读取数据</span><div class="bar-wrap"><div class="bar-fill" style="background:var(--c-success);width:100%;"></div></div><span style="width:50px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{detailTask.total_count}}/{{detailTask.total_count}} ✅</span></div>
+      <div class="stage-item"><span class="icon">🤖</span><span style="width:70px;font-size:12px;color:var(--c-text-secondary);">模型调用</span><div class="bar-wrap"><div class="bar-fill" style="background:var(--c-accent);" :style="{width:stagePct('call')+'%'}"></div></div><span style="width:50px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{detailTask.success_count+detailTask.failed_count}}/{{detailTask.total_count}}</span></div>
+      <div class="stage-item"><span class="icon">🔍</span><span style="width:70px;font-size:12px;color:var(--c-text-secondary);">解析提取</span><div class="bar-wrap"><div class="bar-fill" style="background:var(--c-info);" :style="{width:stagePct('parse')+'%'}"></div></div><span style="width:50px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{detailTask.success_count}}/{{detailTask.success_count+detailTask.failed_count||1}}</span></div>
+      <div class="stage-item"><span class="icon">💾</span><span style="width:70px;font-size:12px;color:var(--c-text-secondary);">数据落库</span><div class="bar-wrap"><div class="bar-fill" style="background:var(--c-warning);" :style="{width:stagePct('save')+'%'}"></div></div><span style="width:50px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{stagePct('save')>=100?'✅':'-'}}</span></div>
+      <div class="progress" style="height:8px;margin-top:10px;"><div class="progress-bar" :class="detailTask.failed_count>0&&detailTask.status!=='failed'?'warning':(detailTask.status==='completed'?'success':'')" :style="{width:(detailTask.progress_pct||0)+'%'}"></div></div>
+      <div style="text-align:right;font-size:11px;color:var(--c-text-muted);margin-top:4px;">{{detailTask.progress_pct||0}}%</div>
+    </div></div>
+    <!-- Tabs -->
+    <div class="card"><div style="display:flex;border-bottom:1px solid var(--c-border);">
+      <div v-for="dt in ['results','failures','perf','logs']" :key="dt" @click="detailTab=dt;if(dt==='perf')nextTick(renderPerf);if(dt==='logs')scrollLogToBottom();"
+           style="padding:12px 20px;cursor:pointer;font-size:13px;font-weight:500;transition:all .15s;"
+           :style="{color:detailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:detailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}">
+        {{{'results':'📊 结果预览','failures':'⚠️ 失败记录','perf':'📈 性能分析','logs':'📝 执行日志'}[dt]}}
+        <span v-if="dt==='failures'&&(detailTask.failure_items||[]).length>0" style="color:var(--c-danger);font-size:11px;">({{detailTask.failure_items.length}})</span>
+      </div>
+    </div>
+    <!-- Results -->
+    <div v-if="detailTab==='results'" style="padding:16px 20px;">
+      <div class="stat-grid" style="margin-bottom:12px;">
+        <div class="stat-card" @click="resFilter='';loadDetailResults();" style="padding:12px 16px;"><div class="stat-val" style="font-size:22px;">{{resTotal}}</div><div class="stat-lbl">全部</div></div>
+        <div class="stat-card" @click="resFilter='success';loadDetailResults();" style="padding:12px 16px;"><div class="stat-val" style="font-size:22px;color:var(--c-success);">{{detailTask.success_count||0}}</div><div class="stat-lbl">✅ 成功</div></div>
+        <div class="stat-card" @click="resFilter='failed';loadDetailResults();" style="padding:12px 16px;"><div class="stat-val" style="font-size:22px;color:var(--c-danger);">{{detailTask.failed_count||0}}</div><div class="stat-lbl">❌ 失败</div></div>
+        <div class="stat-card" style="padding:12px 16px;"><div class="stat-val" style="font-size:22px;color:var(--c-warning);">{{resTotal-detailTask.success_count-detailTask.failed_count}}</div><div class="stat-lbl">⚠️ 待确认</div></div>
+      </div>
+      <div class="btn-group" style="margin-bottom:12px;">
+        <button class="btn btn-xs" :style="{background:resFilter===''?'var(--c-accent-light)':''}" @click="resFilter='';loadDetailResults();">全部</button>
+        <button class="btn btn-xs" :style="{background:resFilter==='success'?'var(--c-accent-light)':''}" @click="resFilter='success';loadDetailResults();">✅ 成功</button>
+        <button class="btn btn-xs" :style="{background:resFilter==='failed'?'var(--c-accent-light)':''}" @click="resFilter='failed';loadDetailResults();">❌ 失败</button>
+        <button class="btn btn-xs" :style="{background:resFilter==='pending_review'?'var(--c-accent-light)':''}" @click="resFilter='pending_review';loadDetailResults();">⚠️ 待确认</button>
+        <span style="flex:1;"></span>
+        <button class="btn btn-xs" @click="selectAllResults(true)">全选</button>
+        <button class="btn btn-primary btn-xs" v-if="resSelectedIds.length>0" @click="batchSaveToDb">💾 落库({{resSelectedIds.length}})</button>
+        <button class="btn btn-xs" v-if="resSelectedIds.length>0" @click="batchExportResults">📥 导出</button>
+        <span v-if="detailTask.exec_settings&&detailTask.exec_settings.save_to_db" style="font-size:11px;color:var(--c-success);">💾 自动落库: {{detailTask.exec_settings.target_table||'extract_result_*'}}</span>
+      </div>
+      <div class="table-wrap" v-if="detailResults.length>0"><table>
+        <thead><tr><th style="width:28px;"><input type="checkbox" @change="toggleAllResults" :checked="allResultsSelected"></th><th>#</th><th>数据源</th><th style="min-width:180px;">提取结果</th><th>置信度</th><th>落库</th><th>耗时</th><th>操作</th></tr></thead>
+        <tbody><tr v-for="r in detailResults" :key="r.id" :style="{background:r.status==='failed'?'var(--c-danger-light)':''}">
+          <td><input type="checkbox" :value="r.id" v-model="resSelectedIds"></td>
+          <td style="font-size:10px;color:var(--c-text-muted);">{{r.index}}</td>
+          <td style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="r.source_ref">{{r.source_ref}}</td>
+          <td><div v-if="r.status==='success'||r.status==='pending_review'" style="font-size:11.5px;line-height:1.6;display:flex;flex-wrap:wrap;gap:2px 10px;">
+            <span v-for="(v,k,i) in r.extracted" :key="k" :title="k+': '+v">
+              <span style="color:var(--c-text-muted);">{{k}}:</span>
+              <span :style="{color:(r.confidence&&r.confidence[k]&&r.confidence[k]<0.5)?'var(--c-danger)':'var(--c-text)',fontWeight:500}">{{v}}</span>
+            </span>
+          </div><span v-else style="color:var(--c-danger);font-size:10px;">{{r.error||'失败'}}</span></td>
+          <td><span style="font-size:11px;font-weight:600;" :style="{color:avgConf(r)>0.7?'var(--c-success)':avgConf(r)>0.4?'var(--c-warning)':'var(--c-danger)'}">{{avgConf(r)>0?Math.round(avgConf(r)*100)+'%':'-'}}</span></td>
+          <td><span v-if="r.saved_to_db" style="color:var(--c-success);">✅</span><span v-else style="color:var(--c-text-muted);">-</span></td>
+          <td style="font-size:11px;">{{r.duration_ms?r.duration_ms.toFixed(0)+'ms':'-'}}</td>
+          <td><button class="btn btn-xs" @click="previewResult(r)">👁</button><button v-if="!r.saved_to_db&&r.status==='success'" class="btn btn-xs" @click="saveOneToDb(r)">💾</button></td>
+        </tr></tbody>
+      </table></div>
+      <div v-else><div class="empty-state"><div class="icon">📊</div><h4>暂无结果</h4></div></div>
+      <div v-if="resTotal>30" class="pagination"><button :disabled="resPage<=1" @click="goResPage(resPage-1)">◀</button><span class="current">{{resPage}}</span><span style="color:var(--c-text-muted);">/ {{Math.ceil(resTotal/30)}} ({{resTotal}}条)</span><button :disabled="resPage>=Math.ceil(resTotal/30)" @click="goResPage(resPage+1)">▶</button></div>
+      <div class="btn-group" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--c-border-light);">
+        <button class="btn btn-sm" @click="exportResults('json')">📥 JSON</button><button class="btn btn-sm" @click="exportResults('csv')">📥 CSV</button><button class="btn btn-sm" @click="exportResults('xlsx')">📥 Excel</button><button class="btn btn-sm" @click="exportResults('jsonl')">📥 JSONLines</button>
+      </div>
+    </div>
+    <!-- Failures -->
+    <div v-if="detailTab==='failures'" style="padding:16px 20px;">
+      <div v-if="(detailTask.failure_items||[]).length>0"><div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>数据源</th><th>失败原因</th><th>原始输出</th><th>操作</th></tr></thead>
+        <tbody><tr v-for="(f,i) in (detailTask.failure_items||[])" :key="i">
+          <td>{{f.index}}</td><td style="font-size:11px;">{{f.source_ref}}</td>
+          <td style="font-size:11px;color:var(--c-danger);">{{f.error}}</td>
+          <td style="cursor:pointer;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--c-text-muted);" @click="showRawOutput(f)" :title="f.raw_response">{{(f.raw_response||'').slice(0,80)}}</td>
+          <td><button class="btn btn-xs" @click="controlTask(detailTask.id,'retry')">🔄 重试</button></td>
+        </tr></tbody>
+      </table></div></div>
+      <div v-else><div class="empty-state"><div class="icon">🎉</div><h4>无失败记录</h4></div></div>
+    </div>
+    <!-- Performance -->
+    <div v-if="detailTab==='perf'" style="padding:16px 20px;">
+      <div class="form-row"><div class="chart-box" id="chart-duration"></div><div class="chart-box" id="chart-failure"></div></div>
+      <div class="chart-box" id="chart-trend" style="height:220px;margin-top:12px;"></div>
+    </div>
+    <!-- Logs -->
+    <div v-if="detailTab==='logs'" style="padding:16px 20px;">
+      <div class="form-inline" style="margin-bottom:12px;">
+        <select class="form-select" v-model="logFilter.level" style="width:100px;"><option value="">全部级别</option><option>INFO</option><option>WARN</option><option>ERROR</option><option>SUCCESS</option></select>
+        <input class="form-input" v-model="logFilter.search" placeholder="搜索日志..." style="width:200px;">
+        <button class="btn btn-sm" @click="downloadLogs">📥 下载</button>
+      </div>
+      <div class="log-console"><div v-for="(l,i) in filteredLogs" :key="i" :class="'log-'+l.level">{{l.time}} [{{l.level}}] {{l.msg}}</div><div v-if="!filteredLogs.length" style="color:var(--c-text-muted);text-align:center;padding:20px;">暂无日志</div></div>
+    </div>
+    </div>
+  </div>
+</template>
+
+<!-- ═══ 定时任务 ═══ -->
+<template v-if="tab==='schedules'">
+  <div class="main-header"><div><h2>定时任务</h2><p>管理所有定时调度的提取任务</p></div></div>
+  <div class="main-body">
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>任务名称</th><th>频率</th><th>下次执行</th><th>状态</th><th>历史</th><th>操作</th></tr></thead>
+      <tbody><template v-for="s in schedules" :key="s.id">
+        <tr style="cursor:pointer;" @click="s._open=!s._open">
+          <td style="font-weight:600;">{{s.name}}</td><td>{{{'hourly':'每小时','daily':'每天','weekly':'每周','cron':'Cron'}[s.schedule_type]||s.schedule_type}}</td>
+          <td style="font-size:12px;">{{s.next_run||'-'}}</td>
+          <td><span :style="{color:s.schedule_enabled?'var(--c-success)':'var(--c-text-muted)'}">{{s.schedule_enabled?'✅ 启用':'⏸ 暂停'}}</span></td>
+          <td style="font-size:12px;">{{(s.history||[]).length}} 次 {{s._open?'▲':'▼'}}</td>
+          <td><button class="btn btn-xs" @click.stop="toggleSchedule(s.id)">{{s.schedule_enabled?'暂停':'启用'}}</button><button class="btn btn-xs" @click.stop="openTaskDetail(s.id)">📋</button></td>
+        </tr>
+        <tr v-if="s._open&&(s.history||[]).length>0"><td colspan="6" style="background:var(--c-surface-alt);padding:8px 20px;">
+          <div v-for="h in (s.history||[]).slice(-5).reverse()" :key="h.time" style="font-size:12px;padding:5px 0;border-bottom:1px solid var(--c-border-light);display:flex;gap:16px;align-items:center;">
+            <span style="color:var(--c-text-muted);">{{h.time}}</span><span :style="{color:h.status==='triggered'?'var(--c-success)':'var(--c-text-muted)'}">{{h.status==='triggered'?'✅ 已触发':'⏳'}}</span>
+            <a href="javascript:void(0)" @click="openTaskDetail(h.task_id)" style="font-size:11px;">查看执行 →</a>
+          </div>
+        </td></tr>
+      </template></tbody>
+    </table></div></div>
+    <div v-if="!schedules.length"><div class="empty-state"><div class="icon">🕐</div><h4>暂无定时任务</h4><p style="font-size:12px;">新建任务时选择定时执行即可创建</p></div></div>
+  </div>
+</template>
+
+<!-- ═══ 提取配置 ═══ -->
+<template v-if="tab==='configs'">
+  <div class="main-header"><div><h2>提取配置</h2><p>定义目标输出字段与提示词模板 — 让模型按你的规则提取</p></div><button class="btn btn-primary" @click="showConfigEdit(null)">＋ 新建配置</button></div>
+  <div class="main-body">
+    <!-- 预设模板 -->
+    <div style="font-size:13px;font-weight:600;margin-bottom:10px;">🏷️ 预设模板（点击快速创建）</div>
+    <div class="preset-grid">
+      <div class="preset-card" @click="usePreset('interrogation')">
+        <div class="preset-icon">📄</div><div class="preset-name">笔录结构化</div><div class="preset-meta">8个字段 · 嫌疑人姓名/身份证号/涉案金额/案由/时间/地点</div>
+      </div>
+      <div class="preset-card" @click="usePreset('police')">
+        <div class="preset-icon">🚔</div><div class="preset-name">警情分类提取</div><div class="preset-meta">5个字段 · 警情类型/发生地点/涉案人员/报警时间/处置结果</div>
+      </div>
+      <div class="preset-card" @click="usePreset('finance')">
+        <div class="preset-icon">💰</div><div class="preset-name">金额提取</div><div class="preset-meta">3个字段 · 金额/币种/交易时间 · 正则提取模式</div>
+      </div>
+    </div>
+    <div style="font-size:13px;font-weight:600;margin:20px 0 10px;">📁 我的配置</div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>名称</th><th>模式</th><th>字段数</th><th>规则</th><th>使用次数</th><th>更新时间</th><th>操作</th></tr></thead>
+      <tbody><tr v-for="c in configs" :key="c.id" v-if="configs.length>0">
+        <td style="font-weight:600;">{{c.name}}</td><td>{{c.mode==='public'?'🌐 公网':'🏢 PowerAgent'}}</td><td>{{c.field_count||0}}</td>
+        <td style="font-size:11px;">{{c.rule_type==='direct'?'LLM直接映射':c.rule_type==='regex'?'正则提取':c.rule_type}}</td>
+        <td>{{c.usage_count||0}}</td><td style="font-size:11px;">{{(c.updated_at||'').slice(0,10)}}</td>
+        <td><button class="btn btn-xs" @click="showConfigEdit(c.id)">✏️</button><button class="btn btn-xs" @click="copyConfig(c.id)">📋</button><button class="btn btn-xs btn-danger" @click="deleteConfig(c.id)">🗑</button></td>
+      </tr></tbody>
+    </table></div>
+    <div v-if="configs.length===0"><div class="empty-state"><div class="icon">⚙️</div><h3>暂无自定义配置</h3><p>上方预设模板不满足需求？创建你的专属提取规则</p><div class="quick-actions"><button class="btn btn-primary" @click="showConfigEdit(null)">＋ 新建配置</button></div></div></div>
+    </div>
+  </div>
+</template>
+
+<!-- ═══ 模型配置 ═══ -->
+<template v-if="tab==='models'">
+  <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button class="btn btn-primary" @click="showModelEdit(null)">＋ 新建模型</button></div>
+  <div class="main-body">
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>名称</th><th>模式</th><th>Base URL</th><th>模型</th><th>状态</th><th>超时</th><th>更新时间</th><th>操作</th></tr></thead>
+      <tbody><tr v-for="m in models" :key="m.id">
+        <td style="font-weight:600;">{{m.name}}</td><td>{{m.mode==='public'?'🌐 OpenAI':m.mode==='anthropic'?'🧠 Anthropic':'🏢 PowerAgent'}}</td>
+        <td style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis;" :title="m.base_url">{{m.base_url||'默认'}}</td>
+        <td>{{m.model_name||'-'}}</td>
+        <td><span :title="(m.last_test_ok===null?'⚪ 未测试':m.last_test_ok===true?'🟢 正常 · '+m.last_test_msg:m.last_test_ok===false?'🔴 失败 · '+m.last_test_msg:'⚪ 未测试')" style="cursor:help;font-size:14px;">{{m.last_test_ok===null?'⚪':m.last_test_ok===true?'🟢':m.last_test_ok===false?'🔴':'⚪'}}</span></td>
+        <td>{{m.timeout}}s</td><td style="font-size:11px;">{{(m.updated_at||'').slice(0,10)}}</td>
+        <td><div class="btn-group"><button class="btn btn-xs" @click="showModelEdit(m.id)" title="编辑">✏️</button><button class="btn btn-xs" @click="testModel(m.id)" title="测试连接">🔌</button><button class="btn btn-xs btn-danger" @click="deleteModel(m.id)" title="删除">🗑</button></div></td>
+      </tr></tbody>
+    </table></div>
+    <div v-if="models.length===0"><div class="empty-state"><div class="icon">🤖</div><h3>暂无模型配置</h3><p>配置你的 LLM 调用参数，支持公网 OpenAI 兼容接口和 PowerAgent 业务平台</p><div class="quick-actions"><button class="btn btn-primary" @click="showModelEdit(null);modelEdit.mode='public';">🌐 添加公网模型</button><button class="btn" @click="showModelEdit(null);modelEdit.mode='poweragent';">🏢 添加业务平台</button></div><p style="font-size:11px;color:var(--c-text-muted);margin-top:12px;">💡 业务平台需联系管理员获取 AK/SK</p></div></div>
+    </div>
+  </div>
+</template>
+
+</main>
+
+<!-- ═══ 新建任务 Modal ═══ -->
+<div class="modal-overlay" v-if="showCreateTask" @click.self="showCreateTask=false"><div class="modal-box">
+  <div class="modal-header"><h3>新建提取任务</h3><button class="btn btn-ghost btn-sm" @click="showCreateTask=false">✕</button></div>
+  <div class="modal-body">
+    <div class="wizard"><div class="wizard-step" :class="{active:wizardStep===0,done:wizardStep>0}" @click="wizardStep=0">① 选择数据源</div><div class="wizard-step" :class="{active:wizardStep===1,done:wizardStep>1}" @click="wizardStep=1">② 提取配置</div><div class="wizard-step" :class="{active:wizardStep===2,done:wizardStep>2}" @click="wizardStep=2">③ 模型配置</div><div class="wizard-step" :class="{active:wizardStep===3}" @click="wizardStep=3">④ 执行设置</div></div>
+    <div v-if="wizardStep===0">
+      <div class="form-group"><label class="form-label">任务名称 *</label><input class="form-input" v-model="newTask.name" placeholder="例：笔录批量提取、警情结构化"></div>
+      <div class="form-group"><label class="form-label">数据源类型</label><select class="form-select" v-model="newTask.source.type"><option v-for="st in sourceTypes" :value="st.v">{{st.n}}</option></select></div>
+      <template v-if="newTask.source.type==='db_field'">
+        <div class="form-row"><div class="form-group"><label class="form-label">表名 *</label><select class="form-select" v-model="newTask.source.table_name" @change="onTableChange"><option value="">选择表...</option><option v-for="t in schemaTables" :value="t.name">{{t.name}} ({{t.columns.length}}列)</option></select></div><div class="form-group"><label class="form-label">文本字段 *</label><select class="form-select" v-model="newTask.source.field_name"><option value="">选择字段...</option><option v-for="c in schemaFields" :value="c.name">{{c.name}} — {{c.type}}</option></select></div></div>
+        <div style="margin-bottom:12px;"><button class="btn btn-xs" @click="previewTableData" :disabled="!newTask.source.table_name">🔍 预览数据</button><span v-if="previewLoading" style="font-size:11px;color:var(--c-text-muted);margin-left:8px;">加载中...</span></div>
+        <div v-if="tablePreview" style="margin-bottom:12px;border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:10px;max-height:180px;overflow:auto;font-size:11.5px;background:var(--c-surface-alt);">
+          <div style="font-weight:600;margin-bottom:4px;">📋 {{tablePreview.table_name}} · {{tablePreview.sample_count}}行 · {{tablePreview.col_names}}</div>
+          <div v-for="(row,i) in (tablePreview.sample_rows||[]).slice(0,5)" :key="i" style="line-height:1.5;color:var(--c-text-secondary);font-family:var(--font-mono);font-size:11px;">{{JSON.stringify(row)}}</div>
+        </div>
+        <div class="form-group"><label class="form-label">筛选条件</label><input class="form-input" v-model="newTask.source.where_clause" placeholder="WHERE created_at >= '2026-01-01'"></div>
+        <div class="form-row"><div class="form-group"><label class="form-label">批次大小</label><input class="form-input" type="number" v-model.number="newTask.source.batch_size"></div><div class="form-group"><label class="form-label">主键字段</label><input class="form-input" v-model="newTask.source.pk_field" placeholder="id"></div></div>
+      </template>
+      <template v-if="newTask.source.type==='existing_files'">
+        <div class="form-group"><label class="form-label">从知识库选择 *</label><button class="btn btn-xs" @click="loadDocList">🔍 加载文件列表</button>
+          <div v-if="docList.length>0" style="max-height:200px;overflow-y:auto;border:1px solid var(--c-border);border-radius:var(--radius-sm);margin-top:8px;">
+            <div v-for="d in docList" :key="d.id" class="file-item" style="cursor:pointer;" :style="{background:pickFileIds.indexOf(d.id)>=0?'var(--c-accent-light)':''}" @click="togglePickFile(d.id)">
+              <input type="checkbox" :checked="pickFileIds.indexOf(d.id)>=0"><span>{{fileIcons[d.file_type]||'📎'}} {{d.filename}}</span><span style="margin-left:auto;font-size:10px;color:var(--c-text-muted);">{{d.file_type}} · {{formatSize(d.file_size)}}</span>
+            </div></div><div v-if="pickFileIds.length>0" style="font-size:11px;color:var(--c-success);margin-top:4px;">已选 {{pickFileIds.length}} 个文件</div></div>
+      </template>
+      <template v-if="newTask.source.type==='file_upload'">
+        <div class="form-group"><label class="form-label">上传文件 *（拖拽或点击，50MB/个，最多10个）</label>
+          <div class="upload-zone" :class="{drag:dragOver}" @dragover.prevent="dragOver=true" @dragleave.prevent="dragOver=false" @drop.prevent="handleDrop" @click.stop="pickFile">
+            <div style="font-size:32px;margin-bottom:8px;">📁</div><div style="font-size:13px;font-weight:500;">拖拽文件到此处，或点击选择</div><div style="font-size:11px;color:var(--c-text-muted);margin-top:4px;">支持 PDF / DOCX / TXT / MD / XLSX / CSV</div>
+            <input type="file" ref="fileInput" multiple @change="handleFiles" style="display:none;" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv">
+          </div></div>
+        <div v-if="uploadFiles.length>0"><div v-for="(f,i) in uploadFiles" :key="i" class="file-item">
+          <span>{{fileIcons[f.name.split('.').pop().toLowerCase()]||'📎'}}</span><span style="flex:1;">{{f.name}}</span><span style="font-size:10px;color:var(--c-text-muted);">{{formatSize(f.size)}}</span>
+          <span v-if="f.status==='uploading'" style="color:var(--c-info);">上传中...</span>
+          <span v-else-if="f.status==='done'" style="color:var(--c-success);font-size:10px;">{{f.doc_id.slice(0,8)}} ✅</span>
+          <span v-else-if="f.status==='error'" style="color:var(--c-danger);font-size:10px;">{{f.error}}</span>
+          <span class="remove" @click="uploadFiles.splice(i,1)">✕</span>
+        </div></div>
+      </template>
+      <template v-if="newTask.source.type==='server_dir'">
+        <div class="form-group"><label class="form-label">服务器目录路径 *</label><div class="form-inline"><input class="form-input" v-model="newTask.source.dir_path" placeholder="/data/extract/" style="flex:1;"><button class="btn btn-xs" @click="validateDir">🔍 验证</button></div><div v-if="dirValidate" class="form-hint" :style="{color:dirValidate.valid?'var(--c-success)':'var(--c-danger)'}">{{dirValidate.valid?'✅ 匹配 '+dirValidate.file_count+' 个文件':dirValidate.error}}<div v-if="dirValidate.sample&&dirValidate.sample.length" style="max-height:60px;overflow-y:auto;margin-top:2px;">{{dirValidate.sample.join(', ')}}</div></div></div>
+        <div class="form-row"><div class="form-group"><label class="form-label">文件通配符</label><input class="form-input" v-model="newTask.source.file_pattern"></div><div style="display:flex;align-items:flex-end;padding-bottom:16px;"><label style="font-size:12px;cursor:pointer;"><input type="checkbox" v-model="newTask.source.recursive"> 递归子目录</label></div></div>
+      </template>
+    </div>
+    <div v-if="wizardStep===1">
+      <div class="form-group"><label class="form-label">提取配置 *</label><select class="form-select" v-model="newTask.config_id"><option value="">选择已有配置...</option><option v-for="c in configs" :value="c.id">{{c.name}} ({{c.field_count}}字段 · {{c.rule_type}})</option></select></div>
+      <div class="form-hint">或 <a href="javascript:void(0)" @click="tab='configs';showCreateTask=false;loadConfigs();">跳转到配置管理页新建</a></div>
+    </div>
+    <div v-if="wizardStep===2">
+      <div class="form-group"><label class="form-label">模型配置 *</label><select class="form-select" v-model="newTask.model_id"><option value="">选择模型...</option><option v-for="m in models" :value="m.id">{{m.name}} ({{m.mode==='public'?m.model_name:'PowerAgent'}})</option></select></div>
+      <div class="form-hint">或 <a href="javascript:void(0)" @click="tab='models';showCreateTask=false;loadModels();">跳转到模型管理页新建</a></div>
+    </div>
+    <div v-if="wizardStep===3">
+      <div class="form-row"><div class="form-group"><label class="form-label">调用模式</label><select class="form-select" v-model="newTask.exec_settings.call_mode"><option value="async">异步（推荐）</option><option value="sync">同步</option></select></div><div class="form-group"><label class="form-label">并发数 (1-20)</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.concurrency" min="1" max="20"></div></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.timeout"></div><div class="form-group"><label class="form-label">重试次数</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.max_retries" min="0" max="5"></div></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">重试间隔 (s)</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.retry_interval"></div><div class="form-group"><label class="form-label">目标表名</label><input class="form-input" v-model="newTask.exec_settings.target_table" placeholder="空 = 自动命名 extract_result_日期"></div></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">落库</label><select class="form-select" v-model="newTask.exec_settings.save_to_db"><option :value="true">是</option><option :value="false">否</option></select></div><div class="form-group"><label class="form-label">冲突处理</label><select class="form-select" v-model="newTask.exec_settings.conflict_strategy"><option value="skip">跳过已有</option><option value="overwrite">覆盖</option><option value="append">追加</option></select></div></div>
+      <div v-if="newTask.exec_settings.save_to_db&&newTask.config_id&&selectedConfigFields.length>0" style="background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:12px;margin-bottom:14px;font-size:11.5px;">
+        <div style="font-weight:600;margin-bottom:6px;">📋 字段映射预览</div>
+        <div v-for="f in selectedConfigFields" :key="f.name" style="padding:2px 0;color:var(--c-text-secondary);">{{f.name}} ({{f.label||f.name}}) → {{f.name.replace(/[^a-zA-Z0-9_]/g,'_').toLowerCase()}}</div>
+        <div style="color:var(--c-text-muted);margin-top:6px;font-size:10px;">自动建表: {{newTask.exec_settings.target_table||'extract_result_YYYYMMDD'}}</div>
+      </div>
+      <div class="form-group"><label class="form-label">定时执行</label><select class="form-select" v-model="newTask.exec_settings.schedule_type"><option v-for="st in scheduleTypes" :value="st.v">{{st.n}}</option></select></div>
+      <div v-if="newTask.exec_settings.schedule_type==='cron'" class="form-group"><div class="form-inline"><input class="form-input" v-model="newTask.exec_settings.schedule_cron" placeholder="0 8 * * *" style="flex:1;"><button class="btn btn-xs" @click="validateCron">验证</button></div><div v-if="cronPreview" class="form-hint" :style="{color:cronPreview.startsWith('✅')?'var(--c-success)':'var(--c-danger)'}">{{cronPreview}}</div></div>
+      <div v-if="newTask.exec_settings.schedule_type!=='once'" class="form-group"><label class="form-label">重叠策略</label><select class="form-select" v-model="newTask.exec_settings.schedule_overlap"><option value="skip">跳过本次</option><option value="queue">排队等待</option><option value="terminate">终止上次</option></select></div>
+      <div v-if="newTask.exec_settings.schedule_type!=='once'&&newTask.exec_settings.schedule_type!=='cron'" class="form-hint">📅 首次执行: {{schedulePreview}}</div>
+    </div>
+  </div>
+  <div class="modal-footer">
+    <button class="btn btn-sm" v-if="wizardStep>0" @click="wizardStep--">← 上一步</button><div style="flex:1;"></div>
+    <button class="btn btn-sm" @click="showCreateTask=false">取消</button>
+    <button class="btn btn-primary" v-if="wizardStep<3" @click="wizardStep++">下一步 →</button>
+    <button class="btn btn-primary" v-if="wizardStep===3" @click="doCreateTask" :disabled="busy"><span v-if="busy" style="display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:spin .6s linear infinite;vertical-align:middle;margin-right:6px;"></span>🚀 创建并执行</button>
+  </div>
+</div></div>
+
+<!-- ═══ 提取配置 Modal ═══ -->
+<div class="modal-overlay" v-if="configEdit" @click.self="configEdit=null"><div class="modal-box">
+  <div class="modal-header"><h3>{{configEdit.id?'编辑':'新建'}}提取配置</h3><button class="btn btn-ghost btn-sm" @click="configEdit=null">✕</button></div>
+  <div class="modal-body">
+    <div class="form-row"><div class="form-group"><label class="form-label">配置名称 *</label><input class="form-input" v-model="configEdit.name" placeholder="例：笔录结构化 v2"></div><div class="form-group"><label class="form-label">适用模式</label><select class="form-select" v-model="configEdit.mode"><option value="public">🌐 公网模型</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
+    <div class="form-group"><label class="form-label">字段定义</label>
+      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:8px;margin-bottom:6px;background:var(--c-surface-alt);">
+        <div class="field-row" style="font-size:10.5px;color:var(--c-text-muted);font-weight:600;margin-bottom:4px;"><span style="width:24px;"></span><span style="width:65px;">字段名</span><span style="width:60px;">标签</span><span style="width:55px;">类型</span><span style="width:30px;">必填</span><span style="width:105px;">校验/枚举值</span><span style="flex:1;">说明</span><span style="width:24px;"></span></div>
+        <div class="field-row" v-for="(f,i) in configEdit.fields" :key="i">
+          <span style="width:24px;display:flex;flex-direction:column;gap:1px;"><button class="btn btn-xs btn-ghost" @click="moveField(i,-1)" :disabled="i===0" style="padding:0 3px;line-height:1;">▲</button><button class="btn btn-xs btn-ghost" @click="moveField(i,1)" :disabled="i===configEdit.fields.length-1" style="padding:0 3px;line-height:1;">▼</button></span>
+          <input v-model="f.name" style="width:65px;" placeholder="name"><input v-model="f.label" style="width:60px;" placeholder="标签"><select v-model="f.type" style="width:55px;font-size:10.5px;"><option v-for="ft in fieldTypes" :value="ft">{{ft}}</option></select>
+          <label style="width:30px;text-align:center;font-size:11px;"><input type="checkbox" v-model="f.required"></label>
+          <input v-if="f.type!=='enum'" v-model="f.validation" style="width:105px;" :placeholder="configEdit.rule_type==='regex'?'提取正则':'\d{17}[\dXx]'">
+          <input v-if="f.type==='enum'" v-model="f.enum_values" style="width:105px;" placeholder="诈骗,盗窃,抢劫">
+          <input v-model="f.description" style="flex:1;" placeholder="字段说明"><button class="btn btn-xs btn-danger" @click="configEdit.fields.splice(i,1)">✕</button>
+        </div></div>
+      <div class="field-row" style="opacity:.4;cursor:pointer;" @click="configEdit.fields.push({name:'',label:'',type:'string',required:false,validation:'',description:'',enum_values:''})">
+        <span style="width:24px;"></span><span style="color:var(--c-text-muted);font-size:11px;">＋ 点击添加字段</span>
+      </div>
+      <button class="btn btn-xs" @click="configEdit.fields.push({name:'',label:'',type:'string',required:false,validation:'',description:'',enum_values:''})">＋ 添加字段</button></div>
+    <div class="form-group"><label class="form-label">系统提示词</label><textarea class="form-textarea" v-model="configEdit.system_prompt" rows="3" style="font-family:var(--font-mono);"></textarea></div>
+    <div class="form-group"><label class="form-label">用户提示词模板</label><textarea class="form-textarea" v-model="configEdit.user_prompt" rows="2" style="font-family:var(--font-mono);"></textarea></div>
+    <div class="form-row"><div class="form-group"><label class="form-label">输出示例 (JSON)</label><textarea class="form-textarea" v-model="configEdit.output_example" rows="3" style="font-family:var(--font-mono);"></textarea></div></div>
+    <div class="form-row"><div class="form-group"><label class="form-label">规则类型</label><select class="form-select" v-model="configEdit.rule_type"><option value="direct">直接映射 (LLM提取)</option><option value="regex">正则提取 (无LLM，字段校验规则 = 提取正则)</option><option value="jsonpath">JSONPath</option></select></div><div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:16px;"><label style="font-size:12px;cursor:pointer;"><input type="checkbox" v-model="configEdit.block_on_required"> 必填缺失直接标记失败</label></div></div>
+    <div v-if="configEdit.rule_type!=='direct'&&configEdit.rule_type!=='regex'" class="form-group"><label class="form-label">字段映射 (源 → 目标)</label>
+      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:6px;background:var(--c-surface-alt);">
+        <div class="field-row" style="font-size:10.5px;color:var(--c-text-muted);font-weight:600;"><span style="flex:1;">源 (JSONPath)</span><span style="flex:1;">目标字段</span><span style="width:80px;">转换</span><span style="width:24px;"></span></div>
+        <div class="field-row" v-for="(m,i) in (configEdit.rule_mappings||[])" :key="i"><input v-model="m.source" style="flex:1;" placeholder="$.name"><input v-model="m.target" style="flex:1;" placeholder="suspect_name"><input v-model="m.transform" style="width:80px;" placeholder="trim"><button class="btn btn-xs btn-danger" @click="configEdit.rule_mappings.splice(i,1)">✕</button></div></div>
+      <button class="btn btn-xs" @click="if(!configEdit.rule_mappings)configEdit.rule_mappings=[];configEdit.rule_mappings.push({source:'',target:'',transform:''})">＋ 添加映射</button></div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-sm" @click="configEdit=null">取消</button><button class="btn btn-primary" @click="saveConfig">{{configEdit.id?'保存修改':'创建配置'}}</button></div>
+</div></div>
+
+<!-- ═══ 模型配置 Modal ═══ -->
+<div class="modal-overlay" v-if="modelEdit" @click.self="modelEdit=null"><div class="modal-box">
+  <div class="modal-header"><h3>{{modelEdit.id?'编辑':'新建'}}模型配置</h3><button class="btn btn-ghost btn-sm" @click="modelEdit=null">✕</button></div>
+  <div class="modal-body">
+    <!-- 基础信息 -->
+    <div class="form-row"><div class="form-group"><label class="form-label">名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="modelEdit.mode"><option value="public">🌐 OpenAI 兼容</option><option value="anthropic">🧠 Anthropic</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
+
+    <!-- Anthropic -->
+    <template v-if="modelEdit.mode==='anthropic'">
+      <div class="form-group"><label class="form-label">Base URL <span style="color:var(--c-text-muted);font-size:10px;">（默认 api.anthropic.com，可填中转地址）</span></label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.anthropic.com"></div>
+      <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-ant-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showApiKey?'🙈':'👁️'}}</span></div></div>
+      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;margin-bottom:16px;">
+        <div @click="modelAdvanced=!modelAdvanced" style="padding:10px 14px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;background:var(--c-surface-alt);font-size:12.5px;font-weight:600;user-select:none;">模型参数 {{modelAdvanced?'▼':'▶'}}</div>
+        <div v-if="modelAdvanced" style="padding:14px;">
+          <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="modelEdit.model_name" placeholder="claude-sonnet-5-20251001"></div><div class="form-group"><label class="form-label">Temperature (0-1) <span title="值越低输出越确定" style="cursor:help;">ⓘ</span></label><input class="form-input" type="range" min="0" max="1" step="0.1" v-model.number="modelEdit.temperature" style="padding:0;height:6px;margin-top:10px;"><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--c-text-muted);"><span>0 确定</span><span>{{modelEdit.temperature}}</span><span>1 创造</span></div></div></div>
+          <div class="form-row"><div class="form-group"><label class="form-label">Max Tokens</label><input class="form-input" type="number" v-model.number="modelEdit.max_tokens"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 ≤ 4096</div></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
+        </div>
+      </div>
+    </template>
+
+    <!-- 公网模型 -->
+    <template v-if="modelEdit.mode==='public'">
+      <div class="form-group"><label class="form-label">快速选择厂商（自动填充）</label><select class="form-select" v-model="llmPreset" @change="applyPreset"><option value="">手动填写</option><option value="deepseek">DeepSeek — deepseek-chat</option><option value="qwen">通义千问 — qwen-plus</option><option value="openai">OpenAI — gpt-4o</option><option value="moonshot">月之暗面 — moonshot-v1-8k</option><option value="zhipu">智谱 GLM — glm-4-flash</option><option value="baidu">文心一言 — ernie-4.0-8k</option><option value="ollama">Ollama 本地 — 自定义</option></select></div>
+      <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.deepseek.com/v1"></div>
+      <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;opacity:.7;" :style="{opacity:showApiKey?1:.7}">{{showApiKey?'🙈':'👁️'}}</span></div><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">密钥加密存储，仅用于 API 调用</div></div>
+
+      <!-- 高级参数折叠 -->
+      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;margin-bottom:16px;">
+        <div @click="modelAdvanced=!modelAdvanced" style="padding:10px 14px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;background:var(--c-surface-alt);font-size:12.5px;font-weight:600;user-select:none;">
+          模型参数 {{modelAdvanced?'▼':'▶'}}
+        </div>
+        <div v-if="modelAdvanced" style="padding:14px;">
+          <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="modelEdit.model_name" placeholder="deepseek-chat"></div><div class="form-group"><label class="form-label">Temperature (0-2) <span title="值越低输出越确定，值越高越有创造性" style="cursor:help;">ⓘ</span></label><input class="form-input" type="range" min="0" max="2" step="0.1" v-model.number="modelEdit.temperature" style="padding:0;height:6px;margin-top:10px;"><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--c-text-muted);"><span>0 确定</span><span>{{modelEdit.temperature}}</span><span>2 创造</span></div></div></div>
+          <div class="form-row"><div class="form-group"><label class="form-label">Max Tokens</label><input class="form-input" type="number" v-model.number="modelEdit.max_tokens"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 ≤ 8192</div></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
+        </div>
+      </div>
+    </template>
+
+    <!-- PowerAgent -->
+    <template v-if="modelEdit.mode==='poweragent'">
+      <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://poweragent.xxx.com/api"></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="modelEdit.agent_id"></div><div class="form-group"><label class="form-label">Task ID</label><input class="form-input" v-model="modelEdit.task_id"></div></div>
+      <div class="form-group"><label class="form-label">Chat ID</label><input class="form-input" v-model="modelEdit.chat_id"></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:40px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;opacity:.7;">{{showSecretKey?'🙈':'👁️'}}</span></div></div></div>
+      <div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout" style="width:160px;"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div>
+    </template>
+
+  </div>
+
+  <!-- 连接测试（内联在 footer 上方） -->
+  <div v-if="modelTestResult" style="padding:0 24px;">
+    <div style="font-size:11px;font-weight:600;color:var(--c-text-muted);margin-bottom:6px;">连接测试</div>
+    <div v-if="modelTestResult.status==='testing'" style="padding:14px;border-radius:var(--radius-sm);background:var(--c-surface-alt);text-align:center;color:var(--c-text-secondary);font-size:13px;">
+      <span style="display:inline-block;width:16px;height:16px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px;"></span>正在测试连接...
+    </div>
+    <div v-else-if="modelTestResult.status==='success'" style="padding:14px;border-radius:var(--radius-sm);background:var(--c-success-light);font-size:13px;color:#065f46;">
+      <div style="font-weight:700;font-size:14px;margin-bottom:4px;">✅ 连接成功</div>
+      <div style="font-size:12px;">响应时间：{{modelTestResult.duration_ms}}ms · 消耗 Tokens：{{modelTestResult.token_usage||0}}</div>
+    </div>
+    <div v-else style="padding:14px;border-radius:var(--radius-sm);background:var(--c-danger-light);font-size:13px;color:#991b1b;">
+      <div style="font-weight:700;font-size:14px;margin-bottom:4px;">❌ 连接失败</div>
+      <div style="font-size:12px;word-break:break-all;">{{modelTestResult.error||'未知错误'}}</div>
+    </div>
+  </div>
+  <div class="modal-footer">
+    <button class="btn btn-sm" @click="modelEdit=null">取消</button>
+    <button class="btn btn-sm" @click="testModel(modelEdit.id||'_new')" :disabled="modelTesting">{{modelTesting?'⏳ 测试中...':'🔌 测试连接'}}</button>
+    <div style="flex:1;"></div>
+    <button class="btn btn-primary" @click="saveModel">{{modelEdit.id?'保存修改':'创建模型'}}</button>
+  </div>
+</div></div>
+
+<!-- ═══ 结果预览 Modal ═══ -->
+<div class="modal-overlay" v-if="previewItem" @click.self="previewItem=null">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3>结果 #{{previewItem.index}}</h3>
+      <div class="btn-group">
+        <button class="btn btn-xs" @click="navPreview(-1)" :disabled="!hasPrevItem">◀ 上一条</button>
+        <button class="btn btn-xs" @click="navPreview(1)" :disabled="!hasNextItem">下一条 ▶</button>
+        <button class="btn btn-xs btn-danger" @click="jumpToFailed" :disabled="!hasFailedItem">⚠️ 跳转失败</button>
+        <button class="btn btn-xs" @click="previewEdit=!previewEdit">{{previewEdit?'取消':'✏️ 编辑'}}</button>
+        <button class="btn btn-ghost btn-sm" @click="previewItem=null">✕</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="result-compare">
+        <div>
+          <div style="font-weight:600;margin-bottom:8px;font-size:13px;">📄 原始内容</div>
+          <div class="result-panel"><pre>{{previewItem.source_content}}</pre></div>
+        </div>
+        <div>
+          <div style="font-weight:600;margin-bottom:8px;font-size:13px;">✅ 提取结果 <span style="font-size:10px;color:var(--c-text-muted);">({{previewItem.status}})</span></div>
+          <div class="result-panel">
+            <div v-for="(v,k) in previewItem.extracted" :key="k" style="margin-bottom:8px;padding:8px;border:1px solid var(--c-border-light);border-radius:var(--radius-xs);">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong style="font-size:12px;">{{k}}</strong>
+                <span v-if="previewItem.confidence&&previewItem.confidence[k]" style="font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;" :style="{color:previewItem.confidence[k]>0.7?'var(--c-success)':previewItem.confidence[k]>0.4?'var(--c-warning)':'var(--c-danger)',background:previewItem.confidence[k]>0.7?'var(--c-success-light)':previewItem.confidence[k]>0.4?'var(--c-warning-light)':'var(--c-danger-light)'}">{{Math.round(previewItem.confidence[k]*100)}}%</span>
+              </div>
+              <div v-if="!previewEdit" style="font-size:13px;margin-top:4px;color:var(--c-text-secondary);">{{v}}</div>
+              <input v-if="previewEdit" v-model="previewItem.extracted[k]" style="width:100%;padding:4px 8px;border:1px solid var(--c-accent);border-radius:4px;font-size:12px;margin-top:4px;background:var(--c-accent-light);">
+            </div>
+            <div v-if="previewEdit" style="margin-top:12px;"><button class="btn btn-sm btn-primary" @click="saveResultEdit">💾 保存修改</button></div>
+            <div v-if="previewItem.error" style="color:var(--c-danger);font-size:11px;margin-top:8px;">⚠️ {{previewItem.error}}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<!-- Toast -->
+<div class="toast-container"><div v-for="(t,i) in toasts" :key="i" class="toast" :class="'toast-'+t.type">{{t.msg}}</div></div>
+</div>
+
+<script src="/js/lib/vue/vue.global.prod.js?v=20250713"></script>
+<script>
+const { createApp, ref, reactive, computed, onMounted, nextTick } = Vue;
+(function() { if (!localStorage.getItem('nl2sql_token') && window.location.pathname !== '/login') window.location.href = '/login'; })();
+
+const app = createApp({setup(){
+  const tab=ref('tasks'),detailTab=ref('results'),toasts=ref([]);
+  const tasks=ref([]),taskFilter=reactive({status:'',type:'',search:'',source:''});
+  const showCreateTask=ref(false),wizardStep=ref(0),creating=ref(false);
+  const detailTask=ref(null),detailResults=ref([]),previewItem=ref(null),previewEdit=ref(false),resFilter=ref('');
+  const configs=ref([]),configEdit=ref(null),models=ref([]),modelEdit=ref(null);
+  const schedules=ref([]),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0});
+  const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=20;
+  const resSelectedIds=ref([]),resPage=ref(1),resTotal=ref(0),logFilter=reactive({level:'',search:''});
+  const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
+  const uploadFiles=ref([]),dragOver=ref(false),docList=ref([]),pickFileIds=ref([]),dirValidate=ref(null);
+  const fileInput=ref(null);
+  const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);
+  const showApiKey=ref(false),showSecretKey=ref(false);
+  const modelAdvanced=ref(false),modelTesting=ref(false),modelTestResult=ref(null);
+  const llmPreset=ref('');
+  const llmPresets={deepseek:{base_url:'https://api.deepseek.com/v1',model_name:'deepseek-chat'},qwen:{base_url:'https://dashscope.aliyuncs.com/compatible-mode/v1',model_name:'qwen-plus'},openai:{base_url:'https://api.openai.com/v1',model_name:'gpt-4o'},moonshot:{base_url:'https://api.moonshot.cn/v1',model_name:'moonshot-v1-8k'},zhipu:{base_url:'https://open.bigmodel.cn/api/paas/v4',model_name:'glm-4-flash'},baidu:{base_url:'https://qianfan.baidubce.com/v2',model_name:'ernie-4.0-8k'},ollama:{base_url:'http://localhost:11434/v1',model_name:''}};
+  function applyPreset(){var p=llmPresets[llmPreset.value];if(p&&modelEdit.value){modelEdit.value.base_url=p.base_url;modelEdit.value.model_name=p.model_name;}}
+  const statusOptions=['pending','running','paused','partial','completed','failed','cancelled'];
+  const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件上传'},{v:'server_dir',n:'服务器目录'},{v:'existing_files',n:'已有文件集'}];
+  const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}];
+  const fieldTypes=['string','number','date','enum','boolean','array'];
+  const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false},exec_settings:{call_mode:'async',concurrency:5,timeout:60,max_retries:3,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip'}});
+
+  // Utils
+  function t(msg,ty){ty=ty||'success';toasts.value.push({msg,ty});setTimeout(function(){toasts.value.shift();},3000);}
+  async function withBusy(fn,msg){busy.value=true;busyMsg.value=msg||'';try{await fn();}finally{busy.value=false;busyMsg.value='';}}
+  function sl(s){var m={pending:'⏳ 待执行',running:'🔵 处理中',paused:'🟡 已暂停',partial:'🟠 部分完成',completed:'✅ 完成',failed:'❌ 失败',cancelled:'⚪ 已取消'};return m[s]||s;}
+  function sL(s){if(!s||!s.type)return'-';if(s.type==='db_field')return '库: '+s.table_name+'.'+s.field_name;if(s.type==='file_upload')return (s.file_ids||[]).length+'个文件';if(s.type==='server_dir')return '目录: '+s.dir_path;return s.type;}
+  function fmtMs(ms){if(ms<1000)return ms.toFixed(0)+'ms';if(ms<60000)return (ms/1000).toFixed(1)+'s';return Math.floor(ms/60000)+'m'+Math.round((ms%60000)/1000)+'s';}
+  function avgConf(r){var c=r.confidence||{},v=Object.values(c).filter(function(x){return typeof x==='number'});return v.length?Math.round(v.reduce(function(a,b){return a+b;},0)/v.length*100)/100:0;}
+  function formatSize(b){if(!b)return'0B';if(b<1024)return b+'B';if(b<1048576)return (b/1024).toFixed(1)+'KB';return (b/1048576).toFixed(1)+'MB';}
+
+  // API
+  async function api(url,opts){opts=opts||{};var h=opts.headers||{};var tk=localStorage.getItem('nl2sql_token');if(tk)h['Authorization']='Bearer '+tk;if(opts.body&&typeof opts.body==='object'&&!(opts.body instanceof FormData)){h['Content-Type']='application/json';opts.body=JSON.stringify(opts.body);}var r=await fetch(url,{...opts,headers:h});if(r.status===401){localStorage.clear();window.location.href='/login';throw new Error('Unauthorized');}return r;}
+
+  // Names
+  function cfgName(id){if(!id)return'-';var c=configs.value.find(function(x){return x.id===id});return c?c.name:id.slice(0,8);}
+  function mdlName(id){if(!id)return'-';var m=models.value.find(function(x){return x.id===id});return m?m.name:id.slice(0,8);}
+
+  // Selection
+  const allSelected=computed(function(){return tasks.value.length>0&&selectedIds.value.length===tasks.value.length;});
+  const pagedTasks=computed(function(){return tasks.value;});
+  function toggleSelectAll(e){if(e.target.checked)selectedIds.value=tasks.value.map(function(x){return x.id;});else selectedIds.value=[];}
+
+  // SSE
+  var _poll=null,_sseSource=null;
+  function connectSSE(taskId){stopPoll();var token=localStorage.getItem('nl2sql_token');_sseSource=new EventSource('/api/v1/extraction/tasks/'+taskId+'/progress?token='+encodeURIComponent(token||''));_sseSource.onmessage=function(ev){try{var d=JSON.parse(ev.data);if(d.stage==='progress'){if(detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.pending_count=d.data.total-d.data.completed;detailTask.value.progress_pct=d.data.pct;}}else if(d.stage==='done'){stopPoll();loadTaskDetail(taskId);loadDetailResults();loadTasks();}else if(d.stage==='error'){stopPoll();}}catch(e){}};_sseSource.onerror=function(){stopPoll();_poll=setInterval(function(){loadTaskDetail(taskId);loadDetailResults();},3000);};}
+  function stopPoll(){if(_poll){clearInterval(_poll);_poll=null;}if(_sseSource){_sseSource.close();_sseSource=null;}}
+
+  // Tasks
+  async function loadTasks(){var p=new URLSearchParams();if(taskFilter.status)p.set('status',taskFilter.status);if(taskFilter.type)p.set('type',taskFilter.type);if(taskFilter.search)p.set('search',taskFilter.search);if(taskFilter.source)p.set('source',taskFilter.source);p.set('offset',(page.value-1)*pageSize);p.set('limit',pageSize);try{var r=await api('/api/v1/extraction/tasks?'+p.toString());var j=await r.json();tasks.value=j.tasks||j;totalPages.value=Math.max(1,Math.ceil((j.total||tasks.value.length)/pageSize));}catch(e){}}
+  async function doCreateTask(){if(!newTask.name){t('请输入任务名称','warning');return;}if(newTask.source.type==='db_field'&&(!newTask.source.table_name||!newTask.source.field_name)){t('请选择数据库表和字段','warning');return;}if(newTask.source.type==='file_upload'&&uploadFiles.value.filter(function(x){return x.status==='done';}).length===0){t('请先上传文件','warning');return;}if(newTask.source.type==='existing_files'&&pickFileIds.value.length===0){t('请选择知识库文件','warning');return;}if(newTask.source.type==='server_dir'&&!newTask.source.dir_path){t('请输入服务器目录路径','warning');return;}if(!newTask.config_id){t('请选择提取配置','warning');return;}if(!newTask.model_id){t('请选择模型配置','warning');return;}await withBusy(async function(){try{var b=JSON.parse(JSON.stringify(newTask));delete b.source.file_ids_str;if(b.source.type==='file_upload'){b.source.file_ids=uploadFiles.value.filter(function(x){return x.status==='done'&&x.doc_id;}).map(function(x){return x.doc_id;});}if(b.source.type==='existing_files'){b.source.file_ids=pickFileIds.value;}var r=await api('/api/v1/extraction/tasks',{method:'POST',body:b});var j=await r.json();if(j.status==='ok'){t('创建成功','success');showCreateTask.value=false;loadTasks();setTimeout(function(){openTaskDetail(j.id);},500);}else t('失败:'+(j.detail||''),'error');}catch(e){t('失败:'+e.message,'error');}},'创建任务中...');}
+  async function deleteTask(id){if(!confirm('确定删除？'))return;await withBusy(async function(){await api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});t('已删除','success');selectedIds.value=selectedIds.value.filter(function(x){return x!==id;});loadTasks();},'删除中...');}
+  async function batchDelete(){if(!confirm('删除选中的'+selectedIds.value.length+'个任务？'))return;await withBusy(async function(){var ok=0,fail=0;for(var i=0;i<selectedIds.value.length;i++){try{await api('/api/v1/extraction/tasks/'+selectedIds.value[i],{method:'DELETE'});ok++;}catch(e){fail++;}}t('删除 '+ok+'/'+selectedIds.value.length+(fail>0?' ('+fail+'失败)':''),fail>0?'warning':'success');selectedIds.value=[];loadTasks();},'批量删除...');}
+  async function batchExport(){await withBusy(async function(){var ok=0;for(var i=0;i<selectedIds.value.length;i++){try{await exportTaskResults(selectedIds.value[i],'xlsx');ok++;}catch(e){}}t('导出 '+ok+'/'+selectedIds.value.length,'success');},'批量导出...');}
+  async function controlTask(id,action){await withBusy(async function(){await api('/api/v1/extraction/tasks/'+id+'/'+action,{method:'POST'});t(action==='pause'?'已暂停':action==='resume'?'已继续':action==='cancel'?'已取消':'重试中','success');loadTasks();if(detailTask.value&&detailTask.value.id===id)loadTaskDetail(id);},'操作中...');}
+  async function openTaskDetail(id){tab.value='taskDetail';detailTab.value='results';resPage.value=1;resTotal.value=0;await loadTaskDetail(id);loadDetailResults();if(detailTask.value&&detailTask.value.status==='running')connectSSE(id);}
+  async function loadTaskDetail(id){try{var r=await api('/api/v1/extraction/tasks/'+id);detailTask.value=await r.json();}catch(e){console.error('loadTaskDetail error:',e);t('加载任务详情失败','error');}}
+  async function loadDetailResults(){if(!detailTask.value)return;var p=resPage.value||1;var offset=Math.max(0,(p-1)*30);var u='/api/v1/extraction/tasks/'+detailTask.value.id+'/results?offset='+offset+'&limit=30';if(resFilter.value)u+='&status='+resFilter.value;try{var r=await api(u);if(!r.ok){t('加载结果失败: HTTP '+r.status,'error');return;}var j=await r.json();detailResults.value=j.results||j;resTotal.value=j.total||(Array.isArray(j)?j.length:0);}catch(e){console.error('loadDetailResults error:',e);t('加载结果失败','error');}}
+  async function loadDetailResults(){if(!detailTask.value)return;var p=resPage.value||1;var offset=Math.max(0,(p-1)*30);var u='/api/v1/extraction/tasks/'+detailTask.value.id+'/results?offset='+offset+'&limit=30';if(resFilter.value)u+='&status='+resFilter.value;try{var r=await api(u);var j=await r.json();detailResults.value=j.results||j;resTotal.value=j.total||j.length||0;}catch(e){}}
+  function goResPage(p){resPage.value=p;loadDetailResults();}
+
+  // Stage progress
+  const speedPerMin=computed(function(){if(!detailTask.value||!detailTask.value.total_duration_ms||detailTask.value.total_duration_ms<1000)return'-';var n=detailTask.value.success_count+detailTask.value.failed_count;return Math.round(n/(detailTask.value.total_duration_ms/60000));});
+  const etaText=computed(function(){if(!detailTask.value||!detailTask.value.pending_count||!detailTask.value.avg_duration_ms)return'';var eta=detailTask.value.pending_count*detailTask.value.avg_duration_ms;if(eta<60000)return Math.round(eta/1000)+'s';return Math.round(eta/60000)+'min';});
+  function stagePct(st){var t=detailTask.value;if(!t||!t.total_count)return 0;var done=t.success_count+t.failed_count;if(st==="read")return 100;if(st==="call")return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==="parse")return done>0?Math.round(t.success_count/done*100):0;if(st==="save")return t.status==="completed"||t.status==="partial"?100:0;return 0;}
+  function stageInfo(st){var t=detailTask.value;if(!t||!t.total_count)return"-";var done=t.success_count+t.failed_count;if(st==="read")return t.total_count+"/"+t.total_count+" ✅";if(st==="call")return done+"/"+t.total_count;if(st==="parse")return t.success_count+"/"+done;if(st==="save")return(t.status==="completed"||t.status==="partial")?"✅":"...";return"-";}
+  // Charts
+  function renderPerf(){nextTick(function(){var rs=detailResults.value;if(!rs.length)return;var durBins=[0,0,0,0,0],durLabels=['0-100ms','100-300ms','300-500ms','500ms-1s','>1s'];rs.forEach(function(r){var d=r.duration_ms||0;if(d<100)durBins[0]++;else if(d<300)durBins[1]++;else if(d<500)durBins[2]++;else if(d<1000)durBins[3]++;else durBins[4]++;});var failReasons={};rs.filter(function(r){return r.status==='failed';}).forEach(function(r){var k=r.error||'未知';failReasons[k]=(failReasons[k]||0)+1;});var trendData=rs.slice(-50).map(function(r,i){return[i,r.duration_ms||0];});setTimeout(function(){var dEl=document.getElementById('chart-duration');if(dEl){var c=echarts.init(dEl);c.setOption({tooltip:{trigger:'axis'},title:{text:'耗时分布',textStyle:{fontSize:13}},xAxis:{data:durLabels,axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:36,left:40,right:16,bottom:28}});}var fEl=document.getElementById('chart-failure');if(fEl){var c2=echarts.init(fEl);c2.setOption({tooltip:{trigger:'item'},title:{text:'失败原因',textStyle:{fontSize:13}},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(failReasons).map(function(e){return{name:e[0].slice(0,20),value:e[1]};}),label:{fontSize:10}}],grid:{top:36}});}var tEl=document.getElementById('chart-trend');if(tEl&&trendData.length>1){var c3=echarts.init(tEl);c3.setOption({tooltip:{trigger:'axis'},title:{text:'耗时趋势(最近50条)',textStyle:{fontSize:13}},xAxis:{axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'line',data:trendData.map(function(d){return d[1];}),smooth:true,itemStyle:{color:'#10b981'}}],grid:{top:36,left:50,right:20,bottom:28}});}},300);});}
+
+  // Logs
+  const filteredLogs=computed(function(){var logs=(detailTask.value&&detailTask.value.logs)||[];if(logFilter.level)logs=logs.filter(function(l){return l.level===logFilter.level;});if(logFilter.search){var q=logFilter.search.toLowerCase();logs=logs.filter(function(l){return l.msg.toLowerCase().indexOf(q)>=0;});}return logs.slice(-200);});
+  function loadLogs(){}
+  function downloadLogs(){var logs=(detailTask.value&&detailTask.value.logs)||[];var text=logs.map(function(l){return l.time+' ['+l.level+'] '+l.msg;}).join('\n');var b=new Blob([text],{type:'text/plain'});var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='task_'+detailTask.value.id+'.log';a.click();}
+  function showRawOutput(f){alert((f.raw_response||'').slice(0,1000));}
+  function scrollLogToBottom(){nextTick(function(){var el=document.querySelector('.log-console');if(el)el.scrollTop=el.scrollHeight;});}
+
+  // Export
+  async function exportResults(fmt){if(!detailTask.value)return;try{var r=await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/export',{method:'POST',body:{format:fmt}});if(fmt==='json'){var d=await r.json();downloadBlob(JSON.stringify(d.results,null,2),detailTask.value.id+'.json','application/json');}else{var b=await r.blob();downloadBlob(b,detailTask.value.id+'.'+fmt);}t('导出成功','success');}catch(e){t('导出失败','error');}}
+  async function exportTaskResults(taskId,fmt){try{var r=await api('/api/v1/extraction/tasks/'+taskId+'/export',{method:'POST',body:{format:fmt}});var b=await r.blob();downloadBlob(b,taskId+'.'+fmt);}catch(e){}}
+  function downloadBlob(content,filename,mime){var blob=content instanceof Blob?content:new Blob([content],{type:mime||'application/octet-stream'});var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();URL.revokeObjectURL(a.href);}
+
+  // Preview
+  function previewResult(r){previewItem.value=r;previewEdit.value=false;}
+  const hasPrevItem=computed(function(){if(!previewItem.value||!detailResults.value.length)return false;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});return i>0;});
+  const hasNextItem=computed(function(){if(!previewItem.value||!detailResults.value.length)return false;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});return i<detailResults.value.length-1;});
+  const hasFailedItem=computed(function(){return detailResults.value.some(function(x){return x.status==='failed';});});
+  function navPreview(dir){if(!previewItem.value||!detailResults.value.length)return;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});var j=i+dir;if(j>=0&&j<detailResults.value.length)previewItem.value=detailResults.value[j];}
+  function jumpToFailed(){var f=detailResults.value.find(function(x){return x.status==='failed';});if(f)previewItem.value=f;}
+  async function saveResultEdit(){var p=previewItem.value;if(!p||!detailTask.value)return;try{await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/results/'+p.id,{method:'POST',body:{extracted:p.extracted,status:'success'}});p.status='success';previewEdit.value=false;t('已保存','success');if(detailTab.value==='results')loadDetailResults();}catch(e){t('保存失败','error');}}
+
+  // Result batch
+  const allResultsSelected=computed(function(){return detailResults.value.length>0&&resSelectedIds.value.length===detailResults.value.length;});
+  function toggleAllResults(e){if(e.target.checked)resSelectedIds.value=detailResults.value.map(function(x){return x.id;});else resSelectedIds.value=[];}
+  function selectAllResults(v){resSelectedIds.value=v?detailResults.value.map(function(x){return x.id;}):[];}
+  async function saveOneToDb(r){t('落库中...','warning');try{await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/results/'+r.id,{method:'POST',body:{saved_to_db:true}});r.saved_to_db=true;t('已落库','success');}catch(e){t('落库失败','error');}}
+  async function batchSaveToDb(){await withBusy(async function(){var ids=resSelectedIds.value;await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/save',{method:'POST',body:{result_ids:ids}});detailResults.value.forEach(function(r){if(ids.indexOf(r.id)>=0)r.saved_to_db=true;});t('已落库 '+ids.length+' 条','success');},'落库中...');}
+  function batchExportResults(){var selected=detailResults.value.filter(function(r){return resSelectedIds.value.indexOf(r.id)>=0;});downloadBlob(JSON.stringify(selected,null,2),'results_selected.json','application/json');t('导出完成','success');}
+
+  // Schema
+  async function loadSchema(){try{var r=await api('/api/v1/schema');var d=await r.json();schemaTables.value=d.tables||[];}catch(e){}}
+  function onTableChange(){schemaFields.value=[];tablePreview.value=null;var t=schemaTables.value.find(function(x){return x.name===newTask.source.table_name;});if(t){var tt=['TEXT','VARCHAR','CHAR','CLOB','LONGTEXT','MEDIUMTEXT','TINYTEXT','NVARCHAR','NCHAR','NTEXT','STRING'];schemaFields.value=(t.columns||[]).filter(function(c){var ty=(c.type||'').toUpperCase();return tt.some(function(tx){return ty.indexOf(tx)>=0;});});}newTask.source.field_name='';}
+  async function previewTableData(){var tn=newTask.source.table_name;if(!tn)return;previewLoading.value=true;tablePreview.value=null;try{var r=await api('/api/v1/schema/preview/'+encodeURIComponent(tn));var d=await r.json();d.col_names=(d.columns||[]).map(function(c){return c.name;}).join(', ');tablePreview.value=d;}catch(e){t('预览失败','error');}previewLoading.value=false;}
+
+  // File upload
+  function pickFile(){if(fileInput.value)fileInput.value.click();}
+  function handleFiles(e){addFiles(Array.from(e.target.files||[]));e.target.value='';}
+  function handleDrop(e){dragOver.value=false;addFiles(Array.from(e.dataTransfer.files||[]));}
+  function addFiles(files){var allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];files.forEach(function(f){var ext=(f.name||'').split('.').pop().toLowerCase();if(allowed.indexOf(ext)<0){t('不支持: '+f.name,'warning');return;}if(f.size>50*1024*1024){t(f.name+' 超50MB','warning');return;}if(uploadFiles.value.length>=10){t('最多10个','warning');return;}uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',doc_id:'',file:f});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1]);});}
+  async function uploadOne(f,item){try{var fd=new FormData();fd.append('files',f);var r=await api('/api/v1/docs/upload',{method:'POST',body:fd});var j=await r.json();var first=(j.results||[])[0];if(first&&first.id){await api('/api/v1/docs/'+first.id+'/process',{method:'POST'});item.doc_id=first.id;item.status='done';}else{item.status='error';item.error='上传失败';}}catch(e){item.status='error';item.error=e.message||'上传失败';}}
+  async function loadDocList(){try{var r=await api('/api/v1/docs');docList.value=await r.json();}catch(e){t('加载失败','error');}}
+  function togglePickFile(id){var i=pickFileIds.value.indexOf(id);if(i>=0)pickFileIds.value.splice(i,1);else pickFileIds.value.push(id);}
+
+  // Dir validate
+  async function validateDir(){var dir=newTask.source.dir_path;if(!dir){t('请输入路径','warning');return;}try{var r=await api('/api/v1/extraction/tasks/_validate_dir',{method:'POST',body:{dir_path:dir,file_pattern:newTask.source.file_pattern,recursive:newTask.source.recursive}});dirValidate.value=await r.json();}catch(e){dirValidate.value={valid:false,error:e.message};}}
+  async function validateCron(){var cron=newTask.exec_settings.schedule_cron.trim();if(!cron){cronPreview.value='❌ 请输入 Cron 表达式';return;}try{var r=await api('/api/v1/extraction/tasks/_validate_cron',{method:'POST',body:{cron:cron}});var j=await r.json();cronPreview.value=j.valid?'✅ 下次: '+j.next_run:'❌ '+(j.error||'无效');}catch(e){cronPreview.value='';}}
+
+  // Stats
+  async function loadStats(){try{var r=await api('/api/v1/extraction/stats/overview');extStats.value=await r.json();}catch(e){}}
+  async function resumeFromCheckpoint(){if(!detailTask.value)return;await withBusy(async function(){await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/resume',{method:'POST'});t('已从断点继续','success');loadTaskDetail(detailTask.value.id);},'恢复中...');}
+
+  // Configs
+  async function loadConfigs(){try{var r=await api('/api/v1/extraction/configs');configs.value=await r.json();}catch(e){}}
+  async function showConfigEdit(id){if(id){try{var r=await api('/api/v1/extraction/configs/'+id);configEdit.value=reactive(await r.json());}catch(e){t('加载失败','error');return;}}else{configEdit.value=reactive({id:'',name:'',mode:'public',fields:[],system_prompt:'你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。',user_prompt:'请提取:\n\n{{content}}\n\n字段:\n{{field_definitions}}',output_example:'',rule_type:'direct',rule_mappings:[],block_on_required:false});}}
+  async function saveConfig(){var c=configEdit.value;if(!c||!c.name){t('请输入名称','warning');return;}await withBusy(async function(){if(c.id)await api('/api/v1/extraction/configs/'+c.id,{method:'PUT',body:c});else await api('/api/v1/extraction/configs',{method:'POST',body:c});t('保存成功','success');configEdit.value=null;loadConfigs();},'保存中...');}
+  async function copyConfig(id){try{var r=await api('/api/v1/extraction/configs/'+id);var d=await r.json();d.name=(d.name||'')+' (副本)';delete d.id;await api('/api/v1/extraction/configs',{method:'POST',body:d});t('复制成功','success');loadConfigs();}catch(e){t('复制失败','error');}}
+  function moveField(i,dir){var f=configEdit.value.fields;var j=i+dir;if(j<0||j>=f.length)return;var tmp=f[i];f[i]=f[j];f[j]=tmp;}
+  function usePreset(type){
+    var presets={interrogation:{name:'笔录结构化 v1',mode:'public',fields:[{name:'suspect_name',label:'嫌疑人姓名',type:'string',required:true,validation:'',description:'主要嫌疑人姓名'},{name:'id_card',label:'身份证号',type:'string',required:true,validation:'\\d{17}[\\dXx]',description:'18位身份证号'},{name:'amount',label:'涉案金额',type:'number',required:false,validation:'',description:'统一转为数字(元)'},{name:'crime_type',label:'案件类型',type:'enum',required:false,validation:'诈骗,盗窃,抢劫,故意伤害,其他',description:'从枚举中选择'},{name:'record_time',label:'笔录时间',type:'date',required:false,validation:'',description:'YYYY-MM-DD HH:mm:ss'},{name:'location',label:'笔录地点',type:'string',required:false,validation:'',description:''},{name:'suspect_gender',label:'嫌疑人性别',type:'enum',required:false,validation:'男,女',description:''},{name:'suspect_dob',label:'出生日期',type:'date',required:false,validation:'',description:''}],system_prompt:'你是一位专业的案件信息提取助手。请从以下笔录内容中提取指定字段，以JSON格式返回。不要添加任何解释，只返回JSON。',user_prompt:'请从以下笔录中提取信息：\n\n{{content}}\n\n字段：\n{{field_definitions}}',output_example:'{"suspect_name":"张三","id_card":"330483199001011234","amount":50000,"crime_type":"诈骗","record_time":"2026-07-10 14:30:00","location":"杭州市西湖区","suspect_gender":"男","suspect_dob":"1990-01-01"}',rule_type:'direct',rule_mappings:[],block_on_required:false},
+      police:{name:'警情分类提取 v1',mode:'public',fields:[{name:'incident_type',label:'警情类型',type:'enum',required:true,validation:'盗窃,抢劫,诈骗,打架斗殴,交通事故,求助,其他',description:''},{name:'location',label:'发生地点',type:'string',required:true,validation:'',description:''},{name:'persons',label:'涉案人员',type:'string',required:false,validation:'',description:'多人用逗号分隔'},{name:'report_time',label:'报警时间',type:'date',required:true,validation:'',description:'YYYY-MM-DD HH:mm:ss'},{name:'resolution',label:'处置结果',type:'string',required:false,validation:'',description:''}],system_prompt:'你是一位警情分析助手。请从以下警情描述中提取关键字段，以JSON格式返回。',user_prompt:'请提取：\n\n{{content}}\n\n字段：\n{{field_definitions}}',output_example:'',rule_type:'direct',rule_mappings:[],block_on_required:true},
+      finance:{name:'金额提取 v1',mode:'public',fields:[{name:'amount',label:'金额',type:'number',required:true,validation:'',description:'统一转为数字(元)'},{name:'currency',label:'币种',type:'enum',required:false,validation:'人民币,美元,欧元,港币,日元',description:''},{name:'transaction_time',label:'交易时间',type:'date',required:false,validation:'',description:'YYYY-MM-DD HH:mm:ss'}],system_prompt:'请从文本中提取金额信息，以JSON格式返回。金额单位统一为"元"。',user_prompt:'请提取金额：\n\n{{content}}\n\n字段：\n{{field_definitions}}',output_example:'{"amount":50000,"currency":"人民币","transaction_time":"2026-07-10 14:30:00"}',rule_type:'regex',rule_mappings:[],block_on_required:false}};
+    var p=presets[type];if(!p)return;
+    configEdit.value=reactive(JSON.parse(JSON.stringify(p)));
+    t('已加载预设模板，可修改后保存','success');
+  }
+  async function cloneTask(id){var t=tasks.value.find(function(x){return x.id===id;});if(!t)return;newTask.name=(t.name||'')+' (副本)';newTask.config_id=t.config_id;newTask.model_id=t.model_id;newTask.source=JSON.parse(JSON.stringify(t.source||{}));newTask.exec_settings=JSON.parse(JSON.stringify(t.exec_settings||{}));showCreateTask.value=true;wizardStep=0;t('已加载任务配置，修改后创建','success');}
+  const selectedConfigFields=computed(function(){var c=configs.value.find(function(x){return x.id===newTask.config_id;});return c&&c.fields?c.fields:[];});
+  const schedulePreview=computed(function(){var s=newTask.exec_settings.schedule_type;var now=new Date();if(s==='hourly'){now.setMinutes(0,0,0);now.setHours(now.getHours()+1);return now.toLocaleString('zh-CN');}if(s==='daily'){now.setHours(8,0,0,0);if(now<=new Date())now.setDate(now.getDate()+1);return now.toLocaleString('zh-CN');}if(s==='weekly'){var d=now.getDay();now.setDate(now.getDate()+(d===0?0:7-d));now.setHours(8,0,0,0);if(now<=new Date())now.setDate(now.getDate()+7);return now.toLocaleString('zh-CN');}return'';});
+
+  // Models
+  async function loadModels(){try{var r=await api('/api/v1/extraction/models');models.value=await r.json();}catch(e){}}
+  async function showModelEdit(id){modelAdvanced.value=false;if(modelEdit.value&&modelEdit.value.id!==id){modelTestResult.value=null;}
+    llmPreset.value='';if(id){try{var r=await api('/api/v1/extraction/models/'+id);modelEdit.value=reactive(await r.json());
+      // 反向匹配厂商预设
+      var u=(modelEdit.value.base_url||'').replace(/\/+$/,'');
+      for(var k in llmPresets){if(u===llmPresets[k].base_url.replace(/\/+$/,'')){llmPreset.value=k;break;}}
+    }catch(e){t('加载失败','error');return;}}else{modelEdit.value=reactive({id:'',name:'',mode:'public',base_url:'',api_key:'',model_name:'',temperature:0.1,max_tokens:4096,agent_id:'',task_id:'',chat_id:'',access_key:'',secret_key:'',sign_method:'HMAC-SHA256',callback_url:'',timeout:60});}}
+  async function saveModel(){var m=modelEdit.value;if(!m||!m.name){t('请输入名称','warning');return;}
+    // 如果 modal 内测试过，带上测试结果
+    if(modelTestResult.value&&modelTestResult.value.status==='success'){m.last_test_ok=true;m.last_test_msg=modelTestResult.value.duration_ms+'ms';}
+    else if(modelTestResult.value&&modelTestResult.value.status==='failed'){m.last_test_ok=false;m.last_test_msg=modelTestResult.value.error||'失败';}
+    await withBusy(async function(){if(m.id)await api('/api/v1/extraction/models/'+m.id,{method:'PUT',body:m});else await api('/api/v1/extraction/models',{method:'POST',body:m});t('保存成功','success');modelEdit.value=null;modelTestResult.value=null;loadModels();},'保存中...');}
+  async function deleteModel(id){if(!confirm('确定删除？'))return;await withBusy(async function(){await api('/api/v1/extraction/models/'+id,{method:'DELETE'});t('已删除','success');loadModels();},'删除中...');}
+  async function testModel(id){
+    // 在 modal 内——结果内联显示
+    var inModal=!!modelEdit.value;
+    if(inModal){modelTesting.value=true;modelTestResult.value={status:'testing',message:'正在测试连接...'};}
+    var body=(id==='_new')?{mode:modelEdit.value.mode,base_url:modelEdit.value.base_url,api_key:modelEdit.value.api_key,model_name:modelEdit.value.model_name,temperature:modelEdit.value.temperature,max_tokens:modelEdit.value.max_tokens,timeout:modelEdit.value.timeout,agent_id:modelEdit.value.agent_id,task_id:modelEdit.value.task_id,access_key:modelEdit.value.access_key,secret_key:modelEdit.value.secret_key,sign_method:modelEdit.value.sign_method}:null;
+    var url=body?'/api/v1/extraction/models/_test_unsaved':'/api/v1/extraction/models/'+id+'/test';
+    var opts=body?{method:'POST',body:body}:{method:'POST'};
+    try{var r=await api(url,opts);var j=await r.json();
+      if(inModal){modelTestResult.value=j;}
+      // 同时更新列表状态
+      var m=models.value.find(function(x){return x.id===id;});
+      if(m){m.last_test_ok=j.status==='success';m.last_test_msg=j.status==='success'?j.duration_ms+'ms':(j.error||'失败');}
+    }catch(e){
+      if(inModal){modelTestResult.value={status:'failed',error:e.message};}
+      var m2=models.value.find(function(x){return x.id===id;});
+      if(m2){m2.last_test_ok=false;m2.last_test_msg=e.message||'失败';}
+    }
+    if(inModal){modelTesting.value=false;}
+  }
+
+  // Schedules
+  async function loadSchedules(){try{var r=await api('/api/v1/extraction/schedules');schedules.value=await r.json();}catch(e){}}
+  async function toggleSchedule(id){try{var r=await api('/api/v1/extraction/tasks/'+id+'/schedule/toggle',{method:'POST'});var j=await r.json();t(j.schedule_enabled?'已启用':'已暂停','success');loadSchedules();}catch(e){t('失败','error');}}
+  async function deleteConfig(id){if(!confirm('确定删除？'))return;await withBusy(async function(){await api('/api/v1/extraction/configs/'+id,{method:'DELETE'});t('已删除','success');loadConfigs();},'删除中...');}
+  const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📋'};
+
+  onMounted(function(){loadTasks();loadConfigs();loadModels();loadStats();});
+
+  return {tab,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,loadSchedules,toggleSchedule,nextTick};
+}});
+app.mount('#app');
+</script>
+</body>
+</html>
