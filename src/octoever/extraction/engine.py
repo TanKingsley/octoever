@@ -1,0 +1,1105 @@
+"""
+智能提取执行引擎 —— 异步任务调度 + 并发 LLM 调用 + 进度跟踪。
+
+设计：
+  - asyncio 原生并发（Semaphore 控并发数）
+  - 任务状态机：pending → running → partial/completed/failed
+  - 暂停/继续/取消：通过内存标志位 + 游标断点
+  - 结果实时写入 JSON（每条提取完成后立即 append）
+  - SSE 进度回调（可选）
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+import time as _time
+import traceback
+from pathlib import Path
+from typing import Any, AsyncGenerator, Callable
+
+from ..config import settings
+from ..llm.langchain_agent import _build_llm
+from .store import (
+    ExtractionStore,
+    ExtractionTask,
+    ExtractionConfig,
+    ModelConfig,
+    get_extraction_store,
+    _hash_id,
+    _now,
+)
+
+logger = logging.getLogger(__name__)
+
+# ── 常量 ──
+
+MAX_LOGS = 500           # 每任务最多保留日志条数
+MAX_FAILURE_ITEMS = 100  # 最多保留失败项
+RESULT_FLUSH_INTERVAL = 5  # 每 N 条 result 全量刷一次（兜底）
+
+# 运行中的任务控制（task_id → Control）
+_RUNNING_TASKS: dict[str, _TaskControl] = {}
+
+
+class _TaskControl:
+    """任务运行时控制标志。"""
+    def __init__(self):
+        self.paused = False
+        self.cancelled = False
+
+
+# ── 引擎 ──
+
+class ExtractionEngine:
+    """智能提取执行引擎。"""
+
+    def __init__(self, tenant_id: str = "default"):
+        self._tenant_id = tenant_id
+        self._store = get_extraction_store(tenant_id)
+
+    # ── 公开 API ──
+
+    async def run_task(
+        self,
+        task_id: str,
+        on_event: Callable[[dict], None] | None = None,
+    ) -> None:
+        """执行任务（主入口）。同步等待完成，期间通过 on_event 推送进度。"""
+        task = self._store.get_task(task_id)
+        if not task:
+            self._emit(on_event, "error", "任务不存在")
+            return
+
+        if task.status == "running":
+            self._emit(on_event, "warn", "任务已在运行中")
+            return
+
+        control = _TaskControl()
+        _RUNNING_TASKS[task_id] = control
+
+        try:
+            await self._execute(task, on_event, control)
+        except asyncio.CancelledError:
+            self._update_status(task, "cancelled")
+            self._emit(on_event, "done", {"status": "cancelled"})
+        except Exception as e:
+            logger.exception(f"任务执行异常: {task_id}")
+            self._update_status(task, "failed", error=str(e)[:500])
+            self._emit(on_event, "error", str(e)[:500])
+        finally:
+            _RUNNING_TASKS.pop(task_id, None)
+
+    async def pause_task(self, task_id: str) -> bool:
+        """暂停任务。"""
+        ctrl = _RUNNING_TASKS.get(task_id)
+        if ctrl and not ctrl.paused:
+            ctrl.paused = True
+            self._store.update_task(task_id, {"status": "paused"})
+            return True
+        return False
+
+    async def resume_task(
+        self,
+        task_id: str,
+        on_event: Callable[[dict], None] | None = None,
+    ) -> bool:
+        """继续暂停的任务。"""
+        ctrl = _RUNNING_TASKS.get(task_id)
+        if ctrl:
+            ctrl.paused = False
+            self._store.update_task(task_id, {"status": "running"})
+            return True
+        # 不在内存中（服务重启等）→ 重新拉起
+        task = self._store.get_task(task_id)
+        if task and task.status in ("paused", "pending", "partial", "failed"):
+            asyncio.create_task(self.run_task(task_id, on_event))
+            return True
+        return False
+
+    async def cancel_task(self, task_id: str) -> bool:
+        """取消任务。"""
+        ctrl = _RUNNING_TASKS.get(task_id)
+        if ctrl:
+            ctrl.cancelled = True
+            self._store.update_task(task_id, {"status": "cancelled"})
+            return True
+        # 不在运行中 → 直接标记
+        task = self._store.get_task(task_id)
+        if task and task.status in ("pending", "paused"):
+            self._store.update_task(task_id, {"status": "cancelled"})
+            return True
+        return False
+
+    async def retry_failed(self, task_id: str) -> int:
+        """重试任务中所有失败项。返回重试数量。"""
+        task = self._store.get_task(task_id)
+        if not task or not task.failure_items:
+            return 0
+
+        # 获取失败项对应的原始数据
+        results = self._store.get_results(task_id, status="failed")
+        if not results:
+            return 0
+
+        config = self._store.get_config(task.config_id) if task.config_id else None
+        model = self._store.get_model(task.model_id) if task.model_id else None
+        exec_settings = task.exec_settings
+        concurrency = exec_settings.get("concurrency", 5) if exec_settings else 5
+        max_retries = exec_settings.get("max_retries", 3) if exec_settings else 3
+
+        sem = asyncio.Semaphore(concurrency)
+        retried = 0
+
+        async def _retry_one(r: dict) -> bool:
+            nonlocal retried
+            async with sem:
+                try:
+                    new_r = await self._extract_one(
+                        r.get("source_content", ""),
+                        r.get("source_ref", ""),
+                        r.get("index", 0),
+                        config, model,
+                        max_retries,
+                    )
+                    # 更新结果
+                    self._store.update_result(task_id, r.get("id", ""), new_r)
+                    retried += 1
+                    return new_r.get("status") == "success"
+                except Exception as e:
+                    return False
+
+        await asyncio.gather(*[_retry_one(r) for r in results], return_exceptions=True)
+
+        # 重新统计
+        self._recalc_stats(task)
+        return retried
+
+    # ── 内部：任务执行 ──
+
+    async def _execute(
+        self,
+        task: ExtractionTask,
+        on_event: Callable[[dict], None] | None,
+        control: _TaskControl,
+    ) -> None:
+        """核心执行流程。"""
+        t0 = _time.perf_counter()
+
+        # 1. 加载配置
+        config = self._store.get_config(task.config_id) if task.config_id else None
+        model = self._store.get_model(task.model_id) if task.model_id else None
+        exec_s = task.exec_settings or {}
+        concurrency = max(1, min(20, exec_s.get("concurrency", 5)))
+        timeout = exec_s.get("timeout", 60)
+        max_retries = exec_s.get("max_retries", 3)
+        retry_interval = exec_s.get("retry_interval", 1)
+
+        logger.info(f"[Task {task.id}] 开始执行: name={task.name} config={config.name if config else 'N/A'} model={model.name if model else 'N/A'} source_type={task.source.get('type')} concurrency={concurrency}")
+        self._emit(on_event, "init", {"config": config.name if config else "",
+                                       "model": model.name if model else "",
+                                       "concurrency": concurrency})
+
+        # 2. 读取数据源
+        self._update_status(task, "running", started_at=_now())
+        self._emit(on_event, "reading", "读取数据源...")
+        try:
+            items = await self._read_source(task)
+        except Exception as e:
+            logger.error(f"[Task {task.id}] 读取数据源失败: {e}")
+            self._update_status(task, "failed", error=f"读取数据源失败: {str(e)[:200]}")
+            self._emit(on_event, "error", f"读取数据源失败: {str(e)[:200]}")
+            return
+        total = len(items)
+        logger.info(f"[Task {task.id}] 数据源读取完成: total={total}")
+
+        if total == 0:
+            logger.warning(f"[Task {task.id}] 数据源为空，任务完成")
+            self._update_status(task, "completed", finished_at=_now(),
+                                total_count=0, progress_pct=100)
+            self._emit(on_event, "done", {"status": "completed", "total": 0})
+            return
+
+        task.total_count = total
+        task.pending_count = total
+        self._emit(on_event, "read_done", {"total": total})
+
+        # 3. 初始化游标（断点续传）
+        cursor = task.cursor or {}
+        start_idx = cursor.get("last_idx", 0)
+        if start_idx > 0:
+            self._log(task, "INFO", f"断点续传：从第 {start_idx + 1}/{total} 条继续")
+
+        # 4. 并发提取
+        sem = asyncio.Semaphore(concurrency)
+        completed = start_idx
+        success = task.success_count
+        failed = task.failed_count
+        total_model_ms = 0.0
+        model_calls = 0
+
+        # 清除已有结果（首次执行或重跑）
+        if start_idx == 0:
+            self._store.save_results(task_id=task.id, results=[])
+
+        async def _process(idx: int, item: dict):
+            nonlocal completed, success, failed, total_model_ms, model_calls
+
+            # 检查控制标志
+            while control.paused and not control.cancelled:
+                await asyncio.sleep(0.5)
+            if control.cancelled:
+                return
+
+            async with sem:
+                try:
+                    source_content = item.get("content", "")
+                    source_ref = item.get("ref", f"#{idx + 1}")
+
+                    t_item = _time.perf_counter()
+                    result = await self._extract_one(
+                        source_content, source_ref, idx, config, model, max_retries, timeout, retry_interval,
+                    )
+                    elapsed = (_time.perf_counter() - t_item) * 1000
+                    result["duration_ms"] = round(elapsed, 1)
+
+                    # 实时写入
+                    self._store.append_result(task.id, result)
+
+                    completed += 1
+                    if result.get("status") == "success":
+                        success += 1
+                        if completed % 20 == 0 or completed == total:
+                            self._log(task, "SUCCESS", f"[{completed}/{total}] {source_ref} 提取成功 · {result['duration_ms']:.0f}ms · {len(result.get('extracted',{}))}字段")
+                    else:
+                        failed += 1
+                        err_msg = result.get('error', '未知错误')
+                        logger.warning(f"[Task {task.id}] 提取失败 [{completed}/{total}] {source_ref}: {err_msg}")
+                        self._log(task, "ERROR" if result.get("status") == "failed" else "WARN",
+                                  f"[{completed}/{total}] {source_ref} {err_msg[:80]}")
+                        # 记录失败项
+                        task.failure_items.append({
+                            "index": idx,
+                            "source_ref": source_ref,
+                            "error": result.get("error", ""),
+                            "raw_response": result.get("raw_response", "")[:500],
+                        })
+                        if len(task.failure_items) > MAX_FAILURE_ITEMS:
+                            task.failure_items = task.failure_items[-MAX_FAILURE_ITEMS:]
+
+                    if result.get("model_name"):
+                        total_model_ms += result.get("duration_ms", 0) * 0.6  # 估算模型耗时
+                        model_calls += 1
+
+                    # 更新游标
+                    task.cursor["last_idx"] = idx
+
+                    # 更新进度
+                    task.success_count = success
+                    task.failed_count = failed
+                    task.pending_count = total - completed
+                    task.progress_pct = round(completed / total * 100, 1)
+                    task.avg_duration_ms = round(
+                        (task.avg_duration_ms or 0) * 0.9 + elapsed * 0.1, 1
+                    )
+                    if model_calls > 0:
+                        task.model_avg_ms = round(total_model_ms / model_calls, 1)
+
+                    # 每处理完一条就持久化任务元数据（前端轮询可见）
+                    if completed % RESULT_FLUSH_INTERVAL == 0:
+                        self._store.update_task(task.id, {
+                            "success_count": success,
+                            "failed_count": failed,
+                            "pending_count": task.pending_count,
+                            "progress_pct": task.progress_pct,
+                            "avg_duration_ms": task.avg_duration_ms,
+                            "model_avg_ms": task.model_avg_ms,
+                            "cursor": task.cursor,
+                            "failure_items": task.failure_items,
+                        })
+
+                    self._emit(on_event, "progress", {
+                        "completed": completed, "total": total,
+                        "success": success, "failed": failed,
+                        "pct": task.progress_pct,
+                        "last_ref": source_ref,
+                    })
+
+                except Exception as e:
+                    logger.error(f"[Task {task.id}] 提取异常 idx={idx} ref={item.get('ref','')}: {e}")
+                    self._log(task, "ERROR", f"[{completed}/{total}] {item.get('ref','')} 异常: {str(e)[:100]}")
+                    failed += 1
+                    completed += 1
+
+        # 创建协程任务
+        coros = [_process(i, items[i]) for i in range(start_idx, total)]
+        await asyncio.gather(*coros, return_exceptions=True)
+
+        # 5. 完成
+        total_duration = round((_time.perf_counter() - t0) * 1000, 1)
+        final_status = "completed"
+        if control.cancelled:
+            final_status = "cancelled"
+        elif failed == total and total > 0:
+            final_status = "failed"
+        elif failed > 0:
+            final_status = "partial"
+
+        logger.info(f"[Task {task.id}] 执行完成: status={final_status} success={success}/{total} failed={failed} duration={total_duration}ms")
+
+        # 6. 数据落库
+        if exec_s.get("save_to_db") and success > 0:
+            self._emit(on_event, "saving", "正在落库...")
+            try:
+                saved = await self._save_results_to_db(task)
+                self._log(task, "SUCCESS", f"落库完成: {saved} 条")
+                self._emit(on_event, "save_done", {"saved": saved})
+            except Exception as e:
+                self._log(task, "ERROR", f"落库失败: {e}")
+                self._emit(on_event, "save_error", str(e)[:200])
+
+        self._update_status(task, final_status,
+                            success_count=success, failed_count=failed,
+                            pending_count=0, progress_pct=100,
+                            finished_at=_now(),
+                            total_duration_ms=total_duration,
+                            cursor=task.cursor,
+                            failure_items=task.failure_items)
+        self._log(task, "SUCCESS", f"任务完成: {success}/{total} 成功, {failed} 失败, 总耗时 {total_duration:.0f}ms")
+        self._emit(on_event, "done", {"status": final_status, "total": total,
+                                       "success": success, "failed": failed})
+
+    # ── 内部：单条提取 ──
+
+    async def _extract_one(
+        self,
+        content: str,
+        source_ref: str,
+        index: int,
+        config: ExtractionConfig | None,
+        model: ModelConfig | None,
+        max_retries: int = 3,
+        timeout: int = 60,
+        retry_interval: int = 1,
+    ) -> dict:
+        """对单条数据调用 LLM 提取结构化字段。"""
+        result = {
+            "id": _hash_id(f"{source_ref}_{_time.time()}"),
+            "task_id": "",
+            "index": index,
+            "source_ref": source_ref,
+            "source_content": content[:2000],
+            "extracted": {},
+            "confidence": {},
+            "raw_response": "",
+            "status": "failed",
+            "error": "",
+            "duration_ms": 0.0,
+            "model_name": model.model_name if model else "",
+            "token_usage": 0,
+            "saved_to_db": False,
+            "created_at": _now(),
+        }
+
+        if not content or not content.strip():
+            result["error"] = "输入内容为空"
+            return result
+
+        # Regex 规则模式：直接正则提取，不调用 LLM
+        if config and config.rule_type == "regex":
+            return self._extract_by_regex(content, source_ref, index, config, model)
+
+        # 构建 prompt
+        sys_prompt = config.system_prompt if config else "你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。"
+        user_prompt = self._build_user_prompt(content, config)
+
+        last_error = ""
+        retry_interval = max(1, retry_interval or 1)  # 可使用传入的基础间隔
+
+        for attempt in range(max_retries + 1):
+            try:
+                llm = self._build_model_llm(model)
+                from langchain_core.messages import SystemMessage, HumanMessage
+                messages = [SystemMessage(content=sys_prompt), HumanMessage(content=user_prompt)]
+
+                t0 = _time.perf_counter()
+                response = await asyncio.wait_for(llm.ainvoke(messages), timeout=timeout)
+                raw = response.content if hasattr(response, "content") else str(response)
+
+                # 解析 JSON
+                parsed = self._parse_json_response(raw)
+                if parsed and isinstance(parsed, dict):
+                    # 校验字段
+                    field_errors, has_blocking = self._validate_fields(parsed, config)
+                    confidence = self._calc_confidence(parsed, config, raw)
+
+                    result["extracted"] = parsed
+                    result["confidence"] = confidence
+                    result["raw_response"] = raw[:2000]
+                    if has_blocking:
+                        result["status"] = "failed"
+                        result["error"] = "必填字段缺失: " + "; ".join(field_errors[:3])
+                    else:
+                        result["status"] = "pending_review" if field_errors else "success"
+                        if field_errors:
+                            result["error"] = "; ".join(field_errors[:3])
+                    result["token_usage"] = self._extract_token_count(response)
+                    result["duration_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
+                    return result
+
+                # JSON 解析失败
+                last_error = f"模型输出非 JSON"
+                logger.warning(f"[提取] JSON解析失败 ref={source_ref} attempt={attempt}: {raw[:200]}")
+                if attempt < max_retries:
+                    user_prompt = self._build_retry_prompt(content, config, raw, "输出不是有效的 JSON 格式")
+
+            except asyncio.TimeoutError:
+                last_error = f"模型调用超时（>{timeout}s）"
+            except Exception as e:
+                last_error = str(e)[:200]
+                # 检测限流错误 (429 / rate_limit / too many requests)
+                err_lower = last_error.lower()
+                is_rate_limit = any(kw in err_lower for kw in (
+                    "429", "rate_limit", "rate limit", "too many requests",
+                    "quota", "throttle", "ratelimit"
+                ))
+                if is_rate_limit and attempt < max_retries:
+                    # 限流时加倍等待
+                    retry_interval = min(retry_interval * 4, 60)
+
+            # 指数退避重试（带随机抖动 ±20%）
+            if attempt < max_retries:
+                jitter = retry_interval * 0.2 * (2 * (hashlib.md5(str(_time.time()).encode()).digest()[0] / 255) - 1)
+                wait = max(0.5, retry_interval + jitter)
+                await asyncio.sleep(wait)
+                retry_interval = min(retry_interval * 2, 30)  # 翻倍，上限 30s
+
+        if last_error:
+            logger.warning(f"[提取] 最终失败 ref={source_ref}: {last_error}")
+        result["error"] = last_error
+        result["raw_response"] = result.get("raw_response", "")
+        return result
+
+    def _extract_by_regex(self, content: str, source_ref: str, index: int,
+                          config: ExtractionConfig, model: ModelConfig | None) -> dict:
+        """正则规则提取：不调用 LLM，直接用正则从原文提取字段。"""
+        result = {
+            "id": _hash_id(f"{source_ref}_{_time.time()}"),
+            "index": index, "source_ref": source_ref,
+            "source_content": content[:2000],
+            "extracted": {}, "confidence": {}, "raw_response": "",
+            "status": "success", "error": "",
+            "duration_ms": 0.0, "model_name": "regex",
+            "token_usage": 0, "saved_to_db": False, "created_at": _now(),
+        }
+        t0 = _time.perf_counter()
+        extracted = {}
+        confidence = {}
+        errors = []
+        has_blocking = False
+        block_on_required = getattr(config, 'block_on_required', False)
+
+        for f in config.fields or []:
+            name = f.get("name", "")
+            validation = f.get("validation", "")
+            if not validation:
+                continue
+            # 使用 validation 规则作为正则提取
+            try:
+                m = re.search(validation, content)
+                if m:
+                    extracted[name] = m.group(1) if m.lastindex else m.group(0)
+                    confidence[name] = 0.9
+                elif f.get("required"):
+                    errors.append(f"必填字段缺失: {f.get('label', name)}")
+                    if block_on_required:
+                        has_blocking = True
+            except re.error:
+                errors.append(f"正则无效: {f.get('label', name)}")
+
+        result["extracted"] = extracted
+        result["confidence"] = confidence
+        result["status"] = "failed" if has_blocking else ("pending_review" if errors else "success")
+        if errors:
+            result["error"] = "; ".join(errors[:3])
+        result["duration_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
+        return result
+
+    def _build_model_llm(self, model: ModelConfig | None):
+        """根据模型配置构建 LLM 实例。"""
+        model_name = model.model_name if model and model.model_name else settings.light_model
+        temperature = model.temperature if model else 0.1
+
+        if model and model.mode == "poweragent" and model.base_url:
+            # PowerAgent 模式：使用自定义 HTTP 客户端
+            return _PowerAgentLLM(model, temperature)
+        elif model and model.base_url:
+            # 自定义 OpenAI 兼容 API
+            import os
+            orig_base = settings.openai_base_url
+            orig_key = settings.openai_api_key
+            try:
+                # 临时替换为自定义配置（非侵入式）
+                settings.openai_base_url = model.base_url
+                if model.api_key:
+                    settings.openai_api_key = model.api_key
+                return _build_llm(model=model_name, temperature=temperature)
+            finally:
+                settings.openai_base_url = orig_base
+                settings.openai_api_key = orig_key
+        else:
+            # 默认全局配置
+            return _build_llm(model=model_name, temperature=temperature)
+
+    def _build_user_prompt(self, content: str, config: ExtractionConfig | None) -> str:
+        """构建用户提示词。"""
+        tpl = config.user_prompt if config else "{{content}}"
+        field_defs = ""
+        if config and config.fields:
+            lines = []
+            for f in config.fields:
+                req = "（必填）" if f.get("required") else ""
+                lines.append(f"- {f.get('label', f.get('name', ''))} ({f.get('type', 'string')}){req}")
+            field_defs = "\n".join(lines)
+
+        output_example = config.output_example if config else ""
+
+        result = tpl.replace("{{content}}", content)
+        result = result.replace("{{field_definitions}}", field_defs)
+        result = result.replace("{{output_example}}", output_example)
+        return result
+
+    def _build_retry_prompt(self, content: str, config: ExtractionConfig | None,
+                            last_response: str, error_hint: str) -> str:
+        """构建重试 prompt（携带上次输出和错误提示）。"""
+        base = self._build_user_prompt(content, config)
+        retry = (
+            f"{base}\n\n"
+            f"⚠️ 上次输出有问题：{error_hint}\n"
+            f"上次输出：\n{last_response[:500]}\n\n"
+            "请修正后重新输出 JSON。只返回 JSON，不要任何解释。"
+        )
+        return retry
+
+    def _parse_json_response(self, raw: str) -> dict | None:
+        """从 LLM 输出中提取 JSON。"""
+        if not raw:
+            return None
+        raw = raw.strip()
+
+        # 直接解析
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            pass
+
+        # 提取 ```json ... ``` 块
+        m = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', raw, re.DOTALL)
+        if m:
+            try:
+                return json.loads(m.group(1))
+            except json.JSONDecodeError:
+                pass
+
+        # 提取第一个 { ... } 对
+        start = raw.find('{')
+        if start >= 0:
+            depth = 0
+            for i in range(start, len(raw)):
+                if raw[i] == '{': depth += 1
+                elif raw[i] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            return json.loads(raw[start:i + 1])
+                        except json.JSONDecodeError:
+                            break
+        return None
+
+    def _validate_fields(self, data: dict, config: ExtractionConfig | None) -> tuple[list[str], bool]:
+        """校验必填字段和格式。返回 (错误列表, 是否有阻断性错误)。"""
+        errors = []
+        has_blocking = False
+        if not config or not config.fields:
+            return errors, False
+        block_on_required = getattr(config, 'block_on_required', False)
+        for f in config.fields:
+            name = f.get("name", "")
+            value = data.get(name)
+            # 必填检查
+            if f.get("required") and (value is None or value == ""):
+                msg = f"必填字段缺失: {f.get('label', name)}"
+                errors.append(msg)
+                if block_on_required:
+                    has_blocking = True
+            # 格式校验
+            if value and f.get("validation"):
+                rule = f["validation"]
+                if f.get("type") == "string" and not re.match(rule, str(value)):
+                    errors.append(f"格式不匹配: {f.get('label', name)}")
+                elif f.get("type") == "number":
+                    try:
+                        float(str(value).replace(",", "").replace("元", "").replace("万", "0000"))
+                    except Exception:
+                        errors.append(f"非数字: {f.get('label', name)}")
+                elif f.get("type") == "enum":
+                    allowed = [x.strip() for x in rule.replace("，", ",").split(",")]
+                    if allowed and str(value) not in allowed:
+                        errors.append(f"枚举越界: {f.get('label', name)}")
+        return errors, has_blocking
+
+    def _calc_confidence(self, data: dict, config: ExtractionConfig | None, raw: str) -> dict:
+        """计算字段级置信度。"""
+        scores = {}
+        if not config or not config.fields:
+            return scores
+        for f in config.fields:
+            name = f.get("name", "")
+            score = 0.0
+            if name in data and data[name] is not None and data[name] != "":
+                score = 0.8  # 有值基础分
+                # 格式校验通过 → 加分
+                if f.get("validation") and f.get("type") == "string":
+                    try:
+                        if re.match(f["validation"], str(data[name])):
+                            score = 0.95
+                        else:
+                            score = 0.5
+                    except Exception:
+                        pass
+                # 原始输出中有明确对应 key → 加分
+                if f'"{name}"' in raw or f"'{name}'" in raw:
+                    score = min(1.0, score + 0.1)
+            scores[name] = round(score, 2)
+        return scores
+
+    def _extract_token_count(self, response) -> int:
+        """从 LangChain 响应中提取 token 数。"""
+        try:
+            meta = getattr(response, "response_metadata", {}) or {}
+            return meta.get("token_usage", {}).get("total_tokens", 0)
+        except Exception:
+            return 0
+
+    # ── 内部：数据源读取 ──
+
+    async def _read_source(self, task: ExtractionTask) -> list[dict]:
+        """读取数据源，返回 [{ref, content}, ...]。"""
+        source = task.source or {}
+        src_type = source.get("type", "")
+
+        if src_type == "db_field":
+            return await self._read_db(source)
+        elif src_type == "file_upload":
+            return await self._read_files(source)
+        elif src_type == "server_dir":
+            return await self._read_dir(source)
+        elif src_type == "existing_files":
+            return await self._read_existing_files(source)
+        else:
+            raise ValueError(f"不支持的数据源类型: {src_type}")
+
+    async def _read_db(self, source: dict) -> list[dict]:
+        """从数据库字段读取数据。"""
+        table = source.get("table_name", "")
+        field = source.get("field_name", "")
+        where = source.get("where_clause", "")
+        batch_size = source.get("batch_size", 100)
+        pk = source.get("pk_field", "id")
+
+        if not table or not field:
+            raise ValueError("数据库字段数据源需指定 table_name 和 field_name")
+
+        from ..db.connector import DatabaseConnector
+        connector = DatabaseConnector()
+        engine = connector.engine
+
+        sql = f"SELECT {pk}, {field} FROM {table}"
+        if where:
+            sql += f" WHERE {where}"
+
+        logger.info(f"[DB读取] SQL: {sql}")
+        import sqlalchemy as sa
+        try:
+            with engine.connect() as conn:
+                result = conn.execute(sa.text(sql))
+                rows = result.fetchall()
+                items = []
+                for row in rows:
+                    pk_val = str(row[0]) if row[0] is not None else ""
+                    content = str(row[1]) if row[1] is not None else ""
+                    if content.strip():
+                        items.append({"ref": f"db:{table}:{pk}:{pk_val}", "content": content})
+                logger.info(f"[DB读取] 返回 {len(items)} 条数据")
+                return items
+        except Exception as e:
+            logger.error(f"[DB读取] 失败: SQL={sql} error={e}")
+            raise RuntimeError(f"数据库读取失败: {e}") from e
+
+    async def _read_files(self, source: dict) -> list[dict]:
+        """从文件上传数据源读取（复用 DocStore）。
+
+        Excel/CSV：按行分条，每行一条提取任务。
+        PDF/DOCX/TXT 等：按整文件分条，一条就是整个文档内容。
+        """
+        file_ids = source.get("file_ids", [])
+        if not file_ids:
+            return []
+
+        from ..utils.doc_store import get_doc_store
+        ds = get_doc_store()
+        items = []
+        table_types = ("xlsx", "xls", "csv")
+        for fid in file_ids:
+            entry = ds.get(fid)
+            if not entry:
+                continue
+            content = ds.get_content(fid)
+            if not content or not content.strip():
+                continue
+            if entry.file_type in table_types:
+                # Excel/CSV: 按行分条
+                chunks = ds.get_chunks(fid)
+                if chunks:
+                    for i, ch in enumerate(chunks):
+                        text = ch.get("full", ch.get("text", ""))
+                        if text.strip():
+                            items.append({"ref": f"file:{entry.filename}:row{i}", "content": text})
+                else:
+                    items.append({"ref": f"file:{entry.filename}", "content": content})
+            else:
+                # PDF/DOCX/TXT 等：整文件一条
+                items.append({"ref": f"file:{entry.filename}", "content": content})
+                logger.info(f"[文件读取] {entry.filename}: 整文件作为1条，{len(content)}字符")
+        logger.info(f"[文件读取] 共 {len(file_ids)} 个文件，产出 {len(items)} 条提取任务")
+        return items
+
+    async def _read_dir(self, source: dict) -> list[dict]:
+        """从服务器目录读取文件。"""
+        dir_path = source.get("dir_path", "")
+        pattern = source.get("file_pattern", "*")
+        recursive = source.get("recursive", False)
+
+        if not dir_path:
+            raise ValueError("服务器目录数据源需指定 dir_path")
+
+        p = Path(dir_path)
+        if not p.exists():
+            raise ValueError(f"目录不存在: {dir_path}")
+
+        from ..utils.doc_store import _parse_content
+        import fnmatch
+
+        items = []
+        if recursive:
+            files = list(p.rglob(pattern))
+        else:
+            files = list(p.glob(pattern))
+
+        for fp in files[:1000]:  # 上限 1000 个文件
+            if fp.is_file():
+                try:
+                    raw = fp.read_bytes()
+                    text = _parse_content(fp.name, raw)
+                    if text.strip():
+                        items.append({"ref": f"dir:{fp.relative_to(p)}", "content": text})
+                except Exception as e:
+                    logger.warning(f"读取文件失败: {fp}, {e}")
+        return items
+
+    async def _read_existing_files(self, source: dict) -> list[dict]:
+        """从已有文件集读取。"""
+        file_set_id = source.get("file_set_id", "")
+        if not file_set_id:
+            return []
+        # 复用文件上传逻辑
+        return await self._read_files({"file_ids": [file_set_id]})
+
+    # ── 内部：日志与进度 ──
+
+    def _log(self, task: ExtractionTask, level: str, msg: str) -> None:
+        """记录任务日志。"""
+        entry = {
+            "time": _time.strftime("%H:%M:%S"),
+            "level": level,
+            "msg": msg,
+        }
+        task.logs.append(entry)
+        if len(task.logs) > MAX_LOGS:
+            task.logs = task.logs[-MAX_LOGS:]
+
+    def _update_status(self, task: ExtractionTask, status: str, **kwargs) -> None:
+        """更新任务状态并持久化。"""
+        data = {"status": status, **kwargs}
+        self._store.update_task(task.id, data)
+
+    def _emit(self, on_event: Callable[[dict], None] | None, event: str, data: Any) -> None:
+        """发射 SSE 事件。"""
+        if on_event:
+            try:
+                on_event({"stage": event, "data": data})
+            except Exception:
+                pass
+
+    # ── 内部：数据落库 ──
+
+    async def _save_results_to_db(self, task: ExtractionTask) -> int:
+        """将成功的提取结果写入数据库。"""
+        from ..db.connector import DatabaseConnector
+        import sqlalchemy as sa
+
+        connector = DatabaseConnector()
+        engine = connector.engine
+        config = self._store.get_config(task.config_id) if task.config_id else None
+        exec_s = task.exec_settings or {}
+        target_table = exec_s.get("target_table", "").strip()
+        conflict_strategy = exec_s.get("conflict_strategy", "skip")
+        source = task.source or {}
+
+        if not target_table:
+            # 自动命名：extract_result_{YYYYMMDD}
+            date_suffix = _time.strftime("%Y%m%d")
+            target_table = f"extract_result_{date_suffix}"
+
+        results = self._store.get_results(task.id, status="success", limit=99999)
+        if not results:
+            return 0
+
+        # 收集所有字段名
+        all_keys = set()
+        for r in results:
+            all_keys.update(r.get("extracted", {}).keys())
+        field_names = sorted(all_keys)
+
+        inspector = sa.inspect(engine)
+        table_exists = target_table in inspector.get_table_names()
+
+        with engine.connect() as conn:
+            if not table_exists:
+                # 建表：字段列 + 元数据列
+                columns = [
+                    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+                    sa.Column("task_id", sa.String(32)),
+                    sa.Column("source_ref", sa.String(500)),
+                    sa.Column("source_content", sa.Text),
+                    sa.Column("model_name", sa.String(100)),
+                    sa.Column("duration_ms", sa.Float),
+                    sa.Column("confidence_avg", sa.Float),
+                    sa.Column("status", sa.String(20)),
+                    sa.Column("error", sa.Text),
+                    sa.Column("created_at", sa.String(20)),
+                ]
+                for fn in field_names:
+                    # 字段名转 snake_case 列名
+                    col_name = re.sub(r'[^a-zA-Z0-9_]', '_', fn).lower() or f"f_{len(columns)}"
+                    columns.append(sa.Column(col_name, sa.Text))
+
+                table = sa.Table(target_table, sa.MetaData(), *columns)
+                table.create(engine)
+                self._log(task, "INFO", f"建表: {target_table} ({len(field_names)} 个字段)")
+
+            # 写入数据
+            meta = sa.MetaData()
+            table = sa.Table(target_table, meta, autoload_with=engine)
+
+            saved = 0
+            for r in results:
+                extracted = r.get("extracted", {})
+                confidence = r.get("confidence", {})
+                conf_values = [v for v in confidence.values() if isinstance(v, (int, float))]
+                conf_avg = round(sum(conf_values) / len(conf_values), 2) if conf_values else 0.0
+
+                row_data = {
+                    "task_id": task.id,
+                    "source_ref": r.get("source_ref", ""),
+                    "source_content": r.get("source_content", ""),
+                    "model_name": r.get("model_name", ""),
+                    "duration_ms": r.get("duration_ms", 0),
+                    "confidence_avg": conf_avg,
+                    "status": r.get("status", ""),
+                    "error": r.get("error", ""),
+                    "created_at": r.get("created_at", ""),
+                }
+                for fn in field_names:
+                    col_name = re.sub(r'[^a-zA-Z0-9_]', '_', fn).lower()
+                    row_data[col_name] = str(extracted.get(fn, "")) if extracted.get(fn) is not None else ""
+
+                try:
+                    if conflict_strategy == "overwrite":
+                        # 按 source_ref 覆盖
+                        existing = conn.execute(
+                            table.select().where(table.c.source_ref == row_data["source_ref"])
+                        ).first()
+                        if existing:
+                            conn.execute(
+                                table.update().where(table.c.id == existing.id).values(**row_data)
+                            )
+                        else:
+                            conn.execute(table.insert().values(**row_data))
+                        saved += 1
+                    elif conflict_strategy == "append":
+                        conn.execute(table.insert().values(**row_data))
+                        saved += 1
+                    else:  # skip
+                        existing = conn.execute(
+                            table.select().where(table.c.source_ref == row_data["source_ref"])
+                        ).first()
+                        if not existing:
+                            conn.execute(table.insert().values(**row_data))
+                            saved += 1
+                except Exception as e:
+                    self._log(task, "WARN", f"落库失败 [{r.get('source_ref','')}]: {e}")
+
+            conn.commit()
+
+        # 更新结果标记
+        for r in results:
+            self._store.update_result(task.id, r.get("id", ""), {"saved_to_db": True})
+
+        # 关联回写：如果数据源是 db_field，将 extract_id 写回原表
+        if source.get("type") == "db_field" and source.get("table_name") and source.get("pk_field"):
+            pk_field = source["pk_field"]
+            src_table = source["table_name"]
+            try:
+                src_meta = sa.MetaData()
+                src_tbl = sa.Table(src_table, src_meta, autoload_with=engine)
+                # 确保源表有 extract_id 列
+                col_names = [c.name for c in src_tbl.columns]
+                writeback_col = "extract_id"
+                if writeback_col not in col_names:
+                    conn.execute(sa.text(f"ALTER TABLE {src_table} ADD COLUMN {writeback_col} VARCHAR(32)"))
+                    conn.commit()
+                # 写回
+                for r in results:
+                    ref = r.get("source_ref", "")  # 格式: db:{table}:{pk}:{pk_val}
+                    parts = ref.split(":")
+                    if len(parts) >= 4:
+                        pk_val = parts[3]
+                        conn.execute(
+                            sa.text(f"UPDATE {src_table} SET {writeback_col} = :rid WHERE {pk_field} = :pk"),
+                            {"rid": task.id, "pk": pk_val}
+                        )
+                conn.commit()
+                self._log(task, "INFO", f"关联回写完成: {src_table}.{writeback_col} ← {task.id}")
+            except Exception as e:
+                self._log(task, "WARN", f"关联回写失败: {e}")
+
+        return saved
+
+    def _recalc_stats(self, task: ExtractionTask) -> None:
+        """重新统计任务成功/失败数。"""
+        results = self._store.get_results(task.id, limit=99999)
+        success = sum(1 for r in results if r.get("status") == "success")
+        failed = sum(1 for r in results if r.get("status") == "failed")
+        self._store.update_task(task.id, {
+            "success_count": success,
+            "failed_count": failed,
+            "total_count": len(results),
+            "pending_count": 0,
+            "progress_pct": round(len(results) / max(task.total_count, 1) * 100, 1),
+        })
+
+
+# ── PowerAgent LLM 适配器 ──
+
+class _PowerAgentLLM:
+    """PowerAgent 业务平台 LLM 适配器。
+
+    流程：AK/SK → /openapi/auth/v1/api-key/token 换 token → /openapi/engine/chat/v1/completions 推理。
+    """
+
+    class _FakeResponse:
+        def __init__(self, content: str, tokens: int = 0):
+            self.content = content
+            self.response_metadata = {"token_usage": {"total_tokens": tokens}}
+
+    def __init__(self, model: ModelConfig, temperature: float = 0.1):
+        self._model = model
+        self._temperature = temperature
+        self._token: str | None = None
+        self._client: Any = None
+
+    async def _get_token(self) -> str:
+        import httpx
+        url = f"{self._model.base_url}/openapi/auth/v1/api-key/token"
+        req_body = {"ak": self._model.access_key, "sk": self._model.secret_key}
+        logger.info(f"[PowerAgent] 获取Token请求: url={url} body={json.dumps({'ak': req_body['ak'], 'sk': req_body['sk'][:8]+'***' if req_body['sk'] else ''})}")
+        try:
+            resp = await self._get_client().post(url, json=req_body, headers={"Content-Type": "application/json"})
+            logger.info(f"[PowerAgent] Token响应: status={resp.status_code} body={resp.text[:500]}")
+            resp.raise_for_status()
+            data = resp.json()
+            token_data = data.get("data")
+            if not token_data or not token_data.get("token"):
+                raise ValueError(f"返回结构异常，缺少 data.token")
+            token = token_data["token"]
+            logger.info(f"[PowerAgent] Token获取成功: {token[:16]}...")
+            return token
+        except Exception as e:
+            logger.error(f"[PowerAgent] Token获取失败: {e}")
+            raise
+
+    def _get_client(self):
+        import httpx
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=float(self._model.timeout))
+        return self._client
+
+    async def ainvoke(self, messages) -> _FakeResponse:
+        import uuid
+        token = await self._get_token()
+        user_content = messages[-1].content if messages else ""
+        body = {
+            "chatId": str(uuid.uuid4()),
+            "appId": self._model.agent_id,
+            "messages": [{"content": user_content, "role": "user"}],
+            "variables": {},
+            "detail": False,
+            "stream": False,
+        }
+        url = f"{self._model.base_url}/openapi/engine/chat/v1/completions"
+        logger.info(f"[PowerAgent] 推理请求: url={url} body={json.dumps(body, ensure_ascii=False)}")
+        try:
+            resp = await self._get_client().post(url, json=body, headers={"Content-Type": "application/json", "token": token})
+            logger.info(f"[PowerAgent] 推理响应: status={resp.status_code} body={resp.text[:800]}")
+            resp.raise_for_status()
+            data = resp.json()
+            content = ""
+            if "data" in data and isinstance(data["data"], dict):
+                choices = data["data"].get("choices", [])
+                if choices:
+                    content = choices[0].get("message", {}).get("content", "")
+            if not content:
+                content = data.get("content") or data.get("answer") or str(data)
+            tokens = data.get("usage", {}).get("total_tokens", 0)
+            logger.info(f"[PowerAgent] 推理成功: tokens={tokens} content_len={len(content)}")
+            return _PowerAgentLLM._FakeResponse(content, tokens)
+        except Exception as e:
+            logger.error(f"[PowerAgent] 推理失败: {e}")
+            raise
+
+    async def close(self):
+        if self._client:
+            await self._client.aclose()
+            self._client = None
+
+
+# ── 全局单例 ──
+
+import threading
+
+_engine: ExtractionEngine | None = None
+_lock = threading.Lock()
+
+
+def get_extraction_engine(tenant_id: str = "default") -> ExtractionEngine:
+    global _engine
+    if _engine is None:
+        with _lock:
+            if _engine is None:
+                _engine = ExtractionEngine(tenant_id=tenant_id)
+    return _engine

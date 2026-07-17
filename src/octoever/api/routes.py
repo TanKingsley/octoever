@@ -15,6 +15,7 @@ from .routes_crud import router as crud_router
 from .routes_masking import router as masking_router
 from .routes_approval import router as approval_router
 from .routes_docs import router as docs_router
+from .routes_extraction import router as extraction_router
 
 router.include_router(auth_router)
 router.include_router(query_router)
@@ -23,6 +24,7 @@ router.include_router(crud_router)
 router.include_router(masking_router)
 router.include_router(approval_router)
 router.include_router(docs_router)
+router.include_router(extraction_router)
 
 # 保留 shutdown_resources 导出
 from .deps import shutdown_resources
