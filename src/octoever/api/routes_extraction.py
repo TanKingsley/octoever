@@ -359,6 +359,8 @@ async def list_tasks(
         "avg_duration_ms": t.avg_duration_ms,
         "schedule_type": t.exec_settings.get("schedule_type", "once"),
         "schedule_next": t.exec_settings.get("schedule_next") or sched.calc_next_run(t),
+        "error": t.error,
+        "failure_items": t.failure_items[:10] if t.failure_items else [],
         "created_at": t.created_at, "created_by": t.created_by,
     } for t in tasks], "total": total}
 
@@ -404,14 +406,14 @@ async def create_task(request: Request):
 
     t = get_extraction_store().create_task(task)
 
-    # 异步执行
-    call_mode = task.exec_settings.get("call_mode", "async")
-    engine = get_extraction_engine()
-    if call_mode == "sync":
-        # 同步等待完成
-        await engine.run_task(t.id)
-    else:
-        asyncio.create_task(engine.run_task(t.id))
+    # 定时任务不立即执行，待调度器触发
+    schedule_type = task.exec_settings.get("schedule_type", "once")
+    if schedule_type == "once" or not schedule_type:
+        engine = get_extraction_engine()
+        if task.exec_settings.get("call_mode", "async") == "sync":
+            await engine.run_task(t.id)
+        else:
+            asyncio.create_task(engine.run_task(t.id))
 
     return {"status": "ok", "id": t.id}
 
@@ -522,10 +524,12 @@ async def extraction_stats(request: Request):
     scheduled = sum(1 for t in tasks if t.exec_settings.get("schedule_type", "once") != "once")
     today = sum(1 for t in tasks if t.created_at >= _now()[:10])
     total_processed = sum(t.success_count + t.failed_count for t in tasks)
+    today_processed = sum(t.success_count + t.failed_count for t in tasks if (t.started_at and t.started_at >= _now()[:10]) or t.created_at >= _now()[:10])
     return {
         "total": total, "success": success, "failed": failed,
         "running": running, "scheduled": scheduled, "today": today,
         "total_processed": total_processed,
+        "today_processed": today_processed,
     }
 
 
