@@ -409,6 +409,12 @@ class ExtractionEngine:
             result["error"] = "输入内容为空"
             return result
 
+        # 文件解析失败的占位项：直接标记失败，不调 LLM
+        if content.startswith("[文件解析失败]"):
+            result["error"] = content[8:200]  # 去掉前缀，保留原始错误
+            result["status"] = "failed"
+            return result
+
         # Regex 规则模式：直接正则提取，不调用 LLM
         if config and config.rule_type == "regex":
             return self._extract_by_regex(content, source_ref, index, config, model)
@@ -563,8 +569,11 @@ class ExtractionEngine:
             lines = []
             for f in config.fields:
                 req = "（必填）" if f.get("required") else ""
-                lines.append(f"- {f.get('label', f.get('name', ''))} ({f.get('type', 'string')}){req}")
+                desc = f" // {f['description']}" if f.get("description") else ""
+                lines.append(f'- "{f["name"]}": {f.get("label", f["name"])} ({f.get("type", "string")}){req}{desc}')
             field_defs = "\n".join(lines)
+            # 追加：必须用以上 key 名
+            field_defs += '\n\n⚠️ 必须严格按照以上 JSON key 名返回，不要使用中文 key。'
 
         output_example = config.output_example if config else ""
 
@@ -758,7 +767,13 @@ class ExtractionEngine:
             entry = ds.get(fid)
             if not entry:
                 continue
-            content = ds.get_content(fid)
+            try:
+                content = ds.get_content(fid)
+            except Exception as e:
+                logger.error(f"[文件读取] 文件解析失败: {entry.filename}: {e}")
+                # 添加一条占位结果，标记为解析失败（不送 LLM）
+                items.append({"ref": f"file:{entry.filename}", "content": f"[文件解析失败] {entry.filename}: {str(e)[:200]}"})
+                continue
             if not content or not content.strip():
                 continue
             if entry.file_type in table_types:
