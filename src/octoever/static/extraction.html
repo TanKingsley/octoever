@@ -265,7 +265,7 @@ tbody tr:hover{background:var(--c-surface-alt)}
           <td style="font-size:12px;">{{cfgName(t.config_id)}}</td>
           <td style="font-size:12px;">{{mdlName(t.model_id)}}</td>
           <td><span class="tag" :class="'tag-'+t.status"><span class="tag-dot" :class="t.status"></span>{{sl(t.status)}}</span></td>
-          <td style="min-width:110px;"><div class="progress"><div class="progress-bar" :class="t.failed_count>0&&t.status!=='failed'?'warning':t.status==='completed'?'success':''" :style="{width:(t.progress_pct||0)+'%'}"></div></div><div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">{{t.success_count}}/{{t.total_count}} · {{t.progress_pct||0}}%</div></td>
+          <td style="min-width:110px;"><div class="progress"><div class="progress-bar" :class="t.total_count>0?(t.success_count/t.total_count>=0.9?'success':t.success_count/t.total_count>=0.5?'warning':'danger'):''" :style="{width:(t.progress_pct||0)+'%'}"></div></div><div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">{{t.success_count}}/{{t.total_count}} · {{t.total_count>0?Math.round(t.success_count/t.total_count*100):0}}%</div></td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{t.avg_duration_ms?t.avg_duration_ms.toFixed(0)+'ms':'-'}}</td>
           <td style="font-size:11px;">{{t.schedule_type&&t.schedule_type!=='once'?'🕐 '+t.schedule_next:''}}<span v-if="!t.schedule_type||t.schedule_type==='once'" style="color:var(--c-text-muted);">一次</span></td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{(t.created_at||'').slice(0,10)}}</td>
