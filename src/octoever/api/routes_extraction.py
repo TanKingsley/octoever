@@ -346,6 +346,8 @@ async def list_tasks(
         all_tasks = [t for t in all_tasks if t.source.get("type", "") == source]
     total = len(all_tasks)
     tasks = all_tasks[offset:offset + limit] if limit > 0 else all_tasks
+    from ..extraction.scheduler import get_extraction_scheduler
+    sched = get_extraction_scheduler()
     return {"tasks": [{
         "id": t.id, "name": t.name, "config_id": t.config_id,
         "model_id": t.model_id, "source": t.source,
@@ -356,7 +358,7 @@ async def list_tasks(
         "total_duration_ms": t.total_duration_ms,
         "avg_duration_ms": t.avg_duration_ms,
         "schedule_type": t.exec_settings.get("schedule_type", "once"),
-        "schedule_next": t.exec_settings.get("schedule_next", ""),
+        "schedule_next": t.exec_settings.get("schedule_next") or sched.calc_next_run(t),
         "created_at": t.created_at, "created_by": t.created_by,
     } for t in tasks], "total": total}
 
