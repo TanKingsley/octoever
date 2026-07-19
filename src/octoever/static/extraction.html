@@ -726,75 +726,66 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="modal-footer"><button class="btn btn-sm" @click="configEdit=null">取消</button><button class="btn btn-primary" @click="saveConfig">{{configEdit.id?'保存修改':'创建配置'}}</button></div>
 </div></div>
 
-<!-- ═══ 模型配置 Modal ═══ -->
-<div class="modal-overlay" v-if="modelEdit" @click.self="modelEdit=null"><div class="modal-box">
-  <div class="modal-header"><h3>{{modelEdit.id?'编辑':'新建'}}模型配置</h3><button class="btn btn-ghost btn-sm" @click="modelEdit=null">✕</button></div>
-  <div class="modal-body">
-    <!-- 基础信息 -->
-    <div class="form-row"><div class="form-group"><label class="form-label">名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="modelEdit.mode"><option value="public">🌐 OpenAI 兼容</option><option value="anthropic">🧠 Anthropic</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
+<!-- ═══ 模型配置 Modal (大脑舱) ═══ -->
+<div class="modal-overlay" v-if="modelEdit" @click.self="modelEdit=null"><div class="modal-box" style="max-width:560px;border-radius:16px;overflow:hidden;border-top:3px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1;">
+  <div class="modal-header"><h3>🧠 {{modelEdit.id?'编辑大脑':'连接新大脑'}}</h3><button class="btn btn-ghost btn-sm" @click="modelEdit=null">✕</button></div>
+  <div class="modal-body" style="padding:0;">
+    <!-- 连接配置区 -->
+    <div style="padding:20px 24px;">
+      <div style="font-size:11px;font-weight:600;color:var(--c-text-muted);margin-bottom:12px;text-transform:uppercase;letter-spacing:.5px;">🔗 连接配置</div>
+      <div class="form-row"><div class="form-group"><label class="form-label">名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="modelEdit.mode"><option value="public">🌐 OpenAI</option><option value="anthropic">🧠 Anthropic</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
 
-    <!-- Anthropic -->
-    <template v-if="modelEdit.mode==='anthropic'">
-      <div class="form-group"><label class="form-label">Base URL <span style="color:var(--c-text-muted);font-size:10px;">（默认 api.anthropic.com，可填中转地址）</span></label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.anthropic.com"></div>
-      <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-ant-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showApiKey?'🙈':'👁️'}}</span></div></div>
-      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;margin-bottom:16px;">
-        <div @click="modelAdvanced=!modelAdvanced" style="padding:10px 14px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;background:var(--c-surface-alt);font-size:12.5px;font-weight:600;user-select:none;">模型参数 {{modelAdvanced?'▼':'▶'}}</div>
-        <div v-if="modelAdvanced" style="padding:14px;">
-          <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="modelEdit.model_name" placeholder="claude-sonnet-5-20251001"></div><div class="form-group"><label class="form-label">Temperature (0-1) <span title="值越低输出越确定" style="cursor:help;">ⓘ</span></label><input class="form-input" type="range" min="0" max="1" step="0.1" v-model.number="modelEdit.temperature" style="padding:0;height:6px;margin-top:10px;"><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--c-text-muted);"><span>0 确定</span><span>{{modelEdit.temperature}}</span><span>1 创造</span></div></div></div>
-          <div class="form-row"><div class="form-group"><label class="form-label">Max Tokens</label><input class="form-input" type="number" v-model.number="modelEdit.max_tokens"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 ≤ 4096</div></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
-        </div>
-      </div>
-    </template>
+      <!-- OpenAI -->
+      <template v-if="modelEdit.mode==='public'">
+        <div class="form-group"><label class="form-label">快速选择</label><select class="form-select" v-model="llmPreset" @change="applyPreset"><option value="">手动填写</option><option value="deepseek">DeepSeek</option><option value="qwen">通义千问</option><option value="openai">OpenAI</option><option value="moonshot">月之暗面</option><option value="zhipu">智谱 GLM</option><option value="baidu">文心一言</option><option value="ollama">Ollama</option></select></div>
+        <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.deepseek.com/v1"></div>
+        <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showApiKey?'🙈':'👁️'}}</span></div></div>
+      </template>
 
-    <!-- 公网模型 -->
-    <template v-if="modelEdit.mode==='public'">
-      <div class="form-group"><label class="form-label">快速选择厂商（自动填充）</label><select class="form-select" v-model="llmPreset" @change="applyPreset"><option value="">手动填写</option><option value="deepseek">DeepSeek — deepseek-chat</option><option value="qwen">通义千问 — qwen-plus</option><option value="openai">OpenAI — gpt-4o</option><option value="moonshot">月之暗面 — moonshot-v1-8k</option><option value="zhipu">智谱 GLM — glm-4-flash</option><option value="baidu">文心一言 — ernie-4.0-8k</option><option value="ollama">Ollama 本地 — 自定义</option></select></div>
-      <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.deepseek.com/v1"></div>
-      <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;opacity:.7;" :style="{opacity:showApiKey?1:.7}">{{showApiKey?'🙈':'👁️'}}</span></div><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">密钥加密存储，仅用于 API 调用</div></div>
+      <!-- Anthropic -->
+      <template v-if="modelEdit.mode==='anthropic'">
+        <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.anthropic.com"></div>
+        <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-ant-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showApiKey?'🙈':'👁️'}}</span></div></div>
+      </template>
 
-      <!-- 高级参数折叠 -->
-      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;margin-bottom:16px;">
-        <div @click="modelAdvanced=!modelAdvanced" style="padding:10px 14px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;background:var(--c-surface-alt);font-size:12.5px;font-weight:600;user-select:none;">
-          模型参数 {{modelAdvanced?'▼':'▶'}}
-        </div>
-        <div v-if="modelAdvanced" style="padding:14px;">
-          <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="modelEdit.model_name" placeholder="deepseek-chat"></div><div class="form-group"><label class="form-label">Temperature (0-2) <span title="值越低输出越确定，值越高越有创造性" style="cursor:help;">ⓘ</span></label><input class="form-input" type="range" min="0" max="2" step="0.1" v-model.number="modelEdit.temperature" style="padding:0;height:6px;margin-top:10px;"><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--c-text-muted);"><span>0 确定</span><span>{{modelEdit.temperature}}</span><span>2 创造</span></div></div></div>
-          <div class="form-row"><div class="form-group"><label class="form-label">Max Tokens</label><input class="form-input" type="number" v-model.number="modelEdit.max_tokens"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 ≤ 8192</div></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
-        </div>
-      </div>
-    </template>
-
-    <!-- PowerAgent -->
-    <template v-if="modelEdit.mode==='poweragent'">
-      <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://poweragent.xxx.com/api"></div>
-      <div class="form-row"><div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="modelEdit.agent_id"></div><div class="form-group"><label class="form-label">Task ID</label><input class="form-input" v-model="modelEdit.task_id"></div></div>
-      <div class="form-group"><label class="form-label">Chat ID</label><input class="form-input" v-model="modelEdit.chat_id"></div>
-      <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:40px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;opacity:.7;">{{showSecretKey?'🙈':'👁️'}}</span></div></div></div>
-      <div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout" style="width:160px;"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div>
-    </template>
-
-  </div>
-
-  <!-- 连接测试（内联在 footer 上方） -->
-  <div v-if="modelTestResult" style="padding:0 24px;">
-    <div style="font-size:11px;font-weight:600;color:var(--c-text-muted);margin-bottom:6px;">连接测试</div>
-    <div v-if="modelTestResult.status==='testing'" style="padding:14px;border-radius:var(--radius-sm);background:var(--c-surface-alt);text-align:center;color:var(--c-text-secondary);font-size:13px;">
-      <span style="display:inline-block;width:16px;height:16px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px;"></span>正在测试连接...
+      <!-- PowerAgent -->
+      <template v-if="modelEdit.mode==='poweragent'">
+        <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://poweragent.xxx.com/api"></div>
+        <div class="form-row"><div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="modelEdit.agent_id"></div><div class="form-group"><label class="form-label">Task ID</label><input class="form-input" v-model="modelEdit.task_id"></div></div>
+        <div class="form-group"><label class="form-label">Chat ID</label><input class="form-input" v-model="modelEdit.chat_id"></div>
+        <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:40px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showSecretKey?'🙈':'👁️'}}</span></div></div></div>
+      </template>
     </div>
-    <div v-else-if="modelTestResult.status==='success'" style="padding:14px;border-radius:var(--radius-sm);background:var(--c-success-light);font-size:13px;color:#065f46;">
-      <div style="font-weight:700;font-size:14px;margin-bottom:4px;">✅ 连接成功</div>
-      <div style="font-size:12px;">响应时间：{{modelTestResult.duration_ms}}ms · 消耗 Tokens：{{modelTestResult.token_usage||0}}</div>
+
+    <!-- 模型参数区 -->
+    <div style="padding:16px 24px;background:#f8fafc;border-top:1px solid var(--c-border-light);border-bottom:1px solid var(--c-border-light);">
+      <div style="font-size:11px;font-weight:600;color:var(--c-text-muted);margin-bottom:12px;text-transform:uppercase;letter-spacing:.5px;">⚙️ 模型参数</div>
+      <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="modelEdit.model_name" :placeholder="modelEdit.mode==='anthropic'?'claude-sonnet-5':'deepseek-chat'"></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
+      <div class="form-group"><label class="form-label">触手卷曲度 · Temperature</label>
+        <input class="form-input" type="range" min="0" max="2" step="0.1" v-model.number="modelEdit.temperature" style="padding:0;height:8px;margin-top:8px;background:linear-gradient(90deg,#3b82f6,#a78bfa);border-radius:4px;-webkit-appearance:none;appearance:none;">
+        <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--c-text-muted);margin-top:4px;"><span>🟦 伸直·精确</span><span style="font-weight:600;color:var(--c-text);">{{modelEdit.temperature}}</span><span>🟣 卷曲·创意</span></div>
+      </div>
+      <div class="form-group"><label class="form-label">Max Tokens</label><input class="form-input" type="number" v-model.number="modelEdit.max_tokens" style="width:160px;"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 ≤ 8192</div></div>
     </div>
-    <div v-else style="padding:14px;border-radius:var(--radius-sm);background:var(--c-danger-light);font-size:13px;color:#991b1b;">
-      <div style="font-weight:700;font-size:14px;margin-bottom:4px;">❌ 连接失败</div>
-      <div style="font-size:12px;word-break:break-all;">{{modelTestResult.error||'未知错误'}}</div>
+
+    <!-- 测试结果 -->
+    <div v-if="modelTestResult" style="padding:0 24px;margin-top:12px;">
+      <div v-if="modelTestResult.status==='testing'" style="padding:12px;border-radius:8px;background:#f8fafc;text-align:center;color:var(--c-text-secondary);font-size:13px;">
+        <span style="display:inline-block;width:18px;height:18px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px;"></span>正在连接...
+      </div>
+      <div v-else-if="modelTestResult.status==='success'" style="padding:12px;border-radius:8px;background:#ecfdf5;font-size:13px;color:#065f46;display:flex;align-items:center;gap:8px;">
+        <span style="font-size:18px;">✅</span> 连接成功 · 延迟 {{modelTestResult.duration_ms}}ms · {{modelTestResult.token_usage||0}} tokens
+      </div>
+      <div v-else style="padding:12px;border-radius:8px;background:#fef2f2;font-size:13px;color:#991b1b;display:flex;align-items:center;gap:8px;">
+        <span style="font-size:18px;">❌</span> {{modelTestResult.error||'连接失败'}}
+      </div>
     </div>
   </div>
-  <div class="modal-footer">
-    <button class="btn btn-sm" @click="modelEdit=null">取消</button>
-    <button class="btn btn-sm" @click="testModel(modelEdit.id||'_new')" :disabled="modelTesting">{{modelTesting?'⏳ 测试中...':'🔌 测试连接'}}</button>
+  <div class="modal-footer" style="display:flex;gap:8px;">
+    <button class="btn btn-sm" @click="modelEdit=null" style="color:var(--c-text-muted);">取消</button>
+    <button class="btn btn-sm" @click="testModel(modelEdit.id||'_new')" :disabled="modelTesting" style="border:1px solid var(--c-border);">{{modelTesting?'⏳ 测试中':'🔌 测试连接'}}</button>
     <div style="flex:1;"></div>
-    <button class="btn btn-primary" @click="saveModel">{{modelEdit.id?'保存修改':'创建模型'}}</button>
+    <button class="btn btn-sm" @click="saveModel" style="background:linear-gradient(135deg,#4ade80,#fbbf24,#f87171,#a78bfa);color:#fff;border:none;font-weight:600;"><template v-if="modelEdit.id">💾 保存修改</template><template v-else><span v-html="Icons.ai" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>接入大脑</template></button>
   </div>
 </div></div>
 
