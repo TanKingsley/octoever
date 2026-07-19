@@ -63,7 +63,7 @@ input,select,textarea,button{font-family:inherit}
 .stat-card::after{content:'';position:absolute;top:0;right:0;width:80px;height:80px;border-radius:50%;transform:translate(20px,-20px);opacity:.06;pointer-events:none}
 
 /* ═══════════ Cards ═══════════ */
-.card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--shadow-sm);margin-bottom:16px;overflow:hidden}.card.fill{display:flex;flex-direction:column;flex:1;min-height:0}
+.card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--shadow-sm);margin-bottom:16px;overflow:hidden}.card.fill{flex:1;display:flex;flex-direction:column;min-height:0}
 .card-header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--c-border-light)}
 .card-header h3{font-size:14px;font-weight:600}
 .card-body{padding:20px}
@@ -79,15 +79,15 @@ input,select,textarea,button{font-family:inherit}
 .btn-danger{background:var(--c-danger-light);color:var(--c-danger);border-color:var(--c-danger-light)}
 .btn-danger:hover{background:var(--c-danger);color:#fff}
 .btn-ghost{border:none;background:transparent;color:var(--c-text-secondary);padding:6px 8px}
-.btn-ghost:hover{background:var(--c-surface-alt);color:var(--c-text)}.btn-icon{color:#94a3b8;transition:all .2s}.btn-icon:hover{transform:scale(1.15)}.btn-icon:active{transform:scale(.9)}.btn-icon.hover-green:hover{color:#10b981!important}.btn-icon.hover-red:hover{color:#fca5a5!important}.btn-icon.hover-orange:hover{color:#f59e0b!important}.btn-icon.hover-blue:hover{color:#3b82f6!important}.btn-icon.hover-purple:hover{color:#8b5cf6!important}
+.btn-ghost:hover{background:var(--c-surface-alt);color:var(--c-text)}.btn-icon{color:#9ca3af;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;transition:all .15s ease;padding:0}.btn-icon:hover{transform:scale(1.1)}.btn-icon:active{transform:scale(.95)}.btn-icon.hover-green:hover{color:#10b981!important}.btn-icon.hover-red:hover{color:#fca5a5!important}.btn-icon.hover-orange:hover{color:#f59e0b!important}.btn-icon.hover-blue:hover{color:#3b82f6!important}.btn-icon.hover-purple:hover{color:#8b5cf6!important}
 .btn-sm{padding:5px 10px;font-size:11.5px}
 .btn-xs{padding:3px 7px;font-size:10.5px;border-radius:5px}
 .btn-group{display:flex;gap:8px;flex-wrap:nowrap;align-items:center}
 
 /* ═══════════ Tables ═══════════ */
-.table-wrap{overflow-x:auto;overflow-y:auto;flex:1;min-height:0}
+.table-wrap{overflow-x:auto;overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
-thead th{padding:8px 10px;text-align:left;font-weight:600;font-size:11px;color:var(--c-text-muted);text-transform:uppercase;letter-spacing:.3px;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt);white-space:nowrap}
+thead th{padding:8px 10px;text-align:left;font-weight:600;font-size:11px;color:var(--c-text-muted);text-transform:uppercase;letter-spacing:.3px;border-bottom:1px solid var(--c-border);background:#f9fafb;white-space:nowrap}
 tbody td{padding:10px 12px;border-bottom:1px solid var(--c-border-light);vertical-align:middle}
 tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!important}
 
@@ -96,7 +96,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .tag-pending{background:linear-gradient(135deg,#f5f3ff,#ede9fe);color:#7c3aed}.tag-running{background:linear-gradient(135deg,#eff6ff,#dbeafe);color:#2563eb}
 .tag-completed{background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#059669}.tag-partial{background:linear-gradient(135deg,#fff7ed,#fef3c7);color:#d97706}
 .tag-failed{background:linear-gradient(135deg,#fef2f2,#fee2e2);color:#dc2626;border:1px solid #fecaca}.tag-paused,.tag-cancelled{background:#f1f5f9;color:#94a3b8}
-.tag::before{content:'';width:12px;height:12px;border-radius:50%;flex-shrink:0;display:inline-block}
+.tag::before{content:'';width:12px;height:10px;border-radius:50%;flex-shrink:0;display:inline-block}
 .tag-completed::before{background:#10b981}.tag-failed::before{background:#ef4444}
 .tag-partial::before{background:#f59e0b}.tag-running::before{background:#3b82f6}
 .tag-pending::before{background:#8b5cf6}.tag-paused::before{background:#94a3b8}
@@ -132,9 +132,9 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 @keyframes slideUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
 
 /* ═══════════ Progress ═══════════ */
-.progress{height:8px;background:#e5e7eb;border:1px solid #e5e7eb;border-radius:4px;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
+.progress{height:10px;background:#e5e7eb;border:1px solid #e5e7eb;border-radius:6px;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
 .progress-bar{height:100%;border-radius:4px;transition:width .4s;position:relative}.progress-bar::after{content:"";position:absolute;right:0;top:0;bottom:0;width:4px;background:rgba(255,255,255,.4);border-radius:0 4px 4px 0;opacity:0}.progress-bar.success::after,.progress-bar.danger::after{opacity:1}
-.progress-bar.success{background:linear-gradient(90deg,#34d399,#10b981);position:relative;border-radius:4px}@keyframes sparkle{0%,100%{opacity:1;transform:translateY(-50%) scale(1)}50%{opacity:.5;transform:translateY(-50%) scale(1.5)}}.progress-bar.success::after{content:"✦";position:absolute;right:-6px;top:50%;transform:translateY(-50%);font-size:10px;color:#fbbf24;animation:sparkle 1.5s infinite}.progress-bar.warning{background:linear-gradient(90deg,#ef4444,#f59e0b,#eab308,#10b981,#3b82f6);border-radius:4px}.progress-bar.danger{background:linear-gradient(90deg,#ef4444 0% 18%,#f3f4f6 18% 25%,#ef4444 25% 43%,#f3f4f6 43% 50%,#ef4444 50% 68%,#f3f4f6 68% 75%,#ef4444 75% 93%,#f3f4f6 93% 100%);height:8px;border-radius:2px}.progress-bar.running{background:repeating-linear-gradient(-45deg,#3b82f6,#3b82f6 6px,#60a5fa 6px,#60a5fa 12px);background-size:200% 100%;animation:progressStripe 3.6s linear infinite;box-shadow:0 0 6px rgba(59,130,246,.3)}@keyframes progressStripe{from{background-position:0 0}to{background-position:200% 0}}.progress-bar.pending{background:repeating-linear-gradient(-45deg,#c4b5fd,#c4b5fd 8px,#ede9fe 8px,#ede9fe 16px);background-size:200% 200%;animation:progressStripe 4s linear infinite}
+.progress-bar.success{background:linear-gradient(90deg,#34d399,#10b981);position:relative;border-radius:4px}@keyframes sparkle{0%,100%{opacity:1;transform:translateY(-50%) scale(1)}50%{opacity:.5;transform:translateY(-50%) scale(1.5)}}.progress-bar.success::after{content:"✦";position:absolute;right:-6px;top:50%;transform:translateY(-50%);font-size:10px;color:#fbbf24;animation:sparkle 1.5s infinite}.progress-bar.warning{background:#d97706;border-radius:4px}.progress-bar.danger{background:linear-gradient(90deg,#ef4444 0% 18%,#f3f4f6 18% 25%,#ef4444 25% 43%,#f3f4f6 43% 50%,#ef4444 50% 68%,#f3f4f6 68% 75%,#ef4444 75% 93%,#f3f4f6 93% 100%);height:8px;border-radius:2px}.progress-bar.running{background:linear-gradient(90deg,#ef4444,#f59e0b,#eab308,#10b981,#3b82f6);background-size:300% 100%;animation:rainbowSheen 3s linear infinite;border-radius:4px}@keyframes progressStripe{from{background-position:0 0}to{background-position:200% 0}}.progress-bar.pending{background:repeating-linear-gradient(-45deg,#c4b5fd,#c4b5fd 8px,#ede9fe 8px,#ede9fe 16px);background-size:200% 200%;animation:progressStripe 4s linear infinite}
 .stage-item{display:flex;align-items:center;gap:0;padding:6px 0;font-size:12.5px}
 .stage-item .icon{width:20px;text-align:center}
 .stage-item .bar-wrap{flex:1;height:5px;background:var(--c-border-light);border-radius:3px;overflow:hidden}
@@ -196,7 +196,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .field-row{display:flex;align-items:center;gap:6px;padding:5px 0}
 .field-row input,.field-row select{padding:5px 7px;border:1px solid var(--c-border);border-radius:5px;font-size:12px;background:var(--c-surface);color:var(--c-text)}
 .field-row input:focus,.field-row select:focus{outline:none;border-color:var(--c-accent)}
-.pagination{display:flex;align-items:center;justify-content:center;gap:6px;padding:12px;font-size:12.5px}
+.pagination{display:flex;align-items:center;justify-content:center;gap:6px;padding:10px 12px;font-size:12.5px}
 .pagination button{padding:5px 12px;border:1px solid var(--c-border);border-radius:6px;cursor:pointer;background:var(--c-surface);font-size:12px}
 .pagination button:disabled{opacity:.4;cursor:default}
 .pagination .current{font-weight:600;color:var(--c-accent)}
@@ -208,7 +208,6 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 @keyframes breathe{0%,100%{opacity:.6}50%{opacity:1}}
 .pulse{border-left-color:#06b6d4!important;animation:breathe 2s infinite}
 /* Rainbow progress sheen */
-.progress-bar.warning{background:linear-gradient(90deg,#ef4444,#f59e0b,#eab308,#10b981,#3b82f6);background-size:300% 100%;animation:rainbowSheen 3s linear infinite;border-radius:4px}
 @keyframes rainbowSheen{0%{background-position:0% 0%}50%{background-position:100% 0%}100%{background-position:0% 0%}}
 /* Card hover lift */
 .stat-card:hover{transform:translateY(-2px);box-shadow:0 12px 28px -6px rgba(0,0,0,.12);transition:all .3s ease-out;z-index:1}
@@ -311,17 +310,17 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       
     </div>
     <!-- Toolbar -->
-    <div class="card"><div class="card-toolbar">
+    <div class="card" style="margin-bottom:8px;border-bottom:1px solid #e5e7eb;"><div class="card-toolbar">
       <select class="form-select" v-model="taskFilter.status" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部状态</option><option v-for="s in statusOptions" :value="s">{{sl(s)}}</option></select>
       <select class="form-select" v-model="taskFilter.type" @change="page=1;loadTasks();" style="width:110px;"><option value="">全部类型</option><option value="once">一次性</option><option value="daily">每天</option><option value="hourly">每小时</option><option value="weekly">每周</option><option value="cron">Cron</option></select>
       <select class="form-select" v-model="taskFilter.source" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
       <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="taskFilter.search" @keyup.enter="loadTasks" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div style="flex:1;"></div>
-      <button class="btn btn-sm" :class="confirmingDelete==='batch'?'btn-ghost':'btn-ghost'" v-if="selectedIds.length>0" @click="batchDelete">{{confirmingDelete==='batch'?'确认删除? ':''}}<span v-html="Icons.trash" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{selectedIds.length}})</button>
+      <button class="btn btn-sm" :class="confirmingDelete==='batch'?'btn-ghost':'btn-ghost'" v-if="selectedIds.length>0" @click="batchDelete">{{confirmingDelete==='batch'?'确认删除? ':''}}<span v-html="Icons.trash" style="width:12px;height:10px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{selectedIds.length}})</button>
       <button class="btn btn-sm" v-if="selectedIds.length>0" @click="batchExport"><span v-html="Icons.export"></span> 导出({{selectedIds.length}})</button>
-    </div>
+    </div></div>
     <!-- Table -->
-    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;"><div class="table-wrap"><table>
+    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;"><div class="table-wrap" style="max-height:calc(100vh - 400px);overflow-y:auto;"><table>
       <thead><tr>
         <th style="width:32px;"><input type="checkbox" @change="toggleSelectAll" :checked="allSelected"></th>
         <th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th>进度</th><th>平均耗时</th><th>调度</th><th>创建时间</th><th style="width:130px;">操作</th>
@@ -334,7 +333,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="tab='configs';loadConfigs();" style="color:var(--c-accent);">{{cfgName(t.config_id)}}</a></td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="tab='models';loadModels();" style="color:var(--c-accent);">{{mdlName(t.model_id)}}</a></td>
           <td><span class="tag" :class="'tag-'+t.status" :title="failTip(t)" @mouseenter="highlightCard=t.status" @mouseleave="highlightCard=''">{{sl(t.status)}}</span></td>
-          <td style="min-width:110px;"><div class="progress"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:var(--c-text-secondary);margin-top:3px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · 待执行':t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
+          <td style="min-width:110px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:#6b7280;margin-top:4px;font-family:var(--font-mono);font-size:11px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · 待执行':t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{t.avg_duration_ms?t.avg_duration_ms>=1000?(t.avg_duration_ms/1000).toFixed(1)+' s':t.avg_duration_ms.toFixed(0)+' ms':'-'}}</td>
           <td style="font-size:14px;">{{scheduleLabel(t)}}</td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{(t.created_at||'').slice(0,10)}}</td>
@@ -349,7 +348,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         <tr v-if="tasks.length===0"><td colspan="11"><div class="empty-state"><div class="icon" v-html="Icons.ai"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;loadSchema();newTask.source.type='db_field';"><span v-html="Icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从数据库提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='file_upload';"><span v-html="Icons.folder" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从文件提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='server_dir';"><span v-html="Icons.folderOpen" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从服务器目录</button></div></div></td></tr>
       </tbody>
     </table></div>
-    <div class="pagination" v-if="totalPages>1">
+    <div class="pagination" v-if="totalPages>1" style="margin-top:auto;">
   <button :disabled="page<=1" @click="page--;loadTasks();" style="border-radius:6px;">◀ 上一页</button>
   <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:page>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:page>0?'#fff':''}">第 {{page}} 页</span>
   <span style="color:var(--c-text-muted);">/ 共 {{totalPages}} 页</span>
@@ -358,7 +357,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <input v-model="jumpPage" @keyup.enter="page=Math.min(totalPages,Math.max(1,parseInt(jumpPage)||1));jumpPage='';loadTasks();" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
 </div>
     </div>
-  </div></div>
+  </div>
 </template>
 
 <!-- ═══ 任务详情 ═══ -->
