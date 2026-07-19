@@ -728,29 +728,29 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 
 <!-- ═══ 模型配置 Modal (大脑舱) ═══ -->
 <div class="modal-overlay" v-if="modelEdit" @click.self="modelEdit=null"><div class="modal-box" style="max-width:560px;border-radius:16px;overflow:hidden;">
-  <div style="height:48px;background:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa);display:flex;align-items:center;padding:0 20px;border-radius:16px 16px 0 0;border-bottom:2px solid rgba(255,255,255,.3);">
-    <span v-html="Icons.ai" style="color:#fff;width:20px;height:20px;display:inline-flex;margin-right:10px;"></span>
-    <span style="color:#fff;font-weight:600;font-size:15px;">{{modelEdit.id?'编辑大脑':'连接新大脑'}}</span>
+  <div style="height:40px;background:#fff;display:flex;align-items:center;padding:0 20px;border-radius:16px 16px 0 0;position:relative;border-bottom:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1;">
+    <span v-html="Icons.octopus" style="color:var(--c-text);width:16px;height:16px;display:inline-flex;margin-right:8px;"></span>
+    <span style="font-weight:600;font-size:16px;color:var(--c-text);">{{modelEdit.id?'编辑大脑':'连接新大脑'}}</span>
     <div style="flex:1;"></div>
-    <button @click="modelEdit=null" style="background:none;border:none;color:rgba(255,255,255,.8);cursor:pointer;font-size:18px;padding:4px 8px;">✕</button>
+    <button @click="modelEdit=null" style="background:none;border:none;color:var(--c-text-muted);cursor:pointer;font-size:16px;padding:4px 8px;transition:transform .2s ease;" onmouseenter="this.style.transform='rotate(90deg)'" onmouseleave="this.style.transform='rotate(0deg)'">✕</button>
   </div>
   <div class="modal-body" style="padding:0;">
     <!-- 连接配置区 -->
-    <div style="padding:20px 24px;border-left:3px solid #3b82f6;margin:0 0 16px 0;">
-      <div style="font-size:14px;font-weight:600;color:#3b82f6;margin-bottom:12px;">🔗 连接配置</div>
+    <div style="padding:20px 24px;border-left:4px solid #3b82f6;margin:0 0 1px 0;">
+      <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#3b82f6;margin-bottom:14px;"><span v-html="Icons.link" style="width:14px;height:14px;display:inline-flex;"></span>连接配置</div>
       <div class="form-row"><div class="form-group"><label class="form-label">名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="modelEdit.mode"><option value="public">🌐 OpenAI</option><option value="anthropic">🧠 Anthropic</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
 
       <!-- OpenAI -->
       <template v-if="modelEdit.mode==='public'">
         <div class="form-group"><label class="form-label">快速选择</label><select class="form-select" v-model="llmPreset" @change="applyPreset"><option value="">手动填写</option><option value="deepseek">DeepSeek</option><option value="qwen">通义千问</option><option value="openai">OpenAI</option><option value="moonshot">月之暗面</option><option value="zhipu">智谱 GLM</option><option value="baidu">文心一言</option><option value="ollama">Ollama</option></select></div>
         <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.deepseek.com/v1"></div>
-        <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showApiKey?'🙈':'👁️'}}</span></div></div>
+        <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:44px;" placeholder="sk-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showApiKey?1:.5}"></span></span></div></div>
       </template>
 
       <!-- Anthropic -->
       <template v-if="modelEdit.mode==='anthropic'">
         <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.anthropic.com"></div>
-        <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:40px;" placeholder="sk-ant-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showApiKey?'🙈':'👁️'}}</span></div></div>
+        <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:44px;" placeholder="sk-ant-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showApiKey?1:.5}"></span></span></div></div>
       </template>
 
       <!-- PowerAgent -->
@@ -758,17 +758,27 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://poweragent.xxx.com/api"></div>
         <div class="form-row"><div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="modelEdit.agent_id"></div><div class="form-group"><label class="form-label">Task ID</label><input class="form-input" v-model="modelEdit.task_id"></div></div>
         <div class="form-group"><label class="form-label">Chat ID</label><input class="form-input" v-model="modelEdit.chat_id"></div>
-        <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:40px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:16px;user-select:none;">{{showSecretKey?'🙈':'👁️'}}</span></div></div></div>
+        <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:44px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showSecretKey?1:.5}"></span></span></div></div></div>
       </template>
     </div>
 
     <!-- 模型参数区 -->
-    <div style="padding:16px 24px;background:#f8fafc;border-left:3px solid #8b5cf6;">
-      <div style="font-size:14px;font-weight:600;color:#8b5cf6;margin-bottom:12px;">⚙️ 模型参数</div>
+    <div style="padding:16px 24px;background:#f8fafc;border-left:4px solid #8b5cf6;border-top:1px solid #e5e7eb;">
+      <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#8b5cf6;margin-bottom:14px;"><span v-html="Icons.settings" style="width:14px;height:14px;display:inline-flex;"></span>模型参数</div>
       <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="modelEdit.model_name" :placeholder="modelEdit.mode==='anthropic'?'claude-sonnet-5':'deepseek-chat'"></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
       <div class="form-group"><label class="form-label">触手卷曲度 · Temperature</label>
-        <input class="form-input" type="range" min="0" max="2" step="0.1" v-model.number="modelEdit.temperature" style="padding:0;height:8px;margin-top:8px;background:linear-gradient(90deg,#3b82f6,#a78bfa);border-radius:4px;-webkit-appearance:none;appearance:none;">
-        <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--c-text-muted);margin-top:4px;"><span>🟦 伸直·精确</span><span style="font-weight:600;color:var(--c-text);">{{modelEdit.temperature}}</span><span>🟣 卷曲·创意</span></div>
+        <div style="position:relative;height:40px;display:flex;align-items:center;">
+          <div style="flex:1;height:6px;background:linear-gradient(90deg,#3b82f6,#a78bfa);border-radius:3px;"></div>
+          <input type="range" min="0" max="2" step="0.1" v-model.number="modelEdit.temperature" style="position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;z-index:2;">
+          <div :style="{position:'absolute',left:'calc('+(modelEdit.temperature/2*100)+'% - 22px)',top:'0px',width:'44px',height:'44px',transform:'rotate('+(modelEdit.temperature*90)+'deg)',transition:'transform .3s,left .3s'}" style="pointer-events:none;display:flex;align-items:center;justify-content:center;z-index:1;">
+            <span v-html="Icons.octopus" style="width:40px;height:40px;display:inline-flex;" :style="{color:modelEdit.temperature<1?'#3b82f6':'#8b5cf6'}"></span>
+          </div>
+          <div :style="{position:'absolute',left:'calc('+(modelEdit.temperature/2*100)+'% - 16px)',top:'-28px',fontSize:'12px',fontWeight:'600',background:'#fff',borderRadius:'4px',padding:'1px 6px',boxShadow:'0 2px 4px rgba(0,0,0,.1)',transition:'left .3s',pointerEvents:'none'}">{{modelEdit.temperature}}</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;font-size:11px;">
+          <span style="display:flex;align-items:center;gap:4px;color:#3b82f6;"><span v-html="Icons.octoStraight" style="width:14px;height:12px;display:inline-flex;"></span>伸直·精确</span>
+          <span style="display:flex;align-items:center;gap:4px;color:#8b5cf6;"><span v-html="Icons.octoCurl" style="width:14px;height:12px;display:inline-flex;"></span>卷曲·创意</span>
+        </div>
       </div>
       <div class="form-group"><label class="form-label">Max Tokens</label><input class="form-input" type="number" v-model.number="modelEdit.max_tokens" style="width:160px;"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 ≤ 8192</div></div>
     </div>
@@ -790,7 +800,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
     <button class="btn btn-sm" @click="modelEdit=null" style="color:var(--c-text-muted);">取消</button>
     <button class="btn btn-sm" @click="testModel(modelEdit.id||'_new')" :disabled="modelTesting" style="border:1px solid var(--c-border);">{{modelTesting?'⏳ 测试中':'🔌 测试连接'}}</button>
     <div style="flex:1;"></div>
-    <button class="btn btn-sm" @click="saveModel" style="background:linear-gradient(135deg,#4ade80,#fbbf24,#f87171,#a78bfa);color:#fff;border:none;font-weight:600;"><template v-if="modelEdit.id">💾 保存修改</template><template v-else><span v-html="Icons.ai" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>接入大脑</template></button>
+    <button class="btn btn-sm" @click="saveModel" style="background:linear-gradient(135deg,#4ade80,#fbbf24,#f87171,#a78bfa);color:#fff;border:none;font-weight:600;"><template v-if="modelEdit.id">💾 保存修改</template><template v-else><span v-html="Icons.octopus" style="width:18px;height:18px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>接入大脑</template></button>
   </div>
 </div></div>
 
@@ -837,7 +847,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 </div>
 
 <script src="/js/lib/vue/vue.global.prod.js?v=20250713"></script>
-<script src="/js/icons.js?v=20250713"></script>
+<script src="/js/icons.js?v=20250719c"></script>
 <script>
 const { createApp, ref, reactive, computed, onMounted, nextTick } = Vue;
 (function() { if (!localStorage.getItem('nl2sql_token') && window.location.pathname !== '/login') window.location.href = '/login'; })();
