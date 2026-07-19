@@ -38,24 +38,24 @@ input,select,textarea,button{font-family:inherit}
 /* ═══════════ Layout ═══════════ */
 #app{display:flex;flex-direction:row;width:100%;height:100vh;overflow:hidden}
 .sidebar{width:200px;min-width:200px;background:var(--c-surface);border-right:1px solid var(--c-border);display:flex;flex-direction:column;flex-shrink:0;z-index:10}
-.main{flex:1;min-width:0;overflow-y:auto;display:flex;flex-direction:column}
+.main{flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column}
 .sidebar-brand{padding:18px 16px 14px;display:flex;align-items:center;gap:8px}
 .sidebar-brand .logo{width:28px;height:28px;background:linear-gradient(135deg,var(--c-accent),#818cf8);border-radius:7px;display:flex;align-items:center;justify-content:center;font-size:14px;color:#fff}
 .sidebar-brand h1{font-size:14px;font-weight:700;letter-spacing:-0.3px}
 .sidebar-nav{flex:1;padding:4px 8px;display:flex;flex-direction:column;gap:1px}
 .nav-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:var(--radius-sm);cursor:pointer;font-size:13px;font-weight:500;color:var(--c-text-secondary);transition:all .15s;position:relative}
-.nav-item:hover{background:linear-gradient(90deg,rgba(0,0,0,.03),transparent);color:var(--c-text)}
-.nav-item.active{background:linear-gradient(90deg,rgba(99,102,241,.1),transparent);color:var(--c-accent);font-weight:600}.nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:3px;background:linear-gradient(180deg,#818cf8,#6366f1);border-radius:0 2px 2px 0}
+.nav-item:hover{background:#f8fafc;color:#1f2937}
+.nav-item.active{background:#f8fafc;color:#1f2937;font-weight:600}.nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);border-radius:0 2px 2px 0}
 .nav-item .badge{font-size:10px;background:var(--c-accent);color:#fff;padding:1px 6px;border-radius:10px;margin-left:auto}
 
 .main-header{padding:20px 24px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,#f8faff 0%,transparent 100%)}
 .main-header h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
 .main-header p{font-size:12px;color:var(--c-text-muted)}
-.main-body{flex:1;padding:16px 24px 24px}
+.main-body{flex:1;padding:16px 24px 24px;display:flex;flex-direction:column}
 
 /* ═══════════ Stat Cards ═══════════ */
 .stat-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:0;margin-bottom:16px}
-.stat-card{background:var(--c-surface);border:1px solid transparent;border-radius:12px;padding:20px 20px;min-height:110px;transition:all .2s;cursor:pointer}
+.stat-card{background:var(--c-surface);border:1px solid transparent;border-radius:12px;padding:20px 20px;min-height:90px;transition:all .2s;cursor:pointer}
 .stat-card:hover{box-shadow:0 4px 6px -1px rgba(0,0,0,.05),0 2px 4px -2px rgba(0,0,0,.03);}.stat-card.card-active{}
 .stat-card .stat-icon{font-size:18px;margin-bottom:4px}
 .stat-card .stat-val{font-size:26px;font-weight:700;line-height:1;margin-bottom:4px;letter-spacing:-1px;line-height:1}
@@ -63,7 +63,7 @@ input,select,textarea,button{font-family:inherit}
 .stat-card::after{content:'';position:absolute;top:0;right:0;width:80px;height:80px;border-radius:50%;transform:translate(20px,-20px);opacity:.06;pointer-events:none}
 
 /* ═══════════ Cards ═══════════ */
-.card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--shadow-sm);margin-bottom:16px;overflow:hidden}
+.card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--shadow-sm);margin-bottom:16px;overflow:hidden}.card.fill{display:flex;flex-direction:column;flex:1;min-height:0}
 .card-header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--c-border-light)}
 .card-header h3{font-size:14px;font-weight:600}
 .card-body{padding:20px}
@@ -85,7 +85,7 @@ input,select,textarea,button{font-family:inherit}
 .btn-group{display:flex;gap:8px;flex-wrap:nowrap;align-items:center}
 
 /* ═══════════ Tables ═══════════ */
-.table-wrap{overflow-x:auto}
+.table-wrap{overflow-x:auto;overflow-y:auto;flex:1;min-height:0}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 thead th{padding:8px 10px;text-align:left;font-weight:600;font-size:11px;color:var(--c-text-muted);text-transform:uppercase;letter-spacing:.3px;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt);white-space:nowrap}
 tbody td{padding:10px 12px;border-bottom:1px solid var(--c-border-light);vertical-align:middle}
@@ -93,7 +93,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 
 /* ═══════════ Tags & Badges ═══════════ */
 .tag{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:20px;font-size:12px;font-weight:500;letter-spacing:0.05em;}line-height:1.4}
-.tag-pending{background:linear-gradient(135deg,#f5f3ff,#ede9fe);color:#7c3aed;border:1px solid #8b5cf6}.tag-running{background:linear-gradient(135deg,#eff6ff,#dbeafe);color:#2563eb}
+.tag-pending{background:linear-gradient(135deg,#f5f3ff,#ede9fe);color:#7c3aed}.tag-running{background:linear-gradient(135deg,#eff6ff,#dbeafe);color:#2563eb}
 .tag-completed{background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#059669}.tag-partial{background:linear-gradient(135deg,#fff7ed,#fef3c7);color:#d97706}
 .tag-failed{background:linear-gradient(135deg,#fef2f2,#fee2e2);color:#dc2626;border:1px solid #fecaca}.tag-paused,.tag-cancelled{background:#f1f5f9;color:#94a3b8}
 .tag::before{content:'';width:12px;height:12px;border-radius:50%;flex-shrink:0;display:inline-block}
@@ -134,7 +134,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 /* ═══════════ Progress ═══════════ */
 .progress{height:8px;background:#e5e7eb;border:1px solid #e5e7eb;border-radius:4px;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
 .progress-bar{height:100%;border-radius:4px;transition:width .4s;position:relative}.progress-bar::after{content:"";position:absolute;right:0;top:0;bottom:0;width:4px;background:rgba(255,255,255,.4);border-radius:0 4px 4px 0;opacity:0}.progress-bar.success::after,.progress-bar.danger::after{opacity:1}
-.progress-bar.success{background:linear-gradient(90deg,#34d399,#10b981);position:relative;border-radius:4px}@keyframes sparkle{0%,100%{opacity:1;transform:translateY(-50%) scale(1)}50%{opacity:.5;transform:translateY(-50%) scale(1.5)}}.progress-bar.success::after{content:"✦";position:absolute;right:-6px;top:50%;transform:translateY(-50%);font-size:10px;color:#fbbf24;animation:sparkle 1.5s infinite}.progress-bar.warning{background:linear-gradient(90deg,#ef4444,#f59e0b,#eab308,#10b981,#3b82f6);border-radius:4px}.progress-bar.danger{background:repeating-linear-gradient(90deg,#ef4444,#ef4444 6px,transparent 6px,transparent 10px);border-radius:4px}.progress-bar.running{background:repeating-linear-gradient(-45deg,#3b82f6,#3b82f6 6px,#60a5fa 6px,#60a5fa 12px);background-size:200% 100%;animation:progressStripe 3.6s linear infinite;box-shadow:0 0 6px rgba(59,130,246,.3)}@keyframes progressStripe{from{background-position:0 0}to{background-position:200% 0}}.progress-bar.pending{background:repeating-linear-gradient(-45deg,#c4b5fd,#c4b5fd 8px,#ede9fe 8px,#ede9fe 16px);background-size:200% 200%;animation:progressStripe 4s linear infinite}
+.progress-bar.success{background:linear-gradient(90deg,#34d399,#10b981);position:relative;border-radius:4px}@keyframes sparkle{0%,100%{opacity:1;transform:translateY(-50%) scale(1)}50%{opacity:.5;transform:translateY(-50%) scale(1.5)}}.progress-bar.success::after{content:"✦";position:absolute;right:-6px;top:50%;transform:translateY(-50%);font-size:10px;color:#fbbf24;animation:sparkle 1.5s infinite}.progress-bar.warning{background:linear-gradient(90deg,#ef4444,#f59e0b,#eab308,#10b981,#3b82f6);border-radius:4px}.progress-bar.danger{background:linear-gradient(90deg,#ef4444 0% 18%,#f3f4f6 18% 25%,#ef4444 25% 43%,#f3f4f6 43% 50%,#ef4444 50% 68%,#f3f4f6 68% 75%,#ef4444 75% 93%,#f3f4f6 93% 100%);height:8px;border-radius:2px}.progress-bar.running{background:repeating-linear-gradient(-45deg,#3b82f6,#3b82f6 6px,#60a5fa 6px,#60a5fa 12px);background-size:200% 100%;animation:progressStripe 3.6s linear infinite;box-shadow:0 0 6px rgba(59,130,246,.3)}@keyframes progressStripe{from{background-position:0 0}to{background-position:200% 0}}.progress-bar.pending{background:repeating-linear-gradient(-45deg,#c4b5fd,#c4b5fd 8px,#ede9fe 8px,#ede9fe 16px);background-size:200% 200%;animation:progressStripe 4s linear infinite}
 .stage-item{display:flex;align-items:center;gap:0;padding:6px 0;font-size:12.5px}
 .stage-item .icon{width:20px;text-align:center}
 .stage-item .bar-wrap{flex:1;height:5px;background:var(--c-border-light);border-radius:3px;overflow:hidden}
@@ -251,7 +251,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="main-body">
     <!-- Stats -->
     <div class="stat-grid">
-      <div class="stat-card" style="background:linear-gradient(180deg,#10b981,#eab308,#f59e0b,#ef4444,#8b5cf6,#3b82f6) left/4px 100% no-repeat,linear-gradient(90deg,#10b981,#eab308,#f59e0b,#ef4444,#8b5cf6,#3b82f6) bottom/100% 3px no-repeat,#f8fafc;box-shadow:0 0 0 1px rgba(0,0,0,.04),0 4px 16px -4px rgba(0,0,0,.06);border-radius:12px;grid-column:span 2;" @click="taskFilter.status='';loadTasks();">
+      <div class="stat-card" style="background:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa,#3b82f6) left/4px 100% no-repeat,linear-gradient(90deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa,#3b82f6) bottom/100% 2px no-repeat,#f8fafc;box-shadow:0 0 0 1px rgba(0,0,0,.04),0 4px 16px -4px rgba(0,0,0,.06);border-radius:12px;grid-column:span 2;" @click="taskFilter.status='';loadTasks();">
   <div style="display:flex;align-items:center;gap:18px;">
     <div style="position:relative;width:64px;height:64px;flex-shrink:0;">
       <svg viewBox="0 0 40 40" style="width:64px;height:64px;transform:rotate(-90deg);filter:drop-shadow(0 2px 3px rgba(0,0,0,.12));">
@@ -274,8 +274,9 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         </defs>
       </svg>
       <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;line-height:1;">
-        <div style="width:36px;height:36px;background:rgba(0,0,0,.02);border-radius:50%;display:flex;align-items:center;justify-content:center;">
-          <span style="font-size:14px;font-weight:800;color:#475569;">{{extStats.total||0}}</span>
+        <div style="width:44px;height:44px;background:rgba(0,0,0,.015);border-radius:50%;display:flex;align-items:center;justify-content:center;">
+          <span style="font-size:24px;font-weight:700;color:#1f2937;line-height:1;">{{extStats.total||0}}</span>
+          
         </div>
       </div>
     </div>
@@ -291,18 +292,18 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   </div>
 </div>
       <div class="stat-card" @click="taskFilter.status==='completed'?(taskFilter.status='',loadTasks()):(taskFilter.status='completed',loadTasks());" style="background:linear-gradient(135deg,#f5fdf9 0%,#e6f9f0 50%,#d1f5e3 100%);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;" :class="{'card-active completed-card':taskFilter.status==='completed','card-glow completed-glow':highlightCard==='completed'||highlightCard==='partial'}"><div class="stat-icon" v-html="Icons.check"></div><div class="stat-val" style="color:var(--c-success);">{{extStats.success||0}}</div><div class="stat-lbl">已完成</div><div style="display:flex;align-items:center;gap:8px;margin-top:4px;"><div class="progress" style="height:6px;flex:1;border-radius:3px;background:#e5e7eb;border:1px solid #e5e7eb;"><div class="progress-bar success" style="border-radius:3px;position:relative;" :style="{width:(extStats.total>0?Math.round(extStats.success/extStats.total*100):0)+'%'}"></div></div><span style="font-size:10px;color:var(--c-text-muted);white-space:nowrap;">{{extStats.total>0?Math.round(extStats.success/extStats.total*100):0}}%</span></div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#fefafa 0%,#fef0f0 50%,#fdd5d5 100%);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;" @click="taskFilter.status==='failed'?(taskFilter.status='',loadTasks()):(taskFilter.status='failed',loadTasks());" :class="{'card-active failed-card':taskFilter.status==='failed','failed-pulse':extStats.failed>0,'card-glow failed-glow':highlightCard==='failed'}"><div class="stat-icon" v-html="Icons.alert"></div><div class="stat-val" style="color:#dc2626;">{{extStats.failed||0}}</div><div class="stat-lbl">处理失败</div><div class="stat-trend" :class="extStats.failed>0?'down':'neutral'">{{extStats.failed>0?extStats.failed+' 个失败':'—'}}</div></div>
+      <div class="stat-card" style="background:linear-gradient(135deg,#fefafa 0%,#fef0f0 50%,#fdd5d5 100%);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;" @click="taskFilter.status==='failed'?(taskFilter.status='',loadTasks()):(taskFilter.status='failed',loadTasks());" :class="{'card-active failed-card':taskFilter.status==='failed','failed-pulse':extStats.failed>0,'card-glow failed-glow':highlightCard==='failed'}"><div class="stat-icon" v-html="Icons.alert"></div><div class="stat-val" style="color:#dc2626;">{{extStats.failed||0}}</div><div class="stat-lbl">处理失败</div><div class="stat-trend" :class="extStats.failed>0?'down':'neutral'">{{extStats.failed>0?extStats.failed+' 项失败':'—'}}</div></div>
       <div class="stat-card" style="background:linear-gradient(135deg,#f5fdfd 0%,#e6f9fa 50%,#d0f2f5 100%);box-shadow:0 8px 24px -4px rgba(6,182,212,.2);border-left:4px solid #67e8f9;" :class="{'card-glow running-glow':highlightCard==='running'||highlightCard==='pending'}" @click="tab='schedules';loadSchedules();">
   <div style="display:flex;align-items:center;gap:12px;height:100%;">
     <div style="flex:1;text-align:center;padding-right:12px;border-right:1px solid var(--c-border-light);">
       <div class="stat-val" style="font-size:22px;font-weight:700;color:#0891b2;">{{extStats.running||0}}</div>
       <div class="stat-lbl">运行中</div>
-      <div class="stat-trend" :class="extStats.running>0?'up':'neutral'" style="font-size:10px;">{{extStats.running>0?'● 活跃':'闲置'}}</div>
+      <div class="stat-trend" :class="extStats.running>0?'up':'neutral'" style="font-size:10px;">{{extStats.running>0?"●":"-"}}</div>
     </div>
     <div style="flex:1;text-align:center;padding-left:12px;">
       <div class="stat-val" style="font-size:22px;font-weight:700;color:#7c3aed;">{{extStats.scheduled||0}}</div>
       <div class="stat-lbl">定时任务</div>
-      <div class="stat-trend neutral" style="font-size:10px;">{{extStats.scheduled>0?extStats.scheduled+' 个':'暂无'}}</div>
+      <div class="stat-trend neutral" style="font-size:10px;">{{extStats.scheduled>0?"● "+extStats.scheduled:"-"}}</div>
     </div>
   </div>
 </div>
@@ -320,7 +321,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <button class="btn btn-sm" v-if="selectedIds.length>0" @click="batchExport"><span v-html="Icons.export"></span> 导出({{selectedIds.length}})</button>
     </div>
     <!-- Table -->
-    <div class="card" style="min-height:400px;box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;"><div class="table-wrap"><table>
+    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;"><div class="table-wrap"><table>
       <thead><tr>
         <th style="width:32px;"><input type="checkbox" @change="toggleSelectAll" :checked="allSelected"></th>
         <th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th>进度</th><th>平均耗时</th><th>调度</th><th>创建时间</th><th style="width:130px;">操作</th>
@@ -347,10 +348,17 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         </tr>
         <tr v-if="tasks.length===0"><td colspan="11"><div class="empty-state"><div class="icon" v-html="Icons.ai"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;loadSchema();newTask.source.type='db_field';"><span v-html="Icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从数据库提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='file_upload';"><span v-html="Icons.folder" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从文件提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='server_dir';"><span v-html="Icons.folderOpen" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从服务器目录</button></div></div></td></tr>
       </tbody>
-    </table></div></div>
-    <div class="pagination" v-if="totalPages>1"><button :disabled="page<=1" @click="page--;loadTasks();">◀</button><span class="current">{{page}}</span><span style="color:var(--c-text-muted);">/ {{totalPages}}</span><button :disabled="page>=totalPages" @click="page++;loadTasks();">▶</button></div>
+    </table></div>
+    <div class="pagination" v-if="totalPages>1">
+  <button :disabled="page<=1" @click="page--;loadTasks();" style="border-radius:6px;">◀ 上一页</button>
+  <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:page>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:page>0?'#fff':''}">第 {{page}} 页</span>
+  <span style="color:var(--c-text-muted);">/ 共 {{totalPages}} 页</span>
+  <button :disabled="page>=totalPages" @click="page++;loadTasks();" style="border-radius:6px;">下一页 ▶</button>
+  <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
+  <input v-model="jumpPage" @keyup.enter="page=Math.min(totalPages,Math.max(1,parseInt(jumpPage)||1));jumpPage='';loadTasks();" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
+</div>
     </div>
-  </div>
+  </div></div>
 </template>
 
 <!-- ═══ 任务详情 ═══ -->
@@ -797,7 +805,7 @@ const app = createApp({setup(){
   const detailTask=ref(null),detailResults=ref([]),previewItem=ref(null),previewEdit=ref(false),resFilter=ref('');
   const configs=ref([]),configEdit=ref(null),models=ref([]),modelEdit=ref(null);
   const schedules=ref([]),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0,today_processed:0});
-  const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=20;
+  const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=ref(10),jumpPage=ref();const tasksTotal=ref(0);
   const resSelectedIds=ref([]),resPage=ref(1),resTotal=ref(0),logFilter=reactive({level:'',search:''});
   const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
   const uploadFiles=ref([]),dragOver=ref(false),docList=ref([]),pickFileIds=ref([]),dirValidate=ref(null);
@@ -817,7 +825,16 @@ const app = createApp({setup(){
   // Utils
   function t(msg,ty){ty=ty||'success';toasts.value.push({msg,ty});setTimeout(function(){toasts.value.shift();},3000);}
   async function withBusy(fn,msg){busy.value=true;busyMsg.value=msg||'';try{await fn();}finally{busy.value=false;busyMsg.value='';}}
-  function failTip(t){if(!t||!t.failure_items||!t.failure_items.length)return t.error||'';return t.failure_items.slice(0,5).map(function(f){return f.source_ref+': '+f.error;}).join('\n');}function scheduleLabel(t){var s=t.schedule_type||t.exec_settings?.schedule_type;if(!s||s==='once')return '一次';var m={hourly:'每小时整点',daily:'每天 08:00',weekly:'每周一 08:00',cron:t.exec_settings?.schedule_cron?'Cron: '+t.exec_settings.schedule_cron:'Cron'};return m[s]||s;}function sl(s){var m={pending:"待执行",running:"处理中",paused:"已暂停",partial:"部分完成",completed:"完成",failed:"失败",cancelled:"已取消"};return m[s]||s;}
+  function failTip(t){if(!t||!t.failure_items||!t.failure_items.length)return t.error||'';return t.failure_items.slice(0,5).map(function(f){return f.source_ref+': '+f.error;}).join('\n');}function calcPageSize(){
+  var vh=window.innerHeight;
+  // 固定区域估算：标题~60 + 统计卡~130 + 筛选~50 + 表头~40 + 分页~50 + padding~40 = ~370
+  var fixedHeight=370;
+  var available=vh-fixedHeight;
+  var targetRowHeight=56;
+  var rows=Math.floor(available/targetRowHeight);
+  rows=Math.max(6,Math.min(12,rows));
+  return rows;
+}function scheduleLabel(t){var s=t.schedule_type||t.exec_settings?.schedule_type;if(!s||s==='once')return '一次';var m={hourly:'每小时整点',daily:'每天 08:00',weekly:'每周一 08:00',cron:t.exec_settings?.schedule_cron?'Cron: '+t.exec_settings.schedule_cron:'Cron'};return m[s]||s;}function sl(s){var m={pending:"待执行",running:"处理中",paused:"已暂停",partial:"部分完成",completed:"完成",failed:"失败",cancelled:"已取消"};return m[s]||s;}
   function sL(s){if(!s||!s.type)return'-';if(s.type==='db_field')return '库: '+s.table_name+'.'+s.field_name;if(s.type==='file_upload')return (s.file_ids||[]).length+'个文件';if(s.type==='server_dir')return '目录: '+s.dir_path;return s.type;}
   function fmtMs(ms){if(ms<1000)return ms.toFixed(0)+' ms';if(ms<60000)return (ms/1000).toFixed(1)+' s';return Math.floor(ms/60000)+'m'+Math.round((ms%60000)/1000)+' s';}
   function avgConf(r){var c=r.confidence||{},v=Object.values(c).filter(function(x){return typeof x==='number'});return v.length?Math.round(v.reduce(function(a,b){return a+b;},0)/v.length*100)/100:0;}
@@ -842,7 +859,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   function stopPoll(){if(_poll){clearInterval(_poll);_poll=null;}if(_sseSource){_sseSource.close();_sseSource=null;}}
 
   // Tasks
-  async function loadTasks(){var p=new URLSearchParams();if(taskFilter.status)p.set('status',taskFilter.status);if(taskFilter.type)p.set('type',taskFilter.type);if(taskFilter.search)p.set('search',taskFilter.search);if(taskFilter.source)p.set('source',taskFilter.source);p.set('offset',(page.value-1)*pageSize);p.set('limit',pageSize);try{var r=await api('/api/v1/extraction/tasks?'+p.toString());var j=await r.json();tasks.value=j.tasks||j;totalPages.value=Math.max(1,Math.ceil((j.total||tasks.value.length)/pageSize));}catch(e){}}
+  async function loadTasks(){var p=new URLSearchParams();if(taskFilter.status)p.set('status',taskFilter.status);if(taskFilter.type)p.set('type',taskFilter.type);if(taskFilter.search)p.set('search',taskFilter.search);if(taskFilter.source)p.set('source',taskFilter.source);p.set('offset',(page.value-1)*pageSize.value);p.set('limit',pageSize.value);try{var r=await api('/api/v1/extraction/tasks?'+p.toString());var j=await r.json();tasks.value=j.tasks||j;tasksTotal.value=j.total||tasks.value.length;totalPages.value=Math.max(1,Math.ceil((j.total||tasks.value.length)/pageSize.value));}catch(e){}}
   async function doCreateTask(){if(!newTask.name){t('请输入任务名称','warning');return;}if(newTask.source.type==='db_field'&&(!newTask.source.table_name||!newTask.source.field_name)){t('请选择数据库表和字段','warning');return;}if(newTask.source.type==='file_upload'&&uploadFiles.value.filter(function(x){return x.status==='done';}).length===0){t('请先上传文件','warning');return;}if(newTask.source.type==='existing_files'&&pickFileIds.value.length===0){t('请选择知识库文件','warning');return;}if(newTask.source.type==='server_dir'&&!newTask.source.dir_path){t('请输入服务器目录路径','warning');return;}if(!newTask.config_id){t('请选择提取配置','warning');return;}if(!newTask.model_id){t('请选择模型配置','warning');return;}await withBusy(async function(){try{var b=JSON.parse(JSON.stringify(newTask));delete b.source.file_ids_str;if(b.source.type==='file_upload'){b.source.file_ids=uploadFiles.value.filter(function(x){return x.status==='done'&&x.doc_id;}).map(function(x){return x.doc_id;});}if(b.source.type==='existing_files'){b.source.file_ids=pickFileIds.value;}var r=await api('/api/v1/extraction/tasks',{method:'POST',body:b});var j=await r.json();if(j.status==='ok'){t('创建成功','success');newTaskId.value=j.id;showCreateTask.value=false;loadTasks();setTimeout(function(){openTaskDetail(j.id);},500);}else t('失败:'+(j.detail||''),'error');}catch(e){t('失败:'+e.message,'error');}},'创建任务中...');}
   function deleteTask(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});t('已删除','success');selectedIds.value=selectedIds.value.filter(function(x){return x!==id;});loadTasks();},'删除中...');}
   function batchDelete(){if(confirmingDelete.value!=='batch'){confirmingDelete.value='batch';setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){var ok=0,fail=0;for(var i=0;i<selectedIds.value.length;i++){try{await api('/api/v1/extraction/tasks/'+selectedIds.value[i],{method:'DELETE'});ok++;}catch(e){fail++;}}t('删除 '+ok+'/'+selectedIds.value.length+(fail>0?' ('+fail+'失败)':''),fail>0?'warning':'success');selectedIds.value=[];loadTasks();},'批量删除...');}
@@ -973,9 +990,10 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   function deleteConfig(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/configs/'+id,{method:'DELETE'});t('已删除','success');loadConfigs();},'删除中...');}
   const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📋'};
 
-  onMounted(function(){loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},5000);});
+  onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},5000);
+  var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,loadSchedules,toggleSchedule,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,loadSchedules,toggleSchedule,nextTick};
 }});
 app.mount('#app');
 </script>
