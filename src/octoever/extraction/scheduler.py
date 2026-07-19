@@ -104,12 +104,55 @@ class ExtractionScheduler:
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
-        """启动调度器（每分钟 tick 一次）。"""
+        """启动调度器（每分钟 tick 一次）。启动时补齐错过的调度。"""
         if self._running:
             return
         self._running = True
+        # 启动时补齐：检查所有定时任务，如果上次应执行时间已过且今天还没执行过，触发一次
+        await self._catch_up()
         self._task = asyncio.create_task(self._loop())
         logger.info("⏰ 智能提取定时调度器已启动 (每分钟检查)")
+
+    async def _catch_up(self) -> None:
+        """启动时补齐错过的调度。"""
+        now_ts = _time.time()
+        now_str = _time.strftime("%Y-%m-%d %H:%M")
+        tasks = self._store.list_tasks(limit=9999)
+        caught = 0
+        for task in tasks:
+            exec_s = task.exec_settings or {}
+            schedule_type = exec_s.get("schedule_type", "once")
+            if schedule_type == "once" or not exec_s.get("schedule_enabled", True):
+                continue
+            next_run = self.calc_next_run(task)
+            if not next_run:
+                continue
+            # 检查今天是否已经执行过（schedule_history 里有没有今天的记录）
+            today = _time.strftime("%Y-%m-%d")
+            already_ran = any(h.get("time", "").startswith(today) for h in (task.schedule_history or []))
+            if already_ran:
+                continue
+            # 如果下次执行时间已过（说明错过了），立即触发
+            if next_run < now_str and task.status != "running":
+                logger.info(f"⏰ 补齐错过调度: [{task.name}] 应在 {next_run} 执行")
+                try:
+                    new_task = ExtractionTask(
+                        name=f"{task.name} (补齐 {now_str})",
+                        config_id=task.config_id,
+                        model_id=task.model_id,
+                        source=task.source,
+                        exec_settings={**exec_s, "schedule_type": "once"},
+                        created_by=task.created_by,
+                    )
+                    new_task = self._store.create_task(new_task)
+                    asyncio.ensure_future(self._engine.run_task(new_task.id))
+                    task.schedule_history.append({"time": now_str, "task_id": new_task.id, "status": "caught_up"})
+                    self._store.update_task(task.id, {"schedule_history": task.schedule_history[-50:]})
+                    caught += 1
+                except Exception as e:
+                    logger.error(f"补齐失败 [{task.name}]: {e}")
+        if caught > 0:
+            logger.info(f"⏰ 启动补齐完成: 触发 {caught} 个定时任务")
 
     async def stop(self) -> None:
         """停止调度器。"""

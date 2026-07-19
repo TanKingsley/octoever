@@ -204,7 +204,17 @@ class ExtractionEngine:
                                        "model": model.name if model else "",
                                        "concurrency": concurrency})
 
-        # 2. 读取数据源
+        # 2. 快速预估算条目数
+        try:
+            estimated = await self._count_source(task)
+            task.total_count = estimated
+            task.pending_count = estimated
+            self._emit(on_event, "counting", {"estimated": estimated})
+            logger.info(f"[Task {task.id}] 预估条目数: {estimated}")
+        except Exception:
+            pass
+
+        # 3. 读取数据源
         self._update_status(task, "running", started_at=_now())
         self._emit(on_event, "reading", "读取数据源...")
         try:
@@ -695,6 +705,84 @@ class ExtractionEngine:
             return 0
 
     # ── 内部：数据源读取 ──
+
+    async def _count_source(self, task: ExtractionTask) -> int:
+        """快速估算数据源条目数（不加载全部数据）。"""
+        source = task.source or {}
+        src_type = source.get("type", "")
+        if src_type == "db_field":
+            from ..db.connector import DatabaseConnector
+            import sqlalchemy as sa
+            connector = DatabaseConnector()
+            table = source.get("table_name", "")
+            field = source.get("field_name", "")
+            where = source.get("where_clause", "")
+            if not table or not field:
+                return 0
+            sql = f"SELECT COUNT(*) FROM {table}"
+            if where:
+                sql += f" WHERE {where}"
+            try:
+                with connector.engine.connect() as conn:
+                    result = conn.execute(sa.text(sql))
+                    return result.scalar() or 0
+            except Exception:
+                return 0
+        elif src_type in ("file_upload", "existing_files"):
+            file_ids = source.get("file_ids", [])
+            if not file_ids:
+                return 0
+            from ..utils.doc_store import get_doc_store
+            ds = get_doc_store()
+            count = 0
+            table_types = ("xlsx", "xls", "csv")
+            for fid in file_ids:
+                entry = ds.get(fid)
+                if not entry:
+                    continue
+                if entry.file_type in table_types:
+                    # Excel/CSV: 直接读文件，取第一个 sheet 的数据行数（去掉表头）
+                    try:
+                        ext = entry.filename.rsplit(".", 1)[-1].lower() if "." in entry.filename else ""
+                        fp = ds._files_dir / f"{fid}.{ext}"
+                        logger.info(f"[预估] 表格文件: {entry.filename} ext={ext} fp={fp} exists={fp.exists()}")
+                        if ext in ("xlsx", "xls") and fp.exists():
+                            from io import BytesIO
+                            import openpyxl
+                            wb = openpyxl.load_workbook(BytesIO(fp.read_bytes()))
+                            ws = wb.worksheets[0]
+                            rows = list(ws.iter_rows(values_only=True))
+                            # 过滤全空行
+                            valid_rows = [r for r in rows if any(v is not None for v in r)]
+                            row_count = max(0, len(valid_rows) - 1)
+                            logger.info(f"[预估] Excel: {entry.filename} sheet={ws.title} total_rows={len(rows)} valid_rows={len(valid_rows)} estimated={row_count}")
+                            count += row_count
+                            wb.close()
+                        elif ext == "csv" and fp.exists():
+                            text = fp.read_text(encoding="utf-8", errors="replace")
+                            lines = [l for l in text.strip().split("\n") if l.strip()]
+                            count += max(0, len(lines) - 1)
+                            logger.info(f"[预估] CSV: {entry.filename} lines={len(lines)} estimated={max(0, len(lines) - 1)}")
+                        else:
+                            logger.warning(f"[预估] 文件不存在或格式不匹配: {entry.filename} ext={ext} exists={fp.exists()}")
+                            count += 1
+                    except Exception as e:
+                        logger.warning(f"[预估] 表格计数失败: {entry.filename} error={e}")
+                        count += 1
+                else:
+                    count += 1
+            return count
+        elif src_type == "server_dir":
+            from pathlib import Path
+            dir_path = source.get("dir_path", "")
+            pattern = source.get("file_pattern", "*")
+            recursive = source.get("recursive", False)
+            p = Path(dir_path)
+            if not p.exists():
+                return 0
+            files = list(p.rglob(pattern)) if recursive else list(p.glob(pattern))
+            return len([f for f in files if f.is_file()][:1000])
+        return 0
 
     async def _read_source(self, task: ExtractionTask) -> list[dict]:
         """读取数据源，返回 [{ref, content}, ...]。"""
