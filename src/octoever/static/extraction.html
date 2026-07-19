@@ -179,7 +179,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .empty-state .quick-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .preset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-bottom:20px}
 .preset-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:16px;cursor:pointer;transition:all .2s}
-.preset-card:hover{border-color:var(--c-accent);box-shadow:var(--shadow-md);transform:translateY(-1px)}
+.preset-card:hover{border-color:var(--c-accent);box-shadow:var(--shadow-md);transform:translateY(-1px)}.model-card{border-radius:16px;padding:18px;cursor:pointer;transition:all .3s ease}
 .preset-card .preset-icon{font-size:28px;margin-bottom:8px}
 .preset-card .preset-name{font-size:13px;font-weight:600;margin-bottom:4px}
 .preset-card .preset-meta{font-size:11px;color:var(--c-text-muted)}
@@ -189,7 +189,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 @keyframes failedPulse{0%,100%{border-color:#fca5a5}50%{border-color:#fca5a5;box-shadow:0 0 0 3px rgba(239,68,68,.15)}}.failed-pulse{animation:failedPulse 2.5s infinite}@keyframes statPulse{0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,.2)}50%{box-shadow:0 0 0 8px rgba(99,102,241,0)}}
 .wizard-step{transition:color .3s,border-color .3s}
 .wizard-content-enter{animation:slideRight .2s}
-@keyframes rowFlash{0%{background:linear-gradient(90deg,transparent,rgba(99,102,241,.1),transparent)}100%{background:transparent}}.row-flash{animation:rowFlash 1.5s ease-out}@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
+@keyframes rowFlash{0%{background:linear-gradient(90deg,transparent,rgba(99,102,241,.1),transparent)}100%{background:transparent}}.row-flash{animation:rowFlash 1.5s ease-out}@keyframes expandIn{from{opacity:0;max-height:0;transform:translateY(-8px)}to{opacity:1;max-height:200px;transform:translateY(0)}}@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
 .result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .result-panel{border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:16px;max-height:500px;overflow-y:auto;font-size:13px;line-height:1.6;background:var(--c-surface-alt)}
 .result-panel pre{white-space:pre-wrap;word-break:break-all;font-family:inherit}
@@ -550,19 +550,61 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 <template v-if="tab==='models'">
   <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button class="btn btn-primary" @click="showModelEdit(null)">＋ 新建模型</button></div>
   <div class="main-body">
-    <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>名称</th><th>模式</th><th>Base URL</th><th>模型</th><th>状态</th><th>超时</th><th>更新时间</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="m in models" :key="m.id">
-        <td style="font-weight:600;">{{m.name}}</td><td>{{m.mode==='public'?'🌐 OpenAI':m.mode==='anthropic'?'🧠 Anthropic':'🏢 PowerAgent'}}</td>
-        <td style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis;" :title="m.base_url">{{m.base_url||'默认'}}</td>
-        <td>{{m.model_name||'-'}}</td>
-        <td><span :title="(m.last_test_ok===null?'⚪ 未测试':m.last_test_ok===true?'🟢 正常 · '+m.last_test_msg:m.last_test_ok===false?'🔴 失败 · '+m.last_test_msg:'⚪ 未测试')" style="cursor:help;font-size:14px;">{{m.last_test_ok===null?'⚪':m.last_test_ok===true?'🟢':m.last_test_ok===false?'🔴':'⚪'}}</span></td>
-        <td>{{m.timeout}}s</td><td style="font-size:14px;">{{(m.updated_at||'').slice(0,10)}}</td>
-        <td><div class="btn-group"><button class="btn btn-xs" @click="showModelEdit(m.id)" title="编辑">✏️</button><button class="btn btn-xs" @click="testModel(m.id)" title="测试连接" v-html="Icons.connection"></button><button class="btn btn-xs btn-danger" @click="deleteModel(m.id)" title="删除" v-html="Icons.trash"></button></div></td>
-      </tr></tbody>
-    </table></div>
-    <div v-if="models.length===0"><div class="empty-state"><div class="icon" v-html="Icons.robot"></div><h3>暂无模型配置</h3><p>配置你的 LLM 调用参数，支持公网 OpenAI 兼容接口和 PowerAgent 业务平台</p><div class="quick-actions"><button class="btn btn-primary" @click="showModelEdit(null);modelEdit.mode='public';">🌐 添加公网模型</button><button class="btn" @click="showModelEdit(null);modelEdit.mode='poweragent';">🏢 添加业务平台</button></div><p style="font-size:11px;color:var(--c-text-muted);margin-top:12px;">💡 业务平台需联系管理员获取 AK/SK</p></div></div>
-    </div>
+    <!-- 卡片网格 -->
+    <div v-if="models.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;">
+      <div v-for="m in models" :key="m.id" class="model-card" :style="{
+        background:m.last_test_ok===true?'linear-gradient(135deg,#ecfdf5,#d1fae5)':m.last_test_ok===false?'linear-gradient(135deg,#fef2f2,#fecaca)':'linear-gradient(135deg,#fff7ed,#fed7aa)',
+        boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'
+      }" @click="showModelEdit(m.id)" @mouseenter="$event.currentTarget.style.transform='scale(1.03)';$event.currentTarget.style.boxShadow=m.last_test_ok===true?'0 8px 24px -4px rgba(16,185,129,.35)':m.last_test_ok===false?'0 8px 24px -4px rgba(239,68,68,.35)':'0 8px 24px -4px rgba(249,115,22,.25)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'">
+        <!-- 顶部: 图标 + 状态 -->
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+          <span style="font-size:28px;">{{m.mode==='public'?'🌐':m.mode==='anthropic'?'🧠':'🏢'}}</span>
+          <span style="width:10px;height:10px;border-radius:50%;" :style="{
+            background:m.last_test_ok===true?'#10b981':m.last_test_ok===false?'#ef4444':'#f59e0b',
+            animation:m.last_test_ok===true?'pulse 2s infinite':'none'
+          }" :title="m.last_test_ok===true?'🟢 '+m.last_test_msg:m.last_test_ok===false?'🔴 '+m.last_test_msg:'未测试'"></span>
+        </div>
+        <!-- 模型名称 -->
+        <div style="font-size:15px;font-weight:600;color:#1f2937;margin-bottom:6px;">{{m.name}}</div>
+        <!-- 详情 -->
+        <div style="font-size:11px;color:#6b7280;line-height:1.6;">
+          <div>{{m.model_name||'未设置模型'}}</div>
+          <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{m.base_url||'默认地址'}}</div>
+          <div style="margin-top:4px;">超时 {{m.timeout}}s · {{(m.updated_at||'').slice(0,10)}}</div>
+        </div>
+        <!-- 操作 -->
+        <div style="display:flex;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid rgba(0,0,0,.06);" @click.stop>
+          <button class="btn btn-xs" @click.stop="showModelEdit(m.id)" style="flex:1;">✏️ 编辑</button>
+          <button class="btn btn-xs" @click.stop="testModel(m.id)" style="flex:1;">🔌 测试</button>
+          <button class="btn btn-xs" @click.stop="deleteModel(m.id)" style="color:#ef4444;">🗑</button>
+        </div>
+        <!-- 展开面板 -->
+        <div style="margin-top:10px;padding:12px;background:#1f2937;border-radius:10px;animation:expandIn .3s ease;">
+          <div style="display:flex;gap:12px;align-items:center;">
+            <div style="position:relative;width:48px;height:48px;flex-shrink:0;">
+              <svg viewBox="0 0 36 36" style="width:48px;height:48px;transform:rotate(-90deg);">
+                <circle cx="18" cy="18" r="14" fill="none" stroke="#374151" stroke-width="3"/>
+                <circle cx="18" cy="18" r="14" fill="none" :stroke="m.last_test_ok===true?'#34d399':'#f87171'" stroke-width="3" :stroke-dasharray="(m.last_test_ok!==null?88:0)+' 88'" stroke-linecap="round"/>
+              </svg>
+              <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:10px;font-weight:700;" :style="{color:m.last_test_ok===true?'#34d399':m.last_test_ok===false?'#f87171':'#9ca3af'}">{{m.last_test_ok===true?'✓':m.last_test_ok===false?'✗':'?'}}</div>
+            </div>
+            <div style="flex:1;">
+              <div style="display:flex;gap:16px;">
+                <div><div style="font-size:10px;color:#9ca3af;">响应速度</div><div style="font-size:18px;font-weight:700;" :style="{color:m.last_test_ok===true?'#34d399':'#f87171'}">{{m.last_test_ok===true?m.last_test_msg:(m.last_test_ok===false?'0 ms':'—')}}</div></div>
+                <div><div style="font-size:10px;color:#9ca3af;">调用次数</div><div style="font-size:18px;font-weight:700;color:#fbbf24;">{{m._callCount||0}} <span style="font-size:10px;">次</span></div></div>
+              </div>
+              <div style="margin-top:6px;height:20px;display:flex;align-items:flex-end;gap:1px;">
+                <div v-for="h in (m._latencyHistory||[8,10,7,12,9,6,13,11,9,10])" :key="h" style="flex:1;background:#34d399;opacity:.5;border-radius:1px;min-height:2px;" :style="{height:h+'px'}"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        </div>
+        </div>
+      </div>
+    </div></div>
+    <!-- 空状态 -->
+    <div v-if="models.length===0" class="empty-state"><div class="icon" style="font-size:56px;">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="showModelEdit(null);modelEdit.mode='public';">🌐 添加公网模型</button><button class="btn" @click="showModelEdit(null);modelEdit.mode='poweragent';">🏢 添加业务平台</button></div></div>
   </div>
 </template>
 
@@ -809,7 +851,7 @@ const app = createApp({setup(){
   const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
   const uploadFiles=ref([]),dragOver=ref(false),docList=ref([]),pickFileIds=ref([]),dirValidate=ref(null);
   const fileInput=ref(null);
-  const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);const confirmingDelete=ref(null);const highlightCard=ref('');const newTaskId=ref('');
+  const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);const confirmingDelete=ref(null);const highlightCard=ref('');const newTaskId=ref('');const modelExpanded=ref(null);
   const showApiKey=ref(false),showSecretKey=ref(false);
   const modelAdvanced=ref(false),modelTesting=ref(false),modelTestResult=ref(null);
   const llmPreset=ref('');
@@ -974,7 +1016,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
       if(inModal){modelTestResult.value=j;}
       // 同时更新列表状态
       var m=models.value.find(function(x){return x.id===id;});
-      if(m){m.last_test_ok=j.status==='success';m.last_test_msg=j.status==='success'?j.duration_ms+'ms':(j.error||'失败');}
+      if(m){m.last_test_ok=j.status==='success';m.last_test_msg=j.status==='success'?j.duration_ms+'ms':(j.error||'失败');m._callCount=(m._callCount||0)+1;}
     }catch(e){
       if(inModal){modelTestResult.value={status:'failed',error:e.message};}
       var m2=models.value.find(function(x){return x.id===id;});
