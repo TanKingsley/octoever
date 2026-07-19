@@ -92,18 +92,18 @@ tbody td{padding:10px 12px;border-bottom:1px solid var(--c-border-light);vertica
 tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!important}
 
 /* ═══════════ Tags & Badges ═══════════ */
-.tag{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:20px;font-size:12px;font-weight:500;letter-spacing:0.05em;}line-height:1.4}
+.tag{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:20px;font-size:12px;font-weight:500;letter-spacing:0.05em;line-height:1.4}
 .tag-pending{background:linear-gradient(135deg,#f5f3ff,#ede9fe);color:#7c3aed}.tag-running{background:linear-gradient(135deg,#eff6ff,#dbeafe);color:#2563eb}
 .tag-completed{background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#059669}.tag-partial{background:linear-gradient(135deg,#fff7ed,#fef3c7);color:#d97706}
 .tag-failed{background:linear-gradient(135deg,#fef2f2,#fee2e2);color:#dc2626;border:1px solid #fecaca}.tag-paused,.tag-cancelled{background:#f1f5f9;color:#94a3b8}
 .tag::before{content:'';width:12px;height:10px;border-radius:50%;flex-shrink:0;display:inline-block}
 .tag-completed::before{background:#10b981}.tag-failed::before{background:#ef4444}
-.tag-partial::before{background:#f59e0b}.tag-running::before{background:#3b82f6}
-.tag-pending::before{background:#8b5cf6}.tag-paused::before{background:#94a3b8}
+.tag-partial::before{background:#f59e0b;width:12px;height:10px;border-radius:50%}.tag-running::before{background:#3b82f6}
+.tag-pending::before{background:#8b5cf6;width:12px;height:10px;border-radius:50%}.tag-paused::before{background:#94a3b8}
 .tag-cancelled::before{background:#94a3b8}
 .tag-completed::before{background:#10b981}.tag-failed::before{background:#ef4444}
-.tag-partial::before{background:#f59e0b}.tag-running::before{background:#3b82f6}
-.tag-pending::before{background:#8b5cf6}.tag-paused::before{background:#94a3b8}
+.tag-partial::before{background:#f59e0b;width:12px;height:10px;border-radius:50%}.tag-running::before{background:#3b82f6}
+.tag-pending::before{background:#8b5cf6;width:12px;height:10px;border-radius:50%}.tag-paused::before{background:#94a3b8}
 .tag-cancelled::before{background:#94a3b8}
 .tag-dot{width:6px;height:6px;border-radius:50%}
 .tag-dot.running{background:var(--c-info);animation:pulse 1.5s infinite}
@@ -162,7 +162,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .chart-box{height:260px;background:var(--c-surface-alt);border-radius:var(--radius-sm)}
 
 /* ═══════════ Toast ═══════════ */
-.toast-container{position:fixed;top:80px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+.toast-container{position:fixed;top:80px;left:50%;transform:translateX(-50%);z-index:10000;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
 .toast{padding:10px 24px;border-radius:var(--radius-xs);font-size:13px;box-shadow:var(--shadow-lg);animation:toastIn .25s;max-width:500px;font-weight:500;pointer-events:auto;text-align:center}
 .toast-success{background:var(--c-success-light);color:#065f46;border:1px solid #a7f3d0}
 .toast-error{background:var(--c-danger-light);color:#991b1b;border:1px solid #fecaca}
@@ -314,7 +314,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <select class="form-select" v-model="taskFilter.status" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部状态</option><option v-for="s in statusOptions" :value="s">{{sl(s)}}</option></select>
       <select class="form-select" v-model="taskFilter.type" @change="page=1;loadTasks();" style="width:110px;"><option value="">全部类型</option><option value="once">一次性</option><option value="daily">每天</option><option value="hourly">每小时</option><option value="weekly">每周</option><option value="cron">Cron</option></select>
       <select class="form-select" v-model="taskFilter.source" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
-      <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="taskFilter.search" @keyup.enter="loadTasks" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
+      <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="taskFilter.search" @input="onSearchInput" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div style="flex:1;"></div>
       <button class="btn btn-sm" :class="confirmingDelete==='batch'?'btn-ghost':'btn-ghost'" v-if="selectedIds.length>0" @click="batchDelete">{{confirmingDelete==='batch'?'确认删除? ':''}}<span v-html="Icons.trash" style="width:12px;height:10px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{selectedIds.length}})</button>
       <button class="btn btn-sm" v-if="selectedIds.length>0" @click="batchExport"><span v-html="Icons.export"></span> 导出({{selectedIds.length}})</button>
@@ -558,7 +558,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       }" @click="showModelEdit(m.id)" @mouseenter="$event.currentTarget.style.transform='scale(1.03)';$event.currentTarget.style.boxShadow=m.last_test_ok===true?'0 8px 24px -4px rgba(16,185,129,.35)':m.last_test_ok===false?'0 8px 24px -4px rgba(239,68,68,.35)':'0 8px 24px -4px rgba(249,115,22,.25)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'">
         <!-- 顶部: 图标 + 状态 -->
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-          <div style="display:flex;align-items:center;gap:8px;"><input type="checkbox" :value="m.id" v-model="selectedModelIds" @click.stop style="width:14px;height:14px;cursor:pointer;"><span style="font-size:24px;">{{m.mode==='public'?'🌐':m.mode==='anthropic'?'🧠':'🏢'}}</span>
+          <div style="display:flex;align-items:center;gap:8px;"><input type="checkbox" :value="m.id" v-model="selectedModelIds" @click.stop style="width:14px;height:14px;cursor:pointer;"><span v-html="m.mode==='public'?Icons.octoFast:m.mode==='anthropic'?Icons.octoThink:Icons.octoGrab" :style="{color:m.mode==='public'?'#3b82f6':m.mode==='anthropic'?'#8b5cf6':'#f59e0b',width:'24px',height:'24px',display:'inline-flex'}"></span>
           <span style="width:12px;height:12px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{
             background:m.last_test_ok===true?'#10b981':m.last_test_ok===false?'#ef4444':'#f59e0b',
             boxShadow:m.last_test_ok===true?'0 0 8px #10b981':m.last_test_ok===false?'0 0 8px #ef4444':'0 0 8px #f59e0b',
@@ -573,12 +573,6 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
           <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{m.base_url||'默认地址'}}</div>
           <div style="margin-top:4px;">超时 {{m.timeout}}s · {{(m.updated_at||'').slice(0,10)}}</div>
         </div>
-        <!-- 操作 -->
-        <div style="display:flex;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid rgba(0,0,0,.06);" @click.stop>
-          <button class="btn btn-xs" @click.stop="showModelEdit(m.id)" style="flex:1;">✏️ 编辑</button>
-          <button class="btn btn-xs" @click.stop="testModel(m.id)" style="flex:1;">🔌 测试</button>
-          <button class="btn btn-xs" @click.stop="deleteModel(m.id)" style="color:#ef4444;">🗑</button>
-        </div>
         <!-- 展开面板 -->
         <div style="margin-top:10px;padding:12px;background:#1f2937;border-radius:10px;animation:expandIn .3s ease;">
           <div style="display:flex;gap:12px;align-items:center;">
@@ -592,7 +586,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
             <div style="flex:1;">
               <div style="display:flex;gap:16px;">
                 <div><div style="font-size:10px;color:#9ca3af;">响应速度</div><div style="font-size:18px;font-weight:700;" :style="{color:m.last_test_ok===true?'#34d399':'#f87171'}">{{m.last_test_ok===true?m.last_test_msg:(m.last_test_ok===false?'0 ms':'—')}}</div></div>
-                <div><div style="font-size:10px;color:#9ca3af;">调用次数</div><div style="font-size:18px;font-weight:700;color:#fbbf24;">{{m._callCount||0}} <span style="font-size:10px;">次</span></div></div>
+                <div><div style="font-size:10px;color:#9ca3af;">调用次数</div><div style="font-size:18px;font-weight:700;color:#fbbf24;">{{m.today_call_count||0}} <span style="font-size:10px;">次</span></div></div>
               </div>
               <div style="margin-top:6px;height:20px;display:flex;align-items:flex-end;gap:1px;">
                 <div v-for="h in (m._latencyHistory||[8,10,7,12,9,6,13,11,9,10])" :key="h" style="flex:1;background:#34d399;opacity:.5;border-radius:1px;min-height:2px;" :style="{height:h+'px'}"></div>
@@ -611,7 +605,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <button class="btn btn-sm" @click="batchDeleteModels" style="display:flex;align-items:center;gap:4px;color:#ef4444;">🗑 批量删除</button>
     </div>
     <!-- 空状态 -->
-    <div v-if="models.length===0" class="empty-state"><div class="icon" style="font-size:56px;">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="showModelEdit(null);modelEdit.mode='public';">🌐 添加公网模型</button><button class="btn" @click="showModelEdit(null);modelEdit.mode='poweragent';">🏢 添加业务平台</button></div></div>
+    <div v-if="models.length===0" class="empty-state"><div class="icon" style="font-size:56px;">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="showModelEdit(null);modelEdit.mode='public';"><span v-html="Icons.octoFast" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#3b82f6;"></span>添加公网模型</button><button class="btn" @click="showModelEdit(null);modelEdit.mode='poweragent';"><span v-html="Icons.octoGrab" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#f59e0b;"></span>添加业务平台</button></div></div>
   </div>
 </template>
 
@@ -621,7 +615,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 <div class="modal-overlay" v-if="showCreateTask" @click.self="showCreateTask=false"><div class="modal-box">
   <div class="modal-header"><h3>新建提取任务</h3><button class="btn btn-ghost btn-sm" @click="showCreateTask=false">✕</button></div>
   <div class="modal-body">
-    <div class="wizard"><div class="wizard-step" :class="{active:wizardStep===0,done:wizardStep>0}" @click="wizardStep=0">① 选择数据源</div><div class="wizard-step" :class="{active:wizardStep===1,done:wizardStep>1}" @click="wizardStep=1">② 提取配置</div><div class="wizard-step" :class="{active:wizardStep===2,done:wizardStep>2}" @click="wizardStep=2">③ 模型配置</div><div class="wizard-step" :class="{active:wizardStep===3}" @click="wizardStep=3">④ 执行设置</div></div>
+    <div class="wizard"><div class="wizard-step" :class="{active:wizardStep===0,done:wizardStep>0}" @click="goWizardStep(0)">① 选择数据源</div><div class="wizard-step" :class="{active:wizardStep===1,done:wizardStep>1}" @click="goWizardStep(1)">② 提取配置</div><div class="wizard-step" :class="{active:wizardStep===2,done:wizardStep>2}" @click="goWizardStep(2)">③ 模型配置</div><div class="wizard-step" :class="{active:wizardStep===3}" @click="goWizardStep(3)">④ 执行设置</div></div>
     <div v-if="wizardStep===0">
       <div class="form-group"><label class="form-label">任务名称 *</label><input class="form-input" v-model="newTask.name" placeholder="例：笔录批量提取、警情结构化"></div>
       <div class="form-group"><label class="form-label">数据源类型</label><select class="form-select" v-model="newTask.source.type"><option v-for="st in sourceTypes" :value="st.v">{{st.n}}</option></select></div>
@@ -688,7 +682,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="modal-footer">
     <button class="btn btn-sm" v-if="wizardStep>0" @click="wizardStep--">← 上一步</button><div style="flex:1;"></div>
     <button class="btn btn-sm" @click="showCreateTask=false">取消</button>
-    <button class="btn btn-primary" v-if="wizardStep<3" @click="wizardStep++">下一步 →</button>
+    <button class="btn btn-primary" v-if="wizardStep<3" @click="goWizardStep(wizardStep+1)">下一步 →</button>
     <button class="btn btn-primary" v-if="wizardStep===3" @click="doCreateTask" :disabled="busy"><span v-if="busy" style="display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:spin .6s linear infinite;vertical-align:middle;margin-right:6px;"></span>🚀 创建并执行</button>
   </div>
 </div></div>
@@ -699,15 +693,15 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="modal-body">
     <div class="form-row"><div class="form-group"><label class="form-label">配置名称 *</label><input class="form-input" v-model="configEdit.name" placeholder="例：笔录结构化 v2"></div><div class="form-group"><label class="form-label">适用模式</label><select class="form-select" v-model="configEdit.mode"><option value="public">🌐 公网模型</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
     <div class="form-group"><label class="form-label">字段定义</label>
-      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:8px;margin-bottom:6px;background:var(--c-surface-alt);">
-        <div class="field-row" style="font-size:10.5px;color:var(--c-text-muted);font-weight:600;margin-bottom:4px;"><span style="width:24px;"></span><span style="width:65px;">字段名</span><span style="width:60px;">标签</span><span style="width:55px;">类型</span><span style="width:30px;">必填</span><span style="width:105px;">校验/枚举值</span><span style="flex:1;">说明</span><span style="width:24px;"></span></div>
-        <div class="field-row" v-for="(f,i) in configEdit.fields" :key="i">
-          <span style="width:24px;display:flex;flex-direction:column;gap:1px;"><button class="btn btn-xs btn-ghost" @click="moveField(i,-1)" :disabled="i===0" style="padding:0 3px;line-height:1;">▲</button><button class="btn btn-xs btn-ghost" @click="moveField(i,1)" :disabled="i===configEdit.fields.length-1" style="padding:0 3px;line-height:1;">▼</button></span>
-          <input v-model="f.name" style="width:65px;" placeholder="name"><input v-model="f.label" style="width:60px;" placeholder="标签"><select v-model="f.type" style="width:55px;font-size:10.5px;"><option v-for="ft in fieldTypes" :value="ft">{{ft}}</option></select>
-          <label style="width:30px;text-align:center;font-size:14px;"><input type="checkbox" v-model="f.required"></label>
-          <input v-if="f.type!=='enum'" v-model="f.validation" style="width:105px;" :placeholder="configEdit.rule_type==='regex'?'提取正则':'\d{17}[\dXx]'">
-          <input v-if="f.type==='enum'" v-model="f.enum_values" style="width:105px;" placeholder="诈骗,盗窃,抢劫">
-          <input v-model="f.description" style="flex:1;" placeholder="字段说明"><button class="btn btn-xs btn-danger" @click="configEdit.fields.splice(i,1)">✕</button>
+      <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:8px;margin-bottom:6px;background:var(--c-surface-alt);overflow-x:auto;">
+        <div class="field-row" style="font-size:10.5px;color:var(--c-text-muted);font-weight:600;margin-bottom:4px;white-space:nowrap;"><span style="width:24px;flex-shrink:0;"></span><span style="width:65px;flex-shrink:0;">字段名</span><span style="width:60px;flex-shrink:0;">标签</span><span style="width:55px;flex-shrink:0;">类型</span><span style="width:30px;flex-shrink:0;">必填</span><span style="width:105px;flex-shrink:0;">校验/枚举值</span><span style="flex:1;min-width:60px;">说明</span><span style="width:24px;flex-shrink:0;"></span></div>
+        <div class="field-row" v-for="(f,i) in configEdit.fields" :key="i" style="white-space:nowrap;">
+          <span style="width:24px;flex-shrink:0;display:flex;flex-direction:column;gap:1px;"><button class="btn btn-xs btn-ghost" @click="moveField(i,-1)" :disabled="i===0" style="padding:0 3px;line-height:1;">▲</button><button class="btn btn-xs btn-ghost" @click="moveField(i,1)" :disabled="i===configEdit.fields.length-1" style="padding:0 3px;line-height:1;">▼</button></span>
+          <input v-model="f.name" style="width:65px;flex-shrink:0;" placeholder="name"><input v-model="f.label" style="width:60px;flex-shrink:0;" placeholder="标签"><select v-model="f.type" style="width:55px;flex-shrink:0;font-size:10.5px;"><option v-for="ft in fieldTypes" :value="ft">{{ft}}</option></select>
+          <label style="width:30px;flex-shrink:0;text-align:center;font-size:14px;"><input type="checkbox" v-model="f.required"></label>
+          <input v-if="f.type!=='enum'" v-model="f.validation" style="width:105px;flex-shrink:0;" :placeholder="configEdit.rule_type==='regex'?'提取正则':'\d{17}[\dXx]'">
+          <input v-if="f.type==='enum'" v-model="f.enum_values" style="width:105px;flex-shrink:0;" placeholder="诈骗,盗窃,抢劫">
+          <input v-model="f.description" style="flex:1;min-width:60px;" placeholder="字段说明"><button class="btn btn-xs btn-danger" @click="configEdit.fields.splice(i,1)">✕</button>
         </div></div>
       <div class="field-row" style="opacity:.4;cursor:pointer;" @click="configEdit.fields.push({name:'',label:'',type:'string',required:false,validation:'',description:'',enum_values:''})">
         <span style="width:24px;"></span><span style="color:var(--c-text-muted);font-size:14px;">＋ 点击添加字段</span>
@@ -727,7 +721,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 </div></div>
 
 <!-- ═══ 模型配置 Modal (大脑舱) ═══ -->
-<div class="modal-overlay" v-if="modelEdit" @click.self="modelEdit=null"><div class="modal-box" style="max-width:560px;border-radius:16px;overflow:hidden;">
+<div class="modal-overlay" v-if="modelEdit" @click.self="modelEdit=null"><div class="modal-box" style="max-width:640px;border-radius:16px;overflow:hidden;">
   <div style="height:40px;background:#fff;display:flex;align-items:center;padding:0 20px;border-radius:16px 16px 0 0;position:relative;border-bottom:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1;">
     <span v-html="Icons.octopus" style="color:var(--c-text);width:16px;height:16px;display:inline-flex;margin-right:8px;"></span>
     <span style="font-weight:600;font-size:16px;color:var(--c-text);">{{modelEdit.id?'编辑大模型配置':'新建大模型配置'}}</span>
@@ -736,9 +730,9 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   </div>
   <div class="modal-body" style="padding:0;">
     <!-- 连接配置区 -->
-    <div style="padding:20px 24px;border-left:4px solid #3b82f6;margin:0 0 1px 0;">
+    <div style="padding:20px 24px;border-left:4px solid #3b82f6;margin:0;border-bottom:1px solid #e5e7eb;background:#fafbfc;">
       <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#3b82f6;margin-bottom:14px;"><span v-html="Icons.link" style="width:14px;height:14px;display:inline-flex;"></span>连接配置</div>
-      <div class="form-row"><div class="form-group"><label class="form-label">名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="modelEdit.mode"><option value="public">🌐 OpenAI</option><option value="anthropic">🧠 Anthropic</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="modelEdit.mode"><option value="public">🔵 OpenAI</option><option value="anthropic">🟣 Anthropic</option><option value="poweragent">🟠 PowerAgent</option></select></div></div>
 
       <!-- OpenAI -->
       <template v-if="modelEdit.mode==='public'">
@@ -756,51 +750,50 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <!-- PowerAgent -->
       <template v-if="modelEdit.mode==='poweragent'">
         <div class="form-group"><label class="form-label">Base URL <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://poweragent.xxx.com/api"></div>
-        <div class="form-row"><div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="modelEdit.agent_id"></div><div class="form-group"><label class="form-label">Task ID</label><input class="form-input" v-model="modelEdit.task_id"></div></div>
-        <div class="form-group"><label class="form-label">Chat ID</label><input class="form-input" v-model="modelEdit.chat_id"></div>
+        <div class="form-group"><label class="form-label">Agent ID <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.agent_id" placeholder="app-xxx"></div>
         <div class="form-row"><div class="form-group"><label class="form-label">Access Key <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:44px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showSecretKey?1:.5}"></span></span></div></div></div>
       </template>
+
+      <!-- 连接测试 -->
+      <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--c-border-light);display:flex;align-items:center;gap:10px;">
+        <button class="btn btn-sm" @click="testModel(modelEdit.id||'_new')" :disabled="modelTesting" style="border:1px solid var(--c-border);background:#fff;flex-shrink:0;">{{modelTesting?'⏳ 测试中':'🔌 测试连接'}}</button>
+        <template v-if="modelTestResult">
+          <span v-if="modelTestResult.status==='testing'" style="font-size:12px;color:var(--c-text-muted);display:flex;align-items:center;gap:4px;"><span style="display:inline-block;width:14px;height:14px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite;"></span>连接中...</span>
+          <span v-else-if="modelTestResult.status==='success'" style="font-size:12px;color:#065f46;display:flex;align-items:center;gap:4px;">✅ 通过 · {{modelTestResult.duration_ms}}ms · {{modelTestResult.token_usage||0}} tokens</span>
+          <span v-else style="font-size:12px;color:#991b1b;display:flex;align-items:center;gap:4px;">❌ {{modelTestResult.error||'连接失败'}}</span>
+        </template>
+      </div>
     </div>
 
     <!-- 模型参数区 -->
-    <div style="padding:16px 24px;background:#f8fafc;border-left:4px solid #8b5cf6;border-top:1px solid #e5e7eb;">
+    <div style="padding:16px 24px;background:#f3f4f6;border-left:4px solid #8b5cf6;">
       <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#8b5cf6;margin-bottom:14px;"><span v-html="Icons.settings" style="width:14px;height:14px;display:inline-flex;"></span>模型参数</div>
       <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="modelEdit.model_name" :placeholder="modelEdit.mode==='anthropic'?'claude-sonnet-5':'deepseek-chat'"></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="modelEdit.timeout"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
-      <div class="form-group"><label class="form-label">触手卷曲度 · Temperature</label>
+      <div class="form-group">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+          <label class="form-label" style="margin-bottom:0;display:inline;">随机性 · Temperature</label>
+          <span style="font-size:12px;font-weight:600;background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:5px;padding:2px 10px;font-family:var(--font-mono);color:var(--c-text);flex-shrink:0;white-space:nowrap;">{{modelEdit.temperature}}</span>
+        </div>
         <div style="position:relative;height:40px;display:flex;align-items:center;">
           <div style="flex:1;height:6px;background:linear-gradient(90deg,#3b82f6,#a78bfa);border-radius:3px;"></div>
           <input type="range" min="0" max="2" step="0.1" v-model.number="modelEdit.temperature" style="position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;z-index:2;">
           <div :style="{position:'absolute',left:'calc('+(modelEdit.temperature/2*100)+'% - 22px)',top:'0px',width:'44px',height:'44px',transform:'rotate('+(modelEdit.temperature*90)+'deg)',transition:'transform .3s,left .3s'}" style="pointer-events:none;display:flex;align-items:center;justify-content:center;z-index:1;">
             <span v-html="Icons.octopus" style="width:40px;height:40px;display:inline-flex;" :style="{color:modelEdit.temperature<1?'#3b82f6':'#8b5cf6'}"></span>
           </div>
-          <div :style="{position:'absolute',left:'calc('+(modelEdit.temperature/2*100)+'% - 16px)',top:'-28px',fontSize:'12px',fontWeight:'600',background:'#fff',borderRadius:'4px',padding:'1px 6px',boxShadow:'0 2px 4px rgba(0,0,0,.1)',transition:'left .3s',pointerEvents:'none'}">{{modelEdit.temperature}}</div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;font-size:11px;">
-          <span style="display:flex;align-items:center;gap:4px;color:#3b82f6;"><span v-html="Icons.octoStraight" style="width:14px;height:12px;display:inline-flex;"></span>伸直·精确</span>
-          <span style="display:flex;align-items:center;gap:4px;color:#8b5cf6;"><span v-html="Icons.octoCurl" style="width:14px;height:12px;display:inline-flex;"></span>卷曲·创意</span>
+          <span style="display:flex;align-items:center;gap:4px;color:#3b82f6;"><span v-html="Icons.octoStraight" style="width:14px;height:12px;display:inline-flex;"></span>精确·稳定</span>
+          <span style="display:flex;align-items:center;gap:4px;color:#8b5cf6;"><span v-html="Icons.octoCurl" style="width:14px;height:12px;display:inline-flex;"></span>创意·发散</span>
         </div>
+        <div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">较低值输出更确定，较高值更有创造性</div>
       </div>
       <div class="form-group"><label class="form-label">Max Tokens</label><input class="form-input" type="number" v-model.number="modelEdit.max_tokens" style="width:160px;"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 ≤ 8192</div></div>
     </div>
 
-    <!-- 测试结果 -->
-    <div v-if="modelTestResult" style="padding:0 24px;margin-top:12px;">
-      <div v-if="modelTestResult.status==='testing'" style="padding:12px;border-radius:8px;background:#f8fafc;text-align:center;color:var(--c-text-secondary);font-size:13px;">
-        <span style="display:inline-block;width:18px;height:18px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px;"></span>正在连接...
-      </div>
-      <div v-else-if="modelTestResult.status==='success'" style="padding:12px;border-radius:8px;background:#ecfdf5;font-size:13px;color:#065f46;display:flex;align-items:center;gap:8px;">
-        <span style="font-size:18px;">✅</span> 连接成功 · 延迟 {{modelTestResult.duration_ms}}ms · {{modelTestResult.token_usage||0}} tokens
-      </div>
-      <div v-else style="padding:12px;border-radius:8px;background:#fef2f2;font-size:13px;color:#991b1b;display:flex;align-items:center;gap:8px;">
-        <span style="font-size:18px;">❌</span> {{modelTestResult.error||'连接失败'}}
-      </div>
-    </div>
   </div>
-  <div class="modal-footer" style="display:flex;gap:8px;">
-    <button class="btn btn-sm" @click="modelEdit=null" style="color:var(--c-text-muted);">取消</button>
-    <button class="btn btn-sm" @click="testModel(modelEdit.id||'_new')" :disabled="modelTesting" style="border:1px solid var(--c-border);">{{modelTesting?'⏳ 测试中':'🔌 测试连接'}}</button>
-    <div style="flex:1;"></div>
-    <button class="btn btn-sm" @click="saveModel" style="background:linear-gradient(135deg,#4ade80,#fbbf24,#f87171,#a78bfa);color:#fff;border:none;font-weight:600;"><template v-if="modelEdit.id">💾 保存修改</template><template v-else><span v-html="Icons.octopus" style="width:18px;height:18px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>接入大脑</template></button>
+  <div class="modal-footer" style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px;">
+    <button class="btn btn-sm" @click="modelEdit=null" style="color:var(--c-text-muted);background:var(--c-surface-alt);">取消</button>
+    <button class="btn btn-sm" @click="saveModel" :disabled="!canSaveModel" :title="canSaveModel?'':'请先测试连接通过后再保存'" style="background:linear-gradient(135deg,#4ade80,#fbbf24,#f87171,#a78bfa);color:#fff;border:none;font-weight:600;padding:8px 20px;" :style="!canSaveModel?{opacity:.4,cursor:'not-allowed'}:{}">{{modelEdit.id?'💾 保存修改':'🦑 接入大脑'}}</button>
   </div>
 </div></div>
 
@@ -860,7 +853,7 @@ const app = createApp({setup(){
   const configs=ref([]),configEdit=ref(null),models=ref([]),modelEdit=ref(null);
   const schedules=ref([]),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0,today_processed:0});
   const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=ref(10),jumpPage=ref();const tasksTotal=ref(0);
-  const resSelectedIds=ref([]),resPage=ref(1),resTotal=ref(0),logFilter=reactive({level:'',search:''});
+  const resSelectedIds=ref([]),resPage=ref(1),resTotal=ref(0),logFilter=reactive({level:'',search:''}),_searchTimer=null;
   const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
   const uploadFiles=ref([]),dragOver=ref(false),docList=ref([]),pickFileIds=ref([]),dirValidate=ref(null);
   const fileInput=ref(null);
@@ -905,14 +898,18 @@ const app = createApp({setup(){
   const allSelected=computed(function(){return tasks.value.length>0&&selectedIds.value.length===tasks.value.length;});
   const pagedTasks=computed(function(){return tasks.value;});
 const activeCard=computed(function(){if(taskFilter.status==='running')return'card-running';if(taskFilter.status==='completed')return'card-completed';return'';});
+  const canSaveModel=computed(function(){if(!modelEdit.value)return true;var m=modelEdit.value;var isNew=!m.id;if(m.mode==='poweragent'){var required=['base_url','agent_id','access_key','secret_key'];for(var i=0;i<required.length;i++){if(!(m[required[i]]||'').trim())return false;}}return isNew?!!(modelTestResult.value&&modelTestResult.value.status==='success'):true;});
   function toggleSelectAll(e){if(e.target.checked)selectedIds.value=tasks.value.map(function(x){return x.id;});else selectedIds.value=[];}
 
   // SSE
   var _poll=null,_sseSource=null;
-  function connectSSE(taskId){stopPoll();var token=localStorage.getItem('nl2sql_token');_sseSource=new EventSource('/api/v1/extraction/tasks/'+taskId+'/progress?token='+encodeURIComponent(token||''));_sseSource.onmessage=function(ev){try{var d=JSON.parse(ev.data);if(d.stage==='progress'){if(detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.pending_count=d.data.total-d.data.completed;detailTask.value.progress_pct=d.data.pct;}}else if(d.stage==='done'){stopPoll();loadTaskDetail(taskId);loadDetailResults();loadTasks();}else if(d.stage==='error'){stopPoll();}}catch(e){}};_sseSource.onerror=function(){stopPoll();_poll=setInterval(function(){loadTaskDetail(taskId);loadDetailResults();},3000);};}
+  function connectSSE(taskId){stopPoll();var token=localStorage.getItem('nl2sql_token');_sseSource=new EventSource('/api/v1/extraction/tasks/'+taskId+'/progress?token='+encodeURIComponent(token||''));_sseSource.onmessage=function(ev){try{var d=JSON.parse(ev.data);if(d.stage==='progress'){if(detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.pending_count=d.data.total-d.data.completed;detailTask.value.progress_pct=d.data.pct;}}else if(d.stage==='done'){stopPoll();loadTaskDetail(taskId);loadDetailResults();loadTasks();}else if(d.stage==='error'){stopPoll();}}catch(e){}};_sseSource.onerror=function(){stopPoll();_poll=setInterval(function(){loadTaskDetail(taskId);loadDetailResults();},1000);};}
   function stopPoll(){if(_poll){clearInterval(_poll);_poll=null;}if(_sseSource){_sseSource.close();_sseSource=null;}}
 
   // Tasks
+  function goWizardStep(n){if(n<=wizardStep.value){wizardStep.value=n;return;}for(var s=0;s<n;s++){var err=validateWizardStep(s);if(err){t(err,'warning');return;}}wizardStep.value=n;}
+  function validateWizardStep(s){if(s===0){if(!newTask.name)return '请输入任务名称';if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return '请选择数据库表';if(!newTask.source.field_name)return '请选择文本字段';}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return '请选择知识库文件';}if(newTask.source.type==='file_upload'){var done=uploadFiles.value.filter(function(x){return x.status==='done';});if(done.length===0)return '请先上传文件';}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return '请输入服务器目录路径';}}if(s===1){if(!newTask.config_id)return '请选择提取配置';}if(s===2){if(!newTask.model_id)return '请选择模型配置';}return null;}
+  function onSearchInput(){clearTimeout(_searchTimer);_searchTimer=setTimeout(function(){loadTasks();},300);}
   async function loadTasks(){var p=new URLSearchParams();if(taskFilter.status)p.set('status',taskFilter.status);if(taskFilter.type)p.set('type',taskFilter.type);if(taskFilter.search)p.set('search',taskFilter.search);if(taskFilter.source)p.set('source',taskFilter.source);p.set('offset',(page.value-1)*pageSize.value);p.set('limit',pageSize.value);try{var r=await api('/api/v1/extraction/tasks?'+p.toString());var j=await r.json();tasks.value=j.tasks||j;tasksTotal.value=j.total||tasks.value.length;totalPages.value=Math.max(1,Math.ceil((j.total||tasks.value.length)/pageSize.value));}catch(e){}}
   async function doCreateTask(){if(!newTask.name){t('请输入任务名称','warning');return;}if(newTask.source.type==='db_field'&&(!newTask.source.table_name||!newTask.source.field_name)){t('请选择数据库表和字段','warning');return;}if(newTask.source.type==='file_upload'&&uploadFiles.value.filter(function(x){return x.status==='done';}).length===0){t('请先上传文件','warning');return;}if(newTask.source.type==='existing_files'&&pickFileIds.value.length===0){t('请选择知识库文件','warning');return;}if(newTask.source.type==='server_dir'&&!newTask.source.dir_path){t('请输入服务器目录路径','warning');return;}if(!newTask.config_id){t('请选择提取配置','warning');return;}if(!newTask.model_id){t('请选择模型配置','warning');return;}await withBusy(async function(){try{var b=JSON.parse(JSON.stringify(newTask));delete b.source.file_ids_str;if(b.source.type==='file_upload'){b.source.file_ids=uploadFiles.value.filter(function(x){return x.status==='done'&&x.doc_id;}).map(function(x){return x.doc_id;});}if(b.source.type==='existing_files'){b.source.file_ids=pickFileIds.value;}var r=await api('/api/v1/extraction/tasks',{method:'POST',body:b});var j=await r.json();if(j.status==='ok'){t('创建成功','success');newTaskId.value=j.id;showCreateTask.value=false;loadTasks();setTimeout(function(){openTaskDetail(j.id);},500);}else t('失败:'+(j.detail||''),'error');}catch(e){t('失败:'+e.message,'error');}},'创建任务中...');}
   function deleteTask(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});t('已删除','success');selectedIds.value=selectedIds.value.filter(function(x){return x!==id;});loadTasks();},'删除中...');}
@@ -1006,9 +1003,8 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
 
   // Models
   async function loadModels(){try{var r=await api('/api/v1/extraction/models');models.value=await r.json();}catch(e){}}
-  async function showModelEdit(id){modelAdvanced.value=false;if(modelEdit.value&&modelEdit.value.id!==id){modelTestResult.value=null;}
-    llmPreset.value='';if(id){try{var r=await api('/api/v1/extraction/models/'+id);modelEdit.value=reactive(await r.json());
-      // 反向匹配厂商预设
+  async function showModelEdit(id){modelAdvanced.value=false;modelTestResult.value=null;llmPreset.value='';if(id){
+    try{var r=await api('/api/v1/extraction/models/'+id);modelEdit.value=reactive(await r.json());      // 反向匹配厂商预设
       var u=(modelEdit.value.base_url||'').replace(/\/+$/,'');
       for(var k in llmPresets){if(u===llmPresets[k].base_url.replace(/\/+$/,'')){llmPreset.value=k;break;}}
     }catch(e){t('加载失败','error');return;}}else{modelEdit.value=reactive({id:'',name:'',mode:'public',base_url:'',api_key:'',model_name:'',temperature:0.1,max_tokens:4096,agent_id:'',task_id:'',chat_id:'',access_key:'',secret_key:'',sign_method:'HMAC-SHA256',callback_url:'',timeout:60});}}
@@ -1024,14 +1020,20 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
     // 在 modal 内——结果内联显示
     var inModal=!!modelEdit.value;
     if(inModal){modelTesting.value=true;modelTestResult.value={status:'testing',message:'正在测试连接...'};}
-    var body=(id==='_new')?{mode:modelEdit.value.mode,base_url:modelEdit.value.base_url,api_key:modelEdit.value.api_key,model_name:modelEdit.value.model_name,temperature:modelEdit.value.temperature,max_tokens:modelEdit.value.max_tokens,timeout:modelEdit.value.timeout,agent_id:modelEdit.value.agent_id,task_id:modelEdit.value.task_id,access_key:modelEdit.value.access_key,secret_key:modelEdit.value.secret_key,sign_method:modelEdit.value.sign_method}:null;
+    // PowerAgent 必填校验
+    if(inModal&&modelEdit.value.mode==='poweragent'){
+      var required=['base_url','agent_id','access_key','secret_key'];
+      var labels={base_url:'Base URL',agent_id:'Agent ID',access_key:'Access Key',secret_key:'Secret Key'};
+      for(var i=0;i<required.length;i++){var k=required[i];if(!(modelEdit.value[k]||'').trim()){modelTestResult.value={status:'failed',error:'请填写 '+labels[k]};modelTesting.value=false;return;}}
+    }
+    var body=(id==='_new')?{mode:modelEdit.value.mode,base_url:modelEdit.value.base_url,api_key:modelEdit.value.api_key,model_name:modelEdit.value.model_name,temperature:modelEdit.value.temperature,max_tokens:modelEdit.value.max_tokens,timeout:modelEdit.value.timeout,agent_id:modelEdit.value.agent_id,access_key:modelEdit.value.access_key,secret_key:modelEdit.value.secret_key,sign_method:modelEdit.value.sign_method}:null;
     var url=body?'/api/v1/extraction/models/_test_unsaved':'/api/v1/extraction/models/'+id+'/test';
     var opts=body?{method:'POST',body:body}:{method:'POST'};
     try{var r=await api(url,opts);var j=await r.json();
       if(inModal){modelTestResult.value=j;}
       // 同时更新列表状态
       var m=models.value.find(function(x){return x.id===id;});
-      if(m){m.last_test_ok=j.status==='success';m.last_test_msg=j.status==='success'?j.duration_ms+'ms':(j.error||'失败');m._callCount=(m._callCount||0)+1;}
+      if(m){m.last_test_ok=j.status==='success';m.last_test_msg=j.status==='success'?j.duration_ms+'ms':(j.error||'失败');m.today_call_count=(m.today_call_count||0)+1;}
     }catch(e){
       if(inModal){modelTestResult.value={status:'failed',error:e.message};}
       var m2=models.value.find(function(x){return x.id===id;});
@@ -1046,10 +1048,10 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   function deleteConfig(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/configs/'+id,{method:'DELETE'});t('已删除','success');loadConfigs();},'删除中...');}
   const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📋'};
 
-  onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},5000);
+  onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},1000);
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,goWizardStep,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
 }});
 app.mount('#app');
 </script>
