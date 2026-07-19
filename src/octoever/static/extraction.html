@@ -730,7 +730,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 <div class="modal-overlay" v-if="modelEdit" @click.self="modelEdit=null"><div class="modal-box" style="max-width:560px;border-radius:16px;overflow:hidden;">
   <div style="height:40px;background:#fff;display:flex;align-items:center;padding:0 20px;border-radius:16px 16px 0 0;position:relative;border-bottom:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1;">
     <span v-html="Icons.octopus" style="color:var(--c-text);width:16px;height:16px;display:inline-flex;margin-right:8px;"></span>
-    <span style="font-weight:600;font-size:16px;color:var(--c-text);">{{modelEdit.id?'编辑大脑':'连接新大脑'}}</span>
+    <span style="font-weight:600;font-size:16px;color:var(--c-text);">{{modelEdit.id?'编辑大模型配置':'新建大模型配置'}}</span>
     <div style="flex:1;"></div>
     <button @click="modelEdit=null" style="background:none;border:none;color:var(--c-text-muted);cursor:pointer;font-size:16px;padding:4px 8px;transition:transform .2s ease;" onmouseenter="this.style.transform='rotate(90deg)'" onmouseleave="this.style.transform='rotate(0deg)'">✕</button>
   </div>
@@ -743,22 +743,22 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <!-- OpenAI -->
       <template v-if="modelEdit.mode==='public'">
         <div class="form-group"><label class="form-label">快速选择</label><select class="form-select" v-model="llmPreset" @change="applyPreset"><option value="">手动填写</option><option value="deepseek">DeepSeek</option><option value="qwen">通义千问</option><option value="openai">OpenAI</option><option value="moonshot">月之暗面</option><option value="zhipu">智谱 GLM</option><option value="baidu">文心一言</option><option value="ollama">Ollama</option></select></div>
-        <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.deepseek.com/v1"></div>
+        <div class="form-group"><label class="form-label">Base URL <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.deepseek.com/v1"></div>
         <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:44px;" placeholder="sk-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showApiKey?1:.5}"></span></span></div></div>
       </template>
 
       <!-- Anthropic -->
       <template v-if="modelEdit.mode==='anthropic'">
-        <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.anthropic.com"></div>
+        <div class="form-group"><label class="form-label">Base URL <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://api.anthropic.com"></div>
         <div class="form-group"><label class="form-label">API Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showApiKey?'text':'password'" v-model="modelEdit.api_key" style="padding-right:44px;" placeholder="sk-ant-..."><span @click="showApiKey=!showApiKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showApiKey?1:.5}"></span></span></div></div>
       </template>
 
       <!-- PowerAgent -->
       <template v-if="modelEdit.mode==='poweragent'">
-        <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://poweragent.xxx.com/api"></div>
+        <div class="form-group"><label class="form-label">Base URL <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.base_url" placeholder="https://poweragent.xxx.com/api"></div>
         <div class="form-row"><div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="modelEdit.agent_id"></div><div class="form-group"><label class="form-label">Task ID</label><input class="form-input" v-model="modelEdit.task_id"></div></div>
         <div class="form-group"><label class="form-label">Chat ID</label><input class="form-input" v-model="modelEdit.chat_id"></div>
-        <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:44px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showSecretKey?1:.5}"></span></span></div></div></div>
+        <div class="form-row"><div class="form-group"><label class="form-label">Access Key <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="modelEdit.access_key"></div><div class="form-group"><label class="form-label">Secret Key <span style="color:var(--c-danger);">*</span></label><div style="position:relative;"><input class="form-input" :type="showSecretKey?'text':'password'" v-model="modelEdit.secret_key" style="padding-right:44px;"><span @click="showSecretKey=!showSecretKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;color:#9ca3af;transition:all .15s;"><span v-html="Icons.eye" style="width:16px;height:16px;display:inline-flex;" :style="{opacity:showSecretKey?1:.5}"></span></span></div></div></div>
       </template>
     </div>
 
