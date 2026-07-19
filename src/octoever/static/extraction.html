@@ -179,7 +179,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .empty-state .quick-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .preset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-bottom:20px}
 .preset-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:16px;cursor:pointer;transition:all .2s}
-.preset-card:hover{border-color:var(--c-accent);box-shadow:var(--shadow-md);transform:translateY(-1px)}.model-card{border-radius:16px;padding:18px;cursor:pointer;transition:all .3s ease}
+.preset-card:hover{border-color:var(--c-accent);box-shadow:var(--shadow-md);transform:translateY(-1px)}.model-card{border-radius:16px;padding:18px;cursor:pointer;transition:all .3s ease;border:2px solid transparent}.model-card.selected{border:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1}
 .preset-card .preset-icon{font-size:28px;margin-bottom:8px}
 .preset-card .preset-name{font-size:13px;font-weight:600;margin-bottom:4px}
 .preset-card .preset-meta{font-size:11px;color:var(--c-text-muted)}
@@ -189,7 +189,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 @keyframes failedPulse{0%,100%{border-color:#fca5a5}50%{border-color:#fca5a5;box-shadow:0 0 0 3px rgba(239,68,68,.15)}}.failed-pulse{animation:failedPulse 2.5s infinite}@keyframes statPulse{0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,.2)}50%{box-shadow:0 0 0 8px rgba(99,102,241,0)}}
 .wizard-step{transition:color .3s,border-color .3s}
 .wizard-content-enter{animation:slideRight .2s}
-@keyframes rowFlash{0%{background:linear-gradient(90deg,transparent,rgba(99,102,241,.1),transparent)}100%{background:transparent}}.row-flash{animation:rowFlash 1.5s ease-out}@keyframes expandIn{from{opacity:0;max-height:0;transform:translateY(-8px)}to{opacity:1;max-height:200px;transform:translateY(0)}}@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
+@keyframes rowFlash{0%{background:linear-gradient(90deg,transparent,rgba(99,102,241,.1),transparent)}100%{background:transparent}}.row-flash{animation:rowFlash 1.5s ease-out}@keyframes blink{0%,100%{opacity:.3}50%{opacity:1}}@keyframes breathe{0%,100%{opacity:.6}50%{opacity:1}}@keyframes expandIn{from{opacity:0;max-height:0;transform:translateY(-8px)}to{opacity:1;max-height:200px;transform:translateY(0)}}@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
 .result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .result-panel{border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:16px;max-height:500px;overflow-y:auto;font-size:13px;line-height:1.6;background:var(--c-surface-alt)}
 .result-panel pre{white-space:pre-wrap;word-break:break-all;font-family:inherit}
@@ -552,18 +552,19 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="main-body">
     <!-- 卡片网格 -->
     <div v-if="models.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;">
-      <div v-for="m in models" :key="m.id" class="model-card" :style="{
+      <div v-for="m in models" :key="m.id" class="model-card" :class="{selected:selectedModelIds.indexOf(m.id)>=0}" :style="{
         background:m.last_test_ok===true?'linear-gradient(135deg,#ecfdf5,#d1fae5)':m.last_test_ok===false?'linear-gradient(135deg,#fef2f2,#fecaca)':'linear-gradient(135deg,#fff7ed,#fed7aa)',
         boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'
       }" @click="showModelEdit(m.id)" @mouseenter="$event.currentTarget.style.transform='scale(1.03)';$event.currentTarget.style.boxShadow=m.last_test_ok===true?'0 8px 24px -4px rgba(16,185,129,.35)':m.last_test_ok===false?'0 8px 24px -4px rgba(239,68,68,.35)':'0 8px 24px -4px rgba(249,115,22,.25)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'">
         <!-- 顶部: 图标 + 状态 -->
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-          <span style="font-size:28px;">{{m.mode==='public'?'🌐':m.mode==='anthropic'?'🧠':'🏢'}}</span>
-          <span style="width:10px;height:10px;border-radius:50%;" :style="{
+          <div style="display:flex;align-items:center;gap:8px;"><input type="checkbox" :value="m.id" v-model="selectedModelIds" @click.stop style="width:14px;height:14px;cursor:pointer;"><span style="font-size:24px;">{{m.mode==='public'?'🌐':m.mode==='anthropic'?'🧠':'🏢'}}</span>
+          <span style="width:12px;height:12px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{
             background:m.last_test_ok===true?'#10b981':m.last_test_ok===false?'#ef4444':'#f59e0b',
-            animation:m.last_test_ok===true?'pulse 2s infinite':'none'
-          }" :title="m.last_test_ok===true?'🟢 '+m.last_test_msg:m.last_test_ok===false?'🔴 '+m.last_test_msg:'未测试'"></span>
-        </div>
+            boxShadow:m.last_test_ok===true?'0 0 8px #10b981':m.last_test_ok===false?'0 0 8px #ef4444':'0 0 8px #f59e0b',
+            animation:m.last_test_ok===true?'breathe 2s infinite':m.last_test_ok===false?'blink .5s infinite':'none'
+          }" :title="m.last_test_ok===true?'服务正常':m.last_test_ok===false?'连接失败: '+(m.last_test_msg||'未知'):'未测试'"></span>
+        </div></div>
         <!-- 模型名称 -->
         <div style="font-size:15px;font-weight:600;color:#1f2937;margin-bottom:6px;">{{m.name}}</div>
         <!-- 详情 -->
@@ -603,6 +604,12 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         </div>
       </div>
     </div></div>
+    <!-- 批量操作浮栏 -->
+    <div v-if="selectedModelIds.length>0" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#fff;border-radius:14px;padding:12px 24px;box-shadow:0 8px 32px rgba(0,0,0,.12);z-index:50;display:flex;align-items:center;gap:16px;border-top:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1;">
+      <span style="font-size:13px;font-weight:600;">已选择 {{selectedModelIds.length}} 个模型</span>
+      <button class="btn btn-sm" @click="batchTestModels" style="display:flex;align-items:center;gap:4px;">⚡ 批量测试</button>
+      <button class="btn btn-sm" @click="batchDeleteModels" style="display:flex;align-items:center;gap:4px;color:#ef4444;">🗑 批量删除</button>
+    </div>
     <!-- 空状态 -->
     <div v-if="models.length===0" class="empty-state"><div class="icon" style="font-size:56px;">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="showModelEdit(null);modelEdit.mode='public';">🌐 添加公网模型</button><button class="btn" @click="showModelEdit(null);modelEdit.mode='poweragent';">🏢 添加业务平台</button></div></div>
   </div>
@@ -851,7 +858,7 @@ const app = createApp({setup(){
   const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
   const uploadFiles=ref([]),dragOver=ref(false),docList=ref([]),pickFileIds=ref([]),dirValidate=ref(null);
   const fileInput=ref(null);
-  const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);const confirmingDelete=ref(null);const highlightCard=ref('');const newTaskId=ref('');const modelExpanded=ref(null);
+  const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);const confirmingDelete=ref(null);const highlightCard=ref('');const newTaskId=ref('');const modelExpanded=ref(null);const selectedModelIds=ref([]);
   const showApiKey=ref(false),showSecretKey=ref(false);
   const modelAdvanced=ref(false),modelTesting=ref(false),modelTestResult=ref(null);
   const llmPreset=ref('');
@@ -1004,6 +1011,8 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
     if(modelTestResult.value&&modelTestResult.value.status==='success'){m.last_test_ok=true;m.last_test_msg=modelTestResult.value.duration_ms+'ms';}
     else if(modelTestResult.value&&modelTestResult.value.status==='failed'){m.last_test_ok=false;m.last_test_msg=modelTestResult.value.error||'失败';}
     await withBusy(async function(){if(m.id)await api('/api/v1/extraction/models/'+m.id,{method:'PUT',body:m});else await api('/api/v1/extraction/models',{method:'POST',body:m});t('保存成功','success');modelEdit.value=null;modelTestResult.value=null;loadModels();},'保存中...');}
+  async function batchTestModels(){t("正在批量测试...","warning");for(var i=0;i<selectedModelIds.value.length;i++){await testModel(selectedModelIds.value[i]);}t("批量测试完成","success");selectedModelIds.value=[];}
+  async function batchDeleteModels(){if(selectedModelIds.value.length===0)return;if(confirmingDelete.value!=="batch"){confirmingDelete.value="batch";setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;for(var i=0;i<selectedModelIds.value.length;i++){await api("/api/v1/extraction/models/"+selectedModelIds.value[i],{method:"DELETE"});}t("已删除 "+selectedModelIds.value.length+" 个模型","success");selectedModelIds.value=[];loadModels();}
   function deleteModel(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/models/'+id,{method:'DELETE'});t('已删除','success');loadModels();},'删除中...');}
   async function testModel(id){
     // 在 modal 内——结果内联显示
@@ -1034,7 +1043,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},5000);
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,loadSchedules,toggleSchedule,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
 }});
 app.mount('#app');
 </script>
