@@ -30,7 +30,7 @@
 
 /* ═══════════ Reset ═══════════ */
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-body{font-family:var(--font);background:var(--c-bg);color:var(--c-text);height:100vh;display:flex;-webkit-font-smoothing:antialiased;}
+body{font-family:var(--font);background:radial-gradient(ellipse at top left,rgba(74,222,128,.04),transparent 50%),radial-gradient(ellipse at bottom right,rgba(139,92,246,.04),transparent 50%),var(--c-bg);color:var(--c-text);height:100vh;display:flex;-webkit-font-smoothing:antialiased;}
 a{color:var(--c-accent);text-decoration:none}
 input,select,textarea,button{font-family:inherit}
 ::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--c-border);border-radius:3px}
@@ -79,7 +79,7 @@ input,select,textarea,button{font-family:inherit}
 .btn-danger{background:var(--c-danger-light);color:var(--c-danger);border-color:var(--c-danger-light)}
 .btn-danger:hover{background:var(--c-danger);color:#fff}
 .btn-ghost{border:none;background:transparent;color:var(--c-text-secondary);padding:6px 8px}
-.btn-ghost:hover{background:var(--c-surface-alt);color:var(--c-text)}.btn-icon{color:#9ca3af;transition:all .15s}.btn-icon:hover{color:#6366f1;transform:scale(1.15)}.btn-icon:active{transform:scale(.9)}.btn-icon-delete:hover{color:#fca5a5!important}.btn-icon-delete:active{color:#ef4444!important}
+.btn-ghost:hover{background:var(--c-surface-alt);color:var(--c-text)}.btn-icon{color:#94a3b8;transition:all .2s}.btn-icon:hover{transform:scale(1.15)}.btn-icon:active{transform:scale(.9)}.btn-icon.hover-green:hover{color:#10b981!important}.btn-icon.hover-red:hover{color:#fca5a5!important}.btn-icon.hover-orange:hover{color:#f59e0b!important}.btn-icon.hover-blue:hover{color:#3b82f6!important}.btn-icon.hover-purple:hover{color:#8b5cf6!important}
 .btn-sm{padding:5px 10px;font-size:11.5px}
 .btn-xs{padding:3px 7px;font-size:10.5px;border-radius:5px}
 .btn-group{display:flex;gap:8px;flex-wrap:nowrap;align-items:center}
@@ -132,9 +132,9 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 @keyframes slideUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
 
 /* ═══════════ Progress ═══════════ */
-.progress{height:8px;background:#e5e7eb;border-radius:4px;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
+.progress{height:8px;background:#e5e7eb;border:1px solid #e5e7eb;border-radius:4px;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
 .progress-bar{height:100%;border-radius:4px;transition:width .4s;position:relative}.progress-bar::after{content:"";position:absolute;right:0;top:0;bottom:0;width:4px;background:rgba(255,255,255,.4);border-radius:0 4px 4px 0;opacity:0}.progress-bar.success::after,.progress-bar.danger::after{opacity:1}
-.progress-bar.success{background:linear-gradient(90deg,#34d399,#10b981);position:relative}.progress-bar.success::after{content:"";position:absolute;right:0;top:50%;transform:translateY(-50%);width:4px;height:4px;border-radius:50%;background:rgba(255,255,255,.6)}.progress-bar.warning{background:#ea580c}.progress-bar.danger{background:#ef4444}.progress-bar.running{background:repeating-linear-gradient(-45deg,#3b82f6,#3b82f6 6px,#60a5fa 6px,#60a5fa 12px);background-size:200% 100%;animation:progressStripe 3.6s linear infinite}@keyframes progressStripe{from{background-position:0 0}to{background-position:200% 0}}.progress-bar.pending{background:repeating-linear-gradient(-45deg,#8b5cf6,#8b5cf6 6px,#a78bfa 6px,#a78bfa 12px);background-size:200% 100%;animation:progressStripe 3.6s linear infinite}
+.progress-bar.success{background:linear-gradient(90deg,#34d399,#10b981);position:relative;border-radius:4px}@keyframes sparkle{0%,100%{opacity:1;transform:translateY(-50%) scale(1)}50%{opacity:.5;transform:translateY(-50%) scale(1.5)}}.progress-bar.success::after{content:"✦";position:absolute;right:-6px;top:50%;transform:translateY(-50%);font-size:10px;color:#fbbf24;animation:sparkle 1.5s infinite}.progress-bar.warning{background:linear-gradient(90deg,#ef4444,#f59e0b,#eab308,#10b981,#3b82f6);border-radius:4px}.progress-bar.danger{background:repeating-linear-gradient(90deg,#ef4444,#ef4444 6px,transparent 6px,transparent 10px);border-radius:4px}.progress-bar.running{background:repeating-linear-gradient(-45deg,#3b82f6,#3b82f6 6px,#60a5fa 6px,#60a5fa 12px);background-size:200% 100%;animation:progressStripe 3.6s linear infinite;box-shadow:0 0 6px rgba(59,130,246,.3)}@keyframes progressStripe{from{background-position:0 0}to{background-position:200% 0}}.progress-bar.pending{background:repeating-linear-gradient(-45deg,#c4b5fd,#c4b5fd 8px,#ede9fe 8px,#ede9fe 16px);background-size:200% 200%;animation:progressStripe 4s linear infinite}
 .stage-item{display:flex;align-items:center;gap:0;padding:6px 0;font-size:12.5px}
 .stage-item .icon{width:20px;text-align:center}
 .stage-item .bar-wrap{flex:1;height:5px;background:var(--c-border-light);border-radius:3px;overflow:hidden}
@@ -186,10 +186,10 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .stat-trend{font-size:11px;margin-top:4px;font-weight:500;color:var(--c-text-muted)}
 .stat-trend.up{color:var(--c-success)}.stat-trend.down{color:var(--c-danger)}.stat-trend.neutral{color:var(--c-text-muted)}
 .stat-card.pulse{border-color:var(--c-info);animation:statPulse 2s infinite}
-@keyframes failedPulse{0%,100%{border-color:#fca5a5}50%{border-color:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,.15)}}.failed-pulse{animation:failedPulse 2.5s infinite}@keyframes statPulse{0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,.2)}50%{box-shadow:0 0 0 8px rgba(99,102,241,0)}}
+@keyframes failedPulse{0%,100%{border-color:#fca5a5}50%{border-color:#fca5a5;box-shadow:0 0 0 3px rgba(239,68,68,.15)}}.failed-pulse{animation:failedPulse 2.5s infinite}@keyframes statPulse{0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,.2)}50%{box-shadow:0 0 0 8px rgba(99,102,241,0)}}
 .wizard-step{transition:color .3s,border-color .3s}
 .wizard-content-enter{animation:slideRight .2s}
-@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
+@keyframes rowFlash{0%{background:linear-gradient(90deg,transparent,rgba(99,102,241,.1),transparent)}100%{background:transparent}}.row-flash{animation:rowFlash 1.5s ease-out}@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
 .result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .result-panel{border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:16px;max-height:500px;overflow-y:auto;font-size:13px;line-height:1.6;background:var(--c-surface-alt)}
 .result-panel pre{white-space:pre-wrap;word-break:break-all;font-family:inherit}
@@ -203,6 +203,16 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .banner{display:flex;align-items:center;gap:0;padding:12px 18px;border-radius:var(--radius-sm);font-size:12.5px;margin-bottom:16px}
 .banner-info{background:var(--c-accent-light);border:1px solid rgba(79,110,247,.2);color:var(--c-accent)}
 .banner-warn{background:var(--c-warning-light);border:1px solid #fde68a;color:#92400e}
+
+/* Micro-interactions */
+@keyframes breathe{0%,100%{opacity:.6}50%{opacity:1}}
+.pulse{border-left-color:#06b6d4!important;animation:breathe 2s infinite}
+/* Rainbow progress sheen */
+.progress-bar.warning{background:linear-gradient(90deg,#ef4444,#f59e0b,#eab308,#10b981,#3b82f6);background-size:300% 100%;animation:rainbowSheen 3s linear infinite;border-radius:4px}
+@keyframes rainbowSheen{0%{background-position:0% 0%}50%{background-position:100% 0%}100%{background-position:0% 0%}}
+/* Card hover lift */
+.stat-card:hover{transform:translateY(-2px);box-shadow:0 12px 28px -6px rgba(0,0,0,.12);transition:all .3s ease-out;z-index:1}
+
 </style>
 </head>
 <body>
@@ -215,7 +225,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <span v-html="Icons.task" style="width:16px;height:16px;display:inline-flex;"></span> 任务中心
       <span class="badge" v-if="extStats.running>0">{{extStats.running}}</span>
     </div>
-    <div class="nav-item" :class="{active:tab==='schedules'}" @click="tab='schedules';loadSchedules();">
+    <div class="nav-item" :class="{active:tab==='schedules'}" :class="{'card-glow running-glow':highlightCard==='running'||highlightCard==='pending'}" @click="tab='schedules';loadSchedules();">
       <span v-html="Icons.clock" style="width:16px;height:16px;display:inline-flex;"></span> 定时任务
       <span class="badge" v-if="extStats.scheduled>0" style="background:var(--c-warning);">{{extStats.scheduled}}</span>
     </div>
@@ -241,31 +251,36 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="main-body">
     <!-- Stats -->
     <div class="stat-grid">
-      <div class="stat-card" style="background:radial-gradient(ellipse at 50% 0%,rgba(148,163,184,.08),rgba(148,163,184,0));border-left:4px solid #b45309;grid-column:span 2;" @click="taskFilter.status='';loadTasks();">
+      <div class="stat-card" style="background:linear-gradient(180deg,#10b981,#eab308,#f59e0b,#ef4444,#8b5cf6,#3b82f6) left/4px 100% no-repeat,linear-gradient(90deg,#10b981,#eab308,#f59e0b,#ef4444,#8b5cf6,#3b82f6) bottom/100% 3px no-repeat,#f8fafc;box-shadow:0 0 0 1px rgba(0,0,0,.04),0 4px 16px -4px rgba(0,0,0,.06);border-radius:12px;grid-column:span 2;" @click="taskFilter.status='';loadTasks();">
   <div style="display:flex;align-items:center;gap:18px;">
-    <div style="position:relative;width:56px;height:56px;flex-shrink:0;">
-      <svg viewBox="0 0 40 40" style="width:56px;height:56px;transform:rotate(-90deg);filter:drop-shadow(0 1px 2px rgba(0,0,0,.1));">
+    <div style="position:relative;width:64px;height:64px;flex-shrink:0;">
+      <svg viewBox="0 0 40 40" style="width:64px;height:64px;transform:rotate(-90deg);filter:drop-shadow(0 2px 3px rgba(0,0,0,.12));">
         <circle cx="20" cy="20" r="15" fill="none" stroke="#e5e7eb" stroke-width="5"/>
-        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g1)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)+' 94.2'" stroke-linecap="round"/>
-        <circle cx="20" cy="20" r="15" fill="none" stroke="#fff" stroke-width="0.8" :stroke-dasharray="(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)+' 94.2'" stroke-linecap="round" opacity="0.5"/>
-        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g2)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.failed/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)" stroke-linecap="round"/>
-        <circle cx="20" cy="20" r="15" fill="none" stroke="#fff" stroke-width="0.8" :stroke-dasharray="(extStats.total>0?Math.round(extStats.failed/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)" stroke-linecap="round" opacity="0.5"/>
-        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g3)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.running/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round((extStats.success+extStats.failed)/extStats.total*94.2):0)" stroke-linecap="round"/>
-        <circle cx="20" cy="20" r="15" fill="none" stroke="#fff" stroke-width="0.8" :stroke-dasharray="(extStats.total>0?Math.round(extStats.running/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round((extStats.success+extStats.failed)/extStats.total*94.2):0)" stroke-linecap="round" opacity="0.5"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g1)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)+' 94.2'" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="0.5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)+' 94.2'" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g4)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round((extStats.total - extStats.success - extStats.failed - extStats.running - extStats.scheduled)/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g2)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.failed/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round((extStats.success)/extStats.total*94.2):0)" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="0.5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.failed/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round(extStats.success/extStats.total*94.2):0)" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g3)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.running/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round((extStats.success+extStats.failed)/extStats.total*94.2):0)" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="0.5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.running/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round((extStats.success+extStats.failed)/extStats.total*94.2):0)" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g5)" stroke-width="5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.scheduled/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round((extStats.success+extStats.failed+extStats.running)/extStats.total*94.2):0)" stroke-linecap="butt"/>
+        <circle cx="20" cy="20" r="15" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="0.5" :stroke-dasharray="(extStats.total>0?Math.round(extStats.scheduled/extStats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(extStats.total>0?Math.round((extStats.success+extStats.failed+extStats.running)/extStats.total*94.2):0)" stroke-linecap="butt"/>
         <defs>
-          <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#34d399"/><stop offset="100%" stop-color="#10b981"/></linearGradient>
+          <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#4ade80"/><stop offset="100%" stop-color="#10b981"/></linearGradient>
           <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#f87171"/><stop offset="100%" stop-color="#ef4444"/></linearGradient>
-          <linearGradient id="g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#67e8f9"/><stop offset="100%" stop-color="#06b6d4"/></linearGradient>
+          <linearGradient id="g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#3b82f6"/></linearGradient>
+          <linearGradient id="g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fbbf24"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>
+          <linearGradient id="g5" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#a78bfa"/><stop offset="100%" stop-color="#8b5cf6"/></linearGradient>
         </defs>
       </svg>
       <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;line-height:1;">
         <div style="width:36px;height:36px;background:rgba(0,0,0,.02);border-radius:50%;display:flex;align-items:center;justify-content:center;">
-          <span style="font-size:14px;font-weight:800;color:#92400e;">{{extStats.total||0}}</span>
+          <span style="font-size:14px;font-weight:800;color:#475569;">{{extStats.total||0}}</span>
         </div>
       </div>
     </div>
     <div style="flex:1;">
-      <div style="font-size:24px;font-weight:700;color:#92400e;">总任务</div>
+      <div style="font-size:24px;font-weight:700;color:#475569;">总任务</div>
       <div class="stat-trend" :class="extStats.today>0?'up':'neutral'" style="font-size:14px;margin-top:2px;">{{extStats.today>0?'+'+extStats.today+' 今日':'—'}}</div>
       <div style="display:flex;gap:14px;margin-top:6px;font-size:14px;">
         <span style="color:#10b981;font-weight:600;">● {{extStats.success||0}} 完成</span><span style="color:#e5e7eb;">|</span>
@@ -275,9 +290,9 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
     </div>
   </div>
 </div>
-      <div class="stat-card" @click="taskFilter.status==='completed'?(taskFilter.status='',loadTasks()):(taskFilter.status='completed',loadTasks());" style="background:linear-gradient(135deg,rgba(16,185,129,.08),rgba(16,185,129,.02));border-left:4px solid #6ee7b7;" :class="{'card-active completed-card':taskFilter.status==='completed'}"><div class="stat-icon" v-html="Icons.check"></div><div class="stat-val" style="color:var(--c-success);">{{extStats.success||0}}</div><div class="stat-lbl">已完成</div><div style="display:flex;align-items:center;gap:8px;margin-top:4px;"><div class="progress" style="height:6px;flex:1;border-radius:3px;background:#e5e7eb;"><div class="progress-bar success" style="border-radius:3px;position:relative;" :style="{width:(extStats.total>0?Math.round(extStats.success/extStats.total*100):0)+'%'}"></div></div><span style="font-size:10px;color:var(--c-text-muted);white-space:nowrap;">{{extStats.total>0?Math.round(extStats.success/extStats.total*100):0}}%</span></div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,rgba(239,68,68,.06),rgba(239,68,68,.01));border-left:4px solid #fca5a5;" @click="taskFilter.status==='failed'?(taskFilter.status='',loadTasks()):(taskFilter.status='failed',loadTasks());" :class="{'card-active failed-card':taskFilter.status==='failed','failed-pulse':extStats.failed>0}"><div class="stat-icon" v-html="Icons.alert"></div><div class="stat-val" style="color:#dc2626;">{{extStats.failed||0}}</div><div class="stat-lbl">处理失败</div><div class="stat-trend" :class="extStats.failed>0?'down':'neutral'">{{extStats.failed>0?extStats.failed+' 个失败':'—'}}</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,rgba(6,182,212,.06),rgba(6,182,212,.01));border-left:4px solid #67e8f9;" @click="tab='schedules';loadSchedules();">
+      <div class="stat-card" @click="taskFilter.status==='completed'?(taskFilter.status='',loadTasks()):(taskFilter.status='completed',loadTasks());" style="background:linear-gradient(135deg,#f5fdf9 0%,#e6f9f0 50%,#d1f5e3 100%);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;" :class="{'card-active completed-card':taskFilter.status==='completed','card-glow completed-glow':highlightCard==='completed'||highlightCard==='partial'}"><div class="stat-icon" v-html="Icons.check"></div><div class="stat-val" style="color:var(--c-success);">{{extStats.success||0}}</div><div class="stat-lbl">已完成</div><div style="display:flex;align-items:center;gap:8px;margin-top:4px;"><div class="progress" style="height:6px;flex:1;border-radius:3px;background:#e5e7eb;border:1px solid #e5e7eb;"><div class="progress-bar success" style="border-radius:3px;position:relative;" :style="{width:(extStats.total>0?Math.round(extStats.success/extStats.total*100):0)+'%'}"></div></div><span style="font-size:10px;color:var(--c-text-muted);white-space:nowrap;">{{extStats.total>0?Math.round(extStats.success/extStats.total*100):0}}%</span></div></div>
+      <div class="stat-card" style="background:linear-gradient(135deg,#fefafa 0%,#fef0f0 50%,#fdd5d5 100%);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;" @click="taskFilter.status==='failed'?(taskFilter.status='',loadTasks()):(taskFilter.status='failed',loadTasks());" :class="{'card-active failed-card':taskFilter.status==='failed','failed-pulse':extStats.failed>0,'card-glow failed-glow':highlightCard==='failed'}"><div class="stat-icon" v-html="Icons.alert"></div><div class="stat-val" style="color:#dc2626;">{{extStats.failed||0}}</div><div class="stat-lbl">处理失败</div><div class="stat-trend" :class="extStats.failed>0?'down':'neutral'">{{extStats.failed>0?extStats.failed+' 个失败':'—'}}</div></div>
+      <div class="stat-card" style="background:linear-gradient(135deg,#f5fdfd 0%,#e6f9fa 50%,#d0f2f5 100%);box-shadow:0 8px 24px -4px rgba(6,182,212,.2);border-left:4px solid #67e8f9;" :class="{'card-glow running-glow':highlightCard==='running'||highlightCard==='pending'}" @click="tab='schedules';loadSchedules();">
   <div style="display:flex;align-items:center;gap:12px;height:100%;">
     <div style="flex:1;text-align:center;padding-right:12px;border-right:1px solid var(--c-border-light);">
       <div class="stat-val" style="font-size:22px;font-weight:700;color:#0891b2;">{{extStats.running||0}}</div>
@@ -291,7 +306,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
     </div>
   </div>
 </div>
-      <div class="stat-card" style="background:linear-gradient(135deg,rgba(234,179,8,.06),rgba(234,179,8,.01));border-left:4px solid #fcd34d;"><div class="stat-icon" v-html="Icons.cube"></div><div class="stat-val" style="color:#d97706;">{{extStats.total_processed||0}}</div><div class="stat-lbl">累计处理</div><div class="stat-trend" :class="extStats.today_processed>0?'up':'neutral'">{{extStats.today_processed>0?'+'+extStats.today_processed+' 今日':'—'}}</div></div>
+      <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5 0%,#fef6e0 50%,#fde9b0 100%);box-shadow:0 8px 24px -4px rgba(234,179,8,.2);border-left:4px solid #fcd34d;"><div class="stat-icon" v-html="Icons.cube"></div><div class="stat-val" style="color:#d97706;">{{extStats.total_processed||0}}</div><div class="stat-lbl">累计处理</div><div class="stat-trend" :class="extStats.today_processed>0?'up':'neutral'">{{extStats.today_processed>0?'+'+extStats.today_processed+' 今日':'—'}}</div></div>
       
     </div>
     <!-- Toolbar -->
@@ -301,7 +316,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <select class="form-select" v-model="taskFilter.source" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
       <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="taskFilter.search" @keyup.enter="loadTasks" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div style="flex:1;"></div>
-      <button class="btn btn-sm" :class="confirmingDelete==='batch'?'btn-danger':'btn-danger'" v-if="selectedIds.length>0" @click="batchDelete">{{confirmingDelete==='batch'?'确认删除? ':''}}<span v-html="Icons.trash" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{selectedIds.length}})</button>
+      <button class="btn btn-sm" :class="confirmingDelete==='batch'?'btn-ghost':'btn-ghost'" v-if="selectedIds.length>0" @click="batchDelete">{{confirmingDelete==='batch'?'确认删除? ':''}}<span v-html="Icons.trash" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{selectedIds.length}})</button>
       <button class="btn btn-sm" v-if="selectedIds.length>0" @click="batchExport"><span v-html="Icons.export"></span> 导出({{selectedIds.length}})</button>
     </div>
     <!-- Table -->
@@ -311,23 +326,23 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         <th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th>进度</th><th>平均耗时</th><th>调度</th><th>创建时间</th><th style="width:130px;">操作</th>
       </tr></thead>
       <tbody>
-        <tr v-for="(t,i) in pagedTasks" :key="t.id" :style="i===0?'border-left:2px solid var(--c-accent)':''">
+        <tr v-for="(t,i) in pagedTasks" :key="t.id" :style="i===0?'border-left:2px solid var(--c-accent)':''" :class="{'row-flash':t.id===newTaskId}">
           <td><input type="checkbox" :value="t.id" v-model="selectedIds"></td>
           <td><a href="javascript:void(0)" @click="openTaskDetail(t.id)" style="font-weight:600;">{{t.name}}</a></td>
           <td style="font-size:12px;color:var(--c-text-secondary);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="sL(t.source)">{{sL(t.source)}}</td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="tab='configs';loadConfigs();" style="color:var(--c-accent);">{{cfgName(t.config_id)}}</a></td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="tab='models';loadModels();" style="color:var(--c-accent);">{{mdlName(t.model_id)}}</a></td>
-          <td><span class="tag" :class="'tag-'+t.status" :title="failTip(t)">{{sl(t.status)}}</span></td>
-          <td style="min-width:110px;"><div class="progress"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:var(--c-text-secondary);margin-top:3px;">{{t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
-          <td style="font-size:11px;color:var(--c-text-secondary);">{{t.avg_duration_ms?t.avg_duration_ms>=1000?(t.avg_duration_ms/1000).toFixed(1)+'s':t.avg_duration_ms.toFixed(0)+'ms':'-'}}</td>
+          <td><span class="tag" :class="'tag-'+t.status" :title="failTip(t)" @mouseenter="highlightCard=t.status" @mouseleave="highlightCard=''">{{sl(t.status)}}</span></td>
+          <td style="min-width:110px;"><div class="progress"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:var(--c-text-secondary);margin-top:3px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · 待执行':t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
+          <td style="font-size:11px;color:var(--c-text-secondary);">{{t.avg_duration_ms?t.avg_duration_ms>=1000?(t.avg_duration_ms/1000).toFixed(1)+' s':t.avg_duration_ms.toFixed(0)+' ms':'-'}}</td>
           <td style="font-size:14px;">{{scheduleLabel(t)}}</td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{(t.created_at||'').slice(0,10)}}</td>
           <td><div class="btn-group">
-            <button class="btn btn-xs" @click="openTaskDetail(t.id)" class="btn-icon" title="详情" v-html="Icons.edit"></button>
-            <button v-if="t.status==='running'" class="btn btn-xs" @click="controlTask(t.id,'pause')" class="btn-icon" title="暂停" v-html="Icons.pause"></button>
-            <button v-if="t.status==='paused'" class="btn btn-xs" @click="controlTask(t.id,'resume')" class="btn-icon" title="继续" v-html="Icons.play"></button>
-            <button class="btn btn-xs" @click="cloneTask(t.id)" class="btn-icon" title="克隆" v-html="Icons.copy"></button>
-            <button class="btn btn-xs" :class="confirmingDelete===t.id?'btn-danger':'btn-ghost'" @click="deleteTask(t.id)" class="btn-icon btn-icon-delete" :title="confirmingDelete===t.id?'确认删除':'删除'" :style="confirmingDelete===t.id?'color:#ef4444':''">{{confirmingDelete===t.id?'确认?':''}}<span v-html="Icons.trash" style="display:inline-flex;"></span></button>
+            <button class="btn btn-xs" @click="openTaskDetail(t.id)" :class="['btn-icon',t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple']" title="详情" v-html="Icons.edit"></button>
+            <button v-if="t.status==='running'" class="btn btn-xs" @click="controlTask(t.id,'pause')" :class="['btn-icon',t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple']" title="暂停" v-html="Icons.pause"></button>
+            <button v-if="t.status==='paused'" class="btn btn-xs" @click="controlTask(t.id,'resume')" :class="['btn-icon',t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple']" title="继续" v-html="Icons.play"></button>
+            <button class="btn btn-xs" @click="cloneTask(t.id)" :class="['btn-icon',t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple']" title="克隆" v-html="Icons.copy"></button>
+            <button class="btn btn-xs" :class="confirmingDelete===t.id?'btn-ghost':'btn-ghost'" @click="deleteTask(t.id)" class="btn-icon btn-icon-delete" :title="confirmingDelete===t.id?'确认删除':'删除'" :style="confirmingDelete===t.id?'color:#fca5a5':''">{{confirmingDelete===t.id?'确认?':''}}<span v-html="Icons.trash" style="display:inline-flex;"></span></button>
           </div></td>
         </tr>
         <tr v-if="tasks.length===0"><td colspan="11"><div class="empty-state"><div class="icon" v-html="Icons.ai"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;loadSchema();newTask.source.type='db_field';"><span v-html="Icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从数据库提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='file_upload';"><span v-html="Icons.folder" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从文件提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='server_dir';"><span v-html="Icons.folderOpen" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从服务器目录</button></div></div></td></tr>
@@ -367,8 +382,8 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <div class="stat-card"><div class="stat-val" style="color:var(--c-success);">{{detailTask.success_count||0}}</div><div class="stat-lbl">✅ 成功</div></div>
       <div class="stat-card"><div class="stat-val" style="color:var(--c-danger);">{{detailTask.failed_count||0}}</div><div class="stat-lbl">❌ 失败</div></div>
       <div class="stat-card"><div class="stat-val">{{detailTask.pending_count||0}}</div><div class="stat-lbl">待处理</div></div>
-      <div class="stat-card"><div class="stat-val">{{detailTask.avg_duration_ms?detailTask.avg_duration_ms.toFixed(0)+'ms':'-'}}</div><div class="stat-lbl">单条平均</div></div>
-      <div class="stat-card"><div class="stat-val">{{detailTask.model_avg_ms?detailTask.model_avg_ms.toFixed(0)+'ms':'-'}}</div><div class="stat-lbl">模型耗时</div></div>
+      <div class="stat-card"><div class="stat-val">{{detailTask.avg_duration_ms?detailTask.avg_duration_ms.toFixed(0)+' ms':'-'}}</div><div class="stat-lbl">单条平均</div></div>
+      <div class="stat-card"><div class="stat-val">{{detailTask.model_avg_ms?detailTask.model_avg_ms.toFixed(0)+' ms':'-'}}</div><div class="stat-lbl">模型耗时</div></div>
       <div class="stat-card"><div class="stat-val">{{speedPerMin!=='-'?speedPerMin+'/min':'-'}}</div><div class="stat-lbl">处理速度</div></div>
       <div class="stat-card"><div class="stat-val">{{detailTask.total_duration_ms?fmtMs(detailTask.total_duration_ms):'-'}}</div><div class="stat-lbl">总耗时</div></div>
     </div>
@@ -425,7 +440,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
           </div><span v-else style="color:var(--c-danger);font-size:10px;">{{r.error||'失败'}}</span></td>
           <td><span style="font-size:11px;font-weight:600;" :style="{color:avgConf(r)>0.7?'var(--c-success)':avgConf(r)>0.4?'var(--c-warning)':'var(--c-danger)'}">{{avgConf(r)>0?Math.round(avgConf(r)*100)+'%':'-'}}</span></td>
           <td><span v-if="r.saved_to_db" style="color:var(--c-success);">✅</span><span v-else style="color:var(--c-text-muted);">-</span></td>
-          <td style="font-size:14px;">{{r.duration_ms?r.duration_ms.toFixed(0)+'ms':'-'}}</td>
+          <td style="font-size:14px;">{{r.duration_ms?r.duration_ms.toFixed(0)+' ms':'-'}}</td>
           <td><button class="btn btn-xs" @click="previewResult(r)">👁</button><button v-if="!r.saved_to_db&&r.status==='success'" class="btn btn-xs" @click="saveOneToDb(r)">💾</button></td>
         </tr></tbody>
       </table></div>
@@ -787,7 +802,7 @@ const app = createApp({setup(){
   const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
   const uploadFiles=ref([]),dragOver=ref(false),docList=ref([]),pickFileIds=ref([]),dirValidate=ref(null);
   const fileInput=ref(null);
-  const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);const confirmingDelete=ref(null);
+  const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);const confirmingDelete=ref(null);const highlightCard=ref('');const newTaskId=ref('');
   const showApiKey=ref(false),showSecretKey=ref(false);
   const modelAdvanced=ref(false),modelTesting=ref(false),modelTestResult=ref(null);
   const llmPreset=ref('');
@@ -804,7 +819,7 @@ const app = createApp({setup(){
   async function withBusy(fn,msg){busy.value=true;busyMsg.value=msg||'';try{await fn();}finally{busy.value=false;busyMsg.value='';}}
   function failTip(t){if(!t||!t.failure_items||!t.failure_items.length)return t.error||'';return t.failure_items.slice(0,5).map(function(f){return f.source_ref+': '+f.error;}).join('\n');}function scheduleLabel(t){var s=t.schedule_type||t.exec_settings?.schedule_type;if(!s||s==='once')return '一次';var m={hourly:'每小时整点',daily:'每天 08:00',weekly:'每周一 08:00',cron:t.exec_settings?.schedule_cron?'Cron: '+t.exec_settings.schedule_cron:'Cron'};return m[s]||s;}function sl(s){var m={pending:"待执行",running:"处理中",paused:"已暂停",partial:"部分完成",completed:"完成",failed:"失败",cancelled:"已取消"};return m[s]||s;}
   function sL(s){if(!s||!s.type)return'-';if(s.type==='db_field')return '库: '+s.table_name+'.'+s.field_name;if(s.type==='file_upload')return (s.file_ids||[]).length+'个文件';if(s.type==='server_dir')return '目录: '+s.dir_path;return s.type;}
-  function fmtMs(ms){if(ms<1000)return ms.toFixed(0)+'ms';if(ms<60000)return (ms/1000).toFixed(1)+'s';return Math.floor(ms/60000)+'m'+Math.round((ms%60000)/1000)+'s';}
+  function fmtMs(ms){if(ms<1000)return ms.toFixed(0)+' ms';if(ms<60000)return (ms/1000).toFixed(1)+' s';return Math.floor(ms/60000)+'m'+Math.round((ms%60000)/1000)+' s';}
   function avgConf(r){var c=r.confidence||{},v=Object.values(c).filter(function(x){return typeof x==='number'});return v.length?Math.round(v.reduce(function(a,b){return a+b;},0)/v.length*100)/100:0;}
   function formatSize(b){if(!b)return'0B';if(b<1024)return b+'B';if(b<1048576)return (b/1024).toFixed(1)+'KB';return (b/1048576).toFixed(1)+'MB';}
 
@@ -828,7 +843,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
 
   // Tasks
   async function loadTasks(){var p=new URLSearchParams();if(taskFilter.status)p.set('status',taskFilter.status);if(taskFilter.type)p.set('type',taskFilter.type);if(taskFilter.search)p.set('search',taskFilter.search);if(taskFilter.source)p.set('source',taskFilter.source);p.set('offset',(page.value-1)*pageSize);p.set('limit',pageSize);try{var r=await api('/api/v1/extraction/tasks?'+p.toString());var j=await r.json();tasks.value=j.tasks||j;totalPages.value=Math.max(1,Math.ceil((j.total||tasks.value.length)/pageSize));}catch(e){}}
-  async function doCreateTask(){if(!newTask.name){t('请输入任务名称','warning');return;}if(newTask.source.type==='db_field'&&(!newTask.source.table_name||!newTask.source.field_name)){t('请选择数据库表和字段','warning');return;}if(newTask.source.type==='file_upload'&&uploadFiles.value.filter(function(x){return x.status==='done';}).length===0){t('请先上传文件','warning');return;}if(newTask.source.type==='existing_files'&&pickFileIds.value.length===0){t('请选择知识库文件','warning');return;}if(newTask.source.type==='server_dir'&&!newTask.source.dir_path){t('请输入服务器目录路径','warning');return;}if(!newTask.config_id){t('请选择提取配置','warning');return;}if(!newTask.model_id){t('请选择模型配置','warning');return;}await withBusy(async function(){try{var b=JSON.parse(JSON.stringify(newTask));delete b.source.file_ids_str;if(b.source.type==='file_upload'){b.source.file_ids=uploadFiles.value.filter(function(x){return x.status==='done'&&x.doc_id;}).map(function(x){return x.doc_id;});}if(b.source.type==='existing_files'){b.source.file_ids=pickFileIds.value;}var r=await api('/api/v1/extraction/tasks',{method:'POST',body:b});var j=await r.json();if(j.status==='ok'){t('创建成功','success');showCreateTask.value=false;loadTasks();setTimeout(function(){openTaskDetail(j.id);},500);}else t('失败:'+(j.detail||''),'error');}catch(e){t('失败:'+e.message,'error');}},'创建任务中...');}
+  async function doCreateTask(){if(!newTask.name){t('请输入任务名称','warning');return;}if(newTask.source.type==='db_field'&&(!newTask.source.table_name||!newTask.source.field_name)){t('请选择数据库表和字段','warning');return;}if(newTask.source.type==='file_upload'&&uploadFiles.value.filter(function(x){return x.status==='done';}).length===0){t('请先上传文件','warning');return;}if(newTask.source.type==='existing_files'&&pickFileIds.value.length===0){t('请选择知识库文件','warning');return;}if(newTask.source.type==='server_dir'&&!newTask.source.dir_path){t('请输入服务器目录路径','warning');return;}if(!newTask.config_id){t('请选择提取配置','warning');return;}if(!newTask.model_id){t('请选择模型配置','warning');return;}await withBusy(async function(){try{var b=JSON.parse(JSON.stringify(newTask));delete b.source.file_ids_str;if(b.source.type==='file_upload'){b.source.file_ids=uploadFiles.value.filter(function(x){return x.status==='done'&&x.doc_id;}).map(function(x){return x.doc_id;});}if(b.source.type==='existing_files'){b.source.file_ids=pickFileIds.value;}var r=await api('/api/v1/extraction/tasks',{method:'POST',body:b});var j=await r.json();if(j.status==='ok'){t('创建成功','success');newTaskId.value=j.id;showCreateTask.value=false;loadTasks();setTimeout(function(){openTaskDetail(j.id);},500);}else t('失败:'+(j.detail||''),'error');}catch(e){t('失败:'+e.message,'error');}},'创建任务中...');}
   function deleteTask(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});t('已删除','success');selectedIds.value=selectedIds.value.filter(function(x){return x!==id;});loadTasks();},'删除中...');}
   function batchDelete(){if(confirmingDelete.value!=='batch'){confirmingDelete.value='batch';setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){var ok=0,fail=0;for(var i=0;i<selectedIds.value.length;i++){try{await api('/api/v1/extraction/tasks/'+selectedIds.value[i],{method:'DELETE'});ok++;}catch(e){fail++;}}t('删除 '+ok+'/'+selectedIds.value.length+(fail>0?' ('+fail+'失败)':''),fail>0?'warning':'success');selectedIds.value=[];loadTasks();},'批量删除...');}
   async function batchExport(){await withBusy(async function(){var ok=0;for(var i=0;i<selectedIds.value.length;i++){try{await exportTaskResults(selectedIds.value[i],'xlsx');ok++;}catch(e){}}t('导出 '+ok+'/'+selectedIds.value.length,'success');},'批量导出...');}
@@ -841,7 +856,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
 
   // Stage progress
   const speedPerMin=computed(function(){if(!detailTask.value||!detailTask.value.total_duration_ms||detailTask.value.total_duration_ms<1000)return'-';var n=detailTask.value.success_count+detailTask.value.failed_count;return Math.round(n/(detailTask.value.total_duration_ms/60000));});
-  const etaText=computed(function(){if(!detailTask.value||!detailTask.value.pending_count||!detailTask.value.avg_duration_ms)return'';var eta=detailTask.value.pending_count*detailTask.value.avg_duration_ms;if(eta<60000)return Math.round(eta/1000)+'s';return Math.round(eta/60000)+'min';});
+  const etaText=computed(function(){if(!detailTask.value||!detailTask.value.pending_count||!detailTask.value.avg_duration_ms)return'';var eta=detailTask.value.pending_count*detailTask.value.avg_duration_ms;if(eta<60000)return Math.round(eta/1000)+' s';return Math.round(eta/60000)+' min';});
   function tabIcon(dt){var m={results:Icons.table,failures:Icons.alert,perf:Icons.chart,logs:Icons.log};return m[dt]||'';}
   function tabLabel(dt){var m={results:'结果预览',failures:'失败记录',perf:'性能分析',logs:'执行日志'};return m[dt]||'';}
   function stagePct(st){var t=detailTask.value;if(!t||!t.total_count)return 0;var done=t.success_count+t.failed_count;if(st==="read")return 100;if(st==="call")return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==="parse")return done>0?Math.round(t.success_count/done*100):0;if(st==="save")return t.status==="completed"||t.status==="partial"?100:0;return 0;}
@@ -960,7 +975,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
 
   onMounted(function(){loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},5000);});
 
-  return {Icons:window.Icons,confirmingDelete,tab,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,loadSchedules,toggleSchedule,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,llmPreset,applyPreset,loadTasks,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,loadSchedules,toggleSchedule,nextTick};
 }});
 app.mount('#app');
 </script>

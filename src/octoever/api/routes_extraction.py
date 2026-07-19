@@ -406,10 +406,21 @@ async def create_task(request: Request):
 
     t = get_extraction_store().create_task(task)
 
+    # 快速估算数据源条目数（不加载全部数据）
+    try:
+        engine = get_extraction_engine()
+        estimated = await engine._count_source(t)
+        logger.info(f"任务创建: 预估条目数={estimated} source={t.source.get('type')}")
+        if estimated > 0:
+            t.total_count = estimated
+            t.pending_count = estimated
+            get_extraction_store().update_task(t.id, {"total_count": estimated, "pending_count": estimated})
+    except Exception as e:
+        logger.warning(f"预估条目数失败: {e}")
+
     # 定时任务不立即执行，待调度器触发
     schedule_type = task.exec_settings.get("schedule_type", "once")
     if schedule_type == "once" or not schedule_type:
-        engine = get_extraction_engine()
         if task.exec_settings.get("call_mode", "async") == "sync":
             await engine.run_task(t.id)
         else:
