@@ -124,6 +124,7 @@ async def list_models():
         "base_url": m.base_url, "model_name": m.model_name,
         "timeout": m.timeout,
         "last_test_ok": m.last_test_ok, "last_test_msg": m.last_test_msg,
+        "today_call_count": m.today_call_count, "call_count_date": m.call_count_date,
         "created_at": m.created_at, "updated_at": m.updated_at,
     } for m in store.list_models()]
 
@@ -148,18 +149,23 @@ async def get_model(model_id: str):
 @router.post("/models")
 async def create_model(request: Request):
     _require_role(request, "analyst")
+    import uuid as _uuid
     body = await request.json()
+    mode = body.get("mode", "public")
+    # PowerAgent: task_id / chat_id 自动生成 UUID
+    task_id = body.get("task_id") or (str(_uuid.uuid4()) if mode == "poweragent" else "")
+    chat_id = body.get("chat_id") or (str(_uuid.uuid4()) if mode == "poweragent" else "")
     m = ModelConfig(
         name=body.get("name", ""),
-        mode=body.get("mode", "public"),
+        mode=mode,
         base_url=body.get("base_url", ""),
         api_key=body.get("api_key", ""),
         model_name=body.get("model_name", ""),
         temperature=float(body.get("temperature", 0.1)),
         max_tokens=int(body.get("max_tokens", 4096)),
         agent_id=body.get("agent_id", ""),
-        task_id=body.get("task_id", ""),
-        chat_id=body.get("chat_id", ""),
+        task_id=task_id,
+        chat_id=chat_id,
         access_key=body.get("access_key", ""),
         secret_key=body.get("secret_key", ""),
         sign_method=body.get("sign_method", "HMAC-SHA256"),
@@ -203,6 +209,10 @@ async def test_unsaved_model(request: Request):
         from ..extraction.engine import _PowerAgentLLM
 
         mode = body.get("mode", "public")
+        if mode == "poweragent":
+            missing = [k for k in ["base_url","agent_id","access_key","secret_key"] if not str(body.get(k, "")).strip()]
+            if missing:
+                return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
         logger.info(f"模型测试(未保存): mode={mode}, base_url={body.get('base_url','')}, model={body.get('model_name','')}")
         model_name = body.get("model_name", "deepseek-chat")
         temperature = float(body.get("temperature", 0.1))
@@ -267,6 +277,12 @@ async def test_model(model_id: str):
         from langchain_core.messages import HumanMessage
         model_name = m.model_name if m.model_name else "deepseek-chat"
         temperature = m.temperature if m.temperature is not None else 0.1
+
+        if m.mode == "poweragent":
+            missing = [k for k in ["base_url","agent_id","access_key","secret_key"] if not str(getattr(m, k, "")).strip()]
+            if missing:
+                return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
+
         logger.info(f"模型测试: id={model_id} name={m.name} mode={m.mode} base_url={m.base_url} model={model_name}")
 
         if m.mode == "poweragent" and m.base_url:
@@ -305,6 +321,7 @@ async def test_model(model_id: str):
 
         # 持久化测试结果
         get_extraction_store().update_model(model_id, {"last_test_ok": True, "last_test_msg": f"{elapsed}ms"})
+        get_extraction_store().increment_model_call_count(model_id)
         logger.info(f"模型测试成功: id={model_id} elapsed={elapsed}ms tokens={tokens}")
 
         return {

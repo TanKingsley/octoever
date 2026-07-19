@@ -118,6 +118,9 @@ class ModelConfig:
     # 测试状态（持久化）
     last_test_ok: bool | None = None   # None=未测试, True=成功, False=失败
     last_test_msg: str = ""
+    # 当日调用计数
+    today_call_count: int = 0
+    call_count_date: str = ""  # YYYY-MM-DD
     created_at: str = ""
     updated_at: str = ""
 
@@ -358,6 +361,8 @@ class ExtractionStore:
                   "sign_method": x.sign_method, "callback_url": x.callback_url,
                   "timeout": x.timeout, "last_test_ok": x.last_test_ok,
                   "last_test_msg": x.last_test_msg,
+                  "today_call_count": x.today_call_count,
+                  "call_count_date": x.call_count_date,
                   "created_at": x.created_at, "updated_at": x.updated_at}
                  for x in self._models.values()])
         return m
@@ -386,6 +391,8 @@ class ExtractionStore:
                   "sign_method": x.sign_method, "callback_url": x.callback_url,
                   "timeout": x.timeout, "last_test_ok": x.last_test_ok,
                   "last_test_msg": x.last_test_msg,
+                  "today_call_count": x.today_call_count,
+                  "call_count_date": x.call_count_date,
                   "created_at": x.created_at, "updated_at": x.updated_at}
                  for x in self._models.values()])
         return m
@@ -406,9 +413,40 @@ class ExtractionStore:
                   "sign_method": x.sign_method, "callback_url": x.callback_url,
                   "timeout": x.timeout, "last_test_ok": x.last_test_ok,
                   "last_test_msg": x.last_test_msg,
+                  "today_call_count": x.today_call_count,
+                  "call_count_date": x.call_count_date,
                   "created_at": x.created_at, "updated_at": x.updated_at}
                  for x in self._models.values()])
         return True
+
+    def increment_model_call_count(self, model_id: str) -> int:
+        """递增模型当日调用次数，返回当前计数。跨天自动归零。"""
+        self._ensure_loaded()
+        m = self._models.get(model_id)
+        if not m:
+            return 0
+        today = _now()[:10]  # YYYY-MM-DD
+        with self._lock:
+            if m.call_count_date != today:
+                m.today_call_count = 1
+                m.call_count_date = today
+            else:
+                m.today_call_count += 1
+            self._save_json(self._models_path,
+                [{"id": x.id, "name": x.name, "mode": x.mode,
+                  "base_url": x.base_url, "api_key": x.api_key,
+                  "model_name": x.model_name, "temperature": x.temperature,
+                  "max_tokens": x.max_tokens, "agent_id": x.agent_id,
+                  "task_id": x.task_id, "chat_id": x.chat_id,
+                  "access_key": x.access_key, "secret_key": x.secret_key,
+                  "sign_method": x.sign_method, "callback_url": x.callback_url,
+                  "timeout": x.timeout, "last_test_ok": x.last_test_ok,
+                  "last_test_msg": x.last_test_msg,
+                  "today_call_count": x.today_call_count,
+                  "call_count_date": x.call_count_date,
+                  "created_at": x.created_at, "updated_at": x.updated_at}
+                 for x in self._models.values()])
+        return m.today_call_count
 
     # ═══════════════════════════════════════════════════════════
     # 任务管理

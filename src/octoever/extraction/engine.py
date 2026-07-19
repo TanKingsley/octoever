@@ -446,6 +446,10 @@ class ExtractionEngine:
                 response = await asyncio.wait_for(llm.ainvoke(messages), timeout=timeout)
                 raw = response.content if hasattr(response, "content") else str(response)
 
+                # 递增模型当日调用计数（含重试，每次 API 调用均计数）
+                if model and model.id:
+                    self._store.increment_model_call_count(model.id)
+
                 # 解析 JSON
                 parsed = self._parse_json_response(raw)
                 if parsed and isinstance(parsed, dict):
