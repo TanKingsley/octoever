@@ -79,7 +79,7 @@ input,select,textarea,button{font-family:inherit}
 .btn-danger{background:var(--c-danger-light);color:var(--c-danger);border-color:var(--c-danger-light)}
 .btn-danger:hover{background:var(--c-danger);color:#fff}
 .btn-ghost{border:none;background:transparent;color:var(--c-text-secondary);padding:6px 8px}
-.btn-ghost:hover{background:var(--c-surface-alt);color:var(--c-text)}.btn-icon{color:#9ca3af;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;transition:all .15s ease;padding:0}.btn-icon:hover{transform:scale(1.1)}.btn-icon:active{transform:scale(.95)}.btn-icon.hover-green:hover{color:#10b981!important}.btn-icon.hover-red:hover{color:#fca5a5!important}.btn-icon.hover-orange:hover{color:#f59e0b!important}.btn-icon.hover-blue:hover{color:#3b82f6!important}.btn-icon.hover-purple:hover{color:#8b5cf6!important}
+.btn-ghost:hover{background:var(--c-surface-alt);color:var(--c-text)}.btn-icon{color:#9ca3af;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;transition:all .15s ease;padding:0}.btn-icon:hover{transform:scale(1.1)}.btn-icon:active{transform:scale(.95)}.btn-icon.hover-green:hover{color:#10b981!important}.btn-icon.hover-red:hover{color:#ef4444!important}.btn-icon.hover-orange:hover{color:#f59e0b!important}.btn-icon.hover-blue:hover{color:#3b82f6!important}.btn-icon.hover-purple:hover{color:#8b5cf6!important}
 .btn-sm{padding:5px 10px;font-size:11.5px}
 .btn-xs{padding:3px 7px;font-size:10.5px;border-radius:5px}
 .btn-group{display:flex;gap:8px;flex-wrap:nowrap;align-items:center}
@@ -169,8 +169,15 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .toast-warning{background:var(--c-warning-light);color:#92400e;border:1px solid #fde68a}
 @keyframes toastIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 @keyframes slideIn{from{transform:translateX(100%);opacity:0}to{transform:translateX(0);opacity:1}}
-@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}.input-invalid,.input-invalid:focus{border-color:#ef4444!important;animation:shake .4s ease;box-shadow:0 0 0 2px rgba(239,68,68,.15)!important}
 
+/* ═══════════ Popover ═══════════ */
+.popover-backdrop{position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,.08);backdrop-filter:blur(2px);animation:fadeIn .15s}
+.popover-card{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9999;background:var(--c-surface);border:1px solid var(--c-border);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.12);padding:20px 24px;min-width:320px;max-width:400px;animation:popIn .2s ease}
+.popover-card .popover-msg{font-size:14px;font-weight:600;color:var(--c-text);margin-bottom:4px}
+.popover-card .popover-hint{font-size:12px;color:var(--c-text-muted);margin-bottom:16px;display:flex;align-items:center;gap:6px}
+.popover-card .popover-actions{display:flex;gap:8px;justify-content:flex-end}
+@keyframes popIn{from{opacity:0;transform:translate(-50%,-50%) scale(.92)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
 /* ═══════════ Other ═══════════ */
 .empty-state{text-align:center;padding:56px 24px;color:var(--c-text-muted)}
 .empty-state .icon{font-size:52px;margin-bottom:16px;opacity:.35}
@@ -178,11 +185,16 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .empty-state p{font-size:13px;max-width:400px;margin:0 auto 20px;line-height:1.6}
 .empty-state .quick-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .preset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-bottom:20px}
-.preset-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:16px;cursor:pointer;transition:all .2s}
-.preset-card:hover{border-color:var(--c-accent);box-shadow:var(--shadow-md);transform:translateY(-1px)}.model-card{border-radius:16px;padding:18px;cursor:pointer;transition:all .3s ease;border:2px solid transparent;box-shadow:0 4px 16px -4px rgba(99,102,241,.15)}.model-card:hover{box-shadow:0 8px 24px -4px rgba(99,102,241,.18)!important}.model-card.selected{border:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1}
-.preset-card .preset-icon{font-size:28px;margin-bottom:8px}
-.preset-card .preset-name{font-size:13px;font-weight:600;margin-bottom:4px}
-.preset-card .preset-meta{font-size:11px;color:var(--c-text-muted)}
+.preset-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);overflow:hidden;cursor:pointer;transition:all .25s ease}
+.preset-card:hover{box-shadow:0 8px 24px rgba(0,0,0,.1);transform:translateY(-3px)}
+.preset-card .preset-bar{height:4px;width:100%}
+.preset-card .preset-body{padding:16px 16px 12px}
+.preset-card .preset-icon{font-size:28px;margin-bottom:6px}
+.preset-card .preset-name{font-size:13px;font-weight:600;margin-bottom:6px}
+.preset-card .preset-summary{font-size:11px;color:var(--c-text-muted);background:var(--c-surface-alt);border-radius:6px;padding:8px 10px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-clamp:2;margin-bottom:10px;word-break:break-all}
+.preset-card .preset-btn{padding:6px 12px;border-radius:6px;font-size:11px;font-weight:600;text-align:center;transition:all .15s;opacity:.85}
+.preset-card:hover .preset-btn{opacity:1}
+.model-card{border-radius:16px;padding:18px;cursor:pointer;transition:all .3s ease;border:2px solid transparent;box-shadow:0 4px 16px -4px rgba(99,102,241,.15)}.model-card:hover{box-shadow:0 8px 24px -4px rgba(99,102,241,.18)!important}.model-card.selected{border:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1}
 .stat-trend{font-size:11px;margin-top:4px;font-weight:500;color:var(--c-text-muted)}
 .stat-trend.up{color:var(--c-success)}.stat-trend.down{color:var(--c-danger)}.stat-trend.neutral{color:var(--c-text-muted)}
 .stat-card.pulse{border-color:var(--c-info);animation:statPulse 2s infinite}
@@ -245,7 +257,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 <template v-if="tab==='tasks'">
   <div class="main-header">
     <div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div>
-    <button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;loadSchema();" :disabled="busy" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;" onmouseenter="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(79,110,247,.35)'" onmouseleave="this.style.transform='';this.style.boxShadow='0 4px 14px rgba(79,110,247,.25)'">+ 新建任务</button>
+    <button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;resetWizValidation();loadSchema();" :disabled="busy" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;" onmouseenter="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(79,110,247,.35)'" onmouseleave="this.style.transform='';this.style.boxShadow='0 4px 14px rgba(79,110,247,.25)'">+ 新建任务</button>
   </div>
   <div class="main-body">
     <!-- Stats -->
@@ -316,7 +328,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <select class="form-select" v-model="taskFilter.source" @change="page=1;loadTasks();" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
       <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="taskFilter.search" @input="onSearchInput" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div style="flex:1;"></div>
-      <button class="btn btn-sm" :class="confirmingDelete==='batch'?'btn-ghost':'btn-ghost'" v-if="selectedIds.length>0" @click="batchDelete">{{confirmingDelete==='batch'?'确认删除? ':''}}<span v-html="Icons.trash" style="width:12px;height:10px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{selectedIds.length}})</button>
+      <button class="btn btn-sm" :class="confirmingDelete==='batch'?'':'hover-red'" v-if="selectedIds.length>0" @click="batchDelete" :style="confirmingDelete==='batch'?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><span v-if="confirmingDelete==='batch'">确认删除 {{selectedIds.length}}</span><span v-else><span v-html="Icons.trash"></span> 删除({{selectedIds.length}})</span></button>
       <button class="btn btn-sm" v-if="selectedIds.length>0" @click="batchExport"><span v-html="Icons.export"></span> 导出({{selectedIds.length}})</button>
     </div></div>
     <!-- Table -->
@@ -342,10 +354,10 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
             <button v-if="t.status==='running'" class="btn btn-xs" @click="controlTask(t.id,'pause')" :class="['btn-icon',t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple']" title="暂停" v-html="Icons.pause"></button>
             <button v-if="t.status==='paused'" class="btn btn-xs" @click="controlTask(t.id,'resume')" :class="['btn-icon',t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple']" title="继续" v-html="Icons.play"></button>
             <button class="btn btn-xs" @click="cloneTask(t.id)" :class="['btn-icon',t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple']" title="克隆" v-html="Icons.copy"></button>
-            <button class="btn btn-xs" :class="confirmingDelete===t.id?'btn-ghost':'btn-ghost'" @click="deleteTask(t.id)" class="btn-icon btn-icon-delete" :title="confirmingDelete===t.id?'确认删除':'删除'" :style="confirmingDelete===t.id?'color:#fca5a5':''">{{confirmingDelete===t.id?'确认?':''}}<span v-html="Icons.trash" style="display:inline-flex;"></span></button>
+            <button class="btn btn-xs" @click.stop="deleteTask(t.id)" :class="confirmingDelete===t.id?'':'btn-icon hover-red'" :style="confirmingDelete===t.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}">{{confirmingDelete===t.id?'确认删除':''}}<span v-if="confirmingDelete!==t.id" v-html="Icons.trash" style="display:inline-flex;"></span></button>
           </div></td>
         </tr>
-        <tr v-if="tasks.length===0"><td colspan="11"><div class="empty-state"><div class="icon" v-html="Icons.ai"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;loadSchema();newTask.source.type='db_field';"><span v-html="Icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从数据库提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='file_upload';"><span v-html="Icons.folder" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从文件提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;newTask.source.type='server_dir';"><span v-html="Icons.folderOpen" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从服务器目录</button></div></div></td></tr>
+        <tr v-if="tasks.length===0"><td colspan="11"><div class="empty-state"><div class="icon" v-html="Icons.ai"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;resetWizValidation();loadSchema();newTask.source.type='db_field';"><span v-html="Icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从数据库提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;resetWizValidation();newTask.source.type='file_upload';"><span v-html="Icons.folder" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从文件提取</button><button class="btn" @click="showCreateTask=true;wizardStep=0;resetWizValidation();newTask.source.type='server_dir';"><span v-html="Icons.folderOpen" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>从服务器目录</button></div></div></td></tr>
       </tbody>
     </table></div>
     <div class="pagination" v-if="totalPages>1" style="margin-top:auto;">
@@ -518,30 +530,74 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 <template v-if="tab==='configs'">
   <div class="main-header"><div><h2>提取配置</h2><p>定义目标输出字段与提示词模板 — 让模型按你的规则提取</p></div><button class="btn btn-primary" @click="showConfigEdit(null)">＋ 新建配置</button></div>
   <div class="main-body">
+    <!-- 统计卡片 -->
+    <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
+      <div class="stat-card" @click="cfgActiveCard='total';cfgFilter='';cfgPage=1;document.querySelector('.config-table-wrap')?.scrollIntoView({behavior:'smooth'})" style="border-left:4px solid #3b82f6;cursor:pointer;" :style="{background:cfgActiveCard==='total'?'rgba(59,130,246,.06)':''}"><div class="stat-icon" style="color:#3b82f6;">📋</div><div class="stat-val" style="color:var(--c-text);">{{configs.length}}</div><div class="stat-lbl">总配置数</div></div>
+      <div class="stat-card" @click="cfgActiveCard='enabled';cfgFilter='enabled';cfgPage=1" style="border-left:4px solid #10b981;cursor:pointer;" :style="{background:cfgActiveCard==='enabled'?'rgba(16,185,129,.06)':''}"><div class="stat-icon" style="color:#10b981;">●</div><div class="stat-val" style="color:var(--c-success);">{{cfgEnabledCount}}</div><div class="stat-lbl">已启用 · 活跃</div></div>
+      <div class="stat-card" @click="cfgActiveCard='disabled';cfgFilter='disabled';cfgPage=1" style="border-left:4px solid #ef4444;cursor:pointer;" :style="{background:cfgActiveCard==='disabled'?'rgba(239,68,68,.06)':''}"><div class="stat-icon" style="color:#ef4444;">●</div><div class="stat-val" style="color:#ef4444;">{{cfgDisabledCount}}</div><div class="stat-lbl">已停用 · 静默</div></div>
+      <div class="stat-card" @click="cfgActiveCard='calls';tab='tasks';loadTasks();taskFilter.status='';taskFilter.source='';taskFilter.search='';taskFilter.type=''" style="border-left:4px solid #8b5cf6;cursor:pointer;" :style="{background:cfgActiveCard==='calls'?'rgba(139,92,246,.06)':''}"><div class="stat-icon" style="color:#8b5cf6;">⚡</div><div class="stat-val" style="color:#8b5cf6;">{{cfgTotalCalls}}</div><div class="stat-lbl">累计调用</div></div>
+    </div>
     <!-- 预设模板 -->
     <div style="font-size:13px;font-weight:600;margin-bottom:10px;">🏷️ 预设模板（点击快速创建）</div>
     <div class="preset-grid">
+      <div class="preset-card" @click="usePreset('blank')">
+        <div class="preset-bar" style="background:linear-gradient(135deg,#9ca3af,#6b7280);"></div>
+        <div class="preset-body">
+          <div class="preset-icon">📋</div><div class="preset-name">空白基底</div>
+          <div class="preset-summary" title="无预设字段 · 从零开始构建提取规则">无预设字段 · 从零开始构建提取规则</div>
+          <div class="preset-btn" style="background:#f3f4f6;color:#6b7280;">使用此模板</div>
+        </div>
+      </div>
       <div class="preset-card" @click="usePreset('interrogation')">
-        <div class="preset-icon">📄</div><div class="preset-name">笔录结构化</div><div class="preset-meta">8个字段 · 嫌疑人姓名/身份证号/涉案金额/案由/时间/地点</div>
+        <div class="preset-bar" style="background:linear-gradient(135deg,#3b82f6,#6366f1);"></div>
+        <div class="preset-body">
+          <div class="preset-icon">📄</div><div class="preset-name">笔录结构化</div>
+          <div class="preset-summary" title="8个字段 · 嫌疑人姓名/身份证号/涉案金额/案由/时间/地点/性别/出生日期">8个字段 · 嫌疑人姓名/身份证号/涉案金额/案由/时间/地点/性别/出生日期</div>
+          <div class="preset-btn" style="background:#eff6ff;color:#3b82f6;">使用此模板</div>
+        </div>
       </div>
       <div class="preset-card" @click="usePreset('police')">
-        <div class="preset-icon">🚔</div><div class="preset-name">警情分类提取</div><div class="preset-meta">5个字段 · 警情类型/发生地点/涉案人员/报警时间/处置结果</div>
+        <div class="preset-bar" style="background:linear-gradient(135deg,#f59e0b,#f97316);"></div>
+        <div class="preset-body">
+          <div class="preset-icon">🚔</div><div class="preset-name">警情分类提取</div>
+          <div class="preset-summary" title="5个字段 · 警情类型/发生地点/涉案人员/报警时间/处置结果">5个字段 · 警情类型/发生地点/涉案人员/报警时间/处置结果</div>
+          <div class="preset-btn" style="background:#fff7ed;color:#f59e0b;">使用此模板</div>
+        </div>
       </div>
       <div class="preset-card" @click="usePreset('finance')">
-        <div class="preset-icon">💰</div><div class="preset-name">金额提取</div><div class="preset-meta">3个字段 · 金额/币种/交易时间 · 正则提取模式</div>
+        <div class="preset-bar" style="background:linear-gradient(135deg,#10b981,#34d399);"></div>
+        <div class="preset-body">
+          <div class="preset-icon">💰</div><div class="preset-name">金额提取</div>
+          <div class="preset-summary" title="3个字段 · 金额/币种/交易时间 · 正则提取模式">3个字段 · 金额/币种/交易时间 · 正则提取模式</div>
+          <div class="preset-btn" style="background:#ecfdf5;color:#10b981;">使用此模板</div>
+        </div>
       </div>
     </div>
-    <div style="font-size:13px;font-weight:600;margin:20px 0 10px;">📁 我的配置</div>
-    <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>名称</th><th>模式</th><th>字段数</th><th>规则</th><th>使用次数</th><th>更新时间</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="c in configs" :key="c.id" v-if="configs.length>0">
-        <td style="font-weight:600;">{{c.name}}</td><td>{{c.mode==='public'?'🌐 公网':'🏢 PowerAgent'}}</td><td>{{c.field_count||0}}</td>
-        <td style="font-size:14px;">{{c.rule_type==='direct'?'LLM直接映射':c.rule_type==='regex'?'正则提取':c.rule_type}}</td>
-        <td>{{c.usage_count||0}}</td><td style="font-size:14px;">{{(c.updated_at||'').slice(0,10)}}</td>
-        <td><button class="btn btn-xs" @click="showConfigEdit(c.id)">✏️</button><button class="btn btn-xs" @click="copyConfig(c.id)">📋</button><button class="btn btn-xs btn-danger" @click="deleteConfig(c.id)">🗑</button></td>
+    <div style="font-size:13px;font-weight:600;margin:20px 0 10px;display:flex;align-items:center;justify-content:space-between;">📁 我的配置<div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-sm" @click="pickCfgImport"><span v-html="Icons.export" style="display:inline-flex;transform:rotate(180deg);"></span> 导入</button><input type="file" ref="cfgImportInput" @change="importConfigs" accept=".json" style="display:none;"><button class="btn btn-sm" :class="confirmingDelete==='cfg-batch'?'':'hover-red'" v-if="selectedConfigIds.length>0" @click="batchDeleteConfigs" :style="confirmingDelete==='cfg-batch'?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><span v-if="confirmingDelete==='cfg-batch'">确认删除 {{selectedConfigIds.length}}</span><span v-else><span v-html="Icons.trash"></span> 删除({{selectedConfigIds.length}})</span></button><button class="btn btn-sm" v-if="selectedConfigIds.length>0" @click="batchExportConfigs"><span v-html="Icons.export"></span> 导出({{selectedConfigIds.length}})</button><select class="form-select" v-model="cfgFilter" @change="cfgPage=1;loadConfigs()" style="width:100px;font-size:11px;"><option value="">全部</option><option value="enabled">启用</option><option value="disabled">停用</option></select></div></div>
+    <div class="card fill config-table-wrap" style="overflow:hidden;"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
+      <thead><tr><th style="width:30px;"><input type="checkbox" @change="toggleAllConfigs" :checked="allConfigsSelected" style="width:13px;height:13px;"></th><th>名称</th><th>模式</th><th>状态</th><th>字段数</th><th>使用次数</th><th>最近调用</th><th>更新时间</th><th>操作</th></tr></thead>
+      <tbody><tr v-for="c in pagedConfigs" :key="c.id" v-if="pagedConfigs.length>0" :style="{background:!c.enabled?'#f8f9fb':''}">
+        <td><input type="checkbox" :value="c.id" v-model="selectedConfigIds" style="width:13px;height:13px;"></td>
+        <td style="font-weight:600;">{{c.name}}</td><td><span v-html="c.mode==='public'?Icons.octoFast:Icons.octoGrab" :style="{color:c.mode==='public'?'#3b82f6':'#f59e0b',width:'16px',height:'16px',display:'inline-flex',verticalAlign:'middle',marginRight:'4px'}"></span>{{c.mode==='public'?'公网':'PowerAgent'}}</td>
+        <td><span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;" :style="{color:c.enabled!==false?'#10b981':'#ef4444'}">{{c.enabled!==false?'● 启用':'● 停用'}}</span></td>
+        <td>{{c.field_count||0}}</td><td>{{c.usage_count||0}}</td>
+        <td style="font-size:11px;color:var(--c-text-muted);">{{fmtRelativeTime(c.last_called_at)||'—'}}</td>
+        <td style="font-size:12px;">{{(c.updated_at||'').slice(0,10)}}</td>
+        <td><div class="btn-group">
+            <button class="btn btn-xs btn-icon hover-blue" @click="showConfigEdit(c.id)" title="编辑" v-html="Icons.edit"></button>
+            <button class="btn btn-xs btn-icon hover-purple" @click="copyConfig(c.id)" title="复制" v-html="Icons.copy"></button>
+            <button class="btn btn-xs btn-icon" @click="toggleConfigEnabled(c)" :class="c.enabled!==false?'hover-orange':'hover-green'" :title="c.enabled!==false?'停用':'启用'" :style="c.enabled===false?'color:#10b981':''" v-html="c.enabled!==false?Icons.pause:Icons.play"></button>
+            <button class="btn btn-xs" @click.stop="deleteConfig(c.id)" :class="confirmingDelete===c.id?'':'btn-icon hover-red'" :style="confirmingDelete===c.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}">{{confirmingDelete===c.id?'确认删除':''}}<span v-if="confirmingDelete!==c.id" v-html="Icons.trash" style="display:inline-flex;"></span></button>
+          </div></td>
       </tr></tbody>
     </table></div>
     <div v-if="configs.length===0"><div class="empty-state"><div class="icon" v-html="Icons.config"></div><h3>暂无自定义配置</h3><p>上方预设模板不满足需求？创建你的专属提取规则</p><div class="quick-actions"><button class="btn btn-primary" @click="showConfigEdit(null)">＋ 新建配置</button></div></div></div>
+    <div class="pagination" v-if="cfgTotalPages>1" style="margin-top:auto;">
+      <button :disabled="cfgPage<=1" @click="cfgPage--" style="border-radius:6px;">◀ 上一页</button>
+      <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:cfgPage>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:cfgPage>0?'#fff':''}">第 {{cfgPage}} 页</span>
+      <span style="color:var(--c-text-muted);">/ 共 {{cfgTotalPages}} 页</span>
+      <button :disabled="cfgPage>=cfgTotalPages" @click="cfgPage++" style="border-radius:6px;">下一页 ▶</button>
+    </div>
     </div>
   </div>
 </template>
@@ -617,10 +673,10 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="modal-body">
     <div class="wizard"><div class="wizard-step" :class="{active:wizardStep===0,done:wizardStep>0}" @click="goWizardStep(0)">① 选择数据源</div><div class="wizard-step" :class="{active:wizardStep===1,done:wizardStep>1}" @click="goWizardStep(1)">② 提取配置</div><div class="wizard-step" :class="{active:wizardStep===2,done:wizardStep>2}" @click="goWizardStep(2)">③ 模型配置</div><div class="wizard-step" :class="{active:wizardStep===3}" @click="goWizardStep(3)">④ 执行设置</div></div>
     <div v-if="wizardStep===0">
-      <div class="form-group"><label class="form-label">任务名称 *</label><input class="form-input" v-model="newTask.name" placeholder="例：笔录批量提取、警情结构化"></div>
+      <div class="form-group"><label class="form-label">任务名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="newTask.name" placeholder="例：笔录批量提取、警情结构化" :class="wizShakeField==='name'?'input-invalid':''" :style="{borderColor:(wizValidating&&!(newTask.name||'').trim())||wizNameError?'#ef4444':''}" @input="wizNameError=''"><div v-if="wizNameError" style="font-size:11px;color:#ef4444;margin-top:4px;display:flex;align-items:center;gap:4px;">⚠️ {{wizNameError}}</div></div>
       <div class="form-group"><label class="form-label">数据源类型</label><select class="form-select" v-model="newTask.source.type"><option v-for="st in sourceTypes" :value="st.v">{{st.n}}</option></select></div>
       <template v-if="newTask.source.type==='db_field'">
-        <div class="form-row"><div class="form-group"><label class="form-label">表名 *</label><select class="form-select" v-model="newTask.source.table_name" @change="onTableChange"><option value="">选择表...</option><option v-for="t in schemaTables" :value="t.name">{{t.name}} ({{t.columns.length}}列)</option></select></div><div class="form-group"><label class="form-label">文本字段 *</label><select class="form-select" v-model="newTask.source.field_name"><option value="">选择字段...</option><option v-for="c in schemaFields" :value="c.name">{{c.name}} — {{c.type}}</option></select></div></div>
+        <div class="form-row"><div class="form-group"><label class="form-label">表名 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.source.table_name" @change="onTableChange" :class="wizShakeField==='table_name'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.table_name?'#ef4444':''}"><option value="">选择表...</option><option v-for="t in schemaTables" :value="t.name">{{t.name}} ({{t.columns.length}}列)</option></select></div><div class="form-group"><label class="form-label">文本字段 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.source.field_name" :class="wizShakeField==='field_name'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.field_name?'#ef4444':''}"><option value="">选择字段...</option><option v-for="c in schemaFields" :value="c.name">{{c.name}} — {{c.type}}</option></select></div></div>
         <div style="margin-bottom:16px;"><button class="btn btn-xs" @click="previewTableData" :disabled="!newTask.source.table_name">🔍 预览数据</button><span v-if="previewLoading" style="font-size:11px;color:var(--c-text-muted);margin-left:8px;">加载中...</span></div>
         <div v-if="tablePreview" style="margin-bottom:16px;border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:10px;max-height:180px;overflow:auto;font-size:11.5px;background:var(--c-surface-alt);">
           <div style="font-weight:600;margin-bottom:4px;">📋 {{tablePreview.table_name}} · {{tablePreview.sample_count}}行 · {{tablePreview.col_names}}</div>
@@ -630,15 +686,15 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         <div class="form-row"><div class="form-group"><label class="form-label">批次大小</label><input class="form-input" type="number" v-model.number="newTask.source.batch_size"></div><div class="form-group"><label class="form-label">主键字段</label><input class="form-input" v-model="newTask.source.pk_field" placeholder="id"></div></div>
       </template>
       <template v-if="newTask.source.type==='existing_files'">
-        <div class="form-group"><label class="form-label">从知识库选择 *</label><button class="btn btn-xs" @click="loadDocList">🔍 加载文件列表</button>
-          <div v-if="docList.length>0" style="max-height:200px;overflow-y:auto;border:1px solid var(--c-border);border-radius:var(--radius-sm);margin-top:8px;">
+        <div class="form-group"><label class="form-label">从知识库选择 <span style="color:var(--c-danger);">*</span></label><button class="btn btn-xs" @click="loadDocList">🔍 加载文件列表</button>
+          <div v-if="docList.length>0" style="max-height:200px;overflow-y:auto;border:1px solid var(--c-border);border-radius:var(--radius-sm);margin-top:8px;" :style="{borderColor:wizValidating&&pickFileIds.length===0?'#ef4444':''}">
             <div v-for="d in docList" :key="d.id" class="file-item" style="cursor:pointer;" :style="{background:pickFileIds.indexOf(d.id)>=0?'var(--c-accent-light)':''}" @click="togglePickFile(d.id)">
               <input type="checkbox" :checked="pickFileIds.indexOf(d.id)>=0"><span>{{fileIcons[d.file_type]||'📎'}} {{d.filename}}</span><span style="margin-left:auto;font-size:10px;color:var(--c-text-muted);">{{d.file_type}} · {{formatSize(d.file_size)}}</span>
             </div></div><div v-if="pickFileIds.length>0" style="font-size:11px;color:var(--c-success);margin-top:4px;">已选 {{pickFileIds.length}} 个文件</div></div>
       </template>
       <template v-if="newTask.source.type==='file_upload'">
-        <div class="form-group"><label class="form-label">上传文件 *（拖拽或点击，50MB/个，最多10个）</label>
-          <div class="upload-zone" :class="{drag:dragOver}" @dragover.prevent="dragOver=true" @dragleave.prevent="dragOver=false" @drop.prevent="handleDrop" @click.stop="pickFile">
+        <div class="form-group"><label class="form-label">上传文件 <span style="color:var(--c-danger);">*</span>（拖拽或点击，50MB/个，最多10个）</label>
+          <div class="upload-zone" :class="{drag:dragOver}" :style="{borderColor:wizValidating&&!uploadFiles.filter(function(x){return x.status==='done'}).length?'#ef4444':''}" @dragover.prevent="dragOver=true" @dragleave.prevent="dragOver=false" @drop.prevent="handleDrop" @click.stop="pickFile">
             <div style="font-size:32px;margin-bottom:8px;">📁</div><div style="font-size:13px;font-weight:500;">拖拽文件到此处，或点击选择</div><div style="font-size:11px;color:var(--c-text-muted);margin-top:4px;">支持 PDF / DOCX / TXT / MD / XLSX / CSV</div>
             <input type="file" ref="fileInput" multiple @change="handleFiles" style="display:none;" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv">
           </div></div>
@@ -651,20 +707,20 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
         </div></div>
       </template>
       <template v-if="newTask.source.type==='server_dir'">
-        <div class="form-group"><label class="form-label">服务器目录路径 *</label><div class="form-inline"><input class="form-input" v-model="newTask.source.dir_path" placeholder="/data/extract/" style="flex:1;"><button class="btn btn-xs" @click="validateDir">🔍 验证</button></div><div v-if="dirValidate" class="form-hint" :style="{color:dirValidate.valid?'var(--c-success)':'var(--c-danger)'}">{{dirValidate.valid?'✅ 匹配 '+dirValidate.file_count+' 个文件':dirValidate.error}}<div v-if="dirValidate.sample&&dirValidate.sample.length" style="max-height:60px;overflow-y:auto;margin-top:2px;">{{dirValidate.sample.join(', ')}}</div></div></div>
+        <div class="form-group"><label class="form-label">服务器目录路径 <span style="color:var(--c-danger);">*</span></label><div class="form-inline"><input class="form-input" v-model="newTask.source.dir_path" placeholder="/data/extract/" style="flex:1;" :class="wizShakeField==='dir_path'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.dir_path?'#ef4444':''}"><button class="btn btn-xs" @click="validateDir">🔍 验证</button></div><div v-if="dirValidate" class="form-hint" :style="{color:dirValidate.valid?'var(--c-success)':'var(--c-danger)'}">{{dirValidate.valid?'✅ 匹配 '+dirValidate.file_count+' 个文件':dirValidate.error}}<div v-if="dirValidate.sample&&dirValidate.sample.length" style="max-height:60px;overflow-y:auto;margin-top:2px;">{{dirValidate.sample.join(', ')}}</div></div></div>
         <div class="form-row"><div class="form-group"><label class="form-label">文件通配符</label><input class="form-input" v-model="newTask.source.file_pattern"></div><div style="display:flex;align-items:flex-end;padding-bottom:16px;"><label style="font-size:12px;cursor:pointer;"><input type="checkbox" v-model="newTask.source.recursive"> 递归子目录</label></div></div>
       </template>
     </div>
     <div v-if="wizardStep===1">
-      <div class="form-group"><label class="form-label">提取配置 *</label><select class="form-select" v-model="newTask.config_id"><option value="">选择已有配置...</option><option v-for="c in configs" :value="c.id">{{c.name}} ({{c.field_count}}字段 · {{c.rule_type}})</option></select></div>
+      <div class="form-group"><label class="form-label">提取配置 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.config_id" :class="wizShakeField==='config_id'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.config_id?'#ef4444':''}"><option value="">选择已有配置...</option><option v-for="c in configs" :value="c.id">{{c.name}} ({{c.field_count}}字段 · {{c.rule_type}})</option></select></div>
       <div class="form-hint">或 <a href="javascript:void(0)" @click="tab='configs';showCreateTask=false;loadConfigs();">跳转到配置管理页新建</a></div>
     </div>
     <div v-if="wizardStep===2">
-      <div class="form-group"><label class="form-label">模型配置 *</label><select class="form-select" v-model="newTask.model_id"><option value="">选择模型...</option><option v-for="m in models" :value="m.id">{{m.name}} ({{m.mode==='public'?m.model_name:'PowerAgent'}})</option></select></div>
+      <div class="form-group"><label class="form-label">模型配置 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.model_id" :class="wizShakeField==='model_id'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.model_id?'#ef4444':''}"><option value="">选择模型...</option><option v-for="m in models" :value="m.id">{{m.name}} ({{m.mode==='public'?m.model_name:'PowerAgent'}})</option></select></div>
       <div class="form-hint">或 <a href="javascript:void(0)" @click="tab='models';showCreateTask=false;loadModels();">跳转到模型管理页新建</a></div>
     </div>
     <div v-if="wizardStep===3">
-      <div class="form-row"><div class="form-group"><label class="form-label">调用模式</label><select class="form-select" v-model="newTask.exec_settings.call_mode"><option value="async">异步（推荐）</option><option value="sync">同步</option></select></div><div class="form-group"><label class="form-label">并发数 (1-20)</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.concurrency" min="1" max="20"></div></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">调用模式 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.exec_settings.call_mode" :class="wizShakeField==='call_mode'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.exec_settings.call_mode?'#ef4444':''}"><option value="async">异步（推荐）</option><option value="sync">同步</option></select></div><div class="form-group"><label class="form-label">并发数 (1-20)</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.concurrency" min="1" max="20"></div></div>
       <div class="form-row"><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.timeout"></div><div class="form-group"><label class="form-label">重试次数</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.max_retries" min="0" max="5"></div></div>
       <div class="form-row"><div class="form-group"><label class="form-label">重试间隔 (s)</label><input class="form-input" type="number" v-model.number="newTask.exec_settings.retry_interval"></div><div class="form-group"><label class="form-label">目标表名</label><input class="form-input" v-model="newTask.exec_settings.target_table" placeholder="空 = 自动命名 extract_result_日期"></div></div>
       <div class="form-row"><div class="form-group"><label class="form-label">落库</label><select class="form-select" v-model="newTask.exec_settings.save_to_db"><option :value="true">是</option><option :value="false">否</option></select></div><div class="form-group"><label class="form-label">冲突处理</label><select class="form-select" v-model="newTask.exec_settings.conflict_strategy"><option value="skip">跳过已有</option><option value="overwrite">覆盖</option><option value="append">追加</option></select></div></div>
@@ -691,7 +747,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 <div class="modal-overlay" v-if="configEdit" @click.self="configEdit=null"><div class="modal-box">
   <div class="modal-header"><h3>{{configEdit.id?'编辑':'新建'}}提取配置</h3><button class="btn btn-ghost btn-sm" @click="configEdit=null">✕</button></div>
   <div class="modal-body">
-    <div class="form-row"><div class="form-group"><label class="form-label">配置名称 *</label><input class="form-input" v-model="configEdit.name" placeholder="例：笔录结构化 v2"></div><div class="form-group"><label class="form-label">适用模式</label><select class="form-select" v-model="configEdit.mode"><option value="public">🌐 公网模型</option><option value="poweragent">🏢 PowerAgent</option></select></div></div>
+    <div class="form-row"><div class="form-group"><label class="form-label">配置名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="configEdit.name" placeholder="例：笔录结构化 v2" :class="cfgShake?'input-invalid':''" :style="{borderColor:(cfgValidating&&!(configEdit.name||'').trim())||cfgNameError?'#ef4444':''}" @input="cfgNameError=''"><div v-if="cfgNameError" style="font-size:11px;color:#ef4444;margin-top:4px;display:flex;align-items:center;gap:4px;">⚠️ {{cfgNameError}}</div></div><div class="form-group"><label class="form-label">适用模式</label><select class="form-select" v-model="configEdit.mode"><option value="public">🔵 公网模型</option><option value="poweragent">🟠 PowerAgent</option></select></div></div>
     <div class="form-group"><label class="form-label">字段定义</label>
       <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:8px;margin-bottom:6px;background:var(--c-surface-alt);overflow-x:auto;">
         <div class="field-row" style="font-size:10.5px;color:var(--c-text-muted);font-weight:600;margin-bottom:4px;white-space:nowrap;"><span style="width:24px;flex-shrink:0;"></span><span style="width:65px;flex-shrink:0;">字段名</span><span style="width:60px;flex-shrink:0;">标签</span><span style="width:55px;flex-shrink:0;">类型</span><span style="width:30px;flex-shrink:0;">必填</span><span style="width:105px;flex-shrink:0;">校验/枚举值</span><span style="flex:1;min-width:60px;">说明</span><span style="width:24px;flex-shrink:0;"></span></div>
@@ -835,6 +891,32 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
     </div>
   </div>
 </div>
+<!-- Popover -->
+<div class="popover-backdrop" v-if="cfgPopover" @click="cfgPopover=null" @keydown.escape="cfgPopover=null"></div>
+<div class="popover-card" v-if="cfgPopover" @keydown.escape="cfgPopover=null" style="max-width:440px;">
+  <div class="popover-msg">{{cfgPopover.enabled!==false?'确认停用':'确认启用'}}「{{cfgPopover.name}}」？</div>
+  <!-- 情况1: 无关联任务 -->
+  <div v-if="cfgPopover.tasks.length===0&&cfgPopover.enabled!==false" style="font-size:12px;color:var(--c-text-secondary);margin:8px 0 14px;padding:8px 12px;background:#f0f9ff;border-radius:8px;display:flex;align-items:flex-start;gap:6px;"><span>ℹ️</span><div><div>此配置暂无关联任务</div><div style="color:var(--c-text-muted);font-size:11px;">停用后不会影响任何任务执行，可随时重新启用</div></div></div>
+  <!-- 情况2/3: 有关联任务 -->
+  <div v-if="cfgPopover.tasks.length>0&&cfgPopover.enabled!==false" style="margin:8px 0 14px;">
+    <div style="font-size:12px;color:var(--c-text-secondary);margin-bottom:8px;">⚠️ 停用后将影响 {{cfgPopover.tasks.length}} 个任务：</div>
+    <div style="max-height:180px;overflow-y:auto;border:1px solid var(--c-border-light);border-radius:8px;">
+      <div v-for="(t,i) in cfgPopover.showTasks" :key="t.id" style="padding:6px 10px;font-size:12px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;" :style="{background:i%2===0?'':''}">
+        <span v-if="t.status==='running'" style="color:#eab308;font-size:14px;">🟡</span>
+        <span v-else style="font-size:14px;">📋</span>
+        <span style="flex:1;font-weight:500;">{{t.name}}</span>
+        <span style="font-size:10px;color:var(--c-text-muted);">{{sl(t.status)}} · {{scheduleLabel(t)}}</span>
+      </div>
+    </div>
+    <div v-if="cfgPopover.runningCount>0" style="font-size:11px;color:#d97706;margin-top:6px;padding:4px 8px;background:#fffbeb;border-radius:4px;">🟡 运行中的任务将继续执行直至完成，但结果可能不完整</div>
+    <div v-if="cfgPopover.tasks.length>cfgPopover.showTasks.length" style="font-size:11px;color:var(--c-accent);margin-top:4px;cursor:pointer;" @click="cfgPopover.showAll=!cfgPopover.showAll;cfgPopover.showTasks=cfgPopover.showAll?cfgPopover.tasks:cfgPopover.tasks.slice(0,5)">{{cfgPopover.showAll?'收起':'展开查看全部 '+cfgPopover.tasks.length+' 个 →'}}</div>
+  </div>
+  <div v-if="cfgPopover.enabled===false" style="font-size:12px;color:var(--c-text-secondary);margin:8px 0 14px;padding:8px 12px;background:#f0fdf4;border-radius:8px;">✅ 启用后关联任务即可正常执行</div>
+  <div class="popover-actions">
+    <button class="btn btn-sm" @click="cfgPopover=null">取消</button>
+    <button class="btn btn-sm" :class="cfgPopover.enabled!==false?'btn-danger':'btn-success'" @click="confirmToggleConfig">{{cfgPopover.enabled!==false?'确认停用':'确认启用'}}</button>
+  </div>
+</div>
 <!-- Toast -->
 <div class="toast-container"><div v-for="(t,i) in toasts" :key="i" class="toast" :class="'toast-'+t.type">{{t.msg}}</div></div>
 </div>
@@ -850,13 +932,13 @@ const app = createApp({setup(){
   const tasks=ref([]),taskFilter=reactive({status:'',type:'',search:'',source:''});
   const showCreateTask=ref(false),wizardStep=ref(0),creating=ref(false);
   const detailTask=ref(null),detailResults=ref([]),previewItem=ref(null),previewEdit=ref(false),resFilter=ref('');
-  const configs=ref([]),configEdit=ref(null),models=ref([]),modelEdit=ref(null);
+  const configs=ref([]),configEdit=ref(null),cfgValidating=ref(false),cfgShake=ref(false),cfgNameError=ref(''),selectedConfigIds=ref([]),cfgFilter=ref(''),cfgPage=ref(1),cfgPageSize=ref(10),cfgPopover=ref(null),cfgActiveCard=ref(''),models=ref([]),modelEdit=ref(null);
   const schedules=ref([]),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0,today_processed:0});
   const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=ref(10),jumpPage=ref();const tasksTotal=ref(0);
   const resSelectedIds=ref([]),resPage=ref(1),resTotal=ref(0),logFilter=reactive({level:'',search:''}),_searchTimer=null;
   const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
   const uploadFiles=ref([]),dragOver=ref(false),docList=ref([]),pickFileIds=ref([]),dirValidate=ref(null);
-  const fileInput=ref(null);
+  const fileInput=ref(null),cfgImportInput=ref(null);
   const busy=ref(false),busyMsg=ref(''),schemaTables=ref([]),schemaFields=ref([]);const confirmingDelete=ref(null);const highlightCard=ref('');const newTaskId=ref('');const modelExpanded=ref(null);const selectedModelIds=ref([]);
   const showApiKey=ref(false),showSecretKey=ref(false);
   const modelAdvanced=ref(false),modelTesting=ref(false),modelTestResult=ref(null);
@@ -907,11 +989,14 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   function stopPoll(){if(_poll){clearInterval(_poll);_poll=null;}if(_sseSource){_sseSource.close();_sseSource=null;}}
 
   // Tasks
-  function goWizardStep(n){if(n<=wizardStep.value){wizardStep.value=n;return;}for(var s=0;s<n;s++){var err=validateWizardStep(s);if(err){t(err,'warning');return;}}wizardStep.value=n;}
-  function validateWizardStep(s){if(s===0){if(!newTask.name)return '请输入任务名称';if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return '请选择数据库表';if(!newTask.source.field_name)return '请选择文本字段';}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return '请选择知识库文件';}if(newTask.source.type==='file_upload'){var done=uploadFiles.value.filter(function(x){return x.status==='done';});if(done.length===0)return '请先上传文件';}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return '请输入服务器目录路径';}}if(s===1){if(!newTask.config_id)return '请选择提取配置';}if(s===2){if(!newTask.model_id)return '请选择模型配置';}return null;}
+  const wizValidating=ref(false),wizShakeField=ref(''),wizNameError=ref('');
+  function shakeField(f){wizValidating.value=true;wizShakeField.value=f;setTimeout(function(){wizShakeField.value='';},400);}
+  function goWizardStep(n){if(n<=wizardStep.value){wizardStep.value=n;return;}wizValidating.value=true;for(var s=0;s<n;s++){var err=validateWizardStep(s);if(err){shakeField(err.field);return;}}wizardStep.value=n;}
+  function validateWizardStep(s){if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return {field:'name'};}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return {field:'table_name'};if(!newTask.source.field_name)return {field:'field_name'};}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return {field:'pick_files'};}if(newTask.source.type==='file_upload'){var done=uploadFiles.value.filter(function(x){return x.status==='done';});if(done.length===0)return {field:'upload_files'};}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return {field:'dir_path'};}}if(s===1){if(!newTask.config_id)return {field:'config_id'};}if(s===2){if(!newTask.model_id)return {field:'model_id'};}if(s===3){if(!newTask.exec_settings.call_mode)return {field:'call_mode'};}return null;}
+  function resetWizValidation(){wizValidating.value=false;wizShakeField.value='';wizNameError.value='';}
   function onSearchInput(){clearTimeout(_searchTimer);_searchTimer=setTimeout(function(){loadTasks();},300);}
   async function loadTasks(){var p=new URLSearchParams();if(taskFilter.status)p.set('status',taskFilter.status);if(taskFilter.type)p.set('type',taskFilter.type);if(taskFilter.search)p.set('search',taskFilter.search);if(taskFilter.source)p.set('source',taskFilter.source);p.set('offset',(page.value-1)*pageSize.value);p.set('limit',pageSize.value);try{var r=await api('/api/v1/extraction/tasks?'+p.toString());var j=await r.json();tasks.value=j.tasks||j;tasksTotal.value=j.total||tasks.value.length;totalPages.value=Math.max(1,Math.ceil((j.total||tasks.value.length)/pageSize.value));}catch(e){}}
-  async function doCreateTask(){if(!newTask.name){t('请输入任务名称','warning');return;}if(newTask.source.type==='db_field'&&(!newTask.source.table_name||!newTask.source.field_name)){t('请选择数据库表和字段','warning');return;}if(newTask.source.type==='file_upload'&&uploadFiles.value.filter(function(x){return x.status==='done';}).length===0){t('请先上传文件','warning');return;}if(newTask.source.type==='existing_files'&&pickFileIds.value.length===0){t('请选择知识库文件','warning');return;}if(newTask.source.type==='server_dir'&&!newTask.source.dir_path){t('请输入服务器目录路径','warning');return;}if(!newTask.config_id){t('请选择提取配置','warning');return;}if(!newTask.model_id){t('请选择模型配置','warning');return;}await withBusy(async function(){try{var b=JSON.parse(JSON.stringify(newTask));delete b.source.file_ids_str;if(b.source.type==='file_upload'){b.source.file_ids=uploadFiles.value.filter(function(x){return x.status==='done'&&x.doc_id;}).map(function(x){return x.doc_id;});}if(b.source.type==='existing_files'){b.source.file_ids=pickFileIds.value;}var r=await api('/api/v1/extraction/tasks',{method:'POST',body:b});var j=await r.json();if(j.status==='ok'){t('创建成功','success');newTaskId.value=j.id;showCreateTask.value=false;loadTasks();setTimeout(function(){openTaskDetail(j.id);},500);}else t('失败:'+(j.detail||''),'error');}catch(e){t('失败:'+e.message,'error');}},'创建任务中...');}
+  async function doCreateTask(){wizValidating.value=true;for(var s=0;s<4;s++){var err=validateWizardStep(s);if(err){shakeField(err.field);return;}}if(tasks.value.length===0)await loadTasks();if(tasks.value.some(function(t){return t.name===newTask.name.trim();})){wizNameError.value='名称重复，已有同名任务';wizardStep.value=0;shakeField('name');return;}await withBusy(async function(){try{var b=JSON.parse(JSON.stringify(newTask));delete b.source.file_ids_str;if(b.source.type==='file_upload'){b.source.file_ids=uploadFiles.value.filter(function(x){return x.status==='done'&&x.doc_id;}).map(function(x){return x.doc_id;});}if(b.source.type==='existing_files'){b.source.file_ids=pickFileIds.value;}var r=await api('/api/v1/extraction/tasks',{method:'POST',body:b});var j=await r.json();if(j.status==='ok'){t('创建成功','success');newTaskId.value=j.id;showCreateTask.value=false;loadTasks();setTimeout(function(){openTaskDetail(j.id);},500);}else t('失败:'+(j.detail||''),'error');}catch(e){t('失败:'+e.message,'error');}},'创建任务中...');}
   function deleteTask(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});t('已删除','success');selectedIds.value=selectedIds.value.filter(function(x){return x!==id;});loadTasks();},'删除中...');}
   function batchDelete(){if(confirmingDelete.value!=='batch'){confirmingDelete.value='batch';setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){var ok=0,fail=0;for(var i=0;i<selectedIds.value.length;i++){try{await api('/api/v1/extraction/tasks/'+selectedIds.value[i],{method:'DELETE'});ok++;}catch(e){fail++;}}t('删除 '+ok+'/'+selectedIds.value.length+(fail>0?' ('+fail+'失败)':''),fail>0?'warning':'success');selectedIds.value=[];loadTasks();},'批量删除...');}
   async function batchExport(){await withBusy(async function(){var ok=0;for(var i=0;i<selectedIds.value.length;i++){try{await exportTaskResults(selectedIds.value[i],'xlsx');ok++;}catch(e){}}t('导出 '+ok+'/'+selectedIds.value.length,'success');},'批量导出...');}
@@ -984,18 +1069,40 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   async function resumeFromCheckpoint(){if(!detailTask.value)return;await withBusy(async function(){await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/resume',{method:'POST'});t('已从断点继续','success');loadTaskDetail(detailTask.value.id);},'恢复中...');}
 
   // Configs
-  async function loadConfigs(){try{var r=await api('/api/v1/extraction/configs');configs.value=await r.json();}catch(e){}}
-  async function showConfigEdit(id){if(id){try{var r=await api('/api/v1/extraction/configs/'+id);configEdit.value=reactive(await r.json());}catch(e){t('加载失败','error');return;}}else{configEdit.value=reactive({id:'',name:'',mode:'public',fields:[],system_prompt:'你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。',user_prompt:'请提取:\n\n{{content}}\n\n字段:\n{{field_definitions}}',output_example:'',rule_type:'direct',rule_mappings:[],block_on_required:false});}}
-  async function saveConfig(){var c=configEdit.value;if(!c||!c.name){t('请输入名称','warning');return;}await withBusy(async function(){if(c.id)await api('/api/v1/extraction/configs/'+c.id,{method:'PUT',body:c});else await api('/api/v1/extraction/configs',{method:'POST',body:c});t('保存成功','success');configEdit.value=null;loadConfigs();},'保存中...');}
+  async function loadConfigs(){cfgPage.value=1;cfgActiveCard.value='';try{var r=await api('/api/v1/extraction/configs');configs.value=await r.json();}catch(e){}}
+  async function showConfigEdit(id){cfgValidating.value=false;if(id){try{var r=await api('/api/v1/extraction/configs/'+id);configEdit.value=reactive(await r.json());}catch(e){t('加载失败','error');return;}}else{configEdit.value=reactive({id:'',name:'',mode:'public',fields:[],system_prompt:'你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。',user_prompt:'请提取:\n\n{{content}}\n\n字段:\n{{field_definitions}}',output_example:'',rule_type:'direct',rule_mappings:[],block_on_required:false});}}
+  async function saveConfig(){cfgValidating.value=true;cfgNameError.value='';var c=configEdit.value;if(!c||!(c.name||'').trim()){cfgNameError.value='请输入配置名称';cfgShake.value=true;setTimeout(function(){cfgShake.value=false;},400);return;}var nm=(c.name||'').trim();if(configs.value.some(function(x){return x.name===nm&&x.id!==c.id;})){cfgNameError.value='名称重复，已有同名配置';cfgShake.value=true;setTimeout(function(){cfgShake.value=false;},400);return;}await withBusy(async function(){if(c.id)await api('/api/v1/extraction/configs/'+c.id,{method:'PUT',body:c});else await api('/api/v1/extraction/configs',{method:'POST',body:c});configEdit.value=null;loadConfigs();},'保存中...');}
   async function copyConfig(id){try{var r=await api('/api/v1/extraction/configs/'+id);var d=await r.json();d.name=(d.name||'')+' (副本)';delete d.id;await api('/api/v1/extraction/configs',{method:'POST',body:d});t('复制成功','success');loadConfigs();}catch(e){t('复制失败','error');}}
+  // 配置列表计算属性
+  const filteredConfigs=computed(function(){var list=configs.value;if(cfgFilter.value==='enabled')list=list.filter(function(c){return c.enabled!==false;});else if(cfgFilter.value==='disabled')list=list.filter(function(c){return c.enabled===false;});return list;});
+  const cfgEnabledCount=computed(function(){return configs.value.filter(function(c){return c.enabled!==false;}).length;});
+  const cfgDisabledCount=computed(function(){return configs.value.filter(function(c){return c.enabled===false;}).length;});
+  const cfgTotalCalls=computed(function(){return configs.value.reduce(function(s,c){return s+(c.usage_count||0);},0);});
+  const cfgTotalPages=computed(function(){return Math.max(1,Math.ceil(filteredConfigs.value.length/cfgPageSize.value));});
+  const pagedConfigs=computed(function(){var start=(cfgPage.value-1)*cfgPageSize.value;return filteredConfigs.value.slice(start,start+cfgPageSize.value);});
+  const allConfigsSelected=computed(function(){return pagedConfigs.value.length>0&&pagedConfigs.value.every(function(c){return selectedConfigIds.value.indexOf(c.id)>=0;});});
+  function toggleAllConfigs(){if(allConfigsSelected.value){selectedConfigIds.value=selectedConfigIds.value.filter(function(id){return !pagedConfigs.value.some(function(c){return c.id===id;});});}else{var ids=pagedConfigs.value.map(function(c){return c.id;});ids.forEach(function(id){if(selectedConfigIds.value.indexOf(id)<0)selectedConfigIds.value.push(id);});}}
+  async function toggleConfigEnabled(c){if(c.enabled!==false){
+    if(tasks.value.length===0)await loadTasks();
+    var related=tasks.value.filter(function(t){return t.config_id===c.id;});
+    var running=related.filter(function(t){return t.status==='running';});
+    cfgPopover.value={id:c.id,name:c.name,enabled:c.enabled,tasks:related,showTasks:related.slice(0,5),showAll:false,runningCount:running.length};
+  }else{doToggleConfig(c);}}
+  async function confirmToggleConfig(){var p=cfgPopover.value;cfgPopover.value=null;var c=configs.value.find(function(x){return x.id===p.id;});if(c)doToggleConfig(c);}
+  async function doToggleConfig(c){try{var r=await api('/api/v1/extraction/configs/'+c.id+'/toggle',{method:'POST'});var j=await r.json();loadConfigs();t(j.enabled?'已启用':'已停用','success');}catch(e){t('操作失败','error');}}
+  async function batchDeleteConfigs(){if(confirmingDelete.value!=='cfg-batch'){confirmingDelete.value='cfg-batch';setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;var ok=0,fail=0;for(var i=0;i<selectedConfigIds.value.length;i++){try{await api('/api/v1/extraction/configs/'+selectedConfigIds.value[i],{method:'DELETE'});ok++;}catch(e){fail++;}}t('删除 '+ok+'/'+selectedConfigIds.value.length+(fail>0?' ('+fail+'失败)':''),fail>0?'warning':'success');selectedConfigIds.value=[];loadConfigs();}
+  async function batchExportConfigs(){try{var all=[];for(var i=0;i<selectedConfigIds.value.length;i++){var r=await api('/api/v1/extraction/configs/'+selectedConfigIds.value[i]);var d=await r.json();all.push(d);}var blob=new Blob([JSON.stringify(all,null,2)],{type:'application/json'});var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='configs_export_'+new Date().toISOString().slice(0,10)+'.json';a.click();t('导出完成','success');}catch(e){t('导出失败','error');}}
+  function pickCfgImport(){if(cfgImportInput.value)cfgImportInput.value.click();}
+  async function importConfigs(e){var file=e.target.files[0];if(!file)return;try{var text=await file.text();var list=JSON.parse(text);if(!Array.isArray(list)){t('格式错误：需要 JSON 数组','error');return;}var ok=0;for(var i=0;i<list.length;i++){try{delete list[i].id;delete list[i].created_at;delete list[i].updated_at;delete list[i].usage_count;delete list[i].last_called_at;list[i].enabled=true;await api('/api/v1/extraction/configs',{method:'POST',body:list[i]});ok++;}catch(e){}}t('导入 '+ok+'/'+list.length+' 条配置','success');loadConfigs();}catch(e){t('导入失败：'+e.message,'error');}e.target.value='';}
+  function fmtRelativeTime(ts){if(!ts)return '';var d=new Date(ts);if(isNaN(d.getTime()))return ts.slice(0,10);var now=new Date();var diff=now-d;var min=Math.floor(diff/60000);if(min<60)return min<=1?'刚刚':min+'分钟前';var hr=Math.floor(min/60);if(hr<24)return hr+'小时前';var day=Math.floor(hr/24);if(day===1)return '昨天';if(day<7)return day+'天前';return ts.slice(0,10);}
   function moveField(i,dir){var f=configEdit.value.fields;var j=i+dir;if(j<0||j>=f.length)return;var tmp=f[i];f[i]=f[j];f[j]=tmp;}
   function usePreset(type){
     var presets={interrogation:{name:'笔录结构化 v1',mode:'public',fields:[{name:'suspect_name',label:'嫌疑人姓名',type:'string',required:true,validation:'',description:'主要嫌疑人姓名'},{name:'id_card',label:'身份证号',type:'string',required:true,validation:'\\d{17}[\\dXx]',description:'18位身份证号'},{name:'amount',label:'涉案金额',type:'number',required:false,validation:'',description:'统一转为数字(元)'},{name:'crime_type',label:'案件类型',type:'enum',required:false,validation:'诈骗,盗窃,抢劫,故意伤害,其他',description:'从枚举中选择'},{name:'record_time',label:'笔录时间',type:'date',required:false,validation:'',description:'YYYY-MM-DD HH:mm:ss'},{name:'location',label:'笔录地点',type:'string',required:false,validation:'',description:''},{name:'suspect_gender',label:'嫌疑人性别',type:'enum',required:false,validation:'男,女',description:''},{name:'suspect_dob',label:'出生日期',type:'date',required:false,validation:'',description:''}],system_prompt:'你是一位专业的案件信息提取助手。请从以下笔录内容中提取指定字段，以JSON格式返回。不要添加任何解释，只返回JSON。',user_prompt:'请从以下笔录中提取信息：\n\n{{content}}\n\n字段：\n{{field_definitions}}',output_example:'{"suspect_name":"张三","id_card":"330483199001011234","amount":50000,"crime_type":"诈骗","record_time":"2026-07-10 14:30:00","location":"杭州市西湖区","suspect_gender":"男","suspect_dob":"1990-01-01"}',rule_type:'direct',rule_mappings:[],block_on_required:false},
       police:{name:'警情分类提取 v1',mode:'public',fields:[{name:'incident_type',label:'警情类型',type:'enum',required:true,validation:'盗窃,抢劫,诈骗,打架斗殴,交通事故,求助,其他',description:''},{name:'location',label:'发生地点',type:'string',required:true,validation:'',description:''},{name:'persons',label:'涉案人员',type:'string',required:false,validation:'',description:'多人用逗号分隔'},{name:'report_time',label:'报警时间',type:'date',required:true,validation:'',description:'YYYY-MM-DD HH:mm:ss'},{name:'resolution',label:'处置结果',type:'string',required:false,validation:'',description:''}],system_prompt:'你是一位警情分析助手。请从以下警情描述中提取关键字段，以JSON格式返回。',user_prompt:'请提取：\n\n{{content}}\n\n字段：\n{{field_definitions}}',output_example:'',rule_type:'direct',rule_mappings:[],block_on_required:true},
-      finance:{name:'金额提取 v1',mode:'public',fields:[{name:'amount',label:'金额',type:'number',required:true,validation:'',description:'统一转为数字(元)'},{name:'currency',label:'币种',type:'enum',required:false,validation:'人民币,美元,欧元,港币,日元',description:''},{name:'transaction_time',label:'交易时间',type:'date',required:false,validation:'',description:'YYYY-MM-DD HH:mm:ss'}],system_prompt:'请从文本中提取金额信息，以JSON格式返回。金额单位统一为"元"。',user_prompt:'请提取金额：\n\n{{content}}\n\n字段：\n{{field_definitions}}',output_example:'{"amount":50000,"currency":"人民币","transaction_time":"2026-07-10 14:30:00"}',rule_type:'regex',rule_mappings:[],block_on_required:false}};
+      finance:{name:'金额提取 v1',mode:'public',fields:[{name:'amount',label:'金额',type:'number',required:true,validation:'',description:'统一转为数字(元)'},{name:'currency',label:'币种',type:'enum',required:false,validation:'人民币,美元,欧元,港币,日元',description:''},{name:'transaction_time',label:'交易时间',type:'date',required:false,validation:'',description:'YYYY-MM-DD HH:mm:ss'}],system_prompt:'请从文本中提取金额信息，以JSON格式返回。金额单位统一为"元"。',user_prompt:'请提取金额：\n\n{{content}}\n\n字段：\n{{field_definitions}}',output_example:'{"amount":50000,"currency":"人民币","transaction_time":"2026-07-10 14:30:00"}',rule_type:'regex',rule_mappings:[],block_on_required:false},
+      blank:{name:'',mode:'public',fields:[],system_prompt:'',user_prompt:'',output_example:'',rule_type:'direct',rule_mappings:[],block_on_required:false}};
     var p=presets[type];if(!p)return;
     configEdit.value=reactive(JSON.parse(JSON.stringify(p)));
-    t('已加载预设模板，可修改后保存','success');
   }
   async function cloneTask(id){var t=tasks.value.find(function(x){return x.id===id;});if(!t)return;newTask.name=(t.name||'')+' (副本)';newTask.config_id=t.config_id;newTask.model_id=t.model_id;newTask.source=JSON.parse(JSON.stringify(t.source||{}));newTask.exec_settings=JSON.parse(JSON.stringify(t.exec_settings||{}));showCreateTask.value=true;wizardStep=0;t('已加载任务配置，修改后创建','success');}
   const selectedConfigFields=computed(function(){var c=configs.value.find(function(x){return x.id===newTask.config_id;});return c&&c.fields?c.fields:[];});
@@ -1051,7 +1158,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},1000);
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,goWizardStep,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
 }});
 app.mount('#app');
 </script>

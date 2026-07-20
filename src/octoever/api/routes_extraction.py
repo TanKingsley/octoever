@@ -54,6 +54,8 @@ async def list_configs():
     return [{
         "id": c.id, "name": c.name, "mode": c.mode,
         "field_count": len(c.fields), "usage_count": c.usage_count,
+        "enabled": c.enabled, "last_called_at": c.last_called_at,
+        "rule_type": c.rule_type,
         "updated_at": c.updated_at, "created_at": c.created_at,
     } for c in store.list_configs()]
 
@@ -110,6 +112,17 @@ async def delete_config(config_id: str, request: Request):
     if not ok:
         raise HTTPException(status_code=404, detail="配置不存在")
     return {"status": "deleted"}
+
+
+@router.post("/configs/{config_id}/toggle")
+async def toggle_config(config_id: str, request: Request):
+    _require_role(request, "analyst")
+    store = get_extraction_store()
+    cfg = store.get_config(config_id)
+    if not cfg:
+        raise HTTPException(status_code=404, detail="配置不存在")
+    store.update_config(config_id, {"enabled": not cfg.enabled})
+    return {"status": "ok", "enabled": not cfg.enabled}
 
 
 # ═══════════════════════════════════════════════════════════

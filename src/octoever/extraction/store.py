@@ -87,6 +87,8 @@ class ExtractionConfig:
     rule_mappings: list[dict] = field(default_factory=list)  # [{source, target, transform}]
     block_on_required: bool = False  # 必填缺失即失败
     usage_count: int = 0
+    enabled: bool = True
+    last_called_at: str = ""
     created_at: str = ""
     updated_at: str = ""
 
@@ -289,7 +291,7 @@ class ExtractionStore:
                   "system_prompt": c.system_prompt, "user_prompt": c.user_prompt,
                   "output_example": c.output_example, "rule_type": c.rule_type,
                   "rule_mappings": c.rule_mappings, "block_on_required": c.block_on_required,
-                  "usage_count": c.usage_count,
+                  "usage_count": c.usage_count, "enabled": c.enabled, "last_called_at": c.last_called_at,
                   "created_at": c.created_at, "updated_at": c.updated_at}
                  for c in self._configs.values()])
         return cfg
@@ -300,7 +302,8 @@ class ExtractionStore:
         if not cfg:
             return None
         allowed = {"name", "mode", "fields", "system_prompt", "user_prompt",
-                   "output_example", "rule_type", "rule_mappings", "block_on_required"}
+                   "output_example", "rule_type", "rule_mappings", "block_on_required",
+                   "enabled", "last_called_at"}
         for k, v in data.items():
             if k in allowed:
                 setattr(cfg, k, v)
@@ -311,7 +314,7 @@ class ExtractionStore:
                   "system_prompt": c.system_prompt, "user_prompt": c.user_prompt,
                   "output_example": c.output_example, "rule_type": c.rule_type,
                   "rule_mappings": c.rule_mappings, "block_on_required": c.block_on_required,
-                  "usage_count": c.usage_count,
+                  "usage_count": c.usage_count, "enabled": c.enabled, "last_called_at": c.last_called_at,
                   "created_at": c.created_at, "updated_at": c.updated_at}
                  for c in self._configs.values()])
         return cfg
@@ -327,6 +330,7 @@ class ExtractionStore:
                   "system_prompt": c.system_prompt, "user_prompt": c.user_prompt,
                   "output_example": c.output_example, "rule_type": c.rule_type,
                   "rule_mappings": c.rule_mappings, "usage_count": c.usage_count,
+                  "enabled": c.enabled, "last_called_at": c.last_called_at,
                   "created_at": c.created_at, "updated_at": c.updated_at}
                  for c in self._configs.values()])
         return True
