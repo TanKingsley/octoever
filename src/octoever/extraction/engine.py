@@ -379,6 +379,9 @@ class ExtractionEngine:
                             total_duration_ms=total_duration,
                             cursor=task.cursor,
                             failure_items=task.failure_items)
+        # 更新关联配置的最近调用时间
+        if task.config_id:
+            self._store.update_config(task.config_id, {"last_called_at": _now()})
         self._log(task, "SUCCESS", f"任务完成: {success}/{total} 成功, {failed} 失败, 总耗时 {total_duration:.0f}ms")
         self._emit(on_event, "done", {"status": final_status, "total": total,
                                        "success": success, "failed": failed})
