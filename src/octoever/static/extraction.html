@@ -51,7 +51,7 @@ input,select,textarea,button{font-family:inherit}
 .main-header{padding:20px 24px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,#f8faff 0%,transparent 100%)}
 .main-header h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
 .main-header p{font-size:12px;color:var(--c-text-muted)}
-.main-body{flex:1;padding:16px 24px 24px;display:flex;flex-direction:column}
+.main-body{flex:1;min-height:0;padding:16px 24px 24px;display:flex;flex-direction:column}
 
 /* ═══════════ Stat Cards ═══════════ */
 .stat-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:0;margin-bottom:16px}
@@ -592,11 +592,16 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       </tr></tbody>
     </table></div>
     <div v-if="configs.length===0"><div class="empty-state"><div class="icon" v-html="Icons.config"></div><h3>暂无自定义配置</h3><p>上方预设模板不满足需求？创建你的专属提取规则</p><div class="quick-actions"><button class="btn btn-primary" @click="showConfigEdit(null)">＋ 新建配置</button></div></div></div>
-    <div class="pagination" v-if="cfgTotalPages>1" style="margin-top:auto;">
-      <button :disabled="cfgPage<=1" @click="cfgPage--" style="border-radius:6px;">◀ 上一页</button>
-      <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:cfgPage>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:cfgPage>0?'#fff':''}">第 {{cfgPage}} 页</span>
-      <span style="color:var(--c-text-muted);">/ 共 {{cfgTotalPages}} 页</span>
-      <button :disabled="cfgPage>=cfgTotalPages" @click="cfgPage++" style="border-radius:6px;">下一页 ▶</button>
+    <div class="pagination" style="margin-top:auto;display:flex;align-items:center;justify-content:space-between;">
+      <span style="font-size:12px;color:var(--c-text-muted);">共 {{filteredConfigs.length}} 条</span>
+      <div v-if="cfgTotalPages>1" style="display:flex;align-items:center;gap:8px;">
+        <button class="btn btn-xs" :disabled="cfgPage<=1" @click="cfgPage--" style="border-radius:6px;">◀ 上一页</button>
+        <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:cfgPage>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:cfgPage>0?'#fff':''}">第 {{cfgPage}} 页</span>
+        <span style="color:var(--c-text-muted);font-size:12px;">/ 共 {{cfgTotalPages}} 页</span>
+        <button class="btn btn-xs" :disabled="cfgPage>=cfgTotalPages" @click="cfgPage++" style="border-radius:6px;">下一页 ▶</button>
+        <span style="margin-left:8px;font-size:11px;color:var(--c-text-muted);">跳至</span>
+        <input v-model="cfgJumpPage" @keyup.enter="cfgPage=Math.min(cfgTotalPages,Math.max(1,parseInt(cfgJumpPage)||1));cfgJumpPage='';" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
+      </div>
     </div>
     </div>
   </div>
@@ -932,7 +937,7 @@ const app = createApp({setup(){
   const tasks=ref([]),taskFilter=reactive({status:'',type:'',search:'',source:''});
   const showCreateTask=ref(false),wizardStep=ref(0),creating=ref(false);
   const detailTask=ref(null),detailResults=ref([]),previewItem=ref(null),previewEdit=ref(false),resFilter=ref('');
-  const configs=ref([]),configEdit=ref(null),cfgValidating=ref(false),cfgShake=ref(false),cfgNameError=ref(''),selectedConfigIds=ref([]),cfgFilter=ref(''),cfgPage=ref(1),cfgPageSize=ref(10),cfgPopover=ref(null),cfgActiveCard=ref(''),models=ref([]),modelEdit=ref(null);
+  const configs=ref([]),configEdit=ref(null),cfgValidating=ref(false),cfgShake=ref(false),cfgNameError=ref(''),selectedConfigIds=ref([]),cfgFilter=ref(''),cfgPage=ref(1),cfgPageSize=ref(10),cfgJumpPage=ref(''),cfgPopover=ref(null),cfgActiveCard=ref(''),models=ref([]),modelEdit=ref(null);
   const schedules=ref([]),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0,today_processed:0});
   const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=ref(10),jumpPage=ref();const tasksTotal=ref(0);
   const resSelectedIds=ref([]),resPage=ref(1),resTotal=ref(0),logFilter=reactive({level:'',search:''}),_searchTimer=null;
@@ -1158,7 +1163,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length)loadTasks();loadStats();}},1000);
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
 }});
 app.mount('#app');
 </script>
