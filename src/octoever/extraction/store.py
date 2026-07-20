@@ -457,7 +457,7 @@ class ExtractionStore:
     # ═══════════════════════════════════════════════════════════
 
     def list_tasks(self, status: str = "", task_type: str = "",
-                   search: str = "", days: int = 7,
+                   search: str = "", config_id: str = "", days: int = 7,
                    offset: int = 0, limit: int = 50) -> list[ExtractionTask]:
         self._ensure_loaded()
         tasks = list(self._tasks.values())
@@ -466,6 +466,8 @@ class ExtractionStore:
 
         if status:
             tasks = [t for t in tasks if t.status == status]
+        if config_id:
+            tasks = [t for t in tasks if t.config_id == config_id]
         if task_type:
             schedule = task_type
             tasks = [t for t in tasks if t.exec_settings.get("schedule_type", "once") == schedule]

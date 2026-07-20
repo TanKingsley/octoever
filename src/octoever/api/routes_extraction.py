@@ -364,12 +364,13 @@ async def list_tasks(
     type: str = Query("", description="类型筛选: once/hourly/daily/weekly/cron"),
     search: str = Query("", description="搜索任务名称"),
     source: str = Query("", description="数据源筛选: db_field/file_upload/server_dir"),
+    config_id: str = Query("", description="按提取配置ID筛选"),
     days: int = Query(7, description="最近N天"),
     offset: int = Query(0), limit: int = Query(50),
 ):
     store = get_extraction_store()
     all_tasks = store.list_tasks(
-        status=status, task_type=type, search=search,
+        status=status, task_type=type, search=search, config_id=config_id,
         days=days, offset=0, limit=0,
     )
     if source:
