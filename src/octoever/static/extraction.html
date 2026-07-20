@@ -63,7 +63,7 @@ input,select,textarea,button{font-family:inherit}
 .stat-card::after{content:'';position:absolute;top:0;right:0;width:80px;height:80px;border-radius:50%;transform:translate(20px,-20px);opacity:.06;pointer-events:none}
 
 /* ═══════════ Cards ═══════════ */
-.card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--shadow-sm);margin-bottom:16px;overflow:hidden}.card.fill{flex:1;display:flex;flex-direction:column;min-height:0}
+.card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--shadow-sm);margin-bottom:16px;overflow:hidden}.card.fill{flex:1;display:flex;flex-direction:column;min-height:0;margin-bottom:0}
 .card-header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--c-border-light)}
 .card-header h3{font-size:14px;font-weight:600}
 .card-body{padding:20px}
@@ -332,7 +332,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <button class="btn btn-sm" v-if="selectedIds.length>0" @click="batchExport"><span v-html="Icons.export"></span> 导出({{selectedIds.length}})</button>
     </div></div>
     <!-- Table -->
-    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;"><div class="table-wrap" style="max-height:calc(100vh - 400px);overflow-y:auto;"><table>
+    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
       <thead><tr>
         <th style="width:32px;"><input type="checkbox" @change="toggleSelectAll" :checked="allSelected"></th>
         <th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th>进度</th><th>平均耗时</th><th>调度</th><th>创建时间</th><th style="width:130px;">操作</th>
