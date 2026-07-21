@@ -26,7 +26,7 @@ from .middleware.tenant import TenantMiddleware
 
 # ---- Logging ----
 from .utils.log_setup import setup_logging
-setup_logging(settings.log_format)
+setup_logging(settings.log_format, str(Path(settings.project_root) / "data" / "logs"))
 
 logger = logging.getLogger(__name__)
 

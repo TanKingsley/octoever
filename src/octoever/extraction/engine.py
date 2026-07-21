@@ -288,7 +288,7 @@ class ExtractionEngine:
                     else:
                         failed += 1
                         err_msg = result.get('error', '未知错误')
-                        logger.warning(f"[Task {task.id}] 提取失败 [{completed}/{total}] {source_ref}: {err_msg}")
+                        logger.warning(f"[Task {task.id}] 提取失败 [{completed}/{total}] {source_ref}: {err_msg} | 输入: {source_content[:200]}")
                         self._log(task, "ERROR" if result.get("status") == "failed" else "WARN",
                                   f"[{completed}/{total}] {source_ref} {err_msg[:80]}")
                         # 记录失败项
