@@ -24,27 +24,44 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False)
 
 
-def setup_logging(log_format: str = "text") -> None:
+def setup_logging(log_format: str = "text", log_dir: str = "") -> None:
     """根据配置设置根日志格式。
 
     Args:
         log_format: "text" 或 "json"
+        log_dir: 日志文件目录，为空则仅输出控制台
     """
     root = logging.getLogger()
     # 移除已有 handler，避免重复
     for h in root.handlers[:]:
         root.removeHandler(h)
 
-    handler = logging.StreamHandler()
+    # 控制台 handler
+    console = logging.StreamHandler()
     if log_format == "json":
-        handler.setFormatter(JSONFormatter())
+        console.setFormatter(JSONFormatter())
     else:
-        handler.setFormatter(logging.Formatter(
+        console.setFormatter(logging.Formatter(
             "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         ))
+    root.addHandler(console)
 
-    root.addHandler(handler)
+    # 文件 handler（按天轮转）
+    if log_dir:
+        from logging.handlers import TimedRotatingFileHandler
+        from pathlib import Path
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        file_handler = TimedRotatingFileHandler(
+            str(Path(log_dir) / "octoever.log"),
+            when="midnight", interval=1, backupCount=30, encoding="utf-8",
+        )
+        file_handler.setFormatter(logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        ))
+        root.addHandler(file_handler)
+
     root.setLevel(logging.INFO)
     # 抑制 httpx 的 HTTP 请求日志（太吵）
     logging.getLogger("httpx").setLevel(logging.WARNING)

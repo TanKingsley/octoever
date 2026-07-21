@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from ..config import settings
+from ..utils.audit_log import audit as _audit
 from ..extraction.store import (
     ExtractionStore,
     ExtractionConfig,
@@ -42,6 +43,15 @@ def _require_role(request: Request, min_role: str = "analyst") -> None:
 
 def _get_tenant(request: Request) -> str:
     return request.scope.get("tenant_id", "default")
+
+
+def _log(request: Request, action: str, detail: str = "") -> None:
+    try:
+        user = request.scope.get("user", "unknown")
+        ip = request.client.host if request.client else ""
+        _audit(user, action, detail, ip)
+    except Exception:
+        pass
 
 
 # ═══════════════════════════════════════════════════════════
@@ -92,6 +102,8 @@ async def create_config(request: Request):
     if not cfg.name:
         raise HTTPException(status_code=400, detail="配置名称不能为空")
     result = get_extraction_store().create_config(cfg)
+    logger.info(f"创建配置: name={cfg.name} id={result.id}")
+    _log(request, "创建配置", cfg.name)
     return {"status": "ok", "id": result.id}
 
 
@@ -111,6 +123,8 @@ async def delete_config(config_id: str, request: Request):
     ok = get_extraction_store().delete_config(config_id)
     if not ok:
         raise HTTPException(status_code=404, detail="配置不存在")
+    logger.info(f"删除配置: id={config_id}")
+    _log(request, "删除配置", config_id)
     return {"status": "deleted"}
 
 
@@ -188,6 +202,8 @@ async def create_model(request: Request):
     if not m.name:
         raise HTTPException(status_code=400, detail="模型名称不能为空")
     result = get_extraction_store().create_model(m)
+    logger.info(f"创建模型: name={m.name} mode={m.mode} id={result.id}")
+    _log(request, "创建模型", m.name)
     return {"status": "ok", "id": result.id}
 
 
@@ -207,6 +223,8 @@ async def delete_model(model_id: str, request: Request):
     ok = get_extraction_store().delete_model(model_id)
     if not ok:
         raise HTTPException(status_code=404, detail="模型配置不存在")
+    logger.info(f"删除模型: id={model_id}")
+    _log(request, "删除模型", model_id)
     return {"status": "deleted"}
 
 
@@ -459,7 +477,7 @@ async def create_task(request: Request):
         else:
             asyncio.create_task(engine.run_task(t.id))
 
-    return {"status": "ok", "id": t.id}
+    logger.info(f"创建任务: name={body.get('name','')} id={t.id}"); _log(request, "创建任务", body.get("name", "")); return {"status": "ok", "id": t.id}
 
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, request: Request):
@@ -467,6 +485,7 @@ async def delete_task(task_id: str, request: Request):
     ok = get_extraction_store().delete_task(task_id)
     if not ok:
         raise HTTPException(status_code=404, detail="任务不存在")
+    _log(request, "删除任务", task_id)
     return {"status": "deleted"}
 
 
@@ -486,7 +505,7 @@ async def pause_task(task_id: str, request: Request):
     ok = await get_extraction_engine().pause_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法暂停（任务可能不在运行中）")
-    return {"status": "paused"}
+    logger.info(f"暂停任务: id={task_id}"); _log(request, "暂停任务", task_id); return {"status": "paused"}
 
 
 @router.post("/tasks/{task_id}/resume")
@@ -495,7 +514,7 @@ async def resume_task(task_id: str, request: Request):
     ok = await get_extraction_engine().resume_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法继续（任务已完成或已取消则无法恢复）")
-    return {"status": "resumed"}
+    logger.info(f"继续任务: id={task_id}"); _log(request, "继续任务", task_id); return {"status": "resumed"}
 
 
 @router.post("/tasks/{task_id}/cancel")
@@ -504,7 +523,7 @@ async def cancel_task(task_id: str, request: Request):
     ok = await get_extraction_engine().cancel_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法取消")
-    return {"status": "cancelled"}
+    logger.info(f"取消任务: id={task_id}"); _log(request, "取消任务", task_id); return {"status": "cancelled"}
 
 
 @router.post("/tasks/{task_id}/retry")
@@ -666,6 +685,7 @@ async def update_result(task_id: str, result_id: str, request: Request):
     ok = get_extraction_store().update_result(task_id, result_id, body)
     if not ok:
         raise HTTPException(status_code=404, detail="结果不存在")
+    _log(request, "编辑结果", f"任务{task_id} 结果#{result_id}")
     return {"status": "ok"}
 
 
@@ -704,7 +724,7 @@ async def save_results_to_db(task_id: str, request: Request):
         failed = len(unsaved) - saved
         exec_s = t.exec_settings or {}
         table = exec_s.get("target_table", "") or f"extract_result_{__import__('time').strftime('%Y%m%d')}"
-        return {"status": "ok", "saved": saved, "failed": failed, "table": table}
+        _log(request, "落库", f"任务{task_id}: 成功{saved}条 失败{failed}条"); return {"status": "ok", "saved": saved, "failed": failed, "table": table}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)[:300])
 

@@ -400,7 +400,8 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="main-header">
     <div style="display:flex;align-items:center;gap:12px;">
       <button class="btn btn-sm" @click="tab='tasks';loadTasks();stopPoll();" :style="{borderColor:detailTask.status==='completed'?'#10b981':detailTask.status==='failed'?'#ef4444':detailTask.status==='running'?'#3b82f6':detailTask.status==='partial'?'#f59e0b':'#8b5cf6',background:detailTask.status==='completed'?'#ecfdf5':detailTask.status==='failed'?'#fef2f2':detailTask.status==='running'?'#eff6ff':detailTask.status==='partial'?'#fff7ed':'#f5f3ff',color:detailTask.status==='completed'?'#059669':detailTask.status==='failed'?'#dc2626':detailTask.status==='running'?'#2563eb':detailTask.status==='partial'?'#d97706':'#7c3aed'}">← 返回</button>
-      <h2 style="margin:0;">{{detailTask.name}}</h2>
+      <h2 v-if="!editingTaskName" style="margin:0;cursor:pointer;" @dblclick="startEditTaskName" :title="detailTask.name">{{detailTask.name}}</h2>
+        <input v-else ref="taskNameInput" v-model="editingTaskName" @keydown.enter="saveTaskName" @keydown.escape="editingTaskName=''" @blur="saveTaskName" style="font-size:20px;font-weight:700;margin:0;padding:2px 6px;border:2px solid var(--c-accent);border-radius:4px;background:var(--c-accent-light);color:var(--c-text);width:300px;" maxlength="50">
       <span class="tag" :class="'tag-'+detailTask.status">{{sl(detailTask.status)}}</span>
       <span style="font-size:12px;color:var(--c-text-muted);">配置: {{cfgName(detailTask.config_id)}} · 模型: {{mdlName(detailTask.model_id)}}</span>
       <div style="position:relative;">
@@ -559,24 +560,50 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 <template v-if="tab==='schedules'">
   <div class="main-header"><div><h2>定时任务</h2><p>管理所有定时调度的提取任务</p></div></div>
   <div class="main-body">
-    <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>任务名称</th><th>频率</th><th>下次执行</th><th>状态</th><th>历史</th><th>操作</th></tr></thead>
-      <tbody><template v-for="s in schedules" :key="s.id">
-        <tr style="cursor:pointer;" @click="s._open=!s._open">
-          <td style="font-weight:600;">{{s.name}}</td><td>{{{'hourly':'每小时','daily':'每天','weekly':'每周','cron':'Cron'}[s.schedule_type]||s.schedule_type}}</td>
-          <td style="font-size:12px;">{{s.next_run||'-'}}</td>
-          <td><span :style="{color:s.schedule_enabled?'var(--c-success)':'var(--c-text-muted)'}">{{s.schedule_enabled?'✅ 启用':'⏸ 暂停'}}</span></td>
-          <td style="font-size:12px;">{{(s.history||[]).length}} 次 {{s._open?'▲':'▼'}}</td>
-          <td><button class="btn btn-xs" @click.stop="toggleSchedule(s.id)">{{s.schedule_enabled?'暂停':'启用'}}</button><button class="btn btn-xs" @click.stop="openTaskDetail(s.id)">📋</button></td>
-        </tr>
-        <tr v-if="s._open&&(s.history||[]).length>0"><td colspan="6" style="background:var(--c-surface-alt);padding:8px 20px;">
-          <div v-for="h in (s.history||[]).slice(-5).reverse()" :key="h.time" style="font-size:12px;padding:5px 0;border-bottom:1px solid var(--c-border-light);display:flex;gap:16px;align-items:center;">
-            <span style="color:var(--c-text-muted);">{{h.time}}</span><span :style="{color:h.status==='triggered'?'var(--c-success)':'var(--c-text-muted)'}">{{h.status==='triggered'?'✅ 已触发':'⏳'}}</span>
-            <a href="javascript:void(0)" @click="openTaskDetail(h.task_id)" style="font-size:14px;">查看执行 →</a>
-          </div>
-        </td></tr>
-      </template></tbody>
-    </table></div></div>
+    <!-- 统计卡片 -->
+    <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:20px;">
+      <div class="stat-card" @click="schedFilter='';schedPage=1;" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);box-shadow:0 4px 16px -4px rgba(100,116,139,.15);border-left:4px solid #94a3b8;cursor:pointer;"><div class="stat-val">{{schedules.length}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#94a3b8;margin-right:6px;vertical-align:middle;"></span>总调度</div></div>
+      <div class="stat-card" @click="schedFilter='enabled';schedPage=1;" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;cursor:pointer;"><div class="stat-val" style="color:var(--c-success);">{{schedules.filter(function(s){return s.schedule_enabled;}).length}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:6px;vertical-align:middle;"></span>已启用</div></div>
+      <div class="stat-card" @click="schedFilter='disabled';schedPage=1;" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;cursor:pointer;"><div class="stat-val" style="color:var(--c-danger);">{{schedules.filter(function(s){return !s.schedule_enabled;}).length}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;margin-right:6px;vertical-align:middle;"></span>已暂停</div></div>
+      <div class="stat-card" @click="schedFilter='';schedPage=1;" style="background:linear-gradient(135deg,#f5f3ff,#ede9fe,#ddd6fe);box-shadow:0 8px 24px -4px rgba(139,92,246,.2);border-left:4px solid #a78bfa;cursor:pointer;"><div class="stat-val" style="color:#7c3aed;">{{schedules.reduce(function(s,x){return s+(x.history||[]).length;},0)}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#8b5cf6;margin-right:6px;vertical-align:middle;"></span>执行次数</div></div>
+    </div>
+    <!-- 表格 -->
+    <div class="card fill" style="overflow:hidden;">
+      <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;">
+        <table>
+          <thead><tr><th>任务名称</th><th>频率</th><th>下次执行</th><th>状态</th><th>历史</th><th>操作</th></tr></thead>
+          <tbody><template v-for="s in pagedSchedules" :key="s.id">
+            <tr style="cursor:pointer;height:36px;" @click="schedOpen[s.id]=!schedOpen[s.id]">
+              <td style="font-weight:600;">{{s.name}}</td>
+              <td>{{{'hourly':'每小时','daily':'每天','weekly':'每周','cron':'Cron'}[s.schedule_type]||s.schedule_type}}</td>
+              <td style="font-size:12px;">{{s.next_run||'-'}}</td>
+              <td><span :style="{color:s.schedule_enabled?'var(--c-success)':'var(--c-text-muted)'}"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;vertical-align:middle;" :style="{background:s.schedule_enabled?'#10b981':'#d1d5db'}"></span>{{s.schedule_enabled?'启用':'暂停'}}</span></td>
+              <td style="font-size:12px;">{{(s.history||[]).length}} 次 {{schedOpen[s.id]?'▲':'▼'}}</td>
+              <td><div class="btn-group">
+                <button class="btn btn-xs btn-icon" @click.stop="toggleSchedule(s.id)" :class="s.schedule_enabled?'hover-orange':'hover-green'" :title="s.schedule_enabled?'暂停':'启用'" v-html="s.schedule_enabled?Icons.pause:Icons.play"></button>
+                <button class="btn btn-xs btn-icon hover-blue" @click.stop="openTaskDetail(s.id)" title="详情" v-html="Icons.edit"></button>
+              </div></td>
+            </tr>
+            <tr v-if="schedOpen[s.id]&&(s.history||[]).length>0"><td colspan="6" style="background:var(--c-surface-alt);padding:8px 20px;">
+              <div v-for="h in (s.history||[]).slice(-5).reverse()" :key="h.time" style="font-size:12px;padding:5px 0;border-bottom:1px solid var(--c-border-light);display:flex;gap:16px;align-items:center;">
+                <span style="color:var(--c-text-muted);">{{h.time}}</span>
+                <span :style="{color:h.status==='triggered'?'var(--c-success)':'var(--c-text-muted)'}"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:3px;vertical-align:middle;" :style="{background:h.status==='triggered'?'#10b981':'#d1d5db'}"></span>{{h.status==='triggered'?'已触发':'待触发'}}</span>
+                <a href="javascript:void(0)" @click="openTaskDetail(h.task_id)" style="font-size:12px;color:var(--c-accent);">查看执行 →</a>
+              </div>
+            </td></tr>
+          </template></tbody>
+        </table>
+      </div>
+      <div class="pagination" style="margin-top:auto;">
+        <span style="font-size:12px;color:var(--c-text-muted);margin-right:16px;">共 {{filteredSchedules.length}} 条</span>
+        <div v-if="schedTotalPages>1" style="display:flex;align-items:center;gap:8px;">
+          <button :disabled="schedPage<=1" @click="schedPage--" style="border-radius:6px;">◀ 上一页</button>
+          <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:schedPage>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:schedPage>0?'#fff':''}">第 {{schedPage}} 页</span>
+          <span style="color:var(--c-text-muted);">/ 共 {{schedTotalPages}} 页</span>
+          <button :disabled="schedPage>=schedTotalPages" @click="schedPage++" style="border-radius:6px;">下一页 ▶</button>
+        </div>
+      </div>
+    </div>
     <div v-if="!schedules.length"><div class="empty-state"><div class="icon" v-html="Icons.clock"></div><h4>暂无定时任务</h4><p style="font-size:12px;">新建任务时选择定时执行即可创建</p></div></div>
   </div>
 </template>
@@ -1033,7 +1060,7 @@ const app = createApp({setup(){
   const showCreateTask=ref(false),wizardStep=ref(0),creating=ref(false);
   const detailTask=ref(null),detailResults=ref([]),previewItem=ref(null),previewEdit=ref(false),resFilter=ref('');
   const configs=ref([]),configEdit=ref(null),cfgValidating=ref(false),cfgShake=ref(false),cfgNameError=ref(''),selectedConfigIds=ref([]),cfgFilter=ref(''),cfgPage=ref(1),cfgPageSize=ref(10),cfgJumpPage=ref(''),cfgPopover=ref(null),cfgActiveCard=ref(''),cfgHighlightId=ref(''),models=ref([]),modelEdit=ref(null);
-  const schedules=ref([]),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0,today_processed:0});
+  const schedules=ref([]),schedPage=ref(1),schedFilter=ref(''),schedOpen=reactive({}),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0,today_processed:0});
   const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=ref(10),jumpPage=ref();const tasksTotal=ref(0);
   const resSelectedIds=ref([]),resPage=ref(1),resTotal=ref(0),resExportOpen=ref(false),cfgConflictOpen=ref(false),failPage=ref(1),logFilter=reactive({level:'',search:''}),_searchTimer=null,saveResult=reactive({show:false,ok:0,fail:0,skipped:0,table:'',error:'',warnings:[],paused:false,_timer:null});
   const cronPreview=ref(''),tablePreview=ref(null),previewLoading=ref(false);
@@ -1101,7 +1128,10 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   function batchDelete(){if(confirmingDelete.value!=='batch'){confirmingDelete.value='batch';setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){var ok=0,fail=0;for(var i=0;i<selectedIds.value.length;i++){try{await api('/api/v1/extraction/tasks/'+selectedIds.value[i],{method:'DELETE'});ok++;}catch(e){fail++;}}t('删除 '+ok+'/'+selectedIds.value.length+(fail>0?' ('+fail+'失败)':''),fail>0?'warning':'success');selectedIds.value=[];loadTasks();},'批量删除...');}
   async function batchExport(){await withBusy(async function(){var ok=0;for(var i=0;i<selectedIds.value.length;i++){try{await exportTaskResults(selectedIds.value[i],'xlsx');ok++;}catch(e){}}t('导出 '+ok+'/'+selectedIds.value.length,'success');},'批量导出...');}
   async function controlTask(id,action){await withBusy(async function(){await api('/api/v1/extraction/tasks/'+id+'/'+action,{method:'POST'});t(action==='pause'?'已暂停':action==='resume'?'已继续':action==='cancel'?'已取消':'重试中','success');loadTasks();if(detailTask.value&&detailTask.value.id===id)loadTaskDetail(id);},'操作中...');}
-  async function openTaskDetail(id){tab.value='taskDetail';detailTab.value='results';resPage.value=1;resTotal.value=0;await loadTaskDetail(id);loadDetailResults();if(detailTask.value&&detailTask.value.status==='running')connectSSE(id);}
+  const editingTaskName=ref(''),taskNameInput=ref(null);
+  function startEditTaskName(){editingTaskName.value=detailTask.value.name;nextTick(function(){if(taskNameInput.value)taskNameInput.value.focus();});}
+  async function saveTaskName(){var nm=(editingTaskName.value||'').trim();if(!nm||nm===detailTask.value.name){editingTaskName.value='';return;}detailTask.value.name=nm;editingTaskName.value='';try{await api('/api/v1/extraction/tasks/'+detailTask.value.id,{method:'PUT',body:{name:nm}});loadTasks();}catch(e){}}
+  async function openTaskDetail(id){tab.value='taskDetail';detailTab.value='results';resPage.value=1;resTotal.value=0;editingTaskName.value='';await loadTaskDetail(id);loadDetailResults();if(detailTask.value&&detailTask.value.status==='running')connectSSE(id);}
   async function loadTaskDetail(id){try{var r=await api('/api/v1/extraction/tasks/'+id);detailTask.value=await r.json();}catch(e){console.error('loadTaskDetail error:',e);t('加载任务详情失败','error');}}
   async function loadDetailResults(){if(!detailTask.value)return;var p=resPage.value||1;var offset=Math.max(0,(p-1)*10);var u='/api/v1/extraction/tasks/'+detailTask.value.id+'/results?offset='+offset+'&limit=10';if(resFilter.value)u+='&status='+resFilter.value;try{var r=await api(u);if(!r.ok){t('加载结果失败: HTTP '+r.status,'error');return;}var j=await r.json();detailResults.value=j.results||j;resTotal.value=j.total||(Array.isArray(j)?j.length:0);}catch(e){console.error('loadDetailResults error:',e);t('加载结果失败','error');}}
   function goResPage(p){resPage.value=p;loadDetailResults();}
@@ -1265,15 +1295,18 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   }
 
   // Schedules
-  async function loadSchedules(){try{var r=await api('/api/v1/extraction/schedules');schedules.value=await r.json();}catch(e){}}
-  async function toggleSchedule(id){try{var r=await api('/api/v1/extraction/tasks/'+id+'/schedule/toggle',{method:'POST'});var j=await r.json();t(j.schedule_enabled?'已启用':'已暂停','success');loadSchedules();}catch(e){t('失败','error');}}
+  const filteredSchedules=computed(function(){if(schedFilter.value==='enabled')return schedules.value.filter(function(s){return s.schedule_enabled;});if(schedFilter.value==='disabled')return schedules.value.filter(function(s){return !s.schedule_enabled;});return schedules.value;});
+  const pagedSchedules=computed(function(){var s=(schedPage.value-1)*10;return filteredSchedules.value.slice(s,s+10);});
+  const schedTotalPages=computed(function(){return Math.max(1,Math.ceil(filteredSchedules.value.length/10));});
+  async function loadSchedules(){try{var r=await api('/api/v1/extraction/schedules');schedules.value=await r.json();schedPage.value=1;}catch(e){}}
+  async function toggleSchedule(id){try{var r=await api('/api/v1/extraction/tasks/'+id+'/schedule/toggle',{method:'POST'});var j=await r.json();loadSchedules();}catch(e){}}
   function deleteConfig(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/configs/'+id,{method:'DELETE'});t('已删除','success');loadConfigs();},'删除中...');}
   const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📋'};
 
   onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length){loadTasks();loadStats();}}},1000);
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,editingTaskName,taskNameInput,startEditTaskName,saveTaskName,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,fileInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,schedPage,schedFilter,filteredSchedules,schedOpen,pagedSchedules,schedTotalPages,nextTick};
 }});
 app.mount('#app');
 </script>
