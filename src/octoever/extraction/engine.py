@@ -957,8 +957,8 @@ class ExtractionEngine:
 
     # ── 内部：数据落库 ──
 
-    async def _save_results_to_db(self, task: ExtractionTask) -> int:
-        """将成功的提取结果写入数据库。"""
+    async def _save_results_to_db(self, task: ExtractionTask, result_ids: list[str] | None = None) -> int:
+        """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。"""
         from ..db.connector import DatabaseConnector
         import sqlalchemy as sa
 
@@ -976,6 +976,8 @@ class ExtractionEngine:
             target_table = f"extract_result_{date_suffix}"
 
         results = self._store.get_results(task.id, status="success", limit=99999)
+        if result_ids:
+            results = [r for r in results if r.get("id") in result_ids]
         if not results:
             return 0
 

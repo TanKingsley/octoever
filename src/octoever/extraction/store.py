@@ -272,7 +272,9 @@ class ExtractionStore:
 
     def list_configs(self) -> list[ExtractionConfig]:
         self._ensure_loaded()
-        return list(self._configs.values())
+        configs = list(self._configs.values())
+        configs.sort(key=lambda c: c.created_at, reverse=True)
+        return configs
 
     def get_config(self, config_id: str) -> ExtractionConfig | None:
         self._ensure_loaded()

@@ -392,6 +392,8 @@ async def list_tasks(
         "schedule_next": t.exec_settings.get("schedule_next") or sched.calc_next_run(t),
         "error": t.error,
         "failure_items": t.failure_items[:10] if t.failure_items else [],
+        "exec_settings": t.exec_settings,
+        "saved_count": sum(1 for r in store.get_results(t.id, limit=99999) if r.get("saved_to_db")),
         "created_at": t.created_at, "created_by": t.created_by,
     } for t in tasks], "total": total}
 
@@ -459,7 +461,6 @@ async def create_task(request: Request):
 
     return {"status": "ok", "id": t.id}
 
-
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, request: Request):
     _require_role(request, "admin")
@@ -467,6 +468,16 @@ async def delete_task(task_id: str, request: Request):
     if not ok:
         raise HTTPException(status_code=404, detail="任务不存在")
     return {"status": "deleted"}
+
+
+@router.put("/tasks/{task_id}")
+async def update_task(task_id: str, request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    result = get_extraction_store().update_task(task_id, body)
+    if not result:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"status": "ok"}
 
 
 @router.post("/tasks/{task_id}/pause")
@@ -667,11 +678,33 @@ async def save_results_to_db(task_id: str, request: Request):
     t = get_extraction_store().get_task(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="任务不存在")
+    if not result_ids:
+        raise HTTPException(status_code=400, detail="请选择要落库的结果")
+    # 检查选中的结果状态
+    store = get_extraction_store()
+    all_results = store.get_results(task_id, limit=99999)
+    selected = [r for r in all_results if r.get("id") in result_ids]
+    if not selected:
+        raise HTTPException(status_code=400, detail="未找到选中结果，可能已被删除")
+    already = [r for r in selected if r.get("saved_to_db")]
+    failed_items = [r for r in selected if r.get("status") == "failed"]
+    pending = [r for r in selected if r.get("status") == "pending_review"]
+    unsaved = [r for r in selected if not r.get("saved_to_db") and r.get("status") == "success"]
+    if not unsaved:
+        reasons = []
+        if already: reasons.append(f"{len(already)} 条已落库")
+        if failed_items: reasons.append(f"{len(failed_items)} 条提取失败")
+        if pending: reasons.append(f"{len(pending)} 条待确认")
+        return {"status": "ok", "saved": 0, "failed": len(selected), "detail": "、".join(reasons) if reasons else "无可落库条目"}
+    # 仅落库未保存的成功条目
     from ..extraction.engine import get_extraction_engine
     engine = get_extraction_engine()
     try:
-        saved = await engine._save_results_to_db(t)
-        return {"status": "ok", "saved": saved}
+        saved = await engine._save_results_to_db(t, [r.get("id") for r in unsaved])
+        failed = len(unsaved) - saved
+        exec_s = t.exec_settings or {}
+        table = exec_s.get("target_table", "") or f"extract_result_{__import__('time').strftime('%Y%m%d')}"
+        return {"status": "ok", "saved": saved, "failed": failed, "table": table}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)[:300])
 
