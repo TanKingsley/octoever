@@ -937,6 +937,9 @@ def _parse_pdf(data: bytes) -> str:
         try:
             return fn(data)
         except ImportError:
+            if name == "pypdf" and "无文字内容" in str(last_err or ""):
+                last_err = RuntimeError("PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试")
+                break
             last_err = RuntimeError(
                 "PDF 解析需要 PyMuPDF（推荐）或 pypdf：\n"
                 "  pip install pymupdf    # 推荐（pip install pymupdf）\n"
@@ -944,6 +947,9 @@ def _parse_pdf(data: bytes) -> str:
             )
         except Exception as e:
             last_err = e
+            if "无文字内容" in str(e):
+                last_err = RuntimeError("PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试")
+                break
             logger.warning(f"PDF 解析 {name} 失败: {e}，尝试降级...")
 
     raise RuntimeError(f"PDF 解析失败: {last_err}") from last_err

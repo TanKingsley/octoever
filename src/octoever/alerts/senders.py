@@ -105,13 +105,26 @@ async def _send_wecom(channel: AlertChannel, message: str, timeout: float = 15.0
 
 
 async def _send_feishu(channel: AlertChannel, message: str, timeout: float = 15.0) -> dict:
-    """飞书机器人 Webhook 发送。"""
+    """飞书机器人 Webhook 发送（支持签名校验）。"""
+    import hashlib
+    import hmac
+    import base64
+
     cfg = channel.config
     webhook_url = cfg.get("webhook_url", "")
     if not webhook_url:
         return {"success": False, "error": "Webhook URL 未配置"}
+
     sign_key = cfg.get("sign_key", "")
-    body = {"msg_type": "interactive", "card": {"header": {"title": {"tag": "plain_text", "content": "告警通知"}}, "elements": [{"tag": "markdown", "content": message}]}}
+    timestamp = str(int(_time.time()))
+    if sign_key:
+        string_to_sign = f"{timestamp}\n{sign_key}"
+        hmac_code = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
+        sign = base64.b64encode(hmac_code).decode("utf-8")
+        sep = "&" if "?" in webhook_url else "?"
+        webhook_url = f"{webhook_url}{sep}timestamp={timestamp}&sign={sign}"
+
+    body = {"msg_type": "interactive", "card": {"header": {"title": {"tag": "plain_text", "content": "OctoEver 告警"}}, "elements": [{"tag": "markdown", "content": message}]}}
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(webhook_url, json=body)
         if resp.status_code == 200:
@@ -167,15 +180,44 @@ async def _send_email(channel: AlertChannel, message: str, timeout: float = 15.0
 
 
 async def _send_webhook(channel: AlertChannel, message: str, timeout: float = 15.0) -> dict:
-    """通用 Webhook POST。"""
+    """通用 Webhook —— 支持自定义请求方式/请求头/请求体模板。"""
     cfg = channel.config
     url = cfg.get("url", "")
     if not url:
         return {"success": False, "error": "Webhook URL 未配置"}
-    headers = cfg.get("headers", {})
+
+    method = cfg.get("method", "POST").upper()
+    # 解析请求头
+    headers = {}
+    headers_str = cfg.get("headers_str", "")
+    if headers_str:
+        try:
+            headers = json.loads(headers_str)
+        except Exception:
+            pass
     headers.setdefault("Content-Type", "application/json")
+
+    # 渲染请求体模板
+    body_template = cfg.get("body_template", "")
+    if body_template:
+        body_str = body_template.replace("{{message}}", message)
+        body_str = body_str.replace("{{taskName}}", "OctoEver")
+        body_str = body_str.replace("{{status}}", "")
+        body_str = body_str.replace("{{time}}", _time.strftime("%Y-%m-%d %H:%M:%S"))
+        try:
+            body = json.loads(body_str)
+        except Exception:
+            body = {"message": message}
+    else:
+        body = {"message": message}
+
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, json={"message": message}, headers=headers)
+        if method == "GET":
+            resp = await client.get(url, headers=headers)
+        elif method == "PUT":
+            resp = await client.put(url, json=body, headers=headers)
+        else:
+            resp = await client.post(url, json=body, headers=headers)
         if 200 <= resp.status_code < 300:
             return {"success": True}
         return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text[:200]}"}

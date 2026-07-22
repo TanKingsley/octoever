@@ -214,9 +214,8 @@ class AlertStore:
                     "password": settings.smtp_password,
                     "from_addr": settings.smtp_from_addr or settings.smtp_username,
                 })
-                ch.connected = bool(settings.smtp_host and settings.smtp_username and settings.smtp_password)
-                if ch.connected:
-                    ch.status_msg = f"SMTP: {settings.smtp_host} ({settings.smtp_username})"
+                if not ch.connected:  # 只有测试通过才设为已连接
+                    ch.status_msg = f"SMTP 已配置: {settings.smtp_host} ({settings.smtp_username})"
         except Exception:
             pass
 
