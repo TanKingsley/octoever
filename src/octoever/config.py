@@ -60,6 +60,13 @@ class Settings(BaseSettings):
     # 日志格式：text=纯文本（默认）| json=结构化 JSON
     log_format: str = "text"
 
+    # ---- 全局通知配置 ----
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_addr: str = ""
+
     # ---- 限制与阈值 ----
     sql_fix_max_retries: int = 2        # SQL 修复最大重试次数
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
