@@ -1,0 +1,232 @@
+"""审核管理 API —— 规则 + 审核员 + 审核记录 + 操作日志。"""
+
+from __future__ import annotations
+
+import logging
+import time as _time
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from ..review.store import get_review_store, ReviewRule, ReviewAuditor
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/review", tags=["review"])
+
+
+def _now() -> str:
+    return _time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _require_role(request: Request, min_role: str = "analyst") -> None:
+    role = request.scope.get("role", "")
+    levels = {"admin": 100, "analyst": 60, "editor": 40, "viewer": 20}
+    required = levels.get(min_role, 60)
+    current = levels.get(role, 0)
+    if current < required:
+        raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
+
+
+# ═══════════════════════════════════════════════════════════
+# 审核规则 CRUD
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/rules")
+async def list_rules():
+    return {"rules": [
+        {"id": r.id, "name": r.name, "enabled": r.enabled,
+         "config_ids": r.config_ids, "audit_mode": r.audit_mode,
+         "trigger_mode": r.trigger_mode, "conditions": r.conditions,
+         "primary_auditor": r.primary_auditor, "backup_auditors": r.backup_auditors,
+         "audit_timeout": r.audit_timeout, "timeout_action": r.timeout_action,
+         "joint_timeout": r.joint_timeout, "batch_limit": r.batch_limit,
+         "allow_transfer": r.allow_transfer, "transfer_targets": r.transfer_targets,
+         "sort_order": r.sort_order, "created_at": r.created_at, "updated_at": r.updated_at}
+        for r in get_review_store().list_rules()
+    ]}
+
+
+@router.post("/rules")
+async def create_rule(request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    name = (body.get("name", "") or "").strip()
+    if not name or len(name) > 64:
+        raise HTTPException(status_code=400, detail="规则名称 1-64 字")
+    r = ReviewRule(
+        name=name, enabled=body.get("enabled", True),
+        config_ids=body.get("config_ids", []),
+        audit_mode=body.get("audit_mode", "single"),
+        trigger_mode=body.get("trigger_mode", "any"),
+        conditions=body.get("conditions", []),
+        primary_auditor=body.get("primary_auditor", ""),
+        backup_auditors=body.get("backup_auditors", []),
+        audit_timeout=int(body.get("audit_timeout", 24)),
+        timeout_action=body.get("timeout_action", "auto_pass"),
+        joint_timeout=int(body.get("joint_timeout", 48)),
+        batch_limit=int(body.get("batch_limit", 50)),
+        allow_transfer=body.get("allow_transfer", True),
+        transfer_targets=body.get("transfer_targets", []),
+    )
+    result = get_review_store().create_rule(r)
+    get_review_store().add_log(
+        request.scope.get("user", "unknown"), "create_rule", name, f"新增审核规则，审核人 {r.primary_auditor}")
+    return {"status": "ok", "id": result.id}
+
+
+@router.put("/rules/{rule_id}")
+async def update_rule(rule_id: str, request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    result = get_review_store().update_rule(rule_id, body)
+    if not result:
+        raise HTTPException(status_code=404, detail="规则不存在")
+    get_review_store().add_log(request.scope.get("user", "unknown"), "edit_rule", result.name, str(body.get(list(body.keys())[0], "")) if body else "")
+    return {"status": "ok"}
+
+
+@router.delete("/rules/{rule_id}")
+async def delete_rule(rule_id: str, request: Request):
+    _require_role(request, "admin")
+    r = get_review_store().get_rule(rule_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="规则不存在")
+    get_review_store().delete_rule(rule_id)
+    get_review_store().add_log(request.scope.get("user", "unknown"), "delete_rule", r.name)
+    return {"status": "deleted"}
+
+
+# ═══════════════════════════════════════════════════════════
+# 审核员 CRUD
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/auditors")
+async def list_auditors():
+    return {"auditors": [
+        {"id": a.id, "username": a.username, "config_types": a.config_types,
+         "daily_limit": a.daily_limit, "priority": a.priority, "status": a.status,
+         "current_pending": a.current_pending, "today_reviewed": a.today_reviewed,
+         "avg_duration_sec": a.avg_duration_sec, "created_at": a.created_at, "updated_at": a.updated_at}
+        for a in get_review_store().list_auditors()
+    ]}
+
+
+@router.post("/auditors")
+async def create_auditor(request: Request):
+    _require_role(request, "admin")
+    body = await request.json()
+    a = ReviewAuditor(
+        username=body.get("username", ""),
+        config_types=body.get("config_types", []),
+        daily_limit=int(body.get("daily_limit", 200)),
+        priority=body.get("priority", "high"),
+        status=body.get("status", "online"),
+    )
+    result = get_review_store().create_auditor(a)
+    get_review_store().add_log(request.scope.get("user", "unknown"), "add_auditor", a.username)
+    return {"status": "ok", "id": result.id}
+
+
+@router.put("/auditors/{auditor_id}")
+async def update_auditor(auditor_id: str, request: Request):
+    _require_role(request, "admin")
+    body = await request.json()
+    result = get_review_store().update_auditor(auditor_id, body)
+    if not result:
+        raise HTTPException(status_code=404, detail="审核员不存在")
+    return {"status": "ok"}
+
+
+@router.delete("/auditors/{auditor_id}")
+async def delete_auditor(auditor_id: str, request: Request):
+    _require_role(request, "admin")
+    ok = get_review_store().delete_auditor(auditor_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="审核员不存在")
+    return {"status": "deleted"}
+
+
+# ═══════════════════════════════════════════════════════════
+# 审核记录 + 操作日志
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/records")
+async def list_records(status: str = Query(""), days: int = Query(30), offset: int = Query(0), limit: int = Query(50)):
+    records = get_review_store().list_records(status=status, days=days, offset=offset, limit=limit)
+    return {"records": [
+        {"id": r.id, "task_id": r.task_id, "result_id": r.result_id,
+         "rule_id": r.rule_id, "auditor_username": r.auditor_username,
+         "original_auditor": r.original_auditor, "status": r.status,
+         "action": r.action, "reject_reason": r.reject_reason,
+         "corrections": r.corrections, "audit_duration_sec": r.audit_duration_sec,
+         "created_at": r.created_at, "completed_at": r.completed_at}
+        for r in records
+    ]}
+
+
+@router.get("/stats")
+async def get_stats():
+    return get_review_store().get_stats()
+
+
+@router.put("/records/{record_id}")
+async def update_record(record_id: str, request: Request):
+    """审核操作：通过/驳回/转派。"""
+    _require_role(request, "analyst")
+    body = await request.json()
+    store = get_review_store()
+    # 找到审核记录
+    records = store.list_records(limit=99999)
+    record = next((r for r in records if r.id == record_id), None)
+    if not record:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    action = body.get("action", "")
+    if action == "approve":
+        record.status = "approved"
+        record.action = "approve"
+    elif action == "correct":
+        record.status = "corrected"
+        record.action = "approve_correct"
+        record.corrections = body.get("corrections", {})
+        # 将修正同步到提取结果
+        result_id = record.result_id
+        task_id = record.task_id
+        from ..extraction.store import get_extraction_store
+        ext_store = get_extraction_store()
+        if body.get("corrections"):
+            ext_store.update_result(task_id, result_id, {"extracted": body["corrections"]})
+    elif action == "reject":
+        record.status = "rejected"
+        record.action = "reject"
+        record.reject_reason = body.get("reject_reason", "")
+    elif action == "transfer":
+        new_auditor = body.get("to_auditor", "")
+        record.original_auditor = record.auditor_username
+        record.auditor_username = new_auditor
+        record.status = "pending"
+        get_review_store().add_log(
+            request.scope.get("user", "unknown"), "transfer",
+            f"任务{record.task_id}", f"转派给 {new_auditor}")
+        return {"status": "ok"}
+    else:
+        raise HTTPException(status_code=400, detail="无效操作: " + (action or "空"))
+    record.completed_at = _now()
+    if "audit_duration_sec" not in body:
+        try:
+            created = _time.mktime(_time.strptime(record.created_at, "%Y-%m-%d %H:%M:%S"))
+            record.audit_duration_sec = round(_time.time() - created, 1)
+        except Exception:
+            pass
+    get_review_store().add_log(
+        request.scope.get("user", "unknown"), action,
+        f"任务{record.task_id}", f"审核结果: {record.status}")
+    return {"status": "ok", "record_status": record.status}
+
+
+@router.get("/logs")
+async def list_logs(days: int = Query(30), limit: int = Query(200)):
+    logs = get_review_store().list_logs(days=days, limit=limit)
+    return {"logs": [
+        {"id": l.id, "username": l.username, "action": l.action,
+         "target": l.target, "detail": l.detail, "created_at": l.created_at}
+        for l in logs
+    ]}

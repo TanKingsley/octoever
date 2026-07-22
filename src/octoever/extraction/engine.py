@@ -53,6 +53,139 @@ class _TaskControl:
         self.cancelled = False
 
 
+async def _trigger_review(task, tenant_id: str = "default") -> None:
+    """任务完成后检查审核规则，匹配则创建审核记录（异步）。"""
+    try:
+        from ..review.store import get_review_store, ReviewRecord
+        from ..extraction.store import get_extraction_store
+        review_store = get_review_store(tenant_id)
+        ext_store = get_extraction_store(tenant_id)
+        rules = review_store.list_rules()
+        if not rules:
+            return
+        results = ext_store.get_results(task.id, limit=99999)
+        if not results:
+            return
+        for rule in rules:
+            if not rule.enabled:
+                continue
+            # 作用域检查
+            if rule.config_ids and rule.config_ids[0] != "all":
+                if task.config_id not in rule.config_ids:
+                    continue
+            # 条件匹配
+            for result in results:
+                if result.get("status") not in ("success", "pending_review"):
+                    continue
+                if _match_review_conditions(rule, result):
+                    record = ReviewRecord(
+                        task_id=task.id, result_id=result.get("id", ""),
+                        rule_id=rule.id, auditor_username=rule.primary_auditor,
+                        status="pending",
+                    )
+                    review_store.add_record(record)
+    except Exception:
+        pass
+
+
+def _match_review_conditions(rule, result: dict) -> bool:
+    """检查单个结果是否满足审核规则的条件。"""
+    conditions = rule.conditions or []
+    if rule.trigger_mode == "none" or not conditions:
+        return True
+    extracted = result.get("extracted", {})
+    confidence = result.get("confidence", {})
+
+    def _check(c) -> bool:
+        field = c.get("field", "")
+        op = c.get("operator", "<")
+        val = str(c.get("value", ""))
+        if field == "confidence":
+            conf_vals = [v for v in confidence.values() if isinstance(v, (int, float))]
+            avg = sum(conf_vals) / len(conf_vals) if conf_vals else 0
+            threshold = float(val) / 100 if val.replace(".", "").isdigit() else 0
+            return _compare_val(avg, op, threshold)
+        if field == "extracted_field":
+            for k, v in extracted.items():
+                sv = str(v).lower() if v else ""
+                if op == "contains" and val.lower() in sv:
+                    return True
+                if op == "not_contains" and val.lower() not in sv:
+                    return True
+                if op == "is_empty" and not sv:
+                    return True
+                if op == "not_empty" and sv:
+                    return True
+            return False
+        if field == "task_type":
+            task_type = "extraction"
+            return _compare_str(task_type, op, val)
+        if field == "data_size":
+            return _compare_val(result.get("source_content", ""), op, float(val) if val.isdigit() else 0)
+        return True
+
+    if rule.trigger_mode == "any":
+        return any(_check(c) for c in conditions)
+    return all(_check(c) for c in conditions)
+
+
+def _compare_val(actual, op: str, expected) -> bool:
+    try:
+        a, e = float(actual), float(expected)
+    except (ValueError, TypeError):
+        return False
+    if op == "<": return a < e
+    if op == ">": return a > e
+    if op == "<=": return a <= e
+    if op == ">=": return a >= e
+    if op == "=": return a == e
+    if op == "!=": return a != e
+    return False
+
+
+def _compare_str(actual: str, op: str, expected: str) -> bool:
+    if op == "=": return actual == expected
+    if op == "!=": return actual != expected
+    if op == "contains": return expected in actual
+    return False
+
+
+async def _record_task_cost(task, tenant_id: str = "default") -> None:
+    """记录任务产生的 Token 消耗成本（异步，不影响任务流程）。"""
+    try:
+        from ..cost.store import get_cost_store, CostRecord
+        from ..extraction.store import get_extraction_store
+        cost_store = get_cost_store(tenant_id)
+        ext_store = get_extraction_store(tenant_id)
+        results = ext_store.get_results(task.id, limit=99999)
+        if not results:
+            return
+        models = cost_store.list_models()
+        if not models:
+            return
+        for model in models:
+            total_input = sum(
+                r.get("token_usage", 0) for r in results
+                if r.get("model_name") and r["model_name"].lower() == model.identifier.lower()
+            )
+            if total_input <= 0:
+                continue
+            cost_val = (total_input / 1_000_000) * model.input_price
+            record = CostRecord(
+                model_id=model.identifier,
+                model_name=model.name,
+                task_id=task.id,
+                task_name=task.name,
+                input_tokens=total_input,
+                output_tokens=0,
+                cost=round(cost_val, 6),
+                currency=model.currency,
+            )
+            cost_store.add_record(record)
+    except Exception:
+        pass
+
+
 # ── 引擎 ──
 
 class ExtractionEngine:
@@ -387,6 +520,16 @@ class ExtractionEngine:
             from ..alerts.trigger import check_and_trigger
             import asyncio as _asyncio
             _asyncio.create_task(check_and_trigger(task, self._tenant_id))
+        except Exception:
+            pass
+        # 记录成本（异步，不影响任务流程）
+        try:
+            _asyncio.create_task(_record_task_cost(task, self._tenant_id))
+        except Exception:
+            pass
+        # 触发审核检查（异步）
+        try:
+            _asyncio.create_task(_trigger_review(task, self._tenant_id))
         except Exception:
             pass
         self._log(task, "SUCCESS", f"任务完成: {success}/{total} 成功, {failed} 失败, 总耗时 {total_duration:.0f}ms")

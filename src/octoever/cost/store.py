@@ -1,0 +1,291 @@
+"""成本管理 —— 数据模型与 JSON 持久化。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time as _time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _hash_id(text: str) -> str:
+    return hashlib.md5(text.strip().encode()).hexdigest()[:12]
+
+
+def _now() -> str:
+    return _time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ═══════════════════════════════════════════════════════════
+# 数据模型
+# ═══════════════════════════════════════════════════════════
+
+
+@dataclass
+class CostModel:
+    """模型计费配置。"""
+
+    id: str = ""
+    name: str = ""              # 模型名称，1-64字
+    identifier: str = ""        # 模型标识，全局唯一，小写字母/数字/_/-
+    provider: str = ""          # deepseek | anthropic | openai | internal | other
+    pricing_mode: str = "token" # token | request | time
+    enabled: bool = True
+
+    # ── 价格配置 ──
+    currency: str = "CNY"       # CNY | USD
+    input_price: float = 0.0    # 输入单价
+    output_price: float = 0.0   # 输出单价（按请求计费时不可用）
+    price_unit: str = "1M"      # 价格单位（1M tokens / 次 / 小时）
+
+    # ── 高级选项 ──
+    context_limit: int = 64000
+    max_output_tokens: int = 8192
+    timeout: int = 30
+    max_retries: int = 3
+    remark: str = ""
+
+    # ── 预算配置 ──
+    monthly_budget: float = 0.0
+    alert_threshold_80: bool = True
+    alert_threshold_100: bool = True
+    overrun_action: str = "alert"  # alert | block
+
+    # ── 统计（运行时计算，不持久化到 JSON）─
+    month_cost: float = 0.0
+    budget_usage_pct: float = 0.0
+    total_calls: int = 0
+    today_calls: int = 0
+
+    sort_order: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass
+class CostRecord:
+    """单条调用成本记录。"""
+
+    id: str = ""
+    model_id: str = ""
+    model_name: str = ""
+    task_id: str = ""
+    task_name: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost: float = 0.0           # 本次调用成本
+    currency: str = "CNY"
+    created_at: str = ""
+
+
+# ═══════════════════════════════════════════════════════════
+# 存储层
+# ═══════════════════════════════════════════════════════════
+
+class CostStore:
+    """成本数据持久化存储（JSON 文件）。"""
+
+    def __init__(self, tenant_id: str = "default"):
+        base = Path(__file__).resolve().parent.parent.parent / "data" / tenant_id
+        base.mkdir(parents=True, exist_ok=True)
+        self._models_path = base / "cost_models.json"
+        self._records_path = base / "cost_records.json"
+
+        self._models: dict[str, CostModel] = {}
+        self._records: list[CostRecord] = []
+
+        self._lock = threading.Lock()
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        with self._lock:
+            if self._loaded:
+                return
+            for path, container, cls in [
+                (self._models_path, self._models, CostModel),
+                (self._records_path, self._records, CostRecord),
+            ]:
+                if path.exists():
+                    try:
+                        data = json.loads(path.read_text())
+                        if isinstance(data, list) and container is self._records:
+                            container.extend(cls(**e) for e in data)
+                        elif isinstance(data, list):
+                            container.update({e.get("identifier", e.get("id", "")): cls(**e) for e in data})
+                    except Exception:
+                        pass
+            self._loaded = True
+
+    def _save_models(self) -> None:
+        data = [
+            {"id": m.id, "name": m.name, "identifier": m.identifier,
+             "provider": m.provider, "pricing_mode": m.pricing_mode, "enabled": m.enabled,
+             "currency": m.currency, "input_price": m.input_price, "output_price": m.output_price,
+             "price_unit": m.price_unit,
+             "context_limit": m.context_limit, "max_output_tokens": m.max_output_tokens,
+             "timeout": m.timeout, "max_retries": m.max_retries, "remark": m.remark,
+             "monthly_budget": m.monthly_budget,
+             "alert_threshold_80": m.alert_threshold_80, "alert_threshold_100": m.alert_threshold_100,
+             "overrun_action": m.overrun_action,
+             "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
+            for m in self._models.values()
+        ]
+        self._models_path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+
+    def _save_records(self) -> None:
+        data = [
+            {"id": r.id, "model_id": r.model_id, "model_name": r.model_name,
+             "task_id": r.task_id, "task_name": r.task_name,
+             "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
+             "cost": r.cost, "currency": r.currency, "created_at": r.created_at}
+            for r in self._records
+        ]
+        self._records_path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+
+    # ── 模型 CRUD ──
+
+    def list_models(self) -> list[CostModel]:
+        self._ensure_loaded()
+        return sorted(self._models.values(), key=lambda m: m.sort_order)
+
+    def get_model(self, identifier: str) -> CostModel | None:
+        self._ensure_loaded()
+        return self._models.get(identifier)
+
+    def create_model(self, m: CostModel) -> CostModel:
+        self._ensure_loaded()
+        if not m.id:
+            m.id = _hash_id(m.identifier + _now())
+        m.created_at = m.created_at or _now()
+        m.updated_at = _now()
+        with self._lock:
+            self._models[m.identifier] = m
+            self._save_models()
+        return m
+
+    def update_model(self, identifier: str, data: dict) -> CostModel | None:
+        self._ensure_loaded()
+        m = self._models.get(identifier)
+        if not m:
+            return None
+        allowed = {"name", "provider", "pricing_mode", "enabled", "currency",
+                   "input_price", "output_price", "price_unit",
+                   "context_limit", "max_output_tokens", "timeout", "max_retries", "remark",
+                   "monthly_budget", "alert_threshold_80", "alert_threshold_100", "overrun_action",
+                   "sort_order", "identifier"}
+        for k, v in data.items():
+            if k in allowed:
+                setattr(m, k, v)
+        m.updated_at = _now()
+        with self._lock:
+            self._save_models()
+        return m
+
+    def delete_model(self, identifier: str) -> bool:
+        self._ensure_loaded()
+        if identifier not in self._models:
+            return False
+        with self._lock:
+            del self._models[identifier]
+            self._save_models()
+        return True
+
+    def identifier_exists(self, identifier: str, exclude_id: str = "") -> bool:
+        self._ensure_loaded()
+        for k, m in self._models.items():
+            if k == identifier and (not exclude_id or m.id != exclude_id):
+                return True
+        return False
+
+    # ── 成本记录 ──
+
+    def add_record(self, r: CostRecord) -> CostRecord:
+        self._ensure_loaded()
+        if not r.id:
+            r.id = _hash_id(r.model_id + r.task_id + _now())
+        r.created_at = _now()
+        with self._lock:
+            self._records.insert(0, r)
+            if len(self._records) > 50000:
+                self._records = self._records[:50000]
+            self._save_records()
+        return r
+
+    def get_records(self, model_id: str = "", days: int = 30, offset: int = 0, limit: int = 50) -> list[CostRecord]:
+        self._ensure_loaded()
+        cutoff = _time.time() - days * 86400
+        result = []
+        for r in self._records:
+            if model_id and r.model_id != model_id:
+                continue
+            try:
+                ts = _time.mktime(_time.strptime(r.created_at, "%Y-%m-%d %H:%M:%S"))
+            except Exception:
+                ts = 0
+            if ts >= cutoff:
+                result.append(r)
+        result.sort(key=lambda r: r.created_at, reverse=True)
+        return result[offset:offset + limit]
+
+    def get_stats(self, days: int = 30) -> dict:
+        """获取整体成本统计。"""
+        self._ensure_loaded()
+        cutoff = _time.time() - days * 86400
+        total_cost = 0.0
+        total_calls = 0
+        today_calls = 0
+        today = _time.strftime("%Y-%m-%d")
+        per_model: dict[str, dict] = {}
+
+        for r in self._records:
+            try:
+                ts = _time.mktime(_time.strptime(r.created_at, "%Y-%m-%d %H:%M:%S"))
+            except Exception:
+                ts = 0
+            if ts < cutoff:
+                continue
+            total_cost += r.cost
+            total_calls += 1
+            if r.created_at.startswith(today):
+                today_calls += 1
+            if r.model_id not in per_model:
+                per_model[r.model_id] = {"cost": 0.0, "calls": 0, "name": r.model_name}
+            per_model[r.model_id]["cost"] += r.cost
+            per_model[r.model_id]["calls"] += 1
+
+        # 计算预算使用率
+        alert_count = 0
+        for m in self._models.values():
+            if m.monthly_budget > 0:
+                m_data = per_model.get(m.identifier, {})
+                m.budget_usage_pct = round(m_data.get("cost", 0) / m.monthly_budget * 100, 1)
+                if m.budget_usage_pct >= 80:
+                    alert_count += 1
+            m.total_calls = per_model.get(m.identifier, {}).get("calls", 0)
+            m.month_cost = per_model.get(m.identifier, {}).get("cost", 0.0)
+            m.today_calls = 0  # 需要遍历 today
+
+        return {
+            "total_cost": round(total_cost, 2),
+            "total_calls": total_calls,
+            "today_calls": today_calls,
+            "alert_count": alert_count,
+            "per_model": per_model,
+        }
+
+
+# ── 单例 ──
+
+_stores: dict[str, CostStore] = {}
+_store_lock = threading.Lock()
+
+
+def get_cost_store(tenant_id: str = "default") -> CostStore:
+    with _store_lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = CostStore(tenant_id)
+        return _stores[tenant_id]
