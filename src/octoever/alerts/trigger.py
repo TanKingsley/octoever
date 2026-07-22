@@ -116,12 +116,18 @@ def _match_condition(rule, task) -> bool:
 
 
 def _is_suppressed(store, rule, task) -> bool:
-    """检查是否在抑制期内。"""
+    """检查是否在抑制期内，并处理升级逻辑。"""
     recent = store.get_rule_history(rule.id, days=1, limit=50)
     task_hits = [h for h in recent if h.task_id == task.id]
+    # 抑制期内：最大通知次数限制
     if len(task_hits) >= rule.max_notifications:
+        # 检查是否需要升级
+        if rule.escalate_threshold > 0 and len(task_hits) >= rule.escalate_threshold:
+            logger.info(f"[告警] 规则 {rule.name} 触发升级: task={task.id} 连续{len(task_hits)}次")
+            return False  # 升级，不抑制
         return True
-    if task_hits:
+    # 时间窗口抑制
+    if task_hits and rule.suppress_interval > 0:
         latest = task_hits[0]
         try:
             latest_ts = _time.mktime(_time.strptime(latest.created_at, "%Y-%m-%d %H:%M:%S"))

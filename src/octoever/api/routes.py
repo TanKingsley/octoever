@@ -17,9 +17,15 @@ from .routes_approval import router as approval_router
 from .routes_docs import router as docs_router
 from .routes_extraction import router as extraction_router
 from .routes_alerts import router as alerts_router
+from .routes_cost import router as cost_router
+from .routes_review import router as review_router
+from .routes_schedule import router as schedule_router
 
 router.include_router(auth_router)
 router.include_router(alerts_router)
+router.include_router(cost_router)
+router.include_router(review_router)
+router.include_router(schedule_router)
 router.include_router(query_router)
 router.include_router(semantic_router)
 router.include_router(crud_router)

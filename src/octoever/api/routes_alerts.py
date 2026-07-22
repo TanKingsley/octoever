@@ -71,6 +71,20 @@ async def update_channel(channel_type: str, request: Request):
     return {"status": "ok"}
 
 
+@router.post("/channels/{channel_type}/test")
+async def test_channel(channel_type: str):
+    """测试渠道连接。"""
+    from ..alerts.senders import send_alert
+    from ..alerts.store import get_alert_store
+    ch = get_alert_store().get_channel(channel_type)
+    if not ch:
+        raise HTTPException(status_code=404, detail="渠道不存在")
+    if not ch.enabled:
+        return {"status": "failed", "error": "渠道未启用"}
+    result = await send_alert(channel_type, ch, "OctoEver 连接测试", timeout=10.0)
+    return result
+
+
 # ═══════════════════════════════════════════════════════════
 # 告警规则
 # ═══════════════════════════════════════════════════════════
@@ -163,9 +177,21 @@ async def reorder_rules(request: Request):
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/history")
-async def list_history(days: int = Query(30), limit: int = Query(200)):
-    """查询告警历史。"""
-    entries = get_alert_store().list_history(days=days, limit=limit)
+async def list_history(days: int = Query(30), limit: int = Query(200),
+                       rule_id: str = Query(""), status: str = Query(""),
+                       channel: str = Query(""), search: str = Query("")):
+    """查询告警历史（支持筛选）。"""
+    entries = get_alert_store().list_history(days=days, limit=9999)
+    if rule_id:
+        entries = [h for h in entries if h.rule_id == rule_id]
+    if status:
+        entries = [h for h in entries if h.status == status]
+    if channel:
+        entries = [h for h in entries if h.channel == channel]
+    if search:
+        q = search.lower()
+        entries = [h for h in entries if q in h.message.lower() or q in h.rule_name.lower() or q in h.task_name.lower()]
+    entries = entries[:limit]
     return {"history": [
         {"id": h.id, "rule_id": h.rule_id, "rule_name": h.rule_name,
          "task_id": h.task_id, "task_name": h.task_name,

@@ -1,0 +1,87 @@
+"""调度管理 API —— 策略管理 + 队列 + 限流 + 任务链。"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from ..schedule.store import get_schedule_store, SchedulePolicy
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/schedule", tags=["schedule"])
+
+
+def _require_role(request: Request, min_role: str = "analyst") -> None:
+    role = request.scope.get("role", "")
+    levels = {"admin": 100, "analyst": 60, "editor": 40, "viewer": 20}
+    required = levels.get(min_role, 60)
+    current = levels.get(role, 0)
+    if current < required:
+        raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
+
+
+# ═══════════════════════════════════════════════════════════
+# 调度策略 CRUD
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/policies")
+async def list_policies():
+    return {"policies": [
+        {"id": p.id, "name": p.name, "enabled": p.enabled,
+         "policy_type": p.policy_type, "scope_type": p.scope_type, "scope_ids": p.scope_ids,
+         "config": p.config, "sort_order": p.sort_order,
+         "created_at": p.created_at, "updated_at": p.updated_at}
+        for p in get_schedule_store().list()
+    ]}
+
+
+@router.post("/policies")
+async def create_policy(request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    name = (body.get("name", "") or "").strip()
+    if not name or len(name) > 64:
+        raise HTTPException(status_code=400, detail="策略名称 1-64 字")
+    p = SchedulePolicy(
+        name=name, enabled=body.get("enabled", True),
+        policy_type=body.get("policy_type", "priority"),
+        scope_type=body.get("scope_type", "all"),
+        scope_ids=body.get("scope_ids", []),
+        config=body.get("config", {}),
+    )
+    result = get_schedule_store().create(p)
+    return {"status": "ok", "id": result.id}
+
+
+@router.put("/policies/{policy_id}")
+async def update_policy(policy_id: str, request: Request):
+    _require_role(request, "analyst")
+    body = await request.json()
+    result = get_schedule_store().update(policy_id, body)
+    if not result:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    return {"status": "ok"}
+
+
+@router.delete("/policies/{policy_id}")
+async def delete_policy(policy_id: str, request: Request):
+    _require_role(request, "admin")
+    ok = get_schedule_store().delete(policy_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    return {"status": "deleted"}
+
+
+# ═══════════════════════════════════════════════════════════
+# 队列 + 资源监控（占位）
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/queue")
+async def get_queue():
+    return {"running": [], "queued": [], "max_concurrent": 10, "running_count": 0, "queued_count": 0}
+
+
+@router.get("/stats")
+async def get_stats():
+    return {"running": 0, "queued": 0, "completed_today": 0, "utilization": 0}
