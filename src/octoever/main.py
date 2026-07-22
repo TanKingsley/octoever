@@ -145,6 +145,18 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"   Sched:  智能提取调度器启动失败（非致命）: {e}")
 
+    # 启动任务调度引擎（优先级队列+限流）
+    try:
+        from octoever.schedule.engine import get_schedule_engine
+        from octoever.extraction.engine import get_extraction_engine
+        sched_engine = await get_schedule_engine()
+        ext_engine = get_extraction_engine()
+        sched_engine.set_executor(lambda tid: ext_engine.run_task(tid))
+        sched_engine.start()
+        logger.info("   Sched:  任务调度引擎已启动（优先级队列+限流）")
+    except Exception as e:
+        logger.warning(f"   Sched:  任务调度引擎启动失败（非致命）: {e}")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===

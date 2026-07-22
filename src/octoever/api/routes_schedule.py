@@ -79,9 +79,25 @@ async def delete_policy(policy_id: str, request: Request):
 
 @router.get("/queue")
 async def get_queue():
-    return {"running": [], "queued": [], "max_concurrent": 10, "running_count": 0, "queued_count": 0}
+    from ..schedule.engine import get_schedule_engine
+    sched = await get_schedule_engine()
+    status = sched.get_queue_status()
+    policies = get_schedule_store().list()
+    max_c = 10
+    for p in policies:
+        if p.enabled and p.policy_type == "rate_limit" and (p.config or {}).get("dimension") == "global":
+            max_c = int((p.config or {}).get("max_concurrent", 10))
+    return {**status, "max_concurrent": max_c}
 
 
 @router.get("/stats")
 async def get_stats():
-    return {"running": 0, "queued": 0, "completed_today": 0, "utilization": 0}
+    from ..schedule.engine import get_schedule_engine
+    sched = await get_schedule_engine()
+    status = sched.get_queue_status()
+    return {
+        "running": status["running_count"],
+        "queued": status["queued_count"],
+        "completed_today": 0,
+        "utilization": min(100, status["running_count"] * 10),
+    }

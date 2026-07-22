@@ -202,7 +202,7 @@ class ExtractionEngine:
         task_id: str,
         on_event: Callable[[dict], None] | None = None,
     ) -> None:
-        """执行任务（主入口）。同步等待完成，期间通过 on_event 推送进度。"""
+        """执行任务（主入口）。通过调度引擎管理优先级和并发。"""
         task = self._store.get_task(task_id)
         if not task:
             self._emit(on_event, "error", "任务不存在")
@@ -211,6 +211,30 @@ class ExtractionEngine:
         if task.status == "running":
             self._emit(on_event, "warn", "任务已在运行中")
             return
+
+        # 通过调度引擎排队
+        try:
+            from ..schedule.engine import get_schedule_engine
+            sched = await get_schedule_engine(self._tenant_id)
+            is_scheduled = task.exec_settings.get("schedule_type", "once") != "once"
+            default_pri = 5
+            # 从调度策略获取默认优先级
+            from ..schedule.store import get_schedule_store
+            policies = get_schedule_store(self._tenant_id).list()
+            for p in (policies or []):
+                if p.enabled and p.policy_type == "priority":
+                    default_pri = int((p.config or {}).get("default_priority", 5))
+                    break
+            result = await sched.enqueue(task_id, task.name, default_pri, is_scheduled)
+            if result == "rejected":
+                self._update_status(task, "cancelled", error="调度拒绝: 队列已满")
+                return
+            if result == "queued":
+                self._update_status(task, "pending")
+                self._emit(on_event, "queued", {"position": sched._queue.qsize()})
+                return
+        except Exception:
+            pass  # 调度不可用时回退到直接执行
 
         control = _TaskControl()
         _RUNNING_TASKS[task_id] = control
@@ -226,6 +250,12 @@ class ExtractionEngine:
             self._emit(on_event, "error", str(e)[:500])
         finally:
             _RUNNING_TASKS.pop(task_id, None)
+            try:
+                from ..schedule.engine import get_schedule_engine
+                sched = await get_schedule_engine(self._tenant_id)
+                sched.task_done(task_id)
+            except Exception:
+                pass
 
     async def pause_task(self, task_id: str) -> bool:
         """暂停任务。"""
