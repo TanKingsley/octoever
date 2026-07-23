@@ -194,6 +194,18 @@ class ExtractionEngine:
     def __init__(self, tenant_id: str = "default"):
         self._tenant_id = tenant_id
         self._store = get_extraction_store(tenant_id)
+        self._current_task: ExtractionTask | None = None
+
+    def _emit_log(self, level: str, msg: str):
+        """同时写入 Python logger 和当前任务 UI 日志缓冲区。"""
+        if level == "ERROR":
+            logger.error(msg)
+        elif level == "WARN":
+            logger.warning(msg)
+        else:
+            logger.info(msg)
+        if self._current_task:
+            self._log(self._current_task, level, msg)
 
     # ── 公开 API ──
 
@@ -352,6 +364,7 @@ class ExtractionEngine:
     ) -> None:
         """核心执行流程。"""
         t0 = _time.perf_counter()
+        self._current_task = task
 
         # 1. 加载配置
         config = self._store.get_config(task.config_id) if task.config_id else None
@@ -362,7 +375,7 @@ class ExtractionEngine:
         max_retries = exec_s.get("max_retries", 3)
         retry_interval = exec_s.get("retry_interval", 1)
 
-        logger.info(f"[Task {task.id}] 开始执行: name={task.name} config={config.name if config else 'N/A'} model={model.name if model else 'N/A'} source_type={task.source.get('type')} concurrency={concurrency}")
+        self._emit_log("INFO", f"开始执行: name={task.name} config={config.name if config else 'N/A'} model={model.name if model else 'N/A'} source_type={task.source.get('type')} concurrency={concurrency}")
         self._emit(on_event, "init", {"config": config.name if config else "",
                                        "model": model.name if model else "",
                                        "concurrency": concurrency})
@@ -373,7 +386,7 @@ class ExtractionEngine:
             task.total_count = estimated
             task.pending_count = estimated
             self._emit(on_event, "counting", {"estimated": estimated})
-            logger.info(f"[Task {task.id}] 预估条目数: {estimated}")
+            self._emit_log("INFO", f"预估条目数: {estimated}")
         except Exception:
             pass
 
@@ -383,18 +396,20 @@ class ExtractionEngine:
         try:
             items = await self._read_source(task)
         except Exception as e:
-            logger.error(f"[Task {task.id}] 读取数据源失败: {e}")
+            self._emit_log("ERROR", f"读取数据源失败: {e}")
             self._update_status(task, "failed", error=f"读取数据源失败: {str(e)[:200]}")
             self._emit(on_event, "error", f"读取数据源失败: {str(e)[:200]}")
+            self._current_task = None
             return
         total = len(items)
-        logger.info(f"[Task {task.id}] 数据源读取完成: total={total}")
+        self._emit_log("INFO", f"数据源读取完成: total={total}")
 
         if total == 0:
-            logger.warning(f"[Task {task.id}] 数据源为空，任务完成")
+            self._emit_log("WARN", "数据源为空，任务完成")
             self._update_status(task, "completed", finished_at=_now(),
                                 total_count=0, progress_pct=100)
             self._emit(on_event, "done", {"status": "completed", "total": 0})
+            self._current_task = None
             return
 
         task.total_count = total
@@ -405,7 +420,7 @@ class ExtractionEngine:
         cursor = task.cursor or {}
         start_idx = cursor.get("last_idx", 0)
         if start_idx > 0:
-            self._log(task, "INFO", f"断点续传：从第 {start_idx + 1}/{total} 条继续")
+            self._emit_log("INFO", f"断点续传：从第 {start_idx + 1}/{total} 条继续")
 
         # 4. 并发提取
         sem = asyncio.Semaphore(concurrency)
@@ -432,10 +447,14 @@ class ExtractionEngine:
                 try:
                     source_content = item.get("content", "")
                     source_ref = item.get("ref", f"#{idx + 1}")
+                    is_cloud_file = item.get("_cloud_file", False)
 
                     t_item = _time.perf_counter()
                     result = await self._extract_one(
                         source_content, source_ref, idx, config, model, max_retries, timeout, retry_interval,
+                        _cloud_file=is_cloud_file,
+                        _file_path=item.get("_file_path", ""),
+                        _filename=item.get("_filename", ""),
                     )
                     elapsed = (_time.perf_counter() - t_item) * 1000
                     result["duration_ms"] = round(elapsed, 1)
@@ -447,13 +466,11 @@ class ExtractionEngine:
                     if result.get("status") == "success":
                         success += 1
                         if completed % 20 == 0 or completed == total:
-                            self._log(task, "SUCCESS", f"[{completed}/{total}] {source_ref} 提取成功 · {result['duration_ms']:.0f}ms · {len(result.get('extracted',{}))}字段")
+                            self._emit_log("SUCCESS", f"[{completed}/{total}] {source_ref} 提取成功 · {result['duration_ms']:.0f}ms · {len(result.get('extracted',{}))}字段")
                     else:
                         failed += 1
                         err_msg = result.get('error', '未知错误')
-                        logger.warning(f"[Task {task.id}] 提取失败 [{completed}/{total}] {source_ref}: {err_msg} | 输入: {source_content[:200]}")
-                        self._log(task, "ERROR" if result.get("status") == "failed" else "WARN",
-                                  f"[{completed}/{total}] {source_ref} {err_msg[:80]}")
+                        self._emit_log("ERROR" if result.get("status") == "failed" else "WARN", f"[{completed}/{total}] {source_ref} {err_msg[:120]}")
                         # 记录失败项
                         task.failure_items.append({
                             "index": idx,
@@ -503,8 +520,7 @@ class ExtractionEngine:
                     })
 
                 except Exception as e:
-                    logger.error(f"[Task {task.id}] 提取异常 idx={idx} ref={item.get('ref','')}: {e}")
-                    self._log(task, "ERROR", f"[{completed}/{total}] {item.get('ref','')} 异常: {str(e)[:100]}")
+                    self._emit_log("ERROR", f"提取异常 idx={idx} ref={item.get('ref','')}: {e}")
                     failed += 1
                     completed += 1
 
@@ -522,17 +538,17 @@ class ExtractionEngine:
         elif failed > 0:
             final_status = "partial"
 
-        logger.info(f"[Task {task.id}] 执行完成: status={final_status} success={success}/{total} failed={failed} duration={total_duration}ms")
+        self._emit_log("INFO", f"执行完成: status={final_status} success={success}/{total} failed={failed} duration={total_duration}ms")
 
         # 6. 数据落库
         if exec_s.get("save_to_db") and success > 0:
             self._emit(on_event, "saving", "正在落库...")
             try:
                 saved = await self._save_results_to_db(task)
-                self._log(task, "SUCCESS", f"落库完成: {saved} 条")
+                self._emit_log("SUCCESS", f"落库完成: {saved} 条")
                 self._emit(on_event, "save_done", {"saved": saved})
             except Exception as e:
-                self._log(task, "ERROR", f"落库失败: {e}")
+                self._emit_log("ERROR", f"落库失败: {e}")
                 self._emit(on_event, "save_error", str(e)[:200])
 
         self._update_status(task, final_status,
@@ -562,9 +578,10 @@ class ExtractionEngine:
             _asyncio.create_task(_trigger_review(task, self._tenant_id))
         except Exception:
             pass
-        self._log(task, "SUCCESS", f"任务完成: {success}/{total} 成功, {failed} 失败, 总耗时 {total_duration:.0f}ms")
+        self._emit_log("SUCCESS", f"任务完成: {success}/{total} 成功, {failed} 失败, 总耗时 {total_duration:.0f}ms")
         self._emit(on_event, "done", {"status": final_status, "total": total,
                                        "success": success, "failed": failed})
+        self._current_task = None
 
     # ── 内部：单条提取 ──
 
@@ -578,6 +595,9 @@ class ExtractionEngine:
         max_retries: int = 3,
         timeout: int = 60,
         retry_interval: int = 1,
+        _cloud_file: bool = False,
+        _file_path: str = "",
+        _filename: str = "",
     ) -> dict:
         """对单条数据调用 LLM 提取结构化字段。"""
         result = {
@@ -612,31 +632,72 @@ class ExtractionEngine:
         if config and config.rule_type == "regex":
             return self._extract_by_regex(content, source_ref, index, config, model)
 
+        # 判断是否有字段定义 → 决定输出格式
+        has_fields = config and config.fields and len(config.fields) > 0
+
         # 构建 prompt
-        sys_prompt = config.system_prompt if config else "你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。"
+        sys_prompt = config.system_prompt if config else (
+            "你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。" if has_fields else "你是一位专业的数据提取助手。请处理以下内容并返回结果。")
         user_prompt = self._build_user_prompt(content, config)
 
         last_error = ""
-        retry_interval = max(1, retry_interval or 1)  # 可使用传入的基础间隔
+        retry_interval = max(1, retry_interval or 1)
 
         for attempt in range(max_retries + 1):
             try:
                 llm = self._build_model_llm(model)
                 from langchain_core.messages import SystemMessage, HumanMessage
+
+                # 云端模式：上传文件到 PA 平台
+                chat_id = ""
+                chatitem_id = ""
+                if _cloud_file and isinstance(llm, _PowerAgentLLM):
+                    import uuid as _uuid
+                    chat_id = str(_uuid.uuid4())
+                    chatitem_id = str(_uuid.uuid4())
+                    filepath = _file_path
+                    filename = _filename or (Path(filepath).name if filepath else "")
+                    self._emit_log("INFO", f"[云端] [{source_ref}] 开始处理文件: {filename}")
+                    if filepath:
+                        ref = await llm.upload_file(chat_id, chatitem_id, filepath)
+                        if ref:
+                            self._emit_log("INFO", f"[云端] [{source_ref}] 文件上传PA成功: {filename}")
+                        else:
+                            self._emit_log("ERROR", f"[云端] [{source_ref}] 文件上传PA失败: {filename}")
+                            result["error"] = f"文件上传到 PA 平台失败: {filename}"
+                            result["status"] = "failed"
+                            return result
+                    # PA 平台自行解析上传的文件，prompt 无需传文件内容
+                    user_prompt = self._build_user_prompt("", config)
+
                 messages = [SystemMessage(content=sys_prompt), HumanMessage(content=user_prompt)]
 
                 t0 = _time.perf_counter()
-                response = await asyncio.wait_for(llm.ainvoke(messages), timeout=timeout)
+                if _cloud_file and isinstance(llm, _PowerAgentLLM):
+                    self._emit_log("INFO", f"[提取] PA云端调用 [{source_ref}]: model={model.name if model else 'N/A'} prompt={user_prompt[:100]}...")
+                    response = await asyncio.wait_for(llm.ainvoke(messages, chat_id, chatitem_id), timeout=timeout)
+                else:
+                    self._emit_log("INFO", f"[提取] LLM调用 [{source_ref}]: model={model.name if model else 'N/A'} prompt={user_prompt[:100]}...")
+                    response = await asyncio.wait_for(llm.ainvoke(messages), timeout=timeout)
                 raw = response.content if hasattr(response, "content") else str(response)
+                elapsed = round((_time.perf_counter() - t0) * 1000, 1)
+                self._emit_log("INFO", f"[提取] LLM返回 [{source_ref}]: {elapsed}ms content_len={len(raw)} preview={raw[:100]}...")
 
-                # 递增模型当日调用计数（含重试，每次 API 调用均计数）
+                # 递增模型当日调用计数
                 if model and model.id:
                     self._store.increment_model_call_count(model.id)
 
-                # 解析 JSON
+                # 无字段定义 → 直接返回原始输出
+                if not has_fields:
+                    result["raw_response"] = raw[:2000]
+                    result["extracted"] = {"_raw_output": raw}
+                    result["status"] = "success"
+                    result["duration_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
+                    return result
+
+                # 有字段定义 → JSON 解析 + 字段校验
                 parsed = self._parse_json_response(raw)
                 if parsed and isinstance(parsed, dict):
-                    # 校验字段
                     field_errors, has_blocking = self._validate_fields(parsed, config)
                     confidence = self._calc_confidence(parsed, config, raw)
 
@@ -654,9 +715,9 @@ class ExtractionEngine:
                     result["duration_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
                     return result
 
-                # JSON 解析失败
-                last_error = f"模型输出非 JSON"
-                logger.warning(f"[提取] JSON解析失败 ref={source_ref} attempt={attempt}: {raw[:200]}")
+                # JSON 解析失败 → 重试
+                last_error = "模型输出非 JSON"
+                self._emit_log("WARN", f"[提取] JSON解析失败 ref={source_ref} attempt={attempt}: {raw[:200]}")
                 if attempt < max_retries:
                     user_prompt = self._build_retry_prompt(content, config, raw, "输出不是有效的 JSON 格式")
 
@@ -682,7 +743,7 @@ class ExtractionEngine:
                 retry_interval = min(retry_interval * 2, 30)  # 翻倍，上限 30s
 
         if last_error:
-            logger.warning(f"[提取] 最终失败 ref={source_ref}: {last_error}")
+            self._emit_log("WARN", f"[提取] 最终失败 ref={source_ref}: {last_error}")
         result["error"] = last_error
         result["raw_response"] = result.get("raw_response", "")
         return result
@@ -739,7 +800,7 @@ class ExtractionEngine:
 
         if model and model.mode == "poweragent" and model.base_url:
             # PowerAgent 模式：使用自定义 HTTP 客户端
-            return _PowerAgentLLM(model, temperature)
+            return _PowerAgentLLM(model, temperature, log_cb=self._emit_log)
         elif model and model.base_url:
             # 自定义 OpenAI 兼容 API
             import os
@@ -932,7 +993,7 @@ class ExtractionEngine:
                     try:
                         ext = entry.filename.rsplit(".", 1)[-1].lower() if "." in entry.filename else ""
                         fp = ds._files_dir / f"{fid}.{ext}"
-                        logger.info(f"[预估] 表格文件: {entry.filename} ext={ext} fp={fp} exists={fp.exists()}")
+                        self._emit_log("INFO", f"[预估] 表格文件: {entry.filename} ext={ext} fp={fp.exists()}")
                         if ext in ("xlsx", "xls") and fp.exists():
                             from io import BytesIO
                             import openpyxl
@@ -942,19 +1003,19 @@ class ExtractionEngine:
                             # 过滤全空行
                             valid_rows = [r for r in rows if any(v is not None for v in r)]
                             row_count = max(0, len(valid_rows) - 1)
-                            logger.info(f"[预估] Excel: {entry.filename} sheet={ws.title} total_rows={len(rows)} valid_rows={len(valid_rows)} estimated={row_count}")
+                            self._emit_log("INFO", f"[预估] Excel: {entry.filename} sheet={ws.title} total_rows={len(rows)} valid_rows={len(valid_rows)} estimated={row_count}")
                             count += row_count
                             wb.close()
                         elif ext == "csv" and fp.exists():
                             text = fp.read_text(encoding="utf-8", errors="replace")
                             lines = [l for l in text.strip().split("\n") if l.strip()]
                             count += max(0, len(lines) - 1)
-                            logger.info(f"[预估] CSV: {entry.filename} lines={len(lines)} estimated={max(0, len(lines) - 1)}")
+                            self._emit_log("INFO", f"[预估] CSV: {entry.filename} lines={len(lines)} estimated={max(0, len(lines) - 1)}")
                         else:
-                            logger.warning(f"[预估] 文件不存在或格式不匹配: {entry.filename} ext={ext} exists={fp.exists()}")
+                            self._emit_log("WARN", f"[预估] 文件不存在或格式不匹配: {entry.filename} ext={ext} exists={fp.exists()}")
                             count += 1
                     except Exception as e:
-                        logger.warning(f"[预估] 表格计数失败: {entry.filename} error={e}")
+                        self._emit_log("WARN", f"[预估] 表格计数失败: {entry.filename} error={e}")
                         count += 1
                 else:
                     count += 1
@@ -1006,7 +1067,7 @@ class ExtractionEngine:
         if where:
             sql += f" WHERE {where}"
 
-        logger.info(f"[DB读取] SQL: {sql}")
+        self._emit_log("INFO", f"[DB读取] SQL: {sql}")
         import sqlalchemy as sa
         try:
             with engine.connect() as conn:
@@ -1018,10 +1079,10 @@ class ExtractionEngine:
                     content = str(row[1]) if row[1] is not None else ""
                     if content.strip():
                         items.append({"ref": f"db:{table}:{pk}:{pk_val}", "content": content})
-                logger.info(f"[DB读取] 返回 {len(items)} 条数据")
+                self._emit_log("INFO", f"[DB读取] 返回 {len(items)} 条数据")
                 return items
         except Exception as e:
-            logger.error(f"[DB读取] 失败: SQL={sql} error={e}")
+            self._emit_log("ERROR", f"[DB读取] 失败: SQL={sql} error={e}")
             raise RuntimeError(f"数据库读取失败: {e}") from e
 
     async def _read_files(self, source: dict) -> list[dict]:
@@ -1038,14 +1099,54 @@ class ExtractionEngine:
         ds = get_doc_store()
         items = []
         table_types = ("xlsx", "xls", "csv")
+        parse_mode = source.get("parse_mode", "local")
+
         for fid in file_ids:
             entry = ds.get(fid)
             if not entry:
                 continue
+
+            # 云端模式：仍然本地解析文本（用于结果回溯），同时传文件路径供 PA 平台处理
+            if parse_mode == "cloud":
+                fp = None
+                # 尝试多种扩展名查找文件
+                for ext in [entry.file_type] + ["pdf", "docx", "doc", "txt", "md", "xlsx", "xls", "csv"]:
+                    if not ext:
+                        continue
+                    candidate = ds._files_dir / f"{fid}.{ext}"
+                    if candidate.exists():
+                        fp = candidate
+                        break
+
+                if not fp or not fp.exists():
+                    self._emit_log("WARN", f"[文件读取-云端] {entry.filename}: 文件未找到! fid={fid}")
+                    items.append({"ref": f"file:{entry.filename}", "content": f"[文件不存在] {entry.filename}"})
+                    continue
+
+                # 尝试本地解析文本，用于 source_content 回溯
+                local_content = ""
+                try:
+                    local_content = ds.get_content(fid) or ""
+                except Exception as e:
+                    self._emit_log("WARN", f"[文件读取-云端] {entry.filename}: 本地解析失败（不影响云端提取）: {e}")
+
+                # 注：云端模式下所有文件类型均按整文件一条处理（PA 平台负责解析文件）
+                # Excel/CSV 也不按行分条，避免同一文件被重复上传 N 次
+                content = local_content or f"[云端解析] 文件: {entry.filename}"
+                items.append({
+                    "ref": f"file:{entry.filename}",
+                    "content": content,
+                    "_cloud_file": True,
+                    "_file_path": str(fp),
+                    "_filename": entry.filename,
+                })
+                self._emit_log("INFO", f"[文件读取-云端] {entry.filename}: 本地解析{len(local_content)}字符（用于回溯），文件路径: {fp}")
+                continue
+
             try:
                 content = ds.get_content(fid)
             except Exception as e:
-                logger.error(f"[文件读取] 文件解析失败: {entry.filename}: {e}")
+                self._emit_log("ERROR", f"[文件读取] 文件解析失败: {entry.filename}: {e}")
                 # 添加一条占位结果，标记为解析失败（不送 LLM）
                 items.append({"ref": f"file:{entry.filename}", "content": f"[文件解析失败] {entry.filename}: {str(e)[:200]}"})
                 continue
@@ -1064,8 +1165,8 @@ class ExtractionEngine:
             else:
                 # PDF/DOCX/TXT 等：整文件一条
                 items.append({"ref": f"file:{entry.filename}", "content": content})
-                logger.info(f"[文件读取] {entry.filename}: 整文件作为1条，{len(content)}字符")
-        logger.info(f"[文件读取] 共 {len(file_ids)} 个文件，产出 {len(items)} 条提取任务")
+                self._emit_log("INFO", f"[文件读取] {entry.filename}: 整文件作为1条，{len(content)}字符")
+        self._emit_log("INFO", f"[文件读取] 共 {len(file_ids)} 个文件，产出 {len(items)} 条提取任务")
         return items
 
     async def _read_dir(self, source: dict) -> list[dict]:
@@ -1098,7 +1199,7 @@ class ExtractionEngine:
                     if text.strip():
                         items.append({"ref": f"dir:{fp.relative_to(p)}", "content": text})
                 except Exception as e:
-                    logger.warning(f"读取文件失败: {fp}, {e}")
+                    self._emit_log("WARN", f"读取文件失败: {fp}, {e}")
         return items
 
     async def _read_existing_files(self, source: dict) -> list[dict]:
@@ -1192,7 +1293,7 @@ class ExtractionEngine:
 
                 table = sa.Table(target_table, sa.MetaData(), *columns)
                 table.create(engine)
-                self._log(task, "INFO", f"建表: {target_table} ({len(field_names)} 个字段)")
+                self._emit_log("INFO", f"建表: {target_table} ({len(field_names)} 个字段)")
 
             # 写入数据
             meta = sa.MetaData()
@@ -1244,7 +1345,7 @@ class ExtractionEngine:
                             conn.execute(table.insert().values(**row_data))
                             saved += 1
                 except Exception as e:
-                    self._log(task, "WARN", f"落库失败 [{r.get('source_ref','')}]: {e}")
+                    self._emit_log("WARN", f"落库失败 [{r.get('source_ref','')}]: {e}")
 
             conn.commit()
 
@@ -1276,9 +1377,9 @@ class ExtractionEngine:
                             {"rid": task.id, "pk": pk_val}
                         )
                 conn.commit()
-                self._log(task, "INFO", f"关联回写完成: {src_table}.{writeback_col} ← {task.id}")
+                self._emit_log("INFO", f"关联回写完成: {src_table}.{writeback_col} ← {task.id}")
             except Exception as e:
-                self._log(task, "WARN", f"关联回写失败: {e}")
+                self._emit_log("WARN", f"关联回写失败: {e}")
 
         return saved
 
@@ -1309,31 +1410,83 @@ class _PowerAgentLLM:
             self.content = content
             self.response_metadata = {"token_usage": {"total_tokens": tokens}}
 
-    def __init__(self, model: ModelConfig, temperature: float = 0.1):
+    # ── Token 懒加载缓存（进程内共享）──
+    _cached_token: str | None = None
+    _token_expire_at: float = 0.0
+    _token_lock: Any = None  # asyncio.Lock 实例
+
+    @classmethod
+    def _force_refresh_token(cls):
+        """强制清除缓存 Token（用于鉴权失败时重新获取）。"""
+        _PowerAgentLLM._cached_token = None
+        _PowerAgentLLM._token_expire_at = 0.0
+
+    @classmethod
+    def _get_token_lock(cls):
+        import asyncio
+        if cls._token_lock is None:
+            cls._token_lock = asyncio.Lock()
+        return cls._token_lock
+
+    def __init__(self, model: ModelConfig, temperature: float = 0.1, log_cb=None):
         self._model = model
         self._temperature = temperature
-        self._token: str | None = None
         self._client: Any = None
+        self._log_cb = log_cb
+
+    def _plog(self, level: str, msg: str):
+        """双写：控制台 + 任务 UI 日志。"""
+        if level == "ERROR":
+            logger.error(msg)
+        elif level == "WARN":
+            logger.warning(msg)
+        else:
+            logger.info(msg)
+        if self._log_cb:
+            try:
+                self._log_cb(level, f"[PA] {msg}")
+            except Exception:
+                pass
 
     async def _get_token(self) -> str:
-        import httpx
-        url = f"{self._model.base_url}/openapi/auth/v1/api-key/token"
-        req_body = {"ak": self._model.access_key, "sk": self._model.secret_key}
-        logger.info(f"[PowerAgent] 获取Token请求: url={url} body={json.dumps({'ak': req_body['ak'], 'sk': req_body['sk'][:8]+'***' if req_body['sk'] else ''})}")
-        try:
-            resp = await self._get_client().post(url, json=req_body, headers={"Content-Type": "application/json"})
-            logger.info(f"[PowerAgent] Token响应: status={resp.status_code} body={resp.text[:500]}")
-            resp.raise_for_status()
-            data = resp.json()
-            token_data = data.get("data")
-            if not token_data or not token_data.get("token"):
-                raise ValueError(f"返回结构异常，缺少 data.token")
-            token = token_data["token"]
-            logger.info(f"[PowerAgent] Token获取成功: {token[:16]}...")
-            return token
-        except Exception as e:
-            logger.error(f"[PowerAgent] Token获取失败: {e}")
-            raise
+        """获取 PA Token（懒加载 + 提前 30 分钟刷新）。"""
+        import asyncio as _asyncio
+        import time as _t
+
+        _REFRESH_WINDOW = 30 * 60   # 提前 30 分钟刷新
+        lock = _PowerAgentLLM._get_token_lock()
+
+        async with lock:
+            now = _t.time()
+            if (_PowerAgentLLM._cached_token is not None
+                    and now < _PowerAgentLLM._token_expire_at - _REFRESH_WINDOW):
+                return _PowerAgentLLM._cached_token
+
+            # 需要刷新 token（最多重试 2 次）
+            import httpx
+            url = f"{self._model.base_url}/openapi/auth/v1/api-key/token"
+            req_body = {"ak": self._model.access_key, "sk": self._model.secret_key}
+            last_err = None
+            for attempt in range(3):
+                try:
+                    client = self._get_client()
+                    resp = await client.post(url, json=req_body, headers={"Content-Type": "application/json"})
+                    resp.raise_for_status()
+                    data = resp.json()
+                    token_data = data.get("data")
+                    if not token_data or not token_data.get("token"):
+                        raise ValueError("返回结构异常，缺少 data.token")
+                    _PowerAgentLLM._cached_token = token_data["token"]
+                    _PowerAgentLLM._token_expire_at = _t.time() + 24 * 3600
+                    self._plog("INFO", f"Token已刷新 (attempt={attempt+1})")
+                    return _PowerAgentLLM._cached_token
+                except Exception as e:
+                    last_err = e
+                    self._plog("WARN", f"Token获取失败 (attempt={attempt+1}/3): {e}")
+                    if attempt < 2:
+                        await _asyncio.sleep(1.0 * (attempt + 1))
+            self._plog("ERROR", f"Token获取最终失败: {last_err}")
+            raise last_err
 
     def _get_client(self):
         import httpx
@@ -1341,23 +1494,63 @@ class _PowerAgentLLM:
             self._client = httpx.AsyncClient(timeout=float(self._model.timeout))
         return self._client
 
-    async def ainvoke(self, messages) -> _FakeResponse:
+    async def upload_file(self, chat_id: str, chatitem_id: str, filepath: str) -> str:
+        """上传文件到 PA 平台，返回文件引用标识。"""
+        import httpx
+        token = await self._get_token()
+        url = f"{self._model.base_url}/openapi/agentflow/chat/v1/file/upload"
+        from pathlib import Path
+        fp = Path(filepath)
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                with open(filepath, "rb") as f:
+                    resp = await client.post(url,
+                        data={"chatId": chat_id, "chatItemId": chatitem_id,
+                              "agentId": self._model.agent_id, "source": "1"},
+                        files={"file": (fp.name, f)},
+                        headers={"token": token})
+                # Token 失效时强制刷新（重试由外层 Layer 3 统一处理）
+                if resp.status_code == 401:
+                    self._plog("WARN", "文件上传 Token 失效，强制刷新")
+                    _PowerAgentLLM._force_refresh_token()
+                resp.raise_for_status()
+                result = resp.json()
+                ref = result.get("message", "") or result.get("data", "")
+                self._plog("INFO", f"文件上传成功: {fp.name}")
+                return ref
+        except Exception as e:
+            self._plog("ERROR", f"文件上传异常: {e}")
+            raise
+
+    async def ainvoke(self, messages, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
         import uuid
         token = await self._get_token()
+        cid = chat_id or str(uuid.uuid4())
+        ciid = chatitem_id or str(uuid.uuid4())
+        # 构建 PA 消息列表（system + user）
+        pa_messages = []
+        for m in (messages or []):
+            role = "system" if m.__class__.__name__ == "SystemMessage" else "user"
+            pa_messages.append({"content": m.content, "role": role})
         user_content = messages[-1].content if messages else ""
         body = {
-            "chatId": str(uuid.uuid4()),
+            "chatId": cid,
+            "chatItemId": ciid,
             "appId": self._model.agent_id,
-            "messages": [{"content": user_content, "role": "user"}],
+            "messages": pa_messages,
             "variables": {},
             "detail": False,
             "stream": False,
         }
         url = f"{self._model.base_url}/openapi/engine/chat/v1/completions"
-        logger.info(f"[PowerAgent] 推理请求: url={url} body={json.dumps(body, ensure_ascii=False)}")
+        self._plog("INFO", f"推理请求: agent={self._model.agent_id} prompt={user_content[:100]}...")
         try:
             resp = await self._get_client().post(url, json=body, headers={"Content-Type": "application/json", "token": token})
-            logger.info(f"[PowerAgent] 推理响应: status={resp.status_code} body={resp.text[:800]}")
+            # Token 失效时强制刷新（重试由外层 Layer 3 统一处理）
+            if resp.status_code == 401:
+                self._plog("WARN", "Token 失效，强制刷新")
+                _PowerAgentLLM._force_refresh_token()
+            self._plog("INFO", f"推理响应: status={resp.status_code}")
             resp.raise_for_status()
             data = resp.json()
             content = ""
@@ -1366,12 +1559,12 @@ class _PowerAgentLLM:
                 if choices:
                     content = choices[0].get("message", {}).get("content", "")
             if not content:
-                content = data.get("content") or data.get("answer") or str(data)
+                content = data.get("choices")[0]["message"]["content"] or data.get("content") or data.get("answer") or str(data)
             tokens = data.get("usage", {}).get("total_tokens", 0)
-            logger.info(f"[PowerAgent] 推理成功: tokens={tokens} content_len={len(content)}")
+            self._plog("INFO", f"推理成功: tokens={tokens} content_len={len(content)} preview={content[:100]}...")
             return _PowerAgentLLM._FakeResponse(content, tokens)
         except Exception as e:
-            logger.error(f"[PowerAgent] 推理失败: {e}")
+            self._plog("ERROR", f"推理失败: {e}")
             raise
 
     async def close(self):

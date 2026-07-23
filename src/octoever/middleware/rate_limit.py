@@ -56,13 +56,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if any(path.startswith(p) for p in _UNLIMITED_PATHS):
             return await call_next(request)
 
-        # 获取客户端 IP：优先用直连 IP，仅当请求来自本机代理/测试时才采信 X-Forwarded-For
+        # 获取客户端 IP：反向代理场景下采信 X-Forwarded-For
         remote_ip = request.client.host if request.client else "unknown"
         client_ip = remote_ip
         if remote_ip in ("127.0.0.1", "testclient"):
             forwarded = request.headers.get("X-Forwarded-For", "")
             if forwarded:
                 client_ip = forwarded.split(",")[0].strip()
+
+        # 本地回环和测试客户端不限流
+        if client_ip in ("127.0.0.1", "localhost", "testclient"):
+            return await call_next(request)
 
         now = time.monotonic()
         window_start = now - 60.0  # 1 分钟滑动窗口

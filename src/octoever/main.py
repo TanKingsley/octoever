@@ -157,10 +157,38 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"   Sched:  任务调度引擎启动失败（非致命）: {e}")
 
+    # 后台文件清理（每天一次，删除 7 天前的文件）
+    import asyncio as _asyncio4
+    _stop_file_cleanup = False
+
+    async def _file_cleanup():
+        await _asyncio4.sleep(30)  # 启动后等 30 秒
+        while not _stop_file_cleanup:
+            try:
+                from pathlib import Path
+                from octoever.config import settings
+                files_dir = Path(settings.project_root) / "data" / "default" / "files"
+                if files_dir.exists():
+                    cutoff = _time.time() - 7 * 86400
+                    removed = 0
+                    for fp in files_dir.iterdir():
+                        if fp.is_file() and fp.stat().st_mtime < cutoff:
+                            fp.unlink()
+                            removed += 1
+                    if removed > 0:
+                        logger.info(f"🗑️  文件清理: 删除 {removed} 个过期文件（>7天）")
+            except Exception as e:
+                logger.warning(f"文件清理异常: {e}")
+            await _asyncio4.sleep(86400)  # 每天一次
+
+    _asyncio4.create_task(_file_cleanup())
+    logger.info("   Clean:  文件定期清理已启动（7天过期，每天清理）")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
     _stop_scheduler = True
+    _stop_file_cleanup = True
     # 停止智能提取调度器
     try:
         await _extraction_scheduler.stop()
@@ -387,7 +415,7 @@ def main():
         host=host,
         port=port,
         reload=False,
-        log_level="info",
+        log_level="warning",
     )
 
 

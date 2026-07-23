@@ -222,7 +222,8 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .wizard-content-enter{animation:slideRight .2s}
 @keyframes rowFlash{0%{background:linear-gradient(90deg,transparent,rgba(99,102,241,.1),transparent)}100%{background:transparent}}.row-flash{animation:rowFlash 1.5s ease-out}@keyframes blink{0%,100%{opacity:.3}50%{opacity:1}}@keyframes breathe{0%,100%{opacity:.6}50%{opacity:1}}@keyframes expandIn{from{opacity:0;max-height:0;transform:translateY(-8px)}to{opacity:1;max-height:200px;transform:translateY(0)}}@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
 .result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.result-panel{border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:16px;max-height:500px;overflow-y:auto;font-size:13px;line-height:1.6;background:var(--c-surface-alt)}
+.result-compare>*{min-width:0;overflow:hidden}
+.result-panel{border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:16px;max-height:500px;overflow-y:auto;font-size:13px;line-height:1.6;background:var(--c-surface-alt);word-break:break-word;overflow-wrap:anywhere}
 .result-panel pre{white-space:pre-wrap;word-break:break-all;font-family:inherit}
 .field-row{display:flex;align-items:center;gap:6px;padding:5px 0}
 .field-row input,.field-row select{padding:5px 7px;border:1px solid var(--c-border);border-radius:5px;font-size:12px;background:var(--c-surface);color:var(--c-text)}
@@ -544,7 +545,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
           <td style="font-size:11px;color:var(--c-text-muted);">{{(failPage-1)*10+i+1}}</td><td style="font-size:14px;">{{f.source_ref}}</td>
           <td style="font-size:11px;color:var(--c-danger);">{{f.error}}</td>
           <td style="cursor:pointer;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--c-text-muted);" @click="showRawOutput(f)" :title="f.raw_response">{{(f.raw_response||'').slice(0,80)}}</td>
-          <td><button class="btn btn-xs" @click="controlTask(detailTask.id,'retry')">🔄 重试</button></td>
+          <td><button class="btn btn-xs" @click="controlTask(detailTask.id,'retry')" style="gap:4px;"><span v-html="Icons.restart" style="width:12px;height:12px;display:inline-flex;"></span>重试</button></td>
         </tr></tbody>
       </table></div>
       <div v-if="failTotalPages>1" class="pagination" style="margin-top:8px;">
@@ -566,7 +567,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
       <div class="form-inline" style="margin-bottom:16px;">
         <select class="form-select" v-model="logFilter.level" style="width:100px;"><option value="">全部级别</option><option>INFO</option><option>WARN</option><option>ERROR</option><option>SUCCESS</option></select>
         <input class="form-input" v-model="logFilter.search" placeholder="搜索日志..." style="width:200px;">
-        <button class="btn btn-sm" @click="downloadLogs">📥 下载</button>
+        <button class="btn btn-sm" @click="downloadLogs" style="gap:4px;"><span v-html="Icons.download" style="width:12px;height:12px;display:inline-flex;"></span>下载</button>
       </div>
       <div class="log-console"><div v-for="(l,i) in filteredLogs" :key="i" :class="'log-'+l.level">{{l.time}} [{{l.level}}] {{l.msg}}</div><div v-if="!filteredLogs.length" style="color:var(--c-text-muted);text-align:center;padding:20px;">暂无日志</div></div>
     </div>
@@ -1253,14 +1254,23 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
             </div></div><div v-if="pickFileIds.length>0" style="font-size:11px;color:var(--c-success);margin-top:4px;">已选 {{pickFileIds.length}} 个文件</div></div>
       </template>
       <template v-if="newTask.source.type==='file_upload'">
-        <div class="form-group"><label class="form-label">上传文件 <span style="color:var(--c-danger);">*</span>（50MB/个，单个或批量上传）</label>
+        <div class="form-group"><label class="form-label">解析方式 <span v-if="uploadFiles.length>0&&uploadFiles[0]._fromFolder" style="font-size:10px;color:var(--c-accent);">（文件夹上传仅支持云端解析）</span></label>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div style="display:flex;background:var(--c-border-light);border-radius:8px;padding:2px;">
+              <div @click="uploadFiles.length===0||!uploadFiles[0]._fromFolder?newTask.source.parse_mode='local':null" :style="{padding:'6px 16px',borderRadius:'6px',fontSize:'12px',fontWeight:500,cursor:uploadFiles.length===0||!uploadFiles[0]._fromFolder?'pointer':'not-allowed',transition:'all .15s',background:newTask.source.parse_mode==='local'?'var(--c-accent)':'transparent',color:newTask.source.parse_mode==='local'?'#fff':'var(--c-text-muted)',opacity:(uploadFiles.length>0&&uploadFiles[0]._fromFolder)?'.4':'1'}">本地解析</div>
+              <div @click="newTask.source.parse_mode='cloud'" :style="{padding:'6px 16px',borderRadius:'6px',fontSize:'12px',fontWeight:500,cursor:'pointer',transition:'all .15s',background:newTask.source.parse_mode==='cloud'?'var(--c-accent)':'transparent',color:newTask.source.parse_mode==='cloud'?'#fff':'var(--c-text-muted)'}">云端解析</div>
+            </div>
+            <span style="font-size:11px;color:var(--c-text-muted);">{{newTask.source.parse_mode==='local'?'文件先在本地进行解析处理，适用于大文件或敏感数据场景':'文件直接上传至服务端进行解析处理'}}</span>
+          </div>
+        </div>
+        <div class="form-group"><label class="form-label">上传文件 <span style="color:var(--c-danger);">*</span>（20MB/个，文件夹总大小 500MB，单个或批量上传）</label>
           <div style="display:flex;gap:10px;">
             <div class="upload-zone" :class="{drag:dragOver}" :style="{flex:1,borderColor:wizValidating&&!uploadFiles.filter(function(x){return x.status==='done'}).length?'#ef4444':''}" @dragover.prevent="dragOver=true" @dragleave.prevent="dragOver=false" @drop.prevent="handleDrop" @click.stop="pickFile">
               <div style="font-size:24px;margin-bottom:4px;">📄</div><div style="font-size:12px;font-weight:500;">选择文件</div><div style="font-size:10px;color:var(--c-text-muted);">PDF/DOCX/TXT/MD/XLSX/CSV</div>
               <input type="file" ref="fileInput" multiple @change="handleFiles" style="display:none;" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv">
             </div>
             <div class="upload-zone" :style="{flex:1}" @click.stop="pickFolder">
-              <div style="font-size:24px;margin-bottom:4px;">📁</div><div style="font-size:12px;font-weight:500;">选择文件夹</div><div style="font-size:10px;color:var(--c-text-muted);">整个文件夹上传，不限文件数</div>
+              <div style="font-size:24px;margin-bottom:4px;"><span v-html="Icons.folderOpen" style="width:24px;height:24px;display:inline-flex;color:var(--c-accent);"></span></div><div style="font-size:12px;font-weight:500;">选择文件夹</div><div style="font-size:10px;color:var(--c-text-muted);">整个文件夹上传，不限文件数</div>
               <input type="file" ref="folderInput" webkitdirectory @change="handleFolder" style="display:none;">
             </div>
           </div></div>
@@ -1269,6 +1279,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
           <span v-if="f.status==='uploading'" style="color:var(--c-info);">上传中...</span>
           <span v-else-if="f.status==='done'" style="color:var(--c-success);font-size:10px;">{{f.doc_id.slice(0,8)}} ✅</span>
           <span v-else-if="f.status==='error'" style="color:var(--c-danger);font-size:10px;">{{f.error}}</span>
+          <span v-if="newTask.source.parse_mode==='local'&&f.status==='done'" style="color:var(--c-accent);font-size:10px;margin-left:4px;">本地解析中</span>
           <span class="remove" @click="uploadFiles.splice(i,1)">✕</span>
         </div></div>
       </template>
@@ -1453,10 +1464,12 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
             </div>
             <div v-if="previewEdit" style="margin-top:12px;"><button class="tool-btn tool-btn-primary" @click="saveResultEdit" style="margin-top:12px;"><span v-html="Icons.save"></span>保存修改</button></div>
             <div v-if="previewItem.error" style="color:var(--c-danger);font-size:11px;margin-top:8px;">⚠️ {{previewItem.error}}</div>
-            <div v-if="pendingReviewId" style="margin-top:12px;padding:10px;border:1px solid #fde68a;border-radius:8px;background:#fffbeb;display:flex;align-items:center;gap:8px;">
-              <span style="font-size:12px;font-weight:600;color:#92400e;">⏳ 待审核</span><span style="flex:1;"></span>
-              <button class="tool-btn" @click="doReview('approve')" style="height:28px;font-size:12px;"><span v-html="Icons.check"></span>通过</button>
-              <button class="tool-btn" @click="doReview('reject')" style="height:28px;font-size:12px;color:#ef4444;"><span v-html="Icons.trash"></span>驳回</button>
+            <div v-if="pendingReviewId" style="margin-top:12px;padding:12px 14px;border:1px solid #fcd34d;border-radius:8px;background:linear-gradient(135deg,#fffbeb,#fef3c7);display:flex;align-items:center;gap:10px;">
+              <span v-html="Icons.approval" style="width:16px;height:16px;display:inline-flex;color:#d97706;flex-shrink:0;"></span>
+              <span style="font-size:12px;font-weight:600;color:#92400e;">待审核</span>
+              <span style="flex:1;"></span>
+              <button class="tool-btn" @click="doReview('approve')" style="height:28px;font-size:12px;gap:4px;"><span v-html="Icons.check" style="width:14px;height:14px;display:inline-flex;"></span>通过</button>
+              <button class="tool-btn" @click="doReview('reject')" style="height:28px;font-size:12px;color:#dc2626;gap:4px;"><span v-html="Icons.close" style="width:14px;height:14px;display:inline-flex;"></span>驳回</button>
             </div>
           </div>
         </div>
@@ -1618,7 +1631,7 @@ const app = createApp({setup(){
   const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件上传'},{v:'server_dir',n:'服务器目录'},{v:'existing_files',n:'已有文件集'}];
   const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}];
   const fieldTypes=['string','number','date','enum','boolean','array'];
-  const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false},exec_settings:{call_mode:'async',concurrency:5,timeout:60,max_retries:3,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip'}});
+  const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local'},exec_settings:{call_mode:'async',concurrency:5,timeout:60,max_retries:3,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip'}});
 
   // Utils
   function t(msg,ty){ty=ty||'success';toasts.value.push({msg,ty});setTimeout(function(){toasts.value.shift();},3000);}
@@ -1654,7 +1667,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
 
   // SSE
   var _poll=null,_sseSource=null;
-  function connectSSE(taskId){stopPoll();var token=localStorage.getItem('nl2sql_token');_sseSource=new EventSource('/api/v1/extraction/tasks/'+taskId+'/progress?token='+encodeURIComponent(token||''));_sseSource.onmessage=function(ev){try{var d=JSON.parse(ev.data);if(d.stage==='progress'){if(detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.pending_count=d.data.total-d.data.completed;detailTask.value.progress_pct=d.data.pct;}}else if(d.stage==='done'){stopPoll();loadTaskDetail(taskId);loadDetailResults();loadTasks();}else if(d.stage==='error'){stopPoll();}}catch(e){}};_sseSource.onerror=function(){stopPoll();_poll=setInterval(function(){loadTaskDetail(taskId);loadDetailResults();},1000);};}
+  function connectSSE(taskId){stopPoll();var token=localStorage.getItem('nl2sql_token');_sseSource=new EventSource('/api/v1/extraction/tasks/'+taskId+'/progress?token='+encodeURIComponent(token||''));_sseSource.onmessage=function(ev){try{var d=JSON.parse(ev.data);if(d.stage==='progress'){if(detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.pending_count=d.data.total-d.data.completed;detailTask.value.progress_pct=d.data.pct;}}else if(d.stage==='done'){stopPoll();loadTaskDetail(taskId);loadDetailResults();loadTasks();}else if(d.stage==='error'){stopPoll();}}catch(e){}};_sseSource.onerror=function(){stopPoll();_poll=setInterval(function(){loadTaskDetail(taskId);loadDetailResults();},3000);};}
   function stopPoll(){if(_poll){clearInterval(_poll);_poll=null;}if(_sseSource){_sseSource.close();_sseSource=null;}}
 
   // Tasks
@@ -1704,7 +1717,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   function stagePct(st){var t=detailTask.value;if(!t||!t.total_count)return 0;var done=t.success_count+t.failed_count;if(st==="read")return 100;if(st==="call")return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==="parse")return done>0?Math.round(t.success_count/done*100):0;if(st==="save")return t.status==="completed"||t.status==="partial"?100:0;return 0;}
   function stageInfo(st){var t=detailTask.value;if(!t||!t.total_count)return"-";var done=t.success_count+t.failed_count;if(st==="read")return t.total_count+"/"+t.total_count+" ✅";if(st==="call")return done+"/"+t.total_count;if(st==="parse")return t.success_count+"/"+done;if(st==="save")return(t.status==="completed"||t.status==="partial")?"✅":"...";return"-";}
   // Charts
-  function renderPerf(){nextTick(function(){var rs=detailResults.value;if(!rs.length)return;var durBins=[0,0,0,0,0],durLabels=['0-100ms','100-300ms','300-500ms','500ms-1s','>1s'];rs.forEach(function(r){var d=r.duration_ms||0;if(d<100)durBins[0]++;else if(d<300)durBins[1]++;else if(d<500)durBins[2]++;else if(d<1000)durBins[3]++;else durBins[4]++;});var failReasons={};rs.filter(function(r){return r.status==='failed';}).forEach(function(r){var k=r.error||'未知';failReasons[k]=(failReasons[k]||0)+1;});var trendData=rs.slice(-50).map(function(r,i){return[i,r.duration_ms||0];});setTimeout(function(){var dEl=document.getElementById('chart-duration');if(dEl){var c=echarts.init(dEl);c.setOption({tooltip:{trigger:'axis'},title:{text:'耗时分布',textStyle:{fontSize:13}},xAxis:{data:durLabels,axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:36,left:40,right:16,bottom:28}});}var fEl=document.getElementById('chart-failure');if(fEl){var c2=echarts.init(fEl);c2.setOption({tooltip:{trigger:'item'},title:{text:'失败原因',textStyle:{fontSize:13}},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(failReasons).map(function(e){return{name:e[0].slice(0,20),value:e[1]};}),label:{fontSize:10}}],grid:{top:36}});}var tEl=document.getElementById('chart-trend');if(tEl&&trendData.length>1){var c3=echarts.init(tEl);c3.setOption({tooltip:{trigger:'axis'},title:{text:'耗时趋势(最近50条)',textStyle:{fontSize:13}},xAxis:{axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'line',data:trendData.map(function(d){return d[1];}),smooth:true,itemStyle:{color:'#10b981'}}],grid:{top:36,left:50,right:20,bottom:28}});}},300);});}
+  function renderPerf(){nextTick(function(){var rs=detailResults.value;if(!rs.length)return;var durBins=[0,0,0,0,0],durLabels=['0-500ms','500ms-1s','1s-30s','30s-1m','>1m'];rs.forEach(function(r){var d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++;});var failReasons={};rs.filter(function(r){return r.status==='failed';}).forEach(function(r){var k=r.error||'未知';failReasons[k]=(failReasons[k]||0)+1;});var trendData=rs.slice(-50).map(function(r,i){return[i,r.duration_ms||0];});setTimeout(function(){var dEl=document.getElementById('chart-duration');if(dEl){var c=echarts.init(dEl);c.setOption({tooltip:{trigger:'axis'},title:{text:'耗时分布',textStyle:{fontSize:13}},xAxis:{data:durLabels,axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:36,left:40,right:16,bottom:28}});}var fEl=document.getElementById('chart-failure');if(fEl){var c2=echarts.init(fEl);c2.setOption({tooltip:{trigger:'item'},title:{text:'失败原因',textStyle:{fontSize:13}},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(failReasons).map(function(e){return{name:e[0].slice(0,20),value:e[1]};}),label:{fontSize:10}}],grid:{top:36}});}var tEl=document.getElementById('chart-trend');if(tEl&&trendData.length>1){var c3=echarts.init(tEl);c3.setOption({tooltip:{trigger:'axis'},title:{text:'耗时趋势(最近50条)',textStyle:{fontSize:13}},xAxis:{axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'line',data:trendData.map(function(d){return d[1];}),smooth:true,itemStyle:{color:'#10b981'}}],grid:{top:36,left:50,right:20,bottom:28}});}},300);});}
 
   // Logs
   const filteredLogs=computed(function(){var logs=(detailTask.value&&detailTask.value.logs)||[];if(logFilter.level)logs=logs.filter(function(l){return l.level===logFilter.level;});if(logFilter.search){var q=logFilter.search.toLowerCase();logs=logs.filter(function(l){return l.msg.toLowerCase().indexOf(q)>=0;});}return logs.slice(-200);});
@@ -1750,11 +1763,13 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
 
   // File upload
   function pickFile(){if(fileInput.value)fileInput.value.click();}
-  function pickFolder(){if(folderInput.value)folderInput.value.click();}
-  function handleFolder(e){var files=e.target.files;if(!files||files.length===0)return;addFiles(Array.from(files));e.target.value='';}
+  async function pickFolder(){if(window.showDirectoryPicker){try{var handles=[];async function scan(dir){try{var it=dir.values();var r;while(!(r=(await it.next())).done){var h=r.value;if(h.kind==='file'){handles.push(h);}else if(h.kind==='directory'){await scan(h);}}}catch(e){}}var dirHandle=await window.showDirectoryPicker();await scan(dirHandle);if(handles.length===0){t('文件夹内没有支持的文件类型','warning');return;}await addFolderFiles(handles);}catch(e){if(e.name==='AbortError')return;}}else{folderInput.value.click();}}
+  function handleFolder(e){var files=e.target.files;if(!files||files.length===0)return;var allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];var list=Array.from(files);var totalSize=list.reduce(function(s,f){return s+f.size;},0);if(totalSize>500*1024*1024){t('文件夹总大小超过 500MB','warning');e.target.value='';return;}list.forEach(function(f){addFile(f);});e.target.value='';}
+  async function addFolderFiles(handles){newTask.source.parse_mode='cloud';var totalSize=0;var files=[];for(var i=0;i<handles.length;i++){var h=handles[i];var f=await h.getFile();totalSize+=f.size;if(f.size>20*1024*1024)continue;files.push(f);}if(totalSize>500*1024*1024){t('文件夹总大小超过 500MB','warning');return;}files.forEach(function(f){addFile(f);});}
+  function addFile(f){var ext=(f.name||'').split('.').pop().toLowerCase();var allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];if(allowed.indexOf(ext)<0)return;if(f.size>20*1024*1024)return;uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',doc_id:'',file:f,_fromFolder:true});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1]);}
   function handleFiles(e){addFiles(Array.from(e.target.files||[]));e.target.value='';}
   function handleDrop(e){dragOver.value=false;addFiles(Array.from(e.dataTransfer.files||[]));}
-  function addFiles(files){var allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];files.forEach(function(f){var ext=(f.name||'').split('.').pop().toLowerCase();if(allowed.indexOf(ext)<0){t('不支持: '+f.name,'warning');return;}if(f.size>50*1024*1024){t(f.name+' 超50MB','warning');return;}if(uploadFiles.value.length>=100){t('最多100个','warning');return;}uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',doc_id:'',file:f});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1]);});}
+  function addFiles(files){var allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];files.forEach(function(f){var ext=(f.name||'').split('.').pop().toLowerCase();if(allowed.indexOf(ext)<0){t('不支持: '+f.name,'warning');return;}if(f.size>20*1024*1024){t(f.name+' 超50MB','warning');return;}if(uploadFiles.value.length>=100){t('最多100个','warning');return;}uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',doc_id:'',file:f});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1]);});}
   async function uploadOne(f,item){try{var fd=new FormData();fd.append('files',f);var r=await api('/api/v1/docs/upload',{method:'POST',body:fd});var j=await r.json();var first=(j.results||[])[0];if(first&&first.id){await api('/api/v1/docs/'+first.id+'/process',{method:'POST'});item.doc_id=first.id;item.status='done';}else{item.status='error';item.error='上传失败';}}catch(e){item.status='error';item.error=e.message||'上传失败';}}
   async function loadDocList(){try{var r=await api('/api/v1/docs');docList.value=await r.json();}catch(e){t('加载失败','error');}}
   function togglePickFile(id){var i=pickFileIds.value.indexOf(id);if(i>=0)pickFileIds.value.splice(i,1);else pickFileIds.value.push(id);}
