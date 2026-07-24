@@ -605,7 +605,7 @@ class ExtractionEngine:
             "task_id": "",
             "index": index,
             "source_ref": source_ref,
-            "source_content": content[:2000],
+            "source_content": content[:50000],
             "extracted": {},
             "confidence": {},
             "raw_response": "",
@@ -754,7 +754,7 @@ class ExtractionEngine:
         result = {
             "id": _hash_id(f"{source_ref}_{_time.time()}"),
             "index": index, "source_ref": source_ref,
-            "source_content": content[:2000],
+            "source_content": content[:50000],
             "extracted": {}, "confidence": {}, "raw_response": "",
             "status": "success", "error": "",
             "duration_ms": 0.0, "model_name": "regex",

@@ -407,8 +407,11 @@ def main():
     except Exception as e:
         logger.warning(f"端口扫描失败（非致命）: {e}")
 
-    # uvicorn GET/POST 200 访问日志静音，仅保留 WARNING+
-    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    # uvicorn GET/POST 200 访问日志静音
+    for _name in ("uvicorn.access", "uvicorn", "uvicorn.error"):
+        _l = logging.getLogger(_name)
+        _l.setLevel(logging.WARNING)
+        _l.handlers = []
 
     uvicorn.run(
         "octoever.main:app",
@@ -416,6 +419,7 @@ def main():
         port=port,
         reload=False,
         log_level="warning",
+        access_log=False,
     )
 
 
