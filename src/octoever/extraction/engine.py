@@ -682,6 +682,13 @@ class ExtractionEngine:
                 raw = response.content if hasattr(response, "content") else str(response)
                 elapsed = round((_time.perf_counter() - t0) * 1000, 1)
                 self._emit_log("INFO", f"[提取] LLM返回 [{source_ref}]: {elapsed}ms content_len={len(raw)} preview={raw[:100]}...")
+                # 判断输出类型
+                try:
+                    _test = json.loads(raw)
+                    _out_type = "JSON" if isinstance(_test, dict) else "JSON(array)"
+                except Exception:
+                    _out_type = "Markdown/文本"
+                self._emit_log("INFO", f"[提取] 输出类型 [{source_ref}]: {_out_type}")
 
                 # 递增模型当日调用计数
                 if model and model.id:
