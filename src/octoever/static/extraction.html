@@ -123,7 +123,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 
 /* ═══════════ Modal ═══════════ */
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:9999;display:flex;align-items:center;justify-content:center;animation:fadeIn .15s}
-.modal-box{background:var(--c-surface);border-radius:var(--radius);box-shadow:var(--shadow-lg);max-width:820px;width:94vw;max-height:86vh;display:flex;flex-direction:column;overflow:hidden;animation:slideUp .2s}
+.modal-box{background:var(--c-surface);border-radius:var(--radius);box-shadow:var(--shadow-lg);width:min(1300px,94vw);height:90vh;display:flex;flex-direction:column;overflow:hidden;animation:slideUp .2s}
 .modal-header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt)}
 .modal-header h3{font-size:15px;font-weight:700}
 .modal-body{flex:1;overflow-y:auto;padding:24px}
@@ -221,10 +221,37 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .wizard-step{transition:color .3s,border-color .3s}
 .wizard-content-enter{animation:slideRight .2s}
 @keyframes rowFlash{0%{background:linear-gradient(90deg,transparent,rgba(99,102,241,.1),transparent)}100%{background:transparent}}.row-flash{animation:rowFlash 1.5s ease-out}@keyframes blink{0%,100%{opacity:.3}50%{opacity:1}}@keyframes breathe{0%,100%{opacity:.6}50%{opacity:1}}@keyframes expandIn{from{opacity:0;max-height:0;transform:translateY(-8px)}to{opacity:1;max-height:200px;transform:translateY(0)}}@keyframes slideRight{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
-.result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.result-compare>*{min-width:0;overflow:hidden}
+/* ── 视图切换 Segmented Control ── */
+.seg-control{display:inline-flex;background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:8px;overflow:hidden;gap:0}
+.seg-btn{padding:5px 14px;font-size:11.5px;font-weight:500;border:none;background:transparent;color:var(--c-text-secondary);cursor:pointer;transition:all .15s;border-right:1px solid var(--c-border)}
+.seg-btn:last-child{border-right:none}
+.seg-btn.active{background:var(--c-accent);color:#fff}
+.seg-btn:hover:not(.active){background:var(--c-border-light)}
+
+/* ── 结果预览布局 ── */
+.result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px;height:100%}
+.result-compare>*{min-width:0;overflow:hidden;display:flex;flex-direction:column}
+.result-compare .result-panel{flex:1;overflow-y:auto}
+.result-three{display:grid;grid-template-columns:33% 34% 33%;gap:12px;height:calc(90vh - 100px);padding:0 12px}
+.result-three>*{min-width:0;overflow:hidden;display:flex;flex-direction:column}
+.col-scroll{flex:1;overflow-y:auto;margin-top:8px;min-height:0}
+.field-group-title{font-size:12px;font-weight:600;color:#4a6cf7;padding:10px 12px;background:#f0f3ff;border-radius:6px 6px 0 0;margin-top:10px}
+.field-group-title:first-child{margin-top:0}
+.field-item{display:flex;align-items:center;padding:6px 12px;font-size:13px;border-bottom:1px solid #f3f4f6}
+.field-label{color:#888;min-width:100px;font-family:SF Mono,Fira Code,Consolas,monospace;font-size:11px;flex-shrink:0}
+.field-value{color:#333;flex:1;word-break:break-all}
+.field-dot{width:8px;height:8px;border-radius:50%;margin-left:6px;flex-shrink:0}
 .result-panel{border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:16px;max-height:500px;overflow-y:auto;font-size:13px;line-height:1.6;background:var(--c-surface-alt);word-break:break-word;overflow-wrap:anywhere}
 .result-panel pre{white-space:pre-wrap;word-break:break-all;font-family:inherit}
+.col-original{padding:16px 20px;overflow-y:auto;background:#fafbfc}
+.col-fields{padding:16px 20px;overflow-y:auto;background:#fff}
+.col-json{padding:16px 20px;overflow-y:auto;background:#1e1e2e;color:#a6accd}
+.col-json pre{font-family:"SF Mono","Fira Code","Consolas",monospace;font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-all;margin:0}
+.col-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.col-header .col-title{font-size:12px;font-weight:600;display:flex;align-items:center;gap:5px}
+.json-copy{font-size:10px;padding:3px 8px;border:1px solid rgba(255,255,255,.15);border-radius:4px;background:rgba(255,255,255,.06);color:#a6accd;cursor:pointer}
+.json-copy:hover{background:rgba(255,255,255,.15);color:#fff}
+.json-key{color:#82aaff}.json-string{color:#c3e88d}.json-number{color:#f78c6c}.json-boolean{color:#ff5370}.json-null{color:#ff5370}
 .field-row{display:flex;align-items:center;gap:6px;padding:5px 0}
 .field-row input,.field-row select{padding:5px 7px;border:1px solid var(--c-border);border-radius:5px;font-size:12px;background:var(--c-surface);color:var(--c-text)}
 .field-row input:focus,.field-row select:focus{outline:none;border-color:var(--c-accent)}
@@ -1435,44 +1462,77 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   <div class="modal-box">
     <div class="modal-header">
       <h3>结果 #{{(previewItem.index||0)+1}}</h3>
-      <div class="btn-group">
-        <button class="btn btn-xs" @click="navPreview(-1)" :disabled="!hasPrevItem">◀ 上一条</button>
-        <button class="btn btn-xs" @click="navPreview(1)" :disabled="!hasNextItem">下一条 ▶</button>
-        <button class="tool-btn" @click="previewEdit=!previewEdit" style="height:28px;font-size:12px;"><span v-html="Icons.edit" style="width:12px;height:12px;"></span>{{previewEdit?'取消编辑':'编辑'}}</button>
-        <button class="btn btn-ghost btn-sm" @click="previewItem=null;sourceHighlight=''">✕</button>
+      <div style="display:flex;align-items:center;gap:12px;">
+        <div class="seg-control">
+          <button class="seg-btn" :class="{active:viewMode==='compare'}" @click="viewMode='compare'">对照</button>
+          <button class="seg-btn" :class="{active:viewMode==='three'}" @click="viewMode='three'">三栏</button>
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-xs" @click="navPreview(-1)" :disabled="!hasPrevItem">◀ 上一条</button>
+          <button class="btn btn-xs" @click="navPreview(1)" :disabled="!hasNextItem">下一条 ▶</button>
+          <button class="tool-btn" @click="previewEdit=!previewEdit" style="height:28px;font-size:12px;"><span v-html="Icons.edit" style="width:12px;height:12px;"></span>{{previewEdit?'取消编辑':'编辑'}}</button>
+          <button class="btn btn-ghost btn-sm" @click="previewItem=null;sourceHighlight=''">✕</button>
+        </div>
       </div>
     </div>
-    <div class="modal-body">
+
+    <!-- ── 对照模式：左原文 | 右 JSON ── -->
+    <div class="modal-body" v-if="viewMode==='compare'">
       <div class="result-compare">
         <div>
           <div style="font-weight:600;margin-bottom:8px;font-size:13px;display:flex;align-items:center;gap:6px;"><span v-html="Icons.database" style="width:14px;height:14px;display:inline-flex;color:#ef4444;"></span>原始内容</div>
-          <div class="result-panel"><pre><span v-html="sourceHighlight||previewItem.source_content"></span></pre></div>
+          <div class="result-panel" style="max-height:calc(90vh - 180px);overflow-y:auto;"><pre><span v-html="sourceHighlight||previewItem.source_content"></span></pre></div>
         </div>
         <div>
-          <div style="font-weight:600;margin-bottom:8px;font-size:13px;display:flex;align-items:center;gap:6px;"><span v-html="Icons.robot" style="width:14px;height:14px;display:inline-flex;color:#10b981;"></span>提取结果 <span style="font-size:10px;color:var(--c-text-muted);">({{previewItem.status}})</span></div>
-          <div class="result-panel">
-            <div v-for="(v,k) in previewItem.extracted" :key="k" style="margin-bottom:8px;padding:8px;border:1px solid var(--c-border-light);border-radius:var(--radius-xs);">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <strong style="font-size:12px;">{{k}}</strong>
-                <span v-if="previewItem.confidence&&previewItem.confidence[k]" style="font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;" :style="{color:previewItem.confidence[k]>0.7?'var(--c-success)':previewItem.confidence[k]>0.4?'var(--c-warning)':'var(--c-danger)',background:previewItem.confidence[k]>0.7?'var(--c-success-light)':previewItem.confidence[k]>0.4?'var(--c-warning-light)':'var(--c-danger-light)'}">{{Math.round(previewItem.confidence[k]*100)}}%</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;"><span style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px;color:#a6accd;"><span v-html="Icons.code" style="width:14px;height:14px;display:inline-flex;color:#82aaff;"></span>模型输出</span><button class="json-copy" @click="copyJsonOutput">复制</button></div>
+          <div class="result-panel" style="background:#1e1e2e;max-height:calc(90vh - 180px);overflow-y:auto;"><pre v-html="formattedJson" style="font-family:SF Mono,Fira Code,Consolas,monospace;font-size:12px;line-height:1.7;color:#a6accd;"></pre></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── 三栏模式：左原文 | 中字段 | 右 JSON ── -->
+    <div class="result-three" v-if="viewMode==='three'">
+      <div class="col-original">
+        <div class="col-header"><span class="col-title"><span v-html="Icons.database" style="width:13px;height:13px;display:inline-flex;color:#ef4444;"></span>原始内容</span></div>
+        <div class="col-scroll" style="font-size:13px;line-height:1.8;color:#333;white-space:pre-wrap;word-break:break-word;"><span v-html="sourceHighlight||previewItem.source_content"></span></div>
+      </div>
+      <div class="col-fields">
+        <div class="col-header"><span class="col-title"><span v-html="Icons.robot" style="width:13px;height:13px;display:inline-flex;color:#10b981;"></span>提取字段</span><span style="font-size:10px;color:var(--c-text-muted);">{{previewItem.status}}</span><button class="tool-btn" @click="previewEdit=!previewEdit" style="height:22px;font-size:10px;margin-left:auto;"><span v-html="Icons.edit" style="width:10px;height:10px;"></span>{{previewEdit?'取消':'编辑'}}</button></div>
+        <div class="col-scroll">
+          <template v-for="g in previewFieldDefs" :key="g.group||'__flat__'">
+            <div v-if="g.group" class="field-group-title">{{g.group}}</div>
+            <!-- 平铺字段 -->
+            <template v-if="!g.isArray">
+              <div v-for="f in g.fields" :key="f.name" class="field-item">
+                <span class="field-label">{{f.label}}</span><span class="field-value">{{f.value}}</span>
+                <span v-if="previewItem.confidence&&previewItem.confidence[f.name]" class="field-dot" :style="{background:previewItem.confidence[f.name]>0.7?'#27ae60':previewItem.confidence[f.name]>0.4?'#f39c12':'#e74c3c'}" :title="previewItem.confidence[f.name]>0.7?'高置信度':previewItem.confidence[f.name]>0.4?'中置信度，建议核对':'低置信度，请重点核对'"></span>
+                <template v-if="previewEdit"><input v-model="previewItem.extracted[f.name]" style="flex:1;padding:4px 8px;border:1px solid var(--c-accent);border-radius:4px;font-size:12px;background:var(--c-accent-light);margin-left:8px;"><span @click="highlightInSource(previewItem.extracted[f.name])" v-html="Icons.search" style="width:14px;height:14px;display:inline-flex;cursor:pointer;color:var(--c-text-muted);flex-shrink:0;" title="在原文中定位"></span></template>
               </div>
-              <div v-if="!previewEdit" style="font-size:13px;margin-top:4px;color:var(--c-text-secondary);">{{v}}</div>
-              <div v-if="previewEdit" style="display:flex;gap:6px;margin-top:4px;align-items:center;">
-                <input v-model="previewItem.extracted[k]" style="flex:1;padding:4px 8px;border:1px solid var(--c-accent);border-radius:4px;font-size:12px;background:var(--c-accent-light);">
-                <span @click="highlightInSource(previewItem.extracted[k])" v-html="Icons.search" style="width:18px;height:18px;display:inline-flex;cursor:pointer;color:var(--c-text-muted);flex-shrink:0;" title="在原文中定位"></span>
+            </template>
+            <!-- 数组分组 -->
+            <template v-if="g.isArray">
+              <div v-for="arr in g.arrayItems" :key="g.group+'-'+arr.idx">
+                <div style="font-size:11px;font-weight:600;color:#6b7280;padding:6px 12px 2px;">#{{arr.idx}}</div>
+                <div v-for="f in arr.fields" :key="f.name" class="field-item" style="padding-left:30px;">
+                  <span class="field-label">{{f.label}}</span><span class="field-value">{{f.value}}</span>
+                  <span v-if="previewItem.confidence&&previewItem.confidence[f.name]" class="field-dot" :style="{background:previewItem.confidence[f.name]>0.7?'#27ae60':previewItem.confidence[f.name]>0.4?'#f39c12':'#e74c3c'}" :title="previewItem.confidence[f.name]>0.7?'高置信度':previewItem.confidence[f.name]>0.4?'中置信度，建议核对':'低置信度，请重点核对'"></span>
+                  <template v-if="previewEdit"><input v-model="previewItem.extracted[f.name]" style="flex:1;padding:4px 8px;border:1px solid var(--c-accent);border-radius:4px;font-size:12px;background:var(--c-accent-light);margin-left:8px;"><span @click="highlightInSource(previewItem.extracted[f.name])" v-html="Icons.search" style="width:14px;height:14px;display:inline-flex;cursor:pointer;color:var(--c-text-muted);flex-shrink:0;" title="在原文中定位"></span></template>
+                </div>
               </div>
-            </div>
-            <div v-if="previewEdit" style="margin-top:12px;"><button class="tool-btn tool-btn-primary" @click="saveResultEdit" style="margin-top:12px;"><span v-html="Icons.save"></span>保存修改</button></div>
-            <div v-if="previewItem.error" style="color:var(--c-danger);font-size:11px;margin-top:8px;">⚠️ {{previewItem.error}}</div>
-            <div v-if="pendingReviewId" style="margin-top:12px;padding:12px 14px;border:1px solid #fcd34d;border-radius:8px;background:linear-gradient(135deg,#fffbeb,#fef3c7);display:flex;align-items:center;gap:10px;">
-              <span v-html="Icons.approval" style="width:16px;height:16px;display:inline-flex;color:#d97706;flex-shrink:0;"></span>
-              <span style="font-size:12px;font-weight:600;color:#92400e;">待审核</span>
-              <span style="flex:1;"></span>
-              <button class="tool-btn" @click="doReview('approve')" style="height:28px;font-size:12px;gap:4px;"><span v-html="Icons.check" style="width:14px;height:14px;display:inline-flex;"></span>通过</button>
-              <button class="tool-btn" @click="doReview('reject')" style="height:28px;font-size:12px;color:#dc2626;gap:4px;"><span v-html="Icons.close" style="width:14px;height:14px;display:inline-flex;"></span>驳回</button>
-            </div>
+            </template>
+          </template>
+          <div v-if="previewEdit" style="margin-top:10px;"><button class="tool-btn tool-btn-primary" @click="saveResultEdit" style="width:100%;"><span v-html="Icons.save"></span>保存修改</button></div>
+          <div v-if="previewItem.error" style="color:var(--c-danger);font-size:11px;margin-top:8px;">⚠️ {{previewItem.error}}</div>
+          <div v-if="pendingReviewId" style="margin-top:12px;padding:12px 14px;border:1px solid #fcd34d;border-radius:8px;background:linear-gradient(135deg,#fffbeb,#fef3c7);display:flex;align-items:center;gap:10px;">
+            <span v-html="Icons.approval" style="width:16px;height:16px;display:inline-flex;color:#d97706;flex-shrink:0;"></span><span style="font-size:12px;font-weight:600;color:#92400e;">待审核</span><span style="flex:1;"></span>
+            <button class="tool-btn" @click="doReview('approve')" style="height:28px;font-size:12px;gap:4px;"><span v-html="Icons.check" style="width:14px;height:14px;display:inline-flex;"></span>通过</button>
+            <button class="tool-btn" @click="doReview('reject')" style="height:28px;font-size:12px;color:#dc2626;gap:4px;"><span v-html="Icons.close" style="width:14px;height:14px;display:inline-flex;"></span>驳回</button>
           </div>
         </div>
+      </div>
+      <div class="col-json">
+        <div class="col-header"><span class="col-title" style="color:#a6accd;"><span v-html="Icons.code" style="width:13px;height:13px;display:inline-flex;color:#82aaff;"></span>模型输出</span><button class="json-copy" @click="copyJsonOutput">复制</button></div>
+        <div class="col-scroll"><pre v-html="formattedJson" style="font-family:SF Mono,Fira Code,Consolas,monospace;font-size:12px;line-height:1.7;margin:0;"></pre></div>
       </div>
     </div>
   </div>
@@ -1613,7 +1673,7 @@ const app = createApp({setup(){
   const alertTriggerOptions=[{value:'task_status',label:'任务状态变化'},{value:'metric',label:'执行指标异常'},{value:'quality',label:'结果质量异常'},{value:'resource',label:'资源用量阈值'}];
   const tasks=ref([]),taskFilter=reactive({status:'',type:'',search:'',source:'',config_id:''});
   const showCreateTask=ref(false),wizardStep=ref(0),creating=ref(false);
-  const detailTask=ref(null),detailResults=ref([]),previewItem=ref(null),previewEdit=ref(false),resFilter=ref('');
+  const detailTask=ref(null),detailResults=ref([]),previewItem=ref(null),previewEdit=ref(false),resFilter=ref('');const viewMode=ref('compare');const formattedJson=ref('');
   const configs=ref([]),configEdit=ref(null),cfgValidating=ref(false),cfgShake=ref(false),cfgNameError=ref(''),selectedConfigIds=ref([]),cfgFilter=ref(''),cfgPage=ref(1),cfgPageSize=ref(10),cfgJumpPage=ref(''),cfgPopover=ref(null),cfgActiveCard=ref(''),cfgHighlightId=ref(''),models=ref([]),modelEdit=ref(null);
   const schedules=ref([]),schedPage=ref(1),schedFilter=ref(''),schedOpen=reactive({}),extStats=ref({total:0,running:0,success:0,failed:0,scheduled:0,today:0,total_processed:0,today_processed:0});
   const selectedIds=ref([]),page=ref(1),totalPages=ref(1),pageSize=ref(10),jumpPage=ref();const tasksTotal=ref(0);
@@ -1656,6 +1716,52 @@ const app = createApp({setup(){
 
   // Names
   function cfgName(id){if(!id)return'-';var c=configs.value.find(function(x){return x.id===id});return c?c.name:id.slice(0,8);}
+  function _snakeLabel(k){return String(k).replace(/_/g,' ');}
+  function _fmtVal(v){if(v===null||v===undefined)return'-';if(typeof v==='string')return v;return String(v);}
+  function _buildGroups(obj){
+    if(!obj||typeof obj!=='object')return[];
+    var groups=[];
+    Object.keys(obj).forEach(function(tk){
+      var v=obj[tk];
+      if(v&&typeof v==='object'&&!Array.isArray(v)){
+        Object.keys(v).forEach(function(sk){
+          var sv=v[sk],g={group:sk,fields:[],isArray:false,arrayItems:[]};
+          if(Array.isArray(sv)){
+            g.isArray=true;
+            g.arrayItems=sv.map(function(it,idx){return{idx:idx+1,fields:_objFields(it)};});
+          }else if(sv&&typeof sv==='object'){
+            g.fields=_objFields(sv);
+          }else{g.fields=[{name:sk,label:_snakeLabel(sk),value:_fmtVal(sv)}];}
+          groups.push(g);
+        });
+      }else if(Array.isArray(v)){
+        var ag={group:tk,isArray:true,fields:[],arrayItems:v.map(function(it,idx){return{idx:idx+1,fields:_objFields(it)};})};
+        groups.push(ag);
+      }else{
+        groups.push({group:tk,fields:[{name:tk,label:_snakeLabel(tk),value:_fmtVal(v)}],isArray:false,arrayItems:[]});
+      }
+    });
+    return groups;
+  }
+  function _objFields(it){if(!it||typeof it!=='object')return[{name:'value',label:'value',value:_fmtVal(it)}];var fields=[];Object.keys(it).forEach(function(fk){fields.push({name:fk,label:_snakeLabel(fk),value:_fmtVal(it[fk])});});return fields;}
+  const previewFieldDefs=computed(function(){
+    if(!previewItem.value||!detailTask.value)return[];
+    var ext=previewItem.value.extracted||{};
+    var cfg=configs.value.find(function(x){return x.id===detailTask.value.config_id;});
+    // 有配置字段 → 包成单组返回
+    if(cfg&&cfg.fields&&cfg.fields.length>0){
+      var fs=cfg.fields.filter(function(f){return f.name in ext;}).map(function(f){return{name:f.name,label:f.label||f.name,value:ext[f.name]};});
+      return[{group:'',fields:fs,isArray:false,arrayItems:[]}];
+    }
+    // 零预设：从 raw_response 解析 JSON 树
+    var keys=Object.keys(ext),isRawOnly=keys.length===1&&keys[0]==='_raw_output';
+    var obj=null;
+    if(isRawOnly){
+      try{var p=JSON.parse(previewItem.value.raw_response||'');if(typeof p==='object'&&p!==null)obj=p;}catch(e){}
+    }
+    if(!obj) return [{group:'',fields:keys.map(function(k){return{name:k,label:_snakeLabel(k),value:ext[k]};}),isArray:false,arrayItems:[]}];
+    return _buildGroups(obj);
+  });
   function mdlName(id){if(!id)return'-';var m=models.value.find(function(x){return x.id===id});return m?m.name:id.slice(0,8);}
 
   // Selection
@@ -1732,13 +1838,17 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   function downloadBlob(content,filename,mime){var blob=content instanceof Blob?content:new Blob([content],{type:mime||'application/octet-stream'});var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();URL.revokeObjectURL(a.href);}
 
   // Preview
-  function previewResult(r){previewItem.value=r;previewEdit.value=false;sourceHighlight.value='';_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value='';}
+  function previewResult(r){previewItem.value=r;previewEdit.value=false;sourceHighlight.value='';_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value='';formatJsonOutput(r);}
+  function formatJsonOutput(r){var raw=(r&&r.raw_response)||(previewItem.value&&previewItem.value.raw_response)||'';try{var obj=JSON.parse(raw);formattedJson.value=syntaxHighlight(JSON.stringify(obj,null,2));}catch(e){formattedJson.value=escHtml(raw)||'<span style="color:#676e95">// 无模型输出</span>';}}
+  function syntaxHighlight(json){return json.replace(/("(\\u[a-fA-F0-9]{4}|\\[^u]|[^"\\])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,function(m){var cls='number';if(/^"/.test(m)){cls=/:$/.test(m)?'key':'string';}else if(/true|false/.test(m)){cls='boolean';}else if(/null/.test(m)){cls='null';}return'<span class="json-'+cls+'">'+m+'</span>';});}
+  function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+  function copyJsonOutput(){var raw=previewItem.value&&previewItem.value.raw_response||'';if(!raw){t('无内容可复制','warning');return;}try{navigator.clipboard.writeText(JSON.stringify(JSON.parse(raw),null,2));}catch(e){navigator.clipboard.writeText(raw);}t('已复制','success');}
   const hasPrevItem=computed(function(){if(!previewItem.value||!detailResults.value.length)return false;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});return i>0;});
   const hasNextItem=computed(function(){if(!previewItem.value||!detailResults.value.length)return false;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});return i<detailResults.value.length-1;});
   const hasFailedItem=computed(function(){return detailResults.value.some(function(x){return x.status==='failed';});});
   const sourceHighlight=ref('');const _matchPositions=ref([]);const _matchIndex=ref(-1);const _lastSearchTerm=ref('');
   function highlightInSource(val){if(!val||!previewItem.value)return;var text=previewItem.value.source_content||'';if(val!==_lastSearchTerm.value){_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value=val;var re=new RegExp(val.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');var m;while((m=re.exec(text))!==null){_matchPositions.value.push({idx:m.index,len:m[0].length});}}if(_matchPositions.value.length===0){sourceHighlight.value='';return;}_matchIndex.value=(_matchIndex.value+1)%_matchPositions.value.length;var cur=_matchPositions.value[_matchIndex.value];var before=text.slice(0,cur.idx).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');var match=text.slice(cur.idx,cur.idx+cur.len).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');var after=text.slice(cur.idx+cur.len).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');sourceHighlight.value=before+'<mark style="background:#fde68a;border-radius:2px;padding:1px 2px;">'+match+'</mark>'+after;nextTick(function(){var el=document.querySelector('.result-panel mark');if(el)el.scrollIntoView({behavior:'smooth',block:'center'});});}
-  function navPreview(dir){if(!previewItem.value||!detailResults.value.length)return;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});var j=i+dir;if(j>=0&&j<detailResults.value.length)previewItem.value=detailResults.value[j];sourceHighlight.value='';_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value='';}
+  function navPreview(dir){if(!previewItem.value||!detailResults.value.length)return;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});var j=i+dir;if(j>=0&&j<detailResults.value.length){previewItem.value=detailResults.value[j];formatJsonOutput(detailResults.value[j]);}sourceHighlight.value='';_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value='';}
   function jumpToFailed(){var f=detailResults.value.find(function(x){return x.status==='failed';});if(f)previewItem.value=f;}
   async function saveResultEdit(){var p=previewItem.value;if(!p||!detailTask.value)return;try{await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/results/'+p.id,{method:'POST',body:{extracted:p.extracted,status:'success',saved_to_db:false}});p.status='success';p.saved_to_db=false;previewEdit.value=false;if(detailTab.value==='results')loadDetailResults();}catch(e){}}
 
@@ -1881,7 +1991,7 @@ const activeCard=computed(function(){if(taskFilter.status==='running')return'car
   onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length){loadTasks();loadStats();}}},1000);
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,sysTab,sysLabel,sysDesc,alertChannels,alertRules,alertHistory,alertRuleEdit,alertWizStep,alertChannelEdit,channelTestResult,showChanUrl,showChanKey,smsInfoOpen,toggleSmsInfo,testAlertChannel,exportAlertHistory,costModels,costEdit,costDetail,costDetailTab,costRecords,costLogs,costSortBy,costSortDir,costStats,costFilter,costProvFilter,costModeFilter,costSearch,costPage,costSelectedIds,filteredCostModels,pagedCostModels,costTotalPages,allCostSelected,toggleAllCostModels,costProviderLabel,loadCostData,openCostEdit,saveCostModel,toggleCostModel,deleteCostModel,batchToggleCost,batchDeleteCost,costDrillDown,loadCostRecords,renderCostChart,openCostDetail,reviewRules,reviewAuditors,reviewLogs,reviewRecords,reviewStats,reviewRuleEdit,auditorEdit,pendingReviewId,doReview,loadReviewRecords,reviewTab,rvFilter,rvStatusFilter,rvSearch,rvPage,rvSelectedIds,filteredReviewRules,pagedReviewRules,rvTotalPages,rvConfigLabel,rvTriggerLabel,rvLogActionLabel,loadReviewData,openReviewRuleEdit,saveReviewRule,toggleReviewRule,deleteReviewRule,openAuditorEdit,saveAuditor,toggleAuditor,schedPolicies,schedStats,schedUserStats,schedPolicyEdit,schedTab,spFilter,spStatusFilter,spSearch,spPage,spSelectedIds,filteredSchedPolicies,pagedSchedPolicies,spTotalPages,spTypeLabel,spSummary,loadSchedData,openSchedPolicyEdit,saveSchedPolicy,toggleSchedPolicy,deleteSchedPolicy,dagSelected,dagDragging,dagDragStart,getDagNode,initDagNodes,addDagNode,dagRemoveNode,dagNodeClick,dagAddEdge,dagNodeDown,dagMouseMove,dagMouseUp,permUsers,permUserEdit,loadPermData,openPermUserEdit,savePermUser,deletePermUser,alertTriggerOptions,alertTriggerLabel,alertTriggerDetail,alertChanSummary,alertChanLabels,alertChanColor,alertChanIcon,loadAlertData,openAlertRuleEdit,saveAlertRule,toggleAlertRule,deleteAlertRule,moveAlertRule,histFilter,histSearch,openAlertChannelConfig,saveAlertChannel,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,editingTaskName,taskNameInput,startEditTaskName,saveTaskName,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,pickFolder,handleFolder,fileInput,folderInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,schedPage,schedFilter,filteredSchedules,schedOpen,pagedSchedules,schedTotalPages,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,sysTab,sysLabel,sysDesc,alertChannels,alertRules,alertHistory,alertRuleEdit,alertWizStep,alertChannelEdit,channelTestResult,showChanUrl,showChanKey,smsInfoOpen,toggleSmsInfo,testAlertChannel,exportAlertHistory,costModels,costEdit,costDetail,costDetailTab,costRecords,costLogs,costSortBy,costSortDir,costStats,costFilter,costProvFilter,costModeFilter,costSearch,costPage,costSelectedIds,filteredCostModels,pagedCostModels,costTotalPages,allCostSelected,toggleAllCostModels,costProviderLabel,loadCostData,openCostEdit,saveCostModel,toggleCostModel,deleteCostModel,batchToggleCost,batchDeleteCost,costDrillDown,loadCostRecords,renderCostChart,openCostDetail,reviewRules,reviewAuditors,reviewLogs,reviewRecords,reviewStats,reviewRuleEdit,auditorEdit,pendingReviewId,doReview,loadReviewRecords,reviewTab,rvFilter,rvStatusFilter,rvSearch,rvPage,rvSelectedIds,filteredReviewRules,pagedReviewRules,rvTotalPages,rvConfigLabel,rvTriggerLabel,rvLogActionLabel,loadReviewData,openReviewRuleEdit,saveReviewRule,toggleReviewRule,deleteReviewRule,openAuditorEdit,saveAuditor,toggleAuditor,schedPolicies,schedStats,schedUserStats,schedPolicyEdit,schedTab,spFilter,spStatusFilter,spSearch,spPage,spSelectedIds,filteredSchedPolicies,pagedSchedPolicies,spTotalPages,spTypeLabel,spSummary,loadSchedData,openSchedPolicyEdit,saveSchedPolicy,toggleSchedPolicy,deleteSchedPolicy,dagSelected,dagDragging,dagDragStart,getDagNode,initDagNodes,addDagNode,dagRemoveNode,dagNodeClick,dagAddEdge,dagNodeDown,dagMouseMove,dagMouseUp,permUsers,permUserEdit,loadPermData,openPermUserEdit,savePermUser,deletePermUser,alertTriggerOptions,alertTriggerLabel,alertTriggerDetail,alertChanSummary,alertChanLabels,alertChanColor,alertChanIcon,loadAlertData,openAlertRuleEdit,saveAlertRule,toggleAlertRule,deleteAlertRule,moveAlertRule,histFilter,histSearch,openAlertChannelConfig,saveAlertChannel,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,viewMode,formattedJson,copyJsonOutput,previewFieldDefs,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,editingTaskName,taskNameInput,startEditTaskName,saveTaskName,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,pickFolder,handleFolder,fileInput,folderInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,schedPage,schedFilter,filteredSchedules,schedOpen,pagedSchedules,schedTotalPages,nextTick};
 }});
 app.mount('#app');
 </script>
