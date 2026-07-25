@@ -63,6 +63,9 @@ class AlertRule:
     recipients: dict = field(default_factory=dict)     # {"wecom": ["@群ID"], "email": ["a@b.com"]}
     notification_template: str = "任务【{{taskName}}】{{status}}\n时间: {{time}}\n详情: {{detailUrl}}"
 
+    # ── 多条件（新版）──
+    conditions: list = field(default_factory=list)
+
     # ── 生效范围 ──
     scope_type: str = "all"       # all | config | tag
     scope_config: dict = field(default_factory=dict)  # {"config_ids": [...], "tags": [...]}
@@ -155,6 +158,7 @@ class AlertStore:
         data = [
             {"id": r.id, "name": r.name, "enabled": r.enabled,
              "trigger_type": r.trigger_type, "trigger_config": r.trigger_config,
+             "conditions": r.conditions,
              "channels": r.channels, "recipients": r.recipients,
              "notification_template": r.notification_template,
              "scope_type": r.scope_type, "scope_config": r.scope_config,

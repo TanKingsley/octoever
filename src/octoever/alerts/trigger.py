@@ -86,31 +86,65 @@ def _match_scope(rule, task) -> bool:
 
 
 def _match_condition(rule, task) -> bool:
-    """检查任务状态是否满足触发条件。"""
+    """检查任务状态是否满足触发条件（支持新版多条件 + 旧版单选兼容）。"""
+    # 新版多条件
+    conds = getattr(rule, "conditions", None) or []
+    if conds:
+        results = [_match_single_cond(c, task) for c in conds]
+        # AND/OR 逻辑：第一条默认 AND，后续按 logic 字段
+        final = results[0] if results else False
+        for i in range(1, len(results)):
+            logic = conds[i].get("logic", "and")
+            if logic == "or":
+                final = final or results[i]
+            else:
+                final = final and results[i]
+        return final
+
+    # 旧版单选兼容
     trigger_type = rule.trigger_type
     tcfg = rule.trigger_config or {}
+    return _match_single_cond({"type": trigger_type, **tcfg}, task)
 
-    if trigger_type == "task_status":
-        match_statuses = tcfg.get("status", ["failed"])
-        return task.status in match_statuses
 
-    if trigger_type == "metric":
-        metric = tcfg.get("metric", "")
-        operator = tcfg.get("operator", ">")
-        threshold = float(tcfg.get("threshold", 0))
+def _match_single_cond(c: dict, task) -> bool:
+    """匹配单条条件。"""
+    ctype = c.get("type", "task_status")
+
+    if ctype == "task_status":
+        status = c.get("status", "failed")
+        operator = c.get("operator", ">")
+        threshold = float(c.get("threshold", 0))
+        if task.status != status:
+            return False
+        # 有阈值 → 检查百分比
+        if threshold > 0 and task.total_count > 0:
+            if status == "failed":
+                actual = task.failed_count / task.total_count * 100
+            elif status == "completed":
+                actual = task.success_count / task.total_count * 100
+            elif status == "partial":
+                actual = (task.success_count + task.failed_count) / task.total_count * 100
+            else:
+                actual = 0
+            return _compare(actual, operator, threshold)
+        return True
+
+    if ctype == "metric":
+        metric = c.get("metric", "response_time")
+        operator = c.get("operator", ">")
+        threshold = float(c.get("threshold", 0))
         actual = _get_metric_value(task, metric)
         return _compare(actual, operator, threshold)
 
-    if trigger_type == "quality":
-        # 置信度检查：需要加载 results 统计
+    if ctype == "quality":
         actual = _get_quality_value(task)
-        operator = tcfg.get("operator", "<")
-        threshold = float(tcfg.get("threshold", 80))
+        operator = c.get("operator", "<")
+        threshold = float(c.get("threshold", 80))
         return _compare(actual, operator, threshold)
 
-    if trigger_type == "resource":
-        # 资源用量暂用 token_usage
-        return False  # 模型调用计数暂未跨任务聚合
+    if ctype == "resource":
+        return False
 
     return False
 
