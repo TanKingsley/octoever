@@ -90,11 +90,18 @@ def _match_scope(rule, task) -> bool:
 
 def _match_condition(rule, task) -> bool:
     """检查任务状态是否满足触发条件（支持新版多条件 + 旧版单选兼容）。"""
-    # 新版多条件
+    # 新版条件组：组内 AND，组间 OR
+    groups = getattr(rule, "condition_groups", None) or []
+    if groups:
+        for grp in groups:
+            if not grp: continue
+            if all(_match_single_cond(c, task) for c in grp):
+                return True
+        return False
+    # 旧版 linear 兼容
     conds = getattr(rule, "conditions", None) or []
     if conds:
         results = [_match_single_cond(c, task) for c in conds]
-        # AND/OR 逻辑：第一条默认 AND，后续按 logic 字段
         final = results[0] if results else False
         for i in range(1, len(results)):
             logic = conds[i].get("logic", "and")

@@ -65,6 +65,7 @@ class AlertRule:
 
     # ── 多条件（新版）──
     conditions: list = field(default_factory=list)
+    condition_groups: list = field(default_factory=list)
 
     # ── 生效范围 ──
     scope_type: str = "all"       # all | config | tag
@@ -106,7 +107,7 @@ class AlertStore:
     """告警数据持久化存储（JSON 文件）。"""
 
     def __init__(self, tenant_id: str = "default"):
-        base = Path(__file__).resolve().parent.parent.parent / "data" / tenant_id
+        base = Path(settings.project_root) / "data" / tenant_id
         base.mkdir(parents=True, exist_ok=True)
         self._channels_path = base / "alert_channels.json"
         self._rules_path = base / "alert_rules.json"
@@ -159,6 +160,7 @@ class AlertStore:
             {"id": r.id, "name": r.name, "enabled": r.enabled,
              "trigger_type": r.trigger_type, "trigger_config": r.trigger_config,
              "conditions": r.conditions,
+             "condition_groups": r.condition_groups,
              "channels": r.channels, "recipients": r.recipients,
              "notification_template": r.notification_template,
              "scope_type": r.scope_type, "scope_config": r.scope_config,
@@ -274,7 +276,7 @@ class AlertStore:
         if not rule:
             return None
         allowed = {"name", "enabled", "trigger_type", "trigger_config",
-                   "conditions",
+                   "conditions", "condition_groups",
                    "channels", "recipients", "notification_template",
                    "scope_type", "scope_config",
                    "suppress_interval", "max_notifications",
@@ -306,6 +308,24 @@ class AlertStore:
             self._save_rules()
 
     # ── 历史记录 ──
+
+    def get_history(self, history_id: str):
+        self._ensure_loaded()
+        for h in self._history:
+            if h.id == history_id:
+                return h
+        return None
+
+    def update_history(self, history_id: str, data: dict) -> bool:
+        self._ensure_loaded()
+        for h in self._history:
+            if h.id == history_id:
+                for k, v in data.items():
+                    setattr(h, k, v)
+                with self._lock:
+                    self._save_history()
+                return True
+        return False
 
     def list_history(self, days: int = 30, limit: int = 200) -> list[AlertHistory]:
         self._ensure_loaded()

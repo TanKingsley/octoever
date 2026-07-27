@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/css/app.css?v=276">
 <style>
 [data-theme="dark"] body { background:linear-gradient(135deg, #0c1929 0%, #0d2847 100%); }
-body { display:flex; align-items:center; justify-content:center; min-height:100vh; background:linear-gradient(135deg, #e8f4ff 0%, #f0f5fa 100%); }
+body { display:flex; align-items:center; justify-content:center; height:calc(100vh - 20px); background:linear-gradient(135deg, #e8f4ff 0%, #f0f5fa 100%); }
 .login-box { background:var(--surface); padding:48px 40px; border-radius:14px; box-shadow:0 12px 40px rgba(30,144,255,.1); width:380px; text-align:center; }
 .login-box h1 { font-size:24px; color:var(--primary); margin-bottom:4px; font-weight:700; }
 .login-box p { font-size:12px; color:var(--text-muted); margin-bottom:24px; }
@@ -27,6 +27,7 @@ body { display:flex; align-items:center; justify-content:center; min-height:100v
 .pw-toggle:hover { color:var(--text); }
 .pw-toggle svg { width:18px; height:18px; }
 </style>
+<style></style>
 </head>
 <body>
 
@@ -102,5 +103,7 @@ async function login() {
   }
 }
 </script>
+<div class="site-footer" style="position:fixed;bottom:0;left:0;right:0;text-align:center;font-size:11px;color:#9ca3af;border-top:1px solid #e5e7eb;background:#fff;z-index:100;display:flex;align-items:center;justify-content:center;gap:8px;"><span>
+© 2026 OctoEver</span><a href="https://beian.miit.gov.cn" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none;">浙ICP备2026053808号</a></div>
 </body>
 </html>

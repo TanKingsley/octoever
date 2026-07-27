@@ -6,13 +6,14 @@
 <title>OctoEver 工作台</title>
 <link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=20250713">
 <link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=20250713">
-<link rel="stylesheet" href="/css/app.css?v=318">
+<link rel="stylesheet" href="/css/app.css?v=318"><style>body{margin:0!important}#app{height:calc(100vh - 20px)}</style>
+<style></style>
 </head>
 <body>
 
 <div id="app">
   <!-- 加载骨架（Vue 挂载后消失） -->
-  <div id="app-loading" style="display:flex;align-items:center;justify-content:center;height:100vh;background:var(--bg);color:var(--text-muted);font-size:14px;transition:opacity .3s">
+  <div id="app-loading" style="display:flex;align-items:center;justify-content:center;height:calc(100vh - 20px);background:var(--bg);color:var(--text-muted);font-size:14px;transition:opacity .3s">
     <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px">🧠</div><span class="spinner"></span> OctoEver 加载中...</div>
   </div>
   <status-bar></status-bar>
@@ -89,5 +90,6 @@
 <script src="/js/stores/query-history.js?v=20250713"></script>
 <script src="/js/icons.js?v=20250713"></script>
 <script src="/js/app.js?v=20250713"></script>
+<div class="site-footer" style="position:fixed;bottom:0;left:0;right:0;height:20px;box-sizing:border-box;text-align:center;font-size:11px;color:#9ca3af;border-top:1px solid #e5e7eb;background:#fff;z-index:100;display:flex;align-items:center;justify-content:center;gap:8px;"><span>© 2026 OctoEver</span><a href="https://beian.miit.gov.cn" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none;">浙ICP备2026053808号</a></div>
 </body>
 </html>

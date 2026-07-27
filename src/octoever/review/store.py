@@ -8,6 +8,7 @@ import threading
 import time as _time
 from dataclasses import dataclass, field
 from pathlib import Path
+from ..config import settings
 
 
 def _hash_id(text: str) -> str:
@@ -120,7 +121,7 @@ class ReviewStore:
     """审核数据持久化存储（JSON 文件）。"""
 
     def __init__(self, tenant_id: str = "default"):
-        base = Path(__file__).resolve().parent.parent.parent / "data" / tenant_id
+        base = Path(settings.project_root) / "data" / tenant_id
         base.mkdir(parents=True, exist_ok=True)
         self._rules_path = base / "review_rules.json"
         self._auditors_path = base / "review_auditors.json"
