@@ -7,7 +7,7 @@
 <style>
 :root { --bg:#f5f7fa; --surface:#fff; --border:#e2e8f0; --text:#1a202c; --text-muted:#718096; --text-dim:#a0aec0; --primary:#1E90FF; --primary-light:#eef2ff; --danger:#ef4444; --success:#10b981; }
 * { margin:0; padding:0; box-sizing:border-box; }
-body { font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+body { font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif; background:var(--bg); color:var(--text); height:calc(100vh - 20px); }
 .container { max-width:900px; margin:0 auto; padding:30px 20px; }
 .card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.04); }
 .card h1 { font-size:18px; margin-bottom:12px; }
@@ -25,6 +25,7 @@ tr:hover td { background:var(--bg); }
 @keyframes spin { to{transform:rotate(360deg)} }
 [data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --border:#334155; --text:#e2e8f0; --text-muted:#94a3b8; --text-dim:#64748b; --primary:#818cf8; --primary-light:#1e1b4b; }
 </style>
+<style></style>
 </head>
 <body>
 <div id="app">
@@ -70,5 +71,7 @@ const app = createApp({
 });
 app.mount('#app');
 </script>
+<div class="site-footer" style="position:fixed;bottom:0;left:0;right:0;text-align:center;font-size:11px;color:#9ca3af;border-top:1px solid #e5e7eb;background:#fff;z-index:100;display:flex;align-items:center;justify-content:center;gap:8px;"><span>
+© 2026 OctoEver</span><a href="https://beian.miit.gov.cn" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none;">浙ICP备2026053808号</a></div>
 </body>
 </html>

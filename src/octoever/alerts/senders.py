@@ -48,6 +48,7 @@ async def send_alert_to_channels(
     retries: int = 3,
 ) -> list[AlertHistory]:
     """向多个渠道发送告警，返回每条发送记录。"""
+    import asyncio as _asyncio
     entries = []
     for ch_type in channels:
         channel = store.get_channel(ch_type)
@@ -72,6 +73,10 @@ async def send_alert_to_channels(
                 last_error = ""
                 break
             last_error = result.get("error", "未知错误")
+            if attempt < retries - 1:
+                wait = 2 ** attempt  # 1s, 2s, 4s 指数退避
+                logger.warning(f"[告警发送] {ch_type} 第{attempt+1}次失败，{wait}s后重试: {last_error}")
+                await _asyncio.sleep(wait)
         else:
             entries.append(AlertHistory(
                 channel=ch_type,
@@ -123,6 +128,7 @@ async def _send_feishu(channel: AlertChannel, message: str, timeout: float = 15.
         sign = base64.b64encode(hmac_code).decode("utf-8")
         sep = "&" if "?" in webhook_url else "?"
         webhook_url = f"{webhook_url}{sep}timestamp={timestamp}&sign={sign}"
+        logger.info(f"[飞书签名] timestamp={timestamp} sign_len={len(sign_key)} sign_hmac={sign[:20]}...")
 
     body = {"msg_type": "text", "content": {"text": message}}
     async with httpx.AsyncClient(timeout=timeout) as client:

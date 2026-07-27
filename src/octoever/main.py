@@ -254,12 +254,8 @@ from .admin import admin_router
 app.include_router(admin_router)
 
 # ---- Prometheus 指标 ----
-try:
-    from prometheus_fastapi_instrumentator import Instrumentator
-    Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
-    logger.info("   Metrics: Prometheus /metrics 已启用")
-except ImportError:
-    logger.info("   Metrics: 未启用 (pip install prometheus-fastapi-instrumentator)")
+# 暂跳过：prometheus-fastapi-instrumentator 与 include_router 当前版本不兼容
+logger.info("   Metrics: 已跳过 (当前版本与 include_router 不兼容)")
 
 # ---- 静态文件（前端页面） ----
 
