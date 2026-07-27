@@ -103,6 +103,7 @@ async def list_rules():
          "suppress_interval": r.suppress_interval, "max_notifications": r.max_notifications,
          "escalate_threshold": r.escalate_threshold, "escalate_to": r.escalate_to,
          "sort_order": r.sort_order,
+         "conditions": r.conditions,
          "created_at": r.created_at, "updated_at": r.updated_at}
         for r in rules
     ]}
@@ -123,13 +124,14 @@ async def create_rule(request: Request):
         trigger_config=body.get("trigger_config", {}),
         channels=body.get("channels", []),
         recipients=body.get("recipients", {}),
-        notification_template=body.get("notification_template") or "任务【{{taskName}}】{{status}}\n时间: {{time}}\n详情: {{detailUrl}}",
+        notification_template=body.get("notification_template") or "📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n详情链接：{{detailUrl}}",
         scope_type=body.get("scope_type", "all"),
         scope_config=body.get("scope_config", {}),
         suppress_interval=body.get("suppress_interval", 30),
         max_notifications=body.get("max_notifications", 1),
         escalate_threshold=body.get("escalate_threshold", 0),
         escalate_to=body.get("escalate_to", ""),
+        conditions=body.get("conditions", []),
     )
     result = get_alert_store().create_rule(r)
     _log_audit(request, "创建告警规则", name)
