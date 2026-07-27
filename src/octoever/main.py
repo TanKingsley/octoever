@@ -381,7 +381,7 @@ def main():
         print("")
         print("启动后访问 http://localhost:8000")
         print("  octoever init       交互式初始化配置")
-        print("默认账号: admin / admin123")
+        print("默认账号: admin / @staticpw110")
         return
 
     import uvicorn

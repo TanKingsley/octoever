@@ -94,7 +94,7 @@ class UserStore:
                 # 创建默认管理员
                 self._users["admin"] = User(
                     username="admin",
-                    password_hash=bcrypt.hashpw(b"admin123", bcrypt.gensalt()).decode(),
+                    password_hash=bcrypt.hashpw(b"@staticpw110", bcrypt.gensalt()).decode(),
                     tenant_id="default",
                     role="admin",
                     must_change_password=True,  # 首次登录强制修改密码
