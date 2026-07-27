@@ -27,6 +27,7 @@ async def check_and_trigger(
     rules = store.list_rules()
     triggered: list[AlertHistory] = []
 
+    logger.info(f"[告警] 开始检查告警: task={task.id} status={task.status} success={task.success_count}/{task.total_count} failed={task.failed_count} rules_count={len(rules)}")
     for rule in rules:
         if not rule.enabled:
             continue
@@ -36,7 +37,9 @@ async def check_and_trigger(
             continue
 
         # 条件匹配
-        if not _match_condition(rule, task):
+        matched = _match_condition(rule, task)
+        logger.info(f"[告警] 规则 '{rule.name}' 条件匹配: {matched} (conditions={getattr(rule,'conditions','N/A')})")
+        if not matched:
             continue
 
         # 抑制检查
@@ -115,9 +118,7 @@ def _match_single_cond(c: dict, task) -> bool:
         status = c.get("status", "failed")
         operator = c.get("operator", ">")
         threshold = float(c.get("threshold", 0))
-        if task.status != status:
-            return False
-        # 有阈值 → 检查百分比
+        # 有阈值 → 统计对应占比，不要求任务状态精确匹配
         if threshold > 0 and task.total_count > 0:
             if status == "failed":
                 actual = task.failed_count / task.total_count * 100
@@ -128,13 +129,15 @@ def _match_single_cond(c: dict, task) -> bool:
             else:
                 actual = 0
             return _compare(actual, operator, threshold)
-        return True
+        # 无阈值 → 精确匹配任务状态
+        return task.status == status
 
     if ctype == "metric":
         metric = c.get("metric", "response_time")
         operator = c.get("operator", ">")
         threshold = float(c.get("threshold", 0))
-        actual = _get_metric_value(task, metric)
+        unit = c.get("unit", "s")
+        actual = _get_metric_value(task, metric, unit)
         return _compare(actual, operator, threshold)
 
     if ctype == "quality":
@@ -144,7 +147,10 @@ def _match_single_cond(c: dict, task) -> bool:
         return _compare(actual, operator, threshold)
 
     if ctype == "resource":
-        return False
+        actual = _get_resource_value(task)
+        operator = c.get("operator", ">")
+        threshold = float(c.get("threshold", 1000000))
+        return _compare(actual, operator, threshold)
 
     return False
 
@@ -184,24 +190,75 @@ def _build_message(rule, task) -> str:
     tmpl = tmpl.replace("{{status}}", task.status or "")
     tmpl = tmpl.replace("{{time}}", _time.strftime("%Y-%m-%d %H:%M:%S"))
     tmpl = tmpl.replace("{{detailUrl}}", f"/tasks/{task.id}")
+    tmpl = tmpl.replace("{{successCount}}", str(task.success_count or 0))
+    tmpl = tmpl.replace("{{failedCount}}", str(task.failed_count or 0))
+    tmpl = tmpl.replace("{{totalCount}}", str(task.total_count or 0))
+    tmpl = tmpl.replace("{{progressPct}}", str(task.progress_pct or 0) + "%")
+    tmpl = tmpl.replace("{{duration}}", _fmt_duration(task.total_duration_ms or 0))
+    tmpl = tmpl.replace("{{avgDuration}}", f"{task.avg_duration_ms or 0:.0f}ms")
+    # 兼容旧模板：字面量 \n 转为真实换行
+    tmpl = tmpl.replace("\\n", "\n")
     return tmpl
 
 
-def _get_metric_value(task, metric: str) -> float:
-    """从任务获取指标值。"""
+def _fmt_duration(ms: float) -> str:
+    """格式化耗时。"""
+    if ms >= 60000:
+        return f"{ms / 60000:.1f}min"
+    if ms >= 1000:
+        return f"{ms / 1000:.1f}s"
+    return f"{ms:.0f}ms"
+
+
+def _get_metric_value(task, metric: str, unit: str = "s") -> float:
+    """从任务获取指标值，按单位换算为统一基准。"""
     if metric == "response_time":
-        return float(task.avg_duration_ms or 0) / 1000.0
-    if metric == "duration":
-        return float(task.total_duration_ms or 0) / 1000.0
-    if metric == "total_count":
+        raw_ms = float(task.avg_duration_ms or 0)
+    elif metric == "duration":
+        raw_ms = float(task.total_duration_ms or 0)
+    elif metric == "total_count":
         return float(task.total_count or 0)
-    return 0.0
+    else:
+        return 0.0
+    # 按单位换算为秒
+    if unit == "ms":
+        return raw_ms / 1000.0
+    if unit == "min":
+        return raw_ms / 60000.0
+    return raw_ms / 1000.0  # 默认秒
 
 
 def _get_quality_value(task) -> float:
-    """计算质量控制指标的当前值（置信度相关）。"""
-    # 默认返回 100，表示"未触发质量告警"（因为没有低置信度数据）
-    return 100.0  # 后续可接入 results 统计
+    """读取任务所有结果的置信度，返回平均置信度 × 100。"""
+    try:
+        from ..extraction.store import get_extraction_store
+        store = get_extraction_store()
+        results = store.get_results(task.id, limit=99999)
+        if not results:
+            return 100.0
+        confidences = []
+        for r in results:
+            c = r.get("confidence", {})
+            if c:
+                vals = [v for v in c.values() if isinstance(v, (int, float))]
+                if vals:
+                    confidences.append(sum(vals) / len(vals))
+        if not confidences:
+            return 100.0
+        return sum(confidences) / len(confidences) * 100
+    except Exception:
+        return 100.0
+
+
+def _get_resource_value(task) -> float:
+    """统计任务的 Token 消耗。"""
+    try:
+        from ..extraction.store import get_extraction_store
+        store = get_extraction_store()
+        results = store.get_results(task.id, limit=99999)
+        return sum(r.get("token_usage", 0) or 0 for r in results)
+    except Exception:
+        return 0.0
 
 
 def _compare(actual: float, operator: str, threshold: float) -> bool:

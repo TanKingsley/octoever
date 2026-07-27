@@ -248,7 +248,7 @@ class AlertStore:
     def list_rules(self) -> list[AlertRule]:
         self._ensure_loaded()
         rules = list(self._rules.values())
-        rules.sort(key=lambda r: r.sort_order)
+        rules.sort(key=lambda r: r.created_at or "", reverse=True)
         return rules
 
     def get_rule(self, rule_id: str) -> AlertRule | None:
@@ -274,6 +274,7 @@ class AlertStore:
         if not rule:
             return None
         allowed = {"name", "enabled", "trigger_type", "trigger_config",
+                   "conditions",
                    "channels", "recipients", "notification_template",
                    "scope_type", "scope_config",
                    "suppress_interval", "max_notifications",

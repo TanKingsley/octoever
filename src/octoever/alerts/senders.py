@@ -124,14 +124,17 @@ async def _send_feishu(channel: AlertChannel, message: str, timeout: float = 15.
         sep = "&" if "?" in webhook_url else "?"
         webhook_url = f"{webhook_url}{sep}timestamp={timestamp}&sign={sign}"
 
-    body = {"msg_type": "interactive", "card": {"header": {"title": {"tag": "plain_text", "content": "OctoEver 告警"}}, "elements": [{"tag": "markdown", "content": message}]}}
+    body = {"msg_type": "text", "content": {"text": message}}
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(webhook_url, json=body)
+        logger.info(f"[飞书推送] status={resp.status_code} body={resp.text[:300]}")
         if resp.status_code == 200:
             resp_body = resp.json()
-            if resp_body.get("code") == 0:
+            # 兼容 V2 (code=0) 和 V1 (StatusCode=0)
+            if resp_body.get("code") == 0 or resp_body.get("StatusCode") == 0:
                 return {"success": True}
-            return {"success": False, "error": f"飞书返回: {resp_body.get('msg', '')}"}
+            err = resp_body.get("msg") or resp_body.get("StatusMessage") or resp.text[:200]
+            return {"success": False, "error": f"飞书返回: {err}"}
         return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
 
 

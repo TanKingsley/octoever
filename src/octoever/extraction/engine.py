@@ -429,13 +429,14 @@ class ExtractionEngine:
         failed = task.failed_count
         total_model_ms = 0.0
         model_calls = 0
+        sum_elapsed = 0.0
 
         # 清除已有结果（首次执行或重跑）
         if start_idx == 0:
             self._store.save_results(task_id=task.id, results=[])
 
         async def _process(idx: int, item: dict):
-            nonlocal completed, success, failed, total_model_ms, model_calls
+            nonlocal completed, success, failed, total_model_ms, model_calls, sum_elapsed
 
             # 检查控制标志
             while control.paused and not control.cancelled:
@@ -482,8 +483,9 @@ class ExtractionEngine:
                             task.failure_items = task.failure_items[-MAX_FAILURE_ITEMS:]
 
                     if result.get("model_name"):
-                        total_model_ms += result.get("duration_ms", 0) * 0.6  # 估算模型耗时
+                        total_model_ms += result.get("duration_ms", 0) * 0.6
                         model_calls += 1
+                    sum_elapsed += elapsed
 
                     # 更新游标
                     task.cursor["last_idx"] = idx
@@ -493,9 +495,7 @@ class ExtractionEngine:
                     task.failed_count = failed
                     task.pending_count = total - completed
                     task.progress_pct = round(completed / total * 100, 1)
-                    task.avg_duration_ms = round(
-                        (task.avg_duration_ms or 0) * 0.9 + elapsed * 0.1, 1
-                    )
+                    task.avg_duration_ms = round(sum_elapsed / completed, 1)
                     if model_calls > 0:
                         task.model_avg_ms = round(total_model_ms / model_calls, 1)
 
