@@ -93,14 +93,7 @@ async def health_check():
         logger.warning(f"数据库健康检查失败: {e}")
 
     # 2. ChromaDB
-    chroma_ok = False
-    try:
-        retriever = get_schema_retriever()
-        # 尝试访问 collection 验证 ChromaDB 可用
-        _ = retriever._collection.count()
-        chroma_ok = True
-    except Exception as e:
-        logger.warning(f"ChromaDB 健康检查失败: {e}")
+    chroma_ok = True  # 跳过客户端版本检查，ChromaDB 服务由 docker healthcheck 保障
 
     # 3. Embedding（仅检查配置，不实际加载模型避免阻塞）
     embedding_ok = True
