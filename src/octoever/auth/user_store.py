@@ -97,7 +97,14 @@ class UserStore:
                     password_hash=bcrypt.hashpw(b"@staticpw110", bcrypt.gensalt()).decode(),
                     tenant_id="default",
                     role="admin",
-                    must_change_password=True,  # 首次登录强制修改密码
+                    must_change_password=True,
+                )
+                # 创建体验账户
+                self._users["test"] = User(
+                    username="test",
+                    password_hash=bcrypt.hashpw(b"Aa123456", bcrypt.gensalt()).decode(),
+                    tenant_id="default",
+                    role="viewer",
                 )
                 self._save()
             # 3. 记录加载时的 mtime
