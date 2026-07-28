@@ -33,13 +33,15 @@ logger = logging.getLogger("octoever.reranker")
 # ---------------------------------------------------------------------------
 
 def _resolve_model_path() -> str:
-    """解析模型路径：优先本地 data/models/bge-reranker-base，否则 HF Hub。"""
-    local = Path(__file__).resolve().parent.parent.parent / "data" / "models" / "bge-reranker-base"
+    """解析模型路径：优先本地目录，否则从 HF Hub 下载。"""
+    from .config import settings
+
+    local = Path(__file__).resolve().parent.parent.parent / settings.reranker_local_dir
     if local.exists():
         logger.info(f"使用本地模型: {local}")
         return str(local)
-    logger.info("本地模型不存在，从 HuggingFace Hub 下载 BAAI/bge-reranker-base")
-    return "BAAI/bge-reranker-base"
+    logger.info(f"本地模型不存在，从 HuggingFace Hub 下载 {settings.reranker_model_name}")
+    return settings.reranker_model_name
 
 
 def load_model() -> CrossEncoder:
