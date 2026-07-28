@@ -23,7 +23,7 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
         --extra-index-url https://download.pytorch.org/whl/cpu \
         --trusted-host pypi.tuna.tsinghua.edu.cn \
         --trusted-host download.pytorch.org \
-        .
+        ".[docs]"
 
 # 预下载嵌入模型（失败不阻塞构建）
 RUN HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
