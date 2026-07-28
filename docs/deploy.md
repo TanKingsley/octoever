@@ -176,10 +176,11 @@ tar czf backup-$(date +%Y%m%d).tar.gz data/
 
 ### Docker Compose 服务
 
-| 服务 | 说明 |
-|------|------|
-| octoever | FastAPI 应用 + 内嵌前端页面，1G 内存 / 2 CPU |
-| chromadb | ChromaDB 向量数据库，仅内部访问 |
+| 服务 | 端口 | 说明 |
+|------|------|------|
+| octoever | 8000 | FastAPI 应用 + 内嵌前端页面，512M 内存 / 2 CPU |
+| reranker | 8002 | Cross-Encoder 精排服务，2G 内存 / 2 CPU |
+| chromadb | 内部 | ChromaDB 向量数据库，仅内部访问 |
 
 ---
 
@@ -208,3 +209,5 @@ tar czf backup-$(date +%Y%m%d).tar.gz data/
 | 静态文件没更新 | `git pull` + `docker compose restart`（源码已挂载） |
 | 容器起不来 | `docker compose up -d`（不是 restart，yml 有改动时） |
 | 备案号不显示 | 确认已 `git pull` 到最新代码 |
+| Reranker 不生效 | 检查 `docker compose ps reranker` 是否 healthy，查看日志 `docker compose logs reranker` |
+| Reranker 模型未下载 | reranker 容器首次启动自动下载 ~1.1GB，需 5-10 分钟（取决于网络），观察日志等待 `模型加载成功` |

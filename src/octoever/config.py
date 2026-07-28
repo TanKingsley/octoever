@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     chroma_server_host: str = ""     # 为空则用本地 PersistentClient
     chroma_server_port: int = 8000
 
+    # ---- Reranker 服务 ----
+    reranker_service_url: str = "http://localhost:8002"
+
     # ---- API ----
     api_host: str = "0.0.0.0"
     api_port: int = 8000

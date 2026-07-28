@@ -5,6 +5,7 @@ Schema 检索器 —— 基于用户问题，从向量库中检索最相关的�
 - 建表时将每张表的 DDL / prompt_text 做 embedding 存入 ChromaDB
 - 查询时将用户问题 embedding，检索 Top-K 相关表
 - 只把相关表送入 LLM prompt，减少 token 消耗
+- Reranker 精排通过独立 HTTP 服务完成（进程隔离）
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import time
 from typing import TYPE_CHECKING
 
 import chromadb
+import httpx
 
 from ..chroma import get_chroma_client
 from ..config import settings
@@ -26,13 +28,49 @@ if TYPE_CHECKING:
     pass
 
 
+# ---------------------------------------------------------------------------
+# Reranker HTTP 客户端
+# ---------------------------------------------------------------------------
+
+class RerankerClient:
+    """通过 HTTP 调用独立 Reranker 服务进行精排。
+
+    失败时自动降级回退到余弦距离排序，不阻塞查询。
+    """
+
+    def __init__(self, base_url: str | None = None):
+        self._base_url = (base_url or settings.reranker_service_url).rstrip("/")
+        self._client: httpx.Client | None = None
+
+    @property
+    def _http(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(timeout=httpx.Timeout(30))
+        return self._client
+
+    def rerank(self, question: str, docs: list[str]) -> list[float]:
+        """对 (question, doc) 对打分，返回分数列表（高分 = 更相关）。"""
+        try:
+            pairs = [(question, doc) for doc in docs]
+            resp = self._http.post(
+                f"{self._base_url}/rerank",
+                json={"pairs": pairs},
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"Reranker 返回 {resp.status_code}: {resp.text[:200]}")
+            return resp.json()["scores"]
+        except Exception:
+            raise  # 交给调用方处理
+
+
+# ---------------------------------------------------------------------------
+# SchemaRetriever
+# ---------------------------------------------------------------------------
+
 class SchemaRetriever:
     """管理 schema embedding 的存储与检索。"""
 
     COLLECTION_NAME = "table_schemas"
-
-    # 类级 reranker 单例（所有实例共享，只加载一次）
-    _reranker: "CrossEncoder | None" = None
 
     def __init__(
         self,
@@ -45,36 +83,11 @@ class SchemaRetriever:
         self._client = get_chroma_client(persist_dir)
         self._tenant_id = tenant_id
         self._enable_rerank = enable_rerank
+        self._reranker = RerankerClient() if enable_rerank else None
         self._collection = self._client.get_or_create_collection(
             name=f"{tenant_id}_{self.COLLECTION_NAME}",
             metadata={"hnsw:space": "cosine"},
         )
-
-    @classmethod
-    def _load_reranker(cls) -> "CrossEncoder | None":
-        """懒加载 reranker 模型（类级单例）。
-
-        bge-reranker-base: ~1.1 GB (v2-m3 的 50%)
-        """
-        if cls._reranker is not None:
-            return cls._reranker
-        try:
-            from pathlib import Path
-            from sentence_transformers import CrossEncoder
-
-            local_path = (
-                Path(__file__).resolve().parent.parent.parent.parent
-                / "data" / "models" / "bge-reranker-base"
-            )
-            cls._reranker = CrossEncoder(str(local_path))
-            logging.getLogger(__name__).info("✅ Reranker 模型加载成功 (bge-reranker-base)")
-            return cls._reranker
-        except ImportError:
-            logging.getLogger(__name__).warning("⚠️ sentence-transformers 未安装，Rerank 不可用")
-            return None
-        except Exception as e:
-            logging.getLogger(__name__).warning(f"⚠️ Reranker 加载失败: {e}")
-            return None
 
     @property
     def provider(self) -> EmbeddingProvider:
@@ -183,21 +196,19 @@ class SchemaRetriever:
                 foreign_keys = json.loads(meta.get("fks_json", "[]"))
                 tables.append(TableInfo(name=name, columns=columns, foreign_keys=foreign_keys))
 
-        # Cross-Encoder Rerank：向量粗排 → 精排模型重打分
-        if self._enable_rerank and len(tables) > 3:
-            reranker = self._load_reranker()
-            if reranker is not None:
-                try:
-                    t_rerank = time.perf_counter()
-                    pairs = [(question, t.to_ddl()) for t in tables]
-                    scores = reranker.predict(pairs)
-                    tables = [t for _, t in sorted(zip(scores, tables), key=lambda x: -x[0])]
-                    # 只保留高分表（至少保留 3 张，最多保留 top_k）
-                    keep = max(3, top_k * 2 // 3)
-                    tables = tables[:keep]
-                    logger.info(f"Retrieve: Rerank done in {time.perf_counter()-t_rerank:.1f}s, kept {len(tables)}/{len(pairs)} tables")
-                except Exception as e:
-                    logger.warning(f"Rerank failed, fallback to cosine: {e}")
+        # Cross-Encoder Rerank：向量粗排 → 精排服务重打分
+        if self._reranker is not None and len(tables) > 3:
+            try:
+                t_rerank = time.perf_counter()
+                docs = [t.to_ddl() for t in tables]
+                scores = self._reranker.rerank(question, docs)
+                tables = [t for _, t in sorted(zip(scores, tables), key=lambda x: -x[0])]
+                # 只保留高分表（至少保留 3 张，最多保留 top_k）
+                keep = max(3, top_k * 2 // 3)
+                tables = tables[:keep]
+                logger.info(f"Retrieve: Rerank done in {time.perf_counter()-t_rerank:.1f}s, kept {len(tables)}/{len(docs)} tables")
+            except Exception as e:
+                logger.warning(f"Rerank failed, fallback to cosine: {e}")
 
         # 外键扩展：顺藤摸瓜补上关联表，让 LLM 知道 JOIN 关系
         if expand_fk and tables:
