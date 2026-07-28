@@ -26,7 +26,7 @@ elif [ "$1" = "install" ]; then
 else
     echo ""
     echo "  ╔══════════════════════════════════════════╗"
-    echo "  ║       🐙  OctoEver  v0.14.2               ║"
+    echo "  ║       🐙  OctoEver  v0.14.3               ║"
     echo "  ║                                          ║"
     echo "  ║  工作台:    http://localhost:8000          ║"
     echo "  ║  API 文档:  http://localhost:8000/docs     ║"
@@ -36,12 +36,35 @@ else
     echo "  ╚══════════════════════════════════════════╝"
     echo ""
 
-    # 检查 Reranker 服务是否在运行
-    if ! curl -sf --max-time 2 http://localhost:8002/health > /dev/null 2>&1; then
-        echo "⚠️  Reranker 服务未启动，精排功能不可用"
-        echo "   启动方式: python -m uvicorn octoever.reranker_service:app --port 8002 &"
-        echo ""
+    # 自动拉起 Reranker 服务（首次启动需等待模型下载）
+    RERANKER_PID=""
+    if curl -sf --max-time 2 http://localhost:8002/health > /dev/null 2>&1; then
+        echo "✅ Reranker 服务已在运行: http://localhost:8002"
+    else
+        echo "🚀 自动启动 Reranker 服务..."
+        PYTHONPATH=src $PYTHON -m uvicorn octoever.reranker_service:app --host 0.0.0.0 --port 8002 &
+        RERANKER_PID=$!
+        echo "   PID=$RERANKER_PID, 等待模型加载..."
+        # 等待 reranker 就绪（最长 120s）
+        for i in $(seq 1 24); do
+            if curl -sf --max-time 2 http://localhost:8002/health > /dev/null 2>&1; then
+                echo "✅ Reranker 就绪 (${i}x5s)"
+                break
+            fi
+            sleep 5
+        done
     fi
+    echo ""
+
+    # 退出时自动清理后台 reranker 进程
+    cleanup() {
+        if [ -n "$RERANKER_PID" ] && kill -0 "$RERANKER_PID" 2>/dev/null; then
+            echo ""
+            echo "🛑 关闭 Reranker 服务 (PID=$RERANKER_PID)..."
+            kill "$RERANKER_PID"
+        fi
+    }
+    trap cleanup EXIT
 
     HF_HUB_OFFLINE=1 PYTHONPATH=src $PYTHON -m octoever.main
 fi
