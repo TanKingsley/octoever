@@ -15,6 +15,7 @@ services:
       # HuggingFace 国内镜像 + 模型缓存持久化
       - HF_ENDPOINT=https://hf-mirror.com
       - HF_HOME=/app/data/huggingface
+      - RERANKER_SERVICE_URL=http://reranker:8002
     volumes:
       # Persist data (history, annotations, conversations, prompts) across restarts
       - ./data:/app/data
@@ -24,6 +25,8 @@ services:
     restart: unless-stopped
     depends_on:
       chromadb:
+        condition: service_healthy
+      reranker:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-sf", "--max-time", "5", "http://localhost:8000/api/v1/health"]
@@ -40,6 +43,38 @@ services:
           cpus: "2"
         reservations:
           memory: 256M
+          cpus: "1"
+
+  # Reranker Server —— 独立 Cross-Encoder 精排服务，进程隔离
+  reranker:
+    build: .
+    image: octoever:latest
+    container_name: octoever-reranker
+    ports:
+      - "8002:8002"
+    environment:
+      - PYTHONPATH=/app/src
+      - HF_ENDPOINT=https://hf-mirror.com
+      - HF_HOME=/app/data/huggingface
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src:ro
+      - /etc/localtime:/etc/localtime:ro
+    restart: unless-stopped
+    command: python -m uvicorn octoever.reranker_service:app --host 0.0.0.0 --port 8002
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--max-time", "5", "http://localhost:8002/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "2"
+        reservations:
+          memory: 1G
           cpus: "1"
 
   # ChromaDB Server —— 独立向量数据库，多实例共享

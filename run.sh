@@ -1,5 +1,5 @@
 #!/bin/bash
-# NL2SQL 一键启动脚本
+# OctoEver 一键启动脚本
 # 用法: ./run.sh          → 启动服务
 #       ./run.sh test     → 运行测试
 #       ./run.sh static   → 仅启动前端静态服务器 (不连数据库)
@@ -26,7 +26,7 @@ elif [ "$1" = "install" ]; then
 else
     echo ""
     echo "  ╔══════════════════════════════════════════╗"
-    echo "  ║       🐙  OctoEver  v0.11.12               ║"
+    echo "  ║       🐙  OctoEver  v0.14.2               ║"
     echo "  ║                                          ║"
     echo "  ║  工作台:    http://localhost:8000          ║"
     echo "  ║  API 文档:  http://localhost:8000/docs     ║"
@@ -36,18 +36,12 @@ else
     echo "  ╚══════════════════════════════════════════╝"
     echo ""
 
-    # 下载 reranker 模型（缺失时自动下载）
-    RERANKER_DIR="data/models/bge-reranker-base"
-    if [ ! -f "$RERANKER_DIR/model.safetensors" ]; then
-        echo "⬇️  下载 Reranker 模型: bge-reranker-base (~1.1GB)..."
-        $PYTHON -c "
-from huggingface_hub import snapshot_download
-snapshot_download('BAAI/bge-reranker-base',
-    local_dir='$RERANKER_DIR',
-    ignore_patterns=['*.bin','*.md','.git*','*.py','onnx/*'])
-" && echo "✅ 下载完成" || echo "⚠️  Reranker 下载失败，精排功能不可用"
+    # 检查 Reranker 服务是否在运行
+    if ! curl -sf --max-time 2 http://localhost:8002/health > /dev/null 2>&1; then
+        echo "⚠️  Reranker 服务未启动，精排功能不可用"
+        echo "   启动方式: python -m uvicorn octoever.reranker_service:app --port 8002 &"
+        echo ""
     fi
-    echo ""
 
     HF_HUB_OFFLINE=1 PYTHONPATH=src $PYTHON -m octoever.main
 fi
