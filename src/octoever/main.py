@@ -1,5 +1,5 @@
 """
-NL2SQL 服务入口 —— FastAPI 应用（lifespan 模式）。
+OctoEver 服务入口 —— FastAPI 应用（lifespan 模式）。
 
 启动方式:
     uv run uvicorn octoever.main:app --reload
@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
     # === Startup ===
     from .config_validator import validate_config
 
-    logger.info(f"🚀 NL2SQL 服务启动")
+    logger.info(f"🐙 OctoEver 服务启动")
     logger.info(f"   LLM:    {settings.llm_provider} / {settings.sql_gen_model} (mode={settings.sql_gen_mode})")
     logger.info(f"   Embed:  {settings.embedding_provider} / {settings.embedding_model}")
     logger.info(f"   DB:     {settings.database_url[:60]}...")
@@ -194,7 +194,7 @@ async def lifespan(app: FastAPI):
         await _extraction_scheduler.stop()
     except Exception:
         pass
-    logger.info("🛑 NL2SQL 服务关闭中...")
+    logger.info("🛑 OctoEver 服务关闭中...")
     shutdown_resources()
 
 
@@ -254,8 +254,12 @@ from .admin import admin_router
 app.include_router(admin_router)
 
 # ---- Prometheus 指标 ----
-# 暂跳过：prometheus-fastapi-instrumentator 与 include_router 当前版本不兼容
-logger.info("   Metrics: 已跳过 (当前版本与 include_router 不兼容)")
+try:
+    from prometheus_fastapi_instrumentator import Instrumentator
+    Instrumentator().instrument(app).expose(app)
+    logger.info("   Metrics: 已启用 (/metrics)")
+except Exception as e:
+    logger.warning(f"   Metrics: 跳过 ({e})")
 
 # ---- 静态文件（前端页面） ----
 
@@ -310,7 +314,7 @@ def _init_wizard():
     env_path = Path(".env")
 
     print("")
-    print("  🧠 NL2SQL 初始化向导")
+    print("  🐙 OctoEver 初始化向导")
     print("  ───────────────────")
     print("")
 
@@ -363,13 +367,13 @@ def main():
     import sys
     if "--version" in sys.argv or "-V" in sys.argv:
         from . import __version__ as _ver
-        print(f"NL2SQL v{_ver}")
+        print(f"OctoEver v{_ver}")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         _init_wizard()
         return
     if "--help" in sys.argv or "-h" in sys.argv:
-        print("NL2SQL — 自然语言查询数据库")
+        print("OctoEver — 自然语言查询数据库")
         print("")
         print("用法:  octoever [选项]")
         print("")
