@@ -139,11 +139,16 @@ class DocStore:
         self._bm25_docs_snapshot = 0  # 上次建索引时的文档数
 
         self._provider = provider
-        self._client = get_chroma_client()
-        self._collection = self._client.get_or_create_collection(
-            name=f"{tenant_id}_{self.COLLECTION_NAME}",
-            metadata={"hnsw:space": "cosine"},
-        )
+        try:
+            self._client = get_chroma_client()
+            self._collection = self._client.get_or_create_collection(
+                name=f"{tenant_id}_{self.COLLECTION_NAME}",
+                metadata={"hnsw:space": "cosine"},
+            )
+        except Exception as e:
+            logger.warning(f"ChromaDB 初始化失败（文件存储仍可用）: {e}")
+            self._client = None
+            self._collection = None
 
     @property
     def provider(self) -> EmbeddingProvider:
@@ -924,7 +929,7 @@ def _parse_pdf(data: bytes) -> str:
     def _try_pypdf(buf: bytes) -> str:
         import pypdf
         reader = pypdf.PdfReader(BytesIO(buf))
-        limit = min(len(reader.pages), 50)
+        limit = min(len(reader.pages), 500)
         texts = [p.extract_text() for p in reader.pages[:limit] if p.extract_text()]
         if not texts:
             raise RuntimeError("PDF 无文字内容，可能是扫描件或纯图片 PDF")
