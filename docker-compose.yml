@@ -45,11 +45,11 @@ services:
     container_name: octoever-chromadb
     # ports:  # 仅调试时取消注释，生产环境 ChromaDB 仅内部访问
     #   - "8001:8000"
-    command: run --path /chroma/chroma --host 0.0.0.0 --port 8000
     volumes:
       - ./data/chroma_server:/chroma/chroma
     environment:
       - IS_PERSISTENT=TRUE
+      - PERSIST_DIRECTORY=/chroma/chroma
       - ANONYMIZED_TELEMETRY=FALSE
     restart: unless-stopped
     healthcheck:
