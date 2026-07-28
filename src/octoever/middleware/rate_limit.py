@@ -64,8 +64,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             if forwarded:
                 client_ip = forwarded.split(",")[0].strip()
 
-        # 本地回环和测试客户端不限流
-        if client_ip in ("127.0.0.1", "localhost", "testclient"):
+        # 本地回环、测试客户端、Docker网桥不限流
+        if client_ip in ("127.0.0.1", "localhost", "testclient") or client_ip.startswith("172."):
             return await call_next(request)
 
         now = time.monotonic()
