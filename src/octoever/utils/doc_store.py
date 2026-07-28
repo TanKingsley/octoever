@@ -26,28 +26,30 @@ logger = logging.getLogger(__name__)
 # ── RapidOCR 单例 ──
 
 _ocr_engine = None
+_ocr_failed = False
 _ocr_lock = threading.Lock()
 
 
 def _get_ocr():
     """懒加载 RapidOCR 引擎（线程安全单例）。"""
-    global _ocr_engine
+    global _ocr_engine, _ocr_failed
     if _ocr_engine is not None:
         return _ocr_engine
+    if _ocr_failed:
+        return None
     with _ocr_lock:
         if _ocr_engine is not None:
             return _ocr_engine
+        if _ocr_failed:
+            return None
         try:
             from rapidocr_onnxruntime import RapidOCR
             _ocr_engine = RapidOCR()
             logger.info("✅ RapidOCR 引擎初始化成功")
-        except ImportError:
-            logger.warning("⚠️ rapidocr-onnxruntime 未安装，扫描件 OCR 不可用")
-            _ocr_engine = False  # 标记为不可用
         except Exception as e:
-            logger.warning(f"⚠️ RapidOCR 初始化失败: {e}")
-            _ocr_engine = False
-    return _ocr_engine if _ocr_engine is not False else None
+            logger.warning(f"⚠️ RapidOCR 不可用: {e}")
+            _ocr_failed = True
+    return _ocr_engine
 
 # ── BM25 关键词检索 ──
 
