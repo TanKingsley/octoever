@@ -42,7 +42,12 @@ async def lifespan(app: FastAPI):
     logger.info(f"🐙 OctoEver 服务启动")
     logger.info(f"   LLM:    {settings.llm_provider} / {settings.sql_gen_model} (mode={settings.sql_gen_mode})")
     logger.info(f"   Embed:  {settings.embedding_provider} / {settings.embedding_model}")
-    logger.info(f"   DB:     {settings.database_url[:60]}...")
+    db_url = settings.database_url
+    if "@" in db_url:
+        masked = db_url[:db_url.index("@")].split(":")[0] + ":***@" + db_url[db_url.index("@")+1:]
+    else:
+        masked = db_url
+    logger.info(f"   DB:     {masked}")
     logger.info(f"   Chroma: {settings.chroma_persist_dir}")
     logger.info(f"   API:    http://{settings.api_host}:{settings.api_port}")
     logger.info(f"   Docs:   http://{settings.api_host}:{settings.api_port}/docs")
