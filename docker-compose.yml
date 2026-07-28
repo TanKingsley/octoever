@@ -39,10 +39,10 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
+          memory: 512M
           cpus: "2"
         reservations:
-          memory: 256M
+          memory: 128M
           cpus: "1"
 
   # Reranker Server —— 独立 Cross-Encoder 精排服务，进程隔离
