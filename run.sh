@@ -21,7 +21,7 @@ elif [ "$1" = "static" ]; then
     $PYTHON -m http.server 8080 -d src/octoever/static
 elif [ "$1" = "install" ]; then
     echo "📦 安装依赖..."
-    $PYTHON -m pip install -e ".[dev]" -q
+    $PYTHON -m pip install -e ".[dev,docs]" -q
     echo "✅ 完成"
 else
     echo ""
@@ -39,7 +39,7 @@ else
     # 自动拉起 Reranker 服务（首次启动需等待模型下载）
     RERANKER_PID=""
     if curl -sf --max-time 2 http://localhost:8002/health > /dev/null 2>&1; then
-        echo "✅ Reranker 服务已在运行: http://localhost:8002"
+        echo "🔥 Reranker 服务已在运行: http://localhost:8002"
     else
         echo "🚀 自动启动 Reranker 服务..."
         PYTHONPATH=src $PYTHON -m uvicorn octoever.reranker_service:app --host 0.0.0.0 --port 8002 &
