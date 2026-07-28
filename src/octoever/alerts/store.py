@@ -9,6 +9,8 @@ import time as _time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..config import settings
+
 
 def _hash_id(text: str) -> str:
     return hashlib.md5(text.strip().encode()).hexdigest()[:12]
