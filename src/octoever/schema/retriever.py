@@ -52,21 +52,22 @@ class SchemaRetriever:
 
     @classmethod
     def _load_reranker(cls) -> "CrossEncoder | None":
-        """懒加载 reranker 模型（类级单例）。"""
+        """懒加载 reranker 模型（类级单例）。
+
+        bge-reranker-base: ~1.1 GB (v2-m3 的 50%)
+        """
         if cls._reranker is not None:
             return cls._reranker
         try:
-            from sentence_transformers import CrossEncoder
             from pathlib import Path
-            # 优先本地模型
-            local_path = Path(__file__).resolve().parent.parent.parent.parent / "data" / "models" / "bge-reranker"
-            if local_path.exists():
-                cls._reranker = CrossEncoder(str(local_path))
-            else:
-                import os
-                endpoint = os.environ.get("HF_ENDPOINT", "https://hf-mirror.com")
-                cls._reranker = CrossEncoder("BAAI/bge-reranker-v2-m3")
-            logging.getLogger(__name__).info("✅ Reranker 模型加载成功")
+            from sentence_transformers import CrossEncoder
+
+            local_path = (
+                Path(__file__).resolve().parent.parent.parent.parent
+                / "data" / "models" / "bge-reranker-base"
+            )
+            cls._reranker = CrossEncoder(str(local_path))
+            logging.getLogger(__name__).info("✅ Reranker 模型加载成功 (bge-reranker-base)")
             return cls._reranker
         except ImportError:
             logging.getLogger(__name__).warning("⚠️ sentence-transformers 未安装，Rerank 不可用")
