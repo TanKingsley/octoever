@@ -26,20 +26,32 @@ def _now() -> str:
 
 @dataclass
 class CostModel:
-    """模型计费配置。"""
+    """模型计费配置。
+
+    支持 5 种计费模式：
+    - token:       Token 计量
+    - token_media: Token + 多媒体混合计量
+    - request:     按请求计量
+    - duration:    按推理时长计量
+    - periodic:    周期定额计费
+    """
 
     id: str = ""
     name: str = ""              # 模型名称，1-64字
     identifier: str = ""        # 模型标识，全局唯一，小写字母/数字/_/-
     provider: str = ""          # deepseek | anthropic | openai | internal | other
-    pricing_mode: str = "token" # token | request | time
+    pricing_mode: str = "token" # token | token_media | request | duration | periodic
     enabled: bool = True
 
     # ── 价格配置 ──
-    currency: str = "CNY"       # CNY | USD
-    input_price: float = 0.0    # 输入单价
-    output_price: float = 0.0   # 输出单价（按请求计费时不可用）
-    price_unit: str = "1M"      # 价格单位（1M tokens / 次 / 小时）
+    currency: str = "CNY"           # CNY | USD
+    input_price: float = 0.0        # 输入 Token 单价 (元/千tokens)
+    output_price: float = 0.0       # 输出 Token 单价 (元/千tokens)
+    image_price: float = 0.0        # 图片单价 (元/张)，仅 token_media 模式
+    request_price: float = 0.0      # 单次请求单价 (元/次)，仅 request 模式
+    duration_price: float = 0.0     # 推理单价 (元/秒)，仅 duration 模式
+    periodic_cost: float = 0.0      # 周期固定成本 (元)，仅 periodic 模式
+    price_unit: str = "1K"          # 价格单位
 
     # ── 高级选项 ──
     context_limit: int = 64000
@@ -49,10 +61,23 @@ class CostModel:
     remark: str = ""
 
     # ── 预算配置 ──
-    monthly_budget: float = 0.0
-    alert_threshold_80: bool = True
-    alert_threshold_100: bool = True
-    overrun_action: str = "alert"  # alert | block
+    budget_period: str = "monthly"      # monthly | daily
+    budget_limit: float = 0.0           # 预算上限
+    # 预警阈值
+    warn_enabled: bool = True
+    warn_type: str = "percent"          # percent | fixed
+    warn_value: float = 80.0            # 百分比(1-100) 或 固定金额
+    # 限额阈值
+    limit_enabled: bool = False
+    limit_type: str = "percent"         # percent | fixed
+    limit_value: float = 100.0
+    limit_action: str = "alert"         # alert | throttle | block | fallback
+
+    # ── 兼容旧字段（读取旧数据时自动迁移）─
+    monthly_budget: float = 0.0         # → budget_limit
+    alert_threshold_80: bool = True     # → warn_enabled + warn_value=80
+    alert_threshold_100: bool = True    # → limit_enabled + limit_value=100
+    overrun_action: str = "alert"       # → limit_action
 
     # ── 统计（运行时计算，不持久化到 JSON）─
     month_cost: float = 0.0
@@ -125,10 +150,16 @@ class CostStore:
         data = [
             {"id": m.id, "name": m.name, "identifier": m.identifier,
              "provider": m.provider, "pricing_mode": m.pricing_mode, "enabled": m.enabled,
-             "currency": m.currency, "input_price": m.input_price, "output_price": m.output_price,
+             "currency": m.currency,
+             "input_price": m.input_price, "output_price": m.output_price,
+             "image_price": m.image_price, "request_price": m.request_price,
+             "duration_price": m.duration_price, "periodic_cost": m.periodic_cost,
              "price_unit": m.price_unit,
              "context_limit": m.context_limit, "max_output_tokens": m.max_output_tokens,
              "timeout": m.timeout, "max_retries": m.max_retries, "remark": m.remark,
+             "budget_period": m.budget_period, "budget_limit": m.budget_limit,
+             "warn_enabled": m.warn_enabled, "warn_type": m.warn_type, "warn_value": m.warn_value,
+             "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
              "monthly_budget": m.monthly_budget,
              "alert_threshold_80": m.alert_threshold_80, "alert_threshold_100": m.alert_threshold_100,
              "overrun_action": m.overrun_action,
@@ -174,8 +205,12 @@ class CostStore:
         if not m:
             return None
         allowed = {"name", "provider", "pricing_mode", "enabled", "currency",
-                   "input_price", "output_price", "price_unit",
+                   "input_price", "output_price", "image_price", "request_price",
+                   "duration_price", "periodic_cost", "price_unit",
                    "context_limit", "max_output_tokens", "timeout", "max_retries", "remark",
+                   "budget_period", "budget_limit",
+                   "warn_enabled", "warn_type", "warn_value",
+                   "limit_enabled", "limit_type", "limit_value", "limit_action",
                    "monthly_budget", "alert_threshold_80", "alert_threshold_100", "overrun_action",
                    "sort_order", "identifier"}
         for k, v in data.items():
@@ -258,17 +293,20 @@ class CostStore:
             per_model[r.model_id]["cost"] += r.cost
             per_model[r.model_id]["calls"] += 1
 
-        # 计算预算使用率
+        # 计算预算使用率（兼容新旧字段）
         alert_count = 0
         for m in self._models.values():
-            if m.monthly_budget > 0:
+            budget = m.budget_limit or m.monthly_budget
+            warn_val = m.warn_value if m.warn_enabled else (80 if m.alert_threshold_80 else 0)
+            if budget > 0:
                 m_data = per_model.get(m.identifier, {})
-                m.budget_usage_pct = round(m_data.get("cost", 0) / m.monthly_budget * 100, 1)
-                if m.budget_usage_pct >= 80:
+                pct = round(m_data.get("cost", 0) / budget * 100, 1)
+                m.budget_usage_pct = pct
+                if pct >= warn_val:
                     alert_count += 1
             m.total_calls = per_model.get(m.identifier, {}).get("calls", 0)
             m.month_cost = per_model.get(m.identifier, {}).get("cost", 0.0)
-            m.today_calls = 0  # 需要遍历 today
+            m.today_calls = 0
 
         return {
             "total_cost": round(total_cost, 2),

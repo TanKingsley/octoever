@@ -30,16 +30,22 @@ async def list_models():
     store = get_cost_store()
     models = store.list_models()
     store.get_stats()  # 刷新运行时统计字段
+    # 自动迁移旧数据
+    _migrate_old_models()
+
     return {"models": [
         {"id": m.id, "name": m.name, "identifier": m.identifier,
          "provider": m.provider, "pricing_mode": m.pricing_mode, "enabled": m.enabled,
-         "currency": m.currency, "input_price": m.input_price, "output_price": m.output_price,
+         "currency": m.currency,
+         "input_price": m.input_price, "output_price": m.output_price,
+         "image_price": m.image_price, "request_price": m.request_price,
+         "duration_price": m.duration_price, "periodic_cost": m.periodic_cost,
          "price_unit": m.price_unit,
          "context_limit": m.context_limit, "max_output_tokens": m.max_output_tokens,
          "timeout": m.timeout, "max_retries": m.max_retries, "remark": m.remark,
-         "monthly_budget": m.monthly_budget,
-         "alert_threshold_80": m.alert_threshold_80, "alert_threshold_100": m.alert_threshold_100,
-         "overrun_action": m.overrun_action,
+         "budget_period": m.budget_period, "budget_limit": m.budget_limit,
+         "warn_enabled": m.warn_enabled, "warn_type": m.warn_type, "warn_value": m.warn_value,
+         "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
          "month_cost": m.month_cost, "budget_usage_pct": m.budget_usage_pct,
          "total_calls": m.total_calls, "today_calls": m.today_calls,
          "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
@@ -98,16 +104,25 @@ async def create_model(request: Request):
         currency=body.get("currency", "CNY"),
         input_price=float(body.get("input_price", 0)),
         output_price=float(body.get("output_price", 0)),
-        price_unit=body.get("price_unit", "1M"),
+        image_price=float(body.get("image_price", 0)),
+        request_price=float(body.get("request_price", 0)),
+        duration_price=float(body.get("duration_price", 0)),
+        periodic_cost=float(body.get("periodic_cost", 0)),
+        price_unit=body.get("price_unit", "1K"),
         context_limit=int(body.get("context_limit", 64000)),
         max_output_tokens=int(body.get("max_output_tokens", 8192)),
         timeout=int(body.get("timeout", 30)),
         max_retries=int(body.get("max_retries", 3)),
         remark=body.get("remark", ""),
-        monthly_budget=float(body.get("monthly_budget", 0)),
-        alert_threshold_80=body.get("alert_threshold_80", True),
-        alert_threshold_100=body.get("alert_threshold_100", True),
-        overrun_action=body.get("overrun_action", "alert"),
+        budget_period=body.get("budget_period", "monthly"),
+        budget_limit=float(body.get("budget_limit", 0)),
+        warn_enabled=body.get("warn_enabled", True),
+        warn_type=body.get("warn_type", "percent"),
+        warn_value=float(body.get("warn_value", 80)),
+        limit_enabled=body.get("limit_enabled", False),
+        limit_type=body.get("limit_type", "percent"),
+        limit_value=float(body.get("limit_value", 100)),
+        limit_action=body.get("limit_action", "alert"),
     )
     result = get_cost_store().create_model(m)
     logger.info(f"成本模型创建: name={m.name} id={result.id}")
@@ -141,6 +156,42 @@ async def delete_model(identifier: str, request: Request):
 async def check_identifier(identifier: str):
     exists = get_cost_store().identifier_exists(identifier)
     return {"exists": exists}
+
+
+def _migrate_old_models() -> None:
+    """兼容存量旧数据：旧计费模式映射 + 预算字段初始化。"""
+    store = get_cost_store()
+    store._ensure_loaded()
+    migrated = False
+    for m in list(store._models.values()):
+        changed = False
+        # 旧计费模式映射
+        if m.pricing_mode == "time":
+            m.pricing_mode = "request"
+            changed = True
+        elif m.pricing_mode == "request" and not m.input_price and not m.output_price:
+            m.pricing_mode = "request"
+            changed = True
+        # 旧预算字段迁移
+        if m.monthly_budget > 0 and m.budget_limit == 0:
+            m.budget_limit = m.monthly_budget
+            changed = True
+        if m.warn_value == 0 and m.alert_threshold_80:
+            m.warn_value = 80.0
+            m.warn_enabled = True
+            changed = True
+        if m.limit_value == 0 and m.alert_threshold_100:
+            m.limit_value = 100.0
+            m.limit_enabled = True
+            changed = True
+        if m.limit_action == "block":
+            m.limit_action = "block"
+            changed = True
+        if changed:
+            migrated = True
+    if migrated:
+        store._save_models()
+        logger.info("✅ 旧成本模型数据已迁移到新字段")
 
 
 # ═══════════════════════════════════════════════════════════
