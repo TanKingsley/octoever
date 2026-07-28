@@ -39,6 +39,8 @@ class Settings(BaseSettings):
 
     # ---- Reranker 服务 ----
     reranker_service_url: str = "http://localhost:8002"
+    reranker_model_name: str = "BAAI/bge-reranker-base"
+    reranker_local_dir: str = "data/models/bge-reranker-base"
 
     # ---- API ----
     api_host: str = "0.0.0.0"
