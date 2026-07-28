@@ -1012,22 +1012,28 @@ def _parse_pdf(data: bytes) -> str:
     if ocr is not None:
         logger.info("PDF 无文字内容，尝试 OCR（扫描件识别）...")
         try:
+            # PyMuPDF 逐页渲染为图片 → RapidOCR 识别
+            import pymupdf
             from io import BytesIO
-            from pathlib import Path as _Path
-            import tempfile
-            # RapidOCR 支持直接传 PDF 文件路径
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-                tmp.write(data)
-                tmp.flush()
-                result, _ = ocr(tmp.name)
-            _Path(tmp.name).unlink(missing_ok=True)
 
-            if result:
-                texts = [item[1] for item in result if item[1]]
-                if texts:
-                    text = "\n".join(texts)
-                    logger.info(f"PDF OCR 完成: {len(texts)} 行文字, {len(text)} 字符")
-                    return text
+            doc = pymupdf.open(stream=data, filetype="pdf")
+            all_texts: list[str] = []
+            limit = min(doc.page_count, 50)
+            for page in doc[:limit]:
+                # 渲染页面为 PNG 图片（150 DPI，兼顾速度与精度）
+                pix = page.get_pixmap(dpi=150)
+                img_bytes = pix.tobytes("png")
+                result, _ = ocr(img_bytes)
+                if result:
+                    page_texts = [item[1] for item in result if item[1]]
+                    if page_texts:
+                        all_texts.append("\n".join(page_texts))
+            doc.close()
+
+            if all_texts:
+                text = "\n\n".join(all_texts)
+                logger.info(f"PDF OCR 完成: {len(all_texts)}/{limit} 页有文字, {len(text)} 字符")
+                return text
             raise RuntimeError("OCR 未识别到文字")
         except Exception as ocr_e:
             raise RuntimeError(f"PDF OCR 失败: {ocr_e}") from ocr_e
