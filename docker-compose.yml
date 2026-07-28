@@ -35,7 +35,7 @@ services:
       retries: 3
       start_period: 45s
     command: >
-      sh -c "pip install -q pymupdf python-docx openpyxl httpx 2>/dev/null; python -m octoever.main"
+      sh -c "pip install -q pymupdf python-docx openpyxl httpx rapidocr-onnxruntime 2>/dev/null; python -m octoever.main"
     deploy:
       resources:
         limits:

@@ -23,6 +23,32 @@ from ..embedding import EmbeddingProvider, create_embedding_provider
 
 logger = logging.getLogger(__name__)
 
+# ── RapidOCR 单例 ──
+
+_ocr_engine = None
+_ocr_lock = threading.Lock()
+
+
+def _get_ocr():
+    """懒加载 RapidOCR 引擎（线程安全单例）。"""
+    global _ocr_engine
+    if _ocr_engine is not None:
+        return _ocr_engine
+    with _ocr_lock:
+        if _ocr_engine is not None:
+            return _ocr_engine
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine = RapidOCR()
+            logger.info("✅ RapidOCR 引擎初始化成功")
+        except ImportError:
+            logger.warning("⚠️ rapidocr-onnxruntime 未安装，扫描件 OCR 不可用")
+            _ocr_engine = False  # 标记为不可用
+        except Exception as e:
+            logger.warning(f"⚠️ RapidOCR 初始化失败: {e}")
+            _ocr_engine = False
+    return _ocr_engine if _ocr_engine is not False else None
+
 # ── BM25 关键词检索 ──
 
 def _tokenize(text: str) -> list[str]:
@@ -97,6 +123,7 @@ _FILE_TYPE_STRATEGY = {
     "csv": "row", "xlsx": "row", "xls": "row",
     "pdf": "recursive", "docx": "recursive", "doc": "recursive",
     "md": "recursive", "txt": "recursive",
+    "jpg": "ocr", "jpeg": "ocr", "png": "ocr", "bmp": "ocr", "tiff": "ocr", "tif": "ocr",
 }
 
 
@@ -115,7 +142,9 @@ class DocEntry:
 
 def _detect_type(filename: str) -> str:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    return ext if ext in ("md", "csv", "xlsx", "pdf", "docx", "doc", "txt") else "txt"
+    known = ("md", "csv", "xlsx", "xls", "pdf", "docx", "doc", "txt",
+             "jpg", "jpeg", "png", "bmp", "tiff", "tif")
+    return ext if ext in known else "txt"
 
 
 class DocStore:
@@ -690,6 +719,8 @@ def _parse_content(filename: str, raw: bytes) -> str:
         return _parse_pdf(raw)
     elif ext == "docx":
         return _parse_docx(raw)
+    elif ext in ("jpg", "jpeg", "png", "bmp", "tiff", "tif"):
+        return _parse_image(raw)
     return raw.decode("utf-8", errors="replace")
 
 
@@ -863,6 +894,35 @@ def _hash_text(text: str) -> str:
     return hashlib.md5(text[:500].strip().encode()).hexdigest()[:12]
 
 
+def _parse_image(data: bytes) -> str:
+    """用 RapidOCR 识别图片文字。"""
+    ocr = _get_ocr()
+    if ocr is None:
+        raise RuntimeError("图片 OCR 不可用：pip install rapidocr-onnxruntime")
+
+    from pathlib import Path as _Path
+    import tempfile
+
+    # RapidOCR 支持传 bytes 和文件路径
+    try:
+        result, _ = ocr(data)
+    except Exception:
+        # 部分图片格式可能需要写文件
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            result, _ = ocr(tmp.name)
+        _Path(tmp.name).unlink(missing_ok=True)
+
+    if not result:
+        raise RuntimeError("图片未识别到文字")
+    texts = [item[1] for item in result if item[1]]
+    if not texts:
+        raise RuntimeError("图片未识别到文字")
+    logger.info(f"图片 OCR 完成: {len(texts)} 行文字, {sum(len(t) for t in texts)} 字符")
+    return "\n".join(texts)
+
+
 def _parse_csv(text: str) -> str:
     lines = text.strip().split("\n")
     return "\n".join(lines[:51]) if len(lines) > 1 else text
@@ -937,27 +997,40 @@ def _parse_pdf(data: bytes) -> str:
         return "\n\n".join(texts)
 
     # 逐一尝试
-    last_err = None
     for name, fn in [("PyMuPDF", _try_pymupdf), ("pypdf", _try_pypdf)]:
         try:
             return fn(data)
         except ImportError:
-            if name == "pypdf" and "无文字内容" in str(last_err or ""):
-                last_err = RuntimeError("PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试")
-                break
-            last_err = RuntimeError(
-                "PDF 解析需要 PyMuPDF（推荐）或 pypdf：\n"
-                "  pip install pymupdf    # 推荐（pip install pymupdf）\n"
-                "  pip install pypdf      # 备选（pip install pypdf）"
-            )
+            continue
         except Exception as e:
-            last_err = e
-            if "无文字内容" in str(e):
-                last_err = RuntimeError("PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试")
-                break
             logger.warning(f"PDF 解析 {name} 失败: {e}，尝试降级...")
 
-    raise RuntimeError(f"PDF 解析失败: {last_err}") from last_err
+    # 文本提取失败 → 尝试 OCR（扫描件）
+    ocr = _get_ocr()
+    if ocr is not None:
+        logger.info("PDF 无文字内容，尝试 OCR（扫描件识别）...")
+        try:
+            from io import BytesIO
+            from pathlib import Path as _Path
+            import tempfile
+            # RapidOCR 支持直接传 PDF 文件路径
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                tmp.write(data)
+                tmp.flush()
+                result, _ = ocr(tmp.name)
+            _Path(tmp.name).unlink(missing_ok=True)
+
+            if result:
+                texts = [item[1] for item in result if item[1]]
+                if texts:
+                    text = "\n".join(texts)
+                    logger.info(f"PDF OCR 完成: {len(texts)} 行文字, {len(text)} 字符")
+                    return text
+            raise RuntimeError("OCR 未识别到文字")
+        except Exception as ocr_e:
+            raise RuntimeError(f"PDF OCR 失败: {ocr_e}") from ocr_e
+
+    raise RuntimeError("PDF 解析失败：无文字内容且 OCR 不可用（pip install rapidocr-onnxruntime）")
 
 
 def _parse_docx(data: bytes) -> str:
