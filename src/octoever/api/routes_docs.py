@@ -69,15 +69,15 @@ async def list_docs():
 async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
     """上传文档（支持批量，最多 10 个）。返回预览数据，需调用 process 确认入库。"""
     _require_upload(request)
-    if len(files) > 10:
-        raise HTTPException(status_code=400, detail="单次最多 10 个文件")
+    if len(files) > 200:
+        raise HTTPException(status_code=400, detail="单次最多 200 个文件")
     results = []
     store = get_doc_store()
     for file in files:
         filename = file.filename or "untitled"
         raw = await file.read()
-        if len(raw) > 50 * 1024 * 1024:
-            results.append({"filename": filename, "status": "rejected", "error": "超过 50MB 限制"})
+        if len(raw) > 20 * 1024 * 1024:
+            results.append({"filename": filename, "status": "rejected", "error": "超过 20MB 限制"})
             continue
         try:
             entry = await store.add(filename, raw, preview_only=True)

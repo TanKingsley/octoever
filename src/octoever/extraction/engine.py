@@ -182,8 +182,9 @@ async def _record_task_cost(task, tenant_id: str = "default") -> None:
                 currency=model.currency,
             )
             cost_store.add_record(record)
-    except Exception:
-        pass
+            logger.info(f"[成本] 记录: model={model.identifier} tokens={total_input} cost={round(cost_val,6)}")
+    except Exception as e:
+        logger.warning(f"[成本] 记录失败: {e}")
 
 
 # ── 引擎 ──
