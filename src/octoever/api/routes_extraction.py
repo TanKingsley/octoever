@@ -41,6 +41,23 @@ def _require_role(request: Request, min_role: str = "analyst") -> None:
         raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
 
 
+_SENSITIVE_KEYS = {"api_key", "access_key", "secret_key", "sign_key", "password", "token", "webhook_url"}
+
+def _mask_sensitive(data: dict, request: Request) -> dict:
+    """非 admin 用户脱敏敏感字段。"""
+    role = request.scope.get("role", "")
+    if role == "admin":
+        return data
+    masked = {}
+    for k, v in data.items():
+        if k in _SENSITIVE_KEYS and v and isinstance(v, str) and len(v) > 4:
+            masked[k] = v[:4] + "****" + v[-2:]
+        elif k == "config" and isinstance(v, dict):
+            masked[k] = _mask_sensitive(v, request)
+        else:
+            masked[k] = v
+    return masked
+
 def _get_tenant(request: Request) -> str:
     return request.scope.get("tenant_id", "default")
 
@@ -144,24 +161,26 @@ async def toggle_config(config_id: str, request: Request):
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/models")
-async def list_models():
+async def list_models(request: Request):
     store = get_extraction_store()
-    return [{
+    return [_mask_sensitive({
         "id": m.id, "name": m.name, "mode": m.mode,
         "base_url": m.base_url, "model_name": m.model_name,
+        "api_key": getattr(m, "api_key", ""), "access_key": getattr(m, "access_key", ""),
+        "secret_key": getattr(m, "secret_key", ""), "agent_id": getattr(m, "agent_id", ""),
         "timeout": m.timeout,
         "last_test_ok": m.last_test_ok, "last_test_msg": m.last_test_msg,
         "today_call_count": m.today_call_count, "call_count_date": m.call_count_date,
         "created_at": m.created_at, "updated_at": m.updated_at,
-    } for m in store.list_models()]
+    }, request) for m in store.list_models()]
 
 
 @router.get("/models/{model_id}")
-async def get_model(model_id: str):
+async def get_model(model_id: str, request: Request):
     m = get_extraction_store().get_model(model_id)
     if not m:
         raise HTTPException(status_code=404, detail="模型配置不存在")
-    return {
+    return _mask_sensitive({
         "id": m.id, "name": m.name, "mode": m.mode,
         "base_url": m.base_url, "api_key": m.api_key,
         "model_name": m.model_name, "temperature": m.temperature,
@@ -170,7 +189,7 @@ async def get_model(model_id: str):
         "access_key": m.access_key, "secret_key": m.secret_key,
         "sign_method": m.sign_method, "callback_url": m.callback_url,
         "timeout": m.timeout, "created_at": m.created_at, "updated_at": m.updated_at,
-    }
+    }, request)
 
 
 @router.post("/models")
