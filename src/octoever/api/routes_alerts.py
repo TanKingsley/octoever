@@ -49,13 +49,18 @@ async def list_channels():
 
 
 @router.get("/channels/{channel_type}")
-async def get_channel(channel_type: str):
-    """获取单个渠道配置详情。"""
+async def get_channel(channel_type: str, request: Request):
+    """获取单个渠道配置详情（仅 admin 可查看敏感字段）。"""
+    _require_role(request, "analyst")
     ch = get_alert_store().get_channel(channel_type)
     if not ch:
         raise HTTPException(status_code=404, detail="渠道不存在")
+    role = request.scope.get("role", "")
+    config = ch.config
+    if role != "admin":
+        config = {k: v for k, v in config.items() if k not in ("password", "secret_key", "secret", "sign_key")}
     return {"type": ch.type, "name": ch.name, "enabled": ch.enabled,
-            "config": ch.config, "connected": ch.connected, "status_msg": ch.status_msg}
+            "config": config, "connected": ch.connected, "status_msg": ch.status_msg}
 
 
 @router.put("/channels/{channel_type}")
@@ -104,6 +109,7 @@ async def list_rules():
          "escalate_threshold": r.escalate_threshold, "escalate_to": r.escalate_to,
          "sort_order": r.sort_order,
          "conditions": r.conditions,
+         "condition_groups": r.condition_groups,
          "created_at": r.created_at, "updated_at": r.updated_at}
         for r in rules
     ]}
@@ -132,6 +138,7 @@ async def create_rule(request: Request):
         escalate_threshold=body.get("escalate_threshold", 0),
         escalate_to=body.get("escalate_to", ""),
         conditions=body.get("conditions", []),
+        condition_groups=body.get("condition_groups", []),
     )
     result = get_alert_store().create_rule(r)
     _log_audit(request, "创建告警规则", name)
@@ -216,3 +223,23 @@ async def get_rule_history(rule_id: str, days: int = Query(30), limit: int = Que
          "created_at": h.created_at}
         for h in entries
     ]}
+
+
+@router.post("/history/{history_id}/resend")
+async def resend_history(history_id: str):
+    """重新推送失败的告警历史记录。"""
+    from ..alerts.senders import send_alert
+    store = get_alert_store()
+    entry = store.get_history(history_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="告警记录不存在")
+    if entry.status == "success":
+        return {"status": "skipped", "message": "该记录已推送成功，无需重发"}
+    channel = store.get_channel(entry.channel)
+    if not channel:
+        raise HTTPException(status_code=404, detail="渠道不存在")
+    result = await send_alert(entry.channel, channel, entry.message, timeout=15.0)
+    if result["success"]:
+        store.update_history(history_id, {"status": "success", "error": ""})
+        return {"status": "ok", "message": "重新推送成功"}
+    return {"status": "failed", "error": result.get("error", "未知错误")}
