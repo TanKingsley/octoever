@@ -188,6 +188,9 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .tool-btn-active{background:var(--c-accent-light);border-color:var(--c-accent);color:var(--c-accent)}
 .tool-btn-primary{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
 .tool-btn-primary:hover{background:var(--c-accent-hover);border-color:var(--c-accent-hover)}
+.batch-btn{display:inline-flex;align-items:center;height:28px;padding:0 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;font-size:11px;font-weight:500;color:#2563eb;cursor:pointer;transition:all .15s;white-space:nowrap;line-height:1}
+.batch-btn:hover{background:#dbeafe;border-color:#93c5fd}
+.batch-btn span{display:inline-flex;flex-shrink:0;align-items:center;line-height:0}
 .export-item{padding:7px 12px;cursor:pointer;font-size:13px;font-weight:500;color:var(--c-text);border-radius:6px;border-bottom:1px solid var(--c-border-light);transition:all .12s}
 .export-item:last-child{border-bottom:none}
 .export-item:hover{background:#eff6ff}
@@ -883,12 +886,17 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
       <!-- 告警规则 -->
       <div class="card fill" style="overflow:hidden;">
         <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">告警规则<span style="flex:1;"></span>
+          <span v-if="selectedAlertIds.length>0" style="display:inline-flex;align-items:center;gap:8px;">
+            <span style="font-size:11px;color:var(--c-accent);white-space:nowrap;">已选 {{selectedAlertIds.length}} 项</span>
+            <button class="batch-btn" @click="batchToggleAlerts(true)"><span v-html="Icons.play" style="width:13px;height:13px;display:inline-flex;margin-right:5px;"></span>批量启用</button>
+            <button class="batch-btn" @click="batchToggleAlerts(false)"><span v-html="Icons.pause" style="width:13px;height:13px;display:inline-flex;margin-right:5px;"></span>批量禁用</button>
+            <button class="batch-btn" :style="alertDelConfirm==='batch'?{background:'#ffe0e0',color:'#dc2626',borderColor:'#fca5a5'}:{}" @click="batchDeleteAlerts"><span v-html="Icons.trash" style="width:12px;height:12px;display:inline-flex;margin-right:5px;"></span>{{alertDelConfirm==='batch'?'确认删除':'批量删除'}}</button>
+          </span>
           <select v-model="alertStatusFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option></select>
           <select v-model="alertChannelFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:90px;"><option value="">全部渠道</option><option v-for="ch in alertChannels" :key="ch.type" :value="ch.type">{{ch.name}}</option></select>
           <select v-model="ruleTypeFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:90px;"><option value="">全部类型</option><option value="task_status">任务状态</option><option value="metric">执行指标</option><option value="quality">结果质量</option><option value="resource">资源用量</option></select>
           <input v-model="ruleSearch" placeholder="搜索规则..." style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:120px;">
         </div>
-        <div v-if="selectedAlertIds.length>0" style="padding:8px 20px;background:var(--c-accent-light);border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;font-size:11px;"><span>已选 {{selectedAlertIds.length}} 项</span><span style="flex:1;"></span><button class="btn btn-xs" @click="batchToggleAlerts(true)"><span v-html="Icons.play"></span>批量启用</button><button class="btn btn-xs" @click="batchToggleAlerts(false)"><span v-html="Icons.pause"></span>批量禁用</button><button class="btn btn-xs" :style="alertDelConfirm==='batch'?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}" @click="batchDeleteAlerts">{{alertDelConfirm==='batch'?'确认删除':'批量删除'}}</button></div>
         <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;" v-if="filteredAlertRules.length>0"><table><thead><tr><th style="width:28px;"><input type="checkbox" @change="toggleAllAlertRules" :checked="selectedAlertIds.length===filteredAlertRules.length&&filteredAlertRules.length>0"></th><th style="width:120px;">规则名称</th><th style="width:100px;text-align:center;">触发类型</th><th style="width:150px;text-align:center;">触发条件</th><th style="width:120px;text-align:center;">通知渠道</th><th style="width:110px;text-align:center;">创建时间</th><th style="width:70px;text-align:center;">状态</th><th style="width:120px;text-align:center;">操作</th></tr></thead><tbody>
           <tr v-for="r in filteredAlertRules" :key="r.id" class="hover-row" @click="selectedRuleName=selectedRuleName===r.name?'':r.name" :style="{opacity:r.enabled?'1':'.55',background:selectedRuleName===r.name?'var(--c-accent-light)':''}">
             <td><input type="checkbox" :value="r.id" v-model="selectedAlertIds" @click.stop></td>
