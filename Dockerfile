@@ -28,6 +28,13 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
 # 预下载嵌入模型（失败不阻塞构建）
 RUN HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
 
+# 预下载 reranker 模型（失败不阻塞构建）
+RUN HF_ENDPOINT=https://hf-mirror.com python -c "\
+from huggingface_hub import snapshot_download; \
+snapshot_download('BAAI/bge-reranker-base', \
+    local_dir='data/models/bge-reranker-base', \
+    ignore_patterns=['*.bin','*.md','.git*','*.py','onnx/*'])" || echo "reranker skip"
+
 RUN useradd octoever && chown -R octoever:octoever /app
 USER octoever
 
