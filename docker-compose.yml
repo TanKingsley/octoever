@@ -20,6 +20,7 @@ services:
       - ./data:/app/data
       # 源码挂载：改代码只需 git pull + docker compose restart，无需重建镜像
       - ./src:/app/src:ro
+      - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped
     depends_on:
       chromadb:
