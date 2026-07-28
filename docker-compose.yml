@@ -41,7 +41,7 @@ services:
 
   # ChromaDB Server —— 独立向量数据库，多实例共享
   chromadb:
-    image: chromadb/chroma:latest
+    image: chromadb/chroma:0.5.23
     container_name: octoever-chromadb
     # ports:  # 仅调试时取消注释，生产环境 ChromaDB 仅内部访问
     #   - "8001:8000"
