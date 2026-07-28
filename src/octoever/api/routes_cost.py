@@ -108,7 +108,7 @@ async def create_model(request: Request):
         request_price=float(body.get("request_price", 0)),
         duration_price=float(body.get("duration_price", 0)),
         periodic_cost=float(body.get("periodic_cost", 0)),
-        price_unit=body.get("price_unit", "1K"),
+        price_unit=body.get("price_unit", "1M"),
         context_limit=int(body.get("context_limit", 64000)),
         max_output_tokens=int(body.get("max_output_tokens", 8192)),
         timeout=int(body.get("timeout", 30)),

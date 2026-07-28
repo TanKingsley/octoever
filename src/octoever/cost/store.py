@@ -51,7 +51,7 @@ class CostModel:
     request_price: float = 0.0      # 单次请求单价 (元/次)，仅 request 模式
     duration_price: float = 0.0     # 推理单价 (元/秒)，仅 duration 模式
     periodic_cost: float = 0.0      # 周期固定成本 (元)，仅 periodic 模式
-    price_unit: str = "1K"          # 价格单位
+    price_unit: str = "1M"          # 价格单位 (1M tokens)
 
     # ── 高级选项 ──
     context_limit: int = 64000
