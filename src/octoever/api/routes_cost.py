@@ -47,6 +47,39 @@ async def list_models():
     ]}
 
 
+@router.get("/models/available")
+async def list_available_models():
+    """返回提取配置中已测试成功、可用于设置成本的模型列表。
+
+    优先使用 model_name 作为标识；未填 model_name 时用连接名称兜底。
+    """
+    from ..extraction.store import get_extraction_store
+    ext_store = get_extraction_store()
+    cost_store = get_cost_store()
+
+    ext_models = ext_store.list_models()
+    cost_identifiers = {m.identifier for m in cost_store.list_models()}
+
+    available = []
+    for em in ext_models:
+        # 只展示测试成功的模型
+        if em.last_test_ok is not True:
+            continue
+        # 优先用 model_name，否则用连接名称兜底
+        identifier = (em.model_name or em.name).strip().lower()
+        display_name = em.model_name or em.name
+        available.append({
+            "model_name": identifier,
+            "name": display_name,
+            "raw_name": em.name,
+            "id": em.id,
+            "identifier": identifier,
+            "has_pricing": identifier in cost_identifiers,
+            "mode": em.mode,
+        })
+    return {"models": available}
+
+
 @router.post("/models")
 async def create_model(request: Request):
     _require_role(request, "analyst")
