@@ -340,9 +340,17 @@ class CostTrackingLLM:
     无需改动任何调用点，所有通过此实例的 ainvoke 调用自动记账。
     """
 
-    def __init__(self, llm, label: str = ""):
+    def __init__(self, llm, label: str = "", username: str = ""):
         object.__setattr__(self, "_llm", llm)
         object.__setattr__(self, "_label", label)
+        object.__setattr__(self, "_username", username)
+
+    def set_context(self, label: str = "", username: str = ""):
+        """更新调用上下文（每次请求前调用）。"""
+        if label:
+            object.__setattr__(self, "_label", label)
+        if username:
+            object.__setattr__(self, "_username", username)
         # 透传原 LLM 的所有属性
         for attr in dir(llm):
             if attr.startswith("_"):
@@ -371,11 +379,11 @@ class CostTrackingLLM:
             pass
         # 异步记录，不阻塞返回
         import asyncio
-        asyncio.ensure_future(_do_record(response, self._label))
+        asyncio.ensure_future(_do_record(response, self._label, self._username))
         return response
 
 
-async def _do_record(response, label: str):
+async def _do_record(response, label: str, username: str = ""):
     """内部：实际写入成本记录。"""
     try:
         store = get_cost_store()
@@ -410,7 +418,7 @@ async def _do_record(response, label: str):
                 continue
             record = CostRecord(
                 model_id=identifier, model_name=model.name,
-                task_id=label, task_name=label,
+                task_id=label, task_name=label, username=username,
                 input_tokens=input_t, output_tokens=output_t,
                 duration_ms=round(duration_ms, 1),
                 cost=round(cost_val, 6),
@@ -419,15 +427,15 @@ async def _do_record(response, label: str):
             store.add_record(record)
             import logging
             logging.getLogger(__name__).info(
-                f"[成本] {label} model={identifier} input={input_t} output={output_t}"
+                f"[成本] {label} user={username} model={identifier} input={input_t} output={output_t}"
                 f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
     except Exception:
         pass
 
 
-def wrap_llm(llm, label: str = ""):
+def wrap_llm(llm, label: str = "", username: str = ""):
     """给 LLM 实例包一层成本追踪代理。"""
-    return CostTrackingLLM(llm, label) if llm else llm
+    return CostTrackingLLM(llm, label, username) if llm else llm
 
 
 # ── 单例 ──

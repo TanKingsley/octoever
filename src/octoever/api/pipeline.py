@@ -347,6 +347,12 @@ async def run_pipeline(
     #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
     # ============================================================
     engine = get_engine()
+    # 每次查询前更新成本追踪上下文
+    try:
+        if hasattr(engine._llm, "set_context"):
+            engine._llm.set_context(label="nl2sql", username=username)
+    except Exception:
+        pass
     if not from_cache:
         t5 = time.perf_counter()
         # 编辑模式：1 路生成（确定性高，省 token）

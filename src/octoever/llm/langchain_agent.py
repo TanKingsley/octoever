@@ -56,6 +56,7 @@ def _build_llm(
     model: str | None = None,
     temperature: float = 0.0,
     cost_label: str = "",
+    cost_username: str = "",
 ) -> BaseChatModel:
     """构造 LangChain 兼容的 LLM 实例（可选自动成本追踪）。"""
     provider = provider or settings.llm_provider
@@ -93,7 +94,7 @@ def _build_llm(
 
     if cost_label:
         from ..cost.store import wrap_llm
-        return wrap_llm(llm, cost_label)
+        return wrap_llm(llm, cost_label, cost_username)
     return llm
 
 
