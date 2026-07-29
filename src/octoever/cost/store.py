@@ -67,11 +67,15 @@ class CostModel:
     warn_enabled: bool = True
     warn_type: str = "percent"          # percent | fixed
     warn_value: float = 80.0            # 百分比(1-100) 或 固定金额
+    warn_channels: list[str] = field(default_factory=list)   # 通知渠道
+    warn_template: str = ""             # 通知模板，空则用默认
     # 限额阈值
     limit_enabled: bool = False
     limit_type: str = "percent"         # percent | fixed
     limit_value: float = 100.0
     limit_action: str = "alert"         # alert | throttle | block | fallback
+    limit_channels: list[str] = field(default_factory=list)   # 通知渠道
+    limit_template: str = ""            # 通知模板，空则用默认
 
     # ── 兼容旧字段（读取旧数据时自动迁移）─
     monthly_budget: float = 0.0         # → budget_limit
@@ -159,7 +163,9 @@ class CostStore:
              "timeout": m.timeout, "max_retries": m.max_retries, "remark": m.remark,
              "budget_period": m.budget_period, "budget_limit": m.budget_limit,
              "warn_enabled": m.warn_enabled, "warn_type": m.warn_type, "warn_value": m.warn_value,
+             "warn_channels": m.warn_channels, "warn_template": m.warn_template,
              "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
+             "limit_channels": m.limit_channels, "limit_template": m.limit_template,
              "monthly_budget": m.monthly_budget,
              "alert_threshold_80": m.alert_threshold_80, "alert_threshold_100": m.alert_threshold_100,
              "overrun_action": m.overrun_action,
@@ -209,8 +215,8 @@ class CostStore:
                    "duration_price", "periodic_cost", "price_unit",
                    "context_limit", "max_output_tokens", "timeout", "max_retries", "remark",
                    "budget_period", "budget_limit",
-                   "warn_enabled", "warn_type", "warn_value",
-                   "limit_enabled", "limit_type", "limit_value", "limit_action",
+                   "warn_enabled", "warn_type", "warn_value", "warn_channels", "warn_template",
+                   "limit_enabled", "limit_type", "limit_value", "limit_action", "limit_channels", "limit_template",
                    "monthly_budget", "alert_threshold_80", "alert_threshold_100", "overrun_action",
                    "sort_order", "identifier"}
         for k, v in data.items():
