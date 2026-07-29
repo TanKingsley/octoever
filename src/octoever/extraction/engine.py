@@ -608,11 +608,7 @@ class ExtractionEngine:
             _asyncio.create_task(check_and_trigger(task, self._tenant_id))
         except Exception:
             pass
-        # 记录成本（异步，不影响任务流程）
-        try:
-            _asyncio.create_task(_record_task_cost(task, self._tenant_id))
-        except Exception:
-            pass
+        # 成本已在逐条 LLM 调用时实时记录，不再做任务级汇总
         # 触发审核检查（异步）
         try:
             _asyncio.create_task(_trigger_review(task, self._tenant_id))
