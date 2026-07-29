@@ -1165,7 +1165,12 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
         </div>
         <!-- ② 成本结算设置 -->
         <div class="cost-block" v-if="costEdit.pricing_mode!=='periodic'">
-          <div class="cost-block-hd cost-block-hd--toggle" @click="costSettleOpen=!costSettleOpen"><span style="display:inline-flex;align-items:center;width:14px;height:14px;transition:transform .2s;" :style="{transform:costSettleOpen?'rotate(90deg)':'rotate(0)'}"><span v-html="Icons.play" style="width:10px;height:10px;display:inline-flex;color:var(--c-text-muted);"></span></span>成本结算设置 <span style="font-size:10px;color:var(--c-text-muted);font-weight:400;margin-left:4px;">（币种配置，本地核算无需展开）</span></div>
+          <div class="cost-block-hd cost-block-hd--toggle" @click="costSettleOpen=!costSettleOpen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="var(--c-accent)" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;display:inline-flex;flex-shrink:0;"><circle cx="12" cy="12" r="9"/><text x="12" y="16" text-anchor="middle" fill="var(--c-accent)" stroke="none" font-size="12" font-weight="700">¥</text></svg>
+            <span style="flex:1;">成本结算设置</span>
+            <span style="font-size:10px;color:var(--c-text-muted);font-weight:400;">（币种配置，本地核算无需展开）</span>
+            <span style="display:inline-flex;align-items:center;width:16px;height:16px;transition:transform .2s;" :style="{transform:costSettleOpen?'rotate(90deg)':'rotate(0)'}"><span v-html="Icons.play" style="width:10px;height:10px;display:inline-flex;color:var(--c-text-muted);"></span></span>
+          </div>
           <div v-if="costSettleOpen" style="padding:14px;border-top:1px dashed var(--c-border-light);"><div class="form-group"><label class="form-label">结算币种</label><select class="form-select" v-model="costEdit.currency"><option value="CNY">人民币 (CNY) ¥</option><option value="USD">美元 (USD) $</option></select></div></div>
         </div>
         <!-- ③ 预算与超限管控 -->
