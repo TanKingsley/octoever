@@ -436,6 +436,10 @@ async def record_extraction_cost(response, label: str = "extraction"):
                 input_tokens=input_t, output_tokens=output_t,
                 duration_ms=round(duration_ms, 1),
                 cost=round(cost_val, 6), currency=model.currency, status="success"))
+            import logging
+            logging.getLogger(__name__).info(
+                f"[成本] {label} model={identifier} input={input_t} output={output_t}"
+                f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
     except Exception:
         pass
 
