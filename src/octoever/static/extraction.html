@@ -1215,12 +1215,12 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
                     <option value="fallback" :disabled="costEdit.pricing_mode==='periodic'">自动降级路由</option>
                   </select>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <div v-if="costEdit.limit_action==='alert'" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
                   <span style="font-size:11px;font-weight:500;">通知渠道</span>
-                  <label v-for="ch in alertChannels" :key="ch.type" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;"><input type="checkbox" :value="ch.type" v-model="costEdit.limit_channels"> {{ch.name}}</label>
+                  <label v-for="ch in alertChannels" :key="ch.type" :title="!ch.enabled?'渠道未启用':ch.connected===false?'渠道未连接':''" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;" :style="{opacity:(!ch.enabled||ch.connected===false)?'.4':'1',cursor:(!ch.enabled||ch.connected===false)?'not-allowed':'pointer'}"><input type="checkbox" :value="ch.type" v-model="costEdit.limit_channels" :disabled="!ch.enabled||ch.connected===false"> {{ch.name}}</label>
                   <span v-if="alertChannels.length===0" style="font-size:10px;color:var(--c-text-muted);">暂无已配置渠道</span>
                 </div>
-                <textarea class="form-input" v-model="costEdit.limit_template" rows="2" :placeholder="'模型 {{name}} 已达限额，当前花费 {{cost}}，预算上限 {{limit}}，已执行 {{action}}'" style="font-size:11px;font-family:var(--font-mono);resize:vertical;margin-top:6px;"></textarea>
+                <textarea v-if="costEdit.limit_action==='alert'" class="form-input" v-model="costEdit.limit_template" rows="2" :placeholder="'模型 {{name}} 已达限额，当前花费 {{cost}}，预算上限 {{limit}}，已执行 {{action}}'" style="font-size:11px;font-family:var(--font-mono);resize:vertical;margin-top:6px;"></textarea>
               </div>
               <div v-if="costEdit.pricing_mode==='periodic'" style="font-size:10px;color:var(--c-text-muted);margin-top:8px;display:flex;align-items:center;gap:4px;"><span v-html="Icons.bulb" style="width:11px;height:11px;display:inline-flex;color:#f59e0b;"></span>定额为固定周期资源成本，不支持请求阻断</div>
             </div>
