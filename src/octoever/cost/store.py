@@ -381,16 +381,32 @@ class CostTrackingLLM:
         return response
 
 
+_models_cache: dict[str, any] | None = None
+_models_cache_lock = threading.Lock()
+
+
+def _get_models_cached():
+    global _models_cache
+    if _models_cache is None:
+        with _models_cache_lock:
+            if _models_cache is None:
+                store = get_cost_store()
+                _models_cache = {m.identifier: m for m in store.list_models()}
+    return _models_cache
+
+
+def invalidate_models_cache():
+    global _models_cache
+    with _models_cache_lock:
+        _models_cache = None
+
+
 async def _do_record(response, label: str, username: str = ""):
     """内部：写入 NL2SQL/洞察成本记录（独立文件，不和提取混在一起）。"""
     import logging
     logger = logging.getLogger(__name__)
     try:
-        store = get_cost_store()
-        models = {m.identifier: m for m in store.list_models()}
-        if not models:
-            logger.debug(f"[成本] {label}: 无成本模型配置，跳过")
-            return
+        models = _get_models_cached()
         enabled_models = {k: v for k, v in models.items() if v.enabled}
         if not enabled_models:
             logger.debug(f"[成本] {label}: 无启用的成本模型，跳过")
@@ -463,14 +479,22 @@ class _Nl2sqlCostStore:
         self._path = base / "cost_records_nl2sql.json"
         self._lock = threading.Lock()
         self._records: list[CostRecord] = []
+        self._loaded = False
+        self._dirty = False
 
     def _load(self):
-        if self._path.exists():
-            try:
-                data = json.loads(self._path.read_text())
-                self._records = [CostRecord(**e) for e in data]
-            except Exception:
-                pass
+        if self._loaded:
+            return
+        with self._lock:
+            if self._loaded:
+                return
+            if self._path.exists():
+                try:
+                    data = json.loads(self._path.read_text())
+                    self._records = [CostRecord(**e) for e in data]
+                except Exception:
+                    pass
+            self._loaded = True
 
     def add(self, r: CostRecord):
         self._load()
@@ -481,14 +505,25 @@ class _Nl2sqlCostStore:
             self._records.insert(0, r)
             if len(self._records) > 10000:
                 self._records = self._records[:10000]
-            self._path.write_text(json.dumps([
+            self._dirty = True
+
+    def flush(self):
+        """批量刷盘：合并多次 add 为一次写入。"""
+        if not self._dirty:
+            return
+        with self._lock:
+            if not self._dirty:
+                return
+            data = [
                 {"id": x.id, "model_id": x.model_id, "model_name": x.model_name,
                  "task_id": x.task_id, "task_name": x.task_name, "username": x.username,
                  "input_tokens": x.input_tokens, "output_tokens": x.output_tokens,
                  "image_count": x.image_count, "duration_ms": x.duration_ms,
                  "cost": x.cost, "currency": x.currency, "status": x.status, "created_at": x.created_at}
                 for x in self._records
-            ], ensure_ascii=False, indent=2))
+            ]
+            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+            self._dirty = False
 
     def get_records(self, days: int = 30, offset: int = 0, limit: int = 50):
         self._load()

@@ -6,7 +6,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from ..cost.store import get_cost_store, CostModel
+from ..cost.store import get_cost_store, CostModel, invalidate_models_cache
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/cost", tags=["cost"])
@@ -131,6 +131,7 @@ async def create_model(request: Request):
         limit_action=body.get("limit_action", "alert"),
     )
     result = get_cost_store().create_model(m)
+    invalidate_models_cache()
     logger.info(f"成本模型创建: name={m.name} id={result.id}")
     return {"status": "ok", "id": result.id}
 
@@ -146,6 +147,7 @@ async def update_model(identifier: str, request: Request):
     result = get_cost_store().update_model(identifier, body)
     if not result:
         raise HTTPException(status_code=404, detail="模型不存在")
+    invalidate_models_cache()
     return {"status": "ok"}
 
 
@@ -153,6 +155,7 @@ async def update_model(identifier: str, request: Request):
 async def delete_model(identifier: str, request: Request):
     _require_role(request, "admin")
     ok = get_cost_store().delete_model(identifier)
+    invalidate_models_cache()
     if not ok:
         raise HTTPException(status_code=404, detail="模型不存在")
     return {"status": "deleted"}
