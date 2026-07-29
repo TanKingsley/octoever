@@ -351,6 +351,14 @@ async def run_pipeline(
     try:
         if hasattr(engine._llm, "set_context"):
             engine._llm.set_context(label="nl2sql", username=username)
+        from ..interpreter import _get_light_llm as _light, _get_light_llm_creative as _creative
+        for _fn in (_light, _creative):
+            try:
+                _llm = _fn()
+                if hasattr(_llm, "set_context"):
+                    _llm.set_context(username=username)
+            except Exception:
+                pass
     except Exception:
         pass
     if not from_cache:
