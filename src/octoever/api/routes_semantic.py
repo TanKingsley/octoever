@@ -77,7 +77,7 @@ async def suggest_semantic(ftype: str, req: dict):
     cat_text = f"在「{category}」分组下" if category else ""
     prompt_type = "术语" if ftype == "term" else "业务指标"
     example = "名称,别名,一句话定义" if ftype == "term" else "名称,别名,SQL表达式"
-    llm = _build_llm(model=settings.light_model, temperature=0.5)
+    llm = _build_llm(model=settings.light_model, temperature=0.5, cost_label="semantic")
     messages = [
         SystemMessage(content=f"你是{prompt_type}专家。基于已有{prompt_type}，{cat_text}生成5条可能的{prompt_type}建议。只返回JSON数组：[\"{example}\"]，不要其他文字。"),
         HumanMessage(content=f"已有{prompt_type}：\n{existing_text}\n\n请生成5条新{prompt_type}建议："),

@@ -169,8 +169,8 @@ class TestValidateFields:
 def test_extract_token_count_none():
     from octoever.extraction.engine import ExtractionEngine
     engine = ExtractionEngine()
-    assert engine._extract_token_count(None) == 0
-    assert engine._extract_token_count({}) == 0
+    assert engine._extract_token_count(None) == (0, 0, 0)
+    assert engine._extract_token_count({}) == (0, 0, 0)
 
 
 def test_extract_token_count():
@@ -179,9 +179,12 @@ def test_extract_token_count():
 
     class FakeResp:
         def __init__(self):
-            self.response_metadata = {"token_usage": {"total_tokens": 150}}
+            self.response_metadata = {"token_usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}}
 
-    assert engine._extract_token_count(FakeResp()) == 150
+    i, o, t = engine._extract_token_count(FakeResp())
+    assert i == 100
+    assert o == 50
+    assert t == 150
 
 
 # ---------------------------------------------------------------------------
