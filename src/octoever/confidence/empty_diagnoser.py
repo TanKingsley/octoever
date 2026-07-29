@@ -133,7 +133,7 @@ async def _generate_retry_suggestions(
         from ..interpreter import _get_light_llm
         from langchain_core.messages import HumanMessage
 
-        llm = _get_light_llm()
+        llm = _get_light_llm("emptydiag")
         # 只取 schema 的前 500 字符做上下文（够 LLM 知道有哪些表和字段了）
         schema_ctx = schema_text[:500] if schema_text else "(未知)"
 
