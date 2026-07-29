@@ -82,7 +82,6 @@ class FollowupGenerator:
                 )),
             ]
             response = await self._llm.ainvoke(messages)
-            import asyncio as _a; _a.ensure_future(_record_followup_cost(response))
             content = (response.content or "").strip()
             questions = self._parse_json_array(content)
             if questions:
@@ -133,9 +132,4 @@ class FollowupGenerator:
         return FollowupResult(questions=questions[:5])
 
 
-async def _record_followup_cost(response):
-    try:
-        from ..cost.store import record_llm_cost
-        await record_llm_cost(response, model_label="followup")
-    except Exception:
-        pass
+

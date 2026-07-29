@@ -19,7 +19,7 @@ def _get_light_llm():
     if _light_llm is None:
         from ..config import settings
         from ..llm.langchain_agent import _build_llm
-        _light_llm = _build_llm(model=settings.light_model, temperature=0.3)
+        _light_llm = _build_llm(model=settings.light_model, temperature=0.3, cost_label="insight")
     return _light_llm
 
 
@@ -27,7 +27,7 @@ def _get_light_llm_creative():
     """高温度版本，用于追问生成。"""
     from ..config import settings
     from ..llm.langchain_agent import _build_llm
-    return _build_llm(model=settings.light_model, temperature=0.5)
+    return _build_llm(model=settings.light_model, temperature=0.5, cost_label="followup")
 
 
 def reset_light_llm():

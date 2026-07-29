@@ -328,51 +328,77 @@ class CostStore:
         }
 
 
-# ── 通用 LLM 成本记录 ──
+# ── 通用 LLM 成本追踪 ──
 
-async def record_llm_cost(
-    response,
-    model_label: str = "",
-    task_id: str = "",
-    task_name: str = "",
-    username: str = "",
-    tenant_id: str = "default",
-) -> None:
-    """记录一次 LLM 调用的成本（异步，不抛异常）。
+class CostTrackingLLM:
+    """LLM 代理 —— 自动记录每次 ainvoke 的 Token 消耗成本。
 
-    从 LangChain 响应的 response_metadata.token_usage 提取 token 数，
-    匹配已启用的 CostModel 计算费用。
+    用法:
+        from ..cost.store import wrap_llm
+        llm = wrap_llm(original_llm, label="nl2sql")
 
-    Args:
-        response: LangChain ainvoke 返回的响应对象
-        model_label: 调用方标识（如 "nl2sql" / "insight" / "followup"）
-        task_id: 关联任务 ID（可选）
-        task_name: 任务名称（可选）
-        username: 调用用户（可选）
+    无需改动任何调用点，所有通过此实例的 ainvoke 调用自动记账。
     """
+
+    def __init__(self, llm, label: str = ""):
+        object.__setattr__(self, "_llm", llm)
+        object.__setattr__(self, "_label", label)
+        # 透传原 LLM 的所有属性
+        for attr in dir(llm):
+            if attr.startswith("_"):
+                continue
+            try:
+                object.__setattr__(self, attr, getattr(llm, attr))
+            except Exception:
+                pass
+
+    def __getattr__(self, name):
+        return getattr(self._llm, name)
+
+    def __setattr__(self, name, value):
+        try:
+            object.__setattr__(self, name, value)
+        except Exception:
+            setattr(self._llm, name, value)
+
+    async def ainvoke(self, *args, **kwargs):
+        import time
+        t0 = time.time()
+        response = await self._llm.ainvoke(*args, **kwargs)
+        try:
+            response._cost_t0 = t0
+        except Exception:
+            pass
+        # 异步记录，不阻塞返回
+        import asyncio
+        asyncio.ensure_future(_do_record(response, self._label))
+        return response
+
+
+async def _do_record(response, label: str):
+    """内部：实际写入成本记录。"""
     try:
-        store = get_cost_store(tenant_id)
+        store = get_cost_store()
         models = {m.identifier: m for m in store.list_models()}
         if not models:
             return
-
         t0 = getattr(response, "_cost_t0", None)
         if t0 is None:
             import time
             t0 = time.time()
-        duration_ms = (time.time() - t0) * 1000 if t0 else 0
+        duration_ms = (time.time() - t0) * 1000
 
         meta = getattr(response, "response_metadata", {}) or {}
         usage = meta.get("token_usage", {}) or {}
         input_t = usage.get("input_tokens", 0)
         output_t = usage.get("output_tokens", 0)
 
-        # 遍历所有启用的模型，匹配 usage 中出现的模型
         for identifier, model in models.items():
             if not model.enabled:
                 continue
-            cost_val = 0.0
-            if model.pricing_mode in ("token", "token_media"):
+            if model.pricing_mode == "token":
+                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
+            elif model.pricing_mode == "token_media":
                 cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
             elif model.pricing_mode == "request":
                 cost_val = model.request_price
@@ -380,31 +406,28 @@ async def record_llm_cost(
                 cost_val = (duration_ms / 1000) * model.duration_price
             else:
                 continue
-
             if cost_val <= 0:
                 continue
-
             record = CostRecord(
-                model_id=identifier,
-                model_name=model.name,
-                task_id=task_id or model_label,
-                task_name=task_name or model_label,
-                username=username,
-                input_tokens=input_t,
-                output_tokens=output_t,
+                model_id=identifier, model_name=model.name,
+                task_id=label, task_name=label,
+                input_tokens=input_t, output_tokens=output_t,
                 duration_ms=round(duration_ms, 1),
                 cost=round(cost_val, 6),
-                currency=model.currency,
-                status="success",
+                currency=model.currency, status="success",
             )
             store.add_record(record)
-
             import logging
-            logger = logging.getLogger(__name__)
-            logger.info(f"[成本] {model_label} model={identifier} input={input_t} output={output_t}"
-                        f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
+            logging.getLogger(__name__).info(
+                f"[成本] {label} model={identifier} input={input_t} output={output_t}"
+                f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
     except Exception:
-        pass  # 成本记录失败不影响主流程
+        pass
+
+
+def wrap_llm(llm, label: str = ""):
+    """给 LLM 实例包一层成本追踪代理。"""
+    return CostTrackingLLM(llm, label) if llm else llm
 
 
 # ── 单例 ──
