@@ -410,8 +410,12 @@ async def _do_record(response, label: str, username: str = ""):
             return
 
         nl2sql_store = _get_nl2sql_store()
+        # 优先匹配 response 中的 model_name，避免向所有模型重复记账
+        resp_model = (meta.get("model_name", "") or "").strip().lower()
         recorded = 0
         for identifier, model in enabled_models.items():
+            if resp_model and identifier != resp_model:
+                continue  # 只记录实际使用的模型，不向其他模型多记账
             if model.pricing_mode == "token":
                 cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
             elif model.pricing_mode == "token_media":
