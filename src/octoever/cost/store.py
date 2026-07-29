@@ -419,8 +419,11 @@ async def record_extraction_cost(response, label: str = "extraction"):
         usage = meta.get("token_usage", {}) or {}
         input_t = usage.get("input_tokens") or usage.get("prompt_tokens") or usage.get("total_tokens", 0)
         output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
+        resp_model = (meta.get("model_name", "") or "").strip().lower()
         for identifier, model in models.items():
             if not model.enabled:
+                continue
+            if resp_model and identifier != resp_model:
                 continue
             if model.pricing_mode == "request":
                 cost_val = model.request_price
