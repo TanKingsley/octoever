@@ -230,9 +230,31 @@ async def create_model(request: Request):
 async def update_model(model_id: str, request: Request):
     _require_role(request, "analyst")
     body = await request.json()
+    # 获取旧 model_name，用于同步成本模型
+    old_model = get_extraction_store().get_model(model_id)
+    old_name = (old_model.model_name if old_model else "").strip().lower()
+    new_name = (body.get("model_name", "") or "").strip().lower()
+
     result = get_extraction_store().update_model(model_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="模型配置不存在")
+
+    # 如果 model_name 变更了，同步更新成本管理中的模型标识
+    if new_name and new_name != old_name:
+        try:
+            from ..cost.store import get_cost_store
+            cost_store = get_cost_store()
+            cost_model = cost_store.get_model(old_name)
+            if cost_model:
+                cost_store.update_model(old_name, {"identifier": new_name})
+                # 同时重命名存储 key
+                cost_model.identifier = new_name
+                cost_store._models[new_name] = cost_store._models.pop(old_name)
+                cost_store._save_models()
+                logger.info(f"模型名称变更: {old_name} → {new_name}，成本模型已同步")
+        except Exception as e:
+            logger.warning(f"同步成本模型标识失败: {e}")
+
     return {"status": "ok"}
 
 
