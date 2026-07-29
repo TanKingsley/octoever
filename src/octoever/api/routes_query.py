@@ -301,7 +301,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
             try:
                 from ..interpreter import _get_light_llm
                 from langchain_core.messages import HumanMessage
-                llm = _get_light_llm()
+                llm = _get_light_llm("chat")
                 schema_summary = "\n".join(
                     f"{t.name}: {', '.join(c['name']+'('+c['type']+')' for c in t.columns[:6])}"
                     for t in tables

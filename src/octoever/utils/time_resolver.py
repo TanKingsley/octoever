@@ -75,7 +75,7 @@ async def resolve(question: str) -> str:
         from ..interpreter import _get_light_llm
         from langchain_core.messages import HumanMessage
 
-        llm = _get_light_llm()
+        llm = _get_light_llm("timeresolve")
         today = date.today().strftime("%Y-%m-%d (%A)")
         prompt = _TIME_PARSE_PROMPT.format(today=today, question=question)
         response = await llm.ainvoke([HumanMessage(content=prompt)])

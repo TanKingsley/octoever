@@ -208,7 +208,7 @@ async def semantic_check(
         from ..interpreter import _get_light_llm
         from langchain_core.messages import HumanMessage
 
-        llm = _get_light_llm()
+        llm = _get_light_llm("scorer")
         sample = rows[:3] if rows else []
         sample_str = str(sample) if sample else "(无数据)"
         col_str = ", ".join(columns[:10]) if columns else "(无)"

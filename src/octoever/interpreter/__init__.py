@@ -9,28 +9,29 @@ from .followup_generator import FollowupGenerator, FollowupResult
 
 __all__ = ["InsightAnalyzer", "InsightResult", "FollowupGenerator", "FollowupResult"]
 
-# 共享轻量 LLM 实例，避免每次查询重复创建 httpx Client + ChatOpenAI
-_light_llm = None
+# 共享轻量 LLM 实例，按 role 分实例，避免每次查询重复创建
+_light_llms: dict[str, any] = {}
 
 
-def _get_light_llm():
-    """懒加载 + 单例：复用轻量 LLM 实例。"""
-    global _light_llm
-    if _light_llm is None:
+def _get_light_llm(role: str = "insight"):
+    """按 role 区分的懒加载 + 单例 LLM。
+
+    role: insight | timeresolve | semcheck | followup | emptydiag | scorer
+    """
+    if role not in _light_llms:
         from ..config import settings
         from ..llm.langchain_agent import _build_llm
-        _light_llm = _build_llm(model=settings.light_model, temperature=0.3, cost_label="insight")
-    return _light_llm
+        temp = 0.5 if role == "followup" else 0.3
+        _light_llms[role] = _build_llm(model=settings.light_model, temperature=temp, cost_label=role)
+    return _light_llms[role]
 
 
 def _get_light_llm_creative():
-    """高温度版本，用于追问生成。"""
-    from ..config import settings
-    from ..llm.langchain_agent import _build_llm
-    return _build_llm(model=settings.light_model, temperature=0.5, cost_label="followup")
+    """高温度版本，用于追问生成（兼容旧调用方）。"""
+    return _get_light_llm("followup")
 
 
 def reset_light_llm():
-    """重置缓存的轻量 LLM 实例（配置热更新后调用）。"""
-    global _light_llm
-    _light_llm = None
+    """重置所有缓存的轻量 LLM 实例（配置热更新后调用）。"""
+    global _light_llms
+    _light_llms.clear()

@@ -120,7 +120,7 @@ async def _classify_intent(question: str) -> str:
         try:
             from ..interpreter import _get_light_llm
             from langchain_core.messages import HumanMessage
-            llm = _get_light_llm()
+            llm = _get_light_llm("precheck")
             prompt = _INTENT_LLM_PROMPT + f"\n\n用户输入: {question}"
             response = await llm.ainvoke([HumanMessage(content=prompt)])
             intent = (response.content if hasattr(response, "content")
