@@ -644,7 +644,7 @@ class ExtractionEngine:
             "status": "failed",
             "error": "",
             "duration_ms": 0.0,
-            "model_name": model.model_name if model else "",
+            "model_name": (model.model_name or model.name) if model else "",
             "token_usage": 0, "input_tokens": 0, "output_tokens": 0, "image_count": 0,
             "saved_to_db": False,
             "created_at": _now(),
