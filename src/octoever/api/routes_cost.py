@@ -222,8 +222,9 @@ async def get_model_records(
         raise HTTPException(status_code=404, detail="模型不存在")
     records = store.get_records(model_id=identifier, days=days, offset=offset, limit=limit)
     return {"records": [
-        {"id": r.id, "task_id": r.task_id, "task_name": r.task_name,
+        {"id": r.id, "task_id": r.task_id, "task_name": r.task_name, "username": r.username,
          "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
-         "cost": r.cost, "currency": r.currency, "created_at": r.created_at}
+         "image_count": r.image_count, "duration_ms": r.duration_ms,
+         "cost": r.cost, "currency": r.currency, "status": r.status, "created_at": r.created_at}
         for r in records
     ]}

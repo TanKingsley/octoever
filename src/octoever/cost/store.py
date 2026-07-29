@@ -103,10 +103,14 @@ class CostRecord:
     model_name: str = ""
     task_id: str = ""
     task_name: str = ""
+    username: str = ""            # 调用方（任务创建者）
     input_tokens: int = 0
     output_tokens: int = 0
-    cost: float = 0.0           # 本次调用成本
+    image_count: int = 0          # 图片数量
+    duration_ms: float = 0.0      # 调用耗时
+    cost: float = 0.0             # 本次调用成本
     currency: str = "CNY"
+    status: str = ""              # success | failed
     created_at: str = ""
 
 
@@ -177,9 +181,10 @@ class CostStore:
     def _save_records(self) -> None:
         data = [
             {"id": r.id, "model_id": r.model_id, "model_name": r.model_name,
-             "task_id": r.task_id, "task_name": r.task_name,
+             "task_id": r.task_id, "task_name": r.task_name, "username": r.username,
              "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
-             "cost": r.cost, "currency": r.currency, "created_at": r.created_at}
+             "image_count": r.image_count, "duration_ms": r.duration_ms,
+             "cost": r.cost, "currency": r.currency, "status": r.status, "created_at": r.created_at}
             for r in self._records
         ]
         self._records_path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
