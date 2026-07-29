@@ -257,8 +257,8 @@ class CostStore:
         r.created_at = _now()
         with self._lock:
             self._records.insert(0, r)
-            if len(self._records) > 50000:
-                self._records = self._records[:50000]
+            if len(self._records) > 10000:
+                self._records = self._records[:10000]
             self._save_records()
         return r
 
