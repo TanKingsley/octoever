@@ -1629,22 +1629,27 @@ class _PowerAgentLLM:
             try:
                 from ..cost.store import CostRecord, get_cost_store
                 store = get_cost_store()
-                models = {m.identifier: m for m in store.list_models()}
-                for identifier, model in models.items():
-                    if not model.enabled or model.pricing_mode not in ("token", "token_media", "request", "duration"):
-                        continue
-                    if model.pricing_mode == "request":
-                        cost_val = model.request_price
+                model_id = (self._model.model_name or self._model.name or "").strip().lower()
+                cost_model = store.get_model(model_id)
+                if cost_model and cost_model.enabled:
+                    if cost_model.pricing_mode == "request":
+                        cost_val = cost_model.request_price
+                    elif cost_model.pricing_mode in ("token", "token_media"):
+                        cost_val = (tokens / 1_000_000) * cost_model.input_price
                     else:
-                        cost_val = (tokens / 1_000_000) * model.input_price
+                        cost_val = 0
                     if cost_val > 0:
                         store.add_record(CostRecord(
-                            model_id=identifier, model_name=model.name,
+                            model_id=cost_model.identifier, model_name=cost_model.name,
                             task_id="extraction", task_name="extraction",
                             input_tokens=tokens, output_tokens=0,
-                            cost=round(cost_val, 6), currency=model.currency,
+                            cost=round(cost_val, 6), currency=cost_model.currency,
                             status="success"))
-                self._plog("INFO", f"[成本] 记录: tokens={tokens} models={len(models)}")
+                        self._plog("INFO", f"[成本] extraction model={cost_model.identifier} input={tokens} output=0 cost={round(cost_val,6)} {cost_model.currency}")
+                    else:
+                        self._plog("DEBUG", f"[成本] 跳过: tokens={tokens} cost=0")
+                else:
+                    self._plog("DEBUG", f"[成本] 跳过: model={model_id} 未配置定价或无启用")
             except Exception:
                 pass
             return response
