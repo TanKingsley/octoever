@@ -82,6 +82,7 @@ class FollowupGenerator:
                 )),
             ]
             response = await self._llm.ainvoke(messages)
+            import asyncio as _a; _a.ensure_future(_record_followup_cost(response))
             content = (response.content or "").strip()
             questions = self._parse_json_array(content)
             if questions:
@@ -130,3 +131,11 @@ class FollowupGenerator:
             questions.append("能只看排名前 3 的数据吗？")
         questions.append("能把这些数据导出成 Excel 吗？")
         return FollowupResult(questions=questions[:5])
+
+
+async def _record_followup_cost(response):
+    try:
+        from ..cost.store import record_llm_cost
+        await record_llm_cost(response, model_label="followup")
+    except Exception:
+        pass

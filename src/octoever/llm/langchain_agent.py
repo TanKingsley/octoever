@@ -10,6 +10,7 @@ LangChain SQL Agent —— 高度可控的 SQL 生成 Agent。
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -217,6 +218,9 @@ class LangChainSQLAgent(LLMProvider):
             response = await self._llm.ainvoke(messages)
             if temperature is not None:
                 self._llm.temperature = old_temp
+            asyncio.ensure_future(
+                _record_llm_call(response, model_label="nl2sql", task_name=question[:50])
+            )
             content = response.content if hasattr(response, "content") else str(response)
             sql = self._extract_sql(content)
 
@@ -273,6 +277,7 @@ class LangChainSQLAgent(LLMProvider):
         ]
         try:
             response = await self._llm.ainvoke(messages)
+            asyncio.ensure_future(_record_llm_call(response, model_label="explain", task_name=sql[:50]))
             return response.content if hasattr(response, "content") else str(response)
         except Exception as e:
             return f"Explanation failed: {e}"
@@ -318,6 +323,7 @@ class LangChainSQLAgent(LLMProvider):
         ]
         try:
             response = await self._llm.ainvoke(messages)
+            asyncio.ensure_future(_record_llm_call(response, model_label="fix_sql", task_name=sql[:50]))
             content = response.content if hasattr(response, "content") else str(response)
             fixed = self._extract_sql(content)
             return GenerationResult(sql=fixed, raw_response=content, model=self.model)
@@ -375,3 +381,13 @@ def _looks_like_sql(text: str) -> bool:
     import re
     sql_keywords = r"^\s*(SELECT|WITH|EXPLAIN|DESCRIBE|SHOW|INSERT|CREATE|UPDATE|DELETE|ALTER|DROP)\b"
     return bool(re.match(sql_keywords, text, re.IGNORECASE))
+
+
+async def _record_llm_call(response, model_label: str = "", task_name: str = "") -> None:
+    """记录 LLM 调用成本（异步，不抛异常）。"""
+    try:
+        # 延迟导入避免循环依赖
+        from ..cost.store import record_llm_cost
+        await record_llm_cost(response, model_label=model_label, task_name=task_name or "")
+    except Exception:
+        pass

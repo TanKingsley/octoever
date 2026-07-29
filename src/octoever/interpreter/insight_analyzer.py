@@ -13,6 +13,14 @@ from .prompts import INTERPRET_SYSTEM_PROMPT, INTERPRET_USER_PROMPT
 
 logger = logging.getLogger(__name__)
 
+
+async def _record_cost(response, label: str):
+    try:
+        from ..cost.store import record_llm_cost
+        await record_llm_cost(response, model_label=label)
+    except Exception:
+        pass
+
 MAX_PREVIEW_ROWS = 20
 MAX_PREVIEW_CHARS = 2000
 
@@ -113,6 +121,8 @@ class InsightAnalyzer:
                 )),
             ]
             response = await self._llm.ainvoke(messages)
+            import asyncio as _asyncio
+            _asyncio.ensure_future(_record_cost(response, "insight"))
             insight_text = (response.content or "").strip()
             logger.info(f"LLM原始输出: {insight_text[:300]}")
             analysis_type = self._detect_analysis_type(question, columns, rows)
