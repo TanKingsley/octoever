@@ -385,11 +385,19 @@ class CostTrackingLLM:
 
 async def _do_record(response, label: str, username: str = ""):
     """内部：写入 NL2SQL/洞察成本记录（独立文件，不和提取混在一起）。"""
+    import logging
+    logger = logging.getLogger(__name__)
     try:
-        store = get_cost_store()  # 读取定价模型
+        store = get_cost_store()
         models = {m.identifier: m for m in store.list_models()}
         if not models:
+            logger.debug(f"[成本] {label}: 无成本模型配置，跳过")
             return
+        enabled_models = {k: v for k, v in models.items() if v.enabled}
+        if not enabled_models:
+            logger.debug(f"[成本] {label}: 无启用的成本模型，跳过")
+            return
+
         t0 = getattr(response, "_cost_t0", None)
         if t0 is None:
             import time
@@ -398,14 +406,16 @@ async def _do_record(response, label: str, username: str = ""):
 
         meta = getattr(response, "response_metadata", {}) or {}
         usage = meta.get("token_usage", {}) or {}
-        # 兼容不同 provider 的 key 名: OpenAI 用 input_tokens/output_tokens, DeepSeek 用 prompt_tokens/completion_tokens
         input_t = usage.get("input_tokens") or usage.get("prompt_tokens", 0)
         output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
 
+        if input_t + output_t <= 0:
+            logger.debug(f"[成本] {label}: token 为 0 (keys={list(usage.keys())})，跳过")
+            return
+
         nl2sql_store = _get_nl2sql_store()
-        for identifier, model in models.items():
-            if not model.enabled:
-                continue
+        recorded = 0
+        for identifier, model in enabled_models.items():
             if model.pricing_mode == "token":
                 cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
             elif model.pricing_mode == "token_media":
@@ -427,12 +437,14 @@ async def _do_record(response, label: str, username: str = ""):
                 currency=model.currency, status="success",
             )
             nl2sql_store.add(record)
-            import logging
-            logging.getLogger(__name__).info(
+            recorded += 1
+            logger.info(
                 f"[成本] {label} user={username} model={identifier} input={input_t} output={output_t}"
                 f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
-    except Exception:
-        pass
+        if recorded == 0:
+            logger.debug(f"[成本] {label}: input={input_t} output={output_t} 但无可匹配定价模型")
+    except Exception as e:
+        logger.warning(f"[成本] {label}: 记录异常 {e}")
 
 
 def wrap_llm(llm, label: str = "", username: str = ""):
