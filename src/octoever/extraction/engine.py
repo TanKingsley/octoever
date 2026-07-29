@@ -1617,7 +1617,6 @@ class _PowerAgentLLM:
             if not content:
                 content = data.get("choices")[0]["message"]["content"] or data.get("content") or data.get("answer") or str(data)
             tokens = data.get("usage", {}).get("total_tokens", 0)
-            self._plog("INFO", f"推理成功: tokens={tokens} content_len={len(content)} preview={content[:100]}...")
             return _PowerAgentLLM._FakeResponse(content, tokens)
         except Exception as e:
             self._plog("ERROR", f"推理失败: {e}")
