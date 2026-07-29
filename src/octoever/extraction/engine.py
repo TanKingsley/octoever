@@ -851,7 +851,7 @@ class ExtractionEngine:
         temperature = model.temperature if model else 0.1
 
         if model and model.mode == "poweragent" and model.base_url:
-            # PowerAgent 模式：使用自定义 HTTP 客户端
+            # PowerAgent 模式：成本记录在 _PowerAgentLLM.ainvoke 内部处理
             return _PowerAgentLLM(model, temperature, log_cb=self._emit_log)
         elif model and model.base_url:
             # 自定义 OpenAI 兼容 API
@@ -859,17 +859,20 @@ class ExtractionEngine:
             orig_base = settings.openai_base_url
             orig_key = settings.openai_api_key
             try:
-                # 临时替换为自定义配置（非侵入式）
                 settings.openai_base_url = model.base_url
                 if model.api_key:
                     settings.openai_api_key = model.api_key
-                return _build_llm(model=model_name, temperature=temperature)
+                llm = _build_llm(model=model_name, temperature=temperature)
+                from ..cost.store import wrap_llm
+                return wrap_llm(llm, label="extraction", use_main_store=True)
             finally:
                 settings.openai_base_url = orig_base
                 settings.openai_api_key = orig_key
         else:
             # 默认全局配置
-            return _build_llm(model=model_name, temperature=temperature)
+            llm = _build_llm(model=model_name, temperature=temperature)
+            from ..cost.store import wrap_llm
+            return wrap_llm(llm, label="extraction", use_main_store=True)
 
     def _build_user_prompt(self, content: str, config: ExtractionConfig | None) -> str:
         """构建用户提示词。"""
@@ -1468,7 +1471,7 @@ class _PowerAgentLLM:
     class _FakeResponse:
         def __init__(self, content: str, tokens: int = 0):
             self.content = content
-            self.response_metadata = {"token_usage": {"total_tokens": tokens}}
+            self.response_metadata = {"token_usage": {"total_tokens": tokens, "prompt_tokens": tokens}}
 
     # ── Token 懒加载缓存（进程内共享）──
     _cached_token: str | None = None
@@ -1621,7 +1624,30 @@ class _PowerAgentLLM:
             if not content:
                 content = data.get("choices")[0]["message"]["content"] or data.get("content") or data.get("answer") or str(data)
             tokens = data.get("usage", {}).get("total_tokens", 0)
-            return _PowerAgentLLM._FakeResponse(content, tokens)
+            response = _PowerAgentLLM._FakeResponse(content, tokens)
+            import asyncio
+            try:
+                from ..cost.store import CostRecord, get_cost_store
+                store = get_cost_store()
+                models = {m.identifier: m for m in store.list_models()}
+                for identifier, model in models.items():
+                    if not model.enabled or model.pricing_mode not in ("token", "token_media", "request", "duration"):
+                        continue
+                    if model.pricing_mode == "request":
+                        cost_val = model.request_price
+                    else:
+                        cost_val = (tokens / 1_000_000) * model.input_price
+                    if cost_val > 0:
+                        store.add_record(CostRecord(
+                            model_id=identifier, model_name=model.name,
+                            task_id="extraction", task_name="extraction",
+                            input_tokens=tokens, output_tokens=0,
+                            cost=round(cost_val, 6), currency=model.currency,
+                            status="success"))
+                self._plog("INFO", f"[成本] 记录: tokens={tokens} models={len(models)}")
+            except Exception:
+                pass
+            return response
         except Exception as e:
             self._plog("ERROR", f"推理失败: {e}")
             raise

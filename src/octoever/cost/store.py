@@ -340,10 +340,11 @@ class CostTrackingLLM:
     无需改动任何调用点，所有通过此实例的 ainvoke 调用自动记账。
     """
 
-    def __init__(self, llm, label: str = "", username: str = ""):
+    def __init__(self, llm, label: str = "", username: str = "", use_main_store: bool = False):
         object.__setattr__(self, "_llm", llm)
         object.__setattr__(self, "_label", label)
         object.__setattr__(self, "_username", username)
+        object.__setattr__(self, "_use_main_store", use_main_store)
 
     def set_context(self, label: str = "", username: str = ""):
         """更新调用上下文（每次请求前调用）。"""
@@ -377,7 +378,10 @@ class CostTrackingLLM:
             response._cost_t0 = t0
         except Exception:
             pass
-        asyncio.ensure_future(_do_record(response, self._label, self._username))
+        if self._use_main_store:
+            asyncio.ensure_future(record_extraction_cost(response, self._label))
+        else:
+            asyncio.ensure_future(_do_record(response, self._label, self._username))
         return response
 
 
@@ -399,6 +403,41 @@ def invalidate_models_cache():
     global _models_cache
     with _models_cache_lock:
         _models_cache = None
+
+
+async def record_extraction_cost(response, label: str = "extraction"):
+    """记录提取引擎 LLM 调用成本（写入主 cost_records.json，非 NL2SQL 文件）。"""
+    try:
+        store = get_cost_store()
+        models = {m.identifier: m for m in store.list_models()}
+        if not models:
+            return
+        import time
+        t0 = getattr(response, "_cost_t0", None) or time.time()
+        duration_ms = (time.time() - t0) * 1000
+        meta = getattr(response, "response_metadata", {}) or {}
+        usage = meta.get("token_usage", {}) or {}
+        input_t = usage.get("input_tokens") or usage.get("prompt_tokens") or usage.get("total_tokens", 0)
+        output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
+        for identifier, model in models.items():
+            if not model.enabled:
+                continue
+            if model.pricing_mode == "request":
+                cost_val = model.request_price
+            elif model.pricing_mode == "duration":
+                cost_val = (duration_ms / 1000) * model.duration_price
+            else:
+                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
+            if cost_val <= 0:
+                continue
+            store.add_record(CostRecord(
+                model_id=identifier, model_name=model.name,
+                task_id=label, task_name=label,
+                input_tokens=input_t, output_tokens=output_t,
+                duration_ms=round(duration_ms, 1),
+                cost=round(cost_val, 6), currency=model.currency, status="success"))
+    except Exception:
+        pass
 
 
 async def _do_record(response, label: str, username: str = ""):
@@ -463,9 +502,9 @@ async def _do_record(response, label: str, username: str = ""):
         logger.warning(f"[成本] {label}: 记录异常 {e}")
 
 
-def wrap_llm(llm, label: str = "", username: str = ""):
+def wrap_llm(llm, label: str = "", username: str = "", use_main_store: bool = False):
     """给 LLM 实例包一层成本追踪代理。"""
-    return CostTrackingLLM(llm, label, username) if llm else llm
+    return CostTrackingLLM(llm, label, username, use_main_store) if llm else llm
 
 
 # ── NL2SQL 独立成本记录 ──
