@@ -611,11 +611,12 @@ async def run_pipeline(
                 logger.warning(f"[{request_id}] Step 7a2/8 — 语义校验失败: {e}")
         else:
             confidence = finalize_score(confidence)
-        _emit({"stage": "confidence", "status": "done",
-               "score": confidence.score, "level": confidence.level,
-               "details": confidence.details, "warnings": confidence.warnings,
-               "semantic_check": confidence.semantic_check})
-        logger.info(f"[{request_id}] Step 7a2/8 — 置信度: {confidence.score}/100 ({confidence.level})")
+        if confidence is not None:
+            _emit({"stage": "confidence", "status": "done",
+                   "score": confidence.score, "level": confidence.level,
+                   "details": confidence.details, "warnings": confidence.warnings,
+                   "semantic_check": confidence.semantic_check})
+            logger.info(f"[{request_id}] Step 7a2/8 — 置信度: {confidence.score}/100 ({confidence.level})")
 
     # 7b 前：空结果诊断（0 行输出，无需 LLM）
     insight = ""
