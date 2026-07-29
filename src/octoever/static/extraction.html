@@ -1185,8 +1185,15 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
                 <span class="threshold-label">预警阈值</span>
                 <select class="form-select" v-model="costEdit.warn_type" style="width:110px;" v-if="costEdit.warn_enabled"><option value="percent">按百分比</option><option value="fixed">按固定金额</option></select>
                 <input class="form-input" type="number" v-model.number="costEdit.warn_value" :placeholder="costEdit.warn_type==='percent'?'80% 阈值':'500 元'" style="width:120px;" v-if="costEdit.warn_enabled">
-                <span class="threshold-action" v-if="costEdit.warn_enabled">处置：仅告警</span>
-                <span class="threshold-action" v-else style="color:var(--c-text-muted);">未启用</span>
+                <span style="font-size:11px;color:var(--c-text-muted);" v-if="!costEdit.warn_enabled">未启用</span>
+              </div>
+              <div v-if="costEdit.warn_enabled" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--c-border-light);">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <span style="font-size:11px;font-weight:500;">通知渠道</span>
+                  <label v-for="ch in alertChannels" :key="ch.type" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;"><input type="checkbox" :value="ch.type" v-model="costEdit.warn_channels"> {{ch.name}}</label>
+                  <span v-if="alertChannels.length===0" style="font-size:10px;color:var(--c-text-muted);">暂无已配置渠道，请先在告警通知中配置</span>
+                </div>
+                <textarea class="form-input" v-model="costEdit.warn_template" rows="2" :placeholder="'模型 {{name}} 预算使用率已达 {{pct}}%，当前花费 {{cost}}，预算上限 {{limit}}'" style="font-size:11px;font-family:var(--font-mono);resize:vertical;"></textarea>
               </div>
             </div>
             <!-- 限额阈值 -->
@@ -1196,16 +1203,24 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
                 <span class="threshold-label">限额阈值</span>
                 <select class="form-select" v-model="costEdit.limit_type" style="width:110px;" v-if="costEdit.limit_enabled"><option value="percent">按百分比</option><option value="fixed">按固定金额</option></select>
                 <input class="form-input" type="number" v-model.number="costEdit.limit_value" :placeholder="costEdit.limit_type==='percent'?'100% 上限':'1000 元'" style="width:120px;" v-if="costEdit.limit_enabled">
-                <span class="threshold-action" v-if="!costEdit.limit_enabled" style="color:var(--c-text-muted);">未启用</span>
+                <span style="font-size:11px;color:var(--c-text-muted);" v-if="!costEdit.limit_enabled">未启用</span>
               </div>
-              <div v-if="costEdit.limit_enabled" style="display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--c-border-light);">
-                <span style="font-size:11px;font-weight:500;color:var(--c-text);white-space:nowrap;">处置动作</span>
-                <select class="form-select" v-model="costEdit.limit_action" style="flex:1;max-width:200px;">
-                  <option value="alert">仅告警</option>
-                  <option value="throttle" :disabled="costEdit.pricing_mode==='periodic'">访问限流</option>
-                  <option value="block" :disabled="costEdit.pricing_mode==='periodic'">暂停模型调用</option>
-                  <option value="fallback" :disabled="costEdit.pricing_mode==='periodic'">自动降级路由</option>
-                </select>
+              <div v-if="costEdit.limit_enabled">
+                <div style="display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--c-border-light);">
+                  <span style="font-size:11px;font-weight:500;color:var(--c-text);white-space:nowrap;">处置动作</span>
+                  <select class="form-select" v-model="costEdit.limit_action" style="flex:1;max-width:200px;">
+                    <option value="alert">仅告警</option>
+                    <option value="throttle" :disabled="costEdit.pricing_mode==='periodic'">访问限流</option>
+                    <option value="block" :disabled="costEdit.pricing_mode==='periodic'">暂停模型调用</option>
+                    <option value="fallback" :disabled="costEdit.pricing_mode==='periodic'">自动降级路由</option>
+                  </select>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                  <span style="font-size:11px;font-weight:500;">通知渠道</span>
+                  <label v-for="ch in alertChannels" :key="ch.type" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;"><input type="checkbox" :value="ch.type" v-model="costEdit.limit_channels"> {{ch.name}}</label>
+                  <span v-if="alertChannels.length===0" style="font-size:10px;color:var(--c-text-muted);">暂无已配置渠道</span>
+                </div>
+                <textarea class="form-input" v-model="costEdit.limit_template" rows="2" :placeholder="'模型 {{name}} 已达限额，当前花费 {{cost}}，预算上限 {{limit}}，已执行 {{action}}'" style="font-size:11px;font-family:var(--font-mono);resize:vertical;margin-top:6px;"></textarea>
               </div>
               <div v-if="costEdit.pricing_mode==='periodic'" style="font-size:10px;color:var(--c-text-muted);margin-top:8px;display:flex;align-items:center;gap:4px;"><span v-html="Icons.bulb" style="width:11px;height:11px;display:inline-flex;color:#f59e0b;"></span>定额为固定周期资源成本，不支持请求阻断</div>
             </div>
@@ -1898,7 +1913,7 @@ const app = createApp({setup(){
   function costProviderLabel(p){var m={deepseek:'深度求索',anthropic:'Anthropic',openai:'OpenAI',internal:'内部模型',other:'其他'};return m[p]||p;}
   async function loadCostData(){try{var mr=await api('/api/v1/cost/models');var mj=await mr.json();costModels.value=mj.models||[];var sr=await api('/api/v1/cost/stats');var sj=await sr.json();costStats.value=sj;loadAvailableModels();}catch(e){}}
   const costSettleOpen=ref(false),costFormError=ref('');
-  function openCostEdit(m){costPickedModel.value='';costSettleOpen.value=false;costFormError.value='';if(!m){costEdit.value=reactive({id:'',name:'',identifier:'',provider:'deepseek',pricing_mode:'token',enabled:true,currency:'CNY',input_price:null,output_price:null,image_price:null,request_price:null,duration_price:null,periodic_cost:null,budget_period:'monthly',budget_limit:null,warn_enabled:true,warn_type:'percent',warn_value:80,limit_enabled:false,limit_type:'percent',limit_value:100,limit_action:'alert'});loadAvailableModels();}else{costEdit.value=reactive(JSON.parse(JSON.stringify(m)));if(!costEdit.value.warn_type)costEdit.value.warn_type='percent';if(!costEdit.value.limit_type)costEdit.value.limit_type='percent';if(!costEdit.value.budget_period)costEdit.value.budget_period='monthly';}}
+  function openCostEdit(m){costPickedModel.value='';costSettleOpen.value=false;costFormError.value='';if(!m){costEdit.value=reactive({id:'',name:'',identifier:'',provider:'deepseek',pricing_mode:'token',enabled:true,currency:'CNY',input_price:null,output_price:null,image_price:null,request_price:null,duration_price:null,periodic_cost:null,budget_period:'monthly',budget_limit:null,warn_enabled:true,warn_type:'percent',warn_value:80,warn_channels:[],warn_template:'',limit_enabled:false,limit_type:'percent',limit_value:100,limit_channels:[],limit_template:'',limit_action:'alert'});loadAvailableModels();}else{costEdit.value=reactive(JSON.parse(JSON.stringify(m)));if(!costEdit.value.warn_type)costEdit.value.warn_type='percent';if(!costEdit.value.limit_type)costEdit.value.limit_type='percent';if(!costEdit.value.budget_period)costEdit.value.budget_period='monthly';}}
   const costPricingLabel=l=>l==='token'?'Token 计量':l==='token_media'?'Token+多媒体':l==='request'?'按请求':l==='duration'?'按推理时长':l==='periodic'?'周期定额':'按Token';
   const costPriceShort=m=>{var c=m.currency||'CNY';var s=c==='USD'?'$':'¥';try{if(m.pricing_mode==='token'||m.pricing_mode==='token_media')return s+(m.input_price||0).toFixed(4)+'/M';if(m.pricing_mode==='request')return s+(m.request_price||0).toFixed(4)+'/次';if(m.pricing_mode==='duration')return s+(m.duration_price||0).toFixed(4)+'/s';if(m.pricing_mode==='periodic')return s+(m.periodic_cost||0).toFixed(2);}catch(e){}return '—';};
   function onPricingModeChange(){costEdit.value.input_price=0;costEdit.value.output_price=0;costEdit.value.image_price=0;costEdit.value.request_price=0;costEdit.value.duration_price=0;costEdit.value.periodic_cost=0;}

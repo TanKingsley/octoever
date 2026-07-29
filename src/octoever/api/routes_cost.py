@@ -45,7 +45,9 @@ async def list_models():
          "timeout": m.timeout, "max_retries": m.max_retries, "remark": m.remark,
          "budget_period": m.budget_period, "budget_limit": m.budget_limit,
          "warn_enabled": m.warn_enabled, "warn_type": m.warn_type, "warn_value": m.warn_value,
+         "warn_channels": m.warn_channels, "warn_template": m.warn_template or "",
          "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
+         "limit_channels": m.limit_channels, "limit_template": m.limit_template or "",
          "month_cost": m.month_cost, "budget_usage_pct": m.budget_usage_pct,
          "total_calls": m.total_calls, "today_calls": m.today_calls,
          "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
@@ -119,9 +121,13 @@ async def create_model(request: Request):
         warn_enabled=body.get("warn_enabled", True),
         warn_type=body.get("warn_type", "percent"),
         warn_value=float(body.get("warn_value", 80)),
+        warn_channels=list(body.get("warn_channels", []) or []),
+        warn_template=body.get("warn_template", ""),
         limit_enabled=body.get("limit_enabled", False),
         limit_type=body.get("limit_type", "percent"),
         limit_value=float(body.get("limit_value", 100)),
+        limit_channels=list(body.get("limit_channels", []) or []),
+        limit_template=body.get("limit_template", ""),
         limit_action=body.get("limit_action", "alert"),
     )
     result = get_cost_store().create_model(m)

@@ -189,11 +189,71 @@ async def lifespan(app: FastAPI):
     _asyncio4.create_task(_file_cleanup())
     logger.info("   Clean:  文件定期清理已启动（7天过期，每天清理）")
 
+    # 成本巡检（每小时检查一次预算阈值）
+    import asyncio as _asyncio5
+    _stop_cost_patrol = False
+
+    async def _cost_patrol():
+        await _asyncio5.sleep(120)  # 启动后等 2 分钟
+        while not _stop_cost_patrol:
+            try:
+                from octoever.cost.store import get_cost_store
+                from octoever.alerts.senders import send_alert_to_channels
+                store = get_cost_store()
+                store.get_stats()  # 刷新预算使用率
+                alert_store = None
+                for m in store.list_models():
+                    if not m.enabled:
+                        continue
+                    budget = m.budget_limit or 0
+                    if budget <= 0:
+                        continue
+                    cost = m.month_cost or 0
+                    pct = m.budget_usage_pct or 0
+                    # 限额检查（先检查，更严重）
+                    if m.limit_enabled and m.limit_channels and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
+                        _send_cost_alert(m, "limit", cost, budget, pct, alert_store)
+                    # 预警检查
+                    elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
+                        _send_cost_alert(m, "warn", cost, budget, pct, alert_store)
+            except Exception as e:
+                logger.warning(f"成本巡检异常: {e}")
+            await _asyncio5.sleep(3600)  # 每小时
+
+    def _get_threshold_val(typ, val, budget):
+        if typ == "percent":
+            return val
+        return (val / budget * 100) if budget > 0 else 0
+
+    def _send_cost_alert(m, level, cost, budget, pct, alert_store):
+        channels = m.warn_channels if level == "warn" else m.limit_channels
+        template = m.warn_template if level == "warn" else m.limit_template
+        if not channels:
+            return
+        level_label = "预警" if level == "warn" else "限额"
+        if not template:
+            template = f"模型 {m.name} 已达{level_label}线 {pct:.1f}%，当前花费 ¥{cost:.2f}，预算上限 ¥{budget:.2f}"
+        else:
+            template = template.replace("{{name}}", m.name).replace("{{pct}}", f"{pct:.1f}").replace("{{cost}}", f"¥{cost:.2f}").replace("{{limit}}", f"¥{budget:.2f}").replace("{{action}}", m.limit_action)
+        try:
+            if alert_store is None:
+                from octoever.alerts.store import get_alert_store
+                alert_store = get_alert_store()
+            import asyncio
+            asyncio.create_task(send_alert_to_channels(channels, alert_store, template))
+            logger.info(f"💰 成本{level_label}: {m.name} {pct:.1f}% (¥{cost:.2f}/¥{budget:.2f}) → {channels}")
+        except Exception as e:
+            logger.warning(f"成本{level_label}发送失败: {m.name}, {e}")
+
+    _asyncio5.create_task(_cost_patrol())
+    logger.info("   Cost:  成本巡检已启动（每小时检查一次）")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
     _stop_scheduler = True
     _stop_file_cleanup = True
+    _stop_cost_patrol = True
     # 停止智能提取调度器
     try:
         await _extraction_scheduler.stop()
