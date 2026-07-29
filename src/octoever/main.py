@@ -232,9 +232,9 @@ async def lifespan(app: FastAPI):
             return
         level_label = "预警" if level == "warn" else "限额"
         if not template:
-            template = f"模型 {m.name} 已达{level_label}线 {pct:.1f}%，当前花费 ¥{cost:.2f}，预算上限 ¥{budget:.2f}"
+            template = f"【模型成本提醒】\n模型 {m.name} 已达{level_label}线 {pct:.1f}%\n当前花费 ¥{cost:.2f}，预算上限 ¥{budget:.2f}"
         else:
-            template = template.replace("{{name}}", m.name).replace("{{pct}}", f"{pct:.1f}").replace("{{cost}}", f"¥{cost:.2f}").replace("{{limit}}", f"¥{budget:.2f}").replace("{{action}}", m.limit_action)
+            template = template.replace("{{name}}", m.name).replace("{{pct}}", f"{pct:.1f}").replace("{{cost}}", f"¥{cost:.2f}").replace("{{limit}}", f"¥{budget:.2f}").replace("{{budget}}", f"¥{budget:.2f}").replace("{{action}}", m.limit_action)
         try:
             if alert_store is None:
                 from octoever.alerts.store import get_alert_store
