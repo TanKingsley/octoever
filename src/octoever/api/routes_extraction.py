@@ -302,18 +302,19 @@ async def test_unsaved_model(request: Request):
             if body.get("base_url"):
                 kwargs["base_url"] = body["base_url"]
             kwargs["http_client"] = httpx.Client(trust_env=False, timeout=float(timeout))
-            llm = ChatAnthropic(**kwargs)
+            from ..cost.store import wrap_llm
+            llm = wrap_llm(ChatAnthropic(**kwargs), label="test-model")
         elif body.get("base_url"):
             orig_base, orig_key = settings.openai_base_url, settings.openai_api_key
             try:
                 settings.openai_base_url = body.get("base_url", "")
                 settings.openai_api_key = body.get("api_key", "") or orig_key
-                llm = _build_llm(model=model_name, temperature=temperature)
+                llm = _build_llm(model=model_name, temperature=temperature, cost_label="test-model")
             finally:
                 settings.openai_base_url = orig_base
                 settings.openai_api_key = orig_key
         else:
-            llm = _build_llm(model=model_name, temperature=temperature)
+            llm = _build_llm(model=model_name, temperature=temperature, cost_label="test-model")
 
         t0 = _time.perf_counter()
         response = await asyncio.wait_for(llm.ainvoke([HumanMessage(content="你好")]), timeout=timeout)
@@ -367,19 +368,20 @@ async def test_model(model_id: str):
             if m.base_url:
                 kwargs["base_url"] = m.base_url
             kwargs["http_client"] = httpx.Client(trust_env=False, timeout=float(m.timeout or 60))
-            llm = ChatAnthropic(**kwargs)
+            from ..cost.store import wrap_llm
+            llm = wrap_llm(ChatAnthropic(**kwargs), label="test-model")
         elif m.base_url:
             # 自定义公网模型：临时替换 settings 字段
             orig_base, orig_key = settings.openai_base_url, settings.openai_api_key
             try:
                 settings.openai_base_url = m.base_url
                 settings.openai_api_key = m.api_key or orig_key
-                llm = _build_llm(model=model_name, temperature=temperature)
+                llm = _build_llm(model=model_name, temperature=temperature, cost_label="test-model")
             finally:
                 settings.openai_base_url = orig_base
                 settings.openai_api_key = orig_key
         else:
-            llm = _build_llm(model=model_name, temperature=temperature)
+            llm = _build_llm(model=model_name, temperature=temperature, cost_label="test-model")
 
         t0 = _time.perf_counter()
         timeout_s = m.timeout if m.timeout else 60
