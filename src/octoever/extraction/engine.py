@@ -155,6 +155,8 @@ async def _record_task_cost(task, tenant_id: str = "default") -> None:
 
     支持 Token 计量 / 多媒体混合 / 按请求 / 按推理时长 / 周期定额。
     """
+    import logging
+    logger = logging.getLogger(__name__)
     try:
         from ..cost.store import get_cost_store, CostRecord
         from ..extraction.store import get_extraction_store
@@ -162,9 +164,11 @@ async def _record_task_cost(task, tenant_id: str = "default") -> None:
         ext_store = get_extraction_store(tenant_id)
         results = ext_store.get_results(task.id, limit=99999)
         if not results:
+            logger.debug(f"[成本] 提取任务 {task.id} 无结果，跳过")
             return
         models = {m.identifier: m for m in cost_store.list_models()}
         if not models:
+            logger.debug(f"[成本] 提取任务 {task.id}: 无成本模型配置，跳过")
             return
 
         username = getattr(task, "created_by", "") or getattr(task, "username", "") or ""
