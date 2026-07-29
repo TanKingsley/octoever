@@ -398,8 +398,9 @@ async def _do_record(response, label: str, username: str = ""):
 
         meta = getattr(response, "response_metadata", {}) or {}
         usage = meta.get("token_usage", {}) or {}
-        input_t = usage.get("input_tokens", 0)
-        output_t = usage.get("output_tokens", 0)
+        # 兼容不同 provider 的 key 名: OpenAI 用 input_tokens/output_tokens, DeepSeek 用 prompt_tokens/completion_tokens
+        input_t = usage.get("input_tokens") or usage.get("prompt_tokens", 0)
+        output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
 
         nl2sql_store = _get_nl2sql_store()
         for identifier, model in models.items():

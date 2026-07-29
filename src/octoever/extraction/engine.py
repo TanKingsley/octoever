@@ -210,10 +210,14 @@ async def _record_task_cost(task, tenant_id: str = "default") -> None:
                 status=status,
             )
             cost_store.add_record(record)
+            logger.info(f"[成本] model={model.identifier} input={input_t} output={output_t}"
+                        f" images={images} duration={duration:.0f}ms"
+                        f" cost={round(cost_val,6)} {model.currency}"
+                        f" status={status} task={task.id}")
             recorded += 1
 
         if recorded > 0:
-            logger.info(f"[成本] 记录 {recorded} 条调用: task={task.id}")
+            logger.info(f"[成本] 任务 {task.id} 共记录 {recorded} 条调用")
     except Exception as e:
         logger.warning(f"[成本] 记录失败: {e}")
 
@@ -992,12 +996,13 @@ class ExtractionEngine:
         """从 LangChain 响应中提取 token 数。
 
         返回 (input_tokens, output_tokens, total_tokens)。
+        兼容 OpenAI（input_tokens/output_tokens）和 DeepSeek（prompt_tokens/completion_tokens）。
         """
         try:
             meta = getattr(response, "response_metadata", {}) or {}
             usage = meta.get("token_usage", {}) or {}
-            input_t = usage.get("input_tokens", 0)
-            output_t = usage.get("output_tokens", 0)
+            input_t = usage.get("input_tokens") or usage.get("prompt_tokens", 0)
+            output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
             total_t = usage.get("total_tokens", input_t + output_t)
             return input_t, output_t, total_t
         except Exception:
