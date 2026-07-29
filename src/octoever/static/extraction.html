@@ -1190,7 +1190,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
               <div v-if="costEdit.warn_enabled" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--c-border-light);">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                   <span style="font-size:11px;font-weight:500;">通知渠道</span>
-                  <label v-for="ch in alertChannels" :key="ch.type" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;"><input type="checkbox" :value="ch.type" v-model="costEdit.warn_channels"> {{ch.name}}</label>
+                  <label v-for="ch in alertChannels" :key="ch.type" :title="!ch.enabled?'渠道未启用':ch.connected===false?'渠道未连接':''" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;" :style="{opacity:(!ch.enabled||ch.connected===false)?'.4':'1',cursor:(!ch.enabled||ch.connected===false)?'not-allowed':'pointer'}"><input type="checkbox" :value="ch.type" v-model="costEdit.warn_channels" :disabled="!ch.enabled||ch.connected===false"> {{ch.name}}</label>
                   <span v-if="alertChannels.length===0" style="font-size:10px;color:var(--c-text-muted);">暂无已配置渠道，请先在告警通知中配置</span>
                 </div>
                 <textarea class="form-input" v-model="costEdit.warn_template" rows="2" :placeholder="'模型 {{name}} 预算使用率已达 {{pct}}%，当前花费 {{cost}}，预算上限 {{limit}}'" style="font-size:11px;font-family:var(--font-mono);resize:vertical;"></textarea>
