@@ -1214,7 +1214,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
       </div>
       <div class="modal-footer">
         <span v-if="costFormError" style="font-size:12px;color:var(--c-danger);">{{costFormError}}</span><span v-else></span>
-        <div style="display:flex;gap:8px;"><button class="btn btn-sm" @click="costEdit=null">取消</button><button class="tool-btn tool-btn-primary" @click="saveCostModel">{{costEdit.id?'💾 保存修改':'创建模型'}}</button></div>
+        <div style="display:flex;gap:8px;"><button class="btn btn-sm" @click="costEdit=null">取消</button><button class="tool-btn tool-btn-primary" @click="saveCostModel"><span v-html="Icons.save" style="width:13px;height:13px;display:inline-flex;margin-right:6px;"></span>{{costEdit.id?'保存修改':'创建模型'}}</button></div>
       </div>
     </div></div>
   </template>
