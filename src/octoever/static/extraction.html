@@ -1193,7 +1193,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
                   <label v-for="ch in alertChannels" :key="ch.type" :title="!ch.enabled?'渠道未启用':ch.connected===false?'渠道未连接':''" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;" :style="{opacity:(!ch.enabled||ch.connected===false)?'.4':'1',cursor:(!ch.enabled||ch.connected===false)?'not-allowed':'pointer'}"><input type="checkbox" :value="ch.type" v-model="costEdit.warn_channels" :disabled="!ch.enabled||ch.connected===false"> {{ch.name}}</label>
                   <span v-if="alertChannels.length===0" style="font-size:10px;color:var(--c-text-muted);">暂无已配置渠道，请先在告警通知中配置</span>
                 </div>
-                <textarea class="form-input" v-model="costEdit.warn_template" rows="2" :placeholder="'模型 {{name}} 预算使用率已达 {{pct}}%，当前花费 {{cost}}，预算上限 {{limit}}'" style="font-size:11px;font-family:var(--font-mono);resize:vertical;"></textarea>
+                <textarea class="form-input" v-model="costEdit.warn_template" rows="2" :placeholder="'【模型成本提醒】\n模型 {{name}} 预算已达 {{pct}}%，当前花费 {{cost}}，上限 {{limit}}'" style="font-size:11px;font-family:var(--font-mono);resize:vertical;"></textarea>
               </div>
             </div>
             <!-- 限额阈值 -->
