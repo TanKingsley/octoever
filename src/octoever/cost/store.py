@@ -370,15 +370,13 @@ class CostTrackingLLM:
             setattr(self._llm, name, value)
 
     async def ainvoke(self, *args, **kwargs):
-        import time
+        import time, asyncio
         t0 = time.time()
         response = await self._llm.ainvoke(*args, **kwargs)
         try:
             response._cost_t0 = t0
         except Exception:
             pass
-        # 异步记录，不阻塞返回
-        import asyncio
         asyncio.ensure_future(_do_record(response, self._label, self._username))
         return response
 
@@ -398,10 +396,8 @@ async def _do_record(response, label: str, username: str = ""):
             logger.debug(f"[成本] {label}: 无启用的成本模型，跳过")
             return
 
-        t0 = getattr(response, "_cost_t0", None)
-        if t0 is None:
-            import time
-            t0 = time.time()
+        import time
+        t0 = getattr(response, "_cost_t0", None) or time.time()
         duration_ms = (time.time() - t0) * 1000
 
         meta = getattr(response, "response_metadata", {}) or {}
