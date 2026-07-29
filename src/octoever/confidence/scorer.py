@@ -248,3 +248,5 @@ def finalize(
         signal.level = "low"
         signal.warnings.append(f"LLM 语义检查 REJECT: {llm_reason}")
 
+    return signal
+
