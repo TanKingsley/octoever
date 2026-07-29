@@ -151,7 +151,10 @@ def _compare_str(actual: str, op: str, expected: str) -> bool:
 
 
 async def _record_task_cost(task, tenant_id: str = "default") -> None:
-    """记录任务产生的 Token 消耗成本（异步，不影响任务流程）。"""
+    """逐条记录每个 LLM 调用的成本（异步，不影响任务流程）。
+
+    支持 Token 计量 / 多媒体混合 / 按请求 / 按推理时长 / 周期定额。
+    """
     try:
         from ..cost.store import get_cost_store, CostRecord
         from ..extraction.store import get_extraction_store
@@ -160,29 +163,57 @@ async def _record_task_cost(task, tenant_id: str = "default") -> None:
         results = ext_store.get_results(task.id, limit=99999)
         if not results:
             return
-        models = cost_store.list_models()
+        models = {m.identifier: m for m in cost_store.list_models()}
         if not models:
             return
-        for model in models:
-            total_input = sum(
-                r.get("token_usage", 0) for r in results
-                if r.get("model_name") and r["model_name"].lower() == model.identifier.lower()
-            )
-            if total_input <= 0:
+
+        username = getattr(task, "created_by", "") or getattr(task, "username", "") or ""
+        recorded = 0
+
+        for r in results:
+            model_name = (r.get("model_name") or "").strip().lower()
+            if not model_name or model_name == "regex":
                 continue
-            cost_val = (total_input / 1_000_000) * model.input_price
+            model = models.get(model_name)
+            if not model or not model.enabled:
+                continue
+
+            input_t = int(r.get("input_tokens") or r.get("token_usage", 0) or 0)
+            output_t = int(r.get("output_tokens", 0) or 0)
+            images = int(r.get("image_count", 0) or 0)
+            duration = float(r.get("duration_ms", 0) or 0)
+            status = r.get("status", "")
+
+            if model.pricing_mode == "token":
+                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
+            elif model.pricing_mode == "token_media":
+                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price + images * model.image_price
+            elif model.pricing_mode == "request":
+                cost_val = model.request_price
+            elif model.pricing_mode == "duration":
+                cost_val = (duration / 1000) * model.duration_price
+            else:
+                cost_val = r.get("cost", 0) or 0  # periodic 由人工填写
+
             record = CostRecord(
                 model_id=model.identifier,
                 model_name=model.name,
                 task_id=task.id,
                 task_name=task.name,
-                input_tokens=total_input,
-                output_tokens=0,
+                username=username,
+                input_tokens=input_t,
+                output_tokens=output_t,
+                image_count=images,
+                duration_ms=duration,
                 cost=round(cost_val, 6),
                 currency=model.currency,
+                status=status,
             )
             cost_store.add_record(record)
-            logger.info(f"[成本] 记录: model={model.identifier} tokens={total_input} cost={round(cost_val,6)}")
+            recorded += 1
+
+        if recorded > 0:
+            logger.info(f"[成本] 记录 {recorded} 条调用: task={task.id}")
     except Exception as e:
         logger.warning(f"[成本] 记录失败: {e}")
 
@@ -614,7 +645,7 @@ class ExtractionEngine:
             "error": "",
             "duration_ms": 0.0,
             "model_name": model.model_name if model else "",
-            "token_usage": 0,
+            "token_usage": 0, "input_tokens": 0, "output_tokens": 0, "image_count": 0,
             "saved_to_db": False,
             "created_at": _now(),
         }
@@ -719,7 +750,11 @@ class ExtractionEngine:
                         result["status"] = "pending_review" if field_errors else "success"
                         if field_errors:
                             result["error"] = "; ".join(field_errors[:3])
-                    result["token_usage"] = self._extract_token_count(response)
+                    input_t, output_t, total_t = self._extract_token_count(response)
+                    result["token_usage"] = total_t
+                    result["input_tokens"] = input_t
+                    result["output_tokens"] = output_t
+                    result["image_count"] = 0
                     result["duration_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
                     return result
 
@@ -766,7 +801,8 @@ class ExtractionEngine:
             "extracted": {}, "confidence": {}, "raw_response": "",
             "status": "success", "error": "",
             "duration_ms": 0.0, "model_name": "regex",
-            "token_usage": 0, "saved_to_db": False, "created_at": _now(),
+            "token_usage": 0, "input_tokens": 0, "output_tokens": 0, "image_count": 0,
+            "saved_to_db": False, "created_at": _now(),
         }
         t0 = _time.perf_counter()
         extracted = {}
@@ -952,13 +988,20 @@ class ExtractionEngine:
             scores[name] = round(score, 2)
         return scores
 
-    def _extract_token_count(self, response) -> int:
-        """从 LangChain 响应中提取 token 数。"""
+    def _extract_token_count(self, response) -> tuple[int, int, int]:
+        """从 LangChain 响应中提取 token 数。
+
+        返回 (input_tokens, output_tokens, total_tokens)。
+        """
         try:
             meta = getattr(response, "response_metadata", {}) or {}
-            return meta.get("token_usage", {}).get("total_tokens", 0)
+            usage = meta.get("token_usage", {}) or {}
+            input_t = usage.get("input_tokens", 0)
+            output_t = usage.get("output_tokens", 0)
+            total_t = usage.get("total_tokens", input_t + output_t)
+            return input_t, output_t, total_t
         except Exception:
-            return 0
+            return 0, 0, 0
 
     # ── 内部：数据源读取 ──
 
