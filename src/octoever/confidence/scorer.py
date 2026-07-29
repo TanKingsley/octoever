@@ -218,7 +218,6 @@ async def semantic_check(
             columns=col_str, sample_rows=sample_str,
         )
         response = await llm.ainvoke([HumanMessage(content=prompt)])
-        import asyncio as _a; _a.ensure_future(_record_cost(response, "scorer"))
         text = (response.content if hasattr(response, "content")
                 else str(response)).strip()
 
@@ -249,11 +248,3 @@ def finalize(
         signal.level = "low"
         signal.warnings.append(f"LLM 语义检查 REJECT: {llm_reason}")
 
-    return signal
-
-async def _record_cost(response, label: str):
-    try:
-        from ..cost.store import record_llm_cost
-        await record_llm_cost(response, model_label=label)
-    except Exception:
-        pass

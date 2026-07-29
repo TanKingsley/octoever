@@ -83,7 +83,6 @@ async def suggest_semantic(ftype: str, req: dict):
         HumanMessage(content=f"已有{prompt_type}：\n{existing_text}\n\n请生成5条新{prompt_type}建议："),
     ]
     response = await llm.ainvoke(messages)
-    import asyncio as _a; _a.ensure_future(_sc_record_cost(response, "semantic"))
     text = (response.content or "").strip()
     import json as _json, re as _re
     try: suggestions = _json.loads(text) if text.startswith("[") else _json.loads(_re.search(r'\[.*\]', text, _re.DOTALL).group(0))
@@ -341,11 +340,3 @@ async def delete_relation(rid: str, request: Request):
               request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="关联不存在")
-
-
-async def _sc_record_cost(response, label: str):
-    try:
-        from ..cost.store import record_llm_cost
-        await record_llm_cost(response, model_label=label)
-    except Exception:
-        pass

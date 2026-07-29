@@ -141,7 +141,6 @@ async def _generate_retry_suggestions(
             question=question, sql=sql, schema_context=schema_ctx,
         )
         response = await llm.ainvoke([HumanMessage(content=prompt)])
-        import asyncio as _a; _a.ensure_future(_record_cost(response, "emptydiag"))
         text = (response.content if hasattr(response, "content")
                 else str(response)).strip()
 
@@ -179,11 +178,3 @@ def _sql_short(sql: str) -> str:
     s = sql.strip().replace("\n", " ")
     if len(s) > 150:
         s = s[:147] + "..."
-    return s
-
-async def _record_cost(response, label: str):
-    try:
-        from ..cost.store import record_llm_cost
-        await record_llm_cost(response, model_label=label)
-    except Exception:
-        pass

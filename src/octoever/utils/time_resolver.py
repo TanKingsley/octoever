@@ -79,18 +79,9 @@ async def resolve(question: str) -> str:
         today = date.today().strftime("%Y-%m-%d (%A)")
         prompt = _TIME_PARSE_PROMPT.format(today=today, question=question)
         response = await llm.ainvoke([HumanMessage(content=prompt)])
-        import asyncio as _a; _a.ensure_future(_record_cost(response, "timeresolve"))
         text = (response.content if hasattr(response, "content")
                 else str(response)).strip()
         logger.info(f"⏰ 时间解析: '{question[:50]}...' → {text[:80]}")
         return text
     except Exception as e:
         logger.warning(f"时间解析失败: {e}")
-        return ""
-
-async def _record_cost(response, label: str):
-    try:
-        from ..cost.store import record_llm_cost
-        await record_llm_cost(response, model_label=label)
-    except Exception:
-        pass

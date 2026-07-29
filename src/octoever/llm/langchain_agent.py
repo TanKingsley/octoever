@@ -10,7 +10,6 @@ LangChain SQL Agent —— 高度可控的 SQL 生成 Agent。
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
@@ -56,12 +55,14 @@ def _build_llm(
     provider: str = "openai",
     model: str | None = None,
     temperature: float = 0.0,
+    cost_label: str = "",
 ) -> BaseChatModel:
-    """构造 LangChain 兼容的 LLM 实例。"""
+    """构造 LangChain 兼容的 LLM 实例（可选自动成本追踪）。"""
     provider = provider or settings.llm_provider
 
+    llm = None
     if provider == "anthropic":
-        return ChatAnthropic(
+        llm = ChatAnthropic(
             model=model or settings.sql_gen_model,
             temperature=temperature,
             api_key=settings.anthropic_api_key,
@@ -71,7 +72,7 @@ def _build_llm(
             from langchain_ollama import ChatOllama
         except ImportError:
             raise ImportError("使用 Ollama 需要安装 langchain-ollama: pip install langchain-ollama")
-        return ChatOllama(
+        llm = ChatOllama(
             model=model or settings.sql_gen_model,
             temperature=temperature,
             base_url=settings.ollama_base_url,
@@ -88,7 +89,12 @@ def _build_llm(
             kwargs["base_url"] = settings.openai_base_url
         # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
         kwargs["http_client"] = httpx.Client(trust_env=False, timeout=60.0)
-        return ChatOpenAI(**kwargs)
+        llm = ChatOpenAI(**kwargs)
+
+    if cost_label:
+        from ..cost.store import wrap_llm
+        return wrap_llm(llm, cost_label)
+    return llm
 
 
 class LangChainSQLAgent(LLMProvider):
@@ -117,7 +123,7 @@ class LangChainSQLAgent(LLMProvider):
         self.provider = provider
         self.model = model or settings.sql_gen_model
         self.mode = mode
-        self._llm = _build_llm(provider, model)
+        self._llm = _build_llm(provider, model, cost_label="nl2sql")
 
         # Agent 模式下初始化 SQLDatabase
         self._sql_db: SQLDatabase | None = None
@@ -218,9 +224,6 @@ class LangChainSQLAgent(LLMProvider):
             response = await self._llm.ainvoke(messages)
             if temperature is not None:
                 self._llm.temperature = old_temp
-            asyncio.ensure_future(
-                _record_llm_call(response, model_label="nl2sql", task_name=question[:50])
-            )
             content = response.content if hasattr(response, "content") else str(response)
             sql = self._extract_sql(content)
 
@@ -277,7 +280,6 @@ class LangChainSQLAgent(LLMProvider):
         ]
         try:
             response = await self._llm.ainvoke(messages)
-            asyncio.ensure_future(_record_llm_call(response, model_label="explain", task_name=sql[:50]))
             return response.content if hasattr(response, "content") else str(response)
         except Exception as e:
             return f"Explanation failed: {e}"
@@ -323,7 +325,6 @@ class LangChainSQLAgent(LLMProvider):
         ]
         try:
             response = await self._llm.ainvoke(messages)
-            asyncio.ensure_future(_record_llm_call(response, model_label="fix_sql", task_name=sql[:50]))
             content = response.content if hasattr(response, "content") else str(response)
             fixed = self._extract_sql(content)
             return GenerationResult(sql=fixed, raw_response=content, model=self.model)
@@ -383,11 +384,3 @@ def _looks_like_sql(text: str) -> bool:
     return bool(re.match(sql_keywords, text, re.IGNORECASE))
 
 
-async def _record_llm_call(response, model_label: str = "", task_name: str = "") -> None:
-    """记录 LLM 调用成本（异步，不抛异常）。"""
-    try:
-        # 延迟导入避免循环依赖
-        from ..cost.store import record_llm_cost
-        await record_llm_cost(response, model_label=model_label, task_name=task_name or "")
-    except Exception:
-        pass
