@@ -195,17 +195,23 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 @keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}
 .input-err{border-color:#ef4444!important;animation:shake .5s ease;box-shadow:0 0 0 3px rgba(239,68,68,.15)!important}
 .field-err{font-size:11px;color:#ef4444;margin-top:4px;padding-left:2px}
-.cost-block{background:var(--c-surface-alt);border:1px solid var(--c-border-light);border-radius:8px;margin-bottom:14px;overflow:hidden}
-.cost-block-hd{display:flex;align-items:center;gap:8px;padding:12px 14px;font-weight:600;font-size:12.5px;color:var(--c-text);border-bottom:1px solid var(--c-border-light);background:var(--c-surface)}
-.cost-block-hd--toggle{cursor:pointer;user-select:none}
+.form-hint{font-size:10px;color:var(--c-text-muted);font-weight:400;margin-top:1px}
+.cost-link{font-size:12px;color:var(--c-accent);background:var(--c-accent-light);padding:8px 12px;border-radius:6px;border:1px dashed var(--c-accent);}
+.cost-block{background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;margin-bottom:16px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.cost-block-hd{display:flex;align-items:center;gap:8px;padding:14px 16px;font-weight:600;font-size:13px;color:var(--c-text);border-bottom:1px solid var(--c-border-light);background:var(--c-surface-alt)}
+.cost-block-hd--toggle{cursor:pointer;user-select:none;transition:background .15s}
 .cost-block-hd--toggle:hover{background:var(--c-accent-light)}
-.cost-block-icon{font-size:14px;line-height:1}
-.threshold-row{margin-top:10px;padding:10px 12px;background:#fff;border-radius:6px}
-.threshold-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.threshold-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer}
-.threshold-label{flex-shrink:0;min-width:60px}
-.threshold-action{font-size:11px;color:var(--c-text-muted);white-space:nowrap}
-.threshold-action-row{display:flex;align-items:center;gap:10px;margin-top:8px}
+.threshold-card{border:1px solid var(--c-border-light);border-radius:8px;padding:12px 14px;margin-bottom:10px;background:var(--c-surface-alt);transition:border-color .15s}
+.threshold-card:last-child{margin-bottom:0}
+.threshold-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.threshold-toggle{display:inline-flex;align-items:center;cursor:pointer;flex-shrink:0}
+.threshold-label{flex-shrink:0;min-width:55px;font-size:12.5px;font-weight:600;color:var(--c-text)}
+.threshold-action{font-size:11px;color:#6366f1;font-weight:500;white-space:nowrap;margin-left:4px}
+.toggle{position:relative;display:inline-flex;align-items:center;cursor:pointer}
+.toggle .slider{width:34px;height:20px;border-radius:10px;transition:background .25s;position:relative;flex-shrink:0}
+.toggle .slider::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .25s;box-shadow:0 1px 3px rgba(0,0,0,.15)}
+.toggle input:checked+.slider{background:#10b981}
+.toggle input:checked+.slider::after{left:16px}
 .export-item{padding:7px 12px;cursor:pointer;font-size:13px;font-weight:500;color:var(--c-text);border-radius:6px;border-bottom:1px solid var(--c-border-light);transition:all .12s}
 .export-item:last-child{border-bottom:none}
 .export-item:hover{background:#eff6ff}
@@ -1117,88 +1123,92 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
       </div>
     </div>
     <!-- 新增/编辑成本模型 Modal -->
-    <div class="modal-overlay" v-if="costEdit" @click.self="costEdit=null"><div class="modal-box" style="max-width:600px;">
+    <div class="modal-overlay" v-if="costEdit" @click.self="costEdit=null"><div class="modal-box" style="max-width:640px;">
       <div class="modal-header"><h3>{{costEdit.id?'编辑':'新增'}}模型配置</h3><button class="btn btn-ghost btn-sm" @click="costEdit=null">✕</button></div>
-      <div class="modal-body" style="max-height:calc(90vh - 120px);overflow-y:auto;">
+      <div class="modal-body" style="max-height:calc(90vh - 120px);overflow-y:auto;padding:20px 24px;">
         <!-- 选择模型 -->
-        <div v-if="!costEdit.id" class="form-group" style="margin-bottom:14px;">
+        <div v-if="!costEdit.id" class="form-group" style="margin-bottom:16px;">
           <label class="form-label">选择模型 <span style="color:var(--c-danger);">*</span></label>
           <select class="form-select" v-model="costPickedModel" @change="onPickCostModel" style="width:100%;">
-            <option value="">-- 从已有模型配置中选择 --</option>
+            <option value="">-- 从模型管理中选择已测试成功的模型 --</option>
             <option v-for="am in availableModels" :key="am.identifier" :value="am.identifier" :disabled="am.has_pricing">{{am.name}} ({{am.model_name}}){{am.has_pricing?' — 已定价':''}}</option>
           </select>
         </div>
+        <div v-if="costEdit.id&&costEdit.name" class="cost-link" style="margin-bottom:16px;"><span v-html="Icons.link" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:5px;color:var(--c-accent);"></span>已关联模型：{{costEdit.name}}（{{costEdit.identifier}}）</div>
         <!-- 基础信息 -->
-        <div class="form-row"><div class="form-group"><label class="form-label">模型名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-err':costErrFields.name}" v-model="costEdit.name" maxlength="64"></div><div class="form-group"><label class="form-label">模型标识</label><input class="form-input" :class="{'input-err':costErrFields.identifier}" v-model="costEdit.identifier" disabled :style="{color:'var(--c-text-muted)',background:'var(--c-surface-alt)'}"></div></div>
-        <div class="form-row"><div class="form-group"><label class="form-label">提供商</label><select class="form-select" v-model="costEdit.provider"><option value="deepseek">深度求索</option><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option><option value="internal">内部模型</option><option value="other">其他</option></select></div><div class="form-group"><label class="form-label">状态</label><select class="form-select" v-model="costEdit.enabled"><option :value="true">● 启用</option><option :value="false">○ 停用</option></select></div></div>
-        <!-- 计费模式 -->
-        <div class="form-group" style="margin-bottom:14px;">
-          <label class="form-label">计费模式 <span style="color:var(--c-danger);">*</span></label>
-          <select class="form-select" v-model="costEdit.pricing_mode" @change="onPricingModeChange" style="width:100%;">
-            <option value="token" title="适用于 DeepSeek、通义等文本大模型 API，按照输入、输出 Token 分别计价">Token 计量</option>
-            <option value="token_media" title="同时支持 Token 和图片混合计费，适用于多模态模型">Token + 多媒体混合计量</option>
-            <option value="request" title="按 API 请求次数计费，适用于固定格式输出的场景">按请求计量</option>
-            <option value="duration" title="适用于本地部署模型，根据单次推理耗时核算成本">按推理时长计量</option>
-            <option value="periodic" title="常驻运行的模型服务器，按月分摊固定硬件成本">周期定额计费</option>
-          </select>
-        </div>
-        <!-- ① 计价参数 -->
+        <div class="form-row"><div class="form-group"><label class="form-label">模型名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-err':costErrFields.name}" v-model="costEdit.name" maxlength="64" placeholder="如 DeepSeek V3"></div><div class="form-group"><label class="form-label">模型标识</label><input class="form-input" :class="{'input-err':costErrFields.identifier}" v-model="costEdit.identifier" disabled :style="{color:'var(--c-text-muted)',background:'var(--c-surface-alt)'}"></div></div>
+        <div class="form-row" style="margin-bottom:16px;"><div class="form-group"><label class="form-label">提供商</label><select class="form-select" v-model="costEdit.provider"><option value="deepseek">深度求索</option><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option><option value="internal">内部模型</option><option value="other">其他</option></select></div><div class="form-group"><label class="form-label">状态</label><div style="display:flex;align-items:center;gap:10px;height:38px;"><label class="toggle" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" v-model="costEdit.enabled" style="display:none;"><span class="slider" :style="{background:costEdit.enabled?'#10b981':'#d1d5db'}"></span><span style="font-size:12px;">{{costEdit.enabled?'启用':'停用'}}</span></label></div></div></div>
+        <!-- ① 计价参数 + 计费模式 -->
         <div class="cost-block">
-          <div class="cost-block-hd"><span class="cost-block-icon">💰</span>计价参数</div>
-          <div v-if="costEdit.pricing_mode==='token'||costEdit.pricing_mode==='token_media'" class="form-row">
-            <div class="form-group"><label class="form-label">输入 Token 单价 (元/百万tokens)</label><input class="form-input" type="number" v-model.number="costEdit.input_price" min="0" step="0.00001" placeholder="0"></div>
-            <div class="form-group"><label class="form-label">输出 Token 单价 (元/百万tokens)</label><input class="form-input" type="number" v-model.number="costEdit.output_price" min="0" step="0.00001" placeholder="0"></div>
+          <div class="cost-block-hd"><span v-html="Icons.zap" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>计费与计价</div>
+          <div style="padding:14px;">
+            <div class="form-group" style="margin-bottom:12px;">
+              <label class="form-label">计费模式 <span style="color:var(--c-danger);">*</span></label>
+              <select class="form-select" v-model="costEdit.pricing_mode" @change="onPricingModeChange" style="width:100%;">
+                <option value="token" title="适用于 DeepSeek、通义等文本大模型 API，按照输入、输出 Token 分别计价">Token 计量 — 按输入/输出 Token 分别计价</option>
+                <option value="token_media" title="同时支持 Token 和图片混合计费，适用于多模态模型">Token + 多媒体混合计量 — 同时支持图片计费</option>
+                <option value="request" title="按 API 请求次数计费，适用于固定格式输出的场景">按请求计量 — 按 API 调用次数计费</option>
+                <option value="duration" title="适用于本地部署模型，根据单次推理耗时核算成本">按推理时长计量 — 按 GPU 推理耗时计费</option>
+                <option value="periodic" title="常驻运行的模型服务器，按月分摊固定硬件成本">周期定额计费 — 固定周期分摊硬件成本</option>
+              </select>
+            </div>
+            <div style="border-top:1px dashed var(--c-border-light);padding-top:12px;">
+              <div v-if="costEdit.pricing_mode==='token'||costEdit.pricing_mode==='token_media'">
+                <div class="form-row"><div class="form-group"><label class="form-label">输入单价<div class="form-hint">元 / 百万 tokens</div></label><input class="form-input" type="number" v-model.number="costEdit.input_price" min="0" step="0.00001" placeholder="如 1.0"></div><div class="form-group"><label class="form-label">输出单价<div class="form-hint">元 / 百万 tokens</div></label><input class="form-input" type="number" v-model.number="costEdit.output_price" min="0" step="0.00001" placeholder="如 2.0"></div></div>
+                <div v-if="costEdit.pricing_mode==='token_media'" class="form-group"><label class="form-label">图片单价<div class="form-hint">元 / 张</div></label><input class="form-input" type="number" v-model.number="costEdit.image_price" min="0" step="0.00001" placeholder="如 0.02" style="max-width:260px;"></div>
+              </div>
+              <div v-if="costEdit.pricing_mode==='request'" class="form-group"><label class="form-label">请求单价<div class="form-hint">元 / 次</div></label><input class="form-input" type="number" v-model.number="costEdit.request_price" min="0" step="0.00001" placeholder="如 0.01" style="max-width:260px;"></div>
+              <div v-if="costEdit.pricing_mode==='duration'" class="form-group"><label class="form-label">推理单价<div class="form-hint">元 / 秒</div></label><input class="form-input" type="number" v-model.number="costEdit.duration_price" min="0" step="0.00001" placeholder="如 0.0001" style="max-width:260px;"></div>
+              <div v-if="costEdit.pricing_mode==='periodic'" class="form-group"><label class="form-label">周期固定成本<div class="form-hint">元 / 月</div></label><input class="form-input" type="number" v-model.number="costEdit.periodic_cost" min="0" step="0.01" placeholder="如 2000" style="max-width:260px;"><div style="font-size:11px;color:var(--c-text-muted);margin-top:6px;display:flex;align-items:center;gap:4px;"><span v-html="Icons.bulb" style="width:12px;height:12px;display:inline-flex;color:#f59e0b;"></span>定额为固定周期资源成本，不随调用量动态消耗</div></div>
+            </div>
           </div>
-          <div v-if="costEdit.pricing_mode==='token_media'" class="form-group"><label class="form-label">图片单价 (元/张)</label><input class="form-input" type="number" v-model.number="costEdit.image_price" min="0" step="0.00001" placeholder="0" style="max-width:240px;"></div>
-          <div v-if="costEdit.pricing_mode==='request'" class="form-group"><label class="form-label">单次请求单价 (元/次)</label><input class="form-input" type="number" v-model.number="costEdit.request_price" min="0" step="0.00001" placeholder="0" style="max-width:240px;"></div>
-          <div v-if="costEdit.pricing_mode==='duration'" class="form-group"><label class="form-label">推理单价 (元/秒)</label><input class="form-input" type="number" v-model.number="costEdit.duration_price" min="0" step="0.00001" placeholder="0" style="max-width:240px;"></div>
-          <div v-if="costEdit.pricing_mode==='periodic'" class="form-group"><label class="form-label">周期固定成本 (元)</label><input class="form-input" type="number" v-model.number="costEdit.periodic_cost" min="0" step="0.01" placeholder="0" style="max-width:240px;"><div style="font-size:10px;color:var(--c-text-muted);margin-top:4px;">💡 定额为固定周期资源成本，不随调用量动态消耗</div></div>
         </div>
-        <!-- ② 成本结算设置（默认折叠） -->
+        <!-- ② 成本结算设置 -->
         <div class="cost-block" v-if="costEdit.pricing_mode!=='periodic'">
-          <div class="cost-block-hd cost-block-hd--toggle" @click="costSettleOpen=!costSettleOpen"><span class="cost-block-icon">{{costSettleOpen?'▾':'▸'}}</span>成本结算设置</div>
-          <div v-if="costSettleOpen" style="padding:10px 14px;"><div class="form-group"><label class="form-label">币种</label><select class="form-select" v-model="costEdit.currency"><option value="CNY">人民币 (CNY)</option><option value="USD">美元 (USD)</option></select></div></div>
+          <div class="cost-block-hd cost-block-hd--toggle" @click="costSettleOpen=!costSettleOpen"><span style="display:inline-flex;align-items:center;width:14px;height:14px;transition:transform .2s;" :style="{transform:costSettleOpen?'rotate(90deg)':'rotate(0)'}"><span v-html="Icons.play" style="width:10px;height:10px;display:inline-flex;color:var(--c-text-muted);"></span></span>成本结算设置 <span style="font-size:10px;color:var(--c-text-muted);font-weight:400;margin-left:4px;">（币种配置，本地核算无需展开）</span></div>
+          <div v-if="costSettleOpen" style="padding:14px;border-top:1px dashed var(--c-border-light);"><div class="form-group"><label class="form-label">结算币种</label><select class="form-select" v-model="costEdit.currency"><option value="CNY">人民币 (CNY) ¥</option><option value="USD">美元 (USD) $</option></select></div></div>
         </div>
         <!-- ③ 预算与超限管控 -->
         <div class="cost-block">
-          <div class="cost-block-hd"><span class="cost-block-icon">📊</span>预算与超限管控</div>
-          <div style="padding:10px 14px;">
-            <div class="form-row">
-              <div class="form-group"><label class="form-label">预算周期</label><select class="form-select" v-model="costEdit.budget_period"><option value="monthly">月度</option><option value="daily">日</option></select></div>
-              <div class="form-group"><label class="form-label">预算上限 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-err':costErrFields.budget_limit}" type="number" v-model.number="costEdit.budget_limit" min="0" step="0.01" placeholder="0.00"><div v-if="costErrFields.budget_limit" class="field-err">请填写预算上限</div></div>
-            </div>
+          <div class="cost-block-hd"><span v-html="Icons.chart" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>预算与超限管控</div>
+          <div style="padding:14px;">
+            <div class="form-row"><div class="form-group"><label class="form-label">预算周期</label><select class="form-select" v-model="costEdit.budget_period"><option value="monthly">月度</option><option value="daily">每日</option></select></div><div class="form-group"><label class="form-label">预算上限 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-err':costErrFields.budget_limit}" type="number" v-model.number="costEdit.budget_limit" min="0" step="0.01" placeholder="0.00"><div v-if="costErrFields.budget_limit" class="field-err">请填写预算上限</div></div></div>
             <!-- 预警阈值 -->
-            <div class="threshold-row">
-              <div class="threshold-bar">
-                <label class="threshold-toggle"><input type="checkbox" v-model="costEdit.warn_enabled"><span class="threshold-label">预警阈值</span></label>
-                <select class="form-select" v-model="costEdit.warn_type" style="width:90px;" v-if="costEdit.warn_enabled"><option value="percent">百分比</option><option value="fixed">固定金额</option></select>
-                <input class="form-input" type="number" v-model.number="costEdit.warn_value" :placeholder="costEdit.warn_type==='percent'?'80':'500'" style="width:100px;" v-if="costEdit.warn_enabled">
+            <div class="threshold-card">
+              <div class="threshold-row">
+                <label class="toggle threshold-toggle"><input type="checkbox" v-model="costEdit.warn_enabled" style="display:none;"><span class="slider"></span></label>
+                <span class="threshold-label">预警阈值</span>
+                <select class="form-select" v-model="costEdit.warn_type" style="width:110px;" v-if="costEdit.warn_enabled"><option value="percent">按百分比</option><option value="fixed">按固定金额</option></select>
+                <input class="form-input" type="number" v-model.number="costEdit.warn_value" :placeholder="costEdit.warn_type==='percent'?'80% 阈值':'500 元'" style="width:120px;" v-if="costEdit.warn_enabled">
                 <span class="threshold-action" v-if="costEdit.warn_enabled">处置：仅告警</span>
+                <span class="threshold-action" v-else style="color:var(--c-text-muted);">未启用</span>
               </div>
             </div>
             <!-- 限额阈值 -->
-            <div class="threshold-row">
-              <div class="threshold-bar">
-                <label class="threshold-toggle"><input type="checkbox" v-model="costEdit.limit_enabled"><span class="threshold-label">限额阈值</span></label>
-                <select class="form-select" v-model="costEdit.limit_type" style="width:90px;" v-if="costEdit.limit_enabled"><option value="percent">百分比</option><option value="fixed">固定金额</option></select>
-                <input class="form-input" type="number" v-model.number="costEdit.limit_value" :placeholder="costEdit.limit_type==='percent'?'100':'1000'" style="width:100px;" v-if="costEdit.limit_enabled">
+            <div class="threshold-card">
+              <div class="threshold-row">
+                <label class="toggle threshold-toggle"><input type="checkbox" v-model="costEdit.limit_enabled" style="display:none;"><span class="slider"></span></label>
+                <span class="threshold-label">限额阈值</span>
+                <select class="form-select" v-model="costEdit.limit_type" style="width:110px;" v-if="costEdit.limit_enabled"><option value="percent">按百分比</option><option value="fixed">按固定金额</option></select>
+                <input class="form-input" type="number" v-model.number="costEdit.limit_value" :placeholder="costEdit.limit_type==='percent'?'100% 上限':'1000 元'" style="width:120px;" v-if="costEdit.limit_enabled">
+                <span class="threshold-action" v-if="!costEdit.limit_enabled" style="color:var(--c-text-muted);">未启用</span>
               </div>
-              <div v-if="costEdit.limit_enabled" class="threshold-action-row">
-                <label class="form-label" style="min-width:0;flex-shrink:0;">处置动作</label>
-                <select class="form-select" v-model="costEdit.limit_action" style="flex:1;">
+              <div v-if="costEdit.limit_enabled" style="display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--c-border-light);">
+                <span style="font-size:11px;font-weight:500;color:var(--c-text);white-space:nowrap;">处置动作</span>
+                <select class="form-select" v-model="costEdit.limit_action" style="flex:1;max-width:200px;">
                   <option value="alert">仅告警</option>
                   <option value="throttle" :disabled="costEdit.pricing_mode==='periodic'">访问限流</option>
                   <option value="block" :disabled="costEdit.pricing_mode==='periodic'">暂停模型调用</option>
                   <option value="fallback" :disabled="costEdit.pricing_mode==='periodic'">自动降级路由</option>
                 </select>
               </div>
-              <div v-if="costEdit.pricing_mode==='periodic'" style="font-size:10px;color:var(--c-text-muted);margin-top:4px;">💡 定额为固定周期资源成本，不随调用量动态消耗，不支持请求阻断</div>
+              <div v-if="costEdit.pricing_mode==='periodic'" style="font-size:10px;color:var(--c-text-muted);margin-top:8px;display:flex;align-items:center;gap:4px;"><span v-html="Icons.bulb" style="width:11px;height:11px;display:inline-flex;color:#f59e0b;"></span>定额为固定周期资源成本，不支持请求阻断</div>
             </div>
           </div>
         </div>
       </div>
       <div class="modal-footer">
-        <span v-if="costFormError" style="font-size:11px;color:var(--c-danger);">{{costFormError}}</span><span v-else></span>
+        <span v-if="costFormError" style="font-size:12px;color:var(--c-danger);">{{costFormError}}</span><span v-else></span>
         <div style="display:flex;gap:8px;"><button class="btn btn-sm" @click="costEdit=null">取消</button><button class="tool-btn tool-btn-primary" @click="saveCostModel">{{costEdit.id?'💾 保存修改':'创建模型'}}</button></div>
       </div>
     </div></div>
