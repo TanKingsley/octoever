@@ -384,9 +384,9 @@ class CostTrackingLLM:
 
 
 async def _do_record(response, label: str, username: str = ""):
-    """内部：实际写入成本记录。"""
+    """内部：写入 NL2SQL/洞察成本记录（独立文件，不和提取混在一起）。"""
     try:
-        store = get_cost_store()
+        store = get_cost_store()  # 读取定价模型
         models = {m.identifier: m for m in store.list_models()}
         if not models:
             return
@@ -401,6 +401,7 @@ async def _do_record(response, label: str, username: str = ""):
         input_t = usage.get("input_tokens", 0)
         output_t = usage.get("output_tokens", 0)
 
+        nl2sql_store = _get_nl2sql_store()
         for identifier, model in models.items():
             if not model.enabled:
                 continue
@@ -424,7 +425,7 @@ async def _do_record(response, label: str, username: str = ""):
                 cost=round(cost_val, 6),
                 currency=model.currency, status="success",
             )
-            store.add_record(record)
+            nl2sql_store.add(record)
             import logging
             logging.getLogger(__name__).info(
                 f"[成本] {label} user={username} model={identifier} input={input_t} output={output_t}"
@@ -436,6 +437,73 @@ async def _do_record(response, label: str, username: str = ""):
 def wrap_llm(llm, label: str = "", username: str = ""):
     """给 LLM 实例包一层成本追踪代理。"""
     return CostTrackingLLM(llm, label, username) if llm else llm
+
+
+# ── NL2SQL 独立成本记录 ──
+
+class _Nl2sqlCostStore:
+    """NL2SQL 查询 + 洞察/追问成本记录（独立文件，不和提取混在一起）。"""
+
+    def __init__(self, tenant_id: str = "default"):
+        base = Path(settings.project_root) / "data" / tenant_id
+        base.mkdir(parents=True, exist_ok=True)
+        self._path = base / "cost_records_nl2sql.json"
+        self._lock = threading.Lock()
+        self._records: list[CostRecord] = []
+
+    def _load(self):
+        if self._path.exists():
+            try:
+                data = json.loads(self._path.read_text())
+                self._records = [CostRecord(**e) for e in data]
+            except Exception:
+                pass
+
+    def add(self, r: CostRecord):
+        self._load()
+        if not r.id:
+            r.id = _hash_id(r.model_id + r.task_id + _now())
+        r.created_at = _now()
+        with self._lock:
+            self._records.insert(0, r)
+            if len(self._records) > 10000:
+                self._records = self._records[:10000]
+            self._path.write_text(json.dumps([
+                {"id": x.id, "model_id": x.model_id, "model_name": x.model_name,
+                 "task_id": x.task_id, "task_name": x.task_name, "username": x.username,
+                 "input_tokens": x.input_tokens, "output_tokens": x.output_tokens,
+                 "image_count": x.image_count, "duration_ms": x.duration_ms,
+                 "cost": x.cost, "currency": x.currency, "status": x.status, "created_at": x.created_at}
+                for x in self._records
+            ], ensure_ascii=False, indent=2))
+
+    def get_records(self, days: int = 30, offset: int = 0, limit: int = 50):
+        self._load()
+        import time as _t
+        cutoff = _t.time() - days * 86400
+        result = []
+        for r in self._records:
+            try:
+                ts = _t.mktime(_t.strptime(r.created_at, "%Y-%m-%d %H:%M:%S"))
+            except Exception:
+                ts = 0
+            if ts >= cutoff:
+                result.append(r)
+        result.sort(key=lambda r: r.created_at, reverse=True)
+        return result[offset:offset + limit]
+
+
+_nl2sql_store: _Nl2sqlCostStore | None = None
+_nl2sql_store_lock = threading.Lock()
+
+
+def _get_nl2sql_store():
+    global _nl2sql_store
+    if _nl2sql_store is None:
+        with _nl2sql_store_lock:
+            if _nl2sql_store is None:
+                _nl2sql_store = _Nl2sqlCostStore()
+    return _nl2sql_store
 
 
 # ── 单例 ──
