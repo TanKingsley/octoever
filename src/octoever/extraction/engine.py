@@ -685,8 +685,10 @@ class ExtractionEngine:
         for attempt in range(max_retries + 1):
             try:
                 llm = self._build_model_llm(model)
+                if llm is None:
+                    raise RuntimeError("_build_model_llm 返回 None")
                 uname = getattr(_task, "created_by", "") or "" if _task else ""
-                if _task and hasattr(llm, "set_task_context"):
+                if hasattr(llm, "set_task_context"):
                     llm.set_task_context(task_id=_task.id, task_name=_task.name, username=uname)
                 elif hasattr(llm, "set_context"):
                     llm.set_context(label="extraction", username=uname)
