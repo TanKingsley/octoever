@@ -380,6 +380,7 @@ class ExtractionEngine:
                         r.get("index", 0),
                         config, model,
                         max_retries,
+                        _task=task,
                     )
                     # 更新结果
                     self._store.update_result(task_id, r.get("id", ""), new_r)
@@ -496,6 +497,7 @@ class ExtractionEngine:
                         _cloud_file=is_cloud_file,
                         _file_path=item.get("_file_path", ""),
                         _filename=item.get("_filename", ""),
+                        _task=task,
                     )
                     elapsed = (_time.perf_counter() - t_item) * 1000
                     result["duration_ms"] = round(elapsed, 1)
@@ -634,6 +636,7 @@ class ExtractionEngine:
         _cloud_file: bool = False,
         _file_path: str = "",
         _filename: str = "",
+        _task: Any = None,
     ) -> dict:
         """对单条数据调用 LLM 提取结构化字段。"""
         result = {
@@ -682,9 +685,9 @@ class ExtractionEngine:
         for attempt in range(max_retries + 1):
             try:
                 llm = self._build_model_llm(model)
-                if hasattr(llm, "set_task_context"):
-                    llm.set_task_context(task_id=task.id, task_name=task.name,
-                                         username=getattr(task, "created_by", "") or "")
+                if _task and hasattr(llm, "set_task_context"):
+                    llm.set_task_context(task_id=_task.id, task_name=_task.name,
+                                         username=getattr(_task, "created_by", "") or "")
                 from langchain_core.messages import SystemMessage, HumanMessage
 
                 # 云端模式：上传文件到 PA 平台
