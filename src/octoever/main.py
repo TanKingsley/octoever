@@ -197,16 +197,9 @@ async def lifespan(app: FastAPI):
         await _asyncio5.sleep(60)  # 启动后等 1 分钟
         while not _stop_cost_patrol:
             try:
-                from octoever.cost.store import get_cost_store, _get_nl2sql_store
+                from octoever.cost.store import get_cost_store
                 store = get_cost_store()
-                store.get_stats()  # 刷新提取侧统计
-                # 合并 NL2SQL 侧成本
-                nl2sql_store = _get_nl2sql_store()
-                nl2sql_records = nl2sql_store.get_records(days=30, limit=99999)
-                nl2sql_cost: dict[str, float] = {}
-                for r in nl2sql_records:
-                    mid = r.model_id or ""
-                    nl2sql_cost[mid] = nl2sql_cost.get(mid, 0) + r.cost
+                store.get_stats()  # 刷新统计（仅提取侧 cost_records.json）
 
                 for m in store.list_models():
                     if not m.enabled:
@@ -214,12 +207,8 @@ async def lifespan(app: FastAPI):
                     budget = m.budget_limit or 0
                     if budget <= 0:
                         continue
-                    extraction_cost = m.month_cost or 0
-                    extra_cost = nl2sql_cost.get(m.identifier, 0)
-                    total_cost = extraction_cost + extra_cost
-                    pct = round(total_cost / budget * 100, 1) if budget > 0 else 0
-                    m.budget_usage_pct = pct
-                    m.month_cost = total_cost
+                    pct = m.budget_usage_pct or 0
+                    total_cost = m.month_cost or 0
 
                     logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{total_cost:.2f}/¥{budget:.2f}) warn={m.warn_enabled} ch={m.warn_channels} limit={m.limit_enabled} ch={m.limit_channels}")
 
@@ -229,7 +218,7 @@ async def lifespan(app: FastAPI):
                         _send_cost_alert(m, "warn", total_cost, budget, pct, None)
             except Exception as e:
                 logger.warning(f"成本巡检异常: {e}")
-            await _asyncio5.sleep(3600)  # 每小时
+            await _asyncio5.sleep(300)  # 每 5 分钟
 
     def _get_threshold_val(typ, val, budget):
         if typ == "percent":
@@ -258,7 +247,7 @@ async def lifespan(app: FastAPI):
             logger.warning(f"成本{level_label}发送失败: {m.name}, {e}")
 
     _asyncio5.create_task(_cost_patrol())
-    logger.info("   Cost:  成本巡检已启动（每小时检查一次）")
+    logger.info("   Cost:  成本巡检已启动（每5分钟检查，仅提取侧）")
 
     # 后台批量刷盘 NL2SQL 成本记录（每 30 秒）
     import asyncio as _a6
