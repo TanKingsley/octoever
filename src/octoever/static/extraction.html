@@ -1302,7 +1302,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
                   <span style="font-size:11px;font-weight:500;white-space:nowrap;">限流速率</span>
                   <input class="form-input" type="number" v-model.number="costEdit.throttle_rps" min="0.1" step="0.1" style="width:80px;font-size:11px;">
                   <span style="font-size:11px;color:var(--c-text-muted);">次/秒</span>
-                  <span style="font-size:10px;color:var(--c-text-muted);">（超限后限制每秒最大调用数）</span>
+                  <span style="font-size:10px;color:var(--c-text-muted);">（超限后限制每秒最大调用数，建议设为正常 QPS 的 50%~80%）</span>
                 </div>
               </div>
               <div v-if="costEdit.pricing_mode==='periodic'" style="font-size:10px;color:var(--c-text-muted);margin-top:8px;display:flex;align-items:center;gap:4px;"><span v-html="Icons.bulb" style="width:11px;height:11px;display:inline-flex;color:#f59e0b;"></span>定额为固定周期资源成本，不支持请求阻断</div>
