@@ -682,6 +682,9 @@ class ExtractionEngine:
         for attempt in range(max_retries + 1):
             try:
                 llm = self._build_model_llm(model)
+                if hasattr(llm, "set_task_context"):
+                    llm.set_task_context(task_id=task.id, task_name=task.name,
+                                         username=getattr(task, "created_by", "") or "")
                 from langchain_core.messages import SystemMessage, HumanMessage
 
                 # 云端模式：上传文件到 PA 平台
@@ -1493,6 +1496,11 @@ class _PowerAgentLLM:
         self._client: Any = None
         self._log_cb = log_cb
 
+    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
+        self._ctx_task_id = task_id
+        self._ctx_task_name = task_name
+        self._ctx_username = username
+
     def _plog(self, level: str, msg: str):
         """双写：控制台 + 任务 UI 日志。"""
         if level == "ERROR":
@@ -1637,7 +1645,9 @@ class _PowerAgentLLM:
                     if cost_val > 0:
                         store.add_record(CostRecord(
                             model_id=cost_model.identifier, model_name=cost_model.name,
-                            task_id="extraction", task_name="extraction",
+                            task_id=getattr(self, "_ctx_task_id", "extraction"),
+                            task_name=getattr(self, "_ctx_task_name", "extraction"),
+                            username=getattr(self, "_ctx_username", ""),
                             input_tokens=tokens, output_tokens=0,
                             cost=round(cost_val, 6), currency=cost_model.currency,
                             status="success"))
