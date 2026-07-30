@@ -76,6 +76,7 @@ class CostModel:
     limit_action: str = "alert"         # alert | throttle | block | fallback
     limit_channels: list[str] = field(default_factory=list)   # 通知渠道
     limit_template: str = ""            # 通知模板，空则用默认
+    throttle_rps: float = 1.0           # 限流 QPS（仅 throttle 模式有效）
 
     # ── 兼容旧字段（读取旧数据时自动迁移）─
     monthly_budget: float = 0.0         # → budget_limit
@@ -169,7 +170,7 @@ class CostStore:
              "warn_enabled": m.warn_enabled, "warn_type": m.warn_type, "warn_value": m.warn_value,
              "warn_channels": m.warn_channels, "warn_template": m.warn_template,
              "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
-             "limit_channels": m.limit_channels, "limit_template": m.limit_template,
+             "limit_channels": m.limit_channels, "limit_template": m.limit_template, "throttle_rps": m.throttle_rps,
              "monthly_budget": m.monthly_budget,
              "alert_threshold_80": m.alert_threshold_80, "alert_threshold_100": m.alert_threshold_100,
              "overrun_action": m.overrun_action,
@@ -221,7 +222,7 @@ class CostStore:
                    "context_limit", "max_output_tokens", "timeout", "max_retries", "remark",
                    "budget_period", "budget_limit",
                    "warn_enabled", "warn_type", "warn_value", "warn_channels", "warn_template",
-                   "limit_enabled", "limit_type", "limit_value", "limit_action", "limit_channels", "limit_template",
+                   "limit_enabled", "limit_type", "limit_value", "limit_action", "limit_channels", "limit_template", "throttle_rps",
                    "monthly_budget", "alert_threshold_80", "alert_threshold_100", "overrun_action",
                    "sort_order", "identifier"}
         for k, v in data.items():
