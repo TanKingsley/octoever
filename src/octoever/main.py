@@ -194,12 +194,19 @@ async def lifespan(app: FastAPI):
     _stop_cost_patrol = False
 
     async def _cost_patrol():
-        await _asyncio5.sleep(60)  # 启动后等 1 分钟
+        await _asyncio5.sleep(60)
         while not _stop_cost_patrol:
             try:
                 from octoever.cost.store import get_cost_store
+                import time as _t
                 store = get_cost_store()
-                store.get_stats()  # 刷新统计（仅提取侧 cost_records.json）
+                store.get_stats()  # 刷新提取侧统计（近30天）
+
+                # 按周期计算每个模型的预算使用率
+                now = _t.time()
+                today_start = _t.strftime("%Y-%m-%d")
+                month_start = _t.strftime("%Y-%m-01")
+                all_records = store._records if store._records else []
 
                 for m in store.list_models():
                     if not m.enabled:
@@ -207,18 +214,25 @@ async def lifespan(app: FastAPI):
                     budget = m.budget_limit or 0
                     if budget <= 0:
                         continue
-                    pct = m.budget_usage_pct or 0
-                    total_cost = m.month_cost or 0
 
-                    logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{total_cost:.2f}/¥{budget:.2f}) warn={m.warn_enabled} ch={m.warn_channels} limit={m.limit_enabled} ch={m.limit_channels}")
+                    if m.budget_period == "daily":
+                        period_cost = sum(r.cost for r in all_records if (r.created_at or "").startswith(today_start))
+                    else:
+                        period_cost = sum(r.cost for r in all_records if (r.created_at or "") >= month_start)
+
+                    pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
+                    m.budget_usage_pct = pct
+                    m.month_cost = period_cost
+
+                    logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
 
                     if m.limit_enabled and m.limit_channels and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
-                        _send_cost_alert(m, "limit", total_cost, budget, pct, None)
+                        _send_cost_alert(m, "limit", period_cost, budget, pct, None)
                     elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
-                        _send_cost_alert(m, "warn", total_cost, budget, pct, None)
+                        _send_cost_alert(m, "warn", period_cost, budget, pct, None)
             except Exception as e:
                 logger.warning(f"成本巡检异常: {e}")
-            await _asyncio5.sleep(300)  # 每 5 分钟
+            await _asyncio5.sleep(300)
 
     def _get_threshold_val(typ, val, budget):
         if typ == "percent":
