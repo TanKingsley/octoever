@@ -30,8 +30,10 @@ async def list_models():
     store = get_cost_store()
     models = store.list_models()
     store.get_stats()  # 刷新运行时统计字段
-    # 自动迁移旧数据
-    _migrate_old_models()
+    # 自动迁移旧数据（仅首次）
+    if not getattr(_migrate_old_models, "_done", False):
+        _migrate_old_models()
+        _migrate_old_models._done = True
 
     return {"models": [
         {"id": m.id, "name": m.name, "identifier": m.identifier,
