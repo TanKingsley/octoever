@@ -206,6 +206,10 @@ async def lifespan(app: FastAPI):
                 now = _t.time()
                 today_start = _t.strftime("%Y-%m-%d")
                 month_start = _t.strftime("%Y-%m-01")
+                # 本周一 00:00
+                wd = _t.localtime().tm_wday
+                week_start_dt = _t.localtime(_t.time() - wd * 86400)
+                week_start = _t.strftime("%Y-%m-%d", week_start_dt)
                 all_records = store._records if store._records else []
 
                 for m in store.list_models():
@@ -217,6 +221,8 @@ async def lifespan(app: FastAPI):
 
                     if m.budget_period == "daily":
                         period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "").startswith(today_start))
+                    elif m.budget_period == "weekly":
+                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= week_start)
                     else:
                         period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= month_start)
 

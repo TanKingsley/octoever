@@ -61,7 +61,7 @@ class CostModel:
     remark: str = ""
 
     # ── 预算配置 ──
-    budget_period: str = "monthly"      # monthly | daily
+    budget_period: str = "monthly"      # monthly | daily | weekly
     budget_limit: float = 0.0           # 预算上限
     # 预警阈值
     warn_enabled: bool = True

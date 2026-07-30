@@ -1165,7 +1165,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
             <div class="cost-info-card">
               <div class="cost-info-card-title"><span v-html="Icons.chart" style="display:inline-flex;color:var(--c-text);margin-right:3px;"></span>预算预警</div>
               <div style="display:flex;gap:10px;margin-bottom:8px;">
-                <div style="flex:1;text-align:center;"><div style="font-size:10px;color:var(--c-text-muted);">{{(costDetail.budget_period||'monthly')==='daily'?'日预算':'月预算'}}</div><div style="font-size:18px;font-weight:700;">{{costDetail.currency==='USD'?'$':'¥'}}{{((costDetail.budget_limit||costDetail.monthly_budget||0)).toFixed(2)}}</div></div>
+                <div style="flex:1;text-align:center;"><div style="font-size:10px;color:var(--c-text-muted);">{{(costDetail.budget_period||'monthly')==='daily'?'日预算':(costDetail.budget_period||'monthly')==='weekly'?'周预算':'月预算'}}</div><div style="font-size:18px;font-weight:700;">{{costDetail.currency==='USD'?'$':'¥'}}{{((costDetail.budget_limit||costDetail.monthly_budget||0)).toFixed(2)}}</div></div>
                 <div style="flex:1;text-align:center;"><div style="font-size:10px;color:var(--c-text-muted);">已消耗</div><div style="font-size:18px;font-weight:700;" :style="{color:(costDetail.budget_usage_pct||0)>=80?'#f59e0b':''}">{{costDetail.currency==='USD'?'$':'¥'}}{{(costDetail.month_cost||0).toFixed(2)}}</div></div>
                 <div style="flex:1;text-align:center;"><div style="font-size:10px;color:var(--c-text-muted);">使用率</div><div style="font-size:18px;font-weight:700;" :style="{color:(costDetail.budget_usage_pct||0)>=80?'#f59e0b':'#10b981'}">{{(costDetail.budget_usage_pct||0).toFixed(1)}}%</div></div>
               </div>
@@ -1254,7 +1254,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
         <div class="cost-block">
           <div class="cost-block-hd"><span v-html="Icons.chart" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>预算与超限管控</div>
           <div style="padding:14px;">
-            <div class="form-row"><div class="form-group"><label class="form-label">预算周期</label><select class="form-select" v-model="costEdit.budget_period"><option value="monthly">月度</option><option value="daily">每日</option></select></div><div class="form-group"><label class="form-label">预算上限 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-err':costErrFields.budget_limit}" type="number" v-model.number="costEdit.budget_limit" min="0" step="0.01" placeholder="0.00"><div v-if="costErrFields.budget_limit" class="field-err">请填写预算上限</div></div></div>
+            <div class="form-row"><div class="form-group"><label class="form-label">预算周期</label><select class="form-select" v-model="costEdit.budget_period"><option value="monthly">月度</option><option value="weekly">每周</option><option value="daily">每日</option></select></div><div class="form-group"><label class="form-label">预算上限 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-err':costErrFields.budget_limit}" type="number" v-model.number="costEdit.budget_limit" min="0" step="0.01" placeholder="0.00"><div v-if="costErrFields.budget_limit" class="field-err">请填写预算上限</div></div></div>
             <!-- 预警阈值 -->
             <div class="threshold-card">
               <div class="threshold-row">
