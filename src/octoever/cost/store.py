@@ -259,8 +259,18 @@ class CostStore:
             self._records.insert(0, r)
             if len(self._records) > 10000:
                 self._records = self._records[:10000]
-            self._save_records()
+            self._dirty = True
         return r
+
+    def flush_records(self):
+        """批量刷盘（合并多次 add_record 为一次写入）。"""
+        if not getattr(self, "_dirty", False):
+            return
+        with self._lock:
+            if not getattr(self, "_dirty", False):
+                return
+            self._save_records()
+            self._dirty = False
 
     def get_records(self, model_id: str = "", days: int = 30, offset: int = 0, limit: int = 50) -> list[CostRecord]:
         self._ensure_loaded()
