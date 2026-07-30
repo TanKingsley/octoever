@@ -362,14 +362,6 @@ class CostTrackingLLM:
             object.__setattr__(self, "_label", label)
         if username:
             object.__setattr__(self, "_username", username)
-        # 透传原 LLM 的所有属性
-        for attr in dir(llm):
-            if attr.startswith("_"):
-                continue
-            try:
-                object.__setattr__(self, attr, getattr(llm, attr))
-            except Exception:
-                pass
 
     def __getattr__(self, name):
         return getattr(self._llm, name)
