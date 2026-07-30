@@ -1109,10 +1109,48 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
       <div class="cost-split-divider"></div>
       <!-- ═══ RIGHT ═══ -->
       <div class="cost-split-right">
-      <div v-if="!selectedCostId" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--c-text-muted);gap:16px;">
-        <div v-html="Icons.octoHero" style="width:80px;height:80px;color:var(--c-accent);opacity:.25;"></div>
-        <div style="font-size:14px;font-weight:600;color:var(--c-text-muted);">嘿！八爪鱼触手空空 👈</div>
-        <div style="font-size:12px;color:var(--c-text-dim);">快去左边选中模型，我来调取账单</div>
+      <div v-if="!selectedCostId" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--c-text-muted);gap:0;">
+        <style>
+@keyframes octoFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+@keyframes tentacleWave{0%,100%{d:path('M14 26c-3 3-2 8 0 12s5 3 8 0')}25%{d:path('M14 26c-4 2-3 9 0 12s5 2 8 1')}50%{d:path('M14 26c-2 4-2 8 0 11s6 3 8 0')}75%{d:path('M14 26c-4 3-2 10 0 12s5 3 9-1')}}
+@keyframes tentacleWave2{0%,100%{d:path('M20 26c-2 4-1 9 0 13s5 2 7 0')}25%{d:path('M20 26c-3 3 0 10 1 12s4 3 8 0')}50%{d:path('M20 26c-1 5-1 8 0 12s5 2 7 1')}75%{d:path('M20 26c-3 4-2 11 0 13s6 2 8-1')}}
+@keyframes tentacleWave3{0%,100%{d:path('M28 26c2 4 1 9 0 13s-5 2-7 0')}25%{d:path('M28 26c3 3 0 10-1 12s-4 3-8 0')}50%{d:path('M28 26c1 5 0 8 0 12s-5 2-7 1')}75%{d:path('M28 26c3 4 2 11 0 13s-6 2-8-1')}}
+@keyframes tentacleWave4{0%,100%{d:path('M34 26c3 3 2 8 0 12s-5 3-8 0')}25%{d:path('M34 26c4 2 3 9 0 12s-5 2-8 1')}50%{d:path('M34 26c2 4 2 8 0 11s-6 3-8 0')}75%{d:path('M34 26c4 3 2 10 0 12s-5 3-9-1')}}
+@keyframes lookAround{0%,100%{transform:translateX(0)}25%{transform:translateX(2px)}50%{transform:translateX(-1px)}75%{transform:translateX(1.5px)}}
+@keyframes blink{0%,90%,100%{opacity:1}95%{opacity:0}}
+@keyframes popIn{0%{transform:scale(0);opacity:0}60%{transform:scale(1.1);opacity:1}100%{transform:scale(1);opacity:1}}
+@keyframes blinkCursor{0%,50%{opacity:0}51%,100%{opacity:1}}
+.octo-float{animation:octoFloat 3s ease-in-out infinite}
+.octo-eye-left{animation:lookAround 4s ease-in-out infinite}
+.octo-eye-right{animation:lookAround 4s ease-in-out .2s infinite}
+.octo-blink{animation:blink 4s ease-in-out infinite}
+.octo-pop{animation:popIn .4s ease-out}
+.octo-cursor{animation:blinkCursor .8s step-end infinite}
+.tentacle-w1{animation:tentacleWave 2.5s ease-in-out infinite}
+.tentacle-w2{animation:tentacleWave2 2.5s ease-in-out .3s infinite}
+.tentacle-w3{animation:tentacleWave3 2.5s ease-in-out .6s infinite}
+.tentacle-w4{animation:tentacleWave4 2.5s ease-in-out .9s infinite}
+        </style>
+        <svg width="140" height="120" viewBox="0 0 48 48" class="octo-float" style="overflow:visible;color:var(--c-accent);opacity:.35;">
+          <!-- 身体 -->
+          <ellipse cx="24" cy="16" rx="10" ry="8" fill="currentColor" opacity="0.9"/>
+          <!-- 触手 -->
+          <g class="tentacle-w1"><path d="M14 26c-3 3-2 8 0 12s5 3 8 0" fill="currentColor" opacity="0.5"/></g>
+          <g class="tentacle-w2"><path d="M20 26c-2 4-1 9 0 13s5 2 7 0" fill="currentColor" opacity="0.6"/></g>
+          <g class="tentacle-w3"><path d="M28 26c2 4 1 9 0 13s-5 2-7 0" fill="currentColor" opacity="0.6"/></g>
+          <g class="tentacle-w4"><path d="M34 26c3 3 2 8 0 12s-5 3-8 0" fill="currentColor" opacity="0.5"/></g>
+          <!-- 眼睛 -->
+          <g class="octo-blink">
+            <circle cx="20" cy="14" r="3" fill="#fff"/>
+            <circle cx="28" cy="14" r="3" fill="#fff"/>
+            <g class="octo-eye-left"><circle cx="20" cy="14" r="1.5" fill="#1f2937"/></g>
+            <g class="octo-eye-right"><circle cx="28" cy="14" r="1.5" fill="#1f2937"/></g>
+          </g>
+        </svg>
+        <div class="octo-pop" style="background:var(--c-surface);border:1px solid var(--c-border);border-radius:12px;padding:12px 18px;margin-top:4px;box-shadow:0 2px 8px rgba(0,0,0,.06);max-width:220px;text-align:center;">
+          <div style="font-size:13px;font-weight:600;color:var(--c-text);margin-bottom:4px;">嘿！触手空空 👈</div>
+          <div style="font-size:11px;color:var(--c-text-dim);">快去左边选中模型，我来调取账单<span class="octo-cursor" style="display:inline-block;width:1px;height:13px;background:var(--c-accent);vertical-align:text-bottom;margin-left:2px;"></span></div>
+        </div>
       </div>
       <div v-if="selectedCostId&&costDetail" class="card fill" style="overflow:hidden;border-radius:10px;margin-bottom:0;">
         <div style="display:flex;align-items:center;padding:10px 14px;border-bottom:1px solid var(--c-border-light);background:var(--c-surface-alt);gap:8px;"><span style="font-weight:600;font-size:13px;flex:1;">{{costDetail.name}} 详情</span><span @click="selectedCostId='';costDetail=null" style="cursor:pointer;font-size:12px;color:var(--c-text-muted);">✕ 清空</span></div>
