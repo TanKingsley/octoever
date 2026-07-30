@@ -1593,30 +1593,27 @@ class _PowerAgentLLM:
             raise
 
     async def ainvoke(self, messages, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
-        import uuid
+        import uuid, time
         token = await self._get_token()
         cid = chat_id or str(uuid.uuid4())
         ciid = chatitem_id or str(uuid.uuid4())
-        # 构建 PA 消息列表（system + user）
         pa_messages = []
         for m in (messages or []):
             role = "system" if m.__class__.__name__ == "SystemMessage" else "user"
             pa_messages.append({"content": m.content, "role": role})
         user_content = messages[-1].content if messages else ""
         body = {
-            "chatId": cid,
-            "chatItemId": ciid,
+            "chatId": cid, "chatItemId": ciid,
             "appId": self._model.agent_id,
-            "messages": pa_messages,
-            "variables": {},
-            "detail": False,
-            "stream": False,
+            "messages": pa_messages, "variables": {},
+            "detail": False, "stream": False,
         }
         url = f"{self._model.base_url}/openapi/engine/chat/v1/completions"
         self._plog("INFO", f"推理请求: agent={self._model.agent_id} prompt={user_content[:100]}...")
+        t0 = time.time()
         try:
             resp = await self._get_client().post(url, json=body, headers={"Content-Type": "application/json", "token": token})
-            # Token 失效时强制刷新（重试由外层 Layer 3 统一处理）
+            elapsed = (time.time() - t0) * 1000
             if resp.status_code == 401:
                 self._plog("WARN", "Token 失效，强制刷新")
                 _PowerAgentLLM._force_refresh_token()
@@ -1632,39 +1629,42 @@ class _PowerAgentLLM:
                 content = data.get("choices")[0]["message"]["content"] or data.get("content") or data.get("answer") or str(data)
             tokens = data.get("usage", {}).get("total_tokens", 0)
             response = _PowerAgentLLM._FakeResponse(content, tokens)
-            import asyncio
-            try:
-                from ..cost.store import CostRecord, get_cost_store
-                store = get_cost_store()
-                model_id = (self._model.model_name or self._model.name or "").strip().lower()
-                cost_model = store.get_model(model_id)
-                if cost_model and cost_model.enabled:
-                    if cost_model.pricing_mode == "request":
-                        cost_val = cost_model.request_price
-                    elif cost_model.pricing_mode in ("token", "token_media"):
-                        cost_val = (tokens / 1_000_000) * cost_model.input_price
-                    else:
-                        cost_val = 0
-                    if cost_val > 0:
-                        store.add_record(CostRecord(
-                            model_id=cost_model.identifier, model_name=cost_model.name,
-                            task_id=getattr(self, "_ctx_task_id", "extraction"),
-                            task_name=getattr(self, "_ctx_task_name", "extraction"),
-                            username=getattr(self, "_ctx_username", ""),
-                            input_tokens=tokens, output_tokens=0,
-                            cost=round(cost_val, 6), currency=cost_model.currency,
-                            status="success"))
-                        self._plog("INFO", f"[成本] extraction model={cost_model.identifier} input={tokens} output=0 cost={round(cost_val,6)} {cost_model.currency}")
-                    else:
-                        self._plog("DEBUG", f"[成本] 跳过: tokens={tokens} cost=0")
-                else:
-                    self._plog("DEBUG", f"[成本] 跳过: model={model_id} 未配置定价或无启用")
-            except Exception:
-                pass
+            self._record_cost(tokens, elapsed, "success")
             return response
         except Exception as e:
+            elapsed = (time.time() - t0) * 1000
             self._plog("ERROR", f"推理失败: {e}")
+            self._record_cost(0, elapsed, "failed")
             raise
+
+    def _record_cost(self, tokens: int, duration_ms: float, status: str):
+        """记录 PA 调用成本（成功/失败均记录）。"""
+        try:
+            from ..cost.store import CostRecord, get_cost_store
+            store = get_cost_store()
+            model_id = (self._model.model_name or self._model.name or "").strip().lower()
+            cost_model = store.get_model(model_id)
+            if not cost_model or not cost_model.enabled:
+                return
+            if cost_model.pricing_mode == "request":
+                cost_val = cost_model.request_price
+            elif cost_model.pricing_mode in ("token", "token_media"):
+                cost_val = (tokens / 1_000_000) * cost_model.input_price
+            else:
+                cost_val = 0
+            if cost_val > 0 or status == "failed":
+                store.add_record(CostRecord(
+                    model_id=cost_model.identifier, model_name=cost_model.name,
+                    task_id=getattr(self, "_ctx_task_id", "extraction"),
+                    task_name=getattr(self, "_ctx_task_name", "extraction"),
+                    username=getattr(self, "_ctx_username", ""),
+                    input_tokens=tokens, output_tokens=0,
+                    duration_ms=round(duration_ms, 1),
+                    cost=round(cost_val, 6), currency=cost_model.currency,
+                    status=status))
+                self._plog("INFO", f"[成本] {cost_model.identifier} tokens={tokens} dur={duration_ms:.0f}ms cost={round(cost_val,6)} status={status}")
+        except Exception:
+            pass
 
     async def close(self):
         if self._client:
