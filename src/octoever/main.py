@@ -249,13 +249,14 @@ async def lifespan(app: FastAPI):
     _asyncio5.create_task(_cost_patrol())
     logger.info("   Cost:  成本巡检已启动（每5分钟检查，仅提取侧）")
 
-    # 后台批量刷盘 NL2SQL 成本记录（每 30 秒）
+    # 后台批量刷盘（每 30 秒）
     import asyncio as _a6
     async def _cost_flush():
         await _a6.sleep(60)
         while not _stop_cost_patrol:
             try:
-                from octoever.cost.store import _get_nl2sql_store
+                from octoever.cost.store import get_cost_store, _get_nl2sql_store
+                get_cost_store().flush_records()
                 _get_nl2sql_store().flush()
             except Exception:
                 pass
