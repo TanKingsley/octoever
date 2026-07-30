@@ -84,6 +84,8 @@ async def list_available_models():
             "identifier": identifier,
             "has_pricing": identifier in cost_identifiers,
             "mode": em.mode,
+            "max_tokens": em.max_tokens or 4096,
+            "timeout": em.timeout or 60,
         })
     return {"models": available}
 
@@ -111,9 +113,9 @@ async def create_model(request: Request):
         duration_price=float(body.get("duration_price", 0)),
         periodic_cost=float(body.get("periodic_cost", 0)),
         price_unit=body.get("price_unit", "1M"),
-        context_limit=int(body.get("context_limit", 64000)),
+        context_limit=int(body.get("context_limit", 4096)),
         max_output_tokens=int(body.get("max_output_tokens", 8192)),
-        timeout=int(body.get("timeout", 30)),
+        timeout=int(body.get("timeout", 60)),
         max_retries=int(body.get("max_retries", 3)),
         remark=body.get("remark", ""),
         budget_period=body.get("budget_period", "monthly"),

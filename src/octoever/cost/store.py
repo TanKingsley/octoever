@@ -54,9 +54,9 @@ class CostModel:
     price_unit: str = "1M"          # 价格单位 (1M tokens)
 
     # ── 高级选项 ──
-    context_limit: int = 64000
+    context_limit: int = 4096      # 从模型配置读取，默认 4096
     max_output_tokens: int = 8192
-    timeout: int = 30
+    timeout: int = 60               # 从模型配置读取，默认 60s
     max_retries: int = 3
     remark: str = ""
 
