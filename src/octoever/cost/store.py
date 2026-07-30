@@ -389,7 +389,7 @@ class CostTrackingLLM:
         except Exception:
             pass
         if self._use_main_store:
-            asyncio.ensure_future(record_extraction_cost(response, self._label))
+            asyncio.ensure_future(record_extraction_cost(response, self._label, self._username))
         else:
             asyncio.ensure_future(_do_record(response, self._label, self._username))
         return response
@@ -415,7 +415,7 @@ def invalidate_models_cache():
         _models_cache = None
 
 
-async def record_extraction_cost(response, label: str = "extraction"):
+async def record_extraction_cost(response, label: str = "extraction", username: str = ""):
     """记录提取引擎 LLM 调用成本（写入主 cost_records.json，非 NL2SQL 文件）。"""
     try:
         store = get_cost_store()
@@ -445,13 +445,13 @@ async def record_extraction_cost(response, label: str = "extraction"):
                 continue
             store.add_record(CostRecord(
                 model_id=identifier, model_name=model.name,
-                task_id=label, task_name=label,
+                task_id=label, task_name=label, username=username,
                 input_tokens=input_t, output_tokens=output_t,
                 duration_ms=round(duration_ms, 1),
                 cost=round(cost_val, 6), currency=model.currency, status="success"))
             import logging
             logging.getLogger(__name__).info(
-                f"[成本] {label} model={identifier} input={input_t} output={output_t}"
+                f"[成本] {label} user={username} model={identifier} input={input_t} output={output_t}"
                 f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
     except Exception:
         pass

@@ -685,9 +685,11 @@ class ExtractionEngine:
         for attempt in range(max_retries + 1):
             try:
                 llm = self._build_model_llm(model)
+                uname = getattr(_task, "created_by", "") or "" if _task else ""
                 if _task and hasattr(llm, "set_task_context"):
-                    llm.set_task_context(task_id=_task.id, task_name=_task.name,
-                                         username=getattr(_task, "created_by", "") or "")
+                    llm.set_task_context(task_id=_task.id, task_name=_task.name, username=uname)
+                elif hasattr(llm, "set_context"):
+                    llm.set_context(label="extraction", username=uname)
                 from langchain_core.messages import SystemMessage, HumanMessage
 
                 # 云端模式：上传文件到 PA 平台
