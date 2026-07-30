@@ -216,9 +216,9 @@ async def lifespan(app: FastAPI):
                         continue
 
                     if m.budget_period == "daily":
-                        period_cost = sum(r.cost for r in all_records if (r.created_at or "").startswith(today_start))
+                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "").startswith(today_start))
                     else:
-                        period_cost = sum(r.cost for r in all_records if (r.created_at or "") >= month_start)
+                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= month_start)
 
                     pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
                     m.budget_usage_pct = pct
