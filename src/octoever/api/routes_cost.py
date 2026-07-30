@@ -49,7 +49,7 @@ async def list_models():
          "warn_enabled": m.warn_enabled, "warn_type": m.warn_type, "warn_value": m.warn_value,
          "warn_channels": m.warn_channels, "warn_template": m.warn_template or "",
          "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
-         "limit_channels": m.limit_channels, "limit_template": m.limit_template or "",
+         "limit_channels": m.limit_channels, "limit_template": m.limit_template or "", "throttle_rps": m.throttle_rps or 1.0,
          "month_cost": m.month_cost, "budget_usage_pct": m.budget_usage_pct,
          "total_calls": m.total_calls, "today_calls": m.today_calls,
          "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
@@ -132,6 +132,7 @@ async def create_model(request: Request):
         limit_value=float(body.get("limit_value", 100)),
         limit_channels=list(body.get("limit_channels", []) or []),
         limit_template=body.get("limit_template", ""),
+        throttle_rps=float(body.get("throttle_rps", 1.0)),
         limit_action=body.get("limit_action", "alert"),
     )
     result = get_cost_store().create_model(m)

@@ -226,6 +226,40 @@ async def _record_task_cost(task, tenant_id: str = "default") -> None:
         logger.warning(f"[成本] 记录失败: {e}")
 
 
+# ── 限流信号量（进程内共享）─
+_throttle_semaphores: dict[str, asyncio.Semaphore] = {}
+_throttle_lock = asyncio.Lock()
+
+
+async def _get_throttle_sem(model_id: str) -> asyncio.Semaphore | None:
+    """获取模型的限流信号量。已达限额的模型会受限。"""
+    try:
+        from .cost.store import get_cost_store
+        store = get_cost_store()
+        model = store.get_model(model_id)
+        if not model or not model.enabled:
+            return None
+        if model.limit_action != "throttle":
+            return None
+        budget = model.budget_limit or 0
+        if budget <= 0:
+            return None
+        period_cost = model.month_cost or 0
+        warn_val = model.warn_value if model.warn_enabled else 0
+        if period_cost / budget * 100 < warn_val:
+            return None  # 未超预警，不限速
+
+        rps = max(0.1, model.throttle_rps or 1.0)
+        async with _throttle_lock:
+            sem = _throttle_semaphores.get(model_id)
+            if sem is None or abs(sem._value - rps) > 0.01:
+                sem = asyncio.Semaphore(int(rps))
+                _throttle_semaphores[model_id] = sem
+        return sem
+    except Exception:
+        return None
+
+
 # ── 引擎 ──
 
 class ExtractionEngine:
@@ -687,6 +721,10 @@ class ExtractionEngine:
                 llm = self._build_model_llm(model)
                 if llm is None:
                     raise RuntimeError("_build_model_llm 返回 None")
+                # 限流检查：已达限额的模型在调用前获取信号量
+                sem = await _get_throttle_sem((model.model_name or model.name or "").strip().lower()) if model else None
+                if sem is not None:
+                    await sem.acquire()
                 uname = getattr(_task, "created_by", "") or "" if _task else ""
                 if hasattr(llm, "set_task_context"):
                     llm.set_task_context(task_id=_task.id, task_name=_task.name, username=uname)
