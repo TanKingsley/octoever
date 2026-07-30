@@ -1104,7 +1104,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
         <button class="btn btn-sm btn-danger" @click="batchDeleteCost">批量删除</button>
         <button class="btn btn-sm" @click="costSelectedIds=[]">取消选择</button>
       </div>
-      <div class="pagination" style="margin-top:auto;padding-right:12px;"><span style="font-size:12px;color:var(--c-text-muted);margin-right:16px;">共 {{filteredCostModels.length}} 条</span><div v-if="costTotalPages>1" style="display:flex;align-items:center;gap:8px;"><button :disabled="costPage<=1" @click="costPage--" style="border-radius:6px;">◀ 上一页</button><span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:costPage>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:costPage>0?'#fff':''}">第 {{costPage}} 页</span><span style="color:var(--c-text-muted);">/ 共 {{costTotalPages}} 页</span><button :disabled="costPage>=costTotalPages" @click="costPage++" style="border-radius:6px;">下一页 ▶</button></div></div>
+      <div v-if="costTotalPages>1" class="pagination" style="margin-top:auto;padding-right:12px;padding-bottom:2px;display:flex;align-items:center;justify-content:center;gap:6px;"><button :disabled="costPage<=1" @click="costPage--" style="border-radius:6px;font-size:11px;padding:3px 10px;">◀</button><span style="font-size:11px;color:var(--c-text-muted);">{{costPage}}/{{costTotalPages}}</span><button :disabled="costPage>=costTotalPages" @click="costPage++" style="border-radius:6px;font-size:11px;padding:3px 10px;">▶</button></div>
       </div>
       <div class="cost-split-divider"></div>
       <!-- ═══ RIGHT ═══ -->
