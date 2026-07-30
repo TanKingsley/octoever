@@ -237,6 +237,7 @@ async def lifespan(app: FastAPI):
         return (val / budget * 100) if budget > 0 else 0
 
     def _send_cost_alert(m, level, cost, budget, pct, alert_store):
+        from octoever.alerts.senders import send_alert_to_channels
         channels = m.warn_channels if level == "warn" else m.limit_channels
         template = m.warn_template if level == "warn" else m.limit_template
         if not channels:
