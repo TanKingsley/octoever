@@ -221,7 +221,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .cost-row-selected td:first-child{box-shadow:inset 3px 0 0 #3b82f6}
 .cost-info-card{background:var(--c-surface);border:1px solid var(--c-border-light);border-radius:8px;padding:12px 14px;margin-bottom:16px}
 .cost-info-card:last-child{margin-bottom:0}
-.cost-info-card-title{font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px}
+.cost-info-card-title{font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:8px}
 .cost-info-card-title::before{content:'';display:inline-block;width:3px;height:14px;border-radius:2px;background:var(--c-accent)}
 .cost-chart-card{background:var(--c-surface-alt);border-radius:8px;padding:10px;margin-bottom:10px;border:1px solid var(--c-border-light)}
 .cost-chart-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
@@ -1138,7 +1138,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
         <div style="padding:12px 14px;overflow-y:auto;flex:1;">
           <div v-if="costDetailTab==='basic'" style="overflow-y:auto;flex:1;">
             <div class="cost-info-card">
-              <div class="cost-info-card-title">📋 基础信息</div>
+              <div class="cost-info-card-title"><span v-html="Icons.info" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>基础信息</div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;">
                 <div><span style="font-size:10px;color:var(--c-text-muted);">模型标识</span><div style="font-size:13px;font-weight:600;">{{costDetail.identifier}}</div></div>
                 <div><span style="font-size:10px;color:var(--c-text-muted);">提供商</span><div style="font-size:13px;">{{costProviderLabel(costDetail.provider)}}</div></div>
@@ -1151,7 +1151,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
               </div>
             </div>
             <div class="cost-info-card">
-              <div class="cost-info-card-title">💰 价格档位</div>
+              <div class="cost-info-card-title"><span v-html="Icons.zap" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>价格档位</div>
               <div v-if="costDetail.pricing_mode==='token'||costDetail.pricing_mode==='token_media'" style="font-size:12px;line-height:2.2;">
                 <div style="display:flex;justify-content:space-between;"><span>输入单价</span><b>{{costDetail.currency==='USD'?'$':'¥'}}{{(costDetail.input_price||0).toFixed(2)}}</b></div>
                 <div style="display:flex;justify-content:space-between;"><span>输出单价</span><b>{{costDetail.currency==='USD'?'$':'¥'}}{{(costDetail.output_price||0).toFixed(2)}}</b></div>
@@ -1163,7 +1163,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
               <div v-if="costDetail.pricing_mode=='periodic'" style="font-size:13px;"><div style="display:flex;justify-content:space-between;"><span>固定成本</span><b>{{costDetail.currency==='USD'?'$':'¥'}}{{(costDetail.periodic_cost||0).toFixed(2)}}</b></div><div style="font-size:10px;color:var(--c-text-muted);text-align:right;">单位：月</div></div>
             </div>
             <div class="cost-info-card">
-              <div class="cost-info-card-title">📊 预算预警</div>
+              <div class="cost-info-card-title"><span v-html="Icons.chart" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>预算预警</div>
               <div style="display:flex;gap:10px;margin-bottom:8px;">
                 <div style="flex:1;text-align:center;"><div style="font-size:10px;color:var(--c-text-muted);">{{(costDetail.budget_period||'monthly')==='daily'?'日预算':'月预算'}}</div><div style="font-size:18px;font-weight:700;">{{costDetail.currency==='USD'?'$':'¥'}}{{((costDetail.budget_limit||costDetail.monthly_budget||0)).toFixed(2)}}</div></div>
                 <div style="flex:1;text-align:center;"><div style="font-size:10px;color:var(--c-text-muted);">已消耗</div><div style="font-size:18px;font-weight:700;" :style="{color:(costDetail.budget_usage_pct||0)>=80?'#f59e0b':''}">{{costDetail.currency==='USD'?'$':'¥'}}{{(costDetail.month_cost||0).toFixed(2)}}</div></div>
