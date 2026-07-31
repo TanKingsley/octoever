@@ -157,17 +157,6 @@ class CostStore:
                         pass
             self._loaded = True
 
-    def save_stats(self) -> None:
-        """仅巡检调用：将运行时统计写回 JSON，不动配置。"""
-        self._ensure_loaded()
-        data = []
-        for m in self._models.values():
-            d = {"id": m.id, "identifier": m.identifier, "name": m.name}
-            d["month_cost"] = m.month_cost
-            d["budget_usage_pct"] = m.budget_usage_pct
-            data.append(d)
-        self._models_path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
-
     def _save_models(self) -> None:
         data = [
             {"id": m.id, "name": m.name, "identifier": m.identifier,
@@ -185,7 +174,8 @@ class CostStore:
              "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
              "limit_channels": m.limit_channels, "limit_template": m.limit_template, "throttle_rps": m.throttle_rps,
              "blocked_reason": m.blocked_reason, "blocked_at": m.blocked_at,
-             "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
+             "month_cost": m.month_cost, "budget_usage_pct": m.budget_usage_pct,
+            "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
             for m in self._models.values()
         ]
         self._models_path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
@@ -237,9 +227,13 @@ class CostStore:
                    "blocked_reason", "blocked_at",
                    "monthly_budget", "alert_threshold_80", "alert_threshold_100", "overrun_action",
                    "sort_order", "identifier"}
+        old_cost = m.month_cost
+        old_pct = m.budget_usage_pct
         for k, v in data.items():
             if k in allowed:
                 setattr(m, k, v)
+        m.month_cost = old_cost
+        m.budget_usage_pct = old_pct
         m.updated_at = _now()
         with self._lock:
             self._save_models()
