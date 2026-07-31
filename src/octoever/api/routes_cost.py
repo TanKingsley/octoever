@@ -50,6 +50,7 @@ async def list_models():
          "warn_channels": m.warn_channels, "warn_template": m.warn_template or "",
          "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
          "limit_channels": m.limit_channels, "limit_template": m.limit_template or "", "throttle_rps": m.throttle_rps or 1.0,
+         "blocked_reason": m.blocked_reason or "", "blocked_at": m.blocked_at or "",
          "month_cost": m.month_cost, "budget_usage_pct": m.budget_usage_pct,
          "total_calls": m.total_calls, "today_calls": m.today_calls,
          "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
