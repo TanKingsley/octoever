@@ -905,25 +905,25 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
   <template v-if="sysTab==='alerts'">
     <div class="main-header"><div><h2>告警通知</h2><p>管理任务执行异常、完成、资源阈值等场景的通知策略</p></div><button class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)"><span v-html="Icons.edit" style="width:13px;height:13px;"></span>新建规则</button></div>
     <div class="main-body">
+      <div class="split-pane">
+      <div class="split-left">
       <!-- 通知渠道 -->
-      <div class="card" style="margin-bottom:12px;overflow:hidden;">
-        <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="Icons.settings" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>通知渠道设置</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:12px 16px;">
+      <div class="card" style="margin-bottom:8px;overflow:hidden;">
+        <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="Icons.settings" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>通知渠道</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;">
           <div v-for="ch in alertChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch)" :style="{
             background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',
             boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)
           }" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-              <span v-html="alertChanIcon(ch)" :style="{width:'22px',height:'22px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
-              <span style="width:10px;height:10px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':ch.connected===false?'none':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+              <span v-html="alertChanIcon(ch)" :style="{width:'20px',height:'20px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
+              <span style="width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':ch.connected===false?'none':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
             </div>
-            <div style="font-size:14px;font-weight:600;color:#1f2937;margin-bottom:4px;">{{ch.name}}</div>
-            <div style="font-size:11px;color:#6b7280;">{{ch.enabled!==false?'● 已启用':'○ 未启用'}}{{ch.connected===true?' · 已连接':ch.connected===false&&ch.status_msg?' · 连接失败':''}}</div>
+            <div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:3px;">{{ch.name}}</div>
+            <div style="font-size:10px;color:#6b7280;">{{ch.enabled!==false?'● 已启用':'○ 未启用'}}{{ch.connected===true?' · 已连接':ch.connected===false&&ch.status_msg?' · 连接失败':''}}</div>
           </div>
         </div>
       </div>
-      <div class="split-pane">
-      <div class="split-left">
       <!-- 告警规则 -->
       <div class="card fill" style="overflow:hidden;">
         <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">告警规则<span style="flex:1;"></span>
