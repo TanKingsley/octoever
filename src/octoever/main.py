@@ -230,9 +230,25 @@ async def lifespan(app: FastAPI):
                     m.budget_usage_pct = pct
                     m.month_cost = period_cost
 
+                    # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
+                    if m.blocked_reason == "budget_exceeded" and m.budget_period and not m.enabled:
+                        should_restore = False
+                        if m.budget_period == "daily":
+                            should_restore = True
+                        elif m.budget_period == "weekly":
+                            should_restore = True
+                        elif m.budget_period == "monthly":
+                            should_restore = True
+                        if should_restore:
+                            store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
+                            logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用 (已从预算超限恢复)")
+
                     logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
 
                     if m.limit_enabled and m.limit_channels and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
+                        if m.limit_action == "block":
+                            store.update_model(m.identifier, {"enabled": False, "blocked_reason": "budget_exceeded", "blocked_at": _t.strftime("%Y-%m-%d %H:%M:%S")})
+                            logger.info(f"[成本巡检] {m.identifier}: 预算超限，自动暂停模型")
                         _send_cost_alert(m, "limit", period_cost, budget, pct, None)
                     elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
                         _send_cost_alert(m, "warn", period_cost, budget, pct, None)

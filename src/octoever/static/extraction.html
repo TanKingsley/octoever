@@ -1147,7 +1147,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
                 <div><span style="font-size:10px;color:var(--c-text-muted);">上下文限制</span><div style="font-size:13px;">{{costDetail.context_limit||4096}} tokens</div></div>
                 <div><span style="font-size:10px;color:var(--c-text-muted);">最大输出</span><div style="font-size:13px;">{{costDetail.max_output_tokens||8192}} tokens</div></div>
                 <div><span style="font-size:10px;color:var(--c-text-muted);">超时 / 重试</span><div style="font-size:13px;">{{costDetail.timeout||60}}s / {{costDetail.max_retries||3}}次</div></div>
-                <div><span style="font-size:10px;color:var(--c-text-muted);">状态</span><div style="font-size:13px;"><span :style="{color:costDetail.enabled?'#10b981':'#d1d5db'}">● {{costDetail.enabled?'启用':'停用'}}</span></div></div>
+                <div><span style="font-size:10px;color:var(--c-text-muted);">状态</span><div style="font-size:13px;"><span :style="{color:costDetail.enabled?'#10b981':'#d1d5db'}">● {{costDetail.enabled?'启用':(costDetail.blocked_reason?'⏸️ 预算暂停':'停用')}}</span><span v-if="costDetail.blocked_reason" style="font-size:10px;color:#f59e0b;margin-left:4px;">({{costDetail.blocked_at}})</span></div></div>
               </div>
             </div>
             <div class="cost-info-card">
