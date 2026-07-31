@@ -84,8 +84,9 @@ async def _trigger_review(task, tenant_id: str = "default") -> None:
                         status="pending",
                     )
                     review_store.add_record(record)
-    except Exception:
-        pass
+                    logger.info(f"[审核] 已创建审核记录: task={task.id} result={result.get('id','')} auditor={rule.primary_auditor}")
+    except Exception as e:
+        logger.warning(f"[审核] 创建审核记录失败: {e}")
 
 
 def _match_review_conditions(rule, result: dict) -> bool:
@@ -961,6 +962,15 @@ class ExtractionEngine:
         try:
             return json.loads(raw)
         except json.JSONDecodeError:
+            pass
+
+        # 尝试用 json_repair 修复后解析
+        try:
+            from json_repair import repair_json
+            repaired = repair_json(raw)
+            if repaired:
+                return json.loads(repaired)
+        except Exception:
             pass
 
         # 提取 ```json ... ``` 块

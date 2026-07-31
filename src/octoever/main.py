@@ -189,11 +189,15 @@ async def lifespan(app: FastAPI):
     _asyncio4.create_task(_file_cleanup())
     logger.info("   Clean:  文件定期清理已启动（7天过期，每天清理）")
 
-    # 成本巡检（每小时检查一次预算阈值）
+    # 成本巡检（间隔/日志频率见 .env: COST_PATROL_INTERVAL_SECONDS / COST_PATROL_LOG_INTERVAL_SECONDS）
     import asyncio as _asyncio5
     _stop_cost_patrol = False
+    _last_patrol_log_time = 0.0  # 上次打印巡检日志的时间戳
 
     async def _cost_patrol():
+        nonlocal _last_patrol_log_time
+        _patrol_interval = settings.cost_patrol_interval_seconds
+        _log_interval = settings.cost_patrol_log_interval_seconds
         await _asyncio5.sleep(60)
         while not _stop_cost_patrol:
             try:
@@ -243,7 +247,9 @@ async def lifespan(app: FastAPI):
                             store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
                             logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用 (已从预算超限恢复)")
 
-                    logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
+                    # 每小时打印一次巡检日志，避免刷屏
+                    if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
+                        logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
 
                     if m.limit_enabled and m.limit_channels and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
                         if m.limit_action == "block":
@@ -252,10 +258,13 @@ async def lifespan(app: FastAPI):
                         _send_cost_alert(m, "limit", period_cost, budget, pct, None)
                     elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
                         _send_cost_alert(m, "warn", period_cost, budget, pct, None)
+                # 本轮巡检结束后更新日志时间戳
+                if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
+                    _last_patrol_log_time = now
                 store._save_models()
             except Exception as e:
                 logger.warning(f"成本巡检异常: {e}")
-            await _asyncio5.sleep(5)
+            await _asyncio5.sleep(_patrol_interval)
 
     def _get_threshold_val(typ, val, budget):
         if typ == "percent":
@@ -284,7 +293,7 @@ async def lifespan(app: FastAPI):
             logger.warning(f"成本{level_label}发送失败: {m.name}, {e}")
 
     _asyncio5.create_task(_cost_patrol())
-    logger.info("   Cost:  成本巡检已启动（每5秒检查，仅提取侧）")
+    logger.info(f"   Cost:  成本巡检已启动（每{settings.cost_patrol_interval_seconds}秒检查，日志间隔{settings.cost_patrol_log_interval_seconds}秒")
 
     # 后台批量刷盘（每 30 秒）
     import asyncio as _a6
