@@ -252,6 +252,7 @@ async def lifespan(app: FastAPI):
                         _send_cost_alert(m, "limit", period_cost, budget, pct, None)
                     elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
                         _send_cost_alert(m, "warn", period_cost, budget, pct, None)
+                store._save_models()
             except Exception as e:
                 logger.warning(f"成本巡检异常: {e}")
             await _asyncio5.sleep(300)
