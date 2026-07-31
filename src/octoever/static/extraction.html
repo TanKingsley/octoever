@@ -547,29 +547,50 @@
 
 <!-- ═══ 审核工作台 ═══ -->
 <template v-if="tab==='review-desk'">
-  <div class="main-header"><div><h2>数据审校</h2><p>对照原文逐条审校提取结果 · Enter 通过 · R 驳回 · T 转派 · N 下一条</p></div><div style="display:flex;align-items:center;gap:8px;"><input class="form-input" v-model="deskSearch" @input="deskPage=1" placeholder="搜索..." style="width:160px;padding:5px 10px;font-size:12px;"><span style="font-size:12px;color:var(--c-text-muted);">{{deskSelected?deskCurrentIndex+'/':''}}{{deskFiltered.length}} 条</span><button class="btn btn-xs" @click="deskGoConfig" title="跳转审核规则配置" style="height:24px;font-size:10px;border-color:var(--c-border);color:var(--c-text-secondary);margin-left:4px;"><span v-html="Icons.settings" style="display:inline-flex;margin-right:2px;width:12px;height:12px;"></span>审核配置</button></div></div>
+  <div class="main-header"><div><h2>数据审校</h2><p>对照原文逐条审校提取结果 · Enter 通过 · R 驳回 · T 转派 · N 下一条</p></div><div style="display:flex;align-items:center;gap:8px;"><input class="form-input" v-model="deskSearch" @input="deskPage=1" placeholder="搜索..." style="width:160px;padding:5px 10px;font-size:12px;"><span style="font-size:12px;color:var(--c-text-muted);">{{deskSelected?deskCurrentIndex+'/':''}}{{deskBadge}} 条</span><button class="btn btn-xs" @click="deskGoConfig" title="跳转审核规则配置" style="height:24px;font-size:10px;border-color:var(--c-border);color:var(--c-text-secondary);margin-left:4px;"><span v-html="Icons.settings" style="display:inline-flex;margin-right:2px;width:12px;height:12px;"></span>审核配置</button></div></div>
   <div class="main-body" style="padding:12px 16px;">
     <div style="display:flex;gap:10px;height:100%;">
-      <!-- LEFT: 待审核列表 (240px) -->
-      <div style="width:240px;flex-shrink:0;display:flex;flex-direction:column;overflow:hidden;">
+      <!-- LEFT: 树形审校列表 (280px) -->
+      <div style="width:280px;flex-shrink:0;display:flex;flex-direction:column;overflow:hidden;">
         <div class="col-scroll" style="flex:1;">
-          <div v-for="(r,i) in pagedDeskRecords" :key="r.id" @click="deskSelect(r)" :style="{marginBottom:'4px',padding:'8px 10px',cursor:'pointer',borderRadius:'8px',border:'1px solid '+(deskSelected&&deskSelected.id===r.id?'var(--c-accent)':'var(--c-border-light)'),background:deskSelected&&deskSelected.id===r.id?'var(--c-accent-light)':''}">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">
-              <span style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px;">{{deskTaskName(r.task_id)}}</span>
-              <span style="font-size:10px;color:var(--c-text-muted);flex-shrink:0;">{{fmtRelativeTime(r.created_at)}}</span>
+          <template v-for="g in pagedDeskTree" :key="g.task.id">
+            <!-- 任务父节点 -->
+            <div style="display:flex;align-items:center;padding:6px 8px;cursor:pointer;border-bottom:1px solid var(--c-border-light);gap:4px;user-select:none;" @click="toggleDeskExpand(g.task.id)">
+              <span style="font-size:10px;width:14px;text-align:center;flex-shrink:0;transition:transform .15s;display:inline-block;" :style="{transform:deskExpanded[g.task.id]?'rotate(90deg)':''}">▶</span>
+              <input type="checkbox" :checked="deskTaskChecked(g)" :indeterminate="deskTaskPartial(g)" @click.stop="toggleDeskTask(g)" style="width:13px;height:13px;flex-shrink:0;">
+              <span style="font-size:10px;flex-shrink:0;">📁</span>
+              <span style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;">{{g.task.name}}</span>
+              <span style="font-size:10px;color:var(--c-text-muted);white-space:nowrap;flex-shrink:0;">{{g.pendingCount}}/{{g.totalCount}}</span>
             </div>
-            <div style="font-size:10px;color:var(--c-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{cfgName(deskConfigId(r.task_id))}}</div>
-          </div>
-          <div v-if="deskFiltered.length===0" style="text-align:center;padding:40px 16px;color:var(--c-text-muted);font-size:13px;">{{deskSearch?'无匹配':'暂无待审 🎉'}}</div>
+            <!-- 子文档 -->
+            <template v-if="deskExpanded[g.task.id]||(deskSearch&&deskSearch.trim())">
+              <div v-for="c in g.children" :key="c.id" @click="deskSelect(c)" :style="{marginLeft:'24px',padding:'5px 8px 5px 4px',cursor:'pointer',borderBottom:'1px solid '+(deskSelected&&deskSelected.id===c.id?'var(--c-accent)':'var(--c-border-light)'),background:deskSelected&&deskSelected.id===c.id?'var(--c-accent-light)':''}">
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <input type="checkbox" :checked="deskSelectedIds.indexOf(c.id)>=0" @click.stop="toggleDeskChild(c.id)" style="width:13px;height:13px;flex-shrink:0;">
+                  <span style="font-size:10px;flex-shrink:0;">📄</span>
+                  <span style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;">{{deskTaskName(c.task_id)}}</span>
+                  <span :style="{fontSize:'9px',padding:'1px 5px',borderRadius:'8px',fontWeight:500,flexShrink:0,background:deskStatusStyle(c).bg,color:deskStatusStyle(c).fg}">{{deskStatusLabel(c)}}</span>
+                  <span style="font-size:9px;color:var(--c-text-muted);flex-shrink:0;">{{fmtRelativeTime(c.created_at)}}</span>
+                </div>
+              </div>
+            </template>
+          </template>
+          <div v-if="pagedDeskTree.length===0" style="text-align:center;padding:40px 16px;color:var(--c-text-muted);font-size:13px;">{{deskSearch?'无匹配':'暂无待审 🎉'}}</div>
         </div>
-        <div v-if="deskTotalPages>1" style="display:flex;justify-content:center;gap:4px;padding:6px 0;border-top:1px solid var(--c-border-light);">
+        <!-- 批量操作 bar -->
+        <div v-if="deskSelectedIds.length>0" style="display:flex;gap:6px;padding:6px 8px;border-top:1px solid var(--c-border-light);background:var(--c-accent-light);flex-shrink:0;">
+          <span style="font-size:11px;font-weight:600;color:var(--c-accent);flex:1;">已选 {{deskSelectedIds.length}}</span>
+          <button class="btn btn-xs" @click="deskBatchApprove" style="border-color:var(--c-success);color:var(--c-success);">通过</button>
+          <button class="btn btn-xs" @click="deskBatchReject" style="border-color:var(--c-danger);color:var(--c-danger);">驳回</button>
+        </div>
+        <div v-if="deskTotalPages>1" style="display:flex;justify-content:center;gap:4px;padding:6px 0;border-top:1px solid var(--c-border-light);flex-shrink:0;">
           <button class="btn btn-xs" :disabled="deskPage<=1" @click="deskPage--">‹</button>
           <span style="font-size:10px;padding:2px 6px;color:var(--c-text-muted);">{{deskPage}}/{{deskTotalPages}}</span>
           <button class="btn btn-xs" :disabled="deskPage>=deskTotalPages" @click="deskPage++">›</button>
         </div>
       </div>
       <!-- RIGHT: 空状态 -->
-      <div v-if="!deskSelected" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--c-text-muted);font-size:14px;background:var(--c-surface);border-radius:10px;border:1px dashed var(--c-border);">← 点击左侧待审项开始审核</div>
+      <div v-if="!deskSelected" style="flex:1;display:flex;align-items:center;justify-content:center;background:var(--c-surface);border-radius:10px;border:1px dashed var(--c-border);overflow:hidden;"><review-octopus :pending-count="deskBadge"></review-octopus></div>
       <!-- RIGHT: 审核详情（选中后） -->
       <template v-if="deskSelected&&previewItem">
         <!-- 复用任务详情三栏对照 -->
@@ -1078,6 +1099,18 @@
             <tr v-for="a in reviewAuditors" :key="a.id" style="height:30px;"><td style="font-weight:500;">{{a.username}}</td><td>{{a.daily_limit}}</td><td>{{a.current_pending||0}}</td><td>{{a.today_reviewed||0}}</td><td>{{a.avg_duration_sec>0?(a.avg_duration_sec/60).toFixed(1)+'min':'—'}}</td><td><span :style="{color:a.status==='online'?'#10b981':'#d1d5db'}">● {{a.status==='online'?'在岗':'离岗'}}</span></td></tr>
           </tbody></table>
           <div v-if="reviewAuditors.length===0" style="text-align:center;padding:16px;color:var(--c-text-muted);font-size:12px;">暂无审核员数据</div>
+        </div>
+        <div style="padding:16px 20px;border-top:1px solid var(--c-border-light);">
+          <div style="font-weight:600;font-size:13px;margin-bottom:8px;">按任务汇总</div>
+          <table><thead><tr><th>任务名称</th><th>待审</th><th>已审</th><th>通过率</th></tr></thead><tbody>
+            <tr v-for="ts in deskTaskStats" :key="ts.taskId" style="height:30px;cursor:pointer;" @click="tab='review-desk';deskSearch=ts.taskName;loadDeskRecords();">
+              <td style="font-weight:500;font-size:12px;color:var(--c-accent);">{{ts.taskName}}</td>
+              <td style="font-size:12px;">{{ts.pending}}</td>
+              <td style="font-size:12px;">{{ts.reviewed}}</td>
+              <td style="font-size:12px;">{{ts.total?Math.round(ts.reviewed/ts.total*100):0}}%</td>
+            </tr>
+          </tbody></table>
+          <div v-if="deskTaskStats.length===0" style="text-align:center;padding:16px;color:var(--c-text-muted);font-size:12px;">暂无任务数据</div>
         </div>
       </div>
       <!-- 操作日志 Tab -->
@@ -1636,6 +1669,7 @@
 <script src="/js/icons.js?v=20250725"></script>
 <script src="/js/alert-history-toggle.js"></script>
 <script src="/js/cost-octopus.js"></script>
+<script src="/js/review-octopus.js"></script>
 <script src="/js/extraction-utils.js"></script>
 <script>
 const { createApp, ref, reactive, computed, onMounted, nextTick, watch } = Vue;
@@ -1664,27 +1698,67 @@ const app = createApp({setup(){
   // 审核管理
   const reviewRules=ref([]),reviewAuditors=ref([]),reviewLogs=ref([]),reviewRecords=ref([]),reviewStats=ref({pending:0,today_reviewed:0,pass_rate:0,avg_duration:0}),reviewRuleEdit=ref(null),auditorEdit=ref(null),reviewTab=ref('rules'),rvFilter=ref(''),rvStatusFilter=ref(''),rvSearch=ref(''),rvPage=ref(1),rvSelectedIds=ref([]);
   // 审核工作台
-  const deskRecords=ref([]),deskSelected=ref(null),deskSearch=ref(''),deskPage=ref(1);
+  // 数据审校
+  const deskRecords=ref([]),deskSelected=ref(null),deskSearch=ref(''),deskPage=ref(1),deskSelectedIds=ref([]);
+  const deskExpanded=reactive({});
+  const DESK_PAGE_SIZE=10;
+  // ── 树形 computed ──
+  const deskRawTree=computed(function(){
+    var recs=deskRecords.value;if(!recs.length)return[];
+    var map={};recs.forEach(function(r){var tid=r.task_id||'_unknown';if(!map[tid])map[tid]={task:{id:tid,name:deskTaskName(tid)},children:[],pendingCount:0,totalCount:0};map[tid].children.push(r);});
+    var groups=Object.values(map);
+    groups.forEach(function(g){g.totalCount=g.children.length;g.pendingCount=g.children.filter(function(c){return c.status==='pending';}).length;g.children.sort(function(a,b){return(a.created_at||'')>(b.created_at||'')?1:-1;});});
+    groups.sort(function(a,b){return a.task.name.localeCompare(b.task.name);});
+    return groups;
+  });
+  const deskFilteredTree=computed(function(){
+    var s=deskSearch.value.toLowerCase().trim();var tree=deskRawTree.value;if(!s)return tree;
+    return tree.reduce(function(acc,g){
+      var taskMatch=deskTaskName(g.task.id).toLowerCase().indexOf(s)>=0;
+      var matchingChildren=g.children.filter(function(c){if(taskMatch)return true;var tn=deskTaskName(c.task_id).toLowerCase();var cn=cfgName(deskConfigId(c.task_id)).toLowerCase();var rn=deskRuleName(c.rule_id).toLowerCase();return tn.indexOf(s)>=0||cn.indexOf(s)>=0||rn.indexOf(s)>=0;});
+      if(taskMatch||matchingChildren.length){acc.push({task:g.task,children:taskMatch?g.children:matchingChildren,totalCount:g.totalCount,pendingCount:g.pendingCount});}
+      return acc;
+    },[]);
+  });
+  const deskTotalPages=computed(function(){return Math.max(1,Math.ceil(deskFilteredTree.value.length/DESK_PAGE_SIZE));});
+  const pagedDeskTree=computed(function(){var s=(deskPage.value-1)*DESK_PAGE_SIZE;return deskFilteredTree.value.slice(s,s+DESK_PAGE_SIZE);});
+  const deskVisibleDocs=computed(function(){var docs=[];pagedDeskTree.value.forEach(function(g){if(deskExpanded[g.task.id]||(deskSearch.value&&deskSearch.value.trim())){g.children.forEach(function(c){docs.push(c);});}});return docs;});
   const deskBadge=computed(function(){return deskRecords.value.length;});
-  const deskFiltered=computed(function(){var s=deskSearch.value.toLowerCase().trim();if(!s)return deskRecords.value;return deskRecords.value.filter(function(r){var tn=deskTaskName(r.task_id).toLowerCase();var cn=cfgName(deskConfigId(r.task_id)).toLowerCase();var rn=deskRuleName(r.rule_id).toLowerCase();return tn.indexOf(s)>=0||cn.indexOf(s)>=0||rn.indexOf(s)>=0;});});
-  const deskTotalPages=computed(function(){return Math.max(1,Math.ceil(deskFiltered.value.length/10));});
-  const pagedDeskRecords=computed(function(){var s=(deskPage.value-1)*10;return deskFiltered.value.slice(s,s+10);});
+  const deskCurrentIndex=computed(function(){if(!deskSelected.value)return 0;for(var i=0;i<deskVisibleDocs.value.length;i++){if(deskVisibleDocs.value[i].id===deskSelected.value.id)return i+1;}return 0;});
+  // ── 审核统计按任务汇总 ──
+  const deskTaskStats=computed(function(){
+    var map={};reviewRecords.value.forEach(function(r){var tid=r.task_id||'_unknown';if(!map[tid])map[tid]={taskId:tid,taskName:deskTaskName(tid),pending:0,reviewed:0,total:0};map[tid].total++;if(r.status==='pending')map[tid].pending++;else map[tid].reviewed++;});
+    return Object.values(map).sort(function(a,b){return b.pending-a.pending;});
+  });
+  // ── 数据加载 ──
   async function loadDeskRecords(){try{var r=await api('/api/v1/review/records?status=pending&limit=9999');deskRecords.value=(await r.json()).records||[];}catch(e){}}
   function deskTaskName(tid){var t=tasks.value.find(function(x){return x.id===tid;});return t?t.name:tid.slice(0,8);}
   function deskConfigId(tid){var t=tasks.value.find(function(x){return x.id===tid;});return t?t.config_id:'';}
   function deskRuleName(rid){var r=reviewRules.value.find(function(x){return x.id===rid;});return r?r.name:rid.slice(0,8);}
+  function deskStatusLabel(c){var m={pending:'待审核',approved:'已通过',rejected:'已驳回',corrected:'已修正',auto_passed:'自动通过'};return m[c.status]||c.status||'待审核';}
+  function deskStatusStyle(c){var s=c.status||'pending';if(s==='pending')return{bg:'#f3f4f6',fg:'#374151'};if(s==='approved'||s==='corrected'||s==='auto_passed')return{bg:'#ecfdf5',fg:'#059669'};if(s==='rejected')return{bg:'#fef2f2',fg:'#dc2626'};return{bg:'#f3f4f6',fg:'#374151'};}
+  // ── 展开/收起 ──
+  function toggleDeskExpand(tid){var key='desk_exp_'+tid;var nv=!deskExpanded[tid];deskExpanded[tid]=nv;try{localStorage.setItem(key,nv?'1':'0');}catch(e){}}
+  function initDeskExpand(){try{pagedDeskTree.value.forEach(function(g){var v=localStorage.getItem('desk_exp_'+g.task.id);deskExpanded[g.task.id]=v==='1';});}catch(e){}}
+  // ── 复选框 ──
+  function deskTaskChecked(g){if(!g.children.length)return false;return g.children.every(function(c){return deskSelectedIds.value.indexOf(c.id)>=0;});}
+  function deskTaskPartial(g){if(!g.children.length)return false;var some=g.children.some(function(c){return deskSelectedIds.value.indexOf(c.id)>=0;});return some&&!deskTaskChecked(g);}
+  function toggleDeskTask(g){if(deskTaskChecked(g)){g.children.forEach(function(c){var i=deskSelectedIds.value.indexOf(c.id);if(i>=0)deskSelectedIds.value.splice(i,1);});}else{g.children.forEach(function(c){if(deskSelectedIds.value.indexOf(c.id)<0)deskSelectedIds.value.push(c.id);});}}
+  function toggleDeskChild(rid){var i=deskSelectedIds.value.indexOf(rid);if(i>=0)deskSelectedIds.value.splice(i,1);else deskSelectedIds.value.push(rid);}
+  function deskBatchApprove(){var ids=deskSelectedIds.value.slice();if(!ids.length)return;var ok=0;ids.forEach(function(id){api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'approve'}}).then(function(){ok++;});});deskSelectedIds.value=[];loadDeskRecords();t('批量通过 '+ok,'success');}
+  function deskBatchReject(){var ids=deskSelectedIds.value.slice();if(!ids.length)return;var reason=prompt('批量驳回原因（可选）:')||'';ids.forEach(function(id){api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'reject',reject_reason:reason}});});deskSelectedIds.value=[];loadDeskRecords();t('已批量驳回 '+ids.length,'success');}
+  // ── 文档选择 ──
   async function deskSelect(r){deskSelected.value=r;previewItem.value=null;if(!r)return;try{var tResp=await api('/api/v1/extraction/tasks/'+r.task_id);var task=await tResp.json();detailTask.value=task;var rr=await api('/api/v1/extraction/tasks/'+r.task_id+'/results?limit=9999');var j=await rr.json();var results=j.results||[];var f=results.find(function(x){return x.id===r.result_id;});if(f){previewResult(f);}else{previewItem.value=null;}}catch(e){console.log('deskSelect error:',e);}}
   async function deskApprove(){if(!deskSelected.value)return;var rid=deskSelected.value.id;await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'approve'}});deskNext();}
   async function deskReject(){if(!deskSelected.value)return;var reason=prompt('驳回原因（可选）:')||'';var rid=deskSelected.value.id;await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'reject',reject_reason:reason}});deskNext();}
   async function deskTransfer(){if(!deskSelected.value)return;var to=prompt('转派给（输入用户名）:');if(!to)return;var rid=deskSelected.value.id;await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'transfer',to_auditor:to}});deskNext();}
-  function deskNext(){var cur=deskSelected.value;if(!cur){previewItem.value=null;loadDeskRecords();return;}var idx=-1;for(var i=0;i<deskFiltered.value.length;i++){if(deskFiltered.value[i].id===cur.id){idx=i;break;}}if(idx>=0&&idx<deskFiltered.value.length-1){deskSelect(deskFiltered.value[idx+1]);}else{deskSelected.value=null;previewItem.value=null;}loadDeskRecords();}
+  function deskNext(){var cur=deskSelected.value;if(!cur){previewItem.value=null;loadDeskRecords();return;}var docs=deskVisibleDocs.value;var idx=-1;for(var i=0;i<docs.length;i++){if(docs[i].id===cur.id){idx=i;break;}}if(idx>=0&&idx<docs.length-1){deskSelect(docs[idx+1]);}else{deskSelected.value=null;previewItem.value=null;}loadDeskRecords();}
   function deskSkip(){deskNext();}
-  const deskCurrentIndex=computed(function(){if(!deskSelected.value)return 0;for(var i=0;i<deskFiltered.value.length;i++){if(deskFiltered.value[i].id===deskSelected.value.id)return i+1;}return 0;});
   function deskOnKey(e){if(tab.value!=='review-desk'||!deskSelected.value)return;if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')return;if(e.key==='Enter'){e.preventDefault();deskApprove();}else if(e.key==='r'||e.key==='R'){e.preventDefault();deskReject();}else if(e.key==='t'||e.key==='T'){e.preventDefault();deskTransfer();}else if(e.key==='n'||e.key==='N'){e.preventDefault();deskSkip();}}
   document.addEventListener('keydown',deskOnKey);
   function deskGoConfig(){tab.value='sys';sysTab.value='review';reviewTab.value='rules';loadReviewData();}
-  // 离开审核工作台时清理，防止 Modal 弹出
-  watch(tab,function(nv){if(nv!=='review-desk'){deskSelected.value=null;previewItem.value=null;}});
+  // 切到审校Tab时恢复展开状态，离开时清理
+  watch(tab,function(nv){if(nv==='review-desk'){nextTick(initDeskExpand);}else{deskSelected.value=null;previewItem.value=null;}});
   // 定时刷新 Badge
   setInterval(function(){if(tab.value!=='review-desk')loadDeskRecords();},30000);
   const pendingReviewId=computed(function(){if(!previewItem.value||!detailTask.value)return null;var r=reviewRecords.value.find(function(x){return x.result_id===previewItem.value.id&&x.task_id===detailTask.value.id&&x.status==='pending';});return r?r.id:null;});
@@ -2138,10 +2212,11 @@ function condsToGroups(conds){var groups=[],cur=[];conds.forEach(function(c){if(
   document.addEventListener('mousedown',function(e){if(!e.target.closest('.sidebar-resize'))return;e.preventDefault();var s=document.querySelector('.sidebar');if(!s)return;s.classList.remove('collapsed');var sx=e.clientX;var sw=s.offsetWidth;function move(ev){var dx=ev.clientX-sx;var nw=Math.max(56,Math.min(280,sw+dx));s.style.width=nw+'px';if(nw<70)s.classList.add('collapsed');else s.classList.remove('collapsed');}function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);}document.addEventListener('mousemove',move);document.addEventListener('mouseup',up);});
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,sysTab,sysLabel,sysDesc,alertChannels,alertRules,alertHistory,alertRuleEdit,alertWizStep,alertWizMaxStep,alertWizChanWarn,alertWizNameWarn,alertChannelEdit,channelTestResult,showChanUrl,showChanKey,smsInfoOpen,toggleSmsInfo,testAlertChannel,exportAlertHistory,costModels,costEdit,costDetail,costDetailTab,costRecords,costLogs,costSortBy,costSortDir,costStats,costFilter,costProvFilter,costModeFilter,costSearch,costPage,costSelectedIds,availableModels,costPickedModel,costSettleOpen,costFormError,costErrFields,costPricingLabel,costPriceShort,selectedCostId,onPickCostModel,onPricingModeChange,loadAvailableModels,filteredCostModels,pagedCostModels,costTotalPages,allCostSelected,toggleAllCostModels,costProviderLabel,loadCostData,openCostEdit,saveCostModel,toggleCostModel,deleteCostModel,batchToggleCost,batchDeleteCost,costDrillDown,loadCostRecords,renderCostChart,openCostDetail,costRecordDays,exportCostRecords,estimatedQPS,qpsWindow,qpsLabel,estimateQPS,reviewRules,reviewAuditors,reviewLogs,reviewRecords,reviewStats,reviewRuleEdit,auditorEdit,pendingReviewId,doReview,loadReviewRecords,reviewTab,rvFilter,rvStatusFilter,rvSearch,rvPage,rvSelectedIds,filteredReviewRules,pagedReviewRules,rvTotalPages,rvConfigLabel,rvTriggerLabel,rvLogActionLabel,loadReviewData,openReviewRuleEdit,saveReviewRule,toggleReviewRule,deleteReviewRule,openAuditorEdit,saveAuditor,toggleAuditor,deskRecords,deskSelected,deskSearch,deskPage,deskBadge,deskFiltered,deskTotalPages,pagedDeskRecords,loadDeskRecords,deskTaskName,deskConfigId,deskRuleName,deskSelect,deskApprove,deskReject,deskTransfer,deskSkip,deskCurrentIndex,deskOnKey,deskGoConfig,schedPolicies,schedStats,schedUserStats,schedPolicyEdit,schedTab,spFilter,spStatusFilter,spSearch,spPage,spSelectedIds,filteredSchedPolicies,pagedSchedPolicies,spTotalPages,spTypeLabel,spSummary,loadSchedData,openSchedPolicyEdit,saveSchedPolicy,toggleSchedPolicy,deleteSchedPolicy,dagSelected,dagDragging,dagDragStart,getDagNode,initDagNodes,addDagNode,dagRemoveNode,dagNodeClick,dagAddEdge,dagNodeDown,dagMouseMove,dagMouseUp,permUsers,permUserEdit,loadPermData,openPermUserEdit,savePermUser,deletePermUser,alertTriggerOptions,alertTriggerLabel,alertTriggerDetail,alertTriggerTypes,typeMap,alertChanSummary,alertChanLabels,alertChanColor,alertChanIcon,loadAlertData,openAlertRuleEdit,saveAlertRule,toggleAlertRule,deleteAlertRule,moveAlertRule,addAlertCondition,resetAlertCondition,addAlertGroup,removeAlertGroup,copyAlertGroup,totalAlertConds,alertLogicPreview,alertCondsValid,histFilter,histSearch,selectedAlertIds,alertStatusFilter,alertChannelFilter,filteredAlertRules,toggleAlertEnabled,copyAlertRule,confirmDeleteAlert,toggleAllAlertRules,batchToggleAlerts,batchDeleteAlerts,alertDelConfirm,selectedRuleName,openAlertChannelConfig,saveAlertChannel,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,viewMode,formattedJson,copyJsonOutput,syncJsonFromExtracted,previewFieldDefs,highlightedSource,showHighlightedSource,hoverField,activeSearchVal,expandedKeys,isMarkdownMode,renderedMarkdown,outputTypeLabel,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,histStatusFilter,histChannelFilter,histTimeFilter,histOpen,filteredAlertHistory,alertDetail,openAlertDetail,resendAlert,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,editingTaskName,taskNameInput,startEditTaskName,saveTaskName,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,pickFolder,handleFolder,fileInput,folderInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,schedPage,schedFilter,filteredSchedules,schedOpen,pagedSchedules,schedTotalPages,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,sysTab,sysLabel,sysDesc,alertChannels,alertRules,alertHistory,alertRuleEdit,alertWizStep,alertWizMaxStep,alertWizChanWarn,alertWizNameWarn,alertChannelEdit,channelTestResult,showChanUrl,showChanKey,smsInfoOpen,toggleSmsInfo,testAlertChannel,exportAlertHistory,costModels,costEdit,costDetail,costDetailTab,costRecords,costLogs,costSortBy,costSortDir,costStats,costFilter,costProvFilter,costModeFilter,costSearch,costPage,costSelectedIds,availableModels,costPickedModel,costSettleOpen,costFormError,costErrFields,costPricingLabel,costPriceShort,selectedCostId,onPickCostModel,onPricingModeChange,loadAvailableModels,filteredCostModels,pagedCostModels,costTotalPages,allCostSelected,toggleAllCostModels,costProviderLabel,loadCostData,openCostEdit,saveCostModel,toggleCostModel,deleteCostModel,batchToggleCost,batchDeleteCost,costDrillDown,loadCostRecords,renderCostChart,openCostDetail,costRecordDays,exportCostRecords,estimatedQPS,qpsWindow,qpsLabel,estimateQPS,reviewRules,reviewAuditors,reviewLogs,reviewRecords,reviewStats,reviewRuleEdit,auditorEdit,pendingReviewId,doReview,loadReviewRecords,reviewTab,rvFilter,rvStatusFilter,rvSearch,rvPage,rvSelectedIds,filteredReviewRules,pagedReviewRules,rvTotalPages,rvConfigLabel,rvTriggerLabel,rvLogActionLabel,loadReviewData,openReviewRuleEdit,saveReviewRule,toggleReviewRule,deleteReviewRule,openAuditorEdit,saveAuditor,toggleAuditor,deskRecords,deskSelected,deskSearch,deskPage,deskSelectedIds,deskExpanded,deskRawTree,deskFilteredTree,deskTotalPages,pagedDeskTree,deskVisibleDocs,deskBadge,deskTaskStats,deskCurrentIndex,loadDeskRecords,deskTaskName,deskConfigId,deskRuleName,deskStatusLabel,deskStatusStyle,toggleDeskExpand,initDeskExpand,deskTaskChecked,deskTaskPartial,toggleDeskTask,toggleDeskChild,deskBatchApprove,deskBatchReject,deskSelect,deskApprove,deskReject,deskTransfer,deskSkip,deskOnKey,deskGoConfig,schedPolicies,schedStats,schedUserStats,schedPolicyEdit,schedTab,spFilter,spStatusFilter,spSearch,spPage,spSelectedIds,filteredSchedPolicies,pagedSchedPolicies,spTotalPages,spTypeLabel,spSummary,loadSchedData,openSchedPolicyEdit,saveSchedPolicy,toggleSchedPolicy,deleteSchedPolicy,dagSelected,dagDragging,dagDragStart,getDagNode,initDagNodes,addDagNode,dagRemoveNode,dagNodeClick,dagAddEdge,dagNodeDown,dagMouseMove,dagMouseUp,permUsers,permUserEdit,loadPermData,openPermUserEdit,savePermUser,deletePermUser,alertTriggerOptions,alertTriggerLabel,alertTriggerDetail,alertTriggerTypes,typeMap,alertChanSummary,alertChanLabels,alertChanColor,alertChanIcon,loadAlertData,openAlertRuleEdit,saveAlertRule,toggleAlertRule,deleteAlertRule,moveAlertRule,addAlertCondition,resetAlertCondition,addAlertGroup,removeAlertGroup,copyAlertGroup,totalAlertConds,alertLogicPreview,alertCondsValid,histFilter,histSearch,selectedAlertIds,alertStatusFilter,alertChannelFilter,filteredAlertRules,toggleAlertEnabled,copyAlertRule,confirmDeleteAlert,toggleAllAlertRules,batchToggleAlerts,batchDeleteAlerts,alertDelConfirm,selectedRuleName,openAlertChannelConfig,saveAlertChannel,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,newTask,detailTask,detailResults,previewItem,viewMode,formattedJson,copyJsonOutput,syncJsonFromExtracted,previewFieldDefs,highlightedSource,showHighlightedSource,hoverField,activeSearchVal,expandedKeys,isMarkdownMode,renderedMarkdown,outputTypeLabel,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,histStatusFilter,histChannelFilter,histTimeFilter,histOpen,filteredAlertHistory,alertDetail,openAlertDetail,resendAlert,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,editingTaskName,taskNameInput,startEditTaskName,saveTaskName,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,pickFolder,handleFolder,fileInput,folderInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,schedPage,schedFilter,filteredSchedules,schedOpen,pagedSchedules,schedTotalPages,nextTick};
 }});
 app.component('alert-history-toggle', AlertHistoryToggle);
 app.component('cost-octopus', CostOctopus);
+app.component('review-octopus', ReviewOctopus);
 app.mount('#app');
 </script>
 </body>
