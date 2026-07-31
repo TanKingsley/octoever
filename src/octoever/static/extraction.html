@@ -214,7 +214,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .toggle input:checked+.slider::after{left:16px}
 .cost-split{display:flex;gap:0;flex-direction:row;flex:1;min-height:0}
 .cost-split-left{flex:0 0 58%;min-width:420px;overflow:hidden;display:flex;flex-direction:column;padding-right:12px}
-.cost-split-divider{width:4px;cursor:col-resize;background:var(--c-border-light);border-radius:2px;flex-shrink:0;transition:background .15s;margin:0}
+.cost-split-divider{width:2px;cursor:col-resize;background:var(--c-border-light);border-radius:1px;flex-shrink:0;transition:background .15s;margin:0}
 .cost-split-divider:hover{background:var(--c-accent)}
 .cost-split-right{flex:1;min-width:340px;overflow:hidden;display:flex;flex-direction:column}
 .cost-row-selected{background:#dbeafe!important}
@@ -2403,7 +2403,7 @@ function condsToGroups(conds){var groups=[],cur=[];conds.forEach(function(c){if(
 
   onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length){loadTasks();loadStats();}}},1000);
   // 分割线拖拽
-  document.addEventListener('mousedown',function(e){var d=e.target.closest('.split-divider,.cost-split-divider');if(!d)return;var pane=d.parentElement;var left=pane.querySelector('.split-left,.cost-split-left');var right=pane.querySelector('.split-right,.cost-split-right');if(!left||!right)return;var startX=e.clientX;var startL=left.offsetWidth;var startR=right.offsetWidth;function move(ev){var dx=ev.clientX-startX;var nl=startL+dx;var nr=startR-dx;if(nl<320||nr<320)return;left.style.flex='0 0 '+nl+'px';right.style.flex='0 0 '+nr+'px';}function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);}document.addEventListener('mousemove',move);document.addEventListener('mouseup',up);});
+  document.addEventListener('mousedown',function(e){var d=e.target.closest('.split-divider,.cost-split-divider');if(!d)return;var pane=d.parentElement;var left=pane.querySelector('.split-left,.cost-split-left');var right=pane.querySelector('.split-right,.cost-split-right');if(!left||!right)return;var startX=e.clientX;var startL=left.offsetWidth;var startR=right.offsetWidth;function move(ev){var dx=ev.clientX-startX;var nl=startL+dx;var nr=startR-dx;if(nl<320||nr<320)return;left.style.flex='0 0 '+nl+'px';right.style.flex='0 0 '+nr+'px';}function up(){var ci,ctx=['costTrendChart','costCallChart','costTokenChart'];ctx.forEach(function(id){try{var el=document.getElementById(id);if(el){ci=echarts.getInstanceByDom(el);if(ci)ci.resize();}}catch(ex){}});document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);}document.addEventListener('mousemove',move);document.addEventListener('mouseup',up);});
   // 侧边栏 flyout 定位
   document.querySelectorAll('.nav-flyout').forEach(function(f){f.addEventListener('mouseenter',function(){var m=f.querySelector('.flyout-menu');if(m){var r=f.getBoundingClientRect();m.style.left=r.right+'px';m.style.top=r.top+'px';}});});
   // 侧边栏拖拽与双击折叠
