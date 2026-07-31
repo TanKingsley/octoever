@@ -650,6 +650,116 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
   0%, 100% { transform: translateX(0); }
   50% { transform: translateX(-6px); }
 }
+/* ── 加载八爪鱼 ── */
+@keyframes loTentacleBounce {
+  0%, 100% { transform: rotate(var(--r, 0deg)) translateY(0); }
+  50% { transform: rotate(var(--r, 0deg)) translateY(-8px); }
+}
+@keyframes loSpiralSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+.lo-bubble{position:relative;background:#fff;border:2px solid #5B7CF7;border-radius:20px;padding:16px 24px;max-width:340px;margin-bottom:24px;box-shadow:0 4px 20px rgba(91,124,247,.1);text-align:center}
+.lo-bubble-arrow{position:absolute;bottom:-12px;left:50%;transform:translateX(-50%);width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-top:12px solid #5B7CF7}
+.lo-bubble-arrow-fill{bottom:-9px;border-top-color:#fff}
+.lo-bubble-text{font-size:15px;color:#333;line-height:1.6}
+.lo-cursor{display:inline-block;width:2px;height:18px;background:#5B7CF7;vertical-align:middle;margin-left:2px;animation:loBlink 1s step-end infinite}
+@keyframes loBlink{0%,100%{opacity:1}50%{opacity:0}}
+.lo-octopus-stage{position:relative;width:180px;height:180px;margin:20px 0}
+.lo-ring-wrap{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:160px;height:160px}
+.lo-ring{position:absolute;top:0;left:0;width:100%;height:100%;border:3px solid transparent;border-radius:50%}
+.lo-ring-1{border-top-color:#5B7CF7;animation:loRingSpin 1.5s linear infinite}
+.lo-ring-2{border-top-color:#8fa4f7;animation:loRingSpin 1.2s linear infinite reverse;width:calc(100% - 20px);height:calc(100% - 20px);top:10px;left:10px}
+@keyframes loRingSpin{to{transform:rotate(360deg)}}
+.lo-tentacle{position:absolute;width:8px;height:50px;background:#5B7CF7;border-radius:0 0 10px 10px;top:50%;left:50%;margin-left:-4px;margin-top:20px;transform-origin:top center;animation:loTentacleBounce 2s ease-in-out infinite}
+.lo-tentacle::after{content:'';position:absolute;bottom:-5px;left:-3px;width:14px;height:14px;background:#5B7CF7;border-radius:50%}
+.lo-body{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:70px;height:65px;background:#5B7CF7;border-radius:50%;z-index:2}
+.lo-goggles{position:absolute;top:12px;left:50%;transform:translateX(-50%);width:60px;height:24px}
+.lo-goggle{position:absolute;width:24px;height:24px;background:#333;border-radius:50%;border:2px solid #666}
+.lo-goggle-left{left:2px}.lo-goggle-right{right:2px}
+.lo-goggle-lens{width:18px;height:18px;background:rgba(91,124,247,.3);border-radius:50%;margin:1px auto}
+.lo-goggle-strap{position:absolute;top:10px;left:-5px;right:-5px;height:4px;background:#333;border-radius:2px}
+.lo-eyes{position:absolute;top:18px;left:0;right:0;display:flex;justify-content:center;gap:10px}
+.lo-eye{width:14px;height:14px;background:#fff;border-radius:50%;overflow:hidden;position:relative}
+.lo-spiral{width:100%;height:100%;background:conic-gradient(from 0deg,#1a1a2e 0deg,transparent 60deg,#1a1a2e 120deg,transparent 180deg,#1a1a2e 240deg,transparent 300deg,#1a1a2e 360deg);animation:loSpiralSpin .5s linear infinite}
+.lo-mouth{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);width:16px;height:6px;border-bottom:2px solid #1a1a2e;border-radius:0 0 16px 16px}
+.lo-progress-bar{width:200px;height:6px;background:#e8e8e8;border-radius:3px;margin-top:20px;overflow:hidden}
+.lo-progress-fill{height:100%;background:#5B7CF7;border-radius:3px;transition:width .3s ease}
+.lo-progress-text{margin-top:8px;font-size:13px;color:#999;text-align:center}
+.lo-wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:400px;padding:40px;background:#f8f9fa}
+
+/* ── 成功八爪鱼 ── */
+@keyframes soBodyBounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+@keyframes soCrownShine{0%,100%{transform:translateX(-50%) rotate(-5deg)}50%{transform:translateX(-50%) rotate(5deg)}}
+@keyframes soWaveUp{0%,100%{transform:rotate(var(--r,0deg)) translateY(0)}50%{transform:rotate(var(--r,0deg)) translateY(-5px)}}
+@keyframes soSway{0%,100%{transform:rotate(var(--r,0deg)) translateX(0)}50%{transform:rotate(var(--r,0deg)) translateX(3px)}}
+@keyframes soConfettiFall{0%{transform:translateY(0) rotate(0deg);opacity:1}100%{transform:translateY(200px) rotate(720deg);opacity:0}}
+@keyframes soStarTwinkle{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.3);opacity:.8}}
+.so-wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:420px;padding:40px;background:#f0f9f0}
+.so-bubble{position:relative;background:#fff;border:2px solid #27ae60;border-radius:20px;padding:16px 24px;max-width:360px;margin-bottom:24px;box-shadow:0 4px 20px rgba(39,174,96,.1);animation:bubblePop .5s cubic-bezier(.34,1.56,.64,1);text-align:center}
+.so-bubble-arrow{position:absolute;bottom:-12px;left:50%;transform:translateX(-50%);width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-top:12px solid #27ae60}
+.so-bubble-arrow-fill{bottom:-9px;border-top-color:#fff}
+.so-bubble-text{font-size:15px;color:#333;line-height:1.6}
+.so-cursor{display:inline-block;width:2px;height:18px;background:#27ae60;vertical-align:middle;margin-left:2px;animation:blink 1s step-end infinite}
+.so-stage{position:relative;width:200px;height:220px;margin:10px 0}
+.so-confetti{position:absolute;width:8px;height:16px;border-radius:2px;animation:soConfettiFall 3s ease-in infinite}
+.so-star{position:absolute;font-size:20px;animation:soStarTwinkle 1.5s ease-in-out infinite}
+.so-star-1{top:10px;left:10px;animation-delay:0s}
+.so-star-2{top:5px;right:20px;animation-delay:.5s}
+.so-star-3{top:30px;right:5px;animation-delay:1s}
+.so-body{position:absolute;top:50px;left:55px;width:90px;height:85px;background:#5B7CF7;border-radius:50% 50% 48% 48%;z-index:2;animation:soBodyBounce 1s ease-in-out infinite}
+.so-crown{position:absolute;top:-28px;left:50%;transform:translateX(-50%);font-size:28px;animation:soCrownShine 2s ease-in-out infinite}
+.so-eyes{position:absolute;top:22px;left:0;right:0;display:flex;justify-content:center;gap:18px}
+.so-eye{width:20px;height:20px;position:relative}
+.so-happy-eye{width:20px;height:10px;border-top:3px solid #1a1a2e;border-radius:20px 20px 0 0;position:absolute;top:5px}
+.so-cheek{position:absolute;width:14px;height:10px;background:#FFB6C1;border-radius:50%;opacity:.7;top:42px}
+.so-cheek-left{left:12px}.so-cheek-right{right:12px}
+.so-mouth{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);width:28px;height:18px;background:#1a1a2e;border-radius:0 0 28px 28px;overflow:hidden}
+.so-tongue{position:absolute;bottom:-2px;left:50%;transform:translateX(-50%);width:16px;height:10px;background:#ff6b6b;border-radius:50%}
+.so-arm-up{position:absolute;width:10px;background:#5B7CF7;border-radius:10px 10px 0 0;transform-origin:bottom center;z-index:3;animation:soWaveUp 1s ease-in-out infinite}
+.so-arm-up::after{content:'';position:absolute;top:-6px;left:-3px;width:16px;height:16px;background:#5B7CF7;border-radius:50%}
+.so-arm-down{position:absolute;width:10px;background:#4A63D9;border-radius:0 0 10px 10px;transform-origin:top center;z-index:1;animation:soSway 2s ease-in-out infinite}
+.so-arm-down::after{content:'';position:absolute;bottom:-6px;left:-3px;width:16px;height:16px;background:#4A63D9;border-radius:50%}
+.so-btn{margin-top:24px;padding:10px 28px;background:#27ae60;color:#fff;border:none;border-radius:8px;font-size:14px;cursor:pointer;transition:all .2s;box-shadow:0 4px 12px rgba(39,174,96,.3)}
+.so-btn:hover{background:#219a52;transform:translateY(-2px);box-shadow:0 6px 16px rgba(39,174,96,.4)}
+
+/* ── 错误八爪鱼 ── */
+@keyframes eoErrorFloat{0%,100%{transform:translateY(0) rotate(0deg)}50%{transform:translateY(-10px) rotate(10deg)}}
+@keyframes eoSmokeRise{0%{transform:translateY(0) scale(1);opacity:.5}100%{transform:translateY(-40px) scale(2);opacity:0}}
+@keyframes eoBodyTwitch{0%,90%,100%{transform:rotate(15deg)}92%{transform:rotate(13deg)}94%{transform:rotate(17deg)}96%{transform:rotate(14deg)}}
+@keyframes eoSweatDrop{0%{transform:translateY(0);opacity:1}100%{transform:translateY(15px);opacity:0}}
+.eo-wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:420px;padding:40px;background:#faf0f0}
+.eo-bubble{position:relative;background:#fff;border:2px solid #e74c3c;border-radius:20px;padding:16px 24px;max-width:360px;margin-bottom:24px;box-shadow:0 4px 20px rgba(231,76,60,.1);text-align:center}
+.eo-bubble-arrow{position:absolute;bottom:-12px;left:50%;transform:translateX(-50%);width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-top:12px solid #e74c3c}
+.eo-bubble-arrow-fill{bottom:-9px;border-top-color:#fff}
+.eo-bubble-text{font-size:15px;color:#333;line-height:1.6}
+.eo-cursor{display:inline-block;width:2px;height:18px;background:#e74c3c;vertical-align:middle;margin-left:2px;animation:blink 1s step-end infinite}
+.eo-stage{position:relative;width:200px;height:180px;margin:10px 0}
+.eo-err-x{position:absolute;font-size:24px;animation:eoErrorFloat 2s ease-in-out infinite}
+.eo-err-x1{top:0;left:10px;animation-delay:0s}
+.eo-err-x2{top:10px;right:15px;animation-delay:.5s}
+.eo-err-x3{top:40px;left:0;animation-delay:1s;font-size:18px}
+.eo-smoke{position:absolute;width:20px;height:20px;background:rgba(150,150,150,.3);border-radius:50%;animation:eoSmokeRise 2s ease-out infinite}
+.eo-smoke-1{top:30px;left:60px;animation-delay:0s}
+.eo-smoke-2{top:25px;right:50px;animation-delay:1s}
+.eo-body{position:absolute;top:60px;left:55px;width:90px;height:70px;background:#7a8bb8;border-radius:50%;z-index:2;animation:eoBodyTwitch 3s ease-in-out infinite}
+.eo-bandage{position:absolute;background:#fff;border:1px solid #ddd}
+.eo-bandage-1{width:30px;height:8px;top:15px;left:20px;transform:rotate(-20deg)}
+.eo-bandage-2{width:25px;height:6px;top:35px;right:15px;transform:rotate(15deg)}
+.eo-eyes{position:absolute;top:20px;left:0;right:0;display:flex;justify-content:center;gap:16px}
+.eo-eye{width:20px;height:20px;position:relative}
+.eo-x-eye{font-size:18px;color:#1a1a2e;font-weight:bold;position:absolute;top:-2px;left:0}
+.eo-mouth{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);width:14px;height:8px;border-top:3px solid #1a1a2e;border-radius:14px 14px 0 0}
+.eo-sweat{position:absolute;font-size:12px;top:5px;right:5px;animation:eoSweatDrop 2s ease-in-out infinite}
+.eo-tentacle-limp{position:absolute;width:8px;height:40px;background:#6a7aa8;border-radius:0 0 8px 8px;transform-origin:top center}
+.eo-tentacle-limp::after{content:'';position:absolute;bottom:-4px;left:-2px;width:12px;height:12px;background:#6a7aa8;border-radius:50%}
+.eo-error-code{margin-top:16px;padding:6px 16px;background:#f8d7da;color:#721c24;border-radius:4px;font-size:12px;font-family:"SF Mono",monospace}
+.eo-actions{display:flex;gap:12px;margin-top:20px}
+.eo-btn-retry{padding:10px 24px;background:#e74c3c;color:#fff;border:none;border-radius:8px;font-size:14px;cursor:pointer;transition:all .2s}
+.eo-btn-retry:hover{background:#c0392b;transform:translateY(-2px)}
+.eo-btn-home{padding:10px 24px;background:#fff;color:#666;border:1px solid #ddd;border-radius:8px;font-size:14px;cursor:pointer;transition:all .2s}
+.eo-btn-home:hover{background:#f5f5f5}
+
 .cost-split{display:flex;gap:0;flex-direction:row;flex:1;min-height:0}
 .cost-split-left{flex:0 0 58%;min-width:420px;overflow:hidden;display:flex;flex-direction:column;padding-right:6px}
 .cost-split-divider{width:3px;cursor:col-resize;background:var(--c-border-light);border-radius:1px;flex-shrink:0;transition:background .15s;margin:0}
