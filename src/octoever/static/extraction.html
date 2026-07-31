@@ -953,13 +953,12 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
       </div>
       </div>
       <div class="split-divider" ref="splitDivider"></div>
-      <div v-if="!histOpen" style="display:flex;align-items:center;justify-content:center;padding:12px;cursor:pointer;color:var(--c-text-muted);" @click="histOpen=true" title="展开告警历史">◀ 展开告警历史</div>
-      <div class="split-right" v-if="histOpen">
-      <div style="font-weight:600;font-size:13px;padding:12px 20px;border:1px solid var(--c-border);border-bottom:none;border-radius:10px 10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;flex-shrink:0;">告警历史<span style="flex:1;"></span><span @click="histOpen=false" style="cursor:pointer;font-size:13px;color:var(--c-text-muted);" title="关闭">✕</span>
+      <div class="split-right">
+      <div style="font-weight:600;font-size:13px;padding:12px 20px;border:1px solid var(--c-border);border-bottom:none;border-radius:10px 10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;flex-shrink:0;">告警历史<span style="flex:1;"></span><span @click="histOpen=false" style="cursor:pointer;font-size:14px;color:var(--c-text-muted);line-height:1;padding:2px;" title="关闭">✕</span>
         <select v-model="histTimeFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="30d">近30天</option><option value="7d">近7天</option><option value="today">今日</option><option value="yesterday">昨日</option><option value="">全部时间</option></select>
         <select v-model="histStatusFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="">全部状态</option><option value="success">成功</option><option value="failed">失败</option></select>
         <select v-model="histChannelFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:90px;"><option value="">全部渠道</option><option v-for="ch in alertChannels" :key="ch.type" :value="ch.type">{{ch.name}}</option></select>
-        <button class="tool-btn" @click="exportAlertHistory" style="height:26px;font-size:11px;"><span v-html="Icons.export"></span>导出</button>
+        <button class="btn btn-xs" @click="exportAlertHistory" style="height:24px;font-size:10px;border-color:var(--c-accent);color:var(--c-accent);"><span v-html="Icons.export" style="display:inline-flex;margin-right:3px;color:var(--c-accent);"></span>导出</button>
       </div>
       <div class="card fill" style="border-radius:0 0 10px 10px;border-top:none;margin-bottom:0;">
         <div class="col-scroll" style="background:#fafbfc;" v-if="filteredAlertHistory.length>0">
