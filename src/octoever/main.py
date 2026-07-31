@@ -255,7 +255,7 @@ async def lifespan(app: FastAPI):
                 store._save_models()
             except Exception as e:
                 logger.warning(f"成本巡检异常: {e}")
-            await _asyncio5.sleep(300)
+            await _asyncio5.sleep(5)
 
     def _get_threshold_val(typ, val, budget):
         if typ == "percent":
@@ -284,7 +284,7 @@ async def lifespan(app: FastAPI):
             logger.warning(f"成本{level_label}发送失败: {m.name}, {e}")
 
     _asyncio5.create_task(_cost_patrol())
-    logger.info("   Cost:  成本巡检已启动（每5分钟检查，仅提取侧）")
+    logger.info("   Cost:  成本巡检已启动（每5秒检查，仅提取侧）")
 
     # 后台批量刷盘（每 30 秒）
     import asyncio as _a6
