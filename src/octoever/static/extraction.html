@@ -1390,7 +1390,7 @@ mark.src-extracted{background:#fff3cd;border-radius:2px;padding:1px 2px;color:in
       </div>
       </div>
       <div class="split-divider" ref="splitDivider"></div>
-      <alert-history-toggle v-if="!histOpen" @toggle="histOpen=true"></alert-history-toggle>
+      <div v-if="!histOpen" style="flex:1;min-width:320px;overflow:hidden;display:flex;flex-direction:column;padding-left:6px;"><alert-history-toggle @toggle="histOpen=true"></alert-history-toggle></div>
       <div class="split-right" v-if="histOpen">
       <div style="font-weight:600;font-size:13px;padding:12px 20px;border:1px solid var(--c-border);border-bottom:none;border-radius:10px 10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;flex-shrink:0;">告警历史<span style="flex:1;"></span>        <select v-model="histTimeFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="30d">近30天</option><option value="7d">近7天</option><option value="today">今日</option><option value="yesterday">昨日</option><option value="">全部时间</option></select>
         <select v-model="histStatusFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="">全部状态</option><option value="success">成功</option><option value="failed">失败</option></select>
