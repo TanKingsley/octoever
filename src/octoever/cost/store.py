@@ -177,6 +177,7 @@ class CostStore:
              "monthly_budget": m.monthly_budget,
              "alert_threshold_80": m.alert_threshold_80, "alert_threshold_100": m.alert_threshold_100,
              "overrun_action": m.overrun_action,
+             "month_cost": m.month_cost, "budget_usage_pct": m.budget_usage_pct,
              "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
             for m in self._models.values()
         ]
