@@ -1793,7 +1793,8 @@ const app = createApp({setup(){
   function toggleDeskTask(g){if(deskTaskChecked(g)){g.children.forEach(function(c){var i=deskSelectedIds.value.indexOf(c.id);if(i>=0)deskSelectedIds.value.splice(i,1);});}else{g.children.forEach(function(c){if(deskSelectedIds.value.indexOf(c.id)<0)deskSelectedIds.value.push(c.id);});}}
   function toggleDeskChild(rid){var i=deskSelectedIds.value.indexOf(rid);if(i>=0)deskSelectedIds.value.splice(i,1);else deskSelectedIds.value.push(rid);}
   function deskBatchApprove(){var ids=deskSelectedIds.value.slice();if(!ids.length)return;var ok=0;ids.forEach(function(id){api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'approve'}}).then(function(){ok++;});});deskSelectedIds.value=[];loadDeskRecords();t('批量通过 '+ok,'success');}
-  function deskBatchReject(){var ids=deskSelectedIds.value.slice();if(!ids.length)return;var reason=prompt('批量驳回原因（可选）:')||'';ids.forEach(function(id){api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'reject',reject_reason:reason}});});deskSelectedIds.value=[];loadDeskRecords();t('已批量驳回 '+ids.length,'success');}
+  var deskBatchIds=[];
+  function deskBatchReject(){var ids=deskSelectedIds.value.slice();if(!ids.length)return;deskBatchIds=ids;deskRejectOpen();}
   // ── 文档选择 ──
   async function deskSelect(r){deskUnlock();deskSelected.value=r;previewItem.value=null;if(!r)return;
     // 尝试锁定
@@ -1803,11 +1804,15 @@ const app = createApp({setup(){
   async function deskApprove(){deskRejectShow.value=false;if(!deskSelected.value)return;var rid=deskSelected.value.id;await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'approve'}});deskNext();}
   const deskRejectShow=ref(false);const deskRejectReason=ref('');
   function deskRejectOpen(){deskRejectReason.value=localStorage.getItem('desk_reject_reason')||'';deskRejectShow.value=true;nextTick(function(){var ta=document.getElementById('deskRejectTextarea');if(ta)ta.focus();});}
-  function deskRejectClose(){deskRejectShow.value=false;}
+  function deskRejectClose(){deskRejectShow.value=false;deskBatchIds=[];}
   async function deskReject(){if(!deskSelected.value)return;deskRejectOpen();}
   function deskRejectInput(e){deskRejectReason.value=e.target.value;try{localStorage.setItem('desk_reject_reason',deskRejectReason.value);}catch(ex){}}
   function deskRejectOnKey(e){if(e.key==='Escape')deskRejectClose();else if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))deskRejectConfirm();}
-  async function deskRejectConfirm(){if(!deskSelected.value)return;var reason=deskRejectReason.value;var rid=deskSelected.value.id;try{await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'reject',reject_reason:reason}});deskRejectShow.value=false;localStorage.removeItem('desk_reject_reason');deskNext();}catch(e){t('驳回失败: '+(e.message||'未知错误'),'error');}}
+  async function deskRejectConfirm(){
+    // 批量模式
+    if(deskBatchIds.length){var reason=deskRejectReason.value;var ids=deskBatchIds;deskBatchIds=[];var ok=0;for(var i=0;i<ids.length;i++){try{await api('/api/v1/review/records/'+ids[i],{method:'PUT',body:{action:'reject',reject_reason:reason}});ok++;}catch(e){}}deskRejectShow.value=false;localStorage.removeItem('desk_reject_reason');deskSelectedIds.value=[];loadDeskRecords();t('批量驳回 '+ok+'/'+ids.length,ok===ids.length?'success':'warning');return;}
+    // 单条模式
+    if(!deskSelected.value)return;var reason=deskRejectReason.value;var rid=deskSelected.value.id;try{await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'reject',reject_reason:reason}});deskRejectShow.value=false;localStorage.removeItem('desk_reject_reason');deskNext();}catch(e){t('驳回失败: '+(e.message||'未知错误'),'error');}}
   const deskTransferShow=ref(false);const deskTransferSearch=ref('');const deskTransferIds=ref([]);
   function deskTransferOpen(){deskTransferShow.value=true;deskTransferSearch.value='';deskTransferIds.value=[];}
   function deskTransferClose(){deskTransferShow.value=false;}
@@ -2127,7 +2132,7 @@ function condsToGroups(conds){var groups=[],cur=[];conds.forEach(function(c){if(
   function highlightInSource(val){if(!val||!previewItem.value)return;var text=previewItem.value.source_content||'';if(val!==_lastSearchTerm.value){_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value=val;activeSearchVal.value=val;var re=new RegExp(val.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');var m;while((m=re.exec(text))!==null){_matchPositions.value.push({idx:m.index,len:m[0].length});}}if(_matchPositions.value.length===0){sourceHighlight.value='';return;}_matchIndex.value=(_matchIndex.value+1)%_matchPositions.value.length;var cur=_matchPositions.value[_matchIndex.value];var before=text.slice(0,cur.idx).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');var match=text.slice(cur.idx,cur.idx+cur.len).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');var after=text.slice(cur.idx+cur.len).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');sourceHighlight.value=before+'<mark style="background:#fde68a;border-radius:2px;padding:1px 2px;">'+match+'</mark>'+after;nextTick(function(){var el=document.querySelector('.col-original mark,.result-panel mark');if(el)el.scrollIntoView({behavior:'smooth',block:'center'});});}
   function navPreview(dir){if(!previewItem.value||!detailResults.value.length)return;var i=detailResults.value.findIndex(function(x){return x.id===previewItem.value.id;});var j=i+dir;if(j>=0&&j<detailResults.value.length){previewItem.value=detailResults.value[j];formatJsonOutput(detailResults.value[j]);}sourceHighlight.value='';_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value='';}
   function jumpToFailed(){var f=detailResults.value.find(function(x){return x.status==='failed';});if(f)previewItem.value=f;}
-  async function saveResultEdit(){var p=previewItem.value;if(!p||!detailTask.value)return;if(!isMarkdownMode.value)syncJsonFromExtracted();else formattedJson.value=escHtml(p.raw_response||'');try{await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/results/'+p.id,{method:'POST',body:{extracted:p.extracted,raw_response:p.raw_response,status:'success',saved_to_db:false}});p.status='success';p.saved_to_db=false;previewEdit.value=false;if(detailTab.value==='results')loadDetailResults();}catch(e){}}
+  async function saveResultEdit(){var p=previewItem.value;if(!p||!detailTask.value)return;if(!isMarkdownMode.value)syncJsonFromExtracted();else formattedJson.value=escHtml(p.raw_response||'');try{await api('/api/v1/extraction/tasks/'+detailTask.value.id+'/results/'+p.id,{method:'POST',body:{extracted:p.extracted,raw_response:p.raw_response,status:'success',saved_to_db:false}});p.status='success';p.saved_to_db=false;previewEdit.value=false;if(detailTab.value==='results')loadDetailResults();api('/api/v1/review/logs',{method:'POST',body:{action:'correct',target:p.source_ref||p.id,detail:'修正提取字段'}}).catch(function(){});}catch(e){}}
 
   // Result batch
   const allResultsSelected=computed(function(){return detailResults.value.length>0&&resSelectedIds.value.length===detailResults.value.length;});
