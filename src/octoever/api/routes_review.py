@@ -69,7 +69,7 @@ async def create_rule(request: Request):
     )
     result = get_review_store().create_rule(r)
     get_review_store().add_log(
-        request.scope.get("user", "unknown"), "create_rule", name, f"新增审核规则，审核人 {r.primary_auditor}")
+        request.scope.get("username", "unknown"), "create_rule", name, f"新增审核规则，审核人 {r.primary_auditor}")
     return {"status": "ok", "id": result.id}
 
 
@@ -80,7 +80,7 @@ async def update_rule(rule_id: str, request: Request):
     result = get_review_store().update_rule(rule_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="规则不存在")
-    get_review_store().add_log(request.scope.get("user", "unknown"), "edit_rule", result.name, str(body.get(list(body.keys())[0], "")) if body else "")
+    get_review_store().add_log(request.scope.get("username", "unknown"), "edit_rule", result.name, str(body.get(list(body.keys())[0], "")) if body else "")
     return {"status": "ok"}
 
 
@@ -91,7 +91,7 @@ async def delete_rule(rule_id: str, request: Request):
     if not r:
         raise HTTPException(status_code=404, detail="规则不存在")
     get_review_store().delete_rule(rule_id)
-    get_review_store().add_log(request.scope.get("user", "unknown"), "delete_rule", r.name)
+    get_review_store().add_log(request.scope.get("username", "unknown"), "delete_rule", r.name)
     return {"status": "deleted"}
 
 
@@ -122,7 +122,7 @@ async def create_auditor(request: Request):
         status=body.get("status", "online"),
     )
     result = get_review_store().create_auditor(a)
-    get_review_store().add_log(request.scope.get("user", "unknown"), "add_auditor", a.username)
+    get_review_store().add_log(request.scope.get("username", "unknown"), "add_auditor", a.username)
     return {"status": "ok", "id": result.id}
 
 
@@ -188,7 +188,7 @@ async def get_stats():
 async def lock_record(record_id: str, request: Request):
     """锁定审核记录（防止多人同时审校）。"""
     _require_role(request, "analyst")
-    username = request.scope.get("user", "unknown")
+    username = request.scope.get("username", "unknown")
     store = get_review_store()
     records = store.list_records(limit=99999)
     record = next((r for r in records if r.id == record_id), None)
@@ -213,7 +213,7 @@ async def lock_record(record_id: str, request: Request):
 async def unlock_record(record_id: str, request: Request):
     """解锁审核记录。"""
     _require_role(request, "analyst")
-    username = request.scope.get("user", "unknown")
+    username = request.scope.get("username", "unknown")
     store = get_review_store()
     records = store.list_records(limit=99999)
     record = next((r for r in records if r.id == record_id), None)
@@ -230,7 +230,7 @@ async def unlock_record(record_id: str, request: Request):
 async def update_record(record_id: str, request: Request):
     """审核操作：通过/驳回/转派。"""
     _require_role(request, "analyst")
-    username = request.scope.get("user", "unknown")
+    username = request.scope.get("username", "unknown")
     body = await request.json()
     store = get_review_store()
     # 找到审核记录
@@ -273,7 +273,7 @@ async def update_record(record_id: str, request: Request):
         record.auditor_username = new_auditor
         record.status = "pending"
         get_review_store().add_log(
-            request.scope.get("user", "unknown"), "transfer",
+            request.scope.get("username", "unknown"), "transfer",
             f"任务{record.task_id}", f"转派给 {new_auditor}")
         return {"status": "ok"}
     else:
@@ -287,7 +287,7 @@ async def update_record(record_id: str, request: Request):
         except Exception:
             pass
     get_review_store().add_log(
-        request.scope.get("user", "unknown"), action,
+        request.scope.get("username", "unknown"), action,
         f"任务{record.task_id}", f"审核结果: {record.status}")
     return {"status": "ok", "record_status": record.status}
 
@@ -300,3 +300,16 @@ async def list_logs(days: int = Query(30), limit: int = Query(200)):
          "target": l.target, "detail": l.detail, "created_at": l.created_at}
         for l in logs
     ]}
+
+
+@router.post("/logs")
+async def add_log(request: Request):
+    """手动写入操作日志（前端审校修正时调用）。"""
+    _require_role(request, "analyst")
+    body = await request.json()
+    username = request.scope.get("username", "unknown")
+    action = body.get("action", "correct")
+    target = body.get("target", "")
+    detail = body.get("detail", "")
+    entry = get_review_store().add_log(username, action, target, detail)
+    return {"status": "ok", "id": entry.id}
