@@ -329,11 +329,9 @@ class CostStore:
             if budget > 0:
                 m_data = per_model.get(m.identifier, {})
                 pct = round(m_data.get("cost", 0) / budget * 100, 1)
-                m.budget_usage_pct = pct
                 if pct >= warn_val:
                     alert_count += 1
             m.total_calls = per_model.get(m.identifier, {}).get("calls", 0)
-            m.month_cost = per_model.get(m.identifier, {}).get("cost", 0.0)
             m.today_calls = 0
 
         return {
