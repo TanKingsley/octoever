@@ -152,12 +152,28 @@ async def delete_auditor(auditor_id: str, request: Request):
 @router.get("/records")
 async def list_records(status: str = Query(""), days: int = Query(30), offset: int = Query(0), limit: int = Query(50)):
     records = get_review_store().list_records(status=status, days=days, offset=offset, limit=limit)
+    # 补充 source_ref（从提取结果中查找文件名，一次加载所有结果）
+    from ..extraction.store import get_extraction_store
+    ext_store = get_extraction_store()
+    _source_ref_cache = {}
+    for r in records:
+        tid = r.task_id
+        if tid not in _source_ref_cache:
+            try:
+                results = ext_store.get_results(tid, limit=99999)
+                _source_ref_cache[tid] = {x.get("id", ""): x.get("source_ref", "") for x in results}
+            except Exception:
+                _source_ref_cache[tid] = {}
+    def _lookup_source_ref(task_id, result_id):
+        return _source_ref_cache.get(task_id, {}).get(result_id, "")
     return {"records": [
         {"id": r.id, "task_id": r.task_id, "result_id": r.result_id,
+         "source_ref": _lookup_source_ref(r.task_id, r.result_id),
          "rule_id": r.rule_id, "auditor_username": r.auditor_username,
          "original_auditor": r.original_auditor, "status": r.status,
          "action": r.action, "reject_reason": r.reject_reason,
          "corrections": r.corrections, "audit_duration_sec": r.audit_duration_sec,
+         "locked_by": r.locked_by, "locked_at": r.locked_at,
          "created_at": r.created_at, "completed_at": r.completed_at}
         for r in records
     ]}
@@ -168,10 +184,53 @@ async def get_stats():
     return get_review_store().get_stats()
 
 
+@router.post("/records/{record_id}/lock")
+async def lock_record(record_id: str, request: Request):
+    """锁定审核记录（防止多人同时审校）。"""
+    _require_role(request, "analyst")
+    username = request.scope.get("user", "unknown")
+    store = get_review_store()
+    records = store.list_records(limit=99999)
+    record = next((r for r in records if r.id == record_id), None)
+    if not record:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    if record.locked_by and record.locked_by != username:
+        # 检查锁是否过期（30分钟）
+        try:
+            locked_ts = _time.mktime(_time.strptime(record.locked_at, "%Y-%m-%d %H:%M:%S"))
+            if _time.time() - locked_ts < 1800:
+                raise HTTPException(status_code=409, detail=f"已被 {record.locked_by} 占用")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+    record.locked_by = username
+    record.locked_at = _now()
+    return {"status": "locked", "locked_by": username}
+
+
+@router.post("/records/{record_id}/unlock")
+async def unlock_record(record_id: str, request: Request):
+    """解锁审核记录。"""
+    _require_role(request, "analyst")
+    username = request.scope.get("user", "unknown")
+    store = get_review_store()
+    records = store.list_records(limit=99999)
+    record = next((r for r in records if r.id == record_id), None)
+    if not record:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    if record.locked_by and record.locked_by != username:
+        raise HTTPException(status_code=403, detail="无权解锁他人的记录")
+    record.locked_by = ""
+    record.locked_at = ""
+    return {"status": "unlocked"}
+
+
 @router.put("/records/{record_id}")
 async def update_record(record_id: str, request: Request):
     """审核操作：通过/驳回/转派。"""
     _require_role(request, "analyst")
+    username = request.scope.get("user", "unknown")
     body = await request.json()
     store = get_review_store()
     # 找到审核记录
@@ -179,6 +238,16 @@ async def update_record(record_id: str, request: Request):
     record = next((r for r in records if r.id == record_id), None)
     if not record:
         raise HTTPException(status_code=404, detail="审核记录不存在")
+    # 锁校验：被他人锁定则拒绝
+    if record.locked_by and record.locked_by != username:
+        try:
+            locked_ts = _time.mktime(_time.strptime(record.locked_at, "%Y-%m-%d %H:%M:%S"))
+            if _time.time() - locked_ts < 1800:
+                raise HTTPException(status_code=409, detail=f"已被 {record.locked_by} 占用，请刷新")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
     action = body.get("action", "")
     if action == "approve":
         record.status = "approved"
@@ -209,6 +278,7 @@ async def update_record(record_id: str, request: Request):
         return {"status": "ok"}
     else:
         raise HTTPException(status_code=400, detail="无效操作: " + (action or "空"))
+    record.locked_by = ""; record.locked_at = ""  # 操作完成自动解锁
     record.completed_at = _now()
     if "audit_duration_sec" not in body:
         try:
