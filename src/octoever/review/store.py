@@ -95,6 +95,8 @@ class ReviewRecord:
     reject_reason: str = ""
     corrections: dict = field(default_factory=dict)
     need_recheck: bool = True
+    locked_by: str = ""          # 锁定者 username
+    locked_at: str = ""          # 锁定时间
     recheck_status: str = ""
     audit_duration_sec: float = 0.0
     created_at: str = ""
@@ -184,7 +186,7 @@ class ReviewStore:
         self._save_json(self._records_path, self._records, [
             "id", "task_id", "result_id", "rule_id", "auditor_username", "original_auditor",
             "status", "action", "reject_reason", "corrections", "need_recheck", "recheck_status",
-            "audit_duration_sec", "created_at", "completed_at",
+            "audit_duration_sec", "locked_by", "locked_at", "created_at", "completed_at",
         ])
 
     def _save_logs(self):
