@@ -939,6 +939,19 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .ro-count-badge{padding:2px 10px;background:#e74c3c;color:#fff;border-radius:12px;font-size:13px;font-weight:600;animation:roCountPulse 2s ease-in-out infinite}
 .ro-count-text{font-size:13px;color:#666}
 
+/* ── 驳回抽屉 ── */
+.desk-reject-drawer{max-height:0;overflow:hidden;background:var(--c-surface);border:1px solid var(--c-border-light);border-radius:8px;display:flex;flex-direction:column;transition:max-height .2s ease-out,margin .2s ease-out;flex-shrink:0}
+.desk-reject-drawer.show{max-height:260px;margin-top:8px}
+.desk-reject-header{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-bottom:1px solid var(--c-border-light);flex-shrink:0}
+.desk-reject-title{font-weight:600;font-size:12px;color:var(--c-text)}
+.desk-reject-close{cursor:pointer;font-size:14px;color:var(--c-text-muted);width:22px;height:22px;display:flex;align-items:center;justify-content:center;border-radius:4px;transition:all .15s}
+.desk-reject-close:hover{background:var(--c-surface-alt);color:var(--c-text)}
+.desk-reject-body{padding:10px 14px;flex:1;min-height:0}
+.desk-reject-textarea{width:100%;min-height:70px;max-height:120px;padding:8px 10px;border:1px solid var(--c-border);border-radius:6px;font-size:12.5px;line-height:1.6;resize:vertical;font-family:inherit;color:var(--c-text);background:var(--c-surface-alt);outline:none;transition:border-color .15s;box-sizing:border-box}
+.desk-reject-textarea:focus{border-color:var(--c-accent);box-shadow:0 0 0 3px rgba(79,110,247,.1)}
+.desk-reject-footer{display:flex;gap:8px;padding:8px 14px 12px;flex-shrink:0}
+.desk-reject-footer .btn{flex:1;justify-content:center;height:34px;font-size:12px}
+
 .cost-split{display:flex;gap:0;flex-direction:row;flex:1;min-height:0}
 .cost-split-left{flex:0 0 58%;min-width:420px;overflow:hidden;display:flex;flex-direction:column;padding-right:6px}
 .cost-split-divider{width:3px;cursor:col-resize;background:var(--c-border-light);border-radius:1px;flex-shrink:0;transition:background .15s;margin:0}
@@ -1013,8 +1026,11 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .result-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px;height:100%}
 .result-compare>*{min-width:0;overflow:hidden;display:flex;flex-direction:column}
 .result-compare .result-panel{flex:1;overflow-y:auto}
-.result-three{display:grid;grid-template-columns:33% 34% 33%;gap:12px;height:calc(90vh - 100px);padding:0 12px}
-.result-three>*{min-width:0;overflow:hidden;display:flex;flex-direction:column}
+.result-three{display:flex;gap:0;height:calc(90vh - 100px);padding:0}
+.result-three>.col-original,.result-three>.col-fields,.result-three>.col-json{flex:1;min-width:180px;overflow:hidden;display:flex;flex-direction:column}
+.col-divider{width:4px;cursor:col-resize;background:var(--c-border);flex-shrink:0;transition:background .15s;position:relative}
+.col-divider::after{content:'';position:absolute;left:-3px;right:-3px;top:0;bottom:0}
+.col-divider:hover,.col-divider:active{background:var(--c-accent)}
 .col-scroll{flex:1;overflow-y:auto;margin-top:8px;min-height:0}
 .field-group-title{font-size:13px;font-weight:700;color:#1e40af;padding:10px 12px;background:#eef2ff;border-left:3px solid #4a6cf7;border-radius:0 6px 6px 0;margin-top:12px}
 .field-group-title:first-child{margin-top:0}
