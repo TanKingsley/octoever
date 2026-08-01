@@ -1,0 +1,813 @@
+2026-07-24 15:21:14 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录结构化v1.pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录0 (张奇风).pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 已启动处理: 笔录结构化v1.pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 已启动处理: 笔录0 (张奇风).pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 已启动处理: 受害人笔录_1 (1).pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 已启动处理: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 韩长江第三次讯问.pdf
+2026-07-24 15:21:15 [WARNING] octoever.utils.doc_store: 预览解析失败: 韩长江第三次讯问.pdf, PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 15:21:15 [INFO] octoever.utils.doc_store: 📄 已启动处理: 韩长江第三次讯问.pdf
+2026-07-24 15:21:15 [ERROR] octoever.utils.doc_store: 📄 文档处理失败: 韩长江第三次讯问.pdf, PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 15:21:17 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 笔录结构化v1.pdf, 26 块
+2026-07-24 15:21:17 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 笔录0 (张奇风).pdf, 10 块
+2026-07-24 15:21:17 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 受害人笔录_1 (1).pdf, 14 块
+2026-07-24 15:21:17 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 桐乡市金敏杰财物被诈骗案.pdf, 7 块
+2026-07-24 15:21:33 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=5 source=file_upload
+2026-07-24 15:21:33 [INFO] octoever.api.routes_extraction: 创建任务: name=PA笔录跑批测试 id=bfe98a3190d2
+2026-07-24 15:21:33 [INFO] octoever.schedule.engine: [调度] 任务 bfe98a3190d2(PA笔录跑批测试) 直接执行 priority=5
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: 开始执行: name=PA笔录跑批测试 config=空白基底v1 model=poweragent source_type=file_upload concurrency=2
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: 预估条目数: 5
+2026-07-24 15:21:33 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录结构化v1.pdf: 本地解析10823字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/a28670c8d562.pdf
+2026-07-24 15:21:33 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/69bb1c23a7bb.pdf
+2026-07-24 15:21:33 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/3b17e5c3d8a9.pdf
+2026-07-24 15:21:33 [WARNING] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析失败（不影响云端提取）: PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析0字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/61775405ce88.pdf
+2026-07-24 15:21:33 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录0 (张奇风).pdf: 本地解析4332字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/6b5edefe5360.pdf
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [文件读取] 共 5 个文件，产出 5 条提取任务
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: 数据源读取完成: total=5
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 开始处理文件: 笔录结构化v1.pdf
+2026-07-24 15:21:33 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: 文件上传成功: a28670c8d562.pdf
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [PA] 文件上传成功: a28670c8d562.pdf
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 文件上传PA成功: 笔录结构化v1.pdf
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录结构化v1.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent prompt=你好...
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:21:36 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:21:54 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:21:54 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:21:54 [INFO] octoever.extraction.engine: 推理成功: tokens=53722 content_len=22 preview={"case_tag":"12-1207"}...
+2026-07-24 15:21:54 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=53722 content_len=22 preview={"case_tag":"12-1207"}...
+2026-07-24 15:21:54 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录结构化v1.pdf]: 18409.3ms content_len=22 preview={"case_tag":"12-1207"}...
+2026-07-24 15:21:54 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:21:56 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 15:21:56 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 15:21:56 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:21:56 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:21:56 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:21:56 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:22:36 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 15:22:36 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 15:22:44 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:22:44 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:22:44 [ERROR] octoever.extraction.engine: 推理失败: 'NoneType' object is not subscriptable
+2026-07-24 15:22:44 [ERROR] octoever.extraction.engine: [PA] 推理失败: 'NoneType' object is not subscriptable
+2026-07-24 15:22:47 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 15:22:49 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:22:49 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:22:49 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 15:22:49 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent prompt=你好...
+2026-07-24 15:22:49 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:22:49 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:22:52 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:22:53 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 15:22:53 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 15:22:53 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:22:53 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:22:53 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:22:53 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:23:49 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 15:23:49 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 15:23:49 [ERROR] octoever.extraction.engine: [2/5] file:受害人笔录_1 (1).pdf 
+2026-07-24 15:23:49 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 15:23:54 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 15:23:54 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 15:23:54 [ERROR] octoever.extraction.engine: [3/5] file:桐乡市金敏杰财物被诈骗案.pdf 
+2026-07-24 15:23:54 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 开始处理文件: 笔录0 (张奇风).pdf
+2026-07-24 15:23:56 [INFO] octoever.extraction.engine: 文件上传成功: 6b5edefe5360.pdf
+2026-07-24 15:23:56 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 6b5edefe5360.pdf
+2026-07-24 15:23:56 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 文件上传PA成功: 笔录0 (张奇风).pdf
+2026-07-24 15:23:56 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录0 (张奇风).pdf]: model=poweragent prompt=你好...
+2026-07-24 15:23:56 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:23:56 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:23:59 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:23:59 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:23:59 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 15:23:59 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:23:59 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:23:59 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:24:51 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:24:51 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:24:51 [INFO] octoever.extraction.engine: 推理成功: tokens=66579 content_len=1323 preview={"case_tag":"07-0702,01-0103","fund_flow":{"bank_transfer":[{"suspect_bank_card":"6229＊＊＊＊7029","vic...
+2026-07-24 15:24:51 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=66579 content_len=1323 preview={"case_tag":"07-0702,01-0103","fund_flow":{"bank_transfer":[{"suspect_bank_card":"6229＊＊＊＊7029","vic...
+2026-07-24 15:24:51 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 54947.8ms content_len=1323 preview={"case_tag":"07-0702,01-0103","fund_flow":{"bank_transfer":[{"suspect_bank_card":"6229＊＊＊＊7029","vic...
+2026-07-24 15:24:59 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 15:24:59 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 15:25:09 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 15:25:18 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:25:18 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:25:18 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 15:25:18 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:25:18 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:25:18 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:26:18 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 15:26:18 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 15:26:18 [ERROR] octoever.extraction.engine: [5/5] file:韩长江第三次讯问.pdf 
+2026-07-24 15:26:18 [INFO] octoever.extraction.engine: 执行完成: status=partial success=2/5 failed=3 duration=284504.2ms
+2026-07-24 15:26:18 [INFO] octoever.extraction.engine: 任务完成: 2/5 成功, 3 失败, 总耗时 284504ms
+2026-07-24 15:26:18 [INFO] octoever.schedule.engine: [调度] 任务 bfe98a3190d2 完成，释放槽位 running=0
+2026-07-24 15:26:19 [INFO] octoever.alerts.senders: [邮件] 发送成功: chengc_c@yeah.net -> ['chengc_c@yeah.net']
+2026-07-24 15:26:19 [INFO] octoever.alerts.trigger: [告警] 规则 '大市局好看' 触发: task=PA笔录跑批测试 channels=['email'] results=[('email', 'success')]
+2026-07-24 15:30:25 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-07-24 15:30:25 [INFO] octoever.main: 🛑 NL2SQL 服务关闭中...
+2026-07-24 15:30:25 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-07-24 15:30:34 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 15:30:34 [INFO] __main__:    Rate:   120 req/min 每 IP
+2026-07-24 15:30:34 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 15:30:34 [INFO] __main__:    Metrics: Prometheus /metrics 已启用
+2026-07-24 15:30:35 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 15:30:35 [INFO] octoever.main:    Rate:   120 req/min 每 IP
+2026-07-24 15:30:35 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 15:30:35 [INFO] octoever.main:    Metrics: Prometheus /metrics 已启用
+2026-07-24 15:30:35 [INFO] octoever.main: 🚀 NL2SQL 服务启动
+2026-07-24 15:30:35 [INFO] octoever.main:    LLM:    openai / deepseek-chat (mode=direct)
+2026-07-24 15:30:35 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-07-24 15:30:35 [INFO] octoever.main:    DB:     mysql+pymysql://root:***REDACTED***@127.0.0.1:3306/anti_fraud_ca...
+2026-07-24 15:30:35 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-07-24 15:30:35 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-07-24 15:30:35 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-07-24 15:30:35 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-07-24 15:30:35 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-07-24 15:30:35 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-07-24 15:30:35 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-07-24 15:30:35 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 15:30:35 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-07-24 15:30:35 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-07-24 15:30:35 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-07-24 15:30:35 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-07-24 15:30:35 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-07-24 15:30:35 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-07-24 15:30:36 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-07-24 15:31:25 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-07-24 15:31:25 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-07-24 15:31:25 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录结构化v1.pdf
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录0 (张奇风).pdf
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 已启动处理: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 15:31:26 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 15:31:26 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-07-24 15:31:26 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 已启动处理: 笔录结构化v1.pdf
+2026-07-24 15:31:26 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 已启动处理: 笔录0 (张奇风).pdf
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 已启动处理: 受害人笔录_1 (1).pdf
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 韩长江第三次讯问.pdf
+2026-07-24 15:31:26 [WARNING] octoever.utils.doc_store: 预览解析失败: 韩长江第三次讯问.pdf, PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 15:31:26 [INFO] octoever.utils.doc_store: 📄 已启动处理: 韩长江第三次讯问.pdf
+2026-07-24 15:31:26 [ERROR] octoever.utils.doc_store: 📄 文档处理失败: 韩长江第三次讯问.pdf, PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 15:31:26 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-07-24 15:31:27 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 桐乡市金敏杰财物被诈骗案.pdf, 7 块
+2026-07-24 15:31:27 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 笔录结构化v1.pdf, 26 块
+2026-07-24 15:31:27 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 受害人笔录_1 (1).pdf, 14 块
+2026-07-24 15:31:27 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 笔录0 (张奇风).pdf, 10 块
+2026-07-24 15:31:41 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=5 source=file_upload
+2026-07-24 15:31:41 [INFO] octoever.api.routes_extraction: 创建任务: name=PA笔录跑批测试 (副本) id=ecff7040678e
+2026-07-24 15:31:41 [INFO] octoever.schedule.engine: [调度] 任务 ecff7040678e(PA笔录跑批测试 (副本)) 直接执行 priority=5
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: 开始执行: name=PA笔录跑批测试 (副本) config=空白基底v1 model=poweragent source_type=file_upload concurrency=3
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: 预估条目数: 5
+2026-07-24 15:31:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/69bb1c23a7bb.pdf
+2026-07-24 15:31:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录结构化v1.pdf: 本地解析10823字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/a28670c8d562.pdf
+2026-07-24 15:31:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/3b17e5c3d8a9.pdf
+2026-07-24 15:31:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录0 (张奇风).pdf: 本地解析4332字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/6b5edefe5360.pdf
+2026-07-24 15:31:41 [WARNING] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析失败（不影响云端提取）: PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析0字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/61775405ce88.pdf
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [文件读取] 共 5 个文件，产出 5 条提取任务
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: 数据源读取完成: total=5
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 开始处理文件: 笔录结构化v1.pdf
+2026-07-24 15:31:41 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:31:42 [INFO] octoever.extraction.engine: Token已刷新 (attempt=1)
+2026-07-24 15:31:42 [INFO] octoever.extraction.engine: [PA] Token已刷新 (attempt=1)
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: 文件上传成功: a28670c8d562.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [PA] 文件上传成功: a28670c8d562.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 文件上传PA成功: 笔录结构化v1.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录结构化v1.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:31:45 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:32:18 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:32:18 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:32:18 [INFO] octoever.extraction.engine: 推理成功: tokens=54543 content_len=22 preview={"case_tag":"12-1207"}...
+2026-07-24 15:32:18 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=54543 content_len=22 preview={"case_tag":"12-1207"}...
+2026-07-24 15:32:18 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录结构化v1.pdf]: 33292.3ms content_len=22 preview={"case_tag":"12-1207"}...
+2026-07-24 15:32:18 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 开始处理文件: 笔录0 (张奇风).pdf
+2026-07-24 15:32:20 [INFO] octoever.extraction.engine: 文件上传成功: 6b5edefe5360.pdf
+2026-07-24 15:32:20 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 6b5edefe5360.pdf
+2026-07-24 15:32:20 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 文件上传PA成功: 笔录0 (张奇风).pdf
+2026-07-24 15:32:20 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录0 (张奇风).pdf]: model=poweragent prompt=你好...
+2026-07-24 15:32:20 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:32:20 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:32:36 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:32:36 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:32:36 [ERROR] octoever.extraction.engine: 推理失败: 'NoneType' object is not subscriptable
+2026-07-24 15:32:36 [ERROR] octoever.extraction.engine: [PA] 推理失败: 'NoneType' object is not subscriptable
+2026-07-24 15:32:41 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:32:41 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:32:41 [INFO] octoever.extraction.engine: 推理成功: tokens=48358 content_len=923 preview={"case_tag":"12-1207","fund_flow":{"third_payment_transfer":[{"total_transfer_amount":"13860元","susp...
+2026-07-24 15:32:41 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=48358 content_len=923 preview={"case_tag":"12-1207","fund_flow":{"third_payment_transfer":[{"total_transfer_amount":"13860元","susp...
+2026-07-24 15:32:41 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 55459.7ms content_len=923 preview={"case_tag":"12-1207","fund_flow":{"third_payment_transfer":[{"total_transfer_amount":"13860元","susp...
+2026-07-24 15:32:41 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 15:32:44 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent prompt=你好...
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:32:51 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:33:14 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:33:14 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:33:14 [INFO] octoever.extraction.engine: 推理成功: tokens=63921 content_len=1784 preview={"case_tag":"07-0701,01-0103","fund_flow":{"bank_transfer":[{"suspect_bank_card":"6229****7029","vic...
+2026-07-24 15:33:14 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=63921 content_len=1784 preview={"case_tag":"07-0701,01-0103","fund_flow":{"bank_transfer":[{"suspect_bank_card":"6229****7029","vic...
+2026-07-24 15:33:14 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 54368.1ms content_len=1784 preview={"case_tag":"07-0701,01-0103","fund_flow":{"bank_transfer":[{"suspect_bank_card":"6229****7029","vic...
+2026-07-24 15:33:41 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 15:33:41 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 15:33:41 [ERROR] octoever.extraction.engine: 推理失败: 'NoneType' object is not subscriptable
+2026-07-24 15:33:41 [ERROR] octoever.extraction.engine: [PA] 推理失败: 'NoneType' object is not subscriptable
+2026-07-24 15:33:41 [WARNING] octoever.extraction.engine: [提取] 最终失败 ref=file:受害人笔录_1 (1).pdf: 'NoneType' object is not subscriptable
+2026-07-24 15:33:41 [ERROR] octoever.extraction.engine: [4/5] file:受害人笔录_1 (1).pdf 'NoneType' object is not subscriptable
+2026-07-24 15:33:51 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 15:33:51 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 15:34:00 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 15:34:08 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:34:08 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 15:34:08 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 15:34:08 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent prompt=你好...
+2026-07-24 15:34:08 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:34:08 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 15:35:08 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 15:35:08 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 15:35:08 [ERROR] octoever.extraction.engine: [5/5] file:韩长江第三次讯问.pdf 
+2026-07-24 15:35:08 [INFO] octoever.extraction.engine: 执行完成: status=partial success=3/5 failed=2 duration=207425.9ms
+2026-07-24 15:35:08 [INFO] octoever.extraction.engine: 任务完成: 3/5 成功, 2 失败, 总耗时 207426ms
+2026-07-24 15:35:08 [INFO] octoever.schedule.engine: [调度] 任务 ecff7040678e 完成，释放槽位 running=0
+2026-07-24 15:35:09 [INFO] octoever.alerts.senders: [邮件] 发送成功: chengc_c@yeah.net -> ['chengc_c@yeah.net']
+2026-07-24 15:35:09 [INFO] octoever.alerts.trigger: [告警] 规则 '大市局好看' 触发: task=PA笔录跑批测试 (副本) channels=['email'] results=[('email', 'success')]
+2026-07-24 17:00:43 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-07-24 17:00:43 [INFO] octoever.main: 🛑 NL2SQL 服务关闭中...
+2026-07-24 17:00:43 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-07-24 17:00:51 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 17:00:51 [INFO] __main__:    Rate:   120 req/min 每 IP
+2026-07-24 17:00:51 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 17:00:51 [INFO] __main__:    Metrics: Prometheus /metrics 已启用
+2026-07-24 17:00:52 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 17:00:52 [INFO] octoever.main:    Rate:   120 req/min 每 IP
+2026-07-24 17:00:52 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 17:00:52 [INFO] octoever.main:    Metrics: Prometheus /metrics 已启用
+2026-07-24 17:00:52 [INFO] octoever.main: 🚀 NL2SQL 服务启动
+2026-07-24 17:00:52 [INFO] octoever.main:    LLM:    openai / deepseek-chat (mode=direct)
+2026-07-24 17:00:52 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-07-24 17:00:52 [INFO] octoever.main:    DB:     mysql+pymysql://root:***REDACTED***@127.0.0.1:3306/anti_fraud_ca...
+2026-07-24 17:00:52 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-07-24 17:00:52 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-07-24 17:00:52 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-07-24 17:00:52 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-07-24 17:00:52 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-07-24 17:00:52 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-07-24 17:00:52 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-07-24 17:00:52 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 17:00:52 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-07-24 17:00:52 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-07-24 17:00:52 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-07-24 17:00:52 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-07-24 17:00:52 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-07-24 17:00:52 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-07-24 17:00:53 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-07-24 17:08:38 [INFO] octoever.db.connector: 🔗 创建数据库引擎: dialect=mysql
+2026-07-24 17:08:38 [INFO] octoever.db.connector: ✅ 数据库引擎创建成功: dialect=mysql
+2026-07-24 17:08:38 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 17:08:38 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-07-24 17:08:38 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-07-24 17:08:39 [INFO] octoever.db.connector: 📋 Schema 内省完成: 7 张表, 耗时 0.06s
+2026-07-24 17:08:39 [INFO] octoever.history.store: 加载了 500 条查询历史
+2026-07-24 22:33:13 [WARNING] octoever.auth.jwt_handler: ⏰ JWT 已过期
+2026-07-24 22:33:14 [WARNING] octoever.auth.jwt_handler: ⏰ JWT 已过期
+2026-07-24 22:33:14 [WARNING] octoever.auth.jwt_handler: ⏰ JWT 已过期
+2026-07-24 22:33:14 [WARNING] octoever.auth.jwt_handler: ⏰ JWT 已过期
+2026-07-24 22:33:16 [INFO] octoever.auth.jwt_handler: 🔐 JWT 签发: user=admin, tenant=default, role=admin, expire_hours=24, tv=1
+2026-07-24 23:33:25 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-07-24 23:33:25 [INFO] octoever.main: 🛑 NL2SQL 服务关闭中...
+2026-07-24 23:33:25 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-07-24 23:33:35 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 23:33:35 [INFO] __main__:    Rate:   120 req/min 每 IP
+2026-07-24 23:33:35 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 23:33:35 [INFO] __main__:    Metrics: Prometheus /metrics 已启用
+2026-07-24 23:33:36 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 23:33:36 [INFO] octoever.main:    Rate:   120 req/min 每 IP
+2026-07-24 23:33:36 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 23:33:36 [INFO] octoever.main:    Metrics: Prometheus /metrics 已启用
+2026-07-24 23:33:36 [INFO] octoever.main: 🚀 NL2SQL 服务启动
+2026-07-24 23:33:36 [INFO] octoever.main:    LLM:    openai / deepseek-chat (mode=direct)
+2026-07-24 23:33:36 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-07-24 23:33:36 [INFO] octoever.main:    DB:     mysql+pymysql://root:***REDACTED***@127.0.0.1:3306/anti_fraud_ca...
+2026-07-24 23:33:36 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-07-24 23:33:36 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-07-24 23:33:36 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-07-24 23:33:36 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-07-24 23:33:36 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-07-24 23:33:36 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-07-24 23:33:36 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-07-24 23:33:36 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 23:33:36 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-07-24 23:33:36 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-07-24 23:33:36 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-07-24 23:33:36 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-07-24 23:33:36 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-07-24 23:33:36 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.8s
+2026-07-24 23:33:37 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-07-24 23:34:21 [INFO] octoever.api.routes_extraction: 模型测试: id=8c0cda5945a1 name=poweragent-json mode=poweragent base_url=https://pa-web.zkj.com/basic model=deepseek-chat
+2026-07-24 23:34:22 [INFO] octoever.extraction.engine: Token已刷新 (attempt=1)
+2026-07-24 23:34:22 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:34:22 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:34:22 [INFO] octoever.extraction.engine: 推理成功: tokens=0 content_len=370 preview={'agentVersion': 'V6', 'choices': [{'finish_reason': 'stop', 'generate_by_ai': '以上部分内容由AI生成', 'index...
+2026-07-24 23:34:22 [INFO] octoever.api.routes_extraction: 模型测试成功: id=8c0cda5945a1 elapsed=600.9ms tokens=0
+2026-07-24 23:34:49 [INFO] octoever.api.routes_extraction: 模型测试(未保存)入参: {"mode": "poweragent", "base_url": "admin1", "model_name": "", "temperature": 0.1, "max_tokens": 4096, "timeout": 60, "agent_id": "1", "sign_method": "HMAC-SHA256"}
+2026-07-24 23:34:49 [INFO] octoever.api.routes_extraction: 模型测试(未保存): mode=poweragent, base_url=admin1, model=
+2026-07-24 23:34:49 [INFO] octoever.extraction.engine: 推理请求: agent=1 prompt=你好...
+2026-07-24 23:34:50 [ERROR] octoever.extraction.engine: 推理失败: Request URL is missing an 'http://' or 'https://' protocol.
+2026-07-24 23:34:50 [WARNING] octoever.api.routes_extraction: 模型测试失败: mode=poweragent error=Request URL is missing an 'http://' or 'https://' protocol.
+2026-07-24 23:35:03 [INFO] octoever.api.routes_extraction: 模型测试(未保存)入参: {"mode": "poweragent", "base_url": "admin1", "model_name": "", "temperature": 0.1, "max_tokens": 4096, "timeout": 60, "agent_id": "2514261228534289a9e0c56a84bfe1eb", "sign_method": "HMAC-SHA256"}
+2026-07-24 23:35:03 [INFO] octoever.api.routes_extraction: 模型测试(未保存): mode=poweragent, base_url=admin1, model=
+2026-07-24 23:35:03 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:35:03 [ERROR] octoever.extraction.engine: 推理失败: Request URL is missing an 'http://' or 'https://' protocol.
+2026-07-24 23:35:03 [WARNING] octoever.api.routes_extraction: 模型测试失败: mode=poweragent error=Request URL is missing an 'http://' or 'https://' protocol.
+2026-07-24 23:36:55 [INFO] octoever.api.routes_extraction: 模型测试(未保存)入参: {"mode": "poweragent", "base_url": "https://pa-web.zkj.com/basic", "model_name": "", "temperature": 0.1, "max_tokens": 4096, "timeout": 60, "agent_id": "2514261228534289a9e0c56a84bfe1eb", "sign_method": "HMAC-SHA256"}
+2026-07-24 23:36:55 [INFO] octoever.api.routes_extraction: 模型测试(未保存): mode=poweragent, base_url=https://pa-web.zkj.com/basic, model=
+2026-07-24 23:36:55 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:36:57 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:36:57 [INFO] octoever.extraction.engine: 推理成功: tokens=387 content_len=62 preview=你好！我是文档摘要专家，很高兴为你服务。请发送需要处理的文档内容，我将为你提炼关键信息，并以清晰的Markdown格式输出。...
+2026-07-24 23:36:57 [INFO] octoever.api.routes_extraction: 模型测试成功: mode=poweragent elapsed=2521.8ms tokens=387
+2026-07-24 23:37:01 [INFO] octoever.api.routes_extraction: 创建模型: name=poweragent-md mode=poweragent id=3814fbc8b14a
+2026-07-24 23:37:06 [INFO] octoever.api.routes_extraction: 模型测试: id=3814fbc8b14a name=poweragent-md mode=poweragent base_url=https://pa-web.zkj.com/basic model=deepseek-chat
+2026-07-24 23:37:06 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:37:11 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:37:11 [INFO] octoever.extraction.engine: 推理成功: tokens=455 content_len=79 preview=你好！我是文档摘要专家，正在等待你的文件。请开始发送文档，我将为你提炼关键信息，并以清晰的 Markdown 格式输出结果。如果还没有文件，随时可以准备开始。...
+2026-07-24 23:37:11 [INFO] octoever.api.routes_extraction: 模型测试成功: id=3814fbc8b14a elapsed=4274.3ms tokens=455
+2026-07-24 23:37:24 [INFO] octoever.db.connector: 🔗 创建数据库引擎: dialect=mysql
+2026-07-24 23:37:24 [INFO] octoever.db.connector: ✅ 数据库引擎创建成功: dialect=mysql
+2026-07-24 23:37:24 [INFO] octoever.db.connector: 📋 Schema 内省完成: 7 张表, 耗时 0.26s
+2026-07-24 23:38:03 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-07-24 23:38:03 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-07-24 23:38:03 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-07-24 23:38:04 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:38:04 [INFO] octoever.utils.doc_store: 📄 已启动处理: 受害人笔录_1 (1).pdf
+2026-07-24 23:38:04 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:38:04 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 23:38:04 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-07-24 23:38:04 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-07-24 23:38:04 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-07-24 23:38:04 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-07-24 23:38:05 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 受害人笔录_1 (1).pdf, 14 块
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录结构化v1.pdf
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录0 (张奇风).pdf
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: 📄 已启动处理: 笔录0 (张奇风).pdf
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: 📄 已启动处理: 笔录结构化v1.pdf
+2026-07-24 23:38:29 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 23:38:30 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 23:38:30 [INFO] octoever.utils.doc_store: 📄 已启动处理: 受害人笔录_1 (1).pdf
+2026-07-24 23:38:30 [INFO] octoever.utils.doc_store: 📄 已启动处理: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:38:30 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:38:30 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:38:30 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 韩长江第三次讯问.pdf
+2026-07-24 23:38:30 [WARNING] octoever.utils.doc_store: 预览解析失败: 韩长江第三次讯问.pdf, PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 23:38:30 [INFO] octoever.utils.doc_store: 📄 已启动处理: 韩长江第三次讯问.pdf
+2026-07-24 23:38:30 [ERROR] octoever.utils.doc_store: 📄 文档处理失败: 韩长江第三次讯问.pdf, PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 23:38:31 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 笔录0 (张奇风).pdf, 10 块
+2026-07-24 23:38:31 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 笔录结构化v1.pdf, 26 块
+2026-07-24 23:38:31 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 受害人笔录_1 (1).pdf, 14 块
+2026-07-24 23:38:31 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 桐乡市金敏杰财物被诈骗案.pdf, 7 块
+2026-07-24 23:38:53 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=5 source=file_upload
+2026-07-24 23:38:53 [INFO] octoever.api.routes_extraction: 创建任务: name=md任务测试 id=31399386878d
+2026-07-24 23:38:53 [INFO] octoever.schedule.engine: [调度] 任务 31399386878d(md任务测试) 直接执行 priority=5
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: 开始执行: name=md任务测试 config=空白基底v1 model=poweragent-md source_type=file_upload concurrency=3
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: 预估条目数: 5
+2026-07-24 23:38:53 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录结构化v1.pdf: 本地解析10823字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/a28670c8d562.pdf
+2026-07-24 23:38:53 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录0 (张奇风).pdf: 本地解析4332字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/6b5edefe5360.pdf
+2026-07-24 23:38:53 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/69bb1c23a7bb.pdf
+2026-07-24 23:38:53 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/3b17e5c3d8a9.pdf
+2026-07-24 23:38:53 [WARNING] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析失败（不影响云端提取）: PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析0字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/61775405ce88.pdf
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [文件读取] 共 5 个文件，产出 5 条提取任务
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: 数据源读取完成: total=5
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 开始处理文件: 笔录结构化v1.pdf
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 开始处理文件: 笔录0 (张奇风).pdf
+2026-07-24 23:38:53 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 23:39:00 [INFO] octoever.extraction.engine: 文件上传成功: a28670c8d562.pdf
+2026-07-24 23:39:00 [INFO] octoever.extraction.engine: [PA] 文件上传成功: a28670c8d562.pdf
+2026-07-24 23:39:00 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 文件上传PA成功: 笔录结构化v1.pdf
+2026-07-24 23:39:00 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录结构化v1.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:39:00 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:00 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:04 [INFO] octoever.extraction.engine: 文件上传成功: 6b5edefe5360.pdf
+2026-07-24 23:39:04 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 6b5edefe5360.pdf
+2026-07-24 23:39:04 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 文件上传PA成功: 笔录0 (张奇风).pdf
+2026-07-24 23:39:04 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录0 (张奇风).pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:39:04 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:04 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:12 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:39:12 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:39:12 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 23:39:12 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:39:12 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:12 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:15 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:39:15 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:39:15 [INFO] octoever.extraction.engine: 推理成功: tokens=3207 content_len=189 preview=你好！我是文档摘要专家，很高兴为你服务。
+
+我擅长阅读和理解长篇文档中的关键信息，并为你整理成清晰、结构化的Markdown格式。
+
+请问你需要我处理什么文档？我可以帮助你：
+
+- 提炼文档的主题思想...
+2026-07-24 23:39:15 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=3207 content_len=189 preview=你好！我是文档摘要专家，很高兴为你服务。
+
+我擅长阅读和理解长篇文档中的关键信息，并为你整理成清晰、结构化的Markdown格式。
+
+请问你需要我处理什么文档？我可以帮助你：
+
+- 提炼文档的主题思想...
+2026-07-24 23:39:15 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录结构化v1.pdf]: 15725.3ms content_len=189 preview=你好！我是文档摘要专家，很高兴为你服务。
+
+我擅长阅读和理解长篇文档中的关键信息，并为你整理成清晰、结构化的Markdown格式。
+
+请问你需要我处理什么文档？我可以帮助你：
+
+- 提炼文档的主题思想...
+2026-07-24 23:39:15 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:39:16 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:39:16 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:39:16 [INFO] octoever.extraction.engine: 推理成功: tokens=3138 content_len=64 preview=你好！我是你的文档摘要专家，很高兴为你服务。请提供需要处理的文档内容，我会帮助你提炼关键信息并以清晰的Markdown格式输出。...
+2026-07-24 23:39:16 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=3138 content_len=64 preview=你好！我是你的文档摘要专家，很高兴为你服务。请提供需要处理的文档内容，我会帮助你提炼关键信息并以清晰的Markdown格式输出。...
+2026-07-24 23:39:16 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 12677.4ms content_len=64 preview=你好！我是你的文档摘要专家，很高兴为你服务。请提供需要处理的文档内容，我会帮助你提炼关键信息并以清晰的Markdown格式输出。...
+2026-07-24 23:39:16 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 23:39:17 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:39:17 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:39:17 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:39:17 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:39:17 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:17 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:22 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:39:22 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:39:22 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 23:39:22 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:39:22 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:22 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:39:27 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:39:27 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:39:27 [INFO] octoever.extraction.engine: 推理成功: tokens=2081 content_len=50 preview=你好！我是文档摘要专家，请提供需要处理的文档内容，我将为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:39:27 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=2081 content_len=50 preview=你好！我是文档摘要专家，请提供需要处理的文档内容，我将为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:39:27 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 9684.6ms content_len=50 preview=你好！我是文档摘要专家，请提供需要处理的文档内容，我将为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:39:39 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:39:39 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:39:39 [INFO] octoever.extraction.engine: 推理成功: tokens=5599 content_len=1971 preview=好的，作为文档摘要专家，我已阅读并理解您提供的《询问笔录》内容。以下是提炼出的关键信息，以Markdown格式输出。
+
+---
+
+### **询问笔录摘要**
+
+**案件性质:** 诈骗案 (冒充他人...
+2026-07-24 23:39:39 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=5599 content_len=1971 preview=好的，作为文档摘要专家，我已阅读并理解您提供的《询问笔录》内容。以下是提炼出的关键信息，以Markdown格式输出。
+
+---
+
+### **询问笔录摘要**
+
+**案件性质:** 诈骗案 (冒充他人...
+2026-07-24 23:39:39 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:受害人笔录_1 (1).pdf]: 26928.3ms content_len=1971 preview=好的，作为文档摘要专家，我已阅读并理解您提供的《询问笔录》内容。以下是提炼出的关键信息，以Markdown格式输出。
+
+---
+
+### **询问笔录摘要**
+
+**案件性质:** 诈骗案 (冒充他人...
+2026-07-24 23:40:22 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 23:40:22 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 23:40:30 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 23:40:33 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:40:33 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:40:33 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 23:40:33 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:40:33 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:40:33 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:41:33 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 23:41:33 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 23:41:33 [ERROR] octoever.extraction.engine: [5/5] file:韩长江第三次讯问.pdf 
+2026-07-24 23:41:33 [INFO] octoever.extraction.engine: 执行完成: status=partial success=4/5 failed=1 duration=159962.6ms
+2026-07-24 23:41:33 [INFO] octoever.extraction.engine: 任务完成: 4/5 成功, 1 失败, 总耗时 159963ms
+2026-07-24 23:41:33 [INFO] octoever.schedule.engine: [调度] 任务 31399386878d 完成，释放槽位 running=0
+2026-07-24 23:41:35 [INFO] octoever.alerts.senders: [邮件] 发送成功: chengc_c@yeah.net -> ['chengc_c@yeah.net']
+2026-07-24 23:41:35 [INFO] octoever.alerts.trigger: [告警] 规则 '大市局好看' 触发: task=md任务测试 channels=['email'] results=[('email', 'success')]
+2026-07-24 23:47:21 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=2 source=file_upload
+2026-07-24 23:47:21 [INFO] octoever.api.routes_extraction: 创建任务: name=md任务测试12 id=8701e4956be5
+2026-07-24 23:47:21 [INFO] octoever.schedule.engine: [调度] 任务 8701e4956be5(md任务测试12) 直接执行 priority=5
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: 开始执行: name=md任务测试12 config=空白基底v1 model=poweragent-md source_type=file_upload concurrency=3
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: 预估条目数: 2
+2026-07-24 23:47:21 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/3b17e5c3d8a9.pdf
+2026-07-24 23:47:21 [WARNING] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析失败（不影响云端提取）: PDF 解析失败: PDF 为扫描件或纯图片，无文字内容，建议使用 OCR 处理后重试
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析0字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/61775405ce88.pdf
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: [文件读取] 共 2 个文件，产出 2 条提取任务
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: 数据源读取完成: total=2
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:47:21 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 23:47:25 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:47:25 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:47:25 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:47:25 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:47:25 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:47:25 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:47:29 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:47:29 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:47:29 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 23:47:29 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:47:29 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:47:29 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:47:36 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:47:36 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:47:36 [INFO] octoever.extraction.engine: 推理成功: tokens=2064 content_len=23 preview=你好！有什么可以帮你的吗？请随时提出你的需求。...
+2026-07-24 23:47:36 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=2064 content_len=23 preview=你好！有什么可以帮你的吗？请随时提出你的需求。...
+2026-07-24 23:47:36 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 11078.2ms content_len=23 preview=你好！有什么可以帮你的吗？请随时提出你的需求。...
+2026-07-24 23:48:30 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 23:48:30 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 23:48:38 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-07-24 23:48:43 [INFO] octoever.extraction.engine: 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:48:43 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 61775405ce88.pdf
+2026-07-24 23:48:43 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-07-24 23:48:43 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:48:43 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:48:43 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:49:43 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 23:49:43 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 23:49:43 [ERROR] octoever.extraction.engine: [2/2] file:韩长江第三次讯问.pdf 
+2026-07-24 23:49:43 [INFO] octoever.extraction.engine: 执行完成: status=partial success=1/2 failed=1 duration=141532.0ms
+2026-07-24 23:49:43 [INFO] octoever.extraction.engine: 任务完成: 1/2 成功, 1 失败, 总耗时 141532ms
+2026-07-24 23:49:43 [INFO] octoever.schedule.engine: [调度] 任务 8701e4956be5 完成，释放槽位 running=0
+2026-07-24 23:49:44 [INFO] octoever.alerts.senders: [邮件] 发送成功: chengc_c@yeah.net -> ['chengc_c@yeah.net']
+2026-07-24 23:49:44 [INFO] octoever.alerts.trigger: [告警] 规则 '大市局好看' 触发: task=md任务测试12 channels=['email'] results=[('email', 'success')]
+2026-07-24 23:51:31 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 23:51:31 [INFO] __main__:    Rate:   120 req/min 每 IP
+2026-07-24 23:51:31 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 23:51:31 [INFO] __main__:    Metrics: Prometheus /metrics 已启用
+2026-07-24 23:51:32 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-07-24 23:51:32 [INFO] octoever.main:    Rate:   120 req/min 每 IP
+2026-07-24 23:51:32 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-07-24 23:51:32 [INFO] octoever.main:    Metrics: Prometheus /metrics 已启用
+2026-07-24 23:51:32 [INFO] octoever.main: 🚀 NL2SQL 服务启动
+2026-07-24 23:51:32 [INFO] octoever.main:    LLM:    openai / deepseek-chat (mode=direct)
+2026-07-24 23:51:32 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-07-24 23:51:32 [INFO] octoever.main:    DB:     mysql+pymysql://root:***REDACTED***@127.0.0.1:3306/anti_fraud_ca...
+2026-07-24 23:51:32 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-07-24 23:51:32 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-07-24 23:51:32 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-07-24 23:51:32 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-07-24 23:51:32 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-07-24 23:51:32 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-07-24 23:51:32 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-07-24 23:51:32 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 23:51:32 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-07-24 23:51:32 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-07-24 23:51:32 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-07-24 23:51:32 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-07-24 23:51:32 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-07-24 23:51:33 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.8s
+2026-07-24 23:51:33 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-07-24 23:51:56 [INFO] octoever.db.connector: 🔗 创建数据库引擎: dialect=mysql
+2026-07-24 23:51:56 [INFO] octoever.db.connector: ✅ 数据库引擎创建成功: dialect=mysql
+2026-07-24 23:51:56 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 23:51:56 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-07-24 23:51:57 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-07-24 23:51:57 [INFO] octoever.db.connector: 📋 Schema 内省完成: 7 张表, 耗时 0.07s
+2026-07-24 23:51:57 [INFO] octoever.history.store: 加载了 500 条查询历史
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: 📄 已启动处理: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:52:25 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-07-24 23:52:25 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-07-24 23:52:25 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: 📄 已启动处理: 受害人笔录_1 (1).pdf
+2026-07-24 23:52:25 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:52:25 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-07-24 23:52:26 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-07-24 23:52:27 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 受害人笔录_1 (1).pdf, 14 块
+2026-07-24 23:52:27 [INFO] octoever.utils.doc_store: 📄 文档处理完成: 桐乡市金敏杰财物被诈骗案.pdf, 7 块
+2026-07-24 23:52:32 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=2 source=file_upload
+2026-07-24 23:52:32 [INFO] octoever.api.routes_extraction: 创建任务: name=md任务测试12 (副本) id=e74f09fd9997
+2026-07-24 23:52:32 [INFO] octoever.schedule.engine: [调度] 任务 e74f09fd9997(md任务测试12 (副本)) 直接执行 priority=5
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: 开始执行: name=md任务测试12 (副本) config=空白基底v1 model=poweragent-md source_type=file_upload concurrency=3
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: 预估条目数: 2
+2026-07-24 23:52:32 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/3b17e5c3d8a9.pdf
+2026-07-24 23:52:32 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/69bb1c23a7bb.pdf
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: [文件读取] 共 2 个文件，产出 2 条提取任务
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: 数据源读取完成: total=2
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: Token已刷新 (attempt=1)
+2026-07-24 23:52:32 [INFO] octoever.extraction.engine: [PA] Token已刷新 (attempt=1)
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:52:33 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: 推理成功: tokens=2087 content_len=60 preview=你好！我是你的文档摘要专家。请将需要分析的文档内容或文件路径发送给我，我将为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=2087 content_len=60 preview=你好！我是你的文档摘要专家。请将需要分析的文档内容或文件路径发送给我，我将为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 11056.7ms content_len=60 preview=你好！我是你的文档摘要专家。请将需要分析的文档内容或文件路径发送给我，我将为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:桐乡市金敏杰财物被诈骗案.pdf]: Markdown/文本
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: 推理成功: tokens=4260 content_len=53 preview=你好！我是你的文档摘要助手。请提供你需要处理的文档内容，我会为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=4260 content_len=53 preview=你好！我是你的文档摘要助手。请提供你需要处理的文档内容，我会为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:受害人笔录_1 (1).pdf]: 10984.3ms content_len=53 preview=你好！我是你的文档摘要助手。请提供你需要处理的文档内容，我会为你提炼关键信息并以Markdown格式输出。...
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:受害人笔录_1 (1).pdf]: Markdown/文本
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: [2/2] file:受害人笔录_1 (1).pdf 提取成功 · 12453ms · 1字段
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: 执行完成: status=completed success=2/2 failed=0 duration=12492.4ms
+2026-07-24 23:52:44 [INFO] octoever.extraction.engine: 任务完成: 2/2 成功, 0 失败, 总耗时 12492ms
+2026-07-24 23:52:44 [INFO] octoever.schedule.engine: [调度] 任务 e74f09fd9997 完成，释放槽位 running=0
+2026-07-24 23:56:31 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=2 source=file_upload
+2026-07-24 23:56:31 [INFO] octoever.api.routes_extraction: 创建任务: name=md任务测试12 (副本) (副本)1 id=cb62007febd2
+2026-07-24 23:56:31 [INFO] octoever.schedule.engine: [调度] 任务 cb62007febd2(md任务测试12 (副本) (副本)1) 直接执行 priority=5
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: 开始执行: name=md任务测试12 (副本) (副本)1 config=空白基底v1 model=poweragent-md source_type=file_upload concurrency=3
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: 预估条目数: 2
+2026-07-24 23:56:31 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/3b17e5c3d8a9.pdf
+2026-07-24 23:56:31 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/69bb1c23a7bb.pdf
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: [文件读取] 共 2 个文件，产出 2 条提取任务
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: 数据源读取完成: total=2
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:56:31 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent-md prompt=你好...
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:56:32 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-07-24 23:56:46 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:56:46 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:56:46 [INFO] octoever.extraction.engine: 推理成功: tokens=2867 content_len=1484 preview=# 询问笔录摘要
+
+## 案件基本信息
+- **询问时间**：2025年3月26日 16:33 至 18:54
+- **询问地点**：桐乡市公安局乌镇派出所自书室
+- **询问人**：金建海、汤杭（浙...
+2026-07-24 23:56:46 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=2867 content_len=1484 preview=# 询问笔录摘要
+
+## 案件基本信息
+- **询问时间**：2025年3月26日 16:33 至 18:54
+- **询问地点**：桐乡市公安局乌镇派出所自书室
+- **询问人**：金建海、汤杭（浙...
+2026-07-24 23:56:46 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 14542.0ms content_len=1484 preview=# 询问笔录摘要
+
+## 案件基本信息
+- **询问时间**：2025年3月26日 16:33 至 18:54
+- **询问地点**：桐乡市公安局乌镇派出所自书室
+- **询问人**：金建海、汤杭（浙...
+2026-07-24 23:56:46 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:桐乡市金敏杰财物被诈骗案.pdf]: Markdown/文本
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: 推理成功: tokens=5801 content_len=2177 preview=好的，作为文档摘要专家，我已阅读并理解您提供的这份《询问笔录》。以下是基于该文件内容的提炼摘要，以Markdown格式呈现。
+
+---
+
+### 文档摘要：王小雨被诈骗案询问笔录
+
+**案件性质：**...
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: [PA] 推理成功: tokens=5801 content_len=2177 preview=好的，作为文档摘要专家，我已阅读并理解您提供的这份《询问笔录》。以下是基于该文件内容的提炼摘要，以Markdown格式呈现。
+
+---
+
+### 文档摘要：王小雨被诈骗案询问笔录
+
+**案件性质：**...
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:受害人笔录_1 (1).pdf]: 24303.2ms content_len=2177 preview=好的，作为文档摘要专家，我已阅读并理解您提供的这份《询问笔录》。以下是基于该文件内容的提炼摘要，以Markdown格式呈现。
+
+---
+
+### 文档摘要：王小雨被诈骗案询问笔录
+
+**案件性质：**...
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:受害人笔录_1 (1).pdf]: Markdown/文本
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: [2/2] file:受害人笔录_1 (1).pdf 提取成功 · 25482ms · 1字段
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: 执行完成: status=completed success=2/2 failed=0 duration=25528.9ms
+2026-07-24 23:56:56 [INFO] octoever.extraction.engine: 任务完成: 2/2 成功, 0 失败, 总耗时 25529ms
+2026-07-24 23:56:56 [INFO] octoever.schedule.engine: [调度] 任务 cb62007febd2 完成，释放槽位 running=0
+2026-07-24 23:58:35 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=2 source=file_upload
+2026-07-24 23:58:35 [INFO] octoever.api.routes_extraction: 创建任务: name=PA笔录跑批测试 (副本)2 id=a6b1b9f7eb86
+2026-07-24 23:58:35 [INFO] octoever.schedule.engine: [调度] 任务 a6b1b9f7eb86(PA笔录跑批测试 (副本)2) 直接执行 priority=5
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: 开始执行: name=PA笔录跑批测试 (副本)2 config=空白基底v1 model=poweragent-json source_type=file_upload concurrency=2
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: 预估条目数: 2
+2026-07-24 23:58:35 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/3b17e5c3d8a9.pdf
+2026-07-24 23:58:35 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/nl2sql-project/data/default/docs/69bb1c23a7bb.pdf
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: [文件读取] 共 2 个文件，产出 2 条提取任务
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: 数据源读取完成: total=2
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:58:35 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-json prompt=你好...
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent-json prompt=你好...
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:58:36 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:59:36 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 23:59:36 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 23:59:36 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-07-24 23:59:36 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-07-24 23:59:46 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:59:47 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-07-24 23:59:47 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:59:47 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-07-24 23:59:47 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-07-24 23:59:47 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-json prompt=你好...
+2026-07-24 23:59:47 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:59:47 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:59:48 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:59:48 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-07-24 23:59:48 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-07-24 23:59:48 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent-json prompt=你好...
+2026-07-24 23:59:48 [INFO] octoever.extraction.engine: 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...
+2026-07-24 23:59:48 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=5f2844074c4f49bf841d68a8fb18706d prompt=你好...

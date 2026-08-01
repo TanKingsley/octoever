@@ -1,0 +1,145 @@
+[
+  {
+    "id": "595e8ee0c2ea",
+    "name": "通用规则提醒",
+    "enabled": true,
+    "trigger_type": "task_status",
+    "trigger_config": {
+      "status": [
+        "failed"
+      ]
+    },
+    "conditions": [],
+    "channels": [
+      "email",
+      "feishu",
+      "wecom"
+    ],
+    "recipients": {},
+    "notification_template": "任务[taskName][status]\\n时间: [time]\\n详情: [detailUrl]",
+    "scope_type": "all",
+    "scope_config": {},
+    "suppress_interval": 30,
+    "max_notifications": 1,
+    "escalate_threshold": 0,
+    "escalate_to": "",
+    "sort_order": 1,
+    "created_at": "2026-07-21 22:46:21",
+    "updated_at": "2026-07-26 01:09:53"
+  },
+  {
+    "id": "49e6ea9a81d5",
+    "name": "大市局好看",
+    "enabled": true,
+    "trigger_type": "task_status",
+    "trigger_config": {
+      "status": [
+        "partial"
+      ]
+    },
+    "conditions": [],
+    "channels": [
+      "email"
+    ],
+    "recipients": {},
+    "notification_template": "任务[taskName][status]\\n时间: [time]\\n详情: [detailUrl]",
+    "scope_type": "all",
+    "scope_config": {},
+    "suppress_interval": 30,
+    "max_notifications": 1,
+    "escalate_threshold": 0,
+    "escalate_to": "",
+    "sort_order": 2,
+    "created_at": "2026-07-22 11:44:02",
+    "updated_at": "2026-07-22 11:44:02"
+  },
+  {
+    "id": "7889fa01d535",
+    "name": "两条new",
+    "enabled": true,
+    "trigger_type": "task_status",
+    "trigger_config": {
+      "status": [
+        "failed"
+      ],
+      "operator": ">",
+      "threshold": 50
+    },
+    "conditions": [
+      {
+        "logic": "and",
+        "type": "task_status",
+        "status": "failed",
+        "operator": ">",
+        "threshold": 50
+      },
+      {
+        "logic": "or",
+        "type": "metric",
+        "status": "failed",
+        "operator": ">",
+        "threshold": 2,
+        "metric": "total_count",
+        "unit": "items"
+      }
+    ],
+    "channels": [
+      "wecom",
+      "feishu",
+      "email"
+    ],
+    "recipients": {},
+    "notification_template": "📢 任务告警\\n\\n任务名称：{{taskName}}\\n执行状态：{{status}}\\n触发时间：{{time}}\\n\\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\\n完成进度：{{progressPct}}\\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\\n\\n详情链接：{{detailUrl}}",
+    "scope_type": "all",
+    "scope_config": {},
+    "suppress_interval": 30,
+    "max_notifications": 1,
+    "escalate_threshold": 0,
+    "escalate_to": "",
+    "sort_order": 6,
+    "created_at": "2026-07-27 08:56:05",
+    "updated_at": "2026-07-27 09:38:46"
+  },
+  {
+    "id": "6e545c5cb276",
+    "name": "12",
+    "enabled": true,
+    "trigger_type": "task_status",
+    "trigger_config": {
+      "status": [
+        "failed"
+      ],
+      "operator": ">",
+      "threshold": 0
+    },
+    "conditions": [
+      {
+        "type": "task_status",
+        "status": "failed",
+        "operator": ">",
+        "threshold": 0
+      },
+      {
+        "type": "task_status",
+        "status": "failed",
+        "operator": ">",
+        "threshold": 1000,
+        "logic": "or"
+      }
+    ],
+    "channels": [
+      "wecom"
+    ],
+    "recipients": {},
+    "notification_template": "📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n详情链接：{{detailUrl}}",
+    "scope_type": "all",
+    "scope_config": {},
+    "suppress_interval": 30,
+    "max_notifications": 1,
+    "escalate_threshold": 0,
+    "escalate_to": "",
+    "sort_order": 4,
+    "created_at": "2026-07-27 15:24:07",
+    "updated_at": "2026-07-27 15:24:07"
+  }
+]
