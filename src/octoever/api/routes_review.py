@@ -249,6 +249,16 @@ async def update_record(record_id: str, request: Request):
         except Exception:
             pass
     action = body.get("action", "")
+    if action == "undo":
+        record.status = "pending"
+        record.action = ""
+        record.reject_reason = ""
+        record.completed_at = ""
+        record.locked_by = ""; record.locked_at = ""
+        get_review_store().add_log(
+            request.scope.get("username", "unknown"), "undo",
+            f"任务{record.task_id}", "撤回审核结果，恢复为待审核")
+        return {"status": "ok", "record_status": "pending"}
     if action == "approve":
         record.status = "approved"
         record.action = "approve"
