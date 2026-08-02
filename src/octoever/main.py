@@ -158,7 +158,7 @@ async def lifespan(app: FastAPI):
         ext_engine = get_extraction_engine()
         sched_engine.set_executor(lambda tid: ext_engine.run_task(tid))
         sched_engine.start()
-        logger.info("   Sched:  任务调度引擎已启动（优先级队列+限流）")
+        logger.info(f"   Sched:  任务调度引擎已启动（最大并发={settings.max_concurrent_tasks or '不限'}）")
     except Exception as e:
         logger.warning(f"   Sched:  任务调度引擎启动失败（非致命）: {e}")
 

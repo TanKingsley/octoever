@@ -93,11 +93,15 @@ async def get_queue():
 @router.get("/stats")
 async def get_stats():
     from ..schedule.engine import get_schedule_engine
+    from ..config import settings
     sched = await get_schedule_engine()
     status = sched.get_queue_status()
+    max_c = settings.max_concurrent_tasks or 10
+    running = status["running_count"]
     return {
-        "running": status["running_count"],
+        "running": running,
         "queued": status["queued_count"],
+        "max_concurrent": max_c,
         "completed_today": 0,
-        "utilization": min(100, status["running_count"] * 10),
+        "utilization": round(running / max_c * 100, 1) if max_c > 0 else 0,
     }
