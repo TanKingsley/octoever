@@ -1124,30 +1124,29 @@
         <div v-if="reviewAuditors.length===0" style="text-align:center;padding:40px;color:var(--c-text-muted);">暂无审核员配置</div>
       </div>
       <!-- 审核统计 Tab -->
-      <div v-if="reviewTab==='stats'" class="card" style="overflow:hidden;">
+      <div v-if="reviewTab==='stats'" class="card fill" style="overflow:hidden;">
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:16px 20px;">
           <div style="text-align:center;padding:16px;background:#f8fafc;border-radius:8px;"><div style="font-size:24px;font-weight:700;color:var(--c-text);">{{reviewStats.pending||0}}</div><div style="font-size:11px;color:var(--c-text-muted);">待审核</div></div>
           <div style="text-align:center;padding:16px;background:#f0fdf4;border-radius:8px;"><div style="font-size:24px;font-weight:700;color:#10b981;">{{reviewStats.today_reviewed||0}}</div><div style="font-size:11px;color:var(--c-text-muted);">今日审核数</div></div>
           <div style="text-align:center;padding:16px;background:#eff6ff;border-radius:8px;"><div style="font-size:24px;font-weight:700;color:#3b82f6;">{{reviewStats.pass_rate}}%</div><div style="font-size:11px;color:var(--c-text-muted);">通过率</div></div>
         </div>
-        <div style="padding:16px 20px;border-top:1px solid var(--c-border-light);">
-          <div style="font-weight:600;font-size:13px;margin-bottom:8px;">审核员效率</div>
-          <table><thead><tr><th>审核员</th><th>日上限</th><th>待审</th><th>今日已审</th><th>平均耗时</th><th>状态</th></tr></thead><tbody>
-            <tr v-for="a in reviewAuditors" :key="a.id" style="height:30px;"><td style="font-weight:500;">{{a.username}}</td><td>{{a.daily_limit}}</td><td>{{a.current_pending||0}}</td><td>{{a.today_reviewed||0}}</td><td>{{a.avg_duration_sec>0?(a.avg_duration_sec/60).toFixed(1)+'min':'—'}}</td><td><span :style="{color:a.status==='online'?'#10b981':'#d1d5db'}">● {{a.status==='online'?'在岗':'离岗'}}</span></td></tr>
-          </tbody></table>
-          <div v-if="reviewAuditors.length===0" style="text-align:center;padding:16px;color:var(--c-text-muted);font-size:12px;">暂无审核员数据</div>
-        </div>
-        <div style="padding:16px 20px;border-top:1px solid var(--c-border-light);">
-          <div style="font-weight:600;font-size:13px;margin-bottom:8px;">按任务汇总</div>
-          <table><thead><tr><th>任务名称</th><th>待审</th><th>已审</th><th>通过率</th></tr></thead><tbody>
+        <div style="display:flex;gap:0;padding:16px 20px;border-top:1px solid var(--c-border-light);flex:1;min-height:0;">
+          <div style="flex:0 0 38%;min-width:0;display:flex;flex-direction:column;overflow:hidden;padding-right:16px;">
+            <div style="font-weight:600;font-size:13px;margin-bottom:8px;flex-shrink:0;">按任务汇总</div>
+            <div style="flex:1;overflow-y:auto;min-height:0;"><table><thead><tr><th>任务名称</th><th style="width:40px;">待审</th><th style="width:40px;">已审</th><th style="width:50px;">通过率</th></tr></thead><tbody>
             <tr v-for="ts in deskTaskStats" :key="ts.taskId" style="height:30px;cursor:pointer;" @click="tab='review-desk';deskSearch=ts.taskName;loadDeskRecords();">
-              <td style="font-weight:500;font-size:12px;color:var(--c-accent);">{{ts.taskName}}</td>
+              <td style="font-weight:500;font-size:12px;color:var(--c-accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px;" :title="ts.taskName">{{ts.taskName}}</td>
               <td style="font-size:12px;">{{ts.pending}}</td>
               <td style="font-size:12px;">{{ts.reviewed}}</td>
-              <td style="font-size:12px;">{{ts.total?Math.round(ts.reviewed/ts.total*100):0}}%</td>
-            </tr>
-          </tbody></table>
-          <div v-if="deskTaskStats.length===0" style="text-align:center;padding:16px;color:var(--c-text-muted);font-size:12px;">暂无任务数据</div>
+              <td style="font-size:12px;">{{ts.total?Math.round(ts.approved/ts.total*100):0}}%</td>
+            </tr></tbody></table></div>
+            <div v-if="deskTaskStats.length===0" style="text-align:center;padding:16px;color:var(--c-text-muted);font-size:12px;">暂无任务数据</div>
+          </div>
+          <div class="col-divider"></div>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;padding-left:16px;">
+            <div style="font-weight:600;font-size:13px;margin-bottom:8px;flex-shrink:0;">审核趋势（近7天）</div>
+            <div id="reviewTrendChart" style="flex:1;min-height:0;"></div>
+          </div>
         </div>
       </div>
       <!-- 操作日志 Tab -->
@@ -1767,7 +1766,7 @@ const app = createApp({setup(){
   const deskCurrentIndex=computed(function(){if(!deskSelected.value)return 0;for(var i=0;i<deskVisibleDocs.value.length;i++){if(deskVisibleDocs.value[i].id===deskSelected.value.id)return i+1;}return 0;});
   // ── 审核统计按任务汇总 ──
   const deskTaskStats=computed(function(){
-    var map={};reviewRecords.value.forEach(function(r){var tid=r.task_id||'_unknown';if(!map[tid])map[tid]={taskId:tid,taskName:deskTaskName(tid),pending:0,reviewed:0,total:0};map[tid].total++;if(r.status==='pending')map[tid].pending++;else map[tid].reviewed++;});
+    var map={};reviewRecords.value.forEach(function(r){var tid=r.task_id||'_unknown';if(!map[tid])map[tid]={taskId:tid,taskName:deskTaskName(tid),pending:0,reviewed:0,approved:0,total:0};map[tid].total++;if(r.status==='pending')map[tid].pending++;else{map[tid].reviewed++;if(r.status==='approved'||r.status==='corrected')map[tid].approved++;}});
     return Object.values(map).sort(function(a,b){return b.pending-a.pending;});
   });
   // ── 数据加载 ──
@@ -1833,6 +1832,8 @@ const app = createApp({setup(){
   function deskGoConfig(){tab.value='sys';sysTab.value='review';reviewTab.value='rules';loadReviewData();}
   // 切到审校Tab时恢复展开状态，离开时清理+解锁
   watch(tab,function(nv){if(nv==='review-desk'){nextTick(initDeskExpand);}else{var cur=deskSelected.value;if(cur){api('/api/v1/review/records/'+cur.id+'/unlock',{method:'POST'}).catch(function(){});}deskSelected.value=null;previewItem.value=null;}});
+  // 切到审核统计Tab时渲染趋势图
+  watch(reviewTab,function(nv){if(nv==='stats')setTimeout(renderReviewTrend,300);});
   // 定时刷新 Badge
   setInterval(function(){if(tab.value!=='review-desk')loadDeskRecords();},30000);
   const pendingReviewId=computed(function(){if(!previewItem.value||!detailTask.value)return null;var r=reviewRecords.value.find(function(x){return x.result_id===previewItem.value.id&&x.task_id===detailTask.value.id&&x.status==='pending';});return r?r.id:null;});
@@ -1876,7 +1877,8 @@ const app = createApp({setup(){
   function rvConfigLabel(ids){if(!ids||ids.length===0)return'—';if(ids[0]==='all')return'全部配置';return ids.map(function(id){var c=configs.value.find(function(x){return x.id===id;});return c?c.name:id.slice(0,8);}).join(', ');}
   function rvTriggerLabel(r){var m=r.trigger_mode;if(m==='none')return'全量审核';var conds=(r.conditions||[]).map(function(c){return c.field+' '+c.operator+' '+c.value;}).join(' / ');return conds||'—';}
   function rvLogActionLabel(a){var m={create_rule:'新增规则',edit_rule:'编辑规则',delete_rule:'删除规则',add_auditor:'添加审核员',approve:'审核通过',reject:'审核驳回',transfer:'转派',timeout:'超时',import:'导入'};return m[a]||a;}
-  async function loadReviewData(){try{var rr=await api('/api/v1/review/rules');reviewRules.value=(await rr.json()).rules||[];var ar=await api('/api/v1/review/auditors');reviewAuditors.value=(await ar.json()).auditors||[];var sr=await api('/api/v1/review/stats');reviewStats.value=await sr.json();var lr=await api('/api/v1/review/logs?limit=100');reviewLogs.value=(await lr.json()).logs||[];var rcr=await api('/api/v1/review/records?limit=500');reviewRecords.value=(await rcr.json()).records||[];}catch(e){}}
+  async function loadReviewData(){try{var rr=await api('/api/v1/review/rules');reviewRules.value=(await rr.json()).rules||[];var ar=await api('/api/v1/review/auditors');reviewAuditors.value=(await ar.json()).auditors||[];var sr=await api('/api/v1/review/stats');reviewStats.value=await sr.json();var lr=await api('/api/v1/review/logs?limit=100');reviewLogs.value=(await lr.json()).logs||[];var rcr=await api('/api/v1/review/records?limit=500');reviewRecords.value=(await rcr.json()).records||[];if(reviewTab.value==='stats')setTimeout(renderReviewTrend,200);}catch(e){}}
+  function renderReviewTrend(){var el=document.getElementById('reviewTrendChart');if(!el||el.offsetParent===null)return;var days=[];var reviewed=[];var approved=[];var passRate=[];for(var i=6;i>=0;i--){var d=new Date();d.setDate(d.getDate()-i);var ds=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');days.push(ds.slice(5));var dr=0;var da=0;reviewRecords.value.forEach(function(r){if((r.completed_at||'').startsWith(ds)){dr++;if(r.status==='approved'||r.status==='corrected')da++;}});reviewed.push(dr);approved.push(da);passRate.push(dr>0?Math.round(da/dr*100):0);}var c=echarts.init(el);c.setOption({tooltip:{trigger:'axis'},legend:{data:['审核量','通过量','通过率'],bottom:0,textStyle:{fontSize:10}},grid:{top:12,left:36,right:48,bottom:32},xAxis:{type:'category',data:days,axisLabel:{fontSize:10}},yAxis:[{type:'value',axisLabel:{fontSize:10},splitLine:{lineStyle:{color:'#f3f4f6'}}},{type:'value',min:0,max:100,axisLabel:{fontSize:10,formatter:'{value}%'}}],series:[{name:'审核量',type:'bar',data:reviewed,itemStyle:{color:'#3b82f6'},barMaxWidth:20},{name:'通过量',type:'bar',data:approved,itemStyle:{color:'#10b981'},barMaxWidth:20},{name:'通过率',type:'line',yAxisIndex:1,data:passRate,itemStyle:{color:'#f59e0b'},lineStyle:{width:2},symbol:'circle',symbolSize:6}]});}
   function openReviewRuleEdit(r){if(!r){reviewRuleEdit.value=reactive({id:'',name:'',enabled:true,config_ids:[],audit_mode:'single',trigger_mode:'any',conditions:[{field:'confidence',operator:'<',value:'80'}],primary_auditor:'',backup_auditors:[],backup_auditors_str:'',audit_timeout:24,timeout_action:'auto_pass',joint_timeout:48,batch_limit:50,allow_transfer:true,transfer_targets:[]});}else{var d=JSON.parse(JSON.stringify(r));d.backup_auditors_str=(d.backup_auditors||[]).join(',');if(!d.conditions||d.conditions.length===0)d.conditions=[{field:'confidence',operator:'<',value:'80'}];reviewRuleEdit.value=reactive(d);}}
   async function saveReviewRule(){var r=reviewRuleEdit.value;if(!r.name)return;r.backup_auditors=(r.backup_auditors_str||'').split(',').map(function(s){return s.trim();}).filter(Boolean);var isNew=!r.id;var url=isNew?'/api/v1/review/rules':'/api/v1/review/rules/'+r.id;var method=isNew?'POST':'PUT';try{await api(url,{method:method,body:JSON.parse(JSON.stringify(r))});reviewRuleEdit.value=null;loadReviewData();}catch(e){}}
   async function toggleReviewRule(r){r.enabled=!r.enabled;try{await api('/api/v1/review/rules/'+r.id,{method:'PUT',body:{enabled:r.enabled}});}catch(e){r.enabled=!r.enabled;}}
