@@ -56,17 +56,47 @@ class ScheduleEngine:
         )
 
         if can_run:
-            # 有空位，直接执行
             self._running[task_id] = item
-            if self._executor:
-                asyncio.create_task(self._executor(task_id))
             logger.info(f"[调度] 任务 {task_id}({task_name}) 直接执行 priority={priority}")
             return "running"
-        else:
-            # 排队
-            await self._queue.put(item)
-            logger.info(f"[调度] 任务 {task_id}({task_name}) 加入队列 priority={priority} reason={reason}")
-            return "queued"
+        # 无空位 → 尝试抢占
+        preempted = await self._try_preempt(item, priority)
+        if preempted:
+            self._running[task_id] = item
+            logger.info(f"[调度] 任务 {task_id}({task_name}) 抢占执行 priority={priority}")
+            return "running"
+        # 排队
+        await self._queue.put(item)
+        logger.info(f"[调度] 任务 {task_id}({task_name}) 加入队列 priority={priority} reason={reason}")
+        return "queued"
+
+    async def _try_preempt(self, new_item, new_priority: int) -> bool:
+        """尝试抢占：如果新任务优先级够高，暂停最低优先级的运行中任务。"""
+        if not self._running:
+            return False
+        # 抢占默认开启：高优先级任务到达时自动暂停最低优先级的运行任务
+        # 找最低优先级的运行任务
+        lowest = None
+        lowest_pri = 999
+        for tid, ri in self._running.items():
+            pri = -ri.priority
+            if pri < lowest_pri:
+                lowest_pri = pri
+                lowest = (tid, ri)
+        if not lowest or new_priority <= lowest_pri:
+            return False
+        # 抢占：暂停低优先级任务，放回队列
+        tid, ri = lowest
+        from octoever.extraction.engine import _RUNNING_TASKS, get_extraction_engine
+        ctrl = _RUNNING_TASKS.get(tid)
+        ext = get_extraction_engine()
+        if ctrl:
+            await ext.pause_task(tid)
+        self._running.pop(tid, None)
+        ri.priority = -lowest_pri  # 保持原优先级
+        await self._queue.put(ri)
+        logger.info(f"[调度] 抢占: 任务 {new_item.task_id}(p={new_priority}) 暂停了 {tid}(p={lowest_pri})")
+        return True
 
     # ── 出队 ──
 
