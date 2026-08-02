@@ -325,9 +325,10 @@ class ScheduleEngine:
                 continue
             sem, orig_concurrency = entry
             if sem.limit < orig_concurrency:
+                old_limit = sem.limit
                 sem.resize(orig_concurrency)
                 item.degraded = False
-                logger.info(f"[调度] 任务 {task_id}({item.task_name}) 并发恢复: {sem.limit} → {orig_concurrency}")
+                logger.info(f"[调度] 任务 {task_id}({item.task_name}) 并发恢复: {old_limit} → {orig_concurrency}")
 
     # ── 限流检查 ──
 
