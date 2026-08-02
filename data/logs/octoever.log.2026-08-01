@@ -1,0 +1,573 @@
+2026-08-01 01:27:49 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 01:27:49 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 01:27:49 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 03:19:18 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 03:19:18 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 03:19:18 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 04:34:32 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 04:34:32 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 04:34:32 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 05:34:39 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 05:34:39 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 05:34:39 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 05:46:19 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-01 05:46:19 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-01 05:46:19 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-01 05:49:58 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 05:49:58 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-01 05:49:58 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 05:49:58 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-01 05:49:58 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 05:49:58 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-01 05:49:58 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 05:49:58 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-01 05:49:58 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-01 05:49:58 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-01 05:49:58 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-01 05:49:58 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-01 05:49:58 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-01 05:49:58 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-01 05:49:58 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-01 05:49:58 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-01 05:49:58 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-01 05:49:58 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-08-01 05:49:58 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-01 05:49:58 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-01 05:49:58 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-01 05:49:58 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-01 05:49:58 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-01 05:49:58 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-01 05:49:58 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-01 05:49:58 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-01 05:49:58 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-01 05:49:59 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.6s
+2026-08-01 05:49:59 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-01 05:50:00 [INFO] octoever.api.routes_cost: ✅ 旧成本模型数据已迁移到新字段
+2026-08-01 05:50:58 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 05:50:58 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 05:50:58 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 06:02:56 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-01 06:02:56 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-01 06:02:56 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-01 06:03:15 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 06:03:15 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-01 06:03:15 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 06:03:15 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-01 06:03:16 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 06:03:16 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-01 06:03:16 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 06:03:16 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-01 06:03:16 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-01 06:03:16 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-01 06:03:16 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-01 06:03:16 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-01 06:03:16 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-01 06:03:16 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-01 06:03:16 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-01 06:03:16 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-01 06:03:16 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-01 06:03:16 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-08-01 06:03:16 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-01 06:03:16 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-01 06:03:16 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-01 06:03:16 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-01 06:03:16 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-01 06:03:16 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-01 06:03:16 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-01 06:03:16 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-01 06:03:16 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-01 06:03:16 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.6s
+2026-08-01 06:03:17 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-01 06:04:16 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 06:04:16 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 06:04:16 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 06:17:01 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-01 06:17:01 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-01 06:17:01 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-01 06:17:20 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 06:17:20 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-01 06:17:20 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 06:17:20 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-01 06:17:21 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 06:17:21 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-01 06:17:21 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 06:17:21 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-01 06:17:21 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-01 06:17:21 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-01 06:17:21 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-01 06:17:21 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-01 06:17:21 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-01 06:17:21 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-01 06:17:21 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-01 06:17:21 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-01 06:17:21 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-01 06:17:21 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-08-01 06:17:21 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-01 06:17:21 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-01 06:17:21 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-01 06:17:21 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-01 06:17:21 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-01 06:17:21 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-01 06:17:21 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-01 06:17:21 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-01 06:17:21 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-01 06:17:22 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.9s
+2026-08-01 06:17:22 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-01 06:18:21 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 06:18:21 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 06:18:21 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 06:47:25 [INFO] octoever.api.routes_cost: ✅ 旧成本模型数据已迁移到新字段
+2026-08-01 08:26:51 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 08:26:51 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 08:26:51 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 09:38:55 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 09:38:55 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 09:38:55 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 10:39:48 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 10:39:48 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 10:39:48 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 10:57:43 [INFO] octoever.db.connector: 🔗 创建数据库引擎: dialect=mysql
+2026-08-01 10:57:44 [INFO] octoever.db.connector: ✅ 数据库引擎创建成功: dialect=mysql
+2026-08-01 10:57:44 [INFO] octoever.db.connector: 📋 Schema 内省完成: 7 张表, 耗时 0.08s
+2026-08-01 10:57:45 [INFO] octoever.history.store: 加载了 500 条查询历史
+2026-08-01 10:57:52 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-08-01 10:57:52 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-08-01 11:39:48 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 11:39:48 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 11:39:48 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 12:39:48 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 12:39:48 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 12:39:48 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 13:39:48 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 13:39:48 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 13:39:48 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 14:39:49 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 14:39:49 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 14:39:49 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 15:27:49 [WARNING] octoever.auth.jwt_handler: ⏰ JWT 已过期
+2026-08-01 15:39:49 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 15:39:49 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 15:39:49 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 16:39:49 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 16:39:49 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 16:39:49 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 18:14:39 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 18:14:39 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 18:14:39 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 19:14:40 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 19:14:40 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 19:14:40 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 19:57:21 [INFO] octoever.auth.jwt_handler: 🔐 JWT 签发: user=admin, tenant=default, role=admin, expire_hours=24, tv=2
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录结构化v1.pdf
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录0 (张奇风).pdf
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 桐乡市金敏杰财物被诈骗案.pdf
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-08-01 19:57:41 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 韩长江第三次讯问.pdf
+2026-08-01 19:57:41 [WARNING] octoever.utils.doc_store: PDF 解析 PyMuPDF 失败: PDF 无文字内容，可能是扫描件或纯图片 PDF，尝试降级...
+2026-08-01 19:57:41 [WARNING] octoever.utils.doc_store: PDF 解析 pypdf 失败: Could not read Boolean object，尝试降级...
+2026-08-01 19:57:42 [INFO] octoever.utils.doc_store: ✅ RapidOCR 引擎初始化成功
+2026-08-01 19:57:42 [INFO] octoever.utils.doc_store: PDF 无文字内容，尝试 OCR（扫描件识别）...
+2026-08-01 19:57:56 [INFO] octoever.utils.doc_store: PDF OCR 完成: 5/5 页有文字, 2703 字符
+2026-08-01 19:59:13 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=5 source=file_upload
+2026-08-01 19:59:13 [INFO] octoever.api.routes_extraction: 创建任务: name=xinganmng (副本) (副本) (副本) id=c4c976fc3bc5
+2026-08-01 19:59:13 [INFO] octoever.schedule.engine: [调度] 任务 c4c976fc3bc5(xinganmng (副本) (副本) (副本)) 直接执行 priority=5
+2026-08-01 19:59:13 [INFO] octoever.extraction.engine: 开始执行: name=xinganmng (副本) (副本) (副本) config=空白基底v1 model=poweragent-md source_type=file_upload concurrency=3
+2026-08-01 19:59:13 [INFO] octoever.extraction.engine: 预估条目数: 5
+2026-08-01 19:59:13 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-08-01 19:59:13 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录结构化v1.pdf: 本地解析10823字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/a28670c8d562.pdf
+2026-08-01 19:59:13 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-08-01 19:59:13 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/69bb1c23a7bb.pdf
+2026-08-01 19:59:13 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-01 19:59:13 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录0 (张奇风).pdf: 本地解析4332字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/6b5edefe5360.pdf
+2026-08-01 19:59:13 [WARNING] octoever.utils.doc_store: PDF 解析 PyMuPDF 失败: PDF 无文字内容，可能是扫描件或纯图片 PDF，尝试降级...
+2026-08-01 19:59:13 [WARNING] octoever.utils.doc_store: PDF 解析 pypdf 失败: Could not read Boolean object，尝试降级...
+2026-08-01 19:59:13 [INFO] octoever.utils.doc_store: PDF 无文字内容，尝试 OCR（扫描件识别）...
+2026-08-01 19:59:21 [INFO] octoever.utils.doc_store: PDF OCR 完成: 5/5 页有文字, 2703 字符
+2026-08-01 19:59:21 [INFO] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析2703字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/7b045875ffb0.pdf
+2026-08-01 19:59:21 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-08-01 19:59:21 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/3b17e5c3d8a9.pdf
+2026-08-01 19:59:21 [INFO] octoever.extraction.engine: [文件读取] 共 5 个文件，产出 5 条提取任务
+2026-08-01 19:59:21 [INFO] octoever.extraction.engine: 数据源读取完成: total=5
+2026-08-01 19:59:21 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 开始处理文件: 笔录结构化v1.pdf
+2026-08-01 19:59:21 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-08-01 19:59:21 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 开始处理文件: 笔录0 (张奇风).pdf
+2026-08-01 19:59:22 [INFO] octoever.extraction.engine: Token已刷新 (attempt=1)
+2026-08-01 19:59:22 [INFO] octoever.extraction.engine: [PA] Token已刷新 (attempt=1)
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: 文件上传成功: a28670c8d562.pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [PA] 文件上传成功: a28670c8d562.pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 文件上传PA成功: 笔录结构化v1.pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录结构化v1.pdf]: model=poweragent-md prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: 文件上传成功: 6b5edefe5360.pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 6b5edefe5360.pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 文件上传PA成功: 笔录0 (张奇风).pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录0 (张奇风).pdf]: model=poweragent-md prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent-md prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:24 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:49 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 19:59:49 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 19:59:49 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=3957 dur=24707ms cost=1 status=success
+2026-08-01 19:59:49 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=3957 dur=24707ms cost=1 status=success
+2026-08-01 19:59:49 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 24710.1ms content_len=1473 preview=# 询问笔录摘要（诈骗案）
+
+## 基本信息
+- **询问时间**：2026年3月15日 19:34 - 20:50
+- **询问地点**：高照派出所询问室1
+- **询问人**：沈周扬、王建平（浙江...
+2026-08-01 19:59:49 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:笔录0 (张奇风).pdf]: Markdown/文本
+2026-08-01 19:59:49 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=4142 dur=26250ms cost=1 status=success
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=4142 dur=26250ms cost=1 status=success
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录结构化v1.pdf]: 26251.7ms content_len=1948 preview=# 笔录结构化-0305优化版 文档摘要
+
+本文档定义了一套用于**笔录结构化提取**的优化输出格式，覆盖案件调查中的六大信息流：**资金流、网络流、人员流、通讯流、支付信息、购物寄递信息**。每种信...
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:笔录结构化v1.pdf]: Markdown/文本
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=5390 dur=26571ms cost=1 status=success
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=5390 dur=26571ms cost=1 status=success
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:受害人笔录_1 (1).pdf]: 26575.8ms content_len=1497 preview=好的，作为文档摘要专家，我已阅读并理解您提供的《询问笔录》文件。以下是该文件的关键信息提炼，以Markdown格式呈现。
+
+---
+
+### **文件摘要：王小雨被诈骗案询问笔录**
+
+**一、案件基...
+2026-08-01 19:59:50 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:受害人笔录_1 (1).pdf]: Markdown/文本
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-md prompt=你好...
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: 文件上传成功: 7b045875ffb0.pdf
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 7b045875ffb0.pdf
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent-md prompt=你好...
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 19:59:54 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 20:00:09 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 20:00:09 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 20:00:09 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=2856 dur=15617ms cost=1 status=success
+2026-08-01 20:00:09 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=2856 dur=15617ms cost=1 status=success
+2026-08-01 20:00:09 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 15617.7ms content_len=1196 preview=# 询问笔录摘要
+
+## 基本信息
+- **案件类型**：诈骗案（报案）
+- **报案人**：金敏杰，男，25岁，大学专科，桐乡市桐昆集团员工
+- **询问时间**：2025年3月26日 16:33 ...
+2026-08-01 20:00:09 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:桐乡市金敏杰财物被诈骗案.pdf]: Markdown/文本
+2026-08-01 20:00:54 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-08-01 20:00:54 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=0 dur=60089ms cost=1 status=failed
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=0 dur=60089ms cost=1 status=failed
+2026-08-01 20:00:54 [ERROR] octoever.extraction.engine: [5/5] file:韩长江第三次讯问.pdf 
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: 执行完成: status=partial success=4/5 failed=1 duration=101307.5ms
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: 任务完成: 4/5 成功, 1 失败, 总耗时 101308ms
+2026-08-01 20:00:54 [INFO] octoever.schedule.engine: [调度] 任务 c4c976fc3bc5 完成，释放槽位 running=0
+2026-08-01 20:00:54 [INFO] octoever.alerts.trigger: [告警] 开始检查告警: task=c4c976fc3bc5 status=partial success=4/5 failed=1 rules_count=4
+2026-08-01 20:00:54 [INFO] octoever.alerts.trigger: [告警] 规则 '12' 条件匹配: False (conditions=[{'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 0}, {'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 1000, 'logic': 'or'}])
+2026-08-01 20:00:54 [INFO] octoever.alerts.trigger: [告警] 规则 '两条new' 条件匹配: True (conditions=[{'logic': 'and', 'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 50}, {'logic': 'or', 'type': 'metric', 'status': 'failed', 'operator': '>', 'threshold': 2, 'metric': 'total_count', 'unit': 'items'}])
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=c4c976fc3bc5 result=67b9ef52b104 auditor=admin
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=c4c976fc3bc5 result=633460175c26 auditor=admin
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=c4c976fc3bc5 result=3671383314f3 auditor=admin
+2026-08-01 20:00:54 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=c4c976fc3bc5 result=a33ca9549357 auditor=admin
+2026-08-01 20:00:54 [INFO] octoever.alerts.senders: [飞书签名] timestamp=1785585654 sign_len=22 sign_hmac=utLDcV5h5ZZHImEEEk5t...
+2026-08-01 20:00:55 [INFO] octoever.alerts.senders: [飞书推送] status=200 body={"StatusCode":0,"StatusMessage":"success","code":0,"data":{},"msg":"success"}
+2026-08-01 20:01:00 [INFO] octoever.alerts.senders: [邮件] 发送成功: chengc_c@yeah.net -> ['chengc_c@yeah.net']
+2026-08-01 20:01:01 [INFO] octoever.alerts.trigger: [告警] 规则 '两条new' 触发: task=xinganmng (副本) (副本) (副本) channels=['wecom', 'feishu', 'email'] results=[('wecom', 'success'), ('feishu', 'success'), ('email', 'success')]
+2026-08-01 20:01:01 [INFO] octoever.alerts.trigger: [告警] 规则 '大市局好看' 条件匹配: False (conditions=[])
+2026-08-01 20:01:01 [INFO] octoever.alerts.trigger: [告警] 规则 '通用规则提醒' 条件匹配: False (conditions=[])
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录结构化v1.pdf
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录0 (张奇风).pdf
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 桐乡市金敏杰财物被诈骗案.pdf
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 韩长江第三次讯问.pdf
+2026-08-01 20:06:00 [WARNING] octoever.utils.doc_store: PDF 解析 PyMuPDF 失败: PDF 无文字内容，可能是扫描件或纯图片 PDF，尝试降级...
+2026-08-01 20:06:00 [WARNING] octoever.utils.doc_store: PDF 解析 pypdf 失败: Could not read Boolean object，尝试降级...
+2026-08-01 20:06:00 [INFO] octoever.utils.doc_store: PDF 无文字内容，尝试 OCR（扫描件识别）...
+2026-08-01 20:06:09 [INFO] octoever.utils.doc_store: PDF OCR 完成: 5/5 页有文字, 2703 字符
+2026-08-01 20:16:38 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 20:16:38 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 20:16:38 [INFO] octoever.main: [成本巡检] poweragent-md: 16.7% (¥5.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 20:22:24 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-01 20:22:24 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-01 20:22:24 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-01 20:22:48 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 20:22:48 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-01 20:22:48 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 20:22:48 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-01 20:22:49 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 20:22:49 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-01 20:22:49 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 20:22:49 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-01 20:22:49 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-01 20:22:49 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-01 20:22:49 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-01 20:22:49 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-01 20:22:49 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-01 20:22:49 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-01 20:22:49 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-01 20:22:49 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-01 20:22:49 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-01 20:22:49 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-08-01 20:22:49 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-01 20:22:49 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-01 20:22:49 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-01 20:22:49 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-01 20:22:49 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-01 20:22:49 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-01 20:22:49 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-01 20:22:49 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-01 20:22:49 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-01 20:22:50 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.8s
+2026-08-01 20:22:50 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-01 20:22:55 [INFO] octoever.api.routes_cost: ✅ 旧成本模型数据已迁移到新字段
+2026-08-01 20:23:49 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 20:23:49 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 20:23:49 [INFO] octoever.main: [成本巡检] poweragent-md: 16.7% (¥5.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 20:46:53 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-01 20:46:53 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-01 20:46:53 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-01 20:47:13 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 20:47:13 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-01 20:47:13 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 20:47:13 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-01 20:47:13 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 20:47:13 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-01 20:47:13 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 20:47:13 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-01 20:47:14 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-01 20:47:14 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-01 20:47:14 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-01 20:47:14 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-01 20:47:14 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-01 20:47:14 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-01 20:47:14 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-01 20:47:14 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-01 20:47:14 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-01 20:47:14 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-08-01 20:47:14 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-01 20:47:14 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-01 20:47:14 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-01 20:47:14 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-01 20:47:14 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-01 20:47:14 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-01 20:47:14 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-01 20:47:14 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-01 20:47:14 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-01 20:47:14 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-08-01 20:47:15 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-01 20:48:14 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 20:48:14 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 20:48:14 [INFO] octoever.main: [成本巡检] poweragent-md: 16.7% (¥5.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 20:56:20 [INFO] octoever.db.connector: 🔗 创建数据库引擎: dialect=mysql
+2026-08-01 20:56:20 [INFO] octoever.db.connector: ✅ 数据库引擎创建成功: dialect=mysql
+2026-08-01 20:56:21 [INFO] octoever.db.connector: 📋 Schema 内省完成: 7 张表, 耗时 0.07s
+2026-08-01 20:56:21 [INFO] octoever.history.store: 加载了 500 条查询历史
+2026-08-01 20:56:40 [INFO] octoever.auth.jwt_handler: 🔐 JWT 签发: user=test, tenant=default, role=viewer, expire_hours=24, tv=1
+2026-08-01 20:58:24 [INFO] octoever.api.routes_cost: ✅ 旧成本模型数据已迁移到新字段
+2026-08-01 20:58:46 [INFO] octoever.auth.jwt_handler: 🔐 JWT 签发: user=changqing, tenant=default, role=admin, expire_hours=24, tv=1
+2026-08-01 21:14:12 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-08-01 21:14:12 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-08-01 21:14:12 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录结构化v1.pdf
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录0 (张奇风).pdf
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 桐乡市金敏杰财物被诈骗案.pdf
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 受害人笔录_1 (1).pdf
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-08-01 21:14:13 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 韩长江第三次讯问.pdf
+2026-08-01 21:14:13 [WARNING] octoever.utils.doc_store: PDF 解析 PyMuPDF 失败: PDF 无文字内容，可能是扫描件或纯图片 PDF，尝试降级...
+2026-08-01 21:14:13 [WARNING] octoever.utils.doc_store: PDF 解析 pypdf 失败: Could not read Boolean object，尝试降级...
+2026-08-01 21:14:14 [INFO] octoever.utils.doc_store: ✅ RapidOCR 引擎初始化成功
+2026-08-01 21:14:14 [INFO] octoever.utils.doc_store: PDF 无文字内容，尝试 OCR（扫描件识别）...
+2026-08-01 21:14:27 [INFO] octoever.utils.doc_store: PDF OCR 完成: 5/5 页有文字, 2703 字符
+2026-08-01 21:14:33 [INFO] octoever.api.routes_extraction: 任务创建: 预估条目数=5 source=file_upload
+2026-08-01 21:14:33 [INFO] octoever.api.routes_extraction: 创建任务: name=xinganmng (副本) (副本) (副本) (副本) id=3ed648e72ce1
+2026-08-01 21:14:33 [INFO] octoever.schedule.engine: [调度] 任务 3ed648e72ce1(xinganmng (副本) (副本) (副本) (副本)) 直接执行 priority=5
+2026-08-01 21:14:33 [INFO] octoever.extraction.engine: 开始执行: name=xinganmng (副本) (副本) (副本) (副本) config=空白基底v1 model=poweragent-md source_type=file_upload concurrency=3
+2026-08-01 21:14:33 [INFO] octoever.extraction.engine: 预估条目数: 5
+2026-08-01 21:14:33 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-01 21:14:33 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录0 (张奇风).pdf: 本地解析4332字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/6b5edefe5360.pdf
+2026-08-01 21:14:34 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-08-01 21:14:34 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录结构化v1.pdf: 本地解析10823字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/a28670c8d562.pdf
+2026-08-01 21:14:34 [WARNING] octoever.utils.doc_store: PDF 解析 PyMuPDF 失败: PDF 无文字内容，可能是扫描件或纯图片 PDF，尝试降级...
+2026-08-01 21:14:34 [WARNING] octoever.utils.doc_store: PDF 解析 pypdf 失败: Could not read Boolean object，尝试降级...
+2026-08-01 21:14:34 [INFO] octoever.utils.doc_store: PDF 无文字内容，尝试 OCR（扫描件识别）...
+2026-08-01 21:14:45 [INFO] octoever.utils.doc_store: PDF OCR 完成: 5/5 页有文字, 2703 字符
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: [文件读取-云端] 韩长江第三次讯问.pdf: 本地解析2703字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/7b045875ffb0.pdf
+2026-08-01 21:14:45 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: [文件读取-云端] 桐乡市金敏杰财物被诈骗案.pdf: 本地解析2741字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/3b17e5c3d8a9.pdf
+2026-08-01 21:14:45 [INFO] octoever.utils.doc_store: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: [文件读取-云端] 受害人笔录_1 (1).pdf: 本地解析6084字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/69bb1c23a7bb.pdf
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: [文件读取] 共 5 个文件，产出 5 条提取任务
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: 数据源读取完成: total=5
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 开始处理文件: 笔录0 (张奇风).pdf
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 开始处理文件: 笔录结构化v1.pdf
+2026-08-01 21:14:45 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 开始处理文件: 韩长江第三次讯问.pdf
+2026-08-01 21:14:47 [INFO] octoever.extraction.engine: Token已刷新 (attempt=1)
+2026-08-01 21:14:47 [INFO] octoever.extraction.engine: [PA] Token已刷新 (attempt=1)
+2026-08-01 21:14:57 [INFO] octoever.extraction.engine: 文件上传成功: a28670c8d562.pdf
+2026-08-01 21:14:57 [INFO] octoever.extraction.engine: [PA] 文件上传成功: a28670c8d562.pdf
+2026-08-01 21:14:57 [INFO] octoever.extraction.engine: [云端] [file:笔录结构化v1.pdf] 文件上传PA成功: 笔录结构化v1.pdf
+2026-08-01 21:14:57 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录结构化v1.pdf]: model=poweragent-md prompt=你好...
+2026-08-01 21:14:57 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:14:57 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:00 [INFO] octoever.extraction.engine: 文件上传成功: 6b5edefe5360.pdf
+2026-08-01 21:15:00 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 6b5edefe5360.pdf
+2026-08-01 21:15:00 [INFO] octoever.extraction.engine: [云端] [file:笔录0 (张奇风).pdf] 文件上传PA成功: 笔录0 (张奇风).pdf
+2026-08-01 21:15:00 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:笔录0 (张奇风).pdf]: model=poweragent-md prompt=你好...
+2026-08-01 21:15:00 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:00 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:02 [INFO] octoever.extraction.engine: 文件上传成功: 7b045875ffb0.pdf
+2026-08-01 21:15:02 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 7b045875ffb0.pdf
+2026-08-01 21:15:02 [INFO] octoever.extraction.engine: [云端] [file:韩长江第三次讯问.pdf] 文件上传PA成功: 韩长江第三次讯问.pdf
+2026-08-01 21:15:02 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:韩长江第三次讯问.pdf]: model=poweragent-md prompt=你好...
+2026-08-01 21:15:02 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:02 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:21 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 21:15:21 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 21:15:21 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=3904 dur=24218ms cost=1 status=success
+2026-08-01 21:15:21 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=3904 dur=24218ms cost=1 status=success
+2026-08-01 21:15:21 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录结构化v1.pdf]: 24221.2ms content_len=1562 preview=好的，作为文档摘要专家，我已阅读并理解了您提供的文件内容。这是一份关于“笔录结构化”的详细技术文档，核心是定义了从笔录中提取信息的结构化输出格式（JSON Schema）。
+
+以下是文档的关键信息提炼...
+2026-08-01 21:15:21 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:笔录结构化v1.pdf]: Markdown/文本
+2026-08-01 21:15:21 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 开始处理文件: 桐乡市金敏杰财物被诈骗案.pdf
+2026-08-01 21:15:23 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 21:15:23 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 21:15:23 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=4311 dur=22816ms cost=1 status=success
+2026-08-01 21:15:23 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=4311 dur=22816ms cost=1 status=success
+2026-08-01 21:15:23 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 22816.9ms content_len=1587 preview=# 询问笔录摘要
+
+## 基本信息
+- **询问时间**：2026年3月15日 19:34 - 20:50
+- **地点**：高照派出所询问室1
+- **询问人**：沈周扬、王建平（浙江省嘉兴市公安局...
+2026-08-01 21:15:23 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:笔录0 (张奇风).pdf]: Markdown/文本
+2026-08-01 21:15:23 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 开始处理文件: 受害人笔录_1 (1).pdf
+2026-08-01 21:15:39 [INFO] octoever.extraction.engine: 文件上传成功: 3b17e5c3d8a9.pdf
+2026-08-01 21:15:39 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 3b17e5c3d8a9.pdf
+2026-08-01 21:15:39 [INFO] octoever.extraction.engine: [云端] [file:桐乡市金敏杰财物被诈骗案.pdf] 文件上传PA成功: 桐乡市金敏杰财物被诈骗案.pdf
+2026-08-01 21:15:39 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=poweragent-md prompt=你好...
+2026-08-01 21:15:39 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:39 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:40 [INFO] octoever.extraction.engine: 文件上传成功: 69bb1c23a7bb.pdf
+2026-08-01 21:15:40 [INFO] octoever.extraction.engine: [PA] 文件上传成功: 69bb1c23a7bb.pdf
+2026-08-01 21:15:40 [INFO] octoever.extraction.engine: [云端] [file:受害人笔录_1 (1).pdf] 文件上传PA成功: 受害人笔录_1 (1).pdf
+2026-08-01 21:15:40 [INFO] octoever.extraction.engine: [提取] PA云端调用 [file:受害人笔录_1 (1).pdf]: model=poweragent-md prompt=你好...
+2026-08-01 21:15:40 [INFO] octoever.extraction.engine: 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:40 [INFO] octoever.extraction.engine: [PA] 推理请求: agent=2514261228534289a9e0c56a84bfe1eb prompt=你好...
+2026-08-01 21:15:55 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 21:15:55 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 21:15:55 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=2915 dur=16483ms cost=1 status=success
+2026-08-01 21:15:55 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=2915 dur=16483ms cost=1 status=success
+2026-08-01 21:15:55 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 16484.4ms content_len=1310 preview=# 询问笔录摘要
+
+## 案件基本信息
+- **时间**: 2025年3月26日 16:33-18:54
+- **地点**: 桐乡市公安局乌镇派出所自书室
+- **询问单位**: 浙江省桐乡市公安局乌...
+2026-08-01 21:15:55 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:桐乡市金敏杰财物被诈骗案.pdf]: Markdown/文本
+2026-08-01 21:16:02 [ERROR] octoever.extraction.engine: 推理失败: 
+2026-08-01 21:16:02 [ERROR] octoever.extraction.engine: [PA] 推理失败: 
+2026-08-01 21:16:02 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=0 dur=60220ms cost=1 status=failed
+2026-08-01 21:16:02 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=0 dur=60220ms cost=1 status=failed
+2026-08-01 21:16:02 [ERROR] octoever.extraction.engine: [4/5] file:韩长江第三次讯问.pdf 
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: 推理响应: status=200
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [PA] 推理响应: status=200
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [成本] poweragent-md tokens=5718 dur=26590ms cost=1 status=success
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [PA] [成本] poweragent-md tokens=5718 dur=26590ms cost=1 status=success
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:受害人笔录_1 (1).pdf]: 26590.3ms content_len=2029 preview=# 询问笔录关键信息摘要
+
+## 案件基本信息
+- **案件性质**：冒充“朱慢慢”以恋爱为名实施诈骗
+- **报案人**：王小雨，男，35岁，硕士研究生，个体，现住桐乡市梧桐街道世界互联网人才大厦9...
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:受害人笔录_1 (1).pdf]: Markdown/文本
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [5/5] file:受害人笔录_1 (1).pdf 提取成功 · 44007ms · 1字段
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: 执行完成: status=partial success=4/5 failed=1 duration=94041.6ms
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: 任务完成: 4/5 成功, 1 失败, 总耗时 94042ms
+2026-08-01 21:16:07 [INFO] octoever.schedule.engine: [调度] 任务 3ed648e72ce1 完成，释放槽位 running=0
+2026-08-01 21:16:07 [INFO] octoever.alerts.trigger: [告警] 开始检查告警: task=3ed648e72ce1 status=partial success=4/5 failed=1 rules_count=4
+2026-08-01 21:16:07 [INFO] octoever.alerts.trigger: [告警] 规则 '12' 条件匹配: False (conditions=[{'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 0}, {'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 1000, 'logic': 'or'}])
+2026-08-01 21:16:07 [INFO] octoever.alerts.trigger: [告警] 规则 '两条new' 条件匹配: True (conditions=[{'logic': 'and', 'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 50}, {'logic': 'or', 'type': 'metric', 'status': 'failed', 'operator': '>', 'threshold': 2, 'metric': 'total_count', 'unit': 'items'}])
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=3ed648e72ce1 result=9247d6f5e25f auditor=admin
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=3ed648e72ce1 result=68ed4c64e55d auditor=admin
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=3ed648e72ce1 result=c3fc37cd05fb auditor=admin
+2026-08-01 21:16:07 [INFO] octoever.extraction.engine: [审核] 已创建审核记录: task=3ed648e72ce1 result=6f497978f82c auditor=admin
+2026-08-01 21:16:24 [ERROR] octoever.alerts.senders: [告警发送] wecom 异常: 
+2026-08-01 21:16:24 [WARNING] octoever.alerts.senders: [告警发送] wecom 第1次失败，1s后重试: 
+2026-08-01 21:16:33 [INFO] octoever.alerts.senders: [飞书签名] timestamp=1785590193 sign_len=22 sign_hmac=WNYUwJBYKMfk2A8Vo3mp...
+2026-08-01 21:16:35 [INFO] octoever.alerts.senders: [飞书推送] status=200 body={"code":19021,"data":{},"msg":"sign match fail or timestamp is not within one hour from current time"}
+2026-08-01 21:16:35 [WARNING] octoever.alerts.senders: [告警发送] feishu 第1次失败，1s后重试: 飞书返回: sign match fail or timestamp is not within one hour from current time
+2026-08-01 21:16:36 [INFO] octoever.alerts.senders: [飞书签名] timestamp=1785590196 sign_len=22 sign_hmac=YYHQH+MUDJkef/sKam02...
+2026-08-01 21:16:38 [INFO] octoever.alerts.senders: [飞书推送] status=200 body={"code":19021,"data":{},"msg":"sign match fail or timestamp is not within one hour from current time"}
+2026-08-01 21:16:38 [WARNING] octoever.alerts.senders: [告警发送] feishu 第2次失败，2s后重试: 飞书返回: sign match fail or timestamp is not within one hour from current time
+2026-08-01 21:16:40 [INFO] octoever.alerts.senders: [飞书签名] timestamp=1785590200 sign_len=22 sign_hmac=+Cni1VRTxGlKZem6CM/Y...
+2026-08-01 21:16:41 [INFO] octoever.alerts.senders: [飞书推送] status=200 body={"code":19021,"data":{},"msg":"sign match fail or timestamp is not within one hour from current time"}
+2026-08-01 21:16:45 [INFO] octoever.alerts.senders: [邮件] 发送成功: chengc_c@yeah.net -> ['chengc_c@yeah.net']
+2026-08-01 21:16:45 [INFO] octoever.alerts.trigger: [告警] 规则 '两条new' 触发: task=xinganmng (副本) (副本) (副本) (副本) channels=['wecom', 'feishu', 'email'] results=[('wecom', 'success'), ('feishu', 'failed'), ('email', 'success')]
+2026-08-01 21:16:45 [INFO] octoever.alerts.trigger: [告警] 规则 '大市局好看' 条件匹配: False (conditions=[])
+2026-08-01 21:16:45 [INFO] octoever.alerts.trigger: [告警] 规则 '通用规则提醒' 条件匹配: False (conditions=[])
+2026-08-01 21:18:38 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-01 21:18:38 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-01 21:18:38 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-01 21:18:56 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 21:18:56 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-01 21:18:56 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 21:18:56 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-01 21:18:57 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-01 21:18:57 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-01 21:18:57 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-01 21:18:57 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-01 21:18:57 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-01 21:18:57 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-01 21:18:57 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-01 21:18:57 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-01 21:18:57 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-01 21:18:57 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-01 21:18:57 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-01 21:18:57 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-01 21:18:57 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-01 21:18:57 [INFO] octoever.main:    Sched:  任务调度引擎已启动（优先级队列+限流）
+2026-08-01 21:18:57 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-01 21:18:57 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-01 21:18:57 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-01 21:18:57 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-01 21:18:57 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-01 21:18:57 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-01 21:18:57 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-01 21:18:57 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-01 21:18:57 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-01 21:18:58 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-08-01 21:18:58 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-01 21:19:57 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 21:19:57 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 21:19:57 [INFO] octoever.main: [成本巡检] poweragent-md: 33.3% (¥10.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 21:48:50 [INFO] octoever.api.routes_cost: ✅ 旧成本模型数据已迁移到新字段
+2026-08-01 22:31:20 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 22:31:21 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 22:31:21 [INFO] octoever.main: [成本巡检] poweragent-md: 33.3% (¥10.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 23:35:54 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-01 23:35:54 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-01 23:35:54 [INFO] octoever.main: [成本巡检] poweragent-md: 33.3% (¥10.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
