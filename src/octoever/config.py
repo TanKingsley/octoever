@@ -77,7 +77,8 @@ class Settings(BaseSettings):
     cost_patrol_log_interval_seconds: int = 3600 # 日志打印间隔（秒），0=每次打印
 
     # ---- 调度 ----
-    max_concurrent_tasks: int = 3  # 全局最大并发任务数（0=不限）
+    max_concurrent_tasks: int = 3           # 全局最大并发任务数（0=不限）
+    max_concurrent_tasks_per_user: int = 0  # 单用户最大并发任务数（0=不限）
 
     # ---- 限制与阈值 ----
     sql_fix_max_retries: int = 2        # SQL 修复最大重试次数

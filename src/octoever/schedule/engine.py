@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Awaitable
 
 from .store import get_schedule_store, SchedulePolicy
+from ..config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -16,10 +17,12 @@ logger = logging.getLogger(__name__)
 @dataclass(order=True)
 class _QueueItem:
     """优先级队列元素（priority 越大越优先，取负值实现 max-heap）。"""
-    priority: int  # 负值：-10 比 -5 先出队
+    priority: int
     task_id: str = field(compare=False)
     task_name: str = field(compare=False)
+    username: str = field(compare=False)
     submitted_at: float = field(compare=False)
+    degraded: bool = field(default=False, compare=False)
 
 
 class ScheduleEngine:
@@ -32,6 +35,7 @@ class ScheduleEngine:
         self._executor: Callable[[str], Awaitable[None]] | None = None
         self._dequeue_task: asyncio.Task | None = None
         self._paused: bool = False
+        self._enqueue_lock = asyncio.Lock()
 
     def set_executor(self, fn: Callable[[str], Awaitable[None]]) -> None:
         """设置任务执行回调（由 ExtractionEngine 注入）。"""
@@ -40,18 +44,28 @@ class ScheduleEngine:
     # ── 排队 ──
 
     async def enqueue(self, task_id: str, task_name: str = "",
-                      priority: int = 5, is_scheduled: bool = False) -> str:
+                      priority: int = 5, is_scheduled: bool = False,
+                      username: str = "") -> str:
         """将任务加入调度队列，返回状态：running | queued | rejected。"""
-        # 检查限流
+        logger.info(f"[调度-入口] 收到入队请求: {task_id}({task_name}) priority={priority} user={username}")
+        try:
+            async with self._enqueue_lock:
+                return await self._enqueue_locked(task_id, task_name, priority, is_scheduled, username)
+        except Exception as e:
+            logger.error(f"[调度-入口] 入队异常: {e}", exc_info=True)
+            raise
+
+    async def _enqueue_locked(self, task_id, task_name, priority, is_scheduled, username):
         can_run, reason = await self._check_limits(is_scheduled)
         if not can_run and reason == "rejected":
             logger.warning(f"[调度] 任务 {task_id} 被拒绝: {reason}")
             return "rejected"
 
         item = _QueueItem(
-            priority=-priority,  # 负值实现 max-heap
+            priority=-priority,
             task_id=task_id,
             task_name=task_name,
+            username=username,
             submitted_at=_time.time(),
         )
 
@@ -65,7 +79,16 @@ class ScheduleEngine:
             self._running[task_id] = item
             logger.info(f"[调度] 任务 {task_id}({task_name}) 抢占执行 priority={priority}")
             return "running"
-        # 排队
+        # degrade 模式：槽位满时降级（占位，后续扩展）
+        policies = get_schedule_store(self._tenant_id).list()
+        max_queue = 0
+        for p in policies:
+            if p.enabled and p.policy_type == "rate_limit":
+                mq = int((p.config or {}).get("max_queue", 0) or 0)
+                if mq > 0: max_queue = mq; break
+        if max_queue > 0 and self._queue.qsize() >= max_queue:
+            logger.warning(f"[调度] 任务 {task_id}({task_name}) 被拒绝: 队列已满 ({self._queue.qsize()}/{max_queue})")
+            return "rejected"
         await self._queue.put(item)
         logger.info(f"[调度] 任务 {task_id}({task_name}) 加入队列 priority={priority} reason={reason}")
         return "queued"
@@ -102,22 +125,74 @@ class ScheduleEngine:
 
     async def _dequeue_loop(self) -> None:
         """后台循环：当有空位时从队列取出最高优先级任务执行。"""
+        _last_status_log = 0.0
         while not self._paused:
             try:
-                # 等有空位
+                # 每 60 秒打印队列状态
+                now = _time.time()
+                if now - _last_status_log >= 60 and (self._queue.qsize() > 0 or len(self._running) > 0):
+                    logger.info(f"[调度] 状态: running={len(self._running)} queued={self._queue.qsize()}")
+                    _last_status_log = now
+
                 while not await self._can_accept():
                     await asyncio.sleep(0.5)
 
-                # 从队列取最高优先级任务
                 try:
                     item = self._queue.get_nowait()
                 except asyncio.QueueEmpty:
                     await asyncio.sleep(1)
                     continue
 
+                # 排队超时检查
+                queue_timeout = 0
+                for p in get_schedule_store(self._tenant_id).list():
+                    if p.enabled and p.policy_type == "rate_limit":
+                        qt = int((p.config or {}).get("queue_timeout", 0) or 0)
+                        if qt > 0: queue_timeout = qt; break
+                if queue_timeout > 0:
+                    wait_min = (_time.time() - item.submitted_at) / 60
+                    if wait_min >= queue_timeout:
+                        logger.info(f"[调度] 任务 {item.task_id} 排队超时 ({wait_min:.0f}min >= {queue_timeout}min)，取消")
+                        continue  # 丢弃超时任务
+
+                # 单用户并发限制：策略值 > 系统默认值
+                per_user_max = settings.max_concurrent_tasks_per_user
+                policies = get_schedule_store(self._tenant_id).list()
+                for p in policies:
+                    if p.enabled and p.policy_type == "rate_limit":
+                        pm = int((p.config or {}).get("per_user_max", 0) or 0)
+                        if pm > 0: per_user_max = pm
+                        break
+                if per_user_max > 0 and item.username:
+                    running = len(self._running)
+                    max_total = settings.max_concurrent_tasks or 999
+                    if running >= max_total:
+                        user_running = sum(1 for ri in self._running.values() if ri.username == item.username)
+                        if user_running >= per_user_max:
+                            # 检查队列里是否有其他用户
+                            other_users = False
+                            drained = []
+                            while True:
+                                try:
+                                    oi = self._queue.get_nowait()
+                                    drained.append(oi)
+                                    if oi.username != item.username:
+                                        other_users = True
+                                except asyncio.QueueEmpty:
+                                    break
+                            # 把取出的任务放回队列
+                            for oi in drained:
+                                await self._queue.put(oi)
+                            # 有其他用户 → 跳过当前任务，让给他人
+                            if other_users:
+                                await self._queue.put(item)
+                                await asyncio.sleep(0.5)
+                                continue
+                            # 无其他用户 → 队列全是该用户的，允许执行
+
                 self._running[item.task_id] = item
                 wait_sec = round(_time.time() - item.submitted_at, 1)
-                logger.info(f"[调度] 任务 {item.task_id} 出队执行 priority={-item.priority} 等待={wait_sec}s")
+                logger.info(f"[调度] 任务 {item.task_id} 出队执行 priority={-item.priority} 等待={wait_sec}s user={item.username}")
                 if self._executor:
                     asyncio.create_task(self._executor(item.task_id))
             except Exception as e:
@@ -154,7 +229,6 @@ class ScheduleEngine:
         rate_limits = [p for p in policies if p.enabled and p.policy_type == "rate_limit"]
         reserved = [p for p in policies if p.enabled and p.policy_type == "scheduled_reserve"]
 
-        from ..config import settings
         global_max = settings.max_concurrent_tasks or None  # 系统配置兜底
         global_reserved = 0
 
@@ -204,12 +278,16 @@ class ScheduleEngine:
     # ── 队列状态 ──
 
     def get_queue_status(self) -> dict:
+        # 预估等待时间：队列位置 / 当前运行数（粗略估算）
+        running = len(self._running)
+        est_wait = 0
+        if running > 0:
+            # 假设每个任务平均 60 秒
+            est_wait = round(self._queue.qsize() / running * 60, 0)
         return {
-            "running": [{"task_id": item.task_id, "name": item.task_name,
-                         "priority": -item.priority, "wait_sec": round(_time.time() - item.submitted_at, 1)}
-                        for item in self._running.values()],
+            "running_count": running,
             "queued_count": self._queue.qsize(),
-            "running_count": len(self._running),
+            "estimated_wait_sec": est_wait,
         }
 
     def boost_priority(self, task_id: str, new_priority: int) -> bool:

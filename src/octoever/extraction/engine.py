@@ -315,7 +315,8 @@ class ExtractionEngine:
             is_scheduled = task.exec_settings.get("schedule_type", "once") != "once"
             # 任务自身优先级（Wizard 设置，默认 5）
             task_pri = int(task.exec_settings.get("priority", 5) or 5)
-            result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled)
+            username = task.created_by or ""
+            result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled, username=username)
             if result == "rejected":
                 self._update_status(task, "cancelled", error="调度拒绝: 队列已满")
                 return
@@ -323,8 +324,8 @@ class ExtractionEngine:
                 self._update_status(task, "pending")
                 self._emit(on_event, "queued", {"position": sched._queue.qsize()})
                 return
-        except Exception:
-            pass  # 调度不可用时回退到直接执行
+        except Exception as e:
+            logger.warning(f"[提取] 调度引擎调用失败，回退直接执行: {e}")
 
         control = _TaskControl()
         _RUNNING_TASKS[task_id] = control
