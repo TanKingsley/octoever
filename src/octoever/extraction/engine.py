@@ -536,7 +536,7 @@ class ExtractionEngine:
             self._store.save_results(task_id=task.id, results=[])
 
         async def _process(idx: int, item: dict):
-            nonlocal completed, success, failed, total_model_ms, model_calls, sum_elapsed
+            nonlocal completed, success, failed, total_model_ms, model_calls, sum_elapsed, _degraded
 
             # 检查控制标志
             while control.paused and not control.cancelled:
@@ -602,7 +602,7 @@ class ExtractionEngine:
 
                     # 每处理完一条就持久化任务元数据（前端轮询可见）
                     if completed % RESULT_FLUSH_INTERVAL == 0:
-                        data = {
+                        self._store.update_task(task.id, {
                             "success_count": success,
                             "failed_count": failed,
                             "pending_count": task.pending_count,
@@ -611,13 +611,15 @@ class ExtractionEngine:
                             "model_avg_ms": task.model_avg_ms,
                             "cursor": task.cursor,
                             "failure_items": task.failure_items,
-                        }
-                        # 检测并发恢复（降级 → 正常）
+                        })
+
+                    # 检测并发恢复（降级 → 正常），每条都检查
+                    if _degraded:
                         current_limit = sem.limit
-                        if current_limit > (task.actual_concurrency or 1):
-                            data["actual_concurrency"] = current_limit
+                        if current_limit > 1:
+                            self._store.update_task(task.id, {"actual_concurrency": current_limit})
                             self._emit_log("INFO", f"并发恢复: 内部并发数恢复至 {current_limit}")
-                        self._store.update_task(task.id, data)
+                            _degraded = False  # 只触发一次
 
                     self._emit(on_event, "progress", {
                         "completed": completed, "total": total,
