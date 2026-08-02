@@ -1278,12 +1278,14 @@
           </div>
           <!-- ── 任务链：数据流预览卡片 ── -->
           <div v-if="schedPolicyEdit.policy_type==='task_chain'" style="border:1px solid var(--c-border);border-radius:10px;padding:14px 16px;background:#fff;">
-            <div style="font-size:12px;font-weight:700;color:var(--c-text);margin-bottom:10px;display:flex;align-items:center;gap:6px;">🔀 数据流预览</div>
+            <div style="font-size:12px;font-weight:700;color:var(--c-text);margin-bottom:10px;display:flex;align-items:center;gap:6px;">🔀 数据流预览 <span style="font-weight:400;font-size:10px;color:var(--c-text-muted);">从绿色端口拖拽到蓝色端口创建连线 · 右键平移 · 滚轮缩放</span></div>
             <div class="form-group" style="margin-bottom:10px;"><label class="form-label" style="font-size:11px;">链路描述</label><input class="form-input" v-model="schedPolicyEdit.config.nodes_desc" placeholder="例：多模型提取 → 置信度分流 → 投票择优" style="font-size:12px;"></div>
-            <div style="border:1px solid var(--c-border);border-radius:10px;overflow:hidden;position:relative;min-height:320px;background:#f8fafc;"
-                 @mousemove="dagMouseMove" @mouseup="dagMouseUp" @mouseleave="dagMouseUp"
-                 @wheel.prevent="dagWheel" @contextmenu.prevent="dagContextStart"
-                 :style="{cursor:dagPanning?'grabbing':dagDragging>=0?'grabbing':'grab'}">
+            <div :style="dagExpanded?{position:'fixed',inset:'0',zIndex:10000,background:'rgba(15,23,42,.6)',backdropFilter:'blur(4px)',padding:'24px',display:'flex',alignItems:'center',justifyContent:'center'}:{}">
+              <div :style="dagExpanded?{width:'100%',height:'100%',maxWidth:'1400px',maxHeight:'900px',borderRadius:'12px',boxShadow:'0 24px 80px rgba(0,0,0,.25)'}:{}" style="border:1px solid var(--c-border);border-radius:10px;overflow:hidden;position:relative;min-height:450px;background:#f8fafc;"
+                   @mousemove="dagMouseMove" @mouseup="dagMouseUp" @mouseleave="dagMouseUp"
+                   @wheel.prevent="dagWheel" @contextmenu.prevent="dagContextStart"
+                   @click="dagCanvasClick"
+                   :style="{cursor:dagEdgeDragging?'crosshair':dagPanning?'grabbing':dagDragging>=0?'grabbing':'default'}">
               <!-- 缩放/平移容器 -->
               <div :style="{transform:'scale('+(dagZoom||1)+') translate('+(dagPanX||0)+'px,'+(dagPanY||0)+'px)',transformOrigin:'0 0',width:'100%',height:'100%',position:'absolute',inset:0}">
                 <svg width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;z-index:0;">
@@ -1293,29 +1295,94 @@
                   </defs>
                   <rect width="100%" height="100%" fill="url(#dagGrid2)"/>
                 </svg>
-                <svg width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;z-index:2;">
-                  <path v-for="(e,ei) in (schedPolicyEdit.config.dag_edges||[])" :key="'e'+ei" :d="dagEdgePath(e)" stroke="#94a3b8" stroke-width="2" fill="none" marker-end="url(#dagArrowHead2)" style="transition:d .15s;"/>
+                <!-- 正式连线 -->
+                <svg width="100%" height="100%" style="position:absolute;inset:0;z-index:5;">
+                  <!-- 透明宽线用于 hover 检测 -->
+                  <path v-for="(e,ei) in (schedPolicyEdit.config.dag_edges||[])" :key="'t'+ei" :d="dagEdgePath(e)" stroke="transparent" stroke-width="14" fill="none" style="cursor:pointer;" @mouseenter="dagHoveredEdge=ei" @mouseleave="dagHoveredEdge=-1"/>
+                  <!-- 可视连线 -->
+                  <path v-for="(e,ei) in (schedPolicyEdit.config.dag_edges||[])" :key="'e'+ei" :d="dagEdgePath(e)" :stroke="dagHoveredEdge===ei?'#ef4444':'#94a3b8'" :stroke-width="dagHoveredEdge===ei?3:2" fill="none" marker-end="url(#dagArrowHead2)" style="pointer-events:none;transition:stroke .15s,stroke-width .15s;"/>
+                  <!-- 连线上条件标签 -->
+                  <template v-for="(e,ei) in (schedPolicyEdit.config.dag_edges||[])" :key="'l'+ei">
+                    <text v-if="e.port==='true'||e.port==='false'" :x="dagEdgeMidpoint(e).x" :y="dagEdgeMidpoint(e).y-8" text-anchor="middle" :font-size="dagHoveredEdge===ei?'11':'9'" :fill="e.port==='true'?'#10b981':'#f59e0b'" font-weight="600" style="pointer-events:none;">{{e.port==='true'?'✓ 满足':'✗ 不满足'}}</text>
+                  </template>
+                  <!-- 连线删除按钮 -->
+                  <g v-if="dagHoveredEdge>=0&&(schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]" style="cursor:pointer;" @click.stop="dagDeleteEdge(dagHoveredEdge)">
+                    <circle :cx="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).x" :cy="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).y" r="9" fill="#fff" stroke="#ef4444" stroke-width="2"/>
+                    <text :x="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).x" :y="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).y+3" text-anchor="middle" font-size="10" fill="#ef4444" font-weight="700">✕</text>
+                  </g>
                 </svg>
+                <!-- 临时拖拽连线 -->
+                <svg v-if="dagEdgeDragging" width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;z-index:8;">
+                  <path :d="dagTempEdgePath()" stroke="#3b82f6" stroke-width="2" stroke-dasharray="6 3" fill="none"/>
+                </svg>
+                <!-- 节点 -->
                 <div v-for="(n,i) in (schedPolicyEdit.config.dag_nodes||[])" :key="'n'+i"
-                     @mousedown.stop="dagNodeDown(i,$event)" @click.stop="dagNodeClick(i)"
-                     :style="{position:'absolute',left:(n.x-55)+'px',top:(n.y-18)+'px',width:'110px',display:'flex',alignItems:'center',justifyContent:'center',zIndex:10,cursor:'move',userSelect:'none'}">
-                  <div style="position:absolute;left:-5px;top:50%;transform:translateY(-50%);width:10px;height:10px;border-radius:50%;background:#3b82f6;border:2px solid #fff;box-shadow:0 0 0 1px #3b82f6;z-index:2;" title="输入"></div>
-                  <div :style="{width:n.type==='condition'?'80px':'100px',height:n.type==='condition'?'80px':'36px',background:n.type==='start'?'#10b981':n.type==='end'?'#ef4444':n.type==='condition'?'#f59e0b':n.type==='retry'?'#8b5cf6':'#3b82f6',color:'#fff',borderRadius:n.type==='condition'?'50%':'8px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:n.type==='condition'?'9px':'11px',fontWeight:'600',boxShadow:dagSelected===i?'0 0 0 3px rgba(59,130,246,.35),0 4px 12px rgba(0,0,0,.15)':n._sel?'0 0 0 3px rgba(245,158,11,.5),0 0 12px rgba(245,158,11,.25)':'0 2px 6px rgba(0,0,0,.12)',transition:'box-shadow .15s,transform .1s',transform:dagSelected===i?'scale(1.05)':'scale(1)'}">
-                    <span v-if="n.type==='condition'" style="white-space:pre;line-height:1.1;text-align:center;">◆<br>条件</span>
-                    <span v-else>{{n.type==='retry'?'🔄 重试':n.type==='task'?'⬡ 提取':n.type==='end'?'⏹ 结束':n.type==='start'?'▶ 开始':n.type}}</span>
+                     @mousedown.stop="dagNodeDown(i,$event)" @click.stop="dagNodeClick(i,$event)"
+                     :style="{position:'absolute',left:(n.x-(n.type==='condition'?65:55))+'px',top:(n.y-(n.type==='condition'?26:18))+'px',width:n.type==='condition'?'130px':'110px',display:'flex',alignItems:'center',justifyContent:'center',zIndex:10,cursor:'move',userSelect:'none'}">
+                  <!-- 输入端口 -->
+                  <div v-if="n.type!=='start'"
+                       @mouseup.stop="dagPortInUp(i,$event)"
+                       @mouseenter="dagPortHover=i"
+                       @mouseleave="dagPortHover=-1"
+                       :style="{position:'absolute',left:'-7px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i||dagEdgeDragging?'16px':'12px',height:dagPortHover===i||dagEdgeDragging?'16px':'12px',borderRadius:'50%',background:'#3b82f6',border:'2px solid #fff',boxShadow:'0 0 0 1px #3b82f6',zIndex:3,transition:'all .15s',cursor:'crosshair'}" title="拖拽连线至此"></div>
+                  <!-- 节点主体 -->
+                  <div :style="{width:n.type==='condition'?'130px':'100px',minHeight:n.type==='condition'?'52px':'36px',background:dagNodeColor(n.type),color:'#fff',borderRadius:'8px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'11px',fontWeight:'600',padding:'6px 10px',boxShadow:dagSelected===i?'0 0 0 3px rgba(59,130,246,.35),0 4px 12px rgba(0,0,0,.15)':'0 2px 6px rgba(0,0,0,.12)',transition:'box-shadow .15s,transform .1s',transform:dagSelected===i?'scale(1.05)':'scale(1)'}">
+                    <span>{{dagNodeIcon(n.type)}} {{dagNodeLabel(n)}}</span>
                   </div>
-                  <div style="position:absolute;right:-5px;top:50%;transform:translateY(-50%);width:10px;height:10px;border-radius:50%;background:#10b981;border:2px solid #fff;box-shadow:0 0 0 1px #10b981;z-index:2;" title="输出"></div>
+                  <!-- 节点快捷操作（选中时展示） -->
+                  <div v-if="dagSelected===i" style="position:absolute;top:'-12px';left:'-10px';display:flex;gap:4px;z-index:15;">
+                    <div @click.stop="dagCopyNode()" title="复制" style="width:20px;height:20px;border-radius:50%;background:#fff;border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:10px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:#3b82f6;">⧉</div>
+                  </div>
+                  <div v-if="dagSelected===i" style="position:absolute;top:'-12px';right:'-10px';display:flex;gap:4px;z-index:15;">
+                    <div @click.stop="dagDeleteNode()" title="删除" style="width:20px;height:20px;border-radius:50%;background:#fff;border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:10px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:#ef4444;">✕</div>
+                  </div>
+                  <!-- 输出端口：普通节点单出 -->
+                  <div v-if="n.type!=='end'&&n.type!=='condition'"
+                       @mousedown.stop="dagPortOutDown(i,'out',$event)"
+                       @mouseenter="dagPortHover=i"
+                       @mouseleave="dagPortHover=-1"
+                       :style="{position:'absolute',right:'-7px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i?'16px':'12px',height:dagPortHover===i?'16px':'12px',borderRadius:'50%',background:'#10b981',border:'2px solid #fff',boxShadow:'0 0 0 1px #10b981',zIndex:3,transition:'all .15s',cursor:'grab'}" title="拖拽连线"></div>
+                  <!-- Condition: 双输出端口（上下排列，带标签） -->
+                  <div v-if="n.type==='condition'" style="position:absolute;right:'-7px';top:'22%';display:flex;align-items:center;gap:3px;z-index:3;"
+                       @mousedown.stop="dagPortOutDown(i,'true',$event)"
+                       @mouseenter="dagPortHover=i" @mouseleave="dagPortHover=-1">
+                    <span style="font-size:9px;color:#059669;font-weight:700;white-space:nowrap;">满足</span>
+                    <div :style="{width:dagPortHover===i?'16px':'12px',height:dagPortHover===i?'16px':'12px',borderRadius:'50%',background:'#10b981',border:'2px solid #fff',boxShadow:'0 0 0 1px #10b981',transition:'all .15s',cursor:'grab'}" title="True 分支"></div>
+                  </div>
+                  <div v-if="n.type==='condition'" style="position:absolute;right:'-7px';bottom:'22%';display:flex;align-items:center;gap:3px;z-index:3;"
+                       @mousedown.stop="dagPortOutDown(i,'false',$event)"
+                       @mouseenter="dagPortHover=i" @mouseleave="dagPortHover=-1">
+                    <span style="font-size:9px;color:#d97706;font-weight:700;white-space:nowrap;">不满足</span>
+                    <div :style="{width:dagPortHover===i?'16px':'12px',height:dagPortHover===i?'16px':'12px',borderRadius:'50%',background:'#f59e0b',border:'2px solid #fff',boxShadow:'0 0 0 1px #f59e0b',transition:'all .15s',cursor:'grab'}" title="False 分支"></div>
+                  </div>
                 </div>
               </div>
+              <!-- 画布右上角 → 展开 + 重置 -->
+              <div style="position:absolute;top:8px;right:8px;z-index:20;display:flex;gap:4px;">
+                <div @click.stop="dagResetView()" title="居中显示全部节点" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.08);">⊞</div>
+                <div @click.stop="dagExpanded=!dagExpanded;if(dagExpanded)dagResetView()" :title="dagExpanded?'收起':'全屏展开'" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.08);">{{dagExpanded?'┅':'⛶'}}</div>
+              </div>
+              <!-- 画布角落 → 添加节点按钮 -->
+              <div style="position:absolute;bottom:8px;right:8px;z-index:20;display:flex;gap:4px;opacity:.85;">
+                <button class="btn btn-xs" @click.stop="addDagNode('start')" title="开始" style="padding:3px 8px;font-size:10px;background:#10b981;color:#fff;border:none;">▶</button>
+                <button class="btn btn-xs" @click.stop="addDagNode('task')" title="提取" style="padding:3px 8px;font-size:10px;background:#3b82f6;color:#fff;border:none;">⬡</button>
+                <button class="btn btn-xs" @click.stop="addDagNode('condition')" title="条件" style="padding:3px 8px;font-size:10px;background:#f59e0b;color:#fff;border:none;">◆</button>
+                <button class="btn btn-xs" @click.stop="addDagNode('vote')" title="投票" style="padding:3px 8px;font-size:10px;background:#7c3aed;color:#fff;border:none;">🔷</button>
+                <button class="btn btn-xs" @click.stop="addDagNode('merge')" title="合并" style="padding:3px 8px;font-size:10px;background:#7c3aed;color:#fff;border:none;">🔀</button>
+                <button class="btn btn-xs" @click.stop="addDagNode('end')" title="结束" style="padding:3px 8px;font-size:10px;background:#ef4444;color:#fff;border:none;">⏹</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;margin-top:8px;justify-content:center;flex-wrap:wrap;">
-              <button class="btn btn-xs" @click="addDagNode('start')">▶ 开始</button><button class="btn btn-xs" @click="addDagNode('task')">⬡ 提取</button><button class="btn btn-xs" @click="addDagNode('condition')">◆ 条件</button><button class="btn btn-xs" @click="addDagNode('retry')">🔄 重试</button><button class="btn btn-xs" @click="addDagNode('end')">⏹ 结束</button><button class="btn btn-xs" @click="dagAddEdge()" style="background:#eff6ff;color:#2563eb;">🔗 连线</button><button class="btn btn-xs btn-danger" @click="dagRemoveNode()">✕ 删除</button>
             </div>
+            <!-- 节点配置面板 -->
             <div v-if="dagSelected>=0&&schedPolicyEdit.config.dag_nodes&&schedPolicyEdit.config.dag_nodes[dagSelected]" style="margin-top:8px;padding:8px 10px;border:1px solid var(--c-border);border-radius:8px;background:var(--c-surface-alt);">
-              <div style="font-size:11px;font-weight:600;margin-bottom:6px;">节点配置: {{({start:'开始',task:'提取',condition:'条件',end:'结束',retry:'重试'})[schedPolicyEdit.config.dag_nodes[dagSelected].type]}}</div>
+              <div style="font-size:11px;font-weight:600;margin-bottom:6px;">节点配置: {{dagNodeLabel(schedPolicyEdit.config.dag_nodes[dagSelected])}}</div>
               <div v-if="schedPolicyEdit.config.dag_nodes[dagSelected].type==='task'||schedPolicyEdit.config.dag_nodes[dagSelected].type==='retry'" style="display:flex;gap:6px;align-items:center;"><span style="font-size:10px;">提取配置:</span><select v-model="schedPolicyEdit.config.dag_nodes[dagSelected].config_id" style="padding:3px 6px;border:1px solid var(--c-border);border-radius:4px;font-size:11px;"><option value="">—</option><option v-for="c in configs" :value="c.id">{{c.name}}</option></select></div>
-              <div v-if="schedPolicyEdit.config.dag_nodes[dagSelected].type==='condition'" style="display:flex;gap:6px;align-items:center;"><span style="font-size:10px;">字段:</span><select v-model="schedPolicyEdit.config.dag_nodes[dagSelected].cond_field" style="padding:3px 6px;border:1px solid var(--c-border);border-radius:4px;font-size:11px;"><option value="confidence">置信度</option><option value="status">状态</option></select><span style="font-size:10px;">阈值:</span><input v-model="schedPolicyEdit.config.dag_nodes[dagSelected].cond_value" style="padding:3px 6px;border:1px solid var(--c-border);border-radius:4px;font-size:11px;width:50px;" placeholder="80"></div>
+              <div v-if="schedPolicyEdit.config.dag_nodes[dagSelected].type==='condition'" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><span style="font-size:10px;">字段:</span><select v-model="schedPolicyEdit.config.dag_nodes[dagSelected].cond_field" style="padding:3px 6px;border:1px solid var(--c-border);border-radius:4px;font-size:11px;"><option value="confidence">置信度</option><option value="status">状态</option></select><span style="font-size:10px;">阈值:</span><input v-model="schedPolicyEdit.config.dag_nodes[dagSelected].cond_value" style="padding:3px 6px;border:1px solid var(--c-border);border-radius:4px;font-size:11px;width:50px;" placeholder="80"><span style="font-size:10px;color:var(--c-text-muted);">→ 低于阈值走 false 分支</span></div>
+              <div v-if="schedPolicyEdit.config.dag_nodes[dagSelected].type==='vote'" style="font-size:10px;color:var(--c-text-muted);">多路并行提取结果择优，策略：最高置信度优先</div>
+              <div v-if="schedPolicyEdit.config.dag_nodes[dagSelected].type==='merge'" style="font-size:10px;color:var(--c-text-muted);">多分支数据汇聚合并，策略：Union 拼接去重</div>
             </div>
+            <!-- 删除确认 -->
+            <div v-if="dagShowDeleteConfirm" style="margin-top:6px;padding:8px 12px;border:1px solid #fecaca;border-radius:8px;background:#fef2f2;font-size:11px;display:flex;align-items:center;justify-content:space-between;"><span>⚠️ 确定删除该节点？关联连线将同步清空。</span><div style="display:flex;gap:6px;"><button class="btn btn-xs" @click="dagShowDeleteConfirm=false">取消</button><button class="btn btn-xs btn-danger" @click="dagConfirmDelete()">确认删除</button></div></div>
           </div>
           <!-- ── 任务链：调度配置卡片 ── -->
           <div v-if="schedPolicyEdit.policy_type==='task_chain'" style="border:1px solid var(--c-border);border-radius:10px;padding:14px 16px;background:#fff;">
@@ -1863,61 +1930,57 @@ const app = createApp({setup(){
   const schedUserStats=computed(function(){var map={};tasks.value.forEach(function(t){var u=t.created_by||'unknown';if(!map[u])map[u]={name:u,count:0,duration:0};map[u].count++;map[u].duration+=t.total_duration_ms||0;});var total=Object.values(map).reduce(function(s,x){return s+x.count;},0)||1;return Object.values(map).map(function(x){x.pct=Math.round(x.count/total*100);x.duration=x.duration>0?(x.duration/60000).toFixed(0)+'min':'—';return x;}).sort(function(a,b){return b.count-a.count;});});
   async function loadSchedData(){try{var r=await api('/api/v1/schedule/policies');schedPolicies.value=(await r.json()).policies||[];var sr=await api('/api/v1/schedule/stats');schedStats.value=await sr.json();nextTick(renderSchedTrend);}catch(e){}}
   function renderSchedTrend(){var tasks24h=tasks.value.filter(function(t){var d=new Date(t.created_at);var now=new Date();return now-d<86400000;});var hours={};for(var i=0;i<24;i++){var h=String(i).padStart(2,'0')+':00';hours[h]=0;}tasks24h.forEach(function(t){var h=(t.created_at||'').slice(11,13)+':00';if(hours[h]!==undefined)hours[h]++;});var el=document.getElementById('schedTrendChart');if(el){var c=echarts.init(el);c.setOption({tooltip:{trigger:'axis'},grid:{top:4,left:28,right:8,bottom:16},xAxis:{type:'category',data:Object.keys(hours),axisLabel:{fontSize:8,rotate:45}},yAxis:{type:'value',axisLabel:{fontSize:8}},series:[{type:'bar',data:Object.values(hours),itemStyle:{color:'#3b82f6'},barMaxWidth:12}]});}}
-  function openSchedPolicyEdit(p){if(!p){schedPolicyEdit.value=reactive({id:'',name:'',enabled:true,policy_type:'rate_limit',scope_type:'all',scope_ids:[],config:{max_concurrent:5,per_user_max:0,reserved_slots:0,overflow:'queue'}});}else{var d=JSON.parse(JSON.stringify(p));if(!d.config||Object.keys(d.config).length===0)d.config={max_concurrent:5};schedPolicyEdit.value=reactive(d);}}
+  function openSchedPolicyEdit(p){if(!p){schedPolicyEdit.value=reactive({id:'',name:'',enabled:true,policy_type:'rate_limit',scope_type:'all',scope_ids:[],config:{max_concurrent:5,per_user_max:0,reserved_slots:0,overflow:'queue',dag_nodes:[],dag_edges:[]}});}else{var d=JSON.parse(JSON.stringify(p));if(!d.config||Object.keys(d.config).length===0)d.config={max_concurrent:5};if(!d.config.dag_nodes)d.config.dag_nodes=[];if(!d.config.dag_edges)d.config.dag_edges=[];schedPolicyEdit.value=reactive(d);if(d.policy_type==='task_chain'&&d.config.dag_nodes.length===0){nextTick(function(){initDagNodes();});}}}
   async function saveSchedPolicy(){var p=schedPolicyEdit.value;var hasErr=false;spNameErr.value='';spMaxConcErr.value='';if(!(p.name||'').trim()){spNameErr.value='请输入策略名称';hasErr=true;}if(!(p.config.max_concurrent||0)||p.config.max_concurrent<1){spMaxConcErr.value='请设置最大并发数';hasErr=true;}if(hasErr)return;var isNew=!p.id;var url=isNew?'/api/v1/schedule/policies':'/api/v1/schedule/policies/'+p.id;var method=isNew?'POST':'PUT';try{await api(url,{method:method,body:JSON.parse(JSON.stringify(p))});schedPolicyEdit.value=null;loadSchedData();}catch(e){}}
   async function toggleSchedPolicy(p){p.enabled=!p.enabled;try{await api('/api/v1/schedule/policies/'+p.id,{method:'PUT',body:{enabled:p.enabled}});}catch(e){p.enabled=!p.enabled;}}
   async function deleteSchedPolicy(p){if(!confirm('确认删除「'+p.name+'」？'))return;try{await api('/api/v1/schedule/policies/'+p.id,{method:'DELETE'});loadSchedData();}catch(e){}}
-  // DAG Editor
+  // ── DAG Editor ──
   const dagSelected=ref(-1);const dagDragging=ref(-1);const dagDragStart=ref({x:0,y:0});const dagShift=ref(false);
   const dagZoom=ref(1);const dagPanX=ref(0);const dagPanY=ref(0);const dagPanning=ref(false);const dagPanStart=ref({x:0,y:0});
-  function dagNodeLabel(n){var m={start:'开始',task:'提取',condition:'条件',end:'结束',retry:'重试'};return m[n.type]||n.type;}
+  const dagEdgeDragging=ref(false);const dagEdgeFrom=ref(null);const dagTempX=ref(0);const dagTempY=ref(0);
+  const dagHoveredEdge=ref(-1);const dagPortHover=ref(-1);const dagShowDeleteConfirm=ref(false);const dagExpanded=ref(false);
+  function dagNodeLabel(n){var m={start:'开始',task:'提取',condition:'条件',end:'结束',retry:'重试',vote:'投票',merge:'合并'};return m[n.type]||n.type;}
   function getDagNode(id){var nodes=(schedPolicyEdit.value||{}).config?((schedPolicyEdit.value.config.dag_nodes)||[]):[];return nodes.find(function(n){return n.id===id;});}
-  function dagEdgePath(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return'';var x1=fn.x+58,y1=fn.y,x2=tn.x-58,y2=tn.y;var dx=Math.max(60,Math.abs(x2-x1)*0.5);return'M'+x1+' '+y1+' C'+(x1+dx)+' '+y1+','+(x2-dx)+' '+y2+','+x2+' '+y2;}
-  function dagNodeStyle(n,i){return {};}
-  function initDagNodes(){var c=schedPolicyEdit.value.config;if(!c.dag_nodes||c.dag_nodes.length===0){c.dag_nodes=[{id:'start',type:'start',x:75,y:160},{id:'t1',type:'task',x:245,y:160},{id:'end1',type:'end',x:415,y:160}];c.dag_edges=[{from:'start',to:'t1'},{from:'t1',to:'end1'}];}dagSelected.value=-1;}
-  function addDagNode(type){var c=schedPolicyEdit.value.config;if(!c.dag_nodes)c.dag_nodes=[];// start/end 只能有一个
-    if((type==='start'||type==='end')&&c.dag_nodes.some(function(n){return n.type===type;}))return;
-    var id='n'+Date.now();var count=c.dag_nodes.length;c.dag_nodes.push({id:id,type:type,x:210+count*140,y:100+(count%3)*75});dagSelected.value=c.dag_nodes.length-1;}
-  function dagRemoveNode(){if(dagSelected.value<0)return;var c=schedPolicyEdit.value.config;var n=c.dag_nodes[dagSelected.value];c.dag_nodes.splice(dagSelected.value,1);c.dag_edges=(c.dag_edges||[]).filter(function(e){return e.from!==n.id&&e.to!==n.id;});dagSelected.value=-1;}
-  function dagNodeClick(i){dagSelected.value=dagSelected.value===i?-1:i;}
-  function dagAddEdge(){
-    var c=schedPolicyEdit.value.config;if(!c.dag_edges)c.dag_edges=[];
-    var nodes=c.dag_nodes||[],sel=[];
-    // 收集所有选中节点（当前选中 + 之前点击但未取消选中的）
-    for(var i=0;i<nodes.length;i++){if(nodes[i]._sel)sel.push(i);}
-    if(dagSelected.value>=0&&sel.indexOf(dagSelected.value)<0)sel.push(dagSelected.value);
-    // 保持最近两个
-    if(sel.length>2)sel=sel.slice(-2);
-    if(sel.length===2){
-      var fn=nodes[sel[0]],tn=nodes[sel[1]];
-      // 防止重复连线
-      if(!c.dag_edges.some(function(e){return e.from===fn.id&&e.to===tn.id;})){
-        c.dag_edges.push({from:fn.id,to:tn.id});
-      }
-      // 清除选择标记
-      nodes.forEach(function(n){n._sel=false;});
-      dagSelected.value=-1;
-    }else if(sel.length===1){
-      // 第一个节点已选，标记它
-      nodes[sel[0]]._sel=true;
-      // 不清除 dagSelected，让用户选第二个
-    }
-  }
-  function dagNodeDown(i,e){dagDragging.value=i;var n=schedPolicyEdit.value.config.dag_nodes[i];dagDragStart.value={sx:e.clientX,sy:e.clientY,nx:n.x,ny:n.y};dagShift.value=e.shiftKey;e.preventDefault();}
-  function dagMouseUp(){dagDragging.value=-1;dagPanning.value=false;}
-  function dagWheel(e){var z=dagZoom.value||1;var dz=e.deltaY>0?-0.08:0.08;z=Math.max(0.4,Math.min(2,z+dz));dagZoom.value=Math.round(z*100)/100;}
+  function dagPortPosX(n,dir){var isCond=n.type==='condition';if(dir==='out')return n.x+(isCond?70:60);return n.x-(isCond?70:60);}
+  function dagEdgePath(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return'';var x1=dagPortPosX(fn,'out'),y1=fn.y,x2=dagPortPosX(tn,'in'),y2=tn.y;var dx=Math.max(60,Math.abs(x2-x1)*0.5);return'M'+x1+' '+y1+' C'+(x1+dx)+' '+y1+','+(x2-dx)+' '+y2+','+x2+' '+y2;}
+  function dagEdgeMidpoint(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return{x:0,y:0};return{x:(dagPortPosX(fn,'out')+dagPortPosX(tn,'in'))/2,y:(fn.y+tn.y)/2};}
+  function initDagNodes(){var c=schedPolicyEdit.value.config;if(!c.dag_nodes||c.dag_nodes.length===0){c.dag_nodes=[{id:'start',type:'start',x:100,y:200},{id:'t1',type:'task',x:300,y:200},{id:'end1',type:'end',x:500,y:200}];c.dag_edges=[{from:'start',to:'t1'},{from:'t1',to:'end1'}];}dagSelected.value=-1;dagResetView();}
+  // 端口约束
+  function dagNodeOutputLimit(type){if(type==='start')return 1;if(type==='end')return 0;if(type==='condition')return 2;return 1;}
+  function dagNodeInputLimit(type){if(type==='start')return 0;return 999;}
+  function dagEdgeCount(nodeId,dir,port){var edges=schedPolicyEdit.value.config.dag_edges||[];return edges.filter(function(e){if(e[dir]!==nodeId)return false;if(port&&e.port!==port)return false;return true;}).length;}
+  function dagCanConnect(fromId,toId,port){if(fromId===toId)return false;var fn=getDagNode(fromId),tn=getDagNode(toId);if(!fn||!tn)return false;if(tn.type==='start'||fn.type==='end')return false;// 每个输出端口仅一对一
+    if(dagEdgeCount(fn.id,'from',port)>=1)return false;var edges=schedPolicyEdit.value.config.dag_edges||[];if(edges.some(function(e){return e.from===fromId&&e.to===toId;}))return false;return true;}
+  function addDagNode(type){var c=schedPolicyEdit.value.config;if(!c.dag_nodes)c.dag_nodes=[];if((type==='start'||type==='end')&&c.dag_nodes.some(function(n){return n.type===type;}))return;var id='n'+Date.now();var count=c.dag_nodes.length;c.dag_nodes.push({id:id,type:type,x:220+count*150,y:120+(count%3)*80});dagSelected.value=c.dag_nodes.length-1;}
+  function dagCopyNode(){if(dagSelected.value<0)return;var c=schedPolicyEdit.value.config;var src=JSON.parse(JSON.stringify(c.dag_nodes[dagSelected.value]));src.id='n'+Date.now();src.x+=50;src.y+=40;c.dag_nodes.push(src);dagSelected.value=c.dag_nodes.length-1;}
+  function dagDeleteNode(){if(dagSelected.value<0)return;dagShowDeleteConfirm.value=true;}
+  function dagConfirmDelete(){dagShowDeleteConfirm.value=false;if(dagSelected.value<0)return;var c=schedPolicyEdit.value.config;var n=c.dag_nodes[dagSelected.value];c.dag_nodes.splice(dagSelected.value,1);c.dag_edges=(c.dag_edges||[]).filter(function(e){return e.from!==n.id&&e.to!==n.id;});dagSelected.value=-1;}
+  function dagNodeClick(i,e){if(e){e.stopPropagation();}dagSelected.value=dagSelected.value===i?-1:i;}
+  function dagNodeDown(i,e){if(e.button!==0)return;dagDragging.value=i;var n=schedPolicyEdit.value.config.dag_nodes[i];dagDragStart.value={sx:e.clientX,sy:e.clientY,nx:n.x,ny:n.y};e.preventDefault();}
+  // 端口拖拽连线
+  function dagPortOutDown(i,port,e){e.stopPropagation();e.preventDefault();dagEdgeDragging.value=true;dagEdgeFrom.value={idx:i,id:schedPolicyEdit.value.config.dag_nodes[i].id,port:port};dagTempX.value=e.clientX;dagTempY.value=e.clientY;}
+  function dagPortInUp(i,e){e.stopPropagation();if(!dagEdgeDragging.value)return;var tn=schedPolicyEdit.value.config.dag_nodes[i];var fi=dagEdgeFrom.value;var pt=fi.port||'out';if(dagCanConnect(fi.id,tn.id,pt)){var c=schedPolicyEdit.value.config;if(!c.dag_edges)c.dag_edges=[];c.dag_edges.push({from:fi.id,to:tn.id,port:pt});}dagEdgeDragging.value=false;dagEdgeFrom.value=null;}
+  function dagMouseUp(e){dagDragging.value=-1;dagPanning.value=false;if(dagEdgeDragging.value){dagEdgeDragging.value=false;dagEdgeFrom.value=null;}}
+  function dagWheel(e){var z=dagZoom.value||1;var dz=e.deltaY>0?-0.06:0.06;z=Math.max(0.5,Math.min(1.5,z+dz));dagZoom.value=Math.round(z*100)/100;}
+  function dagResetView(){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;dagSelected.value=-1;dagShowDeleteConfirm.value=false;}
   function dagContextStart(e){dagPanning.value=true;dagPanStart.value={x:e.clientX-dagPanX.value,y:e.clientY-dagPanY.value};}
   function dagMouseMove(e){
+    if(dagEdgeDragging.value){dagTempX.value=e.clientX;dagTempY.value=e.clientY;return;}
     if(dagPanning.value){dagPanX.value=e.clientX-dagPanStart.value.x;dagPanY.value=e.clientY-dagPanStart.value.y;return;}
     if(dagDragging.value<0)return;
     var ds=dagDragStart.value,z=dagZoom.value||1;
-    var c=schedPolicyEdit.value.config,n=c.dag_nodes[dagDragging.value];
+    var n=schedPolicyEdit.value.config.dag_nodes[dagDragging.value];
     var newX=ds.nx+(e.clientX-ds.sx)/z,newY=ds.ny+(e.clientY-ds.sy)/z;
     if(!e.shiftKey){newX=Math.round(newX/20)*20;newY=Math.round(newY/20)*20;}
     n.x=Math.max(60,Math.min(1400,newX));n.y=Math.max(22,Math.min(600,newY));
   }
-  // 键盘事件：全局监听 Shift 键用于临时取消吸附
-  if(typeof window!=='undefined'){window.addEventListener('keydown',function(e){if(e.key==='Shift')dagShift.value=true;});window.addEventListener('keyup',function(e){if(e.key==='Shift')dagShift.value=false;});}
+  function dagTempEdgePath(){if(!dagEdgeFrom.value)return'';var fn=getDagNode(dagEdgeFrom.value.id);if(!fn)return'';var x1=fn.x+58,y1=fn.y,x2=dagTempX.value,y2=dagTempY.value;var dx=Math.max(60,Math.abs(x2-x1)*0.5);return'M'+x1+' '+y1+' C'+(x1+dx)+' '+y1+','+(x2-dx)+' '+y2+','+x2+' '+y2;}
+  function dagDeleteEdge(idx){var edges=schedPolicyEdit.value.config.dag_edges||[];edges.splice(idx,1);dagHoveredEdge.value=-1;}
+  function dagCanvasClick(){dagSelected.value=-1;dagShowDeleteConfirm.value=false;}
+  function dagNodeColor(type){var m={start:'#10b981',end:'#ef4444',condition:'#f59e0b',retry:'#8b5cf6',vote:'#7c3aed',merge:'#7c3aed',task:'#3b82f6'};return m[type]||'#3b82f6';}
+  function dagNodeIcon(type){var m={start:'▶',task:'⬡',condition:'◆',end:'⏹',retry:'🔄',vote:'🔷',merge:'🔀'};return m[type]||'⬡';}
+  // 键盘：Shift 吸附 + ESC 收起全屏
+  if(typeof window!=='undefined'){window.addEventListener('keydown',function(e){if(e.key==='Shift')dagShift.value=true;if(e.key==='Escape'&&dagExpanded.value){dagExpanded.value=false;}});window.addEventListener('keyup',function(e){if(e.key==='Shift')dagShift.value=false;});}
   const filteredReviewRules=computed(function(){var list=reviewRules.value;if(rvFilter.value)list=list.filter(function(r){return r.config_ids&&r.config_ids.indexOf(rvFilter.value)>=0;});if(rvStatusFilter.value==='enabled')list=list.filter(function(r){return r.enabled;});else if(rvStatusFilter.value==='disabled')list=list.filter(function(r){return !r.enabled;});if(rvSearch.value)list=list.filter(function(r){return r.name.toLowerCase().indexOf(rvSearch.value.toLowerCase())>=0;});return list;});
   const pagedReviewRules=computed(function(){var s=(rvPage.value-1)*10;return filteredReviewRules.value.slice(s,s+10);});
   const rvTotalPages=computed(function(){return Math.max(1,Math.ceil(filteredReviewRules.value.length/10));});
@@ -2340,7 +2403,7 @@ function condsToGroups(conds){var groups=[],cur=[];conds.forEach(function(c){if(
   document.addEventListener('mousedown',function(e){if(!e.target.closest('.sidebar-resize'))return;e.preventDefault();var s=document.querySelector('.sidebar');if(!s)return;s.classList.remove('collapsed');var sx=e.clientX;var sw=s.offsetWidth;function move(ev){var dx=ev.clientX-sx;var nw=Math.max(56,Math.min(280,sw+dx));s.style.width=nw+'px';if(nw<70)s.classList.add('collapsed');else s.classList.remove('collapsed');}function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);}document.addEventListener('mousemove',move);document.addEventListener('mouseup',up);});
   var _resizeTimer=null;window.addEventListener("resize",function(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(function(){if(tab.value==="tasks"){pageSize.value=calcPageSize();page.value=1;loadTasks();}},200);});});
 
-  return {Icons:window.Icons,confirmingDelete,tab,sysTab,sysLabel,sysDesc,alertChannels,alertRules,alertHistory,alertRuleEdit,alertWizStep,alertWizMaxStep,alertWizChanWarn,alertWizNameWarn,alertChannelEdit,channelTestResult,showChanUrl,showChanKey,smsInfoOpen,toggleSmsInfo,testAlertChannel,exportAlertHistory,costModels,costEdit,costDetail,costDetailTab,costRecords,costLogs,costSortBy,costSortDir,costStats,costFilter,costProvFilter,costModeFilter,costSearch,costPage,costSelectedIds,availableModels,costPickedModel,costSettleOpen,costFormError,costErrFields,costPricingLabel,costPriceShort,selectedCostId,onPickCostModel,onPricingModeChange,loadAvailableModels,filteredCostModels,pagedCostModels,costTotalPages,allCostSelected,toggleAllCostModels,costProviderLabel,loadCostData,openCostEdit,saveCostModel,toggleCostModel,deleteCostModel,batchToggleCost,batchDeleteCost,costDrillDown,loadCostRecords,renderCostChart,openCostDetail,costRecordDays,exportCostRecords,estimatedQPS,qpsWindow,qpsLabel,estimateQPS,reviewRules,reviewAuditors,reviewLogs,reviewRecords,reviewStats,reviewRuleEdit,auditorEdit,pendingReviewId,doReview,loadReviewRecords,reviewTab,rvFilter,rvStatusFilter,rvSearch,rvPage,rvSelectedIds,filteredReviewRules,pagedReviewRules,rvTotalPages,rvConfigLabel,rvTriggerLabel,rvLogActionLabel,loadReviewData,openReviewRuleEdit,saveReviewRule,toggleReviewRule,deleteReviewRule,openAuditorEdit,saveAuditor,toggleAuditor,deskRecords,deskSelected,deskSearch,deskPage,deskSelectedIds,deskStatusFilter,deskMyOnly,deskExpanded,deskRawTree,deskFilteredTree,deskTotalPages,pagedDeskTree,deskVisibleDocs,deskBadge,deskTaskStats,deskCurrentIndex,loadDeskRecords,deskTaskName,deskConfigId,deskRuleName,deskDocName,deskStatusLabel,deskIsLockedByOther,deskStatusStyle,toggleDeskExpand,deskExpandAll,deskCollapseAll,initDeskExpand,deskCtx,deskCtxTask,deskCtxDoc,deskCtxRename,deskCtxExport,deskCtxClose,deskTaskChecked,deskTaskPartial,toggleDeskTask,toggleDeskChild,deskBatchApprove,deskBatchReject,deskSelect,deskApprove,deskReject,deskTransfer,deskSkip,deskUndo,deskOnKey,deskGoConfig,deskRejectShow,deskRejectReason,deskRejectOpen,deskRejectClose,deskRejectConfirm,deskRejectInput,deskRejectOnKey,deskTransferShow,deskTransferSearch,deskTransferIds,deskTransferUsers,deskTransferOpen,deskTransferClose,deskTransferToggle,deskTransferConfirm,schedPolicies,schedStats,schedUserStats,schedPolicyEdit,schedTab,spFilter,spStatusFilter,spSearch,spPage,spSelectedIds,spNameErr,spMaxConcErr,filteredSchedPolicies,pagedSchedPolicies,spTotalPages,spTypeLabel,spSummary,loadSchedData,openSchedPolicyEdit,saveSchedPolicy,toggleSchedPolicy,deleteSchedPolicy,dagSelected,dagDragging,dagDragStart,dagShift,dagZoom,dagPanX,dagPanY,dagPanning,getDagNode,dagEdgePath,dagNodeLabel,initDagNodes,addDagNode,dagRemoveNode,dagNodeClick,dagAddEdge,dagNodeDown,dagMouseMove,dagMouseUp,dagWheel,dagContextStart,permUsers,permUserEdit,loadPermData,openPermUserEdit,savePermUser,deletePermUser,alertTriggerOptions,alertTriggerLabel,alertTriggerDetail,alertTriggerTypes,typeMap,alertChanSummary,alertChanLabels,alertChanColor,alertChanIcon,loadAlertData,openAlertRuleEdit,saveAlertRule,toggleAlertRule,deleteAlertRule,moveAlertRule,addAlertCondition,resetAlertCondition,addAlertGroup,removeAlertGroup,copyAlertGroup,totalAlertConds,alertLogicPreview,alertCondsValid,histFilter,histSearch,selectedAlertIds,alertStatusFilter,alertChannelFilter,filteredAlertRules,toggleAlertEnabled,copyAlertRule,confirmDeleteAlert,toggleAllAlertRules,batchToggleAlerts,batchDeleteAlerts,alertDelConfirm,selectedRuleName,openAlertChannelConfig,saveAlertChannel,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,createTaskRejected,closeCreateTask,newTask,detailTask,detailResults,previewItem,viewMode,formattedJson,copyJsonOutput,syncJsonFromExtracted,previewFieldDefs,highlightedSource,showHighlightedSource,hoverField,activeSearchVal,expandedKeys,isMarkdownMode,renderedMarkdown,outputTypeLabel,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,histStatusFilter,histChannelFilter,histTimeFilter,histOpen,filteredAlertHistory,alertDetail,openAlertDetail,resendAlert,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,editingTaskName,taskNameInput,startEditTaskName,saveTaskName,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,pickFolder,handleFolder,fileInput,folderInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,schedPage,schedFilter,filteredSchedules,schedOpen,pagedSchedules,schedTotalPages,nextTick};
+  return {Icons:window.Icons,confirmingDelete,tab,sysTab,sysLabel,sysDesc,alertChannels,alertRules,alertHistory,alertRuleEdit,alertWizStep,alertWizMaxStep,alertWizChanWarn,alertWizNameWarn,alertChannelEdit,channelTestResult,showChanUrl,showChanKey,smsInfoOpen,toggleSmsInfo,testAlertChannel,exportAlertHistory,costModels,costEdit,costDetail,costDetailTab,costRecords,costLogs,costSortBy,costSortDir,costStats,costFilter,costProvFilter,costModeFilter,costSearch,costPage,costSelectedIds,availableModels,costPickedModel,costSettleOpen,costFormError,costErrFields,costPricingLabel,costPriceShort,selectedCostId,onPickCostModel,onPricingModeChange,loadAvailableModels,filteredCostModels,pagedCostModels,costTotalPages,allCostSelected,toggleAllCostModels,costProviderLabel,loadCostData,openCostEdit,saveCostModel,toggleCostModel,deleteCostModel,batchToggleCost,batchDeleteCost,costDrillDown,loadCostRecords,renderCostChart,openCostDetail,costRecordDays,exportCostRecords,estimatedQPS,qpsWindow,qpsLabel,estimateQPS,reviewRules,reviewAuditors,reviewLogs,reviewRecords,reviewStats,reviewRuleEdit,auditorEdit,pendingReviewId,doReview,loadReviewRecords,reviewTab,rvFilter,rvStatusFilter,rvSearch,rvPage,rvSelectedIds,filteredReviewRules,pagedReviewRules,rvTotalPages,rvConfigLabel,rvTriggerLabel,rvLogActionLabel,loadReviewData,openReviewRuleEdit,saveReviewRule,toggleReviewRule,deleteReviewRule,openAuditorEdit,saveAuditor,toggleAuditor,deskRecords,deskSelected,deskSearch,deskPage,deskSelectedIds,deskStatusFilter,deskMyOnly,deskExpanded,deskRawTree,deskFilteredTree,deskTotalPages,pagedDeskTree,deskVisibleDocs,deskBadge,deskTaskStats,deskCurrentIndex,loadDeskRecords,deskTaskName,deskConfigId,deskRuleName,deskDocName,deskStatusLabel,deskIsLockedByOther,deskStatusStyle,toggleDeskExpand,deskExpandAll,deskCollapseAll,initDeskExpand,deskCtx,deskCtxTask,deskCtxDoc,deskCtxRename,deskCtxExport,deskCtxClose,deskTaskChecked,deskTaskPartial,toggleDeskTask,toggleDeskChild,deskBatchApprove,deskBatchReject,deskSelect,deskApprove,deskReject,deskTransfer,deskSkip,deskUndo,deskOnKey,deskGoConfig,deskRejectShow,deskRejectReason,deskRejectOpen,deskRejectClose,deskRejectConfirm,deskRejectInput,deskRejectOnKey,deskTransferShow,deskTransferSearch,deskTransferIds,deskTransferUsers,deskTransferOpen,deskTransferClose,deskTransferToggle,deskTransferConfirm,schedPolicies,schedStats,schedUserStats,schedPolicyEdit,schedTab,spFilter,spStatusFilter,spSearch,spPage,spSelectedIds,spNameErr,spMaxConcErr,filteredSchedPolicies,pagedSchedPolicies,spTotalPages,spTypeLabel,spSummary,loadSchedData,openSchedPolicyEdit,saveSchedPolicy,toggleSchedPolicy,deleteSchedPolicy,dagSelected,dagDragging,dagEdgeDragging,dagEdgeFrom,dagTempX,dagTempY,dagHoveredEdge,dagPortHover,dagShowDeleteConfirm,dagExpanded,dagDragStart,dagShift,dagZoom,dagPanX,dagPanY,dagPanning,dagNodeColor,dagNodeIcon,dagNodeLabel,dagEdgeMidpoint,getDagNode,dagEdgePath,dagTempEdgePath,initDagNodes,addDagNode,dagCopyNode,dagDeleteNode,dagConfirmDelete,dagNodeClick,dagNodeDown,dagPortOutDown,dagPortInUp,dagDeleteEdge,dagCanvasClick,dagMouseMove,dagMouseUp,dagWheel,dagContextStart,permUsers,permUserEdit,loadPermData,openPermUserEdit,savePermUser,deletePermUser,alertTriggerOptions,alertTriggerLabel,alertTriggerDetail,alertTriggerTypes,typeMap,alertChanSummary,alertChanLabels,alertChanColor,alertChanIcon,loadAlertData,openAlertRuleEdit,saveAlertRule,toggleAlertRule,deleteAlertRule,moveAlertRule,addAlertCondition,resetAlertCondition,addAlertGroup,removeAlertGroup,copyAlertGroup,totalAlertConds,alertLogicPreview,alertCondsValid,histFilter,histSearch,selectedAlertIds,alertStatusFilter,alertChannelFilter,filteredAlertRules,toggleAlertEnabled,copyAlertRule,confirmDeleteAlert,toggleAllAlertRules,batchToggleAlerts,batchDeleteAlerts,alertDelConfirm,selectedRuleName,openAlertChannelConfig,saveAlertChannel,highlightCard,selectedModelIds,failTip,scheduleLabel,detailTab,toasts,tasks,taskFilter,showCreateTask,wizardStep,creating,createTaskRejected,closeCreateTask,newTask,detailTask,detailResults,previewItem,viewMode,formattedJson,copyJsonOutput,syncJsonFromExtracted,previewFieldDefs,highlightedSource,showHighlightedSource,hoverField,activeSearchVal,expandedKeys,isMarkdownMode,renderedMarkdown,outputTypeLabel,configs,configEdit,cfgValidating,cfgShake,cfgNameError,selectedConfigIds,cfgFilter,cfgPage,cfgTotalPages,pagedConfigs,filteredConfigs,cfgJumpPage,cfgEnabledCount,cfgDisabledCount,cfgTotalCalls,cfgTaskCount,goTasksByConfig,goConfigsById,cfgHighlightId,cfgActiveCard,allConfigsSelected,toggleAllConfigs,toggleConfigEnabled,confirmToggleConfig,cfgPopover,fmtDateTime,fmtRelativeTime,models,modelEdit,schedules,selectedIds,page,totalPages,allSelected,jumpPage,tasksTotal,pagedTasks,logFilter,filteredLogs,speedPerMin,etaText,statusOptions,sourceTypes,scheduleTypes,fieldTypes,sl,sL,fmtMs,avgConf,cfgName,mdlName,tabIcon,tabLabel,stagePct,selectedConfigFields,schedulePreview,renderPerf,toggleSelectAll,cronPreview,validateCron,fileIcons,resSelectedIds,resFilter,resExportOpen,cfgConflictOpen,setConflictStrategy,failPage,pagedFailures,failTotalPages,saveResult,pauseSaveTimer,resumeSaveTimer,retrySaveWithOverwrite,allResultsSelected,toggleAllResults,selectAllResults,saveOneToDb,batchSaveToDb,batchExportResults,busy,busyMsg,showApiKey,showSecretKey,histStatusFilter,histChannelFilter,histTimeFilter,histOpen,filteredAlertHistory,alertDetail,openAlertDetail,resendAlert,modelAdvanced,modelTesting,modelTestResult,canSaveModel,llmPreset,applyPreset,onSearchInput,loadTasks,loadStats,goWizardStep,wizValidating,wizShakeField,wizNameError,resetWizValidation,doCreateTask,deleteTask,batchDelete,batchExport,controlTask,openTaskDetail,editingTaskName,taskNameInput,startEditTaskName,saveTaskName,resumeFromCheckpoint,extStats,dirValidate,validateDir,loadDetailResults,goResPage,resPage,resTotal,stopPoll,loadLogs,downloadLogs,showRawOutput,exportResults,previewResult,previewEdit,saveResultEdit,hasPrevItem,hasNextItem,hasFailedItem,navPreview,highlightInSource,sourceHighlight,jumpToFailed,loadSchema,onTableChange,schemaTables,schemaFields,tablePreview,previewLoading,previewTableData,uploadFiles,dragOver,formatSize,handleFiles,handleDrop,pickFile,pickFolder,handleFolder,fileInput,folderInput,docList,pickFileIds,loadDocList,togglePickFile,loadConfigs,showConfigEdit,saveConfig,copyConfig,deleteConfig,batchDeleteConfigs,batchExportConfigs,pickCfgImport,importConfigs,cfgImportInput,moveField,cloneTask,scrollLogToBottom,usePreset,loadModels,showModelEdit,saveModel,deleteModel,testModel,batchTestModels,batchDeleteModels,loadSchedules,toggleSchedule,schedPage,schedFilter,filteredSchedules,schedOpen,pagedSchedules,schedTotalPages,nextTick};
 }});
 app.component('alert-history-toggle', AlertHistoryToggle);
 app.component('cost-octopus', CostOctopus);
