@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import time as _time
 from dataclasses import dataclass, field
@@ -12,6 +13,70 @@ from .store import get_schedule_store, SchedulePolicy
 from ..config import settings
 
 logger = logging.getLogger(__name__)
+
+
+class ResizableSemaphore:
+    """可动态调整并发上限的信号量。
+
+    用法与 asyncio.Semaphore 一致（支持 async with），
+    额外提供 resize(new_limit) 来运行时调整上限。
+    """
+
+    def __init__(self, limit: int = 1) -> None:
+        self._limit = max(1, min(20, limit))
+        self._in_use = 0
+        self._waiters: collections.deque = collections.deque()
+
+    async def acquire(self) -> bool:
+        while self._in_use >= self._limit:
+            fut = asyncio.get_running_loop().create_future()
+            self._waiters.append(fut)
+            try:
+                await fut
+            except asyncio.CancelledError:
+                fut.cancel()
+                self._wake_up_next()
+                raise
+        self._in_use += 1
+        return True
+
+    def release(self) -> None:
+        self._in_use = max(0, self._in_use - 1)
+        self._wake_up_next()
+
+    def resize(self, new_limit: int) -> None:
+        new_limit = max(1, min(20, new_limit))
+        old = self._limit
+        if new_limit == old:
+            return
+        self._limit = new_limit
+        if new_limit > old:
+            # 上限变大 → 唤醒等待者
+            for _ in range(new_limit - old):
+                self._wake_up_next()
+        # 上限变小：不强制释放，等当前持有者自然 release
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    @property
+    def in_use(self) -> int:
+        return self._in_use
+
+    def _wake_up_next(self) -> None:
+        while self._waiters:
+            w = self._waiters.popleft()
+            if not w.done():
+                w.set_result(None)
+                break
+
+    async def __aenter__(self) -> ResizableSemaphore:
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        self.release()
 
 
 @dataclass(order=True)
@@ -32,6 +97,7 @@ class ScheduleEngine:
         self._tenant_id = tenant_id
         self._queue: asyncio.PriorityQueue[_QueueItem] = asyncio.PriorityQueue()
         self._running: dict[str, _QueueItem] = {}     # task_id → item
+        self._sems: dict[str, tuple[ResizableSemaphore, int]] = {}  # task_id → (sem, original_concurrency)
         self._executor: Callable[[str], Awaitable[None]] | None = None
         self._dequeue_task: asyncio.Task | None = None
         self._paused: bool = False
@@ -226,8 +292,42 @@ class ScheduleEngine:
     def task_done(self, task_id: str) -> None:
         """标记任务完成，释放槽位。"""
         removed = self._running.pop(task_id, None)
+        self._sems.pop(task_id, None)
         if removed:
             logger.info(f"[调度] 任务 {task_id} 完成，释放槽位 running={len(self._running)}")
+            self._try_upgrade_degraded()
+
+    # ── 降级恢复 ──
+
+    def register_sem(self, task_id: str, sem: ResizableSemaphore, original_concurrency: int) -> None:
+        """注册可调信号量，供槽位释放时恢复并发。"""
+        self._sems[task_id] = (sem, original_concurrency)
+
+    def _try_upgrade_degraded(self) -> None:
+        """槽位释放后，检查是否有降级任务可以恢复并发数。"""
+        policies = get_schedule_store(self._tenant_id).list()
+        rate_limits = [p for p in policies if p.enabled and p.policy_type == "rate_limit"]
+        global_max = settings.max_concurrent_tasks or 3
+        for rl in rate_limits:
+            cfg = rl.config or {}
+            if cfg.get("dimension", "global") == "global":
+                global_max = int(cfg.get("max_concurrent", global_max))
+
+        running = len(self._running)
+        if running >= global_max:
+            return  # 系统仍满，暂不恢复
+
+        for task_id, item in list(self._running.items()):
+            if not item.degraded:
+                continue
+            entry = self._sems.get(task_id)
+            if not entry:
+                continue
+            sem, orig_concurrency = entry
+            if sem.limit < orig_concurrency:
+                sem.resize(orig_concurrency)
+                item.degraded = False
+                logger.info(f"[调度] 任务 {task_id}({item.task_name}) 并发恢复: {sem.limit} → {orig_concurrency}")
 
     # ── 限流检查 ──
 

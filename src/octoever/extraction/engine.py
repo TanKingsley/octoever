@@ -451,13 +451,16 @@ class ExtractionEngine:
         model = self._store.get_model(task.model_id) if task.model_id else None
         exec_s = task.exec_settings or {}
         concurrency = max(1, min(20, exec_s.get("concurrency", 5)))
-        # 降级模式：内部并发数降到 1
+        # 降级模式：内部并发数降到 1，注册可恢复信号量
+        _degraded = False
+        _orig_concurrency = concurrency
         try:
-            from ..schedule.engine import get_schedule_engine
+            from ..schedule.engine import get_schedule_engine, ResizableSemaphore
             sched = await get_schedule_engine(self._tenant_id)
             ri = sched._running.get(task.id)
             if ri and ri.degraded:
                 concurrency = 1
+                _degraded = True
                 self._store.update_task(task.id, {"actual_concurrency": 1})
                 self._emit_log("WARN", "降级执行: 内部并发数降至 1")
         except Exception:
@@ -514,7 +517,13 @@ class ExtractionEngine:
             self._emit_log("INFO", f"断点续传：从第 {start_idx + 1}/{total} 条继续")
 
         # 4. 并发提取
-        sem = asyncio.Semaphore(concurrency)
+        from ..schedule.engine import ResizableSemaphore as _RS
+        sem = _RS(concurrency)
+        if _degraded:
+            try:
+                sched.register_sem(task.id, sem, _orig_concurrency)
+            except Exception:
+                pass
         completed = start_idx
         success = task.success_count
         failed = task.failed_count
@@ -593,7 +602,7 @@ class ExtractionEngine:
 
                     # 每处理完一条就持久化任务元数据（前端轮询可见）
                     if completed % RESULT_FLUSH_INTERVAL == 0:
-                        self._store.update_task(task.id, {
+                        data = {
                             "success_count": success,
                             "failed_count": failed,
                             "pending_count": task.pending_count,
@@ -602,7 +611,13 @@ class ExtractionEngine:
                             "model_avg_ms": task.model_avg_ms,
                             "cursor": task.cursor,
                             "failure_items": task.failure_items,
-                        })
+                        }
+                        # 检测并发恢复（降级 → 正常）
+                        current_limit = sem.limit
+                        if current_limit > (task.actual_concurrency or 1):
+                            data["actual_concurrency"] = current_limit
+                            self._emit_log("INFO", f"并发恢复: 内部并发数恢复至 {current_limit}")
+                        self._store.update_task(task.id, data)
 
                     self._emit(on_event, "progress", {
                         "completed": completed, "total": total,
