@@ -124,7 +124,8 @@ class ScheduleEngine:
         rate_limits = [p for p in policies if p.enabled and p.policy_type == "rate_limit"]
         reserved = [p for p in policies if p.enabled and p.policy_type == "scheduled_reserve"]
 
-        global_max = None
+        from ..config import settings
+        global_max = settings.max_concurrent_tasks or None  # 系统配置兜底
         global_reserved = 0
 
         for rl in rate_limits:
