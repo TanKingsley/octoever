@@ -299,20 +299,23 @@ class ExtractionEngine:
             self._emit(on_event, "warn", "任务已在运行中")
             return
 
+        # 被暂停的任务（抢占恢复）：直接恢复执行
+        if task.status == "paused":
+            ctrl = _RUNNING_TASKS.get(task_id)
+            if ctrl:
+                ctrl.paused = False
+                self._store.update_task(task_id, {"status": "running"})
+                self._emit(on_event, "resumed", "")
+                return
+
         # 通过调度引擎排队
         try:
             from ..schedule.engine import get_schedule_engine
             sched = await get_schedule_engine(self._tenant_id)
             is_scheduled = task.exec_settings.get("schedule_type", "once") != "once"
-            default_pri = 5
-            # 从调度策略获取默认优先级
-            from ..schedule.store import get_schedule_store
-            policies = get_schedule_store(self._tenant_id).list()
-            for p in (policies or []):
-                if p.enabled and p.policy_type == "priority":
-                    default_pri = int((p.config or {}).get("default_priority", 5))
-                    break
-            result = await sched.enqueue(task_id, task.name, default_pri, is_scheduled)
+            # 任务自身优先级（Wizard 设置，默认 5）
+            task_pri = int(task.exec_settings.get("priority", 5) or 5)
+            result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled)
             if result == "rejected":
                 self._update_status(task, "cancelled", error="调度拒绝: 队列已满")
                 return
@@ -1180,9 +1183,12 @@ class ExtractionEngine:
         connector = DatabaseConnector()
         engine = connector.engine
 
+        limit = source.get("batch_size", 0)
         sql = f"SELECT {pk}, {field} FROM {table}"
         if where:
             sql += f" WHERE {where}"
+        if limit and int(limit) > 0:
+            sql += f" LIMIT {int(limit)}"
 
         self._emit_log("INFO", f"[DB读取] SQL: {sql}")
         import sqlalchemy as sa
@@ -1320,12 +1326,11 @@ class ExtractionEngine:
         return items
 
     async def _read_existing_files(self, source: dict) -> list[dict]:
-        """从已有文件集读取。"""
-        file_set_id = source.get("file_set_id", "")
-        if not file_set_id:
+        """从已有文件集读取（知识库已上传文件）。"""
+        file_ids = source.get("file_ids", [])
+        if not file_ids:
             return []
-        # 复用文件上传逻辑
-        return await self._read_files({"file_ids": [file_set_id]})
+        return await self._read_files({"file_ids": file_ids})
 
     # ── 内部：日志与进度 ──
 
