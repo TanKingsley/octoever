@@ -451,6 +451,16 @@ class ExtractionEngine:
         model = self._store.get_model(task.model_id) if task.model_id else None
         exec_s = task.exec_settings or {}
         concurrency = max(1, min(20, exec_s.get("concurrency", 5)))
+        # 降级模式：内部并发数降到 1
+        try:
+            from ..schedule.engine import get_schedule_engine
+            sched = await get_schedule_engine(self._tenant_id)
+            ri = sched._running.get(task.id)
+            if ri and ri.degraded:
+                concurrency = 1
+                self._emit_log("WARN", "降级执行: 内部并发数降至 1")
+        except Exception:
+            pass
         timeout = exec_s.get("timeout", 60)
         max_retries = exec_s.get("max_retries", 3)
         retry_interval = exec_s.get("retry_interval", 1)
