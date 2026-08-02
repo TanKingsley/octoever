@@ -70,8 +70,12 @@ class ScheduleEngine:
         )
 
         if can_run:
+            if reason == "degraded":
+                item.degraded = True
+                logger.info(f"[调度] 任务 {task_id}({task_name}) 降级执行（槽满放行） priority={priority}")
+            else:
+                logger.info(f"[调度] 任务 {task_id}({task_name}) 直接执行 priority={priority}")
             self._running[task_id] = item
-            logger.info(f"[调度] 任务 {task_id}({task_name}) 直接执行 priority={priority}")
             return "running"
         # 无空位 → 尝试抢占
         preempted = await self._try_preempt(item, priority)

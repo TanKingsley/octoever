@@ -458,6 +458,7 @@ class ExtractionEngine:
             ri = sched._running.get(task.id)
             if ri and ri.degraded:
                 concurrency = 1
+                self._store.update_task(task.id, {"actual_concurrency": 1})
                 self._emit_log("WARN", "降级执行: 内部并发数降至 1")
         except Exception:
             pass

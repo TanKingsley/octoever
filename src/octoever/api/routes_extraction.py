@@ -456,6 +456,7 @@ async def list_tasks(
         "exec_settings": t.exec_settings,
         "saved_count": sum(1 for r in store.get_results(t.id, limit=99999) if r.get("saved_to_db")),
         "created_at": t.created_at, "created_by": t.created_by,
+        "actual_concurrency": t.actual_concurrency,
     } for t in tasks], "total": total}
 
 
@@ -480,6 +481,7 @@ async def get_task(task_id: str):
         "failure_items": t.failure_items,
         "schedule_history": t.schedule_history,
         "created_at": t.created_at, "created_by": t.created_by,
+        "actual_concurrency": t.actual_concurrency,
     }
 
 
