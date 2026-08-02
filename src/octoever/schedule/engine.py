@@ -192,6 +192,12 @@ class ScheduleEngine:
 
                 self._running[item.task_id] = item
                 wait_sec = round(_time.time() - item.submitted_at, 1)
+                # degrade 模式：排队出来的任务标记降级
+                running = len(self._running)
+                max_c = settings.max_concurrent_tasks or 3
+                if running >= max_c:
+                    item.degraded = True
+                    logger.info(f"[调度] 任务 {item.task_id} 降级执行（槽位紧张 running={running}/{max_c}）")
                 logger.info(f"[调度] 任务 {item.task_id} 出队执行 priority={-item.priority} 等待={wait_sec}s user={item.username}")
                 if self._executor:
                     asyncio.create_task(self._executor(item.task_id))
@@ -263,6 +269,8 @@ class ScheduleEngine:
             overflow = cfg.get("overflow", "queue")
             if overflow == "reject":
                 return False, "rejected"
+            if overflow == "degrade":
+                return True, "degraded"
             queue_size = self._queue.qsize()
             max_queue = int(cfg.get("max_queue", 100))
             if queue_size >= max_queue:

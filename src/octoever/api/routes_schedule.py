@@ -97,6 +97,12 @@ async def get_stats():
     sched = await get_schedule_engine()
     status = sched.get_queue_status()
     max_c = settings.max_concurrent_tasks or 10
+    # 策略值覆盖系统默认
+    from ..schedule.store import get_schedule_store
+    for p in (get_schedule_store().list() or []):
+        if p.enabled and p.policy_type == "rate_limit":
+            mc = int((p.config or {}).get("max_concurrent", 0) or 0)
+            if mc > 0: max_c = mc; break
     running = status["running_count"]
     return {
         "running": running,

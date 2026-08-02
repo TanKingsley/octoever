@@ -53,7 +53,10 @@
 <template v-if="tab==='tasks'">
   <div class="main-header">
     <div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div>
+    <div style="display:flex;align-items:center;gap:6px;">
+    <button class="tool-btn tool-btn-primary" @click="tab='sys';sysTab='schedule';loadSchedData()" title="跳转调度策略配置" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;" onmouseenter="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(79,110,247,.35)'" onmouseleave="this.style.transform='';this.style.boxShadow='0 4px 14px rgba(79,110,247,.25)'"><span v-html="Icons.settings" style="width:13px;height:13px;"></span>调度</button>
     <button class="btn btn-primary" @click="showCreateTask=true;wizardStep=0;resetWizValidation();loadSchema();" :disabled="busy" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;" onmouseenter="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(79,110,247,.35)'" onmouseleave="this.style.transform='';this.style.boxShadow='0 4px 14px rgba(79,110,247,.25)'">+ 新建任务</button>
+    </div>
   </div>
   <div class="main-body">
     <!-- Stats -->
@@ -100,22 +103,20 @@
 </div>
       <div class="stat-card" @click="taskFilter.status==='completed'?(taskFilter.status='',loadTasks()):(taskFilter.status='completed',loadTasks());" style="background:linear-gradient(135deg,#f5fdf9 0%,#e6f9f0 50%,#d1f5e3 100%);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;" :class="{'card-active completed-card':taskFilter.status==='completed','card-glow completed-glow':highlightCard==='completed'||highlightCard==='partial'}"><div class="stat-icon" v-html="Icons.check"></div><div class="stat-val" style="color:var(--c-success);">{{extStats.success||0}}</div><div class="stat-lbl">已完成</div><div style="display:flex;align-items:center;gap:8px;margin-top:4px;"><div class="progress" style="height:6px;flex:1;border-radius:3px;background:#e5e7eb;border:1px solid #e5e7eb;"><div class="progress-bar success" style="border-radius:3px;position:relative;" :style="{width:(extStats.total>0?Math.round(extStats.success/extStats.total*100):0)+'%'}"></div></div><span style="font-size:10px;color:var(--c-text-muted);white-space:nowrap;">{{extStats.total>0?Math.round(extStats.success/extStats.total*100):0}}%</span></div></div>
       <div class="stat-card" style="background:linear-gradient(135deg,#fefafa 0%,#fef0f0 50%,#fdd5d5 100%);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;" @click="taskFilter.status==='failed'?(taskFilter.status='',loadTasks()):(taskFilter.status='failed',loadTasks());" :class="{'card-active failed-card':taskFilter.status==='failed','failed-pulse':extStats.failed>0,'card-glow failed-glow':highlightCard==='failed'}"><div class="stat-icon" v-html="Icons.alert"></div><div class="stat-val" style="color:#dc2626;">{{extStats.failed||0}}</div><div class="stat-lbl">处理失败</div><div class="stat-trend" :class="extStats.failed>0?'down':'neutral'">{{extStats.failed>0?extStats.failed+' 项失败':'—'}}</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#f5fdfd 0%,#e6f9fa 50%,#d0f2f5 100%);box-shadow:0 8px 24px -4px rgba(6,182,212,.2);border-left:4px solid #67e8f9;" :class="{'card-glow running-glow':highlightCard==='running'||highlightCard==='pending'}" @click="tab='schedules';loadSchedules();">
-  <div style="display:flex;align-items:center;gap:12px;height:100%;">
-    <div style="flex:1;text-align:center;padding-right:12px;border-right:1px solid var(--c-border-light);">
-      <div class="stat-val" style="font-size:22px;font-weight:700;color:#0891b2;">{{extStats.running||0}}</div>
-      <div class="stat-lbl">运行中</div>
-      <div class="stat-trend" :class="extStats.running>0?'up':'neutral'" style="font-size:10px;">{{extStats.running>0?"●":"-"}}</div>
-    </div>
-    <div style="flex:1;text-align:center;padding-left:12px;">
-      <div class="stat-val" style="font-size:22px;font-weight:700;color:#7c3aed;">{{extStats.scheduled||0}}</div>
-      <div class="stat-lbl">定时任务</div>
-      <div class="stat-trend neutral" style="font-size:10px;">{{extStats.scheduled>0?"● "+extStats.scheduled:"-"}}</div>
-    </div>
-  </div>
-</div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5 0%,#fef6e0 50%,#fde9b0 100%);box-shadow:0 8px 24px -4px rgba(234,179,8,.2);border-left:4px solid #fcd34d;"><div class="stat-icon" v-html="Icons.cube"></div><div class="stat-val" style="color:#d97706;">{{extStats.total_processed||0}}</div><div class="stat-lbl">累计处理</div><div class="stat-trend" :class="extStats.today_processed>0?'up':'neutral'">{{extStats.today_processed>0?'+'+extStats.today_processed+' 今日':'—'}}</div></div>
-      
+      <div class="stat-card" style="background:linear-gradient(135deg,#f5fdfd 0%,#e6f9fa 50%,#d0f2f5 100%);box-shadow:0 8px 24px -4px rgba(6,182,212,.2);border-left:4px solid #67e8f9;cursor:pointer;" @click="tab='schedules';loadSchedules();" title="点击跳转定时任务">
+        <div class="stat-icon" v-html="Icons.clock"></div>
+        <div class="stat-val" style="color:#0891b2;">{{extStats.scheduled||0}}</div>
+        <div class="stat-lbl">定时任务</div>
+      </div>
+      <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5 0%,#fef6e0 50%,#fde9b0 100%);box-shadow:0 8px 24px -4px rgba(234,179,8,.2);border-left:4px solid #fcd34d;">
+        <div class="stat-icon" v-html="Icons.cube"></div>
+        <div class="stat-val" style="color:#d97706;">{{extStats.total_processed||0}}</div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;">
+          <div class="stat-lbl" style="margin-bottom:0;">累计处理</div>
+          <div style="font-size:10px;color:#d97706;">{{extStats.today_processed>0?'今日 +'+extStats.today_processed:'—'}}</div>
+        </div>
+        <div class="stat-lbl" style="margin-bottom:0;text-align:left;">并发上限 {{schedStats.max_concurrent||3}}</div>
+      </div>
     </div>
     <!-- Toolbar -->
     <div class="card" style="margin-bottom:8px;border-bottom:1px solid #e5e7eb;"><div class="card-toolbar">
@@ -2261,7 +2262,7 @@ function condsToGroups(conds){var groups=[],cur=[];conds.forEach(function(c){if(
   function deleteConfig(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/configs/'+id,{method:'DELETE'});loadConfigs();},'删除中...');}
   const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📋'};
 
-  onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length){loadTasks();loadStats();}}},1000);
+  onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();loadSchedData();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length){loadTasks();loadStats();}}},1000);
   // 三栏分割线拖拽
   document.addEventListener('mousedown',function(e){var d=e.target.closest('.col-divider');if(!d)return;var prev=d.previousElementSibling;var next=d.nextElementSibling;if(!prev||!next)return;var sx=e.clientX;var sw=prev.offsetWidth;var sn=next.offsetWidth;function move(ev){var dx=ev.clientX-sx;var np=sw+dx;var nn=sn-dx;if(np<180||nn<180)return;prev.style.flex='0 0 '+np+'px';next.style.flex='0 0 '+nn+'px';}function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);}document.addEventListener('mousemove',move);document.addEventListener('mouseup',up);});
   // 分割线拖拽
