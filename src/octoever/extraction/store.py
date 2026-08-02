@@ -188,6 +188,7 @@ class ExtractionTask:
     failure_items: list[dict] = field(default_factory=list)  # 失败项
     cursor: dict = field(default_factory=dict)          # 断点续传游标
     schedule_history: list[dict] = field(default_factory=list) # 定时任务历史
+    actual_concurrency: int = 0                          # 运行时实际并发数（降级时为 1）
     created_at: str = ""
     created_by: str = ""
 
@@ -561,6 +562,7 @@ class ExtractionStore:
                 "schedule_history": t.schedule_history[-50:],
                 "created_at": t.created_at,
                 "created_by": t.created_by,
+                "actual_concurrency": t.actual_concurrency,
             })
         self._save_json(self._tasks_path, data)
 
