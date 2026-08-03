@@ -217,6 +217,12 @@ async def lifespan(app: FastAPI):
                 all_records = store._records if store._records else []
 
                 for m in store.list_models():
+                    # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
+                    if m.blocked_reason == "budget_exceeded" and not m.enabled:
+                        store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
+                        logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用")
+                        m.enabled = True
+
                     if not m.enabled:
                         continue
                     budget = m.budget_limit or 0
@@ -233,19 +239,6 @@ async def lifespan(app: FastAPI):
                     pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
                     m.budget_usage_pct = pct
                     m.month_cost = period_cost
-
-                    # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
-                    if m.blocked_reason == "budget_exceeded" and m.budget_period and not m.enabled:
-                        should_restore = False
-                        if m.budget_period == "daily":
-                            should_restore = True
-                        elif m.budget_period == "weekly":
-                            should_restore = True
-                        elif m.budget_period == "monthly":
-                            should_restore = True
-                        if should_restore:
-                            store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
-                            logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用 (已从预算超限恢复)")
 
                     # 每小时打印一次巡检日志，避免刷屏
                     if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
