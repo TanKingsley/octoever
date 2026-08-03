@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     sql_gen_model: str = "deepseek-chat"
     sql_gen_mode: Literal["direct", "agent"] = "direct"
-    light_model: str = "deepseek-chat"
+    light_model: str = "deepseek-v4-flash"
 
     # ---- 数据库 ----
     database_url: str = "sqlite:///./data/dev.db"
