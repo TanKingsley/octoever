@@ -41,7 +41,7 @@ def _require_role(request: Request, min_role: str = "analyst") -> None:
         raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
 
 
-_SENSITIVE_KEYS = {"api_key", "access_key", "secret_key", "sign_key", "password", "token", "webhook_url"}
+_SENSITIVE_KEYS = {"api_key", "access_key", "secret_key", "sign_key", "password", "token", "webhook_url", "authorization"}
 
 def _mask_sensitive(data: dict, request: Request) -> dict:
     """非 admin 用户脱敏敏感字段。"""
@@ -168,6 +168,7 @@ async def list_models(request: Request):
         "base_url": m.base_url, "model_name": m.model_name,
         "api_key": getattr(m, "api_key", ""), "access_key": getattr(m, "access_key", ""),
         "secret_key": getattr(m, "secret_key", ""), "agent_id": getattr(m, "agent_id", ""),
+        "app_id": getattr(m, "app_id", ""), "authorization": getattr(m, "authorization", ""),
         "timeout": m.timeout,
         "last_test_ok": m.last_test_ok, "last_test_msg": m.last_test_msg,
         "today_call_count": m.today_call_count, "call_count_date": m.call_count_date,
@@ -187,6 +188,7 @@ async def get_model(model_id: str, request: Request):
         "max_tokens": m.max_tokens,
         "agent_id": m.agent_id, "task_id": m.task_id, "chat_id": m.chat_id,
         "access_key": m.access_key, "secret_key": m.secret_key,
+        "app_id": m.app_id, "authorization": m.authorization,
         "sign_method": m.sign_method, "callback_url": m.callback_url,
         "timeout": m.timeout, "created_at": m.created_at, "updated_at": m.updated_at,
     }, request)
@@ -198,9 +200,10 @@ async def create_model(request: Request):
     import uuid as _uuid
     body = await request.json()
     mode = body.get("mode", "public")
-    # PowerAgent: task_id / chat_id 自动生成 UUID
-    task_id = body.get("task_id") or (str(_uuid.uuid4()) if mode == "poweragent" else "")
-    chat_id = body.get("chat_id") or (str(_uuid.uuid4()) if mode == "poweragent" else "")
+    # PowerAgent / FastGPT: task_id / chat_id 自动生成 UUID
+    _needs_uuid = mode in ("poweragent", "fastgpt")
+    task_id = body.get("task_id") or (str(_uuid.uuid4()) if _needs_uuid else "")
+    chat_id = body.get("chat_id") or (str(_uuid.uuid4()) if _needs_uuid else "")
     m = ModelConfig(
         name=body.get("name", ""),
         mode=mode,
@@ -216,6 +219,8 @@ async def create_model(request: Request):
         secret_key=body.get("secret_key", ""),
         sign_method=body.get("sign_method", "HMAC-SHA256"),
         callback_url=body.get("callback_url", ""),
+        app_id=body.get("app_id", ""),
+        authorization=body.get("authorization", ""),
         timeout=int(body.get("timeout", 60)),
     )
     if not m.name:
@@ -285,6 +290,14 @@ async def test_unsaved_model(request: Request):
             missing = [k for k in ["base_url","agent_id","access_key","secret_key"] if not str(body.get(k, "")).strip()]
             if missing:
                 return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
+        elif mode == "fastgpt":
+            missing = [k for k in ["base_url","app_id","authorization"] if not str(body.get(k, "")).strip()]
+            if missing:
+                return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
+            # FastGPT 请求日志：打印完整入参（auth 仅显示前 20 字符）
+            _auth = body.get("authorization", "")
+            logger.info(f"[FastGPT] 测试入参: base_url={body.get('base_url','')} app_id={body.get('app_id','')} "
+                        f"authorization={_auth[:20] + ('...' if len(_auth) > 20 else '')} timeout={timeout}")
         logger.info(f"模型测试(未保存): mode={mode}, base_url={body.get('base_url','')}, model={body.get('model_name','')}")
         model_name = body.get("model_name", "deepseek-chat")
         temperature = float(body.get("temperature", 0.1))
@@ -295,6 +308,51 @@ async def test_unsaved_model(request: Request):
             m = ModelConfig(**{k: body.get(k, "") for k in ["base_url","access_key","secret_key","agent_id","task_id","sign_method"]})
             m.timeout = timeout
             llm = _PowerAgentLLM(m, temperature)
+        elif mode == "fastgpt" and body.get("base_url"):
+            # FastGPT: 非 OpenAI 兼容协议，需要专用请求格式
+            import uuid as _uuid, httpx
+            t0_test = _time.perf_counter()
+            try:
+                payload = {
+                    "chatId": str(_uuid.uuid4()),
+                    "stream": False,
+                    "detail": False,
+                    "responseChatItemId": str(_uuid.uuid4()),
+                    "appId": body.get("app_id", ""),
+                    "variables": {},
+                    "messages": [{"role": "user", "content": "你好"}],
+                }
+                # 清洗 Authorization：仅保留 ASCII 可打印字符
+                _raw_auth = body.get("authorization", "")
+                _auth = _raw_auth.encode('ascii', errors='ignore').decode('ascii').strip()
+                if _auth != _raw_auth:
+                    logger.warning(f"[FastGPT] Authorization 含非 ASCII 字符，已自动清洗")
+                headers = {"Authorization": _auth, "Content-Type": "application/json"}
+                _auth_masked = _auth[:20] + '...' if len(_auth) > 20 else _auth
+                logger.info(f"[FastGPT] 发送请求: url={body['base_url']} appId={payload['appId']} auth={_auth_masked}")
+                resp = httpx.post(body["base_url"], json=payload, headers=headers, timeout=float(timeout))
+                logger.info(f"[FastGPT] 响应: status={resp.status_code} content_type={resp.headers.get('content-type','')}")
+                if resp.status_code >= 400:
+                    # 安全解码响应体，避免 ASCII 编码错误
+                    raw = resp.content
+                    try:
+                        err_body = raw.decode('utf-8', errors='replace')[:500]
+                    except Exception:
+                        err_body = str(raw)[:500]
+                    raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+                data = resp.json()
+                elapsed = round((_time.perf_counter() - t0_test) * 1000, 1)
+                content = ""
+                choices = data.get("choices", [])
+                if choices:
+                    content = choices[0].get("message", {}).get("content", "")
+                tokens = data.get("usage", {}).get("total_tokens", 0)
+                logger.info(f"FastGPT 测试成功: elapsed={elapsed}ms tokens={tokens}")
+                return {"status": "success", "message": "连接正常", "duration_ms": elapsed, "token_usage": tokens, "response_preview": (content or "")[:100]}
+            except Exception as e:
+                err_msg = str(e)
+                logger.warning(f"FastGPT 测试失败: {err_msg[:300]}")
+                return {"status": "failed", "error": err_msg[:300]}
         elif mode == "anthropic":
             from langchain_anthropic import ChatAnthropic
             import httpx
@@ -355,12 +413,55 @@ async def test_model(model_id: str):
             missing = [k for k in ["base_url","agent_id","access_key","secret_key"] if not str(getattr(m, k, "")).strip()]
             if missing:
                 return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
+        elif m.mode == "fastgpt":
+            missing = [k for k in ["base_url","app_id","authorization"] if not str(getattr(m, k, "")).strip()]
+            if missing:
+                return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
 
         logger.info(f"模型测试: id={model_id} name={m.name} mode={m.mode} base_url={m.base_url} model={model_name}")
 
         if m.mode == "poweragent" and m.base_url:
             from ..extraction.engine import _PowerAgentLLM
             llm = _PowerAgentLLM(m, temperature)
+        elif m.mode == "fastgpt" and m.base_url:
+            # FastGPT: 非 OpenAI 兼容协议，需要专用请求格式
+            import uuid as _uuid, httpx
+            t0_test = _time.perf_counter()
+            try:
+                payload = {
+                    "chatId": str(_uuid.uuid4()),
+                    "stream": False,
+                    "detail": False,
+                    "responseChatItemId": str(_uuid.uuid4()),
+                    "appId": m.app_id,
+                    "variables": {},
+                    "messages": [{"role": "user", "content": "你好"}],
+                }
+                headers = {
+                    "Authorization": m.authorization,
+                    "Content-Type": "application/json",
+                }
+                resp = httpx.post(m.base_url, json=payload, headers=headers, timeout=float(m.timeout or 60))
+                if resp.status_code >= 400:
+                    raw = resp.content
+                    try:
+                        err_body = raw.decode('utf-8', errors='replace')[:500]
+                    except Exception:
+                        err_body = str(raw)[:500]
+                    raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+                data = resp.json()
+                elapsed = round((_time.perf_counter() - t0_test) * 1000, 1)
+                content = ""
+                choices = data.get("choices", [])
+                if choices:
+                    content = choices[0].get("message", {}).get("content", "")
+                tokens = data.get("usage", {}).get("total_tokens", 0)
+                logger.info(f"FastGPT 测试成功: elapsed={elapsed}ms tokens={tokens}")
+                return {"status": "success", "message": "连接正常", "duration_ms": elapsed, "token_usage": tokens, "response_preview": (content or "")[:100]}
+            except Exception as e:
+                err_msg = str(e)
+                logger.warning(f"FastGPT 测试失败: {err_msg[:300]}")
+                return {"status": "failed", "error": err_msg[:300]}
         elif m.mode == "anthropic":
             from langchain_anthropic import ChatAnthropic
             import httpx

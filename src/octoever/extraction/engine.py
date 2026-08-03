@@ -930,6 +930,9 @@ class ExtractionEngine:
         if model and model.mode == "poweragent" and model.base_url:
             # PowerAgent 模式：成本记录在 _PowerAgentLLM.ainvoke 内部处理
             return _PowerAgentLLM(model, temperature, log_cb=self._emit_log)
+        elif model and model.mode == "fastgpt" and model.base_url:
+            # FastGPT 模式：本地解析文件，内容直传
+            return _FastGPTLLM(model, temperature, log_cb=self._emit_log)
         elif model and model.base_url:
             # 自定义 OpenAI 兼容 API
             import os
@@ -967,7 +970,11 @@ class ExtractionEngine:
 
         output_example = config.output_example if config else ""
 
-        result = tpl.replace("{{content}}", content)
+        if "{{content}}" in tpl:
+            result = tpl.replace("{{content}}", content)
+        else:
+            # 模板未包含 {{content}} 占位符，将内容追加到末尾
+            result = tpl + "\n\n" + content
         result = result.replace("{{field_definitions}}", field_defs)
         result = result.replace("{{output_example}}", output_example)
         return result
@@ -1258,6 +1265,11 @@ class ExtractionEngine:
             if not entry:
                 continue
 
+            # FastGPT 不支持云端文件上传 → 强制走本地解析
+            _model = self._store.get_model(self._current_task.model_id) if self._current_task else None
+            if parse_mode == "cloud" and _model and _model.mode == "fastgpt":
+                self._emit_log("WARN", "FastGPT 不支持云端解析，自动切换为本地解析模式")
+                parse_mode = "local"
             # 云端模式：仍然本地解析文本（用于结果回溯），同时传文件路径供 PA 平台处理
             if parse_mode == "cloud":
                 fp = None
@@ -1546,6 +1558,90 @@ class ExtractionEngine:
             "pending_count": 0,
             "progress_pct": round(len(results) / max(task.total_count, 1) * 100, 1),
         })
+
+
+# ── FastGPT LLM 适配器 ──
+
+class _FastGPTLLM:
+    """FastGPT 业务平台 LLM 适配器。
+
+    仅支持本地文件解析（内容直接拼入 messages），不支持云端文件上传。
+    请求格式：POST {base_url}  body: {chatId, appId, messages, ...}
+    """
+
+    class _FakeResponse:
+        def __init__(self, content: str, tokens: int = 0):
+            self.content = content
+            self.response_metadata = {"token_usage": {"total_tokens": tokens}}
+
+    def __init__(self, model: ModelConfig, temperature: float = 0.1, log_cb=None):
+        self._model = model
+        self._temperature = temperature
+        self._client: Any = None
+        self._log_cb = log_cb
+
+    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
+        self._ctx_task_id = task_id
+        self._ctx_task_name = task_name
+        self._ctx_username = username
+
+    def _plog(self, level: str, msg: str):
+        if level == "ERROR": logger.error(msg)
+        elif level == "WARN": logger.warning(msg)
+        else: logger.info(msg)
+        if self._log_cb:
+            try: self._log_cb(level, f"[FastGPT] {msg}")
+            except Exception: pass
+
+    def _get_client(self):
+        import httpx
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=float(self._model.timeout or 60))
+        return self._client
+
+    async def ainvoke(self, messages: list, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
+        """发送 FastGPT 请求。chat_id / chatitem_id 为空时自动生成 UUID。"""
+        import uuid as _uuid, time as _t
+        user_content = ""
+        for msg in messages:
+            if hasattr(msg, "content"):
+                user_content += str(msg.content)
+            elif isinstance(msg, dict):
+                user_content += str(msg.get("content", ""))
+
+        payload = {
+            "chatId": chat_id or str(_uuid.uuid4()),
+            "stream": False,
+            "detail": False,
+            "responseChatItemId": chatitem_id or str(_uuid.uuid4()),
+            "appId": self._model.app_id,
+            "variables": {},
+            "messages": [{"role": "user", "content": user_content}],
+        }
+        headers = {
+            "Authorization": self._model.authorization,
+            "Content-Type": "application/json",
+        }
+        self._plog("INFO", f"调用 FastGPT: url={self._model.base_url} appId={self._model.app_id} content_len={len(user_content)}")
+        t0 = _t.perf_counter()
+        client = self._get_client()
+        resp = await client.post(self._model.base_url, json=payload, headers=headers)
+        if resp.status_code >= 400:
+            raw = resp.content
+            try:
+                err_body = raw.decode('utf-8', errors='replace')[:500]
+            except Exception:
+                err_body = str(raw)[:500]
+            raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+        data = resp.json()
+        elapsed = round((_t.perf_counter() - t0) * 1000, 1)
+        content = ""
+        choices = data.get("choices", [])
+        if choices:
+            content = choices[0].get("message", {}).get("content", "")
+        tokens = data.get("usage", {}).get("total_tokens", 0)
+        self._plog("INFO", f"FastGPT 返回: {elapsed}ms tokens={tokens} preview={content[:100]}")
+        return self._FakeResponse(content, tokens)
 
 
 # ── PowerAgent LLM 适配器 ──
