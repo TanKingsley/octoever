@@ -261,6 +261,30 @@ async def _get_throttle_sem(model_id: str) -> asyncio.Semaphore | None:
         return None
 
 
+async def _check_budget_blocked(model_id: str) -> str | None:
+    """检查模型是否因预算超限被 block。返回 None = 放行，返回字符串 = 错误原因。"""
+    try:
+        from .cost.store import get_cost_store
+        store = get_cost_store()
+        m = store.get_model(model_id)
+        if not m or not m.enabled:
+            return None  # 已停用的模型由上层处理
+        if m.limit_action != "block" or not m.limit_enabled:
+            return None
+        budget = m.budget_limit or 0
+        if budget <= 0:
+            return None
+        period_cost = m.month_cost or 0
+        limit_val = m.limit_value if m.limit_type == "percent" else (m.limit_value / budget * 100 if budget > 0 else 0)
+        pct = period_cost / budget * 100 if budget > 0 else 0
+        if pct >= limit_val:
+            logger.warning(f"[预算] 模型 {model_id} 已达限额: {pct:.1f}%/{limit_val:.0f}% period_cost={period_cost:.2f} budget={budget}")
+            return f"预算超限（{pct:.1f}%/{limit_val:.0f}%），模型调用已暂停，请等待下个预算周期"
+    except Exception:
+        pass
+    return None
+
+
 # ── 引擎 ──
 
 class ExtractionEngine:
@@ -740,6 +764,15 @@ class ExtractionEngine:
 
         # 判断是否有字段定义 → 决定输出格式
         has_fields = config and config.fields and len(config.fields) > 0
+
+        # 预算检查：limit_action=block 且超限 → 直接返回失败，不调 LLM
+        if model and model.model_name:
+            block_reason = await _check_budget_blocked((model.model_name or model.name or "").strip().lower())
+            if block_reason:
+                result["error"] = block_reason
+                result["status"] = "failed"
+                self._emit_log("WARN", f"[预算] [{source_ref}] {block_reason}")
+                return result
 
         # 构建 prompt
         sys_prompt = config.system_prompt if config else (
