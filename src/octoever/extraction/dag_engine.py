@@ -73,23 +73,30 @@ class DAGExecutor:
             return []
 
         sorted_nodes = self._topological_sort(nodes, edges)
-        logger.info(f"[DAG] 拓扑排序: {' → '.join(n['type']+'('+n['id'][:6]+')' for n in sorted_nodes)}")
+        chain_desc = ' → '.join(n['type']+'('+n['id'][:6]+')' for n in sorted_nodes)
+        logger.info(f"[DAG] 拓扑排序: {chain_desc}")
+        self._engine._emit_log("INFO", f"[DAG] 任务链: {chain_desc}")
 
-        # 全局数据池：node_id → List[ChainItem]
         node_outputs: dict[str, list[ChainItem]] = {}
         final_results: list[dict] = []
 
-        for node in sorted_nodes:
-            logger.info(f"[DAG] 执行节点: {node['type']}({node['id'][:6]})")
+        for idx, node in enumerate(sorted_nodes):
+            label = node.get('type', '?') + '(' + node.get('id', '')[:6] + ')'
+            self._engine._emit_log("INFO", f"[DAG-{idx+1}/{len(sorted_nodes)}] 执行节点: {label}")
+            t0 = _time.perf_counter()
             try:
                 items = await self._execute_node(node, nodes, edges, node_outputs, task)
+                elapsed = round((_time.perf_counter() - t0) * 1000, 1)
                 node_outputs[node["id"]] = items
+                self._engine._emit_log("SUCCESS", f"[DAG-{idx+1}/{len(sorted_nodes)}] {label} 完成: {len(items)} 条, {elapsed}ms")
                 if node["type"] == "end":
                     final_results = items
             except Exception as e:
-                logger.error(f"[DAG] 节点执行失败: {node['type']}({node['id'][:6]}) error={e}")
+                elapsed = round((_time.perf_counter() - t0) * 1000, 1)
+                logger.error(f"[DAG] 节点执行失败: {label} error={e}")
+                self._engine._emit_log("ERROR", f"[DAG-{idx+1}/{len(sorted_nodes)}] {label} 失败({elapsed}ms): {e}")
 
-        logger.info(f"[DAG] 执行完成: {len(final_results)} 条结果")
+        self._engine._emit_log("SUCCESS", f"[DAG] 执行完成: {len(final_results)} 条结果")
         return final_results
 
     # ── 节点执行分发 ──
@@ -187,8 +194,8 @@ class DAGExecutor:
             item.results.append(result)
             results_list.append(item)
 
-        engine._emit_log("INFO", f"[DAG-Task] 完成: {len(results_list)} 条, "
-                         f"success={sum(1 for i in results_list if i.results and i.results[-1].get('status')=='success')}")
+        ok = sum(1 for i in results_list if i.results and i.results[-1].get('status') in ('success','pending_review'))
+        engine._emit_log("INFO" if ok else "WARN", f"[DAG-Task] 完成: {len(results_list)} 条, success={ok}")
         return results_list
 
     # ── Condition：按规则分流 ──
@@ -291,25 +298,34 @@ class DAGExecutor:
         logger.info(f"[DAG-End] 落库 {len(items)} 条")
 
         success_count = sum(1 for i in items
-                           if i.results and i.results[-1].get("status") == "success")
+                           if i.results and i.results[-1].get("status") in ("success", "pending_review"))
         task.success_count = success_count
         task.failed_count = len(items) - success_count
         task.total_count = len(items)
+        task.pending_count = 0
         task.progress_pct = 100
+        self._engine._store.update_task(task.id, {
+            "success_count": success_count, "failed_count": task.failed_count,
+            "total_count": task.total_count, "pending_count": 0, "progress_pct": 100,
+        })
 
-        # 直接调用现有落库逻辑
-        if items and task.exec_settings.get("save_to_db"):
+        # 写入结果存储（始终执行，前端展示用）
+        try:
+            all_results = []
+            for item in items:
+                for r in item.results:
+                    r["task_id"] = task.id
+                    all_results.append(r)
+            self._engine._store.save_results(task_id=task.id, results=all_results)
+            self._engine._emit_log("SUCCESS", f"[DAG-End] 结果写入: {len(all_results)} 条")
+        except Exception as e:
+            logger.error(f"[DAG-End] 结果写入失败: {e}")
+
+        # 数据库落库（可选）
+        if task.exec_settings.get("save_to_db"):
             try:
-                # 将所有结果写入 result store
-                all_results = []
-                for item in items:
-                    for r in item.results:
-                        r["task_id"] = task.id
-                        all_results.append(r)
-                self._engine._store.save_results(task_id=task.id, results=all_results)
-                if task.exec_settings.get("save_to_db"):
-                    await self._engine._save_results_to_db(task)
-                self._engine._emit_log("SUCCESS", f"[DAG-End] 落库: {len(all_results)} 条")
+                await self._engine._save_results_to_db(task)
+                self._engine._emit_log("SUCCESS", "[DAG-End] 数据库落库完成")
             except Exception as e:
                 logger.error(f"[DAG-End] 落库失败: {e}")
 
