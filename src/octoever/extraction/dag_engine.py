@@ -1,0 +1,316 @@
+"""DAG 执行引擎 —— 拓扑排序 + 逐节点执行 + 数据流传递。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time as _time
+from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ChainItem:
+    """DAG 节点间流转的数据项。"""
+    id: str
+    source_content: str = ""
+    source_ref: str = ""
+    results: list[dict] = field(default_factory=list)    # 各节点的提取结果
+    metadata: dict = field(default_factory=dict)
+
+
+class DAGExecutor:
+    """任务链 DAG 执行器。
+
+    按照 dag_nodes + dag_edges 定义的拓扑顺序，
+    逐节点执行，数据通过 List[ChainItem] 在节点间传递。
+    """
+
+    def __init__(self, engine):   # ExtractionEngine 实例，复用 _extract_one / _read_source / _save_results_to_db
+        self._engine = engine
+
+    # ── 拓扑排序 ──
+
+    def _topological_sort(self, nodes: list[dict], edges: list[dict]) -> list[dict]:
+        """Kahn 算法：按依赖顺序排列节点。"""
+        node_ids = {n["id"] for n in nodes}
+        in_degree: dict[str, int] = {n["id"]: 0 for n in nodes}
+        adj: dict[str, list[str]] = {n["id"]: [] for n in nodes}
+        for e in (edges or []):
+            if e["from"] in node_ids and e["to"] in node_ids:
+                adj[e["from"]].append(e["to"])
+                in_degree[e["to"]] += 1
+
+        queue = [nid for nid, d in in_degree.items() if d == 0]
+        result: list[dict] = []
+        node_map = {n["id"]: n for n in nodes}
+        while queue:
+            nid = queue.pop(0)
+            result.append(node_map[nid])
+            for to_id in adj.get(nid, []):
+                in_degree[to_id] -= 1
+                if in_degree[to_id] == 0:
+                    queue.append(to_id)
+
+        if len(result) != len(nodes):
+            logger.warning(f"[DAG] 可能存在环路: sorted={len(result)} total={len(nodes)}")
+        return result
+
+    # ── 主入口 ──
+
+    async def run(self, policy: dict | None, task) -> list[dict]:
+        """执行整个 DAG，返回最终结果列表。"""
+        if not policy:
+            logger.warning("[DAG] 策略为空，跳过执行")
+            return []
+
+        nodes = policy.get("config", {}).get("dag_nodes", []) if isinstance(policy, dict) else []
+        edges = policy.get("config", {}).get("dag_edges", []) if isinstance(policy, dict) else []
+        if not nodes:
+            logger.warning("[DAG] 无 DAG 节点，跳过执行")
+            return []
+
+        sorted_nodes = self._topological_sort(nodes, edges)
+        logger.info(f"[DAG] 拓扑排序: {' → '.join(n['type']+'('+n['id'][:6]+')' for n in sorted_nodes)}")
+
+        # 全局数据池：node_id → List[ChainItem]
+        node_outputs: dict[str, list[ChainItem]] = {}
+        final_results: list[dict] = []
+
+        for node in sorted_nodes:
+            logger.info(f"[DAG] 执行节点: {node['type']}({node['id'][:6]})")
+            try:
+                items = await self._execute_node(node, nodes, edges, node_outputs, task)
+                node_outputs[node["id"]] = items
+                if node["type"] == "end":
+                    final_results = items
+            except Exception as e:
+                logger.error(f"[DAG] 节点执行失败: {node['type']}({node['id'][:6]}) error={e}")
+
+        logger.info(f"[DAG] 执行完成: {len(final_results)} 条结果")
+        return final_results
+
+    # ── 节点执行分发 ──
+
+    async def _execute_node(self, node: dict, nodes: list[dict], edges: list[dict],
+                            outputs: dict[str, list[ChainItem]], task) -> list[ChainItem]:
+        ntype = node.get("type", "")
+        if ntype == "start":
+            return await self._exec_start(node, task)
+        elif ntype in ("task", "retry"):
+            return await self._exec_task(node, outputs, edges, task)
+        elif ntype == "condition":
+            return await self._exec_condition(node, outputs, edges)
+        elif ntype == "vote":
+            return await self._exec_vote(node, outputs, edges)
+        elif ntype == "merge":
+            return await self._exec_merge(node, outputs, edges)
+        elif ntype == "end":
+            return await self._exec_end(node, outputs, edges, task)
+        return []
+
+    # ── 上游数据收集 ──
+
+    def _get_upstream_items(self, node_id: str, edges: list[dict],
+                            outputs: dict[str, list[ChainItem]]) -> list[ChainItem]:
+        """收集所有上游节点的输出，合并为单一列表。"""
+        incoming = [e for e in (edges or []) if e.get("to") == node_id]
+        if not incoming:
+            return []
+        all_items: list[ChainItem] = []
+        seen = set()
+        for e in incoming:
+            upstream_id = e.get("from", "")
+            for item in outputs.get(upstream_id, []):
+                if item.id not in seen:
+                    seen.add(item.id)
+                    all_items.append(item)
+        return all_items
+
+    # ── Start：读取数据源 ──
+
+    async def _exec_start(self, node: dict, task) -> list[ChainItem]:
+        engine = self._engine
+        items_raw = await engine._read_source(task)
+        chain_items = []
+        for r in items_raw:
+            cid = r.get("ref", f"item_{len(chain_items)}")
+            chain_items.append(ChainItem(
+                id=cid,
+                source_content=r.get("content", ""),
+                source_ref=r.get("ref", ""),
+                metadata={"_cloud_file": r.get("_cloud_file", False),
+                          "_file_path": r.get("_file_path", ""),
+                          "_filename": r.get("_filename", "")},
+            ))
+        engine._emit_log("INFO", f"[DAG-Start] 读取 {len(chain_items)} 条数据")
+        return chain_items
+
+    # ── Task / Retry：调用 LLM 提取 ──
+
+    async def _exec_task(self, node: dict, outputs: dict[str, list[ChainItem]],
+                         edges: list[dict], task) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        if not items:
+            return []
+
+        config_id = node.get("config_id", "") or task.config_id
+        model_id = node.get("model_id", "") or task.model_id
+        config = self._engine._store.get_config(config_id) if config_id else None
+        model = self._engine._store.get_model(model_id) if model_id else None
+
+        engine = self._engine
+        retry = node.get("type") == "retry"
+
+        results_list: list[ChainItem] = []
+        for item in items:
+            if retry:
+                # 重试模式：只处理上游失败的项
+                last_result = item.results[-1] if item.results else {}
+                if last_result.get("status") == "success":
+                    results_list.append(item)
+                    continue
+
+            content = item.source_content
+            source_ref = item.source_ref
+            engine._emit_log("INFO", f"[DAG-Task] 提取: {source_ref} len={len(content)}")
+
+            result = await engine._extract_one(
+                content, source_ref, 0, config, model,
+                _cloud_file=item.metadata.get("_cloud_file", False),
+                _file_path=item.metadata.get("_file_path", ""),
+                _filename=item.metadata.get("_filename", ""),
+                _task=task,
+            )
+            item.results.append(result)
+            results_list.append(item)
+
+        engine._emit_log("INFO", f"[DAG-Task] 完成: {len(results_list)} 条, "
+                         f"success={sum(1 for i in results_list if i.results and i.results[-1].get('status')=='success')}")
+        return results_list
+
+    # ── Condition：按规则分流 ──
+
+    async def _exec_condition(self, node: dict, outputs: dict[str, list[ChainItem]],
+                              edges: list[dict]) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        if not items:
+            return items
+
+        field = node.get("cond_field", "confidence")
+        op = node.get("cond_op", "<")
+        threshold_str = node.get("cond_value", "80")
+        try:
+            threshold = float(threshold_str)
+        except ValueError:
+            threshold = 80
+
+        logger.info(f"[DAG-Condition] {field} {op} {threshold}, 共 {len(items)} 条")
+
+        # Condition 节点透传全部数据，由下游分别取用
+        # True/False 分支通过 edge.port 区分
+        true_items = []
+        false_items = []
+        for item in items:
+            val = 0
+            last = item.results[-1] if item.results else None
+            if last:
+                if field == "confidence":
+                    conf = last.get("confidence", {})
+                    val = sum(conf.values()) / len(conf) * 100 if conf else 0
+                elif field == "status":
+                    val = 100 if last.get("status") == "success" else 0
+            match = False
+            if op == "<":  match = val < threshold
+            elif op == ">=": match = val >= threshold
+            elif op == "<=": match = val <= threshold
+            elif op == ">":  match = val > threshold
+            if match:
+                true_items.append(item)
+            else:
+                false_items.append(item)
+
+        logger.info(f"[DAG-Condition] 分流: True={len(true_items)} False={len(false_items)}")
+
+        # 给每个 item 打上路由标记，供下游节点按 port 取用
+        for item in true_items:
+            item.metadata["_branch"] = "true"
+        for item in false_items:
+            item.metadata["_branch"] = "false"
+        return true_items + false_items
+
+    # ── Vote：多结果择优 ──
+
+    async def _exec_vote(self, node: dict, outputs: dict[str, list[ChainItem]],
+                         edges: list[dict]) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        if not items:
+            return items
+
+        strategy = node.get("vote_strategy", "highest_confidence")
+        logger.info(f"[DAG-Vote] 策略={strategy}, 共 {len(items)} 条")
+
+        for item in items:
+            if len(item.results) >= 2:
+                # 取置信度最高的结果
+                best = max(item.results, key=lambda r: sum(
+                    r.get("confidence", {}).values()) / max(len(r.get("confidence", {})), 1))
+                item.results = [best]
+
+        return items
+
+    # ── Merge：多分支合并 ──
+
+    async def _exec_merge(self, node: dict, outputs: dict[str, list[ChainItem]],
+                          edges: list[dict]) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        strategy = node.get("merge_strategy", "union")
+        logger.info(f"[DAG-Merge] 策略={strategy}, 共 {len(items)} 条")
+
+        # Union: 按 id 去重
+        seen = set()
+        merged = []
+        for item in items:
+            if item.id not in seen:
+                seen.add(item.id)
+                merged.append(item)
+            else:
+                # 同 id 的多分支结果：合并 results
+                existing = next(i for i in merged if i.id == item.id)
+                existing.results.extend(item.results)
+
+        return merged
+
+    # ── End：落库 ──
+
+    async def _exec_end(self, node: dict, outputs: dict[str, list[ChainItem]],
+                        edges: list[dict], task) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        logger.info(f"[DAG-End] 落库 {len(items)} 条")
+
+        success_count = sum(1 for i in items
+                           if i.results and i.results[-1].get("status") == "success")
+        task.success_count = success_count
+        task.failed_count = len(items) - success_count
+        task.total_count = len(items)
+        task.progress_pct = 100
+
+        # 直接调用现有落库逻辑
+        if items and task.exec_settings.get("save_to_db"):
+            try:
+                # 将所有结果写入 result store
+                all_results = []
+                for item in items:
+                    for r in item.results:
+                        r["task_id"] = task.id
+                        all_results.append(r)
+                self._engine._store.save_results(task_id=task.id, results=all_results)
+                if task.exec_settings.get("save_to_db"):
+                    await self._engine._save_results_to_db(task)
+                self._engine._emit_log("SUCCESS", f"[DAG-End] 落库: {len(all_results)} 条")
+            except Exception as e:
+                logger.error(f"[DAG-End] 落库失败: {e}")
+
+        return items
