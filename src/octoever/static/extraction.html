@@ -372,10 +372,8 @@
             </div></td>
           </tr>
         </tbody></table></div>
-      <div v-if="dagTasks.length===0" style="text-align:center;padding:40px;color:var(--c-text-muted);">
-        <div style="font-size:48px;margin-bottom:12px;">🔀</div>
-        <div style="font-size:14px;font-weight:600;margin-bottom:4px;">还没有任务链</div>
-        <div style="font-size:12px;">点击「新建任务链」开始 · 或点「📐 管理策略」先创建 DAG 模板</div>
+      <div v-if="dagTasks.length===0" style="padding:40px 20px;">
+        <task-chain-octopus @new-chain="openDagCreate()" @data-flow="tab='dagflow';loadDagFlows()"></task-chain-octopus>
       </div>
     </div>
   </div>
@@ -391,7 +389,7 @@
         <!-- 基本 + 数据源 + 执行设置 三合一卡片 -->
         <div style="border:1px solid var(--c-border);border-radius:10px;padding:14px 16px;background:#fff;">
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;"><span v-html="Icons.edit" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>基本信息与执行设置</div>
-          <div class="form-row"><div class="form-group"><label style="font-size:11px;">任务名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="dagCreateName" style="font-size:13px;" placeholder="例：多模型提取+投票择优"></div><div class="form-group"><label style="font-size:11px;">策略名称</label><input class="form-input" v-model="dagCreatePolicyId" style="font-size:13px;" placeholder="自动=任务名称"></div></div>
+          <div class="form-row"><div class="form-group"><label style="font-size:11px;">任务名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="dagCreateName" style="font-size:13px;" placeholder="例：多模型提取+投票择优"></div><div class="form-group"><label style="font-size:11px;">编排模板 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="dagCreatePolicyId" style="font-size:12px;"><option value="">选择...</option><option v-for="p in dagFlows" :value="p.id">{{p.name}} ({{(p.config.dag_nodes||[]).length||0}}节点 {{(p.config.dag_edges||[]).length||0}}连线)</option></select></div></div>
           <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--c-border-light);">
             <div class="form-row"><div class="form-group"><label style="font-size:11px;">数据源类型</label><select class="form-select" v-model="dagCreateSourceType" style="font-size:12px;"><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option><option value="db_field">数据库字段</option></select></div><div class="form-group"><label style="font-size:11px;">解析方式</label><select class="form-select" v-model="dagCreateParseMode" style="font-size:12px;"><option value="local">本地解析</option></select></div></div>
             <div class="form-group" v-if="dagCreateSourceType==='file_upload'"><label style="font-size:11px;">上传文件 <span style="color:var(--c-danger);">*</span></label><div class="upload-zone" :class="{drag:dragOver}" @dragover.prevent="dragOver=true" @dragleave.prevent="dragOver=false" @drop.prevent="handleDrop" @click.stop="pickFile" style="padding:8px;text-align:center;font-size:11px;">📁 拖拽或点击上传</div><div v-for="(f,i) in uploadFiles" :key="i" style="font-size:10px;">{{f.name}} {{f.status==='done'?'✅':f.status}}</div></div>
@@ -2139,6 +2137,7 @@
 <script src="/js/alert-history-toggle.js"></script>
 <script src="/js/cost-octopus.js"></script>
 <script src="/js/review-octopus.js"></script>
+<script src="/js/task-chain-octopus.js?v=20250804"></script>
 <script src="/js/extraction-utils.js"></script>
 <script>
 const { createApp, ref, reactive, computed, onMounted, nextTick, watch } = Vue;
@@ -2867,6 +2866,7 @@ function condsToGroups(conds){var groups=[],cur=[];conds.forEach(function(c){if(
 app.component('alert-history-toggle', AlertHistoryToggle);
 app.component('cost-octopus', CostOctopus);
 app.component('review-octopus', ReviewOctopus);
+app.component('task-chain-octopus', TaskChainOctopus);
 app.mount('#app');
 </script>
 </body>
