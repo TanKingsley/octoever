@@ -1264,7 +1264,7 @@
           <div style="border:1px solid var(--c-border);border-radius:10px;padding:14px 16px;background:#fff;">
             <div style="font-size:12px;font-weight:700;color:var(--c-text);margin-bottom:12px;display:flex;align-items:center;gap:6px;">📋 基本信息</div>
             <div class="form-group" style="margin-bottom:10px;"><label class="form-label" style="font-size:11px;">策略名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="schedPolicyEdit.name" maxlength="64" :class="spNameErr?'pulse-error':''" @input="spNameErr=''" placeholder="例：通用限流策略" style="font-size:13px;"><div v-if="spNameErr" style="font-size:11px;color:#ef4444;margin-top:4px;">⚠️ 请输入策略名称</div></div>
-            <div class="form-row" style="margin-bottom:0;"><div class="form-group"><label class="form-label" style="font-size:11px;">策略类型</label><select class="form-select" v-model="schedPolicyEdit.policy_type" style="font-size:12px;"><option value="rate_limit">限流策略</option><option value="task_chain">任务链</option></select></div><div class="form-group"><label class="form-label" style="font-size:11px;">状态</label><select class="form-select" v-model="schedPolicyEdit.enabled" style="font-size:12px;"><option :value="true">● 启用</option><option :value="false">○ 停用</option></select></div></div>
+            <div class="form-row" style="margin-bottom:0;"><div class="form-group"><label class="form-label" style="font-size:11px;">策略类型</label><select class="form-select" v-model="schedPolicyEdit.policy_type" @change="if(schedPolicyEdit.policy_type==='task_chain'&&(!schedPolicyEdit.config.dag_nodes||schedPolicyEdit.config.dag_nodes.length===0)){nextTick(function(){initDagNodes();})}" style="font-size:12px;"><option value="rate_limit">限流策略</option><option value="task_chain">任务链</option></select></div><div class="form-group"><label class="form-label" style="font-size:11px;">状态</label><select class="form-select" v-model="schedPolicyEdit.enabled" style="font-size:12px;"><option :value="true">● 启用</option><option :value="false">○ 停用</option></select></div></div>
             <div v-if="schedPolicyEdit.policy_type==='task_chain'" class="form-row" style="margin-top:10px;margin-bottom:0;padding-top:10px;border-top:1px dashed var(--c-border-light);"><div class="form-group"><label class="form-label" style="font-size:11px;">启用断点续传</label><select class="form-select" v-model="schedPolicyEdit.config.checkpoint" style="font-size:12px;"><option :value="true">是</option><option :value="false">否</option></select></div><div class="form-group"><label class="form-label" style="font-size:11px;">节点最大重试</label><input class="form-input" type="number" v-model.number="schedPolicyEdit.config.max_retry" min="1" max="10" style="font-size:13px;"></div></div>
           </div>
           <!-- ── 限流配置卡片 ── -->
@@ -1309,7 +1309,7 @@
                 <!-- 正式连线 -->
                 <svg width="100%" height="100%" style="position:absolute;inset:0;z-index:5;">
                   <!-- 透明宽线用于 hover 检测 -->
-                  <path v-for="(e,ei) in (schedPolicyEdit.config.dag_edges||[])" :key="'t'+ei" :d="dagEdgePath(e)" stroke="transparent" stroke-width="14" fill="none" style="cursor:pointer;" @mouseenter="dagHoveredEdge=ei" @mouseleave="dagHoveredEdge=-1"/>
+                  <path v-for="(e,ei) in (schedPolicyEdit.config.dag_edges||[])" :key="'t'+ei" :d="dagEdgePath(e)" stroke="transparent" stroke-width="18" fill="none" style="cursor:pointer;" @mouseenter="dagHoverTimer&&clearTimeout(dagHoverTimer);dagHoveredEdge=ei" @mouseleave="dagHoverTimer=setTimeout(function(){dagHoveredEdge=-1;},150)"/>
                   <!-- 可视连线 -->
                   <path v-for="(e,ei) in (schedPolicyEdit.config.dag_edges||[])" :key="'e'+ei" :d="dagEdgePath(e)" :stroke="dagHoveredEdge===ei?'#ef4444':e.port==='true'?'#10b981':e.port==='false'?'#f59e0b':'#94a3b8'" :stroke-width="dagHoveredEdge===ei?3:2" fill="none" marker-end="url(#dagArrowHead2)" style="pointer-events:none;transition:stroke .15s,stroke-width .15s;"/>
                   <!-- 连线上条件标签 -->
@@ -1317,7 +1317,10 @@
                     <text v-if="e.port==='true'||e.port==='false'" :x="dagEdgeMidpoint(e).x" :y="dagEdgeMidpoint(e).y-8" text-anchor="middle" :font-size="dagHoveredEdge===ei?'11':'9'" :fill="e.port==='true'?'#10b981':'#f59e0b'" font-weight="600" style="pointer-events:none;">{{e.port==='true'?'满足阈值':'不满足阈值'}}</text>
                   </template>
                   <!-- 连线删除按钮 -->
-                  <g v-if="dagHoveredEdge>=0&&(schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]" style="cursor:pointer;" @click.stop="dagDeleteEdge(dagHoveredEdge)">
+                  <g v-if="dagHoveredEdge>=0&&(schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]" style="cursor:pointer;"
+                     @mouseenter="dagHoverTimer&&clearTimeout(dagHoverTimer)"
+                     @mouseleave="dagHoverTimer=setTimeout(function(){dagHoveredEdge=-1;},150)"
+                     @click.stop="dagHoverTimer&&clearTimeout(dagHoverTimer);dagDeleteEdge(dagHoveredEdge)">
                     <circle :cx="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).x" :cy="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).y" r="9" fill="#fff" stroke="#ef4444" stroke-width="2"/>
                     <text :x="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).x" :y="dagEdgeMidpoint((schedPolicyEdit.config.dag_edges||[])[dagHoveredEdge]).y+3" text-anchor="middle" font-size="10" fill="#ef4444" font-weight="700">✕</text>
                   </g>
@@ -1330,16 +1333,16 @@
                 <div v-for="(n,i) in (schedPolicyEdit.config.dag_nodes||[])" :key="'n'+i"
                      @mousedown.stop="dagNodeDown(i,$event)" @click.stop="dagNodeClick(i,$event)"
                      @contextmenu.stop="dagNodeCtxMenu(i,$event)"
-                     :style="{position:'absolute',left:(n.x-(n.type==='condition'?65:55))+'px',top:(n.y-(n.type==='condition'?26:18))+'px',width:n.type==='condition'?'130px':'110px',display:'flex',alignItems:'center',justifyContent:'center',zIndex:10,cursor:'move',userSelect:'none'}">
+                     :style="{position:'absolute',left:(n.x-(n.type==='condition'?45:55))+'px',top:(n.y-(n.type==='condition'?40:18))+'px',width:n.type==='condition'?'90px':'110px',display:'flex',alignItems:'center',justifyContent:'center',zIndex:10,cursor:'move',userSelect:'none'}">
                   <!-- 输入端口 -->
                   <div v-if="n.type!=='start'"
                        @mouseup.stop="dagPortInUp(i,$event)"
                        @mouseenter="dagPortHover=i"
                        @mouseleave="dagPortHover=-1"
-                       :style="{position:'absolute',left:'-7px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i||dagEdgeDragging?'16px':'12px',height:dagPortHover===i||dagEdgeDragging?'16px':'12px',borderRadius:'50%',background:'#3b82f6',border:'2px solid #fff',boxShadow:'0 0 0 1px #3b82f6',zIndex:3,transition:'all .15s',cursor:'crosshair'}" title="拖拽连线至此"></div>
+                       :style="{position:'absolute',left:'-7px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i||dagEdgeDragging?'12px':'8px',height:dagPortHover===i||dagEdgeDragging?'12px':'8px',borderRadius:'50%',background:'#3b82f6',border:'2px solid #fff',boxShadow:'0 0 0 1px #3b82f6',zIndex:3,transition:'all .15s',cursor:'crosshair'}" title="拖拽连线至此"></div>
                   <!-- 节点主体 -->
-                  <div :style="{width:n.type==='condition'?'130px':'100px',minHeight:n.type==='condition'?'52px':'36px',background:dagNodeColor(n.type),color:'#fff',borderRadius:'8px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'11px',fontWeight:'600',padding:'6px 10px',boxShadow:dagSelected===i?'0 0 0 3px rgba(59,130,246,.35),0 4px 12px rgba(0,0,0,.15)':'0 2px 6px rgba(0,0,0,.12)',transition:'box-shadow .15s,transform .1s',transform:dagSelected===i?'scale(1.05)':'scale(1)'}">
-                    <span>{{dagNodeIcon(n.type)}} {{dagNodeLabel(n)}}</span>
+                  <div :style="{width:n.type==='condition'?'80px':'100px',minHeight:n.type==='condition'?'80px':'36px',background:dagNodeColor(n.type),color:'#fff',borderRadius:n.type==='condition'?'0':'8px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'11px',fontWeight:'600',padding:n.type==='condition'?'0':'6px 10px',boxShadow:dagSelected===i?'0 0 0 3px rgba(59,130,246,.35),0 4px 12px rgba(0,0,0,.15)':'0 2px 6px rgba(0,0,0,.12)',transition:'box-shadow .15s,transform .1s',transform:dagSelected===i?'scale(1.05)':'scale(1)',clipPath:n.type==='condition'?'polygon(50% 0%,100% 50%,50% 100%,0% 50%)':'none'}">
+                    <span :style="{fontSize:n.type==='condition'?'9px':'11px'}">{{dagNodeIcon(n.type)}} {{dagNodeLabel(n)}}</span>
                   </div>
                   <!-- 配置状态标记 -->
                   <div v-if="n.type==='task'||n.type==='retry'||n.type==='condition'" :title="(n.type==='condition'?(n.cond_field&&n.cond_value):n.config_id)?'已配置':'未配置'" style="position:absolute;bottom:'-3px';right:'-3px';width:7px;height:7px;border-radius:50%;z-index:5;" :style="{background:(n.type==='condition'?(n.cond_field&&n.cond_value):n.config_id)?'#10b981':'#d1d5db',border:'1.5px solid #fff'}"></div>
@@ -1355,19 +1358,19 @@
                        @mousedown.stop="dagPortOutDown(i,'out',$event)"
                        @mouseenter="dagPortHover=i"
                        @mouseleave="dagPortHover=-1"
-                       :style="{position:'absolute',right:'-7px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i?'16px':'12px',height:dagPortHover===i?'16px':'12px',borderRadius:'50%',background:'#10b981',border:'2px solid #fff',boxShadow:'0 0 0 1px #10b981',zIndex:3,transition:'all .15s',cursor:'grab'}" title="拖拽连线"></div>
-                  <!-- Condition: 双输出端口（上下排列，带标签） -->
-                  <div v-if="n.type==='condition'" style="position:absolute;right:'-7px';top:'22%';display:flex;align-items:center;gap:3px;z-index:3;"
+                       :style="{position:'absolute',right:'-7px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i?'12px':'8px',height:dagPortHover===i?'12px':'8px',borderRadius:'50%',background:'#10b981',border:'2px solid #fff',boxShadow:'0 0 0 1px #10b981',zIndex:3,transition:'all .15s',cursor:'grab'}" title="拖拽连线"></div>
+                  <!-- Condition: 双输出端口（点在右外侧，标签在点右侧） -->
+                  <div v-if="n.type==='condition'" style="position:absolute;right:-18px;top:22%;display:flex;align-items:center;gap:3px;z-index:3;"
                        @mousedown.stop="dagPortOutDown(i,'true',$event)"
                        @mouseenter="dagPortHover=i" @mouseleave="dagPortHover=-1">
+                    <div :style="{width:dagPortHover===i?'12px':'8px',height:dagPortHover===i?'12px':'8px',borderRadius:'50%',background:'#10b981',border:'2px solid #fff',boxShadow:'0 0 0 1px #10b981',transition:'all .15s',cursor:'grab',flexShrink:0}" title="True 分支"></div>
                     <span style="font-size:9px;color:#059669;font-weight:700;white-space:nowrap;">满足</span>
-                    <div :style="{width:dagPortHover===i?'16px':'12px',height:dagPortHover===i?'16px':'12px',borderRadius:'50%',background:'#10b981',border:'2px solid #fff',boxShadow:'0 0 0 1px #10b981',transition:'all .15s',cursor:'grab'}" title="True 分支"></div>
                   </div>
-                  <div v-if="n.type==='condition'" style="position:absolute;right:'-7px';bottom:'22%';display:flex;align-items:center;gap:3px;z-index:3;"
+                  <div v-if="n.type==='condition'" style="position:absolute;right:-18px;bottom:22%;display:flex;align-items:center;gap:3px;z-index:3;"
                        @mousedown.stop="dagPortOutDown(i,'false',$event)"
                        @mouseenter="dagPortHover=i" @mouseleave="dagPortHover=-1">
+                    <div :style="{width:dagPortHover===i?'12px':'8px',height:dagPortHover===i?'12px':'8px',borderRadius:'50%',background:'#f59e0b',border:'2px solid #fff',boxShadow:'0 0 0 1px #f59e0b',transition:'all .15s',cursor:'grab',flexShrink:0}" title="False 分支"></div>
                     <span style="font-size:9px;color:#d97706;font-weight:700;white-space:nowrap;">不满足</span>
-                    <div :style="{width:dagPortHover===i?'16px':'12px',height:dagPortHover===i?'16px':'12px',borderRadius:'50%',background:'#f59e0b',border:'2px solid #fff',boxShadow:'0 0 0 1px #f59e0b',transition:'all .15s',cursor:'grab'}" title="False 分支"></div>
                   </div>
                 </div>
               </div>
@@ -1987,30 +1990,34 @@ const app = createApp({setup(){
   const dagSelected=ref(-1);const dagDragging=ref(-1);const dagDragStart=ref({x:0,y:0});const dagShift=ref(false);
   const dagZoom=ref(1);const dagPanX=ref(0);const dagPanY=ref(0);const dagPanning=ref(false);const dagPanStart=ref({x:0,y:0});
   const dagEdgeDragging=ref(false);const dagEdgeFrom=ref(null);const dagTempX=ref(0);const dagTempY=ref(0);
-  const dagHoveredEdge=ref(-1);const dagPortHover=ref(-1);const dagDeleteConfirmIdx=ref(-1);const dagExpanded=ref(false);const dagValidateErrors=ref([]);const dagCtxMenu=ref({show:false,x:0,y:0});
+  var dagHoverTimer=null;const dagHoveredEdge=ref(-1);const dagPortHover=ref(-1);const dagDeleteConfirmIdx=ref(-1);const dagExpanded=ref(false);const dagValidateErrors=ref([]);const dagCtxMenu=ref({show:false,x:0,y:0});
   const dagDragType=ref(null);
   const dagNodeGroups=[{label:'起始结束',open:true,items:[{type:'start',name:'数据起始'},{type:'end',name:'数据落库'}]},{label:'任务执行',open:true,items:[{type:'task',name:'LLM提取'},{type:'retry',name:'失败重试'}]},{label:'路由分支',open:true,items:[{type:'condition',name:'条件分流'}]},{label:'汇聚合并',open:true,items:[{type:'vote',name:'模型投票'},{type:'merge',name:'分支合并'}]}];
   function dagNodeLabel(n){var m={start:'数据起始',task:'LLM提取',condition:'条件分流',end:'数据落库',retry:'失败重试',vote:'模型投票',merge:'分支合并',split:'数据分流'};return m[n.type]||n.type;}
   function dagNodeTooltip(n){var m={start:'唯一数据入口，读取数据源',task:'执行单模型结构化提取',condition:'按置信度/自定义字段路由分支',end:'最终结果持久化终点',retry:'针对上游失败数据重跑',vote:'多模型并行结果择优',merge:'多分支结果汇聚融合',split:'复制数据分发至多路下游'};return m[n.type]||'';}
   function getDagNode(id){var nodes=(schedPolicyEdit.value||{}).config?((schedPolicyEdit.value.config.dag_nodes)||[]):[];return nodes.find(function(n){return n.id===id;});}
-  function dagPortPosX(n,dir){var isCond=n.type==='condition';if(dir==='out')return n.x+(isCond?70:60);return n.x-(isCond?70:60);}
-  function dagEdgePath(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return'';var x1=dagPortPosX(fn,'out'),y1=fn.y,x2=dagPortPosX(tn,'in'),y2=tn.y;var dx=Math.max(60,Math.abs(x2-x1)*0.5);return'M'+x1+' '+y1+' C'+(x1+dx)+' '+y1+','+(x2-dx)+' '+y2+','+x2+' '+y2;}
+  function dagPortPosX(n,dir){var isCond=n.type==='condition';if(dir==='out')return n.x+(isCond?50:60);return n.x-(isCond?50:60);}
+  function dagBezier(x1,y1,x2,y2){var dx=Math.abs(x2-x1),dy=Math.abs(y2-y1);var dist=Math.sqrt(dx*dx+dy*dy);var cp=Math.min(dist*0.5,120);if(cp<30)cp=30;return'M'+x1+' '+y1+' C'+(x1+cp)+' '+y1+','+(x2-cp)+' '+y2+','+x2+' '+y2;}
+  function dagEdgePath(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return'';return dagBezier(dagPortPosX(fn,'out'),fn.y,dagPortPosX(tn,'in'),tn.y);}
   function dagEdgeMidpoint(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return{x:0,y:0};return{x:(dagPortPosX(fn,'out')+dagPortPosX(tn,'in'))/2,y:(fn.y+tn.y)/2};}
-  function initDagNodes(){var c=schedPolicyEdit.value.config;if(!c.dag_nodes||c.dag_nodes.length===0){c.dag_nodes=[{id:'start',type:'start',x:100,y:200},{id:'t1',type:'task',x:300,y:200},{id:'end1',type:'end',x:500,y:200}];c.dag_edges=[{from:'start',to:'t1'},{from:'t1',to:'end1'}];}dagSelected.value=-1;dagResetView();}
+  function initDagNodes(){var c=schedPolicyEdit.value.config;if(!c.dag_nodes||c.dag_nodes.length===0){c.dag_nodes=[{id:'start',type:'start',x:300,y:250},{id:'t1',type:'task',x:500,y:250},{id:'end1',type:'end',x:700,y:250}];c.dag_edges=[{from:'start',to:'t1'},{from:'t1',to:'end1'}];}dagSelected.value=-1;nextTick(function(){dagResetView();});}
   // 端口约束
   function dagNodeOutputLimit(type){if(type==='start')return 1;if(type==='end')return 0;if(type==='condition')return 2;return 1;}
   function dagNodeInputLimit(type){if(type==='start')return 0;return 999;}
   function dagEdgeCount(nodeId,dir,port){var edges=schedPolicyEdit.value.config.dag_edges||[];return edges.filter(function(e){if(e[dir]!==nodeId)return false;if(port&&e.port!==port)return false;return true;}).length;}
   function dagCanConnect(fromId,toId,port){if(fromId===toId)return false;var fn=getDagNode(fromId),tn=getDagNode(toId);if(!fn||!tn)return false;if(tn.type==='start'||fn.type==='end')return false;// 每个输出端口仅一对一
     if(dagEdgeCount(fn.id,'from',port)>=1)return false;var edges=schedPolicyEdit.value.config.dag_edges||[];if(edges.some(function(e){return e.from===fromId&&e.to===toId;}))return false;return true;}
-  function addDagNode(type){var c=schedPolicyEdit.value.config;if(!c.dag_nodes)c.dag_nodes=[];if((type==='start'||type==='end')&&c.dag_nodes.some(function(n){return n.type===type;}))return;var id='n'+Date.now();var count=c.dag_nodes.length;c.dag_nodes.push({id:id,type:type,x:220+count*150,y:120+(count%3)*80});dagSelected.value=c.dag_nodes.length-1;}
+  function addDagNode(type){var c=schedPolicyEdit.value.config;if(!c.dag_nodes)c.dag_nodes=[];if((type==='start'||type==='end')&&c.dag_nodes.some(function(n){return n.type===type;}))return;var id='n'+Date.now();// 放在可视区域中央附近
+    var z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;var cx=340/z-px,cy=210/z-py;c.dag_nodes.push({id:id,type:type,x:cx+c.dag_nodes.length*20,y:cy+c.dag_nodes.length*15});dagSelected.value=c.dag_nodes.length-1;}
   function dagCopyNode(){if(dagSelected.value<0)return;var c=schedPolicyEdit.value.config;var src=JSON.parse(JSON.stringify(c.dag_nodes[dagSelected.value]));src.id='n'+Date.now();src.x+=50;src.y+=40;c.dag_nodes.push(src);dagSelected.value=c.dag_nodes.length-1;dagDeleteConfirmIdx.value=-1;}
   function dagDeleteToggle(i){if(dagDeleteConfirmIdx.value===i){var c=schedPolicyEdit.value.config;var n=c.dag_nodes[i];c.dag_nodes.splice(i,1);c.dag_edges=(c.dag_edges||[]).filter(function(e){return e.from!==n.id&&e.to!==n.id;});dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;}else{dagDeleteConfirmIdx.value=i;}}
   function dagNodeClick(i,e){if(e){e.stopPropagation();}dagSelected.value=dagSelected.value===i?-1:i;}
   function dagNodeDown(i,e){if(e.button!==0)return;dagDragging.value=i;var n=schedPolicyEdit.value.config.dag_nodes[i];dagDragStart.value={sx:e.clientX,sy:e.clientY,nx:n.x,ny:n.y};e.preventDefault();}
   // 端口拖拽连线
   function dagPortOutDown(i,port,e){e.stopPropagation();e.preventDefault();dagEdgeDragging.value=true;dagEdgeFrom.value={idx:i,id:schedPolicyEdit.value.config.dag_nodes[i].id,port:port};dagTempX.value=e.clientX;dagTempY.value=e.clientY;}
-  function dagPortInUp(i,e){e.stopPropagation();if(!dagEdgeDragging.value)return;var tn=schedPolicyEdit.value.config.dag_nodes[i];var fi=dagEdgeFrom.value;var pt=fi.port||'out';if(dagCanConnect(fi.id,tn.id,pt)){var c=schedPolicyEdit.value.config;if(!c.dag_edges)c.dag_edges=[];c.dag_edges.push({from:fi.id,to:tn.id,port:pt});}dagEdgeDragging.value=false;dagEdgeFrom.value=null;}
+  function dagPortInUp(i,e){e.stopPropagation();var tn=schedPolicyEdit.value.config.dag_nodes[i];// 方式1：端口拖拽连线
+    if(dagEdgeDragging.value){var fi=dagEdgeFrom.value;var pt=fi.port||'out';if(dagCanConnect(fi.id,tn.id,pt)){var c=schedPolicyEdit.value.config;if(!c.dag_edges)c.dag_edges=[];c.dag_edges.push({from:fi.id,to:tn.id,port:pt});}dagEdgeDragging.value=false;dagEdgeFrom.value=null;return;}// 方式2：点击连线——选中节点后，点击另一个节点的输入端口快速创建连线
+    if(dagSelected.value>=0&&dagSelected.value!==i){var sn=schedPolicyEdit.value.config.dag_nodes[dagSelected.value];if(dagCanConnect(sn.id,tn.id,'out')){var c=schedPolicyEdit.value.config;if(!c.dag_edges)c.dag_edges=[];c.dag_edges.push({from:sn.id,to:tn.id,port:'out'});}}}
   function dagMouseUp(e){dagDragging.value=-1;dagPanning.value=false;if(dagEdgeDragging.value){dagEdgeDragging.value=false;dagEdgeFrom.value=null;}}
   function dagWheel(e){var rect=e.currentTarget.getBoundingClientRect();var mx=e.clientX-rect.left,my=e.clientY-rect.top;var z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;var dz=e.deltaY>0?-0.06:0.06;var newZ=Math.max(0.5,Math.min(1.5,z+dz));dagZoom.value=Math.round(newZ*100)/100;dagPanX.value=mx/newZ-(mx/z-px);dagPanY.value=my/newZ-(my/z-py);}
   function dagResetView(){dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;dagCtxMenu.value.show=false;try{var cfg=schedPolicyEdit.value&&schedPolicyEdit.value.config;if(!cfg){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;return;}var nodes=cfg.dag_nodes||[];if(nodes.length===0){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;return;}var minX=nodes[0].x,maxX=nodes[0].x,minY=nodes[0].y,maxY=nodes[0].y;nodes.forEach(function(n){if(n.x<minX)minX=n.x;if(n.x>maxX)maxX=n.x;if(n.y<minY)minY=n.y;if(n.y>maxY)maxY=n.y;});var bw=maxX-minX+200,bh=maxY-minY+100;var cw=dagExpanded.value?window.innerWidth-100:640;var ch=dagExpanded.value?window.innerHeight-140:420;var fitZ=Math.min(cw/bw,ch/bh,1.5);dagZoom.value=Math.round(fitZ*100)/100;dagPanX.value=Math.round((cw/dagZoom.value-bw)/2-minX+100);dagPanY.value=Math.round((ch/dagZoom.value-bh)/2-minY+50);}catch(e){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;}}
@@ -2023,9 +2030,16 @@ const app = createApp({setup(){
     var n=schedPolicyEdit.value.config.dag_nodes[dagDragging.value];
     var newX=ds.nx+(e.clientX-ds.sx)/z,newY=ds.ny+(e.clientY-ds.sy)/z;
     if(!e.shiftKey){newX=Math.round(newX/20)*20;newY=Math.round(newY/20)*20;}
-    n.x=Math.max(60,Math.min(1400,newX));n.y=Math.max(22,Math.min(600,newY));
+    n.x=newX;n.y=newY;
+    // 拖拽触边自动平移：鼠标靠近画布边缘时平滑滚动视图
+    var rect=e.currentTarget.getBoundingClientRect();var edge=50;var speed=8;
+    var px=dagPanX.value||0,py=dagPanY.value||0;
+    if(e.clientX-rect.left<edge)dagPanX.value=px+speed/z;
+    if(rect.right-e.clientX<edge)dagPanX.value=px-speed/z;
+    if(e.clientY-rect.top<edge)dagPanY.value=py+speed/z;
+    if(rect.bottom-e.clientY<edge)dagPanY.value=py-speed/z;
   }
-  function dagTempEdgePath(){if(!dagEdgeFrom.value)return'';var fn=getDagNode(dagEdgeFrom.value.id);if(!fn)return'';var x1=fn.x+58,y1=fn.y,x2=dagTempX.value,y2=dagTempY.value;var dx=Math.max(60,Math.abs(x2-x1)*0.5);return'M'+x1+' '+y1+' C'+(x1+dx)+' '+y1+','+(x2-dx)+' '+y2+','+x2+' '+y2;}
+  function dagTempEdgePath(){if(!dagEdgeFrom.value)return'';var fn=getDagNode(dagEdgeFrom.value.id);if(!fn)return'';var z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;var cx=(dagTempX.value/z)-px,cy=(dagTempY.value/z)-py;return dagBezier(dagPortPosX(fn,'out'),fn.y,cx,cy);}
   function dagDeleteEdge(idx){var edges=schedPolicyEdit.value.config.dag_edges||[];edges.splice(idx,1);dagHoveredEdge.value=-1;}
   function dagCanvasClick(){dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;dagCtxMenu.value.show=false;}
   function dagClearEdges(i){if(i<0)return;var n=schedPolicyEdit.value.config.dag_nodes[i];schedPolicyEdit.value.config.dag_edges=(schedPolicyEdit.value.config.dag_edges||[]).filter(function(e){return e.from!==n.id&&e.to!==n.id;});}
