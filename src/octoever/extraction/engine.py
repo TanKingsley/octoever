@@ -356,6 +356,25 @@ class ExtractionEngine:
                 self._emit(on_event, "resumed", "")
                 return
 
+        # 检查是否关联了任务链策略
+        try:
+            from ..schedule.store import get_schedule_store
+            _sstore = get_schedule_store(self._tenant_id)
+            _policies = _sstore.list()
+            _chain_policy = next((p for p in _policies if p.enabled and p.policy_type == "task_chain"
+                                  and (p.config or {}).get("dag_nodes")), None)
+            if _chain_policy:
+                from .dag_engine import DAGExecutor
+                executor = DAGExecutor(self)
+                self._update_status(task, "running", started_at=_now())
+                self._emit(on_event, "init", {"config": "DAG 任务链", "model": ""})
+                await executor.run({"config": _chain_policy.config}, task)
+                self._update_status(task, "completed", finished_at=_now())
+                self._emit(on_event, "done", {"status": "completed"})
+                return
+        except Exception as e:
+            logger.warning(f"[DAG] 任务链检查失败，回退标准流程: {e}")
+
         # 通过调度引擎排队
         try:
             from ..schedule.engine import get_schedule_engine
