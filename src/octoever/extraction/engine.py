@@ -285,6 +285,30 @@ async def _check_budget_blocked(model_id: str) -> str | None:
     return None
 
 
+async def _check_budget_fallback(model_id: str) -> bool:
+    """检查模型是否因预算超限应触发 fallback 降级。"""
+    try:
+        from .cost.store import get_cost_store
+        store = get_cost_store()
+        m = store.get_model(model_id)
+        if not m or not m.enabled or not m.limit_enabled:
+            return False
+        if m.limit_action != "fallback":
+            return False
+        budget = m.budget_limit or 0
+        if budget <= 0:
+            return False
+        period_cost = m.month_cost or 0
+        limit_val = m.limit_value if m.limit_type == "percent" else (m.limit_value / budget * 100 if budget > 0 else 0)
+        pct = period_cost / budget * 100 if budget > 0 else 0
+        if pct >= limit_val:
+            logger.warning(f"[预算] 模型 {model_id} 超限触发 fallback: {pct:.1f}%/{limit_val:.0f}% → 降为系统默认模型")
+            return True
+    except Exception:
+        pass
+    return False
+
+
 # ── 引擎 ──
 
 class ExtractionEngine:
@@ -765,14 +789,18 @@ class ExtractionEngine:
         # 判断是否有字段定义 → 决定输出格式
         has_fields = config and config.fields and len(config.fields) > 0
 
-        # 预算检查：limit_action=block 且超限 → 直接返回失败，不调 LLM
-        if model and model.model_name:
-            block_reason = await _check_budget_blocked((model.model_name or model.name or "").strip().lower())
+        # 预算检查：limit_action=block → 拦截；fallback → 降为默认模型
+        _model_id = (model.model_name or model.name or "").strip().lower() if model else ""
+        if _model_id:
+            block_reason = await _check_budget_blocked(_model_id)
             if block_reason:
                 result["error"] = block_reason
                 result["status"] = "failed"
                 self._emit_log("WARN", f"[预算] [{source_ref}] {block_reason}")
                 return result
+            if await _check_budget_fallback(_model_id):
+                self._emit_log("WARN", f"[预算] [{source_ref}] 降为系统默认模型（fallback）")
+                model = None  # _build_model_llm 将使用系统默认配置
 
         # 构建 prompt
         sys_prompt = config.system_prompt if config else (
@@ -966,6 +994,9 @@ class ExtractionEngine:
         elif model and model.mode == "fastgpt" and model.base_url:
             # FastGPT 模式：本地解析文件，内容直传
             return _FastGPTLLM(model, temperature, log_cb=self._emit_log)
+        elif model and model.mode == "dify" and model.base_url:
+            # Dify 模式：通过 dify_inputs 变量映射，内容直传
+            return _DifyLLM(model, temperature, log_cb=self._emit_log)
         elif model and model.base_url:
             # 自定义 OpenAI 兼容 API
             import os
@@ -1300,8 +1331,8 @@ class ExtractionEngine:
 
             # FastGPT 不支持云端文件上传 → 强制走本地解析
             _model = self._store.get_model(self._current_task.model_id) if self._current_task else None
-            if parse_mode == "cloud" and _model and _model.mode == "fastgpt":
-                self._emit_log("WARN", "FastGPT 不支持云端解析，自动切换为本地解析模式")
+            if parse_mode == "cloud" and _model and _model.mode in ("fastgpt", "dify"):
+                self._emit_log("WARN", f"{_model.mode} 不支持云端解析，自动切换为本地解析模式")
                 parse_mode = "local"
             # 云端模式：仍然本地解析文本（用于结果回溯），同时传文件路径供 PA 平台处理
             if parse_mode == "cloud":
@@ -1591,6 +1622,86 @@ class ExtractionEngine:
             "pending_count": 0,
             "progress_pct": round(len(results) / max(task.total_count, 1) * 100, 1),
         })
+
+
+# ── Dify LLM 适配器 ──
+
+class _DifyLLM:
+    """Dify 业务平台 LLM 适配器。
+
+    仅支持本地文件解析，内容通过 dify_inputs 的 {{content}} 占位符传入。
+    请求格式：POST {base_url}  body: {inputs, response_mode: "blocking", user}
+    """
+
+    class _FakeResponse:
+        def __init__(self, content: str, tokens: int = 0):
+            self.content = content
+            self.response_metadata = {"token_usage": {"total_tokens": tokens}}
+
+    def __init__(self, model: ModelConfig, temperature: float = 0.1, log_cb=None):
+        self._model = model
+        self._temperature = temperature
+        self._client: Any = None
+        self._log_cb = log_cb
+
+    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
+        self._ctx_username = username or "octoever"
+
+    def _plog(self, level: str, msg: str):
+        if level == "ERROR": logger.error(msg)
+        elif level == "WARN": logger.warning(msg)
+        else: logger.info(msg)
+        if self._log_cb:
+            try: self._log_cb(level, f"[Dify] {msg}")
+            except Exception: pass
+
+    def _get_client(self):
+        import httpx
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=float(self._model.timeout or 60))
+        return self._client
+
+    async def ainvoke(self, messages: list, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
+        """发送 Dify 请求。从 messages 提取内容，替换 dify_inputs 中的 {{content}}。"""
+        import json as _json, time as _t
+        user_content = ""
+        for msg in messages:
+            if hasattr(msg, "content"):
+                user_content += str(msg.content)
+            elif isinstance(msg, dict):
+                user_content += str(msg.get("content", ""))
+
+        inputs = {}
+        try:
+            inputs = _json.loads(self._model.dify_inputs or "{}")
+        except Exception:
+            inputs = {"input_content": "{{content}}"}
+
+        for _k, _v in inputs.items():
+            if isinstance(_v, str) and "{{content}}" in _v:
+                inputs[_k] = _v.replace("{{content}}", user_content)
+            elif isinstance(_v, str) and _v == "":
+                inputs[_k] = user_content
+
+        payload = {"inputs": inputs, "response_mode": "blocking", "user": getattr(self, "_ctx_username", "octoever")}
+        headers = {"Authorization": self._model.authorization, "Content-Type": "application/json"}
+        self._plog("INFO", f"调用 Dify: url={self._model.base_url} content_len={len(user_content)} inputs={_json.dumps(inputs, ensure_ascii=False)[:200]}")
+        t0 = _t.perf_counter()
+        client = self._get_client()
+        resp = await client.post(self._model.base_url, json=payload, headers=headers)
+        if resp.status_code >= 400:
+            raw = resp.content
+            try:
+                err_body = raw.decode('utf-8', errors='replace')[:500]
+            except Exception:
+                err_body = str(raw)[:500]
+            raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+        data = resp.json()
+        elapsed = round((_t.perf_counter() - t0) * 1000, 1)
+        outputs = data.get("data", {}).get("outputs", {})
+        content = _json.dumps(outputs, ensure_ascii=False) if outputs else str(data)
+        self._plog("INFO", f"Dify 返回: {elapsed}ms preview={content[:100]}")
+        return self._FakeResponse(content, 0)
 
 
 # ── FastGPT LLM 适配器 ──

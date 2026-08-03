@@ -169,6 +169,7 @@ async def list_models(request: Request):
         "api_key": getattr(m, "api_key", ""), "access_key": getattr(m, "access_key", ""),
         "secret_key": getattr(m, "secret_key", ""), "agent_id": getattr(m, "agent_id", ""),
         "app_id": getattr(m, "app_id", ""), "authorization": getattr(m, "authorization", ""),
+        "dify_inputs": getattr(m, "dify_inputs", ""),
         "timeout": m.timeout,
         "last_test_ok": m.last_test_ok, "last_test_msg": m.last_test_msg,
         "today_call_count": m.today_call_count, "call_count_date": m.call_count_date,
@@ -189,6 +190,7 @@ async def get_model(model_id: str, request: Request):
         "agent_id": m.agent_id, "task_id": m.task_id, "chat_id": m.chat_id,
         "access_key": m.access_key, "secret_key": m.secret_key,
         "app_id": m.app_id, "authorization": m.authorization,
+        "dify_inputs": m.dify_inputs,
         "sign_method": m.sign_method, "callback_url": m.callback_url,
         "timeout": m.timeout, "created_at": m.created_at, "updated_at": m.updated_at,
     }, request)
@@ -221,6 +223,7 @@ async def create_model(request: Request):
         callback_url=body.get("callback_url", ""),
         app_id=body.get("app_id", ""),
         authorization=body.get("authorization", ""),
+        dify_inputs=body.get("dify_inputs", ""),
         timeout=int(body.get("timeout", 60)),
     )
     if not m.name:
@@ -290,6 +293,10 @@ async def test_unsaved_model(request: Request):
             missing = [k for k in ["base_url","agent_id","access_key","secret_key"] if not str(body.get(k, "")).strip()]
             if missing:
                 return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
+        elif mode == "dify":
+            missing = [k for k in ["base_url","authorization"] if not str(body.get(k, "")).strip()]
+            if missing:
+                return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
         elif mode == "fastgpt":
             missing = [k for k in ["base_url","app_id","authorization"] if not str(body.get(k, "")).strip()]
             if missing:
@@ -308,6 +315,44 @@ async def test_unsaved_model(request: Request):
             m = ModelConfig(**{k: body.get(k, "") for k in ["base_url","access_key","secret_key","agent_id","task_id","sign_method"]})
             m.timeout = timeout
             llm = _PowerAgentLLM(m, temperature)
+        elif mode == "dify" and body.get("base_url"):
+            # Dify: Workflow API
+            import uuid as _uuid, httpx, json as _json
+            t0_test = _time.perf_counter()
+            try:
+                _inputs = {}
+                try:
+                    _inputs = _json.loads(body.get("dify_inputs", "{}") or "{}")
+                except Exception:
+                    _inputs = {"input_content": "你好"}
+                # 将 {{content}} 替换为测试文本
+                for _k, _v in _inputs.items():
+                    if isinstance(_v, str) and "{{content}}" in _v:
+                        _inputs[_k] = _v.replace("{{content}}", "你好")
+                payload = {"inputs": _inputs, "response_mode": "blocking", "user": "test-user"}
+                headers = {"Authorization": body.get("authorization", ""), "Content-Type": "application/json"}
+                _auth_masked = headers["Authorization"][:20] + '...' if len(headers["Authorization"]) > 20 else headers["Authorization"]
+                logger.info(f"[Dify] 发送请求: url={body['base_url']} auth={_auth_masked} inputs={_json.dumps(_inputs, ensure_ascii=False)}")
+                resp = httpx.post(body["base_url"], json=payload, headers=headers, timeout=float(timeout))
+                logger.info(f"[Dify] 响应: status={resp.status_code}")
+                if resp.status_code >= 400:
+                    raw = resp.content
+                    try:
+                        err_body = raw.decode('utf-8', errors='replace')[:500]
+                    except Exception:
+                        err_body = str(raw)[:500]
+                    raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+                data = resp.json()
+                elapsed = round((_time.perf_counter() - t0_test) * 1000, 1)
+                # Dify blocking 返回: {"data": {"outputs": {...}, ...}}
+                outputs = data.get("data", {}).get("outputs", {})
+                content = _json.dumps(outputs, ensure_ascii=False) if outputs else str(data)[:200]
+                logger.info(f"Dify 测试成功: elapsed={elapsed}ms")
+                return {"status": "success", "message": "连接正常", "duration_ms": elapsed, "token_usage": 0, "response_preview": content[:100]}
+            except Exception as e:
+                err_msg = str(e)
+                logger.warning(f"Dify 测试失败: {err_msg[:300]}")
+                return {"status": "failed", "error": err_msg[:300]}
         elif mode == "fastgpt" and body.get("base_url"):
             # FastGPT: 非 OpenAI 兼容协议，需要专用请求格式
             import uuid as _uuid, httpx
@@ -413,6 +458,10 @@ async def test_model(model_id: str):
             missing = [k for k in ["base_url","agent_id","access_key","secret_key"] if not str(getattr(m, k, "")).strip()]
             if missing:
                 return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
+        elif m.mode == "dify":
+            missing = [k for k in ["base_url","authorization"] if not str(getattr(m, k, "")).strip()]
+            if missing:
+                return {"status": "failed", "error": f"缺少必填项: {', '.join(missing)}"}
         elif m.mode == "fastgpt":
             missing = [k for k in ["base_url","app_id","authorization"] if not str(getattr(m, k, "")).strip()]
             if missing:
@@ -423,6 +472,39 @@ async def test_model(model_id: str):
         if m.mode == "poweragent" and m.base_url:
             from ..extraction.engine import _PowerAgentLLM
             llm = _PowerAgentLLM(m, temperature)
+        elif m.mode == "dify" and m.base_url:
+            # Dify: Workflow API
+            import uuid as _uuid, httpx, json as _json
+            t0_test = _time.perf_counter()
+            try:
+                _inputs = {}
+                try:
+                    _inputs = _json.loads(m.dify_inputs or "{}")
+                except Exception:
+                    _inputs = {"input_content": "你好"}
+                for _k, _v in _inputs.items():
+                    if isinstance(_v, str) and "{{content}}" in _v:
+                        _inputs[_k] = _v.replace("{{content}}", "你好")
+                payload = {"inputs": _inputs, "response_mode": "blocking", "user": "test-user"}
+                headers = {"Authorization": m.authorization, "Content-Type": "application/json"}
+                resp = httpx.post(m.base_url, json=payload, headers=headers, timeout=float(m.timeout or 60))
+                if resp.status_code >= 400:
+                    raw = resp.content
+                    try:
+                        err_body = raw.decode('utf-8', errors='replace')[:500]
+                    except Exception:
+                        err_body = str(raw)[:500]
+                    raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+                data = resp.json()
+                elapsed = round((_time.perf_counter() - t0_test) * 1000, 1)
+                outputs = data.get("data", {}).get("outputs", {})
+                content = _json.dumps(outputs, ensure_ascii=False) if outputs else str(data)[:200]
+                logger.info(f"Dify 测试成功: elapsed={elapsed}ms")
+                return {"status": "success", "message": "连接正常", "duration_ms": elapsed, "token_usage": 0, "response_preview": content[:100]}
+            except Exception as e:
+                err_msg = str(e)
+                logger.warning(f"Dify 测试失败: {err_msg[:300]}")
+                return {"status": "failed", "error": err_msg[:300]}
         elif m.mode == "fastgpt" and m.base_url:
             # FastGPT: 非 OpenAI 兼容协议，需要专用请求格式
             import uuid as _uuid, httpx

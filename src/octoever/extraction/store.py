@@ -120,6 +120,9 @@ class ModelConfig:
     app_id: str = ""
     authorization: str = ""
 
+    # Dify
+    dify_inputs: str = ""          # JSON 字符串，如 {"input_content": "{{content}}"}
+
     timeout: int = 60
     # 测试状态（持久化）
     last_test_ok: bool | None = None   # None=未测试, True=成功, False=失败
@@ -369,7 +372,7 @@ class ExtractionStore:
                   "max_tokens": x.max_tokens, "agent_id": x.agent_id,
                   "task_id": x.task_id, "chat_id": x.chat_id,
                   "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization,
+                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
                   "timeout": x.timeout, "last_test_ok": x.last_test_ok,
                   "last_test_msg": x.last_test_msg,
                   "today_call_count": x.today_call_count,
@@ -386,7 +389,7 @@ class ExtractionStore:
         allowed = {"name", "base_url", "api_key", "model_name", "temperature",
                    "max_tokens", "agent_id", "task_id", "chat_id", "access_key",
                    "secret_key", "sign_method", "callback_url", "timeout", "mode",
-                   "app_id", "authorization",
+                   "app_id", "authorization", "dify_inputs",
                    "last_test_ok", "last_test_msg"}
         for k, v in data.items():
             if k in allowed:
@@ -400,7 +403,7 @@ class ExtractionStore:
                   "max_tokens": x.max_tokens, "agent_id": x.agent_id,
                   "task_id": x.task_id, "chat_id": x.chat_id,
                   "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization,
+                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
                   "timeout": x.timeout, "last_test_ok": x.last_test_ok,
                   "last_test_msg": x.last_test_msg,
                   "today_call_count": x.today_call_count,
@@ -422,7 +425,7 @@ class ExtractionStore:
                   "max_tokens": x.max_tokens, "agent_id": x.agent_id,
                   "task_id": x.task_id, "chat_id": x.chat_id,
                   "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization,
+                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
                   "timeout": x.timeout, "last_test_ok": x.last_test_ok,
                   "last_test_msg": x.last_test_msg,
                   "today_call_count": x.today_call_count,
@@ -451,7 +454,7 @@ class ExtractionStore:
                   "max_tokens": x.max_tokens, "agent_id": x.agent_id,
                   "task_id": x.task_id, "chat_id": x.chat_id,
                   "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization,
+                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
                   "timeout": x.timeout, "last_test_ok": x.last_test_ok,
                   "last_test_msg": x.last_test_msg,
                   "today_call_count": x.today_call_count,
