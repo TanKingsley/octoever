@@ -40,6 +40,7 @@
     <main class="main-content">
       <TasksView v-if="app.activeTab === 'tasks'" />
       <DagView v-if="app.activeTab === 'dag'" />
+      <DagFlowView v-if="app.activeTab === 'dagflow'" />
       <SchedulesView v-if="app.activeTab === 'schedules'" />
       <ConfigsView v-if="app.activeTab === 'configs'" />
       <ModelsView v-if="app.activeTab === 'models'" />
@@ -66,6 +67,7 @@ import ConfigsView from './views/ConfigsView.vue'
 import ModelsView from './views/ModelsView.vue'
 import ReviewDeskView from './views/ReviewDeskView.vue'
 import SettingsView from './views/SettingsView.vue'
+import DagFlowView from './views/DagFlowView.vue'
 
 const app = useAppStore()
 const icons = window.Icons || {}
