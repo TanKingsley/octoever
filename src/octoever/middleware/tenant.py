@@ -32,12 +32,12 @@ _PUBLIC_PREFIXES = (
     "/api/v1/auth/login",
     "/api/v1/health",
     "/docs", "/openapi.json", "/redoc",
-    "/static/", "/js/", "/css/", "/img/",
+    "/static/", "/js/", "/css/", "/img/", "/extraction-dist/",
     "/favicon.ico", "/metrics",
 )
 # 完整路径匹配（避免 "/" 误匹配所有路径）
 _PUBLIC_EXACT = {
-    "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction",
+    "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/extraction-v2",
     "/login.html", "/dashboard.html", "/board.html", "/share.html",
 }
 

@@ -394,6 +394,11 @@ if static_dir.exists():
     # 主挂载点
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
+    # Vite 构建产物
+    extraction_dist = static_dir / "extraction-dist"
+    if extraction_dist.exists():
+        app.mount("/extraction-dist", StaticFiles(directory=str(extraction_dist)), name="extraction_dist")
+
     @app.get("/login", include_in_schema=False)
     async def login_page():
         return FileResponse(str(static_dir / "login.html"))
@@ -426,6 +431,11 @@ if static_dir.exists():
     async def extraction_page():
         """智能提取。"""
         return FileResponse(str(static_dir / "extraction.html"))
+
+    @app.get("/extraction-v2", include_in_schema=False)
+    async def extraction_v2_page():
+        """智能提取 Vite 版。"""
+        return FileResponse(str(static_dir / "extraction-dist" / "index.html"))
 
 
 def _init_wizard():
