@@ -122,7 +122,7 @@ class DAGExecutor:
 
     def _get_upstream_items(self, node_id: str, edges: list[dict],
                             outputs: dict[str, list[ChainItem]]) -> list[ChainItem]:
-        """收集所有上游节点的输出，合并为单一列表。"""
+        """收集上游节点的输出，按边端口（port）筛选 condition 分支数据。"""
         incoming = [e for e in (edges or []) if e.get("to") == node_id]
         if not incoming:
             return []
@@ -130,10 +130,16 @@ class DAGExecutor:
         seen = set()
         for e in incoming:
             upstream_id = e.get("from", "")
+            port = e.get("port", "")
             for item in outputs.get(upstream_id, []):
-                if item.id not in seen:
-                    seen.add(item.id)
-                    all_items.append(item)
+                if item.id in seen:
+                    continue
+                # condition 分支筛选：只收集匹配 port 的数据
+                if port in ("true", "false"):
+                    if item.metadata.get("_branch") != port:
+                        continue
+                seen.add(item.id)
+                all_items.append(item)
         return all_items
 
     # ── Start：读取数据源 ──
@@ -208,32 +214,34 @@ class DAGExecutor:
 
         field = node.get("cond_field", "confidence")
         op = node.get("cond_op", "<")
-        threshold_str = node.get("cond_value", "80")
-        try:
-            threshold = float(threshold_str)
-        except ValueError:
-            threshold = 80
+        cond_value = node.get("cond_value", "80")
 
-        logger.info(f"[DAG-Condition] {field} {op} {threshold}, 共 {len(items)} 条")
+        logger.info(f"[DAG-Condition] {field} {op} {cond_value}, 共 {len(items)} 条")
 
-        # Condition 节点透传全部数据，由下游分别取用
-        # True/False 分支通过 edge.port 区分
         true_items = []
         false_items = []
         for item in items:
-            val = 0
-            last = item.results[-1] if item.results else None
-            if last:
-                if field == "confidence":
-                    conf = last.get("confidence", {})
-                    val = sum(conf.values()) / len(conf) * 100 if conf else 0
-                elif field == "status":
-                    val = 100 if last.get("status") == "success" else 0
             match = False
-            if op == "<":  match = val < threshold
-            elif op == ">=": match = val >= threshold
-            elif op == "<=": match = val <= threshold
-            elif op == ">":  match = val > threshold
+            last = item.results[-1] if item.results else None
+            if field == "confidence":
+                conf = last.get("confidence", {}) if last else {}
+                val = sum(conf.values()) / len(conf) * 100 if conf else 0
+                try:
+                    threshold = float(cond_value)
+                except ValueError:
+                    threshold = 80
+                if op == "<":  match = val < threshold
+                elif op == ">=": match = val >= threshold
+                elif op == "<=": match = val <= threshold
+                elif op == ">":  match = val > threshold
+                elif op == "==": match = abs(val - threshold) < 0.01
+            elif field == "extracted_field":
+                field_name = node.get("cond_field_name", "")
+                extracted = last.get("extracted", {}) if last else {}
+                actual = str(extracted.get(field_name, ""))
+                if op == "==": match = actual == str(cond_value)
+                elif op == "!=": match = actual != str(cond_value)
+                elif op == "contains": match = str(cond_value) in actual
             if match:
                 true_items.append(item)
             else:
