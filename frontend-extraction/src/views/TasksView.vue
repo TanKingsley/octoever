@@ -115,27 +115,26 @@
     </div>
 
     <!-- ── 任务详情弹窗 ── -->
-    <div v-if="store.detail" class="modal-overlay" @click.self="store.detail=null"><div class="modal modal-xl">
-      <div style="display:flex;align-items:center;gap:12px">
-        <button class="btn-sm" @click="store.detail=null">← 返回</button>
-        <h2 style="margin:0;font-size:18px">{{store.detail.name}}</h2>
+    <div v-if="store.detail" class="modal-overlay" @click.self="closeDetail"><div class="modal modal-xl">
+      <div class="detail-header" :class="'dh-'+store.detail.status">
+        <button class="btn-sm dh-back" @click="closeDetail">← 返回</button>
+        <h2 style="margin:0;font-size:18px;cursor:pointer">{{store.detail.name}}</h2>
         <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status)}}</span>
+        <span class="text-muted">配置: {{cfgName(store.detail.config_id)}} · 模型: {{mdlName(store.detail.model_id)}}</span>
+        <span v-if="store.detail.status==='running'" style="font-size:11px;color:#3b82f6">🟢 实时</span>
       </div>
-      <div class="detail-grid">
-        <div><span class="text-muted">进度:</span> {{store.detail.success_count}}/{{store.detail.total_count}} ({{store.detail.progress_pct}}%)</div>
-        <div><span class="text-muted">耗时:</span> {{store.fmtMs(store.detail.total_duration_ms)}}</div>
-        <div><span class="text-muted">平均:</span> {{store.fmtMs(store.detail.avg_duration_ms)}}/条</div>
-        <div><span class="text-muted">创建:</span> {{store.detail.created_at}}</div>
-      </div>
-      <h4>结果 ({{store.results.length}})</h4>
-      <div class="results-list"><div v-for="r in store.results.slice(0,50)" :key="r.id" class="result-item">
-        <span class="tag" :class="'tag-'+r.status">{{r.status}}</span>
-        <span class="text-muted">{{r.source_ref}}</span>
-        <span class="text-muted">{{store.fmtMs(r.duration_ms)}}</span>
-        <span v-if="r.extracted" style="font-size:11px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{JSON.stringify(r.extracted).slice(0,80)}}</span>
-      </div></div>
-      <details v-if="store.detail.logs?.length"><summary>执行日志 ({{store.detail.logs.length}})</summary><pre class="log-block">{{store.detail.logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n')}}</pre></details>
-      <div class="modal-actions"><button class="btn" @click="store.detail=null">关闭</button></div>
+      <div class="detail-grid"><div class="text-muted">进度: {{store.detail.success_count}}/{{store.detail.total_count}} ({{store.detail.progress_pct}}%)</div><div class="text-muted">耗时: {{store.fmtMs(store.detail.total_duration_ms)}}</div><div class="text-muted">平均: {{store.fmtMs(store.detail.avg_duration_ms)}}/条 · 模型: {{store.fmtMs(store.detail.model_avg_ms)}}</div><div class="text-muted">创建: {{store.detail.created_at}} · {{store.detail.created_by||''}}</div></div>
+
+      <!-- 子Tabs: 结果 / 失败 / 性能 / 日志 -->
+      <div class="sub-tabs"><div v-for="dt in detailTabs" :key="dt.key" class="sub-tab" :class="{active:detailTab===dt.key}" @click="detailTab=dt.key;if(dt.key==='perf')renderPerf()">{{dt.label}}<span v-if="dt.key==='results'"> ({{store.results.length}})</span></div></div>
+
+      <div v-if="detailTab==='results'" class="results-list"><div v-for="r in store.results.slice(0,100)" :key="r.id" class="result-item"><span class="tag" :class="'tag-'+r.status">{{r.status}}</span><span class="text-muted" style="min-width:120px">{{r.source_ref}}</span><span class="text-muted" style="min-width:60px">{{store.fmtMs(r.duration_ms)}}</span><span v-if="r.extracted" style="font-size:11px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{JSON.stringify(r.extracted).slice(0,100)}}</span></div></div>
+
+      <div v-if="detailTab==='failures'"><div v-for="f in (store.detail.failure_items||[]).slice(0,50)" :key="f.index" class="result-item fail-item"><span class="tag tag-failed">failed</span><span class="text-muted">{{f.source_ref}}</span><span style="font-size:11px;color:#dc2626;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{f.error}}</span></div><div v-if="!(store.detail.failure_items||[]).length" class="empty">暂无失败记录</div></div>
+
+      <div v-if="detailTab==='perf'"><div id="chart-duration" style="height:200px"></div><div id="chart-failure" style="height:200px;margin-top:10px"></div></div>
+
+      <div v-if="detailTab==='logs'"><pre v-if="store.detail.logs?.length" class="log-block">{{store.detail.logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n')}}</pre><div v-else class="empty">暂无日志</div></div>
     </div></div>
   </div>
 </template>
@@ -168,7 +167,11 @@ function onSearchInput(){clearTimeout(window._searchTimer);window._searchTimer=s
 function toggleAll(){if(allSelected.value)store.selectedIds=store.selectedIds.filter(id=>!store.paged.some(t=>t.id===id));else store.paged.forEach(t=>{if(!store.selectedIds.includes(t.id))store.selectedIds.push(t.id)})}
 function goPage(){const n=Math.min(store.totalPages,Math.max(1,parseInt(jumpPage.value)||1));store.page=n;jumpPage.value='';store.load()}
 
-function openDetail(id){store.loadDetail(id)}
+const detailTab=ref('results');const detailTabs=[{key:'results',label:'结果'},{key:'failures',label:'失败'},{key:'perf',label:'性能'},{key:'logs',label:'日志'}]
+let pollTimer=null
+function openDetail(id){store.loadDetail(id);detailTab.value='results'}
+function closeDetail(){clearInterval(pollTimer);store.detail=null}
+function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0],labels=['0-500ms','0.5-1s','1-30s','30s-1m','>1m'];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const el=document.getElementById('chart-duration');if(el&&window.echarts){const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:labels,axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}})};const el2=document.getElementById('chart-failure');if(el2){const c2=window.echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}},300)}
 function confirmDelete(t){if(confirmingDelete.value===t.id){store.remove(t.id);confirmingDelete.value=null}else confirmingDelete.value=t.id}
 async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};const ids=store.selectedIds.slice();for(const id of ids){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'})}catch(e){}};store.selectedIds=[];confirmingBatch.value=false;store.load();app.t('已删除 '+ids.length+' 个任务','success')}
 async function batchExport(){for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'json'}});const d=await r.json();const b=new Blob([JSON.stringify(d.results,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=id+'.json';a.click()}catch(e){}}}
@@ -253,4 +256,17 @@ function goModels(){app.activeTab='models'}
 details { margin-top: 8px; font-size: 12px; }
 summary { cursor: pointer; color: var(--c-accent); }
 .btn-close { margin-top: 12px; }
+/* detail */
+.detail-header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; margin: -24px -24px 0; border-radius: 12px 12px 0 0; }
+.dh-completed { background: #ecfdf5; }
+.dh-failed { background: #fef2f2; }
+.dh-running { background: #eff6ff; }
+.dh-partial { background: #fff7ed; }
+.dh-pending { background: #f5f3ff; }
+.dh-paused { background: #fffbeb; }
+.dh-back { border: 1px solid var(--c-border); background: var(--c-surface); }
+.sub-tabs { display: flex; gap: 0; border-bottom: 2px solid var(--c-border); margin: 8px 0; }
+.sub-tab { padding: 6px 14px; border: none; background: none; cursor: pointer; font-size: 12px; color: var(--c-text-muted); border-bottom: 2px solid transparent; margin-bottom: -2px; }
+.sub-tab.active { color: var(--c-accent); border-bottom-color: var(--c-accent); font-weight: 600; }
+.fail-item { background: #fef2f2; }
 </style>
