@@ -1,0 +1,3 @@
+- [tag-version-docs](tag-version-docs.md) — 每次打 git tag 后必须同步创建 docs/versions/ 版本记录
+- [no-auto-commit](no-auto-commit.md) — 不要自动提交代码，等用户明确说"提交"时再 commit
+- [DAG 连线预览坐标偏移](dag-temp-edge-coordinate-offset.md) — 修复 clientX/Y 未补偿画布偏移导致预览线错位

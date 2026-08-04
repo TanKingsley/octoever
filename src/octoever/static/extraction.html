@@ -2289,6 +2289,11 @@ const app = createApp({setup(){
   const dagZoom=ref(1);const dagPanX=ref(0);const dagPanY=ref(0);const dagPanning=ref(false);const dagPanStart=ref({x:0,y:0});
   const dagEdgeDragging=ref(false);const dagEdgeFrom=ref(null);const dagTempX=ref(0);const dagTempY=ref(0);
   var dagHoverTimer=null;var dagNodeIdCounter=0;const dagHoveredEdge=ref(-1);const dagPortHover=ref(-1);const dagDeleteConfirmIdx=ref(-1);const dagExpanded=ref(false);const dagValidateErrors=ref([]);const dagCtxMenu=ref({show:false,x:0,y:0});const dagCfgNodeIdx=ref(-1);const dagShowHelp=ref(false);
+  // ── FSM 模式锁：画布同一时刻只允许一种交互模式 ──
+  var _dagMode='idle';// idle|dragNode|dragEdge|panCanvas|ctxMenu|cfgOpen
+  function _dagEnter(mode){if(_dagMode!=='idle'&&_dagMode!==mode)return false;_dagMode=mode;return true;}
+  function _dagExit(mode){if(_dagMode===mode)_dagMode='idle';}
+  function _dagIs(mode){return _dagMode===mode;}
   const dagShortcuts=[{key:'Ctrl/Cmd + =',desc:'放大画布'},{key:'Ctrl/Cmd + -',desc:'缩小画布'},{key:'Ctrl/Cmd + 0',desc:'重置居中'},{key:'← ↑ ↓ →',desc:'平移画布(无节点选中时)'},{key:'Delete / Backspace',desc:'删除选中节点'},{key:'Esc',desc:'退出全屏'},{key:'Shift + 拖拽',desc:'取消网格吸附'}];
   const dagHelpNodes=[{type:'start',desc:'唯一数据入口，读取任务创建时选择的数据源。整个DAG只能有1个。',config:[]},{type:'task',desc:'对上游数据逐条调用LLM做结构化提取。',config:['提取配置','模型（可选，默认用任务配置）']},{type:'retry',desc:'只重跑上游失败的项，成功的直接透传。',config:['提取配置','模型']},{type:'condition',desc:'按规则分流数据到两条分支。全部数据透传，每条标记分支。两个输出端口必须都连线。',config:['字段：置信度/状态','运算符：< >= <= >','阈值：数字']},{type:'vote',desc:'多路并行结果择优，每项保留最优结果。',config:['策略：最高置信度/多数一致']},{type:'merge',desc:'多分支数据汇合去重。',config:['策略：Union拼接/优先级覆盖']},{type:'end',desc:'最终结果持久化落库。至少1个。',config:['落库策略在创建任务时配置']}];
   const dagDragType=ref(null);
@@ -2301,7 +2306,7 @@ const app = createApp({setup(){
   function _invalidateMaps(){_nodeMapCache=null;_edgeMapCache=null;}
   function getDagNode(id){_ensureMaps();return _nodeMapCache.get(id);}
   function dagPortPosX(n,dir){var isCond=n.type==='condition';if(dir==='out')return n.x+(isCond?50:60);return n.x-(isCond?50:60);}
-  function dagBezier(x1,y1,x2,y2){var dx=Math.abs(x2-x1),dy=Math.abs(y2-y1);var dist=Math.sqrt(dx*dx+dy*dy);var cp=Math.min(dist*0.5,120);if(cp<30)cp=30;return'M'+x1+' '+y1+' C'+(x1+cp)+' '+y1+','+(x2-cp)+' '+y2+','+x2+' '+y2;}
+  function dagBezier(x1,y1,x2,y2){var dx=Math.abs(x2-x1);var cp=Math.min(dx*0.2,50);if(cp<6)cp=6;var my=(y1+y2)/2;return'M'+x1+' '+y1+' C'+(x1+cp)+' '+my+','+(x2-cp)+' '+my+','+x2+' '+y2;}
   function dagEdgePath(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return'';return dagBezier(dagPortPosX(fn,'out'),fn.y,dagPortPosX(tn,'in'),tn.y);}
   function dagEdgeMidpoint(e){var fn=getDagNode(e.from),tn=getDagNode(e.to);if(!fn||!tn)return{x:0,y:0};return{x:(dagPortPosX(fn,'out')+dagPortPosX(tn,'in'))/2,y:(fn.y+tn.y)/2};}
   function initDagNodes(){var c=schedPolicyEdit.value.config;if(!c.dag_nodes||c.dag_nodes.length===0){c.dag_nodes=[{id:'start',type:'start',x:300,y:250},{id:'t1',type:'task',x:500,y:250},{id:'end1',type:'end',x:700,y:250}];c.dag_edges=[{from:'start',to:'t1'},{from:'t1',to:'end1'}];_invalidateMaps();}dagSelected.value=-1;nextTick(function(){dagResetView();});}
@@ -2316,18 +2321,21 @@ const app = createApp({setup(){
   function dagCopyNode(){if(dagSelected.value<0)return;var c=schedPolicyEdit.value.config;var src=JSON.parse(JSON.stringify(c.dag_nodes[dagSelected.value]));src.id='n'+Date.now()+'_'+(dagNodeIdCounter++);src.x+=50;src.y+=40;c.dag_nodes.push(src);dagSelected.value=c.dag_nodes.length-1;dagDeleteConfirmIdx.value=-1;_invalidateMaps();}
   function dagDeleteToggle(i){if(dagDeleteConfirmIdx.value===i){var c=schedPolicyEdit.value.config;var n=c.dag_nodes[i];c.dag_nodes.splice(i,1);c.dag_edges=(c.dag_edges||[]).filter(function(e){return e.from!==n.id&&e.to!==n.id;});dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;_invalidateMaps();}else{dagDeleteConfirmIdx.value=i;}}
   function dagNodeClick(i,e){if(e){e.stopPropagation();}dagSelected.value=dagSelected.value===i?-1:i;}
-  function dagNodeDown(i,e){if(e.button!==0)return;dagDragging.value=i;var n=schedPolicyEdit.value.config.dag_nodes[i];dagDragStart.value={sx:e.clientX,sy:e.clientY,nx:n.x,ny:n.y};e.preventDefault();}
+  function dagNodeDown(i,e){if(e.button!==0)return;if(!_dagEnter('dragNode'))return;dagDragging.value=i;var n=schedPolicyEdit.value.config.dag_nodes[i];dagDragStart.value={sx:e.clientX,sy:e.clientY,nx:n.x,ny:n.y};e.preventDefault();}
   // 端口拖拽连线
-  function dagPortOutDown(i,port,e){e.stopPropagation();e.preventDefault();dagEdgeDragging.value=true;dagEdgeFrom.value={idx:i,id:schedPolicyEdit.value.config.dag_nodes[i].id,port:port};dagTempX.value=e.clientX;dagTempY.value=e.clientY;}
+  function dagPortOutDown(i,port,e){e.stopPropagation();e.preventDefault();if(!_dagEnter('dragEdge'))return;dagEdgeDragging.value=true;var n=schedPolicyEdit.value.config.dag_nodes[i];dagEdgeFrom.value={idx:i,id:n.id,port:port};dagTempX.value=dagPortPosX(n,'out');dagTempY.value=n.y;}
   function dagPortInUp(i,e){e.stopPropagation();var tn=schedPolicyEdit.value.config.dag_nodes[i];// 方式1：端口拖拽连线
     if(dagEdgeDragging.value){var fi=dagEdgeFrom.value;var pt=fi.port||'out';if(dagCanConnect(fi.id,tn.id,pt)){var c=schedPolicyEdit.value.config;if(!c.dag_edges)c.dag_edges=[];c.dag_edges.push({from:fi.id,to:tn.id,port:pt});_invalidateMaps();}dagEdgeDragging.value=false;dagEdgeFrom.value=null;return;}// 方式2：点击连线——选中节点后，点击另一个节点的输入端口快速创建连线
     if(dagSelected.value>=0&&dagSelected.value!==i){var sn=schedPolicyEdit.value.config.dag_nodes[dagSelected.value];if(dagCanConnect(sn.id,tn.id,'out')){var c=schedPolicyEdit.value.config;if(!c.dag_edges)c.dag_edges=[];c.dag_edges.push({from:sn.id,to:tn.id,port:'out'});_invalidateMaps();}}}
-  function dagMouseUp(e){dagDragging.value=-1;dagPanning.value=false;if(dagEdgeDragging.value){dagEdgeDragging.value=false;dagEdgeFrom.value=null;}}
+  function dagMouseUp(e){dagDragging.value=-1;dagPanning.value=false;if(dagEdgeDragging.value){dagEdgeDragging.value=false;dagEdgeFrom.value=null;}_dagExit('dragNode');_dagExit('dragEdge');_dagExit('panCanvas');}
   function dagWheel(e){var rect=e.currentTarget.getBoundingClientRect();var mx=e.clientX-rect.left,my=e.clientY-rect.top;var z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;var dz=e.deltaY>0?-0.06:0.06;var newZ=Math.max(0.5,Math.min(1.5,z+dz));dagZoom.value=Math.round(newZ*100)/100;dagPanX.value=mx/newZ-(mx/z-px);dagPanY.value=my/newZ-(my/z-py);}
   function dagResetView(){dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;dagCtxMenu.value.show=false;dagCfgNodeIdx.value=-1;try{var cfg=schedPolicyEdit.value&&schedPolicyEdit.value.config;if(!cfg){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;return;}var nodes=cfg.dag_nodes||[];if(nodes.length===0){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;return;}var minX=nodes[0].x,maxX=nodes[0].x,minY=nodes[0].y,maxY=nodes[0].y;nodes.forEach(function(n){if(n.x<minX)minX=n.x;if(n.x>maxX)maxX=n.x;if(n.y<minY)minY=n.y;if(n.y>maxY)maxY=n.y;});var bw=maxX-minX+200,bh=maxY-minY+100;var cw=dagExpanded.value?window.innerWidth-100:640;var ch=dagExpanded.value?window.innerHeight-140:420;var fitZ=Math.min(cw/bw,ch/bh,1.5);dagZoom.value=Math.round(fitZ*100)/100;dagPanX.value=Math.round((cw/dagZoom.value-bw)/2-minX+100);dagPanY.value=Math.round((ch/dagZoom.value-bh)/2-minY+50);}catch(e){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;}}
-  function dagContextStart(e){dagPanning.value=true;dagPanStart.value={x:e.clientX-dagPanX.value,y:e.clientY-dagPanY.value};}
+  function dagContextStart(e){if(!_dagEnter('panCanvas'))return;dagPanning.value=true;dagPanStart.value={x:e.clientX-dagPanX.value,y:e.clientY-dagPanY.value};}
+  var _dagCanvasEl=null;
+  function _dagSyncTemp(e){if(!_dagCanvasEl)return;var rect=_dagCanvasEl.getBoundingClientRect();var z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;dagTempX.value=(e.clientX-rect.left)/z-px;dagTempY.value=(e.clientY-rect.top)/z-py;}
   function dagMouseMove(e){
-    if(dagEdgeDragging.value){dagTempX.value=e.clientX;dagTempY.value=e.clientY;return;}
+    if(!_dagCanvasEl)_dagCanvasEl=e.currentTarget;
+    if(dagEdgeDragging.value){_dagSyncTemp(e);return;}
     if(dagPanning.value){dagPanX.value=e.clientX-dagPanStart.value.x;dagPanY.value=e.clientY-dagPanStart.value.y;return;}
     if(dagDragging.value<0)return;
     var ds=dagDragStart.value,z=dagZoom.value||1;
@@ -2343,12 +2351,12 @@ const app = createApp({setup(){
     if(e.clientY-rect.top<edge)dagPanY.value=py+speed/z;
     if(rect.bottom-e.clientY<edge)dagPanY.value=py-speed/z;
   }
-  function dagTempEdgePath(){if(!dagEdgeFrom.value)return'';var fn=getDagNode(dagEdgeFrom.value.id);if(!fn)return'';var z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;var cx=(dagTempX.value/z)-px,cy=(dagTempY.value/z)-py;return dagBezier(dagPortPosX(fn,'out'),fn.y,cx,cy);}
+  function dagTempEdgePath(){if(!dagEdgeFrom.value)return'';var fn=getDagNode(dagEdgeFrom.value.id);if(!fn)return'';return dagBezier(dagPortPosX(fn,'out'),fn.y,dagTempX.value,dagTempY.value);}
   function dagDeleteEdge(idx){var edges=schedPolicyEdit.value.config.dag_edges||[];edges.splice(idx,1);dagHoveredEdge.value=-1;_invalidateMaps();}
-  function dagCanvasClick(){dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;dagCtxMenu.value.show=false;dagCfgNodeIdx.value=-1;dagFlowDelId.value='';}
-  function dagCfgOpen(i,e){e.stopPropagation();var n=schedPolicyEdit.value.config.dag_nodes[i];if(!n.config_id)n.config_id='';if(!n.model_id)n.model_id='';if(!n.cond_op)n.cond_op='<';if(!n.cond_value)n.cond_value='';if(!n.vote_strategy)n.vote_strategy='highest_confidence';if(!n.merge_strategy)n.merge_strategy='union';dagSelected.value=i;dagCfgNodeIdx.value=dagCfgNodeIdx.value===i?-1:i;}
+  function dagCanvasClick(){dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;dagCtxMenu.value.show=false;dagCfgNodeIdx.value=-1;dagFlowDelId.value='';_dagExit('ctxMenu');_dagExit('cfgOpen');}
+  function dagCfgOpen(i,e){e.stopPropagation();if(!_dagEnter('cfgOpen'))return;var n=schedPolicyEdit.value.config.dag_nodes[i];if(!n.config_id)n.config_id='';if(!n.model_id)n.model_id='';if(!n.cond_op)n.cond_op='<';if(!n.cond_value)n.cond_value='';if(!n.vote_strategy)n.vote_strategy='highest_confidence';if(!n.merge_strategy)n.merge_strategy='union';dagSelected.value=i;dagCfgNodeIdx.value=dagCfgNodeIdx.value===i?-1:i;if(dagCfgNodeIdx.value===-1)_dagExit('cfgOpen');}
   function dagClearEdges(i){if(i<0)return;var n=schedPolicyEdit.value.config.dag_nodes[i];schedPolicyEdit.value.config.dag_edges=(schedPolicyEdit.value.config.dag_edges||[]).filter(function(e){return e.from!==n.id&&e.to!==n.id;});_invalidateMaps();}
-  function dagNodeCtxMenu(i,e){e.preventDefault();e.stopPropagation();dagSelected.value=i;dagCtxMenu.value={show:true,x:e.offsetX,y:e.offsetY};}
+  function dagNodeCtxMenu(i,e){e.preventDefault();e.stopPropagation();if(!_dagEnter('ctxMenu'))return;dagSelected.value=i;dagCtxMenu.value={show:true,x:e.offsetX,y:e.offsetY};}
   function dagCanvasDrop(e){if(!dagDragType.value)return;var rect=e.currentTarget.getBoundingClientRect();var x=e.clientX-rect.left,y=e.clientY-rect.top;var z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;x=(x/z)-px;y=(y/z)-py;addDagNodeAt(dagDragType.value,Math.round(x/20)*20,Math.round(y/20)*20);dagDragType.value=null;}
   function addDagNodeAt(type,x,y){var c=schedPolicyEdit.value.config;if(!c.dag_nodes)c.dag_nodes=[];if((type==='start'||type==='end')&&c.dag_nodes.some(function(n){return n.type===type;}))return;var id='n'+Date.now()+'_'+(dagNodeIdCounter++);c.dag_nodes.push({id:id,type:type,x:x,y:y});dagSelected.value=c.dag_nodes.length-1;_invalidateMaps();}
   function dagValidate(){var nodes=schedPolicyEdit.value.config.dag_nodes||[],edges=schedPolicyEdit.value.config.dag_edges||[];var errs=[];
@@ -2389,7 +2397,7 @@ const app = createApp({setup(){
   function dagNodeColor(type){var m={start:'#10b981',end:'#6b7280',condition:'#f59e0b',retry:'#60a5fa',vote:'#7c3aed',merge:'#7c3aed',split:'#7c3aed',task:'#3b82f6'};return m[type]||'#3b82f6';}
   function dagNodeIcon(type){var m={start:'⏻',task:'⬡',condition:'◇',end:'⏹',retry:'↻',vote:'⊚',merge:'⊞',split:'⫼'};return m[type]||'⬡';}
   // 键盘：Shift 吸附 + ESC 收起全屏
-  if(typeof window!=='undefined'){window.addEventListener('keydown',function(e){if(e.key==='Shift')dagShift.value=true;if(e.key==='Escape'&&dagExpanded.value){dagExpanded.value=false;}if((e.key==='Delete'||e.key==='Backspace')&&dagSelected.value>=0&&schedPolicyEdit.value&&schedPolicyEdit.value.policy_type==='task_chain'){e.preventDefault();dagDeleteToggle(dagSelected.value);}
+  if(typeof window!=='undefined'){window.addEventListener('keydown',function(e){if(e.key==='Shift')dagShift.value=true;if(e.key==='Escape'){dagExpanded.value=false;_dagMode='idle';}if((e.key==='Delete'||e.key==='Backspace')&&dagSelected.value>=0&&schedPolicyEdit.value&&schedPolicyEdit.value.policy_type==='task_chain'){e.preventDefault();dagDeleteToggle(dagSelected.value);}
     // 缩放快捷键
     if(e.ctrlKey||e.metaKey){if(e.key==='='||e.key==='+'){e.preventDefault();var z=dagZoom.value||1;dagZoom.value=Math.round(Math.min(1.5,z+0.1)*100)/100;}if(e.key==='-'){e.preventDefault();var z=dagZoom.value||1;dagZoom.value=Math.round(Math.max(0.5,z-0.1)*100)/100;}if(e.key==='0'){e.preventDefault();dagResetView();}}
     // 方向键平移
