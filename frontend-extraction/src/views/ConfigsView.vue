@@ -1,5 +1,6 @@
 <template>
   <div class="configs-view">
+    <div class="main-header"><div><h2>提取配置</h2><p>定义目标输出字段与提示词模板 — 让模型按你的规则提取</p></div><button class="btn btn-primary" @click="openNew">＋ 新建配置</button></div>
     <div class="toolbar">
       <input v-model="store.filter" placeholder="搜索配置..." class="input" style="width:200px" @input="store.page=1" />
       <button class="btn btn-primary" @click="openNew">+ 新建配置</button>

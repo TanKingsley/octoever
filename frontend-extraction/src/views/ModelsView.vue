@@ -1,6 +1,7 @@
 <template>
   <div class="models-view">
-    <div class="toolbar"><button class="btn btn-primary" @click="store.openEdit(null)">+ 新建模型</button><span class="text-muted">共 {{ store.items.length }} 个</span></div>
+    <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button class="btn btn-primary" @click="store.openEdit(null)">＋ 新建模型</button></div>
+    <div class="toolbar"><span class="text-muted">共 {{ store.items.length }} 个</span></div>
     <div class="card-grid">
       <div v-for="m in store.items" :key="m.id" class="card">
         <div class="card-header">

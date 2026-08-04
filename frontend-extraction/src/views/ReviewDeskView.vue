@@ -1,5 +1,6 @@
 <template>
   <div class="review-desk">
+    <div class="main-header"><div><h2>数据审校</h2><p>审核提取结果，通过/驳回/修正，保证数据质量</p></div></div>
     <div class="toolbar">
       <select v-model="statusFilter" class="input" style="width:100px"><option value="">全部</option><option value="pending">待审核</option><option value="approved">已通过</option><option value="rejected">已驳回</option></select>
       <input v-model="search" placeholder="搜索..." class="input" style="width:180px" />

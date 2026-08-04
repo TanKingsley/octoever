@@ -1,5 +1,6 @@
 <template>
   <div class="dag-view">
+    <div class="main-header"><div><h2>任务链</h2><p>编排多节点 DAG 流水线，支持多模型串联、条件分流、投票择优</p></div><button class="btn btn-primary" @click="showCreate=true">＋ 新建任务链</button></div>
     <div class="stat-cards">
       <div class="stat-card"><span class="stat-num">{{ dagTasks.length }}</span><span class="stat-label">任务链</span></div>
       <div class="stat-card"><span class="stat-num" style="color:#3b82f6">{{ dagTasks.filter(t=>t.status==='running').length }}</span><span class="stat-label">运行中</span></div>

@@ -1,5 +1,6 @@
 <template>
   <div class="schedules-view">
+    <div class="main-header"><div><h2>定时任务</h2><p>管理所有定时调度的提取任务</p></div></div>
     <div class="toolbar"><input v-model="store.filter" placeholder="搜索..." class="input" style="width:200px" @input="store.page=1" /><span class="text-muted">共 {{ store.items.length }} 个</span></div>
     <div class="card-grid">
       <div v-for="s in store.paged" :key="s.id" class="card">

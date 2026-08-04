@@ -169,6 +169,11 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 /* ══ Main ══ */
 .main-content { flex: 1; overflow-y: auto; padding: 20px 24px; }
 
+/* ══ Page Header ══ */
+.main-header { padding: 20px 24px 0; display: flex; align-items: flex-start; justify-content: space-between; background: linear-gradient(180deg,#f8faff 0%,transparent 100%); }
+.main-header h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.5px; margin-bottom: 2px; }
+.main-header p { font-size: 12px; color: var(--c-text-muted); }
+
 /* ══ Shared Components ══ */
 .stat-cards { display: flex; gap: 12px; flex-wrap: wrap; }
 .stat-card { background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 10px; padding: 12px 18px; text-align: center; min-width: 72px; }

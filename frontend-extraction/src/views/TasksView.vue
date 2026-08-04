@@ -1,5 +1,6 @@
 <template>
   <div class="tasks-view">
+    <div class="main-header"><div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div><button class="btn btn-primary" @click="openCreate('file_upload')">＋ 新建任务</button></div>
     <!-- ── 统计卡片 ── -->
     <div class="stat-grid">
       <div class="stat-card stat-donut" @click="store.filter.status='';store.load()">
