@@ -4,7 +4,9 @@
       "Bash(PYTHONPATH=/Users/changc_cq/nl2sql-project/src /opt/homebrew/bin/python3.11 -m pytest /Users/changc_cq/nl2sql-project/tests/test_api.py -v --tb=long)",
       "Bash(PYTHONPATH=/Users/changc_cq/nl2sql-project/src /opt/homebrew/bin/python3.11 -m pytest /Users/changc_cq/nl2sql-project/tests/ -v --tb=short)",
       "Bash(PYTHONPATH=/Users/changc_cq/nl2sql-project/src /opt/homebrew/bin/python3.11 -m pytest /Users/changc_cq/nl2sql-project/tests/test_conversation.py::TestConversationStore::test_persistence -v --tb=long)",
-      "Bash(PYTHONPATH=/Users/changc_cq/nl2sql-project/src /opt/homebrew/bin/python3.11 -m pytest /Users/changc_cq/nl2sql-project/tests/ --tb=line -q)"
+      "Bash(PYTHONPATH=/Users/changc_cq/nl2sql-project/src /opt/homebrew/bin/python3.11 -m pytest /Users/changc_cq/nl2sql-project/tests/ --tb=line -q)",
+      "Bash(git add *)",
+      "Bash(git commit *)"
     ]
   }
 }
