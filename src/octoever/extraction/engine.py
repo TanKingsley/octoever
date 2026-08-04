@@ -33,6 +33,14 @@ from .store import (
     _hash_id,
     _now,
 )
+from .engine_providers import _DifyLLM, _FastGPTLLM, _PowerAgentLLM
+from .engine_review import _trigger_review
+from .engine_budget import (
+    _record_task_cost,
+    _get_throttle_sem,
+    _check_budget_blocked,
+    _check_budget_fallback,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,262 +59,6 @@ class _TaskControl:
     def __init__(self):
         self.paused = False
         self.cancelled = False
-
-
-async def _trigger_review(task, tenant_id: str = "default") -> None:
-    """任务完成后检查审核规则，匹配则创建审核记录（异步）。"""
-    try:
-        from ..review.store import get_review_store, ReviewRecord
-        from ..extraction.store import get_extraction_store
-        review_store = get_review_store(tenant_id)
-        ext_store = get_extraction_store(tenant_id)
-        rules = review_store.list_rules()
-        if not rules:
-            return
-        results = ext_store.get_results(task.id, limit=99999)
-        if not results:
-            return
-        for rule in rules:
-            if not rule.enabled:
-                continue
-            # 作用域检查
-            if rule.config_ids and rule.config_ids[0] != "all":
-                if task.config_id not in rule.config_ids:
-                    continue
-            # 条件匹配
-            for result in results:
-                if result.get("status") not in ("success", "pending_review"):
-                    continue
-                if _match_review_conditions(rule, result):
-                    record = ReviewRecord(
-                        task_id=task.id, result_id=result.get("id", ""),
-                        rule_id=rule.id, auditor_username=rule.primary_auditor,
-                        status="pending",
-                    )
-                    review_store.add_record(record)
-                    logger.info(f"[审核] 已创建审核记录: task={task.id} result={result.get('id','')} auditor={rule.primary_auditor}")
-    except Exception as e:
-        logger.warning(f"[审核] 创建审核记录失败: {e}")
-
-
-def _match_review_conditions(rule, result: dict) -> bool:
-    """检查单个结果是否满足审核规则的条件。"""
-    conditions = rule.conditions or []
-    if rule.trigger_mode == "none" or not conditions:
-        return True
-    extracted = result.get("extracted", {})
-    confidence = result.get("confidence", {})
-
-    def _check(c) -> bool:
-        field = c.get("field", "")
-        op = c.get("operator", "<")
-        val = str(c.get("value", ""))
-        if field == "confidence":
-            conf_vals = [v for v in confidence.values() if isinstance(v, (int, float))]
-            avg = sum(conf_vals) / len(conf_vals) if conf_vals else 0
-            threshold = float(val) / 100 if val.replace(".", "").isdigit() else 0
-            return _compare_val(avg, op, threshold)
-        if field == "extracted_field":
-            for k, v in extracted.items():
-                sv = str(v).lower() if v else ""
-                if op == "contains" and val.lower() in sv:
-                    return True
-                if op == "not_contains" and val.lower() not in sv:
-                    return True
-                if op == "is_empty" and not sv:
-                    return True
-                if op == "not_empty" and sv:
-                    return True
-            return False
-        if field == "task_type":
-            task_type = "extraction"
-            return _compare_str(task_type, op, val)
-        if field == "data_size":
-            return _compare_val(result.get("source_content", ""), op, float(val) if val.isdigit() else 0)
-        return True
-
-    if rule.trigger_mode == "any":
-        return any(_check(c) for c in conditions)
-    return all(_check(c) for c in conditions)
-
-
-def _compare_val(actual, op: str, expected) -> bool:
-    try:
-        a, e = float(actual), float(expected)
-    except (ValueError, TypeError):
-        return False
-    if op == "<": return a < e
-    if op == ">": return a > e
-    if op == "<=": return a <= e
-    if op == ">=": return a >= e
-    if op == "=": return a == e
-    if op == "!=": return a != e
-    return False
-
-
-def _compare_str(actual: str, op: str, expected: str) -> bool:
-    if op == "=": return actual == expected
-    if op == "!=": return actual != expected
-    if op == "contains": return expected in actual
-    return False
-
-
-async def _record_task_cost(task, tenant_id: str = "default") -> None:
-    """逐条记录每个 LLM 调用的成本（异步，不影响任务流程）。
-
-    支持 Token 计量 / 多媒体混合 / 按请求 / 按推理时长 / 周期定额。
-    """
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        from ..cost.store import get_cost_store, CostRecord
-        from ..extraction.store import get_extraction_store
-        cost_store = get_cost_store(tenant_id)
-        ext_store = get_extraction_store(tenant_id)
-        results = ext_store.get_results(task.id, limit=99999)
-        if not results:
-            logger.debug(f"[成本] 提取任务 {task.id} 无结果，跳过")
-            return
-        models = {m.identifier: m for m in cost_store.list_models()}
-        if not models:
-            logger.debug(f"[成本] 提取任务 {task.id}: 无成本模型配置，跳过")
-            return
-
-        username = getattr(task, "created_by", "") or getattr(task, "username", "") or ""
-        recorded = 0
-
-        for r in results:
-            model_name = (r.get("model_name") or "").strip().lower()
-            if not model_name or model_name == "regex":
-                continue
-            model = models.get(model_name)
-            if not model or not model.enabled:
-                continue
-
-            input_t = int(r.get("input_tokens") or r.get("token_usage", 0) or 0)
-            output_t = int(r.get("output_tokens", 0) or 0)
-            images = int(r.get("image_count", 0) or 0)
-            duration = float(r.get("duration_ms", 0) or 0)
-            status = r.get("status", "")
-
-            if model.pricing_mode == "token":
-                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
-            elif model.pricing_mode == "token_media":
-                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price + images * model.image_price
-            elif model.pricing_mode == "request":
-                cost_val = model.request_price
-            elif model.pricing_mode == "duration":
-                cost_val = (duration / 1000) * model.duration_price
-            else:
-                cost_val = r.get("cost", 0) or 0  # periodic 由人工填写
-
-            record = CostRecord(
-                model_id=model.identifier,
-                model_name=model.name,
-                task_id=task.id,
-                task_name=task.name,
-                username=username,
-                input_tokens=input_t,
-                output_tokens=output_t,
-                image_count=images,
-                duration_ms=duration,
-                cost=round(cost_val, 6),
-                currency=model.currency,
-                status=status,
-            )
-            cost_store.add_record(record)
-            logger.info(f"[成本] model={model.identifier} input={input_t} output={output_t}"
-                        f" images={images} duration={duration:.0f}ms"
-                        f" cost={round(cost_val,6)} {model.currency}"
-                        f" status={status} task={task.id}")
-            recorded += 1
-
-        if recorded > 0:
-            logger.info(f"[成本] 任务 {task.id} 共记录 {recorded} 条调用")
-    except Exception as e:
-        logger.warning(f"[成本] 记录失败: {e}")
-
-
-# ── 限流信号量（进程内共享）─
-_throttle_semaphores: dict[str, asyncio.Semaphore] = {}
-_throttle_lock = asyncio.Lock()
-
-
-async def _get_throttle_sem(model_id: str) -> asyncio.Semaphore | None:
-    """获取模型的限流信号量。已达限额的模型会受限。"""
-    try:
-        from .cost.store import get_cost_store
-        store = get_cost_store()
-        model = store.get_model(model_id)
-        if not model or not model.enabled:
-            return None
-        if model.limit_action != "throttle":
-            return None
-        budget = model.budget_limit or 0
-        if budget <= 0:
-            return None
-        period_cost = model.month_cost or 0
-        warn_val = model.warn_value if model.warn_enabled else 0
-        if period_cost / budget * 100 < warn_val:
-            return None  # 未超预警，不限速
-
-        rps = max(0.1, model.throttle_rps or 1.0)
-        async with _throttle_lock:
-            sem = _throttle_semaphores.get(model_id)
-            if sem is None or abs(sem._value - rps) > 0.01:
-                sem = asyncio.Semaphore(int(rps))
-                _throttle_semaphores[model_id] = sem
-        return sem
-    except Exception:
-        return None
-
-
-async def _check_budget_blocked(model_id: str) -> str | None:
-    """检查模型是否因预算超限被 block。返回 None = 放行，返回字符串 = 错误原因。"""
-    try:
-        from .cost.store import get_cost_store
-        store = get_cost_store()
-        m = store.get_model(model_id)
-        if not m or not m.enabled:
-            return None  # 已停用的模型由上层处理
-        if m.limit_action != "block" or not m.limit_enabled:
-            return None
-        budget = m.budget_limit or 0
-        if budget <= 0:
-            return None
-        period_cost = m.month_cost or 0
-        limit_val = m.limit_value if m.limit_type == "percent" else (m.limit_value / budget * 100 if budget > 0 else 0)
-        pct = period_cost / budget * 100 if budget > 0 else 0
-        if pct >= limit_val:
-            logger.warning(f"[预算] 模型 {model_id} 已达限额: {pct:.1f}%/{limit_val:.0f}% period_cost={period_cost:.2f} budget={budget}")
-            return f"预算超限（{pct:.1f}%/{limit_val:.0f}%），模型调用已暂停，请等待下个预算周期"
-    except Exception:
-        pass
-    return None
-
-
-async def _check_budget_fallback(model_id: str) -> bool:
-    """检查模型是否因预算超限应触发 fallback 降级。"""
-    try:
-        from .cost.store import get_cost_store
-        store = get_cost_store()
-        m = store.get_model(model_id)
-        if not m or not m.enabled or not m.limit_enabled:
-            return False
-        if m.limit_action != "fallback":
-            return False
-        budget = m.budget_limit or 0
-        if budget <= 0:
-            return False
-        period_cost = m.month_cost or 0
-        limit_val = m.limit_value if m.limit_type == "percent" else (m.limit_value / budget * 100 if budget > 0 else 0)
-        pct = period_cost / budget * 100 if budget > 0 else 0
-        if pct >= limit_val:
-            logger.warning(f"[预算] 模型 {model_id} 超限触发 fallback: {pct:.1f}%/{limit_val:.0f}% → 降为系统默认模型")
-            return True
-    except Exception:
-        pass
-    return False
 
 
 # ── 引擎 ──
@@ -356,11 +108,35 @@ class ExtractionEngine:
                 self._emit(on_event, "resumed", "")
                 return
 
+        # 检查是否关联了任务链策略
+        chain_policy_id = task.exec_settings.get("policy_id", "")
+        if chain_policy_id:
+            try:
+                from ..schedule.store import get_schedule_store
+                _sstore = get_schedule_store(self._tenant_id)
+                _policy = _sstore.get(chain_policy_id)
+                if _policy and _policy.enabled and _policy.policy_type == "task_chain" and (_policy.config or {}).get("dag_nodes"):
+                    from .dag_engine import DAGExecutor
+                    executor = DAGExecutor(self)
+                    self._current_task = task  # 确保 _emit_log 写入任务 UI 日志
+                    self._update_status(task, "running", started_at=_now())
+                    self._emit(on_event, "init", {"config": "DAG 任务链: " + (_policy.name or ""), "model": ""})
+                    await executor.run({"config": _policy.config}, task)
+                    # 从 end 节点落库后 task 已更新统计，此处仅设 completed
+                    self._update_status(task, "completed", finished_at=_now(),
+                                        pending_count=0, progress_pct=100)
+                    self._emit(on_event, "done", {"status": "completed", "total": task.total_count,
+                                                   "success": task.success_count, "failed": task.failed_count})
+                    return
+            except Exception as e:
+                logger.warning(f"[DAG] 任务链执行失败，回退标准流程: {e}")
+
         # 通过调度引擎排队
         try:
             from ..schedule.engine import get_schedule_engine
             sched = await get_schedule_engine(self._tenant_id)
             is_scheduled = task.exec_settings.get("schedule_type", "once") != "once"
+            # 任务自身优先级（Wizard 设置，默认 5）
             task_pri = int(task.exec_settings.get("priority", 5) or 5)
             username = task.created_by or ""
             result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled, username=username)
@@ -373,45 +149,6 @@ class ExtractionEngine:
                 return
         except Exception as e:
             logger.warning(f"[提取] 调度引擎调用失败，回退直接执行: {e}")
-
-        # 任务链：DAG 执行（优先读取任务快照，向后兼容模板引用）
-        dag_snapshot = task.exec_settings.get("dag_snapshot")
-        chain_policy_id = task.exec_settings.get("policy_id", "")
-        dag_config = None
-        dag_name = ""
-
-        if dag_snapshot and dag_snapshot.get("dag_nodes"):
-            # 快照模式：任务创建时已固化 DAG，不受模板后续修改影响
-            dag_config = {"dag_nodes": dag_snapshot["dag_nodes"], "dag_edges": dag_snapshot.get("dag_edges", [])}
-            dag_name = dag_snapshot.get("template_name", "快照")
-            logger.info(f"[DAG] 使用任务快照执行: {dag_name}")
-        elif chain_policy_id:
-            # 兼容模式：从策略存储加载最新模板
-            try:
-                from ..schedule.store import get_schedule_store
-                _sstore = get_schedule_store(self._tenant_id)
-                _policy = _sstore.get(chain_policy_id)
-                if _policy and _policy.enabled and _policy.policy_type == "task_chain":
-                    dag_config = _policy.config or {}
-                    dag_name = _policy.name or ""
-            except Exception as e:
-                logger.warning(f"[DAG] 模板加载失败: {e}")
-
-        if dag_config and dag_config.get("dag_nodes"):
-            from .dag_engine import DAGExecutor
-            executor = DAGExecutor(self, on_event)
-            self._current_task = task
-            self._update_status(task, "running", started_at=_now())
-            self._emit(on_event, "init", {"config": "DAG 任务链: " + (dag_name or ""), "model": ""})
-            await executor.run({"config": dag_config}, task)
-            self._update_status(task, "completed", finished_at=_now(), pending_count=0, progress_pct=100)
-            self._emit(on_event, "done", {"status": "completed", "total": task.total_count, "success": task.success_count, "failed": task.failed_count})
-            try:
-                _sched = await get_schedule_engine(self._tenant_id)
-                _sched.task_done(task_id)
-            except Exception:
-                pass
-            return
 
         control = _TaskControl()
         _RUNNING_TASKS[task_id] = control
@@ -1448,7 +1185,7 @@ class ExtractionEngine:
         if not p.exists():
             raise ValueError(f"目录不存在: {dir_path}")
 
-        from ..utils.doc_store import _parse_content
+        from ..utils.doc_parser import _parse_content
         import fnmatch
 
         items = []
@@ -1660,381 +1397,6 @@ class ExtractionEngine:
             "pending_count": 0,
             "progress_pct": round(len(results) / max(task.total_count, 1) * 100, 1),
         })
-
-
-# ── Dify LLM 适配器 ──
-
-class _DifyLLM:
-    """Dify 业务平台 LLM 适配器。
-
-    仅支持本地文件解析，内容通过 dify_inputs 的 {{content}} 占位符传入。
-    请求格式：POST {base_url}  body: {inputs, response_mode: "blocking", user}
-    """
-
-    class _FakeResponse:
-        def __init__(self, content: str, tokens: int = 0):
-            self.content = content
-            self.response_metadata = {"token_usage": {"total_tokens": tokens}}
-
-    def __init__(self, model: ModelConfig, temperature: float = 0.1, log_cb=None):
-        self._model = model
-        self._temperature = temperature
-        self._client: Any = None
-        self._log_cb = log_cb
-
-    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
-        self._ctx_username = username or "octoever"
-
-    def _plog(self, level: str, msg: str):
-        if level == "ERROR": logger.error(msg)
-        elif level == "WARN": logger.warning(msg)
-        else: logger.info(msg)
-        if self._log_cb:
-            try: self._log_cb(level, f"[Dify] {msg}")
-            except Exception: pass
-
-    def _get_client(self):
-        import httpx
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=float(self._model.timeout or 60))
-        return self._client
-
-    async def ainvoke(self, messages: list, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
-        """发送 Dify 请求。从 messages 提取内容，替换 dify_inputs 中的 {{content}}。"""
-        import json as _json, time as _t
-        user_content = ""
-        for msg in messages:
-            if hasattr(msg, "content"):
-                user_content += str(msg.content)
-            elif isinstance(msg, dict):
-                user_content += str(msg.get("content", ""))
-
-        inputs = {}
-        try:
-            inputs = _json.loads(self._model.dify_inputs or "{}")
-        except Exception:
-            inputs = {"input_content": "{{content}}"}
-
-        for _k, _v in inputs.items():
-            if isinstance(_v, str) and "{{content}}" in _v:
-                inputs[_k] = _v.replace("{{content}}", user_content)
-            elif isinstance(_v, str) and _v == "":
-                inputs[_k] = user_content
-
-        payload = {"inputs": inputs, "response_mode": "blocking", "user": getattr(self, "_ctx_username", "octoever")}
-        headers = {"Authorization": self._model.authorization, "Content-Type": "application/json"}
-        self._plog("INFO", f"调用 Dify: url={self._model.base_url} content_len={len(user_content)} inputs={_json.dumps(inputs, ensure_ascii=False)[:200]}")
-        t0 = _t.perf_counter()
-        client = self._get_client()
-        resp = await client.post(self._model.base_url, json=payload, headers=headers)
-        if resp.status_code >= 400:
-            raw = resp.content
-            try:
-                err_body = raw.decode('utf-8', errors='replace')[:500]
-            except Exception:
-                err_body = str(raw)[:500]
-            raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
-        data = resp.json()
-        elapsed = round((_t.perf_counter() - t0) * 1000, 1)
-        outputs = data.get("data", {}).get("outputs", {})
-        content = _json.dumps(outputs, ensure_ascii=False) if outputs else str(data)
-        self._plog("INFO", f"Dify 返回: {elapsed}ms preview={content[:100]}")
-        return self._FakeResponse(content, 0)
-
-
-# ── FastGPT LLM 适配器 ──
-
-class _FastGPTLLM:
-    """FastGPT 业务平台 LLM 适配器。
-
-    仅支持本地文件解析（内容直接拼入 messages），不支持云端文件上传。
-    请求格式：POST {base_url}  body: {chatId, appId, messages, ...}
-    """
-
-    class _FakeResponse:
-        def __init__(self, content: str, tokens: int = 0):
-            self.content = content
-            self.response_metadata = {"token_usage": {"total_tokens": tokens}}
-
-    def __init__(self, model: ModelConfig, temperature: float = 0.1, log_cb=None):
-        self._model = model
-        self._temperature = temperature
-        self._client: Any = None
-        self._log_cb = log_cb
-
-    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
-        self._ctx_task_id = task_id
-        self._ctx_task_name = task_name
-        self._ctx_username = username
-
-    def _plog(self, level: str, msg: str):
-        if level == "ERROR": logger.error(msg)
-        elif level == "WARN": logger.warning(msg)
-        else: logger.info(msg)
-        if self._log_cb:
-            try: self._log_cb(level, f"[FastGPT] {msg}")
-            except Exception: pass
-
-    def _get_client(self):
-        import httpx
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=float(self._model.timeout or 60))
-        return self._client
-
-    async def ainvoke(self, messages: list, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
-        """发送 FastGPT 请求。chat_id / chatitem_id 为空时自动生成 UUID。"""
-        import uuid as _uuid, time as _t
-        user_content = ""
-        for msg in messages:
-            if hasattr(msg, "content"):
-                user_content += str(msg.content)
-            elif isinstance(msg, dict):
-                user_content += str(msg.get("content", ""))
-
-        payload = {
-            "chatId": chat_id or str(_uuid.uuid4()),
-            "stream": False,
-            "detail": False,
-            "responseChatItemId": chatitem_id or str(_uuid.uuid4()),
-            "appId": self._model.app_id,
-            "variables": {},
-            "messages": [{"role": "user", "content": user_content}],
-        }
-        headers = {
-            "Authorization": self._model.authorization,
-            "Content-Type": "application/json",
-        }
-        self._plog("INFO", f"调用 FastGPT: url={self._model.base_url} appId={self._model.app_id} content_len={len(user_content)}")
-        t0 = _t.perf_counter()
-        client = self._get_client()
-        resp = await client.post(self._model.base_url, json=payload, headers=headers)
-        if resp.status_code >= 400:
-            raw = resp.content
-            try:
-                err_body = raw.decode('utf-8', errors='replace')[:500]
-            except Exception:
-                err_body = str(raw)[:500]
-            raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
-        data = resp.json()
-        elapsed = round((_t.perf_counter() - t0) * 1000, 1)
-        content = ""
-        choices = data.get("choices", [])
-        if choices:
-            content = choices[0].get("message", {}).get("content", "")
-        tokens = data.get("usage", {}).get("total_tokens", 0)
-        self._plog("INFO", f"FastGPT 返回: {elapsed}ms tokens={tokens} preview={content[:100]}")
-        return self._FakeResponse(content, tokens)
-
-
-# ── PowerAgent LLM 适配器 ──
-
-class _PowerAgentLLM:
-    """PowerAgent 业务平台 LLM 适配器。
-
-    流程：AK/SK → /openapi/auth/v1/api-key/token 换 token → /openapi/engine/chat/v1/completions 推理。
-    """
-
-    class _FakeResponse:
-        def __init__(self, content: str, tokens: int = 0):
-            self.content = content
-            self.response_metadata = {"token_usage": {"total_tokens": tokens, "prompt_tokens": tokens}}
-
-    # ── Token 懒加载缓存（进程内共享）──
-    _cached_token: str | None = None
-    _token_expire_at: float = 0.0
-    _token_lock: Any = None  # asyncio.Lock 实例
-
-    @classmethod
-    def _force_refresh_token(cls):
-        """强制清除缓存 Token（用于鉴权失败时重新获取）。"""
-        _PowerAgentLLM._cached_token = None
-        _PowerAgentLLM._token_expire_at = 0.0
-
-    @classmethod
-    def _get_token_lock(cls):
-        import asyncio
-        if cls._token_lock is None:
-            cls._token_lock = asyncio.Lock()
-        return cls._token_lock
-
-    def __init__(self, model: ModelConfig, temperature: float = 0.1, log_cb=None):
-        self._model = model
-        self._temperature = temperature
-        self._client: Any = None
-        self._log_cb = log_cb
-
-    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
-        self._ctx_task_id = task_id
-        self._ctx_task_name = task_name
-        self._ctx_username = username
-
-    def _plog(self, level: str, msg: str):
-        """双写：控制台 + 任务 UI 日志。"""
-        if level == "ERROR":
-            logger.error(msg)
-        elif level == "WARN":
-            logger.warning(msg)
-        else:
-            logger.info(msg)
-        if self._log_cb:
-            try:
-                self._log_cb(level, f"[PA] {msg}")
-            except Exception:
-                pass
-
-    async def _get_token(self) -> str:
-        """获取 PA Token（懒加载 + 提前 30 分钟刷新）。"""
-        import asyncio as _asyncio
-        import time as _t
-
-        _REFRESH_WINDOW = 30 * 60   # 提前 30 分钟刷新
-        lock = _PowerAgentLLM._get_token_lock()
-
-        async with lock:
-            now = _t.time()
-            if (_PowerAgentLLM._cached_token is not None
-                    and now < _PowerAgentLLM._token_expire_at - _REFRESH_WINDOW):
-                return _PowerAgentLLM._cached_token
-
-            # 需要刷新 token（最多重试 2 次）
-            import httpx
-            url = f"{self._model.base_url}/openapi/auth/v1/api-key/token"
-            req_body = {"ak": self._model.access_key, "sk": self._model.secret_key}
-            last_err = None
-            for attempt in range(3):
-                try:
-                    client = self._get_client()
-                    resp = await client.post(url, json=req_body, headers={"Content-Type": "application/json"})
-                    resp.raise_for_status()
-                    data = resp.json()
-                    token_data = data.get("data")
-                    if not token_data or not token_data.get("token"):
-                        raise ValueError("返回结构异常，缺少 data.token")
-                    _PowerAgentLLM._cached_token = token_data["token"]
-                    _PowerAgentLLM._token_expire_at = _t.time() + 24 * 3600
-                    self._plog("INFO", f"Token已刷新 (attempt={attempt+1})")
-                    return _PowerAgentLLM._cached_token
-                except Exception as e:
-                    last_err = e
-                    self._plog("WARN", f"Token获取失败 (attempt={attempt+1}/3): {e}")
-                    if attempt < 2:
-                        await _asyncio.sleep(1.0 * (attempt + 1))
-            self._plog("ERROR", f"Token获取最终失败: {last_err}")
-            raise last_err
-
-    def _get_client(self):
-        import httpx
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=float(self._model.timeout))
-        return self._client
-
-    async def upload_file(self, chat_id: str, chatitem_id: str, filepath: str) -> str:
-        """上传文件到 PA 平台，返回文件引用标识。"""
-        import httpx
-        token = await self._get_token()
-        url = f"{self._model.base_url}/openapi/agentflow/chat/v1/file/upload"
-        from pathlib import Path
-        fp = Path(filepath)
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                with open(filepath, "rb") as f:
-                    resp = await client.post(url,
-                        data={"chatId": chat_id, "chatItemId": chatitem_id,
-                              "agentId": self._model.agent_id, "source": "1"},
-                        files={"file": (fp.name, f)},
-                        headers={"token": token})
-                # Token 失效时强制刷新（重试由外层 Layer 3 统一处理）
-                if resp.status_code == 401:
-                    self._plog("WARN", "文件上传 Token 失效，强制刷新")
-                    _PowerAgentLLM._force_refresh_token()
-                resp.raise_for_status()
-                result = resp.json()
-                ref = result.get("message", "") or result.get("data", "")
-                self._plog("INFO", f"文件上传成功: {fp.name}")
-                return ref
-        except Exception as e:
-            self._plog("ERROR", f"文件上传异常: {e}")
-            raise
-
-    async def ainvoke(self, messages, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
-        import uuid, time
-        token = await self._get_token()
-        cid = chat_id or str(uuid.uuid4())
-        ciid = chatitem_id or str(uuid.uuid4())
-        pa_messages = []
-        for m in (messages or []):
-            role = "system" if m.__class__.__name__ == "SystemMessage" else "user"
-            pa_messages.append({"content": m.content, "role": role})
-        user_content = messages[-1].content if messages else ""
-        body = {
-            "chatId": cid, "chatItemId": ciid,
-            "appId": self._model.agent_id,
-            "messages": pa_messages, "variables": {},
-            "detail": False, "stream": False,
-        }
-        url = f"{self._model.base_url}/openapi/engine/chat/v1/completions"
-        self._plog("INFO", f"推理请求: agent={self._model.agent_id} prompt={user_content[:100]}...")
-        t0 = time.time()
-        try:
-            resp = await self._get_client().post(url, json=body, headers={"Content-Type": "application/json", "token": token})
-            elapsed = (time.time() - t0) * 1000
-            if resp.status_code == 401:
-                self._plog("WARN", "Token 失效，强制刷新")
-                _PowerAgentLLM._force_refresh_token()
-            self._plog("INFO", f"推理响应: status={resp.status_code}")
-            resp.raise_for_status()
-            data = resp.json()
-            content = ""
-            if "data" in data and isinstance(data["data"], dict):
-                choices = data["data"].get("choices", [])
-                if choices:
-                    content = choices[0].get("message", {}).get("content", "")
-            if not content:
-                content = data.get("choices")[0]["message"]["content"] or data.get("content") or data.get("answer") or str(data)
-            tokens = data.get("usage", {}).get("total_tokens", 0)
-            response = _PowerAgentLLM._FakeResponse(content, tokens)
-            self._record_cost(tokens, elapsed, "success")
-            return response
-        except Exception as e:
-            elapsed = (time.time() - t0) * 1000
-            self._plog("ERROR", f"推理失败: {e}")
-            self._record_cost(0, elapsed, "failed")
-            raise
-
-    def _record_cost(self, tokens: int, duration_ms: float, status: str):
-        """记录 PA 调用成本（成功/失败均记录）。"""
-        try:
-            from ..cost.store import CostRecord, get_cost_store
-            store = get_cost_store()
-            model_id = (self._model.model_name or self._model.name or "").strip().lower()
-            cost_model = store.get_model(model_id)
-            if not cost_model or not cost_model.enabled:
-                return
-            if cost_model.pricing_mode == "request":
-                cost_val = cost_model.request_price
-            elif cost_model.pricing_mode in ("token", "token_media"):
-                cost_val = (tokens / 1_000_000) * cost_model.input_price
-            else:
-                cost_val = 0
-            if cost_val > 0 or status == "failed":
-                store.add_record(CostRecord(
-                    model_id=cost_model.identifier, model_name=cost_model.name,
-                    task_id=getattr(self, "_ctx_task_id", "extraction"),
-                    task_name=getattr(self, "_ctx_task_name", "extraction"),
-                    username=getattr(self, "_ctx_username", ""),
-                    input_tokens=tokens, output_tokens=0,
-                    duration_ms=round(duration_ms, 1),
-                    cost=round(cost_val, 6), currency=cost_model.currency,
-                    status=status))
-                self._plog("INFO", f"[成本] {cost_model.identifier} tokens={tokens} dur={duration_ms:.0f}ms cost={round(cost_val,6)} status={status}")
-        except Exception:
-            pass
-
-    async def close(self):
-        if self._client:
-            await self._client.aclose()
-            self._client = None
-
 
 # ── 全局单例 ──
 

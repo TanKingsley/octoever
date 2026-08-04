@@ -1,0 +1,74 @@
+"""监控统计 + 邮件调度 + 审计日志。"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Request
+
+from ..config import settings
+from .deps import get_stats_aggregator
+from .schemas import DashboardOut
+
+router = APIRouter()
+
+
+# ══ Stats dashboard ══
+
+@router.get("/stats/dashboard", response_model=DashboardOut)
+async def dashboard():
+    agg = get_stats_aggregator()
+    return DashboardOut(**agg.dashboard())
+
+
+@router.get("/stats/overview")
+async def stats_overview():
+    agg = get_stats_aggregator()
+    return agg.overview()
+
+
+@router.get("/stats/daily")
+async def stats_daily(days: int = 30):
+    agg = get_stats_aggregator()
+    return agg.daily_trend(days=min(days, settings.stats_max_trend_days))
+
+
+@router.get("/stats/tables")
+async def stats_top_tables(limit: int = 10):
+    agg = get_stats_aggregator()
+    return agg.top_tables(limit=min(limit, settings.stats_top_tables_limit))
+
+
+# ══ Email schedule ══
+
+@router.get("/email-schedule")
+async def get_email_schedule():
+    from ..utils.email_scheduler import get_email_scheduler
+    return get_email_scheduler().get_config()
+
+
+@router.put("/email-schedule")
+async def set_email_schedule(req: dict, request: Request):
+    from ..utils.email_scheduler import get_email_scheduler
+    from ..utils.audit_log import audit
+    u = request.scope.get("username", "") if request else ""
+    audit(u or "匿名", "邮件配置", "更新邮件推送配置", request.client.host if request.client else "")
+    return get_email_scheduler().set_config(**req)
+
+
+@router.post("/email-schedule/test")
+async def test_email():
+    from ..utils.email_scheduler import get_email_scheduler
+    return {"result": get_email_scheduler().send_test()}
+
+
+# ══ Audit log ══
+
+@router.get("/audit-log")
+async def get_audit_log(action: str = "", limit: int = 100, offset: int = 0):
+    from ..utils.audit_log import get_audit_log
+    return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)[offset:offset + limit]]
+
+
+@router.get("/audit-log/actions")
+async def get_audit_actions():
+    from ..utils.audit_log import get_action_types
+    return get_action_types()

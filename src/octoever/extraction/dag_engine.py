@@ -28,9 +28,8 @@ class DAGExecutor:
     逐节点执行，数据通过 List[ChainItem] 在节点间传递。
     """
 
-    def __init__(self, engine, on_event=None):   # ExtractionEngine 实例 + SSE 事件回调
+    def __init__(self, engine):   # ExtractionEngine 实例，复用 _extract_one / _read_source / _save_results_to_db
         self._engine = engine
-        self._on_event = on_event or (getattr(engine, '_active_on_event', None))
 
     # ── 拓扑排序 ──
 
@@ -83,26 +82,19 @@ class DAGExecutor:
 
         for idx, node in enumerate(sorted_nodes):
             label = node.get('type', '?') + '(' + node.get('id', '')[:6] + ')'
-            ntype = node.get('type','')
             self._engine._emit_log("INFO", f"[DAG-{idx+1}/{len(sorted_nodes)}] 执行节点: {label}")
-            if self._on_event:
-                self._engine._emit(self._on_event, "dag_node", {"idx":idx,"total":len(sorted_nodes),"id":node.get("id",""),"type":ntype,"label":ntype,"status":"running","items":0,"elapsed_ms":0})
             t0 = _time.perf_counter()
             try:
                 items = await self._execute_node(node, nodes, edges, node_outputs, task)
                 elapsed = round((_time.perf_counter() - t0) * 1000, 1)
                 node_outputs[node["id"]] = items
                 self._engine._emit_log("SUCCESS", f"[DAG-{idx+1}/{len(sorted_nodes)}] {label} 完成: {len(items)} 条, {elapsed}ms")
-                if self._on_event:
-                    self._engine._emit(self._on_event, "dag_node", {"idx":idx,"total":len(sorted_nodes),"id":node.get("id",""),"type":ntype,"label":ntype,"status":"done","items":len(items),"elapsed_ms":elapsed})
                 if node["type"] == "end":
                     final_results = items
             except Exception as e:
                 elapsed = round((_time.perf_counter() - t0) * 1000, 1)
                 logger.error(f"[DAG] 节点执行失败: {label} error={e}")
                 self._engine._emit_log("ERROR", f"[DAG-{idx+1}/{len(sorted_nodes)}] {label} 失败({elapsed}ms): {e}")
-                if self._on_event:
-                    self._engine._emit(self._on_event, "dag_node", {"idx":idx,"total":len(sorted_nodes),"id":node.get("id",""),"type":ntype,"label":ntype,"status":"failed","items":0,"elapsed_ms":elapsed})
 
         self._engine._emit_log("SUCCESS", f"[DAG] 执行完成: {len(final_results)} 条结果")
         return final_results

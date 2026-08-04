@@ -1,0 +1,260 @@
+"""文档格式解析器 —— PDF / DOCX / XLSX / CSV / 图片 OCR。"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import threading
+from pathlib import Path
+from io import BytesIO
+
+logger = logging.getLogger(__name__)
+
+# ── RapidOCR 单例 ──
+
+_ocr_engine = None
+_ocr_failed = False
+_ocr_lock = threading.Lock()
+
+
+def _get_ocr():
+    """懒加载 RapidOCR 引擎（线程安全单例）。"""
+    global _ocr_engine, _ocr_failed
+    if _ocr_engine is not None:
+        return _ocr_engine
+    if _ocr_failed:
+        return None
+    with _ocr_lock:
+        if _ocr_engine is not None:
+            return _ocr_engine
+        if _ocr_failed:
+            return None
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine = RapidOCR()
+            logger.info("✅ RapidOCR 引擎初始化成功")
+        except Exception as e:
+            logger.warning(f"⚠️ RapidOCR 不可用: {e}")
+            _ocr_failed = True
+    return _ocr_engine
+
+
+# ── 格式分发 ──
+
+def _parse_content(filename: str, raw: bytes) -> str:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext in ("md", "txt", ""):
+        return raw.decode("utf-8", errors="replace")
+    elif ext == "csv":
+        return _parse_csv(raw.decode("utf-8", errors="replace"))
+    elif ext in ("xlsx", "xls"):
+        return _parse_xlsx(raw)
+    elif ext == "pdf":
+        return _parse_pdf(raw)
+    elif ext == "docx":
+        return _parse_docx(raw)
+    elif ext in ("jpg", "jpeg", "png", "bmp", "tiff", "tif"):
+        return _parse_image(raw)
+    return raw.decode("utf-8", errors="replace")
+
+
+# ── 图片 OCR ──
+
+def _parse_image(data: bytes) -> str:
+    """用 RapidOCR 识别图片文字。"""
+    ocr = _get_ocr()
+    if ocr is None:
+        raise RuntimeError("图片 OCR 不可用：pip install rapidocr-onnxruntime")
+
+    import tempfile
+
+    try:
+        result, _ = ocr(data)
+    except Exception:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            result, _ = ocr(tmp.name)
+        Path(tmp.name).unlink(missing_ok=True)
+
+    if not result:
+        raise RuntimeError("图片未识别到文字")
+    texts = [item[1] for item in result if item[1]]
+    if not texts:
+        raise RuntimeError("图片未识别到文字")
+    logger.info(f"图片 OCR 完成: {len(texts)} 行文字, {sum(len(t) for t in texts)} 字符")
+    return "\n".join(texts)
+
+
+# ── CSV ──
+
+def _parse_csv(text: str) -> str:
+    lines = text.strip().split("\n")
+    return "\n".join(lines[:51]) if len(lines) > 1 else text
+
+
+# ── XLSX ──
+
+def _parse_xlsx(data: bytes) -> str:
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(BytesIO(data), read_only=True)
+        parts = []
+        for name in wb.sheetnames:
+            ws = wb[name]
+            rows = list(ws.iter_rows(values_only=True))
+            if not rows:
+                parts.append(f"## Sheet: {name} (空 — 已跳过)")
+                continue
+            headers = [str(h).strip().lower() if h else "" for h in rows[0]]
+            q_col = next((i for i, h in enumerate(headers) if h in ("q", "question", "问题")), None)
+            a_col = next((i for i, h in enumerate(headers) if h in ("a", "answer", "sql", "答案")), None)
+            if q_col is not None and a_col is not None:
+                parts.append(f"## Sheet: {name} (Q&A 格式, {len(rows)-1} 对)")
+                for row in rows[1:301]:
+                    q = str(row[q_col] or "").strip()
+                    a = str(row[a_col] or "").strip()
+                    if q and a:
+                        parts.append(f"Q: {q}\nA: {a}")
+            else:
+                parts.append(f"## Sheet: {name} ({len(rows)} 行)")
+                for row in rows[:51]:
+                    parts.append(" | ".join(str(v or "") for v in row))
+        return "\n".join(parts) if parts else "[XLSX 为空]"
+    except Exception as e:
+        return f"[XLSX 解析失败: {e}]"
+
+
+# ── PDF ──
+
+def _parse_pdf(data: bytes) -> str:
+
+    # 策略：PyMuPDF → pypdf → 报错，每层失败自动降级
+    def _try_pymupdf(buf: bytes) -> str:
+        import pymupdf
+        doc = pymupdf.open(stream=buf, filetype="pdf")
+        if doc.is_encrypted:
+            try:
+                doc.authenticate("")
+                logger.info("PDF 已用空密码解密")
+            except Exception:
+                pass
+        texts = []
+        page_count = doc.page_count
+        limit = min(page_count, 50)
+        for page in doc[:limit]:
+            t = page.get_text()
+            if t and t.strip():
+                texts.append(t.strip())
+        doc.close()
+        if not texts:
+            raise RuntimeError("PDF 无文字内容，可能是扫描件或纯图片 PDF")
+        logger.info(f"PDF 解析完成(PyMuPDF): {page_count} 页, {len(texts)} 页有文字, {sum(len(t) for t in texts)} 字符")
+        return "\n\n".join(texts)
+
+    def _try_pypdf(buf: bytes) -> str:
+        import pypdf
+        reader = pypdf.PdfReader(BytesIO(buf))
+        limit = min(len(reader.pages), 500)
+        texts = [p.extract_text() for p in reader.pages[:limit] if p.extract_text()]
+        if not texts:
+            raise RuntimeError("PDF 无文字内容，可能是扫描件或纯图片 PDF")
+        logger.info(f"PDF 解析完成(pypdf): {len(texts)} 页, {sum(len(t) for t in texts)} 字符")
+        return "\n\n".join(texts)
+
+    for name, fn in [("PyMuPDF", _try_pymupdf), ("pypdf", _try_pypdf)]:
+        try:
+            return fn(data)
+        except ImportError:
+            continue
+        except Exception as e:
+            logger.warning(f"PDF 解析 {name} 失败: {e}，尝试降级...")
+
+    # 文本提取失败 → 尝试 OCR（扫描件）
+    ocr = _get_ocr()
+    if ocr is not None:
+        logger.info("PDF 无文字内容，尝试 OCR（扫描件识别）...")
+        try:
+            import pymupdf
+
+            doc = pymupdf.open(stream=data, filetype="pdf")
+            all_texts: list[str] = []
+            limit = min(doc.page_count, 50)
+            for page in doc[:limit]:
+                pix = page.get_pixmap(dpi=150)
+                img_bytes = pix.tobytes("png")
+                result, _ = ocr(img_bytes)
+                if result:
+                    page_texts = [item[1] for item in result if item[1]]
+                    if page_texts:
+                        all_texts.append("\n".join(page_texts))
+            doc.close()
+
+            if all_texts:
+                text = "\n\n".join(all_texts)
+                logger.info(f"PDF OCR 完成: {len(all_texts)}/{limit} 页有文字, {len(text)} 字符")
+                return text
+            raise RuntimeError("OCR 未识别到文字")
+        except Exception as ocr_e:
+            raise RuntimeError(f"PDF OCR 失败: {ocr_e}") from ocr_e
+
+    raise RuntimeError("PDF 解析失败：无文字内容且 OCR 不可用（pip install rapidocr-onnxruntime）")
+
+
+# ── DOCX ──
+
+def _parse_docx(data: bytes) -> str:
+    try:
+        import docx
+    except ImportError:
+        raise RuntimeError(
+            "Word 文档解析需要 python-docx：\n"
+            "  pip install python-docx"
+        )
+    try:
+        doc = docx.Document(BytesIO(data))
+        texts = [p.text for p in doc.paragraphs if p.text.strip()]
+        if not texts:
+            raise RuntimeError("Word 文档解析为空（文档可能无文字内容）")
+        return "\n\n".join(texts)
+    except Exception as e:
+        if shutil.which("soffice") or shutil.which("libreoffice"):
+            return _parse_doc_via_libreoffice(data)
+        raise RuntimeError(
+            "此文件为旧版 .doc 格式，python-docx 无法解析。请安装 LibreOffice：\n"
+            "  macOS: brew install --cask libreoffice\n"
+            "  Linux: sudo apt install libreoffice-writer\n"
+            "  或将文件用 Word/WPS 另存为 .docx 格式后重新上传"
+        ) from e
+
+
+def _parse_doc_via_libreoffice(data: bytes) -> str:
+    """通过 LibreOffice 命令行将 .doc 转为纯文本。"""
+    import tempfile
+    import subprocess
+    with tempfile.NamedTemporaryFile(suffix=".doc", delete=False) as tmp_in:
+        tmp_in.write(data)
+        tmp_in.flush()
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            exe = "soffice" if shutil.which("soffice") else "libreoffice"
+            subprocess.run(
+                [exe, "--headless", "--convert-to", "txt:Text", "--outdir", tmp_dir, tmp_in.name],
+                timeout=30, capture_output=True,
+            )
+            txt_files = list(Path(tmp_dir).glob("*.txt"))
+            if txt_files:
+                text = txt_files[0].read_text(encoding="utf-8", errors="replace")
+                if text.strip():
+                    logger.info(f"LibreOffice 转换成功: {len(text)} 字符")
+                    return text
+            raise RuntimeError("LibreOffice 转换后无文字内容")
+        finally:
+            try:
+                Path(tmp_in.name).unlink()
+            except Exception:
+                pass
+            try:
+                shutil.rmtree(tmp_dir)
+            except Exception:
+                pass

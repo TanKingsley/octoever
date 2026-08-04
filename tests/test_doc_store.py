@@ -66,7 +66,7 @@ def test_hash_text_truncates():
 # ---------------------------------------------------------------------------
 
 def test_tokenize_chinese():
-    from octoever.utils.doc_store import _tokenize
+    from octoever.utils.doc_chunker import _tokenize
 
     tokens = _tokenize("统计昨日的订单总量")
     assert "统计" in tokens or "昨" in tokens or "日" in tokens
@@ -74,7 +74,7 @@ def test_tokenize_chinese():
 
 
 def test_tokenize_english():
-    from octoever.utils.doc_store import _tokenize
+    from octoever.utils.doc_chunker import _tokenize
 
     tokens = _tokenize("hello world test")
     assert "hello" in tokens
@@ -83,7 +83,7 @@ def test_tokenize_english():
 
 
 def test_tokenize_mixed():
-    from octoever.utils.doc_store import _tokenize
+    from octoever.utils.doc_chunker import _tokenize
 
     tokens = _tokenize("用户 user123 登录 time")
     assert len(tokens) >= 5
@@ -94,7 +94,7 @@ def test_tokenize_mixed():
 # ---------------------------------------------------------------------------
 
 def test_parse_csv_basic():
-    from octoever.utils.doc_store import _parse_csv
+    from octoever.utils.doc_parser import _parse_csv
 
     result = _parse_csv("a,b,c\n1,2,3\n4,5,6")
     assert "a,b,c" in result
@@ -102,7 +102,7 @@ def test_parse_csv_basic():
 
 
 def test_parse_csv_truncates_large():
-    from octoever.utils.doc_store import _parse_csv
+    from octoever.utils.doc_parser import _parse_csv
 
     lines = [f"col{i}" + ",x" * 5 for i in range(100)]
     text = "\n".join(lines)
@@ -111,7 +111,7 @@ def test_parse_csv_truncates_large():
 
 
 def test_parse_csv_single_line():
-    from octoever.utils.doc_store import _parse_csv
+    from octoever.utils.doc_parser import _parse_csv
 
     result = _parse_csv("single,line")
     assert "single,line" in result
@@ -122,7 +122,7 @@ def test_parse_csv_single_line():
 # ---------------------------------------------------------------------------
 
 def test_parse_content_txt():
-    from octoever.utils.doc_store import _parse_content
+    from octoever.utils.doc_parser import _parse_content
 
     text = _parse_content("file.txt", b"hello world\nline two")
     assert "hello world" in text
@@ -130,7 +130,7 @@ def test_parse_content_txt():
 
 
 def test_parse_content_md():
-    from octoever.utils.doc_store import _parse_content
+    from octoever.utils.doc_parser import _parse_content
 
     text = _parse_content("readme.md", b"# Title\n\nSome **bold** text")
     assert "# Title" in text
@@ -138,14 +138,14 @@ def test_parse_content_md():
 
 
 def test_parse_content_csv():
-    from octoever.utils.doc_store import _parse_content
+    from octoever.utils.doc_parser import _parse_content
 
     text = _parse_content("data.csv", b"name,age\nAlice,30\nBob,25")
     assert "Alice,30" in text
 
 
 def test_parse_content_unknown_ext():
-    from octoever.utils.doc_store import _parse_content
+    from octoever.utils.doc_parser import _parse_content
 
     text = _parse_content("file.xyz", "纯文本".encode("utf-8"))
     assert "纯文本" in text
@@ -156,7 +156,7 @@ def test_parse_content_unknown_ext():
 # ---------------------------------------------------------------------------
 
 def test_parse_xlsx_empty():
-    from octoever.utils.doc_store import _parse_xlsx
+    from octoever.utils.doc_parser import _parse_xlsx
 
     # 空 xlsx 文件（最小有效 xlsx）
     empty_xlsx = (
@@ -169,7 +169,7 @@ def test_parse_xlsx_empty():
 @pytest.mark.skipif("openpyxl" not in sys.modules, reason="openpyxl not imported yet")
 def test_parse_xlsx_basic():
     """创建有效的 xlsx 并测试解析。"""
-    from octoever.utils.doc_store import _parse_xlsx
+    from octoever.utils.doc_parser import _parse_xlsx
 
     try:
         import openpyxl
@@ -200,7 +200,7 @@ def test_parse_xlsx_basic():
 
 def test_parse_pdf_text_based():
     """测试有文本层的 PDF。"""
-    from octoever.utils.doc_store import _parse_pdf
+    from octoever.utils.doc_parser import _parse_pdf
 
     try:
         import pymupdf
@@ -221,7 +221,7 @@ def test_parse_pdf_text_based():
 
 def test_parse_pdf_invalid_data():
     """损坏的 PDF 应该报错。"""
-    from octoever.utils.doc_store import _parse_pdf
+    from octoever.utils.doc_parser import _parse_pdf
 
     with pytest.raises(RuntimeError, match="PDF 解析失败|PDF OCR 失败"):
         _parse_pdf(b"not a pdf file content")
@@ -234,7 +234,7 @@ def test_parse_pdf_invalid_data():
 @pytest.mark.slow
 def test_parse_image_ocr():
     """用 RapidOCR 识别图片文字。"""
-    from octoever.utils.doc_store import _parse_image, _get_ocr
+    from octoever.utils.doc_parser import _parse_image, _get_ocr
 
     ocr = _get_ocr()
     if ocr is None:
@@ -274,7 +274,7 @@ def test_parse_image_ocr():
 
 def test_get_ocr_singleton():
     """OCR 单例测试 —— 多次调用返回同一实例。"""
-    from octoever.utils.doc_store import _get_ocr, _ocr_engine, _ocr_failed
+    from octoever.utils.doc_parser import _get_ocr, _ocr_engine, _ocr_failed
 
     # 如果 OCR 可用就测试，否则验证不会崩溃
     ocr1 = _get_ocr()
@@ -304,7 +304,7 @@ def test_detect_type_edge_cases():
 # ---------------------------------------------------------------------------
 
 def test_split_chunks_basic():
-    from octoever.utils.doc_store import _split_chunks
+    from octoever.utils.doc_chunker import _split_chunks
 
     text = "这是测试文本。" * 500
     chunks = _split_chunks(text, chunk_size=50, overlap=5)

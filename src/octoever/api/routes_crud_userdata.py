@@ -1,0 +1,251 @@
+"""收藏夹 + 分享 + 业务看板。"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Request
+
+router = APIRouter()
+
+
+# ══ Favorites ══
+
+@router.post("/favorites/groups")
+async def create_favorite_group(req: dict, request: Request):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    name = req.get("name", "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="分组名不能为空")
+    if store.add_group(name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"创建收藏分组: {name}",
+              request.client.host if request.client else "")
+        return {"status": "ok", "name": name}
+    raise HTTPException(status_code=409, detail="分组已存在")
+
+
+@router.put("/favorites/groups/{name}")
+async def rename_favorite_group(name: str, req: dict, request: Request):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    new_name = req.get("name", "").strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="新名称不能为空")
+    if store.rename_group(name, new_name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"重命名收藏分组: {name} → {new_name}",
+              request.client.host if request.client else "")
+        return {"status": "ok", "name": new_name}
+    raise HTTPException(status_code=404, detail="分组不存在或不可重命名")
+
+
+@router.delete("/favorites/groups/{name}")
+async def delete_favorite_group(name: str, request: Request):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    if store.delete_group(name):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"删除收藏分组: {name}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="分组不存在或不可删除")
+
+
+@router.get("/favorites")
+async def list_favorites(group: str = "", limit: int = 100, offset: int = 0):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    items = [f.to_dict() for f in store.list_all(group=group if group != "__all__" else "")]
+    return {"items": items[offset:offset + limit], "total": len(items), "groups": store.list_groups()}
+
+
+@router.post("/favorites")
+async def create_favorite(req: dict, request: Request):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    fav = store.add(
+        name=req.get("name", req.get("question", "")[:50]),
+        question=req.get("question", ""), sql=req.get("sql", ""),
+        group=req.get("group", "默认"), insight=req.get("insight", ""),
+        followup_questions=req.get("followup_questions", []),
+        analysis_type=req.get("analysis_type", ""),
+    )
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "收藏管理", f"添加收藏: {fav.name}",
+          request.client.host if request.client else "")
+    return fav.to_dict()
+
+
+@router.put("/favorites/{fav_id}")
+async def update_favorite(fav_id: str, req: dict, request: Request):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    fav = store.update(fav_id, **req)
+    if fav:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"更新收藏: {fav.name}",
+              request.client.host if request.client else "")
+        return fav.to_dict()
+    raise HTTPException(status_code=404, detail="收藏不存在")
+
+
+@router.delete("/favorites/{fav_id}")
+async def delete_favorite(fav_id: str, request: Request):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    if store.delete(fav_id):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"删除收藏: id={fav_id}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="收藏不存在")
+
+
+@router.delete("/favorites/by-question")
+async def delete_favorite_by_question(req: dict, request: Request):
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store()
+    question = req.get("question", "")
+    if store.delete_by_question(question):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "收藏管理", f"取消收藏: {question[:50]}...",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="收藏不存在")
+
+
+# ══ Shares ══
+
+@router.post("/shares")
+async def create_share(req: dict, request: Request):
+    from ..utils.share_store import get_share_store
+    s = get_share_store().create(
+        question=req.get("question", ""), sql=req.get("sql", ""),
+        insight=req.get("insight", ""), columns=req.get("columns", []),
+        rows=req.get("rows", []), chart_img=req.get("chart_img", ""),
+        expire_days=req.get("expire_days", 7))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "分享管理",
+          f"创建分享: id={s.id}, expire={req.get('expire_days', 7)}天",
+          request.client.host if request.client else "")
+    return {"id": s.id, "url": f"/share/{s.id}"}
+
+
+@router.get("/shares/list")
+async def list_shares():
+    from ..utils.share_store import get_share_store
+    store = get_share_store()
+    store._ensure_loaded()
+    return [{"id": k, "question": v.question, "created_at": v.created_at, "expires_at": v.expires_at}
+            for k, v in store._items.items()]
+
+
+@router.get("/shares/{sid}")
+async def get_share(sid: str):
+    from ..utils.share_store import get_share_store
+    s = get_share_store().get(sid)
+    if s:
+        return s.to_dict()
+    raise HTTPException(status_code=404, detail="分享不存在或已过期")
+
+
+@router.delete("/shares/{sid}")
+async def delete_share_admin(sid: str, request: Request):
+    from ..utils.share_store import get_share_store
+    if get_share_store().delete(sid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "分享管理", f"删除分享: id={sid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="分享不存在")
+
+
+# ══ Boards ══
+
+@router.get("/boards")
+async def list_boards(limit: int = 50, offset: int = 0):
+    from ..utils.board_store import get_board_store
+    boards = get_board_store().list_boards()
+    return [b.to_dict() for b in boards[offset:offset + limit]]
+
+
+@router.post("/boards")
+async def create_board(req: dict, request: Request):
+    from ..utils.board_store import get_board_store
+    b = get_board_store().create_board(req.get("name", "新看板"))
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "看板管理", f"创建看板: {b.name} (id={b.id})",
+          request.client.host if request.client else "")
+    return b.to_dict()
+
+
+@router.delete("/boards/{bid}")
+async def delete_board(bid: str, request: Request):
+    from ..utils.board_store import get_board_store
+    if get_board_store().delete_board(bid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"删除看板: id={bid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="看板不存在")
+
+
+@router.post("/boards/{bid}/cards")
+async def add_board_card(bid: str, req: dict, request: Request):
+    from ..utils.board_store import get_board_store
+    card = get_board_store().add_card(bid,
+        question=req.get("question", ""), sql=req.get("sql", ""),
+        chart_type=req.get("chart_type", "bar"),
+        x_col=req.get("x_col", 0), y_col=req.get("y_col", 1))
+    if card:
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理",
+              f"添加卡片: bid={bid}, cid={card.id}, question={req.get('question', '')[:50]}",
+              request.client.host if request.client else "")
+        return card.to_dict()
+    raise HTTPException(status_code=404, detail="看板不存在")
+
+
+@router.put("/boards/{bid}")
+async def update_board(bid: str, req: dict, request: Request):
+    from ..utils.board_store import get_board_store
+    if get_board_store().update_board(bid, **req):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"更新看板: id={bid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="看板不存在")
+
+
+@router.put("/boards/{bid}/cards/{cid}")
+async def update_board_card(bid: str, cid: str, req: dict, request: Request):
+    from ..utils.board_store import get_board_store
+    if get_board_store().update_card(bid, cid, **req):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"更新卡片: bid={bid}, cid={cid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="卡片不存在")
+
+
+@router.delete("/boards/{bid}/cards/{cid}")
+async def delete_board_card(bid: str, cid: str, request: Request):
+    from ..utils.board_store import get_board_store
+    if get_board_store().delete_card(bid, cid):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理", f"删除卡片: bid={bid}, cid={cid}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="卡片不存在")
+
+
+@router.put("/boards/{bid}/reorder")
+async def reorder_cards(bid: str, req: dict, request: Request):
+    from ..utils.board_store import get_board_store
+    if get_board_store().reorder_cards(bid, req.get("card_ids", [])):
+        from ..utils.audit_log import audit
+        audit(request.scope.get("username", ""), "看板管理",
+              f"卡片排序: bid={bid}, count={len(req.get('card_ids', []))}",
+              request.client.host if request.client else "")
+        return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="看板不存在")

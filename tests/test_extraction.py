@@ -23,7 +23,7 @@ def _mk_result(**kw):
 # ---------------------------------------------------------------------------
 
 def test_compare_val_basic():
-    from octoever.extraction.engine import _compare_val
+    from octoever.extraction.engine_review import _compare_val
 
     assert _compare_val(0.5, "<", 0.8) is True
     assert _compare_val(0.5, ">", 0.8) is False
@@ -33,7 +33,7 @@ def test_compare_val_basic():
 
 
 def test_compare_val_invalid():
-    from octoever.extraction.engine import _compare_val
+    from octoever.extraction.engine_review import _compare_val
 
     assert _compare_val("abc", "<", 5) is False
     assert _compare_val(None, ">", 0) is False
@@ -44,7 +44,7 @@ def test_compare_val_invalid():
 # ---------------------------------------------------------------------------
 
 def test_compare_str_ops():
-    from octoever.extraction.engine import _compare_str
+    from octoever.extraction.engine_review import _compare_str
 
     assert _compare_str("hello", "=", "hello") is True
     assert _compare_str("hello", "!=", "world") is True
@@ -225,14 +225,14 @@ class _FakeRule:
 
 
 def test_match_review_no_condition():
-    from octoever.extraction.engine import _match_review_conditions
+    from octoever.extraction.engine_review import _match_review_conditions
 
     rule = _FakeRule(trigger_mode="none")
     assert _match_review_conditions(rule, {}) is True
 
 
 def test_match_review_confidence():
-    from octoever.extraction.engine import _match_review_conditions
+    from octoever.extraction.engine_review import _match_review_conditions
 
     rule = _FakeRule(trigger_mode="any", conditions=[
         {"field": "confidence", "operator": "<", "value": "50"},
@@ -247,7 +247,7 @@ def test_match_review_confidence():
 
 
 def test_match_review_extracted_contains():
-    from octoever.extraction.engine import _match_review_conditions
+    from octoever.extraction.engine_review import _match_review_conditions
 
     rule = _FakeRule(trigger_mode="any", conditions=[
         {"field": "extracted_field", "operator": "contains", "value": "异常"},
@@ -260,7 +260,7 @@ def test_match_review_extracted_contains():
 
 
 def test_match_review_all_conditions():
-    from octoever.extraction.engine import _match_review_conditions
+    from octoever.extraction.engine_review import _match_review_conditions
 
     rule = _FakeRule(trigger_mode="all", conditions=[
         {"field": "confidence", "operator": "<", "value": "80"},
