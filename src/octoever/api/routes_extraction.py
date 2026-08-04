@@ -1170,15 +1170,29 @@ async def task_progress_stream(task_id: str, request: Request):
             yield f"data: {json.dumps({'stage': 'done', 'data': {'status': task.status, 'total': task.total_count, 'success': task.success_count, 'failed': task.failed_count}})}\n\n"
             return
 
-        # 如果任务正在运行 → 只做轮询（引擎已在另一个协程中运行）
+        # 如果任务正在运行 → 轮询 + 监听引擎事件
         if task.status == "running":
-            while True:
-                t = get_extraction_store().get_task(task_id)
-                if not t or t.status in ("completed", "partial", "failed", "cancelled"):
-                    yield f"data: {json.dumps({'stage': 'done', 'data': {'status': t.status if t else 'unknown', 'total': t.total_count if t else 0, 'success': t.success_count if t else 0, 'failed': t.failed_count if t else 0}})}\n\n"
-                    return
-                yield f"data: {json.dumps({'stage': 'progress', 'data': {'completed': t.success_count + t.failed_count, 'total': t.total_count, 'success': t.success_count, 'failed': t.failed_count, 'pct': t.progress_pct}})}\n\n"
-                await asyncio.sleep(1)
+            # 注入回调：让 DAG 引擎的 _emit 能路由到本 SSE 连接
+            engine._active_on_event = _on_event
+            try:
+                while True:
+                    t = get_extraction_store().get_task(task_id)
+                    if not t or t.status in ("completed", "partial", "failed", "cancelled"):
+                        yield f"data: {json.dumps({'stage': 'done', 'data': {'status': t.status if t else 'unknown', 'total': t.total_count if t else 0, 'success': t.success_count if t else 0, 'failed': t.failed_count if t else 0}})}\n\n"
+                        return
+                    # 检查引擎事件队列
+                    try:
+                        while True:
+                            ev = queue.get_nowait()
+                            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                            if ev.get("stage") in ("done", "error"):
+                                return
+                    except asyncio.QueueEmpty:
+                        pass
+                    yield f"data: {json.dumps({'stage': 'progress', 'data': {'completed': t.success_count + t.failed_count, 'total': t.total_count, 'success': t.success_count, 'failed': t.failed_count, 'pct': t.progress_pct}})}\n\n"
+                    await asyncio.sleep(1)
+            finally:
+                engine._active_on_event = None
 
         # 如果任务待执行 → 启动并推送进度
         if task.status in ("pending", "paused"):

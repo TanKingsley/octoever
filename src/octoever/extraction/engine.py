@@ -356,35 +356,11 @@ class ExtractionEngine:
                 self._emit(on_event, "resumed", "")
                 return
 
-        # 检查是否关联了任务链策略
-        chain_policy_id = task.exec_settings.get("policy_id", "")
-        if chain_policy_id:
-            try:
-                from ..schedule.store import get_schedule_store
-                _sstore = get_schedule_store(self._tenant_id)
-                _policy = _sstore.get(chain_policy_id)
-                if _policy and _policy.enabled and _policy.policy_type == "task_chain" and (_policy.config or {}).get("dag_nodes"):
-                    from .dag_engine import DAGExecutor
-                    executor = DAGExecutor(self)
-                    self._current_task = task  # 确保 _emit_log 写入任务 UI 日志
-                    self._update_status(task, "running", started_at=_now())
-                    self._emit(on_event, "init", {"config": "DAG 任务链: " + (_policy.name or ""), "model": ""})
-                    await executor.run({"config": _policy.config}, task)
-                    # 从 end 节点落库后 task 已更新统计，此处仅设 completed
-                    self._update_status(task, "completed", finished_at=_now(),
-                                        pending_count=0, progress_pct=100)
-                    self._emit(on_event, "done", {"status": "completed", "total": task.total_count,
-                                                   "success": task.success_count, "failed": task.failed_count})
-                    return
-            except Exception as e:
-                logger.warning(f"[DAG] 任务链执行失败，回退标准流程: {e}")
-
         # 通过调度引擎排队
         try:
             from ..schedule.engine import get_schedule_engine
             sched = await get_schedule_engine(self._tenant_id)
             is_scheduled = task.exec_settings.get("schedule_type", "once") != "once"
-            # 任务自身优先级（Wizard 设置，默认 5）
             task_pri = int(task.exec_settings.get("priority", 5) or 5)
             username = task.created_by or ""
             result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled, username=username)
@@ -397,6 +373,45 @@ class ExtractionEngine:
                 return
         except Exception as e:
             logger.warning(f"[提取] 调度引擎调用失败，回退直接执行: {e}")
+
+        # 任务链：DAG 执行（优先读取任务快照，向后兼容模板引用）
+        dag_snapshot = task.exec_settings.get("dag_snapshot")
+        chain_policy_id = task.exec_settings.get("policy_id", "")
+        dag_config = None
+        dag_name = ""
+
+        if dag_snapshot and dag_snapshot.get("dag_nodes"):
+            # 快照模式：任务创建时已固化 DAG，不受模板后续修改影响
+            dag_config = {"dag_nodes": dag_snapshot["dag_nodes"], "dag_edges": dag_snapshot.get("dag_edges", [])}
+            dag_name = dag_snapshot.get("template_name", "快照")
+            logger.info(f"[DAG] 使用任务快照执行: {dag_name}")
+        elif chain_policy_id:
+            # 兼容模式：从策略存储加载最新模板
+            try:
+                from ..schedule.store import get_schedule_store
+                _sstore = get_schedule_store(self._tenant_id)
+                _policy = _sstore.get(chain_policy_id)
+                if _policy and _policy.enabled and _policy.policy_type == "task_chain":
+                    dag_config = _policy.config or {}
+                    dag_name = _policy.name or ""
+            except Exception as e:
+                logger.warning(f"[DAG] 模板加载失败: {e}")
+
+        if dag_config and dag_config.get("dag_nodes"):
+            from .dag_engine import DAGExecutor
+            executor = DAGExecutor(self, on_event)
+            self._current_task = task
+            self._update_status(task, "running", started_at=_now())
+            self._emit(on_event, "init", {"config": "DAG 任务链: " + (dag_name or ""), "model": ""})
+            await executor.run({"config": dag_config}, task)
+            self._update_status(task, "completed", finished_at=_now(), pending_count=0, progress_pct=100)
+            self._emit(on_event, "done", {"status": "completed", "total": task.total_count, "success": task.success_count, "failed": task.failed_count})
+            try:
+                _sched = await get_schedule_engine(self._tenant_id)
+                _sched.task_done(task_id)
+            except Exception:
+                pass
+            return
 
         control = _TaskControl()
         _RUNNING_TASKS[task_id] = control
