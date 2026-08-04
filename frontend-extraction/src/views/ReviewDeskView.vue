@@ -30,7 +30,7 @@
       </div>
 
       <!-- RIGHT: 详情/空状态 -->
-      <div class="desk-right" v-if="!selected"><div class="desk-empty"><review-octopus></review-octopus></div></div>
+      <div class="desk-right" v-if="!selected"><div class="desk-empty"><review-octopus :pending-count="records.filter(r=>r.status==='pending').length"></review-octopus></div></div>
       <div class="desk-right" v-else>
         <div class="desk-detail-header"><span style="font-weight:600">{{selected.source_ref||'文档'}}</span><span style="font-size:11px;color:var(--c-text-muted)">{{detailTask?.name}}</span><span class="tag" :style="stStyle(selected.status)">{{stLabel(selected.status)}}</span></div>
         <div class="desk-split">

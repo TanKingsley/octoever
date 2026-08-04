@@ -24,7 +24,7 @@
         <div class="card-actions"><button class="btn-sm" @click.stop="store.test(m.id)">🔌 测试</button><button class="btn-sm btn-danger" @click.stop="store.remove(m.id)">删除</button></div>
       </div>
     </div>
-    <div v-else class="empty-state"><div class="empty-icon">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="openNew;store.openEdit(null);store.editing.mode='public'">🔵 添加公网模型</button><button class="btn" @click="openNew;store.openEdit(null);store.editing.mode='poweragent'">🟠 添加业务平台</button></div></div>
+    <div v-else><cost-octopus></cost-octopus><div class="quick-actions" style="justify-content:center;margin-top:16px"><button class="btn btn-primary" @click="openNew;store.openEdit(null);store.editing.mode='public'">🔵 添加公网模型</button><button class="btn" @click="openNew;store.openEdit(null);store.editing.mode='poweragent'">🟠 添加业务平台</button></div></div>
 
     <!-- 编辑弹窗 -->
     <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal modal-mdl">

@@ -11,7 +11,7 @@
     </div>
 
     <!-- 成本 -->
-    <div v-if="active==='cost'" class="tab-content"><div class="toolbar"><span class="text-muted">共 {{costModels.length}} 个成本模型</span></div><div class="card-grid"><div v-for="m in costModels" :key="m.identifier" class="card"><div style="font-weight:600">{{m.name}}</div><div class="card-body"><span class="badge">{{m.pricing_mode}}</span><span class="text-muted">预算: ¥{{m.budget_limit||0}}/{{m.budget_period||'month'}}</span></div></div></div></div>
+    <div v-if="active==='cost'" class="tab-content"><div class="toolbar"><span class="text-muted">共 {{costModels.length}} 个成本模型</span></div><div id="costChart" style="height:240px" v-if="costModels.length>0"></div><div class="card-grid"><div v-for="m in costModels" :key="m.identifier" class="card"><div style="font-weight:600">{{m.name}} <span class="badge">{{m.pricing_mode}}</span></div><div class="card-body"><span class="text-muted">预算: ¥{{m.budget_limit||0}}/{{m.budget_period||'month'}}</span><span class="text-muted" :style="{color:(m.budget_usage_pct||0)>80?'#ef4444':'#10b981'}">使用: {{m.budget_usage_pct||0}}%</span></div></div></div></div>
 
     <!-- 审核 -->
     <div v-if="active==='review'" class="tab-content"><div class="card-grid"><div v-for="r in reviewRules" :key="r.id" class="card"><span class="card-title">{{r.name}}</span><span class="badge">{{r.trigger_mode}}</span><span class="text-muted">审核员: {{r.primary_auditor||'未指定'}}</span></div></div></div>
@@ -39,7 +39,8 @@ function openAlertEdit(r){alertEdit.value=r?{...r,channelsStr:(r.channels||[]).j
 async function saveAlert(){const a=alertEdit.value;a.channels=(a.channelsStr||'').split(',').map(s=>s.trim()).filter(Boolean);await app.api(a.id?`/api/v1/alerts/rules/${a.id}`:'/api/v1/alerts/rules',{method:a.id?'PUT':'POST',body:a});alertEdit.value=null;loadAlerts()}
 async function toggleAlert(r){r.enabled=!r.enabled;await app.api(`/api/v1/alerts/rules/${r.id}`,{method:'PUT',body:{enabled:r.enabled}});loadAlerts()}
 async function delAlert(r){await app.api(`/api/v1/alerts/rules/${r.id}`,{method:'DELETE'});loadAlerts()}
-async function loadCost(){try{costModels.value=await(await app.api('/api/v1/cost/models')).json()}catch(e){}}
+async function loadCost(){try{costModels.value=await(await app.api('/api/v1/cost/models')).json()}catch(e){};renderCostChart()}
+function renderCostChart(){setTimeout(()=>{const el=document.getElementById('costChart');if(!el||!window.echarts||!costModels.value.length)return;const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},legend:{data:['预算使用%'],bottom:0},grid:{top:10,left:40,right:20,bottom:30},xAxis:{type:'category',data:costModels.value.map(m=>m.name?.slice(0,10)||''),axisLabel:{fontSize:9,rotate:30}},yAxis:{type:'value',max:100,axisLabel:{fontSize:9,formatter:'{value}%'}},series:[{name:'预算使用%',type:'bar',data:costModels.value.map(m=>({value:m.budget_usage_pct||0,itemStyle:{color:(m.budget_usage_pct||0)>80?'#ef4444':'#3b82f6'}})),barMaxWidth:30}]})},300)}
 async function loadReview(){try{reviewRules.value=((await(await app.api('/api/v1/review/rules')).json()).rules||[])}catch(e){}}
 async function loadSched(){try{schedPolicies.value=((await(await app.api('/api/v1/schedule/policies')).json()).policies||[])}catch(e){}}
 async function loadPerm(){try{permUsers.value=await(await app.api('/api/v1/admin/users')).json()}catch(e){}}

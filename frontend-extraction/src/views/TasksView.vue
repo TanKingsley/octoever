@@ -153,6 +153,8 @@ const allSelected = computed(() => store.paged.length>0 && store.paged.every(t=>
 onMounted(async()=>{store.load();store.loadStats()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
+  // 运行中任务自动轮询
+  setInterval(()=>{if(app.activeTab==='tasks'){const hasRunning=store.list.some(t=>t.status==='running');if(hasRunning||!store.list.length){store.load();store.loadStats()}}},1000)
 })
 
 function pct(n){const t=store.stats.total||1;return Math.round(n/t*100)}
