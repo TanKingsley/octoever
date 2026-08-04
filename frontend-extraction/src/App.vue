@@ -32,7 +32,9 @@
       <ModelsView v-if="app.activeTab === 'models'" />
       <SchedulesView v-if="app.activeTab === 'schedules'" />
       <ReviewDeskView v-if="app.activeTab === 'review-desk'" />
-      <div v-else-if="!['tasks','configs','models','schedules','review-desk'].includes(app.activeTab)" class="placeholder-tab">
+      <SettingsView v-if="app.activeTab === 'sys'" />
+      <DagView v-if="app.activeTab === 'dag'" />
+      <div v-else-if="!['tasks','configs','models','schedules','review-desk','sys','dag'].includes(app.activeTab)" class="placeholder-tab">
         <p>📦 Tab "{{ app.activeTab }}" — 迁移中</p>
         <p style="color:var(--c-text-muted);">CDN 原版仍可用：<a href="/extraction">/extraction</a></p>
       </div>
@@ -52,6 +54,8 @@ import TasksView from './views/TasksView.vue'
 import ModelsView from './views/ModelsView.vue'
 import SchedulesView from './views/SchedulesView.vue'
 import ReviewDeskView from './views/ReviewDeskView.vue'
+import SettingsView from './views/SettingsView.vue'
+import DagView from './views/DagView.vue'
 
 const app = useAppStore()
 const icons = window.Icons || {}
