@@ -2094,6 +2094,7 @@
 <script src="/js/review-octopus.js"></script>
 <script src="/js/task-chain-octopus.js?v=20250804"></script>
 <script src="/js/extraction-utils.js"></script>
+<script src="/js/desk-octopus.js"></script>
 <script>
 const { createApp, ref, reactive, computed, onMounted, nextTick, watch } = Vue;
 (function() { if (!localStorage.getItem('nl2sql_token') && window.location.pathname !== '/login') window.location.href = '/login'; })();
@@ -2156,76 +2157,60 @@ const app = createApp({setup(){
     var map={};reviewRecords.value.forEach(function(r){var tid=r.task_id||'_unknown';if(!map[tid])map[tid]={taskId:tid,taskName:deskTaskName(tid),pending:0,reviewed:0,approved:0,total:0};map[tid].total++;if(r.status==='pending')map[tid].pending++;else{map[tid].reviewed++;if(r.status==='approved'||r.status==='corrected')map[tid].approved++;}});
     return Object.values(map).sort(function(a,b){return b.pending-a.pending;});
   });
-  // ── 数据加载 ──
-  async function loadDeskRecords(){try{var r=await api('/api/v1/review/records?limit=9999');var recs=(await r.json()).records||[];recs.forEach(function(x){x.locked_by='';});deskRecords.value=recs;}catch(e){}if(!permUsers.value.length)loadPermData();}
-  function deskTaskName(tid){var t=tasks.value.find(function(x){return x.id===tid;});return t?t.name:tid.slice(0,8);}
-  function deskConfigId(tid){var t=tasks.value.find(function(x){return x.id===tid;});return t?t.config_id:'';}
-  function deskRuleName(rid){var r=reviewRules.value.find(function(x){return x.id===rid;});return r?r.name:rid.slice(0,8);}
-  function deskDocName(c){return c.source_ref||('#'+c.result_id.slice(0,8));}
-  function deskIsLockedByOther(c){if(!c.locked_by)return false;if(!deskSelected.value)return false;return deskSelected.value.id!==c.id;}
-  function deskStatusLabel(c){if(deskIsLockedByOther(c))return '占用中';var m={pending:'待审核',approved:'已通过',rejected:'已驳回',corrected:'已修正',auto_passed:'自动通过'};return m[c.status]||c.status||'待审核';}
-  function deskStatusStyle(c){if(deskIsLockedByOther(c))return{bg:'#fef2f2',fg:'#dc2626'};var s=c.status||'pending';if(s==='pending')return{bg:'#f3f4f6',fg:'#374151'};if(s==='approved'||s==='corrected'||s==='auto_passed')return{bg:'#ecfdf5',fg:'#059669'};if(s==='rejected')return{bg:'#fef2f2',fg:'#dc2626'};return{bg:'#f3f4f6',fg:'#374151'};}
-  // ── 展开/收起 ──
-  function toggleDeskExpand(tid){var key='desk_exp_'+tid;var nv=!deskExpanded[tid];deskExpanded[tid]=nv;try{localStorage.setItem(key,nv?'1':'0');}catch(e){}}
-  function deskExpandAll(){deskFilteredTree.value.forEach(function(g){deskExpanded[g.task.id]=true;try{localStorage.setItem('desk_exp_'+g.task.id,'1');}catch(e){}});}
-  function deskCollapseAll(){deskFilteredTree.value.forEach(function(g){deskExpanded[g.task.id]=false;try{localStorage.setItem('desk_exp_'+g.task.id,'0');}catch(e){}});}
-  function initDeskExpand(){try{pagedDeskTree.value.forEach(function(g){var v=localStorage.getItem('desk_exp_'+g.task.id);deskExpanded[g.task.id]=v==='1';});}catch(e){}}
-  // ── 右键菜单 ──
-  function deskCtxTask(e,g){e.preventDefault();deskCtx.value={show:true,x:e.clientX,y:e.clientY,item:g,isTask:true};}
-  function deskCtxDoc(e,c){e.preventDefault();deskCtx.value={show:true,x:e.clientX,y:e.clientY,item:c,isTask:false};}
-  function deskCtxRename(){var g=deskCtx.value.item;if(!g)return;var nn=prompt('重命名任务:',g.task.name);if(nn&&nn.trim()){g.task.name=nn.trim();deskCtx.value={show:false};}}
-  function deskCtxExport(){var g=deskCtx.value.item;if(!g)return;var rows=[['文件名','状态','时间']];g.children.forEach(function(c){rows.push([deskDocName(c),deskStatusLabel(c),c.created_at||'']);});var csv=rows.map(function(r){return r.join(',');}).join('\n');downloadBlob(csv,g.task.name+'_export.csv','text/csv');deskCtx.value={show:false};}
-  function deskCtxClose(){deskCtx.value={show:false};}
-  document.addEventListener('click',function(){if(deskCtx.value.show)deskCtx.value={show:false};});
-  // ── 复选框 ──
-  function deskTaskChecked(g){if(!g.children.length)return false;return g.children.every(function(c){return deskSelectedIds.value.indexOf(c.id)>=0;});}
-  function deskTaskPartial(g){if(!g.children.length)return false;var some=g.children.some(function(c){return deskSelectedIds.value.indexOf(c.id)>=0;});return some&&!deskTaskChecked(g);}
-  function toggleDeskTask(g){if(deskTaskChecked(g)){g.children.forEach(function(c){var i=deskSelectedIds.value.indexOf(c.id);if(i>=0)deskSelectedIds.value.splice(i,1);});}else{g.children.forEach(function(c){if(deskSelectedIds.value.indexOf(c.id)<0)deskSelectedIds.value.push(c.id);});}}
-  function toggleDeskChild(rid){var i=deskSelectedIds.value.indexOf(rid);if(i>=0)deskSelectedIds.value.splice(i,1);else deskSelectedIds.value.push(rid);}
-  function deskBatchApprove(){var ids=deskSelectedIds.value.slice();if(!ids.length)return;var ok=0;ids.forEach(function(id){api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'approve'}}).then(function(){ok++;});});deskSelectedIds.value=[];loadDeskRecords();t('批量通过 '+ok,'success');}
-  var deskBatchIds=[];
-  function deskBatchReject(){var ids=deskSelectedIds.value.slice();if(!ids.length)return;deskBatchIds=ids;deskRejectOpen();}
-  // ── 文档选择 ──
-  async function deskSelect(r){deskUnlock();deskSelected.value=r;previewItem.value=null;if(!r)return;
-    // 尝试锁定
-    try{var lr=await api('/api/v1/review/records/'+r.id+'/lock',{method:'POST'});if(lr.ok){var lj=await lr.json();r.locked_by=lj.locked_by||'';}else if(lr.status===409){var le=await lr.json();t(le.detail||'该文档已被占用','warning');return;}}catch(e){if(e.status===409){t('该文档已被他人占用','warning');return;}}
-    // 加载任务和结果
-    try{var tResp=await api('/api/v1/extraction/tasks/'+r.task_id);var task=await tResp.json();detailTask.value=task;var rr=await api('/api/v1/extraction/tasks/'+r.task_id+'/results?limit=9999');var j=await rr.json();var results=j.results||[];var f=results.find(function(x){return x.id===r.result_id;});if(f){previewResult(f);}else{previewItem.value=null;}}catch(e){console.log('deskSelect error:',e);}}
-  async function deskApprove(){deskRejectShow.value=false;if(!deskSelected.value)return;var rid=deskSelected.value.id;await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'approve'}});deskNext();}
+  // ── DeskOctopus 依赖注入 ──
   const deskRejectShow=ref(false);const deskRejectReason=ref('');
-  function deskRejectOpen(){deskRejectReason.value=localStorage.getItem('desk_reject_reason')||'';deskRejectShow.value=true;nextTick(function(){var ta=document.getElementById('deskRejectTextarea');if(ta)ta.focus();});}
-  function deskRejectClose(){deskRejectShow.value=false;deskBatchIds=[];}
-  async function deskReject(){if(!deskSelected.value)return;deskRejectOpen();}
-  function deskRejectInput(e){deskRejectReason.value=e.target.value;try{localStorage.setItem('desk_reject_reason',deskRejectReason.value);}catch(ex){}}
-  function deskRejectOnKey(e){if(e.key==='Escape')deskRejectClose();else if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))deskRejectConfirm();}
-  async function deskRejectConfirm(){
-    // 批量模式
-    if(deskBatchIds.length){var reason=deskRejectReason.value;var ids=deskBatchIds;deskBatchIds=[];var ok=0;for(var i=0;i<ids.length;i++){try{await api('/api/v1/review/records/'+ids[i],{method:'PUT',body:{action:'reject',reject_reason:reason}});ok++;}catch(e){}}deskRejectShow.value=false;localStorage.removeItem('desk_reject_reason');deskSelectedIds.value=[];loadDeskRecords();t('批量驳回 '+ok+'/'+ids.length,ok===ids.length?'success':'warning');return;}
-    // 单条模式
-    if(!deskSelected.value)return;var reason=deskRejectReason.value;var rid=deskSelected.value.id;try{await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'reject',reject_reason:reason}});deskRejectShow.value=false;localStorage.removeItem('desk_reject_reason');deskNext();}catch(e){t('驳回失败: '+(e.message||'未知错误'),'error');}}
   const deskTransferShow=ref(false);const deskTransferSearch=ref('');const deskTransferIds=ref([]);
-  function deskTransferOpen(){deskTransferShow.value=true;deskTransferSearch.value='';deskTransferIds.value=[];}
-  function deskTransferClose(){deskTransferShow.value=false;}
-  function deskTransferToggle(uname){var i=deskTransferIds.value.indexOf(uname);if(i>=0)deskTransferIds.value.splice(i,1);else deskTransferIds.value.push(uname);}
+  var deskBatchIds=[];
   var deskTransferUsers=computed(function(){var s=deskTransferSearch.value.toLowerCase().trim();var users=reviewAuditors.value.map(function(a){return a.username;});permUsers.value.forEach(function(u){if(users.indexOf(u.username)<0)users.push(u.username);});if(s)users=users.filter(function(u){return u.toLowerCase().indexOf(s)>=0;});return users;});
-  async function deskTransferConfirm(){var users=deskTransferIds.value;if(!users.length||!deskSelected.value)return;var rid=deskSelected.value.id;for(var i=0;i<users.length;i++){await api('/api/v1/review/records/'+rid,{method:'PUT',body:{action:'transfer',to_auditor:users[i]}});}deskTransferShow.value=false;deskTransferIds.value=[];deskNext();}
-  async function deskTransfer(){deskRejectShow.value=false;if(!deskSelected.value)return;deskTransferOpen();}
-  function deskUnlock(){var cur=deskSelected.value;if(cur){cur.locked_by='';api('/api/v1/review/records/'+cur.id+'/unlock',{method:'POST'}).catch(function(){});}}
-  function deskNext(){var cur=deskSelected.value;if(!cur){previewItem.value=null;loadDeskRecords();return;}deskUnlock();var docs=deskVisibleDocs.value;var idx=-1;for(var i=0;i<docs.length;i++){if(docs[i].id===cur.id){idx=i;break;}}if(idx>=0&&idx<docs.length-1){deskSelect(docs[idx+1]);}else{deskSelected.value=null;previewItem.value=null;}loadDeskRecords();}
-  function deskSkip(){deskRejectShow.value=false;deskNext();}
-  async function deskUndo(){if(!deskSelected.value)return;var r=deskSelected.value;if(r.status==='pending')return;try{await api('/api/v1/review/records/'+r.id,{method:'PUT',body:{action:'undo'}});r.status='pending';loadDeskRecords();t('已撤回','success');}catch(e){t('撤回失败','error');}}
-  function deskOnKey(e){if(tab.value!=='review-desk')return;if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')return;if(!deskSelected.value){if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();var docs=deskVisibleDocs.value;if(docs.length)deskSelect(docs[0]);}return;}if(e.key==='Enter'){e.preventDefault();deskApprove();}else if(e.key==='r'||e.key==='R'){e.preventDefault();deskReject();}else if(e.key==='t'||e.key==='T'){e.preventDefault();deskTransfer();}else if(e.key==='n'||e.key==='N'){e.preventDefault();deskSkip();}else if(e.key==='ArrowDown'){e.preventDefault();deskNext();}else if(e.key==='ArrowUp'){e.preventDefault();var docs=deskVisibleDocs.value;var idx=-1;for(var i=0;i<docs.length;i++){if(docs[i].id===deskSelected.value.id){idx=i;break;}}if(idx>0)deskSelect(docs[idx-1]);}}
-  document.addEventListener('keydown',deskOnKey);
-  function deskGoConfig(){tab.value='sys';sysTab.value='review';reviewTab.value='rules';loadReviewData();}
-  // 切到审校Tab时恢复展开状态，离开时清理+解锁
-  watch(tab,function(nv){if(nv==='review-desk'){nextTick(initDeskExpand);}else{var cur=deskSelected.value;if(cur){api('/api/v1/review/records/'+cur.id+'/unlock',{method:'POST'}).catch(function(){});}deskSelected.value=null;previewItem.value=null;}});
-  // 切到审核统计Tab时渲染趋势图
-  watch(reviewTab,function(nv){if(nv==='stats')setTimeout(renderReviewTrend,300);});
-  // 定时刷新 Badge
-  setInterval(function(){if(tab.value!=='review-desk')loadDeskRecords();},30000);
   const pendingReviewId=computed(function(){if(!previewItem.value||!detailTask.value)return null;var r=reviewRecords.value.find(function(x){return x.result_id===previewItem.value.id&&x.task_id===detailTask.value.id&&x.status==='pending';});return r?r.id:null;});
-  async function doReview(action){if(!pendingReviewId.value)return;var body={action:action};if(action==='reject')body.reject_reason=prompt('驳回原因（可选）:')||'';try{await api('/api/v1/review/records/'+pendingReviewId.value,{method:'PUT',body:body});loadReviewData();}catch(e){}}
-  async function loadReviewRecords(){try{var r=await api('/api/v1/review/records?limit=500');reviewRecords.value=(await r.json()).records||[];}catch(e){}}
+  // ── DeskOctopus 依赖注入（必须在所有依赖声明之后）──
+  // 注：init() 调用在 onMounted 之前
+
+  // ── Desk 函数代理 ──
+  function loadDeskRecords(){DeskOctopus.loadRecords();}
+  function deskTaskName(tid){return DeskOctopus.taskName(tid);}
+  function deskConfigId(tid){return DeskOctopus.configId(tid);}
+  function deskRuleName(rid){return DeskOctopus.ruleName(rid);}
+  function deskDocName(c){return DeskOctopus.docName(c);}
+  function deskIsLockedByOther(c){return DeskOctopus.isLockedByOther(c);}
+  function deskStatusLabel(c){return DeskOctopus.statusLabel(c);}
+  function deskStatusStyle(c){return DeskOctopus.statusStyle(c);}
+  function toggleDeskExpand(tid){DeskOctopus.toggleExpand(tid);}
+  function deskExpandAll(){DeskOctopus.expandAll();}
+  function deskCollapseAll(){DeskOctopus.collapseAll();}
+  function initDeskExpand(){DeskOctopus.initExpand();}
+  function deskCtxTask(e,g){DeskOctopus.ctxTask(e,g);}
+  function deskCtxDoc(e,c){DeskOctopus.ctxDoc(e,c);}
+  function deskCtxRename(){DeskOctopus.ctxRename();}
+  function deskCtxExport(){DeskOctopus.ctxExport();}
+  function deskCtxClose(){DeskOctopus.ctxClose();}
+  function deskTaskChecked(g){return DeskOctopus.taskChecked(g);}
+  function deskTaskPartial(g){return DeskOctopus.taskPartial(g);}
+  function toggleDeskTask(g){DeskOctopus.toggleTask(g);}
+  function toggleDeskChild(rid){DeskOctopus.toggleChild(rid);}
+  function deskBatchApprove(){DeskOctopus.batchApprove();}
+  function deskBatchReject(){DeskOctopus.batchReject();}
+  function deskSelect(r){return DeskOctopus.select(r);}
+  function deskApprove(){return DeskOctopus.approve();}
+  function deskRejectOpen(){DeskOctopus.rejectOpen();}
+  function deskRejectClose(){DeskOctopus.rejectClose();}
+  function deskReject(){return DeskOctopus.reject();}
+  function deskRejectInput(e){DeskOctopus.rejectInput(e);}
+  function deskRejectOnKey(e){DeskOctopus.rejectOnKey(e);}
+  function deskRejectConfirm(){return DeskOctopus.rejectConfirm();}
+  function deskTransferOpen(){DeskOctopus.transferOpen();}
+  function deskTransferClose(){DeskOctopus.transferClose();}
+  function deskTransferToggle(uname){DeskOctopus.transferToggle(uname);}
+  function deskTransferConfirm(){return DeskOctopus.transferConfirm();}
+  function deskTransfer(){return DeskOctopus.transfer();}
+  function deskUnlock(){DeskOctopus.unlock();}
+  function deskNext(){DeskOctopus.next();}
+  function deskSkip(){DeskOctopus.skip();}
+  function deskUndo(){return DeskOctopus.undo();}
+  function deskOnKey(e){DeskOctopus._onKey(e);}
+  function deskGoConfig(){DeskOctopus.goConfig();}
+  function doReview(action){return DeskOctopus.doReview(action);}
+  function loadReviewRecords(){return DeskOctopus.loadReviewRecords();}
   // 调度管理
   const schedPolicies=ref([]),schedStats=ref({running:0,queued:0,completed_today:0,utilization:0,max_concurrent:10}),schedPolicyEdit=ref(null),schedTab=ref('policies'),spFilter=ref(''),spStatusFilter=ref(''),spSearch=ref(''),spPage=ref(1),spSelectedIds=ref([]),spNameErr=ref(''),spMaxConcErr=ref('');
   // 权限管理
@@ -2830,6 +2815,7 @@ function condsToGroups(conds){var groups=[],cur=[];conds.forEach(function(c){if(
   function deleteConfig(id){if(confirmingDelete.value!==id){confirmingDelete.value=id;setTimeout(function(){confirmingDelete.value=null;},3000);return;}confirmingDelete.value=null;withBusy(async function(){await api('/api/v1/extraction/configs/'+id,{method:'DELETE'});loadConfigs();},'删除中...');}
   const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📋'};
 
+  DeskOctopus.init({tasks,deskRecords,deskSelected,deskSearch,deskPage,deskSelectedIds,deskStatusFilter,deskMyOnly,deskCtx,deskExpanded,deskRejectShow,deskRejectReason,deskBatchIds,deskTransferShow,deskTransferSearch,deskTransferIds,pagedDeskTree,deskFilteredTree,deskVisibleDocs,reviewRules,reviewRecords,reviewAuditors,permUsers,pendingReviewId,previewItem,detailTask,tab,sysTab,reviewTab,api,t,downloadBlob,nextTick,VueWatch:watch,VueNextTick:nextTick,loadPermData,loadReviewData,previewResult,renderReviewTrend});
   onMounted(function(){pageSize.value=calcPageSize();loadTasks();loadConfigs();loadModels();loadStats();loadSchedData();setInterval(function(){if(tab.value==="tasks"){var hasRunning=tasks.value.some(function(t){return t.status==="running";});if(hasRunning||!tasks.value.length){loadTasks();loadStats();}}},1000);
   // 三栏分割线拖拽
   document.addEventListener('mousedown',function(e){var d=e.target.closest('.col-divider');if(!d)return;var prev=d.previousElementSibling;var next=d.nextElementSibling;if(!prev||!next)return;var sx=e.clientX;var sw=prev.offsetWidth;var sn=next.offsetWidth;function move(ev){var dx=ev.clientX-sx;var np=sw+dx;var nn=sn-dx;if(np<180||nn<180)return;prev.style.flex='0 0 '+np+'px';next.style.flex='0 0 '+nn+'px';}function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);}document.addEventListener('mousemove',move);document.addEventListener('mouseup',up);});
