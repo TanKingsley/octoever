@@ -117,6 +117,26 @@
       <button v-else class="btn btn-primary" @click="createTask">创建</button>
     </div>
   </div></div>
+
+  <!-- ── 任务详情弹窗 ── -->
+  <div v-if="store.detail" class="modal-overlay" @click.self="store.detail=null"><div class="modal" style="max-width:900px;">
+    <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;margin:-24px -24px 0;border-radius:12px 12px 0 0;" :class="'dh-'+store.detail.status">
+      <button class="btn-sm" @click="store.detail=null">← 返回</button>
+      <h2 style="margin:0;font-size:18px;">{{store.detail.name}}</h2>
+      <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status)}}</span>
+      <span class="text-muted">配置: {{cfgName(store.detail.config_id)}} · 模型: {{mdlName(store.detail.model_id)}}</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:12px 0;font-size:13px;">
+      <div><span class="text-muted">进度:</span> {{store.detail.success_count}}/{{store.detail.total_count}} ({{store.detail.progress_pct}}%)</div>
+      <div><span class="text-muted">耗时:</span> {{store.fmtMs(store.detail.total_duration_ms)}}</div>
+      <div><span class="text-muted">平均:</span> {{store.fmtMs(store.detail.avg_duration_ms)}}/条</div>
+      <div><span class="text-muted">创建:</span> {{store.detail.created_at}}</div>
+    </div>
+    <div class="sub-tabs"><div v-for="dt in [{key:'results',label:'结果'},{key:'failures',label:'失败'},{key:'logs',label:'日志'}]" :key="dt.key" class="sub-tab" :class="{active:detailTab===dt.key}" @click="detailTab=dt.key">{{dt.label}}</div></div>
+    <div v-if="detailTab==='results'" style="max-height:300px;overflow-y:auto;"><div v-for="r in store.results.slice(0,100)" :key="r.id" style="display:flex;gap:6px;align-items:center;padding:4px 8px;background:var(--c-bg);border-radius:4px;margin-bottom:3px;font-size:12px;"><span class="tag" :class="'tag-'+r.status">{{r.status}}</span><span class="text-muted" style="min-width:100px;">{{r.source_ref}}</span><span class="text-muted" style="min-width:60px;">{{store.fmtMs(r.duration_ms)}}</span><span v-if="r.extracted" style="font-size:11px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{JSON.stringify(r.extracted).slice(0,100)}}</span></div></div>
+    <div v-if="detailTab==='failures'"><div v-for="f in (store.detail.failure_items||[]).slice(0,50)" :key="f.index" style="display:flex;gap:6px;padding:4px 8px;margin-bottom:3px;background:#fef2f2;border-radius:4px;font-size:12px;"><span class="tag tag-failed">failed</span><span class="text-muted">{{f.source_ref}}</span><span style="color:#dc2626;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{f.error}}</span></div><div v-if="!(store.detail.failure_items||[]).length" style="text-align:center;padding:20px;color:var(--c-text-muted);">暂无失败记录</div></div>
+    <div v-if="detailTab==='logs'"><pre v-if="store.detail.logs?.length" style="background:var(--c-bg);padding:10px;border-radius:6px;font-size:11px;max-height:200px;overflow-y:auto;white-space:pre-wrap;">{{store.detail.logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n')}}</pre><div v-else style="text-align:center;padding:20px;color:var(--c-text-muted);">暂无日志</div></div>
+  </div></div>
 </div>
 </template>
 
@@ -127,7 +147,7 @@ import { useAppStore } from '../stores/app.js'
 
 const store = useTaskStore(); const app = useAppStore()
 const icons = window.Icons || {}; const confirmingDelete = ref(null); const confirmingBatch = ref(false); const jumpPage = ref('')
-const configs = ref([]); const models = ref([]); const schedMax = ref(3)
+const configs = ref([]); const models = ref([]); const schedMax = ref(3); const detailTab = ref('results')
 const allSelected = computed(() => store.paged.length>0 && store.paged.every(t=>store.selectedIds.includes(t.id)))
 
 onMounted(async()=>{store.load();store.loadStats()
@@ -172,4 +192,6 @@ async function createTask(){const done=uploadFiles.value.filter(f=>f.status==='d
 .main-body { padding: 0 24px 20px; }
 .drop-zone { border: 2px dashed var(--c-border); border-radius: 10px; padding: 24px; text-align: center; cursor: pointer; transition: all .15s; font-size: 13px; color: var(--c-text-muted); margin: 8px 0; }
 .drop-zone:hover { border-color: var(--c-accent); background: #eff6ff; }
+.dh-completed { background: #ecfdf5; } .dh-failed { background: #fef2f2; } .dh-running { background: #eff6ff; }
+.dh-partial { background: #fff7ed; } .dh-pending { background: #f5f3ff; } .dh-paused { background: #fffbeb; }
 </style>
