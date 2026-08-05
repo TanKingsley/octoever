@@ -93,3 +93,38 @@
 2026-08-05 09:29:58 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
 2026-08-05 09:29:58 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
 2026-08-05 09:29:58 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-05 09:43:53 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-05 09:43:53 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-05 09:43:53 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-05 09:44:01 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-05 09:44:01 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-05 09:44:01 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-05 09:44:01 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-05 09:44:02 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-05 09:44:02 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-05 09:44:02 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-05 09:44:02 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-05 09:44:02 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-05 09:44:02 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-05 09:44:02 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-05 09:44:02 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-05 09:44:02 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-05 09:44:02 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-05 09:44:02 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-05 09:44:02 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-05 09:44:02 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-05 09:44:02 [INFO] octoever.main:    Sched:  任务调度引擎已启动（最大并发=3）
+2026-08-05 09:44:02 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-05 09:44:02 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-05 09:44:02 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-05 09:44:02 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-05 09:44:02 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-05 09:44:02 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-05 09:44:02 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-05 09:44:02 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-05 09:44:02 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-05 09:44:02 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 0.7s
+2026-08-05 09:44:03 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-05 09:45:02 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-05 09:45:02 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-05 09:45:02 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
