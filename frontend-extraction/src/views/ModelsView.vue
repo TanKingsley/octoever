@@ -34,7 +34,7 @@
     <div class="form-row"><div class="form-group"><label class="form-label">Temperature</label><input class="form-input" v-model.number="store.editing.temperature" type="number" step="0.1"></div><div class="form-group"><label class="form-label">Timeout(s)</label><input class="form-input" v-model.number="store.editing.timeout" type="number"></div></div>
     <div class="modal-actions">
       <button class="btn btn-sm" @click="store.test(store.editing.id||'_new')" :disabled="store.testing">🔌 测试连接</button>
-      <template v-if="store.testResult&&store.lastTestId===(store.editing.id||'_new')"><span :style="{color:store.testResult.status==='success'?'#10b981':'#ef4444'}">{{store.testResult.status==='success'?'✅ ':store.testResult.message:'❌ '+store.testResult.error}}</span></template>
+      <template v-if="store.testResult&&store.lastTestId===(store.editing.id||'_new')"><span :style="{color:store.testResult.status==='success'?'#10b981':'#ef4444'}">{{store.testResult.status==='success'?'✅ '+store.testResult.message:'❌ '+store.testResult.error}}</span></template>
       <div style="flex:1"></div><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)">保存</button>
     </div>
   </div></div></div>
@@ -42,14 +42,14 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';import { useModelStore } from '../stores/models.js'
-const store=useModelStore();const selectedIds=ref([]);const showKey=ref(false);const showSecret=ref(false)
+import { ref, onMounted } from 'vue';import { useModelStore } from '../stores/models.js';import { useAppStore } from '../stores/app.js'
+const store=useModelStore();const app=useAppStore();const selectedIds=ref([]);const showKey=ref(false);const showSecret=ref(false)
 onMounted(()=>store.load())
 function openNew(){store.openEdit(null);store.editing.mode='public';showKey.value=false;showSecret.value=false}
 function modeIcon(mode){const m={public:'🔵',anthropic:'🟣',poweragent:'🟠',fastgpt:'🟢',dify:'🟡'};return m[mode]||'🟠'}
 function hoverIn(e,m){e.currentTarget.style.transform='scale(1.03)';e.currentTarget.style.boxShadow=m.last_test_ok===true?'0 8px 24px -4px rgba(16,185,129,.35)':m.last_test_ok===false?'0 8px 24px -4px rgba(239,68,68,.35)':'0 8px 24px -4px rgba(249,115,22,.25)'}
 function hoverOut(e,m){e.currentTarget.style.transform='';e.currentTarget.style.boxShadow=m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}
-async function batchDelete(){for(const id of selectedIds.value){try{await store.api(`/api/v1/extraction/models/${id}`,{method:'DELETE'})}catch(e){}};selectedIds.value=[];store.load()}
+async function batchDelete(){for(const id of selectedIds.value){try{await app.api('/api/v1/extraction/models/'+id,{method:'DELETE'})}catch(e){}};selectedIds.value=[];store.load()}
 </script>
 <style scoped>
 .models-view{display:flex;flex-direction:column}.main-body{padding:16px 24px 20px;flex:1;overflow-y:auto}
