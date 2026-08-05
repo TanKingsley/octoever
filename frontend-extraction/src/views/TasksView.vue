@@ -33,6 +33,7 @@
       <div v-if="store.filter.config_id" style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:var(--c-accent-light);border-radius:20px;font-size:11px;color:var(--c-accent);">📋 {{cfgName(store.filter.config_id)}}<span @click="store.filter.config_id='';store.page=1;store.load()" style="cursor:pointer;font-weight:700">&times;</span></div>
       <div style="flex:1;"></div>
       <button class="btn btn-sm" @click="batchDelete" v-if="store.selectedIds.length">🗑 删除({{store.selectedIds.length}})</button>
+      <button class="btn btn-sm" v-if="store.selectedIds.length" @click="batchExport">📤 导出({{store.selectedIds.length}})</button>
     </div></div>
     <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
       <thead><tr><th style="width:32px;"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th><th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th style="width:80px;">落库</th><th style="width:120px;">落库策略</th><th>创建时间</th><th style="width:130px;">操作</th></tr></thead>
@@ -85,7 +86,8 @@
   <div class="main-header">
     <div style="display:flex;align-items:center;gap:12px;">
       <button class="btn btn-sm" @click="backToList" :style="{borderColor:'#3b82f6',background:'#eff6ff',color:'#2563eb'}">← 返回</button>
-      <h2 style="margin:0;font-size:18px;">{{store.detail.name}}</h2>
+      <h2 v-if="!editingName" style="margin:0;cursor:pointer;font-size:18px;" @dblclick="editingName=store.detail.name" :title="store.detail.name">{{store.detail.name}}</h2>
+      <input v-else v-model="editingName" @keydown.enter="saveName" @keydown.escape="editingName=''" @blur="saveName" style="font-size:18px;font-weight:700;padding:2px 6px;border:2px solid var(--c-accent);border-radius:4px;width:300px;">
       <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status)}}</span>
       <span style="font-size:12px;color:var(--c-text-muted);">配置: {{cfgName(store.detail.config_id)}} · 模型: {{mdlName(store.detail.model_id)}}</span>
       <div style="position:relative;">
@@ -113,6 +115,7 @@
       <div class="stat-card" @click="detailTab='results';resFilter='failed'" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);border-left:4px solid #fca5a5;cursor:pointer" :class="{'failed-pulse':store.detail.failed_count>0}"><div class="stat-val" style="color:#dc2626">{{store.detail.failed_count||0}}</div><div class="stat-lbl">失败</div></div>
       <div class="stat-card" style="border-left:4px solid #fcd34d"><div style="display:grid;grid-template-columns:1fr 1fr"><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.avg_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">单条</div></div><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.total_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">总耗时</div></div></div></div>
     </div>
+    <div v-if="store.detail.status==='running'&&speedPerMin!=='-'" style="text-align:center;font-size:12px;color:var(--c-text-muted);margin-bottom:16px;">⏱ 预计剩余: {{etaText}} · 处理速度: {{speedPerMin}}</div>
     <div class="card" style="margin-bottom:8px"><div class="card-body" style="padding:12px 16px;">
       <div style="font-weight:600;font-size:13px;margin-bottom:8px;">📊 执行进度</div>
       <div class="stage-item"><span style="font-size:14px;width:20px;">📂</span><span style="width:70px;font-size:12px;">读取数据</span><div class="bar-wrap"><div class="bar-fill" style="background:#10b981;width:100%;"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{store.detail.total_count}}/{{store.detail.total_count}}</span></div>
@@ -150,6 +153,7 @@
             <tbody><tr v-for="r in filteredResults" :key="r.id"><td style="font-size:11px">{{(r.index||0)+1}}</td><td style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis">{{r.source_ref}}</td><td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis"><span v-if="r.status==='success'"><span v-for="(v,k,i) in r.extracted" :key="k">{{k}}:{{v}}<span v-if="i<Object.keys(r.extracted).length-1">, </span></span></span><span v-else style="color:var(--c-danger)">{{r.error}}</span></td><td style="font-size:11px">{{store.fmtMs(r.duration_ms)}}</td></tr></tbody>
           </table></div>
           <div v-else class="empty-state">暂无结果</div>
+          <div v-if="store.results.length>10" class="pagination" style="margin-top:8px;"><span style="font-size:12px;color:var(--c-text-muted);margin-right:16px;">共 {{store.results.length}} 条</span><button :disabled="resPage<=1" @click="goResPage(resPage-1)" style="border-radius:6px;">◀</button><span style="padding:2px 10px;font-size:12px;">{{resPage}}/{{Math.ceil(store.results.length/10)}}</span><button :disabled="resPage>=Math.ceil(store.results.length/10)" @click="goResPage(resPage+1)" style="border-radius:6px;">▶</button></div>
         </div>
         <div v-if="detailTab==='failures'">
           <div v-if="(store.detail.failure_items||[]).length"><div v-for="(f,i) in (store.detail.failure_items||[]).slice(0,50)" :key="i" style="display:flex;gap:8px;align-items:center;height:36px;padding:0 10px;margin-bottom:2px;background:#fef2f2;border-radius:4px;font-size:12px"><span class="tag tag-failed">failed</span><span class="text-muted" style="min-width:120px">{{f.source_ref}}</span><span style="color:#dc2626;flex:1;overflow:hidden;text-overflow:ellipsis">{{f.error}}</span></div></div>
