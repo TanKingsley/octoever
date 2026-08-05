@@ -1,7 +1,6 @@
 <template>
-  <div id="app" class="app-shell">
-    <!-- Sidebar -->
-    <aside :class="['sidebar', { collapsed: sidebarCollapsed }]">
+  <div id="app">
+    <aside class="sidebar">
       <div class="sidebar-resize" @mousedown="startResize"></div>
       <div class="sidebar-brand">
         <a href="/" class="logo">←</a>
@@ -37,7 +36,7 @@
     </aside>
 
     <!-- Main -->
-    <main class="main-content">
+    <main>
       <TasksView v-if="app.activeTab === 'tasks'" />
       <DagView v-if="app.activeTab === 'dag'" />
       <DagFlowView v-if="app.activeTab === 'dagflow'" />
@@ -102,30 +101,11 @@ function startResize(e) {
 </script>
 
 <style>
-/* ══ 仅补 extraction.css 未覆盖的样式 ══ */
-.app-shell { display: flex; height: 100vh; }
-.main-content { flex: 1; overflow-y: auto; }
-
-/* Sidebar 特有 */
-.sidebar-resize { position: absolute; right: 0; top: 0; bottom: 0; width: 3px; cursor: col-resize; z-index: 10; }
-.sidebar-resize:hover { background: var(--c-accent); }
-.sidebar-fold-btn { padding: 8px; text-align: center; cursor: pointer; border-top: 1px solid var(--c-border-light); color: var(--c-text-muted); flex-shrink: 0; }
-.sidebar-fold-btn:hover { color: var(--c-accent); }
-.nav-icon svg { width: 16px; height: 16px; }
-.nav-badge { margin-left: auto; background: var(--c-accent); color: #fff; font-size: 10px; padding: 1px 6px; border-radius: 10px; font-weight: 600; }
-.nav-flyout:hover .flyout-menu { display: block; }
-.flyout-menu { display: none; position: absolute; left: 100%; top: 0; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.1); min-width: 140px; z-index: 50; padding: 4px 0; }
-.flyout-item { padding: 7px 14px; font-size: 12px; cursor: pointer; color: var(--c-text-muted); }
-.flyout-item:hover { background: var(--c-surface-alt); color: var(--c-text); }
-.flyout-item.active { color: var(--c-accent); font-weight: 600; }
-
-/* Toast */
+/* Toast - extraction.css无此样式 */
 .toast-container { position: fixed; top: 16px; right: 16px; z-index: 9999; display: flex; flex-direction: column; gap: 6px; }
 .toast { padding: 10px 18px; border-radius: 8px; font-size: 13px; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.15); animation: slideUp .2s; }
 .toast-success { background: #10b981; }
 .toast-error { background: #ef4444; }
 .toast-warning { background: #f59e0b; color: #1e293b; }
 @keyframes slideUp { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: translateY(0) } }
-
-.placeholder-tab { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 60vh; color: var(--c-text-muted); font-size: 16px; gap: 8px; }
 </style>
