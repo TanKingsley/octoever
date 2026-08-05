@@ -36,7 +36,7 @@
     </aside>
 
     <!-- Main -->
-    <main>
+    <main class="main">
       <TasksView v-if="app.activeTab === 'tasks'" />
       <DagView v-if="app.activeTab === 'dag'" />
       <DagFlowView v-if="app.activeTab === 'dagflow'" />
@@ -48,6 +48,10 @@
       <div v-else-if="!['tasks','dag','schedules','configs','models','review-desk','sys'].includes(app.activeTab)"
            class="placeholder-tab">Tab "{{ app.activeTab }}" 不存在</div>
     </main>
+
+    <div class="site-footer">
+      <a href="https://beian.miit.gov.cn" target="_blank">粤ICP备2025360330号-1</a>
+    </div>
 
     <!-- Toast -->
     <div class="toast-container">
