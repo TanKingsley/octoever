@@ -59,12 +59,12 @@
     <!-- 编辑弹窗 -->
     <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal modal-lg">
       <h3>{{store.editing.id?'编辑配置':'新建配置'}}</h3>
-      <label>名称 <input v-model="store.editing.name" class="input" style="width:100%" /></label>
-      <div style="display:flex;gap:12px"><label style="flex:1">规则类型 <select v-model="store.editing.rule_type" class="input" style="width:100%"><option value="direct">Direct (LLM)</option><option value="regex">Regex (正则)</option></select></label><label class="checkbox-label"><input type="checkbox" v-model="store.editing.block_on_required" /> 必填字段缺失阻断</label></div>
+      <label>名称 <input v-model="store.editing.name" class="form-input" style="width:100%" /></label>
+      <div style="display:flex;gap:12px"><label style="flex:1">规则类型 <select v-model="store.editing.rule_type" class="form-select" style="width:100%"><option value="direct">Direct (LLM)</option><option value="regex">Regex (正则)</option></select></label><label class="checkbox-label"><input type="checkbox" v-model="store.editing.block_on_required" /> 必填字段缺失阻断</label></div>
       <label>字段定义
         <div v-for="(f,i) in store.editing.fields" :key="i" class="field-row">
-          <input v-model="f.name" placeholder="字段名" class="input" style="width:90px" /><input v-model="f.label" placeholder="标签" class="input" style="width:90px" />
-          <select v-model="f.type" class="input" style="width:70px"><option value="string">string</option><option value="number">number</option><option value="enum">enum</option></select>
+          <input v-model="f.name" placeholder="字段名" class="form-input" style="width:90px" /><input v-model="f.label" placeholder="标签" class="form-input" style="width:90px" />
+          <select v-model="f.type" class="form-select" style="width:70px"><option value="string">string</option><option value="number">number</option><option value="enum">enum</option></select>
           <label class="checkbox-label"><input type="checkbox" v-model="f.required" /> 必填</label>
           <button class="btn-sm" @click="store.moveField(i,-1)" :disabled="i===0">↑</button>
           <button class="btn-sm" @click="store.moveField(i,1)" :disabled="i===store.editing.fields.length-1">↓</button>
@@ -72,9 +72,9 @@
         </div>
         <button class="btn" @click="store.addField">+ 添加字段</button>
       </label>
-      <label>System Prompt <textarea v-model="store.editing.system_prompt" class="input" rows="3"></textarea></label>
-      <label>User Prompt <textarea v-model="store.editing.user_prompt" class="input" rows="4"></textarea></label>
-      <label v-if="store.editing.rule_type==='direct'">Output Example <textarea v-model="store.editing.output_example" class="input" rows="2" placeholder='{"name":"张三","age":25}'></textarea></label>
+      <label>System Prompt <textarea v-model="store.editing.system_prompt" class="form-input" rows="3"></textarea></label>
+      <label>User Prompt <textarea v-model="store.editing.user_prompt" class="form-input" rows="4"></textarea></label>
+      <label v-if="store.editing.rule_type==='direct'">Output Example <textarea v-model="store.editing.output_example" class="form-input" rows="2" placeholder='{"name":"张三","age":25}'></textarea></label>
       <div class="modal-actions"><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="save">保存</button></div>
     </div></div>
   </div>

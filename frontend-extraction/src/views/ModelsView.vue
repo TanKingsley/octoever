@@ -29,36 +29,36 @@
     <!-- 编辑弹窗 -->
     <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal modal-mdl">
       <h3>{{store.editing.id?'编辑大模型配置':'新建大模型配置'}}</h3>
-      <div class="form-row"><label>名称 <input v-model="store.editing.name" class="input" style="width:100%" placeholder="例：DeepSeek-V3" /></label><label>模式 <select v-model="store.editing.mode" class="input"><option value="public">🔵 OpenAI</option><option value="anthropic">🟣 Anthropic</option><option value="poweragent">🟠 PowerAgent</option><option value="fastgpt">🟢 FastGPT</option><option value="dify">🟡 Dify</option></select></label></div>
+      <div class="form-row"><label>名称 <input v-model="store.editing.name" class="form-input" style="width:100%" placeholder="例：DeepSeek-V3" /></label><label>模式 <select v-model="store.editing.mode" class="form-select"><option value="public">🔵 OpenAI</option><option value="anthropic">🟣 Anthropic</option><option value="poweragent">🟠 PowerAgent</option><option value="fastgpt">🟢 FastGPT</option><option value="dify">🟡 Dify</option></select></label></div>
 
       <!-- OpenAI/Anthropic -->
       <template v-if="store.editing.mode==='public'||store.editing.mode==='anthropic'">
-        <label>Base URL <input v-model="store.editing.base_url" class="input" style="width:100%" :placeholder="store.editing.mode==='anthropic'?'https://api.anthropic.com':'https://api.deepseek.com/v1'" /></label>
-        <label>API Key <div style="position:relative"><input :type="showKey?'text':'password'" v-model="store.editing.api_key" class="input" style="width:100%;padding-right:40px" placeholder="sk-..." /><span @click="showKey=!showKey" class="eye-btn">👁</span></div></label>
+        <label>Base URL <input v-model="store.editing.base_url" class="form-input" style="width:100%" :placeholder="store.editing.mode==='anthropic'?'https://api.anthropic.com':'https://api.deepseek.com/v1'" /></label>
+        <label>API Key <div style="position:relative"><input :type="showKey?'text':'password'" v-model="store.editing.api_key" class="form-input" style="width:100%;padding-right:40px" placeholder="sk-..." /><span @click="showKey=!showKey" class="eye-btn">👁</span></div></label>
       </template>
 
       <!-- PowerAgent -->
       <template v-if="store.editing.mode==='poweragent'">
-        <label>Base URL <input v-model="store.editing.base_url" class="input" style="width:100%" /></label>
-        <label>Agent ID <input v-model="store.editing.agent_id" class="input" style="width:100%" /></label>
-        <div class="form-row"><label>Access Key <input v-model="store.editing.access_key" class="input" style="width:100%" /></label><label>Secret Key <div style="position:relative"><input :type="showSecret?'text':'password'" v-model="store.editing.secret_key" class="input" style="width:100%;padding-right:40px" /><span @click="showSecret=!showSecret" class="eye-btn">👁</span></div></label></div>
+        <label>Base URL <input v-model="store.editing.base_url" class="form-input" style="width:100%" /></label>
+        <label>Agent ID <input v-model="store.editing.agent_id" class="form-input" style="width:100%" /></label>
+        <div class="form-row"><label>Access Key <input v-model="store.editing.access_key" class="form-input" style="width:100%" /></label><label>Secret Key <div style="position:relative"><input :type="showSecret?'text':'password'" v-model="store.editing.secret_key" class="form-input" style="width:100%;padding-right:40px" /><span @click="showSecret=!showSecret" class="eye-btn">👁</span></div></label></div>
       </template>
 
       <!-- FastGPT -->
       <template v-if="store.editing.mode==='fastgpt'">
-        <label>Base URL <input v-model="store.editing.base_url" class="input" style="width:100%" /></label>
-        <label>App ID <input v-model="store.editing.app_id" class="input" style="width:100%" /></label>
-        <label>Authorization <div style="position:relative"><input :type="showSecret?'text':'password'" v-model="store.editing.authorization" class="input" style="width:100%;padding-right:40px" /><span @click="showSecret=!showSecret" class="eye-btn">👁</span></div></label>
+        <label>Base URL <input v-model="store.editing.base_url" class="form-input" style="width:100%" /></label>
+        <label>App ID <input v-model="store.editing.app_id" class="form-input" style="width:100%" /></label>
+        <label>Authorization <div style="position:relative"><input :type="showSecret?'text':'password'" v-model="store.editing.authorization" class="form-input" style="width:100%;padding-right:40px" /><span @click="showSecret=!showSecret" class="eye-btn">👁</span></div></label>
       </template>
 
       <!-- Dify -->
       <template v-if="store.editing.mode==='dify'">
-        <label>Base URL <input v-model="store.editing.base_url" class="input" style="width:100%" /></label>
-        <label>Authorization <div style="position:relative"><input :type="showSecret?'text':'password'" v-model="store.editing.authorization" class="input" style="width:100%;padding-right:40px" /><span @click="showSecret=!showSecret" class="eye-btn">👁</span></div></label>
+        <label>Base URL <input v-model="store.editing.base_url" class="form-input" style="width:100%" /></label>
+        <label>Authorization <div style="position:relative"><input :type="showSecret?'text':'password'" v-model="store.editing.authorization" class="form-input" style="width:100%;padding-right:40px" /><span @click="showSecret=!showSecret" class="eye-btn">👁</span></div></label>
       </template>
 
-      <label>Model Name <input v-model="store.editing.model_name" class="input" style="width:100%" /></label>
-      <div class="form-row"><label>Temperature <input v-model.number="store.editing.temperature" type="number" class="input" style="width:100%" step="0.1" min="0" max="2" /></label><label>Timeout(s) <input v-model.number="store.editing.timeout" type="number" class="input" style="width:100%" /></label></div>
+      <label>Model Name <input v-model="store.editing.model_name" class="form-input" style="width:100%" /></label>
+      <div class="form-row"><label>Temperature <input v-model.number="store.editing.temperature" type="number" class="form-input" style="width:100%" step="0.1" min="0" max="2" /></label><label>Timeout(s) <input v-model.number="store.editing.timeout" type="number" class="form-input" style="width:100%" /></label></div>
       <div class="modal-actions">
         <button class="btn btn-sm" @click="store.test(store.editing.id||'_new')" :disabled="store.testing">🔌 测试连接</button>
         <template v-if="store.testing"><span class="text-muted">⏳ 测试中...</span></template>

@@ -15,10 +15,10 @@
       <div v-if="dagTasks.length===0" class="empty">暂无任务链任务</div>
     </div>
     <div v-if="showCreate" class="modal-overlay" @click.self="showCreate=false"><div class="modal"><h3>新建任务链</h3>
-      <label>任务名称 <input v-model="create.name" class="input" style="width:100%" /></label>
-      <label>DAG 模板 <select v-model="create.policy_id" class="input" style="width:100%"><option value="">— 无 —</option><option v-for="p in policies" :key="p.id" :value="p.id">{{p.name}}</option></select></label>
-      <label>提取配置 <select v-model="create.config_id" class="input" style="width:100%"><option value="">— 选择 —</option><option v-for="c in configs" :key="c.id" :value="c.id">{{c.name}}</option></select></label>
-      <label>并发数 <input v-model.number="create.concurrency" type="number" class="input" style="width:80px" min="1" max="20" /></label>
+      <label>任务名称 <input v-model="create.name" class="form-input" style="width:100%" /></label>
+      <label>DAG 模板 <select v-model="create.policy_id" class="form-select" style="width:100%"><option value="">— 无 —</option><option v-for="p in policies" :key="p.id" :value="p.id">{{p.name}}</option></select></label>
+      <label>提取配置 <select v-model="create.config_id" class="form-select" style="width:100%"><option value="">— 选择 —</option><option v-for="c in configs" :key="c.id" :value="c.id">{{c.name}}</option></select></label>
+      <label>并发数 <input v-model.number="create.concurrency" type="number" class="form-input" style="width:80px" min="1" max="20" /></label>
       <div class="modal-actions"><button class="btn" @click="showCreate=false">取消</button><button class="btn btn-primary" @click="doCreate" :disabled="!create.name">创建</button></div>
     </div></div>
   </div>

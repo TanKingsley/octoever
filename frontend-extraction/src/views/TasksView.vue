@@ -145,35 +145,35 @@
       <h3>新建任务 — 步骤 {{store.wizardStep+1}}/3</h3>
 
       <template v-if="store.wizardStep===0">
-        <label>任务名称 <input v-model="store.newTask.name" class="input" style="width:100%" placeholder="输入任务名称" /></label>
-        <label>数据源类型 <select v-model="store.newTask.source.type" class="input" style="width:100%"><option value="file_upload">📁 文件上传</option><option value="db_field">🗄 数据库字段</option><option value="server_dir">📂 服务器目录</option><option value="existing_files">📋 已有文件</option></select></label>
+        <label>任务名称 <input v-model="store.newTask.name" class="form-input" style="width:100%" placeholder="输入任务名称" /></label>
+        <label>数据源类型 <select v-model="store.newTask.source.type" class="form-select" style="width:100%"><option value="file_upload">📁 文件上传</option><option value="db_field">🗄 数据库字段</option><option value="server_dir">📂 服务器目录</option><option value="existing_files">📋 已有文件</option></select></label>
         <template v-if="store.newTask.source.type==='file_upload'">
           <div class="drop-zone" @dragover.prevent @drop.prevent="onDrop" @click="pickFile"><div style="font-size:28px">📁</div><div>拖拽文件到此处或点击上传</div><div style="font-size:10px;color:var(--c-text-muted)">支持 PDF/DOCX/XLSX/CSV/TXT/MD (上限50MB)</div></div>
           <input type="file" ref="fileInput" multiple @change="onFiles" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv" style="display:none">
           <div v-for="(f,i) in uploadFiles" :key="i" class="file-item"><span>{{f.name}}</span><span class="text-muted">{{formatSize(f.size)}}</span><span :style="{color:f.status==='done'?'#10b981':f.status==='error'?'#ef4444':'#f59e0b'}">{{f.status==='done'?'✅':f.status==='error'?'❌':'⏳'}}</span></div>
         </template>
         <template v-if="store.newTask.source.type==='db_field'">
-          <label>表名 <input v-model="store.newTask.source.table_name" class="input" style="width:100%" placeholder="table_name" /></label>
-          <label>字段名 <input v-model="store.newTask.source.field_name" class="input" style="width:100%" placeholder="content_field" /></label>
+          <label>表名 <input v-model="store.newTask.source.table_name" class="form-input" style="width:100%" placeholder="table_name" /></label>
+          <label>字段名 <input v-model="store.newTask.source.field_name" class="form-input" style="width:100%" placeholder="content_field" /></label>
         </template>
         <template v-if="store.newTask.source.type==='server_dir'">
-          <label>目录路径 <input v-model="store.newTask.source.dir_path" class="input" style="width:100%" placeholder="/data/files" /></label>
-          <label>文件匹配 <input v-model="store.newTask.source.file_pattern" class="input" style="width:100%" placeholder="*" /></label>
+          <label>目录路径 <input v-model="store.newTask.source.dir_path" class="form-input" style="width:100%" placeholder="/data/files" /></label>
+          <label>文件匹配 <input v-model="store.newTask.source.file_pattern" class="form-input" style="width:100%" placeholder="*" /></label>
         </template>
       </template>
 
       <template v-if="store.wizardStep===1">
-        <label>提取配置 <select v-model="store.newTask.config_id" class="input" style="width:100%"><option value="">— 选择配置 —</option><option v-for="c in configs" :key="c.id" :value="c.id">{{c.name}} ({{c.field_count}}字段)</option></select></label>
-        <label>模型 <select v-model="store.newTask.model_id" class="input" style="width:100%"><option value="">— 选择模型(可选) —</option><option v-for="m in models" :key="m.id" :value="m.id">{{m.name}} ({{m.mode}})</option></select></label>
-        <label>并发数 <input v-model.number="store.newTask.exec_settings.concurrency" type="number" class="input" style="width:80px" min="1" max="20" /></label>
-        <label>优先级 <select v-model.number="store.newTask.exec_settings.priority" class="input" style="width:80px"><option v-for="p in [1,2,3,4,5,6,7,8,9,10]" :key="p" :value="p">{{p}}</option></select></label>
+        <label>提取配置 <select v-model="store.newTask.config_id" class="form-select" style="width:100%"><option value="">— 选择配置 —</option><option v-for="c in configs" :key="c.id" :value="c.id">{{c.name}} ({{c.field_count}}字段)</option></select></label>
+        <label>模型 <select v-model="store.newTask.model_id" class="form-select" style="width:100%"><option value="">— 选择模型(可选) —</option><option v-for="m in models" :key="m.id" :value="m.id">{{m.name}} ({{m.mode}})</option></select></label>
+        <label>并发数 <input v-model.number="store.newTask.exec_settings.concurrency" type="number" class="form-input" style="width:80px" min="1" max="20" /></label>
+        <label>优先级 <select v-model.number="store.newTask.exec_settings.priority" class="form-select" style="width:80px"><option v-for="p in [1,2,3,4,5,6,7,8,9,10]" :key="p" :value="p">{{p}}</option></select></label>
       </template>
 
       <template v-if="store.wizardStep===2">
-        <label>执行方式 <select v-model="store.newTask.exec_settings.schedule_type" class="input" style="width:100%"><option value="once">一次性</option><option value="daily">每天 08:00</option><option value="hourly">每小时整点</option><option value="cron">Cron 表达式</option></select></label>
-        <label v-if="store.newTask.exec_settings.schedule_type==='cron'">Cron <input v-model="store.newTask.exec_settings.schedule_cron" class="input" style="width:100%" placeholder="0 8 * * *" /></label>
-        <label>落库策略 <select v-model="store.newTask.exec_settings.conflict_strategy" class="input" style="width:100%"><option value="skip">跳过已有</option><option value="overwrite">覆盖已有</option><option value="append">追加</option></select></label>
-        <label>落库表名 <input v-model="store.newTask.exec_settings.target_table" class="input" style="width:100%" placeholder="留空自动命名" /></label>
+        <label>执行方式 <select v-model="store.newTask.exec_settings.schedule_type" class="form-select" style="width:100%"><option value="once">一次性</option><option value="daily">每天 08:00</option><option value="hourly">每小时整点</option><option value="cron">Cron 表达式</option></select></label>
+        <label v-if="store.newTask.exec_settings.schedule_type==='cron'">Cron <input v-model="store.newTask.exec_settings.schedule_cron" class="form-input" style="width:100%" placeholder="0 8 * * *" /></label>
+        <label>落库策略 <select v-model="store.newTask.exec_settings.conflict_strategy" class="form-select" style="width:100%"><option value="skip">跳过已有</option><option value="overwrite">覆盖已有</option><option value="append">追加</option></select></label>
+        <label>落库表名 <input v-model="store.newTask.exec_settings.target_table" class="form-input" style="width:100%" placeholder="留空自动命名" /></label>
       </template>
 
       <div class="modal-actions">
