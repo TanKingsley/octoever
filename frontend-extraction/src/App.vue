@@ -47,6 +47,9 @@
       <SettingsView v-if="app.activeTab === 'sys'" />
       <div v-else-if="!['tasks','dag','schedules','configs','models','review-desk','sys'].includes(app.activeTab)"
            class="placeholder-tab">Tab "{{ app.activeTab }}" 不存在</div>
+      <div class="site-footer">
+        <a href="https://beian.miit.gov.cn" target="_blank">粤ICP备2025360330号-1</a>
+      </div>
     </main>
 
     <!-- Toast -->
