@@ -1,39 +1,44 @@
 <template>
-  <div class="schedules-view">
-    <div class="main-header"><div><h2>定时任务</h2><p>管理所有定时调度的提取任务</p></div></div>
-    <div class="toolbar"><input v-model="store.filter" placeholder="搜索..." class="form-input" style="width:200px" @input="store.page=1" /><span class="text-muted">共 {{store.items.length}} 个</span></div>
-    <div class="card-grid">
+<div class="schedules-view">
+  <div class="main-header"><div><h2>定时任务</h2><p>管理所有定时调度的提取任务</p></div></div>
+  <div class="main-body">
+    <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;">
       <div v-for="s in store.paged" :key="s.id" class="card" :style="{opacity:s.schedule_enabled===false?0.6:1}">
-        <div class="card-header"><span class="card-title">{{s.name}}</span><span class="status-tag" :style="stStyle(s.status)">{{ stLabel(s.status) }}</span></div>
-        <div class="card-body">
-          <span class="badge">{{store.schType(s.schedule_type)}}</span>
-          <span v-if="s.next_run" class="text-muted">下次: {{s.next_run}}</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <span style="font-weight:600;font-size:14px;">{{s.name}}</span>
+          <span class="tag" :class="'tag-'+s.status" style="font-size:10px;">{{stLabel(s.status)}}</span>
         </div>
-        <div v-if="s.history?.length" class="card-body"><span class="text-muted">最近:</span><span v-for="(h,i) in s.history.slice(-5)" :key="i" class="badge" :class="h.status==='ok'?'badge-ok':'badge-err'">{{h.time}}</span></div>
-        <div class="card-actions"><button class="btn-sm" :class="{on:s.schedule_enabled!==false}" @click="store.toggle(s.id)">{{s.schedule_enabled!==false?'⏸ 停用':'▶ 启用'}}</button></div>
+        <div style="font-size:12px;color:var(--c-text-muted);margin-bottom:6px;">
+          <span class="badge">{{store.schType(s.schedule_type)}}</span>
+          <span v-if="s.next_run" style="margin-left:8px;">下次: {{s.next_run}}</span>
+        </div>
+        <div v-if="s.history?.length" style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+          <span style="font-size:10px;color:var(--c-text-muted);">最近:</span>
+          <span v-for="(h,i) in s.history.slice(-5)" :key="i" class="badge" :style="{background:h.status==='ok'?'#ecfdf5':'#fef2f2',color:h.status==='ok'?'#059669':'#dc2626'}">{{h.time}}</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn-sm" :style="s.schedule_enabled!==false?{background:'#ecfdf5',color:'#059669',borderColor:'#a7f3d0'}:{}" @click="store.toggle(s.id)">{{s.schedule_enabled!==false?'⏸ 停用':'▶ 启用'}}</button>
+        </div>
       </div>
     </div>
-    <div class="pager" v-if="store.totalPages>1"><button :disabled="store.page<=1" @click="store.page--">◀</button><span>{{store.page}}/{{store.totalPages}}</span><button :disabled="store.page>=store.totalPages" @click="store.page++">▶</button></div>
+    <div v-else class="empty-state"><div class="icon" v-html="icons.clock||'⏰'"></div><h4>暂无定时任务</h4><p style="font-size:12px;">新建任务时选择定时执行即可创建</p></div>
+    <div v-if="store.totalPages>1" style="display:flex;justify-content:center;gap:8px;padding:12px 0;">
+      <button :disabled="store.page<=1" @click="store.page--">◀</button>
+      <span style="font-size:12px;color:var(--c-text-muted);">{{store.page}}/{{store.totalPages}}</span>
+      <button :disabled="store.page>=store.totalPages" @click="store.page++">▶</button>
+    </div>
   </div>
+</div>
 </template>
 
 <script setup>
 import { onMounted } from 'vue'
 import { useScheduleStore } from '../stores/schedules.js'
-const store = useScheduleStore(); onMounted(()=>store.load())
+const store = useScheduleStore(); const icons = window.Icons||{}
+onMounted(()=>store.load())
 function stLabel(st){const m={pending:'待执行',running:'运行中',completed:'完成',failed:'失败'};return m[st]||st||'-'}
-function stStyle(st){const bg={running:'#eff6ff',completed:'#ecfdf5',failed:'#fef2f2'},fg={running:'#3b82f6',completed:'#059669',failed:'#dc2626'};return{background:bg[st]||'#f3f4f6',color:fg[st]||'#374151'}}
 </script>
-
 <style scoped>
-.schedules-view { display: flex; flex-direction: column; gap: 14px; height: calc(100vh - 50px); overflow-y: auto; padding-bottom: 20px; }
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(320px,1fr)); gap: 12px; }
-.card { background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
-.card-title { font-weight: 600; font-size: 14px; }
-.badge-ok { background: #ecfdf5; color: #059669; }
-.badge-err { background: #fef2f2; color: #dc2626; }
-.btn-sm.on { background: #ecfdf5; color: #059669; border-color: #a7f3d0; }
-.status-tag { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; }
-.toolbar { display: flex; gap: 12px; align-items: center; }
-.pager { display: flex; gap: 8px; align-items: center; justify-content: center; }
+.schedules-view { display: flex; flex-direction: column; }
+.main-body { padding: 16px 24px 20px; }
 </style>
