@@ -47,7 +47,7 @@
       <button :disabled="store.page>=totalPages" @click="store.page++" style="border-radius:6px;">下一页 ▶</button>
     </div></div>
     <!-- 编辑弹窗 -->
-  <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal" style="max-width:700px;">
+  <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box" style="max-width:700px;">
     <h3>{{store.editing.id?'编辑配置':'新建配置'}}</h3>
     <label>名称 <input v-model="store.editing.name" class="form-input" style="width:100%" /></label>
     <div style="display:flex;gap:12px;"><label style="flex:1">规则类型 <select v-model="store.editing.rule_type" class="form-select"><option value="direct">Direct (LLM)</option><option value="regex">Regex (正则)</option></select></label><label class="checkbox-label"><input type="checkbox" v-model="store.editing.block_on_required" /> 必填阻断</label></div>

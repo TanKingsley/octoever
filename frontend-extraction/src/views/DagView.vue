@@ -22,7 +22,7 @@
       </div>
     </div>
     <div v-else class="empty-state"><div style="font-size:40px;">🔀</div><h3>暂无任务链</h3><p style="font-size:12px;">选择一个 DAG 模板创建任务链流水线</p></div>
-    <div v-if="showCreate" class="modal-overlay" @click.self="showCreate=false"><div class="modal"><h3>🔀 新建任务链</h3>
+    <div v-if="showCreate" class="modal-overlay" @click.self="showCreate=false"><div class="modal-box"><h3>🔀 新建任务链</h3>
       <label>任务名称 <input v-model="create.name" class="form-input" style="width:100%" placeholder="例：多模型提取+投票择优" /></label>
       <label>编排模板 <select v-model="create.policy_id" class="form-select" style="width:100%"><option value="">选择...</option><option v-for="p in policies" :value="p.id">{{p.name}} ({{(p.config.dag_nodes||[]).length}}节点 {{(p.config.dag_edges||[]).length}}连线)</option></select></label>
       <label>提取配置 <select v-model="create.config_id" class="form-select" style="width:100%"><option value="">— 选择 —</option><option v-for="c in configs" :key="c.id" :value="c.id">{{c.name}}</option></select></label>

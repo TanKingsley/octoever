@@ -13,7 +13,7 @@
           <div style="font-size:12px;color:var(--c-text-muted);margin-top:8px;"><span class="badge">{{r.trigger_type}}</span> → {{(r.channels||[]).join(',')||'未配置通知渠道'}}</div>
         </div>
       </div>
-      <div v-if="alertEdit" class="modal-overlay" @click.self="alertEdit=null"><div class="modal"><h3>{{alertEdit.id?'编辑':'新建'}}告警规则</h3>
+      <div v-if="alertEdit" class="modal-overlay" @click.self="alertEdit=null"><div class="modal-box"><h3>{{alertEdit.id?'编辑':'新建'}}告警规则</h3>
         <label>名称 <input v-model="alertEdit.name" class="form-input" style="width:100%" /></label>
         <label>触发类型 <select v-model="alertEdit.trigger_type" class="form-select"><option value="task_completed">任务完成</option><option value="task_failed">任务失败</option><option value="cost_warn">成本预警</option></select></label>
         <label>通知渠道 <input v-model="alertEdit.channelsStr" class="form-input" style="width:100%" placeholder="webhook,email (逗号分隔)" /></label>
@@ -47,7 +47,7 @@
       <div style="display:flex;gap:12px;margin-bottom:12px;"><button class="btn btn-primary" @click="openUserEdit(null)">＋ 新建用户</button></div>
       <div class="table-wrap"><table><thead><tr><th>用户名</th><th>角色</th><th>昵称</th><th>邮箱</th><th>操作</th></tr></thead>
         <tbody><tr v-for="u in permUsers" :key="u.username"><td>{{u.username}}</td><td><span class="badge">{{u.role}}</span></td><td>{{u.nickname||'—'}}</td><td>{{u.email||'—'}}</td><td><button class="btn-sm" @click="openUserEdit(u)">编辑</button><button class="btn-sm btn-danger" @click="delUser(u)">删除</button></td></tr></tbody></table></div>
-      <div v-if="userEdit" class="modal-overlay" @click.self="userEdit=null"><div class="modal"><h3>{{userEdit._isNew?'新建':'编辑'}}用户</h3>
+      <div v-if="userEdit" class="modal-overlay" @click.self="userEdit=null"><div class="modal-box"><h3>{{userEdit._isNew?'新建':'编辑'}}用户</h3>
         <label>用户名 <input v-model="userEdit.username" class="form-input" style="width:100%" :disabled="!userEdit._isNew" /></label>
         <label v-if="userEdit._isNew">密码 <input v-model="userEdit.password" type="password" class="form-input" style="width:100%" /></label>
         <label>角色 <select v-model="userEdit.role" class="form-select"><option value="admin">admin</option><option value="analyst">analyst</option><option value="editor">editor</option><option value="viewer">viewer</option></select></label>

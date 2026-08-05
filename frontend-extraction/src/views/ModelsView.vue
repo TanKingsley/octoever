@@ -21,7 +21,7 @@
     <div v-else><div style="text-align:center;padding:60px 20px;color:var(--c-text-muted);"><div style="font-size:56px;">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="openNew;store.editing.mode='public'">🔵 添加公网模型</button><button class="btn" @click="openNew;store.editing.mode='poweragent'">🟠 添加业务平台</button></div></div></div>
   </div>
   <!-- 编辑弹窗 -->
-  <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal" style="max-width:640px;border-radius:16px;">
+  <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box" style="max-width:640px;border-radius:16px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><span style="font-weight:600;font-size:16px;">{{store.editing.id?'编辑大模型配置':'新建大模型配置'}}</span><button @click="store.editing=null" style="background:none;border:none;font-size:16px;cursor:pointer;color:var(--c-text-muted);">✕</button></div>
     <div class="form-row"><div class="form-group"><label class="form-label">名称</label><input class="form-input" v-model="store.editing.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="store.editing.mode"><option value="public">🔵 OpenAI</option><option value="anthropic">🟣 Anthropic</option><option value="poweragent">🟠 PowerAgent</option><option value="fastgpt">🟢 FastGPT</option><option value="dify">🟡 Dify</option></select></div></div>
     <template v-if="store.editing.mode==='public'||store.editing.mode==='anthropic'">

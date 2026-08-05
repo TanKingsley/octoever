@@ -89,7 +89,7 @@
   </div>
 
   <!-- ── 新建任务弹窗 ── -->
-  <div v-if="store.creating" class="modal-overlay" @click.self="store.creating=false"><div class="modal" style="max-width:550px">
+  <div v-if="store.creating" class="modal-overlay" @click.self="store.creating=false"><div class="modal-box" style="max-width:550px">
     <h3>新建任务 — 步骤 {{store.wizardStep+1}}/3</h3>
     <template v-if="store.wizardStep===0">
       <label>任务名称 <input v-model="store.newTask.name" class="form-input" style="width:100%" placeholder="输入任务名称" /></label>
@@ -119,7 +119,7 @@
   </div></div>
 
   <!-- ── 任务详情弹窗 ── -->
-  <div v-if="store.detail" class="modal-overlay" @click.self="store.detail=null"><div class="modal" style="max-width:900px;">
+  <div v-if="store.detail" class="modal-overlay" @click.self="store.detail=null"><div class="modal-box" style="max-width:900px;">
     <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;margin:-24px -24px 0;border-radius:12px 12px 0 0;" :class="'dh-'+store.detail.status">
       <button class="btn-sm" @click="store.detail=null">← 返回</button>
       <h2 style="margin:0;font-size:18px;">{{store.detail.name}}</h2>
