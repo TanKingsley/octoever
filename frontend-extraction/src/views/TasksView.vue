@@ -177,6 +177,8 @@ const resSelectedIds=ref([]);const resExportOpen=ref(false);const cfgConflictOpe
 const failPage=ref(1);const editingName=ref('')
 const uploadFiles=ref([]);const schemaTables=ref([]);const schemaFields=ref([])
 const allSelected=computed(()=>store.paged.length>0&&store.paged.every(t=>store.selectedIds.includes(t.id)))
+const allResultsSelected=computed(()=>store.results.length>0&&resSelectedIds.value.length===store.results.length)
+const pagedFailures=computed(()=>{const f=store.detail?.failure_items||[];const s=(failPage.value-1)*10;return f.slice(s,s+10)})
 const filteredResults=computed(()=>{let l=store.results;if(resFilter.value)l=l.filter(r=>r.status===resFilter.value);return l})
 onMounted(async()=>{store.load();store.loadStats()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
@@ -188,7 +190,7 @@ function toggleAll(){if(allSelected.value)store.selectedIds=store.selectedIds.fi
 function goPage(){const n=Math.min(store.totalPages,Math.max(1,parseInt(jumpPage.value)||1));store.page=n;jumpPage.value='';store.load()}
 function cfgName(id){const c=configs.value.find(x=>x.id===id);return c?c.name:id?.slice(0,8)||'—'}
 function mdlName(id){const m=models.value.find(x=>x.id===id);return m?m.name:id?.slice(0,8)||'—'}
-function openDetail(id){store.loadDetail(id)}
+function openDetail(id){store.loadDetail(id);calcPerf()}
 function backToList(){store.detail=null;resFilter.value='';store.load()}
 function confirmDelete(t){if(confirmingDelete.value===t.id){store.remove(t.id);confirmingDelete.value=null}else confirmingDelete.value=t.id}
 async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'})}catch(e){}};store.selectedIds=[];confirmingBatch.value=false;store.load()}
@@ -203,5 +205,10 @@ function toggleAllResults(){if(resSelectedIds.value.length===store.results.lengt
 async function batchSaveToDb(){await app.api("/api/v1/extraction/tasks/"+store.detail.id+"/save",{method:"POST",body:{result_ids:resSelectedIds.value}});resSelectedIds.value=[];backToList()}
 async function exportResults(fmt){const r=await app.api("/api/v1/extraction/tasks/"+store.detail.id+"/export",{method:"POST",body:{format:fmt}});if(fmt==="json"){const d=await r.json();const b=new Blob([JSON.stringify(d.results,null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=store.detail.id+".json";a.click()}else{const b=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=store.detail.id+"."+fmt;a.click()}resExportOpen.value=false}
 function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const el=document.getElementById('chart-duration');if(el&&window.echarts){const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:['0-500ms','0.5-1s','1-30s','30s-1m','>1m'],axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}});const el2=document.getElementById('chart-failure');if(el2){const c2=window.echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}}},300)}
+function calcPerf(){const t=store.detail;if(!t||!t.total_count)return;const done=t.success_count+t.failed_count;if(t.total_duration_ms&&done>0){speedPerMin.value=Math.round(done/(t.total_duration_ms/1000/60))+"/min";const remain=t.total_count-done;if(speedPerMin.value!="-"&&remain>0){const min=Math.round(remain/(done/(t.total_duration_ms/1000/60)));etaText.value=min>60?Math.round(min/60)+"h"+min%60+"m":min+"m"}}else{speedPerMin.value="-";etaText.value="-"}}
+function goResPage(p){resPage.value=p}
+function tabIcon(dt){const m={results:"📋",failures:"❌",perf:"📊",logs:"📝"};return m[dt]||""}
+function tabLabel(dt){const m={results:"结果",failures:"失败",perf:"性能",logs:"日志"};return m[dt]||dt}
+function scrollLogToBottom(){setTimeout(()=>{const el=document.querySelector(".log-console");if(el)el.scrollTop=el.scrollHeight},100)}
 async function createTask(){const r=await app.api('/api/v1/extraction/tasks',{method:'POST',body:{...store.newTask}});const j=await r.json();newTaskId.value=j.id||'';store.creating=false;store.load();store.loadStats();setTimeout(()=>newTaskId.value='',3000)}
 </script>
