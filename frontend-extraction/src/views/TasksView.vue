@@ -57,9 +57,12 @@
     <div v-if="store.list.length===0"><div class="empty-state"><div class="icon" v-html="icons.ai||'🐙'"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据</p><div class="quick-actions"><button class="btn btn-primary" @click="openCreateWizard('db_field')">🗄 从数据库提取</button><button class="btn" @click="openCreateWizard('file_upload')">📁 从文件提取</button></div></div></div>
     <div class="pagination" v-if="store.totalPages>1" style="margin-top:auto;">
       <span style="font-size:12px;color:var(--c-text-muted);margin-right:16px;">共 {{store.total}} 条</span>
-      <button :disabled="store.page<=1" @click="store.page--;store.load();">◀</button>
-      <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)',color:'#fff'}">第 {{store.page}} 页</span>
-      <button :disabled="store.page>=store.totalPages" @click="store.page++;store.load();">▶</button>
+      <button :disabled="store.page<=1" @click="store.page--;store.load();" style="border-radius:6px;">◀ 上一页</button>
+      <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:store.page>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:store.page>0?'#fff':''}">第 {{store.page}} 页</span>
+      <span style="color:var(--c-text-muted);">/ 共 {{store.totalPages}} 页</span>
+      <button :disabled="store.page>=store.totalPages" @click="store.page++;store.load();" style="border-radius:6px;">下一页 ▶</button>
+      <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
+      <input v-model="jumpPage" @keyup.enter="goPage" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
     </div></div>
   </div>
   <div v-if="store.creating" class="modal-overlay" @click.self="store.creating=false"><div class="modal-box" style="max-width:500px"><div class="modal-header"><h3>新建任务</h3><button class="btn btn-ghost btn-sm" @click="store.creating=false">✕</button></div><div class="modal-body">
@@ -100,7 +103,7 @@
     </div></div>
     <div class="card fill" style="overflow:hidden;flex:1">
       <div style="display:flex;border-bottom:1px solid var(--c-border)">
-        <div v-for="dt in ['results','failures','logs']" :key="dt" @click="detailTab=dt" style="padding:10px 18px;cursor:pointer;font-size:13px;font-weight:500;" :style="{color:detailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:detailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}">{{dt==='results'?'结果':dt==='failures'?'失败('+(store.detail.failure_items||[]).length+')':'日志'}}</div>
+        <div v-for="dt in ['results','failures','perf','logs']" :key="dt" @click="detailTab=dt;if(dt==='perf')renderPerf()" style="padding:10px 18px;cursor:pointer;font-size:13px;font-weight:500;" :style="{color:detailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:detailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}"><span v-if="dt==='results'">📋 结果</span><span v-else-if="dt==='failures'">❌ 失败{{(store.detail.failure_items||[]).length>0?'('+store.detail.failure_items.length+')':''}}</span><span v-else-if="dt==='perf'">📊 性能</span><span v-else>📝 日志</span></div>
       </div>
       <div style="flex:1;min-height:0;overflow-y:auto;padding:16px 20px;">
         <div v-if="detailTab==='results'">
@@ -116,9 +119,10 @@
           <div v-else class="empty-state">暂无结果</div>
         </div>
         <div v-if="detailTab==='failures'">
-          <div v-if="(store.detail.failure_items||[]).length"><div v-for="(f,i) in (store.detail.failure_items||[]).slice(0,50)" :key="i" style="display:flex;gap:8px;padding:6px 10px;margin-bottom:3px;background:#fef2f2;border-radius:4px;font-size:12px"><span class="tag tag-failed">failed</span><span class="text-muted" style="min-width:120px">{{f.source_ref}}</span><span style="color:#dc2626;flex:1;overflow:hidden;text-overflow:ellipsis">{{f.error}}</span></div></div>
+          <div v-if="(store.detail.failure_items||[]).length"><div v-for="(f,i) in (store.detail.failure_items||[]).slice(0,50)" :key="i" style="display:flex;gap:8px;align-items:center;height:36px;padding:0 10px;margin-bottom:2px;background:#fef2f2;border-radius:4px;font-size:12px"><span class="tag tag-failed">failed</span><span class="text-muted" style="min-width:120px">{{f.source_ref}}</span><span style="color:#dc2626;flex:1;overflow:hidden;text-overflow:ellipsis">{{f.error}}</span></div></div>
           <div v-else class="empty-state">暂无失败记录</div>
         </div>
+        <div v-if="detailTab==='perf'"><div id="chart-duration" style="height:200px"></div><div id="chart-failure" style="height:200px;margin-top:10px"></div></div>
         <div v-if="detailTab==='logs'">
           <pre v-if="store.detail.logs?.length" style="background:var(--c-bg);padding:10px;border-radius:6px;font-size:11px;max-height:400px;overflow-y:auto;white-space:pre-wrap;">{{store.detail.logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n')}}</pre>
           <div v-else class="empty-state">暂无日志</div>
@@ -157,5 +161,6 @@ function cloneTask(t){store.newTask.name=(t.name||'')+' (副本)';store.newTask.
 function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
 function openCreateWizard(type){store.creating=true;store.wizardStep=0;store.newTask.source.type=type}
 function stagePct(st){const t=store.detail;if(!t||!t.total_count)return 0;const done=t.success_count+t.failed_count;if(st==='read')return 100;if(st==='call')return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==='parse')return done>0?Math.round(t.success_count/done*100):0;if(st==='save')return t.status==='completed'||t.status==='partial'?100:0;return 0}
+function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const el=document.getElementById('chart-duration');if(el&&window.echarts){const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:['0-500ms','0.5-1s','1-30s','30s-1m','>1m'],axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}});const el2=document.getElementById('chart-failure');if(el2){const c2=window.echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}}},300)}
 async function createTask(){const r=await app.api('/api/v1/extraction/tasks',{method:'POST',body:{...store.newTask}});const j=await r.json();newTaskId.value=j.id||'';store.creating=false;store.load();store.loadStats();setTimeout(()=>newTaskId.value='',3000)}
 </script>
