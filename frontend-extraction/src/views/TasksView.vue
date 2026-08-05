@@ -87,6 +87,17 @@
       <button class="btn btn-sm" @click="backToList" :style="{borderColor:'#3b82f6',background:'#eff6ff',color:'#2563eb'}">← 返回</button>
       <h2 style="margin:0;font-size:18px;">{{store.detail.name}}</h2>
       <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status)}}</span>
+      <span style="font-size:12px;color:var(--c-text-muted);">配置: {{cfgName(store.detail.config_id)}} · 模型: {{mdlName(store.detail.model_id)}}</span>
+      <div style="position:relative;">
+        <span @click.stop="cfgConflictOpen=!cfgConflictOpen" style="font-size:11px;color:var(--c-accent);cursor:pointer;padding:2px 8px;border:1px dashed var(--c-border);border-radius:4px;">落库: {{store.detail.exec_settings&&store.detail.exec_settings.conflict_strategy==='overwrite'?'覆盖':store.detail.exec_settings&&store.detail.exec_settings.conflict_strategy==='append'?'追加':'跳过'}}</span>
+        <div v-if="cfgConflictOpen" style="position:fixed;inset:0;z-index:99;" @click="cfgConflictOpen=false"></div>
+        <div v-if="cfgConflictOpen" @click.stop style="position:absolute;top:100%;left:0;margin-top:6px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,.1);z-index:100;padding:4px;min-width:110px;">
+          <div @click="setConflictStrategy('skip')" :style="{background:store.detail.exec_settings.conflict_strategy==='skip'?'#f3f4f6':'',fontWeight:store.detail.exec_settings.conflict_strategy==='skip'?600:400}" class="cfg-strategy-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">↩ 跳过已有</div>
+          <div @click="setConflictStrategy('overwrite')" :style="{background:store.detail.exec_settings.conflict_strategy==='overwrite'?'#f3f4f6':'',fontWeight:store.detail.exec_settings.conflict_strategy==='overwrite'?600:400}" class="cfg-strategy-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">↻ 覆盖已有</div>
+          <div @click="setConflictStrategy('append')" :style="{background:store.detail.exec_settings.conflict_strategy==='append'?'#f3f4f6':'',fontWeight:store.detail.exec_settings.conflict_strategy==='append'?600:400}" class="cfg-strategy-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">＋ 追加</div>
+        </div>
+      </div>
+      <span v-if="store.detail.status==='running'" style="font-size:11px;color:#3b82f6">🟢 实时</span>
     </div>
     <div class="btn-group">
       <button v-if="store.detail.status==='running'" class="tool-btn tool-btn-primary" @click="store.pause(store.detail.id)">⏸ 暂停</button>
@@ -117,8 +128,22 @@
         <div v-if="detailTab==='results'">
           <div class="btn-group" style="margin-bottom:10px">
             <button class="btn btn-xs" :style="{background:resFilter===''?'var(--c-accent-light)':''}" @click="resFilter=''">全部</button>
-            <button class="btn btn-xs" :style="{background:resFilter==='success'?'var(--c-accent-light)':''}" @click="resFilter='success'">成功</button>
-            <button class="btn btn-xs" :style="{background:resFilter==='failed'?'var(--c-accent-light)':''}" @click="resFilter='failed'">失败</button>
+            <button class="btn btn-xs" :style="{background:resFilter==='success'?'var(--c-accent-light)':''}" @click="resFilter='success'"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>成功</button>
+            <button class="btn btn-xs" :style="{background:resFilter==='failed'?'var(--c-accent-light)':''}" @click="resFilter='failed'"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:4px;vertical-align:middle;"></span>失败</button>
+            <button class="btn btn-xs" :style="{background:resFilter==='pending_review'?'var(--c-accent-light)':''}" @click="resFilter='pending_review'"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#f59e0b;margin-right:4px;vertical-align:middle;"></span>待确认</button>
+            <span style="flex:1;"></span>
+            <button class="tool-btn" @click="toggleAllResults">{{resSelectedIds.length===store.results.length?'取消全选':'全选'}}</button>
+            <div style="position:relative;display:inline-block;">
+              <button class="tool-btn tool-btn-primary" @click.stop="resExportOpen=!resExportOpen">📤 导出</button>
+              <div v-if="resExportOpen" style="position:fixed;inset:0;z-index:99;" @click="resExportOpen=false"></div>
+              <div v-if="resExportOpen" @click.stop style="position:absolute;top:100%;right:0;margin-top:6px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.12);z-index:100;min-width:130px;padding:6px;">
+                <div @click="exportResults('json')" class="export-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">JSON</div>
+                <div @click="exportResults('csv')" class="export-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">CSV</div>
+                <div @click="exportResults('xlsx')" class="export-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">Excel</div>
+                <div @click="exportResults('jsonl')" class="export-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">JSONLines</div>
+              </div>
+            </div>
+            <button class="tool-btn tool-btn-primary" v-if="resSelectedIds.length>0" @click="batchSaveToDb">💾 落库({{resSelectedIds.length}})</button>
           </div>
           <div class="table-wrap" v-if="filteredResults.length"><table>
             <thead><tr><th>序号</th><th>数据源</th><th>提取结果</th><th>耗时</th></tr></thead>
@@ -148,6 +173,8 @@ import { useAppStore } from '../stores/app.js'
 const store=useTaskStore();const app=useAppStore();const icons=window.Icons||{}
 const confirmingDelete=ref(null);const confirmingBatch=ref(false);const jumpPage=ref('');const newTaskId=ref('')
 const configs=ref([]);const models=ref([]);const detailTab=ref('results');const resFilter=ref('')
+const resSelectedIds=ref([]);const resExportOpen=ref(false);const cfgConflictOpen=ref(false);const resPage=ref(1)
+const failPage=ref(1);const editingName=ref('')
 const uploadFiles=ref([]);const schemaTables=ref([]);const schemaFields=ref([])
 const allSelected=computed(()=>store.paged.length>0&&store.paged.every(t=>store.selectedIds.includes(t.id)))
 const filteredResults=computed(()=>{let l=store.results;if(resFilter.value)l=l.filter(r=>r.status===resFilter.value);return l})
@@ -169,6 +196,12 @@ function cloneTask(t){store.newTask.name=(t.name||'')+' (副本)';store.newTask.
 function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
 function openCreateWizard(type){store.creating=true;store.wizardStep=0;store.newTask.source.type=type}
 function stagePct(st){const t=store.detail;if(!t||!t.total_count)return 0;const done=t.success_count+t.failed_count;if(st==='read')return 100;if(st==='call')return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==='parse')return done>0?Math.round(t.success_count/done*100):0;if(st==='save')return t.status==='completed'||t.status==='partial'?100:0;return 0}
+function avgConf(r){const c=r.confidence||{};const v=Object.values(c).filter(x=>typeof x==="number");return v.length?v.reduce((a,b)=>a+b,0)/v.length:0}
+function saveName(){if(editingName.value.trim()){app.api("/api/v1/extraction/tasks/"+store.detail.id,{method:"PUT",body:{name:editingName.value.trim()}});store.detail.name=editingName.value.trim()}editingName.value=""}
+async function setConflictStrategy(s){store.detail.exec_settings.conflict_strategy=s;await app.api("/api/v1/extraction/tasks/"+store.detail.id,{method:"PUT",body:{exec_settings:store.detail.exec_settings}});cfgConflictOpen.value=false}
+function toggleAllResults(){if(resSelectedIds.value.length===store.results.length)resSelectedIds.value=[];else resSelectedIds.value=store.results.map(r=>r.id)}
+async function batchSaveToDb(){await app.api("/api/v1/extraction/tasks/"+store.detail.id+"/save",{method:"POST",body:{result_ids:resSelectedIds.value}});resSelectedIds.value=[];backToList()}
+async function exportResults(fmt){const r=await app.api("/api/v1/extraction/tasks/"+store.detail.id+"/export",{method:"POST",body:{format:fmt}});if(fmt==="json"){const d=await r.json();const b=new Blob([JSON.stringify(d.results,null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=store.detail.id+".json";a.click()}else{const b=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=store.detail.id+"."+fmt;a.click()}resExportOpen.value=false}
 function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const el=document.getElementById('chart-duration');if(el&&window.echarts){const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:['0-500ms','0.5-1s','1-30s','30s-1m','>1m'],axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}});const el2=document.getElementById('chart-failure');if(el2){const c2=window.echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}}},300)}
 async function createTask(){const r=await app.api('/api/v1/extraction/tasks',{method:'POST',body:{...store.newTask}});const j=await r.json();newTaskId.value=j.id||'';store.creating=false;store.load();store.loadStats();setTimeout(()=>newTaskId.value='',3000)}
 </script>
