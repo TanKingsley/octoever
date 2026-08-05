@@ -1,6 +1,5 @@
 <template>
-<div class="tasks-view">
-  <div class="main-header">
+<div class="main-header">
     <div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div>
     <div style="display:flex;align-items:center;gap:6px;">
     <button class="tool-btn tool-btn-primary" @click="app.activeTab='sys';app.sysTab='schedule'" title="跳转调度策略配置" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;"><span v-html="icons.settings" style="width:13px;height:13px;"></span>调度</button>
@@ -127,7 +126,6 @@
       <div class="modal-actions"><button class="btn" @click="store.creating=false;uploadFiles=[]">取消</button><button class="btn btn-primary" @click="createTask">创建</button></div>
     </div>
   </div></div>
-</div>
 </template>
 
 <script setup>
@@ -171,5 +169,5 @@ async function createTask(){const done=uploadFiles.value.filter(f=>f.status==='d
 function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const el=document.getElementById('chart-duration');if(el&&window.echarts){const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:['0-500ms','0.5-1s','1-30s','30s-1m','>1m'],axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}})};const el2=document.getElementById('chart-failure');if(el2){const c2=window.echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}},300)}
 </script>
 <style scoped>
-.tasks-view{display:flex;flex-direction:column}.main-body{padding:0 24px 20px}.drop-zone{border:2px dashed var(--c-border);border-radius:10px;padding:24px;text-align:center;cursor:pointer;margin:8px 0}.drop-zone:hover{border-color:var(--c-accent);background:#eff6ff}
+.main-body{padding:0 24px 20px}.drop-zone{border:2px dashed var(--c-border);border-radius:10px;padding:24px;text-align:center;cursor:pointer;margin:8px 0}.drop-zone:hover{border-color:var(--c-accent);background:#eff6ff}
 </style>

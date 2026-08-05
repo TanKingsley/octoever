@@ -128,3 +128,76 @@
 2026-08-05 09:45:02 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
 2026-08-05 09:45:02 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
 2026-08-05 09:45:02 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-05 09:50:41 [INFO] octoever.api.routes_extraction_task: 继续任务: id=32a212804250
+2026-08-05 09:50:41 [INFO] octoever.schedule.engine: [调度-入口] 收到入队请求: 32a212804250(本地文件测试 (副本)) priority=5 user=admin
+2026-08-05 09:50:41 [INFO] octoever.schedule.engine: [调度] 任务 32a212804250(本地文件测试 (副本)) 直接执行 priority=5
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: 开始执行: name=本地文件测试 (副本) config=警情分类提取 v1 model=deepseek-v4-flash source_type=file_upload concurrency=2
+2026-08-05 09:50:41 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-08-05 09:50:41 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: 预估条目数: 4
+2026-08-05 09:50:41 [INFO] octoever.utils.doc_parser: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 6070 字符
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: [文件读取] 受害人笔录_1 (1).pdf: 整文件作为1条，6084字符
+2026-08-05 09:50:41 [INFO] octoever.utils.doc_parser: PDF 解析完成(PyMuPDF): 8 页, 8 页有文字, 10809 字符
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: [文件读取] 笔录结构化v1.pdf: 整文件作为1条，10823字符
+2026-08-05 09:50:41 [INFO] octoever.utils.doc_parser: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: [文件读取] 笔录0 (张奇风).pdf: 整文件作为1条，4332字符
+2026-08-05 09:50:41 [INFO] octoever.utils.doc_parser: PDF 解析完成(PyMuPDF): 5 页, 5 页有文字, 2733 字符
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: [文件读取] 桐乡市金敏杰财物被诈骗案.pdf: 整文件作为1条，2741字符
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: [文件读取] 共 4 个文件，产出 4 条提取任务
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: 数据源读取完成: total=4
+2026-08-05 09:50:41 [INFO] octoever.extraction.engine: 断点续传：从第 3/4 条继续
+2026-08-05 09:50:42 [INFO] octoever.extraction.engine: [提取] LLM调用 [file:笔录0 (张奇风).pdf]: model=deepseek-v4-flash prompt=请提取：
+
+询问笔录
+第　1　次
+时间
+2026年03月15日19时34分
+至
+2026年03月15日20时50分
+地点
+高照派出所询问室1
+询问人
+沈周扬      浙江省嘉兴市公安局秀洲区分局高照...
+2026-08-05 09:50:42 [INFO] octoever.extraction.engine: [提取] LLM调用 [file:桐乡市金敏杰财物被诈骗案.pdf]: model=deepseek-v4-flash prompt=请提取：
+
+询问笔录
+第　1　次
+时间
+2025年03月26日16时33分
+至
+2025年03月26日18时54分
+地点
+桐乡市公安局乌镇派出所自书室
+询问人
+金建海      浙江省桐乡市公安局乌镇...
+2026-08-05 09:50:42 [INFO] octoever.schedule.engine: [调度] 状态: running=1 queued=0
+2026-08-05 09:50:47 [INFO] octoever.cost.store: [成本] extraction user=admin model=deepseek-v4-flash input=1875 output=390 duration=4981ms cost=0.000817 CNY
+2026-08-05 09:50:47 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:桐乡市金敏杰财物被诈骗案.pdf]: 4991.5ms content_len=151 preview={
+  "incident_type": "诈骗",
+  "persons": "金敏杰",
+  "location": "桐乡市乌镇镇榨溪小区33幢2单元801室",
+  "report_time"...
+2026-08-05 09:50:47 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:桐乡市金敏杰财物被诈骗案.pdf]: JSON
+2026-08-05 09:50:48 [INFO] octoever.cost.store: [成本] extraction user=admin model=deepseek-v4-flash input=2854 output=534 duration=6469ms cost=0.001125 CNY
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 6475.0ms content_len=161 preview={
+  "incident_type": "诈骗",
+  "persons": "张奇风,李禹豪,夏红康,郝先桃",
+  "location": "浙江省嘉兴市秀洲区嘉兴花园5号楼",
+  "repo...
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:笔录0 (张奇风).pdf]: JSON
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine: [4/4] file:笔录0 (张奇风).pdf 提取成功 · 6760ms · 5字段
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine: 执行完成: status=partial success=5/4 failed=1 duration=7634.8ms
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine: 任务完成: 5/4 成功, 1 失败, 总耗时 7635ms
+2026-08-05 09:50:48 [INFO] octoever.schedule.engine: [调度] 任务 32a212804250 完成，释放槽位 running=0
+2026-08-05 09:50:48 [INFO] octoever.alerts.trigger: [告警] 开始检查告警: task=32a212804250 status=partial success=5/4 failed=1 rules_count=4
+2026-08-05 09:50:48 [INFO] octoever.alerts.trigger: [告警] 规则 '12' 条件匹配: False (conditions=[{'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 0}, {'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 1000, 'logic': 'or'}])
+2026-08-05 09:50:48 [INFO] octoever.alerts.trigger: [告警] 规则 '两条new' 条件匹配: True (conditions=[{'logic': 'and', 'type': 'task_status', 'status': 'failed', 'operator': '>', 'threshold': 50}, {'logic': 'or', 'type': 'metric', 'status': 'failed', 'operator': '>', 'threshold': 2, 'metric': 'total_count', 'unit': 'items'}])
+2026-08-05 09:50:48 [INFO] octoever.alerts.trigger: [告警] 规则 两条new 触发但被抑制: task=32a212804250
+2026-08-05 09:50:48 [INFO] octoever.alerts.trigger: [告警] 规则 '大市局好看' 条件匹配: False (conditions=[])
+2026-08-05 09:50:48 [INFO] octoever.alerts.trigger: [告警] 规则 '通用规则提醒' 条件匹配: False (conditions=[])
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=b401a78bb68c auditor=admin
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=bec580301949 auditor=admin
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=f3875d92ae45 auditor=admin
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=6b111e844a2e auditor=admin
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=8d62d0cf1eb8 auditor=admin
+2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=9d72cd683882 auditor=admin
