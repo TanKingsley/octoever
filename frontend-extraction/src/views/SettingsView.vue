@@ -11,8 +11,8 @@
         <button class="btn" @click="alertSubTab='channels'">📡 通知渠道</button>
         <button class="btn" @click="alertSubTab='history'">📋 推送历史</button>
       </div>
-      <!-- 规则列表 -->
-      <div v-if="alertSubTab==='rules'" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">
+      <div v-if="alertSubTab==='rules'&&!alertRules.length" style="flex:1;min-height:360px"><alert-history-toggle></alert-history-toggle></div>
+      <div v-if="alertSubTab==='rules'&&alertRules.length" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">
         <div v-for="r in alertRules" :key="r.id" class="card"><div style="display:flex;justify-content:space-between"><span style="font-weight:600;font-size:14px">{{r.name}}</span><div style="display:flex;gap:4px"><button class="btn-sm" @click="openAlertEdit(r)">编辑</button><button class="btn-sm" @click="toggleAlert(r)">{{r.enabled?'停用':'启用'}}</button><button class="btn-sm btn-danger" @click="delAlert(r)">删除</button></div></div><div style="font-size:12px;color:var(--c-text-muted);margin-top:6px"><span class="badge">{{r.trigger_type}}</span> → {{(r.channels||[]).join(',')||'未配置'}}</div></div>
       </div>
       <!-- 渠道管理 -->
@@ -28,6 +28,7 @@
     <div v-if="active==='cost'" class="tab-content">
       <div style="display:flex;gap:8px;margin-bottom:12px"><button class="btn btn-primary" @click="openCostEdit(null)">＋ 新建成本模型</button><button class="btn" @click="costSubTab='records'">📊 调用记录</button></div>
       <div v-if="costSubTab==='models'">
+        <cost-octopus v-if="!costModels.length"></cost-octopus>
         <div id="costChart" style="height:240px" v-if="costModels.length"></div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;margin-top:12px"><div v-for="m in costModels" :key="m.identifier" class="card" @click="openCostEdit(m)" style="cursor:pointer"><div style="font-weight:600">{{m.name}} <span class="badge">{{m.pricing_mode}}</span></div><div style="font-size:12px;color:var(--c-text-muted);margin-top:4px">预算: ¥{{m.budget_limit||0}}/{{m.budget_period||'month'}} · <span :style="{color:(m.budget_usage_pct||0)>80?'#ef4444':'#10b981'}">{{m.budget_usage_pct||0}}%</span></div></div></div>
       </div>

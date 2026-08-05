@@ -9,5 +9,6 @@ app.use(createPinia())
 app.component('review-octopus', window.ReviewOctopus || { template: '<div></div>' })
 app.component('cost-octopus', window.CostOctopus || { template: '<div></div>' })
 app.component('alert-history-toggle', window.AlertHistoryToggle || { template: '<div></div>' })
+app.component('task-chain-octopus', window.TaskChainOctopus || { template: '<div></div>' })
 
 app.mount('#app')

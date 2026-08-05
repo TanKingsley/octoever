@@ -14,7 +14,7 @@
         <div v-if="store.testResult&&store.lastTestId===m.id" :class="['test-status',store.testResult.status]" style="margin-top:6px">{{store.testResult.status==='success'?'✅ '+store.testResult.message+' ('+store.testResult.duration_ms+'ms)':'❌ '+store.testResult.error}}</div>
       </div>
     </div>
-    <div v-else class="empty-state"><div style="font-size:56px">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="openNew;store.editing.mode='public'">🔵 添加公网模型</button><button class="btn" @click="openNew;store.editing.mode='poweragent'">🟠 添加业务平台</button></div></div>
+    <div v-else><cost-octopus></cost-octopus><div class="quick-actions" style="justify-content:center;margin-top:16px"><button class="btn btn-primary" @click="openNew;store.editing.mode='public'">🔵 添加公网模型</button><button class="btn" @click="openNew;store.editing.mode='poweragent'">🟠 添加业务平台</button></div></div>
     <!-- 批量浮栏 -->
     <div v-if="selectedIds.length" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--c-surface);border-radius:14px;padding:12px 24px;box-shadow:0 8px 32px rgba(0,0,0,.12);z-index:50;display:flex;align-items:center;gap:16px"><span style="font-size:13px;font-weight:600">已选择 {{selectedIds.length}} 个模型</span><button class="btn btn-sm" @click="batchDelete">🗑 批量删除</button></div>
   </div>
