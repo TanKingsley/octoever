@@ -125,5 +125,4 @@ onUnmounted(()=>document.removeEventListener('keydown',onKey))
 
 <style scoped>
 .review-desk { display: flex; flex-direction: column; height: 100%; }
-.main-body { flex: 1; overflow: hidden; }
 </style>

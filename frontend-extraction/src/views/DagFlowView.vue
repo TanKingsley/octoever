@@ -61,7 +61,6 @@ function miniPos(f,nid){const nodes=f.config?.dag_nodes||[];const n=nodes.find(x
 </script>
 <style scoped>
 .dagflow-view { display: flex; flex-direction: column; }
-.main-body { padding: 16px 24px 20px; }
 .act-btn { width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 10px; transition: all .15s; }
 .act-btn.del { background: rgba(239,68,68,.08); color: #ef4444; }
 .act-btn.del.confirm { background: #dc2626; color: #fff; }

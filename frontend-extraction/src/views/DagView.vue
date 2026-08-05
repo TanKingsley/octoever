@@ -43,5 +43,4 @@ function stLabel(st){const m={pending:'待执行',running:'运行中',completed:
 </script>
 <style scoped>
 .dag-view { display: flex; flex-direction: column; }
-.main-body { padding: 16px 24px 20px; }
 </style>
