@@ -59,7 +59,7 @@ function hoverOut(e,m){e.currentTarget.style.transform='';e.currentTarget.style.
 async function batchDelete(){for(const id of selectedIds.value){try{await app.api('/api/v1/extraction/models/'+id,{method:'DELETE'})}catch(e){}};selectedIds.value=[];store.load()}
 </script>
 <style scoped>
-.main-body{padding:16px 24px 20px;flex:1;overflow-y:auto}
+
 .test-status{margin-top:8px;padding:6px 10px;border-radius:6px;font-size:12px}
 .test-status.success{background:#ecfdf5;color:#059669}.test-status.failed{background:#fef2f2;color:#dc2626}.test-status.testing{background:#fff7ed;color:#d97706}
 .model-card{border-radius:12px;padding:16px;cursor:pointer;transition:all .2s;position:relative;border:2px solid transparent}

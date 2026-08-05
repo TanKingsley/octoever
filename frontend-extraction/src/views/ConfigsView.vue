@@ -93,5 +93,5 @@ function goTasks(cid){store.filter=cid;app.activeTab='tasks'}
 function usePreset(key){store.openEdit(null);const d={blank:{fields:[],system_prompt:'你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。',user_prompt:'请提取:\n\n{{content}}\n\n字段:\n{{field_definitions}}'}};const p=d[key];if(p){store.editing.fields=p.fields||[];store.editing.system_prompt=p.system_prompt;store.editing.user_prompt=p.user_prompt}}
 </script>
 <style scoped>
-.configs-view{display:flex;flex-direction:column}.main-body{padding:0 24px 20px}
+.configs-view{display:flex;flex-direction:column}
 </style>

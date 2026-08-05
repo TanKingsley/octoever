@@ -123,5 +123,5 @@ async function delUser(u){if(!confirm(`确认删除「${u.username}」？`))retu
 onMounted(()=>loadAlerts())
 </script>
 <style scoped>
-.main-body{padding:16px 24px 20px}.tab-content{display:flex;flex-direction:column;gap:12px}
+.tab-content{display:flex;flex-direction:column;gap:12px}
 </style>
