@@ -30,6 +30,15 @@
       <div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="store.editing.agent_id"></div>
       <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="store.editing.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative"><input class="form-input" :type="showSecret?'text':'password'" v-model="store.editing.secret_key" style="padding-right:44px"><span @click="showSecret=!showSecret" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer">👁</span></div></div></div>
     </template>
+    <template v-if="store.editing.mode==='fastgpt'">
+      <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="store.editing.base_url" placeholder="https://cloud.fastgpt.cn/api/v2/chat/completions"></div>
+      <div class="form-group"><label class="form-label">App ID</label><input class="form-input" v-model="store.editing.app_id"></div>
+      <div class="form-group"><label class="form-label">Authorization</label><div style="position:relative"><input class="form-input" :type="showSecret?'text':'password'" v-model="store.editing.authorization" style="padding-right:44px"><span @click="showSecret=!showSecret" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer">👁</span></div></div>
+    </template>
+    <template v-if="store.editing.mode==='dify'">
+      <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="store.editing.base_url" placeholder="https://api.dify.ai/v1/workflows/run"></div>
+      <div class="form-group"><label class="form-label">Authorization</label><div style="position:relative"><input class="form-input" :type="showSecret?'text':'password'" v-model="store.editing.authorization" style="padding-right:44px"><span @click="showSecret=!showSecret" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer">👁</span></div></div>
+    </template>
     <div class="form-group"><label class="form-label">Model Name</label><input class="form-input" v-model="store.editing.model_name"></div>
     <div class="form-row"><div class="form-group"><label class="form-label">Temperature</label><input class="form-input" v-model.number="store.editing.temperature" type="number" step="0.1"></div><div class="form-group"><label class="form-label">Timeout(s)</label><input class="form-input" v-model.number="store.editing.timeout" type="number"></div></div>
     <div class="modal-actions">
