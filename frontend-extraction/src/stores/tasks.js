@@ -13,7 +13,7 @@ export const useTaskStore = defineStore('tasks', () => {
   const page = ref(1)
   const pageSize = ref(10)
   const selectedIds = ref([])
-  const stats = ref({ total: 0, success: 0, failed: 0, running: 0, scheduled: 0, today: 0 })
+  const stats = ref({ total: 0, success: 0, failed: 0, running: 0, scheduled: 0, today: 0, total_processed: 0, today_processed: 0 })
 
   // 新建任务向导
   const creating = ref(false)
@@ -89,7 +89,7 @@ export const useTaskStore = defineStore('tasks', () => {
 
   async function loadDetail(id) {
     const app = useAppStore()
-    try { const r = await app.api(`/api/v1/extraction/tasks/${id}`); detail.value = await r.json() } catch (e) {}
+    try { const r = await app.api(`/api/v1/extraction/tasks/${id}`); detail.value = await r.json() } catch (e) { console.error('loadDetail error:', e); app.t('加载任务详情失败', 'error') }
   }
   async function loadDetailResults(statusFilter = '') {
     const app = useAppStore()

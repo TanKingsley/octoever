@@ -45,18 +45,21 @@
       <div class="form-group"><label class="form-label">Authorization</label><div style="position:relative"><input class="form-input" :type="showSecret?'text':'password'" v-model="store.editing.authorization" style="padding-right:44px"><span @click="showSecret=!showSecret" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer;color:var(--c-text-muted);"><span v-html="icons.eye" style="width:16px;height:16px;display:inline-flex;"></span></span></div></div>
     </template>
     <div class="form-group"><label class="form-label">Model Name</label><input class="form-input" v-model="store.editing.model_name"></div>
+    <div class="form-group" v-if="!store.editing.id"><label class="form-label">快速预设</label><select class="form-select" v-model="llmPreset" @change="applyPreset"><option value="">手动填写</option><option value="deepseek">DeepSeek V3</option><option value="qwen">通义千问</option><option value="openai">OpenAI GPT-4o</option><option value="moonshot">Moonshot</option><option value="zhipu">智谱 GLM-4</option><option value="ollama">Ollama 本地</option></select></div>
     <div class="form-row"><div class="form-group"><label class="form-label">Temperature</label><input class="form-input" v-model.number="store.editing.temperature" type="number" step="0.1"></div><div class="form-group"><label class="form-label">Timeout(s)</label><input class="form-input" v-model.number="store.editing.timeout" type="number"></div></div>
     <div class="modal-actions">
       <button class="btn btn-sm" @click="store.test(store.editing.id||'_new')" :disabled="store.testing"><span v-html="icons.zap" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>测试连接</button>
       <template v-if="store.testResult&&store.lastTestId===(store.editing.id||'_new')"><span :style="{color:store.testResult.status==='success'?'#10b981':'#ef4444'}">{{store.testResult.status==='success'?'✅ '+store.testResult.message:'❌ '+store.testResult.error}}</span></template>
-      <div style="flex:1"></div><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)">保存</button>
+      <div style="flex:1"></div><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)" :disabled="!canSaveModel">保存</button>
     </div>
   </div></div></div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';import { useModelStore } from '../stores/models.js';import { useAppStore } from '../stores/app.js'
-const store=useModelStore();const app=useAppStore();const icons=window.Icons||{};const selectedIds=ref([]);const showKey=ref(false);const showSecret=ref(false)
+import { ref, computed, onMounted } from 'vue';import { useModelStore } from '../stores/models.js';import { useAppStore } from '../stores/app.js'
+const store=useModelStore();const app=useAppStore();const icons=window.Icons||{};const selectedIds=ref([]);const showKey=ref(false);const showSecret=ref(false);const llmPreset=ref('')
+const llmPresets={deepseek:{base_url:'https://api.deepseek.com/v1',model_name:'deepseek-chat'},qwen:{base_url:'https://dashscope.aliyuncs.com/compatible-mode/v1',model_name:'qwen-plus'},openai:{base_url:'https://api.openai.com/v1',model_name:'gpt-4o'},moonshot:{base_url:'https://api.moonshot.cn/v1',model_name:'moonshot-v1-8k'},zhipu:{base_url:'https://open.bigmodel.cn/api/paas/v4',model_name:'glm-4-flash'},ollama:{base_url:'http://localhost:11434/v1',model_name:''}}
+const canSaveModel=computed(()=>{if(!store.editing)return true;const m=store.editing;const isNew=!m.id;if(m.mode==='poweragent'){if(!(m.base_url||'').trim()||!(m.agent_id||'').trim())return false}return isNew?!!(store.testResult&&store.testResult.status==='success'):true})
 onMounted(()=>store.load())
 function openNew(){store.openEdit(null);store.editing.mode='public';showKey.value=false;showSecret.value=false}
 function modeIcon(mode){const c={public:'#3b82f6',anthropic:'#8b5cf6',poweragent:'#f59e0b',fastgpt:'#10b981',dify:'#e6b422'};const m={public:icons.octoFast||'',anthropic:icons.octoThink||'',poweragent:icons.octoGrab||'',fastgpt:icons.octoFast||'',dify:icons.octoGrab||''};return'<span style="color:'+(c[mode]||'#f59e0b')+';width:24px;height:24px;display:inline-flex;">'+(m[mode]||icons.octoGrab||'')+'</span>'}
@@ -64,6 +67,7 @@ function hoverIn(e,m){e.currentTarget.style.transform='scale(1.03)';e.currentTar
 function hoverOut(e,m){e.currentTarget.style.transform='';e.currentTarget.style.boxShadow=m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}
 async function batchDelete(){for(const id of selectedIds.value){try{await app.api('/api/v1/extraction/models/'+id,{method:'DELETE'})}catch(e){}};selectedIds.value=[];store.load()}
 async function batchTest(){for(const id of selectedIds.value){try{await store.test(id)}catch(e){}};app.t('批量测试完成','success')}
+function applyPreset(){const p=llmPresets[llmPreset.value];if(p&&store.editing){store.editing.base_url=p.base_url;store.editing.model_name=p.model_name}}
 </script>
 <style scoped>
 .test-status{margin-top:8px;padding:6px 10px;border-radius:6px;font-size:12px}

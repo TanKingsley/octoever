@@ -13,6 +13,14 @@
   <script src="/js/cost-octopus.js"></script>
   <script src="/js/review-octopus.js"></script>
   <script src="/js/alert-history-toggle.js"></script>
+  <script>
+    // 桥接：经典脚本 const 声明无法被 ES module 访问，挂到 window
+    window.__TaskChainOctopus = typeof TaskChainOctopus !== 'undefined' ? TaskChainOctopus : null
+    window.__ReviewOctopus = typeof ReviewOctopus !== 'undefined' ? ReviewOctopus : null
+    window.__CostOctopus = typeof CostOctopus !== 'undefined' ? CostOctopus : null
+    window.__AlertHistoryToggle = typeof AlertHistoryToggle !== 'undefined' ? AlertHistoryToggle : null
+    console.log('[bridge] TaskChainOctopus:', !!window.__TaskChainOctopus, 'ReviewOctopus:', !!window.__ReviewOctopus, 'CostOctopus:', !!window.__CostOctopus, 'AlertHistoryToggle:', !!window.__AlertHistoryToggle)
+  </script>
 </head>
 <body>
   <div id="app"></div>

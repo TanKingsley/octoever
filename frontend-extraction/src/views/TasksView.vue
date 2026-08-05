@@ -13,7 +13,7 @@
         <div style="display:flex;align-items:center;gap:18px;"><div style="position:relative;width:64px;height:64px;">
           <svg viewBox="0 0 40 40" style="width:64px;height:64px;transform:rotate(-90deg);filter:drop-shadow(0 2px 3px rgba(0,0,0,.12));">
             <circle cx="20" cy="20" r="15" fill="none" stroke="#e5e7eb" stroke-width="5"/>
-            <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g1)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)+' 94.2'"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g2)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.failed/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g3)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.running/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round((store.stats.success+store.stats.failed)/store.stats.total*94.2):0)"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g4)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round((store.stats.total-store.stats.success-store.stats.failed-store.stats.running-store.stats.scheduled)/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g5)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.scheduled/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round((store.stats.success+store.stats.failed+store.stats.running)/store.stats.total*94.2):0)"/>
+            <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g1)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)+' 94.2'"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g2)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.failed/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g3)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.running/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round((store.stats.success+store.stats.failed)/store.stats.total*94.2):0)"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g4)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round((store.stats.total-store.stats.success-store.stats.failed-store.stats.running-store.stats.scheduled)/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round((store.stats.success+store.stats.failed+store.stats.running)/store.stats.total*94.2):0)"/><circle cx="20" cy="20" r="15" fill="none" stroke="url(#g5)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.scheduled/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round((store.stats.total-store.stats.scheduled)/store.stats.total*94.2):0)"/>
             <defs><linearGradient id="g1"><stop offset="0%" stop-color="#4ade80"/><stop offset="100%" stop-color="#10b981"/></linearGradient><linearGradient id="g2"><stop offset="0%" stop-color="#f87171"/><stop offset="100%" stop-color="#ef4444"/></linearGradient><linearGradient id="g3"><stop offset="0%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#3b82f6"/></linearGradient><linearGradient id="g4"><stop offset="0%" stop-color="#fbbf24"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient><linearGradient id="g5"><stop offset="0%" stop-color="#a78bfa"/><stop offset="100%" stop-color="#8b5cf6"/></linearGradient></defs>
           </svg>
           <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center"><span style="font-size:24px;font-weight:700;color:#1f2937;">{{store.stats.total||0}}</span></div>
@@ -32,8 +32,8 @@
       <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="store.filter.search" @input="onSearch" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div v-if="store.filter.config_id" style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:var(--c-accent-light);border-radius:20px;font-size:11px;color:var(--c-accent);">📋 {{cfgName(store.filter.config_id)}}<span @click="store.filter.config_id='';store.page=1;store.load()" style="cursor:pointer;font-weight:700">&times;</span></div>
       <div style="flex:1;"></div>
-      <button class="btn btn-sm" :class="confirmingBatch?'':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" :style="confirmingBatch?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><span v-if="confirmingBatch">确认删除 {{store.selectedIds.length}}</span><span v-else><span v-html="icons.trash" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{store.selectedIds.length}})</span></button>
-      <button class="btn btn-sm" v-if="store.selectedIds.length" @click="batchExport"><span v-html="icons.export" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>导出({{store.selectedIds.length}})</button>
+      <button class="btn btn-sm" :class="confirmingBatch?'':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" :style="confirmingBatch?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><template v-if="confirmingBatch">确认删除 {{store.selectedIds.length}}</template><template v-else><span v-html="icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{store.selectedIds.length}})</template></button>
+      <button class="btn btn-sm" v-if="store.selectedIds.length" @click="batchExport"><span v-html="icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>导出({{store.selectedIds.length}})</button>
     </div></div>
     <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
       <thead><tr><th style="width:32px;"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th><th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th style="width:80px;">落库</th><th style="width:120px;">落库策略</th><th>创建时间</th><th style="width:130px;">操作</th></tr></thead>
@@ -100,10 +100,10 @@
                 <div @click="newTask.source.parse_mode='local'" :style="{padding:'6px 16px',borderRadius:'6px',fontSize:'12px',fontWeight:500,cursor:'pointer',transition:'all .15s',background:newTask.source.parse_mode==='local'?'var(--c-accent)':'transparent',color:newTask.source.parse_mode==='local'?'#fff':'var(--c-text-muted)'}">本地解析</div>
                 <div @click="newTask.source.parse_mode='cloud'" :style="{padding:'6px 16px',borderRadius:'6px',fontSize:'12px',fontWeight:500,cursor:'pointer',transition:'all .15s',background:newTask.source.parse_mode==='cloud'?'var(--c-accent)':'transparent',color:newTask.source.parse_mode==='cloud'?'#fff':'var(--c-text-muted)'}">云端解析</div>
               </div>
-              <span style="font-size:11px;color:var(--c-text-muted);">{{newTask.source.parse_mode==='local'?'文件先在本地进行解析处理':'文件直接上传至服务端进行解析处理'}}</span>
+              <span style="font-size:11px;color:var(--c-text-muted);">{{newTask.source.parse_mode==='local'?'文件先在本地进行解析处理，适用于大文件或敏感数据场景':'文件直接上传至服务端进行解析处理'}}</span>
             </div>
           </div>
-          <div class="form-group"><label class="form-label">上传文件 <span style="color:var(--c-danger);">*</span>（20MB/个，PDF/DOCX/TXT/MD/XLSX/CSV）</label>
+          <div class="form-group"><label class="form-label">上传文件 <span style="color:var(--c-danger);">*</span>（20MB/个，文件夹总大小 500MB，单个或批量上传）</label>
             <div style="display:flex;gap:10px;">
               <div class="upload-zone" :class="{drag:dragOver}" :style="{flex:1,borderColor:wizValidating&&!uploadFiles.filter(function(x){return x.status==='done'}).length?'#ef4444':''}" @dragover.prevent="dragOver=true" @dragleave.prevent="dragOver=false" @drop.prevent="handleDrop" @click.stop="pickFile">
                 <div style="font-size:24px;margin-bottom:4px;">📄</div><div style="font-size:12px;font-weight:500;">选择文件</div><div style="font-size:10px;color:var(--c-text-muted);">PDF/DOCX/TXT/MD/XLSX/CSV</div>
@@ -125,6 +125,13 @@
         <template v-if="newTask.source.type==='server_dir'">
           <div class="form-group"><label class="form-label">服务器目录路径 <span style="color:var(--c-danger);">*</span></label><div class="form-inline"><input class="form-input" v-model="newTask.source.dir_path" placeholder="/data/extract/" style="flex:1;" :class="wizShakeField==='dir_path'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.dir_path?'#ef4444':''}"><button class="btn btn-xs" @click="validateDir"><span v-html="icons.search" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>验证</button></div><div v-if="dirValidate" class="form-hint" :style="{color:dirValidate.valid?'var(--c-success)':'var(--c-danger)'}">{{dirValidate.valid?'✅ 匹配 '+dirValidate.file_count+' 个文件':dirValidate.error}}<div v-if="dirValidate.sample&&dirValidate.sample.length" style="max-height:60px;overflow-y:auto;margin-top:2px;">{{dirValidate.sample.join(', ')}}</div></div></div>
           <div class="form-row"><div class="form-group"><label class="form-label">文件通配符</label><input class="form-input" v-model="newTask.source.file_pattern"></div><div style="display:flex;align-items:flex-end;padding-bottom:16px;"><label style="font-size:12px;cursor:pointer;"><input type="checkbox" v-model="newTask.source.recursive"> 递归子目录</label></div></div>
+        </template>
+        <template v-if="newTask.source.type==='existing_files'">
+          <div class="form-group"><label class="form-label">从知识库选择 <span style="color:var(--c-danger);">*</span></label><button class="btn btn-xs" @click="loadDocList"><span v-html="icons.search" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>加载文件列表</button>
+            <div v-if="docList.length>0" style="max-height:200px;overflow-y:auto;border:1px solid var(--c-border);border-radius:8px;margin-top:8px;" :style="{borderColor:wizValidating&&pickFileIds.length===0?'#ef4444':''}">
+              <div v-for="d in docList" :key="d.id" style="cursor:pointer;padding:6px 10px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--c-border-light);" :style="{background:pickFileIds.indexOf(d.id)>=0?'var(--c-accent-light)':''}" @click="togglePickFile(d.id)">
+                <input type="checkbox" :checked="pickFileIds.indexOf(d.id)>=0"><span>{{d.filename}}</span><span style="margin-left:auto;font-size:10px;color:var(--c-text-muted);">{{d.file_type}} · {{formatSize(d.file_size)}}</span>
+              </div></div><div v-if="pickFileIds.length>0" style="font-size:11px;color:var(--c-success);margin-top:4px;">已选 {{pickFileIds.length}} 个文件</div></div>
         </template>
       </div>
       <!-- Step 1: 配置 -->
@@ -148,6 +155,10 @@
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>数据落库</div>
           <div class="form-row" style="margin-bottom:10px;"><div class="form-group"><label class="form-label" style="font-size:11px;">写入数据库</label><select class="form-select" v-model="newTask.exec_settings.save_to_db" style="font-size:12px;"><option :value="true">是</option><option :value="false">否</option></select></div><div class="form-group"><label class="form-label" style="font-size:11px;">冲突处理</label><select class="form-select" v-model="newTask.exec_settings.conflict_strategy" style="font-size:12px;"><option value="skip">跳过已有</option><option value="overwrite">覆盖</option><option value="append">追加</option></select></div></div>
           <div class="form-group" style="margin-bottom:0;"><label class="form-label" style="font-size:11px;">目标表名</label><input class="form-input" v-model="newTask.exec_settings.target_table" placeholder="留空=自动命名 extract_result_YYYYMMDD" style="font-size:13px;"></div>
+          <div v-if="newTask.exec_settings.save_to_db&&newTask.config_id&&selectedConfigFields.length>0" style="background:var(--c-surface-alt);border-radius:8px;padding:10px;margin-top:10px;font-size:11px;">
+            <div style="font-weight:600;margin-bottom:4px;">📋 字段映射</div>
+            <div v-for="f in selectedConfigFields" :key="f.name" style="color:var(--c-text-secondary);font-size:10px;">{{f.name}} → {{f.name.replace(/[^a-zA-Z0-9_]/g,'_').toLowerCase()}}</div>
+          </div>
         </div>
         <div style="border:1px solid var(--c-border);border-left:3px solid #6b7280;border-radius:10px;padding:14px 16px;background:#fff;">
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="icons.clock" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>定时执行</div>
@@ -198,11 +209,26 @@
       <div class="stat-card" @click="detailTab='results';resFilter='';store.resPage=1;loadResults()" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);box-shadow:0 4px 16px -4px rgba(100,116,139,.15);border-left:4px solid #94a3b8;cursor:pointer;"><div class="stat-val">{{store.detail.total_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#94a3b8;margin-right:6px;vertical-align:middle;"></span>总数</div></div>
       <div class="stat-card" @click="detailTab='results';resFilter='success';store.resPage=1;loadResults()" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;cursor:pointer;"><div class="stat-val" style="color:#10b981;">{{store.detail.success_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:6px;vertical-align:middle;"></span>成功</div></div>
       <div class="stat-card" @click="detailTab='results';resFilter='failed';store.resPage=1;loadResults()" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;cursor:pointer;" :class="{'failed-pulse':store.detail.failed_count>0}"><div class="stat-val" style="color:#dc2626;">{{store.detail.failed_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;margin-right:6px;vertical-align:middle;"></span>失败</div></div>
-      <div class="stat-card" @click="detailTab='results';resFilter='pending';store.resPage=1;loadResults()" style="background:linear-gradient(135deg,#fff7ed,#fef3c7);box-shadow:0 8px 24px -4px rgba(249,115,22,.15);border-left:4px solid #fb923c;cursor:pointer;"><div class="stat-val" style="color:#d97706;">{{(store.detail.total_count||0)-(store.detail.success_count||0)-(store.detail.failed_count||0)}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#f59e0b;margin-right:6px;vertical-align:middle;"></span>待处理</div></div>
-      <div class="stat-card" style="border-left:4px solid #fcd34d"><div style="display:grid;grid-template-columns:1fr 1fr"><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.avg_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">单条</div></div><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.total_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">总耗时</div></div></div></div>
+      <div class="stat-card" style="background:linear-gradient(135deg,#f5f3ff,#ede9fe,#ddd6fe);box-shadow:0 8px 24px -4px rgba(139,92,246,.2);border-left:4px solid #a78bfa;"><div class="stat-val" style="color:#7c3aed;">{{store.detail.pending_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#8b5cf6;margin-right:6px;vertical-align:middle;"></span>待处理</div></div>
+      <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5,#fef6e0,#fde9b0);box-shadow:0 8px 24px -4px rgba(234,179,8,.2);border-left:4px solid #fcd34d;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;height:100%;">
+          <div style="text-align:center;"><div style="font-size:15px;font-weight:700;color:var(--c-text);">{{store.detail.avg_duration_ms?store.detail.avg_duration_ms.toFixed(0)+'ms':'-'}}</div><div style="font-size:10px;color:var(--c-text-muted);">单条平均</div></div>
+          <div style="text-align:center;"><div style="font-size:15px;font-weight:700;color:var(--c-text);">{{store.detail.model_avg_ms?store.detail.model_avg_ms.toFixed(0)+'ms':'-'}}</div><div style="font-size:10px;color:var(--c-text-muted);">模型耗时</div></div>
+          <div style="text-align:center;"><div style="font-size:15px;font-weight:700;color:var(--c-text);">{{speedPerMin}}</div><div style="font-size:10px;color:var(--c-text-muted);">处理速度</div></div>
+          <div style="text-align:center;"><div style="font-size:15px;font-weight:700;color:var(--c-text);">{{store.fmtMs(store.detail.total_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted);">总耗时</div></div>
+        </div>
+      </div>
     </div>
-    <div class="card" style="margin-bottom:8px"><div class="card-body" style="padding:12px 16px;">
-      <div style="font-weight:600;font-size:13px;margin-bottom:8px;"><span v-html="icons.chart" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>执行进度</div>
+    <div v-if="store.detail.status==='running'&&speedPerMin!=='-'" style="text-align:center;font-size:12px;color:var(--c-text-muted);margin-bottom:16px;">⏱ 预计剩余: {{etaText}}</div>
+    <div class="card" style="margin-bottom:8px"><div class="card-body" style="padding:16px 20px;">
+      <div style="font-weight:600;font-size:13px;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="icons.chart" style="width:14px;height:14px;display:inline-flex;"></span>执行进度</div>
+      <div style="margin-bottom:16px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;"><span style="font-size:12px;font-weight:600;color:var(--c-text);">总进度</span><span style="font-size:12px;color:var(--c-text-muted);">{{store.detail.success_count+store.detail.failed_count}}/{{store.detail.total_count}} · {{store.detail.progress_pct||0}}%</span></div>
+        <div class="progress" style="height:10px;position:relative;" :style="{overflow:store.detail.progress_pct>=100?'visible':'hidden'}">
+          <div class="progress-bar" :class="store.detail.status==='completed'?'success':'running'" :style="{width:(store.detail.progress_pct||0)+'%'}"></div>
+          <span v-if="store.detail.progress_pct>=100" v-html="icons.star" style="position:absolute;top:-10px;font-size:18px;animation:blink 1s infinite;" :style="{left:'calc('+(store.detail.progress_pct||0)+'% - 10px)'}"></span>
+        </div>
+      </div>
       <div class="stage-item"><span class="icon" v-html="icons.database" style="width:14px;height:14px;display:inline-flex;flex-shrink:0;"></span><span style="width:70px;font-size:12px;color:var(--c-text-secondary);flex-shrink:0;">读取数据</span><div class="bar-wrap"><div class="bar-fill" style="background:#10b981;width:100%;"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);flex-shrink:0;">{{store.detail.total_count}}/{{store.detail.total_count}}</span></div>
       <div class="stage-item"><span class="icon" v-html="icons.robot" style="width:14px;height:14px;display:inline-flex;flex-shrink:0;"></span><span style="width:70px;font-size:12px;color:var(--c-text-secondary);flex-shrink:0;">模型调用</span><div class="bar-wrap"><div class="bar-fill" style="background:linear-gradient(90deg,#3b82f6,#6366f1);" :style="{width:stagePct('call')+'%'}"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);flex-shrink:0;">{{store.detail.success_count+store.detail.failed_count}}/{{store.detail.total_count}}</span></div>
       <div class="stage-item"><span class="icon" v-html="icons.search" style="width:14px;height:14px;display:inline-flex;flex-shrink:0;"></span><span style="width:70px;font-size:12px;color:var(--c-text-secondary);flex-shrink:0;">解析提取</span><div class="bar-wrap"><div class="bar-fill" style="background:linear-gradient(90deg,#8b5cf6,#a78bfa);" :style="{width:stagePct('parse')+'%'}"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);flex-shrink:0;">{{store.detail.success_count}}/{{(store.detail.success_count+store.detail.failed_count)||1}}</span></div>
@@ -210,7 +236,7 @@
     </div></div>
     <div class="card fill" style="overflow:hidden;flex:1">
       <div style="display:flex;border-bottom:1px solid var(--c-border)">
-        <div v-for="dt in ['results','failures','perf','logs']" :key="dt" @click="detailTab=dt;if(dt==='perf')renderPerf()" style="padding:10px 18px;cursor:pointer;font-size:13px;font-weight:500;" :style="{color:detailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:detailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}"><span v-html="tabIcon(dt)" style="width:14px;height:14px;flex-shrink:0"></span>{{tabLabel(dt)}}<span v-if="dt==='failures'&&(store.detail.failure_items||[]).length>0" style="color:var(--c-danger);font-size:14px;">({{store.detail.failure_items.length}})</span></div>
+        <div v-for="dt in ['results','failures','perf','logs']" :key="dt" @click="detailTab=dt;if(dt==='perf')renderPerf();if(dt==='logs')scrollLogToBottom();if(dt==='failures')failPage=1" style="padding:12px 20px;cursor:pointer;font-size:13px;font-weight:500;transition:all .15s;display:flex;align-items:center;gap:6px;" :style="{color:detailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:detailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}"><span v-html="tabIcon(dt)" style="width:14px;height:14px;flex-shrink:0"></span>{{tabLabel(dt)}}<span v-if="dt==='failures'&&(store.detail.failure_items||[]).length>0" style="color:var(--c-danger);font-size:14px;">({{store.detail.failure_items.length}})</span></div>
       </div>
       <div style="flex:1;min-height:0;overflow-y:auto;padding:16px 20px;">
         <div v-if="detailTab==='results'">
@@ -220,9 +246,9 @@
             <button class="btn btn-xs" :style="{background:resFilter==='failed'?'var(--c-accent-light)':''}" @click="resFilter='failed';store.resPage=1;loadResults()"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:4px;vertical-align:middle;"></span>失败</button>
             <button class="btn btn-xs" :style="{background:resFilter==='pending_review'?'var(--c-accent-light)':''}" @click="resFilter='pending_review';store.resPage=1;loadResults()"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#f59e0b;margin-right:4px;vertical-align:middle;"></span>待确认</button>
             <span style="flex:1;"></span>
-            <button class="tool-btn" @click="selectAllResults(resSelectedIds.length!==store.resTotal)" :class="{'tool-btn-active':resSelectedIds.length===store.resTotal}"><span v-html="icons.dashboard" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>{{resSelectedIds.length===store.resTotal?'取消全选':'全选'}}</button>
+            <button class="tool-btn" @click="selectAllResults(resSelectedIds.length!==store.resTotal)" :class="{'tool-btn-active':resSelectedIds.length===store.resTotal}" style="display:inline-flex;align-items:center;gap:5px;"><span v-html="icons.dashboard" style="width:14px;height:14px;display:inline-flex;align-items:center;flex-shrink:0;"></span>{{resSelectedIds.length===store.resTotal?'取消全选':'全选'}}</button>
             <div style="position:relative;display:inline-block;">
-              <button class="tool-btn tool-btn-primary" @click.stop="resExportOpen=!resExportOpen"><span v-html="icons.export" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>导出</button>
+              <button class="tool-btn tool-btn-primary" @click.stop="resExportOpen=!resExportOpen" style="display:inline-flex;align-items:center;gap:5px;"><span v-html="icons.export" style="width:14px;height:14px;display:inline-flex;align-items:center;flex-shrink:0;"></span>导出</button>
               <div v-if="resExportOpen" style="position:fixed;inset:0;z-index:99;" @click="resExportOpen=false"></div>
               <div v-if="resExportOpen" @click.stop style="position:absolute;top:100%;right:0;margin-top:6px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.12);z-index:100;min-width:130px;padding:6px;">
                 <div @click="exportResults('json');resExportOpen=false" class="export-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">JSON</div>
@@ -231,7 +257,7 @@
                 <div @click="exportResults('jsonl');resExportOpen=false" class="export-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">JSONLines</div>
               </div>
             </div>
-            <button class="tool-btn tool-btn-primary" v-if="resSelectedIds.length>0" @click="batchSaveToDb"><span v-html="icons.save" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>落库({{resSelectedIds.length}})</button>
+            <button class="tool-btn tool-btn-primary" v-if="resSelectedIds.length>0" @click="batchSaveToDb"><span v-html="icons.save" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>落库({{resSelectedIds.length}})</button>
             <span v-if="store.detail.exec_settings&&store.detail.exec_settings.save_to_db" style="font-size:11px;color:var(--c-success);"><span v-html="icons.save" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:2px;"></span>自动落库: {{store.detail.exec_settings.target_table||'extract_result_*'}}</span>
           </div>
           <div class="table-wrap" v-if="filteredResults.length" style="max-height:calc(100vh - 640px);overflow-y:auto;"><table>
@@ -290,6 +316,7 @@
         <div class="btn-group">
           <button class="btn btn-xs" @click="navPreview(-1)" :disabled="!hasPrevItem">◀ 上一条</button>
           <button class="btn btn-xs" @click="navPreview(1)" :disabled="!hasNextItem">下一条 ▶</button>
+          <button v-if="hasFailedItem" class="btn btn-xs" @click="jumpToFailed" style="color:#ef4444;border-color:#fca5a5;">❌ 失败项</button>
           <button class="btn btn-ghost btn-sm" @click="previewItem=null;sourceHighlight=''"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button>
         </div>
       </div>
@@ -345,6 +372,11 @@
             </template>
           </template>
           <div v-if="previewItem.error" style="color:var(--c-danger);font-size:11px;margin-top:8px;">⚠️ {{previewItem.error}}</div>
+          <div v-if="pendingReviewId" style="margin-top:12px;padding:12px 14px;border:1px solid #fcd34d;border-radius:8px;background:linear-gradient(135deg,#fffbeb,#fef3c7);display:flex;align-items:center;gap:10px;">
+            <span v-html="icons.approval" style="width:16px;height:16px;display:inline-flex;color:#d97706;flex-shrink:0;"></span><span style="font-size:12px;font-weight:600;color:#92400e;">待审核</span><span style="flex:1;"></span>
+            <button class="tool-btn" @click="doReview('approve')" style="height:28px;font-size:12px;gap:4px;"><span v-html="icons.check" style="width:14px;height:14px;display:inline-flex;"></span>通过</button>
+            <button class="tool-btn" @click="doReview('reject')" style="height:28px;font-size:12px;color:#dc2626;gap:4px;"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;"></span>驳回</button>
+          </div>
         </div>
       </div>
       <div class="col-json">
@@ -394,12 +426,14 @@ const failPage=ref(1);const editingTaskName=ref('');const taskNameInput=ref(null
 const showCreateTask=ref(false);const wizardStep=ref(0)
 const wizValidating=ref(false);const wizShakeField=ref('');const wizNameError=ref('')
 const uploadFiles=ref([]);const dragOver=ref(false);const fileInput=ref(null);const folderInput=ref(null)
+const docList=ref([]);const pickFileIds=ref([])
 const schemaTables=ref([]);const schemaFields=ref([]);const tablePreview=ref(null);const previewLoading=ref(false)
 const dirValidate=ref(null)
-const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件上传'},{v:'server_dir',n:'服务器目录'}]
+const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件上传'},{v:'server_dir',n:'服务器目录'},{v:'existing_files',n:'已有文件集'}]
 const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}]
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
-const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[]},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,policy_id:''}})
+const selectedConfigFields=computed(()=>{if(!newTask.config_id)return[];const c=configs.value.find(x=>x.id===newTask.config_id);return c?.fields||[]})
+const newTask=reactive({name:'',config_id:'',model_id:'',_useChain:false,source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[]},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,policy_id:''}})
 
 // ── 结果预览 ──
 const previewItem=ref(null);const previewEdit=ref(false);const viewMode=ref('compare');const formattedJson=ref('');const hoverField=ref('');const expandedKeys=ref({})
@@ -477,6 +511,7 @@ const highlightedSource=computed(()=>{
 
 const showHighlightedSource=computed(()=>highlightedSource.value||(previewItem.value?previewItem.value.source_content||'':''))
 const speedPerMin=computed(()=>{if(!store.detail||!store.detail.total_duration_ms||store.detail.total_duration_ms<1000)return'-';const n=store.detail.success_count+store.detail.failed_count;return Math.round(n/(store.detail.total_duration_ms/60000))+'/min'})
+const currentSpeed=computed(()=>speedPerMin.value)
 const etaText=computed(()=>{if(!store.detail||!store.detail.pending_count||!store.detail.avg_duration_ms)return'';const eta=store.detail.pending_count*store.detail.avg_duration_ms;if(eta<60000)return Math.round(eta/1000)+' s';return Math.round(eta/60000)+' min'})
 
 // ── Lifecycle ──
@@ -493,14 +528,14 @@ function goPage(){const n=Math.min(store.totalPages,Math.max(1,parseInt(jumpPage
 function cfgName(id){const c=configs.value.find(x=>x.id===id);return c?c.name:id?.slice(0,8)||'—'}
 function mdlName(id){const m=models.value.find(x=>x.id===id);return m?m.name:id?.slice(0,8)||'—'}
 let _poll=null,_sseSource=null
-function openDetail(id){detailTab.value='results';resFilter.value='';failPage.value=1;store.resPage.value=1;store.loadDetail(id);loadResults();connectSSE(id)}
+async function openDetail(id){detailTab.value='results';resFilter.value='';failPage.value=1;store.resPage=1;await store.loadDetail(id);loadResults();connectSSE(id)}
 function stopPoll(){if(_poll){clearInterval(_poll);_poll=null}if(_sseSource){_sseSource.close();_sseSource=null}}
-function backToList(){stopPoll();store.detail=null;resFilter.value='';editingTaskName.value='';store.resPage.value=1;store.load()}
+function backToList(){stopPoll();store.detail=null;resFilter.value='';editingTaskName.value='';store.resPage=1;store.load()}
 function startEditTaskName(){editingTaskName.value=store.detail.name;setTimeout(()=>{if(taskNameInput.value)taskNameInput.value.focus()},50)}
 async function saveTaskName(){const nm=(editingTaskName.value||'').trim();if(!nm||nm===store.detail.name){editingTaskName.value='';return};store.detail.name=nm;editingTaskName.value='';try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{name:nm}});store.load()}catch(e){}}
 function confirmDelete(t){if(confirmingDelete.value===t.id){store.remove(t.id);confirmingDelete.value=null}else confirmingDelete.value=t.id}
-async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};confirmingBatch.value=false;let ok=0,fail=0;for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});ok++}catch(e){fail++}};app.t('删除 '+ok+'/'+store.selectedIds.length+(fail>0?' ('+fail+'失败)':''),fail>0?'warning':'success');store.selectedIds=[];store.load()}
-async function batchExport(){let ok=0;for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'xlsx'}});ok++}catch(e){}};app.t('导出 '+ok+'/'+store.selectedIds.length,'success')}
+async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};confirmingBatch.value=false;for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'})}catch(e){}};store.selectedIds=[];store.load()}
+async function batchExport(){for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'xlsx'}});const b=await r.blob();downloadBlob(b,id+'.xlsx')}catch(e){}}}
 function cloneTask(t){
   newTask.name=(t.name||'')+' (副本)';newTask.config_id=t.config_id;newTask.model_id=t.model_id
   newTask.source=JSON.parse(JSON.stringify(t.source||{}));wizardStep.value=1;showCreateTask.value=true
@@ -520,7 +555,7 @@ function resetWizValidation(){wizValidating.value=false;wizShakeField.value='';w
 function shakeField(f){wizValidating.value=true;wizShakeField.value=f;setTimeout(()=>wizShakeField.value='',400)}
 function goWizardStep(n){if(n<=wizardStep.value){wizardStep.value=n;return}wizValidating.value=true;for(let s=0;s<n;s++){const err=validateWizardStep(s);if(err){shakeField(err.field);return}}wizardStep.value=n}
 function validateWizardStep(s){
-  if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return{field:'name'}}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return{field:'table_name'};if(!newTask.source.field_name)return{field:'field_name'}}if(newTask.source.type==='file_upload'){const done=uploadFiles.value.filter(x=>x.status==='done');if(done.length===0)return{field:'upload_files'}}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return{field:'dir_path'}}}
+  if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return{field:'name'}}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return{field:'table_name'};if(!newTask.source.field_name)return{field:'field_name'}}if(newTask.source.type==='file_upload'){const done=uploadFiles.value.filter(x=>x.status==='done');if(done.length===0)return{field:'upload_files'}}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return{field:'dir_path'}}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return{field:'pick_files'}}}
   if(s===1){if(!newTask.config_id)return{field:'config_id'}}
   if(s===2){if(!newTask.model_id)return{field:'model_id'}}
   if(s===3){if(!newTask.exec_settings.call_mode)return{field:'call_mode'}}
@@ -531,6 +566,7 @@ async function doCreateTask(){
   try{
     const b=JSON.parse(JSON.stringify(newTask));b.source.file_ids_str=''
     if(b.source.type==='file_upload')b.source.file_ids=uploadFiles.value.filter(x=>x.status==='done'&&x.doc_id).map(x=>x.doc_id)
+    if(b.source.type==='existing_files')b.source.file_ids=pickFileIds.value
     const r=await app.api('/api/v1/extraction/tasks',{method:'POST',body:b});const j=await r.json()
     if(j.status==='ok'||j.id){newTaskId.value=j.id;showCreateTask.value=false;store.load();store.loadStats();setTimeout(()=>openDetail(j.id),500)}
   }catch(e){app.t('创建失败: '+(e.message||''),'error')}
@@ -551,8 +587,10 @@ function handleFiles(e){addFiles(Array.from(e.target.files||[]));e.target.value=
 function handleDrop(e){dragOver.value=false;addFiles(Array.from(e.dataTransfer.files||[]))}
 function addFiles(files){files.forEach(f=>{const ext=(f.name||'').split('.').pop().toLowerCase();const allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];if(allowed.indexOf(ext)<0){app.t('不支持: '+f.name,'warning');return}if(f.size>20*1024*1024){app.t(f.name+' 超20MB','warning');return}if(uploadFiles.value.length>=100){app.t('最多100个','warning');return}uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',doc_id:'',file:f});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1])})}
 async function uploadOne(f,item){try{const fd=new FormData();fd.append('files',f);const r=await app.api('/api/v1/docs/upload',{method:'POST',body:fd});const j=await r.json();const first=(j.results||[])[0];if(first&&first.id){item.doc_id=first.id;item.status='done'}else{item.status='error';item.error='上传失败'}}catch(e){item.status='error';item.error=e.message||'上传失败'}}
-async function validateDir(){const dp=newTask.source.dir_path;if(!dp){app.t('请输入目录路径','warning');return}try{const r=await app.api('/api/v1/extraction/validate-dir',{method:'POST',body:{dir_path:dp,file_pattern:newTask.source.file_pattern,recursive:newTask.source.recursive}});dirValidate.value=await r.json()}catch(e){dirValidate.value={valid:false,error:e.message||'验证失败'}}}
+async function validateDir(){const dp=newTask.source.dir_path;if(!dp){app.t('请输入目录路径','warning');return}try{const r=await app.api('/api/v1/extraction/tasks/_validate_dir',{method:'POST',body:{dir_path:dp,file_pattern:newTask.source.file_pattern,recursive:newTask.source.recursive}});dirValidate.value=await r.json()}catch(e){dirValidate.value={valid:false,error:e.message||'验证失败'}}}
 function formatSize(n){if(!n)return'0B';if(n<1024)return n+'B';if(n<1048576)return (n/1024).toFixed(1)+'KB';return (n/1048576).toFixed(1)+'MB'}
+async function loadDocList(){try{const r=await app.api('/api/v1/docs');docList.value=await r.json()}catch(e){app.t('加载失败','error')}}
+function togglePickFile(id){const i=pickFileIds.value.indexOf(id);if(i>=0)pickFileIds.value.splice(i,1);else pickFileIds.value.push(id)}
 function tabIcon(dt){const m={results:icons.table,failures:icons.alert,perf:icons.chart,logs:icons.log};return m[dt]||""}
 function tabLabel(dt){const m={results:"结果预览",failures:"失败记录",perf:"性能分析",logs:"执行日志"};return m[dt]||dt}
 async function goResPage(p){store.resPage=p;await loadResults()}
@@ -566,11 +604,11 @@ function connectSSE(id){
       const d=JSON.parse(ev.data)
       if(d.stage==='progress'){
         if(store.detail){store.detail.success_count=d.data.success;store.detail.failed_count=d.data.failed;store.detail.progress_pct=d.data.pct}
-      }else if(d.stage==='done'){stopPoll();store.loadDetail(id);loadResults()}
+      }else if(d.stage==='done'){stopPoll();store.loadDetail(id).then(()=>loadResults())}
       else if(d.stage==='error'){stopPoll()}
     }catch(e){}
   }
-  _sseSource.onerror=function(){stopPoll();_poll=setInterval(function(){store.loadDetail(id);loadResults()},3000)}
+  _sseSource.onerror=function(){stopPoll();_poll=setInterval(function(){store.loadDetail(id).then(()=>loadResults())},3000)}
 }
 function scrollLogToBottom(){setTimeout(()=>{const el=document.querySelector(".log-console");if(el)el.scrollTop=el.scrollHeight},100)}
 function downloadLogs(){const logs=(store.detail?.logs)||[];const text=logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n');const b=new Blob([text],{type:'text/plain'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='task_'+store.detail.id+'.log';a.click()}
@@ -638,6 +676,10 @@ function highlightInSource(val){
   nextTick(()=>{const el=document.querySelector('.col-original mark,.result-panel mark');if(el)el.scrollIntoView({behavior:'smooth',block:'center'})})
 }
 
+const hasFailedItem=computed(()=>store.results.some(x=>x.status==='failed'))
+const pendingReviewId=computed(()=>{if(!previewItem.value||!store.detail)return null;return previewItem.value._reviewId||null})
+async function doReview(action){if(!pendingReviewId.value)return;try{await app.api('/api/v1/review/records/'+pendingReviewId.value,{method:'PUT',body:{action:action}});previewItem.value._reviewId=null;app.t(action==='approve'?'已通过':'已驳回','success')}catch(e){}}
+function jumpToFailed(){const f=store.results.find(x=>x.status==='failed');if(f)previewItem.value=f}
 function navPreview(dir){
   if(!previewItem.value||!store.results.length)return
   const i=store.results.findIndex(x=>x.id===previewItem.value.id);const j=i+dir
@@ -674,6 +716,7 @@ function copyJsonOutput(){
   app.t('已复制','success')
 }
 
+function batchExportResults(){const selected=store.results.filter(r=>resSelectedIds.value.indexOf(r.id)>=0);downloadBlob(JSON.stringify(selected,null,2),'results_selected.json','application/json')}
 function downloadBlob(data,filename,type){
   const b=new Blob([data],{type:type||'application/octet-stream'})
   const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=filename;a.click()

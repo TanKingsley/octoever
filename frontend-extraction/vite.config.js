@@ -18,6 +18,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': '/src',
+      vue: 'vue/dist/vue.esm-bundler.js',  // 八爪鱼动画组件需要模板编译器
     },
   },
 })

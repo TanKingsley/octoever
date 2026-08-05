@@ -4,8 +4,9 @@
 将 `src/octoever/static/extraction.html`（2843行单文件CDN Vue3）迁移到 Vite + ES Modules + Pinia 架构，输出到 `src/octoever/static/extraction-dist/`。
 
 - 开始：2026-08-05
-- 版本：v0.24.0
-- JS Bundle: ~430KB (gzip ~122KB)
+- 版本：v0.24.1
+- JS Bundle: ~448KB (gzip ~128KB)
+- v0.24.1 修复：14个阻断Bug + 12个样式/功能缺口 + 八爪鱼动画三重修复 + DIFF审计工具
 
 ## 已迁移模块
 

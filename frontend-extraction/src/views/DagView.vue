@@ -9,7 +9,7 @@
       <div class="stat-card" style="background:linear-gradient(135deg,#fefafa,#fef0f0);border-left:4px solid #fca5a5;"><div class="stat-val" style="color:#dc2626;">{{dagTasks.filter(t=>t.status==='failed'||t.status==='partial').length}}</div><div class="stat-lbl">异常</div></div>
       <div class="stat-card" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:#059669;">{{dagTasks.filter(t=>t.status==='completed').length}}</div><div class="stat-lbl">已完成</div></div>
     </div>
-    <div class="card fill" style="overflow:hidden;">
+    <div class="card fill" style="overflow:hidden;" v-if="dagTasks.length>0">
       <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
         <thead><tr><th>任务名称</th><th>DAG策略</th><th>状态</th><th>进度</th><th>耗时</th><th>创建时间</th><th style="width:120px;">操作</th></tr></thead>
         <tbody>
@@ -26,9 +26,9 @@
             </div></td>
           </tr>
         </tbody></table></div>
-      <div v-if="dagTasks.length===0" style="padding:40px 20px;">
-        <task-chain-octopus @new-chain="openDagCreate()" @data-flow="app.activeTab='dagflow'"></task-chain-octopus>
-      </div>
+    </div>
+    <div v-if="dagTasks.length===0" style="padding:40px 20px;flex:1;">
+      <task-chain-octopus @new-chain="openDagCreate()" @data-flow="app.activeTab='dagflow'"></task-chain-octopus>
     </div>
   </div>
   <!-- 任务链创建抽屉 -->
