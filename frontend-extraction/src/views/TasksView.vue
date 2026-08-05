@@ -4,7 +4,7 @@
     <div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div>
     <div style="display:flex;align-items:center;gap:6px;">
     <button class="tool-btn tool-btn-primary" @click="app.activeTab='sys';app.sysTab='schedule'">⚙ 调度</button>
-    <button class="btn btn-primary" @click="openCreateWizard('file_upload')" style="box-shadow:0 4px 14px rgba(79,110,247,.25);">+ 新建任务</button>
+    <button class="btn btn-primary" @click="openCreateWizard('file_upload')" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;" onmouseenter="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(79,110,247,.35)'" onmouseleave="this.style.transform='';this.style.boxShadow='0 4px 14px rgba(79,110,247,.25)'">+ 新建任务</button>
     </div>
   </div>
   <div class="main-body">
@@ -20,8 +20,8 @@
         </div>
         <div style="flex:1;"><div style="font-size:24px;font-weight:700;color:#475569;">总任务</div><div class="stat-trend" :class="store.stats.today>0?'up':'neutral'" style="font-size:14px;margin-top:2px;">{{store.stats.today>0?'+'+store.stats.today+' 今日':'—'}}</div><div style="display:flex;gap:14px;margin-top:6px;font-size:14px;"><span style="color:#10b981;font-weight:600;">● {{store.stats.success||0}} 完成</span>|<span style="color:#ef4444;font-weight:600;">● {{store.stats.failed||0}} 失败</span>|<span style="color:#06b6d4;font-weight:600;">● {{store.stats.running||0}} 运行中</span></div></div></div>
       </div>
-      <div class="stat-card" @click="toggleFilter('completed')" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;" :class="{'card-active completed-card':store.filter.status==='completed'}"><div class="stat-icon" v-html="icons.check"></div><div class="stat-val" style="color:#10b981;">{{store.stats.success||0}}</div><div class="stat-lbl">已完成</div><div style="display:flex;align-items:center;gap:8px;margin-top:4px;"><div class="progress" style="height:6px;flex:1;border-radius:3px;background:#e5e7eb;"><div class="progress-bar success" style="border-radius:3px;" :style="{width:(store.stats.total>0?Math.round(store.stats.success/store.stats.total*100):0)+'%'}"></div></div><span style="font-size:10px;color:var(--c-text-muted);">{{store.stats.total>0?Math.round(store.stats.success/store.stats.total*100):0}}%</span></div></div>
-      <div class="stat-card" @click="toggleFilter('failed')" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;" :class="{'card-active failed-card':store.filter.status==='failed','failed-pulse':store.stats.failed>0}"><div class="stat-icon" v-html="icons.alert"></div><div class="stat-val" style="color:#dc2626;">{{store.stats.failed||0}}</div><div class="stat-lbl">处理失败</div></div>
+      <div class="stat-card" @click="toggleFilter('completed')" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;" :class="{'card-active completed-card':store.filter.status==='completed','card-glow completed-glow':highlightCard==='completed'}"><div class="stat-icon" v-html="icons.check"></div><div class="stat-val" style="color:#10b981;">{{store.stats.success||0}}</div><div class="stat-lbl">已完成</div><div style="display:flex;align-items:center;gap:8px;margin-top:4px;"><div class="progress" style="height:6px;flex:1;border-radius:3px;background:#e5e7eb;"><div class="progress-bar success" style="border-radius:3px;" :style="{width:(store.stats.total>0?Math.round(store.stats.success/store.stats.total*100):0)+'%'}"></div></div><span style="font-size:10px;color:var(--c-text-muted);">{{store.stats.total>0?Math.round(store.stats.success/store.stats.total*100):0}}%</span></div></div>
+      <div class="stat-card" @click="toggleFilter('failed')" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;" :class="{'card-active failed-card':store.filter.status==='failed','failed-pulse':store.stats.failed>0,'card-glow failed-glow':highlightCard==='failed'}"><div class="stat-icon" v-html="icons.alert"></div><div class="stat-val" style="color:#dc2626;">{{store.stats.failed||0}}</div><div class="stat-lbl">处理失败</div></div>
       <div class="stat-card" @click="app.activeTab='schedules'" style="background:linear-gradient(135deg,#f5fdfd,#e6f9fa,#d0f2f5);border-left:4px solid #67e8f9;cursor:pointer;"><div class="stat-icon" v-html="icons.clock"></div><div class="stat-val" style="color:#0891b2;">{{store.stats.scheduled||0}}</div><div class="stat-lbl">定时任务</div></div>
       <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5,#fef6e0,#fde9b0);border-left:4px solid #fcd34d;"><div class="stat-icon" v-html="icons.cube"></div><div class="stat-val" style="color:#d97706;">{{store.stats.total_processed||0}}</div><div class="stat-lbl">累计处理 · 今日+{{store.stats.today_processed||0}}</div></div>
     </div>
@@ -37,13 +37,13 @@
     <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
       <thead><tr><th style="width:32px;"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th><th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th style="width:80px;">落库</th><th style="width:120px;">落库策略</th><th>创建时间</th><th style="width:130px;">操作</th></tr></thead>
       <tbody>
-        <tr v-for="(t,i) in store.paged" :key="t.id" :style="i===0?'border-left:2px solid var(--c-accent)':''">
+        <tr v-for="(t,i) in store.paged" :key="t.id" :style="i===0?'border-left:2px solid var(--c-accent)':''" :class="{'row-flash':t.id===newTaskId}">
           <td><input type="checkbox" :value="t.id" v-model="store.selectedIds"></td>
           <td><a href="javascript:void(0)" @click="openDetail(t.id)" style="font-weight:600;">{{t.name}}</a></td>
           <td style="font-size:12px;color:var(--c-text-secondary);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="store.sLabel(t.source)">{{store.sLabel(t.source)}}</td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="goConfigs(t.config_id)" style="color:var(--c-accent);">{{cfgName(t.config_id)}}</a></td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="app.activeTab='models'" style="color:var(--c-accent);">{{mdlName(t.model_id)}}</a></td>
-          <td><span class="tag" :class="'tag-'+t.status">{{store.stLabel(t.status)}}</span></td>
+          <td><span class="tag" :class="'tag-'+t.status" @mouseenter="highlightCard=t.status" @mouseleave="highlightCard=''">{{store.stLabel(t.status)}}</span></td>
           <td style="text-align:center;font-size:11px;" :style="{color:(t.actual_concurrency||0)>0&&t.actual_concurrency<(t.exec_settings&&t.exec_settings.concurrency||5)?'#f59e0b':'var(--c-text-secondary)'}">{{(t.actual_concurrency||0)>0?t.actual_concurrency:(t.exec_settings&&t.exec_settings.concurrency||5)}}</td>
           <td style="text-align:center;font-size:11px;font-weight:500;" :style="{color:(t.exec_settings&&t.exec_settings.priority||5)>=7?'#ef4444':(t.exec_settings&&t.exec_settings.priority||5)<=3?'#6b7280':''}">{{t.exec_settings&&t.exec_settings.priority||5}}</td>
           <td style="min-width:100px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':'running'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.total_count>0?Math.round(t.success_count/t.total_count*100):0)+'%'}"></div></div><div style="font-size:11px;color:#6b7280;">{{t.success_count||0}}/{{t.total_count||0}}</div></td>
@@ -146,8 +146,8 @@
             <button class="tool-btn tool-btn-primary" v-if="resSelectedIds.length>0" @click="batchSaveToDb">💾 落库({{resSelectedIds.length}})</button>
           </div>
           <div class="table-wrap" v-if="filteredResults.length"><table>
-            <thead><tr><th style="width:28px;"><input type="checkbox" @change="toggleAllResults" :checked="allResultsSelected"></th><th style="width:40px;">序号</th><th>数据源</th><th style="min-width:180px;">提取结果</th><th>耗时</th></tr></thead>
-            <tbody><tr v-for="r in filteredResults" :key="r.id" :style="{background:r.status==='failed'?'var(--c-danger-light)':'',height:'36px'}"><td><input type="checkbox" :value="r.id" v-model="resSelectedIds"></td><td style="font-size:11px">{{(r.index||0)+1}}</td><td style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis">{{r.source_ref}}</td><td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis"><span v-if="r.status==='success'"><span v-for="(v,k,i) in r.extracted" :key="k">{{k}}:{{v}}<span v-if="i<Object.keys(r.extracted).length-1">, </span></span></span><span v-else style="color:var(--c-danger)">{{r.error}}</span></td><td style="font-size:11px">{{store.fmtMs(r.duration_ms)}}</td></tr></tbody>
+            <thead><tr><th style="width:28px;"><input type="checkbox" @change="toggleAllResults" :checked="allResultsSelected"></th><th style="width:40px;">序号</th><th>数据源</th><th style="min-width:180px;">提取结果</th><th>耗时</th><th>操作</th></tr></thead>
+            <tbody><tr v-for="r in filteredResults" :key="r.id" :style="{background:r.status==='failed'?'var(--c-danger-light)':'',height:'36px'}"><td><input type="checkbox" :value="r.id" v-model="resSelectedIds"></td><td style="font-size:11px">{{(r.index||0)+1}}</td><td style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis">{{r.source_ref}}</td><td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis"><span v-if="r.status==='success'"><span v-for="(v,k,i) in r.extracted" :key="k">{{k}}:{{v}}<span v-if="i<Object.keys(r.extracted).length-1">, </span></span></span><span v-else style="color:var(--c-danger)">{{r.error}}</span></td><td style="font-size:11px">{{store.fmtMs(r.duration_ms)}}</td><td><button class="btn btn-xs btn-icon hover-blue" @click="previewResult(r)" title="预览">📋</button><button v-if="!r.saved_to_db&&r.status==='success'" class="btn btn-xs btn-icon hover-green" @click="saveOneToDb(r)" title="落库">💾</button></td></tr></tbody>
           </table></div>
           <div v-else class="empty-state">暂无结果</div>
         </div>
@@ -173,7 +173,7 @@ import { useAppStore } from '../stores/app.js'
 const store=useTaskStore();const app=useAppStore();const icons=window.Icons||{}
 const confirmingDelete=ref(null);const confirmingBatch=ref(false);const jumpPage=ref('');const newTaskId=ref('')
 const configs=ref([]);const models=ref([]);const detailTab=ref('results');const resFilter=ref('')
-const resSelectedIds=ref([]);const resExportOpen=ref(false);const cfgConflictOpen=ref(false);const resPage=ref(1)
+const highlightCard=ref('');const resSelectedIds=ref([]);const resExportOpen=ref(false);const cfgConflictOpen=ref(false);const resPage=ref(1)
 const failPage=ref(1);const editingName=ref('')
 const uploadFiles=ref([]);const schemaTables=ref([]);const schemaFields=ref([])
 const allSelected=computed(()=>store.paged.length>0&&store.paged.every(t=>store.selectedIds.includes(t.id)))
@@ -210,5 +210,8 @@ function goResPage(p){resPage.value=p}
 function tabIcon(dt){const m={results:"📋",failures:"❌",perf:"📊",logs:"📝"};return m[dt]||""}
 function tabLabel(dt){const m={results:"结果",failures:"失败",perf:"性能",logs:"日志"};return m[dt]||dt}
 function scrollLogToBottom(){setTimeout(()=>{const el=document.querySelector(".log-console");if(el)el.scrollTop=el.scrollHeight},100)}
+async function saveOneToDb(r){await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/results/'+r.id,{method:'POST',body:{saved_to_db:true}});r.saved_to_db=true}
+function previewResult(r){app.t('预览: '+(r.source_ref||r.id),'success')}
+function showRawOutput(f){app.t((f.raw_response||'').slice(0,200),'warning')}
 async function createTask(){const r=await app.api('/api/v1/extraction/tasks',{method:'POST',body:{...store.newTask}});const j=await r.json();newTaskId.value=j.id||'';store.creating=false;store.load();store.loadStats();setTimeout(()=>newTaskId.value='',3000)}
 </script>
