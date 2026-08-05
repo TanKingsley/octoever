@@ -123,23 +123,59 @@
   </div></div>
 
   <!-- ── 任务详情弹窗 ── -->
-  <div v-if="store.detail" class="modal-overlay" @click.self="store.detail=null"><div class="modal-box" style="max-width:900px;">
-    <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;margin:-24px -24px 0;border-radius:12px 12px 0 0;" :class="'dh-'+store.detail.status">
-      <button class="btn-sm" @click="store.detail=null">← 返回</button>
-      <h2 style="margin:0;font-size:18px;">{{store.detail.name}}</h2>
-      <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status)}}</span>
-      <span class="text-muted">配置: {{cfgName(store.detail.config_id)}} · 模型: {{mdlName(store.detail.model_id)}}</span>
+  <div v-if="store.detail" class="modal-overlay" @click.self="closeDetail"><div class="modal-box" style="max-width:96vw;width:1300px;height:90vh;">
+    <div class="modal-header">
+      <div style="display:flex;align-items:center;gap:12px;">
+        <button class="btn btn-sm" @click="closeDetail" :style="{borderColor:store.detail.status==='completed'?'#10b981':store.detail.status==='failed'?'#ef4444':store.detail.status==='running'?'#3b82f6':store.detail.status==='partial'?'#f59e0b':'#8b5cf6',background:store.detail.status==='completed'?'#ecfdf5':store.detail.status==='failed'?'#fef2f2':store.detail.status==='running'?'#eff6ff':store.detail.status==='partial'?'#fff7ed':'#f5f3ff',color:store.detail.status==='completed'?'#059669':store.detail.status==='failed'?'#dc2626':store.detail.status==='running'?'#2563eb':store.detail.status==='partial'?'#d97706':'#7c3aed'}">← 返回</button>
+        <h2 style="margin:0;cursor:pointer;font-size:18px;" @dblclick="editingName=store.detail.name" v-if="!editingName">{{store.detail.name}}</h2>
+        <input v-else v-model="editingName" @keydown.enter="saveName" @keydown.escape="editingName=''" @blur="saveName" style="font-size:18px;font-weight:700;padding:2px 6px;border:2px solid var(--c-accent);border-radius:4px;width:300px;">
+        <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status)}}</span>
+        <span style="font-size:12px;color:var(--c-text-muted)">配置: {{cfgName(store.detail.config_id)}} · 模型: {{mdlName(store.detail.model_id)}}</span>
+        <span v-if="store.detail.status==='running'" style="font-size:11px;color:#3b82f6">🟢 实时</span>
+      </div>
+      <div class="btn-group">
+        <button v-if="store.detail.status==='running'" class="tool-btn tool-btn-primary" @click="store.pause(store.detail.id)">⏸ 暂停</button>
+        <button v-if="store.detail.status==='paused'||store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn tool-btn-primary" @click="store.resume(store.detail.id)">▶ 继续</button>
+        <button v-if="store.detail.status==='running'" class="tool-btn tool-btn-primary" @click="store.cancel(store.detail.id)">🗑 取消</button>
+        <button v-if="store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn tool-btn-primary" @click="store.retryFailed(store.detail.id)">↻ 重试失败</button>
+      </div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:12px 0;font-size:13px;">
-      <div><span class="text-muted">进度:</span> {{store.detail.success_count}}/{{store.detail.total_count}} ({{store.detail.progress_pct}}%)</div>
-      <div><span class="text-muted">耗时:</span> {{store.fmtMs(store.detail.total_duration_ms)}}</div>
-      <div><span class="text-muted">平均:</span> {{store.fmtMs(store.detail.avg_duration_ms)}}/条</div>
-      <div><span class="text-muted">创建:</span> {{store.detail.created_at}}</div>
+    <div class="modal-body" style="padding:16px 20px;">
+      <!-- Checkpoint banner -->
+      <div v-if="store.detail.cursor&&store.detail.cursor.last_idx>0&&(store.detail.status==='failed'||store.detail.status==='paused'||store.detail.status==='cancelled')" class="banner banner-warn" style="margin-bottom:12px;">💾 断点续传: 上次处理到第 {{store.detail.cursor.last_idx+1}}/{{store.detail.total_count}} 条 <button class="btn btn-sm btn-primary" @click="store.resume(store.detail.id);closeDetail()" style="margin-left:auto">▶ 从断点继续</button></div>
+      <!-- Stats -->
+      <div class="stat-grid" style="grid-template-columns:repeat(5,1fr);margin-bottom:12px;">
+        <div class="stat-card" @click="detailTab='results';resFilter=''" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);border-left:4px solid #94a3b8;cursor:pointer"><div class="stat-val">{{store.detail.total_count||0}}</div><div class="stat-lbl">总数</div></div>
+        <div class="stat-card" @click="detailTab='results';resFilter='success'" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);border-left:4px solid #6ee7b7;cursor:pointer" :class="{'stat-card':true}"><div class="stat-val" style="color:#10b981">{{store.detail.success_count||0}}</div><div class="stat-lbl">成功</div></div>
+        <div class="stat-card" @click="detailTab='results';resFilter='failed'" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);border-left:4px solid #fca5a5;cursor:pointer" :class="{'failed-pulse':store.detail.failed_count>0}"><div class="stat-val" style="color:#dc2626">{{store.detail.failed_count||0}}</div><div class="stat-lbl">失败</div></div>
+        <div class="stat-card" style="background:linear-gradient(135deg,#f5f3ff,#ede9fe,#ddd6fe);border-left:4px solid #a78bfa"><div class="stat-val" style="color:#7c3aed">{{store.detail.pending_count||0}}</div><div class="stat-lbl">待处理</div></div>
+        <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5,#fef6e0,#fde9b0);border-left:4px solid #fcd34d"><div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px"><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.avg_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">单条平均</div></div><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.model_avg_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">模型耗时</div></div><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.total_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">总耗时</div></div></div></div>
+      </div>
+      <!-- Tabs -->
+      <div style="display:flex;border-bottom:1px solid var(--c-border);margin-bottom:8px">
+        <div v-for="dt in ['results','failures','perf','logs']" :key="dt" @click="detailTab=dt;if(dt==='perf')renderPerf()" style="padding:10px 18px;cursor:pointer;font-size:13px;font-weight:500;" :style="{color:detailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:detailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}">{{dt==='results'?'结果':dt==='failures'?'失败':dt==='perf'?'性能':'日志'}}<span v-if="dt==='failures'&&(store.detail.failure_items||[]).length" style="color:#ef4444;font-size:13px"> ({{store.detail.failure_items.length}})</span></div>
+      </div>
+      <!-- Results -->
+      <div v-if="detailTab==='results'">
+        <div class="btn-group" style="margin-bottom:10px">
+          <button class="btn btn-xs" :style="{background:resFilter===''?'var(--c-accent-light)':''}" @click="resFilter=''">全部</button>
+          <button class="btn btn-xs" :style="{background:resFilter==='success'?'var(--c-accent-light)':''}" @click="resFilter='success'">成功</button>
+          <button class="btn btn-xs" :style="{background:resFilter==='failed'?'var(--c-accent-light)':''}" @click="resFilter='failed'">失败</button></div>
+        <div class="table-wrap" v-if="filteredResults.length" style="max-height:calc(90vh - 520px);overflow-y:auto"><table>
+          <thead><tr><th style="width:40px">序号</th><th>数据源</th><th style="min-width:180px">提取结果</th><th>耗时</th></tr></thead>
+          <tbody><tr v-for="r in filteredResults" :key="r.id" :style="{background:r.status==='failed'?'#fef2f2':''}">
+            <td style="font-size:11px;color:var(--c-text-muted)">{{(r.index||0)+1}}</td>
+            <td style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="r.source_ref">{{r.source_ref}}</td>
+            <td style="max-width:300px"><div v-if="r.status==='success'" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span v-for="(v,k,i) in r.extracted" :key="k"><span style="color:var(--c-text-muted)">{{k}}:</span> <span style="font-weight:500">{{v}}</span><span v-if="i<Object.keys(r.extracted).length-1">, </span></span></div><span v-else style="color:#dc2626;font-size:10px">{{r.error||'失败'}}</span></td>
+            <td style="font-size:11px">{{store.fmtMs(r.duration_ms)}}</td>
+          </tr></tbody>
+        </table></div>
+        <div v-else style="text-align:center;padding:30px;color:var(--c-text-muted)">暂无结果</div>
+      </div>
+      <div v-if="detailTab==='failures'"><div v-for="f in (store.detail.failure_items||[]).slice(0,50)" :key="f.index" style="display:flex;gap:8px;padding:6px 10px;margin-bottom:3px;background:#fef2f2;border-radius:4px;font-size:12px"><span class="tag tag-failed">failed</span><span class="text-muted" style="min-width:120px">{{f.source_ref}}</span><span style="color:#dc2626;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{f.error}}</span></div><div v-if="!(store.detail.failure_items||[]).length" style="text-align:center;padding:30px;color:var(--c-text-muted)">暂无失败记录</div></div>
+      <div v-if="detailTab==='perf'"><div id="chart-duration" style="height:200px"></div><div id="chart-failure" style="height:200px;margin-top:10px"></div></div>
+      <div v-if="detailTab==='logs'"><pre v-if="store.detail.logs?.length" style="background:var(--c-bg);padding:10px;border-radius:6px;font-size:11px;max-height:400px;overflow-y:auto;white-space:pre-wrap">{{store.detail.logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n')}}</pre><div v-else style="text-align:center;padding:30px;color:var(--c-text-muted)">暂无日志</div></div>
     </div>
-    <div class="sub-tabs"><div v-for="dt in [{key:'results',label:'结果'},{key:'failures',label:'失败'},{key:'logs',label:'日志'}]" :key="dt.key" class="sub-tab" :class="{active:detailTab===dt.key}" @click="detailTab=dt.key">{{dt.label}}</div></div>
-    <div v-if="detailTab==='results'" style="max-height:300px;overflow-y:auto;"><div v-for="r in store.results.slice(0,100)" :key="r.id" style="display:flex;gap:6px;align-items:center;padding:4px 8px;background:var(--c-bg);border-radius:4px;margin-bottom:3px;font-size:12px;"><span class="tag" :class="'tag-'+r.status">{{r.status}}</span><span class="text-muted" style="min-width:100px;">{{r.source_ref}}</span><span class="text-muted" style="min-width:60px;">{{store.fmtMs(r.duration_ms)}}</span><span v-if="r.extracted" style="font-size:11px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{JSON.stringify(r.extracted).slice(0,100)}}</span></div></div>
-    <div v-if="detailTab==='failures'"><div v-for="f in (store.detail.failure_items||[]).slice(0,50)" :key="f.index" style="display:flex;gap:6px;padding:4px 8px;margin-bottom:3px;background:#fef2f2;border-radius:4px;font-size:12px;"><span class="tag tag-failed">failed</span><span class="text-muted">{{f.source_ref}}</span><span style="color:#dc2626;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{f.error}}</span></div><div v-if="!(store.detail.failure_items||[]).length" style="text-align:center;padding:20px;color:var(--c-text-muted);">暂无失败记录</div></div>
-    <div v-if="detailTab==='logs'"><pre v-if="store.detail.logs?.length" style="background:var(--c-bg);padding:10px;border-radius:6px;font-size:11px;max-height:200px;overflow-y:auto;white-space:pre-wrap;">{{store.detail.logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n')}}</pre><div v-else style="text-align:center;padding:20px;color:var(--c-text-muted);">暂无日志</div></div>
   </div></div>
 </div>
 </template>
@@ -152,6 +188,11 @@ import { useAppStore } from '../stores/app.js'
 const store = useTaskStore(); const app = useAppStore()
 const icons = window.Icons || {}; const confirmingDelete = ref(null); const confirmingBatch = ref(false); const jumpPage = ref('')
 const configs = ref([]); const models = ref([]); const schedMax = ref(3); const detailTab = ref('results')
+const resFilter = ref(''); const editingName = ref('')
+const filteredResults = computed(()=>{let l=store.results;if(resFilter.value)l=l.filter(r=>r.status===resFilter.value);return l})
+function closeDetail(){store.detail=null;resFilter.value='';detailTab.value='results'}
+function saveName(){if(editingName.value.trim()){try{app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{name:editingName.value.trim()}});store.detail.name=editingName.value.trim()}catch(e){}};editingName.value=''}
+function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const el=document.getElementById('chart-duration');if(el&&window.echarts){const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:['0-500ms','0.5-1s','1-30s','30s-1m','>1m'],axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}})};const el2=document.getElementById('chart-failure');if(el2){const c2=window.echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}},300)}
 const allSelected = computed(() => store.paged.length>0 && store.paged.every(t=>store.selectedIds.includes(t.id)))
 
 onMounted(async()=>{store.load();store.loadStats()
