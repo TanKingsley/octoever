@@ -62,7 +62,4 @@ async function batchDelete(){for(const id of selectedIds.value){try{await app.ap
 
 .test-status{margin-top:8px;padding:6px 10px;border-radius:6px;font-size:12px}
 .test-status.success{background:#ecfdf5;color:#059669}.test-status.failed{background:#fef2f2;color:#dc2626}.test-status.testing{background:#fff7ed;color:#d97706}
-.model-card{border-radius:12px;padding:16px;cursor:pointer;transition:all .2s;position:relative;border:2px solid transparent}
-.model-card.selected{border-color:var(--c-accent)}
-@keyframes breathe{0%,100%{opacity:1}50%{opacity:.5}}@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
 </style>

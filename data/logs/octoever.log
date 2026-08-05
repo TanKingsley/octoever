@@ -201,3 +201,6 @@
 2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=6b111e844a2e auditor=admin
 2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=8d62d0cf1eb8 auditor=admin
 2026-08-05 09:50:48 [INFO] octoever.extraction.engine_review: [审核] 已创建审核记录: task=32a212804250 result=9d72cd683882 auditor=admin
+2026-08-05 10:18:12 [INFO] octoever.db.connector: 🔗 创建数据库引擎: dialect=mysql
+2026-08-05 10:18:12 [INFO] octoever.db.connector: ✅ 数据库引擎创建成功: dialect=mysql
+2026-08-05 10:18:12 [INFO] octoever.db.connector: 📋 Schema 内省完成: 7 张表, 耗时 0.24s
