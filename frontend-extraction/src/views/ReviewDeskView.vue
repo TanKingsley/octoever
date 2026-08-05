@@ -114,7 +114,6 @@ async function undo(){if(!selected.value||selected.value.status==='pending')retu
 function toggleChild(rid){const i=selectedIds.value.indexOf(rid);if(i>=0)selectedIds.value.splice(i,1);else selectedIds.value.push(rid)}
 function skip(){selected.value=null;load()}
 function next(){const l=filteredRecords.value;if(!selected.value||!l.length){load();return};const i=l.findIndex(r=>r.id===selected.value.id);if(i>=0&&i<l.length-1)select(l[i+1]);else selected.value=null;load()}
-async function undo(){if(!selected.value||selected.value.status==='pending')return;try{await app.api('/api/v1/review/records/'+selected.value.id,{method:'PUT',body:{action:'undo'}});selected.value.status='pending';load()}catch(e){}}
 function taskName(tid){return tid?.slice(0,8)||'?'}
 function docName(c){return c.source_ref||('#'+(c.result_id||'').slice(0,8))}
 function toggleExpand(tid){expanded[tid]=!expanded[tid]}
