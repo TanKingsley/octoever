@@ -49,10 +49,6 @@
            class="placeholder-tab">Tab "{{ app.activeTab }}" 不存在</div>
     </main>
 
-    <div class="site-footer">
-      <a href="https://beian.miit.gov.cn" target="_blank">粤ICP备2025360330号-1</a>
-    </div>
-
     <!-- Toast -->
     <div class="toast-container">
       <div v-for="(t, i) in app.toasts" :key="i" :class="['toast', 'toast-' + t.ty]">{{ t.msg }}</div>
