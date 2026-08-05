@@ -1,26 +1,40 @@
 <template>
   <div class="main-header"><div><h2>定时任务</h2><p>管理所有定时调度的提取任务</p></div></div>
   <div class="main-body">
-    <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;">
-      <div v-for="s in store.paged" :key="s.id" class="card" :style="{opacity:s.schedule_enabled===false?0.6:1}">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <span style="font-weight:600;font-size:14px;">{{s.name}}</span>
-          <span class="tag" :class="'tag-'+s.status" style="font-size:10px;">{{stLabel(s.status)}}</span>
-        </div>
-        <div style="font-size:12px;color:var(--c-text-muted);margin-bottom:6px;">
-          <span class="badge">{{store.schType(s.schedule_type)}}</span>
-          <span v-if="s.next_run" style="margin-left:8px;">下次: {{s.next_run}}</span>
-        </div>
-        <div v-if="s.history?.length" style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
-          <span style="font-size:10px;color:var(--c-text-muted);">最近:</span>
-          <span v-for="(h,i) in s.history.slice(-5)" :key="i" class="badge" :style="{background:h.status==='ok'?'#ecfdf5':'#fef2f2',color:h.status==='ok'?'#059669':'#dc2626'}">{{h.time}}</span>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn-sm" :style="s.schedule_enabled!==false?{background:'#ecfdf5',color:'#059669',borderColor:'#a7f3d0'}:{}" @click="store.toggle(s.id)">{{s.schedule_enabled!==false?'⏸ 停用':'▶ 启用'}}</button>
-        </div>
-      </div>
+    <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:20px;">
+      <div class="stat-card" @click="store.filter='';store.page=1" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);box-shadow:0 4px 16px -4px rgba(100,116,139,.15);border-left:4px solid #94a3b8;cursor:pointer;"><div class="stat-val">{{store.items.length}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#94a3b8;margin-right:6px;vertical-align:middle;"></span>总调度</div></div>
+      <div class="stat-card" @click="store.filter='enabled';store.page=1" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;cursor:pointer;"><div class="stat-val" style="color:#10b981;">{{store.items.filter(s=>s.schedule_enabled!==false).length}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:6px;vertical-align:middle;"></span>已启用</div></div>
+      <div class="stat-card" @click="store.filter='disabled';store.page=1" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;cursor:pointer;"><div class="stat-val" style="color:#dc2626;">{{store.items.filter(s=>s.schedule_enabled===false).length}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;margin-right:6px;vertical-align:middle;"></span>已暂停</div></div>
+      <div class="stat-card" @click="store.filter='';store.page=1" style="background:linear-gradient(135deg,#f5f3ff,#ede9fe,#ddd6fe);box-shadow:0 8px 24px -4px rgba(139,92,246,.2);border-left:4px solid #a78bfa;cursor:pointer;"><div class="stat-val" style="color:#7c3aed;">{{store.items.reduce((s,x)=>s+(x.history||[]).length,0)}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#8b5cf6;margin-right:6px;vertical-align:middle;"></span>执行次数</div></div>
     </div>
-    <div v-else class="empty-state"><div class="icon" v-html="icons.clock||'⏰'"></div><h4>暂无定时任务</h4><p style="font-size:12px;">新建任务时选择定时执行即可创建</p></div>
+    <div class="card fill" style="overflow:hidden;">
+      <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;">
+        <table>
+          <thead><tr><th>任务名称</th><th>频率</th><th>下次执行</th><th>状态</th><th>历史</th><th>操作</th></tr></thead>
+          <tbody><template v-for="s in store.paged" :key="s.id">
+            <tr style="cursor:pointer;height:36px;" @click="schedOpen[s.id]=!schedOpen[s.id]">
+              <td style="font-weight:600;">{{s.name}}</td>
+              <td>{{store.schType(s.schedule_type)}}</td>
+              <td style="font-size:12px;">{{s.next_run||'-'}}</td>
+              <td><span :style="{color:s.schedule_enabled!==false?'#10b981':'var(--c-text-muted)'}"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;vertical-align:middle;" :style="{background:s.schedule_enabled!==false?'#10b981':'#d1d5db'}"></span>{{s.schedule_enabled!==false?'启用':'暂停'}}</span></td>
+              <td style="font-size:12px;">{{(s.history||[]).length}} 次 {{schedOpen[s.id]?'▲':'▼'}}</td>
+              <td><div class="btn-group">
+                <button class="btn btn-xs btn-icon" @click.stop="store.toggle(s.id)" :class="s.schedule_enabled!==false?'hover-orange':'hover-green'" :title="s.schedule_enabled!==false?'暂停':'启用'" v-html="s.schedule_enabled!==false?(icons.pause||''):(icons.play||'')"></button>
+                <button class="btn btn-xs btn-icon hover-blue" @click.stop="openTaskDetail(s.id)" title="详情" v-html="icons.edit||''"></button>
+              </div></td>
+            </tr>
+            <tr v-if="schedOpen[s.id]&&(s.history||[]).length>0"><td colspan="6" style="background:var(--c-surface-alt);padding:8px 20px;">
+              <div v-for="h in (s.history||[]).slice(-5).reverse()" :key="h.time" style="font-size:12px;padding:5px 0;border-bottom:1px solid var(--c-border-light);display:flex;gap:16px;align-items:center;">
+                <span style="font-weight:500;min-width:80px;">{{h.time}}</span>
+                <span :style="{color:h.status==='ok'?'#10b981':'#ef4444'}">{{h.status==='ok'?'✅ 成功':'❌ 失败'}}</span>
+                <span style="color:var(--c-text-muted);flex:1;">{{h.message||h.task_id||''}}</span>
+              </div>
+            </td></tr>
+          </template></tbody>
+        </table>
+      </div>
+      <div v-if="store.items.length===0" class="empty-state"><div class="icon" v-html="icons.clock||''"></div><h4>暂无定时任务</h4><p style="font-size:12px;">新建任务时选择定时执行即可创建</p></div>
+    </div>
     <div v-if="store.totalPages>1" style="display:flex;justify-content:center;gap:8px;padding:12px 0;">
       <button :disabled="store.page<=1" @click="store.page--">◀</button>
       <span style="font-size:12px;color:var(--c-text-muted);">{{store.page}}/{{store.totalPages}}</span>
@@ -30,12 +44,12 @@
 </template>
 
 <script setup>
-import { onMounted } from 'vue'
+import { reactive, onMounted } from 'vue'
 import { useScheduleStore } from '../stores/schedules.js'
-const store = useScheduleStore(); const icons = window.Icons||{}
+import { useAppStore } from '../stores/app.js'
+import { useTaskStore } from '../stores/tasks.js'
+const store = useScheduleStore(); const app = useAppStore(); const icons = window.Icons||{}
+const schedOpen = reactive({})
 onMounted(()=>store.load())
-function stLabel(st){const m={pending:'待执行',running:'运行中',completed:'完成',failed:'失败'};return m[st]||st||'-'}
+function openTaskDetail(id){ app.activeTab='tasks'; setTimeout(()=>{ const ts=useTaskStore();ts.loadDetail(id);const u='/api/v1/extraction/tasks/'+id+'/results?offset=0&limit=10';app.api(u).then(r=>r.json()).then(j=>{ts.results=j.results||(Array.isArray(j)?j:[]);ts.resTotal=j.total||(Array.isArray(j)?j.length:0)}).catch(e=>{}) },100) }
 </script>
-<style scoped>
-.schedules-view { display: flex; flex-direction: column; }
-</style>

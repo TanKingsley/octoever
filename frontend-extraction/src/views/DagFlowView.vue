@@ -1,6 +1,6 @@
 <template>
   <div class="main-header"><div><h2>数据流编排</h2><p>创建和管理 DAG 提取流水线模板</p></div>
-    <div style="display:flex;gap:8px;"><button class="btn btn-primary" @click="pickImport">📥 导入</button><button class="btn btn-primary" @click="openNew">＋ 新建编排</button></div>
+    <div style="display:flex;gap:8px;"><button class="btn btn-primary" @click="pickImport"><span v-html="icons.download" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>导入</button><button class="btn btn-primary" @click="openNew">＋ 新建编排</button></div>
     <input type="file" ref="importInput" accept=".json" @change="doImport" style="display:none;">
   </div>
   <div class="main-body">
@@ -31,7 +31,7 @@
           </div>
         </div>
         <div v-if="f._aiSummary" class="ai-card" :style="{background:['#fef2f2','#fff7ed','#fefce8','#f0fdf4','#eff6ff','#f5f3ff'][i%6]}">
-          <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-weight:700;font-size:11px;">🤖 分析</span><span @click="f._aiSummary=''" style="cursor:pointer;">✕</span></div>
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-weight:700;font-size:11px;">🤖 分析</span><span @click="f._aiSummary=''" style="cursor:pointer;"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></span></div>
           <div style="white-space:pre-wrap;font-size:11px;line-height:1.7;">{{f._aiSummary}}</div>
         </div>
       </div>
@@ -42,7 +42,7 @@
 
 <script setup>
 import { ref, onMounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'
-const app = useAppStore(); const flows = ref([]); const delId = ref(null); const renameId = ref(null); const renameVal = ref(''); const importInput = ref(null)
+const app = useAppStore(); const icons = window.Icons||{}; const flows = ref([]); const delId = ref(null); const renameId = ref(null); const renameVal = ref(''); const importInput = ref(null)
 function editFlow(f){window.open('/extraction?tab=dagflow&edit='+(f.id||''),'_blank')}
 onMounted(()=>load())
 async function load(){try{flows.value=((await(await app.api('/api/v1/schedule/policies?type=task_chain')).json()).policies||[]).filter(p=>p.policy_type==='task_chain')}catch(e){}}

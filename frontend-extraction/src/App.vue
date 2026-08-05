@@ -23,7 +23,7 @@
           <div class="flyout-menu" @click.stop>
             <div v-for="st in sysTabs" :key="st.key" class="flyout-item"
                  :class="{ active: app.activeTab === 'sys' && app.sysTab === st.key }"
-                 @click="app.activeTab = 'sys'; app.sysTab = st.key">{{ st.label }}</div>
+                 @click="switchSysTab(st.key)">{{ st.label }}</div>
           </div>
         </div>
       </nav>
@@ -87,6 +87,13 @@ const tabs = reactive([
   { key: 'models', label: '模型配置', icon: icons.robot || '🤖', badge: 0 },
   { key: 'review-desk', label: '数据审校', icon: icons.approval || '✅', badge: 0 },
 ])
+
+function switchSysTab(key) {
+  app.activeTab = 'sys'
+  app.sysTab = key
+  // Increment counter so SettingsView can watch for changes
+  app.sysTabVersion++
+}
 
 function startResize(e) {
   const sidebar = document.querySelector('.sidebar')

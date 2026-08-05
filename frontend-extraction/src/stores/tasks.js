@@ -7,6 +7,8 @@ export const useTaskStore = defineStore('tasks', () => {
   const total = ref(0)
   const detail = ref(null)
   const results = ref([])
+  const resTotal = ref(0)
+  const resPage = ref(1)
   const filter = reactive({ status: '', type: '', search: '', source: '', config_id: '' })
   const page = ref(1)
   const pageSize = ref(10)
@@ -22,24 +24,9 @@ export const useTaskStore = defineStore('tasks', () => {
     exec_settings: { concurrency: 5, call_mode: 'async', schedule_type: 'once' }
   })
 
-  const filtered = computed(() => {
-    let tasks = list.value
-    if (filter.status) tasks = tasks.filter(t => t.status === filter.status)
-    if (filter.type) {
-      if (filter.type === 'chain') tasks = tasks.filter(t => t.exec_settings?.policy_id)
-      else tasks = tasks.filter(t => t.schedule_type === filter.type)
-    }
-    if (filter.source) tasks = tasks.filter(t => t.source?.type === filter.source)
-    if (filter.search) tasks = tasks.filter(t => t.name.toLowerCase().includes(filter.search.toLowerCase()))
-    return tasks
-  })
+  const paged = computed(() => list.value)
 
-  const paged = computed(() => {
-    const s = (page.value - 1) * pageSize.value
-    return filtered.value.slice(s, s + pageSize.value)
-  })
-
-  const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+  const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
   // API helpers
   function stLabel(st) {
@@ -83,6 +70,8 @@ export const useTaskStore = defineStore('tasks', () => {
       if (filter.search) params.set('search', filter.search)
       if (filter.source) params.set('source', filter.source)
       params.set('days', '90')
+      params.set('offset', (page.value - 1) * pageSize.value)
+      params.set('limit', pageSize.value)
       const r = await app.api(`/api/v1/extraction/tasks?${params.toString()}`)
       const d = await r.json()
       list.value = d.tasks || []
@@ -100,13 +89,19 @@ export const useTaskStore = defineStore('tasks', () => {
 
   async function loadDetail(id) {
     const app = useAppStore()
+    try { const r = await app.api(`/api/v1/extraction/tasks/${id}`); detail.value = await r.json() } catch (e) {}
+  }
+  async function loadDetailResults(statusFilter = '') {
+    const app = useAppStore()
+    if (!detail.value) return
     try {
-      const r = await app.api(`/api/v1/extraction/tasks/${id}`)
-      detail.value = await r.json()
-      results.value = []
-      const rr = await app.api(`/api/v1/extraction/tasks/${id}/results?limit=100`)
-      const d = await rr.json()
-      results.value = d.results || []
+      const offset = Math.max(0, (resPage.value - 1) * 10)
+      let url = `/api/v1/extraction/tasks/${detail.value.id}/results?offset=${offset}&limit=10`
+      if (statusFilter) url += '&status=' + statusFilter
+      const r = await app.api(url)
+      const d = await r.json()
+      results.value = d.results || (Array.isArray(d) ? d : [])
+      resTotal.value = d.total || (Array.isArray(d) ? d.length : 0)
     } catch (e) {}
   }
 
@@ -161,5 +156,5 @@ export const useTaskStore = defineStore('tasks', () => {
     load()
   }
 
-  return { list, total, detail, results, filter, page, pageSize, selectedIds, stats, creating, wizardStep, newTask, filtered, paged, totalPages, stLabel, sLabel, schLabel, fmtMs, fmtDate, load, loadStats, loadDetail, create, remove, pause, resume, cancel, retryFailed, resetFilter }
+  return { list, total, detail, results, resTotal, resPage, filter, page, pageSize, selectedIds, stats, creating, wizardStep, newTask, paged, totalPages, stLabel, sLabel, schLabel, fmtMs, fmtDate, load, loadStats, loadDetail, loadDetailResults, create, remove, pause, resume, cancel, retryFailed, resetFilter }
 })

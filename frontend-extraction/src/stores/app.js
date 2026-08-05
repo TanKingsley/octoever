@@ -5,6 +5,7 @@ export const useAppStore = defineStore('app', () => {
   const activeTab = ref('tasks')
   const sysTab = ref('alerts')
   const sysActive = ref('alerts')
+  const sysTabVersion = ref(0)
   const toasts = ref([])
 
   function t(msg, ty = 'success') {
@@ -31,5 +32,5 @@ export const useAppStore = defineStore('app', () => {
     return r
   }
 
-  return { activeTab, sysTab, toasts, t, api }
+  return { activeTab, sysTab, sysActive, sysTabVersion, toasts, t, api }
 })
