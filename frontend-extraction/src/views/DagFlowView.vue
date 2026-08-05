@@ -10,6 +10,7 @@
         <div class="card" style="min-height:180px;cursor:pointer;position:relative;padding:16px 18px;" @click="$event">
           <div style="position:absolute;top:8px;right:10px;display:flex;gap:6px;z-index:5;">
             <div :class="['act-btn','del',{confirm:delId===f.id}]" @click.stop="delToggle(f)" title="删除">🗑</div>
+            <div class="act-btn edit" @click.stop="editFlow(f)" title="编辑画布" style="background:rgba(124,58,237,.08);color:#7c3aed">✏</div>
             <div class="act-btn copy" @click.stop="copyFlow(f)" title="复制">📋</div>
             <div class="act-btn export" @click.stop="exportFlow(f)" title="导出">📥</div>
           </div>
@@ -44,6 +45,7 @@
 <script setup>
 import { ref, onMounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'
 const app = useAppStore(); const flows = ref([]); const delId = ref(null); const renameId = ref(null); const renameVal = ref(''); const importInput = ref(null)
+function editFlow(f){window.open('/extraction?tab=dagflow&edit='+(f.id||''),'_blank')}
 onMounted(()=>load())
 async function load(){try{flows.value=((await(await app.api('/api/v1/schedule/policies?type=task_chain')).json()).policies||[]).filter(p=>p.policy_type==='task_chain')}catch(e){}}
 function openNew(){const n={id:'',name:'未命名编排',enabled:true,policy_type:'task_chain',config:{dag_nodes:[],dag_edges:[]}};flows.value.unshift(n);nextTick(()=>{renameId.value=n.id||'_new';renameVal.value=n.name})}
