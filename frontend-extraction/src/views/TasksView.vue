@@ -124,6 +124,9 @@
         <span v-if="store.detail.status==='running'" style="font-size:11px;color:#3b82f6">🟢 实时</span>
       </div>
       <div class="detail-grid"><div class="text-muted">进度: {{store.detail.success_count}}/{{store.detail.total_count}} ({{store.detail.progress_pct}}%)</div><div class="text-muted">耗时: {{store.fmtMs(store.detail.total_duration_ms)}}</div><div class="text-muted">平均: {{store.fmtMs(store.detail.avg_duration_ms)}}/条 · 模型: {{store.fmtMs(store.detail.model_avg_ms)}}</div><div class="text-muted">创建: {{store.detail.created_at}} · {{store.detail.created_by||''}}</div></div>
+      <div v-if="store.detail.status==='paused'||store.detail.status==='partial'||store.detail.status==='failed'" class="checkpoint-banner" @click="store.resume(store.detail.id);closeDetail()">
+        ⚡ 检测到断点 · 已完成 {{store.detail.success_count}}/{{store.detail.total_count}} ({{store.detail.progress_pct}}%) · 点击从此处继续
+      </div>
 
       <!-- 子Tabs: 结果 / 失败 / 性能 / 日志 -->
       <div class="sub-tabs"><div v-for="dt in detailTabs" :key="dt.key" class="sub-tab" :class="{active:detailTab===dt.key}" @click="detailTab=dt.key;if(dt.key==='perf')renderPerf()">{{dt.label}}<span v-if="dt.key==='results'"> ({{store.results.length}})</span></div></div>
@@ -214,8 +217,10 @@ function toggleAll(){if(allSelected.value)store.selectedIds=store.selectedIds.fi
 function goPage(){const n=Math.min(store.totalPages,Math.max(1,parseInt(jumpPage.value)||1));store.page=n;jumpPage.value='';store.load()}
 
 const detailTab=ref('results');const detailTabs=[{key:'results',label:'结果'},{key:'failures',label:'失败'},{key:'perf',label:'性能'},{key:'logs',label:'日志'}]
-let pollTimer=null
-function openDetail(id){store.loadDetail(id);detailTab.value='results'}
+let pollTimer=null;let sseSource=null
+function openDetail(id){store.loadDetail(id);detailTab.value='results';startSSE(id)}
+function startSSE(id){try{sseSource=new EventSource('/api/v1/extraction/tasks/'+id+'/progress');sseSource.onmessage=function(e){try{const d=JSON.parse(e.data);if(d.stage==='progress'&&d.data){store.detail.total_count=d.data.total;store.detail.success_count=d.data.success;store.detail.failed_count=d.data.failed;store.detail.progress_pct=d.data.pct}if(d.stage==='done'){sseSource.close();store.loadDetail(id)}}catch(ex){}}}catch(e){}}
+function closeDetail(){clearInterval(pollTimer);if(sseSource)sseSource.close();store.detail=null}
 function closeDetail(){clearInterval(pollTimer);store.detail=null}
 function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0],labels=['0-500ms','0.5-1s','1-30s','30s-1m','>1m'];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const el=document.getElementById('chart-duration');if(el&&window.echarts){const c=window.echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:labels,axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}})};const el2=document.getElementById('chart-failure');if(el2){const c2=window.echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}},300)}
 function confirmDelete(t){if(confirmingDelete.value===t.id){store.remove(t.id);confirmingDelete.value=null}else confirmingDelete.value=t.id}
@@ -325,6 +330,8 @@ summary { cursor: pointer; color: var(--c-accent); }
 .sub-tab { padding: 6px 14px; border: none; background: none; cursor: pointer; font-size: 12px; color: var(--c-text-muted); border-bottom: 2px solid transparent; margin-bottom: -2px; }
 .sub-tab.active { color: var(--c-accent); border-bottom-color: var(--c-accent); font-weight: 600; }
 .fail-item { background: #fef2f2; }
+.checkpoint-banner { background: linear-gradient(135deg,#fef3c7,#fde68a); border: 1px solid #f59e0b; border-radius: 8px; padding: 10px 16px; font-size: 13px; cursor: pointer; color: #92400e; text-align: center; margin: 8px 0; transition: all .15s; }
+.checkpoint-banner:hover { background: linear-gradient(135deg,#fde68a,#fcd34d); }
 /* wizard */
 .drop-zone { border: 2px dashed var(--c-border); border-radius: 10px; padding: 24px; text-align: center; cursor: pointer; transition: all .15s; font-size: 13px; color: var(--c-text-muted); }
 .drop-zone:hover { border-color: var(--c-accent); background: #eff6ff; }

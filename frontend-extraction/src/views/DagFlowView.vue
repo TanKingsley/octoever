@@ -85,7 +85,7 @@ function nodeColor(t){const m={start:'#6366f1',task:'#3b82f6',condition:'#f59e0b
 
 function nodeIcon(t){const m={start:'▶',task:'⚙',condition:'◇',end:'■',retry:'↻',vote:'⊕',merge:'∪',split:'⇉'};return m[t]||'●'}
 
-function miniPos(f,nid){const nodes=f.config?.dag_nodes||[];const n=nodes.find(x=>x.id===nid);if(n)return{x:n.x/10+12,y:n.y/10+20};const i=nodes.findIndex(x=>x.id===nid);return{x:12+(i%5)*65,y:20+Math.floor(i/5)*30}}
+function miniPos(f,nid){const nodes=f.config?.dag_nodes||[];const n=nodes.find(x=>x.id===nid);if(n)return{x:Math.round(n.x/10)+15,y:Math.round(n.y/10)+18};const i=nodes.findIndex(x=>x.id===nid);return{x:15+(i%5)*62,y:18+Math.floor(i/5)*28}}
 </script>
 
 <style scoped>
