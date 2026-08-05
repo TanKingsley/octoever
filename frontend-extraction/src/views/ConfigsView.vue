@@ -46,7 +46,17 @@
       <span style="color:var(--c-text-muted);">/ 共 {{totalPages}} 页</span>
       <button :disabled="store.page>=totalPages" @click="store.page++" style="border-radius:6px;">下一页 ▶</button>
     </div></div>
-  </div>
+    <!-- 编辑弹窗 -->
+  <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal" style="max-width:700px;">
+    <h3>{{store.editing.id?'编辑配置':'新建配置'}}</h3>
+    <label>名称 <input v-model="store.editing.name" class="form-input" style="width:100%" /></label>
+    <div style="display:flex;gap:12px;"><label style="flex:1">规则类型 <select v-model="store.editing.rule_type" class="form-select"><option value="direct">Direct (LLM)</option><option value="regex">Regex (正则)</option></select></label><label class="checkbox-label"><input type="checkbox" v-model="store.editing.block_on_required" /> 必填阻断</label></div>
+    <label>字段 <div v-for="(f,i) in store.editing.fields" :key="i" style="display:flex;gap:6px;align-items:center;margin-bottom:3px;"><input v-model="f.name" placeholder="key" class="form-input" style="width:90px;" /><input v-model="f.label" placeholder="标签" class="form-input" style="width:90px;" /><select v-model="f.type" class="form-select" style="width:70px;"><option value="string">string</option><option value="number">number</option><option value="enum">enum</option></select><label class="checkbox-label"><input type="checkbox" v-model="f.required" />必填</label><button class="btn-sm" @click="store.moveField(i,-1)" :disabled="i===0">↑</button><button class="btn-sm" @click="store.moveField(i,1)" :disabled="i===store.editing.fields.length-1">↓</button><button class="btn-sm btn-danger" @click="store.removeField(i)">×</button></div><button class="btn" @click="store.addField">+ 添加字段</button></label>
+    <label>System Prompt <textarea v-model="store.editing.system_prompt" class="form-input" rows="3"></textarea></label>
+    <label>User Prompt <textarea v-model="store.editing.user_prompt" class="form-input" rows="4"></textarea></label>
+    <div class="modal-actions"><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)">保存</button></div>
+  </div></div>
+</div>
 </div>
 </template>
 
