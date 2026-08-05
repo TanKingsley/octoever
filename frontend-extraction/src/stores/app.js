@@ -4,6 +4,7 @@ import { ref } from 'vue'
 export const useAppStore = defineStore('app', () => {
   const activeTab = ref('tasks')
   const sysTab = ref('alerts')
+  const sysActive = ref('alerts')
   const toasts = ref([])
 
   function t(msg, ty = 'success') {

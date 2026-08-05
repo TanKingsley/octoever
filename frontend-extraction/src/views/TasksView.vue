@@ -4,8 +4,8 @@
   <div class="main-header">
     <div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div>
     <div style="display:flex;align-items:center;gap:6px;">
-      <button class="tool-btn tool-btn-primary" @click="app.activeTab='sys'" title="调度策略" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;">⚙ 调度</button>
-      <button class="btn btn-primary" @click="store.creating=true;store.wizardStep=0;store.newTask.source.type='file_upload'" style="box-shadow:0 4px 14px rgba(79,110,247,.25);">+ 新建任务</button>
+      <button class="tool-btn tool-btn-primary" @click="app.activeTab='sys';app.sysTab='schedule'" title="跳转调度策略配置" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;">⚙ 调度</button>
+      <button class="btn btn-primary" @click="store.creating=true;store.wizardStep=0;store.newTask.source.type='file_upload'" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;">+ 新建任务</button>
     </div>
   </div>
   <div class="main-body">
@@ -17,12 +17,16 @@
             <svg viewBox="0 0 40 40" style="width:64px;height:64px;transform:rotate(-90deg);filter:drop-shadow(0 2px 3px rgba(0,0,0,.12));">
               <circle cx="20" cy="20" r="15" fill="none" stroke="#e5e7eb" stroke-width="5"/>
               <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g1)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)+' 94.2'" stroke-linecap="butt"/>
+              <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g4)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round((store.stats.total-store.stats.success-store.stats.failed-store.stats.running-store.stats.scheduled)/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)" stroke-linecap="butt"/>
               <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g2)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.failed/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round(store.stats.success/store.stats.total*94.2):0)" stroke-linecap="butt"/>
               <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g3)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.running/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round((store.stats.success+store.stats.failed)/store.stats.total*94.2):0)" stroke-linecap="butt"/>
+              <circle cx="20" cy="20" r="15" fill="none" stroke="url(#g5)" stroke-width="5" :stroke-dasharray="(store.stats.total>0?Math.round(store.stats.scheduled/store.stats.total*94.2):0)+' 94.2'" :stroke-dashoffset="-(store.stats.total>0?Math.round((store.stats.success+store.stats.failed+store.stats.running)/store.stats.total*94.2):0)" stroke-linecap="butt"/>
               <defs>
                 <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#4ade80"/><stop offset="100%" stop-color="#10b981"/></linearGradient>
                 <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#f87171"/><stop offset="100%" stop-color="#ef4444"/></linearGradient>
                 <linearGradient id="g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#3b82f6"/></linearGradient>
+                <linearGradient id="g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fbbf24"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>
+                <linearGradient id="g5" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#a78bfa"/><stop offset="100%" stop-color="#8b5cf6"/></linearGradient>
               </defs>
             </svg>
             <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;line-height:1;"><div style="width:44px;height:44px;background:rgba(0,0,0,.015);border-radius:50%;display:flex;align-items:center;justify-content:center;"><span style="font-size:24px;font-weight:700;color:#1f2937;line-height:1;">{{store.stats.total||0}}</span></div></div>
@@ -36,7 +40,7 @@
       <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5,#fef6e0,#fde9b0);box-shadow:0 8px 24px -4px rgba(234,179,8,.2);border-left:4px solid #fcd34d;"><div class="stat-icon" v-html="icons.cube||'📦'"></div><div class="stat-val" style="color:#d97706;">{{store.stats.total_processed||0}}</div><div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;"><div class="stat-lbl" style="margin-bottom:0;">累计处理</div><div style="font-size:10px;color:#d97706;">{{store.stats.today_processed>0?'今日 +'+store.stats.today_processed:'—'}}</div></div><div class="stat-lbl" style="margin-bottom:0;text-align:left;">并发上限 {{schedMax||3}}</div></div>
     </div>
     <!-- Toolbar -->
-    <div class="card" style="margin-bottom:8px;border-bottom:1px solid #e5e7eb;"><div class="card-toolbar">
+    <div class="card" style="margin-bottom:8px;"><div class="card-toolbar">
       <select class="form-select" v-model="store.filter.status" @change="store.page=1;store.load()" style="width:120px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">处理中</option><option value="completed">完成</option><option value="failed">失败</option><option value="paused">已暂停</option><option value="partial">部分完成</option></select>
       <select class="form-select" v-model="store.filter.type" @change="store.page=1;store.load()" style="width:110px;"><option value="">全部类型</option><option value="once">一次性</option><option value="daily">每天</option><option value="hourly">每小时</option><option value="weekly">每周</option><option value="cron">Cron</option></select>
       <select class="form-select" v-model="store.filter.source" @change="store.page=1;store.load()" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
@@ -59,7 +63,7 @@
           <td><span class="tag" :class="'tag-'+t.status" :title="failTip(t)">{{store.stLabel(t.status)}}</span></td>
           <td style="text-align:center;font-size:11px;" :style="{color:(t.actual_concurrency||0)>0&&t.actual_concurrency<(t.exec_settings&&t.exec_settings.concurrency||5)?'#f59e0b':'var(--c-text-secondary)'}">{{(t.actual_concurrency||0)>0?t.actual_concurrency:(t.exec_settings&&t.exec_settings.concurrency||5)}}</td>
           <td style="text-align:center;font-size:11px;font-weight:500;" :style="{color:(t.exec_settings&&t.exec_settings.priority||5)>=7?'#ef4444':(t.exec_settings&&t.exec_settings.priority||5)<=3?'#6b7280':''}">{{t.exec_settings&&t.exec_settings.priority||5}}</td>
-          <td style="min-width:110px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:pctWidth(t)+'%'}"></div></div><div style="font-size:11px;color:#6b7280;margin-top:4px;">{{pctText(t)}}</div></td>
+          <td style="min-width:110px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:#6b7280;margin-top:4px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · 待执行':t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{store.fmtMs(t.avg_duration_ms)}}</td>
           <td style="font-size:14px;">{{store.schLabel(t)}}</td>
           <td style="text-align:center;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;" :style="{background:(t.saved_count||0)>0?'#10b981':'#d1d5db'}"></span></td>

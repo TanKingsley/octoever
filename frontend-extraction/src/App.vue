@@ -23,8 +23,8 @@
           <span v-show="!sidebarCollapsed" style="font-size:18px;color:var(--c-text-muted);line-height:1;">›</span>
           <div class="flyout-menu" @click.stop>
             <div v-for="st in sysTabs" :key="st.key" class="flyout-item"
-                 :class="{ active: app.activeTab === 'sys' && sysActive === st.key }"
-                 @click="app.activeTab = 'sys'; sysActive = st.key">{{ st.label }}</div>
+                 :class="{ active: app.activeTab === 'sys' && app.sysTab === st.key }"
+                 @click="app.activeTab = 'sys'; app.sysTab = st.key">{{ st.label }}</div>
           </div>
         </div>
       </nav>
@@ -72,7 +72,6 @@ import DagFlowView from './views/DagFlowView.vue'
 const app = useAppStore()
 const icons = window.Icons || {}
 const sidebarCollapsed = ref(false)
-const sysActive = ref('alerts')
 
 const sysTabs = [
   { key: 'alerts', label: '告警通知' }, { key: 'cost', label: '成本管理' },

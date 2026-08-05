@@ -54,3 +54,4 @@
 2026-08-05 08:07:32 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
 2026-08-05 08:07:32 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
 2026-08-05 08:07:32 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-05 08:38:08 [INFO] octoever.api.routes_cost: ✅ 旧成本模型数据已迁移到新字段
