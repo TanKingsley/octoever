@@ -84,12 +84,20 @@
     </div>
   </div>
   <div class="main-body">
+    <div v-if="store.detail.cursor&&store.detail.cursor.last_idx>0" class="banner banner-warn" style="margin-bottom:8px;">💾 断点续传: 上次处理到第 {{store.detail.cursor.last_idx+1}}/{{store.detail.total_count}} 条 <button class="btn btn-sm btn-primary" @click="store.resume(store.detail.id);backToList()" style="margin-left:auto;">▶ 从断点继续</button></div>
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:10px;">
       <div class="stat-card" @click="detailTab='results';resFilter=''" style="border-left:4px solid #94a3b8;cursor:pointer"><div class="stat-val">{{store.detail.total_count||0}}</div><div class="stat-lbl">总数</div></div>
       <div class="stat-card" @click="detailTab='results';resFilter='success'" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);border-left:4px solid #6ee7b7;cursor:pointer"><div class="stat-val" style="color:#10b981">{{store.detail.success_count||0}}</div><div class="stat-lbl">成功</div></div>
       <div class="stat-card" @click="detailTab='results';resFilter='failed'" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);border-left:4px solid #fca5a5;cursor:pointer" :class="{'failed-pulse':store.detail.failed_count>0}"><div class="stat-val" style="color:#dc2626">{{store.detail.failed_count||0}}</div><div class="stat-lbl">失败</div></div>
       <div class="stat-card" style="border-left:4px solid #fcd34d"><div style="display:grid;grid-template-columns:1fr 1fr"><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.avg_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">单条</div></div><div style="text-align:center"><div style="font-size:14px;font-weight:700">{{store.fmtMs(store.detail.total_duration_ms)}}</div><div style="font-size:10px;color:var(--c-text-muted)">总耗时</div></div></div></div>
     </div>
+    <div class="card" style="margin-bottom:8px"><div class="card-body" style="padding:12px 16px;">
+      <div style="font-weight:600;font-size:13px;margin-bottom:8px;">📊 执行进度</div>
+      <div class="stage-item"><span style="font-size:14px;width:20px;">📂</span><span style="width:70px;font-size:12px;">读取数据</span><div class="bar-wrap"><div class="bar-fill" style="background:#10b981;width:100%;"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{store.detail.total_count}}/{{store.detail.total_count}}</span></div>
+      <div class="stage-item"><span style="font-size:14px;width:20px;">🤖</span><span style="width:70px;font-size:12px;">模型调用</span><div class="bar-wrap"><div class="bar-fill" style="background:linear-gradient(90deg,#3b82f6,#6366f1);" :style="{width:stagePct('call')+'%'}"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{store.detail.success_count+store.detail.failed_count}}/{{store.detail.total_count}}</span></div>
+      <div class="stage-item"><span style="font-size:14px;width:20px;">🔍</span><span style="width:70px;font-size:12px;">解析提取</span><div class="bar-wrap"><div class="bar-fill" style="background:linear-gradient(90deg,#8b5cf6,#a78bfa);" :style="{width:stagePct('parse')+'%'}"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{store.detail.success_count}}/{{(store.detail.success_count+store.detail.failed_count)||1}}</span></div>
+      <div class="stage-item"><span style="font-size:14px;width:20px;">💾</span><span style="width:70px;font-size:12px;">数据落库</span><div class="bar-wrap"><div class="bar-fill" :style="{width:stagePct('save')+'%',background:'#d1d5db'}"></div></div><span style="width:55px;text-align:right;font-size:11px;color:var(--c-text-muted);">{{stagePct('save')>=100?'✅':'—'}}</span></div>
+    </div></div>
     <div class="card fill" style="overflow:hidden;flex:1">
       <div style="display:flex;border-bottom:1px solid var(--c-border)">
         <div v-for="dt in ['results','failures','logs']" :key="dt" @click="detailTab=dt" style="padding:10px 18px;cursor:pointer;font-size:13px;font-weight:500;" :style="{color:detailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:detailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}">{{dt==='results'?'结果':dt==='failures'?'失败('+(store.detail.failure_items||[]).length+')':'日志'}}</div>
@@ -148,5 +156,6 @@ async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=tr
 function cloneTask(t){store.newTask.name=(t.name||'')+' (副本)';store.newTask.config_id=t.config_id;store.newTask.model_id=t.model_id;store.newTask.source=JSON.parse(JSON.stringify(t.source||{}));store.wizardStep=1;store.creating=true}
 function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
 function openCreateWizard(type){store.creating=true;store.wizardStep=0;store.newTask.source.type=type}
+function stagePct(st){const t=store.detail;if(!t||!t.total_count)return 0;const done=t.success_count+t.failed_count;if(st==='read')return 100;if(st==='call')return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==='parse')return done>0?Math.round(t.success_count/done*100):0;if(st==='save')return t.status==='completed'||t.status==='partial'?100:0;return 0}
 async function createTask(){const r=await app.api('/api/v1/extraction/tasks',{method:'POST',body:{...store.newTask}});const j=await r.json();newTaskId.value=j.id||'';store.creating=false;store.load();store.loadStats();setTimeout(()=>newTaskId.value='',3000)}
 </script>
