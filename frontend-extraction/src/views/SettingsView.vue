@@ -1,5 +1,4 @@
 <template>
-<div class="settings-view">
   <div class="main-header"><div><h2>系统设置</h2><p>告警通知 · 成本管理 · 审核规则 · 调度策略 · 权限管理</p></div></div>
   <div class="main-body">
     <div class="sub-tabs"><button v-for="t in subTabs" :key="t.key" class="sub-tab" :class="{active:active===t.key}" @click="active=t.key;loadTab(t.key)">{{t.label}}</button></div>
@@ -72,7 +71,6 @@
 
     <div v-if="userEdit" class="modal-overlay" @click.self="userEdit=null"><div class="modal-box" style="max-width:440px"><div class="modal-header"><h3>{{userEdit._isNew?'新建':'编辑'}}用户</h3><button class="btn btn-ghost btn-sm" @click="userEdit=null">✕</button></div><div class="modal-body"><div class="form-group"><label class="form-label">用户名</label><input v-model="userEdit.username" class="form-input" :disabled="!userEdit._isNew"></div><div class="form-group" v-if="userEdit._isNew"><label class="form-label">密码</label><input v-model="userEdit.password" type="password" class="form-input"></div><div class="form-group"><label class="form-label">角色</label><select v-model="userEdit.role" class="form-select"><option value="admin">admin</option><option value="analyst">analyst</option><option value="editor">editor</option><option value="viewer">viewer</option></select></div><div class="form-group"><label class="form-label">昵称</label><input v-model="userEdit.nickname" class="form-input"></div><div class="form-group"><label class="form-label">邮箱</label><input v-model="userEdit.email" class="form-input"></div><div class="modal-actions"><button class="btn" @click="userEdit=null">取消</button><button class="btn btn-primary" @click="saveUser">保存</button></div></div></div></div>
   </div>
-</div>
 </template>
 
 <script setup>
@@ -125,5 +123,5 @@ async function delUser(u){if(!confirm(`确认删除「${u.username}」？`))retu
 onMounted(()=>loadAlerts())
 </script>
 <style scoped>
-.settings-view{display:flex;flex-direction:column}.main-body{padding:16px 24px 20px}.tab-content{display:flex;flex-direction:column;gap:12px}
+.main-body{padding:16px 24px 20px}.tab-content{display:flex;flex-direction:column;gap:12px}
 </style>

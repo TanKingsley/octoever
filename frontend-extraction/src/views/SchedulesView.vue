@@ -1,5 +1,4 @@
 <template>
-<div class="schedules-view">
   <div class="main-header"><div><h2>定时任务</h2><p>管理所有定时调度的提取任务</p></div></div>
   <div class="main-body">
     <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;">
@@ -28,7 +27,6 @@
       <button :disabled="store.page>=store.totalPages" @click="store.page++">▶</button>
     </div>
   </div>
-</div>
 </template>
 
 <script setup>

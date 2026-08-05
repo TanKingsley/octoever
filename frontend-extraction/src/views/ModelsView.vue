@@ -1,5 +1,4 @@
 <template>
-<div class="models-view">
   <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button class="btn btn-primary" @click="openNew">＋ 新建模型</button></div>
   <div class="main-body" style="background:radial-gradient(ellipse at 20% 30%,rgba(99,102,241,.08),transparent 50%),radial-gradient(ellipse at 80% 70%,rgba(16,185,129,.08),transparent 50%)">
     <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px">
@@ -47,7 +46,6 @@
       <div style="flex:1"></div><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)">保存</button>
     </div>
   </div></div></div>
-</div>
 </template>
 
 <script setup>
@@ -61,7 +59,7 @@ function hoverOut(e,m){e.currentTarget.style.transform='';e.currentTarget.style.
 async function batchDelete(){for(const id of selectedIds.value){try{await app.api('/api/v1/extraction/models/'+id,{method:'DELETE'})}catch(e){}};selectedIds.value=[];store.load()}
 </script>
 <style scoped>
-.models-view{display:flex;flex-direction:column}.main-body{padding:16px 24px 20px;flex:1;overflow-y:auto}
+.main-body{padding:16px 24px 20px;flex:1;overflow-y:auto}
 .test-status{margin-top:8px;padding:6px 10px;border-radius:6px;font-size:12px}
 .test-status.success{background:#ecfdf5;color:#059669}.test-status.failed{background:#fef2f2;color:#dc2626}.test-status.testing{background:#fff7ed;color:#d97706}
 .model-card{border-radius:12px;padding:16px;cursor:pointer;transition:all .2s;position:relative;border:2px solid transparent}

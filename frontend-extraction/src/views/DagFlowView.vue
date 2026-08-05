@@ -1,5 +1,4 @@
 <template>
-<div class="dagflow-view">
   <div class="main-header"><div><h2>数据流编排</h2><p>创建和管理 DAG 提取流水线模板</p></div>
     <div style="display:flex;gap:8px;"><button class="btn btn-primary" @click="pickImport">📥 导入</button><button class="btn btn-primary" @click="openNew">＋ 新建编排</button></div>
     <input type="file" ref="importInput" accept=".json" @change="doImport" style="display:none;">
@@ -39,7 +38,6 @@
     </div>
     <div v-else class="empty-state"><div style="font-size:48px;">🔀</div><div style="font-size:14px;font-weight:600;">还没有编排模板</div><div style="font-size:12px;color:var(--c-text-muted);">点击「新建编排」开始画 DAG 流程</div></div>
   </div>
-</div>
 </template>
 
 <script setup>

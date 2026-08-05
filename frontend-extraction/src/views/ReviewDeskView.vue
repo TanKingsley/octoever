@@ -1,5 +1,4 @@
 <template>
-<div class="review-desk">
   <div class="main-header"><div><h2>数据审校</h2><p>对照原文逐条审校提取结果 · ↑↓ 切换 · Enter 通过 · R 驳回 · T 转派</p></div></div>
   <div class="main-body" style="padding:12px 16px;">
     <div style="display:flex;gap:10px;height:100%;">
@@ -73,7 +72,6 @@
     <!-- 批量驳回弹窗 -->
     <div v-if="batchRejectOpen" class="modal-overlay" @click.self="batchRejectOpen=false"><div class="modal-box" style="max-width:420px"><div class="modal-header"><h3>批量驳回 ({{selectedIds.length}})</h3><button class="btn btn-ghost btn-sm" @click="batchRejectOpen=false">✕</button></div><div class="modal-body"><textarea v-model="rejectReason" class="form-textarea" rows="3" placeholder="批量驳回原因"></textarea><div class="modal-actions"><button class="btn" @click="batchRejectOpen=false">取消</button><button class="btn btn-danger" @click="batchRejectConfirm">确认驳回 {{selectedIds.length}}</button></div></div></div></div>
   </div>
-</div>
 </template>
 
 <script setup>

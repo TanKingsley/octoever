@@ -1,5 +1,4 @@
 <template>
-<div class="dag-view">
   <div class="main-header"><div><h2>任务链</h2><p>编排多节点 DAG 流水线，支持多模型串联、条件分流、投票择优</p></div><button class="btn btn-primary" @click="openCreate">＋ 新建任务链</button></div>
   <div class="main-body">
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:14px;">
@@ -30,7 +29,6 @@
       <div class="modal-actions"><button class="btn" @click="showCreate=false">取消</button><button class="btn btn-primary" @click="doCreate" :disabled="!create.name">创建</button></div>
     </div></div>
   </div>
-</div>
 </template>
 
 <script setup>
