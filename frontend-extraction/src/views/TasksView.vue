@@ -70,10 +70,10 @@
           <td style="font-size:11px;color:var(--c-text-secondary);">{{t.exec_settings&&t.exec_settings.conflict_strategy==='overwrite'?'覆盖':t.exec_settings&&t.exec_settings.conflict_strategy==='append'?'追加':'跳过'}}</td>
           <td style="font-size:11px;color:var(--c-text-secondary);" v-html="store.fmtDate(t.created_at)"></td>
           <td><div class="btn-group">
-            <button class="btn btn-xs btn-icon" @click="openDetail(t.id)" title="详情" v-html="icons.edit||'📋'"></button>
-            <button v-if="t.status==='running'" class="btn btn-xs btn-icon" @click="store.pause(t.id)" title="暂停" v-html="icons.pause||'⏸'"></button>
-            <button v-if="t.status==='paused'" class="btn btn-xs btn-icon" @click="store.resume(t.id)" title="继续" v-html="icons.play||'▶'"></button>
-            <button class="btn btn-xs btn-icon" @click="cloneTask(t)" title="克隆" v-html="icons.copy||'📋'"></button>
+            <button class="btn btn-xs btn-icon" :class="t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple'" @click="openDetail(t.id)" title="详情" v-html="icons.edit||'📋'"></button>
+            <button v-if="t.status==='running'" class="btn btn-xs btn-icon hover-blue" @click="store.pause(t.id)" title="暂停" v-html="icons.pause||'⏸'"></button>
+            <button v-if="t.status==='paused'" class="btn btn-xs btn-icon hover-green" @click="store.resume(t.id)" title="继续" v-html="icons.play||'▶'"></button>
+            <button class="btn btn-xs btn-icon hover-purple" @click="cloneTask(t)" title="克隆" v-html="icons.copy||'📋'"></button>
             <button class="btn btn-xs" @click.stop="confirmDelete(t)" :class="confirmingDelete===t.id?'':'btn-icon hover-red'" :style="confirmingDelete===t.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}">{{confirmingDelete===t.id?'确认删除':''}}<span v-if="confirmingDelete!==t.id" v-html="icons.trash||'🗑'" style="display:inline-flex;"></span></button>
           </div></td>
         </tr>
