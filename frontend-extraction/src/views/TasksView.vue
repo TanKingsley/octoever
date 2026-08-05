@@ -87,6 +87,36 @@
     </div>
     </div>
   </div>
+
+  <!-- ── 新建任务弹窗 ── -->
+  <div v-if="store.creating" class="modal-overlay" @click.self="store.creating=false"><div class="modal" style="max-width:550px">
+    <h3>新建任务 — 步骤 {{store.wizardStep+1}}/3</h3>
+    <template v-if="store.wizardStep===0">
+      <label>任务名称 <input v-model="store.newTask.name" class="form-input" style="width:100%" placeholder="输入任务名称" /></label>
+      <label>数据源类型 <select v-model="store.newTask.source.type" class="form-select" style="width:100%"><option value="file_upload">📁 文件上传</option><option value="db_field">🗄 数据库字段</option><option value="server_dir">📂 服务器目录</option><option value="existing_files">📋 已有文件</option></select></label>
+      <template v-if="store.newTask.source.type==='file_upload'">
+        <div class="drop-zone" @dragover.prevent @drop.prevent="onDrop" @click="pickFile"><div style="font-size:28px">📁</div><div>拖拽文件到此处或点击上传</div><div style="font-size:10px;color:var(--c-text-muted)">PDF/DOCX/XLSX/CSV/TXT/MD (上限50MB)</div></div>
+        <input type="file" ref="fileInput" multiple @change="onFiles" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv" style="display:none">
+        <div v-for="(f,i) in uploadFiles" :key="i" style="display:flex;gap:8px;align-items:center;padding:4px 8px;background:var(--c-bg);border-radius:4px;font-size:12px;"><span>{{f.name}}</span><span class="text-muted">{{formatSize(f.size)}}</span><span :style="{color:f.status==='done'?'#10b981':f.status==='error'?'#ef4444':'#f59e0b'}">{{f.status==='done'?'✅':f.status==='error'?'❌':'⏳'}}</span></div>
+      </template>
+      <template v-if="store.newTask.source.type==='db_field'"><label>表名 <input v-model="store.newTask.source.table_name" class="form-input" style="width:100%" /></label><label>字段名 <input v-model="store.newTask.source.field_name" class="form-input" style="width:100%" /></label></template>
+      <template v-if="store.newTask.source.type==='server_dir'"><label>目录路径 <input v-model="store.newTask.source.dir_path" class="form-input" style="width:100%" /></label></template>
+      <label>并发数 <input v-model.number="store.newTask.exec_settings.concurrency" type="number" class="form-input" style="width:80px" min="1" max="20" /></label>
+    </template>
+    <template v-if="store.wizardStep===1">
+      <label>提取配置 <select v-model="store.newTask.config_id" class="form-select" style="width:100%"><option value="">— 选择 —</option><option v-for="c in configs" :key="c.id" :value="c.id">{{c.name}} ({{c.field_count}}字段)</option></select></label>
+      <label>模型 <select v-model="store.newTask.model_id" class="form-select" style="width:100%"><option value="">— 可选 —</option><option v-for="m in models" :key="m.id" :value="m.id">{{m.name}}</option></select></label>
+    </template>
+    <template v-if="store.wizardStep===2">
+      <label>执行方式 <select v-model="store.newTask.exec_settings.schedule_type" class="form-select" style="width:100%"><option value="once">一次性</option><option value="daily">每天 08:00</option><option value="hourly">每小时整点</option><option value="cron">Cron</option></select></label>
+    </template>
+    <div class="modal-actions">
+      <button class="btn" v-if="store.wizardStep>0" @click="store.wizardStep--">上一步</button>
+      <button class="btn" @click="store.creating=false;uploadFiles=[]">取消</button>
+      <button v-if="store.wizardStep<2" class="btn btn-primary" @click="nextStep">下一步</button>
+      <button v-else class="btn btn-primary" @click="createTask">创建</button>
+    </div>
+  </div></div>
 </div>
 </template>
 
@@ -124,9 +154,22 @@ async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=tr
 async function batchExport(){for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'json'}});const d=await r.json();const b=new Blob([JSON.stringify(d.results,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=id+'.json';a.click()}catch(e){}}}
 function cloneTask(t){store.newTask.name=(t.name||'')+' (副本)';store.newTask.config_id=t.config_id;store.newTask.model_id=t.model_id;store.newTask.source=JSON.parse(JSON.stringify(t.source||{}));store.newTask.exec_settings=JSON.parse(JSON.stringify(t.exec_settings||{}));store.wizardStep=1;store.creating=true}
 function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
+
+// 文件上传
+const uploadFiles=ref([]);const fileInput=ref(null)
+function pickFile(){fileInput.value?.click()}
+function onDrop(e){addFiles(Array.from(e.dataTransfer.files||[]))}
+function onFiles(e){addFiles(Array.from(e.target.files||[]));e.target.value=''}
+function addFiles(files){const allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];files.forEach(f=>{const ext=(f.name||'').split('.').pop().toLowerCase();if(!allowed.includes(ext)){app.t('不支持: '+f.name,'warning');return};if(f.size>50*1024*1024){app.t(f.name+' 超50MB','warning');return};uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',file:f});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1])})}
+async function uploadOne(f,item){try{const fd=new FormData();fd.append('files',f);const r=await app.api('/api/v1/docs/upload',{method:'POST',body:fd});const j=await r.json();const first=(j.results||[])[0];if(first?.id){item.doc_id=first.id;item.status='done'}else{item.status='error';item.error='上传失败'}}catch(e){item.status='error';item.error=e.message}}
+function formatSize(b){if(!b)return'0B';if(b<1024)return b+'B';if(b<1048576)return(b/1024).toFixed(1)+'KB';return(b/1048576).toFixed(1)+'MB'}
+function nextStep(){store.wizardStep++}
+async function createTask(){const done=uploadFiles.value.filter(f=>f.status==='done');if(store.newTask.source.type==='file_upload'&&done.length)store.newTask.source.file_ids=done.map(f=>f.doc_id);await app.api('/api/v1/extraction/tasks',{method:'POST',body:{...store.newTask}});store.creating=false;store.wizardStep=0;uploadFiles.value=[];store.load();store.loadStats();app.t('任务已创建','success')}
 </script>
 
 <style scoped>
 .tasks-view { display: flex; flex-direction: column; }
 .main-body { padding: 0 24px 20px; }
+.drop-zone { border: 2px dashed var(--c-border); border-radius: 10px; padding: 24px; text-align: center; cursor: pointer; transition: all .15s; font-size: 13px; color: var(--c-text-muted); margin: 8px 0; }
+.drop-zone:hover { border-color: var(--c-accent); background: #eff6ff; }
 </style>
