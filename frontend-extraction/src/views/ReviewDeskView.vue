@@ -47,15 +47,12 @@
           <div style="display:flex;align-items:center;justify-content:space-between;padding:0 0 6px;flex-shrink:0;">
             <span style="font-weight:600;font-size:13px;">{{taskName(selected.task_id)}}</span>
           </div>
-          <div style="flex:1;display:flex;gap:10px;min-height:0;">
-            <div style="flex:1;display:flex;flex-direction:column;border:1px solid var(--c-border);border-radius:8px;overflow:hidden;">
-              <div class="col-header"><span class="col-title">📄 原文</span></div>
-              <div class="col-scroll" style="font-size:13px;line-height:1.8;color:#333;white-space:pre-wrap;word-break:break-word;padding:10px;">{{previewResult.source_content||'(无内容)'}}</div>
-            </div>
-            <div style="flex:1;display:flex;flex-direction:column;border:1px solid var(--c-border);border-radius:8px;overflow:hidden;">
-              <div class="col-header"><span class="col-title">🤖 提取字段</span><span style="font-size:10px;color:var(--c-text-muted);margin-left:8px;">{{previewResult.status}}</span></div>
-              <div class="col-scroll" style="padding:10px;"><pre v-if="previewResult.extracted" style="font-size:12px;line-height:1.6;margin:0;white-space:pre-wrap;">{{JSON.stringify(previewResult.extracted,null,2)}}</pre></div>
-            </div>
+          <div class="result-three" style="flex:1;min-height:0;">
+            <div class="col-original"><div class="col-header"><span class="col-title">📄 原文</span></div><div class="col-scroll" style="font-size:13px;line-height:1.8;color:#333;white-space:pre-wrap;word-break:break-word;padding:10px">{{previewResult.source_content||'(无内容)'}}</div></div>
+            <div class="col-divider"></div>
+            <div class="col-fields"><div class="col-header"><span class="col-title">🤖 提取字段</span><span style="font-size:10px;color:var(--c-text-muted);margin-left:8px">{{previewResult.status}}</span></div><div class="col-scroll" style="padding:10px"><pre v-if="previewResult.extracted" style="font-size:12px;line-height:1.6;margin:0;white-space:pre-wrap">{{JSON.stringify(previewResult.extracted,null,2)}}</pre></div></div>
+            <div class="col-divider"></div>
+            <div class="col-json"><div class="col-header"><span class="col-title">📋 JSON</span></div><div class="col-scroll" style="padding:10px"><pre v-if="previewResult?.raw_response" style="font-size:11px;line-height:1.5;color:#6b7280;margin:0;white-space:pre-wrap;max-height:100%;overflow-y:auto">{{previewResult.raw_response}}</pre></div></div>
           </div>
           <div style="display:flex;gap:8px;padding:10px 0;flex-shrink:0;">
             <template v-if="selected.status==='pending'">
@@ -72,9 +69,9 @@
       </template>
     </div>
     <!-- 驳回弹窗 -->
-    <div v-if="rejectShow" class="modal-overlay" @click.self="rejectShow=false"><div class="modal-box" style="max-width:420px"><div class="modal-header"><h3>驳回原因</h3><button class="btn btn-ghost btn-sm" @click="rejectShow=false">✕</button></div><div class="modal-body"><textarea ref="rejectTextarea" v-model="rejectReason" class="form-input" rows="3" placeholder="输入驳回原因（可选）" @keydown.escape="rejectShow=false" @keydown.ctrl.enter="rejectConfirm"></textarea><div class="modal-actions"><button class="btn" @click="rejectShow=false">取消</button><button class="btn btn-danger" @click="rejectConfirm">确认驳回</button></div></div></div></div>
+    <div v-if="rejectShow" class="modal-overlay" @click.self="rejectShow=false"><div class="modal-box" style="max-width:420px"><div class="modal-header"><h3>驳回原因</h3><button class="btn btn-ghost btn-sm" @click="rejectShow=false">✕</button></div><div class="modal-body"><textarea class="form-textarea" ref="rejectTextarea" v-model="rejectReason" class="form-input" rows="3" placeholder="输入驳回原因（可选）" @keydown.escape="rejectShow=false" @keydown.ctrl.enter="rejectConfirm"></textarea><div class="modal-actions"><button class="btn" @click="rejectShow=false">取消</button><button class="btn btn-danger" @click="rejectConfirm">确认驳回</button></div></div></div></div>
     <!-- 批量驳回弹窗 -->
-    <div v-if="batchRejectOpen" class="modal-overlay" @click.self="batchRejectOpen=false"><div class="modal-box" style="max-width:420px"><div class="modal-header"><h3>批量驳回 ({{selectedIds.length}})</h3><button class="btn btn-ghost btn-sm" @click="batchRejectOpen=false">✕</button></div><div class="modal-body"><textarea v-model="rejectReason" class="form-input" rows="3" placeholder="批量驳回原因"></textarea><div class="modal-actions"><button class="btn" @click="batchRejectOpen=false">取消</button><button class="btn btn-danger" @click="batchRejectConfirm">确认驳回 {{selectedIds.length}}</button></div></div></div></div>
+    <div v-if="batchRejectOpen" class="modal-overlay" @click.self="batchRejectOpen=false"><div class="modal-box" style="max-width:420px"><div class="modal-header"><h3>批量驳回 ({{selectedIds.length}})</h3><button class="btn btn-ghost btn-sm" @click="batchRejectOpen=false">✕</button></div><div class="modal-body"><textarea class="form-textarea" v-model="rejectReason" class="form-input" rows="3" placeholder="批量驳回原因"></textarea><div class="modal-actions"><button class="btn" @click="batchRejectOpen=false">取消</button><button class="btn btn-danger" @click="batchRejectConfirm">确认驳回 {{selectedIds.length}}</button></div></div></div></div>
   </div>
 </div>
 </template>

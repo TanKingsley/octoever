@@ -56,8 +56,8 @@
         <div v-for="(f,i) in store.editing.fields" :key="i" style="display:flex;gap:6px;align-items:center;margin-bottom:4px"><input v-model="f.name" placeholder="key" class="form-input" style="width:90px"><input v-model="f.label" placeholder="标签" class="form-input" style="width:90px"><select v-model="f.type" class="form-select" style="width:70px"><option value="string">string</option><option value="number">number</option><option value="enum">enum</option></select><label class="checkbox-label"><input type="checkbox" v-model="f.required">必填</label><button class="btn-sm" @click="store.moveField(i,-1)" :disabled="i===0">↑</button><button class="btn-sm" @click="store.moveField(i,1)" :disabled="i===store.editing.fields.length-1">↓</button><button class="btn-sm btn-danger" @click="store.removeField(i)">×</button></div>
         <button class="btn" @click="store.addField">+ 添加字段</button>
       </div>
-      <div class="form-group"><label class="form-label">System Prompt</label><textarea v-model="store.editing.system_prompt" class="form-input" rows="3"></textarea></div>
-      <div class="form-group"><label class="form-label">User Prompt</label><textarea v-model="store.editing.user_prompt" class="form-input" rows="4"></textarea></div>
+      <div class="form-group"><label class="form-label">System Prompt</label><textarea class="form-textarea" v-model="store.editing.system_prompt" class="form-input" rows="3"></textarea></div>
+      <div class="form-group"><label class="form-label">User Prompt</label><textarea class="form-textarea" v-model="store.editing.user_prompt" class="form-input" rows="4"></textarea></div>
       <div class="modal-actions"><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)">保存</button></div>
     </div></div></div>
   </div>
