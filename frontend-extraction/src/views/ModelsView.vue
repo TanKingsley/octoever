@@ -1,65 +1,61 @@
 <template>
 <div class="models-view">
   <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button class="btn btn-primary" @click="openNew">＋ 新建模型</button></div>
-  <div class="main-body" style="background:radial-gradient(ellipse at 20% 30%,rgba(99,102,241,.08),transparent 50%),radial-gradient(ellipse at 80% 70%,rgba(16,185,129,.08),transparent 50%);">
-    <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;">
-      <div v-for="m in store.items" :key="m.id" class="model-card" :class="{selected:selectedIds.includes(m.id)}" :style="{background:m.last_test_ok===true?'linear-gradient(135deg,#ecfdf5,#d1fae5)':m.last_test_ok===false?'linear-gradient(135deg,#fef2f2,#fecaca)':'linear-gradient(135deg,#fff7ed,#fed7aa)',boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}" @click="store.openEdit(m)">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-          <div style="display:flex;align-items:center;gap:8px;"><input type="checkbox" :value="m.id" v-model="selectedIds" @click.stop style="width:14px;height:14px;cursor:pointer;"><span style="font-size:22px;">{{modeIcon(m.mode)}}</span>
-            <span style="width:12px;height:12px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:m.last_test_ok===true?'#10b981':m.last_test_ok===false?'#ef4444':'#f59e0b',boxShadow:m.last_test_ok===true?'0 0 8px #10b981':m.last_test_ok===false?'0 0 8px #ef4444':'0 0 8px #f59e0b',animation:m.last_test_ok===true?'breathe 2s infinite':m.last_test_ok===false?'blink .5s infinite':'none'}" :title="m.last_test_ok===true?'服务正常':m.last_test_ok===false?'连接失败':'未测试'"></span>
-          </div>
+  <div class="main-body" style="background:radial-gradient(ellipse at 20% 30%,rgba(99,102,241,.08),transparent 50%),radial-gradient(ellipse at 80% 70%,rgba(16,185,129,.08),transparent 50%)">
+    <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px">
+      <div v-for="m in store.items" :key="m.id" class="model-card" :class="{selected:selectedIds.includes(m.id)}" :style="{background:m.last_test_ok===true?'linear-gradient(135deg,#ecfdf5,#d1fae5)':m.last_test_ok===false?'linear-gradient(135deg,#fef2f2,#fecaca)':'linear-gradient(135deg,#fff7ed,#fed7aa)',boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}" @click="store.openEdit(m)" @mouseenter="hoverIn($event,m)" @mouseleave="hoverOut($event,m)">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+          <div style="display:flex;align-items:center;gap:8px"><input type="checkbox" :value="m.id" v-model="selectedIds" @click.stop style="width:14px;height:14px;cursor:pointer"><span style="font-size:22px">{{modeIcon(m.mode)}}</span>
+            <span style="width:12px;height:12px;border-radius:50%;display:inline-block;flex-shrink:0" :style="{background:m.last_test_ok===true?'#10b981':m.last_test_ok===false?'#ef4444':'#f59e0b',boxShadow:m.last_test_ok===true?'0 0 8px #10b981':m.last_test_ok===false?'0 0 8px #ef4444':'0 0 8px #f59e0b',animation:m.last_test_ok===true?'breathe 2s infinite':m.last_test_ok===false?'blink .5s infinite':'none'}" :title="m.last_test_ok===true?'服务正常':m.last_test_ok===false?'连接失败':'未测试'"></span></div>
         </div>
-        <div style="font-size:15px;font-weight:600;color:#1f2937;margin-bottom:6px;">{{m.name}}</div>
-        <div style="font-size:11px;color:#6b7280;line-height:1.6;">
-          <div>{{m.model_name||'未设置模型'}}</div><div>{{m.mode}} · {{m.base_url?m.base_url.slice(0,40)+'...':'未配置'}}</div>
-        </div>
-        <div v-if="store.testing===m.id" class="test-status testing">⏳ 测试中...</div>
-        <div v-else-if="store.testResult&&store.lastTestId===m.id" :class="['test-status',store.testResult.status]">{{store.testResult.status==='success'?'✅ '+store.testResult.message+' ('+store.testResult.duration_ms+'ms)':'❌ '+store.testResult.error}}</div>
-        <div class="card-actions" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(0,0,0,.06);"><button class="btn-sm" @click.stop="store.test(m.id)">🔌 测试</button><button class="btn-sm btn-danger" @click.stop="store.remove(m.id)">删除</button></div>
+        <div style="font-size:15px;font-weight:600;color:#1f2937;margin-bottom:6px">{{m.name}}</div>
+        <div style="font-size:11px;color:#6b7280;line-height:1.6"><div>{{m.model_name||'未设置模型'}}</div><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{m.base_url||'默认地址'}}</div></div>
+        <div style="margin-top:8px;display:flex;gap:6px"><button class="btn-sm" @click.stop="store.test(m.id)" :disabled="store.testing===m.id">🔌 测试</button><button class="btn-sm btn-danger" @click.stop="store.remove(m.id)">删除</button></div>
+        <div v-if="store.testResult&&store.lastTestId===m.id" :class="['test-status',store.testResult.status]" style="margin-top:6px">{{store.testResult.status==='success'?'✅ '+store.testResult.message+' ('+store.testResult.duration_ms+'ms)':'❌ '+store.testResult.error}}</div>
       </div>
     </div>
-    <div v-else><div style="text-align:center;padding:60px 20px;color:var(--c-text-muted);"><div style="font-size:56px;">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="openNew;store.editing.mode='public'">🔵 添加公网模型</button><button class="btn" @click="openNew;store.editing.mode='poweragent'">🟠 添加业务平台</button></div></div></div>
+    <div v-else class="empty-state"><div style="font-size:56px">🦑</div><h3>还没有配置模型</h3><p>点击添加第一个大脑，让八爪鱼学会提取数据</p><div class="quick-actions"><button class="btn btn-primary" @click="openNew;store.editing.mode='public'">🔵 添加公网模型</button><button class="btn" @click="openNew;store.editing.mode='poweragent'">🟠 添加业务平台</button></div></div>
+    <!-- 批量浮栏 -->
+    <div v-if="selectedIds.length" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--c-surface);border-radius:14px;padding:12px 24px;box-shadow:0 8px 32px rgba(0,0,0,.12);z-index:50;display:flex;align-items:center;gap:16px"><span style="font-size:13px;font-weight:600">已选择 {{selectedIds.length}} 个模型</span><button class="btn btn-sm" @click="batchDelete">🗑 批量删除</button></div>
   </div>
   <!-- 编辑弹窗 -->
-  <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box" style="max-width:640px;border-radius:16px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><span style="font-weight:600;font-size:16px;">{{store.editing.id?'编辑大模型配置':'新建大模型配置'}}</span><button @click="store.editing=null" style="background:none;border:none;font-size:16px;cursor:pointer;color:var(--c-text-muted);">✕</button></div>
+  <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box" style="max-width:640px;border-radius:16px"><div class="modal-header"><h3>{{store.editing.id?'编辑大模型配置':'新建大模型配置'}}</h3><button class="btn btn-ghost btn-sm" @click="store.editing=null">✕</button></div><div class="modal-body">
     <div class="form-row"><div class="form-group"><label class="form-label">名称</label><input class="form-input" v-model="store.editing.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="store.editing.mode"><option value="public">🔵 OpenAI</option><option value="anthropic">🟣 Anthropic</option><option value="poweragent">🟠 PowerAgent</option><option value="fastgpt">🟢 FastGPT</option><option value="dify">🟡 Dify</option></select></div></div>
     <template v-if="store.editing.mode==='public'||store.editing.mode==='anthropic'">
       <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="store.editing.base_url" :placeholder="store.editing.mode==='anthropic'?'https://api.anthropic.com':'https://api.deepseek.com/v1'"></div>
-      <div class="form-group"><label class="form-label">API Key</label><div style="position:relative;"><input class="form-input" :type="showKey?'text':'password'" v-model="store.editing.api_key" style="padding-right:44px;" placeholder="sk-..."><span @click="showKey=!showKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer;">👁</span></div></div>
+      <div class="form-group"><label class="form-label">API Key</label><div style="position:relative"><input class="form-input" :type="showKey?'text':'password'" v-model="store.editing.api_key" style="padding-right:44px" placeholder="sk-..."><span @click="showKey=!showKey" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer">👁</span></div></div>
     </template>
     <template v-if="store.editing.mode==='poweragent'">
       <div class="form-group"><label class="form-label">Base URL</label><input class="form-input" v-model="store.editing.base_url"></div>
       <div class="form-group"><label class="form-label">Agent ID</label><input class="form-input" v-model="store.editing.agent_id"></div>
-      <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="store.editing.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative;"><input class="form-input" :type="showSecret?'text':'password'" v-model="store.editing.secret_key" style="padding-right:44px;"><span @click="showSecret=!showSecret" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer;">👁</span></div></div></div>
+      <div class="form-row"><div class="form-group"><label class="form-label">Access Key</label><input class="form-input" v-model="store.editing.access_key"></div><div class="form-group"><label class="form-label">Secret Key</label><div style="position:relative"><input class="form-input" :type="showSecret?'text':'password'" v-model="store.editing.secret_key" style="padding-right:44px"><span @click="showSecret=!showSecret" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);cursor:pointer">👁</span></div></div></div>
     </template>
     <div class="form-group"><label class="form-label">Model Name</label><input class="form-input" v-model="store.editing.model_name"></div>
     <div class="form-row"><div class="form-group"><label class="form-label">Temperature</label><input class="form-input" v-model.number="store.editing.temperature" type="number" step="0.1"></div><div class="form-group"><label class="form-label">Timeout(s)</label><input class="form-input" v-model.number="store.editing.timeout" type="number"></div></div>
     <div class="modal-actions">
       <button class="btn btn-sm" @click="store.test(store.editing.id||'_new')" :disabled="store.testing">🔌 测试连接</button>
-      <template v-if="store.testResult&&store.lastTestId===(store.editing.id||'_new')"><span :style="{color:store.testResult.status==='success'?'#10b981':'#ef4444'}">{{store.testResult.status==='success'?'✅ '+store.testResult.message:'❌ '+store.testResult.error}}</span></template>
-      <div style="flex:1;"></div><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)">保存</button>
+      <template v-if="store.testResult&&store.lastTestId===(store.editing.id||'_new')"><span :style="{color:store.testResult.status==='success'?'#10b981':'#ef4444'}">{{store.testResult.status==='success'?'✅ ':store.testResult.message:'❌ '+store.testResult.error}}</span></template>
+      <div style="flex:1"></div><button class="btn" @click="store.editing=null">取消</button><button class="btn btn-primary" @click="store.save(store.editing)">保存</button>
     </div>
-  </div></div>
+  </div></div></div>
 </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
-import { useModelStore } from '../stores/models.js'
-const store = useModelStore(); const selectedIds = ref([]); const showKey = ref(false); const showSecret = ref(false)
+import { ref, onMounted } from 'vue';import { useModelStore } from '../stores/models.js'
+const store=useModelStore();const selectedIds=ref([]);const showKey=ref(false);const showSecret=ref(false)
 onMounted(()=>store.load())
 function openNew(){store.openEdit(null);store.editing.mode='public';showKey.value=false;showSecret.value=false}
 function modeIcon(mode){const m={public:'🔵',anthropic:'🟣',poweragent:'🟠',fastgpt:'🟢',dify:'🟡'};return m[mode]||'🟠'}
+function hoverIn(e,m){e.currentTarget.style.transform='scale(1.03)';e.currentTarget.style.boxShadow=m.last_test_ok===true?'0 8px 24px -4px rgba(16,185,129,.35)':m.last_test_ok===false?'0 8px 24px -4px rgba(239,68,68,.35)':'0 8px 24px -4px rgba(249,115,22,.25)'}
+function hoverOut(e,m){e.currentTarget.style.transform='';e.currentTarget.style.boxShadow=m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}
+async function batchDelete(){for(const id of selectedIds.value){try{await store.api(`/api/v1/extraction/models/${id}`,{method:'DELETE'})}catch(e){}};selectedIds.value=[];store.load()}
 </script>
-
 <style scoped>
-.models-view { display: flex; flex-direction: column; }
-.main-body { padding: 16px 24px 20px; flex:1; overflow-y:auto; }
-.test-status { margin-top: 8px; padding: 6px 10px; border-radius: 6px; font-size: 12px; }
-.test-status.success { background: #ecfdf5; color: #059669; }
-.test-status.failed { background: #fef2f2; color: #dc2626; }
-.test-status.testing { background: #fff7ed; color: #d97706; }
-@keyframes breathe { 0%,100%{opacity:1} 50%{opacity:.5} }
-@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+.models-view{display:flex;flex-direction:column}.main-body{padding:16px 24px 20px;flex:1;overflow-y:auto}
+.test-status{margin-top:8px;padding:6px 10px;border-radius:6px;font-size:12px}
+.test-status.success{background:#ecfdf5;color:#059669}.test-status.failed{background:#fef2f2;color:#dc2626}.test-status.testing{background:#fff7ed;color:#d97706}
+.model-card{border-radius:12px;padding:16px;cursor:pointer;transition:all .2s;position:relative;border:2px solid transparent}
+.model-card.selected{border-color:var(--c-accent)}
+@keyframes breathe{0%,100%{opacity:1}50%{opacity:.5}}@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
 </style>
