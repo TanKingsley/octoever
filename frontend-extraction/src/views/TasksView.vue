@@ -5,7 +5,7 @@
     <div><h2>任务中心</h2><p>管理提取任务，查看执行进度与结果</p></div>
     <div style="display:flex;align-items:center;gap:6px;">
       <button class="tool-btn tool-btn-primary" @click="app.activeTab='sys';app.sysTab='schedule'" title="跳转调度策略配置" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;">⚙ 调度</button>
-      <button class="btn btn-primary" @click="store.creating=true;store.wizardStep=0;store.newTask.source.type='file_upload'" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;">+ 新建任务</button>
+      <button class="btn btn-primary" @click="openCreateWizard('file_upload')" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;">+ 新建任务</button>
     </div>
   </div>
   <div class="main-body">
@@ -77,7 +77,7 @@
             <button class="btn btn-xs" @click.stop="confirmDelete(t)" :class="confirmingDelete===t.id?'':'btn-icon hover-red'" :style="confirmingDelete===t.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}">{{confirmingDelete===t.id?'确认删除':''}}<span v-if="confirmingDelete!==t.id" v-html="icons.trash||'🗑'" style="display:inline-flex;"></span></button>
           </div></td>
         </tr>
-        <tr v-if="store.list.length===0"><td colspan="15"><div class="empty-state"><div class="icon" v-html="icons.ai||'🐙'"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="store.creating=true;store.wizardStep=0;store.newTask.source.type='db_field'">🗄 从数据库提取</button><button class="btn" @click="store.creating=true;store.wizardStep=0;store.newTask.source.type='file_upload'">📁 从文件提取</button><button class="btn" @click="store.creating=true;store.wizardStep=0;store.newTask.source.type='server_dir'">📂 从服务器目录</button></div></div></td></tr>
+        <tr v-if="store.list.length===0"><td colspan="15"><div class="empty-state"><div class="icon" v-html="icons.ai||'🐙'"></div><h3>暂无提取任务</h3><p>让八爪鱼帮你从文档和数据库中提取结构化数据，支持定时跑批、落库导出</p><div class="quick-actions"><button class="btn btn-primary" @click="openCreateWizard('db_field')">🗄 从数据库提取</button><button class="btn" @click="openCreateWizard('file_upload')">📁 从文件提取</button><button class="btn" @click="openCreateWizard('server_dir')">📂 从服务器目录</button></div></div></td></tr>
       </tbody>
     </table></div>
     <div class="pagination" v-if="store.totalPages>1" style="margin-top:auto;">
@@ -103,7 +103,7 @@
         <input type="file" ref="fileInput" multiple @change="onFiles" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv" style="display:none">
         <div v-for="(f,i) in uploadFiles" :key="i" style="display:flex;gap:8px;align-items:center;padding:4px 8px;background:var(--c-bg);border-radius:4px;font-size:12px;"><span>{{f.name}}</span><span class="text-muted">{{formatSize(f.size)}}</span><span :style="{color:f.status==='done'?'#10b981':f.status==='error'?'#ef4444':'#f59e0b'}">{{f.status==='done'?'✅':f.status==='error'?'❌':'⏳'}}</span></div>
       </template>
-      <template v-if="store.newTask.source.type==='db_field'"><label>表名 <input v-model="store.newTask.source.table_name" class="form-input" style="width:100%" /></label><label>字段名 <input v-model="store.newTask.source.field_name" class="form-input" style="width:100%" /></label></template>
+      <template v-if="store.newTask.source.type==='db_field'"><label>表名 <select v-model="store.newTask.source.table_name" class="form-select" style="width:100%" @change="onTableChange"><option value="">— 选择表 —</option><option v-for="t in schemaTables" :key="t.name" :value="t.name">{{t.name}}</option></select></label><label>字段名 <select v-model="store.newTask.source.field_name" class="form-select" style="width:100%"><option value="">— 选择字段 —</option><option v-for="c in schemaFields" :key="c.name" :value="c.name">{{c.name}} ({{c.type}})</option></select></label></template>
       <template v-if="store.newTask.source.type==='server_dir'"><label>目录路径 <input v-model="store.newTask.source.dir_path" class="form-input" style="width:100%" /></label></template>
       <label>并发数 <input v-model.number="store.newTask.exec_settings.concurrency" type="number" class="form-input" style="width:80px" min="1" max="20" /></label>
     </template>
@@ -213,6 +213,7 @@ function failTip(t){if(!t?.failure_items?.length)return t?.error||'';return t.fa
 function pctWidth(t){if(t.status==='completed'||t.status==='failed'||t.status==='pending')return 100;return t.total_count>0?Math.round(t.success_count/t.total_count*100):0}
 function pctText(t){if(t.status==='pending'&&t.total_count>0)return'0/'+t.total_count+' · 待执行';if(t.total_count===0)return t.status==='completed'?'已完成':t.status==='failed'?'已失败':'待执行';return t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}
 
+function openCreateWizard(type){store.creating=true;store.wizardStep=0;store.newTask.source.type=type;if(type==='db_field'){loadSchema()}}
 function openDetail(id){store.loadDetail(id)}
 function confirmDelete(t){if(confirmingDelete.value===t.id){store.remove(t.id);confirmingDelete.value=null}else confirmingDelete.value=t.id}
 async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'})}catch(e){}};store.selectedIds=[];confirmingBatch.value=false;store.load()}
@@ -220,6 +221,10 @@ async function batchExport(){for(const id of store.selectedIds){try{const r=awai
 function cloneTask(t){store.newTask.name=(t.name||'')+' (副本)';store.newTask.config_id=t.config_id;store.newTask.model_id=t.model_id;store.newTask.source=JSON.parse(JSON.stringify(t.source||{}));store.newTask.exec_settings=JSON.parse(JSON.stringify(t.exec_settings||{}));store.wizardStep=1;store.creating=true}
 function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
 
+// DB schema
+const schemaTables=ref([]);const schemaFields=ref([])
+async function loadSchema(){try{const r=await app.api('/api/v1/schema');schemaTables.value=(await r.json()).tables||[]}catch(e){}}
+function onTableChange(){schemaFields.value=[];const t=schemaTables.value.find(x=>x.name===store.newTask.source.table_name);if(t){const tt=['TEXT','VARCHAR','CHAR','CLOB','LONGTEXT','MEDIUMTEXT'];schemaFields.value=(t.columns||[]).filter(c=>tt.some(tx=>(c.type||'').toUpperCase().includes(tx)))};store.newTask.source.field_name=''}
 // 文件上传
 const uploadFiles=ref([]);const fileInput=ref(null)
 function pickFile(){fileInput.value?.click()}
