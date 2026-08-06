@@ -7,6 +7,8 @@ export const useAppStore = defineStore('app', () => {
   const sysActive = ref('alerts')
   const sysTabVersion = ref(0)
   const toasts = ref([])
+  const busy = ref(0)
+  const icons = typeof window !== 'undefined' ? (window.Icons || {}) : {}
 
   function t(msg, ty = 'success') {
     toasts.value.push({ msg, ty })
@@ -14,23 +16,28 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function api(url, opts = {}) {
-    const h = opts.headers || {}
-    const tk = localStorage.getItem('nl2sql_token')
-    if (tk) h['Authorization'] = 'Bearer ' + tk
-    if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
-      h['Content-Type'] = 'application/json'
-      opts.body = JSON.stringify(opts.body)
+    busy.value++
+    try {
+      const h = opts.headers || {}
+      const tk = localStorage.getItem('nl2sql_token')
+      if (tk) h['Authorization'] = 'Bearer ' + tk
+      if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
+        h['Content-Type'] = 'application/json'
+        opts.body = JSON.stringify(opts.body)
+      }
+      const r = await fetch(url, { ...opts, headers: h })
+      if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; throw new Error('Unauthorized') }
+      if (!r.ok) {
+        let detail = ''
+        try { const ej = await r.json(); detail = ej.detail || ej.error || ej.message || '' } catch (e) {}
+        const msg = detail || `HTTP ${r.status}`
+        const err = new Error(msg); err.status = r.status; throw err
+      }
+      return r
+    } finally {
+      busy.value--
     }
-    const r = await fetch(url, { ...opts, headers: h })
-    if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; throw new Error('Unauthorized') }
-    if (!r.ok) {
-      let detail = ''
-      try { const ej = await r.json(); detail = ej.detail || ej.error || ej.message || '' } catch (e) {}
-      const msg = detail || `HTTP ${r.status}`
-      const err = new Error(msg); err.status = r.status; throw err
-    }
-    return r
   }
 
-  return { activeTab, sysTab, sysActive, sysTabVersion, toasts, t, api }
+  return { activeTab, sysTab, sysActive, sysTabVersion, toasts, busy, icons, t, api }
 })

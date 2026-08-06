@@ -16,7 +16,7 @@
         <!-- 系统设置 flyout -->
         <div class="nav-item nav-flyout" :class="{ active: app.activeTab === 'sys' }">
           <div style="display:flex;align-items:center;gap:8px;" @click="app.activeTab = 'sys'">
-            <span v-html="icons.settings" class="nav-icon"></span>
+            <span v-html="app.icons.settings" class="nav-icon"></span>
             <span v-show="!sidebarCollapsed" class="nav-label">系统设置</span>
           </div>
           <span v-show="!sidebarCollapsed" style="font-size:18px;color:var(--c-text-muted);line-height:1;">›</span>
@@ -34,6 +34,9 @@
         </svg>
       </div>
     </aside>
+
+    <!-- Busy indicator -->
+    <div v-if="app.busy>0" style="position:fixed;top:0;left:0;right:0;z-index:150;height:2px;background:var(--c-accent);opacity:.8;"></div>
 
     <!-- Main -->
     <main class="main">
@@ -57,8 +60,9 @@
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useAppStore } from './stores/app.js'
+import { useTaskStore } from './stores/tasks.js'
 import TasksView from './views/TasksView.vue'
 import DagView from './views/DagView.vue'
 import SchedulesView from './views/SchedulesView.vue'
@@ -69,7 +73,7 @@ import SettingsView from './views/SettingsView.vue'
 import DagFlowView from './views/DagFlowView.vue'
 
 const app = useAppStore()
-const icons = window.Icons || {}
+const taskStore = useTaskStore()
 const sidebarCollapsed = ref(false)
 
 const sysTabs = [
@@ -79,13 +83,13 @@ const sysTabs = [
 ]
 
 const tabs = reactive([
-  { key: 'tasks', label: '任务中心', icon: icons.task || '📋', badge: 0 },
-  { key: 'dag', label: '任务链', icon: icons.link || '🔗', badge: 0 },
-  { key: 'schedules', label: '定时任务', icon: icons.clock || '⏰', badge: 0 },
-  { key: 'configs', label: '提取配置', icon: icons.config || '⚙', badge: 0 },
-  { key: 'dagflow', label: '数据流编排', icon: icons.link || '🔀', badge: 0 },
-  { key: 'models', label: '模型配置', icon: icons.robot || '🤖', badge: 0 },
-  { key: 'review-desk', label: '数据审校', icon: icons.approval || '✅', badge: 0 },
+  { key: 'tasks', label: '任务中心', icon: app.icons.task || '📋', get badge() { return taskStore.stats.running || 0 } },
+  { key: 'dag', label: '任务链', icon: app.icons.link || '🔗', badge: 0 },
+  { key: 'schedules', label: '定时任务', icon: app.icons.clock || '⏰', get badge() { return taskStore.stats.scheduled || 0 } },
+  { key: 'configs', label: '提取配置', icon: app.icons.config || '⚙', badge: 0 },
+  { key: 'dagflow', label: '数据流编排', icon: app.icons.link || '🔀', badge: 0 },
+  { key: 'models', label: '模型配置', icon: app.icons.robot || '🤖', badge: 0 },
+  { key: 'review-desk', label: '数据审校', icon: app.icons.approval || '✅', badge: 0 },
 ])
 
 function switchSysTab(key) {
@@ -105,6 +109,13 @@ function startResize(e) {
   function up() { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up) }
   document.addEventListener('mousemove', move); document.addEventListener('mouseup', up)
 }
+
+// 启动时预加载统计数据（用于侧栏 Badge）
+onMounted(() => {
+  taskStore.loadStats()
+  // 每 30s 刷新一次统计数据
+  setInterval(() => { if (app.activeTab !== 'tasks') taskStore.loadStats() }, 30000)
+})
 </script>
 
 <style>

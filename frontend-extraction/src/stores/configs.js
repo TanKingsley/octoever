@@ -52,13 +52,21 @@ export const useConfigStore = defineStore('configs', () => {
     load()
   }
 
-  function openEdit(cfg) {
-    editing.value = cfg ? { ...cfg } : { id: '', name: '', mode: 'public', fields: [], system_prompt: '你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。', user_prompt: '请提取:\n\n{{content}}\n\n字段:\n{{field_definitions}}', output_example: '', rule_type: 'direct', rule_mappings: [], block_on_required: false }
+  async function openEdit(cfg) {
+    if (cfg && cfg.id) {
+      try {
+        const app = useAppStore()
+        const r = await app.api('/api/v1/extraction/configs/' + cfg.id)
+        editing.value = await r.json()
+      } catch (e) { editing.value = { ...cfg } }
+    } else {
+      editing.value = { id: '', name: '', mode: 'public', fields: [], system_prompt: '你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。', user_prompt: '请提取:\n\n{{content}}\n\n字段:\n{{field_definitions}}', output_example: '', rule_type: 'direct', rule_mappings: [], block_on_required: false }
+    }
   }
 
   function addField() {
     if (!editing.value) return
-    editing.value.fields.push({ name: '', label: '', type: 'string', required: false, description: '', validation: '' })
+    editing.value.fields.push({ name: '', label: '', type: 'string', required: false, description: '', validation: '', enum_values: '' })
   }
 
   function removeField(i) {

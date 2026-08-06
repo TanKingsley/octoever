@@ -1,5 +1,5 @@
 <template>
-  <div class="main-header"><div><h2>数据审校</h2><p>对照原文逐条审校提取结果 · ↑↓ 切换 · Enter 通过 · R 驳回 · T 转派</p></div><div style="display:flex;align-items:center;gap:8px;"><button class="tool-btn tool-btn-primary" @click="app.activeTab='sys';app.sysTab='review'" title="跳转审核规则配置" style="box-shadow:0 4px 14px rgba(79,110,247,.25);"><span v-html="icons.settings" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>审核配置</button></div></div>
+  <div class="main-header"><div><h2>数据审校</h2><p>对照原文逐条审校提取结果 · ↑↓ 切换 · Enter 通过 · R 驳回 · T 转派</p></div><div style="display:flex;align-items:center;gap:8px;"><button class="tool-btn tool-btn-primary" @click="app.activeTab='sys';app.sysTab='review'" title="跳转审核规则配置" style="box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;" @mouseenter="e=>{e.currentTarget.style.transform='translateY(-1px)';e.currentTarget.style.boxShadow='0 6px 20px rgba(79,110,247,.35)'}" @mouseleave="e=>{e.currentTarget.style.transform='';e.currentTarget.style.boxShadow='0 4px 14px rgba(79,110,247,.25)'}"><span v-html="app.icons.settings" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>审核配置</button></div></div>
   <div class="main-body" style="padding:12px 16px;">
     <div style="display:flex;gap:10px;height:100%;">
       <!-- LEFT: 树形审校列表 -->
@@ -8,7 +8,7 @@
           <div v-for="f in [{v:'',l:'全部'},{v:'pending',l:'待审核'},{v:'approved',l:'已通过'},{v:'rejected',l:'已驳回'}]" :key="f.v" @click="statusFilter=f.v;page=1" style="flex:1;text-align:center;padding:4px 0;font-size:11px;cursor:pointer;border-radius:4px;transition:all .15s;" :style="{background:statusFilter===f.v?'var(--c-accent-light)':'',color:statusFilter===f.v?'var(--c-accent)':'var(--c-text-muted)',fontWeight:statusFilter===f.v?600:400}">{{f.l}}</div>
         </div>
         <div style="display:flex;gap:4px;padding:6px 8px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
-          <div style="position:relative;flex:1;"><input class="form-input" v-model="search" @input="page=1" placeholder="搜索任务/文档..." style="width:100%;padding:5px 8px 5px 24px;font-size:11px;border-radius:6px;"><span v-html="icons.search" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-text-muted);"></span></div>
+          <div style="position:relative;flex:1;"><input class="form-input" v-model="search" @input="page=1" placeholder="搜索任务/文档..." style="width:100%;padding:5px 8px 5px 24px;font-size:11px;border-radius:6px;"><span v-html="app.icons.search" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-text-muted);"></span></div>
           <button class="btn btn-xs" @click="expandAll" style="font-size:10px;">展开</button>
           <button class="btn btn-xs" @click="collapseAll" style="font-size:10px;">收起</button>
           <button class="btn btn-xs" @click="myOnly=!myOnly;page=1" :style="{fontSize:'10px',background:myOnly?'var(--c-accent-light)':'',color:myOnly?'var(--c-accent)':'',borderColor:myOnly?'var(--c-accent)':''}">我的</button>
@@ -16,9 +16,9 @@
         <div class="col-scroll" style="flex:1;">
           <template v-for="g in pagedTree" :key="g.task.id">
             <div style="display:flex;align-items:center;height:44px;padding:0 12px;cursor:pointer;border-bottom:1px solid var(--c-border-light);gap:8px;user-select:none;" :style="{background:g.pendingCount===0?'#f9fafb':'var(--c-surface-alt)',opacity:g.pendingCount===0?.6:1}" @click="toggleExpand(g.task.id)" @contextmenu.prevent="ctxTask($event,g)">
-              <span v-html="expanded[g.task.id]?(icons.chevronDown||'▼'):(icons.chevronRight||'▶')" style="width:10px;height:10px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);"></span>
+              <span v-html="expanded[g.task.id]?(app.icons.chevronDown||'▼'):(app.icons.chevronRight||'▶')" style="width:10px;height:10px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);"></span>
               <input type="checkbox" :checked="taskChecked(g)" :indeterminate="taskPartial(g)" @click.stop="toggleTask(g)" style="width:13px;height:13px;flex-shrink:0;">
-              <span v-html="expanded[g.task.id]?(icons.folderOpen||'📂'):(icons.folder||'📁')" style="width:14px;height:14px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-accent);"></span>
+              <span v-html="expanded[g.task.id]?(app.icons.folderOpen||'📂'):(app.icons.folder||'📁')" style="width:14px;height:14px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-accent);"></span>
               <span style="font-weight:500;font-size:12.5px;color:#333;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" :title="g.task.name">{{g.task.name}}</span>
               <span style="font-size:10px;white-space:nowrap;flex-shrink:0;" :style="{color:g.pendingCount>=5?'#f59e0b':g.pendingCount===0?'#8c8c8c':'#666'}">{{g.pendingCount===0?'已办结':'待审：'+g.pendingCount+'/'+g.totalCount}}</span>
             </div>
@@ -26,7 +26,7 @@
               <div v-for="c in g.children" :key="c.id" @click="!isLockedByOther(c)&&select(c)" @contextmenu.prevent="ctxDoc($event,c)" :style="{padding:'0 12px 0 36px',height:'36px',display:'flex',alignItems:'center',cursor:isLockedByOther(c)?'not-allowed':'pointer',opacity:isLockedByOther(c)?0.6:1,borderLeft:'2px solid var(--c-border-light)',borderBottom:'1px solid '+(selected&&selected.id===c.id?'var(--c-accent)':'var(--c-border-light)'),background:selected&&selected.id===c.id?'var(--c-accent-light)':''}">
                 <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0;">
                   <input type="checkbox" :checked="selectedIds.indexOf(c.id)>=0" :disabled="isLockedByOther(c)" @click.stop="toggleChild(c.id)" style="width:13px;height:13px;flex-shrink:0;">
-                  <span v-html="icons.file||'📄'" style="width:12px;height:12px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);"></span>
+                  <span v-html="app.icons.file||'📄'" style="width:12px;height:12px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);"></span>
                   <span style="font-weight:400;font-size:11.5px;color:#333;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" :title="docName(c)">{{docName(c)}}</span>
                   <span v-if="c.status!=='pending'" :style="{fontSize:'9px',padding:'1px 5px',borderRadius:'8px',fontWeight:500,flexShrink:0,background:stBg(c.status),color:stFg(c.status)}">{{stLabel(c.status)}}</span>
                   <span style="font-size:9px;color:#666;flex-shrink:0;">{{relTime(c.created_at)}}</span>
@@ -72,7 +72,7 @@
                     <span v-if="!previewEdit" class="field-value" :class="{expanded:expandedKeys[f.name]}" @click="expandedKeys[f.name]=!expandedKeys[f.name]">{{f.value}}</span>
                     <input v-if="previewEdit" :value="previewResult.extracted[f.name]||f.value" @input="previewResult.extracted[f.name]=$event.target.value" @keydown.enter="saveResultEdit()" style="flex:1;padding:4px 8px;border:1px solid var(--c-accent);border-radius:4px;font-size:12.5px;background:var(--c-accent-light);color:#333;">
                     <span v-if="previewResult.confidence&&previewResult.confidence[f.name]" class="field-dot" :style="{background:previewResult.confidence[f.name]>0.7?'#27ae60':previewResult.confidence[f.name]>0.4?'#f39c12':'#e74c3c'}" :title="previewResult.confidence[f.name]>0.7?'高置信度':previewResult.confidence[f.name]>0.4?'中置信度，建议核对':'低置信度，请重点核对'"></span>
-                    <span @click="highlightInSource(f.value)" v-html="icons.search" style="width:14px;height:14px;display:inline-flex;cursor:pointer;flex-shrink:0;transition:all .2s;" :style="{color:activeSearchVal===String(f.value)?'var(--c-accent)':'var(--c-text-muted)',opacity:hoverField===f.name||activeSearchVal===String(f.value)?'1':'.4'}" title="在原文中定位"></span>
+                    <span @click="highlightInSource(f.value)" v-html="app.icons.search" style="width:14px;height:14px;display:inline-flex;cursor:pointer;flex-shrink:0;transition:all .2s;" :style="{color:activeSearchVal===String(f.value)?'var(--c-accent)':'var(--c-text-muted)',opacity:hoverField===f.name||activeSearchVal===String(f.value)?'1':'.4'}" title="在原文中定位"></span>
                   </div>
                 </template>
                 <template v-if="g.isArray">
@@ -82,7 +82,7 @@
                       <span v-if="!previewEdit" class="field-value" :class="{expanded:expandedKeys[f.name]}" @click="expandedKeys[f.name]=!expandedKeys[f.name]">{{f.value}}</span>
                       <input v-if="previewEdit" :value="previewResult.extracted[f.name]||f.value" @input="previewResult.extracted[f.name]=$event.target.value" @keydown.enter="saveResultEdit()" style="flex:1;padding:4px 8px;border:1px solid var(--c-accent);border-radius:4px;font-size:12.5px;background:var(--c-accent-light);color:#333;">
                       <span v-if="previewResult.confidence&&previewResult.confidence[f.name]" class="field-dot" :style="{background:previewResult.confidence[f.name]>0.7?'#27ae60':previewResult.confidence[f.name]>0.4?'#f39c12':'#e74c3c'}" :title="previewResult.confidence[f.name]>0.7?'高置信度':previewResult.confidence[f.name]>0.4?'中置信度，建议核对':'低置信度，请重点核对'"></span>
-                      <span @click="highlightInSource(f.value)" v-html="icons.search" style="width:14px;height:14px;display:inline-flex;cursor:pointer;flex-shrink:0;transition:all .2s;" :style="{color:activeSearchVal===String(f.value)?'var(--c-accent)':'var(--c-text-muted)',opacity:hoverField===f.name||activeSearchVal===String(f.value)?'1':'.4'}" title="在原文中定位"></span>
+                      <span @click="highlightInSource(f.value)" v-html="app.icons.search" style="width:14px;height:14px;display:inline-flex;cursor:pointer;flex-shrink:0;transition:all .2s;" :style="{color:activeSearchVal===String(f.value)?'var(--c-accent)':'var(--c-text-muted)',opacity:hoverField===f.name||activeSearchVal===String(f.value)?'1':'.4'}" title="在原文中定位"></span>
                     </div>
                   </div>
                 </template>
@@ -94,13 +94,13 @@
           </div>
           <!-- Reject drawer -->
           <div v-if="rejectShow" :class="{show:rejectShow}" style="position:absolute;bottom:0;left:0;right:0;background:var(--c-surface);border-top:2px solid #ef4444;z-index:10;padding:12px 16px;display:flex;flex-direction:column;gap:8px;">
-            <div style="display:flex;justify-content:space-between;"><span style="font-weight:600;font-size:13px;">驳回文档</span><span @click="rejectShow=false" style="cursor:pointer;"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></span></div>
+            <div style="display:flex;justify-content:space-between;"><span style="font-weight:600;font-size:13px;">驳回文档</span><span @click="rejectShow=false" style="cursor:pointer;"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></span></div>
             <textarea ref="rejectTextarea" v-model="rejectReason" placeholder="请填写驳回意见（选填）" rows="3" style="width:100%;padding:8px;border:1px solid var(--c-border);border-radius:6px;font-size:12px;" @keydown.escape="rejectShow=false" @keydown.ctrl.enter="rejectConfirm"></textarea>
             <div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn" @click="rejectShow=false">取消</button><button class="btn btn-danger" @click="rejectConfirm">确认驳回</button></div>
           </div>
           <!-- Transfer drawer -->
           <div v-if="transferShow" :class="{show:transferShow}" style="position:absolute;bottom:0;left:0;right:0;background:var(--c-surface);border-top:2px solid var(--c-accent);z-index:10;padding:12px 16px;display:flex;flex-direction:column;gap:8px;">
-            <div style="display:flex;justify-content:space-between;"><span style="font-weight:600;font-size:13px;">转派给</span><span @click="transferShow=false" style="cursor:pointer;"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></span></div>
+            <div style="display:flex;justify-content:space-between;"><span style="font-weight:600;font-size:13px;">转派给</span><span @click="transferShow=false" style="cursor:pointer;"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></span></div>
             <input v-model="transferSearch" placeholder="搜索审核员..." style="padding:6px 10px;font-size:12px;border:1px solid var(--c-border);border-radius:6px;">
             <div style="max-height:120px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:4px;"><span v-for="u in transferUsers" :key="u" @click="transferToggle(u)" style="padding:3px 8px;border-radius:12px;font-size:11px;cursor:pointer;transition:all .15s;border:1px solid;" :style="{background:transferIds.indexOf(u)>=0?'var(--c-accent-light)':'',color:transferIds.indexOf(u)>=0?'var(--c-accent)':'var(--c-text-secondary)',borderColor:transferIds.indexOf(u)>=0?'var(--c-accent)':'var(--c-border)'}">{{u}}</span><span v-if="transferUsers.length===0" style="font-size:11px;color:var(--c-text-muted);">无匹配用户</span></div>
             <div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn" @click="transferShow=false">取消</button><button class="btn btn-primary" @click="transferConfirm" :disabled="transferIds.length===0">确认转派{{transferIds.length?'('+transferIds.length+')':''}}</button></div>
@@ -130,7 +130,7 @@
     <div v-if="!ctx.isTask" @click="ctxClose()" style="padding:6px 12px;font-size:12px;cursor:pointer;border-radius:4px;color:var(--c-text-muted);" @mouseenter="$event.target.style.background='var(--c-surface-alt)'" @mouseleave="$event.target.style.background=''">📄 复制文件名</div>
   </div>
   <!-- Batch reject modal -->
-  <div v-if="batchRejectOpen" class="modal-overlay" @click.self="batchRejectOpen=false"><div class="modal-box" style="max-width:420px"><div class="modal-header"><h3>批量驳回 ({{selectedIds.length}})</h3><button class="btn btn-ghost btn-sm" @click="batchRejectOpen=false"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button></div><div class="modal-body"><textarea v-model="rejectReason" class="form-textarea" rows="3" placeholder="批量驳回原因"></textarea><div class="modal-actions"><button class="btn" @click="batchRejectOpen=false">取消</button><button class="btn btn-danger" @click="batchRejectConfirm">确认驳回 {{selectedIds.length}}</button></div></div></div></div>
+  <div v-if="batchRejectOpen" class="modal-overlay" @click.self="batchRejectOpen=false"><div class="modal-box" style="max-width:420px"><div class="modal-header"><h3>批量驳回 ({{selectedIds.length}})</h3><button class="btn btn-ghost btn-sm" @click="batchRejectOpen=false"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button></div><div class="modal-body"><textarea v-model="rejectReason" class="form-textarea" rows="3" placeholder="批量驳回原因"></textarea><div class="modal-actions"><button class="btn" @click="batchRejectOpen=false">取消</button><button class="btn btn-danger" @click="batchRejectConfirm">确认驳回 {{selectedIds.length}}</button></div></div></div></div>
 </template>
 
 <script setup>
@@ -138,7 +138,7 @@ import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { marked } from 'marked'
 
-const app=useAppStore();const icons=window.Icons||{}
+const app=useAppStore()
 const records=ref([]);const selected=ref(null);const search=ref('');const statusFilter=ref('pending')
 const page=ref(1);const pageSize=10;const expanded=reactive({})
 const previewResult=ref(null);const rejectShow=ref(false);const rejectReason=ref('');const batchRejectOpen=ref(false)
@@ -150,7 +150,7 @@ const ctx=reactive({show:false,x:0,y:0,item:null,isTask:false,taskGroup:null})
 const previewEdit=ref(false);const hoverField=ref('');const expandedKeys=ref({});const formattedJson=ref('');const sourceHighlight=ref('')
 const _matchPositions=ref([]);const _matchIndex=ref(-1);const _lastSearchTerm=ref('');const activeSearchVal=ref('')
 
-var deskMyName='';try{const tk=localStorage.getItem('nl2sql_token');if(tk){const pl=JSON.parse(atob(tk.split('.')[1]));deskMyName=pl.username||pl.sub||''}}catch(e){}
+let deskMyName='';try{const tk=localStorage.getItem('nl2sql_token');if(tk){const pl=JSON.parse(atob(tk.split('.')[1]));deskMyName=pl.username||pl.sub||''}}catch(e){}
 
 const totalPages=computed(()=>Math.max(1,Math.ceil(tree.value.length/pageSize)))
 

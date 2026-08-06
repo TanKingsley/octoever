@@ -57,7 +57,9 @@ export const useTaskStore = defineStore('tasks', () => {
 
   function fmtDate(ts) {
     if (!ts) return ''
-    return ts.slice(0, 16).replace('T', ' ')
+    const d = ts.slice(0, 10)
+    const t = (ts.slice(11, 19) || '').replace('T', ' ')
+    return '<span style="font-size:12px;">' + d + '</span> <span style="font-size:10px;color:var(--c-text-muted);">' + t + '</span>'
   }
 
   // API calls
@@ -69,6 +71,7 @@ export const useTaskStore = defineStore('tasks', () => {
       if (filter.type) params.set('type', filter.type)
       if (filter.search) params.set('search', filter.search)
       if (filter.source) params.set('source', filter.source)
+      if (filter.config_id) params.set('config_id', filter.config_id)
       params.set('days', '90')
       params.set('offset', (page.value - 1) * pageSize.value)
       params.set('limit', pageSize.value)
@@ -89,7 +92,7 @@ export const useTaskStore = defineStore('tasks', () => {
 
   async function loadDetail(id) {
     const app = useAppStore()
-    try { const r = await app.api(`/api/v1/extraction/tasks/${id}`); detail.value = await r.json() } catch (e) { console.error('loadDetail error:', e); app.t('加载任务详情失败', 'error') }
+    try { const r = await app.api(`/api/v1/extraction/tasks/${id}`); detail.value = await r.json() } catch (e) { app.t('加载任务详情失败', 'error') }
   }
   async function loadDetailResults(statusFilter = '') {
     const app = useAppStore()

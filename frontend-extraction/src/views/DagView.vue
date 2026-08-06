@@ -21,8 +21,8 @@
             <td style="font-size:11px;color:var(--c-text-muted);">{{t.total_duration_ms?fmtMs(t.total_duration_ms):'—'}}</td>
             <td style="font-size:11px;color:var(--c-text-muted);">{{(t.created_at||'').slice(0,16)}}</td>
             <td><div class="btn-group">
-              <button class="btn btn-xs btn-icon hover-blue" @click="openTaskDetail(t.id)" title="查看详情" v-html="icons.eye"></button>
-              <button class="btn btn-xs btn-icon hover-red" @click="deleteTask(t.id)" title="删除" v-html="icons.trash"></button>
+              <button class="btn btn-xs btn-icon hover-blue" @click="openTaskDetail(t.id)" title="查看详情" v-html="app.icons.eye"></button>
+              <button class="btn btn-xs btn-icon hover-red" @click="deleteTask(t.id)" title="删除" v-html="app.icons.trash"></button>
             </div></td>
           </tr>
         </tbody></table></div>
@@ -36,8 +36,8 @@
     <div @click="dagCreateOpen=false" style="position:absolute;inset:0;background:rgba(15,23,42,.2);backdrop-filter:blur(2px);"></div>
     <div style="position:absolute;right:0;top:0;bottom:0;width:720px;background:var(--c-surface);box-shadow:-8px 0 32px rgba(0,0,0,.12);display:flex;flex-direction:column;">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
-        <h3 style="font-size:15px;font-weight:700;margin:0;"><span v-html="icons.link" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建任务链</h3>
-        <button class="btn btn-ghost btn-sm" @click="dagCreateOpen=false" style="font-size:16px;width:32px;height:32px;padding:0;"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button>
+        <h3 style="font-size:15px;font-weight:700;margin:0;"><span v-html="app.icons.link" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建任务链</h3>
+        <button class="btn btn-ghost btn-sm" @click="dagCreateOpen=false" style="font-size:16px;width:32px;height:32px;padding:0;"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button>
       </div>
       <div style="flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:16px;">
         <div style="border:1px solid var(--c-border);border-radius:10px;padding:14px 16px;background:#fff;">
@@ -62,7 +62,7 @@
                     <input type="file" ref="fileInput" multiple @change="handleFiles" style="display:none;" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv">
                   </div>
                   <div class="upload-zone" :style="{flex:1}" @click.stop="pickFolder">
-                    <div style="font-size:24px;margin-bottom:4px;"><span v-html="icons.folderOpen" style="width:24px;height:24px;display:inline-flex;color:var(--c-accent);"></span></div><div style="font-size:12px;font-weight:500;">选择文件夹</div><div style="font-size:10px;color:var(--c-text-muted);">整个文件夹上传</div>
+                    <div style="font-size:24px;margin-bottom:4px;"><span v-html="app.icons.folderOpen" style="width:24px;height:24px;display:inline-flex;color:var(--c-accent);"></span></div><div style="font-size:12px;font-weight:500;">选择文件夹</div><div style="font-size:10px;color:var(--c-text-muted);">整个文件夹上传</div>
                     <input type="file" ref="folderInput" webkitdirectory @change="handleFolder" style="display:none;">
                   </div>
                 </div>
@@ -110,7 +110,7 @@
 
 <script setup>
 import { ref, reactive, onMounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
-const app=useAppStore();const icons=window.Icons||{}
+const app=useAppStore()
 const dagTasks=ref([]);const dagFlows=ref([]);const dagCreateOpen=ref(false)
 const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateSourceType=ref('file_upload')
 const dagCreateParseMode=ref('local');const dagCreateDirPath=ref('');const dagCreateTableName=ref('')
@@ -167,7 +167,7 @@ function openTaskDetail(id){
   app.activeTab='tasks'
   nextTick(()=>{const ts=useTaskStore();ts.loadDetail(id);const u='/api/v1/extraction/tasks/'+id+'/results?offset=0&limit=10';app.api(u).then(r=>r.json()).then(j=>{ts.results=j.results||(Array.isArray(j)?j:[]);ts.resTotal=j.total||(Array.isArray(j)?j.length:0)}).catch(e=>{})})
 }
-function editDagFlow(pid){app.activeTab='dagflow';nextTick(()=>{window.open('/extraction?tab=dagflow&edit='+(pid||''),'_blank')})}
+function editDagFlow(pid){ app.activeTab='dagflow'; app._autoEditFlowId=pid }
 function pickFile(){if(fileInput.value)fileInput.value.click()}
 function pickFolder(){if(folderInput.value)folderInput.value.click()}
 function formatSize(n){if(!n)return'0B';if(n<1024)return n+'B';if(n<1048576)return(n/1024).toFixed(1)+'KB';return(n/1048576).toFixed(1)+'MB'}
