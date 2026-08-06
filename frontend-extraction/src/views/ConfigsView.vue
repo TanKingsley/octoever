@@ -1,7 +1,7 @@
 <template>
 <div class="configs-view">
   <div class="main-header"><div><h2>提取配置</h2><p>定义目标输出字段与提示词模板 — 让模型按你的规则提取</p></div><button class="btn btn-primary" @click="store.openEdit(null)">＋ 新建配置</button></div>
-  <div class="main-body">
+  <div class="main-body" style="overflow-y:auto">
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
       <div class="stat-card" @click="activeCard='total';cfgFilter='';store.page=1" style="border-left:4px solid #3b82f6;cursor:pointer;" :style="{background:activeCard==='total'?'rgba(59,130,246,.06)':''}"><div class="stat-icon" style="color:#3b82f6">📋</div><div class="stat-val" style="color:var(--c-text)">{{store.items.length}}</div><div class="stat-lbl">总配置数</div></div>
       <div class="stat-card" @click="activeCard='enabled';cfgFilter='enabled';store.page=1" style="border-left:4px solid #10b981;cursor:pointer;" :style="{background:activeCard==='enabled'?'rgba(16,185,129,.06)':''}"><div class="stat-icon" style="color:#10b981">●</div><div class="stat-val" style="color:#10b981">{{enabledCount}}</div><div class="stat-lbl">已启用 · 活跃</div></div>
@@ -13,6 +13,7 @@
       <div v-for="p in presets" :key="p.key" class="preset-card" @click="usePreset(p.key)"><div class="preset-bar" :style="{background:p.bar}"></div><div class="preset-body"><div class="preset-icon">{{p.icon}}</div><div class="preset-name">{{p.name}}</div><div class="preset-summary" :title="p.desc">{{p.desc}}</div><div class="preset-btn" :style="{background:p.btnBg,color:p.btnColor}">使用此模板</div></div></div>
     </div>
     <div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 10px;"><div style="font-size:15px;font-weight:600;padding-left:10px;border-left:3px solid;border-image:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa) 1;line-height:1.4;">我的配置</div>
+      <div v-if="cfgHighlightId" style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:var(--c-accent-light);border-radius:20px;font-size:11px;color:var(--c-accent);">📋 {{cfgName(cfgHighlightId)}}<span @click="cfgHighlightId='';store.load()" style="cursor:pointer;font-weight:700;font-size:14px;line-height:1;" title="清除筛选">&times;</span></div>
       <div style="display:flex;gap:8px;align-items:center;">
         <button class="btn btn-sm" @click="pickImport"><span v-html="icons.download" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>导入</button><input type="file" ref="importInput" @change="doImport" accept=".json" style="display:none">
         <button class="btn btn-sm" :class="confirmingBatch?'':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" :style="confirmingBatch?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><span v-if="confirmingBatch">确认删除 {{store.selectedIds.length}}</span><span v-else><span v-html="icons.trash" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>删除({{store.selectedIds.length}})</span></button>
@@ -47,6 +48,8 @@
       <span style="padding:4px 12px;border-radius:6px;font-weight:600" :style="{background:store.page>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:store.page>0?'#fff':''}">第 {{store.page}} 页</span>
       <span style="color:var(--c-text-muted)">/ 共 {{totalPages}} 页</span>
       <button :disabled="store.page>=totalPages" @click="store.page++" style="border-radius:6px">下一页 ▶</button>
+      <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
+      <input v-model="cfgJumpPage" @keyup.enter="goCfgPage" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
     </div></div>
     <!-- 编辑弹窗 -->
     <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box" style="max-width:700px"><div class="modal-header"><h3>{{store.editing.id?'编辑配置':'新建配置'}}</h3><button class="btn btn-ghost btn-sm" @click="store.editing=null"><span v-html="icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button></div><div class="modal-body">
@@ -94,8 +97,8 @@ import { ref, computed, onMounted } from 'vue'
 import { useConfigStore } from '../stores/configs.js'
 import { useAppStore } from '../stores/app.js'
 const store=useConfigStore();const app=useAppStore();const icons=window.Icons||{}
-const confirmingDelete=ref(null);const confirmingBatch=ref(false);const activeCard=ref('total');const cfgFilter=ref('');const importInput=ref(null);const taskCounts=ref({})
-const cfgPopover=ref(null);const allTasks=ref([])
+const confirmingDelete=ref(null);const confirmingBatch=ref(false);const activeCard=ref('total');const cfgFilter=ref('');const cfgJumpPage=ref('');const importInput=ref(null);const taskCounts=ref({})
+const cfgPopover=ref(null);const allTasks=ref([]);const cfgHighlightId=ref('')
 const enabledCount=computed(()=>store.items.filter(c=>c.enabled!==false).length)
 const disabledCount=computed(()=>store.items.filter(c=>c.enabled===false).length)
 const totalCalls=computed(()=>store.items.reduce((s,c)=>s+(c.usage_count||0),0))
@@ -109,13 +112,14 @@ function cfgTaskCount(cid){return taskCounts.value[cid]||0}
 function fmtDt(ts){if(!ts)return'';const d=ts.slice(0,10);const t=ts.slice(11,19);return'<span style="font-size:12px;">'+d+'</span> <span style="font-size:10px;color:var(--c-text-muted);">'+t+'</span>'}
 function relTime(ts){if(!ts)return'';const d=new Date(ts);if(isNaN(d.getTime()))return ts?.slice(0,10);const diff=Date.now()-d,m=Math.floor(diff/60000);if(m<60)return m<=1?'刚刚':m+'分钟前';if(m<1440)return Math.floor(m/60)+'小时前';return Math.floor(m/1440)+'天前'}
 function toggleAll(){if(allSelected.value)store.selectedIds=store.selectedIds.filter(id=>!filteredPage.value.some(c=>c.id===id));else filteredPage.value.forEach(c=>{if(!store.selectedIds.includes(c.id))store.selectedIds.push(c.id)})}
+function goCfgPage(){const n=Math.min(totalPages.value,Math.max(1,parseInt(cfgJumpPage.value)||1));store.page=n;cfgJumpPage.value=''}
 function confirmDelete(c){if(confirmingDelete.value===c.id){store.remove(c.id);confirmingDelete.value=null}else confirmingDelete.value=c.id}
 async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/configs/'+id,{method:'DELETE'})}catch(e){}};store.selectedIds=[];confirmingBatch.value=false;store.load()}
 async function batchExport(){const all=[];for(const id of store.selectedIds){all.push(await(await app.api('/api/v1/extraction/configs/'+id)).json())};const b=new Blob([JSON.stringify(all,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='configs.json';a.click()}
 function pickImport(){importInput.value.click()}
 async function doImport(e){const f=e.target.files[0];if(!f)return;try{const list=JSON.parse(await f.text());if(!Array.isArray(list))return;for(const item of list){delete item.id;delete item.created_at;delete item.updated_at;item.enabled=true;try{await app.api('/api/v1/extraction/configs',{method:'POST',body:item})}catch(ex){}};store.load()}catch(ex){};e.target.value=''}
 async function copyConfig(id){try{const d=await(await app.api('/api/v1/extraction/configs/'+id)).json();const base=(d.name||'')+' (副本)';let nm=base,n=1;while(store.items.some(x=>x.name===nm)){n++;nm=base+n};d.name=nm;delete d.id;await app.api('/api/v1/extraction/configs',{method:'POST',body:d});store.load()}catch(e){}}
-function goTasks(cid){store.filter=cid;app.activeTab='tasks'}
+function goTasks(cid){cfgHighlightId.value=cid;store.filter=cid;app.activeTab='tasks'}
 function usePreset(key){store.openEdit(null);const d={blank:{fields:[],system_prompt:'你是一位专业的数据提取助手。请从以下内容中提取指定字段，以 JSON 格式返回。',user_prompt:'请提取:\n\n{{content}}\n\n字段:\n{{field_definitions}}'}};const p=d[key];if(p){store.editing.fields=p.fields||[];store.editing.system_prompt=p.system_prompt;store.editing.user_prompt=p.user_prompt}}
 
 // ── Config Popover ──
@@ -138,5 +142,5 @@ function stLabelShort(st){const m={pending:'待执行',running:'运行中',compl
 function schLabelShort(t){const st=t.schedule_type||t.exec_settings?.schedule_type;if(!st||st==='once')return'一次';const m={hourly:'每小时',daily:'每天',weekly:'每周',cron:'Cron'};return m[st]||st}
 </script>
 <style scoped>
-.configs-view{display:flex;flex-direction:column}
+.configs-view{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto}
 </style>

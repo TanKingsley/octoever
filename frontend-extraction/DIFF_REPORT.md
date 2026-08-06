@@ -1,87 +1,82 @@
 # 前端迁移 Diff 审计报告
 # 原版: src/octoever/static/extraction.html
 # Vite: frontend-extraction/src
-# 时间: 2026-08-05 22:16
-# 模块: tasks
+# 时间: 2026-08-06 15:10
+# 模块: configs
 
 
 ──────────────────────────────────────────────────
-  模块: tasks
+  模块: configs
 ──────────────────────────────────────────────────
 
 ──────────────────────────────────────────────────
   按钮数量差异
 ──────────────────────────────────────────────────
-  '+ 新建任务' → 原版:1个 Vite:0个
-  '=totalPages" @click="page++;loadTasks();" style="border-radi' → 原版:1个 Vite:0个
+  '=cfgTotalPages" @click="cfgPage++" style="border-radius:6px;' → 原版:1个 Vite:0个
   '◀ 上一页' → 原版:1个 Vite:0个
+  '＋ 新建配置' → 原版:2个 Vite:0个
 
 ──────────────────────────────────────────────────
-  v-model 原版独有 (6个)
+  v-model 原版独有 (3个)
 ──────────────────────────────────────────────────
-  jumpPage
-  selectedIds
-  taskFilter.search
-  taskFilter.source
-  taskFilter.status
-  taskFilter.type
+  cfgFilter
+  cfgJumpPage
+  selectedConfigIds
 
 ──────────────────────────────────────────────────
-  v-if 原版独有 (9个)
+  v-if 原版独有 (8个)
 ──────────────────────────────────────────────────
-  confirmingDelete!==t.id
-  confirmingDelete==='batch'
-  selectedIds.length>0
-  t.status==='paused'
-  t.status==='running'
-  tab==='tasks'
-  taskFilter.config_id
-  tasks.length===0
-  totalPages>1
+  cfgHighlightId
+  cfgTotalPages>1
+  configs.length===0
+  confirmingDelete!==c.id
+  confirmingDelete==='cfg-batch'
+  pagedConfigs.length>0
+  selectedConfigIds.length>0
+  tab==='configs'
 
 ──────────────────────────────────────────────────
   @click 原版独有 (20个)
 ──────────────────────────────────────────────────
-  batchDelete
-  batchExport
-  cloneTask(t.id)
-  controlTask(t.id,'pause')
-  controlTask(t.id,'resume')
-  deleteTask(t.id)
-  goConfigsById(t.config_id)
-  openTaskDetail(t.id)
-  page++;loadTasks();
-  page--;loadTasks();
-  showCreateTask=true;wizardStep=0;resetWizValidation();loadSchema();loadSchedData();
-  showCreateTask=true;wizardStep=0;resetWizValidation();loadSchema();newTask.source.type='db_field';
-  showCreateTask=true;wizardStep=0;resetWizValidation();newTask.source.type='file_upload';
-  showCreateTask=true;wizardStep=0;resetWizValidation();newTask.source.type='server_dir';
-  tab='models';loadModels();
-  tab='schedules';loadSchedules();
-  tab='sys';sysTab='schedule';loadSchedData()
-  taskFilter.config_id='';page=1;loadTasks();
-  taskFilter.status='';loadTasks();
-  taskFilter.status==='completed'?(taskFilter.status='',loadTasks()):(taskFilter.status='completed',loadTasks());
+  batchDeleteConfigs
+  batchExportConfigs
+  cfgActiveCard='calls';tab='tasks';loadTasks();taskFilter.status='';taskFilter.source='';taskFilter.search='';taskFilter.type=''
+  cfgActiveCard='disabled';cfgFilter='disabled';cfgPage=1
+  cfgActiveCard='enabled';cfgFilter='enabled';cfgPage=1
+  cfgActiveCard='total';cfgFilter='';cfgPage=1;document.querySelector('.config-table-wrap')?.scrollIntoView({behavior:'smooth'})
+  cfgHighlightId='';loadConfigs();
+  cfgPage++
+  cfgPage--
+  copyConfig(c.id)
+  deleteConfig(c.id)
+  goTasksByConfig(c.id)
+  pickCfgImport
+  showConfigEdit(c.id)
+  showConfigEdit(null)
+  toggleConfigEnabled(c)
+  usePreset('blank')
+  usePreset('communication')
+  usePreset('finance')
+  usePreset('interrogation')
 
 ──────────────────────────────────────────────────
   style属性 原版独有 (10个)
 ──────────────────────────────────────────────────
+  background:#ecfdf5;color:#10b981;
+  background:#ecfeff;color:#06b6d4;
+  background:#eff6ff;color:#3b82f6;
+  background:#f3f4f6;color:#6b7280;
   background:#fde68a;border-radius:2px;padding:1px 2px;
-  background:linear-gradient(135deg,#f5fdf9 0%,#e6f9f0 50%,#d1f5e3 100%);box-shadow:0 8px 24px -4px rg
-  background:linear-gradient(135deg,#f5fdfd 0%,#e6f9fa 50%,#d0f2f5 100%);box-shadow:0 8px 24px -4px rg
-  background:linear-gradient(135deg,#fefafa 0%,#fef0f0 50%,#fdd5d5 100%);box-shadow:0 8px 24px -4px rg
-  background:linear-gradient(135deg,#fffcf5 0%,#fef6e0 50%,#fde9b0 100%);box-shadow:0 8px 24px -4px rg
-  background:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa,#3b82f6) left/4px 100% no-
-  border-radius:3px;position:relative;
-  border-radius:6px;
-  box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;
-  box-shadow:0 4px 14px rgba(79,110,247,.25);transition:all .2s;
+  background:#fdf2f8;color:#ec4899;
+  background:#fff7ed;color:#f59e0b;
+  background:linear-gradient(135deg,#06b6d4,#22d3ee);
+  background:linear-gradient(135deg,#10b981,#34d399);
+  background:linear-gradient(135deg,#3b82f6,#6366f1);
 
 ──────────────────────────────────────────────────
   placeholder 原版独有
 ──────────────────────────────────────────────────
   'N'
-  '搜索任务名称...'
 
 ──────────────────────────────────────────────────
   API URL 原版独有 (43个)
@@ -185,27 +180,25 @@
   '
           '
   '
-          
-        '
-  '
             '
+  ' 导入'
   '&times;'
   '')+''
   ''+m+''
   ''+match+''
-  '+ 新建任务'
   '// 无模型输出'
   '/g,'&gt;').replace(/\n/g,''
   '/g,'&gt;');sourceHighlight.value=before+''
   '/g,'&gt;');var after=text.slice(cur.idx+cur.len).replace(/&/g,'&amp;').replace(/'
-  '0&&t.actual_concurrency'
+  '3个字段 · 金额/币种/交易时间 · 正则提取模式'
+  '5个字段 · 手机号/QQ/微信/邮箱/社交平台'
+  '5个字段 · 警情类型/发生地点/涉案人员/报警时间/处置结果'
+  '6个字段 · 姓名/性别/出生日期/身份证号/手机号/住址'
+  '8个字段 · 嫌疑人姓名/身份证号/涉案金额/案由/时间/地点/性别/出生日期'
   '= '
   '=0&&j'
-  '=7?'#ef4444':(t.exec_settings&&t.exec_settings.priority||5)'
   '=d1&&d'
-  'Cron'
   'maxX)maxX=n.x;if(n.y'
-  'vb?costSortDir.value:va'
 
 ──────────────────────────────────────────────────
   ref/reactive初始值差异

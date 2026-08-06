@@ -9,9 +9,14 @@ export const useScheduleStore = defineStore('schedules', () => {
   const filter = ref('')
 
   const filtered = computed(() => {
-    if (!filter.value) return items.value
-    const q = filter.value.toLowerCase()
-    return items.value.filter(s => s.name.toLowerCase().includes(q))
+    let list = items.value
+    if (filter.value === 'enabled') list = list.filter(s => s.schedule_enabled !== false)
+    else if (filter.value === 'disabled') list = list.filter(s => s.schedule_enabled === false)
+    else if (filter.value) {
+      const q = filter.value.toLowerCase()
+      list = list.filter(s => s.name.toLowerCase().includes(q))
+    }
+    return list
   })
 
   const paged = computed(() => {

@@ -28,6 +28,7 @@
                 <span style="font-weight:500;min-width:80px;">{{h.time}}</span>
                 <span :style="{color:h.status==='ok'?'#10b981':'#ef4444'}">{{h.status==='ok'?'✅ 成功':'❌ 失败'}}</span>
                 <span style="color:var(--c-text-muted);flex:1;">{{h.message||h.task_id||''}}</span>
+                <button v-if="h.task_id" class="btn btn-xs btn-icon hover-blue" @click.stop="openTaskDetail(h.task_id)" title="查看任务" v-html="icons.edit||''"></button>
               </div>
             </td></tr>
           </template></tbody>
