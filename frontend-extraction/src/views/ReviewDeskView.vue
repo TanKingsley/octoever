@@ -140,7 +140,7 @@ import { marked } from 'marked'
 
 const app=useAppStore()
 const records=ref([]);const selected=ref(null);const search=ref('');const statusFilter=ref('pending')
-const page=ref(1);const pageSize=10;const expanded=reactive({})
+const page=ref(1);const pageSize=10;const expanded=reactive({});const taskNames=ref({})
 const previewResult=ref(null);const rejectShow=ref(false);const rejectReason=ref('');const batchRejectOpen=ref(false)
 const myOnly=ref(false);const selectedIds=ref([]);const transferShow=ref(false);const transferSearch=ref('');const transferIds=ref([])
 const configs=ref([]);const reviewAuditors=ref([]);const detailTask=ref(null)
@@ -199,7 +199,9 @@ async function load(){
   try{const r=await app.api('/api/v1/review/records?limit=9999');records.value=((await r.json()).records||[]).map(r=>({...r,locked_by:''}))}catch(e){}
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{const ar=await app.api('/api/v1/review/auditors');reviewAuditors.value=(await ar.json()).auditors||[]}catch(e){}
+  checkOrphans()
 }
+async function checkOrphans(){const ids=[...new Set(records.value.map(r=>r.task_id).filter(Boolean))];for(const tid of ids){const cur=taskNames.value[tid];if(cur&&cur!==tid.slice(0,8)&&cur!=='[已删除]')continue;try{const t=await(await app.api('/api/v1/extraction/tasks/'+tid,{_silent:true})).json();taskNames.value[tid]=t.name||tid.slice(0,8)}catch(e){taskNames.value[tid]='[已删除]'}}}
 
 async function select(r){selected.value=r;previewResult.value=null;detailTask.value=null;sourceHighlight.value='';_matchPositions.value=[];_matchIndex.value=-1
   try{detailTask.value=await(await app.api('/api/v1/extraction/tasks/'+r.task_id)).json()}catch(e){}
@@ -220,7 +222,7 @@ function toggleChild(rid){const i=selectedIds.value.indexOf(rid);if(i>=0)selecte
 function toggleTask(g){const cids=g.children.map(c=>c.id);const all=g.children.every(c=>selectedIds.value.includes(c.id));if(all)selectedIds.value=selectedIds.value.filter(id=>!cids.includes(id));else cids.forEach(id=>{if(!selectedIds.value.includes(id))selectedIds.value.push(id)})}
 function taskChecked(g){return g.children.length>0&&g.children.every(c=>selectedIds.value.includes(c.id))}
 function taskPartial(g){return g.children.some(c=>selectedIds.value.includes(c.id))&&!taskChecked(g)}
-function taskName(tid){return tid?.slice(0,8)||'?'}
+function taskName(tid){if(!tid)return'?';if(!taskNames.value[tid]){taskNames.value[tid]=tid.slice(0,8);app.api('/api/v1/extraction/tasks/'+tid,{_silent:true}).then(r=>{if(r.ok)return r.json()}).then(t=>{if(t&&t.name)taskNames.value[tid]=t.name;else taskNames.value[tid]='[已删除]'}).catch(()=>{taskNames.value[tid]='[已删除]'})}return taskNames.value[tid]||tid.slice(0,8)}
 function docName(c){return c.source_ref||('#'+(c.result_id||'').slice(0,8))}
 function cfgName(tid){const c=configs.value.find(x=>x.id===tid);return c?c.name:'—'}
 function stLabel(st){const m={pending:'待审核',approved:'已通过',rejected:'已驳回',corrected:'已修正',auto_passed:'自动通过'};return m[st]||st}

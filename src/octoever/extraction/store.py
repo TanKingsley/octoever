@@ -542,6 +542,15 @@ class ExtractionStore:
                 result_path.unlink()
             except Exception:
                 pass
+        # 级联删除审核记录
+        try:
+            from ..review.store import get_review_store
+            rs = get_review_store(self._tenant_id)
+            n = rs.delete_records_by_task(task_id)
+            if n > 0:
+                logger.info(f"[级联] 删除任务 {task_id[:8]} 的审核记录 {n} 条")
+        except Exception as e:
+            logger.warning(f"[级联] 清理审核记录失败: {e}")
         return True
 
     def _persist_tasks(self) -> None:

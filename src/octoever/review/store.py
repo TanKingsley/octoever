@@ -231,6 +231,26 @@ class ReviewStore:
             self._save_rules()
         return r
 
+    def delete_record(self, record_id: str) -> bool:
+        """删除单条审核记录。"""
+        self._ensure_loaded()
+        with self._lock:
+            before = len(self._records)
+            self._records = [r for r in self._records if r.id != record_id]
+            if len(self._records) < before:
+                self._save_records()
+                return True
+        return False
+
+    def delete_records_by_task(self, task_id: str) -> int:
+        """级联删除：删除指定任务的所有审核记录。返回删除条数。"""
+        self._ensure_loaded()
+        before = len(self._records)
+        with self._lock:
+            self._records = [r for r in self._records if r.task_id != task_id]
+            self._save_records()
+        return before - len(self._records)
+
     def delete_rule(self, rule_id: str) -> bool:
         self._ensure_loaded()
         if rule_id not in self._rules:

@@ -149,6 +149,14 @@ async def delete_auditor(auditor_id: str, request: Request):
 # 审核记录 + 操作日志
 # ═══════════════════════════════════════════════════════════
 
+@router.delete("/records/{record_id}")
+async def delete_record(record_id: str):
+    ok = get_review_store().delete_record(record_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="审核记录不存在")
+    return {"status": "ok"}
+
+
 @router.get("/records")
 async def list_records(status: str = Query(""), days: int = Query(30), offset: int = Query(0), limit: int = Query(50)):
     records = get_review_store().list_records(status=status, days=days, offset=offset, limit=limit)
