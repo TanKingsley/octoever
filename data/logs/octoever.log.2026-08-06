@@ -1,0 +1,203 @@
+2026-08-06 00:24:19 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 00:24:19 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 00:24:19 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 01:35:27 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 01:35:27 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 01:35:27 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 02:44:47 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 02:44:47 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 02:44:47 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 03:45:47 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 03:45:47 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 03:45:47 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 04:46:47 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 04:46:47 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 04:46:47 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 05:47:47 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 05:47:47 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 05:47:47 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 06:48:47 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 06:48:47 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 06:48:47 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 08:11:08 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 08:11:09 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 08:11:09 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 08:26:15 [WARNING] langchain_openai.chat_models._client_utils: langchain-openai injected a custom httpx transport to apply `http_socket_options`, which disables httpx's proxy auto-detection (system proxy configuration detected). Set `LANGCHAIN_OPENAI_TCP_KEEPALIVE=0` or pass `http_socket_options=()` to restore default proxy behavior, or supply `openai_proxy` / your own `http_client` / `http_async_client` to take full control.
+2026-08-06 08:26:15 [INFO] octoever.history.store: 加载了 500 条查询历史
+2026-08-06 09:12:11 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 09:12:11 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 09:12:11 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 10:12:11 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 10:12:11 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 10:12:11 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 10:31:59 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已停止
+2026-08-06 10:31:59 [INFO] octoever.main: 🛑 OctoEver 服务关闭中...
+2026-08-06 10:31:59 [INFO] octoever.api.deps: 所有资源已清理完毕
+2026-08-06 10:32:08 [INFO] __main__:    Auth:   JWT 多租户鉴权已启用
+2026-08-06 10:32:08 [INFO] __main__:    Rate:   400 req/min 每 IP
+2026-08-06 10:32:08 [INFO] __main__:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-06 10:32:08 [INFO] __main__:    Metrics: 已启用 (/metrics)
+2026-08-06 10:32:09 [INFO] octoever.main:    Auth:   JWT 多租户鉴权已启用
+2026-08-06 10:32:09 [INFO] octoever.main:    Rate:   400 req/min 每 IP
+2026-08-06 10:32:09 [INFO] octoever.main:    CORS:   http://localhost:8000,http://localhost:5173
+2026-08-06 10:32:09 [INFO] octoever.main:    Metrics: 已启用 (/metrics)
+2026-08-06 10:32:09 [INFO] octoever.main: 🐙 OctoEver 服务启动
+2026-08-06 10:32:09 [INFO] octoever.main:    LLM:    openai / deepseek-v4-flash (mode=direct)
+2026-08-06 10:32:09 [INFO] octoever.main:    Embed:  local / all-MiniLM-L6-v2
+2026-08-06 10:32:09 [INFO] octoever.main:    DB:     mysql+pymysql:***@127.0.0.1:3306/anti_fraud_case
+2026-08-06 10:32:09 [INFO] octoever.main:    Chroma: ./data/chroma
+2026-08-06 10:32:09 [INFO] octoever.main:    API:    http://0.0.0.0:8000
+2026-08-06 10:32:09 [INFO] octoever.main:    Docs:   http://0.0.0.0:8000/docs
+2026-08-06 10:32:09 [INFO] octoever.config_validator: ✅ 配置校验通过
+2026-08-06 10:32:09 [INFO] octoever.main:    Sched:  智能提取定时调度器已启动
+2026-08-06 10:32:09 [INFO] octoever.main:    Sched:  任务调度引擎已启动（最大并发=3）
+2026-08-06 10:32:09 [INFO] octoever.main:    Clean:  文件定期清理已启动（7天过期，每天清理）
+2026-08-06 10:32:09 [INFO] octoever.main:    Cost:  成本巡检已启动（每120秒检查，日志间隔3600秒
+2026-08-06 10:32:09 [INFO] octoever.main:    Cost:  成本批量刷盘已启动（每30秒）
+2026-08-06 10:32:09 [INFO] octoever.embedding.local: 🧠 本地 Embedding 提供者初始化: model=all-MiniLM-L6-v2, workers=2
+2026-08-06 10:32:09 [INFO] octoever.embedding.local: 🧠 开始加载 SentenceTransformer 模型: all-MiniLM-L6-v2
+2026-08-06 10:32:09 [INFO] octoever.main: 📧 邮件调度器已启动 (每60s检查一次)
+2026-08-06 10:32:09 [INFO] sentence_transformers.base.model: No device provided, using mps
+2026-08-06 10:32:09 [INFO] octoever.extraction.scheduler: ⏰ 智能提取定时调度器已启动 (每分钟检查)
+2026-08-06 10:32:09 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-06 10:32:11 [INFO] octoever.embedding.local: ✅ 模型加载完成: all-MiniLM-L6-v2, 耗时 1.4s
+2026-08-06 10:32:11 [INFO] octoever.main: ✅ 嵌入模型预热完成 (attempt 1)
+2026-08-06 10:33:09 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 10:33:09 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 10:33:09 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 10:33:26 [INFO] octoever.auth.jwt_handler: 🔐 JWT 签发: user=admin, tenant=default, role=admin, expire_hours=24, tv=2
+2026-08-06 10:34:17 [INFO] octoever.db.connector: 🔗 创建数据库引擎: dialect=mysql
+2026-08-06 10:34:17 [INFO] octoever.db.connector: ✅ 数据库引擎创建成功: dialect=mysql
+2026-08-06 10:34:18 [INFO] octoever.db.connector: 📋 Schema 内省完成: 8 张表, 耗时 0.07s
+2026-08-06 10:34:18 [INFO] octoever.history.store: 加载了 500 条查询历史
+2026-08-06 10:42:43 [INFO] octoever.auth.jwt_handler: 🔐 JWT 签发: user=admin, tenant=default, role=admin, expire_hours=24, tv=2
+2026-08-06 11:33:10 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 11:33:10 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 11:33:10 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 12:36:43 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 12:36:43 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 12:36:43 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 13:37:31 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.0% (¥0.00/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 13:37:31 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 13:37:31 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 14:25:32 [INFO] octoever.chroma: 📦 ChromaDB 本地客户端: persist_dir=./data/chroma
+2026-08-06 14:25:32 [INFO] octoever.chroma: ✅ ChromaDB 本地客户端初始化成功
+2026-08-06 14:25:32 [INFO] octoever.utils.doc_store: 📄 文档已保存(待确认): 笔录0 (张奇风).pdf
+2026-08-06 14:25:32 [INFO] octoever.utils.doc_parser: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-06 14:25:35 [INFO] octoever.api.routes_extraction_task: 任务创建: 预估条目数=1 source=file_upload
+2026-08-06 14:25:35 [INFO] octoever.api.routes_extraction_task: 创建任务: name=任务链测试A id=a2186fb6b1f2
+2026-08-06 14:25:35 [INFO] octoever.extraction.dag_engine: [DAG] 拓扑排序: start(start) → vote(n17858) → merge(n17858) → task(t1) → condition(n17858) → retry(n17858) → task(n17858) → end(n17858)
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG] 任务链: start(start) → vote(n17858) → merge(n17858) → task(t1) → condition(n17858) → retry(n17858) → task(n17858) → end(n17858)
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-1/8] 执行节点: start(start)
+2026-08-06 14:25:35 [INFO] octoever.utils.doc_parser: PDF 解析完成(PyMuPDF): 7 页, 7 页有文字, 4320 字符
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [文件读取-云端] 笔录0 (张奇风).pdf: 本地解析4332字符（用于回溯），文件路径: /Users/changc_cq/OctoEver/data/default/docs/6b5edefe5360.pdf
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [文件读取] 共 1 个文件，产出 1 条提取任务
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-Start] 读取 1 条数据
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-1/8] start(start) 完成: 1 条, 10.8ms
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-2/8] 执行节点: vote(n17858)
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-2/8] vote(n17858) 完成: 0 条, 0.0ms
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-3/8] 执行节点: merge(n17858)
+2026-08-06 14:25:35 [INFO] octoever.extraction.dag_engine: [DAG-Merge] 策略=union, 共 0 条
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-3/8] merge(n17858) 完成: 0 条, 0.0ms
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-4/8] 执行节点: task(t1)
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [DAG-Task] 提取: file:笔录0 (张奇风).pdf len=4332
+2026-08-06 14:25:35 [INFO] octoever.extraction.engine: [提取] LLM调用 [file:笔录0 (张奇风).pdf]: model=deepseek-v4-flash prompt=请从以下笔录中提取信息：
+
+询问笔录
+第　1　次
+时间
+2026年03月15日19时34分
+至
+2026年03月15日20时50分
+地点
+高照派出所询问室1
+询问人
+沈周扬      浙江省嘉兴市公安...
+2026-08-06 14:25:50 [INFO] octoever.cost.store: [成本] extraction user=admin model=deepseek-v4-flash input=2948 output=1394 duration=14882ms cost=0.002847 CNY
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 14882.7ms content_len=228 preview={
+  "suspect_name": "张奇风",
+  "id_card": "372925199711091715",
+  "amount": 761614,
+  "crime_type": "诈...
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:笔录0 (张奇风).pdf]: JSON
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [DAG-Task] 完成: 1 条, success=1
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [DAG-4/8] task(t1) 完成: 1 条, 14903.9ms
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [DAG-5/8] 执行节点: condition(n17858)
+2026-08-06 14:25:50 [INFO] octoever.extraction.dag_engine: [DAG-Condition] confidence != 80, 共 1 条
+2026-08-06 14:25:50 [INFO] octoever.extraction.dag_engine: [DAG-Condition] 分流: True=0 False=1
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [DAG-5/8] condition(n17858) 完成: 1 条, 0.1ms
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [DAG-6/8] 执行节点: retry(n17858)
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [DAG-Task] 提取: file:笔录0 (张奇风).pdf len=4332
+2026-08-06 14:25:50 [INFO] octoever.extraction.engine: [提取] LLM调用 [file:笔录0 (张奇风).pdf]: model=N/A prompt=询问笔录
+第　1　次
+时间
+2026年03月15日19时34分
+至
+2026年03月15日20时50分
+地点
+高照派出所询问室1
+询问人
+沈周扬      浙江省嘉兴市公安局秀洲区分局高照派出所
+王建...
+2026-08-06 14:25:58 [INFO] octoever.cost.store: [成本] extraction user=admin model=deepseek-v4-flash input=2742 output=1318 duration=7965ms cost=0.002691 CNY
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [提取] LLM返回 [file:笔录0 (张奇风).pdf]: 7965.6ms content_len=2625 preview={
+  "询问次数": 1,
+  "时间": {
+    "开始": "2026年03月15日19时34分",
+    "结束": "2026年03月15日20时50分"
+  },
+  "地点": "...
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [提取] 输出类型 [file:笔录0 (张奇风).pdf]: JSON
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG-Task] 完成: 1 条, success=1
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG-6/8] retry(n17858) 完成: 1 条, 7973.9ms
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG-7/8] 执行节点: task(n17858)
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG-7/8] task(n17858) 完成: 0 条, 0.0ms
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG-8/8] 执行节点: end(n17858)
+2026-08-06 14:25:58 [INFO] octoever.extraction.dag_engine: [DAG-End] 落库 0 条
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG-End] 结果写入: 0 条
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG-8/8] end(n17858) 完成: 0 条, 17.8ms
+2026-08-06 14:25:58 [INFO] octoever.extraction.engine: [DAG] 执行完成: 0 条结果
+2026-08-06 14:38:47 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 14:38:47 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 14:38:47 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 15:38:48 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 15:38:48 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 15:38:48 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 16:12:31 [WARNING] octoever.auth.jwt_handler: ⏰ JWT 已过期
+2026-08-06 16:13:03 [INFO] octoever.auth.jwt_handler: 🔐 JWT 签发: user=admin, tenant=default, role=admin, expire_hours=24, tv=2
+2026-08-06 16:38:48 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 16:38:48 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 16:38:48 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 17:38:48 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 17:38:48 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 17:38:48 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 17:41:55 [INFO] octoever.api.routes_extraction_config: 创建配置: name=笔录结构化 v1点多 id=bed2d27e531e
+2026-08-06 17:41:58 [INFO] octoever.api.routes_extraction_config: 删除配置: id=bed2d27e531e
+2026-08-06 17:42:03 [INFO] octoever.api.routes_extraction_config: 创建配置: name=笔录结构化 v1 id=17159fcf6c63
+2026-08-06 17:42:08 [INFO] octoever.api.routes_extraction_config: 创建配置: name=笔录结构化 v1 (副本) id=ca79812a3f83
+2026-08-06 17:42:11 [INFO] octoever.api.routes_extraction_config: 删除配置: id=17159fcf6c63
+2026-08-06 17:42:15 [INFO] octoever.api.routes_extraction_config: 创建配置: name=笔录结构化 v1 id=f9041f6dd02c
+2026-08-06 17:58:13 [INFO] octoever.api.routes_extraction_config: 删除配置: id=be573a484e48
+2026-08-06 18:50:24 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 18:50:24 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 18:50:24 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 20:00:01 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 20:00:01 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 20:00:01 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 21:00:02 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 21:00:02 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 21:00:02 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 21:07:58 [INFO] octoever.api.routes_extraction_dag: DAG总结请求: nodes=7 edges=7 prompt_len=953 model=deepseek-v4-flash
+2026-08-06 21:08:58 [INFO] octoever.cost.store: [成本] dag-summary user= model=deepseek-v4-flash input=593 output=5434 duration=59927ms cost=0.01088 CNY
+2026-08-06 21:08:58 [INFO] octoever.api.routes_extraction_dag: DAG总结成功: 59929.9ms preview=1. 流程概述  
+   按节点定义应为：start → 首个 task → condition 分流 → 第二个 task/merge → vote → en
+2026-08-06 21:09:12 [INFO] octoever.api.routes_cost: ✅ 旧成本模型数据已迁移到新字段
+2026-08-06 21:28:25 [INFO] octoever.api.routes_extraction_dag: DAG总结请求: nodes=7 edges=7 prompt_len=953 model=deepseek-v4-flash
+2026-08-06 21:29:25 [INFO] octoever.cost.store: [成本] dag-summary user= model=deepseek-v4-flash input=593 output=5929 duration=59346ms cost=0.01187 CNY
+2026-08-06 21:29:25 [INFO] octoever.api.routes_extraction_dag: DAG总结成功: 59349.6ms preview=1. 流程概述：链路应从 start 开始，经 task、condition、merge、vote 到 end 结束；但当前连线含自环和缺失，实际未形成有效链路
+2026-08-06 22:00:02 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 22:00:02 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 22:00:02 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 23:03:15 [INFO] octoever.main: [成本巡检] deepseek-v4-flash: 0.6% (¥0.01/¥1.00) period=daily warn=True ch=['wecom', 'feishu', 'email']
+2026-08-06 23:03:15 [INFO] octoever.main: [成本巡检] poweragent-json: 0.0% (¥0.00/¥100.00) period=daily warn=True ch=[]
+2026-08-06 23:03:15 [INFO] octoever.main: [成本巡检] poweragent-md: 0.0% (¥0.00/¥30.00) period=daily warn=True ch=['wecom', 'feishu', 'email']

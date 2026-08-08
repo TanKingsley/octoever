@@ -14,6 +14,7 @@ export const useTaskStore = defineStore('tasks', () => {
   const pageSize = ref(10)
   const selectedIds = ref([])
   const stats = ref({ total: 0, success: 0, failed: 0, running: 0, scheduled: 0, today: 0, total_processed: 0, today_processed: 0 })
+  const hasData = ref(false)
 
   // 新建任务向导
   const creating = ref(false)
@@ -79,6 +80,7 @@ export const useTaskStore = defineStore('tasks', () => {
       const d = await r.json()
       list.value = d.tasks || []
       total.value = d.total || 0
+      if(total.value>0)hasData.value=true
     } catch (e) {}
   }
 
@@ -87,6 +89,7 @@ export const useTaskStore = defineStore('tasks', () => {
     try {
       const r = await app.api('/api/v1/extraction/stats/overview')
       stats.value = await r.json()
+      if(stats.value.total>0)hasData.value=true
     } catch (e) {}
   }
 
@@ -159,5 +162,5 @@ export const useTaskStore = defineStore('tasks', () => {
     load()
   }
 
-  return { list, total, detail, results, resTotal, resPage, filter, page, pageSize, selectedIds, stats, creating, wizardStep, newTask, paged, totalPages, stLabel, sLabel, schLabel, fmtMs, fmtDate, load, loadStats, loadDetail, loadDetailResults, create, remove, pause, resume, cancel, retryFailed, resetFilter }
+  return { list, total, detail, results, resTotal, resPage, filter, page, pageSize, selectedIds, stats, hasData, creating, wizardStep, newTask, paged, totalPages, stLabel, sLabel, schLabel, fmtMs, fmtDate, load, loadStats, loadDetail, loadDetailResults, create, remove, pause, resume, cancel, retryFailed, resetFilter }
 })

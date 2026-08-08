@@ -10,11 +10,17 @@
       <div class="stat-card" style="background:linear-gradient(135deg,#fefafa,#fef0f0);border-left:4px solid #fca5a5;"><div class="stat-val" style="color:#dc2626;">{{dagTasks.filter(t=>t.status==='failed'||t.status==='partial').length}}</div><div class="stat-lbl">异常</div></div>
       <div class="stat-card" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:#059669;">{{dagTasks.filter(t=>t.status==='completed').length}}</div><div class="stat-lbl">已完成</div></div>
     </div>
-    <div class="card fill" style="overflow:hidden;" v-if="dagTasks.length>0">
+    <div class="card" style="margin-bottom:8px;" v-if="hasChainData"><div class="card-toolbar">
+      <select class="form-select" v-model="chainFilter.status" @change="chainFilter.page=1" style="width:110px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">运行中</option><option value="completed">完成</option><option value="failed">失败</option><option value="partial">部分完成</option></select>
+      <div style="position:relative;flex:1;max-width:200px;"><input class="form-input" v-model="chainFilter.search" placeholder="搜索任务名称..." style="padding-left:28px;"><span v-html="app.icons.search" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);width:13px;height:13px;display:inline-flex;"></span></div>
+      <div style="flex:1;"></div>
+      <span style="font-size:11px;color:var(--c-text-muted);">{{filteredDagTasks.length}} 条</span>
+    </div></div>
+    <div class="card fill" style="overflow:hidden;" v-if="hasChainData">
       <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
         <thead><tr><th>任务名称</th><th>DAG策略</th><th>状态</th><th>进度</th><th>耗时</th><th>创建时间</th><th style="width:120px;">操作</th></tr></thead>
         <tbody>
-          <tr v-for="t in dagTasks" :key="t.id" style="height:34px;" :style="{opacity:t.status==='cancelled'?'.5':'1'}">
+          <tr v-for="t in filteredDagTasks" :key="t.id" style="height:34px;" :style="{opacity:t.status==='cancelled'?'.5':'1'}">
             <td style="font-weight:500;font-size:12px;"><a href="javascript:void(0)" @click="openTaskDetail(t.id)" style="color:var(--c-accent);">{{t.name}}</a></td>
             <td style="font-size:11px;color:var(--c-text-muted);">{{dagPolicyName(t.exec_settings&&t.exec_settings.policy_id)||'—'}}</td>
             <td><span class="tag" :class="'tag-'+t.status">{{stLabel(t.status)}}</span></td>
@@ -28,7 +34,7 @@
           </tr>
         </tbody></table></div>
     </div>
-    <div v-if="dagTasks.length===0" style="flex:1;display:flex;align-items:center;justify-content:center;">
+    <div v-if="!hasChainData" style="flex:1;display:flex;align-items:center;justify-content:center;">
       <task-chain-octopus @new-chain="openDagCreate()" @data-flow="app.activeTab='dagflow'"></task-chain-octopus>
     </div>
     </template>
@@ -179,7 +185,14 @@
 <script setup>
 import { ref, reactive, computed, onMounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
 const app=useAppStore()
-const dagTasks=ref([]);const dagFlows=ref([]);const dagCreateOpen=ref(false)
+const dagTasks=ref([]);const dagFlows=ref([]);const dagCreateOpen=ref(false);const hasChainData=ref(false)
+const chainFilter=reactive({status:'',search:'',page:1})
+const filteredDagTasks=computed(()=>{
+  let l=dagTasks.value
+  if(chainFilter.status)l=l.filter(t=>t.status===chainFilter.status)
+  if(chainFilter.search){const q=chainFilter.search.toLowerCase();l=l.filter(t=>(t.name||'').toLowerCase().includes(q))}
+  return l
+})
 const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateSourceType=ref('file_upload')
 const dagCreateParseMode=ref('local');const dagCreateDirPath=ref('');const dagCreateTableName=ref('')
 const dagCreatePriority=ref(5);const dagCreateConcurrency=ref(3)
@@ -194,7 +207,7 @@ const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'�
 
 onMounted(()=>loadAll())
 async function loadAll(){
-  try{const r=await app.api('/api/v1/extraction/tasks?type=chain&days=90');dagTasks.value=((await r.json()).tasks||[])}catch(e){}
+  try{const r=await app.api('/api/v1/extraction/tasks?type=chain&days=90');dagTasks.value=((await r.json()).tasks||[]);if(dagTasks.value.length>0)hasChainData.value=true}catch(e){}
   try{const r=await app.api('/api/v1/schedule/policies?type=task_chain');dagFlows.value=((await r.json()).policies||[]).filter(p=>p.policy_type==='task_chain')}catch(e){}
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
 }

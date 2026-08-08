@@ -25,7 +25,7 @@
       <div class="stat-card" @click="app.activeTab='schedules'" style="background:linear-gradient(135deg,#f5fdfd,#e6f9fa,#d0f2f5);border-left:4px solid #67e8f9;cursor:pointer;"><div class="stat-icon" v-html="app.icons.clock"></div><div class="stat-val" style="color:#0891b2;">{{store.stats.scheduled||0}}</div><div class="stat-lbl">定时任务</div></div>
       <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5,#fef6e0,#fde9b0);border-left:4px solid #fcd34d;"><div class="stat-icon" v-html="app.icons.cube"></div><div class="stat-val" style="color:#d97706;">{{store.stats.total_processed||0}}</div><div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;"><div class="stat-lbl" style="margin-bottom:0;">累计处理</div><div style="font-size:10px;color:#d97706;">{{store.stats.today_processed>0?'今日 +'+store.stats.today_processed:'—'}}</div></div><div class="stat-lbl" style="margin-bottom:0;text-align:left;">并发上限 {{store.stats.max_concurrent||3}}</div></div>
     </div>
-    <div class="card" style="margin-bottom:8px;" v-if="store.total>0"><div class="card-toolbar">
+    <div class="card" style="margin-bottom:8px;" v-if="store.hasData"><div class="card-toolbar">
       <select class="form-select" v-model="store.filter.status" @change="store.page=1;store.load()" style="width:120px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">处理中</option><option value="paused">已暂停</option><option value="partial">部分完成</option><option value="completed">完成</option><option value="failed">失败</option><option value="cancelled">已取消</option></select>
       <select class="form-select" v-model="store.filter.type" @change="store.page=1;store.load()" style="width:110px;"><option value="">全部类型</option><option value="once">一次性</option><option value="daily">每天</option><option value="hourly">每小时</option><option value="weekly">每周</option><option value="cron">Cron</option></select>
       <select class="form-select" v-model="store.filter.source" @change="store.page=1;store.load()" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
@@ -35,7 +35,7 @@
       <button class="btn btn-sm" :class="confirmingBatch?'':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" :style="confirmingBatch?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><template v-if="confirmingBatch">确认删除 {{store.selectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{store.selectedIds.length}})</template></button>
       <button class="btn btn-sm" v-if="store.selectedIds.length" @click="batchExport"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>导出({{store.selectedIds.length}})</button>
     </div></div>
-    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;" v-if="store.total>0"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
+    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;" v-if="store.hasData"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
       <thead><tr><th style="width:32px;"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th><th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th style="width:80px;">落库</th><th style="width:120px;">落库策略</th><th>创建时间</th><th style="width:130px;">操作</th></tr></thead>
       <tbody>
         <tr v-for="(t,i) in store.paged" :key="t.id" :style="i===0?'border-left:2px solid var(--c-accent)':''" :class="{'row-flash':t.id===newTaskId}">
@@ -72,7 +72,7 @@
       <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
       <input v-model="jumpPage" @keyup.enter="goPage" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
     </div></div>
-    <div v-if="store.total===0" style="flex:1;display:flex;align-items:center;justify-content:center;"><TaskOctopus @select="onTaskOctopusSelect" /></div>
+    <div v-if="!store.hasData" style="flex:1;display:flex;align-items:center;justify-content:center;"><TaskOctopus @select="onTaskOctopusSelect" /></div>
   </div>
   <!-- ═══ 新建任务向导 ═══ -->
   <div v-if="showCreateTask" class="modal-overlay" @click.self="showCreateTask=false"><div class="modal-box">
