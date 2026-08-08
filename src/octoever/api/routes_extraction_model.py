@@ -26,6 +26,8 @@ router = APIRouter(tags=["extraction"])
 @router.get("/models")
 async def list_models(request: Request):
     store = get_extraction_store()
+    import time as _t
+    today = _t.strftime("%Y-%m-%d")
     return [_mask_sensitive({
         "id": m.id, "name": m.name, "mode": m.mode,
         "base_url": m.base_url, "model_name": m.model_name,
@@ -35,7 +37,8 @@ async def list_models(request: Request):
         "dify_inputs": getattr(m, "dify_inputs", ""),
         "timeout": m.timeout,
         "last_test_ok": m.last_test_ok, "last_test_msg": m.last_test_msg,
-        "today_call_count": m.today_call_count, "call_count_date": m.call_count_date,
+        "today_call_count": m.today_call_count if m.call_count_date == today else 0,
+        "call_count_date": m.call_count_date,
         "created_at": m.created_at, "updated_at": m.updated_at,
     }, request) for m in store.list_models()]
 

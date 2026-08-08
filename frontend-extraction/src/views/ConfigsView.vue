@@ -46,7 +46,7 @@
       <span style="color:var(--c-text-muted)">/ 共 {{totalPages}} 页</span>
       <button :disabled="store.page>=totalPages" @click="store.page++" style="border-radius:6px">下一页 ▶</button>
       <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
-      <input v-model="cfgJumpPage" @keyup.enter="goCfgPage" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
+      <input v-model="cfgJumpPage" @keyup.enter="goCfgPage" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder=""><span style="font-size:11px;color:var(--c-text-muted);margin-left:2px;">页</span>
     </div></div>
     <!-- 编辑弹窗 -->
     <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box"><div class="modal-header"><h3>{{store.editing.id?'编辑配置':'新建配置'}}</h3><button class="btn btn-ghost btn-sm" @click="store.editing=null"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button></div><div class="modal-body">

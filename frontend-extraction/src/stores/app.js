@@ -16,7 +16,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function api(url, opts = {}) {
-    busy.value++
+    if(!opts._silent)busy.value++
     try {
       const h = opts.headers || {}
       const tk = localStorage.getItem('nl2sql_token')
@@ -35,7 +35,7 @@ export const useAppStore = defineStore('app', () => {
       }
       return r
     } finally {
-      busy.value--
+      if(!opts._silent)busy.value--
     }
   }
 

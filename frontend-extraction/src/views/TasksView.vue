@@ -70,7 +70,7 @@
       <span style="color:var(--c-text-muted);">/ 共 {{store.totalPages}} 页</span>
       <button :disabled="store.page>=store.totalPages" @click="store.page++;store.load();" style="border-radius:6px;">下一页 ▶</button>
       <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
-      <input v-model="jumpPage" @keyup.enter="goPage" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder="N">
+      <input v-model="jumpPage" @keyup.enter="goPage" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder=""><span style="font-size:11px;color:var(--c-text-muted);margin-left:2px;">页</span>
     </div></div>
     <div v-if="!store.hasData" style="flex:1;display:flex;align-items:center;justify-content:center;"><TaskOctopus @select="onTaskOctopusSelect" /></div>
   </div>

@@ -7,6 +7,7 @@ export const useModelStore = defineStore('models', () => {
   const editing = ref(null)
   const testing = ref(null)
   const testResult = ref(null)
+  const lastTestId = ref(null)
 
   async function load() {
     const app = useAppStore()
@@ -15,9 +16,15 @@ export const useModelStore = defineStore('models', () => {
 
   async function save(m) {
     const app = useAppStore()
-    if (m.id) await app.api(`/api/v1/extraction/models/${m.id}`, { method: 'PUT', body: m })
-    else await app.api('/api/v1/extraction/models', { method: 'POST', body: m })
-    editing.value = null; load()
+    if (m.id) {
+      await app.api(`/api/v1/extraction/models/${m.id}`, { method: 'PUT', body: m })
+      const idx=items.value.findIndex(x=>x.id===m.id)
+      if(idx>=0){ const cur=items.value[idx]; Object.assign(cur,m); items.value[idx]=cur }
+    } else {
+      const r=await app.api('/api/v1/extraction/models', { method: 'POST', body: m })
+      load()
+    }
+    editing.value = null
   }
 
   async function remove(id) {
@@ -27,17 +34,27 @@ export const useModelStore = defineStore('models', () => {
 
   async function test(id) {
     const app = useAppStore()
-    testing.value = id; testResult.value = null
+    testing.value = id; testResult.value = null; lastTestId.value = id
     try {
       const r = await app.api(`/api/v1/extraction/models/${id}/test`, { method: 'POST' })
       testResult.value = await r.json()
+      if(testResult.value.status==='success'){
+        const m=items.value.find(x=>x.id===id)
+        if(m){m.last_test_ok=true;m.last_test_msg=testResult.value.duration_ms+'ms'}
+        if(editing.value&&editing.value.id===id){editing.value.last_test_ok=true;editing.value.last_test_msg=testResult.value.duration_ms+'ms'}
+      }else if(id!=='_new'){
+        const m=items.value.find(x=>x.id===id)
+        if(m){m.last_test_ok=false;m.last_test_msg=testResult.value.error||'连接失败'}
+        if(editing.value&&editing.value.id===id){editing.value.last_test_ok=false;editing.value.last_test_msg=testResult.value.error||'连接失败'}
+      }
     } catch (e) { testResult.value = { status: 'failed', error: e.message } }
     testing.value = null
+    setTimeout(()=>{testResult.value=null;lastTestId.value=null},3000)
   }
 
   function openEdit(m) {
-    editing.value = m ? { ...m } : { id: '', name: '', mode: 'public', base_url: '', api_key: '', model_name: 'deepseek-chat', temperature: 0.1, timeout: 60, max_tokens: 4096 }
+    editing.value = m ? { ...m, max_tokens: m.max_tokens||4096 } : { id: '', name: '', mode: 'public', base_url: '', api_key: '', model_name: 'deepseek-chat', temperature: 0.1, timeout: 60, max_tokens: 4096, dify_inputs: '[]' }
   }
 
-  return { items, editing, testing, testResult, load, save, remove, test, openEdit }
+  return { items, editing, testing, testResult, lastTestId, load, save, remove, test, openEdit }
 })
