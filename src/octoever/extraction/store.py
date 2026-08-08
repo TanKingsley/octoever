@@ -479,7 +479,7 @@ class ExtractionStore:
             tasks = [t for t in tasks if t.status == status]
         if config_id:
             tasks = [t for t in tasks if t.config_id == config_id]
-        if task_type:
+        if task_type and task_type != "chain":
             schedule = task_type
             tasks = [t for t in tasks if t.exec_settings.get("schedule_type", "once") == schedule]
         if search:

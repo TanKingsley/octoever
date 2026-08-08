@@ -29,6 +29,7 @@ async def list_tasks(
     request: Request,
     status: str = Query("", description="状态筛选"),
     type: str = Query("", description="类型筛选: once/hourly/daily/weekly/cron/chain"),
+        exclude_type: str = Query("", description="排除类型: chain"),
     search: str = Query("", description="搜索任务名称"),
     source: str = Query("", description="数据源筛选: db_field/file_upload/server_dir"),
     config_id: str = Query("", description="按提取配置ID筛选"),
@@ -44,6 +45,8 @@ async def list_tasks(
         all_tasks = [t for t in all_tasks if t.source.get("type", "") == source]
     if type == "chain":
         all_tasks = [t for t in all_tasks if t.exec_settings.get("policy_id")]
+    if exclude_type == "chain":
+        all_tasks = [t for t in all_tasks if not t.exec_settings.get("policy_id")]
     total = len(all_tasks)
     tasks = all_tasks[offset:offset + limit] if limit > 0 else all_tasks
     from ..extraction.scheduler import get_extraction_scheduler

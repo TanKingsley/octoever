@@ -205,9 +205,9 @@ const failTotalPages=computed(()=>{const f=detailTask.value?.failure_items||[];r
 const dragOver=ref(false);const uploadFiles=ref([]);const fileInput=ref(null);const folderInput=ref(null)
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 
-onMounted(()=>loadAll())
+onMounted(()=>{loadAll();setInterval(()=>{if(app.activeTab==='dag'&&dagTasks.value.some(t=>t.status==='running'))loadAll()},3000)})
 async function loadAll(){
-  try{const r=await app.api('/api/v1/extraction/tasks?type=chain&days=90');dagTasks.value=((await r.json()).tasks||[]);if(dagTasks.value.length>0)hasChainData.value=true}catch(e){}
+  try{const r=await app.api('/api/v1/extraction/tasks?limit=200&type=chain');dagTasks.value=((await r.json()).tasks||[]);if(dagTasks.value.length>0)hasChainData.value=true}catch(e){}
   try{const r=await app.api('/api/v1/schedule/policies?type=task_chain');dagFlows.value=((await r.json()).policies||[]).filter(p=>p.policy_type==='task_chain')}catch(e){}
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
 }
@@ -238,13 +238,13 @@ async function doDagCreate(){
   const template=dagFlows.value.find(x=>x.id===dagCreatePolicyId.value)
   const dagSnapshot=template&&template.config?{dag_nodes:JSON.parse(JSON.stringify(template.config.dag_nodes||[])),dag_edges:JSON.parse(JSON.stringify(template.config.dag_edges||[])),template_version:template.version||1,template_name:template.name}:null
   try{
-    await app.api('/api/v1/extraction/tasks',{method:'POST',body:{name:dagCreateName.value,source:src,exec_settings:{policy_id:dagCreatePolicyId.value,dag_snapshot:dagSnapshot,call_mode:'async',concurrency:dagCreateConcurrency.value,priority:dagCreatePriority.value,timeout:120,max_retries:1}}})
-    dagCreateOpen.value=false;app.t('任务链已创建','success');loadAll()
+    await app.api('/api/v1/extraction/tasks',{method:'POST',body:{name:dagCreateName.value,type:'chain',source:src,exec_settings:{policy_id:dagCreatePolicyId.value,dag_snapshot:dagSnapshot,call_mode:'async',concurrency:dagCreateConcurrency.value,priority:dagCreatePriority.value,timeout:120,max_retries:1,save_to_db:false}}})
+    dagCreateOpen.value=false;app.t('任务链已创建','success');setTimeout(async()=>{await loadAll()},800)
   }catch(e){app.t('创建失败','error')}
 }
 
 async function deleteTask(id){
-  if(confirmingDelete.value===id){await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});confirmingDelete.value=null;loadAll();return}
+  if(confirmingDelete.value===id){await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});confirmingDelete.value=null;await loadAll();return}
   confirmingDelete.value=id;setTimeout(()=>confirmingDelete.value=null,3000)
 }
 

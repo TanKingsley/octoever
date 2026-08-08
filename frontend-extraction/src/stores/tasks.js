@@ -73,6 +73,7 @@ export const useTaskStore = defineStore('tasks', () => {
       if (filter.search) params.set('search', filter.search)
       if (filter.source) params.set('source', filter.source)
       if (filter.config_id) params.set('config_id', filter.config_id)
+      params.set('exclude_type', 'chain')
       params.set('days', '90')
       params.set('offset', (page.value - 1) * pageSize.value)
       params.set('limit', pageSize.value)
