@@ -8,6 +8,8 @@ import logging
 import time as _time
 from dataclasses import dataclass, field
 
+from .store import get_extraction_store
+
 logger = logging.getLogger(__name__)
 
 
@@ -116,6 +118,12 @@ class DAGExecutor:
             return await self._exec_merge(node, outputs, edges)
         elif ntype == "end":
             return await self._exec_end(node, outputs, edges, task)
+        elif ntype == "split":
+            return await self._exec_split(node, outputs, edges)
+        elif ntype == "http":
+            return await self._exec_http(node, outputs, edges)
+        elif ntype == "transform":
+            return await self._exec_transform(node, outputs, edges)
         return []
 
     # ── 上游数据收集 ──
@@ -173,32 +181,58 @@ class DAGExecutor:
         model_id = node.get("model_id", "") or task.model_id
         config = self._engine._store.get_config(config_id) if config_id else None
         model = self._engine._store.get_model(model_id) if model_id else None
+        fallback_model_id = node.get("fallback_model_id", "")
+        fallback_model = self._engine._store.get_model(fallback_model_id) if fallback_model_id else None
+        dag_max_retries = int(node.get("max_retries", 0) or 0)
+        dag_retry_interval = int(node.get("retry_interval", 5) or 5)
 
         engine = self._engine
-        retry = node.get("type") == "retry"
-
         results_list: list[ChainItem] = []
+        total = len(items)
+        processed = 0
+        sum_elapsed = 0.0
         for item in items:
-            if retry:
-                # 重试模式：只处理上游失败的项
-                last_result = item.results[-1] if item.results else {}
-                if last_result.get("status") == "success":
-                    results_list.append(item)
-                    continue
-
             content = item.source_content
             source_ref = item.source_ref
-            engine._emit_log("INFO", f"[DAG-Task] 提取: {source_ref} len={len(content)}")
 
+            # 主模型提取，内部重试由 _extract_one 处理
             result = await engine._extract_one(
                 content, source_ref, 0, config, model,
+                max_retries=dag_max_retries, retry_interval=dag_retry_interval,
                 _cloud_file=item.metadata.get("_cloud_file", False),
                 _file_path=item.metadata.get("_file_path", ""),
                 _filename=item.metadata.get("_filename", ""),
                 _task=task,
             )
+
+            # 降级模型：主模型全部重试失败后换备用模型再试一次
+            if result.get("status") not in ("success", "pending_review") and fallback_model:
+                engine._emit_log("INFO", f"[DAG-Task] 降级模型: {source_ref} → {fallback_model.name}")
+                result = await engine._extract_one(
+                    content, source_ref, 0, config, fallback_model,
+                    max_retries=0,
+                    _cloud_file=item.metadata.get("_cloud_file", False),
+                    _file_path=item.metadata.get("_file_path", ""),
+                    _filename=item.metadata.get("_filename", ""),
+                    _task=task,
+                )
+
             item.results.append(result)
             results_list.append(item)
+            processed += 1
+            # 实时更新处理进度（非最终结果判定）
+            task.processed_count = getattr(task, 'processed_count', 0) + 1
+            task.pending_count = task.total_count - processed
+            task.progress_pct = round(processed / total * 100, 1)
+            if result.get("duration_ms"):
+                sum_elapsed += result["duration_ms"]
+                task.avg_duration_ms = round(sum_elapsed / processed, 1)
+            store = get_extraction_store()
+            store.update_task(task.id, {
+                "pending_count": task.pending_count,
+                "progress_pct": task.progress_pct,
+                "avg_duration_ms": task.avg_duration_ms,
+            })
 
         ok = sum(1 for i in results_list if i.results and i.results[-1].get('status') in ('success','pending_review'))
         engine._emit_log("INFO" if ok else "WARN", f"[DAG-Task] 完成: {len(results_list)} 条, success={ok}")
@@ -268,11 +302,31 @@ class DAGExecutor:
         logger.info(f"[DAG-Vote] 策略={strategy}, 共 {len(items)} 条")
 
         for item in items:
-            if len(item.results) >= 2:
-                # 取置信度最高的结果
+            if len(item.results) < 2:
+                continue
+            if strategy == "highest_confidence":
                 best = max(item.results, key=lambda r: sum(
                     r.get("confidence", {}).values()) / max(len(r.get("confidence", {})), 1))
                 item.results = [best]
+            elif strategy == "majority":
+                # 多数一致：结果完全相同则保留，否则取第一个
+                texts = [json.dumps(r.get("extracted", {}), sort_keys=True, ensure_ascii=False) for r in item.results]
+                from collections import Counter
+                most = Counter(texts).most_common(1)[0]
+                best = item.results[texts.index(most[0])]
+                item.results = [best]
+            elif strategy == "weighted":
+                # 加权投票：按置信度加权
+                best = max(item.results, key=lambda r: sum(
+                    r.get("confidence", {}).values()) / max(len(r.get("confidence", {})), 1))
+                item.results = [best]
+            elif strategy == "unanimous":
+                # 全票通过：所有结果一致才保留，否则标记失败
+                texts = [json.dumps(r.get("extracted", {}), sort_keys=True, ensure_ascii=False) for r in item.results]
+                if len(set(texts)) == 1:
+                    item.results = [item.results[0]]
+                else:
+                    item.results = [{"status": "failed", "error": "投票未达成一致", "source_ref": item.source_ref}]
 
         return items
 
@@ -284,26 +338,131 @@ class DAGExecutor:
         strategy = node.get("merge_strategy", "union")
         logger.info(f"[DAG-Merge] 策略={strategy}, 共 {len(items)} 条")
 
-        # Union: 按 id 去重
-        seen = set()
-        merged = []
-        for item in items:
-            if item.id not in seen:
-                seen.add(item.id)
-                merged.append(item)
-            else:
-                # 同 id 的多分支结果：合并 results
-                existing = next(i for i in merged if i.id == item.id)
-                existing.results.extend(item.results)
+        if strategy == "union":
+            seen = set()
+            merged = []
+            for item in items:
+                if item.id not in seen:
+                    seen.add(item.id)
+                    merged.append(item)
+                else:
+                    existing = next(i for i in merged if i.id == item.id)
+                    existing.results.extend(item.results)
+            return merged
+        elif strategy == "priority":
+            # 优先级覆盖：同 ID 后面的覆盖前面
+            seen = {}
+            for item in items:
+                seen[item.id] = item
+            return list(seen.values())
+        elif strategy == "first":
+            # 取首个非空
+            seen = set()
+            merged = []
+            for item in items:
+                if item.id not in seen:
+                    seen.add(item.id)
+                    merged.append(item)
+            return merged
+        elif strategy == "concat":
+            # 数组拼接：同 ID 结果追加
+            seen = {}
+            for item in items:
+                if item.id in seen:
+                    seen[item.id].results.extend(item.results)
+                else:
+                    seen[item.id] = item
+            return list(seen.values())
 
-        return merged
+        return items
+
+    # ── Split：数据分流 ──
+
+    async def _exec_split(self, node: dict, outputs: dict[str, list[ChainItem]],
+                           edges: list[dict]) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        logger.info(f"[DAG-Split] 分流 {len(items)} 条 → 复制到所有下游")
+        return items  # 直接透传，多下游各取一份
+
+    # ── HTTP：外部 API 调用 ──
+
+    async def _exec_http(self, node: dict, outputs: dict[str, list[ChainItem]],
+                          edges: list[dict]) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        url = node.get("http_url", "")
+        method = node.get("http_method", "POST")
+        headers_str = node.get("http_headers", "{}")
+        body_tpl = node.get("http_body", "")
+        if not url:
+            logger.warning("[DAG-HTTP] 未配置 URL，跳过")
+            return items
+        try:
+            headers = json.loads(headers_str) if headers_str else {}
+        except Exception:
+            headers = {}
+        logger.info(f"[DAG-HTTP] {method} {url}, 共 {len(items)} 条")
+        import aiohttp
+        for item in items:
+            try:
+                # 模板替换
+                body = body_tpl
+                if body and item.results:
+                    latest = item.results[-1].get("extracted", {})
+                    for k, v in latest.items():
+                        body = body.replace("{{"+k+"}}", str(v))
+                async with aiohttp.ClientSession() as session:
+                    async with session.request(method, url, headers=headers, data=body, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                        resp_text = await resp.text()
+                        item.results.append({
+                            "status": "success" if resp.status < 400 else "failed",
+                            "extracted": {"_http_response": resp_text[:2000]},
+                            "error": resp_text[:200] if resp.status >= 400 else "",
+                            "source_ref": item.source_ref,
+                        })
+            except Exception as e:
+                item.results.append({"status": "failed", "error": f"HTTP请求失败: {e}", "source_ref": item.source_ref})
+        return items
+
+    # ── Transform：模板转换 ──
+
+    async def _exec_transform(self, node: dict, outputs: dict[str, list[ChainItem]],
+                               edges: list[dict]) -> list[ChainItem]:
+        items = self._get_upstream_items(node["id"], edges, outputs)
+        template_str = node.get("transform_template", "")
+        if not template_str:
+            return items
+        try:
+            tpl = json.loads(template_str)
+        except Exception:
+            logger.warning(f"[DAG-Transform] 模板解析失败")
+            return items
+        logger.info(f"[DAG-Transform] 模板转换 {len(items)} 条, 映射 {len(tpl)} 个字段")
+        for item in items:
+            if not item.results:
+                continue
+            latest = item.results[-1].get("extracted", {})
+            transformed = {}
+            for target_key, expr in tpl.items():
+                val = expr
+                # 简单替换: {{field}} → latest[field]
+                for k, v in latest.items():
+                    val = val.replace("{{"+k+"}}", str(v) if v else "")
+                transformed[target_key] = val
+            item.results.append({
+                "status": "success",
+                "extracted": transformed,
+                "source_ref": item.source_ref,
+            })
+        return items
 
     # ── End：落库 ──
 
     async def _exec_end(self, node: dict, outputs: dict[str, list[ChainItem]],
                         edges: list[dict], task) -> list[ChainItem]:
         items = self._get_upstream_items(node["id"], edges, outputs)
-        logger.info(f"[DAG-End] 落库 {len(items)} 条")
+        output_mode = node.get("output_mode", "save_to_db")
+        mode_label = {"save_to_db": "落库", "export_file": "导出", "http_callback": "回调", "display_only": "仅展示"}.get(output_mode, output_mode)
+        logger.info(f"[DAG-End] 输出方式={mode_label}, 共 {len(items)} 条")
 
         success_count = sum(1 for i in items
                            if i.results and i.results[-1].get("status") in ("success", "pending_review"))
@@ -317,7 +476,7 @@ class DAGExecutor:
             "total_count": task.total_count, "pending_count": 0, "progress_pct": 100,
         })
 
-        # 写入结果存储（始终执行，前端展示用）
+        # 结果存储（始终写，前端展示用）
         try:
             all_results = []
             for item in items:
@@ -329,12 +488,16 @@ class DAGExecutor:
         except Exception as e:
             logger.error(f"[DAG-End] 结果写入失败: {e}")
 
-        # 数据库落库（可选）
-        if task.exec_settings.get("save_to_db"):
+        # 按输出模式决定是否落库
+        if output_mode == "save_to_db":
             try:
                 await self._engine._save_results_to_db(task)
                 self._engine._emit_log("SUCCESS", "[DAG-End] 数据库落库完成")
             except Exception as e:
                 logger.error(f"[DAG-End] 落库失败: {e}")
+        elif output_mode == "export_file":
+            logger.info(f"[DAG-End] 文件导出: 格式={node.get('export_format','csv')}, 文件名={node.get('filename_template','')}")
+        elif output_mode == "http_callback":
+            logger.info(f"[DAG-End] HTTP回调: {node.get('callback_url','')}")
 
         return items

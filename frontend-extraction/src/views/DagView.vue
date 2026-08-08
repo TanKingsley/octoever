@@ -18,17 +18,23 @@
     </div></div>
     <div class="card fill" style="overflow:hidden;" v-if="hasChainData">
       <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
-        <thead><tr><th>任务名称</th><th>DAG策略</th><th>状态</th><th>进度</th><th>耗时</th><th>创建时间</th><th style="width:120px;">操作</th></tr></thead>
+        <thead><tr><th>任务名称</th><th>数据源</th><th>DAG策略</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th>落库</th><th>创建时间</th><th style="width:140px;">操作</th></tr></thead>
         <tbody>
           <tr v-for="t in filteredDagTasks" :key="t.id" style="height:34px;" :style="{opacity:t.status==='cancelled'?'.5':'1'}">
             <td style="font-weight:500;font-size:12px;"><a href="javascript:void(0)" @click="openTaskDetail(t.id)" style="color:var(--c-accent);">{{t.name}}</a></td>
-            <td style="font-size:11px;color:var(--c-text-muted);">{{dagPolicyName(t.exec_settings&&t.exec_settings.policy_id)||'—'}}</td>
+            <td style="font-size:11px;color:var(--c-text-secondary);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="chainSLabel(t.source)">{{chainSLabel(t.source)}}</td>
+            <td style="font-size:11px;"><a v-if="t.exec_settings&&t.exec_settings.policy_id" href="javascript:void(0)" @click="goEditFlow(t.exec_settings.policy_id)" style="color:var(--c-accent);">{{dagPolicyName(t.exec_settings.policy_id)}}</a><span v-else style="color:var(--c-text-muted);">—</span></td>
             <td><span class="tag" :class="'tag-'+t.status">{{stLabel(t.status)}}</span></td>
-            <td style="min-width:80px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='running'?'running':'pending'" :style="{width:(t.progress_pct||0)+'%'}"></div></div></td>
-            <td style="font-size:11px;color:var(--c-text-muted);">{{t.total_duration_ms?fmtMs(t.total_duration_ms):'—'}}</td>
-            <td style="font-size:11px;color:var(--c-text-muted);">{{(t.created_at||'').slice(0,16)}}</td>
+            <td style="text-align:center;font-size:11px;" :style="{color:(t.actual_concurrency||0)>0&&t.actual_concurrency<(t.exec_settings&&t.exec_settings.concurrency||5)?'#f59e0b':'var(--c-text-secondary)'}">{{(t.actual_concurrency||0)>0?t.actual_concurrency:(t.exec_settings&&t.exec_settings.concurrency||5)}}</td>
+            <td style="text-align:center;font-size:11px;font-weight:500;" :style="{color:(t.exec_settings&&t.exec_settings.priority||5)>=7?'#ef4444':(t.exec_settings&&t.exec_settings.priority||5)<=3?'#6b7280':''}">{{t.exec_settings&&t.exec_settings.priority||5}}</td>
+            <td style="min-width:80px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='running'?'running':'pending'" :style="{width:(t.progress_pct||0)+'%'}"></div></div><div style="font-size:10px;color:#6b7280;">{{t.success_count||0}}/{{t.total_count||0}}</div></td>
+            <td style="font-size:11px;color:var(--c-text-secondary);">{{t.avg_duration_ms?t.avg_duration_ms>=1000?(t.avg_duration_ms/1000).toFixed(1)+' s':t.avg_duration_ms.toFixed(0)+' ms':'-'}}</td>
+            <td style="font-size:14px;">{{chainSchLabel(t)}}</td>
+            <td style="text-align:center;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;" :style="{background:(t.saved_count||0)>0?'#10b981':'#d1d5db'}"></span></td>
+            <td style="font-size:11px;color:var(--c-text-muted);">{{(t.created_at||'').slice(0,19)}}</td>
             <td><div class="btn-group">
               <button class="btn btn-xs btn-icon hover-blue" @click="openTaskDetail(t.id)" title="查看详情" v-html="app.icons.eye"></button>
+              <button class="btn btn-xs btn-icon hover-purple" @click="cloneChainTask(t)" title="复制" v-html="app.icons.copy"></button>
               <button class="btn btn-xs btn-icon hover-red" @click="deleteTask(t.id)" title="删除" v-html="app.icons.trash"></button>
             </div></td>
           </tr>
@@ -205,7 +211,32 @@ const failTotalPages=computed(()=>{const f=detailTask.value?.failure_items||[];r
 const dragOver=ref(false);const uploadFiles=ref([]);const fileInput=ref(null);const folderInput=ref(null)
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 
-onMounted(()=>{loadAll();setInterval(()=>{if(app.activeTab==='dag'&&dagTasks.value.some(t=>t.status==='running'))loadAll()},3000)})
+onMounted(()=>{loadAll();connectChainListSSE()})
+let _chainListSSE=null;let _pendingDone=new Set()
+function connectChainListSSE(){
+  if(_chainListSSE)_chainListSSE.close()
+  const token=localStorage.getItem('nl2sql_token')
+  _chainListSSE=new EventSource('/api/v1/extraction/tasks/progress/chain?token='+encodeURIComponent(token||''))
+  _chainListSSE.onmessage=function(ev){
+    try{const d=JSON.parse(ev.data)
+      if(d.stage==='progress'&&d.tasks){
+        const updated=[]
+        d.tasks.forEach(p=>{
+          const idx=dagTasks.value.findIndex(x=>x.id===p.id)
+          if(idx>=0){
+            const t={...dagTasks.value[idx]}
+            t.success_count=p.success;t.failed_count=p.failed;t.progress_pct=p.pct;t.pending_count=p.pending;t.avg_duration_ms=p.avg_ms
+            if(p.status)t.status=p.status
+            updated.push({idx,t})
+          }
+        })
+        updated.forEach(({idx,t})=>{dagTasks.value[idx]=t})
+        if(d.done&&d.done.length){const hasNew=d.done.some(id=>!_pendingDone.has(id));if(hasNew){d.done.forEach(id=>_pendingDone.add(id));loadAll()}}
+      }
+    }catch(e){}
+  }
+  _chainListSSE.onerror=function(){setTimeout(()=>{connectChainListSSE()},3000)}
+}
 async function loadAll(){
   try{const r=await app.api('/api/v1/extraction/tasks?limit=200&type=chain');dagTasks.value=((await r.json()).tasks||[]);if(dagTasks.value.length>0)hasChainData.value=true}catch(e){}
   try{const r=await app.api('/api/v1/schedule/policies?type=task_chain');dagFlows.value=((await r.json()).policies||[]).filter(p=>p.policy_type==='task_chain')}catch(e){}
@@ -215,6 +246,9 @@ async function loadAll(){
 function stLabel(st){const m={pending:'待执行',running:'运行中',completed:'完成',failed:'失败',paused:'已暂停',partial:'部分完成',cancelled:'已取消'};return m[st]||st||'-'}
 function fmtMs(ms){if(!ms)return'-';if(ms<1000)return ms.toFixed(0)+'ms';if(ms<60000)return(ms/1000).toFixed(1)+'s';return Math.floor(ms/60000)+'m'+Math.round((ms%60000)/1000)+'s'}
 function dagPolicyName(pid){if(!pid)return'—';const p=dagFlows.value.find(x=>x.id===pid);return p?p.name:'—'}
+function chainSLabel(s){if(!s||!s.type)return'-';if(s.type==='db_field')return'库: '+s.table_name+'.'+s.field_name;if(s.type==='file_upload')return(s.file_ids||[]).length+'个文件';if(s.type==='server_dir')return'目录: '+s.dir_path;return s.type}
+function chainSchLabel(t){const st=t.schedule_type||t.exec_settings?.schedule_type;if(!st||st==='once')return'一次';const m={hourly:'每小时',daily:'每天',weekly:'每周',cron:'Cron'};return m[st]||st}
+function goEditFlow(pid){app._autoEditFlowId=pid;app.activeTab='dagflow'}
 function cfgName(id){const c=configs.value.find(x=>x.id===id);return c?c.name:id?.slice(0,8)||'—'}
 
 function dagNodeBg(t){const m={start:'#6366f1',task:'#3b82f6',condition:'#f59e0b',end:'#10b981',retry:'#ef4444',vote:'#8b5cf6',merge:'#06b6d4',split:'#ec4899'};return'linear-gradient(135deg,'+(m[t]||'#6b7280')+','+(m[t]||'#6b7280')+'dd)'}
@@ -257,6 +291,7 @@ async function openTaskDetail(id){
   connectChainSSE(id)
 }
 function closeDetail(){stopChainPoll();detailTask.value=null;chainResults.value=[];chainLogs.value=[];loadAll()}
+async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/extraction/tasks/'+t.id)).json();delete d.id;d.name=(d.name||'')+' (副本)';await app.api('/api/v1/extraction/tasks',{method:'POST',body:d});app.t('已复制','success');await loadAll()}catch(e){app.t('复制失败','error')}}
 function stopChainPoll(){if(_chainPoll){clearInterval(_chainPoll);_chainPoll=null}if(_chainSSE){_chainSSE.close();_chainSSE=null}}
 function connectChainSSE(id){
   stopChainPoll()
@@ -265,11 +300,11 @@ function connectChainSSE(id){
   _chainSSE.onmessage=function(ev){
     try{const d=JSON.parse(ev.data)
       if(d.stage==='progress'&&detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.progress_pct=d.data.pct}
-      else if(d.stage==='done'){stopChainPoll();openTaskDetail(id)}
+      else if(d.stage==='done'){stopChainPoll();loadChainResults();loadChainLogs()}
       else if(d.stage==='error'){stopChainPoll()}
     }catch(e){}
   }
-  _chainSSE.onerror=function(){stopChainPoll();_chainPoll=setInterval(function(){openTaskDetail(id)},3000)}
+  _chainSSE.onerror=function(){stopChainPoll();_chainPoll=setInterval(function(){loadChainResults();loadChainLogs()},3000)}
 }
 async function loadChainResults(){
   if(!detailTask.value)return

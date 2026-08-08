@@ -320,6 +320,44 @@ async def list_scheduled_tasks():
 
 
 # ═══════════════════════════════════════════════════════════
+@router.get("/tasks/progress/chain")
+async def chain_tasks_progress_stream(request: Request):
+    """SSE 实时推送所有运行中链任务的进度。"""
+    async def event_stream() -> AsyncGenerator[str, None]:
+        store = get_extraction_store()
+        while True:
+            if await request.is_disconnected():
+                break
+            store._ensure_loaded()
+            chain_tasks = [
+                t for t in store._tasks.values()
+                if t.exec_settings.get("policy_id")
+            ]
+            if not chain_tasks:
+                await asyncio.sleep(5)
+                continue
+            payload = []
+            for t in chain_tasks:
+                payload.append({
+                    "id": t.id,
+                    "success": t.success_count,
+                    "failed": t.failed_count,
+                    "total": t.total_count,
+                    "pct": t.progress_pct,
+                    "pending": t.pending_count,
+                    "avg_ms": t.avg_duration_ms,
+                    "status": t.status,
+                })
+            done_ids = [t.id for t in chain_tasks if t.status != "running"]
+            yield f"data: {json.dumps({'stage': 'progress', 'tasks': payload, 'done': done_ids})}\n\n"
+            await asyncio.sleep(2)
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
 # SSE 实时进度
 # ═══════════════════════════════════════════════════════════
 

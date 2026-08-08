@@ -123,6 +123,9 @@ class ExtractionEngine:
                     self._emit(on_event, "init", {"config": "DAG 任务链: " + (_policy.name or ""), "model": ""})
                     await executor.run({"config": _policy.config}, task)
                     # 从 end 节点落库后 task 已更新统计，此处仅设 completed
+                    total_done = task.success_count + task.failed_count
+                    if total_done > 0 and task.total_duration_ms:
+                        task.avg_duration_ms = round(task.total_duration_ms / total_done, 1)
                     self._update_status(task, "completed", finished_at=_now(),
                                         pending_count=0, progress_pct=100)
                     self._emit(on_event, "done", {"status": "completed", "total": task.total_count,
