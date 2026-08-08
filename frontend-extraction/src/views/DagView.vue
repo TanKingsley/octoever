@@ -3,6 +3,7 @@
     <button class="btn btn-primary" @click="openDagCreate()">＋ 新建任务链</button>
   </div>
   <div class="main-body">
+    <template v-if="!detailTask">
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
       <div class="stat-card" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);border-left:4px solid #3b82f6;"><div class="stat-val" style="color:#2563eb;">{{dagTasks.length}}</div><div class="stat-lbl">总任务链</div></div>
       <div class="stat-card" style="background:linear-gradient(135deg,#eff6ff,#dbeafe);border-left:4px solid #10b981;"><div class="stat-val" style="color:#059669;">{{dagTasks.filter(t=>t.status==='running').length}}</div><div class="stat-lbl">运行中</div></div>
@@ -30,6 +31,73 @@
     <div v-if="dagTasks.length===0" style="flex:1;display:flex;align-items:center;justify-content:center;">
       <task-chain-octopus @new-chain="openDagCreate()" @data-flow="app.activeTab='dagflow'"></task-chain-octopus>
     </div>
+    </template>
+
+    <!-- ═══ 任务链详情 ═══ -->
+    <template v-if="detailTask">
+      <div class="main-header">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <button class="btn btn-sm" @click="closeDetail" :style="{borderColor:detailTask.status==='completed'?'#10b981':detailTask.status==='failed'?'#ef4444':detailTask.status==='running'?'#3b82f6':detailTask.status==='partial'?'#f59e0b':'#8b5cf6',background:detailTask.status==='completed'?'#ecfdf5':detailTask.status==='failed'?'#fef2f2':detailTask.status==='running'?'#eff6ff':detailTask.status==='partial'?'#fff7ed':'#f5f3ff',color:detailTask.status==='completed'?'#059669':detailTask.status==='failed'?'#dc2626':detailTask.status==='running'?'#2563eb':detailTask.status==='partial'?'#d97706':'#7c3aed'}">← 返回</button>
+          <h2 style="margin:0;font-size:18px;">{{detailTask.name}}</h2>
+          <span class="tag" :class="'tag-'+detailTask.status">{{stLabel(detailTask.status)}}</span>
+          <span v-if="detailTask.status==='running'" style="font-size:11px;color:#3b82f6">🟢 实时</span>
+        </div>
+        <div class="btn-group">
+          <button v-if="detailTask.status==='running'" class="tool-btn tool-btn-primary" @click="chainCtrl('pause')">⏸ 暂停</button>
+          <button v-if="detailTask.status==='paused'||detailTask.status==='partial'||detailTask.status==='failed'" class="tool-btn tool-btn-primary" @click="chainCtrl('resume')">▶ 继续</button>
+          <button v-if="detailTask.status==='running'" class="tool-btn tool-btn-primary" @click="chainCtrl('cancel')">✕ 取消</button>
+          <button v-if="detailTask.status==='partial'||detailTask.status==='failed'" class="tool-btn tool-btn-primary" @click="chainCtrl('retry')">↻ 重试失败</button>
+        </div>
+      </div>
+      <div class="main-body" style="overflow-y:auto">
+        <div v-if="detailTask.cursor&&detailTask.cursor.last_idx>0&&(detailTask.status==='failed'||detailTask.status==='paused'||detailTask.status==='cancelled')" class="banner banner-warn" style="margin-bottom:8px;">💾 断点续传: 第 {{detailTask.cursor.last_idx+1}}/{{detailTask.total_count}} 条 <button class="btn btn-sm btn-primary" @click="chainCtrl('resume')" style="margin-left:auto;">▶ 从断点继续</button></div>
+        <div class="stat-grid" style="grid-template-columns:repeat(5,1fr);">
+          <div class="stat-card" @click="chainDetailTab='results';chainResFilter='';chainResPage=1;loadChainResults()" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);box-shadow:0 4px 16px -4px rgba(100,116,139,.15);border-left:4px solid #94a3b8;cursor:pointer;"><div class="stat-val">{{detailTask.total_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#94a3b8;margin-right:6px;vertical-align:middle;"></span>总数</div></div>
+          <div class="stat-card" @click="chainDetailTab='results';chainResFilter='success';chainResPage=1;loadChainResults()" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;cursor:pointer;"><div class="stat-val" style="color:#10b981;">{{detailTask.success_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:6px;vertical-align:middle;"></span>成功</div></div>
+          <div class="stat-card" @click="chainDetailTab='results';chainResFilter='failed';chainResPage=1;loadChainResults()" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;cursor:pointer;" :class="{'failed-pulse':detailTask.failed_count>0}"><div class="stat-val" style="color:#dc2626;">{{detailTask.failed_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;margin-right:6px;vertical-align:middle;"></span>失败</div></div>
+          <div class="stat-card" style="background:linear-gradient(135deg,#f5f3ff,#ede9fe,#ddd6fe);box-shadow:0 8px 24px -4px rgba(139,92,246,.2);border-left:4px solid #a78bfa;"><div class="stat-val" style="color:#7c3aed;">{{detailTask.pending_count||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#8b5cf6;margin-right:6px;vertical-align:middle;"></span>待处理</div></div>
+          <div class="stat-card" style="background:linear-gradient(135deg,#fffcf5,#fef6e0,#fde9b0);box-shadow:0 8px 24px -4px rgba(234,179,8,.2);border-left:4px solid #fcd34d;"><div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;height:100%;"><div style="text-align:center;font-size:12px;">{{fmtMs(detailTask.avg_duration_ms)}}</div><div style="text-align:center;font-size:12px;">{{fmtMs(detailTask.total_duration_ms)}}</div><div style="text-align:center;font-size:9px;color:var(--c-text-muted);">单条平均</div><div style="text-align:center;font-size:9px;color:var(--c-text-muted);">总耗时</div></div></div>
+        </div>
+        <!-- 总进度 -->
+        <div class="card" style="margin-bottom:8px"><div class="card-body" style="padding:12px 20px;">
+          <div style="font-weight:600;font-size:12px;margin-bottom:8px;">执行进度</div>
+          <div style="margin-bottom:8px;"><div class="progress" style="height:10px;" :style="{overflow:detailTask.progress_pct>=100?'visible':'hidden'}"><div class="progress-bar" :class="detailTask.status==='completed'?'success':'running'" :style="{width:(detailTask.progress_pct||0)+'%'}"></div></div><div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">{{detailTask.success_count+detailTask.failed_count}}/{{detailTask.total_count}} · {{detailTask.progress_pct||0}}%</div></div>
+        </div></div>
+        <!-- Tabs -->
+        <div class="card fill" style="overflow:hidden;flex:1">
+          <div style="display:flex;border-bottom:1px solid var(--c-border)">
+            <div v-for="dt in ['results','failures','logs']" :key="dt" @click="chainDetailTab=dt;if(dt==='logs')scrollLog()" style="padding:10px 18px;cursor:pointer;font-size:12px;font-weight:500;" :style="{color:chainDetailTab===dt?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:chainDetailTab===dt?'2px solid var(--c-accent)':'2px solid transparent'}">{{dt==='results'?'结果':dt==='failures'?'失败记录':'日志'}}<span v-if="dt==='failures'&&(detailTask.failure_items||[]).length>0" style="color:var(--c-danger);margin-left:4px;">({{(detailTask.failure_items||[]).length}})</span></div>
+          </div>
+          <div style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px;">
+            <div v-if="chainDetailTab==='results'">
+              <div class="btn-group" style="margin-bottom:8px">
+                <button class="btn btn-xs" :style="{background:chainResFilter===''?'var(--c-accent-light)':''}" @click="chainResFilter='';chainResPage=1;loadChainResults()">全部</button>
+                <button class="btn btn-xs" :style="{background:chainResFilter==='success'?'var(--c-accent-light)':''}" @click="chainResFilter='success';chainResPage=1;loadChainResults()">成功</button>
+                <button class="btn btn-xs" :style="{background:chainResFilter==='failed'?'var(--c-accent-light)':''}" @click="chainResFilter='failed';chainResPage=1;loadChainResults()">失败</button>
+              </div>
+              <div v-if="chainResults.length" class="table-wrap" style="max-height:calc(100vh - 520px);overflow-y:auto;"><table>
+                <thead><tr><th>序号</th><th>数据源</th><th style="min-width:160px;">提取结果</th><th>置信度</th><th>耗时</th></tr></thead>
+                <tbody><tr v-for="r in chainResults" :key="r.id" style="height:32px;"><td style="font-size:11px;">{{(r.index||0)+1}}</td><td style="font-size:11px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="r.source_ref">{{r.source_ref}}</td><td style="max-width:200px;"><div v-if="r.status==='success'" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span v-for="(v,k,i) in (r.extracted||{})" :key="k"><span style="color:var(--c-text-muted);">{{k}}:</span>{{v}}<span v-if="i<Object.keys(r.extracted||{}).length-1">, </span></span></div><span v-else style="color:var(--c-danger);font-size:10px;">{{r.error||'失败'}}</span></td><td><span style="font-size:11px;font-weight:600;" :style="{color:(avgConf(r)>0.7?'#10b981':avgConf(r)>0.4?'#f59e0b':'#ef4444')}">{{avgConf(r)>0?Math.round(avgConf(r)*100)+'%':'-'}}</span></td><td style="font-size:11px;">{{r.duration_ms?r.duration_ms.toFixed(0)+'ms':'-'}}</td></tr></tbody>
+              </table></div>
+              <div v-else style="text-align:center;padding:20px;color:var(--c-text-muted);">暂无结果</div>
+              <div v-if="chainResTotal>10" style="margin-top:6px;display:flex;align-items:center;gap:8px;font-size:11px;">
+                <button :disabled="chainResPage<=1" @click="chainResPage--;loadChainResults()">◀</button>
+                <span>{{chainResPage}}/{{Math.ceil(chainResTotal/10)}}</span>
+                <button :disabled="chainResPage>=Math.ceil(chainResTotal/10)" @click="chainResPage++;loadChainResults()">▶</button>
+              </div>
+            </div>
+            <div v-if="chainDetailTab==='failures'">
+              <div v-if="(detailTask.failure_items||[]).length>0"><div v-for="(f,i) in pagedChainFailures" :key="i" style="padding:6px 0;border-bottom:1px solid var(--c-border-light);font-size:11px;"><span style="color:var(--c-text-muted);">{{i+1}}.</span> <span>{{f.source_ref}}</span> <span style="color:var(--c-danger);">— {{f.error}}</span></div>
+                <div v-if="failTotalPages>1" style="margin-top:6px;display:flex;align-items:center;gap:8px;"><button :disabled="chainFailPage<=1" @click="chainFailPage--">◀</button><span style="font-size:11px;">{{chainFailPage}}/{{failTotalPages}}</span><button :disabled="chainFailPage>=failTotalPages" @click="chainFailPage++">▶</button></div></div>
+              <div v-else style="text-align:center;padding:20px;color:var(--c-text-muted);">无失败记录</div>
+            </div>
+            <div v-if="chainDetailTab==='logs'">
+              <div class="log-console"><div v-for="(l,i) in chainLogs" :key="i" :class="'log-'+((l.level||'').toUpperCase())">{{l.time}} [{{l.level}}] {{l.msg}}</div><div v-if="!chainLogs.length" style="color:var(--c-text-muted);text-align:center;padding:20px;">暂无日志</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
   </div>
   <!-- 任务链创建抽屉 -->
   <div v-if="dagCreateOpen" style="position:fixed;inset:0;z-index:1000;display:flex;">
@@ -109,7 +177,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
+import { ref, reactive, computed, onMounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
 const app=useAppStore()
 const dagTasks=ref([]);const dagFlows=ref([]);const dagCreateOpen=ref(false)
 const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateSourceType=ref('file_upload')
@@ -117,6 +185,10 @@ const dagCreateParseMode=ref('local');const dagCreateDirPath=ref('');const dagCr
 const dagCreatePriority=ref(5);const dagCreateConcurrency=ref(3)
 const dagCreatePrevZoom=ref(0.8);const dagPrevFit=ref(null);const configs=ref([])
 const confirmingDelete=ref(null)
+// ── 任务链详情 ──
+const detailTask=ref(null);const chainDetailTab=ref('results');const chainResFilter=ref('');const chainResPage=ref(1);const chainResTotal=ref(0);const chainResults=ref([]);const chainLogs=ref([]);const chainFailPage=ref(1)
+const pagedChainFailures=computed(()=>{const f=detailTask.value?.failure_items||[];const s=(chainFailPage.value-1)*10;return f.slice(s,s+10)})
+const failTotalPages=computed(()=>{const f=detailTask.value?.failure_items||[];return Math.max(1,Math.ceil(f.length/10))})
 const dragOver=ref(false);const uploadFiles=ref([]);const fileInput=ref(null);const folderInput=ref(null)
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 
@@ -163,10 +235,42 @@ async function deleteTask(id){
   confirmingDelete.value=id;setTimeout(()=>confirmingDelete.value=null,3000)
 }
 
-function openTaskDetail(id){
-  app.activeTab='tasks'
-  nextTick(()=>{const ts=useTaskStore();ts.loadDetail(id);const u='/api/v1/extraction/tasks/'+id+'/results?offset=0&limit=10';app.api(u).then(r=>r.json()).then(j=>{ts.results=j.results||(Array.isArray(j)?j:[]);ts.resTotal=j.total||(Array.isArray(j)?j.length:0)}).catch(e=>{})})
+function avgConf(r){const c=r.confidence||{};const v=Object.values(c).filter(x=>typeof x==='number');return v.length?v.reduce((a,b)=>a+b,0)/v.length:0}
+let _chainPoll=null,_chainSSE=null
+async function openTaskDetail(id){
+  try{detailTask.value=await(await app.api('/api/v1/extraction/tasks/'+id)).json()}catch(e){}
+  chainDetailTab.value='results';chainResFilter.value='';chainResPage.value=1;chainFailPage.value=1
+  loadChainResults();loadChainLogs()
+  connectChainSSE(id)
 }
+function closeDetail(){stopChainPoll();detailTask.value=null;chainResults.value=[];chainLogs.value=[];loadAll()}
+function stopChainPoll(){if(_chainPoll){clearInterval(_chainPoll);_chainPoll=null}if(_chainSSE){_chainSSE.close();_chainSSE=null}}
+function connectChainSSE(id){
+  stopChainPoll()
+  const token=localStorage.getItem('nl2sql_token')
+  _chainSSE=new EventSource('/api/v1/extraction/tasks/'+id+'/progress?token='+encodeURIComponent(token||''))
+  _chainSSE.onmessage=function(ev){
+    try{const d=JSON.parse(ev.data)
+      if(d.stage==='progress'&&detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.progress_pct=d.data.pct}
+      else if(d.stage==='done'){stopChainPoll();openTaskDetail(id)}
+      else if(d.stage==='error'){stopChainPoll()}
+    }catch(e){}
+  }
+  _chainSSE.onerror=function(){stopChainPoll();_chainPoll=setInterval(function(){openTaskDetail(id)},3000)}
+}
+async function loadChainResults(){
+  if(!detailTask.value)return
+  try{const offset=(chainResPage.value-1)*10;let u='/api/v1/extraction/tasks/'+detailTask.value.id+'/results?offset='+offset+'&limit=10';if(chainResFilter.value)u+='&status='+chainResFilter.value;const j=await(await app.api(u)).json();chainResults.value=j.results||(Array.isArray(j)?j:[]);chainResTotal.value=j.total||(Array.isArray(j)?j.length:0)}catch(e){}
+}
+async function loadChainLogs(){
+  if(!detailTask.value)return
+  try{const j=await(await app.api('/api/v1/extraction/tasks/'+detailTask.value.id+'/logs')).json();chainLogs.value=j.logs||j||[]}catch(e){}
+}
+async function chainCtrl(action){
+  if(!detailTask.value)return
+  try{await app.api('/api/v1/extraction/tasks/'+detailTask.value.id+'/'+action,{method:'POST'});app.t('操作成功','success');openTaskDetail(detailTask.value.id)}catch(e){app.t('操作失败','error')}
+}
+function scrollLog(){setTimeout(()=>{const el=document.querySelector('.log-console');if(el)el.scrollTop=el.scrollHeight},100)}
 function editDagFlow(pid){ app.activeTab='dagflow'; app._autoEditFlowId=pid }
 function pickFile(){if(fileInput.value)fileInput.value.click()}
 function pickFolder(){if(folderInput.value)folderInput.value.click()}

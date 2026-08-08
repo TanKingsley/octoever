@@ -12,10 +12,10 @@
             <div class="act-btn copy" @click.stop="copyFlow(f)" title="复制" v-html="app.icons.copy" style="width:24px;height:24px;"></div>
             <div class="act-btn export" @click.stop="exportFlow(f)" title="导出" v-html="app.icons.download" style="width:24px;height:24px;"></div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;padding-right:70px;">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;padding-right:70px;">
             <span v-html="app.icons.link" style="width:16px;height:16px;display:inline-flex;color:#7c3aed;flex-shrink:0;"></span>
-            <div v-if="renameId!==f.id" @click.stop="renameId=f.id;renameVal=f.name" style="font-weight:600;font-size:13px;cursor:text;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;" title="单击编辑名称">{{f.name||'未命名'}}</div>
-            <input v-else ref="renameInput" v-model="renameVal" @blur="doRename(f)" @keydown.enter="doRename(f)" @keydown.escape="renameId=''" @click.stop style="flex:1;font-weight:600;font-size:13px;border:none;border-bottom:2px solid var(--c-accent);outline:none;padding:0;background:transparent;">
+            <div v-if="renameId!==f.id" @click.stop="renameId=f.id;renameVal=f.name" style="font-weight:700;font-size:16px;cursor:text;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:83%;flex-shrink:0;" title="单击编辑名称">{{f.name||'未命名'}}</div>
+            <input v-else ref="renameInput" v-model="renameVal" @blur="doRename(f)" @keydown.enter="doRename(f)" @keydown.escape="renameId=''" @click.stop style="width:83%;flex-shrink:0;font-weight:700;font-size:16px;border:none;border-bottom:2px solid var(--c-accent);outline:none;padding:0;background:transparent;">
           </div>
           <div style="flex:1;display:flex;align-items:center;justify-content:center;margin:0 0 4px 0;">
           <svg v-if="(f.config?.dag_nodes||[]).length>0" width="100%" height="80" style="overflow:visible;">
@@ -99,11 +99,11 @@
             <div :style="{transform:'scale('+(dagZoom||1)+') translate('+(dagPanX||0)+'px,'+(dagPanY||0)+'px)',transformOrigin:'0 0',position:'absolute',inset:0}">
               <svg width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;z-index:0;"><defs><pattern id="dagGrid4" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="0.3" fill="#e2e8f0"/></pattern><marker id="dagArrow4" markerWidth="5" markerHeight="4" refX="4.5" refY="2" orient="auto"><polygon points="0 0,5 2,0 4" fill="#a8b4c4"/></marker></defs><rect width="100%" height="100%" fill="url(#dagGrid4)"/></svg>
               <svg width="100%" height="100%" style="position:absolute;inset:0;z-index:5;">
-                <path v-for="(e,ei) in (dagFlowEdit.config.dag_edges||[])" :key="'e'+ei" :d="dagEdgePath(e)" :stroke="dagHoveredEdge===ei?'#ef4444':e.port==='true'?'#10b981':e.port==='false'?'#f59e0b':'#a8b4c4'" :stroke-width="dagHoveredEdge===ei?3:2.5" fill="none" marker-end="url(#dagArrow4)" style="pointer-events:stroke;cursor:pointer;transition:stroke .15s;" @mouseenter="dagHoverTimer&&clearTimeout(dagHoverTimer);dagHoveredEdge=ei" @mouseleave="dagHoverTimer=setTimeout(()=>{dagHoveredEdge=-1},150)"/>
+                <path v-for="(e,ei) in (dagFlowEdit.config.dag_edges||[])" :key="'e'+ei" :d="dagEdgePath(e)" :stroke="dagHoveredEdge===ei?'#ef4444':e.port==='true'?'#10b981':e.port==='false'?'#f59e0b':'#a8b4c4'" :stroke-width="dagHoveredEdge===ei?3:2.5" fill="none" marker-end="url(#dagArrow4)" style="pointer-events:stroke;cursor:pointer;transition:stroke .15s;" @mouseenter="edgeHoverIn(ei)" @mouseleave="edgeHoverOut()"/>
                 <template v-for="(e,ei) in (dagFlowEdit.config.dag_edges||[])" :key="'l'+ei">
                   <text v-if="e.port==='true'||e.port==='false'" :x="dagEdgeMidpoint(e).x" :y="dagEdgeMidpoint(e).y-8" text-anchor="middle" font-size="9" :fill="e.port==='true'?'#10b981':'#f59e0b'" font-weight="600" style="pointer-events:none;">{{e.port==='true'?'满足阈值':'不满足阈值'}}</text>
                 </template>
-                <g v-if="dagHoveredEdge>=0&&(dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]" @mouseenter="dagHoverTimer&&clearTimeout(dagHoverTimer)" @mouseleave="dagHoverTimer=setTimeout(()=>{dagHoveredEdge=-1},150)" @click.stop="dagHoverTimer&&clearTimeout(dagHoverTimer);dagDeleteEdge(dagHoveredEdge)" style="cursor:pointer;">
+                <g v-if="dagHoveredEdge>=0&&(dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]" @mouseenter="edgeDelHoverIn()" @mouseleave="edgeDelHoverOut()" @click.stop="edgeDelClick()" style="cursor:pointer;">
                   <circle :cx="dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).x" :cy="dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).y" r="7" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
                   <path :d="'M'+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).x-2)+','+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).y-3.5)+' L'+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).x+2)+','+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).y+3.5)+' M'+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).x-2)+','+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).y+3.5)+' L'+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).x+2)+','+(dagEdgeMidpoint((dagFlowEdit.config.dag_edges||[])[dagHoveredEdge]).y-3.5)" stroke="#ef4444" stroke-width="1.5" stroke-linecap="round" fill="none"/>
                 </g>
@@ -121,15 +121,22 @@
                 <!-- 节点主体 -->
                 <div v-if="dagCfgNodeIdx!==i" :style="{flex:1,minHeight:n.type==='condition'?'80px':'36px',background:'linear-gradient(135deg,'+dagNodeColor(n.type)+','+dagNodeColor(n.type)+'dd)',color:'#fff',borderRadius:n.type==='condition'?'0':'10px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'11px',fontWeight:'500',letterSpacing:'.3px',padding:n.type==='condition'?'0':'6px 14px',boxShadow:dagSelected===i?'0 0 0 2px rgba(59,130,246,.4),0 6px 20px rgba(0,0,0,.12)':'0 1px 3px rgba(0,0,0,.08)',transition:'box-shadow .2s,transform .15s',transform:dagSelected===i?'scale(1.04)':'scale(1)',clipPath:n.type==='condition'?'polygon(50% 0%,100% 50%,50% 100%,0% 50%)':'none'}"><span :style="{fontSize:n.type==='condition'?'9px':'11px'}">{{nodeIcon(n)}} {{dagNodeLabel(n)}}</span></div>
                 <!-- 配置面板 -->
-                <div v-if="dagCfgNodeIdx===i" :style="{width:'260px',minHeight:'80px',background:'#fff',border:'2px solid '+dagNodeColor(n.type),borderRadius:'10px',display:'flex',flexDirection:'column',gap:'8px',fontSize:'12px',padding:'14px',boxShadow:'0 4px 16px rgba(0,0,0,.1)'}">
-                  <div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-weight:700;font-size:13px;color:#333;">{{dagNodeLabel(n)}}</span><span @click.stop="dagCfgNodeIdx=-1" style="cursor:pointer;font-size:14px;color:var(--c-text-muted);line-height:1;" title="关闭">✕</span></div>
-                  <template v-for="f in getNodeConfigFields(n).fields" :key="f.key">
-                    <div style="display:flex;gap:6px;align-items:center;"><span style="font-size:10px;color:var(--c-text-muted);width:36px;flex-shrink:0;">{{f.label}}</span>
-                      <select v-if="f.tag==='select'" v-model="n[f.key]" style="flex:1;padding:3px 4px;border:1px solid var(--c-border);border-radius:4px;font-size:11px;"><option v-for="o in f.opts" :value="o.v">{{o.l}}</option></select>
-                      <input v-else v-model="n[f.key]" style="flex:1;padding:3px 4px;border:1px solid var(--c-border);border-radius:4px;font-size:11px;" :placeholder="f.ph||''">
+                <div v-if="dagCfgNodeIdx===i" @click.stop :style="{width:'280px',minHeight:'80px',background:'#fff',borderRadius:'12px',display:'flex',flexDirection:'column',fontSize:'12px',boxShadow:'0 8px 32px rgba(0,0,0,.15)',overflow:'hidden'}">
+                  <div :style="{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'10px 14px',background:dagNodeColor(n.type),color:'#fff'}">
+                    <span style="font-weight:700;font-size:12px;">{{nodeIcon(n)}} {{dagNodeLabel(n)}}</span>
+                    <span @click.stop="dagCfgNodeIdx=-1" style="cursor:pointer;font-size:14px;opacity:.7;line-height:1;" title="关闭">✕</span>
+                  </div>
+                  <div v-if="getNodeConfigFields(n).fields.length===0" style="padding:14px;color:var(--c-text-muted);font-size:11px;">{{getNodeConfigFields(n).note}}</div>
+                  <div v-else style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;">
+                    <div v-for="f in getNodeConfigFields(n).fields" :key="f.key" style="display:flex;flex-direction:column;gap:2px;">
+                      <span style="font-size:10px;color:var(--c-text-muted);font-weight:600;">{{f.label}}</span>
+                      <select v-if="f.tag==='select'" v-model="n[f.key]" style="width:100%;padding:5px 8px;border:1px solid var(--c-border);border-radius:6px;font-size:11px;background:#fafbfc;box-sizing:border-box;">
+                        <option v-for="o in f.opts" :value="o.v">{{o.l}}</option>
+                      </select>
+                      <input v-else v-model="n[f.key]" style="width:100%;padding:5px 8px;border:1px solid var(--c-border);border-radius:6px;font-size:11px;background:#fafbfc;box-sizing:border-box;" :placeholder="f.ph||''">
                     </div>
-                  </template>
-                  <div v-if="getNodeConfigFields(n).note" style="font-size:10px;color:var(--c-text-muted);">{{getNodeConfigFields(n).note}}</div>
+                    <div v-if="getNodeConfigFields(n).note" style="font-size:10px;color:var(--c-accent);padding-top:4px;border-top:1px solid var(--c-border-light);">{{getNodeConfigFields(n).note}}</div>
+                  </div>
                 </div>
                 <!-- 选中操作按钮 -->
                 <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;left:-8px;z-index:20;"><div @click.stop="dagCopyNode()" title="复制" style="width:16px;height:16px;border-radius:50%;background:#fff;border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:8px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:#3b82f6;">⧉</div></div>
@@ -144,6 +151,10 @@
           </div>
           </div>
         </div>
+      </div>
+      <div v-if="dagErrors.length" style="padding:10px 24px;background:#fef2f2;border-top:1px solid #fecaca;flex-shrink:0;">
+        <div style="font-size:12px;font-weight:600;color:#dc2626;margin-bottom:4px;">⚠️ 流程校验未通过：</div>
+        <div v-for="(e,i) in dagErrors" :key="i" style="font-size:11px;color:#b91c1c;">· {{e}}</div>
       </div>
       <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:14px 24px;border-top:1px solid var(--c-border-light);flex-shrink:0;">
         <button class="btn btn-sm" @click="dagFlowEdit=null" style="border:1px solid var(--c-border);background:#fff;">取消</button>
@@ -165,6 +176,7 @@ onMounted(()=>load())
 async function load(){try{flows.value=((await(await app.api('/api/v1/schedule/policies?type=task_chain')).json()).policies||[]).filter(p=>p.policy_type==='task_chain')}catch(e){}}
 function cardClick(f){if(renameId.value===f.id){doRename(f);return};openEditor(f)}
 async function openEditor(f){
+  dagErrors.value=[];dagFlowNameErr.value=false
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
   if(!f){ const n=reactive({id:'',name:'未命名编排',enabled:true,policy_type:'task_chain',config:{dag_nodes:[],dag_edges:[]}}); dagFlowEdit.value=n; dagSelected.value=-1; dagCfgNodeIdx.value=-1; _invalidateMaps(); dagZoom.value=1; dagPanX.value=0; dagPanY.value=0; return }
@@ -199,17 +211,21 @@ let dagNodeIdCounter = 1; let _dagSavedFingerprint = ''; let dagAutoSaveTimer = 
 // ── 节点配置数据 ──
 const configs = ref([]); const models = ref([])
 const dagNodeGroups = reactive([
-  {label:'输入/输出',open:true,items:[{type:'start',name:'数据起始'},{type:'end',name:'数据落库'}]},
+  {label:'输入/输出',open:true,items:[{type:'start',name:'数据起始'},{type:'end',name:'结果输出'}]},
   {label:'处理节点',open:true,items:[{type:'task',name:'LLM提取'},{type:'condition',name:'条件分流'}]},
-  {label:'高级流程',open:false,items:[{type:'vote',name:'模型投票'},{type:'merge',name:'分支合并'}]}
+  {label:'流程控制',open:true,items:[{type:'split',name:'数据分流'},{type:'vote',name:'模型投票'},{type:'merge',name:'分支合并'}]},
+  {label:'外部集成',open:true,items:[{type:'http',name:'HTTP请求'},{type:'transform',name:'模板转换'}]}
 ])
 const dagHelpNodes = [
   {type:'start',desc:'唯一数据入口，读取数据源'},
   {type:'task',desc:'执行单模型结构化提取'},
   {type:'condition',desc:'按置信度/自定义字段路由分支'},
-  {type:'end',desc:'最终结果持久化终点'},
+  {type:'end',desc:'输出结果：落库/文件导出/HTTP回调/仅展示'},
+  {type:'split',desc:'复制数据分发至多路下游并行处理'},
   {type:'vote',desc:'多模型并行结果择优'},
-  {type:'merge',desc:'多分支结果汇聚融合'}
+  {type:'merge',desc:'多分支结果汇聚融合'},
+  {type:'http',desc:'调用外部API校验提取结果或拉取补充数据'},
+  {type:'transform',desc:'用模板语法对字段做映射/拼接/过滤/清洗'}
 ]
 const dagShortcuts = [
   {key:'Space+拖拽',desc:'平移画布'},{key:'滚轮',desc:'缩放画布'},
@@ -220,10 +236,10 @@ const dagShortcuts = [
 ]
 
 // ── 核心工具函数 ──
-function dagNodeColor(t){const m={start:'#6366f1',task:'#3b82f6',condition:'#f59e0b',end:'#10b981',retry:'#ef4444',vote:'#8b5cf6',merge:'#06b6d4',split:'#ec4899'};return m[t]||'#6b7280'}
-function nodeIcon(n){const m={start:'▶',task:'⚙',condition:'◇',end:'■',retry:'↻',vote:'⊕',merge:'∪',split:'⇉'};return m[n.type||n]||'●'}
-function dagNodeLabel(n){const m={start:'数据起始',task:'LLM提取',condition:'条件分流',end:'数据落库',retry:'失败重试',vote:'模型投票',merge:'分支合并',split:'数据分流'};return m[n.type]||n.type}
-function dagNodeTooltip(n){const m={start:'唯一数据入口，读取数据源',task:'执行单模型结构化提取',condition:'按置信度/自定义字段路由分支',end:'最终结果持久化终点',retry:'针对上游失败数据重跑',vote:'多模型并行结果择优',merge:'多分支结果汇聚融合',split:'复制数据分发至多路下游'};return m[n.type]||''}
+function dagNodeColor(t){const m={start:'#6366f1',task:'#3b82f6',condition:'#f59e0b',end:'#10b981',retry:'#ef4444',vote:'#8b5cf6',merge:'#06b6d4',split:'#ec4899',http:'#f97316',transform:'#14b8a6'};return m[t]||'#6b7280'}
+function nodeIcon(n){const m={start:'▶',task:'⚙',condition:'◇',end:'■',retry:'↻',vote:'⊕',merge:'∪',split:'⇉',http:'⇡',transform:'⇄'};return m[n.type||n]||'●'}
+function dagNodeLabel(n){const m={start:'数据起始',task:'LLM提取',condition:'条件分流',end:'结果输出',vote:'模型投票',merge:'分支合并',split:'数据分流',http:'HTTP请求',transform:'模板转换'};return m[n.type]||n.type}
+function dagNodeTooltip(n){const m={start:'唯一数据入口，读取数据源',task:'执行单模型结构化提取',condition:'按置信度/自定义字段路由分支',end:'输出结果：落库/导出/回调/展示',vote:'多模型并行结果择优',merge:'多分支结果汇聚融合',split:'复制数据分发至多路下游',http:'调用外部API校验提取结果或拉取补充数据',transform:'用模板语法对字段做映射/拼接/过滤/清洗'};return m[n.type]||''}
 
 // ── 节点/边查找 ──
 let _nodeMapCache=null
@@ -237,12 +253,22 @@ function dagEdgeMidpoint(e){const fn=getDagNode(e.from),tn=getDagNode(e.to);if(!
 function dagTempEdgePath(){if(!dagEdgeFrom.value.id)return'';const fn=getDagNode(dagEdgeFrom.value.id);if(!fn)return'';return dagBezier(dagPortPosX(fn,'out'),fn.y,dagTempX.value,dagTempY.value)}
 
 // ── 节点配置 ──
-function getNodeConfigFields(n){const t=n.type;
-  if(t==='start'||t==='end')return{note:'该节点无需额外配置',fields:[]}
-  if(t==='task'||t==='retry'){const cfg=configs.value.find(c=>c.id===n.config_id);const flds=[{key:'config_id',label:'提取配置',tag:'select',opts:[{v:'',l:'默认'}].concat((configs.value||[]).map(c=>({v:c.id,l:c.name})))},{key:'model_id',label:'模型',tag:'select',opts:[{v:'',l:'默认'}].concat((models.value||[]).map(m=>({v:m.id,l:m.name})))}];if(n.config_id)return{note:(cfg&&cfg.fields?cfg.fields.length:0)+' 个提取字段',fields:flds};return{note:'',fields:flds}}
-  if(t==='condition'){const cf=n.cond_field||'confidence';const flds2=[{key:'cond_field',label:'字段',tag:'select',opts:[{v:'confidence',l:'置信度'},{v:'extracted_field',l:'提取字段'}]}];if(cf==='extracted_field'){flds2.push({key:'cond_field_name',label:'字段名',tag:'text',ph:'例: category'},{key:'cond_op',label:'条件',tag:'select',opts:[{v:'==',l:'=='},{v:'!=',l:'!='},{v:'contains',l:'包含'}]},{key:'cond_value',label:'值',tag:'text',ph:'匹配值'})}else{flds2.push({key:'cond_op',label:'条件',tag:'select',opts:[{v:'<',l:'<'},{v:'<=',l:'<='},{v:'>',l:'>'},{v:'>=',l:'>='},{v:'==',l:'=='}]},{key:'cond_value',label:'阈值',tag:'text',ph:'80'})}return{note:'',fields:flds2}}
-  if(t==='vote')return{note:'多路并行结果中自动选取置信度最高的作为最终结果',fields:[{key:'vote_strategy',label:'策略',tag:'select',opts:[{v:'highest_confidence',l:'最高置信度优先'},{v:'majority',l:'多数一致'}]}]}
-  if(t==='merge')return{note:'多分支数据按 ID 去重合并，同 ID 结果汇聚',fields:[{key:'merge_strategy',label:'策略',tag:'select',opts:[{v:'union',l:'Union 拼接去重'},{v:'priority',l:'优先级覆盖'}]}]}
+function getNodeConfigFields(n){if(!n)return{note:'',fields:[]};const t=n.type||'';
+  if(t==='start')return{note:'数据入口，读取任务配置的数据源',fields:[]}
+  if(t==='end'){
+    const mode=n.output_mode||'save_to_db'
+    const base=[{key:'output_mode',label:'输出方式',tag:'select',opts:[{v:'save_to_db',l:'落库'},{v:'export_file',l:'文件导出'},{v:'http_callback',l:'HTTP回调'},{v:'display_only',l:'仅展示'}]}]
+    if(mode==='save_to_db')base.push({key:'target_table',label:'目标表名',tag:'text',ph:'extract_result'},{key:'conflict_strategy',label:'冲突处理',tag:'select',opts:[{v:'skip',l:'跳过已有'},{v:'overwrite',l:'覆盖'},{v:'append',l:'追加'}]})
+    else if(mode==='export_file')base.push({key:'export_format',label:'导出格式',tag:'select',opts:[{v:'csv',l:'CSV'},{v:'json',l:'JSON'},{v:'xlsx',l:'Excel'}]},{key:'filename_template',label:'文件名模板',tag:'text',ph:'result_{{date}}'})
+    else if(mode==='http_callback')base.push({key:'callback_url',label:'回调地址',tag:'text',ph:'https://your-api.com/notify'},{key:'callback_method',label:'请求方法',tag:'select',opts:[{v:'POST',l:'POST'},{v:'GET',l:'GET'}]})
+    return{note:'',fields:base}
+  }
+  if(t==='task'){const cfs=configs.value||[];const mds=models.value||[];const cfg=cfs.find(c=>c.id===n.config_id);const modelOpts=mds.map(m=>({v:m.id,l:m.name}));const flds=[{key:'config_id',label:'提取配置',tag:'select',opts:[{v:'',l:'默认'}].concat(cfs.map(c=>({v:c.id,l:c.name})))},{key:'model_id',label:'模型',tag:'select',opts:[{v:'',l:'默认'}].concat(modelOpts)},{key:'max_retries',label:'重试次数',tag:'text',ph:'3'},{key:'retry_interval',label:'重试间隔(s)',tag:'text',ph:'5'},{key:'fallback_model_id',label:'降级模型',tag:'select',opts:[{v:'',l:'无'}].concat(modelOpts)}];const note=cfg&&cfg.fields?cfg.fields.length+' 个提取字段':'';return{note,fields:flds}}
+  if(t==='condition'){const cf=n.cond_field||'confidence';const flds=[{key:'cond_field',label:'判断字段',tag:'select',opts:[{v:'confidence',l:'置信度'},{v:'extracted_field',l:'提取字段'}]}];if(cf==='extracted_field'){flds.push({key:'cond_field_name',label:'字段名',tag:'text',ph:'例: category'},{key:'cond_op',label:'条件',tag:'select',opts:[{v:'==',l:'等于'},{v:'!=',l:'不等于'},{v:'contains',l:'包含'}]},{key:'cond_value',label:'匹配值',tag:'text',ph:'期望值'})}else{flds.push({key:'cond_op',label:'条件',tag:'select',opts:[{v:'<',l:'<'},{v:'<=',l:'<='},{v:'>',l:'>'},{v:'>=',l:'>='},{v:'==',l:'=='}]},{key:'cond_value',label:'阈值',tag:'text',ph:'80'})}return{note:'满足走 True 端口，否则走 False',fields:flds}}
+  if(t==='vote')return{note:'多路结果按策略择一输出',fields:[{key:'vote_strategy',label:'投票策略',tag:'select',opts:[{v:'highest_confidence',l:'最高置信度优先'},{v:'majority',l:'多数一致'},{v:'weighted',l:'加权投票'},{v:'unanimous',l:'全票通过'}]}]}
+  if(t==='merge')return{note:'多路结果汇聚为一条',fields:[{key:'merge_strategy',label:'合并策略',tag:'select',opts:[{v:'union',l:'Union 拼接去重'},{v:'priority',l:'优先级覆盖'},{v:'first',l:'取首个非空'},{v:'concat',l:'数组拼接'}]}]}
+  if(t==='http')return{note:'结果写入 extracted._http_response',fields:[{key:'http_url',label:'请求地址',tag:'text',ph:'https://api.example.com/verify'},{key:'http_method',label:'请求方法',tag:'select',opts:[{v:'POST',l:'POST'},{v:'GET',l:'GET'},{v:'PUT',l:'PUT'}]},{key:'http_headers',label:'请求头(JSON)',tag:'text',ph:'{"Authorization":"Bearer xxx"}'},{key:'http_body',label:'请求体模板',tag:'text',ph:'{"id":"{{extracted.id}}"}'}]}
+  if(t==='transform')return{note:'使用 {{field}} 取值，支持 if 条件和管道过滤',fields:[{key:'transform_template',label:'转换模板',tag:'text',ph:'{"full_name":"{{last_name}}{{first_name}}"}'}]}
   return{note:'',fields:[]}
 }
 
@@ -264,6 +290,11 @@ function dagDeleteEdge(idx){const edges=dagFlowEdit.value.config.dag_edges||[];e
 // ── 画布操作 ──
 function dagMouseMove(e){const z=dagZoom.value||1;const r=e.currentTarget.getBoundingClientRect();const mx=e.clientX-r.left,my=e.clientY-r.top;if(dagEdgeDragging.value){dagTempX.value=Math.round(mx/z);dagTempY.value=Math.round(my/z);return}if(dagDragging.value<0)return;const c=dagFlowEdit.value.config;if(!c||!c.dag_nodes)return;const dx=(e.clientX-dagDragSX.value)/z,dy=(e.clientY-dagDragSY.value)/z;const n=c.dag_nodes[dagDragging.value];if(n){n.x=Math.round(n.x+dx);n.y=Math.round(n.y+dy)}dagDragSX.value=e.clientX;dagDragSY.value=e.clientY}
 function dagMouseUp(){dagDragging.value=-1;dagEdgeDragging.value=false}
+function edgeHoverIn(ei){if(dagHoverTimer)clearTimeout(dagHoverTimer);dagHoveredEdge.value=ei}
+function edgeHoverOut(){dagHoverTimer=setTimeout(()=>{dagHoveredEdge.value=-1},150)}
+function edgeDelHoverIn(){if(dagHoverTimer)clearTimeout(dagHoverTimer)}
+function edgeDelHoverOut(){dagHoverTimer=setTimeout(()=>{dagHoveredEdge.value=-1},150)}
+function edgeDelClick(){if(dagHoverTimer)clearTimeout(dagHoverTimer);dagDeleteEdge(dagHoveredEdge.value)}
 function dagCanvasClick(){dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;dagCtxMenu.show=false;dagCfgNodeIdx.value=-1;dagEdgeDragging.value=false}
 function dagCanvasDrop(e){e.preventDefault();if(!dagDragType.value)return;const z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;const x=Math.round(e.offsetX/z-px),y=Math.round(e.offsetY/z-py);const c=dagFlowEdit.value.config;if(!c.dag_nodes)c.dag_nodes=[];const id='n'+Date.now()+'_'+(dagNodeIdCounter++);c.dag_nodes.push({id,type:dagDragType.value,x,y});dagSelected.value=c.dag_nodes.length-1;dagDragType.value=null;_invalidateMaps()}
 function dagWheel(e){const z=dagZoom.value||1;dagZoom.value=Math.max(0.3,Math.min(2.5,z+(e.deltaY>0?-0.1:0.1)))}
@@ -275,9 +306,28 @@ function onKeyDown(e){if(!dagFlowEdit.value)return;if(e.target.tagName==='INPUT'
 function onKeyUp(e){if(e.key===' '){dagSpaceHeld.value=false;dagPanning.value=false}}
 
 // ── 保存 ──
-function _dagTrimForSave(nodes){return(nodes||[]).map(n=>{const t={id:n.id,type:n.type,x:n.x,y:n.y};if(n.config_id)t.config_id=n.config_id;if(n.model_id)t.model_id=n.model_id;if(n.cond_field)t.cond_field=n.cond_field;if(n.cond_field_name)t.cond_field_name=n.cond_field_name;if(n.cond_op)t.cond_op=n.cond_op;if(n.cond_value)t.cond_value=n.cond_value;if(n.vote_strategy)t.vote_strategy=n.vote_strategy;if(n.merge_strategy)t.merge_strategy=n.merge_strategy;return t})}
+function _dagTrimForSave(nodes){return(nodes||[]).map(n=>{const t={id:n.id,type:n.type,x:n.x,y:n.y};if(n.config_id)t.config_id=n.config_id;if(n.model_id)t.model_id=n.model_id;if(n.max_retries)t.max_retries=n.max_retries;if(n.retry_interval)t.retry_interval=n.retry_interval;if(n.fallback_model_id)t.fallback_model_id=n.fallback_model_id;if(n.cond_field)t.cond_field=n.cond_field;if(n.cond_field_name)t.cond_field_name=n.cond_field_name;if(n.cond_op)t.cond_op=n.cond_op;if(n.cond_value)t.cond_value=n.cond_value;if(n.vote_strategy)t.vote_strategy=n.vote_strategy;if(n.merge_strategy)t.merge_strategy=n.merge_strategy;if(n.http_url)t.http_url=n.http_url;if(n.http_method)t.http_method=n.http_method;if(n.http_headers)t.http_headers=n.http_headers;if(n.http_body)t.http_body=n.http_body;if(n.transform_template)t.transform_template=n.transform_template;if(n.output_mode)t.output_mode=n.output_mode;if(n.target_table)t.target_table=n.target_table;if(n.conflict_strategy)t.conflict_strategy=n.conflict_strategy;if(n.export_format)t.export_format=n.export_format;if(n.filename_template)t.filename_template=n.filename_template;if(n.callback_url)t.callback_url=n.callback_url;if(n.callback_method)t.callback_method=n.callback_method;return t})}
 function dagAutoSave(){if(!dagFlowEdit.value||!dagFlowEdit.value.id)return;clearTimeout(dagAutoSaveTimer);dagAutoSaveTimer=setTimeout(()=>{const p=dagFlowEdit.value;if(!p||!p.id)return;const fp=JSON.stringify({n:p.config.dag_nodes,e:p.config.dag_edges,z:{z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0}});if(fp===_dagSavedFingerprint)return;p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);_dagSavedFingerprint=fp;app.api('/api/v1/schedule/policies/'+p.id,{method:'PUT',body:body}).catch(()=>{})},800)}
-async function saveDagFlow(){const p=dagFlowEdit.value;if(!p||!(p.name||'').trim()){dagFlowNameErr.value=true;return}dagFlowNameErr.value=false;p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const isNew=!p.id;const url=isNew?'/api/v1/schedule/policies':'/api/v1/schedule/policies/'+p.id;const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);try{await app.api(url,{method:isNew?'POST':'PUT',body:body});dagFlowEdit.value=null;load()}catch(e){}}
+function validateDag(){
+  const nodes=dagFlowEdit.value?.config?.dag_nodes||[];
+  const edges=dagFlowEdit.value?.config?.dag_edges||[];
+  const errors=[];
+  if(!nodes.length){errors.push('画布为空，请从左侧面板添加节点');return errors}
+  if(!nodes.some(n=>n.type==='start'))errors.push('缺少「数据起始」节点');
+  // 连通性检查：每条边的两端节点必须存在
+  const nodeIds=new Set(nodes.map(n=>n.id));
+  edges.forEach(e=>{
+    if(!nodeIds.has(e.from))errors.push('连线起点节点不存在');
+    if(!nodeIds.has(e.to))errors.push('连线终点节点不存在');
+  });
+  // 孤立节点检查：非起始节点必须至少连一条线
+  const connected=new Set();edges.forEach(e=>{connected.add(e.from);connected.add(e.to)});
+  const orphan=nodes.filter(n=>n.type!=='start'&&!connected.has(n.id));
+  orphan.forEach(n=>errors.push('「'+dagNodeLabel(n)+'」未连接任何线'));
+  return errors
+}
+const dagErrors=ref([])
+async function saveDagFlow(){const p=dagFlowEdit.value;if(!p||!(p.name||'').trim()){dagFlowNameErr.value=true;return}dagFlowNameErr.value=false;const errs=validateDag();if(errs.length){dagErrors.value=errs;return}dagErrors.value=[];p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const isNew=!p.id;const url=isNew?'/api/v1/schedule/policies':'/api/v1/schedule/policies/'+p.id;const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);try{await app.api(url,{method:isNew?'POST':'PUT',body:body});dagFlowEdit.value=null;load()}catch(e){}}
 
 // ── 生命周期 ──
 onMounted(async()=>{await load();document.addEventListener('keydown',onKeyDown);document.addEventListener('keyup',onKeyUp);if(app._autoEditFlowId){const fid=app._autoEditFlowId;app._autoEditFlowId=null;const f=flows.value.find(x=>x.id===fid);if(f)openEditor(f)}})
