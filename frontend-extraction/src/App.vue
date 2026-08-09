@@ -11,10 +11,10 @@
              @click="app.activeTab = t.key" :title="t.label">
           <span v-html="t.icon" class="nav-icon"></span>
           <span v-show="!sidebarCollapsed" class="nav-label">{{ t.label }}</span>
-          <span v-if="t.badge > 0" class="nav-badge">{{ t.badge }}</span>
+          <span v-if="t.badge > 0" class="nav-badge" :style="{background:t.key==='dag'?'#06b6d4':t.key==='schedules'?'#f59e0b':t.key==='review-desk'?'#ef4444':'#3b82f6',color:'#fff',marginLeft:'auto'}">{{ t.badge }}</span>
         </div>
         <!-- 系统设置 flyout -->
-        <div class="nav-item nav-flyout" :class="{ active: app.activeTab === 'sys' }">
+        <div class="nav-item nav-flyout" :class="{ active: app.activeTab === 'sys' }" style="justify-content:space-between;">
           <div style="display:flex;align-items:center;gap:8px;" @click="app.activeTab = 'sys'">
             <span v-html="app.icons.settings" class="nav-icon"></span>
             <span v-show="!sidebarCollapsed" class="nav-label">系统设置</span>
@@ -75,6 +75,7 @@ import DagFlowView from './views/DagFlowView.vue'
 const app = useAppStore()
 const taskStore = useTaskStore()
 const sidebarCollapsed = ref(false)
+const dagRunning=ref(0);const reviewPending=ref(0)
 
 const sysTabs = [
   { key: 'alerts', label: '告警通知' }, { key: 'cost', label: '成本管理' },
@@ -84,12 +85,12 @@ const sysTabs = [
 
 const tabs = reactive([
   { key: 'tasks', label: '任务中心', icon: app.icons.task || '📋', get badge() { return taskStore.stats.running || 0 } },
-  { key: 'dag', label: '任务链', icon: app.icons.link || '🔗', badge: 0 },
+  { key: 'dag', label: '任务链', icon: app.icons.link || '🔗', get badge() { return dagRunning.value } },
   { key: 'schedules', label: '定时任务', icon: app.icons.clock || '⏰', get badge() { return taskStore.stats.scheduled || 0 } },
   { key: 'configs', label: '提取配置', icon: app.icons.config || '⚙', badge: 0 },
-  { key: 'dagflow', label: '数据流编排', icon: app.icons.link || '🔀', badge: 0 },
+  { key: 'dagflow', label: '数据流编排', icon: app.icons.share || '🔀', badge: 0 },
   { key: 'models', label: '模型配置', icon: app.icons.robot || '🤖', badge: 0 },
-  { key: 'review-desk', label: '数据审校', icon: app.icons.approval || '✅', badge: 0 },
+  { key: 'review-desk', label: '数据审校', icon: app.icons.approval || '✅', get badge() { return reviewPending.value } },
 ])
 
 function switchSysTab(key) {
@@ -111,10 +112,22 @@ function startResize(e) {
 }
 
 // 启动时预加载统计数据（用于侧栏 Badge）
-onMounted(() => {
+async function loadBadges(){
   taskStore.loadStats()
-  // 每 30s 刷新一次统计数据
-  setInterval(() => { if (app.activeTab !== 'tasks') taskStore.loadStats() }, 30000)
+  try{const r=await app.api('/api/v1/extraction/tasks?limit=200&type=chain',{_silent:true});const j=await r.json();dagRunning.value=(j.tasks||[]).filter(t=>t.status==='running').length}catch(e){}
+  try{const r=await app.api('/api/v1/review/records?limit=9999',{_silent:true});const j=await r.json();reviewPending.value=(j.records||[]).filter(r=>r.status==='pending').length}catch(e){}
+}
+onMounted(() => {
+  loadBadges()
+  setInterval(loadBadges, 30000)
+  // flyout 定位到侧栏右侧
+  const el = document.querySelector('.nav-flyout')
+  if (el) {
+    el.addEventListener('mouseenter', () => {
+      const m = el.querySelector('.flyout-menu')
+      if (m) { const r = el.getBoundingClientRect(); m.style.left = r.right + 'px'; m.style.top = r.top + 'px' }
+    })
+  }
 })
 </script>
 
@@ -126,4 +139,6 @@ onMounted(() => {
 .toast-error { background: #ef4444; }
 .toast-warning { background: #f59e0b; color: #1e293b; }
 @keyframes slideUp { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: translateY(0) } }
+/* Badge */
+.nav-badge { font-size: 10px; padding: 2px 6px; border-radius: 10px; font-weight: 600; line-height: 1; flex-shrink: 0; }
 </style>

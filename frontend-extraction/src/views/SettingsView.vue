@@ -1,13 +1,11 @@
 <template>
-  <div class="main-header"><div><h2>系统设置</h2><p>告警通知 · 成本管理 · 审核规则 · 调度策略 · 权限管理</p></div></div>
   <div class="main-body">
-    <div class="sub-tabs"><button v-for="t in subTabs" :key="t.key" class="sub-tab" :class="{active:active===t.key}" @click="active=t.key;loadTab(t.key)">{{t.label}}</button></div>
 
     <!-- ══════════ 告警通知 ══════════ -->
     <template v-if="active==='alerts'">
-      <div class="main-header" style="padding:0;margin-bottom:8px;"><div><h2>告警通知</h2><p>管理任务执行异常、完成、资源阈值等场景的通知策略</p></div><button class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)"><span v-html="app.icons.edit" style="width:13px;height:13px;"></span>新建规则</button></div>
-      <div class="split-pane">
-      <div class="split-left">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><h2>告警通知</h2><p>管理任务执行异常、完成、资源阈值等场景的通知策略</p></div><button class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)"><span v-html="app.icons.edit" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建规则</button></div>
+      <div class="split-pane" style="position:relative;">
+      <div class="split-left" style="flex:1.6;">
       <!-- 通知渠道 -->
       <div class="card" style="margin-bottom:8px;overflow:hidden;">
         <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;color:var(--c-accent);"></span>通知渠道</div>
@@ -163,7 +161,7 @@
 
     <!-- ══ 成本管理 ══ -->
     <div v-if="active==='cost'" class="tab-content">
-      <div class="main-header" style="padding:0;margin-bottom:8px;"><div><h2>成本管理</h2><p>管理模型计费规则、预算限额与成本统计</p></div><button class="tool-btn tool-btn-primary" @click="openCostEdit(null)">新增模型</button></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><h2>成本管理</h2><p>管理模型计费规则、预算限额与成本统计</p></div><button class="tool-btn tool-btn-primary" @click="openCostEdit(null)">新增模型</button></div>
       <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:12px;">
         <div class="stat-card" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);border-left:4px solid #3b82f6;cursor:pointer;padding:10px 12px;"><div class="stat-val" style="font-size:16px;">{{costTotal>0?'¥'+costTotal.toFixed(2):'—'}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#3b82f6;margin-right:6px;"></span>本期总成本</div></div>
         <div class="stat-card" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);border-left:4px solid #6ee7b7;cursor:pointer;padding:10px 12px;"><div class="stat-val" style="color:#10b981;font-size:16px;">{{costBudgetPct>0?costBudgetPct.toFixed(1)+'%':'—'}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:6px;"></span>预算使用率</div></div>
@@ -186,7 +184,7 @@
 
     <!-- ══ 审核管理 ══ -->
     <div v-if="active==='review'" class="tab-content">
-      <div class="main-header" style="padding:0;margin-bottom:8px;"><div><h2>审核管理</h2><p>配置审核规则、分配审核人、追踪审核质量</p></div><button class="tool-btn tool-btn-primary" @click="openReviewRuleEdit(null)">新增规则</button></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><h2>审核管理</h2><p>配置审核规则、分配审核人、追踪审核质量</p></div><button class="tool-btn tool-btn-primary" @click="openReviewRuleEdit(null)">新增规则</button></div>
       <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
         <div class="stat-card" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);box-shadow:0 8px 24px -4px rgba(239,68,68,.2);border-left:4px solid #fca5a5;"><div class="stat-val" style="color:#dc2626;">{{reviewStats.pending||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;margin-right:6px;"></span>待审核</div></div>
         <div class="stat-card" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:#10b981;">{{reviewStats.today_reviewed||0}}</div><div class="stat-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:6px;"></span>今日已审核</div></div>
@@ -225,7 +223,7 @@
 
     <!-- ══ 调度策略 ══ -->
     <div v-if="active==='schedule'" class="tab-content">
-      <div class="main-header" style="padding:0;margin-bottom:8px;"><div><h2>调度管理</h2><p>配置任务优先级、并发限流、任务链编排</p></div><button class="tool-btn tool-btn-primary" @click="openSchedEdit(null)">新增策略</button></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><h2>调度管理</h2><p>配置任务优先级、并发限流、任务链编排</p></div><button class="tool-btn tool-btn-primary" @click="openSchedEdit(null)">新增策略</button></div>
       <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
         <div class="stat-card" style="background:linear-gradient(135deg,#eff6ff,#dbeafe);box-shadow:0 8px 24px -4px rgba(59,130,246,.2);border-left:4px solid #3b82f6;"><div class="stat-val" style="color:#2563eb;">{{schedStats.running||0}}</div><div class="stat-lbl">运行中</div></div>
         <div class="stat-card" style="background:linear-gradient(135deg,#fff7ed,#fef3c7);box-shadow:0 8px 24px -4px rgba(249,115,22,.2);border-left:4px solid #f59e0b;"><div class="stat-val" style="color:#d97706;">{{schedStats.queued||0}}</div><div class="stat-lbl">排队中</div></div>
@@ -342,7 +340,7 @@
 
     <!-- ══ 权限管理 ══ -->
     <div v-if="active==='perm'" class="tab-content">
-      <div class="main-header" style="padding:0;margin-bottom:8px;"><div><h2>权限管理</h2><p>管理用户角色与访问权限</p></div><button class="tool-btn tool-btn-primary" @click="openUserEdit(null)">添加用户</button></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><h2>权限管理</h2><p>管理用户角色与访问权限</p></div><button class="tool-btn tool-btn-primary" @click="openUserEdit(null)">添加用户</button></div>
       <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
         <div class="stat-card" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);border-left:4px solid #94a3b8;"><div class="stat-val">{{permUsers.length}}</div><div class="stat-lbl">总用户数</div></div>
         <div class="stat-card" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);border-left:4px solid #fca5a5;"><div class="stat-val" style="color:#dc2626;">{{permUsers.filter(u=>u.role==='admin').length}}</div><div class="stat-lbl">管理员</div></div>
@@ -580,11 +578,24 @@ async function delUser(u){if(!confirm(`确认删除「${u.username}」？`))retu
 
 function loadTab(k){active.value=k;if(k==='alerts')loadAlerts();else if(k==='cost')loadCost();else if(k==='review')loadReview();else if(k==='schedule')loadSched();else if(k==='perm')loadPerm()}
 watch(()=>app.sysTabVersion,()=>{if(app.activeTab==='sys')loadTab(app.sysTab)})
-onMounted(()=>loadAlerts())
+function setupSplitDrag(){
+  document.addEventListener('mousedown',function(e){
+    const d=e.target.closest('.split-divider');if(!d)return
+    const pane=d.parentElement;const left=pane.querySelector('.split-left');const right=pane.querySelector('.split-right')
+    if(!left||!right)return
+    const sX=e.clientX,sL=left.offsetWidth,sR=right.offsetWidth
+    function move(ev){const dx=ev.clientX-sX;const nl=sL+dx,nr=sR-dx;if(nl<280||nr<280)return;left.style.flex='0 0 '+nl+'px';right.style.flex='0 0 '+nr+'px'}
+    function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up)}
+    document.addEventListener('mousemove',move);document.addEventListener('mouseup',up)
+  })
+}
+onMounted(()=>{loadAlerts();setupSplitDrag()})
 </script>
 <style scoped>
 .tab-content{display:flex;flex-direction:column;gap:12px}
-.sub-tabs{display:flex;gap:0;border-bottom:2px solid var(--c-border-light);margin-bottom:12px;flex-shrink:0}
+h2{font-size:20px;font-weight:700;margin:0}
+h2+p{font-size:12px;color:var(--c-text-muted);margin:4px 0 0}
+.sub-tabs{display:flex;gap:0;border-bottom:2px solid var(--c-border-light);margin-bottom:12px;flex-shrink:0;align-self:stretch}
 .sub-tab{padding:8px 16px;cursor:pointer;font-size:13px;font-weight:500;color:var(--c-text-secondary);border-bottom:2px solid transparent;transition:all .15s;background:none;border-top:none;border-left:none;border-right:none;margin-bottom:-2px}
 .sub-tab:hover{color:var(--c-accent)}
 .sub-tab.active{color:var(--c-accent);border-bottom-color:var(--c-accent)}

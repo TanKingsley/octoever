@@ -9,9 +9,9 @@
         </div>
         <div style="display:flex;gap:4px;padding:6px 8px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
           <div style="position:relative;flex:1;"><input class="form-input" v-model="search" @input="page=1" placeholder="搜索任务/文档..." style="width:100%;padding:5px 8px 5px 24px;font-size:11px;border-radius:6px;"><span v-html="app.icons.search" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-text-muted);"></span></div>
-          <button class="btn btn-xs" @click="expandAll" style="font-size:10px;">展开</button>
-          <button class="btn btn-xs" @click="collapseAll" style="font-size:10px;">收起</button>
-          <button class="btn btn-xs" @click="myOnly=!myOnly;page=1" :style="{fontSize:'10px',background:myOnly?'var(--c-accent-light)':'',color:myOnly?'var(--c-accent)':'',borderColor:myOnly?'var(--c-accent)':''}">我的</button>
+          <button class="btn btn-xs" @click="expandAll" style="font-size:10px;border-color:#10b981;color:#10b981;">展开</button>
+          <button class="btn btn-xs" @click="collapseAll" style="font-size:10px;border-color:#f59e0b;color:#f59e0b;">收起</button>
+          <button class="btn btn-xs" @click="myOnly=!myOnly;page=1" :style="{fontSize:'10px',borderColor:'#8b5cf6',color:'#8b5cf6',background:myOnly?'rgba(139,92,246,.1)':''}">我的</button>
         </div>
         <div class="col-scroll" style="flex:1;">
           <template v-for="g in pagedTree" :key="g.task.id">
@@ -22,15 +22,16 @@
               <span style="font-weight:500;font-size:12.5px;color:#333;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" :title="g.task.name">{{g.task.name}}</span>
               <span style="font-size:10px;white-space:nowrap;flex-shrink:0;" :style="{color:g.pendingCount>=5?'#f59e0b':g.pendingCount===0?'#8c8c8c':'#666'}">{{g.pendingCount===0?'已办结':'待审：'+g.pendingCount+'/'+g.totalCount}}</span>
             </div>
-            <template v-if="(expanded[g.task.id]&&g.pendingCount>0)||(search&&search.trim())">
-              <div v-for="c in g.children" :key="c.id" @click="!isLockedByOther(c)&&select(c)" @contextmenu.prevent="ctxDoc($event,c)" :style="{padding:'0 12px 0 36px',height:'36px',display:'flex',alignItems:'center',cursor:isLockedByOther(c)?'not-allowed':'pointer',opacity:isLockedByOther(c)?0.6:1,borderLeft:'2px solid var(--c-border-light)',borderBottom:'1px solid '+(selected&&selected.id===c.id?'var(--c-accent)':'var(--c-border-light)'),background:selected&&selected.id===c.id?'var(--c-accent-light)':''}">
-                <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0;">
+            <template v-if="expanded[g.task.id]||(search&&search.trim())">
+              <div v-for="c in g.children" :key="c.id" @click="!isLockedByOther(c)&&select(c)" @contextmenu.prevent="ctxDoc($event,c)" :style="{padding:'0 12px 0 36px',cursor:isLockedByOther(c)?'not-allowed':'pointer',opacity:isLockedByOther(c)?0.6:1,borderLeft:'2px solid var(--c-border-light)',borderBottom:'1px solid '+(selected&&selected.id===c.id?'var(--c-accent)':'var(--c-border-light)'),background:selected&&selected.id===c.id?'var(--c-accent-light)':''}">
+                <div style="display:flex;align-items:center;gap:8px;height:36px;">
                   <input type="checkbox" :checked="selectedIds.indexOf(c.id)>=0" :disabled="isLockedByOther(c)" @click.stop="toggleChild(c.id)" style="width:13px;height:13px;flex-shrink:0;">
                   <span v-html="app.icons.file||'📄'" style="width:12px;height:12px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);"></span>
                   <span style="font-weight:400;font-size:11.5px;color:#333;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" :title="docName(c)">{{docName(c)}}</span>
                   <span v-if="c.status!=='pending'" :style="{fontSize:'9px',padding:'1px 5px',borderRadius:'8px',fontWeight:500,flexShrink:0,background:stBg(c.status),color:stFg(c.status)}">{{stLabel(c.status)}}</span>
                   <span style="font-size:9px;color:#666;flex-shrink:0;">{{relTime(c.created_at)}}</span>
                 </div>
+                <div v-if="c.status==='rejected'&&c.reject_reason" style="padding:0 0 6px 48px;font-size:10px;color:#dc2626;">驳回原因：{{c.reject_reason}}</div>
               </div>
             </template>
           </template>
@@ -47,19 +48,19 @@
           <button class="btn btn-xs" :disabled="page>=totalPages" @click="page++">›</button>
         </div>
       </div>
-      <div class="col-divider"></div>
+      <div class="col-divider" @mousedown="startColResize($event,'left')"></div>
       <!-- RIGHT -->
       <div v-if="!selected" style="flex:1;display:flex;align-items:center;justify-content:center;background:var(--c-surface);border-radius:10px;border:1px dashed var(--c-border);overflow:hidden;"><review-octopus :pending-count="badgeCount"></review-octopus></div>
       <template v-if="selected&&previewResult">
-        <div style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;">
+        <div style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;position:relative;">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:0 0 6px;flex-shrink:0;">
             <span style="font-weight:600;font-size:13px;">{{taskName(selected.task_id)}}</span>
-            <span style="font-size:10px;color:var(--c-text-muted);">{{cfgName(selected.task_id)}}</span>
+            <span style="font-size:10px;color:var(--c-text-muted);">{{docName(selected)}}</span>
           </div>
           <div class="result-three" style="flex:1;min-height:0;">
-            <div class="col-original"><div class="col-header"><span class="col-title">📄 原文</span></div><div class="col-scroll" style="font-size:13px;line-height:1.8;color:#333;white-space:pre-wrap;word-break:break-word;padding:10px"><span v-html="sourceHighlight||showHighlightedSource"></span></div></div>
-            <div class="col-divider"></div>
-            <div class="col-fields"><div class="col-header"><span class="col-title">🤖 {{isMarkdownMode?'输出渲染':'提取字段'}}</span><span style="font-size:10px;color:var(--c-text-muted);margin-left:8px;">{{previewResult.status}}</span><span style="flex:1;"></span><button class="tool-btn" @click="previewEdit=!previewEdit" style="height:22px;font-size:10px;margin-right:4px;">{{previewEdit?'取消':'编辑'}}</button><button v-if="isMarkdownMode&&previewEdit" class="tool-btn" @click="saveResultEdit()" style="height:22px;font-size:10px;">💾 保存</button></div><div class="col-scroll" style="padding:10px">
+            <div class="col-original"><div class="col-header"><span class="col-title"><span v-html="app.icons.database" style="width:13px;height:13px;display:inline-flex;"></span> 原文</span></div><div class="col-scroll" style="font-size:13px;line-height:1.8;color:#333;white-space:pre-wrap;word-break:break-word;padding:10px"><span v-html="sourceHighlight||showHighlightedSource"></span></div></div>
+            <div class="col-divider" @mousedown="startColResize($event,'mid1')"></div>
+            <div class="col-fields"><div class="col-header"><span class="col-title"><span v-html="app.icons.robot" style="width:13px;height:13px;display:inline-flex;"></span> {{isMarkdownMode?'输出渲染':'提取字段'}}</span><span style="font-size:10px;color:var(--c-text-muted);margin-left:8px;">{{previewResult.status}}</span><span style="flex:1;"></span><button class="tool-btn" @click="previewEdit=!previewEdit" style="height:22px;font-size:10px;margin-right:4px;display:flex;align-items:center;gap:3px;"><span v-html="app.icons.edit" style="width:10px;height:10px;display:inline-flex;"></span>{{previewEdit?'取消':'编辑'}}</button><button v-if="isMarkdownMode&&previewEdit" class="tool-btn" @click="saveResultEdit()" style="height:22px;font-size:10px;display:flex;align-items:center;gap:3px;"><span v-html="app.icons.save" style="width:10px;height:10px;display:inline-flex;color:#3b82f6;"></span>保存</button></div><div class="col-scroll" style="padding:10px">
               <template v-if="isMarkdownMode">
                 <div v-if="!previewEdit" class="markdown-body" v-html="renderedMarkdown" style="font-size:13px;line-height:1.8;color:#333;padding:4px 0;"></div>
                 <textarea v-if="previewEdit" :value="previewResult.raw_response" @input="previewResult.raw_response=$event.target.value;formattedJson=escHtml($event.target.value)" style="width:100%;height:100%;min-height:200px;padding:12px;border:1px solid var(--c-accent);border-radius:6px;font-size:13px;line-height:1.7;background:var(--c-surface);color:#333;resize:none;font-family:SF Mono,monospace;box-sizing:border-box;display:block;"></textarea>
@@ -89,13 +90,13 @@
               </template>
               <div v-if="previewResult.error" style="color:var(--c-danger);font-size:11px;margin-top:8px;">⚠️ {{previewResult.error}}</div>
             </div></div>
-            <div class="col-divider"></div>
-            <div class="col-json"><div class="col-header"><span class="col-title" style="color:#a6accd;">{{isMarkdownMode?'📄':'📋'}} 模型输出-{{outputTypeLabel}}</span><button class="json-copy" @click="copyJsonOutput">复制</button></div><div class="col-scroll" style="padding:10px"><pre v-html="formattedJson" style="font-family:SF Mono,Fira Code,Consolas,monospace;font-size:12px;line-height:1.7;margin:0;"></pre></div></div>
+            <div class="col-divider" @mousedown="startColResize($event,'mid2')"></div>
+            <div class="col-json"><div class="col-header"><span class="col-title" style="color:#a6accd;"><span v-html="isMarkdownMode?app.icons.file:app.icons.json" style="width:13px;height:13px;display:inline-flex;"></span> 模型输出-{{outputTypeLabel}}</span><button class="json-copy" @click="copyJsonOutput">复制</button></div><div class="col-scroll" style="padding:10px"><pre v-html="formattedJson" style="font-family:SF Mono,Fira Code,Consolas,monospace;font-size:12px;line-height:1.7;margin:0;"></pre></div></div>
           </div>
           <!-- Reject drawer -->
           <div v-if="rejectShow" :class="{show:rejectShow}" style="position:absolute;bottom:0;left:0;right:0;background:var(--c-surface);border-top:2px solid #ef4444;z-index:10;padding:12px 16px;display:flex;flex-direction:column;gap:8px;">
             <div style="display:flex;justify-content:space-between;"><span style="font-weight:600;font-size:13px;">驳回文档</span><span @click="rejectShow=false" style="cursor:pointer;"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></span></div>
-            <textarea ref="rejectTextarea" v-model="rejectReason" placeholder="请填写驳回意见（选填）" rows="3" style="width:100%;padding:8px;border:1px solid var(--c-border);border-radius:6px;font-size:12px;" @keydown.escape="rejectShow=false" @keydown.ctrl.enter="rejectConfirm"></textarea>
+            <textarea ref="rejectTextarea" v-model="rejectReason" placeholder="请填写驳回意见，便于后续复核溯源（选填）" rows="3" style="width:100%;padding:8px;border:1px solid var(--c-border);border-radius:6px;font-size:12px;transition:border-color .15s;" @mouseenter="e=>e.target.style.borderColor='#ef4444'" @mouseleave="e=>e.target.style.borderColor=''" @keydown.escape="rejectShow=false" @keydown.ctrl.enter="rejectConfirm"></textarea>
             <div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn" @click="rejectShow=false">取消</button><button class="btn btn-danger" @click="rejectConfirm">确认驳回</button></div>
           </div>
           <!-- Transfer drawer -->
@@ -257,6 +258,38 @@ function fmtVal(v){if(v===null||v===undefined)return'-';if(typeof v==='string')r
 function snakeLabel(k){return String(k).replace(/_/g,' ')}
 function buildGroups(obj){if(!obj||typeof obj!=='object')return[];const groups=[];Object.keys(obj).forEach(tk=>{const v=obj[tk];if(v&&typeof v==='object'&&!Array.isArray(v)){Object.keys(v).forEach(sk=>{const sv=v[sk],g={group:sk,fields:[],isArray:false,arrayItems:[]};if(Array.isArray(sv)){g.isArray=true;g.arrayItems=sv.map((it,idx)=>({idx:idx+1,fields:objFields(it)}))}else if(sv&&typeof sv==='object')g.fields=objFields(sv);else g.fields=[{name:sk,label:snakeLabel(sk),value:fmtVal(sv)}];groups.push(g)})}else if(Array.isArray(v)){groups.push({group:tk,isArray:true,fields:[],arrayItems:v.map((it,idx)=>({idx:idx+1,fields:objFields(it)}))})}else{groups.push({group:tk,fields:[{name:tk,label:snakeLabel(tk),value:fmtVal(v)}],isArray:false,arrayItems:[]})}});return groups}
 function objFields(it){if(!it||typeof it!=='object')return[{name:'value',label:'value',value:fmtVal(it)}];return Object.keys(it).map(fk=>({name:fk,label:snakeLabel(fk),value:fmtVal(it[fk])}))}
+
+// Column resize
+function startColResize(e,which){
+  e.preventDefault()
+  const sX=e.clientX
+  if(which==='left'){
+    const leftPanel=e.target.parentElement.querySelector('[style*="flex:0 0 300px"]')||e.target.parentElement.firstChild
+    const rightArea=e.target.nextElementSibling
+    const lW=leftPanel.offsetWidth,rW=rightArea.offsetWidth
+    function move(ev){
+      const dx=ev.clientX-sX
+      leftPanel.style.flex='0 0 '+Math.max(150,Math.min(500,lW+dx))+'px'
+      leftPanel.style.minWidth=Math.max(150,lW+dx)+'px'
+    }
+    function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up)}
+    document.addEventListener('mousemove',move);document.addEventListener('mouseup',up)
+  }else{
+    const container=e.target.parentElement
+    const cols=container.querySelectorAll('.col-original,.col-fields,.col-json')
+    const origWidths=Array.from(cols).map(c=>c.offsetWidth)
+    const idx=which==='mid1'?0:1
+    function move(ev){
+      const dx=ev.clientX-sX
+      const w0=Math.max(100,origWidths[idx]+dx)
+      const w1=Math.max(100,origWidths[idx+1]-dx)
+      cols[idx].style.flex='0 0 '+w0+'px'
+      cols[idx+1].style.flex='0 0 '+w1+'px'
+    }
+    function up(){document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up)}
+    document.addEventListener('mousemove',move);document.addEventListener('mouseup',up)
+  }
+}
 
 // Keyboard
 function onKey(e){if(app.activeTab!=='review-desk')return;if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')return;if(!selected.value){if(e.key==='ArrowDown'){e.preventDefault();const docs=filteredRecords.value;if(docs.length)select(docs[0])}return}

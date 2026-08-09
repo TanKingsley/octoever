@@ -16,7 +16,8 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function api(url, opts = {}) {
-    if(!opts._silent)busy.value++
+    let timer=null
+    if(!opts._silent){timer=setTimeout(()=>{busy.value++},200)}
     try {
       const h = opts.headers || {}
       const tk = localStorage.getItem('nl2sql_token')
@@ -35,7 +36,8 @@ export const useAppStore = defineStore('app', () => {
       }
       return r
     } finally {
-      if(!opts._silent)busy.value--
+      if(timer){clearTimeout(timer);timer=null}
+      if(!opts._silent&&busy.value>0)busy.value--
     }
   }
 
