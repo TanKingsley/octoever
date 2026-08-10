@@ -358,7 +358,8 @@ class ChainStore:
     def save_results(self, task_id: str, results: list[dict]) -> None:
         """全量保存链任务结果。"""
         path = self._results_dir / f"{task_id}.json"
-        self._save_json(path, results)
+        with self._lock:
+            self._save_json(path, results)
 
     def append_result(self, task_id: str, result: dict) -> None:
         """追加一条结果（流式写入）。"""

@@ -23,6 +23,7 @@ from .store import (
     get_extraction_store,
     _now,
 )
+from ..chain.store import get_chain_store
 from .engine_review import _trigger_review
 from .engine_extract import _extract_one as _extract_one_impl
 from .engine_sources import (
@@ -42,8 +43,8 @@ MAX_LOGS = 500           # 每任务最多保留日志条数
 MAX_FAILURE_ITEMS = 100  # 最多保留失败项
 RESULT_FLUSH_INTERVAL = 5  # 每 N 条 result 全量刷一次（兜底）
 
-# 运行中的任务控制（task_id → Control）
-_RUNNING_TASKS: dict[str, _TaskControl] = {}
+# 运行中的任务控制（tenant_id → task_id → Control）
+_RUNNING_TASKS: dict[str, dict[str, _TaskControl]] = {}
 
 
 class _TaskControl:
@@ -82,7 +83,6 @@ class ExtractionEngine:
         if self._store.get_task(task_id):
             return self._store
         try:
-            from ..chain.store import get_chain_store
             chain_store = get_chain_store(self._tenant_id)
             if chain_store.get_task(task_id):
                 return chain_store
@@ -106,7 +106,6 @@ class ExtractionEngine:
         is_chain_task = False
         if not task:
             try:
-                from ..chain.store import get_chain_store
                 chain_store = get_chain_store(self._tenant_id)
                 task = chain_store.get_task(task_id)
                 if task:
@@ -126,12 +125,34 @@ class ExtractionEngine:
 
         # 被暂停的任务（抢占恢复）：直接恢复执行
         if task.status == "paused":
-            ctrl = _RUNNING_TASKS.get(task_id)
+            ctrl = _RUNNING_TASKS.get(self._tenant_id, {}).get(task_id)
             if ctrl:
                 ctrl.paused = False
                 self._active_store.update_task(task_id, {"status": "running"})
                 self._emit(on_event, "resumed", "")
                 return
+
+        # ── 调度引擎容量检查（所有任务统一入口，含 DAG 任务链）──
+        sched = None
+        try:
+            from ..schedule.engine import get_schedule_engine
+            sched = await get_schedule_engine(self._tenant_id)
+            is_scheduled = task.exec_settings.get("schedule_type", "once") != "once"
+            task_pri = int(task.exec_settings.get("priority", 5) or 5)
+            username = task.created_by or ""
+            if not sched._executor:
+                sched.set_executor(lambda tid: self.run_task(tid))
+            result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled, username=username)
+            if result == "rejected":
+                self._update_status(task, "cancelled", error="调度拒绝: 队列已满")
+                return
+            if result == "queued":
+                self._update_status(task, "pending")
+                self._emit(on_event, "queued", {"position": sched._queue.qsize()})
+                return
+            # result == "running" → 有容量，继续执行
+        except Exception as e:
+            logger.warning(f"[提取] 调度引擎调用失败，回退直接执行: {e}")
 
         # 检查是否关联了任务链策略（先查 ScheduleStore，再查 ChainStore）
         chain_policy_id = task.exec_settings.get("policy_id", "")
@@ -146,7 +167,6 @@ class ExtractionEngine:
             # 如果 ScheduleStore 找不到，尝试 ChainStore
             if not _policy:
                 try:
-                    from ..chain.store import get_chain_store
                     _cstore = get_chain_store(self._tenant_id)
                     _chain_policy = _cstore.get_policy(chain_policy_id)
                     if _chain_policy and _chain_policy.enabled and (_chain_policy.config or {}).get("dag_nodes"):
@@ -162,8 +182,7 @@ class ExtractionEngine:
                 if _policy.enabled if hasattr(_policy, "enabled") else _policy.get("enabled", True) \
                         and (policy_dict.get("config", {}) or {}).get("dag_nodes"):
                     from .dag_engine import DAGExecutor
-                    from ..chain.store import get_chain_store as _get_cs
-                    _chain_store = _get_cs(self._tenant_id)
+                    _chain_store = get_chain_store(self._tenant_id)
                     executor = DAGExecutor(self, store=_chain_store)
                     self._current_task = task
                     self._update_status(task, "running", started_at=_now())
@@ -172,41 +191,33 @@ class ExtractionEngine:
                     pedges = len(policy_dict.get("config", {}).get("dag_edges", []))
                     self._emit_log("INFO", f"DAG 开始执行: policy={pname} nodes={pnodes} edges={pedges}")
                     self._emit(on_event, "init", {"config": "DAG 任务链: " + (pname or ""), "model": ""})
-                    await executor.run(policy_dict, task)
-                    total_done = task.success_count + task.failed_count
-                    if total_done > 0 and task.total_duration_ms:
-                        task.avg_duration_ms = round(task.total_duration_ms / total_done, 1)
-                    self._update_status(task, "completed", finished_at=_now(),
-                                        pending_count=0, progress_pct=100)
-                    self._emit_log("SUCCESS", f"DAG 执行完成: policy={pname} success={task.success_count} failed={task.failed_count}")
-                    self._emit(on_event, "done", {"status": "completed", "total": task.total_count,
-                                                   "success": task.success_count, "failed": task.failed_count})
+                    try:
+                        await executor.run(policy_dict, task)
+                        total_done = task.success_count + task.failed_count
+                        if total_done > 0 and task.total_duration_ms:
+                            task.avg_duration_ms = round(task.total_duration_ms / total_done, 1)
+                        self._update_status(task, "completed", finished_at=_now(),
+                                            pending_count=0, progress_pct=100)
+                        self._emit_log("SUCCESS", f"DAG 执行完成: policy={pname} success={task.success_count} failed={task.failed_count}")
+                        self._emit(on_event, "done", {"status": "completed", "total": task.total_count,
+                                                       "success": task.success_count, "failed": task.failed_count})
+                    except Exception as e:
+                        logger.exception(f"DAG 执行异常: {task_id}")
+                        self._update_status(task, "failed", error=str(e)[:500])
+                        self._emit(on_event, "error", str(e)[:500])
+                    finally:
+                        if sched:
+                            try:
+                                sched.task_done(task_id)
+                            except Exception:
+                                pass
                     return
             # DAG policy not found or invalid — log warning
             if chain_policy_id:
                 logger.warning(f"[DAG] 策略 {chain_policy_id[:12]} 未找到或已禁用，回退标准流程")
 
-        # 通过调度引擎排队
-        try:
-            from ..schedule.engine import get_schedule_engine
-            sched = await get_schedule_engine(self._tenant_id)
-            is_scheduled = task.exec_settings.get("schedule_type", "once") != "once"
-            # 任务自身优先级（Wizard 设置，默认 5）
-            task_pri = int(task.exec_settings.get("priority", 5) or 5)
-            username = task.created_by or ""
-            result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled, username=username)
-            if result == "rejected":
-                self._update_status(task, "cancelled", error="调度拒绝: 队列已满")
-                return
-            if result == "queued":
-                self._update_status(task, "pending")
-                self._emit(on_event, "queued", {"position": sched._queue.qsize()})
-                return
-        except Exception as e:
-            logger.warning(f"[提取] 调度引擎调用失败，回退直接执行: {e}")
-
         control = _TaskControl()
-        _RUNNING_TASKS[task_id] = control
+        _RUNNING_TASKS.setdefault(self._tenant_id, {})[task_id] = control
 
         try:
             await self._execute(task, on_event, control)
@@ -218,7 +229,7 @@ class ExtractionEngine:
             self._update_status(task, "failed", error=str(e)[:500])
             self._emit(on_event, "error", str(e)[:500])
         finally:
-            _RUNNING_TASKS.pop(task_id, None)
+            _RUNNING_TASKS.get(self._tenant_id, {}).pop(task_id, None)
             try:
                 from ..schedule.engine import get_schedule_engine
                 sched = await get_schedule_engine(self._tenant_id)
@@ -228,7 +239,7 @@ class ExtractionEngine:
 
     async def pause_task(self, task_id: str) -> bool:
         """暂停任务。"""
-        ctrl = _RUNNING_TASKS.get(task_id)
+        ctrl = _RUNNING_TASKS.get(self._tenant_id, {}).get(task_id)
         if ctrl and not ctrl.paused:
             ctrl.paused = True
             self._get_store_for_task(task_id).update_task(task_id, {"status": "paused"})
@@ -241,7 +252,7 @@ class ExtractionEngine:
         on_event: Callable[[dict], None] | None = None,
     ) -> bool:
         """继续暂停的任务。"""
-        ctrl = _RUNNING_TASKS.get(task_id)
+        ctrl = _RUNNING_TASKS.get(self._tenant_id, {}).get(task_id)
         if ctrl:
             ctrl.paused = False
             self._get_store_for_task(task_id).update_task(task_id, {"status": "running"})
@@ -255,7 +266,7 @@ class ExtractionEngine:
 
     async def cancel_task(self, task_id: str) -> bool:
         """取消任务。"""
-        ctrl = _RUNNING_TASKS.get(task_id)
+        ctrl = _RUNNING_TASKS.get(self._tenant_id, {}).get(task_id)
         if ctrl:
             ctrl.cancelled = True
             self._get_store_for_task(task_id).update_task(task_id, {"status": "cancelled"})
@@ -645,14 +656,12 @@ class ExtractionEngine:
 
 import threading
 
-_engine: ExtractionEngine | None = None
-_lock = threading.Lock()
+_engines: dict[str, ExtractionEngine] = {}
+_engine_lock = threading.Lock()
 
 
 def get_extraction_engine(tenant_id: str = "default") -> ExtractionEngine:
-    global _engine
-    if _engine is None:
-        with _lock:
-            if _engine is None:
-                _engine = ExtractionEngine(tenant_id=tenant_id)
-    return _engine
+    with _engine_lock:
+        if tenant_id not in _engines:
+            _engines[tenant_id] = ExtractionEngine(tenant_id=tenant_id)
+        return _engines[tenant_id]

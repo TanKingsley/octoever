@@ -633,14 +633,12 @@ class ExtractionStore:
 
 # ── 全局单例 ──
 
-_store: ExtractionStore | None = None
-_lock = threading.Lock()
+_stores: dict[str, ExtractionStore] = {}
+_store_lock = threading.Lock()
 
 
 def get_extraction_store(tenant_id: str = "default") -> ExtractionStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = ExtractionStore(tenant_id=tenant_id)
-    return _store
+    with _store_lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = ExtractionStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

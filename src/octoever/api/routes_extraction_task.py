@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time as _time
-from typing import AsyncGenerator
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
 
 from ..extraction.store import ExtractionTask, get_extraction_store, _now
 from ..extraction.engine import get_extraction_engine
+from ._shared import build_sse_event_stream, sse_response
 from .routes_extraction_utils import _require_role, _log
 
 logger = logging.getLogger(__name__)
@@ -323,56 +321,10 @@ async def list_scheduled_tasks():
 @router.get("/tasks/{task_id}/progress")
 async def task_progress_stream(task_id: str, request: Request):
     """SSE 实时推送任务执行进度。"""
-    async def event_stream() -> AsyncGenerator[str, None]:
-        queue: asyncio.Queue[dict] = asyncio.Queue()
-
-        def _on_event(data: dict) -> None:
-            try:
-                queue.put_nowait(data)
-            except asyncio.QueueFull:
-                pass
-
-        # 检查任务状态
-        engine = get_extraction_engine()
-        task = get_extraction_store().get_task(task_id)
-        if not task:
-            yield f"data: {json.dumps({'stage': 'error', 'data': '任务不存在'})}\n\n"
-            return
-
-        # 如果任务已完成 → 直接返回当前状态
-        if task.status in ("completed", "partial", "failed", "cancelled"):
-            yield f"data: {json.dumps({'stage': 'done', 'data': {'status': task.status, 'total': task.total_count, 'success': task.success_count, 'failed': task.failed_count}})}\n\n"
-            return
-
-        # 如果任务正在运行 → 只做轮询（引擎已在另一个协程中运行）
-        if task.status == "running":
-            while True:
-                t = get_extraction_store().get_task(task_id)
-                if not t or t.status in ("completed", "partial", "failed", "cancelled"):
-                    yield f"data: {json.dumps({'stage': 'done', 'data': {'status': t.status if t else 'unknown', 'total': t.total_count if t else 0, 'success': t.success_count if t else 0, 'failed': t.failed_count if t else 0}})}\n\n"
-                    return
-                yield f"data: {json.dumps({'stage': 'progress', 'data': {'completed': t.success_count + t.failed_count, 'total': t.total_count, 'success': t.success_count, 'failed': t.failed_count, 'pct': t.progress_pct}})}\n\n"
-                await asyncio.sleep(1)
-
-        # 如果任务待执行 → 启动并推送进度
-        if task.status in ("pending", "paused"):
-            import asyncio as _aio
-            _aio.create_task(engine.run_task(task_id, on_event=_on_event))
-
-            while True:
-                ev = await queue.get()
-                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-                if ev.get("stage") in ("done", "error"):
-                    break
-
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    store = get_extraction_store()
+    engine = get_extraction_engine()
+    return sse_response(
+        build_sse_event_stream(store, task_id, engine, missing_msg="任务不存在")
     )
 
 
