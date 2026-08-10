@@ -1,6 +1,6 @@
 <template>
   <div id="app">
-    <aside class="sidebar">
+    <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <div class="sidebar-resize" @mousedown="startResize"></div>
       <div class="sidebar-brand">
         <a href="/" class="logo">←</a>
@@ -11,15 +11,15 @@
              @click="app.activeTab = t.key" :title="t.label">
           <span v-html="t.icon" class="nav-icon"></span>
           <span v-show="!sidebarCollapsed" class="nav-label">{{ t.label }}</span>
-          <span v-if="t.badge > 0" class="nav-badge" :style="{background:t.key==='dag'?'#06b6d4':t.key==='schedules'?'#f59e0b':t.key==='review-desk'?'#ef4444':'#3b82f6',color:'#fff',marginLeft:'auto'}">{{ t.badge }}</span>
+          <span v-if="t.badge > 0" v-show="!sidebarCollapsed" class="nav-badge" :style="{background:t.key==='dag'?'#06b6d4':t.key==='schedules'?'#f59e0b':t.key==='review-desk'?'#ef4444':'#3b82f6',color:'#fff',marginLeft:'auto'}">{{ t.badge }}</span>
         </div>
         <!-- 系统设置 flyout -->
-        <div class="nav-item nav-flyout" :class="{ active: app.activeTab === 'sys' }" style="justify-content:space-between;">
+        <div class="nav-item nav-flyout" :class="{ active: app.activeTab === 'sys' }">
           <div style="display:flex;align-items:center;gap:8px;" @click="app.activeTab = 'sys'">
             <span v-html="app.icons.settings" class="nav-icon"></span>
             <span v-show="!sidebarCollapsed" class="nav-label">系统设置</span>
           </div>
-          <span v-show="!sidebarCollapsed" style="font-size:18px;color:var(--c-text-muted);line-height:1;">›</span>
+          <span v-show="!sidebarCollapsed" style="font-size:14px;color:var(--c-text-muted);line-height:1;">›</span>
           <div class="flyout-menu" @click.stop>
             <div v-for="st in sysTabs" :key="st.key" class="flyout-item"
                  :class="{ active: app.activeTab === 'sys' && app.sysTab === st.key }"
@@ -27,10 +27,10 @@
           </div>
         </div>
       </nav>
-      <div class="sidebar-fold-btn" @click="sidebarCollapsed = !sidebarCollapsed" :title="sidebarCollapsed ? '展开' : '折叠'">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+      <div class="sidebar-fold-btn" @click="toggleSidebar" :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'">
+        <svg class="sidebar-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/>
-          <polyline :points="sidebarCollapsed ? '9 15,5 12,9 9' : '15 9,11 12,15 15'"/>
+          <polyline points="9 9,5 12,9 15"/>
         </svg>
       </div>
     </aside>
@@ -75,6 +75,21 @@ import DagFlowView from './views/DagFlowView.vue'
 const app = useAppStore()
 const taskStore = useTaskStore()
 const sidebarCollapsed = ref(false)
+let _sidebarSavedWidth = null
+function toggleSidebar() {
+  const el = document.querySelector('.sidebar')
+  if (!el) { sidebarCollapsed.value = !sidebarCollapsed.value; return }
+  if (sidebarCollapsed.value) {
+    // 展开：恢复保存的宽度
+    el.style.width = (_sidebarSavedWidth || 200) + 'px'
+    sidebarCollapsed.value = false
+  } else {
+    // 折叠：保存当前宽度，设为 icon 宽度
+    _sidebarSavedWidth = el.offsetWidth
+    el.style.width = '56px'
+    sidebarCollapsed.value = true
+  }
+}
 const dagRunning=ref(0);const reviewPending=ref(0)
 
 const sysTabs = [
@@ -101,11 +116,13 @@ function switchSysTab(key) {
 }
 
 function startResize(e) {
+  if (sidebarCollapsed.value) toggleSidebar()
   const sidebar = document.querySelector('.sidebar')
   const sx = e.clientX, sw = sidebar.offsetWidth
   function move(ev) {
     const w = Math.max(56, Math.min(320, sw + ev.clientX - sx))
     sidebar.style.width = w + 'px'
+    _sidebarSavedWidth = w
   }
   function up() { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up) }
   document.addEventListener('mousemove', move); document.addEventListener('mouseup', up)
@@ -141,4 +158,7 @@ onMounted(() => {
 @keyframes slideUp { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: translateY(0) } }
 /* Badge */
 .nav-badge { font-size: 10px; padding: 2px 6px; border-radius: 10px; font-weight: 600; line-height: 1; flex-shrink: 0; }
+/* Flyout alignment */
+.nav-flyout { justify-content: space-between; }
+.sidebar.collapsed .nav-flyout { justify-content: center; }
 </style>

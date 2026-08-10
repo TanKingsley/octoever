@@ -244,11 +244,13 @@ async def lifespan(app: FastAPI):
                     if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
                         logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
 
-                    if m.limit_enabled and m.limit_channels and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
+                    # 限额管控：block/throttle/fallback 的执行不依赖通知渠道
+                    if m.limit_enabled and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
                         if m.limit_action == "block":
                             store.update_model(m.identifier, {"enabled": False, "blocked_reason": "budget_exceeded", "blocked_at": _t.strftime("%Y-%m-%d %H:%M:%S")})
                             logger.info(f"[成本巡检] {m.identifier}: 预算超限，自动暂停模型")
-                        _send_cost_alert(m, "limit", period_cost, budget, pct, None)
+                        if m.limit_channels:
+                            _send_cost_alert(m, "limit", period_cost, budget, pct, None)
                     elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
                         _send_cost_alert(m, "warn", period_cost, budget, pct, None)
                 # 本轮巡检结束后更新日志时间戳

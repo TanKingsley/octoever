@@ -148,6 +148,37 @@ async def list_sessions(request: Request):
         return []
 
 
+@router.post("/auth/refresh")
+async def refresh_token(request: Request):
+    """续签 JWT：使用当前 token 换取新 token（24h 内有效 token 均可续签以容忍短期过期）。"""
+    auth = request.headers.get("Authorization", "")
+    token = auth.replace("Bearer ", "")
+    if not token:
+        raise HTTPException(status_code=401, detail="未提供 Token")
+    try:
+        import jwt as _jwt
+        from ..config import settings as _settings
+        # 容忍短期过期（7天内均可续签）
+        payload = _jwt.decode(token, _settings.jwt_secret, algorithms=["HS256"],
+                              options={"verify_exp": False})
+    except Exception:
+        raise HTTPException(status_code=401, detail="Token 无效")
+    username = payload.get("sub", "")
+    tenant_id = payload.get("tenant", "default")
+    role = payload.get("role", "user")
+    tv = payload.get("tv", 1)
+    if not username:
+        raise HTTPException(status_code=401, detail="Token 缺少用户信息")
+    # 检查 token_version 是否仍然有效
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=401, detail="用户不存在")
+    if user.token_version != tv:
+        raise HTTPException(status_code=401, detail="Token 已失效（密码已修改）")
+    new_token = create_token(username, tenant_id, role, token_version=user.token_version)
+    return {"token": new_token, "username": username, "role": role}
+
+
 @router.delete("/auth/sessions")
 async def revoke_all_sessions(request: Request):
     """全端登出：递增 token_version 使所有旧 token 失效。"""

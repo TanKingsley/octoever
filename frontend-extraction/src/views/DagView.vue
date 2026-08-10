@@ -14,12 +14,15 @@
       <select class="form-select" v-model="chainFilter.status" @change="chainPage=1" style="width:110px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">运行中</option><option value="completed">完成</option><option value="failed">失败</option><option value="partial">部分完成</option></select>
       <div style="position:relative;flex:1;max-width:200px;"><input class="form-input" v-model="chainFilter.search" @input="chainPage=1" placeholder="搜索任务名称..." style="padding-left:28px;"><span v-html="app.icons.search" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div style="flex:1;"></div>
+      <button class="btn btn-sm" :class="chainDelConfirm?'':'hover-red'" v-if="chainSelectedIds.length" @click="batchDeleteChain" :style="chainDelConfirm?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><template v-if="chainDelConfirm">确认删除 {{chainSelectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{chainSelectedIds.length}})</template></button>
+      <button class="btn btn-sm" v-if="chainSelectedIds.length" @click="batchExportChain"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>导出({{chainSelectedIds.length}})</button>
     </div></div>
     <div class="card fill" style="overflow:hidden;" v-if="hasChainData">
       <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
-        <thead><tr><th>任务名称</th><th>数据源</th><th>DAG策略</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th>落库</th><th>创建时间</th><th style="width:140px;">操作</th></tr></thead>
+        <thead><tr><th style="width:32px;"><input type="checkbox" @change="toggleAllChain" :checked="chainAllSelected"></th><th>任务名称</th><th>数据源</th><th>DAG策略</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th>落库</th><th>创建时间</th><th style="width:140px;">操作</th></tr></thead>
         <tbody>
           <tr v-for="t in filteredDagTasks" :key="t.id" style="height:34px;" :style="{opacity:t.status==='cancelled'?'.5':'1'}">
+            <td><input type="checkbox" :value="t.id" v-model="chainSelectedIds"></td>
             <td style="font-weight:500;font-size:12px;"><a href="javascript:void(0)" @click="openTaskDetail(t.id)" style="color:var(--c-accent);">{{t.name}}</a></td>
             <td style="font-size:11px;color:var(--c-text-secondary);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="chainSLabel(t.source)">{{chainSLabel(t.source)}}</td>
             <td style="font-size:11px;"><a v-if="t.exec_settings&&t.exec_settings.policy_id" href="javascript:void(0)" @click="goEditFlow(t.exec_settings.policy_id)" style="color:var(--c-accent);">{{dagPolicyName(t.exec_settings.policy_id)}}</a><span v-else style="color:var(--c-text-muted);">—</span></td>
@@ -132,7 +135,7 @@
       <div style="flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:16px;">
         <div style="border:1px solid var(--c-border);border-radius:10px;padding:14px 16px;background:#fff;">
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;">基本信息与执行设置</div>
-          <div class="form-row"><div class="form-group"><label style="font-size:11px;">任务名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="dagCreateName" style="font-size:13px;" placeholder="例：多模型提取+投票择优"></div><div class="form-group"><label style="font-size:11px;">编排模板 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="dagCreatePolicyId" style="font-size:12px;" @change="calcPrevFit(dagCreatePolicyId)"><option value="">选择...</option><option v-for="p in dagFlows" :value="p.id">{{p.name}} ({{(p.config?.dag_nodes||[]).length||0}}节点 {{(p.config?.dag_edges||[]).length||0}}连线)</option></select></div></div>
+          <div class="form-row"><div class="form-group"><label style="font-size:11px;">任务名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-invalid pulse-error':dagCreateNameErr}" v-model="dagCreateName" @input="dagCreateNameErr=false" style="font-size:13px;" placeholder="例：多模型提取+投票择优"></div><div class="form-group"><label style="font-size:11px;">编排模板 <span style="color:var(--c-danger);">*</span></label><select class="form-select" :class="{'input-invalid pulse-error':dagCreatePolicyErr}" v-model="dagCreatePolicyId" @change="dagCreatePolicyErr=false;calcPrevFit(dagCreatePolicyId)" style="font-size:12px;"><option value="">选择...</option><option v-for="p in dagFlows" :value="p.id">{{p.name}} ({{(p.config?.dag_nodes||[]).length||0}}节点 {{(p.config?.dag_edges||[]).length||0}}连线)</option></select></div></div>
           <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--c-border-light);">
             <div class="form-group"><label style="font-size:11px;">数据源类型</label><select class="form-select" v-model="dagCreateSourceType" style="font-size:12px;"><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option><option value="db_field">数据库字段</option></select></div>
             <template v-if="dagCreateSourceType==='file_upload'">
@@ -145,8 +148,8 @@
                   <span style="font-size:11px;color:var(--c-text-muted);">{{dagCreateParseMode==='local'?'文件先在本地进行解析处理，适用于大文件或敏感数据场景':'文件直接上传至服务端进行解析处理'}}</span>
                 </div>
               </div>
-              <div class="form-group"><label style="font-size:11px;">上传文件 <span style="color:var(--c-danger);">*</span>（20MB/个，文件夹总大小 500MB，单个或批量上传）</label>
-                <div style="display:flex;gap:10px;">
+              <div class="form-group" :class="{'input-invalid pulse-error':dagCreateSourceErr}" style="padding:8px;border-radius:6px;border:1px solid transparent;"><label style="font-size:11px;">上传文件 <span style="color:var(--c-danger);">*</span>（20MB/个，文件夹总大小 500MB，单个或批量上传）</label>
+                <div style="display:flex;gap:10px;" @change="dagCreateSourceErr=false">
                   <div class="upload-zone" :class="{drag:dragOver}" :style="{flex:1}" @dragover.prevent="dragOver=true" @dragleave.prevent="dragOver=false" @drop.prevent="handleDrop" @click.stop="pickFile">
                     <div style="font-size:24px;margin-bottom:4px;">📄</div><div style="font-size:12px;font-weight:500;">选择文件</div><div style="font-size:10px;color:var(--c-text-muted);">PDF/DOCX/TXT/MD/XLSX/CSV</div>
                     <input type="file" ref="fileInput" multiple @change="handleFiles" style="display:none;" accept=".pdf,.docx,.doc,.txt,.md,.xlsx,.xls,.csv">
@@ -165,8 +168,8 @@
                 <span class="remove" @click="uploadFiles.splice(i,1)">✕</span>
               </div></div>
             </template>
-            <div class="form-group" v-if="dagCreateSourceType==='server_dir'"><label style="font-size:11px;">服务器目录路径</label><input class="form-input" v-model="dagCreateDirPath" placeholder="/data/extract/" style="font-size:13px;"></div>
-            <div class="form-group" v-if="dagCreateSourceType==='db_field'"><label style="font-size:11px;">表名</label><input class="form-input" v-model="dagCreateTableName" placeholder="table_name" style="font-size:13px;"></div>
+            <div class="form-group" v-if="dagCreateSourceType==='server_dir'"><label style="font-size:11px;">服务器目录路径 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-invalid pulse-error':dagCreateSourceErr}" v-model="dagCreateDirPath" @input="dagCreateSourceErr=false" placeholder="/data/extract/" style="font-size:13px;"></div>
+            <div class="form-group" v-if="dagCreateSourceType==='db_field'"><label style="font-size:11px;">表名 <span style="color:var(--c-danger);">*</span></label><input class="form-input" :class="{'input-invalid pulse-error':dagCreateSourceErr}" v-model="dagCreateTableName" @input="dagCreateSourceErr=false" placeholder="table_name" style="font-size:13px;"></div>
             <div class="form-row" style="margin-top:10px;"><div class="form-group"><label style="font-size:11px;">优先级</label><select class="form-select" v-model.number="dagCreatePriority" style="font-size:12px;"><option :value="1">1-最低</option><option :value="3">3-低</option><option :value="5">5-普通</option><option :value="7">7-高</option><option :value="9">9-紧急</option></select></div><div class="form-group"><label style="font-size:11px;">并发数</label><input class="form-input" type="number" v-model.number="dagCreateConcurrency" min="1" max="20" style="font-size:13px;"></div></div>
           </div>
         </div>
@@ -203,18 +206,16 @@ import { ref, reactive, computed, onMounted, nextTick } from 'vue'; import { use
 const app=useAppStore()
 const dagTasks=ref([]);const dagFlows=ref([]);const dagCreateOpen=ref(false);const hasChainData=ref(false)
 const chainFilter=reactive({status:'',search:''})
-const chainPage=ref(1);const chainPageSize=10;const chainTotal=ref(0);const chainJumpPage=ref('')
+const chainPage=ref(1);const chainPageSize=10;const chainTotal=ref(0);const chainJumpPage=ref('');const chainSelectedIds=ref([]);const chainDelConfirm=ref(false)
 function chainJumpGo(){const n=Math.min(chainTotalPages.value,Math.max(1,parseInt(chainJumpPage.value)||1));chainPage.value=n;chainJumpPage.value=''}
 const chainTotalPages=computed(()=>Math.max(1,Math.ceil(chainTotal.value/chainPageSize)))
-const filteredDagTasks=computed(()=>{
-  let l=dagTasks.value
-  if(chainFilter.status)l=l.filter(t=>t.status===chainFilter.status)
-  if(chainFilter.search){const q=chainFilter.search.toLowerCase();l=l.filter(t=>(t.name||'').toLowerCase().includes(q))}
-  chainTotal.value=l.length
-  const s=(chainPage.value-1)*chainPageSize
-  return l.slice(s,s+chainPageSize)
-})
-const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateSourceType=ref('file_upload')
+const filteredDagTasks=computed(()=>{let l=dagTasks.value;if(chainFilter.status)l=l.filter(t=>t.status===chainFilter.status);if(chainFilter.search){const q=chainFilter.search.toLowerCase();l=l.filter(t=>t.name.toLowerCase().includes(q))};return l.slice((chainPage.value-1)*chainPageSize,chainPage.value*chainPageSize)})
+const chainAllSelected=computed(()=>filteredDagTasks.value.length>0&&filteredDagTasks.value.every(t=>chainSelectedIds.value.includes(t.id)))
+function toggleAllChain(){if(chainAllSelected.value)chainSelectedIds.value=[];else chainSelectedIds.value=filteredDagTasks.value.map(t=>t.id)}
+async function batchDeleteChain(){if(!chainDelConfirm.value){chainDelConfirm.value=true;return};for(const id of chainSelectedIds.value){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'})}catch(e){}};chainSelectedIds.value=[];chainDelConfirm.value=false;setTimeout(async()=>{await loadAll()},500)}
+function batchExportChain(){const names=chainSelectedIds.value.join(',');const a=document.createElement('a');a.href='/api/v1/extraction/tasks/export?ids='+names;a.download='dag_tasks_export.json';a.click()}
+const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateNameErr=ref(false);const dagCreatePolicyErr=ref(false);const dagCreateSourceErr=ref(false)
+const dagCreateSourceType=ref('file_upload')
 const dagCreateParseMode=ref('local');const dagCreateDirPath=ref('');const dagCreateTableName=ref('')
 const dagCreatePriority=ref(5);const dagCreateConcurrency=ref(3)
 const dagCreatePrevZoom=ref(0.8);const dagPrevFit=ref(null);const configs=ref([])
@@ -262,11 +263,14 @@ function calcPrevFit(pid){
   dagPrevFit.value={cx:(minX+maxX)/2,cy:(minY+maxY)/2,s:Math.min(580/bw,190/bh,1.2),nodes:ns,edges:tpl.config.dag_edges||[]}
 }
 
-function openDagCreate(){dagCreateName.value='';dagCreatePolicyId.value='';dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true}
+function openDagCreate(){dagCreateName.value='';dagCreatePolicyId.value='';dagCreateNameErr.value=false;dagCreatePolicyErr.value=false;dagCreateSourceErr.value=false;dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true}
 
 async function doDagCreate(){
-  if(!(dagCreateName.value||'').trim()){app.t('请输入任务名称','warning');return}
-  if(!dagCreatePolicyId.value){app.t('请选择编排模板','warning');return}
+  dagCreateNameErr.value=!(dagCreateName.value||'').trim();dagCreatePolicyErr.value=!dagCreatePolicyId.value
+  if(dagCreateSourceType.value==='file_upload')dagCreateSourceErr.value=!uploadFiles.value.some(f=>f.status==='done'&&f.doc_id)
+  else if(dagCreateSourceType.value==='server_dir')dagCreateSourceErr.value=!dagCreateDirPath.value.trim()
+  else if(dagCreateSourceType.value==='db_field')dagCreateSourceErr.value=!dagCreateTableName.value.trim()
+  if(dagCreateNameErr.value||dagCreatePolicyErr.value||dagCreateSourceErr.value)return
   const src={type:dagCreateSourceType.value,parse_mode:dagCreateParseMode.value};if(dagCreateSourceType.value==='file_upload'){src.file_ids=uploadFiles.value.filter(x=>x.status==='done'&&x.doc_id).map(x=>x.doc_id)}else if(dagCreateSourceType.value==='server_dir'){src.dir_path=dagCreateDirPath.value}else if(dagCreateSourceType.value==='db_field'){src.table_name=dagCreateTableName.value}
   const template=dagFlows.value.find(x=>x.id===dagCreatePolicyId.value)
   const dagSnapshot=template&&template.config?{dag_nodes:JSON.parse(JSON.stringify(template.config.dag_nodes||[])),dag_edges:JSON.parse(JSON.stringify(template.config.dag_edges||[])),template_version:template.version||1,template_name:template.name}:null
@@ -290,7 +294,7 @@ async function openTaskDetail(id){
   connectChainSSE(id)
 }
 function closeDetail(){stopChainPoll();detailTask.value=null;chainResults.value=[];chainLogs.value=[];chainPage.value=1;startChainPoll();loadAll()}
-async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/extraction/tasks/'+t.id)).json();dagCreateName.value=(d.name||'')+' (副本)';dagCreatePolicyId.value=(d.exec_settings||{}).policy_id||'';dagCreatePriority.value=(d.exec_settings||{}).priority||5;dagCreateConcurrency.value=(d.exec_settings||{}).concurrency||3;if(d.source){dagCreateSourceType.value=d.source.type||'file_upload';if(d.source.type==='server_dir')dagCreateDirPath.value=d.source.dir_path||'';else if(d.source.type==='db_field')dagCreateTableName.value=d.source.table_name||''}dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true;calcPrevFit(dagCreatePolicyId.value)}catch(e){app.t('复制失败','error')}}
+async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/extraction/tasks/'+t.id)).json();dagCreateName.value=(d.name||'')+' (副本)';dagCreatePolicyId.value=(d.exec_settings||{}).policy_id||'';dagCreateNameErr.value=false;dagCreatePolicyErr.value=false;dagCreateSourceErr.value=false;dagCreatePriority.value=(d.exec_settings||{}).priority||5;dagCreateConcurrency.value=(d.exec_settings||{}).concurrency||3;if(d.source){dagCreateSourceType.value=d.source.type||'file_upload';if(d.source.type==='server_dir')dagCreateDirPath.value=d.source.dir_path||'';else if(d.source.type==='db_field')dagCreateTableName.value=d.source.table_name||''}dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true;calcPrevFit(dagCreatePolicyId.value)}catch(e){app.t('复制失败','error')}}
 function stopChainPoll(){if(_chainPoll){clearInterval(_chainPoll);_chainPoll=null}if(_chainSSE){_chainSSE.close();_chainSSE=null}}
 function connectChainSSE(id){
   stopChainPoll()

@@ -1,17 +1,25 @@
 import { createApp, ref, onMounted, onUnmounted, nextTick, computed, watch, reactive } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
+import { Icons } from './components/icons.js'
+import CostOctopus from './components/CostOctopus.vue'
+import ReviewOctopus from './components/ReviewOctopus.vue'
+import AlertHistoryToggle from './components/AlertHistoryToggle.vue'
+import TaskChainOctopus from './components/TaskChainOctopus.vue'
 
-// 八爪鱼动画组件内部依赖 Vue 全局（const { ref } = Vue）
+// CDN 八爪鱼已全部迁移完毕，全局 Vue 保留以兼容可能的外部引用
 window.Vue = { ref, onMounted, onUnmounted, nextTick, computed, watch, reactive }
+
+// Icons: Vite 内置
+if (typeof window !== 'undefined') window.Icons = Icons
 
 const app = createApp(App)
 app.use(createPinia())
 
-// 注册外部 octopus 动画组件（通过 index.html 桥接脚本挂到 window.__xxx）
-app.component('review-octopus', window.__ReviewOctopus || { template: '<div></div>' })
-app.component('cost-octopus', window.__CostOctopus || { template: '<div></div>' })
-app.component('alert-history-toggle', window.__AlertHistoryToggle || { template: '<div></div>' })
-app.component('task-chain-octopus', window.__TaskChainOctopus || { template: '<div></div>' })
+// Octopus 组件：Vite SFC 优先，task-chain 暂用 CDN 兜底
+app.component('cost-octopus', CostOctopus)
+app.component('review-octopus', ReviewOctopus)
+app.component('alert-history-toggle', AlertHistoryToggle)
+app.component('task-chain-octopus', TaskChainOctopus)
 
 app.mount('#app')
