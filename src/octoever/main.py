@@ -431,12 +431,7 @@ if static_dir.exists():
 
     @app.get("/extraction", include_in_schema=False)
     async def extraction_page():
-        """智能提取。"""
-        return FileResponse(str(static_dir / "extraction.html"))
-
-    @app.get("/extraction-v2", include_in_schema=False)
-    async def extraction_v2_page():
-        """智能提取 Vite 版。"""
+        """智能提取（纯 Vite 构建）。"""
         return FileResponse(str(static_dir / "extraction-dist" / "index.html"))
 
 

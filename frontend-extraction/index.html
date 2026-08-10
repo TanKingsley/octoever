@@ -5,21 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>智能提取 - OctoEver</title>
   <link rel="stylesheet" href="/css/extraction.css?v=20250731" />
-  <script src="/js/lib/echarts/echarts.min.js?v=20250713"></script>
-  <script src="/js/icons.js?v=20250725"></script>
-  <script src="/js/desk-octopus.js"></script>
-  <script src="/js/task-chain-octopus.js?v=20250804"></script>
-  <script src="/js/cost-octopus.js"></script>
-  <script src="/js/review-octopus.js"></script>
-  <script src="/js/alert-history-toggle.js"></script>
-  <script>
-    // 桥接：经典脚本 const 声明无法被 ES module 访问，挂到 window
-    window.__TaskChainOctopus = typeof TaskChainOctopus !== 'undefined' ? TaskChainOctopus : null
-    window.__ReviewOctopus = typeof ReviewOctopus !== 'undefined' ? ReviewOctopus : null
-    window.__CostOctopus = typeof CostOctopus !== 'undefined' ? CostOctopus : null
-    window.__AlertHistoryToggle = typeof AlertHistoryToggle !== 'undefined' ? AlertHistoryToggle : null
-    console.log('[bridge] TaskChainOctopus:', !!window.__TaskChainOctopus, 'ReviewOctopus:', !!window.__ReviewOctopus, 'CostOctopus:', !!window.__CostOctopus, 'AlertHistoryToggle:', !!window.__AlertHistoryToggle)
-  </script>
 </head>
 <body>
   <div id="app"></div>

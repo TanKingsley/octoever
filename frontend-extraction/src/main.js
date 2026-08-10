@@ -7,7 +7,7 @@ import ReviewOctopus from './components/ReviewOctopus.vue'
 import AlertHistoryToggle from './components/AlertHistoryToggle.vue'
 import TaskChainOctopus from './components/TaskChainOctopus.vue'
 
-// CDN 八爪鱼已全部迁移完毕，全局 Vue 保留以兼容可能的外部引用
+// 纯 Vite 模式 — 所有组件均为 SFC，无 CDN 依赖
 window.Vue = { ref, onMounted, onUnmounted, nextTick, computed, watch, reactive }
 
 // Icons: Vite 内置
@@ -16,7 +16,7 @@ if (typeof window !== 'undefined') window.Icons = Icons
 const app = createApp(App)
 app.use(createPinia())
 
-// Octopus 组件：Vite SFC 优先，task-chain 暂用 CDN 兜底
+// Octopus 组件：全部 Vite SFC 原生导入
 app.component('cost-octopus', CostOctopus)
 app.component('review-octopus', ReviewOctopus)
 app.component('alert-history-toggle', AlertHistoryToggle)
