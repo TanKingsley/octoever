@@ -51,6 +51,7 @@ async def create_policy(request: Request):
         config=body.get("config", {}),
     )
     result = get_schedule_store().create(p)
+    logger.info(f"创建调度策略: name={name} type={p.policy_type} id={result.id[:12]}")
     return {"status": "ok", "id": result.id}
 
 
@@ -61,6 +62,7 @@ async def update_policy(policy_id: str, request: Request):
     result = get_schedule_store().update(policy_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="策略不存在")
+    logger.info(f"更新调度策略: id={policy_id[:12]} fields={list(body.keys())}")
     return {"status": "ok"}
 
 
@@ -70,6 +72,7 @@ async def delete_policy(policy_id: str, request: Request):
     ok = get_schedule_store().delete(policy_id)
     if not ok:
         raise HTTPException(status_code=404, detail="策略不存在")
+    logger.info(f"删除调度策略: id={policy_id[:12]}")
     return {"status": "deleted"}
 
 

@@ -30,8 +30,9 @@ class DAGExecutor:
     逐节点执行，数据通过 List[ChainItem] 在节点间传递。
     """
 
-    def __init__(self, engine):   # ExtractionEngine 实例，复用 _extract_one / _read_source / _save_results_to_db
+    def __init__(self, engine, store=None):  # store=ChainStore 时写链存储，否则写提取存储
         self._engine = engine
+        self._store = store  # ChainStore or None (None → fallback to ExtractionStore)
 
     # ── 拓扑排序 ──
 
@@ -227,7 +228,7 @@ class DAGExecutor:
             if result.get("duration_ms"):
                 sum_elapsed += result["duration_ms"]
                 task.avg_duration_ms = round(sum_elapsed / processed, 1)
-            store = get_extraction_store()
+            store = self._store or get_extraction_store()
             store.update_task(task.id, {
                 "pending_count": task.pending_count,
                 "progress_pct": task.progress_pct,
@@ -471,7 +472,8 @@ class DAGExecutor:
         task.total_count = len(items)
         task.pending_count = 0
         task.progress_pct = 100
-        self._engine._store.update_task(task.id, {
+        store = self._store or get_extraction_store()
+        store.update_task(task.id, {
             "success_count": success_count, "failed_count": task.failed_count,
             "total_count": task.total_count, "pending_count": 0, "progress_pct": 100,
         })
@@ -483,7 +485,7 @@ class DAGExecutor:
                 for r in item.results:
                     r["task_id"] = task.id
                     all_results.append(r)
-            self._engine._store.save_results(task_id=task.id, results=all_results)
+            (self._store or self._engine._store).save_results(task_id=task.id, results=all_results)
             self._engine._emit_log("SUCCESS", f"[DAG-End] 结果写入: {len(all_results)} 条")
         except Exception as e:
             logger.error(f"[DAG-End] 结果写入失败: {e}")

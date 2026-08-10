@@ -48,7 +48,7 @@
       <ModelsView v-if="app.activeTab === 'models'" />
       <ReviewDeskView v-if="app.activeTab === 'review-desk'" />
       <SettingsView v-if="app.activeTab === 'sys'" />
-      <div v-else-if="!['tasks','dag','schedules','configs','models','review-desk','sys'].includes(app.activeTab)"
+      <div v-else-if="!['tasks','dag','dagflow','schedules','configs','models','review-desk','sys'].includes(app.activeTab)"
            class="placeholder-tab">Tab "{{ app.activeTab }}" 不存在</div>
     </main>
 
@@ -131,7 +131,7 @@ function startResize(e) {
 // 启动时预加载统计数据（用于侧栏 Badge）
 async function loadBadges(){
   taskStore.loadStats()
-  try{const r=await app.api('/api/v1/extraction/tasks?limit=200&type=chain',{_silent:true});const j=await r.json();dagRunning.value=(j.tasks||[]).filter(t=>t.status==='running').length}catch(e){}
+  try{const r=await app.api('/api/v1/chains?limit=200',{_silent:true});const j=await r.json();dagRunning.value=(j.tasks||[]).filter(t=>t.status==='running').length}catch(e){}
   try{const r=await app.api('/api/v1/review/records?limit=9999',{_silent:true});const j=await r.json();reviewPending.value=(j.records||[]).filter(r=>r.status==='pending').length}catch(e){}
 }
 onMounted(() => {

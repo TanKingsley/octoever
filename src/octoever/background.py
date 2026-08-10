@@ -1,0 +1,247 @@
+"""
+后台常驻任务 —— 从 main.py lifespan() 中拆出，每个任务独立函数 + asyncio.Event 控制启停。
+"""
+
+import asyncio
+import json as _json
+import logging
+import time as _time
+from pathlib import Path
+
+from octoever.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# ═══════════════════════════════════════════════════════════
+# ① 嵌入模型预热
+# ═══════════════════════════════════════════════════════════
+
+async def run_warmup() -> None:
+    """后台预热嵌入模型（不阻塞启动，最多重试 3 次）。"""
+    if settings.embedding_provider != "local":
+        return
+    from octoever.embedding import create_embedding_provider
+    for attempt in range(1, 4):
+        try:
+            p = create_embedding_provider()
+            await p.embed_single("warmup")
+            logger.info(f"✅ 嵌入模型预热完成 (attempt {attempt})")
+            return
+        except Exception as e:
+            if attempt < 3:
+                wait = 2 ** attempt
+                logger.warning(f"⚠️  模型预热失败 (attempt {attempt}/3): {e}，{wait}s 后重试...")
+                await asyncio.sleep(wait)
+            else:
+                logger.warning(f"⚠️  模型预热最终失败 (attempt {attempt}/3): {e}")
+
+
+# ═══════════════════════════════════════════════════════════
+# ② 邮件定时调度
+# ═══════════════════════════════════════════════════════════
+
+async def run_email_scheduler(stop: asyncio.Event) -> None:
+    """邮件定时推送（每 60s 检查一次）。"""
+    logger.info("📧 邮件调度器已启动 (每60s检查一次)")
+    while not stop.is_set():
+        await asyncio.sleep(60)  # 每分钟检查一次
+        if stop.is_set():
+            break
+        try:
+            from octoever.utils.email_scheduler import get_email_scheduler
+            sched = get_email_scheduler()
+            cfg = sched.get_config()
+            if not cfg.get("enabled"):
+                continue
+            if not cfg.get("to") or "@" not in str(cfg.get("to", "")):
+                logger.warning(f"📧 邮件调度: 收件人未配置或格式无效 (to={cfg.get('to', '')})")
+                continue
+            now = _time.localtime()
+            if not (now.tm_hour == cfg.get("hour", 9) and now.tm_min == cfg.get("minute", 0)):
+                continue
+            period = cfg.get("period", "daily")
+            should_send = False
+            if period == "daily":
+                should_send = True
+            elif period == "weekly":
+                should_send = now.tm_wday in cfg.get("weekdays", [0, 1, 2, 3, 4])
+            elif period == "monthly":
+                should_send = now.tm_mday == cfg.get("monthday", 1)
+            if not should_send:
+                continue
+            logger.info(f"📧 邮件触发: {now.tm_hour:02d}:{now.tm_min:02d} 周期={period}")
+            last_key = f"{now.tm_yday}_{now.tm_hour}"
+            last_path = settings.project_root / "data" / "default" / ".last_email"
+            try:
+                last = _json.loads(last_path.read_text()) if last_path.exists() else {}
+            except Exception:
+                last = {}
+            if last.get("key") == last_key:
+                continue
+            last["key"] = last_key
+            last_path.parent.mkdir(parents=True, exist_ok=True)
+            last_path.write_text(_json.dumps(last))
+            logger.info(f"📧 定时推送触发: {cfg.get('subject')}")
+            sched.send_daily_report()
+        except Exception as e:
+            logger.warning(f"邮件调度异常: {e}")
+
+
+# ═══════════════════════════════════════════════════════════
+# ③ 文件定期清理
+# ═══════════════════════════════════════════════════════════
+
+async def run_file_cleanup(stop: asyncio.Event) -> None:
+    """后台文件清理（每天一次，删除 7 天前的文件）。"""
+    await asyncio.sleep(30)  # 启动后等 30 秒
+    while not stop.is_set():
+        try:
+            files_dir = Path(settings.project_root) / "data" / "default" / "files"
+            if files_dir.exists():
+                cutoff = _time.time() - 7 * 86400
+                removed = 0
+                for fp in files_dir.iterdir():
+                    if fp.is_file() and fp.stat().st_mtime < cutoff:
+                        fp.unlink()
+                        removed += 1
+                if removed > 0:
+                    logger.info(f"🗑️  文件清理: 删除 {removed} 个过期文件（>7天）")
+        except Exception as e:
+            logger.warning(f"文件清理异常: {e}")
+        # 每天一次（用 sleep 分段以响应 stop 信号）
+        for _ in range(86400):
+            if stop.is_set():
+                break
+            await asyncio.sleep(1)
+
+
+# ═══════════════════════════════════════════════════════════
+# ④ 成本巡检 + ⑤ 成本刷盘（共享 stop 信号）
+# ═══════════════════════════════════════════════════════════
+
+def _get_threshold_val(typ: str, val: float, budget: float) -> float:
+    """计算阈值：percent 模式直接返回，fixed 模式转百分比。"""
+    if typ == "percent":
+        return val
+    return (val / budget * 100) if budget > 0 else 0
+
+
+def _send_cost_alert(m, level: str, cost: float, budget: float,
+                     pct: float, alert_store=None) -> None:
+    """发送成本告警到配置的通知渠道。"""
+    from octoever.alerts.senders import send_alert_to_channels
+    channels = m.warn_channels if level == "warn" else m.limit_channels
+    template = m.warn_template if level == "warn" else m.limit_template
+    if not channels:
+        return
+    level_label = "预警" if level == "warn" else "限额"
+    if not template:
+        template = (
+            f"【模型成本提醒】\n"
+            f"模型 {m.name} 已达{level_label}线 {pct:.1f}%\n"
+            f"当前花费 ¥{cost:.2f}，预算上限 ¥{budget:.2f}"
+        )
+    else:
+        template = (template
+                    .replace("{{name}}", m.name)
+                    .replace("{{pct}}", f"{pct:.1f}")
+                    .replace("{{cost}}", f"¥{cost:.2f}")
+                    .replace("{{limit}}", f"¥{budget:.2f}")
+                    .replace("{{budget}}", f"¥{budget:.2f}")
+                    .replace("{{action}}", m.limit_action))
+    try:
+        if alert_store is None:
+            from octoever.alerts.store import get_alert_store
+            alert_store = get_alert_store()
+        asyncio.create_task(send_alert_to_channels(channels, alert_store, template))
+        logger.info(f"💰 成本{level_label}: {m.name} {pct:.1f}% (¥{cost:.2f}/¥{budget:.2f}) → {channels}")
+    except Exception as e:
+        logger.warning(f"成本{level_label}发送失败: {m.name}, {e}")
+
+
+async def run_cost_patrol(stop: asyncio.Event) -> None:
+    """成本巡检：预算监控 + 超限自动暂停 + 告警通知。"""
+    _patrol_interval = settings.cost_patrol_interval_seconds
+    _log_interval = settings.cost_patrol_log_interval_seconds
+    _last_patrol_log_time = 0.0  # 原 nonlocal，现改为本地变量（协程内跨循环保持）
+
+    await asyncio.sleep(60)
+    while not stop.is_set():
+        try:
+            from octoever.cost.store import get_cost_store
+            store = get_cost_store()
+            store.get_stats()  # 刷新提取侧统计（近30天）
+
+            # 按周期计算每个模型的预算使用率
+            now = _time.time()
+            today_start = _time.strftime("%Y-%m-%d")
+            month_start = _time.strftime("%Y-%m-01")
+            # 本周一 00:00
+            wd = _time.localtime().tm_wday
+            week_start_dt = _time.localtime(_time.time() - wd * 86400)
+            week_start = _time.strftime("%Y-%m-%d", week_start_dt)
+            all_records = store._records if store._records else []
+
+            for m in store.list_models():
+                # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
+                if m.blocked_reason == "budget_exceeded" and not m.enabled:
+                    store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
+                    logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用")
+                    m.enabled = True
+
+                if not m.enabled:
+                    continue
+                budget = m.budget_limit or 0
+                if budget <= 0:
+                    continue
+
+                if m.budget_period == "daily":
+                    period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "").startswith(today_start))
+                elif m.budget_period == "weekly":
+                    period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= week_start)
+                else:
+                    period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= month_start)
+
+                pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
+                m.budget_usage_pct = pct
+                m.month_cost = period_cost
+
+                # 每小时打印一次巡检日志，避免刷屏
+                if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
+                    logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
+
+                # 限额管控：block/throttle/fallback 的执行不依赖通知渠道
+                if m.limit_enabled and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
+                    if m.limit_action == "block":
+                        store.update_model(m.identifier, {"enabled": False, "blocked_reason": "budget_exceeded", "blocked_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+                        logger.info(f"[成本巡检] {m.identifier}: 预算超限，自动暂停模型")
+                    if m.limit_channels:
+                        _send_cost_alert(m, "limit", period_cost, budget, pct)
+                elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
+                    _send_cost_alert(m, "warn", period_cost, budget, pct)
+            # 本轮巡检结束后更新日志时间戳
+            if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
+                _last_patrol_log_time = now
+            store._save_models()
+        except Exception as e:
+            logger.warning(f"成本巡检异常: {e}")
+        # 用 sleep 分段以响应 stop 信号（每 5 秒检查一次，最长等 patrol_interval）
+        elapsed = 0
+        while elapsed < _patrol_interval and not stop.is_set():
+            chunk = min(5, _patrol_interval - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk
+
+
+async def run_cost_flush(stop: asyncio.Event) -> None:
+    """批量刷盘（每 30 秒）。与 run_cost_patrol 共享 stop 信号。"""
+    await asyncio.sleep(60)
+    while not stop.is_set():
+        try:
+            from octoever.cost.store import get_cost_store, _get_nl2sql_store
+            get_cost_store().flush_records()
+            _get_nl2sql_store().flush()
+        except Exception:
+            pass
+        await asyncio.sleep(30)

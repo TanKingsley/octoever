@@ -28,8 +28,7 @@ router = APIRouter(tags=["extraction"])
 async def list_tasks(
     request: Request,
     status: str = Query("", description="状态筛选"),
-    type: str = Query("", description="类型筛选: once/hourly/daily/weekly/cron/chain"),
-        exclude_type: str = Query("", description="排除类型: chain"),
+    type: str = Query("", description="类型筛选: once/hourly/daily/weekly/cron"),
     search: str = Query("", description="搜索任务名称"),
     source: str = Query("", description="数据源筛选: db_field/file_upload/server_dir"),
     config_id: str = Query("", description="按提取配置ID筛选"),
@@ -43,10 +42,6 @@ async def list_tasks(
     )
     if source:
         all_tasks = [t for t in all_tasks if t.source.get("type", "") == source]
-    if type == "chain":
-        all_tasks = [t for t in all_tasks if t.exec_settings.get("policy_id")]
-    if exclude_type == "chain":
-        all_tasks = [t for t in all_tasks if not t.exec_settings.get("policy_id")]
     total = len(all_tasks)
     tasks = all_tasks[offset:offset + limit] if limit > 0 else all_tasks
     from ..extraction.scheduler import get_extraction_scheduler
@@ -155,6 +150,7 @@ async def update_task(task_id: str, request: Request):
     result = get_extraction_store().update_task(task_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="任务不存在")
+    logger.info(f"更新任务: id={task_id[:12]} fields={list(body.keys())}")
     return {"status": "ok"}
 
 
@@ -200,6 +196,7 @@ async def retry_task(task_id: str, request: Request):
     """重试任务中的失败项。"""
     _require_role(request, "analyst")
     count = await get_extraction_engine().retry_failed(task_id)
+    logger.info(f"重试任务失败项: id={task_id[:12]} retried={count}")
     return {"status": "ok", "retried": count}
 
 
@@ -218,6 +215,7 @@ async def toggle_schedule(task_id: str, request: Request):
     current = exec_s.get("schedule_enabled", True)
     exec_s["schedule_enabled"] = not current
     get_extraction_store().update_task(task_id, {"exec_settings": exec_s})
+    logger.info(f"定时调度切换: id={task_id[:12]} enabled={not current}")
     return {"status": "ok", "schedule_enabled": not current}
 
 

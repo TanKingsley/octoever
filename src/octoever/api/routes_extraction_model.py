@@ -111,6 +111,7 @@ async def update_model(model_id: str, request: Request):
     result = get_extraction_store().update_model(model_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="模型配置不存在")
+    logger.info(f"更新模型: id={model_id[:12]} fields={list(body.keys())}")
 
     # 如果 model_name 变更了，同步更新成本管理中的模型标识
     if new_name and new_name != old_name:

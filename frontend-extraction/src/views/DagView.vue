@@ -11,25 +11,25 @@
       <div class="stat-card" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:#059669;">{{dagTasks.filter(t=>t.status==='completed').length}}</div><div class="stat-lbl">已完成</div></div>
     </div>
     <div class="card" style="margin-bottom:8px;" v-if="hasChainData"><div class="card-toolbar">
-      <select class="form-select" v-model="chainFilter.status" @change="chainPage=1" style="width:110px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">运行中</option><option value="completed">完成</option><option value="failed">失败</option><option value="partial">部分完成</option></select>
+      <select class="form-select" v-model="chainFilter.status" @change="chainPage=1" style="width:110px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">运行中</option><option value="completed">完成</option><option value="failed">失败</option><option value="partial">部分</option></select>
       <div style="position:relative;flex:1;max-width:200px;"><input class="form-input" v-model="chainFilter.search" @input="chainPage=1" placeholder="搜索任务名称..." style="padding-left:28px;"><span v-html="app.icons.search" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div style="flex:1;"></div>
       <button class="btn btn-sm" :class="chainDelConfirm?'':'hover-red'" v-if="chainSelectedIds.length" @click="batchDeleteChain" :style="chainDelConfirm?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><template v-if="chainDelConfirm">确认删除 {{chainSelectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{chainSelectedIds.length}})</template></button>
       <button class="btn btn-sm" v-if="chainSelectedIds.length" @click="batchExportChain"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>导出({{chainSelectedIds.length}})</button>
     </div></div>
-    <div class="card fill" style="overflow:hidden;" v-if="hasChainData">
+    <div class="card fill" style="overflow:hidden;" v-if="hasChainData" :ref="(el)=>{if(el)setupDagRowObserver(el)}">
       <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
-        <thead><tr><th style="width:32px;"><input type="checkbox" @change="toggleAllChain" :checked="chainAllSelected"></th><th>任务名称</th><th>数据源</th><th>DAG策略</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th>落库</th><th>创建时间</th><th style="width:140px;">操作</th></tr></thead>
+        <thead><tr style="text-align:center"><th style="width:32px;"><input type="checkbox" @change="toggleAllChain" :checked="chainAllSelected"></th><th style="width:300px;">任务名称</th><th>数据源</th><th>DAG策略</th><th style="width:100px;">状态</th><th style="width:50px;">并发</th><th style="width:50px;">优先级</th><th style="width:165px;">进度</th><th>平均耗时</th><th style="width:60px;">调度</th><th style="width:50px;">落库</th><th>创建时间</th><th style="width:140px;">操作</th></tr></thead>
         <tbody>
-          <tr v-for="t in filteredDagTasks" :key="t.id" style="height:34px;" :style="{opacity:t.status==='cancelled'?'.5':'1'}">
+          <tr v-for="t in filteredDagTasks" :key="t.id" :style="'height:'+dagRowHeight+'px;'+(t.status==='cancelled'?'opacity:.5':'')">
             <td><input type="checkbox" :value="t.id" v-model="chainSelectedIds"></td>
-            <td style="font-weight:500;font-size:12px;"><a href="javascript:void(0)" @click="openTaskDetail(t.id)" style="color:var(--c-accent);">{{t.name}}</a></td>
+            <td style="font-weight:500;font-size:12px;"><a href="javascript:void(0)" @click="openTaskDetail(t.id)" style="color:var(--c-accent);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all;" :title="t.name">{{t.name}}</a></td>
             <td style="font-size:11px;color:var(--c-text-secondary);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="chainSLabel(t.source)">{{chainSLabel(t.source)}}</td>
             <td style="font-size:11px;"><a v-if="t.exec_settings&&t.exec_settings.policy_id" href="javascript:void(0)" @click="goEditFlow(t.exec_settings.policy_id)" style="color:var(--c-accent);">{{dagPolicyName(t.exec_settings.policy_id)}}</a><span v-else style="color:var(--c-text-muted);">—</span></td>
             <td><span class="tag" :class="'tag-'+t.status">{{stLabel(t.status)}}</span></td>
             <td style="text-align:center;font-size:11px;" :style="{color:(t.actual_concurrency||0)>0&&t.actual_concurrency<(t.exec_settings&&t.exec_settings.concurrency||5)?'#f59e0b':'var(--c-text-secondary)'}">{{(t.actual_concurrency||0)>0?t.actual_concurrency:(t.exec_settings&&t.exec_settings.concurrency||5)}}</td>
             <td style="text-align:center;font-size:11px;font-weight:500;" :style="{color:(t.exec_settings&&t.exec_settings.priority||5)>=7?'#ef4444':(t.exec_settings&&t.exec_settings.priority||5)<=3?'#6b7280':''}">{{t.exec_settings&&t.exec_settings.priority||5}}</td>
-            <td style="min-width:80px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='running'?'running':'pending'" :style="{width:(t.progress_pct||0)+'%'}"></div></div><div style="font-size:10px;color:#6b7280;">{{t.success_count||0}}/{{t.total_count||0}}</div></td>
+            <td style="width:165px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='running'?'running':'pending'" :style="{width:(t.progress_pct||0)+'%'}"></div></div><div style="font-size:10px;color:#6b7280;">{{t.success_count||0}}/{{t.total_count||0}}</div></td>
             <td style="font-size:11px;color:var(--c-text-secondary);">{{t.avg_duration_ms?t.avg_duration_ms>=1000?(t.avg_duration_ms/1000).toFixed(1)+' s':t.avg_duration_ms.toFixed(0)+' ms':'-'}}</td>
             <td style="font-size:14px;">{{chainSchLabel(t)}}</td>
             <td style="text-align:center;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;" :style="{background:(t.saved_count||0)>0?'#10b981':'#d1d5db'}"></span></td>
@@ -41,16 +41,14 @@
             </div></td>
           </tr>
         </tbody></table></div>
-      <div class="pagination" style="margin-top:auto;">
+      <div class="pagination" v-if="chainTotalPages>1" style="margin-top:auto;">
         <span style="font-size:12px;color:var(--c-text-muted);margin-right:16px;">共 {{chainTotal}} 条</span>
-        <div v-if="chainTotalPages>1" style="display:flex;align-items:center;gap:8px;">
-          <button :disabled="chainPage<=1" @click="chainPage--" style="border-radius:6px;">◀ 上一页</button>
-          <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:chainPage>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:chainPage>0?'#fff':''}">第 {{chainPage}} 页</span>
-          <span style="color:var(--c-text-muted);">/ 共 {{chainTotalPages}} 页</span>
-          <button :disabled="chainPage>=chainTotalPages" @click="chainPage++" style="border-radius:6px;">下一页 ▶</button>
-          <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
-          <input v-model="chainJumpPage" @keyup.enter="chainJumpGo" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder=""><span style="font-size:11px;color:var(--c-text-muted);margin-left:2px;">页</span>
-        </div>
+        <button :disabled="chainPage<=1" @click="chainPage--" style="border-radius:6px;">◀ 上一页</button>
+        <span style="padding:4px 12px;border-radius:6px;font-weight:600;" :style="{background:chainPage>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:chainPage>0?'#fff':''}">第 {{chainPage}} 页</span>
+        <span style="color:var(--c-text-muted);">/ 共 {{chainTotalPages}} 页</span>
+        <button :disabled="chainPage>=chainTotalPages" @click="chainPage++" style="border-radius:6px;">下一页 ▶</button>
+        <span style="margin-left:12px;font-size:11px;color:var(--c-text-muted);">跳至</span>
+        <input v-model="chainJumpPage" @keyup.enter="chainJumpGo" style="width:40px;padding:2px 6px;border:1px solid var(--c-border);border-radius:4px;text-align:center;font-size:12px;" placeholder=""><span style="font-size:11px;color:var(--c-text-muted);margin-left:2px;">页</span>
       </div>
     </div>
     <div v-if="!hasChainData" style="flex:1;display:flex;align-items:center;justify-content:center;">
@@ -202,7 +200,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
 const app=useAppStore()
 const dagTasks=ref([]);const dagFlows=ref([]);const dagCreateOpen=ref(false);const hasChainData=ref(false)
 const chainFilter=reactive({status:'',search:''})
@@ -212,8 +210,8 @@ const chainTotalPages=computed(()=>Math.max(1,Math.ceil(chainTotal.value/chainPa
 const filteredDagTasks=computed(()=>{let l=dagTasks.value;if(chainFilter.status)l=l.filter(t=>t.status===chainFilter.status);if(chainFilter.search){const q=chainFilter.search.toLowerCase();l=l.filter(t=>t.name.toLowerCase().includes(q))};return l.slice((chainPage.value-1)*chainPageSize,chainPage.value*chainPageSize)})
 const chainAllSelected=computed(()=>filteredDagTasks.value.length>0&&filteredDagTasks.value.every(t=>chainSelectedIds.value.includes(t.id)))
 function toggleAllChain(){if(chainAllSelected.value)chainSelectedIds.value=[];else chainSelectedIds.value=filteredDagTasks.value.map(t=>t.id)}
-async function batchDeleteChain(){if(!chainDelConfirm.value){chainDelConfirm.value=true;return};for(const id of chainSelectedIds.value){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'})}catch(e){}};chainSelectedIds.value=[];chainDelConfirm.value=false;setTimeout(async()=>{await loadAll()},500)}
-function batchExportChain(){const names=chainSelectedIds.value.join(',');const a=document.createElement('a');a.href='/api/v1/extraction/tasks/export?ids='+names;a.download='dag_tasks_export.json';a.click()}
+async function batchDeleteChain(){if(!chainDelConfirm.value){chainDelConfirm.value=true;return};for(const id of chainSelectedIds.value){try{await app.api('/api/v1/chains/'+id,{method:'DELETE'})}catch(e){}};chainSelectedIds.value=[];chainDelConfirm.value=false;setTimeout(async()=>{await loadAll()},500)}
+function batchExportChain(){const names=chainSelectedIds.value.join(',');const a=document.createElement('a');a.href='/api/v1/chains/export?ids='+names;a.download='dag_tasks_export.json';a.click()}
 const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateNameErr=ref(false);const dagCreatePolicyErr=ref(false);const dagCreateSourceErr=ref(false)
 const dagCreateSourceType=ref('file_upload')
 const dagCreateParseMode=ref('local');const dagCreateDirPath=ref('');const dagCreateTableName=ref('')
@@ -227,7 +225,10 @@ const failTotalPages=computed(()=>{const f=detailTask.value?.failure_items||[];r
 const dragOver=ref(false);const uploadFiles=ref([]);const fileInput=ref(null);const folderInput=ref(null)
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 
+const dagRowHeight=ref(60);let _dagRowObserver=null
+function setupDagRowObserver(el){if(_dagRowObserver)_dagRowObserver.disconnect();_dagRowObserver=new ResizeObserver(()=>{const th=el.querySelector('thead');const pg=el.querySelector('.pagination');const thH=th?th.offsetHeight:32;const pgH=pg?pg.offsetHeight:0;dagRowHeight.value=Math.max(40,Math.min(80,Math.floor((el.clientHeight-thH-pgH)/10)))});_dagRowObserver.observe(el)}
 onMounted(()=>{loadAll();startChainPoll()})
+onUnmounted(()=>{if(_dagRowObserver){_dagRowObserver.disconnect();_dagRowObserver=null}})
 let _chainTimer=null
 function startChainPoll(){
   if(_chainTimer)clearInterval(_chainTimer)
@@ -238,12 +239,12 @@ function startChainPoll(){
   },1500)
 }
 async function loadAll(silent=false){
-  try{const r=await app.api('/api/v1/extraction/tasks?limit=200&type=chain',{_silent:silent});dagTasks.value=((await r.json()).tasks||[]);if(dagTasks.value.length>0)hasChainData.value=true}catch(e){}
-  try{const r=await app.api('/api/v1/schedule/policies?type=task_chain',{_silent:silent});dagFlows.value=((await r.json()).policies||[]).filter(p=>p.policy_type==='task_chain')}catch(e){}
+  try{const r=await app.api('/api/v1/chains?limit=200',{_silent:silent});const d=await r.json();dagTasks.value=d.tasks||[];chainTotal.value=dagTasks.value.length;if(dagTasks.value.length>0)hasChainData.value=true}catch(e){}
+  try{const r=await app.api('/api/v1/chains/flows',{_silent:silent});dagFlows.value=((await r.json()).policies||[])}catch(e){}
   try{configs.value=await(await app.api('/api/v1/extraction/configs',{_silent:silent})).json()}catch(e){}
 }
 
-function stLabel(st){const m={pending:'待执行',running:'运行中',completed:'完成',failed:'失败',paused:'已暂停',partial:'部分完成',cancelled:'已取消'};return m[st]||st||'-'}
+function stLabel(st){const m={pending:'待执行',running:'运行中',completed:'完成',failed:'失败',paused:'已暂停',partial:'部分',cancelled:'已取消'};return m[st]||st||'-'}
 function fmtMs(ms){if(!ms)return'-';if(ms<1000)return ms.toFixed(0)+'ms';if(ms<60000)return(ms/1000).toFixed(1)+'s';return Math.floor(ms/60000)+'m'+Math.round((ms%60000)/1000)+'s'}
 function dagPolicyName(pid){if(!pid)return'—';const p=dagFlows.value.find(x=>x.id===pid);return p?p.name:'—'}
 function chainSLabel(s){if(!s||!s.type)return'-';if(s.type==='db_field')return'库: '+s.table_name+'.'+s.field_name;if(s.type==='file_upload')return(s.file_ids||[]).length+'个文件';if(s.type==='server_dir')return'目录: '+s.dir_path;return s.type}
@@ -275,31 +276,31 @@ async function doDagCreate(){
   const template=dagFlows.value.find(x=>x.id===dagCreatePolicyId.value)
   const dagSnapshot=template&&template.config?{dag_nodes:JSON.parse(JSON.stringify(template.config.dag_nodes||[])),dag_edges:JSON.parse(JSON.stringify(template.config.dag_edges||[])),template_version:template.version||1,template_name:template.name}:null
   try{
-    await app.api('/api/v1/extraction/tasks',{method:'POST',body:{name:dagCreateName.value,type:'chain',source:src,exec_settings:{policy_id:dagCreatePolicyId.value,dag_snapshot:dagSnapshot,call_mode:'async',concurrency:dagCreateConcurrency.value,priority:dagCreatePriority.value,timeout:120,max_retries:1,save_to_db:false}}})
+    await app.api('/api/v1/chains',{method:'POST',body:{name:dagCreateName.value,source:src,exec_settings:{policy_id:dagCreatePolicyId.value,dag_snapshot:dagSnapshot,call_mode:'async',concurrency:dagCreateConcurrency.value,priority:dagCreatePriority.value,timeout:120,max_retries:1,save_to_db:false}}})
     dagCreateOpen.value=false;chainPage.value=1;setTimeout(async()=>{await loadAll()},800)
   }catch(e){app.t('创建失败','error')}
 }
 
 async function deleteTask(id){
-  if(confirmingDelete.value===id){await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});confirmingDelete.value=null;await loadAll();return}
+  if(confirmingDelete.value===id){await app.api('/api/v1/chains/'+id,{method:'DELETE'});confirmingDelete.value=null;await loadAll();return}
   confirmingDelete.value=id;setTimeout(()=>confirmingDelete.value=null,3000)
 }
 
 function avgConf(r){const c=r.confidence||{};const v=Object.values(c).filter(x=>typeof x==='number');return v.length?v.reduce((a,b)=>a+b,0)/v.length:0}
 let _chainPoll=null,_chainSSE=null
 async function openTaskDetail(id){
-  try{detailTask.value=await(await app.api('/api/v1/extraction/tasks/'+id)).json()}catch(e){}
+  try{detailTask.value=await(await app.api('/api/v1/chains/'+id)).json()}catch(e){}
   chainDetailTab.value='results';chainResFilter.value='';chainResPage.value=1;chainFailPage.value=1
   loadChainResults();loadChainLogs()
   connectChainSSE(id)
 }
 function closeDetail(){stopChainPoll();detailTask.value=null;chainResults.value=[];chainLogs.value=[];chainPage.value=1;startChainPoll();loadAll()}
-async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/extraction/tasks/'+t.id)).json();dagCreateName.value=(d.name||'')+' (副本)';dagCreatePolicyId.value=(d.exec_settings||{}).policy_id||'';dagCreateNameErr.value=false;dagCreatePolicyErr.value=false;dagCreateSourceErr.value=false;dagCreatePriority.value=(d.exec_settings||{}).priority||5;dagCreateConcurrency.value=(d.exec_settings||{}).concurrency||3;if(d.source){dagCreateSourceType.value=d.source.type||'file_upload';if(d.source.type==='server_dir')dagCreateDirPath.value=d.source.dir_path||'';else if(d.source.type==='db_field')dagCreateTableName.value=d.source.table_name||''}dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true;calcPrevFit(dagCreatePolicyId.value)}catch(e){app.t('复制失败','error')}}
+async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/chains/'+t.id)).json();dagCreateName.value=(d.name||'')+' (副本)';dagCreatePolicyId.value=(d.exec_settings||{}).policy_id||'';dagCreateNameErr.value=false;dagCreatePolicyErr.value=false;dagCreateSourceErr.value=false;dagCreatePriority.value=(d.exec_settings||{}).priority||5;dagCreateConcurrency.value=(d.exec_settings||{}).concurrency||3;if(d.source){dagCreateSourceType.value=d.source.type||'file_upload';if(d.source.type==='server_dir')dagCreateDirPath.value=d.source.dir_path||'';else if(d.source.type==='db_field')dagCreateTableName.value=d.source.table_name||''}dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true;calcPrevFit(dagCreatePolicyId.value)}catch(e){app.t('复制失败','error')}}
 function stopChainPoll(){if(_chainPoll){clearInterval(_chainPoll);_chainPoll=null}if(_chainSSE){_chainSSE.close();_chainSSE=null}}
 function connectChainSSE(id){
   stopChainPoll()
   const token=localStorage.getItem('nl2sql_token')
-  _chainSSE=new EventSource('/api/v1/extraction/tasks/'+id+'/progress?token='+encodeURIComponent(token||''))
+  _chainSSE=new EventSource('/api/v1/chains/'+id+'/progress?token='+encodeURIComponent(token||''))
   _chainSSE.onmessage=function(ev){
     try{const d=JSON.parse(ev.data)
       if(d.stage==='progress'&&detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.progress_pct=d.data.pct}
@@ -311,15 +312,15 @@ function connectChainSSE(id){
 }
 async function loadChainResults(){
   if(!detailTask.value)return
-  try{const offset=(chainResPage.value-1)*10;let u='/api/v1/extraction/tasks/'+detailTask.value.id+'/results?offset='+offset+'&limit=10';if(chainResFilter.value)u+='&status='+chainResFilter.value;const j=await(await app.api(u)).json();chainResults.value=j.results||(Array.isArray(j)?j:[]);chainResTotal.value=j.total||(Array.isArray(j)?j.length:0)}catch(e){}
+  try{const offset=(chainResPage.value-1)*10;let u='/api/v1/chains/'+detailTask.value.id+'/results?offset='+offset+'&limit=10';if(chainResFilter.value)u+='&status='+chainResFilter.value;const j=await(await app.api(u)).json();chainResults.value=j.results||(Array.isArray(j)?j:[]);chainResTotal.value=j.total||(Array.isArray(j)?j.length:0)}catch(e){}
 }
 async function loadChainLogs(){
   if(!detailTask.value)return
-  try{const j=await(await app.api('/api/v1/extraction/tasks/'+detailTask.value.id+'/logs')).json();chainLogs.value=j.logs||j||[]}catch(e){}
+  try{const j=await(await app.api('/api/v1/chains/'+detailTask.value.id+'/logs')).json();chainLogs.value=j.logs||j||[]}catch(e){}
 }
 async function chainCtrl(action){
   if(!detailTask.value)return
-  try{await app.api('/api/v1/extraction/tasks/'+detailTask.value.id+'/'+action,{method:'POST'});app.t('操作成功','success');openTaskDetail(detailTask.value.id)}catch(e){app.t('操作失败','error')}
+  try{await app.api('/api/v1/chains/'+detailTask.value.id+'/'+action,{method:'POST'});app.t('操作成功','success');openTaskDetail(detailTask.value.id)}catch(e){app.t('操作失败','error')}
 }
 function scrollLog(){setTimeout(()=>{const el=document.querySelector('.log-console');if(el)el.scrollTop=el.scrollHeight},100)}
 function editDagFlow(pid){ app.activeTab='dagflow'; app._autoEditFlowId=pid }
@@ -335,4 +336,5 @@ async function uploadOne(f,item){try{const fd=new FormData();fd.append('files',f
 </script>
 <style scoped>
 .dag-view{display:flex;flex-direction:column}
+thead th { text-align: center !important; }
 </style>

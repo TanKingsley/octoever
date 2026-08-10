@@ -70,6 +70,7 @@ async def create_rule(request: Request):
     result = get_review_store().create_rule(r)
     get_review_store().add_log(
         request.scope.get("username", "unknown"), "create_rule", name, f"新增审核规则，审核人 {r.primary_auditor}")
+    logger.info(f"创建审核规则: rule_id={result.id} name={name} auditor={r.primary_auditor}")
     return {"status": "ok", "id": result.id}
 
 
@@ -81,6 +82,7 @@ async def update_rule(rule_id: str, request: Request):
     if not result:
         raise HTTPException(status_code=404, detail="规则不存在")
     get_review_store().add_log(request.scope.get("username", "unknown"), "edit_rule", result.name, str(body.get(list(body.keys())[0], "")) if body else "")
+    logger.info(f"更新审核规则: rule_id={rule_id} name={result.name}")
     return {"status": "ok"}
 
 
@@ -92,6 +94,7 @@ async def delete_rule(rule_id: str, request: Request):
         raise HTTPException(status_code=404, detail="规则不存在")
     get_review_store().delete_rule(rule_id)
     get_review_store().add_log(request.scope.get("username", "unknown"), "delete_rule", r.name)
+    logger.info(f"删除审核规则: rule_id={rule_id} name={r.name}")
     return {"status": "deleted"}
 
 
@@ -123,6 +126,7 @@ async def create_auditor(request: Request):
     )
     result = get_review_store().create_auditor(a)
     get_review_store().add_log(request.scope.get("username", "unknown"), "add_auditor", a.username)
+    logger.info(f"创建审核员: auditor_id={result.id} username={a.username}")
     return {"status": "ok", "id": result.id}
 
 
@@ -133,6 +137,7 @@ async def update_auditor(auditor_id: str, request: Request):
     result = get_review_store().update_auditor(auditor_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="审核员不存在")
+    logger.info(f"更新审核员: auditor_id={auditor_id}")
     return {"status": "ok"}
 
 
@@ -142,6 +147,7 @@ async def delete_auditor(auditor_id: str, request: Request):
     ok = get_review_store().delete_auditor(auditor_id)
     if not ok:
         raise HTTPException(status_code=404, detail="审核员不存在")
+    logger.info(f"删除审核员: auditor_id={auditor_id}")
     return {"status": "deleted"}
 
 
@@ -154,6 +160,7 @@ async def delete_record(record_id: str):
     ok = get_review_store().delete_record(record_id)
     if not ok:
         raise HTTPException(status_code=404, detail="审核记录不存在")
+    logger.info(f"删除审核记录: record_id={record_id}")
     return {"status": "ok"}
 
 
@@ -214,6 +221,7 @@ async def lock_record(record_id: str, request: Request):
             pass
     record.locked_by = username
     record.locked_at = _now()
+    logger.info(f"锁定审核记录: record_id={record_id} locked_by={username}")
     return {"status": "locked", "locked_by": username}
 
 
@@ -231,6 +239,7 @@ async def unlock_record(record_id: str, request: Request):
         raise HTTPException(status_code=403, detail="无权解锁他人的记录")
     record.locked_by = ""
     record.locked_at = ""
+    logger.info(f"解锁审核记录: record_id={record_id} unlocked_by={username}")
     return {"status": "unlocked"}
 
 
@@ -266,6 +275,7 @@ async def update_record(record_id: str, request: Request):
         get_review_store().add_log(
             request.scope.get("username", "unknown"), "undo",
             f"任务{record.task_id}", "撤回审核结果，恢复为待审核")
+        logger.info(f"撤回审核记录: record_id={record_id} task_id={record.task_id} operator={username}")
         return {"status": "ok", "record_status": "pending"}
     if action == "approve":
         record.status = "approved"
@@ -293,6 +303,7 @@ async def update_record(record_id: str, request: Request):
         get_review_store().add_log(
             request.scope.get("username", "unknown"), "transfer",
             f"任务{record.task_id}", f"转派给 {new_auditor}")
+        logger.info(f"转派审核记录: record_id={record_id} task_id={record.task_id} to={new_auditor} operator={username}")
         return {"status": "ok"}
     else:
         raise HTTPException(status_code=400, detail="无效操作: " + (action or "空"))
@@ -307,6 +318,7 @@ async def update_record(record_id: str, request: Request):
     get_review_store().add_log(
         request.scope.get("username", "unknown"), action,
         f"任务{record.task_id}", f"审核结果: {record.status}")
+    logger.info(f"审核记录操作: record_id={record_id} task_id={record.task_id} action={action} status={record.status} operator={username}")
     return {"status": "ok", "record_status": record.status}
 
 
@@ -330,4 +342,5 @@ async def add_log(request: Request):
     target = body.get("target", "")
     detail = body.get("detail", "")
     entry = get_review_store().add_log(username, action, target, detail)
+    logger.info(f"写入操作日志: log_id={entry.id} action={action} target={target} operator={username}")
     return {"status": "ok", "id": entry.id}

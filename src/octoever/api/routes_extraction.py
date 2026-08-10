@@ -11,7 +11,6 @@ from .routes_extraction_config import router as config_router
 from .routes_extraction_model import router as model_router
 from .routes_extraction_task import router as task_router
 from .routes_extraction_result import router as result_router
-from .routes_extraction_dag import router as dag_router
 
 router = APIRouter(prefix="/extraction", tags=["extraction"])
 
@@ -19,4 +18,3 @@ router.include_router(config_router)
 router.include_router(model_router)
 router.include_router(task_router)
 router.include_router(result_router)
-router.include_router(dag_router)

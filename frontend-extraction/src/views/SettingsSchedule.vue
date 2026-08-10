@@ -58,7 +58,7 @@ const spFilter = ref(''); const spStatusFilter = ref(''); const spSearch = ref('
 const allTasks = ref([])
 
 const filteredSched = computed(() => {
-  let l = schedPolicies.value.filter(p => p.policy_type !== 'task_chain')
+  let l = schedPolicies.value
   if (spFilter.value) l = l.filter(p => p.policy_type === spFilter.value)
   if (spStatusFilter.value === 'enabled') l = l.filter(p => p.enabled)
   if (spStatusFilter.value === 'disabled') l = l.filter(p => !p.enabled)

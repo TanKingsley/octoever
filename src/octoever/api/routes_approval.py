@@ -44,9 +44,11 @@ async def execute_dml_directly(request: Request):
     from ..utils.audit_log import audit
     if result.success:
         audit(username, "DML执行", f"DML 直接执行: {sql[:60]}", request.client.host if request.client else "")
+        logger.info(f"DML 直接执行: user={username} sql={sql[:80]}")
         return {"status": "executed", "row_count": result.row_count, "columns": result.columns, "rows": result.rows}
     else:
         audit(username, "DML失败", f"DML 失败: {result.error[:80]}", request.client.host if request.client else "")
+        logger.warning(f"DML 执行失败: user={username} error={result.error[:100]}")
         return {"status": "failed", "error": result.error}
 
 
@@ -90,6 +92,7 @@ async def submit_dml(request: Request):
     entry = get_approval_store().submit(question, sql, username)
     from ..utils.audit_log import audit
     audit(username, "审批提交", f"DML 审批: {sql[:60]}", request.client.host if request.client else "")
+    logger.info(f"DML 审批提交: user={username} id={entry.id} sql={sql[:80]}")
     return {"status": "submitted", "id": entry.id}
 
 
@@ -201,11 +204,13 @@ async def approve_dml(entry_id: str, request: Request):
         get_approval_store().approve(entry_id, username)
         from ..utils.audit_log import audit
         audit(username, "审批通过", f"DML 执行成功: {entry.sql[:60]}", request.client.host if request.client else "")
+        logger.info(f"DML 审批通过: reviewer={username} entry={entry_id} rows={result.row_count}")
         return {"status": "approved", "row_count": result.row_count}
     else:
         # 执行失败，记录错误但不改变审批状态（admin 可以重试）
         from ..utils.audit_log import audit
         audit(username, "审批执行失败", f"DML 失败: {result.error[:80]}", request.client.host if request.client else "")
+        logger.warning(f"DML 审批执行失败: reviewer={username} entry={entry_id} error={result.error[:100]}")
         return {"status": "execution_failed", "error": result.error}
 
 
@@ -224,4 +229,5 @@ async def reject_dml(entry_id: str, request: Request):
     get_approval_store().reject(entry_id, username)
     from ..utils.audit_log import audit
     audit(username, "审批拒绝", f"DML 已拒绝: {entry.sql[:60]}", request.client.host if request.client else "")
+    logger.info(f"DML 审批拒绝: reviewer={username} entry={entry_id}")
     return {"status": "rejected"}

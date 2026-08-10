@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from ..utils.doc_store import DocStore, get_doc_store
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/docs", tags=["docs"])
 
@@ -49,6 +53,7 @@ async def update_config(request: Request):
     _require_upload(request)
     body = await request.json()
     get_doc_store().set_config(body)
+    logger.info(f"更新文档配置")
     return {"status": "ok"}
 
 
@@ -86,6 +91,7 @@ async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
                             "preview": preview})
         except Exception as e:
             results.append({"filename": filename, "status": "error", "error": str(e)[:200]})
+    logger.info(f"上传文档: count={len(files)}")
     return {"results": results}
 
 
@@ -97,6 +103,7 @@ async def process_doc(doc_id: str, request: Request):
     entry = await store.process(doc_id)
     if not entry:
         raise HTTPException(status_code=404, detail="文档不存在")
+    logger.info(f"确认入库文档: doc_id={doc_id} filename={entry.filename}")
     return {"status": "ok", "id": entry.id, "filename": entry.filename}
 
 
@@ -144,6 +151,7 @@ async def delete_doc(doc_id: str, request: Request):
     ok = get_doc_store().remove(doc_id)
     if not ok:
         raise HTTPException(status_code=404, detail="文档不存在")
+    logger.info(f"删除文档: doc_id={doc_id}")
     return {"status": "deleted"}
 
 
@@ -158,6 +166,7 @@ async def batch_delete(request: Request):
     for doc_id in ids:
         if store.remove(doc_id):
             deleted += 1
+    logger.info(f"批量删除文档: total={len(ids)} deleted={deleted}")
     return {"deleted": deleted, "total": len(ids)}
 
 
@@ -210,6 +219,7 @@ async def update_chunk(doc_id: str, chunk_index: int, request: Request):
     ok = await store.update_chunk(doc_id, chunk_index, new_text)
     if not ok:
         raise HTTPException(status_code=500, detail="分块更新失败")
+    logger.info(f"更新分块: doc_id={doc_id} chunk_index={chunk_index}")
     return {"status": "ok"}
 
 
@@ -230,4 +240,5 @@ async def reprocess_doc(doc_id: str, request: Request):
     if not raw:
         raise HTTPException(status_code=400, detail="原始文件为空")
     new_entry = await store.add(entry.filename, raw)
+    logger.info(f"重新处理文档: doc_id={doc_id} new_id={new_entry.id}")
     return {"status": "ok", "id": new_entry.id, "chunk_count": new_entry.chunk_count}

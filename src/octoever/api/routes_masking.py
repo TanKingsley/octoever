@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException, Request
 
 from ..utils.data_masking import get_masker
 from .deps import audit_action
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/masking", tags=["masking"])
 
 
@@ -34,4 +37,5 @@ async def set_masking_rule(request: Request):
     masker = get_masker()
     masker.set_config(table, column, rule)
     audit_action(request, "config", f"脱敏规则: {table}.{column} -> {rule or '取消'}")
+    logger.info(f"脱敏规则: {table}.{column} rule={rule or '取消'}")
     return {"status": "ok"}

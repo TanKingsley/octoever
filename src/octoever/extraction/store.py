@@ -357,6 +357,23 @@ class ExtractionStore:
         self._ensure_loaded()
         return self._models.get(model_id)
 
+    def _save_models(self) -> None:
+        """全量序列化 self._models 写盘。调用方需持有 self._lock。"""
+        self._save_json(self._models_path,
+            [{"id": x.id, "name": x.name, "mode": x.mode,
+              "base_url": x.base_url, "api_key": x.api_key,
+              "model_name": x.model_name, "temperature": x.temperature,
+              "max_tokens": x.max_tokens, "agent_id": x.agent_id,
+              "task_id": x.task_id, "chat_id": x.chat_id,
+              "access_key": x.access_key, "secret_key": x.secret_key,
+              "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
+              "timeout": x.timeout, "last_test_ok": x.last_test_ok,
+              "last_test_msg": x.last_test_msg,
+              "today_call_count": x.today_call_count,
+              "call_count_date": x.call_count_date,
+              "created_at": x.created_at, "updated_at": x.updated_at}
+             for x in self._models.values()])
+
     def create_model(self, m: ModelConfig) -> ModelConfig:
         self._ensure_loaded()
         if not m.id:
@@ -365,20 +382,7 @@ class ExtractionStore:
         m.created_at = m.created_at or _now()
         with self._lock:
             self._models[m.id] = m
-            self._save_json(self._models_path,
-                [{"id": x.id, "name": x.name, "mode": x.mode,
-                  "base_url": x.base_url, "api_key": x.api_key,
-                  "model_name": x.model_name, "temperature": x.temperature,
-                  "max_tokens": x.max_tokens, "agent_id": x.agent_id,
-                  "task_id": x.task_id, "chat_id": x.chat_id,
-                  "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
-                  "timeout": x.timeout, "last_test_ok": x.last_test_ok,
-                  "last_test_msg": x.last_test_msg,
-                  "today_call_count": x.today_call_count,
-                  "call_count_date": x.call_count_date,
-                  "created_at": x.created_at, "updated_at": x.updated_at}
-                 for x in self._models.values()])
+            self._save_models()
         return m
 
     def update_model(self, model_id: str, data: dict) -> ModelConfig | None:
@@ -396,20 +400,7 @@ class ExtractionStore:
                 setattr(m, k, v)
         m.updated_at = _now()
         with self._lock:
-            self._save_json(self._models_path,
-                [{"id": x.id, "name": x.name, "mode": x.mode,
-                  "base_url": x.base_url, "api_key": x.api_key,
-                  "model_name": x.model_name, "temperature": x.temperature,
-                  "max_tokens": x.max_tokens, "agent_id": x.agent_id,
-                  "task_id": x.task_id, "chat_id": x.chat_id,
-                  "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
-                  "timeout": x.timeout, "last_test_ok": x.last_test_ok,
-                  "last_test_msg": x.last_test_msg,
-                  "today_call_count": x.today_call_count,
-                  "call_count_date": x.call_count_date,
-                  "created_at": x.created_at, "updated_at": x.updated_at}
-                 for x in self._models.values()])
+            self._save_models()
         return m
 
     def delete_model(self, model_id: str) -> bool:
@@ -418,20 +409,7 @@ class ExtractionStore:
             return False
         with self._lock:
             del self._models[model_id]
-            self._save_json(self._models_path,
-                [{"id": x.id, "name": x.name, "mode": x.mode,
-                  "base_url": x.base_url, "api_key": x.api_key,
-                  "model_name": x.model_name, "temperature": x.temperature,
-                  "max_tokens": x.max_tokens, "agent_id": x.agent_id,
-                  "task_id": x.task_id, "chat_id": x.chat_id,
-                  "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
-                  "timeout": x.timeout, "last_test_ok": x.last_test_ok,
-                  "last_test_msg": x.last_test_msg,
-                  "today_call_count": x.today_call_count,
-                  "call_count_date": x.call_count_date,
-                  "created_at": x.created_at, "updated_at": x.updated_at}
-                 for x in self._models.values()])
+            self._save_models()
         return True
 
     def increment_model_call_count(self, model_id: str) -> int:
@@ -447,20 +425,7 @@ class ExtractionStore:
                 m.call_count_date = today
             else:
                 m.today_call_count += 1
-            self._save_json(self._models_path,
-                [{"id": x.id, "name": x.name, "mode": x.mode,
-                  "base_url": x.base_url, "api_key": x.api_key,
-                  "model_name": x.model_name, "temperature": x.temperature,
-                  "max_tokens": x.max_tokens, "agent_id": x.agent_id,
-                  "task_id": x.task_id, "chat_id": x.chat_id,
-                  "access_key": x.access_key, "secret_key": x.secret_key,
-                  "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
-                  "timeout": x.timeout, "last_test_ok": x.last_test_ok,
-                  "last_test_msg": x.last_test_msg,
-                  "today_call_count": x.today_call_count,
-                  "call_count_date": x.call_count_date,
-                  "created_at": x.created_at, "updated_at": x.updated_at}
-                 for x in self._models.values()])
+            self._save_models()
         return m.today_call_count
 
     # ═══════════════════════════════════════════════════════════

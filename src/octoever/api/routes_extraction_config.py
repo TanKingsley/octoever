@@ -70,6 +70,7 @@ async def update_config(config_id: str, request: Request):
     result = get_extraction_store().update_config(config_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="配置不存在")
+    logger.info(f"更新配置: id={config_id[:12]} fields={list(body.keys())}")
     return {"status": "ok"}
 
 

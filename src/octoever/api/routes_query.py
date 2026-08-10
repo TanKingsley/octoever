@@ -168,6 +168,7 @@ async def index_schema():
     await retriever.index_tables(tables)
     from .deps import _SCHEMA_INDEXED
     _SCHEMA_INDEXED["default"] = True
+    logger.info(f"重建索引完成: tables={len(tables)}")
     return {"status": "ok", "indexed_tables": len(tables)}
 
 
@@ -416,6 +417,7 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
 @router.post("/export")
 async def export_data(req: ExportRequest):
     """导出查询结果为 XLSX 或 CSV 文件。"""
+    logger.info(f"数据导出: format={req.format} rows={len(req.rows)}")
     if req.format == "csv":
         # CSV with BOM for Excel compatibility
         bom = "﻿"
@@ -484,8 +486,9 @@ async def format_sql(req: FormatSQLRequest):
 
 
 @router.post("/execute", response_model=SQLResult)
-async def execute_sql(req: ExecuteSQLRequest):
+async def execute_sql(req: ExecuteSQLRequest, request: Request):
     """直接执行 SQL（安全模式：只读 + 超时 + 行数限制）。"""
+    logger.info(f"SQL 执行: user={request.scope.get('username', '')} sql={req.sql[:200]}")
     validator = get_validator()
     validation = validator.validate_syntax(req.sql)
     if not validation.is_valid:
@@ -570,6 +573,7 @@ async def generate_report(req: dict, request: Request):
         HumanMessage(content=data_text + "\n\n请生成数据报告摘要："),
     ]
     response = await llm.ainvoke(messages)
+    logger.info(f"报告生成: title={title} cards={len(cards)}")
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "报告导出",
           f"生成看板报告: {title}, cards={len(cards)}",

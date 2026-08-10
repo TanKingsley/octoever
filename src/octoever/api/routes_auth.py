@@ -61,6 +61,7 @@ async def auth_login(req: AuthLoginRequest, request: Request):
         raise HTTPException(status_code=401, detail=err_msg or "用户名或密码错误")
     get_user_store().record_login(user.username)
     token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    logger.info(f"用户登录: username={user.username} role={user.role}")
     from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
     return {
         "token": token, "tenant_id": user.tenant_id, "username": user.username,
@@ -83,6 +84,7 @@ async def change_password(req: ChangePasswordRequest, request: Request):
     if not ok:
         raise HTTPException(status_code=403, detail="旧密码错误")
     from ..utils.audit_log import audit; audit(username, "密码修改", f"用户 {username} 修改密码", request.client.host if request.client else "")
+    logger.info(f"密码修改: username={username}")
     return {"status": "ok", "message": "密码已更新，其它设备已登出", "token": new_token}
 
 
@@ -121,6 +123,7 @@ async def update_profile(req: ProfileUpdateRequest, request: Request):
     )
     if not ok:
         raise HTTPException(status_code=409, detail="邮箱已被其他用户占用")
+    logger.info(f"更新资料: username={username}")
     return {"status": "ok", "message": "资料已更新"}
 
 
@@ -176,6 +179,7 @@ async def refresh_token(request: Request):
     if user.token_version != tv:
         raise HTTPException(status_code=401, detail="Token 已失效（密码已修改）")
     new_token = create_token(username, tenant_id, role, token_version=user.token_version)
+    logger.info(f"Token 续签: username={username}")
     return {"token": new_token, "username": username, "role": role}
 
 
@@ -189,6 +193,7 @@ async def revoke_all_sessions(request: Request):
     user.token_version += 1
     get_user_store()._save()
     from ..utils.audit_log import audit; audit(username, "会话注销", f"用户 {username} 全端登出", request.client.host if request.client else "")
+    logger.info(f"全端登出: username={username}")
     return {"status": "ok", "message": "所有设备已登出"}
 
 
@@ -204,6 +209,7 @@ async def setup_totp(request: Request):
     user.totp_secret = secret
     get_user_store()._save()
     uri = _pyotp.totp.TOTP(secret).provisioning_uri(name=username, issuer_name="OctoEver")
+    logger.info(f"TOTP 设置: username={username}")
     return {"secret": secret, "uri": uri, "qr_hint": f"otpauth://... (使用 pyotp 客户端扫描)"}
 
 
@@ -220,6 +226,7 @@ async def verify_totp(req: TOTPVerifyRequest, request: Request):
         raise HTTPException(status_code=400, detail="验证码错误")
     user.totp_enabled = True
     get_user_store()._save()
+    logger.info(f"TOTP 启用: username={username}")
     return {"status": "ok", "message": "二次验证已启用"}
 
 
@@ -237,6 +244,7 @@ async def disable_totp(req: TOTPDisableRequest, request: Request):
     user.totp_enabled = False
     user.totp_secret = ""
     get_user_store()._save()
+    logger.info(f"TOTP 关闭: username={username}")
     return {"status": "ok", "message": "二次验证已关闭"}
 
 

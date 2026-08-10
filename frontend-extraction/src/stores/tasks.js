@@ -31,7 +31,7 @@ export const useTaskStore = defineStore('tasks', () => {
 
   // API helpers
   function stLabel(st) {
-    const m = { pending: '待执行', running: '处理中', paused: '已暂停', partial: '部分完成', completed: '完成', failed: '失败', cancelled: '已取消' }
+    const m = { pending: '待执行', running: '处理中', paused: '已暂停', partial: '部分', completed: '完成', failed: '失败', cancelled: '已取消' }
     return m[st] || st
   }
 
@@ -73,7 +73,6 @@ export const useTaskStore = defineStore('tasks', () => {
       if (filter.search) params.set('search', filter.search)
       if (filter.source) params.set('source', filter.source)
       if (filter.config_id) params.set('config_id', filter.config_id)
-      params.set('exclude_type', 'chain')
       params.set('days', '90')
       params.set('offset', (page.value - 1) * pageSize.value)
       params.set('limit', pageSize.value)

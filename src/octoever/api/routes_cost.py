@@ -29,10 +29,6 @@ def _require_role(request: Request, min_role: str = "analyst") -> None:
 async def list_models():
     store = get_cost_store()
     models = store.list_models()
-    # 自动迁移旧数据（仅首次）
-    if not getattr(_migrate_old_models, "_done", False):
-        _migrate_old_models()
-        _migrate_old_models._done = True
 
     return {"models": [
         {"id": m.id, "name": m.name, "identifier": m.identifier,
@@ -153,6 +149,7 @@ async def update_model(identifier: str, request: Request):
     if not result:
         raise HTTPException(status_code=404, detail="模型不存在")
     invalidate_models_cache()
+    logger.info(f"更新成本模型: id={identifier} fields={list(body.keys())}")
     return {"status": "ok"}
 
 
@@ -163,6 +160,7 @@ async def delete_model(identifier: str, request: Request):
     invalidate_models_cache()
     if not ok:
         raise HTTPException(status_code=404, detail="模型不存在")
+    logger.info(f"删除成本模型: id={identifier}")
     return {"status": "deleted"}
 
 
@@ -170,42 +168,6 @@ async def delete_model(identifier: str, request: Request):
 async def check_identifier(identifier: str):
     exists = get_cost_store().identifier_exists(identifier)
     return {"exists": exists}
-
-
-def _migrate_old_models() -> None:
-    """兼容存量旧数据：旧计费模式映射 + 预算字段初始化。"""
-    store = get_cost_store()
-    store._ensure_loaded()
-    migrated = False
-    for m in list(store._models.values()):
-        changed = False
-        # 旧计费模式映射
-        if m.pricing_mode == "time":
-            m.pricing_mode = "request"
-            changed = True
-        elif m.pricing_mode == "request" and not m.input_price and not m.output_price:
-            m.pricing_mode = "request"
-            changed = True
-        # 旧预算字段迁移
-        if m.monthly_budget > 0 and m.budget_limit == 0:
-            m.budget_limit = m.monthly_budget
-            changed = True
-        if m.warn_value == 0 and m.alert_threshold_80:
-            m.warn_value = 80.0
-            m.warn_enabled = True
-            changed = True
-        if m.limit_value == 0 and m.alert_threshold_100:
-            m.limit_value = 100.0
-            m.limit_enabled = True
-            changed = True
-        if m.limit_action == "block":
-            m.limit_action = "block"
-            changed = True
-        if changed:
-            migrated = True
-    if migrated:
-        store._save_models()
-        logger.info("✅ 旧成本模型数据已迁移到新字段")
 
 
 # ═══════════════════════════════════════════════════════════

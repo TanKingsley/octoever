@@ -35,19 +35,19 @@
       <button class="btn btn-sm" :class="confirmingBatch?'':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" :style="confirmingBatch?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><template v-if="confirmingBatch">确认删除 {{store.selectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{store.selectedIds.length}})</template></button>
       <button class="btn btn-sm" v-if="store.selectedIds.length" @click="batchExport"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>导出({{store.selectedIds.length}})</button>
     </div></div>
-    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;" v-if="store.hasData"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
-      <thead><tr><th style="width:32px;"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th><th>任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th>状态</th><th style="width:50px;">并发</th><th style="width:55px;">优先级</th><th>进度</th><th>平均耗时</th><th>调度</th><th style="width:80px;">落库</th><th style="width:120px;">落库策略</th><th>创建时间</th><th style="width:130px;">操作</th></tr></thead>
+    <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;" v-if="store.hasData" :ref="(el)=>{if(el)setupRowObserver(el)}"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
+      <thead><tr style="text-align:center"><th style="width:32px;"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th><th style="width:300px;">任务名称</th><th>数据源</th><th>配置</th><th>模型</th><th style="width:100px;">状态</th><th style="width:50px;">并发</th><th style="width:50px;">优先级</th><th style="width:165px;">进度</th><th>平均耗时</th><th style="width:60px;">调度</th><th style="width:50px;">落库</th><th style="width:80px;">落库策略</th><th>创建时间</th><th style="width:130px;">操作</th></tr></thead>
       <tbody>
-        <tr v-for="(t,i) in store.paged" :key="t.id" :style="i===0?'border-left:2px solid var(--c-accent)':''" :class="{'row-flash':t.id===newTaskId}">
+        <tr v-for="(t,i) in store.paged" :key="t.id" :style="(i===0?'border-left:2px solid var(--c-accent);':'')+'height:'+rowHeight+'px;'" :class="{'row-flash':t.id===newTaskId}">
           <td><input type="checkbox" :value="t.id" v-model="store.selectedIds"></td>
-          <td><a href="javascript:void(0)" @click="openDetail(t.id)" style="font-weight:600;">{{t.name}}</a></td>
+          <td><a href="javascript:void(0)" @click="openDetail(t.id)" style="font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all;" :title="t.name">{{t.name}}</a></td>
           <td style="font-size:12px;color:var(--c-text-secondary);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="store.sLabel(t.source)">{{store.sLabel(t.source)}}</td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="goConfigs(t.config_id)" style="color:var(--c-accent);">{{cfgName(t.config_id)}}</a></td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="app.activeTab='models'" style="color:var(--c-accent);">{{mdlName(t.model_id)}}</a></td>
           <td><span class="tag" :class="'tag-'+t.status" :title="failTip(t)" @mouseenter="highlightCard=t.status" @mouseleave="highlightCard=''">{{store.stLabel(t.status)}}</span></td>
           <td style="text-align:center;font-size:11px;" :style="{color:(t.actual_concurrency||0)>0&&t.actual_concurrency<(t.exec_settings&&t.exec_settings.concurrency||5)?'#f59e0b':'var(--c-text-secondary)'}">{{(t.actual_concurrency||0)>0?t.actual_concurrency:(t.exec_settings&&t.exec_settings.concurrency||5)}}</td>
           <td style="text-align:center;font-size:11px;font-weight:500;" :style="{color:(t.exec_settings&&t.exec_settings.priority||5)>=7?'#ef4444':(t.exec_settings&&t.exec_settings.priority||5)<=3?'#6b7280':''}">{{t.exec_settings&&t.exec_settings.priority||5}}</td>
-          <td style="min-width:100px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:#6b7280;margin-top:4px;font-family:var(--font-mono);font-size:11px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · 待执行':t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
+          <td style="width:165px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:#6b7280;margin-top:4px;font-family:var(--font-mono);font-size:11px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · 待执行':t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{store.fmtMs(t.avg_duration_ms)}}</td>
           <td style="font-size:14px;">{{store.schLabel(t)}}</td>
           <td style="text-align:center;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;" :style="{background:(t.saved_count||0)>0?'#10b981':'#d1d5db'}"></span></td>
@@ -411,7 +411,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useTaskStore } from '../stores/tasks.js'
 import { useAppStore } from '../stores/app.js'
 import { marked } from 'marked'
@@ -420,6 +420,8 @@ import TaskOctopus from '../components/TaskOctopus.vue'
 
 const store=useTaskStore();const app=useAppStore()
 const confirmingDelete=ref(null);const confirmingBatch=ref(false);const jumpPage=ref('');const newTaskId=ref('')
+const rowHeight=ref(60);let _rowObserver=null
+function setupRowObserver(el){if(_rowObserver)_rowObserver.disconnect();_rowObserver=new ResizeObserver(()=>{const th=el.querySelector('thead');const pg=el.querySelector('.pagination');const thH=th?th.offsetHeight:32;const pgH=pg?pg.offsetHeight:0;rowHeight.value=Math.max(40,Math.min(80,Math.floor((el.clientHeight-thH-pgH)/10)))});_rowObserver.observe(el)}
 const configs=ref([]);const models=ref([]);const detailTab=ref('results');const resFilter=ref('')
 const highlightCard=ref('');const resSelectedIds=ref([]);const resExportOpen=ref(false);const cfgConflictOpen=ref(false)
 const failPage=ref(1);const editingTaskName=ref('');const taskNameInput=ref(null)
@@ -435,7 +437,7 @@ const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件
 const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}]
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 const selectedConfigFields=computed(()=>{if(!newTask.config_id)return[];const c=configs.value.find(x=>x.id===newTask.config_id);return c?.fields||[]})
-const newTask=reactive({name:'',config_id:'',model_id:'',_useChain:false,source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[]},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,policy_id:''}})
+const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[]},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5}})
 
 // ── 结果预览 ──
 const previewItem=ref(null);const previewEdit=ref(false);const viewMode=ref('compare');const formattedJson=ref('');const hoverField=ref('');const expandedKeys=ref({})
@@ -521,6 +523,7 @@ onMounted(async()=>{store.load();store.loadStats()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
   setInterval(()=>{if(app.activeTab==='tasks'&&!store.detail){const hr=store.list.some(t=>t.status==='running');if(hr||!store.list.length){store.load();store.loadStats()}}},5000)})
+onUnmounted(()=>{if(_rowObserver){_rowObserver.disconnect();_rowObserver=null}})
 
 // ── Methods: list ──
 function toggleFilter(s){store.filter.status=store.filter.status===s?'':s;store.page=1;store.load()}
@@ -543,7 +546,7 @@ async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=tr
 async function batchExport(){for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'xlsx'}});const b=await r.blob();downloadBlob(b,id+'.xlsx')}catch(e){}}}
 function cloneTask(t){
   newTask.name=(t.name||'')+' (副本)';newTask.config_id=t.config_id;newTask.model_id=t.model_id
-  newTask.source=JSON.parse(JSON.stringify(t.source||{}));wizardStep.value=1;showCreateTask.value=true
+  newTask.source=JSON.parse(JSON.stringify(t.source||{}));wizardStep.value=0;showCreateTask.value=true
 }
 function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
 function openCreateWizard(type){showCreateTask.value=true;wizardStep.value=0;resetWizValidation();newTask.source.type=type;loadSchema()}
@@ -779,3 +782,6 @@ async function retrySaveWithOverwrite(){
   try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{exec_settings:store.detail.exec_settings}})}catch(e){}
 }
 </script>
+<style scoped>
+thead th { text-align: center !important; }
+</style>

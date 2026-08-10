@@ -178,6 +178,7 @@ async def reorder_rules(request: Request):
     body = await request.json()
     rule_ids = body.get("rule_ids", [])
     get_alert_store().reorder_rules(rule_ids)
+    logger.info(f"告警规则排序: count={len(rule_ids)}")
     return {"status": "ok"}
 
 
@@ -241,5 +242,7 @@ async def resend_history(history_id: str):
     result = await send_alert(entry.channel, channel, entry.message, timeout=15.0)
     if result["success"]:
         store.update_history(history_id, {"status": "success", "error": ""})
+        logger.info(f"告警重发成功: history_id={history_id[:12]}")
         return {"status": "ok", "message": "重新推送成功"}
+    logger.warning(f"告警重发失败: history_id={history_id[:12]} error={result.get('error', '')[:100]}")
     return {"status": "failed", "error": result.get("error", "未知错误")}

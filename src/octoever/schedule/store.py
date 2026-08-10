@@ -33,7 +33,7 @@ class SchedulePolicy:
     enabled: bool = True
 
     # ── 基础 ──
-    policy_type: str = "priority"  # priority | rate_limit | task_chain | scheduled_reserve
+    policy_type: str = "priority"  # priority | rate_limit | scheduled_reserve
     scope_type: str = "all"        # all | config | user
     scope_ids: list[str] = field(default_factory=list)
 

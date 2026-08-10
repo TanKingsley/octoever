@@ -1,0 +1,281 @@
+"""
+数据源读取 —— DB 字段、文件上传、服务器目录、已有文件集。
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Callable
+
+from .store import ExtractionTask, ModelConfig
+
+logger = logging.getLogger(__name__)
+
+
+async def _count_source(source: dict, emit_log: Callable[[str, str], None]) -> int:
+    """快速估算数据源条目数（不加载全部数据）。"""
+    src_type = source.get("type", "")
+    if src_type == "db_field":
+        from ..db.connector import DatabaseConnector
+        import sqlalchemy as sa
+        connector = DatabaseConnector()
+        table = source.get("table_name", "")
+        field = source.get("field_name", "")
+        where = source.get("where_clause", "")
+        if not table or not field:
+            return 0
+        sql = f"SELECT COUNT(*) FROM {table}"
+        if where:
+            sql += f" WHERE {where}"
+        try:
+            with connector.engine.connect() as conn:
+                result = conn.execute(sa.text(sql))
+                return result.scalar() or 0
+        except Exception:
+            return 0
+    elif src_type in ("file_upload", "existing_files"):
+        file_ids = source.get("file_ids", [])
+        if not file_ids:
+            return 0
+        from ..utils.doc_store import get_doc_store
+        ds = get_doc_store()
+        count = 0
+        table_types = ("xlsx", "xls", "csv")
+        for fid in file_ids:
+            entry = ds.get(fid)
+            if not entry:
+                continue
+            if entry.file_type in table_types:
+                # Excel/CSV: 直接读文件，取第一个 sheet 的数据行数（去掉表头）
+                try:
+                    ext = entry.filename.rsplit(".", 1)[-1].lower() if "." in entry.filename else ""
+                    fp = ds._files_dir / f"{fid}.{ext}"
+                    emit_log("INFO", f"[预估] 表格文件: {entry.filename} ext={ext} fp={fp.exists()}")
+                    if ext in ("xlsx", "xls") and fp.exists():
+                        from io import BytesIO
+                        import openpyxl
+                        wb = openpyxl.load_workbook(BytesIO(fp.read_bytes()))
+                        ws = wb.worksheets[0]
+                        rows = list(ws.iter_rows(values_only=True))
+                        # 过滤全空行
+                        valid_rows = [r for r in rows if any(v is not None for v in r)]
+                        row_count = max(0, len(valid_rows) - 1)
+                        emit_log("INFO", f"[预估] Excel: {entry.filename} sheet={ws.title} total_rows={len(rows)} valid_rows={len(valid_rows)} estimated={row_count}")
+                        count += row_count
+                        wb.close()
+                    elif ext == "csv" and fp.exists():
+                        text = fp.read_text(encoding="utf-8", errors="replace")
+                        lines = [l for l in text.strip().split("\n") if l.strip()]
+                        count += max(0, len(lines) - 1)
+                        emit_log("INFO", f"[预估] CSV: {entry.filename} lines={len(lines)} estimated={max(0, len(lines) - 1)}")
+                    else:
+                        emit_log("WARN", f"[预估] 文件不存在或格式不匹配: {entry.filename} ext={ext} exists={fp.exists()}")
+                        count += 1
+                except Exception as e:
+                    emit_log("WARN", f"[预估] 表格计数失败: {entry.filename} error={e}")
+                    count += 1
+            else:
+                count += 1
+        return count
+    elif src_type == "server_dir":
+        dir_path = source.get("dir_path", "")
+        pattern = source.get("file_pattern", "*")
+        recursive = source.get("recursive", False)
+        p = Path(dir_path)
+        if not p.exists():
+            return 0
+        files = list(p.rglob(pattern)) if recursive else list(p.glob(pattern))
+        return len([f for f in files if f.is_file()][:1000])
+    return 0
+
+
+async def _read_source(source: dict, store, current_model: ModelConfig | None,
+                       emit_log: Callable[[str, str], None]) -> list[dict]:
+    """读取数据源，返回 [{ref, content}, ...]。"""
+    src_type = source.get("type", "")
+
+    if src_type == "db_field":
+        return await _read_db(source, emit_log)
+    elif src_type == "file_upload":
+        return await _read_files(source, store, current_model, emit_log)
+    elif src_type == "server_dir":
+        return await _read_dir(source, emit_log)
+    elif src_type == "existing_files":
+        return await _read_existing_files(source, store, current_model, emit_log)
+    else:
+        raise ValueError(f"不支持的数据源类型: {src_type}")
+
+
+async def _read_db(source: dict, emit_log: Callable[[str, str], None]) -> list[dict]:
+    """从数据库字段读取数据。"""
+    table = source.get("table_name", "")
+    field = source.get("field_name", "")
+    where = source.get("where_clause", "")
+    batch_size = source.get("batch_size", 100)
+    pk = source.get("pk_field", "id")
+
+    if not table or not field:
+        raise ValueError("数据库字段数据源需指定 table_name 和 field_name")
+
+    from ..db.connector import DatabaseConnector
+    connector = DatabaseConnector()
+    engine = connector.engine
+
+    limit = source.get("batch_size", 0)
+    sql = f"SELECT {pk}, {field} FROM {table}"
+    if where:
+        sql += f" WHERE {where}"
+    if limit and int(limit) > 0:
+        sql += f" LIMIT {int(limit)}"
+
+    emit_log("INFO", f"[DB读取] SQL: {sql}")
+    import sqlalchemy as sa
+    try:
+        with engine.connect() as conn:
+            result = conn.execute(sa.text(sql))
+            rows = result.fetchall()
+            items = []
+            for row in rows:
+                pk_val = str(row[0]) if row[0] is not None else ""
+                content = str(row[1]) if row[1] is not None else ""
+                if content.strip():
+                    items.append({"ref": f"db:{table}:{pk}:{pk_val}", "content": content})
+            emit_log("INFO", f"[DB读取] 返回 {len(items)} 条数据")
+            return items
+    except Exception as e:
+        emit_log("ERROR", f"[DB读取] 失败: SQL={sql} error={e}")
+        raise RuntimeError(f"数据库读取失败: {e}") from e
+
+
+async def _read_files(source: dict, store, current_model: ModelConfig | None,
+                      emit_log: Callable[[str, str], None]) -> list[dict]:
+    """从文件上传数据源读取（复用 DocStore）。
+
+    Excel/CSV：按行分条，每行一条提取任务。
+    PDF/DOCX/TXT 等：按整文件分条，一条就是整个文档内容。
+    """
+    file_ids = source.get("file_ids", [])
+    if not file_ids:
+        return []
+
+    from ..utils.doc_store import get_doc_store
+    ds = get_doc_store()
+    items = []
+    table_types = ("xlsx", "xls", "csv")
+    parse_mode = source.get("parse_mode", "local")
+
+    for fid in file_ids:
+        entry = ds.get(fid)
+        if not entry:
+            continue
+
+        # FastGPT 不支持云端文件上传 → 强制走本地解析
+        if parse_mode == "cloud" and current_model and current_model.mode in ("fastgpt", "dify"):
+            emit_log("WARN", f"{current_model.mode} 不支持云端解析，自动切换为本地解析模式")
+            parse_mode = "local"
+        # 云端模式：仍然本地解析文本（用于结果回溯），同时传文件路径供 PA 平台处理
+        if parse_mode == "cloud":
+            fp = None
+            # 尝试多种扩展名查找文件
+            for ext in [entry.file_type] + ["pdf", "docx", "doc", "txt", "md", "xlsx", "xls", "csv"]:
+                if not ext:
+                    continue
+                candidate = ds._files_dir / f"{fid}.{ext}"
+                if candidate.exists():
+                    fp = candidate
+                    break
+
+            if not fp or not fp.exists():
+                emit_log("WARN", f"[文件读取-云端] {entry.filename}: 文件未找到! fid={fid}")
+                items.append({"ref": f"file:{entry.filename}", "content": f"[文件不存在] {entry.filename}"})
+                continue
+
+            # 尝试本地解析文本，用于 source_content 回溯
+            local_content = ""
+            try:
+                local_content = ds.get_content(fid) or ""
+            except Exception as e:
+                emit_log("WARN", f"[文件读取-云端] {entry.filename}: 本地解析失败（不影响云端提取）: {e}")
+
+            # 注：云端模式下所有文件类型均按整文件一条处理（PA 平台负责解析文件）
+            # Excel/CSV 也不按行分条，避免同一文件被重复上传 N 次
+            content = local_content or f"[云端解析] 文件: {entry.filename}"
+            items.append({
+                "ref": f"file:{entry.filename}",
+                "content": content,
+                "_cloud_file": True,
+                "_file_path": str(fp),
+                "_filename": entry.filename,
+            })
+            emit_log("INFO", f"[文件读取-云端] {entry.filename}: 本地解析{len(local_content)}字符（用于回溯），文件路径: {fp}")
+            continue
+
+        try:
+            content = ds.get_content(fid)
+        except Exception as e:
+            emit_log("ERROR", f"[文件读取] 文件解析失败: {entry.filename}: {e}")
+            # 添加一条占位结果，标记为解析失败（不送 LLM）
+            items.append({"ref": f"file:{entry.filename}", "content": f"[文件解析失败] {entry.filename}: {str(e)[:200]}"})
+            continue
+        if not content or not content.strip():
+            continue
+        if entry.file_type in table_types:
+            # Excel/CSV: 按行分条
+            chunks = ds.get_chunks(fid)
+            if chunks:
+                for i, ch in enumerate(chunks):
+                    text = ch.get("full", ch.get("text", ""))
+                    if text.strip():
+                        items.append({"ref": f"file:{entry.filename}:row{i}", "content": text})
+            else:
+                items.append({"ref": f"file:{entry.filename}", "content": content})
+        else:
+            # PDF/DOCX/TXT 等：整文件一条
+            items.append({"ref": f"file:{entry.filename}", "content": content})
+            emit_log("INFO", f"[文件读取] {entry.filename}: 整文件作为1条，{len(content)}字符")
+    emit_log("INFO", f"[文件读取] 共 {len(file_ids)} 个文件，产出 {len(items)} 条提取任务")
+    return items
+
+
+async def _read_dir(source: dict, emit_log: Callable[[str, str], None]) -> list[dict]:
+    """从服务器目录读取文件。"""
+    dir_path = source.get("dir_path", "")
+    pattern = source.get("file_pattern", "*")
+    recursive = source.get("recursive", False)
+
+    if not dir_path:
+        raise ValueError("服务器目录数据源需指定 dir_path")
+
+    p = Path(dir_path)
+    if not p.exists():
+        raise ValueError(f"目录不存在: {dir_path}")
+
+    from ..utils.doc_parser import _parse_content
+    import fnmatch
+
+    items = []
+    if recursive:
+        files = list(p.rglob(pattern))
+    else:
+        files = list(p.glob(pattern))
+
+    for fp in files[:1000]:  # 上限 1000 个文件
+        if fp.is_file():
+            try:
+                raw = fp.read_bytes()
+                text = _parse_content(fp.name, raw)
+                if text.strip():
+                    items.append({"ref": f"dir:{fp.relative_to(p)}", "content": text})
+            except Exception as e:
+                emit_log("WARN", f"读取文件失败: {fp}, {e}")
+    return items
+
+
+async def _read_existing_files(source: dict, store, current_model: ModelConfig | None,
+                               emit_log: Callable[[str, str], None]) -> list[dict]:
+    """从已有文件集读取（知识库已上传文件）。"""
+    file_ids = source.get("file_ids", [])
+    if not file_ids:
+        return []
+    return await _read_files({"file_ids": file_ids}, store, current_model, emit_log)

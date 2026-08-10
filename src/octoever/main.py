@@ -74,72 +74,30 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️  用户数据迁移失败（非致命）: {e}")
 
-    # 后台预热嵌入模型（不阻塞启动，最多重试 3 次）
+    # 任务链数据迁移（提取 → 链存储分离，幂等）
+    try:
+        from octoever.chain.migrate import migrate_extraction_to_chain
+        data_root = Path(settings.project_root) / "data"
+        tenant_dirs = [d for d in data_root.iterdir() if d.is_dir() and not d.name.startswith(".")]
+        for d in tenant_dirs:
+            result = migrate_extraction_to_chain(d.name)
+            if not result.get("skipped"):
+                logger.info(f"✅ 链迁移 tenant={d.name}: tasks={result.get('tasks_migrated',0)} policies={result.get('policies_migrated',0)}")
+    except Exception as e:
+        logger.warning(f"⚠️  任务链数据迁移失败（非致命）: {e}")
+
+    # ── 后台任务启动 ──
+    import asyncio as _asyncio
+    from .background import (
+        run_warmup, run_email_scheduler, run_file_cleanup,
+        run_cost_patrol, run_cost_flush,
+    )
+
     if settings.embedding_provider == "local":
-        async def _warmup():
-            import asyncio as _asyncio2
-            from octoever.embedding import create_embedding_provider
-            for attempt in range(1, 4):
-                try:
-                    p = create_embedding_provider()
-                    await p.embed_single("warmup")
-                    logger.info(f"✅ 嵌入模型预热完成 (attempt {attempt})")
-                    return
-                except Exception as e:
-                    if attempt < 3:
-                        wait = 2 ** attempt
-                        logger.warning(f"⚠️  模型预热失败 (attempt {attempt}/3): {e}，{wait}s 后重试...")
-                        await _asyncio2.sleep(wait)
-                    else:
-                        logger.warning(f"⚠️  模型预热最终失败 (attempt {attempt}/3): {e}")
-        import asyncio as _asyncio
-        _asyncio.create_task(_warmup())
+        _asyncio.create_task(run_warmup())
 
-    # 后台邮件定时推送
-    import asyncio as _asyncio3, time as _time
-    _stop_scheduler = False
-
-    async def _email_scheduler():
-        logger.info("📧 邮件调度器已启动 (每60s检查一次)")
-        while not _stop_scheduler:
-            await _asyncio3.sleep(60)  # 每分钟检查一次
-            try:
-                from octoever.utils.email_scheduler import get_email_scheduler
-                sched = get_email_scheduler()
-                cfg = sched.get_config()
-                if not cfg.get("enabled"):
-                    continue
-                if not cfg.get("to") or "@" not in str(cfg.get("to","")):
-                    logger.warning(f"📧 邮件调度: 收件人未配置或格式无效 (to={cfg.get('to','')})")
-                    continue
-                now = _time.localtime()
-                if not (now.tm_hour == cfg.get("hour", 9) and now.tm_min == cfg.get("minute", 0)):
-                    continue
-                period = cfg.get("period", "daily")
-                should_send = False
-                if period == "daily":
-                    should_send = True
-                elif period == "weekly":
-                    should_send = now.tm_wday in cfg.get("weekdays", [0,1,2,3,4])
-                elif period == "monthly":
-                    should_send = now.tm_mday == cfg.get("monthday", 1)
-                if not should_send: continue
-                logger.info(f"📧 邮件触发: {now.tm_hour:02d}:{now.tm_min:02d} 周期={period}")
-                import json as _json
-                last_key = f"{now.tm_yday}_{now.tm_hour}"
-                last_path = settings.project_root / "data" / "default" / ".last_email"
-                try: last = _json.loads(last_path.read_text()) if last_path.exists() else {}
-                except: last = {}
-                if last.get("key") == last_key: continue
-                last["key"] = last_key
-                last_path.parent.mkdir(parents=True, exist_ok=True)
-                last_path.write_text(_json.dumps(last))
-                logger.info(f"📧 定时推送触发: {cfg.get('subject')}")
-                sched.send_daily_report()
-            except Exception as e:
-                logger.warning(f"邮件调度异常: {e}")
-
-    _asyncio.create_task(_email_scheduler())
+    _stop_email = _asyncio.Event()
+    _asyncio.create_task(run_email_scheduler(_stop_email))
 
     # 智能提取定时调度器
     try:
@@ -162,155 +120,22 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"   Sched:  任务调度引擎启动失败（非致命）: {e}")
 
-    # 后台文件清理（每天一次，删除 7 天前的文件）
-    import asyncio as _asyncio4
-    _stop_file_cleanup = False
-
-    async def _file_cleanup():
-        await _asyncio4.sleep(30)  # 启动后等 30 秒
-        while not _stop_file_cleanup:
-            try:
-                from pathlib import Path
-                from octoever.config import settings
-                files_dir = Path(settings.project_root) / "data" / "default" / "files"
-                if files_dir.exists():
-                    cutoff = _time.time() - 7 * 86400
-                    removed = 0
-                    for fp in files_dir.iterdir():
-                        if fp.is_file() and fp.stat().st_mtime < cutoff:
-                            fp.unlink()
-                            removed += 1
-                    if removed > 0:
-                        logger.info(f"🗑️  文件清理: 删除 {removed} 个过期文件（>7天）")
-            except Exception as e:
-                logger.warning(f"文件清理异常: {e}")
-            await _asyncio4.sleep(86400)  # 每天一次
-
-    _asyncio4.create_task(_file_cleanup())
+    _stop_file = _asyncio.Event()
+    _asyncio.create_task(run_file_cleanup(_stop_file))
     logger.info("   Clean:  文件定期清理已启动（7天过期，每天清理）")
 
-    # 成本巡检（间隔/日志频率见 .env: COST_PATROL_INTERVAL_SECONDS / COST_PATROL_LOG_INTERVAL_SECONDS）
-    import asyncio as _asyncio5
-    _stop_cost_patrol = False
-    _last_patrol_log_time = 0.0  # 上次打印巡检日志的时间戳
-
-    async def _cost_patrol():
-        nonlocal _last_patrol_log_time
-        _patrol_interval = settings.cost_patrol_interval_seconds
-        _log_interval = settings.cost_patrol_log_interval_seconds
-        await _asyncio5.sleep(60)
-        while not _stop_cost_patrol:
-            try:
-                from octoever.cost.store import get_cost_store
-                import time as _t
-                store = get_cost_store()
-                store.get_stats()  # 刷新提取侧统计（近30天）
-
-                # 按周期计算每个模型的预算使用率
-                now = _t.time()
-                today_start = _t.strftime("%Y-%m-%d")
-                month_start = _t.strftime("%Y-%m-01")
-                # 本周一 00:00
-                wd = _t.localtime().tm_wday
-                week_start_dt = _t.localtime(_t.time() - wd * 86400)
-                week_start = _t.strftime("%Y-%m-%d", week_start_dt)
-                all_records = store._records if store._records else []
-
-                for m in store.list_models():
-                    # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
-                    if m.blocked_reason == "budget_exceeded" and not m.enabled:
-                        store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
-                        logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用")
-                        m.enabled = True
-
-                    if not m.enabled:
-                        continue
-                    budget = m.budget_limit or 0
-                    if budget <= 0:
-                        continue
-
-                    if m.budget_period == "daily":
-                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "").startswith(today_start))
-                    elif m.budget_period == "weekly":
-                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= week_start)
-                    else:
-                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= month_start)
-
-                    pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
-                    m.budget_usage_pct = pct
-                    m.month_cost = period_cost
-
-                    # 每小时打印一次巡检日志，避免刷屏
-                    if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
-                        logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
-
-                    # 限额管控：block/throttle/fallback 的执行不依赖通知渠道
-                    if m.limit_enabled and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
-                        if m.limit_action == "block":
-                            store.update_model(m.identifier, {"enabled": False, "blocked_reason": "budget_exceeded", "blocked_at": _t.strftime("%Y-%m-%d %H:%M:%S")})
-                            logger.info(f"[成本巡检] {m.identifier}: 预算超限，自动暂停模型")
-                        if m.limit_channels:
-                            _send_cost_alert(m, "limit", period_cost, budget, pct, None)
-                    elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
-                        _send_cost_alert(m, "warn", period_cost, budget, pct, None)
-                # 本轮巡检结束后更新日志时间戳
-                if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
-                    _last_patrol_log_time = now
-                store._save_models()
-            except Exception as e:
-                logger.warning(f"成本巡检异常: {e}")
-            await _asyncio5.sleep(_patrol_interval)
-
-    def _get_threshold_val(typ, val, budget):
-        if typ == "percent":
-            return val
-        return (val / budget * 100) if budget > 0 else 0
-
-    def _send_cost_alert(m, level, cost, budget, pct, alert_store):
-        from octoever.alerts.senders import send_alert_to_channels
-        channels = m.warn_channels if level == "warn" else m.limit_channels
-        template = m.warn_template if level == "warn" else m.limit_template
-        if not channels:
-            return
-        level_label = "预警" if level == "warn" else "限额"
-        if not template:
-            template = f"【模型成本提醒】\n模型 {m.name} 已达{level_label}线 {pct:.1f}%\n当前花费 ¥{cost:.2f}，预算上限 ¥{budget:.2f}"
-        else:
-            template = template.replace("{{name}}", m.name).replace("{{pct}}", f"{pct:.1f}").replace("{{cost}}", f"¥{cost:.2f}").replace("{{limit}}", f"¥{budget:.2f}").replace("{{budget}}", f"¥{budget:.2f}").replace("{{action}}", m.limit_action)
-        try:
-            if alert_store is None:
-                from octoever.alerts.store import get_alert_store
-                alert_store = get_alert_store()
-            import asyncio
-            asyncio.create_task(send_alert_to_channels(channels, alert_store, template))
-            logger.info(f"💰 成本{level_label}: {m.name} {pct:.1f}% (¥{cost:.2f}/¥{budget:.2f}) → {channels}")
-        except Exception as e:
-            logger.warning(f"成本{level_label}发送失败: {m.name}, {e}")
-
-    _asyncio5.create_task(_cost_patrol())
+    _stop_patrol = _asyncio.Event()
+    _asyncio.create_task(run_cost_patrol(_stop_patrol))
     logger.info(f"   Cost:  成本巡检已启动（每{settings.cost_patrol_interval_seconds}秒检查，日志间隔{settings.cost_patrol_log_interval_seconds}秒")
-
-    # 后台批量刷盘（每 30 秒）
-    import asyncio as _a6
-    async def _cost_flush():
-        await _a6.sleep(60)
-        while not _stop_cost_patrol:
-            try:
-                from octoever.cost.store import get_cost_store, _get_nl2sql_store
-                get_cost_store().flush_records()
-                _get_nl2sql_store().flush()
-            except Exception:
-                pass
-            await _a6.sleep(30)
-    _a6.create_task(_cost_flush())
+    _asyncio.create_task(run_cost_flush(_stop_patrol))
     logger.info("   Cost:  成本批量刷盘已启动（每30秒）")
 
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
-    _stop_scheduler = True
-    _stop_file_cleanup = True
-    _stop_cost_patrol = True
+    _stop_email.set()
+    _stop_file.set()
+    _stop_patrol.set()
     # 停止智能提取调度器
     try:
         await _extraction_scheduler.stop()
@@ -401,38 +226,28 @@ if static_dir.exists():
     if extraction_dist.exists():
         app.mount("/extraction-dist", StaticFiles(directory=str(extraction_dist)), name="extraction_dist")
 
-    @app.get("/login", include_in_schema=False)
-    async def login_page():
-        return FileResponse(str(static_dir / "login.html"))
+    # 页面路由注册：路径 → 文件名 → 可选 headers
+    _PAGES = [
+        ("/login",       "login.html"),
+        ("/user",        "user.html"),
+        ("/",            "index.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
+        ("/dashboard",   "dashboard.html"),
+        ("/board",       "board.html"),
+        ("/extraction",  "extraction-dist/index.html"),
+    ]
+    for _p in _PAGES:
+        _path, _file = _p[0], _p[1]
+        _headers = _p[2] if len(_p) > 2 else None
 
-    @app.get("/user", include_in_schema=False)
-    async def user_page():
-        return FileResponse(str(static_dir / "user.html"))
+        async def _page(_file=_file, _headers=_headers):
+            return FileResponse(str(static_dir / _file), headers=_headers or {})
 
-    @app.get("/", include_in_schema=False)
-    async def root():
-        """首页 → 工作台。"""
-        return FileResponse(str(static_dir / "index.html"), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
-    @app.get("/dashboard", include_in_schema=False)
-    async def dashboard():
-        """监控大盘。"""
-        return FileResponse(str(static_dir / "dashboard.html"))
-
-    @app.get("/board", include_in_schema=False)
-    async def board():
-        """业务看板。"""
-        return FileResponse(str(static_dir / "board.html"))
+        app.get(_path, include_in_schema=False)(_page)
 
     @app.get("/share/{sid}", include_in_schema=False)
     async def share_page(sid: str):
         """分享页面。"""
         return FileResponse(str(static_dir / "share.html"))
-
-    @app.get("/extraction", include_in_schema=False)
-    async def extraction_page():
-        """智能提取（纯 Vite 构建）。"""
-        return FileResponse(str(static_dir / "extraction-dist" / "index.html"))
 
 
 def _init_wizard():
