@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from ..db.executor import SQLExecutor
 from ..utils.approval_store import get_approval_store, subscribe, unsubscribe
-from .deps import get_executor
+from .deps import get_tenant,  get_executor
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ router = APIRouter(prefix="/dml", tags=["approval"])
 async def execute_dml_directly(request: Request):
     """admin 确认后直接执行 DML，不产生审批记录。Body: {question, sql}"""
     role = request.scope.get("role", "")
-    if role != "admin":
+    if role not in ("admin", "super_admin"):
         raise HTTPException(status_code=403, detail="仅管理员可直接执行 DML")
 
     body = await request.json()
@@ -89,7 +89,7 @@ async def submit_dml(request: Request):
     if not SQLExecutor.is_dml(sql):
         raise HTTPException(status_code=400, detail="仅支持提交 INSERT/UPDATE/DELETE 操作")
 
-    entry = get_approval_store().submit(question, sql, username)
+    entry = get_approval_store(get_tenant(request)).submit(question, sql, username)
     from ..utils.audit_log import audit
     audit(username, "审批提交", f"DML 审批: {sql[:60]}", request.client.host if request.client else "")
     logger.info(f"DML 审批提交: user={username} id={entry.id} sql={sql[:80]}")
@@ -158,7 +158,7 @@ async def preview_dml(request: Request):
 @router.get("/pending")
 async def list_pending(request: Request):
     """admin 查看待审批列表。"""
-    entries = get_approval_store().list_pending()
+    entries = get_approval_store(get_tenant(request)).list_pending()
     return [{
         "id": e.id, "question": e.question, "sql": e.sql,
         "submitter": e.submitter, "created_at": e.created_at,
@@ -170,7 +170,7 @@ async def list_history(request: Request):
     """查看审批历史（admin 看全部，普通用户看自己）。"""
     role = request.scope.get("role", "")
     username = request.scope.get("username", "")
-    entries = get_approval_store().history(username="" if role == "admin" else username)
+    entries = get_approval_store(get_tenant(request)).history(username="" if role in ("admin", "super_admin") else username)
     return [{
         "id": e.id, "question": e.question, "sql": e.sql,
         "submitter": e.submitter, "status": e.status,
@@ -183,10 +183,10 @@ async def list_history(request: Request):
 async def approve_dml(entry_id: str, request: Request):
     """admin 通过审批并执行 DML。"""
     role = request.scope.get("role", "")
-    if role != "admin":
+    if role not in ("admin", "super_admin"):
         raise HTTPException(status_code=403, detail="仅管理员可审批")
 
-    entry = get_approval_store().get(entry_id)
+    entry = get_approval_store(get_tenant(request)).get(entry_id)
     if not entry:
         raise HTTPException(status_code=404, detail="审批记录不存在")
     if entry.status != "pending":
@@ -201,7 +201,7 @@ async def approve_dml(entry_id: str, request: Request):
     result = executor.execute(entry.sql, allow_dml=True)
 
     if result.success:
-        get_approval_store().approve(entry_id, username)
+        get_approval_store(get_tenant(request)).approve(entry_id, username)
         from ..utils.audit_log import audit
         audit(username, "审批通过", f"DML 执行成功: {entry.sql[:60]}", request.client.host if request.client else "")
         logger.info(f"DML 审批通过: reviewer={username} entry={entry_id} rows={result.row_count}")
@@ -218,15 +218,15 @@ async def approve_dml(entry_id: str, request: Request):
 async def reject_dml(entry_id: str, request: Request):
     """admin 拒绝审批。"""
     role = request.scope.get("role", "")
-    if role != "admin":
+    if role not in ("admin", "super_admin"):
         raise HTTPException(status_code=403, detail="仅管理员可审批")
 
-    entry = get_approval_store().get(entry_id)
+    entry = get_approval_store(get_tenant(request)).get(entry_id)
     if not entry:
         raise HTTPException(status_code=404, detail="审批记录不存在")
 
     username = request.scope.get("username", "")
-    get_approval_store().reject(entry_id, username)
+    get_approval_store(get_tenant(request)).reject(entry_id, username)
     from ..utils.audit_log import audit
     audit(username, "审批拒绝", f"DML 已拒绝: {entry.sql[:60]}", request.client.host if request.client else "")
     logger.info(f"DML 审批拒绝: reviewer={username} entry={entry_id}")

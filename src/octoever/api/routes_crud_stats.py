@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ..config import settings
-from .deps import get_stats_aggregator
+from .deps import get_stats_aggregator, get_tenant
 from .schemas import DashboardOut
 
 router = APIRouter()
@@ -14,33 +14,33 @@ router = APIRouter()
 # ══ Stats dashboard ══
 
 @router.get("/stats/dashboard", response_model=DashboardOut)
-async def dashboard():
-    agg = get_stats_aggregator()
+async def dashboard(request: Request):
+    agg = get_stats_aggregator(get_tenant(request))
     return DashboardOut(**agg.dashboard())
 
 
 @router.get("/stats/overview")
-async def stats_overview():
-    agg = get_stats_aggregator()
+async def stats_overview(request: Request):
+    agg = get_stats_aggregator(get_tenant(request))
     return agg.overview()
 
 
 @router.get("/stats/daily")
-async def stats_daily(days: int = 30):
-    agg = get_stats_aggregator()
+async def stats_daily(request: Request, days: int = 30):
+    agg = get_stats_aggregator(get_tenant(request))
     return agg.daily_trend(days=min(days, settings.stats_max_trend_days))
 
 
 @router.get("/stats/tables")
-async def stats_top_tables(limit: int = 10):
-    agg = get_stats_aggregator()
+async def stats_top_tables(request: Request, limit: int = 10):
+    agg = get_stats_aggregator(get_tenant(request))
     return agg.top_tables(limit=min(limit, settings.stats_top_tables_limit))
 
 
 # ══ Email schedule ══
 
 @router.get("/email-schedule")
-async def get_email_schedule():
+async def get_email_schedule(request: Request):
     from ..utils.email_scheduler import get_email_scheduler
     return get_email_scheduler().get_config()
 
@@ -55,7 +55,7 @@ async def set_email_schedule(req: dict, request: Request):
 
 
 @router.post("/email-schedule/test")
-async def test_email():
+async def test_email(request: Request):
     from ..utils.email_scheduler import get_email_scheduler
     return {"result": get_email_scheduler().send_test()}
 
@@ -63,12 +63,12 @@ async def test_email():
 # ══ Audit log ══
 
 @router.get("/audit-log")
-async def get_audit_log(action: str = "", limit: int = 100, offset: int = 0):
+async def get_audit_log(request: Request, action: str = "", limit: int = 100, offset: int = 0):
     from ..utils.audit_log import get_audit_log
     return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)[offset:offset + limit]]
 
 
 @router.get("/audit-log/actions")
-async def get_audit_actions():
+async def get_audit_actions(request: Request):
     from ..utils.audit_log import get_action_types
     return get_action_types()

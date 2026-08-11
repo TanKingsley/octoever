@@ -97,16 +97,18 @@ async def run_file_cleanup(stop: asyncio.Event) -> None:
     await asyncio.sleep(30)  # 启动后等 30 秒
     while not stop.is_set():
         try:
-            files_dir = Path(settings.project_root) / "data" / "default" / "files"
-            if files_dir.exists():
-                cutoff = _time.time() - 7 * 86400
-                removed = 0
-                for fp in files_dir.iterdir():
-                    if fp.is_file() and fp.stat().st_mtime < cutoff:
-                        fp.unlink()
-                        removed += 1
-                if removed > 0:
-                    logger.info(f"🗑️  文件清理: 删除 {removed} 个过期文件（>7天）")
+            from octoever.tenant import get_tenant_registry
+            cutoff = _time.time() - 7 * 86400
+            for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+                files_dir = Path(settings.project_root) / "data" / tenant_id / "files"
+                if files_dir.exists():
+                    removed = 0
+                    for fp in files_dir.iterdir():
+                        if fp.is_file() and fp.stat().st_mtime < cutoff:
+                            fp.unlink()
+                            removed += 1
+                    if removed > 0:
+                        logger.info(f"🗑️  文件清理 [{tenant_id}]: 删除 {removed} 个过期文件（>7天）")
         except Exception as e:
             logger.warning(f"文件清理异常: {e}")
         # 每天一次（用 sleep 分段以响应 stop 信号）
@@ -128,7 +130,7 @@ def _get_threshold_val(typ: str, val: float, budget: float) -> float:
 
 
 def _send_cost_alert(m, level: str, cost: float, budget: float,
-                     pct: float, alert_store=None) -> None:
+                     pct: float, alert_store=None, tenant_id: str = "default") -> None:
     """发送成本告警到配置的通知渠道。"""
     from octoever.alerts.senders import send_alert_to_channels
     channels = m.warn_channels if level == "warn" else m.limit_channels
@@ -153,7 +155,7 @@ def _send_cost_alert(m, level: str, cost: float, budget: float,
     try:
         if alert_store is None:
             from octoever.alerts.store import get_alert_store
-            alert_store = get_alert_store("default")  # TODO: iterate all tenants
+            alert_store = get_alert_store(tenant_id)
         asyncio.create_task(send_alert_to_channels(channels, alert_store, template))
         logger.info(f"💰 成本{level_label}: {m.name} {pct:.1f}% (¥{cost:.2f}/¥{budget:.2f}) → {channels}")
     except Exception as e:
@@ -170,60 +172,64 @@ async def run_cost_patrol(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             from octoever.cost.store import get_cost_store
-            store = get_cost_store("default")  # TODO: iterate all tenants
-            store.get_stats()  # 刷新提取侧统计（近30天）
+            from octoever.tenant import get_tenant_registry
+            tenants = get_tenant_registry().iter_active() or ["default"]
 
-            # 按周期计算每个模型的预算使用率
-            now = _time.time()
-            today_start = _time.strftime("%Y-%m-%d")
-            month_start = _time.strftime("%Y-%m-01")
-            # 本周一 00:00
-            wd = _time.localtime().tm_wday
-            week_start_dt = _time.localtime(_time.time() - wd * 86400)
-            week_start = _time.strftime("%Y-%m-%d", week_start_dt)
-            all_records = store._records if store._records else []
+            for tenant_id in tenants:
+                store = get_cost_store(tenant_id)
+                store.get_stats()  # 刷新提取侧统计（近30天）
 
-            for m in store.list_models():
-                # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
-                if m.blocked_reason == "budget_exceeded" and not m.enabled:
-                    store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
-                    logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用")
-                    m.enabled = True
+                # 按周期计算每个模型的预算使用率
+                now = _time.time()
+                today_start = _time.strftime("%Y-%m-%d")
+                month_start = _time.strftime("%Y-%m-01")
+                # 本周一 00:00
+                wd = _time.localtime().tm_wday
+                week_start_dt = _time.localtime(_time.time() - wd * 86400)
+                week_start = _time.strftime("%Y-%m-%d", week_start_dt)
+                all_records = store._records if store._records else []
 
-                if not m.enabled:
-                    continue
-                budget = m.budget_limit or 0
-                if budget <= 0:
-                    continue
+                for m in store.list_models():
+                    # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
+                    if m.blocked_reason == "budget_exceeded" and not m.enabled:
+                        store.update_model(m.identifier, {"enabled": True, "blocked_reason": "", "blocked_at": ""})
+                        logger.info(f"[成本巡检] {m.identifier}: 新周期自动恢复启用")
+                        m.enabled = True
 
-                if m.budget_period == "daily":
-                    period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "").startswith(today_start))
-                elif m.budget_period == "weekly":
-                    period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= week_start)
-                else:
-                    period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= month_start)
+                    if not m.enabled:
+                        continue
+                    budget = m.budget_limit or 0
+                    if budget <= 0:
+                        continue
 
-                pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
-                m.budget_usage_pct = pct
-                m.month_cost = period_cost
+                    if m.budget_period == "daily":
+                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "").startswith(today_start))
+                    elif m.budget_period == "weekly":
+                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= week_start)
+                    else:
+                        period_cost = sum(r.cost for r in all_records if (r.model_id or "") == m.identifier and (r.created_at or "") >= month_start)
 
-                # 每小时打印一次巡检日志，避免刷屏
+                    pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
+                    m.budget_usage_pct = pct
+                    m.month_cost = period_cost
+
+                    # 每小时打印一次巡检日志，避免刷屏
+                    if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
+                        logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
+
+                    # 限额管控：block/throttle/fallback 的执行不依赖通知渠道
+                    if m.limit_enabled and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
+                        if m.limit_action == "block":
+                            store.update_model(m.identifier, {"enabled": False, "blocked_reason": "budget_exceeded", "blocked_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+                            logger.info(f"[成本巡检] {m.identifier}: 预算超限，自动暂停模型")
+                        if m.limit_channels:
+                            _send_cost_alert(m, "limit", period_cost, budget, pct, tenant_id=tenant_id)
+                    elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
+                        _send_cost_alert(m, "warn", period_cost, budget, pct, tenant_id=tenant_id)
+                # 本轮巡检结束后更新日志时间戳
                 if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
-                    logger.info(f"[成本巡检] {m.identifier}: {pct:.1f}% (¥{period_cost:.2f}/¥{budget:.2f}) period={m.budget_period} warn={m.warn_enabled} ch={m.warn_channels}")
-
-                # 限额管控：block/throttle/fallback 的执行不依赖通知渠道
-                if m.limit_enabled and pct >= _get_threshold_val(m.limit_type, m.limit_value, budget):
-                    if m.limit_action == "block":
-                        store.update_model(m.identifier, {"enabled": False, "blocked_reason": "budget_exceeded", "blocked_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
-                        logger.info(f"[成本巡检] {m.identifier}: 预算超限，自动暂停模型")
-                    if m.limit_channels:
-                        _send_cost_alert(m, "limit", period_cost, budget, pct)
-                elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
-                    _send_cost_alert(m, "warn", period_cost, budget, pct)
-            # 本轮巡检结束后更新日志时间戳
-            if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
-                _last_patrol_log_time = now
-            store._save_models()
+                    _last_patrol_log_time = now
+                store._save_models()
         except Exception as e:
             logger.warning(f"成本巡检异常: {e}")
         # 用 sleep 分段以响应 stop 信号（每 5 秒检查一次，最长等 patrol_interval）
@@ -240,7 +246,9 @@ async def run_cost_flush(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             from octoever.cost.store import get_cost_store, _get_nl2sql_store
-            get_cost_store("default").flush_records()  # TODO: iterate all tenants
+            from octoever.tenant import get_tenant_registry
+            for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+                get_cost_store(tenant_id).flush_records()
             _get_nl2sql_store().flush()  # NL2SQL store: not yet tenant-aware
         except Exception:
             pass

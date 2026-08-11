@@ -60,7 +60,7 @@ import platform as _platform
 _start_time = time.time()
 
 @router.get("/system")
-async def system_info():
+async def system_info(request: Request):
     """系统信息。"""
     return {
         "version": __import__("octoever").__version__,
@@ -76,7 +76,7 @@ async def system_info():
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health_check():
+async def health_check(request: Request):
     """健康检查 —— 数据库 + ChromaDB + Embedding + LLM 配置。"""
     from ..config import settings
 
@@ -144,7 +144,7 @@ async def health_check():
 
 
 @router.get("/schema", response_model=SchemaInfo)
-async def get_schema():
+async def get_schema(request: Request):
     """获取数据库完整 schema 信息。"""
     connector = get_connector()
     tables = connector.get_all_tables_info()
@@ -159,21 +159,21 @@ async def get_schema():
 
 
 @router.post("/schema/index")
-async def index_schema():
+async def index_schema(request: Request):
     """手动重建 schema 向量索引。"""
     connector = get_connector()
-    retriever = get_schema_retriever()
+    retriever = get_schema_retriever(get_tenant(request))
     tables = connector.get_all_tables_info()
     retriever.clear_index()
     await retriever.index_tables(tables)
-    from .deps import _SCHEMA_INDEXED
+    from .deps import _SCHEMA_INDEXED, get_tenant
     _SCHEMA_INDEXED["default"] = True
     logger.info(f"重建索引完成: tables={len(tables)}")
     return {"status": "ok", "indexed_tables": len(tables)}
 
 
 @router.get("/schema/profile")
-async def get_schema_profile(table: str | None = None):
+async def get_schema_profile(request: Request, table: str | None = None):
     """获取表数据画像：行数、列 NULL 比例、去重值数。
 
     不传 table 返回空列表（快速），传 table 只查该表（按需加载）。
@@ -238,7 +238,7 @@ _CHAT_KEYWORDS = [
 
 
 @router.get("/schema/preview/{table_name}")
-async def preview_table(table_name: str):
+async def preview_table(request: Request, table_name: str):
     """预览单张表：列信息 + 样例数据（0 LLM 调用，复用采样缓存）。"""
     connector = get_connector()
     # 查找表
@@ -333,7 +333,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
                 executed=True, from_cache=False,
             )
 
-        data = await run_pipeline(req, request_id, username=username)
+        data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request))
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
         return SQLResult(**data)
     except Exception as e:
@@ -365,7 +365,7 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
         # 后台运行 pipeline，事件通过 queue 实时流出
         async def _run_pipeline():
             try:
-                data = await run_pipeline(req, request_id, on_event=_collect, username=username)
+                data = await run_pipeline(req, request_id, on_event=_collect, username=username, tenant_id=get_tenant(request))
                 total_ms = round((time.perf_counter()-t0)*1000)
                 await queue.put({
                     'stage': 'done', 'question': data['question'], 'sql': data['sql'],
@@ -415,7 +415,7 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
 
 
 @router.post("/export")
-async def export_data(req: ExportRequest):
+async def export_data(request: Request, req: ExportRequest):
     """导出查询结果为 XLSX 或 CSV 文件。"""
     logger.info(f"数据导出: format={req.format} rows={len(req.rows)}")
     if req.format == "csv":
@@ -477,7 +477,7 @@ async def export_data(req: ExportRequest):
 
 
 @router.post("/format-sql")
-async def format_sql(req: FormatSQLRequest):
+async def format_sql(request: Request, req: FormatSQLRequest):
     """格式化 SQL（用于前端 SQL 编辑器美化）。"""
     from ..validator.sql_validator import SQLValidator
     v = SQLValidator()
@@ -526,7 +526,7 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
 
 
 @router.post("/polish-text")
-async def polish_text(req: dict):
+async def polish_text(request: Request, req: dict):
     """用轻量 LLM 润色文本（静默，不记录历史）。"""
     text = req.get("text", "").strip()
     if not text:

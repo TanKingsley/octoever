@@ -53,10 +53,10 @@ router = APIRouter()
 
 
 @router.get("/semantic")
-async def get_semantic():
+async def get_semantic(request: Request):
     """获取语义层完整配置。"""
     from ..semantic.store import get_semantic_store
-    store = get_semantic_store()
+    store = get_semantic_store(get_tenant(request))
     store._ensure_loaded()
     return {
         "terms": [t.to_dict() for t in store.terms],
@@ -67,7 +67,7 @@ async def get_semantic():
     }
 
 @router.post("/semantic/suggest/{ftype}")
-async def suggest_semantic(ftype: str, req: dict):
+async def suggest_semantic(request: Request, ftype: str, req: dict):
     """AI 智能生成术语/指标建议（基于分组和已有数据）。"""
     from ..llm.langchain_agent import _build_llm
     from langchain_core.messages import SystemMessage, HumanMessage
@@ -91,7 +91,7 @@ async def suggest_semantic(ftype: str, req: dict):
 
 
 @router.post("/semantic/test")
-async def test_semantic(req: dict):
+async def test_semantic(request: Request, req: dict):
     """测试语义匹配：输入问题，返回匹配到的术语/指标。"""
     from ..semantic.resolver import SemanticResolver
     question = req.get("question", "")
@@ -106,7 +106,7 @@ async def test_semantic(req: dict):
     }
 
 @router.get("/semantic/stats")
-async def semantic_stats():
+async def semantic_stats(request: Request):
     """获取语义命中统计。"""
     from ..config import settings
     import json as _json
@@ -117,17 +117,17 @@ async def semantic_stats():
 
 
 @router.get("/semantic/presets")
-async def list_presets():
+async def list_presets(request: Request):
     """列出可用的行业预设。"""
     from ..semantic.presets import INDUSTRY_PRESETS
     return [{"name": k, "terms": len(v["terms"]), "metrics": len(v["metrics"])} for k, v in INDUSTRY_PRESETS.items()]
 
 @router.get("/semantic/export")
-async def export_semantic():
+async def export_semantic(request: Request):
     """导出语义层为 Excel（xlsx）。"""
     from ..semantic.store import get_semantic_store
     import io as _io
-    store = get_semantic_store(); store._ensure_loaded()
+    store = get_semantic_store(get_tenant(request)); store._ensure_loaded()
     wb = openpyxl.Workbook()
     # Terms sheet
     ws1 = wb.active; ws1.title = "术语"
@@ -142,11 +142,11 @@ async def export_semantic():
                     headers={"Content-Disposition": "attachment; filename=semantic_export.xlsx"})
 
 @router.post("/semantic/import")
-async def import_semantic(file: UploadFile = File(...)):
+async def import_semantic(request: Request, file: UploadFile = File(...)):
     """从 Excel 导入语义层。"""
     from ..semantic.store import get_semantic_store
     import io as _io
-    store = get_semantic_store()
+    store = get_semantic_store(get_tenant(request))
     data = await file.read()
     wb = openpyxl.load_workbook(_io.BytesIO(data))
     imported = {"terms": 0, "metrics": 0}
@@ -175,7 +175,7 @@ async def import_preset(name: str, request: Request):
     if name not in INDUSTRY_PRESETS:
         raise HTTPException(status_code=404, detail="预设包不存在")
     preset = INDUSTRY_PRESETS[name]
-    store = get_semantic_store()
+    store = get_semantic_store(get_tenant(request))
     imported = {"terms": 0, "metrics": 0}
     for t in preset["terms"]:
         store.add_term(t["name"], aliases=t.get("aliases",""), definition=t.get("definition",""),
@@ -200,7 +200,7 @@ async def add_folder(ftype: str, req: dict, request: Request):
     if not name:
         raise HTTPException(status_code=400, detail="名称不能为空")
     folder_type = 'term' if ftype == 'terms' else 'metric'
-    if get_semantic_store().add_folder(folder_type, name):
+    if get_semantic_store(get_tenant(request)).add_folder(folder_type, name):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"添加文件夹: {ftype}/{name}",
               request.client.host if request.client else "")
@@ -212,7 +212,7 @@ async def delete_folder(ftype: str, name: str, request: Request):
     """删除分组文件夹。"""
     from ..semantic.store import get_semantic_store
     folder_type = 'term' if ftype == 'terms' else 'metric'
-    if get_semantic_store().delete_folder(folder_type, name):
+    if get_semantic_store(get_tenant(request)).delete_folder(folder_type, name):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"删除文件夹: {ftype}/{name}",
               request.client.host if request.client else "")
@@ -226,7 +226,7 @@ async def auto_discover_relations(request: Request):
     from ..db.connector import DatabaseConnector
     connector = DatabaseConnector()
     tables = connector.get_table_names()
-    store = get_semantic_store()
+    store = get_semantic_store(get_tenant(request))
     discovered = 0
     for table_name in tables:
         try:
@@ -253,7 +253,7 @@ async def auto_discover_relations(request: Request):
 @router.post("/semantic/terms")
 async def create_term(req: SemanticTermCreate, request: Request):
     from ..semantic.store import get_semantic_store
-    t = get_semantic_store().add_term(req.name, **req.model_dump(exclude={"name"}))
+    t = get_semantic_store(get_tenant(request)).add_term(req.name, **req.model_dump(exclude={"name"}))
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "语义层配置", f"创建术语: {req.name}",
           request.client.host if request.client else "")
@@ -262,7 +262,7 @@ async def create_term(req: SemanticTermCreate, request: Request):
 @router.put("/semantic/terms/{tid}")
 async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
     from ..semantic.store import get_semantic_store
-    t = get_semantic_store().update_term(tid, **req.model_dump(exclude_none=True))
+    t = get_semantic_store(get_tenant(request)).update_term(tid, **req.model_dump(exclude_none=True))
     if t:
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"更新术语: {t.name} (id={tid})",
@@ -273,7 +273,7 @@ async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
 @router.delete("/semantic/terms/{tid}")
 async def delete_term(tid: str, request: Request):
     from ..semantic.store import get_semantic_store
-    if get_semantic_store().delete_term(tid):
+    if get_semantic_store(get_tenant(request)).delete_term(tid):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"删除术语: id={tid}",
               request.client.host if request.client else "")
@@ -283,7 +283,7 @@ async def delete_term(tid: str, request: Request):
 @router.post("/semantic/metrics")
 async def create_metric(req: SemanticMetricCreate, request: Request):
     from ..semantic.store import get_semantic_store
-    m = get_semantic_store().add_metric(req.name, **req.model_dump(exclude={"name"}))
+    m = get_semantic_store(get_tenant(request)).add_metric(req.name, **req.model_dump(exclude={"name"}))
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "语义层配置", f"创建指标: {req.name}",
           request.client.host if request.client else "")
@@ -292,7 +292,7 @@ async def create_metric(req: SemanticMetricCreate, request: Request):
 @router.put("/semantic/metrics/{mid}")
 async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
     from ..semantic.store import get_semantic_store
-    m = get_semantic_store().update_metric(mid, **req.model_dump(exclude_none=True))
+    m = get_semantic_store(get_tenant(request)).update_metric(mid, **req.model_dump(exclude_none=True))
     if m:
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"更新指标: {m.name} (id={mid})",
@@ -303,7 +303,7 @@ async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
 @router.delete("/semantic/metrics/{mid}")
 async def delete_metric(mid: str, request: Request):
     from ..semantic.store import get_semantic_store
-    if get_semantic_store().delete_metric(mid):
+    if get_semantic_store(get_tenant(request)).delete_metric(mid):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"删除指标: id={mid}",
               request.client.host if request.client else "")
@@ -313,7 +313,7 @@ async def delete_metric(mid: str, request: Request):
 @router.post("/semantic/relations")
 async def create_relation(req: SemanticRelationCreate, request: Request):
     from ..semantic.store import get_semantic_store
-    r = get_semantic_store().add_relation(**req.model_dump())
+    r = get_semantic_store(get_tenant(request)).add_relation(**req.model_dump())
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "语义层配置",
           f"创建关联: {r.from_col} \u2192 {r.to_col}",
@@ -323,7 +323,7 @@ async def create_relation(req: SemanticRelationCreate, request: Request):
 @router.put("/semantic/relations/{rid}")
 async def update_relation(rid: str, req: SemanticRelationUpdate, request: Request):
     from ..semantic.store import get_semantic_store
-    r = get_semantic_store().update_relation(rid, **req.model_dump(exclude_none=True))
+    r = get_semantic_store(get_tenant(request)).update_relation(rid, **req.model_dump(exclude_none=True))
     if r:
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"更新关联: id={rid}",
@@ -334,7 +334,7 @@ async def update_relation(rid: str, req: SemanticRelationUpdate, request: Reques
 @router.delete("/semantic/relations/{rid}")
 async def delete_relation(rid: str, request: Request):
     from ..semantic.store import get_semantic_store
-    if get_semantic_store().delete_relation(rid):
+    if get_semantic_store(get_tenant(request)).delete_relation(rid):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"删除关联: id={rid}",
               request.client.host if request.client else "")

@@ -229,14 +229,12 @@ class FavoritesStore:
 
 
 # 全局单例
-_store: FavoritesStore | None = None
+_stores: dict[str, FavoritesStore] = {}
 _lock = threading.Lock()
 
 
-def get_favorites_store() -> FavoritesStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = FavoritesStore()
-    return _store
+def get_favorites_store(tenant_id: str = "default") -> FavoritesStore:
+    with _lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = FavoritesStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

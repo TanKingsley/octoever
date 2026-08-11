@@ -43,7 +43,7 @@ async def get_channel(channel_type: str, request: Request):
         raise HTTPException(status_code=404, detail="渠道不存在")
     role = request.scope.get("role", "")
     config = ch.config
-    if role != "admin":
+    if role not in ("admin", "super_admin"):
         config = {k: v for k, v in config.items() if k not in ("password", "secret_key", "secret", "sign_key")}
     return {"type": ch.type, "name": ch.name, "enabled": ch.enabled,
             "config": config, "connected": ch.connected, "status_msg": ch.status_msg}

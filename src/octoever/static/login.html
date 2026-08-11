@@ -85,6 +85,7 @@ async function login() {
       localStorage.setItem('nl2sql_token', data.token);
       localStorage.setItem('nl2sql_tenant', data.tenant_id);
       localStorage.setItem('nl2sql_user', data.username);
+      localStorage.setItem('nl2sql_role', data.role || 'viewer');
       localStorage.setItem('nl2sql_last_user', data.username);
       if (data.must_change_password) {
         localStorage.setItem('nl2sql_must_change_pw', '1');

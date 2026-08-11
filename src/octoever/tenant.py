@@ -1,0 +1,80 @@
+"""
+租户注册中心 —— 管理 per-tenant 后台任务生命周期。
+
+每个租户首次被 API 命中时，延迟启动其 ExtractingScheduler + ScheduleEngine。
+后台任务（成本巡检、文件清理等）通过 iter_active() 遍历所有活跃租户。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class TenantRegistry:
+    """租户注册中心：跟踪活跃租户并管理后台任务启停。"""
+
+    def __init__(self):
+        self._active: dict[str, bool] = {}
+        self._lock = asyncio.Lock()
+
+    async def ensure_active(self, tenant_id: str) -> None:
+        """幂等启动：首次为 tenant_id 启动后台任务，后续调用跳过。"""
+        if tenant_id in self._active:
+            return
+
+        async with self._lock:
+            if tenant_id in self._active:
+                return
+
+            try:
+                # ── 1. 定时调度器 ──
+                from octoever.extraction.scheduler import get_extraction_scheduler
+                sched = get_extraction_scheduler(tenant_id)
+                await sched.start()
+
+                # ── 2. 任务调度引擎 + 提取引擎 ──
+                from octoever.schedule.engine import get_schedule_engine
+                from octoever.extraction.engine import get_extraction_engine
+                sched_engine = await get_schedule_engine(tenant_id)
+                ext_engine = get_extraction_engine(tenant_id)
+                sched_engine.set_executor(lambda tid, eng=ext_engine: eng.run_task(tid))
+                sched_engine.start()
+
+                self._active[tenant_id] = True
+                logger.info(f"🐙 租户 [{tenant_id}] 后台任务已启动 "
+                            f"(调度器 + 任务引擎)")
+            except Exception as e:
+                logger.error(f"🐙 租户 [{tenant_id}] 后台任务启动失败: {e}")
+
+    def iter_active(self) -> list[str]:
+        """返回所有已启动后台任务的租户 ID 列表。"""
+        return list(self._active.keys())
+
+
+def ensure_tenant_active(tenant_id: str) -> None:
+    """同步 fire-and-forget：从 get_tenant() 中调用，为首次命中的租户启动后台任务。
+
+    内部检查 _active 标志，幂等 —— 已激活租户立即返回。
+    """
+    try:
+        loop = asyncio.get_running_loop()
+        reg = get_tenant_registry()
+        if tenant_id not in reg._active:
+            loop.create_task(reg.ensure_active(tenant_id))
+    except RuntimeError:
+        pass  # 无事件循环（测试/同步上下文）
+
+
+# ── 全局单例 ──
+
+_registry: TenantRegistry | None = None
+
+
+def get_tenant_registry() -> TenantRegistry:
+    global _registry
+    if _registry is None:
+        _registry = TenantRegistry()
+    return _registry

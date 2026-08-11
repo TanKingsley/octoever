@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from .deps import get_tenant
 
 from .schemas import InsightTemplateCreate, InsightTemplateUpdate
 
@@ -12,15 +13,15 @@ router = APIRouter()
 # ══ Insight templates ══
 
 @router.get("/insight-templates")
-async def list_insight_templates():
+async def list_insight_templates(request: Request):
     from ..interpreter.template_store import get_insight_template_store
-    return [t.to_dict() for t in get_insight_template_store().list_all()]
+    return [t.to_dict() for t in get_insight_template_store(get_tenant(request)).list_all()]
 
 
 @router.post("/insight-templates")
 async def create_insight_template(req: InsightTemplateCreate, request: Request):
     from ..interpreter.template_store import get_insight_template_store
-    store = get_insight_template_store()
+    store = get_insight_template_store(get_tenant(request))
     tpl = store.create(
         name=req.name, description=req.description,
         insight_system_prompt=req.insight_system_prompt,
@@ -36,7 +37,7 @@ async def create_insight_template(req: InsightTemplateCreate, request: Request):
 @router.put("/insight-templates/{tpl_id}")
 async def update_insight_template(tpl_id: str, req: InsightTemplateUpdate, request: Request):
     from ..interpreter.template_store import get_insight_template_store
-    store = get_insight_template_store()
+    store = get_insight_template_store(get_tenant(request))
     tpl = store.update(tpl_id, **req.model_dump(exclude_none=True))
     if tpl:
         from ..utils.audit_log import audit
@@ -49,7 +50,7 @@ async def update_insight_template(tpl_id: str, req: InsightTemplateUpdate, reque
 @router.delete("/insight-templates/{tpl_id}")
 async def delete_insight_template(tpl_id: str, request: Request):
     from ..interpreter.template_store import get_insight_template_store
-    store = get_insight_template_store()
+    store = get_insight_template_store(get_tenant(request))
     if store.delete(tpl_id):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "配置变更", f"删除洞察模板: id={tpl_id}",
@@ -61,7 +62,7 @@ async def delete_insight_template(tpl_id: str, request: Request):
 @router.post("/insight-templates/{tpl_id}/default")
 async def set_default_insight_template(tpl_id: str, request: Request):
     from ..interpreter.template_store import get_insight_template_store
-    store = get_insight_template_store()
+    store = get_insight_template_store(get_tenant(request))
     if store.set_default(tpl_id):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "配置变更", f"设置默认洞察模板: id={tpl_id}",
@@ -75,7 +76,7 @@ async def set_default_insight_template(tpl_id: str, request: Request):
 @router.post("/insight-feedback")
 async def submit_insight_feedback(req: dict, request: Request):
     from ..utils.insight_feedback import get_insight_feedback_store
-    store = get_insight_feedback_store()
+    store = get_insight_feedback_store(get_tenant(request))
     fb = store.add(
         question=req.get("question", ""), sql=req.get("sql", ""),
         insight_text=req.get("insight", ""), rating=req.get("rating", "up"),
@@ -89,15 +90,15 @@ async def submit_insight_feedback(req: dict, request: Request):
 
 
 @router.get("/insight-feedback/stats")
-async def insight_feedback_stats():
+async def insight_feedback_stats(request: Request):
     from ..utils.insight_feedback import get_insight_feedback_store
-    return get_insight_feedback_store().stats()
+    return get_insight_feedback_store(get_tenant(request)).stats()
 
 
 @router.get("/insight-feedback/list")
-async def insight_feedback_list():
+async def insight_feedback_list(request: Request):
     from ..utils.insight_feedback import get_insight_feedback_store
-    store = get_insight_feedback_store()
+    store = get_insight_feedback_store(get_tenant(request))
     store._ensure_loaded()
     return [f.to_dict() for f in store._items]
 

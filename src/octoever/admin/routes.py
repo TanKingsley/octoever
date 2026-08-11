@@ -36,12 +36,44 @@ def _get_auth(request: Request) -> tuple[str, str, str]:
     return username, tenant_id, role
 
 
-def _require_admin(request: Request) -> str:
-    """校验管理员角色。"""
-    username, _, role = _get_auth(request)
-    if role != "admin":
+def _require_admin(request: Request) -> tuple[str, str, bool]:
+    """校验管理员角色（admin 或 super_admin）。
+
+    返回 (username, tenant_id, is_super_admin)。
+    """
+    username, tenant_id, role = _get_auth(request)
+    if role not in ("admin", "super_admin"):
         raise HTTPException(status_code=403, detail="Admin access required")
-    return username
+    return username, tenant_id, (role == "super_admin")
+
+
+def _require_super_admin(request: Request) -> tuple[str, str]:
+    """校验超级管理员角色。
+
+    返回 (username, tenant_id)。
+    """
+    username, tenant_id, role = _get_auth(request)
+    if role != "super_admin":
+        raise HTTPException(status_code=403, detail="Super admin access required")
+    return username, tenant_id
+
+
+def _check_tenant_scope(target_username: str, admin_username: str,
+                        admin_tenant_id: str, is_super_admin: bool) -> None:
+    """检查管理员是否有权操作目标用户。
+
+    规则：
+    - super_admin → 通行
+    - admin → 只能操作自己租户内的用户
+    - admin 不能操作自己（防止误删/降级）
+    """
+    if is_super_admin:
+        return
+    user = get_user_store().get(target_username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if user.tenant_id != admin_tenant_id:
+        raise HTTPException(status_code=403, detail="不能操作其他租户的用户")
 
 # 配置项白名单：允许前端读写的字段
 _ALLOWED_FIELDS = {
@@ -164,42 +196,53 @@ def _mask_value(key: str, val: str) -> str:
 
 @router.get("/users")
 async def list_users(request: Request):
-    _require_admin(request)
+    _, tenant_id, is_sa = _require_admin(request)
+    users = get_user_store().list_all() if is_sa else get_user_store().list_by_tenant(tenant_id)
     return [{
         "username": u.username, "tenant_id": u.tenant_id, "role": u.role,
         "nickname": u.nickname or u.username, "email": u.email, "avatar": u.avatar,
         "created_at": u.created_at, "last_login_at": u.last_login_at,
         "locked_until": u.locked_until, "failed_login_attempts": u.failed_login_attempts,
-    } for u in get_user_store().list_all()]
+    } for u in users]
 
 
 @router.post("/users")
 async def create_user(req: AdminCreateUserRequest, request: Request):
-    _require_admin(request)
+    admin_user, tenant_id, is_sa = _require_admin(request)
+    # 租户 admin 只能在自有租户下创建用户
+    if not is_sa:
+        if req.tenant_id and req.tenant_id != tenant_id:
+            raise HTTPException(status_code=403, detail="不能在其他租户下创建用户")
+        req.tenant_id = tenant_id  # 强制设为自己的租户
     err = validate_password_strength(req.password)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    # 检查成员数上限
-    if len(get_user_store().list_all()) >= settings.max_users_per_tenant:
+    # 检查成员数上限（按租户统计）
+    tenant_users = get_user_store().list_by_tenant(req.tenant_id)
+    if len(tenant_users) >= settings.max_users_per_tenant:
         raise HTTPException(status_code=400, detail=f"成员数已达上限 ({settings.max_users_per_tenant})")
     user = get_user_store().create(req.username.strip(), req.password, req.tenant_id, req.role)
     if req.nickname or req.email:
         get_user_store().update_profile(user.username, nickname=req.nickname, email=req.email)
-    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "用户管理", f"创建用户: {user.username} 角色={user.role}", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"创建用户: {user.username} 角色={user.role} 租户={user.tenant_id}", request.client.host if request.client else "")
     return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
 
 @router.put("/users/{username}")
 async def update_user(username: str, req: AdminUpdateUserRequest, request: Request):
-    _require_admin(request)
+    admin_user, tenant_id, is_sa = _require_admin(request)
     user = get_user_store().get(username)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _check_tenant_scope(username, admin_user, tenant_id, is_sa)
     if req.role is not None:
         old_role = user.role
+        # 非 super_admin 不能提升为 super_admin
+        if not is_sa and req.role == "super_admin":
+            raise HTTPException(status_code=403, detail="只有超级管理员可以授予 super_admin 角色")
         user.role = req.role
         get_user_store()._save()
-        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "角色变更", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
+        from ..utils.audit_log import audit; audit(admin_user, "角色变更", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
     if req.nickname is not None or req.email is not None:
         ok = get_user_store().update_profile(username, nickname=req.nickname, email=req.email)
         if not ok and req.email:
@@ -209,9 +252,10 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
 
 @router.delete("/users/{username}")
 async def delete_user(username: str, request: Request):
-    _require_admin(request)
+    admin_user, tenant_id, is_sa = _require_admin(request)
+    _check_tenant_scope(username, admin_user, tenant_id, is_sa)
     if get_user_store().delete(username):
-        from ..utils.audit_log import audit; audit(_get_auth(request)[0], "用户管理", f"删除用户: {username}", request.client.host if request.client else "")
+        from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"删除用户: {username}", request.client.host if request.client else "")
         return {"status": "deleted", "username": username}
     raise HTTPException(status_code=400, detail="无法删除: 用户不存在或为最后一位管理员")
 
@@ -219,10 +263,11 @@ async def delete_user(username: str, request: Request):
 @router.put("/users/{username}/password")
 async def reset_user_password(username: str, req: dict, request: Request):
     """Admin 重置用户密码（无需旧密码）。"""
-    _require_admin(request)
+    admin_user, tenant_id, is_sa = _require_admin(request)
     user = get_user_store().get(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+    _check_tenant_scope(username, admin_user, tenant_id, is_sa)
     new_pw = req.get("password", "")
     err = validate_password_strength(new_pw)
     if err:
@@ -233,21 +278,22 @@ async def reset_user_password(username: str, req: dict, request: Request):
     user.failed_login_attempts = 0    # 清除锁定状态
     user.locked_until = ""
     get_user_store()._save()
-    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "密码修改", f"重置密码: {username}", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(admin_user, "密码修改", f"重置密码: {username}", request.client.host if request.client else "")
     return {"status": "ok", "message": f"已重置 {username} 的密码"}
 
 
 @router.post("/users/{username}/unlock")
 async def unlock_user(username: str, request: Request):
     """Admin 手动解锁被锁定的用户。"""
-    _require_admin(request)
+    admin_user, tenant_id, is_sa = _require_admin(request)
     user = get_user_store().get(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+    _check_tenant_scope(username, admin_user, tenant_id, is_sa)
     user.failed_login_attempts = 0
     user.locked_until = ""
     get_user_store()._save()
-    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "用户管理", f"解锁用户: {username}", request.client.host if request.client else "")
+    from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"解锁用户: {username}", request.client.host if request.client else "")
     return {"status": "ok", "message": f"已解锁 {username}"}
 
 
@@ -256,7 +302,12 @@ async def unlock_user(username: str, request: Request):
 @router.post("/invite")
 async def invite_user(req: InviteRequest, request: Request):
     """发送邀请邮件（含注册链接）。"""
-    admin_user = _require_admin(request)
+    admin_user, tenant_id, is_sa = _require_admin(request)
+    # 租户 admin 只能邀请到自己的租户
+    if not is_sa:
+        if req.tenant_id and req.tenant_id != tenant_id:
+            raise HTTPException(status_code=403, detail="不能邀请用户到其他租户")
+        req.tenant_id = tenant_id
     # 检查邮箱是否已注册
     if get_user_store().get_by_email(req.email):
         raise HTTPException(status_code=409, detail="该邮箱已注册")

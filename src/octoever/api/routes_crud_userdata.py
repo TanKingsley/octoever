@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from .deps import get_tenant
 
 router = APIRouter()
 
@@ -12,7 +13,7 @@ router = APIRouter()
 @router.post("/favorites/groups")
 async def create_favorite_group(req: dict, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     name = req.get("name", "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="分组名不能为空")
@@ -27,7 +28,7 @@ async def create_favorite_group(req: dict, request: Request):
 @router.put("/favorites/groups/{name}")
 async def rename_favorite_group(name: str, req: dict, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     new_name = req.get("name", "").strip()
     if not new_name:
         raise HTTPException(status_code=400, detail="新名称不能为空")
@@ -42,7 +43,7 @@ async def rename_favorite_group(name: str, req: dict, request: Request):
 @router.delete("/favorites/groups/{name}")
 async def delete_favorite_group(name: str, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     if store.delete_group(name):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "收藏管理", f"删除收藏分组: {name}",
@@ -52,9 +53,9 @@ async def delete_favorite_group(name: str, request: Request):
 
 
 @router.get("/favorites")
-async def list_favorites(group: str = "", limit: int = 100, offset: int = 0):
+async def list_favorites(request: Request, group: str = "", limit: int = 100, offset: int = 0):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     items = [f.to_dict() for f in store.list_all(group=group if group != "__all__" else "")]
     return {"items": items[offset:offset + limit], "total": len(items), "groups": store.list_groups()}
 
@@ -62,7 +63,7 @@ async def list_favorites(group: str = "", limit: int = 100, offset: int = 0):
 @router.post("/favorites")
 async def create_favorite(req: dict, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     fav = store.add(
         name=req.get("name", req.get("question", "")[:50]),
         question=req.get("question", ""), sql=req.get("sql", ""),
@@ -79,7 +80,7 @@ async def create_favorite(req: dict, request: Request):
 @router.put("/favorites/{fav_id}")
 async def update_favorite(fav_id: str, req: dict, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     fav = store.update(fav_id, **req)
     if fav:
         from ..utils.audit_log import audit
@@ -92,7 +93,7 @@ async def update_favorite(fav_id: str, req: dict, request: Request):
 @router.delete("/favorites/{fav_id}")
 async def delete_favorite(fav_id: str, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     if store.delete(fav_id):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "收藏管理", f"删除收藏: id={fav_id}",
@@ -104,7 +105,7 @@ async def delete_favorite(fav_id: str, request: Request):
 @router.delete("/favorites/by-question")
 async def delete_favorite_by_question(req: dict, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store()
+    store = get_favorites_store(get_tenant(request))
     question = req.get("question", "")
     if store.delete_by_question(question):
         from ..utils.audit_log import audit
@@ -119,7 +120,7 @@ async def delete_favorite_by_question(req: dict, request: Request):
 @router.post("/shares")
 async def create_share(req: dict, request: Request):
     from ..utils.share_store import get_share_store
-    s = get_share_store().create(
+    s = get_share_store(get_tenant(request)).create(
         question=req.get("question", ""), sql=req.get("sql", ""),
         insight=req.get("insight", ""), columns=req.get("columns", []),
         rows=req.get("rows", []), chart_img=req.get("chart_img", ""),
@@ -132,18 +133,18 @@ async def create_share(req: dict, request: Request):
 
 
 @router.get("/shares/list")
-async def list_shares():
+async def list_shares(request: Request):
     from ..utils.share_store import get_share_store
-    store = get_share_store()
+    store = get_share_store(get_tenant(request))
     store._ensure_loaded()
     return [{"id": k, "question": v.question, "created_at": v.created_at, "expires_at": v.expires_at}
             for k, v in store._items.items()]
 
 
 @router.get("/shares/{sid}")
-async def get_share(sid: str):
+async def get_share(request: Request, sid: str):
     from ..utils.share_store import get_share_store
-    s = get_share_store().get(sid)
+    s = get_share_store(get_tenant(request)).get(sid)
     if s:
         return s.to_dict()
     raise HTTPException(status_code=404, detail="分享不存在或已过期")
@@ -152,7 +153,7 @@ async def get_share(sid: str):
 @router.delete("/shares/{sid}")
 async def delete_share_admin(sid: str, request: Request):
     from ..utils.share_store import get_share_store
-    if get_share_store().delete(sid):
+    if get_share_store(get_tenant(request)).delete(sid):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "分享管理", f"删除分享: id={sid}",
               request.client.host if request.client else "")
@@ -163,16 +164,16 @@ async def delete_share_admin(sid: str, request: Request):
 # ══ Boards ══
 
 @router.get("/boards")
-async def list_boards(limit: int = 50, offset: int = 0):
+async def list_boards(request: Request, limit: int = 50, offset: int = 0):
     from ..utils.board_store import get_board_store
-    boards = get_board_store().list_boards()
+    boards = get_board_store(get_tenant(request)).list_boards()
     return [b.to_dict() for b in boards[offset:offset + limit]]
 
 
 @router.post("/boards")
 async def create_board(req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    b = get_board_store().create_board(req.get("name", "新看板"))
+    b = get_board_store(get_tenant(request)).create_board(req.get("name", "新看板"))
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "看板管理", f"创建看板: {b.name} (id={b.id})",
           request.client.host if request.client else "")
@@ -182,7 +183,7 @@ async def create_board(req: dict, request: Request):
 @router.delete("/boards/{bid}")
 async def delete_board(bid: str, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().delete_board(bid):
+    if get_board_store(get_tenant(request)).delete_board(bid):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "看板管理", f"删除看板: id={bid}",
               request.client.host if request.client else "")
@@ -193,7 +194,7 @@ async def delete_board(bid: str, request: Request):
 @router.post("/boards/{bid}/cards")
 async def add_board_card(bid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    card = get_board_store().add_card(bid,
+    card = get_board_store(get_tenant(request)).add_card(bid,
         question=req.get("question", ""), sql=req.get("sql", ""),
         chart_type=req.get("chart_type", "bar"),
         x_col=req.get("x_col", 0), y_col=req.get("y_col", 1))
@@ -209,7 +210,7 @@ async def add_board_card(bid: str, req: dict, request: Request):
 @router.put("/boards/{bid}")
 async def update_board(bid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().update_board(bid, **req):
+    if get_board_store(get_tenant(request)).update_board(bid, **req):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "看板管理", f"更新看板: id={bid}",
               request.client.host if request.client else "")
@@ -220,7 +221,7 @@ async def update_board(bid: str, req: dict, request: Request):
 @router.put("/boards/{bid}/cards/{cid}")
 async def update_board_card(bid: str, cid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().update_card(bid, cid, **req):
+    if get_board_store(get_tenant(request)).update_card(bid, cid, **req):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "看板管理", f"更新卡片: bid={bid}, cid={cid}",
               request.client.host if request.client else "")
@@ -231,7 +232,7 @@ async def update_board_card(bid: str, cid: str, req: dict, request: Request):
 @router.delete("/boards/{bid}/cards/{cid}")
 async def delete_board_card(bid: str, cid: str, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().delete_card(bid, cid):
+    if get_board_store(get_tenant(request)).delete_card(bid, cid):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "看板管理", f"删除卡片: bid={bid}, cid={cid}",
               request.client.host if request.client else "")
@@ -242,7 +243,7 @@ async def delete_board_card(bid: str, cid: str, request: Request):
 @router.put("/boards/{bid}/reorder")
 async def reorder_cards(bid: str, req: dict, request: Request):
     from ..utils.board_store import get_board_store
-    if get_board_store().reorder_cards(bid, req.get("card_ids", [])):
+    if get_board_store(get_tenant(request)).reorder_cards(bid, req.get("card_ids", [])):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "看板管理",
               f"卡片排序: bid={bid}, count={len(req.get('card_ids', []))}",

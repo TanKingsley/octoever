@@ -140,6 +140,7 @@ async def run_pipeline(
     request_id: str,
     on_event: Callable[[dict], None] | None = None,
     username: str = "",
+    tenant_id: str = "default",
 ) -> dict:
     """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
 
@@ -184,7 +185,7 @@ async def run_pipeline(
     schema_prompt = ""
     schema_retriever = None
     try:
-        schema_retriever = await ensure_schema_indexed()
+        schema_retriever = await ensure_schema_indexed(tenant_id)
         schema_prompt = await schema_retriever.retrieve_prompt(req.question, top_k=req.top_k_schema)
     except Exception as e:
         logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
@@ -224,7 +225,7 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索开始 (top_k={req.top_k_fewshot})")
     fewshot_prompt = ""
     try:
-        fewshot_retriever = get_fewshot_retriever()
+        fewshot_retriever = get_fewshot_retriever(tenant_id)
         if schema_retriever is not None:
             fewshot_retriever._provider = schema_retriever.provider
         fewshot_prompt = await fewshot_retriever.retrieve_prompt(req.question, top_k=req.top_k_fewshot)
@@ -245,7 +246,7 @@ async def run_pipeline(
     _dml_keywords = ["修改", "删除", "插入", "更新", "添加", "新增", "改成", "改为", "改成", "删除掉",
                      "update", "delete", "insert", "drop", "alter", "replace"]
     _is_dml_question = any(kw in req.question.lower() for kw in _dml_keywords)
-    cache = get_cache()
+    cache = get_cache(tenant_id)
     if cache is not None and not _is_dml_question:
         t_cache = time.perf_counter()
         logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
@@ -286,7 +287,7 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板构建开始")
     conv_history = ""
     if req.conversation_id:
-        conv_store = get_conversation_store()
+        conv_store = get_conversation_store(tenant_id)
         conv_history = conv_store.build_context_prompt(req.conversation_id)
         logger.info(f"[{request_id}] Step 4/8 — 对话上下文: {len(conv_history)} chars")
     else:
@@ -297,7 +298,7 @@ async def run_pipeline(
     is_edit = (_intent == "edit" and conv_history)
     last_sql = ""
     if is_edit:
-        conv_store = get_conversation_store()
+        conv_store = get_conversation_store(tenant_id)
         turns = conv_store.get_turns(req.conversation_id, limit=1)
         if turns:
             last_sql = turns[0].sql
@@ -305,12 +306,12 @@ async def run_pipeline(
 
     sys_tpl, usr_tpl = None, None
     if req.prompt_template_id:
-        tpl = get_prompt_store().get(req.prompt_template_id)
+        tpl = get_prompt_store(tenant_id).get(req.prompt_template_id)
         if tpl:
             sys_tpl, usr_tpl = tpl.system_prompt, tpl.user_prompt
             logger.info(f"[{request_id}] Step 4/8 — Prompt 模板: {tpl.name}")
     if sys_tpl is None:
-        default_tpl = get_prompt_store().get_default()
+        default_tpl = get_prompt_store(tenant_id).get_default()
         sys_tpl, usr_tpl = default_tpl.system_prompt, default_tpl.user_prompt
         logger.info(f"[{request_id}] Step 4/8 — Prompt 模板: 默认")
 
@@ -699,7 +700,7 @@ async def run_pipeline(
     history_id = ""
     if gen_result.sql:
         try:
-            history_entry = get_history_store().add(
+            history_entry = get_history_store(tenant_id).add(
                 question=req.question, sql=gen_result.sql, dialect=req.dialect,
                 row_count=row_count if executed else 0, from_cache=from_cache,
                 insight=insight_to_text(insight), followup_questions=followup_questions,
@@ -711,7 +712,7 @@ async def run_pipeline(
             logger.warning(f"[{request_id}] Step 8/8 — 历史记录失败: {e}")
     conv_id_out = req.conversation_id
     try:
-        conv_store = get_conversation_store()
+        conv_store = get_conversation_store(tenant_id)
         if not conv_id_out:
             conv = conv_store.create(title=req.question[:40])
             conv_id_out = conv.id
@@ -741,12 +742,12 @@ async def run_pipeline(
         try:
             from ..fewshot.store import FewShotExample
             example = FewShotExample(question=req.question, sql=gen_result.sql, tags=["auto"])
-            store = get_fewshot_store()
+            store = get_fewshot_store(tenant_id)
             if store.add_auto(example):
                 store.save()
                 # 同步到向量检索器
                 try:
-                    retriever = get_fewshot_retriever()
+                    retriever = get_fewshot_retriever(tenant_id)
                     await retriever.add_example(example)
                 except Exception:
                     pass

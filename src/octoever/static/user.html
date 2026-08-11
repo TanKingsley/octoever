@@ -64,6 +64,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .data-table tr:hover td { background: var(--bg); }
 /* Badge */
 .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; }
+.badge-super_admin { background: #ede9fe; color: #5b21b6; }
 .badge-admin { background: #fef3c7; color: #92400e; }
 .badge-analyst { background: #dbeafe; color: #1e40af; }
 .badge-editor { background: #d1fae5; color: #065f46; }
@@ -202,6 +203,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <h3>📋 账户信息</h3>
           <div class="info-grid">
             <div class="info-item"><span class="info-label">用户名</span><span class="info-value">{{ profile.username }}</span></div>
+            <div class="info-item"><span class="info-label">所属空间</span><span class="info-value">{{ profile.tenant_id || 'default' }}</span></div>
             <div class="info-item"><span class="info-label">角色</span><span class="info-value"><span :class="'badge badge-'+profile.role">{{ roleName(profile.role) }}</span></span></div>
             <div class="info-item"><span class="info-label">注册时间</span><span class="info-value">{{ fmtTime(profile.created_at) || '暂无' }}</span></div>
             <div class="info-item"><span class="info-label">最近登录</span><span class="info-value">{{ fmtTime(profile.last_login_at) || '暂无记录' }}</span></div>
@@ -266,10 +268,17 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <div class="form-group">
                 <label>角色</label>
                 <select class="form-input" v-model="newUser.role" style="min-width:auto">
-                  <option value="viewer">👁️ 查看者</option>
-                  <option value="editor">✏️ 编辑者</option>
-                  <option value="analyst">📊 分析师</option>
+                  <option v-if="isSuperAdmin" value="super_admin">👑 超级管理员</option>
                   <option value="admin">🔑 管理员</option>
+                  <option value="analyst">📊 分析师</option>
+                  <option value="editor">✏️ 编辑者</option>
+                  <option value="viewer">👁️ 查看者</option>
+                </select>
+              </div>
+              <div class="form-group" v-if="isSuperAdmin">
+                <label>空间</label>
+                <select class="form-input" v-model="newUser.tenant_id" style="min-width:auto">
+                  <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }} ({{ t.id }})</option>
                 </select>
               </div>
               <button class="btn btn-primary" @click="doCreateUser" :disabled="creating">{{ creating ? '⏳' : '创建用户' }}</button>
@@ -286,10 +295,11 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <div class="form-group">
                 <label>角色</label>
                 <select class="form-input" v-model="invite.role" style="min-width:auto">
-                  <option value="viewer">👁️ 查看者</option>
-                  <option value="editor">✏️ 编辑者</option>
-                  <option value="analyst">📊 分析师</option>
+                  <option v-if="isSuperAdmin" value="super_admin">👑 超级管理员</option>
                   <option value="admin">🔑 管理员</option>
+                  <option value="analyst">📊 分析师</option>
+                  <option value="editor">✏️ 编辑者</option>
+                  <option value="viewer">👁️ 查看者</option>
                 </select>
               </div>
               <button class="btn btn-primary" @click="doInvite" :disabled="inviting">{{ inviting ? '⏳' : '发送邀请' }}</button>
@@ -310,7 +320,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           </div>
           <div v-if="usersLoading" style="text-align:center;padding:20px"><span class="spinner"></span></div>
           <table v-else class="data-table">
-            <thead><tr><th>用户</th><th>邮箱</th><th>角色</th><th>注册时间</th><th>最近登录</th><th style="width:80px">操作</th></tr></thead>
+            <thead><tr><th>用户</th><th>邮箱</th><th v-if="isSuperAdmin">空间</th><th>角色</th><th>注册时间</th><th>最近登录</th><th style="width:80px">操作</th></tr></thead>
             <tbody>
               <template v-for="u in filteredUsers" :key="u.username">
               <tr>
@@ -327,6 +337,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   </div>
                 </td>
                 <td style="font-size:11px">{{ u.email || '-' }}</td>
+                <td v-if="isSuperAdmin" style="font-size:11px">
+                  <span style="display:inline-block;padding:2px 8px;background:var(--bg);border-radius:4px;font-size:10px;color:var(--text-muted);font-family:var(--mono)">{{ u.tenant_id || 'default' }}</span>
+                </td>
                 <td>
                   <template v-if="roleChanging[u.username]">
                     <span style="font-size:10px">改为 {{ roleName(roleChanging[u.username]) }}？</span>
@@ -334,6 +347,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="$set(roleChanging, u.username, null)">取消</button>
                   </template>
                   <select v-else :value="u.role" @change="onRoleSelect(u.username, $event.target.value)" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer">
+                    <option v-if="isSuperAdmin" value="super_admin">👑 超级管理员</option>
                     <option value="admin">🔑 管理员</option>
                     <option value="analyst">📊 分析师</option>
                     <option value="editor">✏️ 编辑者</option>
@@ -360,7 +374,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               </tr>
               <!-- 改密内联行 -->
               <tr v-if="resettingPw===u.username" style="background:var(--bg)">
-                <td colspan="6">
+                <td :colspan="isSuperAdmin ? 7 : 6">
                   <div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px">
                     <span style="color:var(--text);white-space:nowrap">🔑 重置 {{ u.username }} 的密码：</span>
                     <input class="form-input" v-model="resetPw" type="password" placeholder="新密码（8位含字母+数字）" autocomplete="new-password" style="width:200px;padding:4px 8px;font-size:11px" @keyup.enter="doResetPw(u.username)">
@@ -502,6 +516,8 @@ const app = Vue.createApp({
         {key:'7d',label:'近7天'},{key:'30d',label:'近30天'},
       ],
       actionTypes: [],
+      // 空间列表
+      tenants: [],
       // 角色变更确认
       roleChanging: {},
       // 移除确认（内联）
@@ -509,7 +525,8 @@ const app = Vue.createApp({
     }
   },
   computed: {
-    isAdmin() { return window.AppStore?.role === 'admin' },
+    isAdmin() { return window.AppStore?.role === 'admin' || window.AppStore?.role === 'super_admin' },
+    isSuperAdmin() { return window.AppStore?.role === 'super_admin' },
     initial() { return (this.profile.nickname || this.profile.username || '?').charAt(0).toUpperCase() },
     filteredUsers() {
       if (!this.userSearch) return this.users
@@ -526,9 +543,9 @@ const app = Vue.createApp({
       return this.auditLogs.map(a => a.user).filter(u => { if (seen.has(u) || !u) return false; seen.add(u); return true }).sort()
     },
     roleStats() {
-      const order = ['admin','analyst','editor','viewer']
-      const emoji = {admin:'🔑',analyst:'📊',editor:'✏️',viewer:'👁️'}
-      const label = {admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}
+      const order = ['super_admin','admin','analyst','editor','viewer']
+      const emoji = {super_admin:'👑',admin:'🔑',analyst:'📊',editor:'✏️',viewer:'👁️'}
+      const label = {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}
       const counts = {}
       this.users.forEach(u => { counts[u.role] = (counts[u.role]||0) + 1 })
       return order.map(r => ({role:r, emoji:emoji[r], label:label[r], count:counts[r]||0}))
@@ -550,7 +567,7 @@ const app = Vue.createApp({
     this.pageLoading = false
   },
   methods: {
-    roleName(r) { return {admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
+    roleName(r) { return {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
     doLogout() {
       localStorage.clear();
       window.location.href = '/login';
@@ -611,6 +628,10 @@ const app = Vue.createApp({
       this.usersLoading = true
       try { const r = await fetch('/api/v1/admin/users'); this.users = await r.json() } catch(e) {}
       this.usersLoading = false
+    },
+    async loadTenants() {
+      if (!this.isSuperAdmin) return
+      try { const r = await fetch('/api/v1/admin/tenants'); this.tenants = await r.json() } catch(e) {}
     },
     timeAgo(t) {
       if (!t) return ''
@@ -805,7 +826,7 @@ const app = Vue.createApp({
   },
   watch: {
     tab(v) {
-      if (v==='members') this.loadUsers()
+      if (v==='members') { this.loadUsers(); this.loadTenants(); }
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
     }
   }

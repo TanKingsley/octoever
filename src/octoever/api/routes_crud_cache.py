@@ -6,7 +6,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .deps import get_cache, get_history_store
+from .deps import get_cache, get_history_store, get_tenant
 from .schemas import HistoryEntryOut, HistoryListOut, HistoryStatsOut
 
 logger = logging.getLogger(__name__)
@@ -16,8 +16,8 @@ router = APIRouter()
 # ══ Cache ══
 
 @router.get("/cache/stats")
-async def cache_stats():
-    cache = get_cache()
+async def cache_stats(request: Request):
+    cache = get_cache(get_tenant(request))
     if cache is None:
         return {"enabled": False}
     return {"enabled": True, **cache.stats()}
@@ -25,7 +25,7 @@ async def cache_stats():
 
 @router.delete("/cache")
 async def clear_cache(request: Request):
-    cache = get_cache()
+    cache = get_cache(get_tenant(request))
     if cache is None:
         return {"status": "disabled", "cleared": 0}
     count = cache.clear()
@@ -39,8 +39,8 @@ async def clear_cache(request: Request):
 # ══ History ══
 
 @router.get("/history/hot")
-async def hot_queries(limit: int = 10):
-    store = get_history_store()
+async def hot_queries(request: Request, limit: int = 10):
+    store = get_history_store(get_tenant(request))
     store._ensure_loaded()
     from collections import Counter
     counter = Counter()
@@ -53,10 +53,10 @@ async def hot_queries(limit: int = 10):
 
 
 @router.get("/history", response_model=HistoryListOut)
-async def list_history(
+async def list_history(request: Request, 
     limit: int = 50, offset: int = 0, search: str = "", favorite_only: bool = False,
 ):
-    store = get_history_store()
+    store = get_history_store(get_tenant(request))
     entries = store.list_all(limit=limit, offset=offset, search=search, favorite_only=favorite_only)
     total = store.count(favorite_only=favorite_only)
     fav_count = store.count(favorite_only=True)
@@ -67,22 +67,22 @@ async def list_history(
 
 
 @router.get("/history/stats", response_model=HistoryStatsOut)
-async def history_stats():
-    store = get_history_store()
+async def history_stats(request: Request):
+    store = get_history_store(get_tenant(request))
     return HistoryStatsOut(total=store.count(), favorite_count=store.count(favorite_only=True))
 
 
 @router.delete("/history/{entry_id}")
-async def delete_history(entry_id: str):
-    store = get_history_store()
+async def delete_history(request: Request, entry_id: str):
+    store = get_history_store(get_tenant(request))
     if store.delete(entry_id):
         return {"status": "deleted", "id": entry_id}
     raise HTTPException(status_code=404, detail="History entry not found")
 
 
 @router.delete("/history")
-async def clear_history():
-    store = get_history_store()
+async def clear_history(request: Request):
+    store = get_history_store(get_tenant(request))
     count = store.clear()
     logger.info(f"查询历史已清空，删除 {count} 条")
     return {"status": "ok", "cleared": count}
@@ -90,7 +90,7 @@ async def clear_history():
 
 @router.post("/history/{entry_id}/favorite")
 async def toggle_favorite(entry_id: str, request: Request):
-    store = get_history_store()
+    store = get_history_store(get_tenant(request))
     new_state = store.toggle_favorite(entry_id)
     if new_state is None:
         raise HTTPException(status_code=404, detail="History entry not found")

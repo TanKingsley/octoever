@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
-from .deps import get_conversation_store
+from .deps import get_conversation_store, get_tenant
 from .schemas import (
     ConversationDetailOut, ConversationOut, ConversationTurnOut, ConversationUpdateRequest,
 )
@@ -16,8 +16,8 @@ router = APIRouter()
 
 
 @router.get("/conversations", response_model=list[ConversationOut])
-async def list_conversations():
-    store = get_conversation_store()
+async def list_conversations(request: Request):
+    store = get_conversation_store(get_tenant(request))
     convs = store.list_all()
     return [
         ConversationOut(
@@ -29,8 +29,8 @@ async def list_conversations():
 
 
 @router.post("/conversations", response_model=ConversationOut)
-async def create_conversation():
-    store = get_conversation_store()
+async def create_conversation(request: Request):
+    store = get_conversation_store(get_tenant(request))
     conv = store.create()
     return ConversationOut(
         id=conv.id, title=conv.title, created_at=conv.created_at,
@@ -39,8 +39,8 @@ async def create_conversation():
 
 
 @router.get("/conversations/{conv_id}", response_model=ConversationDetailOut)
-async def get_conversation(conv_id: str):
-    store = get_conversation_store()
+async def get_conversation(request: Request, conv_id: str):
+    store = get_conversation_store(get_tenant(request))
     conv = store.get(conv_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -53,16 +53,16 @@ async def get_conversation(conv_id: str):
 
 
 @router.delete("/conversations/{conv_id}")
-async def delete_conversation(conv_id: str):
-    store = get_conversation_store()
+async def delete_conversation(request: Request, conv_id: str):
+    store = get_conversation_store(get_tenant(request))
     if store.delete(conv_id):
         return {"status": "deleted", "id": conv_id}
     raise HTTPException(status_code=404, detail="Conversation not found")
 
 
 @router.delete("/conversations")
-async def clear_all_conversations():
-    store = get_conversation_store()
+async def clear_all_conversations(request: Request):
+    store = get_conversation_store(get_tenant(request))
     convs = store.list_all()
     count = 0
     for c in convs:
@@ -73,8 +73,8 @@ async def clear_all_conversations():
 
 
 @router.put("/conversations/{conv_id}")
-async def update_conversation_title(conv_id: str, req: ConversationUpdateRequest):
-    store = get_conversation_store()
+async def update_conversation_title(request: Request, conv_id: str, req: ConversationUpdateRequest):
+    store = get_conversation_store(get_tenant(request))
     conv = store.get(conv_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")

@@ -392,24 +392,27 @@ class CostTrackingLLM:
         return response
 
 
-_models_cache: dict[str, any] | None = None
+_models_cache: dict[str, dict] = {}  # {tenant_id: {model_id: model}}
 _models_cache_lock = threading.Lock()
 
 
-def _get_models_cached():
-    global _models_cache
-    if _models_cache is None:
+def _get_models_cached(tenant_id: str = "default"):
+    if tenant_id not in _models_cache:
         with _models_cache_lock:
-            if _models_cache is None:
-                store = get_cost_store("default")  # TODO: per-tenant cache
-                _models_cache = {m.identifier: m for m in store.list_models()}
-    return _models_cache
+            if tenant_id not in _models_cache:
+                store = get_cost_store(tenant_id)
+                _models_cache[tenant_id] = {m.identifier: m for m in store.list_models()}
+    return _models_cache[tenant_id]
 
 
-def invalidate_models_cache():
+def invalidate_models_cache(tenant_id: str | None = None):
+    """清除模型缓存。tenant_id=None 清除全部租户缓存。"""
     global _models_cache
     with _models_cache_lock:
-        _models_cache = None
+        if tenant_id is None:
+            _models_cache = {}
+        else:
+            _models_cache.pop(tenant_id, None)
 
 
 async def record_extraction_cost(response, label: str = "extraction", username: str = "", tenant_id: str = "default"):

@@ -46,8 +46,14 @@ _embedding_provider: Any = None
 
 
 def get_tenant(request: Request) -> str:
-    """从请求上下文提取 tenant_id。"""
-    return request.scope.get("tenant_id", "default")
+    """从请求上下文提取 tenant_id（由 TenantMiddleware 注入）。
+
+    首次命中某租户时，延迟启动该租户的后台任务。
+    """
+    tenant_id = request.scope.get("tenant_id", "default")
+    from octoever.tenant import ensure_tenant_active
+    ensure_tenant_active(tenant_id)
+    return tenant_id
 
 
 def fix_llm_json(text: str) -> str:

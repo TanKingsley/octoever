@@ -286,14 +286,12 @@ class SemanticStore:
 
 
 # 全局单例
-_store: SemanticStore | None = None
+_stores: dict[str, SemanticStore] = {}
 _lock = threading.Lock()
 
 
-def get_semantic_store() -> SemanticStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = SemanticStore()
-    return _store
+def get_semantic_store(tenant_id: str = "default") -> SemanticStore:
+    with _lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = SemanticStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

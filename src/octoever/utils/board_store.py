@@ -237,14 +237,12 @@ class BoardStore:
             return True
 
 
-_store: BoardStore | None = None
+_stores: dict[str, BoardStore] = {}
 _lock = threading.Lock()
 
 
-def get_board_store() -> BoardStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = BoardStore()
-    return _store
+def get_board_store(tenant_id: str = "default") -> BoardStore:
+    with _lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = BoardStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

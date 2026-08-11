@@ -615,7 +615,7 @@ class ExtractionEngine:
     async def _read_source(self, task: ExtractionTask) -> list[dict]:
         """读取数据源，返回 [{ref, content}, ...]。"""
         _model = self._store.get_model(self._current_task.model_id) if self._current_task else None
-        return await _read_source_impl(task.source or {}, self._store, _model, self._emit_log)
+        return await _read_source_impl(task.source or {}, self._store, _model, self._emit_log, self._tenant_id)
 
     # ── 内部：日志与进度 ──
 

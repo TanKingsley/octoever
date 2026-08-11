@@ -91,18 +91,18 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None], tena
 
 
 async def _read_source(source: dict, store, current_model: ModelConfig | None,
-                       emit_log: Callable[[str, str], None]) -> list[dict]:
+                       emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
     """读取数据源，返回 [{ref, content}, ...]。"""
     src_type = source.get("type", "")
 
     if src_type == "db_field":
         return await _read_db(source, emit_log)
     elif src_type == "file_upload":
-        return await _read_files(source, store, current_model, emit_log)
+        return await _read_files(source, store, current_model, emit_log, tenant_id)
     elif src_type == "server_dir":
         return await _read_dir(source, emit_log)
     elif src_type == "existing_files":
-        return await _read_existing_files(source, store, current_model, emit_log)
+        return await _read_existing_files(source, store, current_model, emit_log, tenant_id)
     else:
         raise ValueError(f"不支持的数据源类型: {src_type}")
 
@@ -149,7 +149,7 @@ async def _read_db(source: dict, emit_log: Callable[[str, str], None]) -> list[d
 
 
 async def _read_files(source: dict, store, current_model: ModelConfig | None,
-                      emit_log: Callable[[str, str], None]) -> list[dict]:
+                      emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
     """从文件上传数据源读取（复用 DocStore）。
 
     Excel/CSV：按行分条，每行一条提取任务。
@@ -160,7 +160,7 @@ async def _read_files(source: dict, store, current_model: ModelConfig | None,
         return []
 
     from ..utils.doc_store import get_doc_store
-    ds = get_doc_store()
+    ds = get_doc_store(tenant_id)
     items = []
     table_types = ("xlsx", "xls", "csv")
     parse_mode = source.get("parse_mode", "local")
@@ -273,9 +273,9 @@ async def _read_dir(source: dict, emit_log: Callable[[str, str], None]) -> list[
 
 
 async def _read_existing_files(source: dict, store, current_model: ModelConfig | None,
-                               emit_log: Callable[[str, str], None]) -> list[dict]:
+                               emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
     """从已有文件集读取（知识库已上传文件）。"""
     file_ids = source.get("file_ids", [])
     if not file_ids:
         return []
-    return await _read_files({"file_ids": file_ids}, store, current_model, emit_log)
+    return await _read_files({"file_ids": file_ids}, store, current_model, emit_log, tenant_id)

@@ -99,26 +99,13 @@ async def lifespan(app: FastAPI):
     _stop_email = _asyncio.Event()
     _asyncio.create_task(run_email_scheduler(_stop_email))
 
-    # 智能提取定时调度器
+    # 智能提取定时调度器 + 任务调度引擎（per-tenant 延迟启动）
     try:
-        from octoever.extraction.scheduler import get_extraction_scheduler
-        _extraction_scheduler = get_extraction_scheduler("default")  # TODO: iterate all tenants
-        _asyncio.create_task(_extraction_scheduler.start())
-        logger.info("   Sched:  智能提取定时调度器已启动")
+        from octoever.tenant import get_tenant_registry
+        await get_tenant_registry().ensure_active("default")
+        logger.info("   Sched:  智能提取调度器已启动（default 租户）")
     except Exception as e:
         logger.warning(f"   Sched:  智能提取调度器启动失败（非致命）: {e}")
-
-    # 启动任务调度引擎（优先级队列+限流）
-    try:
-        from octoever.schedule.engine import get_schedule_engine
-        from octoever.extraction.engine import get_extraction_engine
-        sched_engine = await get_schedule_engine("default")  # TODO: iterate all tenants
-        ext_engine = get_extraction_engine("default")  # TODO: iterate all tenants
-        sched_engine.set_executor(lambda tid: ext_engine.run_task(tid))
-        sched_engine.start()
-        logger.info(f"   Sched:  任务调度引擎已启动（最大并发={settings.max_concurrent_tasks or '不限'}）")
-    except Exception as e:
-        logger.warning(f"   Sched:  任务调度引擎启动失败（非致命）: {e}")
 
     _stop_file = _asyncio.Event()
     _asyncio.create_task(run_file_cleanup(_stop_file))
@@ -161,7 +148,7 @@ class NoCacheStaticMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: StarletteRequest, call_next):
         response = await call_next(request)
         path = request.url.path
-        if path.endswith('.html'):
+        if path.endswith('.html') or path.endswith('.js') or path.endswith('.css'):
             response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
         return response
 app.add_middleware(NoCacheStaticMiddleware)
@@ -234,6 +221,7 @@ if static_dir.exists():
         ("/dashboard",   "dashboard.html"),
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
+        ("/spaces",      "spaces.html"),
     ]
     for _p in _PAGES:
         _path, _file = _p[0], _p[1]

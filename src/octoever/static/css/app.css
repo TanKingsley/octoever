@@ -85,6 +85,19 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .sb-btn-logout { font-size:11px; color:var(--text-muted); }
 .sb-btn-semantic { font-size:13px; color:var(--primary); }
 
+/* Status Bar — Tenant Switcher */
+.sb-tenant-switcher { position:relative; display:flex; align-items:center; gap:4px; cursor:pointer; padding:2px 8px; border-radius:6px; transition:background .15s; }
+.sb-tenant-switcher:hover { background:var(--bg); }
+.sb-tenant-label { font-size:11px; color:var(--text); font-weight:500; }
+.sb-tenant-arrow { font-size:9px; color:var(--text-muted); }
+.sb-tenant-menu { position:absolute; top:100%; left:0; margin-top:4px; background:var(--surface); border:1px solid var(--border); border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,.1); min-width:180px; z-index:200; overflow:hidden; }
+.sb-tenant-item { padding:8px 12px; cursor:pointer; display:flex; align-items:center; justify-content:space-between; font-size:12px; transition:background .1s; }
+.sb-tenant-item:hover { background:var(--bg); }
+.sb-tenant-item.active { background:var(--primary-light); color:var(--primary); font-weight:600; }
+.sb-tenant-menu-footer { padding:6px 12px; border-top:1px solid var(--border); font-size:11px; }
+.sb-tenant-menu-footer a { color:var(--primary); text-decoration:none; }
+.sb-sep { width:1px; height:14px; background:var(--border); flex-shrink:0; }
+
 /* ===== Left Nav ===== */
 #leftnav { width:var(--leftnav-w); background:var(--surface); border-right:1px solid var(--border); display:flex; flex-direction:column; align-items:center; gap:2px; padding:var(--sp-sm) 0; flex-shrink:0; }
 #leftnav button { background:none; border:none; cursor:pointer; font-size:16px; color:var(--primary); width:30px; height:30px; border-radius:var(--r-sm); display:flex; align-items:center; justify-content:center; transition:all var(--transition); }

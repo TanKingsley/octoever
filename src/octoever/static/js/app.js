@@ -54,13 +54,42 @@ app.component('left-nav-bar', {
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
+    <a v-if="App.role==='super_admin'" href="/spaces" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--text-secondary);font-size:14px" title="空间管理">${Icons.cube}</a>
   </nav>`,
 });
 
 /* StatusBar */
 app.component('status-bar', {
-  data() { return { tooltip: null, tooltipTimer: null, Icons }; },
+  data() { return { tooltip: null, tooltipTimer: null, Icons, tenants: [], tenantMenuOpen: false }; },
+  mounted() {
+    this._loadTenantsIfAdmin();
+    document.addEventListener('click', this._onDocClick = () => { this.tenantMenuOpen = false; });
+  },
+  beforeUnmount() {
+    if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
+  },
   methods: {
+    _loadTenantsIfAdmin() {
+      // App.loadRole() 是异步的，mounted 时角色可能还没加载完
+      // 用 watch 确保角色就绪后再加载空间列表
+      if (App.role === 'super_admin') { this.loadTenants(); return true; }
+      return false;
+    },
+    async loadTenants() { try { const r = await fetch('/api/v1/admin/tenants'); if (r.ok) this.tenants = await r.json(); } catch(e) {} },
+    async switchTenant(tid) {
+      if (tid === App.tenant_id) { this.tenantMenuOpen = false; return; }
+      try {
+        const r = await fetch('/api/v1/auth/switch-tenant', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tenant_id:tid}) });
+        const d = await r.json();
+        if (r.ok && d.token) {
+          localStorage.setItem('nl2sql_token', d.token);
+          localStorage.setItem('nl2sql_tenant', d.tenant_id);
+          App.tenant_id = d.tenant_id;
+          this.tenantMenuOpen = false;
+          window.location.reload();
+        }
+      } catch(e) {}
+    },
     h(ok, details) {
       const h = App.health;
       if (h.status === 'loading') return '正在检查...';
@@ -94,8 +123,27 @@ app.component('status-bar', {
       else if (ok === 'embed') { App.settingsOpen = true; }
     },
   },
+  watch: {
+    'App.role'(v) { if (v === 'super_admin' && !this.tenants.length) this.loadTenants(); },
+  },
   template: `<div id="status-bar">
     <span class="brand"><img src="/img/octopus.png" class="sb-logo"> OctoEver</span>
+    <template v-if="App.role==='super_admin'">
+      <span class="sb-sep"></span>
+      <div class="sb-tenant-switcher" @click="tenantMenuOpen=!tenantMenuOpen">
+        <span class="sb-tenant-label">🏢 {{ App.tenant_id === 'default' ? '默认空间' : App.tenant_id }}</span>
+        <span class="sb-tenant-arrow">▾</span>
+        <div class="sb-tenant-menu" v-if="tenantMenuOpen" @click.stop>
+          <div v-for="t in tenants" :key="t.id" class="sb-tenant-item" :class="{active:t.id===App.tenant_id}" @click.stop="switchTenant(t.id)">
+            <span>{{ t.name }}</span>
+            <span style="font-size:9px;color:var(--text-dim)">{{ t.user_count }} 用户</span>
+          </div>
+          <div class="sb-tenant-menu-footer">
+            <a href="/spaces">⚙️ 管理空间</a>
+          </div>
+        </div>
+      </div>
+    </template>
     <span class="sb-version">v0.11.12</span>
     <span class="sb-indicator" @click="clickDot('db')" @mouseenter="tooltip='db'" @mouseleave="tooltip=null">
       <span class="dot" :class="statusCls('db')"></span><span class="sb-label">DB</span>

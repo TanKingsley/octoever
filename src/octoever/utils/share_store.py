@@ -121,14 +121,12 @@ class ShareStore:
             return False
 
 
-_store: ShareStore | None = None
+_stores: dict[str, ShareStore] = {}
 _lock = threading.Lock()
 
 
-def get_share_store() -> ShareStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = ShareStore()
-    return _store
+def get_share_store(tenant_id: str = "default") -> ShareStore:
+    with _lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = ShareStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

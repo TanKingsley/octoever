@@ -44,6 +44,7 @@ from .schemas import (
     SemanticMetricCreate, SemanticMetricUpdate,
     SemanticRelationCreate, SemanticRelationUpdate,
     SQLResult, SchemaInfo,
+    TenantSwitchRequest,
     TrainBatchRequest, TrainExampleRequest,
 )
 
@@ -181,6 +182,37 @@ async def refresh_token(request: Request):
     new_token = create_token(username, tenant_id, role, token_version=user.token_version)
     logger.info(f"Token 续签: username={username}")
     return {"token": new_token, "username": username, "role": role}
+
+
+@router.post("/auth/switch-tenant")
+async def switch_tenant(req: TenantSwitchRequest, request: Request):
+    """super_admin 切换活动空间：使用新 tenant_id 重新签发 JWT。"""
+    username = request.scope.get("username", "")
+    role = request.scope.get("role", "")
+    if not username:
+        raise HTTPException(status_code=401, detail="未认证")
+    if role != "super_admin":
+        raise HTTPException(status_code=403, detail="仅超级管理员可切换空间")
+
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+
+    # 验证目标空间存在
+    from ..utils.tenant_store import get_tenant_store
+    tenant = get_tenant_store().get(req.tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail=f"空间 '{req.tenant_id}' 不存在")
+
+    new_token = create_token(username, req.tenant_id, role, token_version=user.token_version)
+    logger.info(f"空间切换: user={username}, tenant={user.tenant_id} → {req.tenant_id}")
+    return {
+        "token": new_token,
+        "username": username,
+        "tenant_id": req.tenant_id,
+        "role": role,
+        "tenant_name": tenant.name,
+    }
 
 
 @router.delete("/auth/sessions")

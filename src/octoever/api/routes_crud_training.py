@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from ..fewshot.store import FewShotExample
-from .deps import get_annotation_store, get_fewshot_store, get_fewshot_retriever
+from .deps import get_annotation_store, get_fewshot_store, get_fewshot_retriever, get_tenant
 from .schemas import (
     AnnotationCreate, AnnotationListOut, AnnotationOut, AnnotationUpdate,
     TrainBatchRequest, TrainExampleRequest,
@@ -17,11 +17,11 @@ router = APIRouter()
 # ══ Annotations ══
 
 @router.get("/annotations", response_model=AnnotationListOut)
-async def list_annotations(
+async def list_annotations(request: Request, 
     limit: int = 50, offset: int = 0, status: str | None = None,
     search: str = "", min_rating: int = 0,
 ):
-    store = get_annotation_store()
+    store = get_annotation_store(get_tenant(request))
     entries = store.list_all(limit=limit, offset=offset, status=status, search=search, min_rating=min_rating)
     return AnnotationListOut(
         entries=[AnnotationOut(**e.to_dict()) for e in entries],
@@ -31,7 +31,7 @@ async def list_annotations(
 
 @router.post("/annotations", response_model=AnnotationOut)
 async def create_annotation(req: AnnotationCreate, request: Request):
-    store = get_annotation_store()
+    store = get_annotation_store(get_tenant(request))
     entry = store.add(question=req.question, original_sql=req.original_sql, tags=req.tags)
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "标注管理",
@@ -42,7 +42,7 @@ async def create_annotation(req: AnnotationCreate, request: Request):
 
 @router.put("/annotations/{entry_id}", response_model=AnnotationOut)
 async def update_annotation(entry_id: str, req: AnnotationUpdate, request: Request):
-    store = get_annotation_store()
+    store = get_annotation_store(get_tenant(request))
     kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
     if not kwargs:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -58,7 +58,7 @@ async def update_annotation(entry_id: str, req: AnnotationUpdate, request: Reque
 
 @router.delete("/annotations/{entry_id}")
 async def delete_annotation(entry_id: str, request: Request):
-    store = get_annotation_store()
+    store = get_annotation_store(get_tenant(request))
     if store.delete(entry_id):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "标注管理", f"删除标注: id={entry_id}",
@@ -68,8 +68,8 @@ async def delete_annotation(entry_id: str, request: Request):
 
 
 @router.get("/annotations/export")
-async def export_annotations(status: str | None = None):
-    store = get_annotation_store()
+async def export_annotations(request: Request, status: str | None = None):
+    store = get_annotation_store(get_tenant(request))
     status_list = [s.strip() for s in status.split(",")] if status else None
     data = store.export_training_data(status_filter=status_list)
     return {"count": len(data), "data": data}
@@ -78,8 +78,8 @@ async def export_annotations(status: str | None = None):
 # ══ Few-shot examples ══
 
 @router.get("/examples")
-async def list_examples(tag: str | None = None):
-    store = get_fewshot_store()
+async def list_examples(request: Request, tag: str | None = None):
+    store = get_fewshot_store(get_tenant(request))
     if tag:
         return [e.to_dict() for e in store.search_by_tag(tag)]
     return [e.to_dict() for e in store.list_all()]
@@ -87,8 +87,8 @@ async def list_examples(tag: str | None = None):
 
 @router.post("/examples")
 async def add_example(req: TrainExampleRequest, request: Request):
-    store = get_fewshot_store()
-    retriever = get_fewshot_retriever()
+    store = get_fewshot_store(get_tenant(request))
+    retriever = get_fewshot_retriever(get_tenant(request))
     example = FewShotExample(
         question=req.question, sql=req.sql,
         description=req.description, tags=[req.tag] if req.tag else [],
@@ -104,8 +104,8 @@ async def add_example(req: TrainExampleRequest, request: Request):
 
 @router.post("/examples/batch")
 async def add_examples_batch(req: TrainBatchRequest, request: Request):
-    store = get_fewshot_store()
-    retriever = get_fewshot_retriever()
+    store = get_fewshot_store(get_tenant(request))
+    retriever = get_fewshot_retriever(get_tenant(request))
     examples = [
         FewShotExample(question=ex.question, sql=ex.sql, tags=[req.tag] if req.tag else [])
         for ex in req.examples
@@ -121,7 +121,7 @@ async def add_examples_batch(req: TrainBatchRequest, request: Request):
 
 @router.delete("/examples/{example_id}")
 async def delete_example(example_id: str, request: Request):
-    store = get_fewshot_store()
+    store = get_fewshot_store(get_tenant(request))
     if store.remove(example_id):
         store.save()
         from ..utils.audit_log import audit

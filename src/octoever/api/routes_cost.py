@@ -126,7 +126,7 @@ async def create_model(request: Request):
         limit_action=body.get("limit_action", "alert"),
     )
     result = get_cost_store(get_tenant(request)).create_model(m)
-    invalidate_models_cache()
+    invalidate_models_cache(get_tenant(request))
     logger.info(f"成本模型创建: name={m.name} id={result.id}")
     return {"status": "ok", "id": result.id}
 
@@ -142,7 +142,7 @@ async def update_model(identifier: str, request: Request):
     result = get_cost_store(get_tenant(request)).update_model(identifier, body)
     if not result:
         raise HTTPException(status_code=404, detail="模型不存在")
-    invalidate_models_cache()
+    invalidate_models_cache(get_tenant(request))
     logger.info(f"更新成本模型: id={identifier} fields={list(body.keys())}")
     return {"status": "ok"}
 
@@ -151,7 +151,7 @@ async def update_model(identifier: str, request: Request):
 async def delete_model(identifier: str, request: Request):
     _require_role(request, "admin")
     ok = get_cost_store(get_tenant(request)).delete_model(identifier)
-    invalidate_models_cache()
+    invalidate_models_cache(get_tenant(request))
     if not ok:
         raise HTTPException(status_code=404, detail="模型不存在")
     logger.info(f"删除成本模型: id={identifier}")

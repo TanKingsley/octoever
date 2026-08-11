@@ -96,7 +96,7 @@ class UserStore:
                     username="admin",
                     password_hash=bcrypt.hashpw(b"@staticpw110", bcrypt.gensalt()).decode(),
                     tenant_id="default",
-                    role="admin",
+                    role="super_admin",
                     must_change_password=True,
                 )
                 # 创建体验账户
@@ -138,8 +138,8 @@ class UserStore:
         if not user:
             return False, None, "用户不存在"
 
-        # admin 不参与锁定（防止唯一管理员被锁后无法解锁）
-        is_admin = (user.role == "admin")
+        # admin/super_admin 不参与锁定（防止唯一管理员被锁后无法解锁）
+        is_admin = (user.role in ("admin", "super_admin"))
 
         # 检查是否被锁定
         if not is_admin and user.locked_until:
@@ -200,6 +200,12 @@ class UserStore:
         self._ensure_loaded()
         with self._lock:
             return list(self._users.values())
+
+    def list_by_tenant(self, tenant_id: str) -> list[User]:
+        """返回指定租户下的所有用户。"""
+        self._ensure_loaded()
+        with self._lock:
+            return [u for u in self._users.values() if u.tenant_id == tenant_id]
 
     def change_password(self, username: str, old_password: str, new_password: str) -> tuple[bool, str | None]:
         """修改用户密码（验证旧密码 + 写入新哈希 + 递增 token_version）。
@@ -264,8 +270,8 @@ class UserStore:
         with self._lock:
             if username not in self._users:
                 return False
-            # 至少保留 1 名 admin
-            admins = [u for u in self._users.values() if u.role == "admin"]
+            # 至少保留 1 名管理员（admin 或 super_admin）
+            admins = [u for u in self._users.values() if u.role in ("admin", "super_admin")]
             if len(admins) <= 1 and username in {a.username for a in admins}:
                 return False
             del self._users[username]

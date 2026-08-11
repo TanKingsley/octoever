@@ -173,14 +173,12 @@ class ApprovalStore:
 
 
 # 全局单例
-_store: ApprovalStore | None = None
+_stores: dict[str, ApprovalStore] = {}
 _lock = threading.Lock()
 
 
-def get_approval_store() -> ApprovalStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = ApprovalStore()
-    return _store
+def get_approval_store(tenant_id: str = "default") -> ApprovalStore:
+    with _lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = ApprovalStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

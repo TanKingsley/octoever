@@ -595,17 +595,15 @@ class DocStore:
 
 # ── 全局单例（用于 API 路由，不带 provider） ──
 
-_store: DocStore | None = None
+_stores: dict[str, DocStore] = {}
 _lock = threading.Lock()
 
 
-def get_doc_store() -> DocStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = DocStore()
-    return _store
+def get_doc_store(tenant_id: str = "default") -> DocStore:
+    with _lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = DocStore(tenant_id=tenant_id)
+        return _stores[tenant_id]
 
 
 def _hash_text(text: str) -> str:

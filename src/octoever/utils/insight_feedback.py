@@ -113,14 +113,12 @@ class InsightFeedbackStore:
 
 
 # 全局单例
-_store: InsightFeedbackStore | None = None
+_stores: dict[str, InsightFeedbackStore] = {}
 _lock = threading.Lock()
 
 
-def get_insight_feedback_store() -> InsightFeedbackStore:
-    global _store
-    if _store is None:
-        with _lock:
-            if _store is None:
-                _store = InsightFeedbackStore()
-    return _store
+def get_insight_feedback_store(tenant_id: str = "default") -> InsightFeedbackStore:
+    with _lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = InsightFeedbackStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

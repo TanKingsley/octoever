@@ -3,5 +3,8 @@
 """
 
 from .routes import router as admin_router
+from .tenant_routes import router as tenant_router
+
+admin_router.include_router(tenant_router)
 
 __all__ = ["admin_router"]
