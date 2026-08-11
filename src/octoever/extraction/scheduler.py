@@ -308,14 +308,12 @@ class ExtractionScheduler:
 
 import threading
 
-_scheduler: ExtractionScheduler | None = None
-_lock = threading.Lock()
+_schedulers: dict[str, ExtractionScheduler] = {}
+_scheduler_lock = threading.Lock()
 
 
 def get_extraction_scheduler(tenant_id: str = "default") -> ExtractionScheduler:
-    global _scheduler
-    if _scheduler is None:
-        with _lock:
-            if _scheduler is None:
-                _scheduler = ExtractionScheduler(tenant_id=tenant_id)
-    return _scheduler
+    with _scheduler_lock:
+        if tenant_id not in _schedulers:
+            _schedulers[tenant_id] = ExtractionScheduler(tenant_id=tenant_id)
+        return _schedulers[tenant_id]

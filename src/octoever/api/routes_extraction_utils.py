@@ -32,7 +32,8 @@ def _mask_sensitive(data: dict, request: Request) -> dict:
     return masked
 
 
-def _get_tenant(request: Request) -> str:
+def get_tenant(request: Request) -> str:
+    """从请求上下文提取 tenant_id（由 TenantMiddleware 注入）。"""
     return request.scope.get("tenant_id", "default")
 
 

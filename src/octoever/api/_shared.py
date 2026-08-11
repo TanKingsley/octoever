@@ -235,7 +235,7 @@ async def save_results_to_db(
 
     from ..extraction.engine import get_extraction_engine
 
-    engine = get_extraction_engine()
+    engine = get_extraction_engine(request.scope.get("tenant_id", "default"))
     try:
         saved = await engine._save_results_to_db(t, [r.get("id") for r in unsaved])
         failed = len(unsaved) - saved

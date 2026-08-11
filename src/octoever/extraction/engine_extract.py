@@ -47,6 +47,7 @@ async def _extract_one(
     _file_path: str = "",
     _filename: str = "",
     _task: Any = None,
+    tenant_id: str = "default",
 ) -> dict:
     """对单条数据调用 LLM 提取结构化字段。"""
     result = {
@@ -87,13 +88,13 @@ async def _extract_one(
     # 预算检查：limit_action=block → 拦截；fallback → 降为默认模型
     _model_id = (model.model_name or model.name or "").strip().lower() if model else ""
     if _model_id:
-        block_reason = await _check_budget_blocked(_model_id)
+        block_reason = await _check_budget_blocked(_model_id, tenant_id)
         if block_reason:
             result["error"] = block_reason
             result["status"] = "failed"
             emit_log("WARN", f"[预算] [{source_ref}] {block_reason}")
             return result
-        if await _check_budget_fallback(_model_id):
+        if await _check_budget_fallback(_model_id, tenant_id):
             emit_log("WARN", f"[预算] [{source_ref}] 降为系统默认模型（fallback）")
             model = None  # _build_model_llm 将使用系统默认配置
 
@@ -111,12 +112,12 @@ async def _extract_one(
             if llm is None:
                 raise RuntimeError("_build_model_llm 返回 None")
             # 限流检查：已达限额的模型在调用前获取信号量
-            sem = await _get_throttle_sem((model.model_name or model.name or "").strip().lower()) if model else None
+            sem = await _get_throttle_sem((model.model_name or model.name or "").strip().lower(), tenant_id) if model else None
             if sem is not None:
                 await sem.acquire()
             uname = getattr(_task, "created_by", "") or "" if _task else ""
             if hasattr(llm, "set_task_context"):
-                llm.set_task_context(task_id=_task.id, task_name=_task.name, username=uname)
+                llm.set_task_context(task_id=_task.id, task_name=_task.name, username=uname, tenant_id=tenant_id)
             elif hasattr(llm, "set_context"):
                 llm.set_context(label="extraction", username=uname)
             from langchain_core.messages import SystemMessage, HumanMessage

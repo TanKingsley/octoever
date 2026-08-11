@@ -7,7 +7,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 from ..extraction.store import ExtractionConfig, get_extraction_store
-from .routes_extraction_utils import _require_role, _log
+from .routes_extraction_utils import _require_role, get_tenant, _log
 
 logger = logging.getLogger(__name__)
 
@@ -15,8 +15,8 @@ router = APIRouter(tags=["extraction"])
 
 
 @router.get("/configs")
-async def list_configs():
-    store = get_extraction_store()
+async def list_configs(request: Request):
+    store = get_extraction_store(get_tenant(request))
     return [{
         "id": c.id, "name": c.name, "mode": c.mode,
         "field_count": len(c.fields), "usage_count": c.usage_count,
@@ -27,8 +27,8 @@ async def list_configs():
 
 
 @router.get("/configs/{config_id}")
-async def get_config(config_id: str):
-    c = get_extraction_store().get_config(config_id)
+async def get_config(config_id: str, request: Request):
+    c = get_extraction_store(get_tenant(request)).get_config(config_id)
     if not c:
         raise HTTPException(status_code=404, detail="配置不存在")
     return {
@@ -57,7 +57,7 @@ async def create_config(request: Request):
     )
     if not cfg.name:
         raise HTTPException(status_code=400, detail="配置名称不能为空")
-    result = get_extraction_store().create_config(cfg)
+    result = get_extraction_store(get_tenant(request)).create_config(cfg)
     logger.info(f"创建配置: name={cfg.name} id={result.id}")
     _log(request, "创建配置", cfg.name)
     return {"status": "ok", "id": result.id}
@@ -67,7 +67,7 @@ async def create_config(request: Request):
 async def update_config(config_id: str, request: Request):
     _require_role(request, "analyst")
     body = await request.json()
-    result = get_extraction_store().update_config(config_id, body)
+    result = get_extraction_store(get_tenant(request)).update_config(config_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="配置不存在")
     logger.info(f"更新配置: id={config_id[:12]} fields={list(body.keys())}")
@@ -77,7 +77,7 @@ async def update_config(config_id: str, request: Request):
 @router.delete("/configs/{config_id}")
 async def delete_config(config_id: str, request: Request):
     _require_role(request, "admin")
-    ok = get_extraction_store().delete_config(config_id)
+    ok = get_extraction_store(get_tenant(request)).delete_config(config_id)
     if not ok:
         raise HTTPException(status_code=404, detail="配置不存在")
     logger.info(f"删除配置: id={config_id}")
@@ -88,7 +88,7 @@ async def delete_config(config_id: str, request: Request):
 @router.post("/configs/{config_id}/toggle")
 async def toggle_config(config_id: str, request: Request):
     _require_role(request, "analyst")
-    store = get_extraction_store()
+    store = get_extraction_store(get_tenant(request))
     cfg = store.get_config(config_id)
     if not cfg:
         raise HTTPException(status_code=404, detail="配置不存在")

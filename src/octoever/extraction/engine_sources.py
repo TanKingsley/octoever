@@ -13,7 +13,7 @@ from .store import ExtractionTask, ModelConfig
 logger = logging.getLogger(__name__)
 
 
-async def _count_source(source: dict, emit_log: Callable[[str, str], None]) -> int:
+async def _count_source(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> int:
     """快速估算数据源条目数（不加载全部数据）。"""
     src_type = source.get("type", "")
     if src_type == "db_field":
@@ -39,7 +39,7 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None]) -> i
         if not file_ids:
             return 0
         from ..utils.doc_store import get_doc_store
-        ds = get_doc_store()
+        ds = get_doc_store(tenant_id)
         count = 0
         table_types = ("xlsx", "xls", "csv")
         for fid in file_ids:

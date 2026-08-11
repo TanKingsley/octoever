@@ -7,18 +7,12 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..schedule.store import get_schedule_store, SchedulePolicy
+from ..api.routes_extraction_utils import get_tenant, _require_role
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/schedule", tags=["schedule"])
 
 
-def _require_role(request: Request, min_role: str = "analyst") -> None:
-    role = request.scope.get("role", "")
-    levels = {"admin": 100, "analyst": 60, "editor": 40, "viewer": 20}
-    required = levels.get(min_role, 60)
-    current = levels.get(role, 0)
-    if current < required:
-        raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -26,13 +20,13 @@ def _require_role(request: Request, min_role: str = "analyst") -> None:
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/policies")
-async def list_policies():
+async def list_policies(request: Request):
     return {"policies": [
         {"id": p.id, "name": p.name, "enabled": p.enabled,
          "policy_type": p.policy_type, "scope_type": p.scope_type, "scope_ids": p.scope_ids,
          "config": p.config, "sort_order": p.sort_order,
          "created_at": p.created_at, "updated_at": p.updated_at}
-        for p in get_schedule_store().list()
+        for p in get_schedule_store(get_tenant(request)).list()
     ]}
 
 
@@ -50,7 +44,7 @@ async def create_policy(request: Request):
         scope_ids=body.get("scope_ids", []),
         config=body.get("config", {}),
     )
-    result = get_schedule_store().create(p)
+    result = get_schedule_store(get_tenant(request)).create(p)
     logger.info(f"创建调度策略: name={name} type={p.policy_type} id={result.id[:12]}")
     return {"status": "ok", "id": result.id}
 
@@ -59,7 +53,7 @@ async def create_policy(request: Request):
 async def update_policy(policy_id: str, request: Request):
     _require_role(request, "analyst")
     body = await request.json()
-    result = get_schedule_store().update(policy_id, body)
+    result = get_schedule_store(get_tenant(request)).update(policy_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="策略不存在")
     logger.info(f"更新调度策略: id={policy_id[:12]} fields={list(body.keys())}")
@@ -69,7 +63,7 @@ async def update_policy(policy_id: str, request: Request):
 @router.delete("/policies/{policy_id}")
 async def delete_policy(policy_id: str, request: Request):
     _require_role(request, "admin")
-    ok = get_schedule_store().delete(policy_id)
+    ok = get_schedule_store(get_tenant(request)).delete(policy_id)
     if not ok:
         raise HTTPException(status_code=404, detail="策略不存在")
     logger.info(f"删除调度策略: id={policy_id[:12]}")
@@ -81,11 +75,11 @@ async def delete_policy(policy_id: str, request: Request):
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/queue")
-async def get_queue():
+async def get_queue(request: Request):
     from ..schedule.engine import get_schedule_engine
-    sched = await get_schedule_engine()
+    sched = await get_schedule_engine(get_tenant(request))
     status = sched.get_queue_status()
-    policies = get_schedule_store().list()
+    policies = get_schedule_store(get_tenant(request)).list()
     max_c = 10
     for p in policies:
         if p.enabled and p.policy_type == "rate_limit" and (p.config or {}).get("dimension") == "global":
@@ -94,15 +88,15 @@ async def get_queue():
 
 
 @router.get("/stats")
-async def get_stats():
+async def get_stats(request: Request):
     from ..schedule.engine import get_schedule_engine
     from ..config import settings
-    sched = await get_schedule_engine()
+    sched = await get_schedule_engine(get_tenant(request))
     status = sched.get_queue_status()
     max_c = settings.max_concurrent_tasks or 10
     # 策略值覆盖系统默认
     from ..schedule.store import get_schedule_store
-    for p in (get_schedule_store().list() or []):
+    for p in (get_schedule_store(get_tenant(request)).list() or []):
         if p.enabled and p.policy_type == "rate_limit":
             mc = int((p.config or {}).get("max_concurrent", 0) or 0)
             if mc > 0: max_c = mc; break

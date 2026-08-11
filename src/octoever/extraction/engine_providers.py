@@ -34,7 +34,7 @@ class _DifyLLM:
         self._client: Any = None
         self._log_cb = log_cb
 
-    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
+    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = "", tenant_id: str = "default"):
         self._ctx_username = username or "octoever"
 
     def _plog(self, level: str, msg: str):
@@ -113,7 +113,7 @@ class _FastGPTLLM:
         self._client: Any = None
         self._log_cb = log_cb
 
-    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
+    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = "", tenant_id: str = "default"):
         self._ctx_task_id = task_id
         self._ctx_task_name = task_name
         self._ctx_username = username
@@ -213,10 +213,11 @@ class _PowerAgentLLM:
         self._client: Any = None
         self._log_cb = log_cb
 
-    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = ""):
+    def set_task_context(self, task_id: str = "", task_name: str = "", username: str = "", tenant_id: str = "default"):
         self._ctx_task_id = task_id
         self._ctx_task_name = task_name
         self._ctx_username = username
+        self._ctx_tenant_id = tenant_id
 
     def _plog(self, level: str, msg: str):
         """双写：控制台 + 任务 UI 日志。"""
@@ -264,7 +265,7 @@ class _PowerAgentLLM:
                     return _PowerAgentLLM._cached_token
                 except Exception as e:
                     last_err = e
-                    self._plog("WARN", f"Token获取失败 (attempt={attempt+1}/3): {e}")
+                    self._plog("WARN", f"Token获取失败 (attempt={attempt+1}/3) [{type(e).__name__}]: {e}")
                     if attempt < 2:
                         await _asyncio.sleep(1.0 * (attempt + 1))
             self._plog("ERROR", f"Token获取最终失败: {last_err}")
@@ -283,7 +284,7 @@ class _PowerAgentLLM:
         url = f"{self._model.base_url}/openapi/agentflow/chat/v1/file/upload"
         fp = Path(filepath)
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=60.0) as client:
                 with open(filepath, "rb") as f:
                     resp = await client.post(url,
                         data={"chatId": chat_id, "chatItemId": chatitem_id,
@@ -300,7 +301,7 @@ class _PowerAgentLLM:
                 self._plog("INFO", f"文件上传成功: {fp.name}")
                 return ref
         except Exception as e:
-            self._plog("ERROR", f"文件上传异常: {e}")
+            self._plog("ERROR", f"文件上传异常 [{type(e).__name__}]: {e}")
             raise
 
     async def ainvoke(self, messages, chat_id: str = "", chatitem_id: str = "") -> _FakeResponse:
@@ -351,7 +352,7 @@ class _PowerAgentLLM:
         """记录 PA 调用成本（成功/失败均记录）。"""
         try:
             from ..cost.store import CostRecord, get_cost_store
-            store = get_cost_store()
+            store = get_cost_store(getattr(self, "_ctx_tenant_id", "default"))
             model_id = (self._model.model_name or self._model.name or "").strip().lower()
             cost_model = store.get_model(model_id)
             if not cost_model or not cost_model.enabled:

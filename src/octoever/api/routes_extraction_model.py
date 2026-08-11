@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..config import settings
 from ..extraction.store import ModelConfig, get_extraction_store
-from .routes_extraction_utils import _require_role, _mask_sensitive, _log
+from .routes_extraction_utils import _require_role, get_tenant, _mask_sensitive, _log
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ router = APIRouter(tags=["extraction"])
 
 @router.get("/models")
 async def list_models(request: Request):
-    store = get_extraction_store()
+    store = get_extraction_store(get_tenant(request))
     import time as _t
     today = _t.strftime("%Y-%m-%d")
     return [_mask_sensitive({
@@ -45,7 +45,7 @@ async def list_models(request: Request):
 
 @router.get("/models/{model_id}")
 async def get_model(model_id: str, request: Request):
-    m = get_extraction_store().get_model(model_id)
+    m = get_extraction_store(get_tenant(request)).get_model(model_id)
     if not m:
         raise HTTPException(status_code=404, detail="模型配置不存在")
     return _mask_sensitive({
@@ -93,7 +93,7 @@ async def create_model(request: Request):
     )
     if not m.name:
         raise HTTPException(status_code=400, detail="模型名称不能为空")
-    result = get_extraction_store().create_model(m)
+    result = get_extraction_store(get_tenant(request)).create_model(m)
     logger.info(f"创建模型: name={m.name} mode={m.mode} id={result.id}")
     _log(request, "创建模型", m.name)
     return {"status": "ok", "id": result.id}
@@ -104,11 +104,11 @@ async def update_model(model_id: str, request: Request):
     _require_role(request, "analyst")
     body = await request.json()
     # 获取旧 model_name，用于同步成本模型
-    old_model = get_extraction_store().get_model(model_id)
+    old_model = get_extraction_store(get_tenant(request)).get_model(model_id)
     old_name = (old_model.model_name if old_model else "").strip().lower()
     new_name = (body.get("model_name", "") or "").strip().lower()
 
-    result = get_extraction_store().update_model(model_id, body)
+    result = get_extraction_store(get_tenant(request)).update_model(model_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="模型配置不存在")
     logger.info(f"更新模型: id={model_id[:12]} fields={list(body.keys())}")
@@ -117,7 +117,7 @@ async def update_model(model_id: str, request: Request):
     if new_name and new_name != old_name:
         try:
             from ..cost.store import get_cost_store
-            cost_store = get_cost_store()
+            cost_store = get_cost_store(get_tenant(request))
             cost_model = cost_store.get_model(old_name)
             if cost_model:
                 cost_store.update_model(old_name, {"identifier": new_name})
@@ -135,7 +135,7 @@ async def update_model(model_id: str, request: Request):
 @router.delete("/models/{model_id}")
 async def delete_model(model_id: str, request: Request):
     _require_role(request, "admin")
-    ok = get_extraction_store().delete_model(model_id)
+    ok = get_extraction_store(get_tenant(request)).delete_model(model_id)
     if not ok:
         raise HTTPException(status_code=404, detail="模型配置不存在")
     logger.info(f"删除模型: id={model_id}")
@@ -323,9 +323,9 @@ async def test_unsaved_model(request: Request):
 
 
 @router.post("/models/{model_id}/test")
-async def test_model(model_id: str):
+async def test_model(model_id: str, request: Request):
     """测试模型连接——发送简单 ping，仅验证连通性和认证。"""
-    m = get_extraction_store().get_model(model_id)
+    m = get_extraction_store(get_tenant(request)).get_model(model_id)
     if not m:
         raise HTTPException(status_code=404, detail="模型配置不存在")
 
@@ -398,8 +398,8 @@ async def test_model(model_id: str):
             tokens = response.response_metadata.get("token_usage", {}).get("total_tokens", 0)
 
         # 持久化测试结果
-        get_extraction_store().update_model(model_id, {"last_test_ok": True, "last_test_msg": f"{elapsed}ms"})
-        get_extraction_store().increment_model_call_count(model_id)
+        get_extraction_store(get_tenant(request)).update_model(model_id, {"last_test_ok": True, "last_test_msg": f"{elapsed}ms"})
+        get_extraction_store(get_tenant(request)).increment_model_call_count(model_id)
         logger.info(f"模型测试成功: id={model_id} elapsed={elapsed}ms tokens={tokens}")
 
         return {
@@ -417,5 +417,5 @@ async def test_model(model_id: str):
         logger.warning(f"模型测试失败: id={model_id} error={err[:200]}")
         if "JSON" in err or "Unexpected token" in err:
             err = "API 返回了非预期格式（可能 Base URL 填错或厂商返回错误），请检查地址和 Key"
-        get_extraction_store().update_model(model_id, {"last_test_ok": False, "last_test_msg": err[:100]})
+        get_extraction_store(get_tenant(request)).update_model(model_id, {"last_test_ok": False, "last_test_msg": err[:100]})
         return {"status": "failed", "error": err[:300]}

@@ -603,13 +603,14 @@ class ExtractionEngine:
             content, source_ref, index, config, model,
             max_retries, timeout, retry_interval,
             _cloud_file, _file_path, _filename, _task,
+            tenant_id=self._tenant_id,
         )
 
     # ── 内部：数据源读取 ──
 
     async def _count_source(self, task: ExtractionTask) -> int:
         """快速估算数据源条目数（不加载全部数据）。"""
-        return await _count_source_impl(task.source or {}, self._emit_log)
+        return await _count_source_impl(task.source or {}, self._emit_log, tenant_id=self._tenant_id)
 
     async def _read_source(self, task: ExtractionTask) -> list[dict]:
         """读取数据源，返回 [{ref, content}, ...]。"""

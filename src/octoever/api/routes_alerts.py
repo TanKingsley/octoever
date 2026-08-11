@@ -7,28 +7,14 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..alerts.store import get_alert_store, AlertRule, AlertChannel, AlertHistory
+from ..api.routes_extraction_utils import get_tenant, _require_role, _log
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 
-def _require_role(request: Request, min_role: str = "analyst") -> None:
-    role = request.scope.get("role", "")
-    levels = {"admin": 100, "analyst": 60, "editor": 40, "viewer": 20}
-    required = levels.get(min_role, 60)
-    current = levels.get(role, 0)
-    if current < required:
-        raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
 
 
-def _log_audit(request: Request, action: str, detail: str = "") -> None:
-    try:
-        from ..utils.audit_log import audit
-        user = request.scope.get("user", "unknown")
-        ip = request.client.host if request.client else ""
-        audit(user, action, detail, ip)
-    except Exception:
-        pass
 
 
 # ═══════════════════════════════════════════════════════════
@@ -36,9 +22,9 @@ def _log_audit(request: Request, action: str, detail: str = "") -> None:
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/channels")
-async def list_channels():
+async def list_channels(request: Request):
     """列出所有通知渠道配置。"""
-    store = get_alert_store()
+    store = get_alert_store(get_tenant(request))
     channels = store.list_channels()
     return {"channels": [
         {"type": c.type, "name": c.name, "enabled": c.enabled,
@@ -52,7 +38,7 @@ async def list_channels():
 async def get_channel(channel_type: str, request: Request):
     """获取单个渠道配置详情（仅 admin 可查看敏感字段）。"""
     _require_role(request, "analyst")
-    ch = get_alert_store().get_channel(channel_type)
+    ch = get_alert_store(get_tenant(request)).get_channel(channel_type)
     if not ch:
         raise HTTPException(status_code=404, detail="渠道不存在")
     role = request.scope.get("role", "")
@@ -68,20 +54,20 @@ async def update_channel(channel_type: str, request: Request):
     """更新通知渠道配置。"""
     _require_role(request, "admin")
     body = await request.json()
-    result = get_alert_store().update_channel(channel_type, body)
+    result = get_alert_store(get_tenant(request)).update_channel(channel_type, body)
     if not result:
         raise HTTPException(status_code=404, detail="渠道不存在")
-    _log_audit(request, "告警渠道配置", f"更新 {channel_type}")
+    _log(request, "告警渠道配置", f"更新 {channel_type}")
     logger.info(f"告警渠道更新: type={channel_type}")
     return {"status": "ok"}
 
 
 @router.post("/channels/{channel_type}/test")
-async def test_channel(channel_type: str):
+async def test_channel(channel_type: str, request: Request):
     """测试渠道连接。"""
     from ..alerts.senders import send_alert
     from ..alerts.store import get_alert_store
-    ch = get_alert_store().get_channel(channel_type)
+    ch = get_alert_store(get_tenant(request)).get_channel(channel_type)
     if not ch:
         raise HTTPException(status_code=404, detail="渠道不存在")
     if not ch.enabled:
@@ -95,9 +81,9 @@ async def test_channel(channel_type: str):
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/rules")
-async def list_rules():
+async def list_rules(request: Request):
     """列出所有告警规则。"""
-    store = get_alert_store()
+    store = get_alert_store(get_tenant(request))
     rules = store.list_rules()
     return {"rules": [
         {"id": r.id, "name": r.name, "enabled": r.enabled,
@@ -140,8 +126,8 @@ async def create_rule(request: Request):
         conditions=body.get("conditions", []),
         condition_groups=body.get("condition_groups", []),
     )
-    result = get_alert_store().create_rule(r)
-    _log_audit(request, "创建告警规则", name)
+    result = get_alert_store(get_tenant(request)).create_rule(r)
+    _log(request, "创建告警规则", name)
     logger.info(f"告警规则创建: name={name} id={result.id}")
     return {"status": "ok", "id": result.id}
 
@@ -151,10 +137,10 @@ async def update_rule(rule_id: str, request: Request):
     """更新告警规则。"""
     _require_role(request, "analyst")
     body = await request.json()
-    result = get_alert_store().update_rule(rule_id, body)
+    result = get_alert_store(get_tenant(request)).update_rule(rule_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="规则不存在")
-    _log_audit(request, "更新告警规则", rule_id)
+    _log(request, "更新告警规则", rule_id)
     logger.info(f"告警规则更新: id={rule_id}")
     return {"status": "ok"}
 
@@ -163,10 +149,10 @@ async def update_rule(rule_id: str, request: Request):
 async def delete_rule(rule_id: str, request: Request):
     """删除告警规则。"""
     _require_role(request, "admin")
-    ok = get_alert_store().delete_rule(rule_id)
+    ok = get_alert_store(get_tenant(request)).delete_rule(rule_id)
     if not ok:
         raise HTTPException(status_code=404, detail="规则不存在")
-    _log_audit(request, "删除告警规则", rule_id)
+    _log(request, "删除告警规则", rule_id)
     logger.info(f"告警规则删除: id={rule_id}")
     return {"status": "deleted"}
 
@@ -177,7 +163,7 @@ async def reorder_rules(request: Request):
     _require_role(request, "analyst")
     body = await request.json()
     rule_ids = body.get("rule_ids", [])
-    get_alert_store().reorder_rules(rule_ids)
+    get_alert_store(get_tenant(request)).reorder_rules(rule_ids)
     logger.info(f"告警规则排序: count={len(rule_ids)}")
     return {"status": "ok"}
 
@@ -187,11 +173,11 @@ async def reorder_rules(request: Request):
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/history")
-async def list_history(days: int = Query(30), limit: int = Query(200),
+async def list_history(request: Request, days: int = Query(30), limit: int = Query(200),
                        rule_id: str = Query(""), status: str = Query(""),
                        channel: str = Query(""), search: str = Query("")):
     """查询告警历史（支持筛选）。"""
-    entries = get_alert_store().list_history(days=days, limit=9999)
+    entries = get_alert_store(get_tenant(request)).list_history(days=days, limit=9999)
     if rule_id:
         entries = [h for h in entries if h.rule_id == rule_id]
     if status:
@@ -213,9 +199,9 @@ async def list_history(days: int = Query(30), limit: int = Query(200),
 
 
 @router.get("/rules/{rule_id}/history")
-async def get_rule_history(rule_id: str, days: int = Query(30), limit: int = Query(50)):
+async def get_rule_history(request: Request, rule_id: str, days: int = Query(30), limit: int = Query(50)):
     """查询指定规则的告警历史。"""
-    entries = get_alert_store().get_rule_history(rule_id, days=days, limit=limit)
+    entries = get_alert_store(get_tenant(request)).get_rule_history(rule_id, days=days, limit=limit)
     return {"history": [
         {"id": h.id, "rule_id": h.rule_id, "rule_name": h.rule_name,
          "task_id": h.task_id, "task_name": h.task_name,
@@ -227,10 +213,10 @@ async def get_rule_history(rule_id: str, days: int = Query(30), limit: int = Que
 
 
 @router.post("/history/{history_id}/resend")
-async def resend_history(history_id: str):
+async def resend_history(history_id: str, request: Request):
     """重新推送失败的告警历史记录。"""
     from ..alerts.senders import send_alert
-    store = get_alert_store()
+    store = get_alert_store(get_tenant(request))
     entry = store.get_history(history_id)
     if not entry:
         raise HTTPException(status_code=404, detail="告警记录不存在")

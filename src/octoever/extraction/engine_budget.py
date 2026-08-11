@@ -86,11 +86,11 @@ async def _record_task_cost(task, tenant_id: str = "default") -> None:
         logger.warning(f"[成本] 记录失败: {e}")
 
 
-async def _get_throttle_sem(model_id: str) -> asyncio.Semaphore | None:
+async def _get_throttle_sem(model_id: str, tenant_id: str = "default") -> asyncio.Semaphore | None:
     """获取模型的限流信号量。已达限额的模型会受限。"""
     try:
         from ..cost.store import get_cost_store
-        store = get_cost_store()
+        store = get_cost_store(tenant_id)
         model = store.get_model(model_id)
         if not model or not model.enabled:
             return None
@@ -115,11 +115,11 @@ async def _get_throttle_sem(model_id: str) -> asyncio.Semaphore | None:
         return None
 
 
-async def _check_budget_blocked(model_id: str) -> str | None:
+async def _check_budget_blocked(model_id: str, tenant_id: str = "default") -> str | None:
     """检查模型是否因预算超限被 block。返回 None = 放行，返回字符串 = 错误原因。"""
     try:
         from ..cost.store import get_cost_store
-        store = get_cost_store()
+        store = get_cost_store(tenant_id)
         m = store.get_model(model_id)
         if not m or not m.enabled:
             return None  # 已停用的模型由上层处理
@@ -139,11 +139,11 @@ async def _check_budget_blocked(model_id: str) -> str | None:
     return None
 
 
-async def _check_budget_fallback(model_id: str) -> bool:
+async def _check_budget_fallback(model_id: str, tenant_id: str = "default") -> bool:
     """检查模型是否因预算超限应触发 fallback 降级。"""
     try:
         from ..cost.store import get_cost_store
-        store = get_cost_store()
+        store = get_cost_store(tenant_id)
         m = store.get_model(model_id)
         if not m or not m.enabled or not m.limit_enabled:
             return False

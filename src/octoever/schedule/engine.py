@@ -181,8 +181,8 @@ class ScheduleEngine:
         # 抢占：暂停低优先级任务，放回队列
         tid, ri = lowest
         from octoever.extraction.engine import _RUNNING_TASKS, get_extraction_engine
-        ctrl = _RUNNING_TASKS.get(tid)
-        ext = get_extraction_engine()
+        ctrl = _RUNNING_TASKS.get(self._tenant_id, {}).get(tid)
+        ext = get_extraction_engine(self._tenant_id)
         if ctrl:
             await ext.pause_task(tid)
         self._running.pop(tid, None)

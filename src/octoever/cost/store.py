@@ -401,7 +401,7 @@ def _get_models_cached():
     if _models_cache is None:
         with _models_cache_lock:
             if _models_cache is None:
-                store = get_cost_store()
+                store = get_cost_store("default")  # TODO: per-tenant cache
                 _models_cache = {m.identifier: m for m in store.list_models()}
     return _models_cache
 
@@ -412,10 +412,10 @@ def invalidate_models_cache():
         _models_cache = None
 
 
-async def record_extraction_cost(response, label: str = "extraction", username: str = ""):
+async def record_extraction_cost(response, label: str = "extraction", username: str = "", tenant_id: str = "default"):
     """记录提取引擎 LLM 调用成本（写入主 cost_records.json，非 NL2SQL 文件）。"""
     try:
-        store = get_cost_store()
+        store = get_cost_store(tenant_id)
         models = {m.identifier: m for m in store.list_models()}
         if not models:
             return

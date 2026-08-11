@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from ..chain.store import ChainTask, DAGPolicy, get_chain_store, _now
 from ..extraction.engine import get_extraction_engine
 from ._shared import build_sse_event_stream, export_results, save_results_to_db, sse_response
-from .routes_extraction_utils import _require_role, _log
+from .routes_extraction_utils import _require_role, _log, get_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ async def list_chain_tasks(
     offset: int = Query(0),
     limit: int = Query(50),
 ):
-    store = get_chain_store()
+    store = get_chain_store(get_tenant(request))
     tasks = store.list_tasks(
         status=status, search=search, policy_id=policy_id,
         days=days, offset=offset, limit=limit,
@@ -55,7 +55,7 @@ async def list_chain_tasks(
 @router.get("/flows")
 async def list_dag_policies(request: Request, type: str = Query("")):
     """列出所有 DAG 编排策略。"""
-    return {"policies": [_serialize_policy(p) for p in get_chain_store().list_policies()]}
+    return {"policies": [_serialize_policy(p) for p in get_chain_store(get_tenant(request)).list_policies()]}
 
 
 @router.post("/flows")
@@ -72,7 +72,7 @@ async def create_dag_policy(request: Request):
     )
     if not p.name:
         raise HTTPException(status_code=400, detail="策略名称不能为空")
-    p = get_chain_store().create_policy(p)
+    p = get_chain_store(get_tenant(request)).create_policy(p)
     logger.info(f"创建DAG策略: name={p.name} id={p.id[:12]}")
     _log(request, "创建DAG策略", p.name)
     return _serialize_policy(p)
@@ -83,7 +83,7 @@ async def update_dag_policy(policy_id: str, request: Request):
     """更新 DAG 编排策略。"""
     _require_role(request, "analyst")
     body = await request.json()
-    result = get_chain_store().update_policy(policy_id, body)
+    result = get_chain_store(get_tenant(request)).update_policy(policy_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="策略不存在")
     logger.info(f"更新DAG策略: id={policy_id[:12]} fields={list(body.keys())}")
@@ -94,7 +94,7 @@ async def update_dag_policy(policy_id: str, request: Request):
 async def delete_dag_policy(policy_id: str, request: Request):
     """删除 DAG 编排策略。"""
     _require_role(request, "admin")
-    ok = get_chain_store().delete_policy(policy_id)
+    ok = get_chain_store(get_tenant(request)).delete_policy(policy_id)
     if not ok:
         raise HTTPException(status_code=404, detail="策略不存在")
     logger.info(f"删除DAG策略: id={policy_id[:12]}")
@@ -211,8 +211,8 @@ async def dag_summarize(request: Request):
 
 
 @router.get("/{task_id}")
-async def get_chain_task(task_id: str):
-    t = get_chain_store().get_task(task_id)
+async def get_chain_task(task_id: str, request: Request):
+    t = get_chain_store(get_tenant(request)).get_task(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="任务链不存在")
     return _serialize_task_detail(t)
@@ -237,24 +237,24 @@ async def create_chain_task(request: Request):
     if not task.policy_id:
         raise HTTPException(status_code=400, detail="任务链必须绑定 DAG 策略 (policy_id)")
 
-    t = get_chain_store().create_task(task)
+    t = get_chain_store(get_tenant(request)).create_task(task)
 
     # 快速估算数据源条目数
     try:
-        engine = get_extraction_engine()
+        engine = get_extraction_engine(get_tenant(request))
         estimated = await engine._count_source(t)
         logger.info(f"链任务创建: 预估条目数={estimated} source={t.source.get('type')}")
         if estimated > 0:
             t.total_count = estimated
             t.pending_count = estimated
-            get_chain_store().update_task(t.id, {"total_count": estimated, "pending_count": estimated})
+            get_chain_store(get_tenant(request)).update_task(t.id, {"total_count": estimated, "pending_count": estimated})
     except Exception as e:
         logger.warning(f"链任务预估条目数失败: {e}")
 
     # 立即异步执行
     schedule_type = task.exec_settings.get("schedule_type", "once")
     if schedule_type == "once" or not schedule_type:
-        engine = get_extraction_engine()
+        engine = get_extraction_engine(get_tenant(request))
         asyncio.create_task(engine.run_task(t.id))
 
     logger.info(f"创建链任务: name={task.name} id={t.id}")
@@ -266,7 +266,7 @@ async def create_chain_task(request: Request):
 async def update_chain_task(task_id: str, request: Request):
     _require_role(request, "analyst")
     body = await request.json()
-    result = get_chain_store().update_task(task_id, body)
+    result = get_chain_store(get_tenant(request)).update_task(task_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="任务链不存在")
     logger.info(f"更新链任务: id={task_id[:12]} fields={list(body.keys())}")
@@ -276,7 +276,7 @@ async def update_chain_task(task_id: str, request: Request):
 @router.delete("/{task_id}")
 async def delete_chain_task(task_id: str, request: Request):
     _require_role(request, "admin")
-    ok = get_chain_store().delete_task(task_id)
+    ok = get_chain_store(get_tenant(request)).delete_task(task_id)
     if not ok:
         raise HTTPException(status_code=404, detail="任务链不存在")
     logger.info(f"删除链任务: id={task_id[:12]}")
@@ -291,7 +291,7 @@ async def delete_chain_task(task_id: str, request: Request):
 @router.post("/{task_id}/pause")
 async def pause_chain_task(task_id: str, request: Request):
     _require_role(request, "analyst")
-    ok = await get_extraction_engine().pause_task(task_id)
+    ok = await get_extraction_engine(get_tenant(request)).pause_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法暂停（任务可能不在运行中）")
     _log(request, "暂停任务链", task_id)
@@ -301,7 +301,7 @@ async def pause_chain_task(task_id: str, request: Request):
 @router.post("/{task_id}/resume")
 async def resume_chain_task(task_id: str, request: Request):
     _require_role(request, "analyst")
-    ok = await get_extraction_engine().resume_task(task_id)
+    ok = await get_extraction_engine(get_tenant(request)).resume_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法继续")
     _log(request, "继续任务链", task_id)
@@ -311,7 +311,7 @@ async def resume_chain_task(task_id: str, request: Request):
 @router.post("/{task_id}/cancel")
 async def cancel_chain_task(task_id: str, request: Request):
     _require_role(request, "analyst")
-    ok = await get_extraction_engine().cancel_task(task_id)
+    ok = await get_extraction_engine(get_tenant(request)).cancel_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法取消")
     _log(request, "取消任务链", task_id)
@@ -322,7 +322,7 @@ async def cancel_chain_task(task_id: str, request: Request):
 async def retry_chain_task(task_id: str, request: Request):
     """重试任务链中的失败项。"""
     _require_role(request, "analyst")
-    count = await get_extraction_engine().retry_failed(task_id)
+    count = await get_extraction_engine(get_tenant(request)).retry_failed(task_id)
     logger.info(f"重试链任务失败项: id={task_id[:12]} retried={count}")
     return {"status": "ok", "retried": count}
 
@@ -334,8 +334,8 @@ async def retry_chain_task(task_id: str, request: Request):
 @router.get("/{task_id}/progress")
 async def chain_task_progress_stream(task_id: str, request: Request):
     """SSE 实时推送任务链执行进度。"""
-    store = get_chain_store()
-    engine = get_extraction_engine()
+    store = get_chain_store(get_tenant(request))
+    engine = get_extraction_engine(get_tenant(request))
     return sse_response(
         build_sse_event_stream(store, task_id, engine, missing_msg="任务链不存在")
     )
@@ -348,12 +348,13 @@ async def chain_task_progress_stream(task_id: str, request: Request):
 @router.get("/{task_id}/logs")
 async def get_chain_task_logs(
     task_id: str,
+    request: Request,
     level: str = Query(""),
     search: str = Query(""),
     offset: int = Query(0),
     limit: int = Query(100),
 ):
-    t = get_chain_store().get_task(task_id)
+    t = get_chain_store(get_tenant(request)).get_task(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="任务链不存在")
     logs = t.logs or []
@@ -374,11 +375,12 @@ async def get_chain_task_logs(
 @router.get("/{task_id}/results")
 async def list_chain_results(
     task_id: str,
+    request: Request,
     status: str = Query(""),
     offset: int = Query(0),
     limit: int = Query(50),
 ):
-    store = get_chain_store()
+    store = get_chain_store(get_tenant(request))
     results = store.get_results(task_id, status=status, offset=offset, limit=limit)
     all_results = store.get_results(task_id, status=status, limit=999999)
     total = len(all_results)
@@ -386,8 +388,8 @@ async def list_chain_results(
 
 
 @router.get("/{task_id}/results/{result_id}")
-async def get_chain_result(task_id: str, result_id: str):
-    r = get_chain_store().get_result(task_id, result_id)
+async def get_chain_result(task_id: str, result_id: str, request: Request):
+    r = get_chain_store(get_tenant(request)).get_result(task_id, result_id)
     if not r:
         raise HTTPException(status_code=404, detail="结果不存在")
     return r
@@ -398,7 +400,7 @@ async def update_chain_result(task_id: str, result_id: str, request: Request):
     """手动修正单条结果。"""
     _require_role(request, "analyst")
     body = await request.json()
-    ok = get_chain_store().update_result(task_id, result_id, body)
+    ok = get_chain_store(get_tenant(request)).update_result(task_id, result_id, body)
     if not ok:
         raise HTTPException(status_code=404, detail="结果不存在")
     _log(request, "编辑链结果", f"task={task_id} result={result_id}")
@@ -406,8 +408,8 @@ async def update_chain_result(task_id: str, result_id: str, request: Request):
 
 
 @router.get("/{task_id}/stats")
-async def chain_result_stats(task_id: str):
-    return get_chain_store().get_result_stats(task_id)
+async def chain_result_stats(task_id: str, request: Request):
+    return get_chain_store(get_tenant(request)).get_result_stats(task_id)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -421,7 +423,7 @@ async def save_chain_results_to_db(task_id: str, request: Request):
     body = await request.json()
     result_ids = body.get("result_ids", [])
     return await save_results_to_db(
-        get_chain_store(), task_id, result_ids, request,
+        get_chain_store(get_tenant(request)), task_id, result_ids, request,
         missing_msg="任务链不存在",
         not_found_msg="未找到选中结果",
         log_prefix="落库(链)",
@@ -437,7 +439,7 @@ async def export_chain_results(task_id: str, request: Request):
     """导出链任务结果。"""
     body = await request.json()
     fmt = body.get("format", "json")
-    return export_results(get_chain_store(), task_id, fmt, xlsx_sheet_title="链任务结果")
+    return export_results(get_chain_store(get_tenant(request)), task_id, fmt, xlsx_sheet_title="链任务结果")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -459,7 +461,7 @@ def _serialize_task(t, store=None) -> dict:
         "error": t.error,
         "failure_items": (t.failure_items or [])[:10],
         "exec_settings": t.exec_settings,
-        "saved_count": sum(1 for r in (store or get_chain_store()).get_results(t.id, limit=99999) if r.get("saved_to_db")),
+        "saved_count": sum(1 for r in store.get_results(t.id, limit=99999) if r.get("saved_to_db")),
         "created_at": t.created_at, "created_by": t.created_by,
         "actual_concurrency": t.actual_concurrency,
     }

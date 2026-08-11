@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from ..extraction.store import ExtractionTask, get_extraction_store, _now
 from ..extraction.engine import get_extraction_engine
 from ._shared import build_sse_event_stream, sse_response
-from .routes_extraction_utils import _require_role, _log
+from .routes_extraction_utils import _require_role, _log, get_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ async def list_tasks(
     days: int = Query(7, description="最近N天"),
     offset: int = Query(0), limit: int = Query(50),
 ):
-    store = get_extraction_store()
+    store = get_extraction_store(get_tenant(request))
     all_tasks = store.list_tasks(
         status=status, task_type=type, search=search, config_id=config_id,
         days=days, offset=0, limit=0,
@@ -43,7 +43,7 @@ async def list_tasks(
     total = len(all_tasks)
     tasks = all_tasks[offset:offset + limit] if limit > 0 else all_tasks
     from ..extraction.scheduler import get_extraction_scheduler
-    sched = get_extraction_scheduler()
+    sched = get_extraction_scheduler(get_tenant(request))
     return {"tasks": [{
         "id": t.id, "name": t.name, "config_id": t.config_id,
         "model_id": t.model_id, "source": t.source,
@@ -65,8 +65,8 @@ async def list_tasks(
 
 
 @router.get("/tasks/{task_id}")
-async def get_task(task_id: str):
-    t = get_extraction_store().get_task(task_id)
+async def get_task(task_id: str, request: Request):
+    t = get_extraction_store(get_tenant(request)).get_task(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="任务不存在")
     return {
@@ -104,17 +104,17 @@ async def create_task(request: Request):
     if not task.name:
         raise HTTPException(status_code=400, detail="任务名称不能为空")
 
-    t = get_extraction_store().create_task(task)
+    t = get_extraction_store(get_tenant(request)).create_task(task)
 
     # 快速估算数据源条目数（不加载全部数据）
     try:
-        engine = get_extraction_engine()
+        engine = get_extraction_engine(get_tenant(request))
         estimated = await engine._count_source(t)
         logger.info(f"任务创建: 预估条目数={estimated} source={t.source.get('type')}")
         if estimated > 0:
             t.total_count = estimated
             t.pending_count = estimated
-            get_extraction_store().update_task(t.id, {"total_count": estimated, "pending_count": estimated})
+            get_extraction_store(get_tenant(request)).update_task(t.id, {"total_count": estimated, "pending_count": estimated})
     except Exception as e:
         logger.warning(f"预估条目数失败: {e}")
 
@@ -134,7 +134,7 @@ async def create_task(request: Request):
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, request: Request):
     _require_role(request, "admin")
-    ok = get_extraction_store().delete_task(task_id)
+    ok = get_extraction_store(get_tenant(request)).delete_task(task_id)
     if not ok:
         raise HTTPException(status_code=404, detail="任务不存在")
     _log(request, "删除任务", task_id)
@@ -145,7 +145,7 @@ async def delete_task(task_id: str, request: Request):
 async def update_task(task_id: str, request: Request):
     _require_role(request, "analyst")
     body = await request.json()
-    result = get_extraction_store().update_task(task_id, body)
+    result = get_extraction_store(get_tenant(request)).update_task(task_id, body)
     if not result:
         raise HTTPException(status_code=404, detail="任务不存在")
     logger.info(f"更新任务: id={task_id[:12]} fields={list(body.keys())}")
@@ -159,7 +159,7 @@ async def update_task(task_id: str, request: Request):
 @router.post("/tasks/{task_id}/pause")
 async def pause_task(task_id: str, request: Request):
     _require_role(request, "analyst")
-    ok = await get_extraction_engine().pause_task(task_id)
+    ok = await get_extraction_engine(get_tenant(request)).pause_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法暂停（任务可能不在运行中）")
     logger.info(f"暂停任务: id={task_id}")
@@ -170,7 +170,7 @@ async def pause_task(task_id: str, request: Request):
 @router.post("/tasks/{task_id}/resume")
 async def resume_task(task_id: str, request: Request):
     _require_role(request, "analyst")
-    ok = await get_extraction_engine().resume_task(task_id)
+    ok = await get_extraction_engine(get_tenant(request)).resume_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法继续（任务已完成或已取消则无法恢复）")
     logger.info(f"继续任务: id={task_id}")
@@ -181,7 +181,7 @@ async def resume_task(task_id: str, request: Request):
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(task_id: str, request: Request):
     _require_role(request, "analyst")
-    ok = await get_extraction_engine().cancel_task(task_id)
+    ok = await get_extraction_engine(get_tenant(request)).cancel_task(task_id)
     if not ok:
         raise HTTPException(status_code=400, detail="无法取消")
     logger.info(f"取消任务: id={task_id}")
@@ -193,7 +193,7 @@ async def cancel_task(task_id: str, request: Request):
 async def retry_task(task_id: str, request: Request):
     """重试任务中的失败项。"""
     _require_role(request, "analyst")
-    count = await get_extraction_engine().retry_failed(task_id)
+    count = await get_extraction_engine(get_tenant(request)).retry_failed(task_id)
     logger.info(f"重试任务失败项: id={task_id[:12]} retried={count}")
     return {"status": "ok", "retried": count}
 
@@ -206,25 +206,25 @@ async def retry_task(task_id: str, request: Request):
 async def toggle_schedule(task_id: str, request: Request):
     """启用/暂停定时调度。"""
     _require_role(request, "analyst")
-    t = get_extraction_store().get_task(task_id)
+    t = get_extraction_store(get_tenant(request)).get_task(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="任务不存在")
     exec_s = t.exec_settings or {}
     current = exec_s.get("schedule_enabled", True)
     exec_s["schedule_enabled"] = not current
-    get_extraction_store().update_task(task_id, {"exec_settings": exec_s})
+    get_extraction_store(get_tenant(request)).update_task(task_id, {"exec_settings": exec_s})
     logger.info(f"定时调度切换: id={task_id[:12]} enabled={not current}")
     return {"status": "ok", "schedule_enabled": not current}
 
 
 @router.get("/tasks/{task_id}/schedule/next")
-async def get_next_run(task_id: str):
+async def get_next_run(task_id: str, request: Request):
     """获取定时任务的下次执行时间。"""
     from ..extraction.scheduler import get_extraction_scheduler
-    t = get_extraction_store().get_task(task_id)
+    t = get_extraction_store(get_tenant(request)).get_task(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="任务不存在")
-    scheduler = get_extraction_scheduler()
+    scheduler = get_extraction_scheduler(get_tenant(request))
     next_run = scheduler.calc_next_run(t)
     return {"task_id": task_id, "next_run": next_run}
 
@@ -256,7 +256,7 @@ async def validate_dir(request: Request):
 @router.get("/stats/overview")
 async def extraction_stats(request: Request):
     """全局统计概览。"""
-    store = get_extraction_store()
+    store = get_extraction_store(get_tenant(request))
     tasks = store.list_tasks(limit=0)
     total = len(tasks)
     success = sum(1 for t in tasks if t.status == "completed")
@@ -293,12 +293,12 @@ async def validate_cron(request: Request):
 
 
 @router.get("/schedules")
-async def list_scheduled_tasks():
+async def list_scheduled_tasks(request: Request):
     """列出所有定时任务及其状态。"""
     from ..extraction.scheduler import get_extraction_scheduler
-    store = get_extraction_store()
+    store = get_extraction_store(get_tenant(request))
     tasks = store.list_tasks(limit=9999)
-    scheduler = get_extraction_scheduler()
+    scheduler = get_extraction_scheduler(get_tenant(request))
     scheduled = []
     for t in tasks:
         exec_s = t.exec_settings or {}
@@ -321,8 +321,8 @@ async def list_scheduled_tasks():
 @router.get("/tasks/{task_id}/progress")
 async def task_progress_stream(task_id: str, request: Request):
     """SSE 实时推送任务执行进度。"""
-    store = get_extraction_store()
-    engine = get_extraction_engine()
+    store = get_extraction_store(get_tenant(request))
+    engine = get_extraction_engine(get_tenant(request))
     return sse_response(
         build_sse_event_stream(store, task_id, engine, missing_msg="任务不存在")
     )
@@ -334,13 +334,14 @@ async def task_progress_stream(task_id: str, request: Request):
 
 @router.get("/tasks/{task_id}/logs")
 async def get_task_logs(
+    request: Request,
     task_id: str,
     level: str = Query(""),
     search: str = Query(""),
     offset: int = Query(0), limit: int = Query(100),
 ):
     """查询任务执行日志（支持筛选和分页）。"""
-    t = get_extraction_store().get_task(task_id)
+    t = get_extraction_store(get_tenant(request)).get_task(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="任务不存在")
     logs = t.logs or []

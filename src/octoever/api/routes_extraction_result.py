@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..extraction.store import get_extraction_store
 from ._shared import export_results, save_results_to_db
-from .routes_extraction_utils import _require_role, _log
+from .routes_extraction_utils import _require_role, get_tenant, _log
 
 logger = logging.getLogger(__name__)
 
@@ -21,11 +21,11 @@ router = APIRouter(tags=["extraction"])
 
 @router.get("/tasks/{task_id}/results")
 async def list_results(
+    request: Request,
     task_id: str,
     status: str = Query(""),
-    offset: int = Query(0), limit: int = Query(50),
-):
-    store = get_extraction_store()
+    offset: int = Query(0), limit: int = Query(50)):
+    store = get_extraction_store(get_tenant(request))
     results = store.get_results(
         task_id, status=status, offset=offset, limit=limit,
     )
@@ -35,8 +35,8 @@ async def list_results(
 
 
 @router.get("/tasks/{task_id}/results/{result_id}")
-async def get_result(task_id: str, result_id: str):
-    r = get_extraction_store().get_result(task_id, result_id)
+async def get_result(task_id: str, result_id: str, request: Request):
+    r = get_extraction_store(get_tenant(request)).get_result(task_id, result_id)
     if not r:
         raise HTTPException(status_code=404, detail="结果不存在")
     return r
@@ -47,7 +47,7 @@ async def update_result(task_id: str, result_id: str, request: Request):
     """手动修正单条结果。"""
     _require_role(request, "analyst")
     body = await request.json()
-    ok = get_extraction_store().update_result(task_id, result_id, body)
+    ok = get_extraction_store(get_tenant(request)).update_result(task_id, result_id, body)
     if not ok:
         raise HTTPException(status_code=404, detail="结果不存在")
     _log(request, "编辑结果", f"任务{task_id} 结果#{result_id}")
@@ -55,8 +55,8 @@ async def update_result(task_id: str, result_id: str, request: Request):
 
 
 @router.get("/tasks/{task_id}/stats")
-async def result_stats(task_id: str):
-    return get_extraction_store().get_result_stats(task_id)
+async def result_stats(task_id: str, request: Request):
+    return get_extraction_store(get_tenant(request)).get_result_stats(task_id)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -70,13 +70,13 @@ async def save_results_to_db_endpoint(task_id: str, request: Request):
     body = await request.json()
     result_ids = body.get("result_ids", [])
     result = await save_results_to_db(
-        get_extraction_store(), task_id, result_ids, request,
+        get_extraction_store(get_tenant(request)), task_id, result_ids, request,
         missing_msg="任务不存在",
         not_found_msg="未找到选中结果，可能已被删除",
         log_prefix="落库",
     )
     # 附加目标表信息
-    t = get_extraction_store().get_task(task_id)
+    t = get_extraction_store(get_tenant(request)).get_task(task_id)
     if t:
         exec_s = t.exec_settings or {}
         import time
@@ -94,4 +94,4 @@ async def export_results_endpoint(task_id: str, request: Request):
     """导出结果（Excel/CSV/JSON/JSONLines）。"""
     body = await request.json()
     fmt = body.get("format", "json")
-    return export_results(get_extraction_store(), task_id, fmt, xlsx_sheet_title="提取结果")
+    return export_results(get_extraction_store(get_tenant(request)), task_id, fmt, xlsx_sheet_title="提取结果")

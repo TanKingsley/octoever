@@ -7,18 +7,12 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..cost.store import get_cost_store, CostModel, invalidate_models_cache
+from ..api.routes_extraction_utils import get_tenant, _require_role
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/cost", tags=["cost"])
 
 
-def _require_role(request: Request, min_role: str = "analyst") -> None:
-    role = request.scope.get("role", "")
-    levels = {"admin": 100, "analyst": 60, "editor": 40, "viewer": 20}
-    required = levels.get(min_role, 60)
-    current = levels.get(role, 0)
-    if current < required:
-        raise HTTPException(status_code=403, detail=f"需 {min_role} 及以上权限")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -26,8 +20,8 @@ def _require_role(request: Request, min_role: str = "analyst") -> None:
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/models")
-async def list_models():
-    store = get_cost_store()
+async def list_models(request: Request):
+    store = get_cost_store(get_tenant(request))
     models = store.list_models()
 
     return {"models": [
@@ -54,14 +48,14 @@ async def list_models():
 
 
 @router.get("/models/available")
-async def list_available_models():
+async def list_available_models(request: Request):
     """返回提取配置中已测试成功、可用于设置成本的模型列表。
 
     优先使用 model_name 作为标识；未填 model_name 时用连接名称兜底。
     """
     from ..extraction.store import get_extraction_store
-    ext_store = get_extraction_store()
-    cost_store = get_cost_store()
+    ext_store = get_extraction_store(get_tenant(request))
+    cost_store = get_cost_store(get_tenant(request))
 
     ext_models = ext_store.list_models()
     cost_identifiers = {m.identifier for m in cost_store.list_models()}
@@ -95,7 +89,7 @@ async def create_model(request: Request):
     identifier = (body.get("identifier", "") or "").strip().lower()
     if not identifier:
         raise HTTPException(status_code=400, detail="模型标识不能为空")
-    if get_cost_store().identifier_exists(identifier):
+    if get_cost_store(get_tenant(request)).identifier_exists(identifier):
         raise HTTPException(status_code=400, detail="该模型标识已被使用")
     m = CostModel(
         name=body.get("name", ""),
@@ -131,7 +125,7 @@ async def create_model(request: Request):
         throttle_rps=float(body.get("throttle_rps", 1.0)),
         limit_action=body.get("limit_action", "alert"),
     )
-    result = get_cost_store().create_model(m)
+    result = get_cost_store(get_tenant(request)).create_model(m)
     invalidate_models_cache()
     logger.info(f"成本模型创建: name={m.name} id={result.id}")
     return {"status": "ok", "id": result.id}
@@ -143,9 +137,9 @@ async def update_model(identifier: str, request: Request):
     body = await request.json()
     new_id = (body.get("identifier", "") or "").strip().lower()
     if new_id and new_id != identifier:
-        if get_cost_store().identifier_exists(new_id):
+        if get_cost_store(get_tenant(request)).identifier_exists(new_id):
             raise HTTPException(status_code=400, detail="该模型标识已被使用")
-    result = get_cost_store().update_model(identifier, body)
+    result = get_cost_store(get_tenant(request)).update_model(identifier, body)
     if not result:
         raise HTTPException(status_code=404, detail="模型不存在")
     invalidate_models_cache()
@@ -156,7 +150,7 @@ async def update_model(identifier: str, request: Request):
 @router.delete("/models/{identifier}")
 async def delete_model(identifier: str, request: Request):
     _require_role(request, "admin")
-    ok = get_cost_store().delete_model(identifier)
+    ok = get_cost_store(get_tenant(request)).delete_model(identifier)
     invalidate_models_cache()
     if not ok:
         raise HTTPException(status_code=404, detail="模型不存在")
@@ -165,8 +159,8 @@ async def delete_model(identifier: str, request: Request):
 
 
 @router.post("/models/{identifier}/check")
-async def check_identifier(identifier: str):
-    exists = get_cost_store().identifier_exists(identifier)
+async def check_identifier(identifier: str, request: Request):
+    exists = get_cost_store(get_tenant(request)).identifier_exists(identifier)
     return {"exists": exists}
 
 
@@ -175,18 +169,18 @@ async def check_identifier(identifier: str):
 # ═══════════════════════════════════════════════════════════
 
 @router.get("/stats")
-async def get_stats():
-    return get_cost_store().get_stats()
+async def get_stats(request: Request):
+    return get_cost_store(get_tenant(request)).get_stats()
 
 
 @router.get("/models/{identifier}/records")
 async def get_model_records(
+    request: Request,
     identifier: str,
     days: int = Query(30),
     offset: int = Query(0),
-    limit: int = Query(50),
-):
-    store = get_cost_store()
+    limit: int = Query(50)):
+    store = get_cost_store(get_tenant(request))
     m = store.get_model(identifier)
     if not m:
         raise HTTPException(status_code=404, detail="模型不存在")

@@ -37,7 +37,7 @@ async def check_and_trigger(
             continue
 
         # 条件匹配
-        matched = _match_condition(rule, task)
+        matched = _match_condition(rule, task, tenant_id)
         logger.info(f"[告警] 规则 '{rule.name}' 条件匹配: {matched} (conditions={getattr(rule,'conditions','N/A')})")
         if not matched:
             continue
@@ -88,20 +88,20 @@ def _match_scope(rule, task) -> bool:
     return False
 
 
-def _match_condition(rule, task) -> bool:
+def _match_condition(rule, task, tenant_id: str = "default") -> bool:
     """检查任务状态是否满足触发条件（支持新版多条件 + 旧版单选兼容）。"""
     # 新版条件组：组内 AND，组间 OR
     groups = getattr(rule, "condition_groups", None) or []
     if groups:
         for grp in groups:
             if not grp: continue
-            if all(_match_single_cond(c, task) for c in grp):
+            if all(_match_single_cond(c, task, tenant_id) for c in grp):
                 return True
         return False
     # 旧版 linear 兼容
     conds = getattr(rule, "conditions", None) or []
     if conds:
-        results = [_match_single_cond(c, task) for c in conds]
+        results = [_match_single_cond(c, task, tenant_id) for c in conds]
         final = results[0] if results else False
         for i in range(1, len(results)):
             logic = conds[i].get("logic", "and")
@@ -114,10 +114,10 @@ def _match_condition(rule, task) -> bool:
     # 旧版单选兼容
     trigger_type = rule.trigger_type
     tcfg = rule.trigger_config or {}
-    return _match_single_cond({"type": trigger_type, **tcfg}, task)
+    return _match_single_cond({"type": trigger_type, **tcfg}, task, tenant_id)
 
 
-def _match_single_cond(c: dict, task) -> bool:
+def _match_single_cond(c: dict, task, tenant_id: str = "default") -> bool:
     """匹配单条条件。"""
     ctype = c.get("type", "task_status")
 
@@ -148,13 +148,13 @@ def _match_single_cond(c: dict, task) -> bool:
         return _compare(actual, operator, threshold)
 
     if ctype == "quality":
-        actual = _get_quality_value(task)
+        actual = _get_quality_value(task, tenant_id)
         operator = c.get("operator", "<")
         threshold = float(c.get("threshold", 80))
         return _compare(actual, operator, threshold)
 
     if ctype == "resource":
-        actual = _get_resource_value(task)
+        actual = _get_resource_value(task, tenant_id)
         operator = c.get("operator", ">")
         threshold = float(c.get("threshold", 1000000))
         return _compare(actual, operator, threshold)
@@ -235,11 +235,11 @@ def _get_metric_value(task, metric: str, unit: str = "s") -> float:
     return raw_ms / 1000.0  # 默认秒
 
 
-def _get_quality_value(task) -> float:
+def _get_quality_value(task, tenant_id: str = "default") -> float:
     """读取任务所有结果的置信度，返回平均置信度 × 100。"""
     try:
         from ..extraction.store import get_extraction_store
-        store = get_extraction_store()
+        store = get_extraction_store(tenant_id)
         results = store.get_results(task.id, limit=99999)
         if not results:
             return 100.0
@@ -257,11 +257,11 @@ def _get_quality_value(task) -> float:
         return 100.0
 
 
-def _get_resource_value(task) -> float:
+def _get_resource_value(task, tenant_id: str = "default") -> float:
     """统计任务的 Token 消耗。"""
     try:
         from ..extraction.store import get_extraction_store
-        store = get_extraction_store()
+        store = get_extraction_store(tenant_id)
         results = store.get_results(task.id, limit=99999)
         return sum(r.get("token_usage", 0) or 0 for r in results)
     except Exception:

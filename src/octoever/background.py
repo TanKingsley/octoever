@@ -153,7 +153,7 @@ def _send_cost_alert(m, level: str, cost: float, budget: float,
     try:
         if alert_store is None:
             from octoever.alerts.store import get_alert_store
-            alert_store = get_alert_store()
+            alert_store = get_alert_store("default")  # TODO: iterate all tenants
         asyncio.create_task(send_alert_to_channels(channels, alert_store, template))
         logger.info(f"💰 成本{level_label}: {m.name} {pct:.1f}% (¥{cost:.2f}/¥{budget:.2f}) → {channels}")
     except Exception as e:
@@ -170,7 +170,7 @@ async def run_cost_patrol(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             from octoever.cost.store import get_cost_store
-            store = get_cost_store()
+            store = get_cost_store("default")  # TODO: iterate all tenants
             store.get_stats()  # 刷新提取侧统计（近30天）
 
             # 按周期计算每个模型的预算使用率
@@ -240,8 +240,8 @@ async def run_cost_flush(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             from octoever.cost.store import get_cost_store, _get_nl2sql_store
-            get_cost_store().flush_records()
-            _get_nl2sql_store().flush()
+            get_cost_store("default").flush_records()  # TODO: iterate all tenants
+            _get_nl2sql_store().flush()  # NL2SQL store: not yet tenant-aware
         except Exception:
             pass
         await asyncio.sleep(30)

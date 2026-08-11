@@ -102,7 +102,7 @@ async def lifespan(app: FastAPI):
     # 智能提取定时调度器
     try:
         from octoever.extraction.scheduler import get_extraction_scheduler
-        _extraction_scheduler = get_extraction_scheduler()
+        _extraction_scheduler = get_extraction_scheduler("default")  # TODO: iterate all tenants
         _asyncio.create_task(_extraction_scheduler.start())
         logger.info("   Sched:  智能提取定时调度器已启动")
     except Exception as e:
@@ -112,8 +112,8 @@ async def lifespan(app: FastAPI):
     try:
         from octoever.schedule.engine import get_schedule_engine
         from octoever.extraction.engine import get_extraction_engine
-        sched_engine = await get_schedule_engine()
-        ext_engine = get_extraction_engine()
+        sched_engine = await get_schedule_engine("default")  # TODO: iterate all tenants
+        ext_engine = get_extraction_engine("default")  # TODO: iterate all tenants
         sched_engine.set_executor(lambda tid: ext_engine.run_task(tid))
         sched_engine.start()
         logger.info(f"   Sched:  任务调度引擎已启动（最大并发={settings.max_concurrent_tasks or '不限'}）")
