@@ -17,7 +17,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+import subprocess as _sp
 
 from .api.routes import router, shutdown_resources
 from .config import settings
@@ -198,6 +199,26 @@ except Exception as e:
 # ---- 静态文件（前端页面） ----
 
 static_dir = Path(__file__).parent / "static"
+
+def _cache_version() -> str:
+    """每次启动时计算版本号，用于前端资源缓存破坏。"""
+    try:
+        r = _sp.run(["git","rev-parse","--short","HEAD"], capture_output=True, text=True, timeout=5, cwd=Path(__file__).parent.parent.parent)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except Exception:
+        pass
+    # 回退：用 static/js 目录下最新文件的修改时间
+    try:
+        js_dir = static_dir / "js"
+        if js_dir.exists():
+            return str(int(max(f.stat().st_mtime for f in js_dir.rglob("*.js") if f.is_file())))
+    except Exception:
+        pass
+    return "dev"
+
+_CACHE_VER = _cache_version()
+_CACHE_VER_PLACEHOLDER = "{{CACHE_VER}}"
 if static_dir.exists():
     # 子目录挂载（必须在 /static 之前，否则会被拦截）
     for sub in ("js", "css", "img"):
@@ -228,7 +249,9 @@ if static_dir.exists():
         _headers = _p[2] if len(_p) > 2 else None
 
         async def _page(_file=_file, _headers=_headers):
-            return FileResponse(str(static_dir / _file), headers=_headers or {})
+            content = (static_dir / _file).read_text()
+            content = content.replace(_CACHE_VER_PLACEHOLDER, _CACHE_VER)
+            return Response(content=content, media_type="text/html", headers=_headers or {})
 
         app.get(_path, include_in_schema=False)(_page)
 

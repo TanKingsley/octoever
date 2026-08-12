@@ -341,6 +341,7 @@ class AdminCreateUserRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=100)
     password: str = Field(..., min_length=1)
     tenant_id: str = "default"
+    tenant_ids: list[str] = Field(default_factory=lambda: ["default"])
     role: str = "viewer"
     nickname: str = ""
     email: str = ""
@@ -350,6 +351,7 @@ class AdminUpdateUserRequest(BaseModel):
     role: str | None = None
     nickname: str | None = None
     email: str | None = None
+    tenant_ids: list[str] | None = None
 
 
 # ---- Auth / Profile ----

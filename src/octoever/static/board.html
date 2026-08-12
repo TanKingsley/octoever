@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>业务看板 — OctoEver</title>
-<link rel="stylesheet" href="/css/app.css?v=296">
+<link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
 <style>
 :root { --card-radius:12px; }
 .board-page { width:100%; padding:20px 32px; height:100vh; display:flex; flex-direction:column; }
@@ -323,7 +323,7 @@
 <script src="/js/lib/echarts/echarts.min.js?v=296"></script>
 <script src="/js/lib/echarts/echarts-gl.min.js?v=296"></script>
 <script src="/js/lib/echarts/echarts-wordcloud.min.js?v=296"></script>
-<script src="/js/icons.js?v=1"></script>
+<script src="/js/icons.js?v={{CACHE_VER}}"></script>
 <script>
 // 自动附加 JWT Token（独立页面需要）
 (function(){
@@ -781,6 +781,5 @@ var state = reactive({
 });
 app.mount('#app');
 </script>
-<div class="site-footer" style="position:fixed;bottom:0;left:0;right:0;height:20px;box-sizing:border-box;text-align:center;font-size:11px;color:#9ca3af;border-top:1px solid #e5e7eb;background:#fff;z-index:100;display:flex;align-items:center;justify-content:center;gap:8px;"><span>© 2026 OctoEver</span><a href="https://beian.miit.gov.cn" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none;">浙ICP备2026053808号</a></div>
 </body>
 </html>,{"name":"公文报告","format":"html","prompt":"请基于以下{count}组数据，撰写一份正式公文风格的综合报告。\\n\\n必须直接输出HTML格式，严格遵循以下公文格式规范：\\n1. 页面设置：<div style=max-width:800px;margin:0 auto;background:#fff;padding:40px 60px>\\n2. 红头标题：<h1 style=text-align:center;color:#cc0000;font-size:22px;letter-spacing:4px;border-bottom:2px solid #cc0000;padding-bottom:10px;font-family:SimHei>关于XXX的报告</h1>\\n3. 发文字号：<p style=text-align:center;color:#666;font-size:12px;margin:8px 0>XX〔2026〕X号</p>\\n4. 主送机关：<p style=font-family:SimSun;font-size:14px;font-weight:bold>各位领导：</p>\\n5. 正文：<p style=font-family:SimSun;font-size:14px;line-height:1.6;text-indent:2em;color:#1a1a1a>...正文内容...</p>\\n6. 一级标题：<h3 style=font-family:SimHei;font-size:16px;font-weight:bold;margin:6px 0 4px>一、标题</h3>\\n7. 二级标题：<h4 style=font-family:KaiTi;font-size:14px;font-weight:bold;margin:8px 0 4px>（一）标题</h4>\\n8. 数据表格：<table style=border-collapse:collapse;width:100%;margin:6px 0><tr style=background:#f0f0f0><th style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimHei>指标</th></tr><tr><td style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimSun>数据</td></tr></table>\\n9. 落款：<p style=text-align:right;font-family:SimSun;font-size:14px;margin-top:16px>发文单位</p><p style=text-align:right;font-family:SimSun;font-size:14px>二〇二六年七月五日</p>\\n10. 主题词：<p style=font-family:SimSun;font-size:12px;color:#666;margin-top:14px;border-top:1px solid #999;padding-top:8px>主题词：数据分析 报告</p>\\n\\n数据分组如下：\\n{sections}"\\n\\n必须直接输出HTML格式（不要用Markdown），严格使用以下结构：\\n<div style=max-width:800px;margin:0 auto;font-family:SimSun,serif;line-height:2;color:#1a1a1a>\\n<h1 style=text-align:center;font-size:22px;font-weight:bold;letter-spacing:4px>关于数据分析的综合报告</h1>\\n<p style=text-align:center;color:#666;margin-bottom:16px>（生成日期）</p>\\n<p>各位领导、同事：</p>\\n<p style=text-indent:2em>根据近期数据统计分析，现将有关情况报告如下：</p>\\n<h3>一、总体情况</h3>\\n<p style=text-indent:2em>（概括）</p>\\n<h3>二、分项分析</h3>\\n{sections}\\n<h3>三、存在问题</h3>\\n<p style=text-indent:2em>（风险提示）</p>\\n<h3>四、下一步工作建议</h3>\\n<p style=text-indent:2em>（3-5条建议）</p>\\n<p style=text-align:right;margin-top:20px>特此报告。</p>\\n<p style=text-align:right;color:#666>数据分析系统</p>\\n<p style=text-align:right;color:#666>生成日期</p>\\n</div>"}]

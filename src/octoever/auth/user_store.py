@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
 import bcrypt
@@ -23,7 +23,8 @@ DEFAULT_USERS_FILE = "users.json"
 class User:
     username: str
     password_hash: str
-    tenant_id: str
+    tenant_id: str = "default"
+    tenant_ids: list[str] = field(default_factory=lambda: ["default"])
     role: str = "user"          # admin | analyst | editor | viewer
     # 账户概览
     nickname: str = ""          # 显示名
@@ -87,6 +88,12 @@ class UserStore:
                 import json
                 try:
                     raw = json.loads(self._file_path.read_text(encoding="utf-8"))
+                    # 多租户迁移：补齐 tenant_ids 字段
+                    for u in raw:
+                        if "tenant_ids" not in u or not u["tenant_ids"]:
+                            u["tenant_ids"] = [u.get("tenant_id", "default")]
+                        if "tenant_id" not in u:
+                            u["tenant_id"] = u["tenant_ids"][0] if u["tenant_ids"] else "default"
                     self._users = {u["username"]: User(**u) for u in raw}
                 except Exception:
                     self._users = {}
@@ -96,6 +103,7 @@ class UserStore:
                     username="admin",
                     password_hash=bcrypt.hashpw(b"@staticpw110", bcrypt.gensalt()).decode(),
                     tenant_id="default",
+                    tenant_ids=["default"],
                     role="super_admin",
                     must_change_password=True,
                 )
@@ -104,6 +112,7 @@ class UserStore:
                     username="test",
                     password_hash=bcrypt.hashpw(b"Aa123456", bcrypt.gensalt()).decode(),
                     tenant_id="default",
+                    tenant_ids=["default"],
                     role="viewer",
                 )
                 self._save()
@@ -183,13 +192,16 @@ class UserStore:
         with self._lock:
             return self._users.get(username)
 
-    def create(self, username: str, password: str, tenant_id: str, role: str = "user") -> User:
+    def create(self, username: str, password: str, tenant_id: str = "default",
+               tenant_ids: list[str] | None = None, role: str = "user") -> User:
         self._ensure_loaded()
         with self._lock:
+            tids = tenant_ids if tenant_ids else [tenant_id]
             user = User(
                 username=username,
                 password_hash=bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode(),
                 tenant_id=tenant_id,
+                tenant_ids=tids,
                 role=role,
             )
             self._users[username] = user
@@ -202,10 +214,10 @@ class UserStore:
             return list(self._users.values())
 
     def list_by_tenant(self, tenant_id: str) -> list[User]:
-        """返回指定租户下的所有用户。"""
+        """返回指定租户下的所有用户（检查 tenant_ids 列表）。"""
         self._ensure_loaded()
         with self._lock:
-            return [u for u in self._users.values() if u.tenant_id == tenant_id]
+            return [u for u in self._users.values() if tenant_id in u.tenant_ids]
 
     def change_password(self, username: str, old_password: str, new_password: str) -> tuple[bool, str | None]:
         """修改用户密码（验证旧密码 + 写入新哈希 + 递增 token_version）。

@@ -9,18 +9,17 @@
 <style>
 [data-theme="dark"] body { background:linear-gradient(135deg, #0c1929 0%, #0d2847 100%); }
 body { display:flex; align-items:center; justify-content:center; height:calc(100vh - 20px); background:linear-gradient(135deg, #e8f4ff 0%, #f0f5fa 100%); }
-.login-box { background:var(--surface); padding:48px 40px; border-radius:14px; box-shadow:0 12px 40px rgba(30,144,255,.1); width:380px; text-align:center; }
-.login-box h1 { font-size:24px; color:var(--primary); margin-bottom:4px; font-weight:700; }
-.login-box p { font-size:12px; color:var(--text-muted); margin-bottom:24px; }
-.login-box input { width:100%; padding:11px 14px; border:1.5px solid var(--border); border-radius:8px; font-size:14px; margin-bottom:14px; transition:border-color .15s; outline:none; background:var(--bg); color:var(--text); }
+.login-box { background:var(--surface); padding:55px 46px; border-radius:16px; box-shadow:0 14px 46px rgba(30,144,255,.1); width:437px; text-align:center; }
+.login-box h1 { font-size:28px; color:var(--primary); margin-bottom:5px; font-weight:700; }
+.login-box p { font-size:14px; color:var(--text-muted); margin-bottom:28px; }
+.login-box input { width:100%; padding:13px 16px; border:1.5px solid var(--border); border-radius:9px; font-size:16px; margin-bottom:16px; transition:border-color .15s; outline:none; background:var(--bg); color:var(--text); }
 .login-box input:focus { border-color:var(--primary); box-shadow:0 0 0 3px rgba(30,144,255,.08); }
 .login-box input:-webkit-autofill { -webkit-box-shadow:0 0 0 50px var(--bg) inset; -webkit-text-fill-color:var(--text); transition:background-color 5000s ease-in-out 0s; }
-.login-box button { width:100%; padding:10px; background:linear-gradient(135deg, var(--primary), var(--primary-dark)); color:#fff; border:none; border-radius:8px; font-size:14px; cursor:pointer; font-weight:600; transition:all .15s; }
+.login-box button { width:100%; padding:12px; background:linear-gradient(135deg, var(--primary), var(--primary-dark)); color:#fff; border:none; border-radius:9px; font-size:16px; cursor:pointer; font-weight:600; transition:all .15s; }
 .login-box button:hover:not(:disabled) { filter:brightness(1.1); transform:translateY(-1px); }
 .login-box button:disabled { opacity:.6; cursor:not-allowed; }
-.login-box .error { color:var(--danger); font-size:12px; margin-top:8px; min-height:18px; }
-.login-box .hint { font-size:11px; color:var(--text-dim); margin-top:20px; border-top:1px solid var(--border); padding-top:12px; }
-.pw-wrap { position:relative; margin-bottom:14px; }
+.login-box .error { color:var(--danger); font-size:14px; margin-top:9px; min-height:21px; }
+.pw-wrap { position:relative; margin-bottom:16px; }
 .pw-wrap input { padding-right:36px !important; margin-bottom:0 !important; }
 .pw-toggle { position:absolute; right:10px; top:50%; transform:translateY(-50%); display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:none; background:none; cursor:pointer; color:var(--text-muted); line-height:0; outline:none; -webkit-tap-highlight-color:transparent; }
 .pw-toggle:focus,.pw-toggle:active { outline:none; background:none; }
@@ -32,9 +31,9 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
 <body>
 
 <div class="login-box">
-  <img src="/img/removebg-preview.png" alt="OctoEver" style="width:48px;height:48px;margin-bottom:8px">
+  <img src="/img/removebg-preview.png" alt="OctoEver" style="width:55px;height:55px;margin-bottom:9px">
   <h1 style="margin-top:0">OctoEver</h1>
-  <p>自然语言查询数据库</p>
+  <p>AI 驱动的一站式数据平台</p>
   <form onsubmit="login();return false">
     <input type="text" id="username" placeholder="用户名" autofocus autocomplete="username">
     <div class="pw-wrap">
@@ -46,7 +45,6 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
     <button type="submit" id="login-btn">登 录</button>
   </form>
   <div class="error" id="error"></div>
-  <div class="hint">体验账户：test / Aa123456</div>
 </div>
 
 <script>
@@ -84,6 +82,7 @@ async function login() {
     if (resp.ok && data.token) {
       localStorage.setItem('nl2sql_token', data.token);
       localStorage.setItem('nl2sql_tenant', data.tenant_id);
+      localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(data.tenant_ids || [data.tenant_id]));
       localStorage.setItem('nl2sql_user', data.username);
       localStorage.setItem('nl2sql_role', data.role || 'viewer');
       localStorage.setItem('nl2sql_last_user', data.username);

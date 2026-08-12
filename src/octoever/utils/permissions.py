@@ -58,6 +58,12 @@ def get_user_info(request: Request) -> dict:
     """获取当前用户信息（用于前端）。"""
     try:
         username, tenant_id, role = _get_auth_from_req(request)
-        return {"username": username, "tenant_id": tenant_id, "role": role, "level": get_role_level(role)}
+        # 查询用户获取完整的 tenant_ids 列表
+        from ..api.deps import get_user_store
+        user = get_user_store().get(username)
+        tenant_ids = user.tenant_ids if user else [tenant_id]
+        return {"username": username, "tenant_id": tenant_id, "tenant_ids": tenant_ids,
+                "role": role, "level": get_role_level(role)}
     except Exception:
-        return {"username": "", "tenant_id": "default", "role": "viewer", "level": 0}
+        return {"username": "", "tenant_id": "default", "tenant_ids": ["default"],
+                "role": "viewer", "level": 0}

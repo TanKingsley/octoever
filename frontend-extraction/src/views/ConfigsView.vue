@@ -39,7 +39,7 @@
         </div></td>
       </tr></tbody>
     </table></div>
-    <div v-if="store.items.length===0"><div class="empty-state"><div class="icon" v-html="app.icons.config||'⚙'"></div><h3>暂无自定义配置</h3><p>上方预设模板不满足需求？创建你的专属提取规则</p><div class="quick-actions"><button class="btn btn-primary" @click="store.openEdit(null)">＋ 新建配置</button></div></div></div>
+    <ExtractConfigGuide v-if="store.items.length===0" @create="store.openEdit(null)" />
     <div class="pagination" style="margin-top:auto" v-if="totalPages>1"><span style="font-size:12px;color:var(--c-text-muted);margin-right:16px">共 {{filtered.length}} 条</span>
       <button :disabled="store.page<=1" @click="store.page--" style="border-radius:6px">◀ 上一页</button>
       <span style="padding:4px 12px;border-radius:6px;font-weight:600" :style="{background:store.page>0?'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)':'',color:store.page>0?'#fff':''}">第 {{store.page}} 页</span>
@@ -102,6 +102,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useConfigStore } from '../stores/configs.js'
 import { useAppStore } from '../stores/app.js'
 import { useTaskStore } from '../stores/tasks.js'
+import ExtractConfigGuide from '../components/ExtractConfigGuide.vue'
 const store=useConfigStore();const app=useAppStore()
 const confirmingDelete=ref(null);const confirmingBatch=ref(false);const activeCard=ref('total');const cfgFilter=ref('');const cfgJumpPage=ref('');const importInput=ref(null);const taskCounts=ref({})
 const cfgPopover=ref(null);const allTasks=ref([]);const cfgHighlightId=ref('')

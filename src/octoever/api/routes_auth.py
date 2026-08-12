@@ -65,7 +65,8 @@ async def auth_login(req: AuthLoginRequest, request: Request):
     logger.info(f"用户登录: username={user.username} role={user.role}")
     from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
     return {
-        "token": token, "tenant_id": user.tenant_id, "username": user.username,
+        "token": token, "tenant_id": user.tenant_id, "tenant_ids": user.tenant_ids,
+        "username": user.username,
         "role": user.role, "nickname": user.nickname or user.username,
         "must_change_password": user.must_change_password,
     }
@@ -102,6 +103,7 @@ async def get_profile(request: Request):
         "email": user.email,
         "avatar": user.avatar,
         "tenant_id": user.tenant_id,
+        "tenant_ids": user.tenant_ids,
         "role": user.role,
         "created_at": user.created_at,
         "last_login_at": user.last_login_at,
@@ -181,22 +183,24 @@ async def refresh_token(request: Request):
         raise HTTPException(status_code=401, detail="Token 已失效（密码已修改）")
     new_token = create_token(username, tenant_id, role, token_version=user.token_version)
     logger.info(f"Token 续签: username={username}")
-    return {"token": new_token, "username": username, "role": role}
+    return {"token": new_token, "username": username, "role": role, "tenant_id": tenant_id, "tenant_ids": user.tenant_ids}
 
 
 @router.post("/auth/switch-tenant")
 async def switch_tenant(req: TenantSwitchRequest, request: Request):
-    """super_admin 切换活动空间：使用新 tenant_id 重新签发 JWT。"""
+    """切换活动空间：验证用户属于目标空间后重新签发 JWT。"""
     username = request.scope.get("username", "")
     role = request.scope.get("role", "")
     if not username:
         raise HTTPException(status_code=401, detail="未认证")
-    if role != "super_admin":
-        raise HTTPException(status_code=403, detail="仅超级管理员可切换空间")
 
     user = get_user_store().get(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+
+    # super_admin 可切换到任意空间，普通用户只能切换到自己的空间
+    if role != "super_admin" and req.tenant_id not in user.tenant_ids:
+        raise HTTPException(status_code=403, detail="你不属于该空间，无法切换")
 
     # 验证目标空间存在
     from ..utils.tenant_store import get_tenant_store
@@ -205,11 +209,12 @@ async def switch_tenant(req: TenantSwitchRequest, request: Request):
         raise HTTPException(status_code=404, detail=f"空间 '{req.tenant_id}' 不存在")
 
     new_token = create_token(username, req.tenant_id, role, token_version=user.token_version)
-    logger.info(f"空间切换: user={username}, tenant={user.tenant_id} → {req.tenant_id}")
+    logger.info(f"空间切换: user={username}, tenant={request.scope.get('tenant_id','')} → {req.tenant_id}")
     return {
         "token": new_token,
         "username": username,
         "tenant_id": req.tenant_id,
+        "tenant_ids": user.tenant_ids,
         "role": role,
         "tenant_name": tenant.name,
     }

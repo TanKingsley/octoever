@@ -72,7 +72,7 @@ def _check_tenant_scope(target_username: str, admin_username: str,
     user = get_user_store().get(target_username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
-    if user.tenant_id != admin_tenant_id:
+    if admin_tenant_id not in user.tenant_ids:
         raise HTTPException(status_code=403, detail="不能操作其他租户的用户")
 
 # 配置项白名单：允许前端读写的字段
@@ -199,7 +199,8 @@ async def list_users(request: Request):
     _, tenant_id, is_sa = _require_admin(request)
     users = get_user_store().list_all() if is_sa else get_user_store().list_by_tenant(tenant_id)
     return [{
-        "username": u.username, "tenant_id": u.tenant_id, "role": u.role,
+        "username": u.username, "tenant_id": u.tenant_id, "tenant_ids": u.tenant_ids,
+        "role": u.role,
         "nickname": u.nickname or u.username, "email": u.email, "avatar": u.avatar,
         "created_at": u.created_at, "last_login_at": u.last_login_at,
         "locked_until": u.locked_until, "failed_login_attempts": u.failed_login_attempts,
@@ -211,21 +212,22 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
     admin_user, tenant_id, is_sa = _require_admin(request)
     # 租户 admin 只能在自有租户下创建用户
     if not is_sa:
-        if req.tenant_id and req.tenant_id != tenant_id:
-            raise HTTPException(status_code=403, detail="不能在其他租户下创建用户")
-        req.tenant_id = tenant_id  # 强制设为自己的租户
+        # 租户 admin 强制只能在自己的空间创建用户
+        req.tenant_id = tenant_id
+        req.tenant_ids = [tenant_id]
     err = validate_password_strength(req.password)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    # 检查成员数上限（按租户统计）
+    # 检查成员数上限（按主租户统计）
     tenant_users = get_user_store().list_by_tenant(req.tenant_id)
     if len(tenant_users) >= settings.max_users_per_tenant:
         raise HTTPException(status_code=400, detail=f"成员数已达上限 ({settings.max_users_per_tenant})")
-    user = get_user_store().create(req.username.strip(), req.password, req.tenant_id, req.role)
+    user = get_user_store().create(req.username.strip(), req.password,
+                                   tenant_id=req.tenant_id, tenant_ids=req.tenant_ids, role=req.role)
     if req.nickname or req.email:
         get_user_store().update_profile(user.username, nickname=req.nickname, email=req.email)
-    from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"创建用户: {user.username} 角色={user.role} 租户={user.tenant_id}", request.client.host if request.client else "")
-    return {"username": user.username, "tenant_id": user.tenant_id, "role": user.role}
+    from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"创建用户: {user.username} 角色={user.role} 租户={user.tenant_id} 空间={user.tenant_ids}", request.client.host if request.client else "")
+    return {"username": user.username, "tenant_id": user.tenant_id, "tenant_ids": user.tenant_ids, "role": user.role}
 
 
 @router.put("/users/{username}")
@@ -243,11 +245,21 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
         user.role = req.role
         get_user_store()._save()
         from ..utils.audit_log import audit; audit(admin_user, "角色变更", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
+    if req.tenant_ids is not None:
+        # 只有 super_admin 可以修改用户的空间归属
+        if not is_sa:
+            raise HTTPException(status_code=403, detail="只有超级管理员可以修改空间归属")
+        old_tids = user.tenant_ids
+        user.tenant_ids = req.tenant_ids
+        user.tenant_id = req.tenant_ids[0] if req.tenant_ids else "default"
+        get_user_store()._save()
+        from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"变更空间: {username} {old_tids}→{req.tenant_ids}", request.client.host if request.client else "")
     if req.nickname is not None or req.email is not None:
         ok = get_user_store().update_profile(username, nickname=req.nickname, email=req.email)
         if not ok and req.email:
             raise HTTPException(status_code=409, detail="邮箱已被占用")
-    return {"username": user.username, "role": user.role, "nickname": user.nickname, "email": user.email}
+    return {"username": user.username, "role": user.role, "tenant_ids": user.tenant_ids,
+            "nickname": user.nickname, "email": user.email}
 
 
 @router.delete("/users/{username}")

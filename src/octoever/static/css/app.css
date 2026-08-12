@@ -471,8 +471,8 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .welcome-hot-chip em { font-size:9px; color:var(--text-dim); font-style:normal; margin-left:4px; }
 
 /* ===== Resize ===== */
-.resize-handle { width:2px; cursor:col-resize; background:transparent; transition:background .2s; flex-shrink:0; }
-.resize-handle:hover, .resize-handle.active { background:var(--primary); width:4px; }
+.resize-handle { width:1.5px; cursor:col-resize; background:transparent; transition:background .2s; flex-shrink:0; }
+.resize-handle:hover, .resize-handle.active { background:var(--primary); width:3px; }
 
 /* ===== Insight ===== */
 .insight-card { padding:0; animation:fadeIn .2s ease; }

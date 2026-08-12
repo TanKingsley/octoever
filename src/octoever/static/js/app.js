@@ -47,10 +47,10 @@ app.component('left-nav-bar', {
     <button @click="App.toggleSidebar()" title="切换Schema面板 (Ctrl+B)" :class="{active:App.sidebarOpen}">☰</button>
     <span class="nav-divider"></span>
     <div style="flex:1"></div>
+    <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
     <button @click="App.layoutConfigOpen=true" title="布局配置">${Icons.table}</button>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button @click="App.docsOpen=!App.docsOpen" :class="{active:App.docsOpen}" title="业务文档">${Icons.doc}</button>
-    <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--text-secondary);font-size:16px" title="智能提取">🏷️</a>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
@@ -73,9 +73,11 @@ app.component('status-bar', {
       // App.loadRole() 是异步的，mounted 时角色可能还没加载完
       // 用 watch 确保角色就绪后再加载空间列表
       if (App.role === 'super_admin') { this.loadTenants(); return true; }
+      if ((App.tenant_ids || []).length > 1) { this.loadMyTenants(); return true; }
       return false;
     },
     async loadTenants() { try { const r = await fetch('/api/v1/admin/tenants'); if (r.ok) this.tenants = await r.json(); } catch(e) {} },
+    loadMyTenants() { this.tenants = (App.tenant_ids || []).map(id => ({ id, name: id === 'default' ? '默认空间' : id })); },
     async switchTenant(tid) {
       if (tid === App.tenant_id) { this.tenantMenuOpen = false; return; }
       try {
@@ -84,9 +86,13 @@ app.component('status-bar', {
         if (r.ok && d.token) {
           localStorage.setItem('nl2sql_token', d.token);
           localStorage.setItem('nl2sql_tenant', d.tenant_id);
-          App.tenant_id = d.tenant_id;
+          localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(d.tenant_ids || [d.tenant_id]));
           this.tenantMenuOpen = false;
-          window.location.reload();
+          // 平滑淡出后刷新
+          var el = document.getElementById('app');
+          el.style.opacity = '0';
+          el.style.transition = 'opacity .2s';
+          setTimeout(function(){ window.location.reload(); }, 250);
         }
       } catch(e) {}
     },
@@ -125,25 +131,10 @@ app.component('status-bar', {
   },
   watch: {
     'App.role'(v) { if (v === 'super_admin' && !this.tenants.length) this.loadTenants(); },
+    'App.tenant_ids'(v) { if (v && v.length > 1 && App.role !== 'super_admin' && !this.tenants.length) this.loadMyTenants(); },
   },
   template: `<div id="status-bar">
     <span class="brand"><img src="/img/octopus.png" class="sb-logo"> OctoEver</span>
-    <template v-if="App.role==='super_admin'">
-      <span class="sb-sep"></span>
-      <div class="sb-tenant-switcher" @click="tenantMenuOpen=!tenantMenuOpen">
-        <span class="sb-tenant-label">🏢 {{ App.tenant_id === 'default' ? '默认空间' : App.tenant_id }}</span>
-        <span class="sb-tenant-arrow">▾</span>
-        <div class="sb-tenant-menu" v-if="tenantMenuOpen" @click.stop>
-          <div v-for="t in tenants" :key="t.id" class="sb-tenant-item" :class="{active:t.id===App.tenant_id}" @click.stop="switchTenant(t.id)">
-            <span>{{ t.name }}</span>
-            <span style="font-size:9px;color:var(--text-dim)">{{ t.user_count }} 用户</span>
-          </div>
-          <div class="sb-tenant-menu-footer">
-            <a href="/spaces">⚙️ 管理空间</a>
-          </div>
-        </div>
-      </div>
-    </template>
     <span class="sb-version">v0.11.12</span>
     <span class="sb-indicator" @click="clickDot('db')" @mouseenter="tooltip='db'" @mouseleave="tooltip=null">
       <span class="dot" :class="statusCls('db')"></span><span class="sb-label">DB</span>
@@ -164,6 +155,22 @@ app.component('status-bar', {
     <a href="/dashboard" class="sb-link" title="运维大盘">${Icons.chart}</a>
     <a href="/board" class="sb-link" title="业务看板">${Icons.trending}</a>
     <button class="sb-btn" @click="App.toggleTheme()" :title="App.theme==='light'?'暗色模式':'亮色模式'"><span v-html="App.theme==='light'?Icons.moon:Icons.sun"></span></button>
+    <template v-if="App.role==='super_admin' || (App.tenant_ids && App.tenant_ids.length > 1)">
+      <span class="sb-sep"></span>
+      <div class="sb-tenant-switcher" @click.stop="tenantMenuOpen=!tenantMenuOpen">
+        <span class="sb-tenant-label"><span style="color:var(--primary)">${Icons.building}</span> {{ App.tenant_id === 'default' ? '默认空间' : App.tenant_id }}</span>
+        <span class="sb-tenant-arrow">▾</span>
+        <div class="sb-tenant-menu" v-if="tenantMenuOpen" @click.stop>
+          <div v-for="t in tenants" :key="t.id" class="sb-tenant-item" :class="{active:t.id===App.tenant_id}" @click.stop="switchTenant(t.id)">
+            <span>{{ t.name }}</span>
+            <span v-if="App.role==='super_admin'" style="font-size:9px;color:var(--text-dim)">{{ t.user_count }} 用户</span>
+          </div>
+          <div class="sb-tenant-menu-footer" v-if="App.role==='super_admin'">
+            <a href="/spaces">⚙️ 管理空间</a>
+          </div>
+        </div>
+      </div>
+    </template>
   </div>`,
 });
 

@@ -84,15 +84,16 @@ class TenantStore:
         )
 
     def _refresh_user_counts(self) -> None:
-        """从 users.json 统计各空间用户数。"""
+        """从 users.json 统计各空间用户数（按 tenant_ids 列表计数）。"""
         try:
             users_path = Path(settings.project_root) / "data" / "users.json"
             if users_path.exists():
                 users = json.loads(users_path.read_text(encoding="utf-8"))
                 counts: dict[str, int] = {}
                 for u in users:
-                    tid = u.get("tenant_id", "default")
-                    counts[tid] = counts.get(tid, 0) + 1
+                    tids = u.get("tenant_ids", [u.get("tenant_id", "default")])
+                    for tid in tids:
+                        counts[tid] = counts.get(tid, 0) + 1
                 for tid, t in self._tenants.items():
                     t.user_count = counts.get(tid, 0)
         except Exception:

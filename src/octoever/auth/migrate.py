@@ -49,6 +49,10 @@ def migrate_users(tenant_id: str = "default") -> int:
     for u in raw:
         if not isinstance(u, dict):
             continue
+        # 多租户迁移：补齐 tenant_ids 字段
+        if "tenant_ids" not in u or not u["tenant_ids"]:
+            u["tenant_ids"] = [u.get("tenant_id", "default")]
+            changed += 1
         for field, default in _NEW_FIELDS.items():
             if field not in u:
                 if field == "nickname":
@@ -108,6 +112,10 @@ def _migrate_file(file_path: Path) -> int:
     for u in raw:
         if not isinstance(u, dict):
             continue
+        # 多租户迁移：补齐 tenant_ids 字段
+        if "tenant_ids" not in u or not u["tenant_ids"]:
+            u["tenant_ids"] = [u.get("tenant_id", "default")]
+            changed += 1
         for field, default in _NEW_FIELDS.items():
             if field not in u:
                 if field == "nickname":
