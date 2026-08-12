@@ -17,16 +17,16 @@
 
       <svg class="otc-svg" viewBox="0 0 660 300" preserveAspectRatio="none">
         <defs>
-          <marker id="otcArrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-            <path d="M0,0 L6,3 L0,6 L1.5,3 Z" fill="#d0d5dd"/>
+          <marker id="otcArrow" markerWidth="5" markerHeight="5" refX="4" refY="3" orient="auto">
+            <path d="M0,0 L5,3 L0,5 L1.5,3 Z" fill="#d0d5dd"/>
           </marker>
         </defs>
-        <path class="otc-edge" d="M -83 151 Q 15 110 121 76" marker-end="url(#otcArrow)"/>
-        <path class="otc-edge" d="M -83 151 Q 30 195 169 226" marker-end="url(#otcArrow)"/>
-        <path class="otc-edge" d="M 121 76 Q 260 100 409 141" marker-end="url(#otcArrow)"/>
-        <path class="otc-edge" d="M 169 226 Q 280 190 409 141" marker-end="url(#otcArrow)"/>
-        <path class="otc-edge" d="M 409 141 Q 500 115 601 101" marker-end="url(#otcArrow)"/>
-        <path class="otc-edge" d="M 409 141 Q 520 185 649 226" marker-end="url(#otcArrow)"/>
+        <path class="otc-edge" d="M -71 128 Q 13 94 103 65" marker-end="url(#otcArrow)"/>
+        <path class="otc-edge" d="M -71 128 Q 26 166 144 192" marker-end="url(#otcArrow)"/>
+        <path class="otc-edge" d="M 103 65 Q 221 85 348 120" marker-end="url(#otcArrow)"/>
+        <path class="otc-edge" d="M 144 192 Q 238 162 348 120" marker-end="url(#otcArrow)"/>
+        <path class="otc-edge" d="M 348 120 Q 425 98 511 86" marker-end="url(#otcArrow)"/>
+        <path class="otc-edge" d="M 348 120 Q 442 157 552 192" marker-end="url(#otcArrow)"/>
       </svg>
 
       <div class="otc-octopus">
@@ -42,7 +42,7 @@
             </filter>
           </defs>
 
-          <circle cx="70" cy="75" r="60" fill="rgba(168,196,255,0.18)" filter="url(#cuteBlur)" />
+          <circle cx="70" cy="67" r="60" fill="rgba(168,196,255,0.18)" filter="url(#cuteBlur)" />
 
           <path class="otc-tentacle-path" d="M 50 95 Q 32 85 20 78" stroke="url(#cuteGrad)" stroke-width="5" fill="none" stroke-linecap="round" />
           <circle cx="20" cy="78" r="3.5" fill="#7B9CFA" />
@@ -101,11 +101,11 @@
 
     <div class="otc-actions">
       <button class="otc-btn otc-btn-primary" @click="onNewChain">
-        <span class="otc-btn-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="12" y1="8" x2="12" y2="16"/></svg></span>
+        <span class="otc-btn-icon"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="12" y1="8" x2="12" y2="16"/></svg></span>
         <span class="otc-btn-label">新建任务链</span><span class="otc-btn-sub">从零开始编排</span>
       </button>
       <button class="otc-btn otc-btn-secondary" @click="onDataFlow">
-        <span class="otc-btn-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h4v7H4z"/><path d="M10 10h4v11h-4z"/><path d="M16 6h4v15h-4z"/><path d="M2 20h20"/></svg></span>
+        <span class="otc-btn-icon"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h4v7H4z"/><path d="M10 10h4v11h-4z"/><path d="M16 6h4v15h-4z"/><path d="M2 20h20"/></svg></span>
         <span class="otc-btn-label">数据流编排</span><span class="otc-btn-sub">创建 DAG 模板</span>
       </button>
     </div>
@@ -181,8 +181,8 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 20px;
-  padding: 24px;
+  gap: 7px;
+  padding: 20px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     "PingFang SC", "Microsoft YaHei", sans-serif;
 }
@@ -193,11 +193,11 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
   background: #fff;
   border: 1.5px solid #5B7CF7;
   border-radius: 14px;
-  padding: 10px 20px;
-  max-width: 420px;
-  min-width: 180px;
+  padding: 9px 17px;
+  max-width: 357px;
+  min-width: 153px;
   text-align: center;
-  font-size: 13px;
+  font-size: 11px;
   color: #333;
   line-height: 1.5;
   box-shadow: 0 4px 16px rgba(91, 124, 247, 0.1);
@@ -207,12 +207,12 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
 .otc-bubble::after {
   content: '';
   position: absolute;
-  bottom: -8px;
+  bottom: -7px;
   left: 50%;
   transform: translateX(-50%);
-  border-left: 8px solid transparent;
-  border-right: 8px solid transparent;
-  border-top: 8px solid #5B7CF7;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-top: 7px solid #5B7CF7;
 }
 .otc-cursor {
   display: inline-block;
@@ -225,9 +225,9 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
 /* ===== 场景 ===== */
 .otc-scene {
   position: relative;
-  width: 550px;
-  max-width: 550px;
-  height: 300px;
+  width: 468px;
+  max-width: 468px;
+  height: 255px;
   overflow: visible !important;
 }
 
@@ -238,8 +238,8 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
 }
 .otc-node {
   position: absolute;
-  width: 48px;
-  height: 48px;
+  width: 41px;
+  height: 41px;
   border: 2px dashed #c8d4ff;
   border-radius: 50%;
   background: #fff;
@@ -259,26 +259,26 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
 .otc-node::after {
   content: attr(data-label);
   position: absolute;
-  bottom: -20px;
+  bottom: -17px;
   left: 50%;
   transform: translateX(-50%);
-  font-size: 11px;
+  font-size: 9px;
   color: #bbb;
   white-space: nowrap;
 }
 .otc-npulse {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: #c8d4ff;
   animation: nodePulse 2s ease-in-out infinite;
 }
-.otc-n1 { left: -90px; top: 130px; }
-.otc-n2 { left: 80px; top: 55px; }
-.otc-n3 { left: 120px; top: 205px; }
-.otc-n4 { left: 320px; top: 120px; }
-.otc-n5 { left: 480px; top: 80px; }
-.otc-n6 { left: 520px; top: 205px; }
+.otc-n1 { left: -77px; top: 111px; }
+.otc-n2 { left: 68px; top: 47px; }
+.otc-n3 { left: 102px; top: 174px; }
+.otc-n4 { left: 272px; top: 102px; }
+.otc-n5 { left: 408px; top: 68px; }
+.otc-n6 { left: 442px; top: 174px; }
 
 /* 连线 */
 .otc-svg {
@@ -299,10 +299,10 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
 /* ===== 章鱼 ===== */
 .otc-octopus {
   position: absolute;
-  left: 169px;
-  top: 85px;
-  width: 150px;
-  height: 204px;
+  left: 144px;
+  top: 37px;
+  width: 128px;
+  height: 173px;
   z-index: 5;
   transform: none;
 }
@@ -328,21 +328,21 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
 /* ===== 按钮 ===== */
 .otc-actions {
   display: flex;
-  gap: 16px;
-  margin-top: 8px;
+  gap: 14px;
+  margin-top: 7px;
 }
 .otc-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 16px 28px;
-  border-radius: 14px;
+  padding: 14px 24px;
+  border-radius: 12px;
   border: 1.5px solid #e0e4f0;
   background: #fff;
   cursor: pointer;
   transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-  min-width: 160px;
+  min-width: 136px;
   box-shadow: 0 2px 12px rgba(0,0,0,0.04);
 }
 .otc-btn:hover {
@@ -362,10 +362,10 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  margin-bottom: 4px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  margin-bottom: 3px;
 }
 .otc-btn-primary .otc-btn-icon {
   background: linear-gradient(135deg, #5B7CF7, #7B9CFA);
@@ -376,20 +376,20 @@ onUnmounted(() => { clearTimeout(typeTimer); clearTimeout(lineTimer) })
   color: #666;
 }
 .otc-btn-label {
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 600;
   color: #333;
 }
 .otc-btn-sub {
-  font-size: 11px;
+  font-size: 9px;
   color: #999;
 }
 
 /* 提示 */
 .otc-hint {
-  font-size: 12px;
+  font-size: 10px;
   color: #bbb;
-  margin-top: 4px;
+  margin-top: 3px;
 }
 
 /* ===== 动画 ===== */

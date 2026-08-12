@@ -356,7 +356,7 @@ const dagErrors=ref([])
 async function saveDagFlow(){const p=dagFlowEdit.value;if(!p||!(p.name||'').trim()){dagFlowNameErr.value=true;return}dagFlowNameErr.value=false;const errs=validateDag();if(errs.length){dagErrors.value=errs;return}dagErrors.value=[];p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const isNew=!p.id;const url=isNew?'/api/v1/chains/flows':'/api/v1/chains/flows/'+p.id;const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);try{await app.api(url,{method:isNew?'POST':'PUT',body:body});dagFlowEdit.value=null;load()}catch(e){}}
 
 // ── 生命周期 ──
-onMounted(async()=>{await load();document.addEventListener('keydown',onKeyDown);document.addEventListener('keyup',onKeyUp);if(app._autoEditFlowId){const fid=app._autoEditFlowId;app._autoEditFlowId=null;const f=flows.value.find(x=>x.id===fid);if(f)openEditor(f)}})
+onMounted(async()=>{await load();document.addEventListener('keydown',onKeyDown);document.addEventListener('keyup',onKeyUp);if(app._autoEditFlowId){const fid=app._autoEditFlowId;app._autoEditFlowId=null;const f=flows.value.find(x=>x.id===fid);if(f)openEditor(f)}else if(app._autoCreateFlow){app._autoCreateFlow=null;openEditor(null)}})
 onUnmounted(()=>{document.removeEventListener('keydown',onKeyDown);document.removeEventListener('keyup',onKeyUp)})
 </script>
 

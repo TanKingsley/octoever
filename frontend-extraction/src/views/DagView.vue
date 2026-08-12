@@ -52,7 +52,7 @@
       </div>
     </div>
     <div v-if="!hasChainData" style="flex:1;display:flex;align-items:center;justify-content:center;">
-      <task-chain-octopus @new-chain="openDagCreate()" @data-flow="app.activeTab='dagflow'"></task-chain-octopus>
+      <task-chain-octopus @new-chain="openDagCreate()" @data-flow="app.activeTab='dagflow';app._autoCreateFlow=true"></task-chain-octopus>
     </div>
     </template>
 
