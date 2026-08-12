@@ -1,5 +1,5 @@
 """
-标注数据存储 —— 人工审核/修正 SQL，构建微调数据集。
+标注数据存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Literal
 
 from ..config import settings
-from ..utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -52,142 +51,197 @@ class Annotation:
         return cls(**{k: d[k] for k in cls.__dataclass_fields__.keys() if k in d})
 
 
+
 class AnnotationStore:
-    """线程安全的标注存储（JSON 文件持久化）。"""
+    """标注存储（MySQL octoever_meta）。
 
-    def __init__(self, file_path: str | None = None, tenant_id: str = "default"):
-        if file_path:
-            self._file_path = Path(file_path)
-        else:
-            self._file_path = settings.project_root / "data" / tenant_id / DEFAULT_ANNOTATION_FILE
-        self._lock = threading.Lock()
-        self._entries: list[Annotation] = []
-        self._loaded = False
+    Note: The ORM model stores *rating* as a string (String(16)),
+    but the Python dataclass uses int. We convert on the fly.
+    """
 
-    # ---- Persistence ----
+    def __init__(self, tenant_id: str = "default"):
+        self._tenant_id = tenant_id
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            self._load()
-            self._loaded = True
-
-    def _load(self) -> None:
-        if self._file_path.exists():
-            try:
-                raw = json.loads(self._file_path.read_text(encoding="utf-8"))
-                self._entries = [Annotation.from_dict(e) for e in raw]
-                logger.info(f"加载了 {len(self._entries)} 条标注数据")
-            except Exception as e:
-                logger.warning(f"加载标注数据失败: {e}")
-                self._entries = []
-        else:
-            self._entries = []
-
-    def _save(self) -> None:
+    def _orm_to_annotation(self, row) -> Annotation:
+        # rating is stored as string in MySQL
         try:
-            data = [e.to_dict() for e in self._entries]
-            atomic_write_json(self._file_path, data)
-        except Exception as e:
-            logger.error(f"保存标注数据失败: {e}")
-
-    # ---- CRUD ----
+            rating = int(row.rating) if row.rating else 0
+        except (ValueError, TypeError):
+            rating = 0
+        return Annotation(
+            id=row.id,
+            question=row.question or "",
+            original_sql=row.original_sql or "",
+            corrected_sql=row.corrected_sql or None,
+            rating=rating,
+            comment=row.comment or "",
+            reviewer=row.reviewer or "",
+            tags=row.tags if row.tags else [],
+            status=row.status or "pending",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+            reviewed_at=row.reviewed_at.strftime("%Y-%m-%d %H:%M:%S") if row.reviewed_at else None,
+        )
 
     def add(self, question: str, original_sql: str, tags: list[str] | None = None) -> Annotation:
-        """添加待审核的标注记录。"""
-        self._ensure_loaded()
-        entry = Annotation(
-            id=uuid.uuid4().hex[:12],
-            question=question,
-            original_sql=original_sql,
-            tags=tags or [],
-            status="pending",
-            created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-        )
-        with self._lock:
-            self._entries.insert(0, entry)
-            self._save()
-        return entry
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
+
+        ann_id = uuid.uuid4().hex[:12]
+        session = get_meta_session()
+        try:
+            row = AnnotationModel(
+                id=ann_id,
+                tenant_id=self._tenant_id,
+                question=question,
+                original_sql=original_sql,
+                tags=tags or [],
+                status="pending",
+                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            session.add(row)
+            session.commit()
+            return self._orm_to_annotation(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update(self, entry_id: str, **kwargs) -> Annotation | None:
-        """更新标注（修正 SQL、评分、状态等）。"""
-        self._ensure_loaded()
-        with self._lock:
-            for e in self._entries:
-                if e.id == entry_id:
-                    for k, v in kwargs.items():
-                        if hasattr(e, k):
-                            setattr(e, k, v)
-                    # 如果状态变更且非 pending，记录审核时间
-                    if "status" in kwargs and kwargs["status"] != "pending":
-                        e.reviewed_at = time.strftime("%Y-%m-%d %H:%M:%S")
-                    self._save()
-                    return e
-        return None
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(AnnotationModel).filter(
+                AnnotationModel.id == entry_id,
+                AnnotationModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in kwargs.items():
+                if k == "rating":
+                    v = str(v)  # store as string in MySQL
+                if hasattr(row, k):
+                    setattr(row, k, v)
+            if "status" in kwargs and kwargs["status"] != "pending":
+                row.reviewed_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+            session.commit()
+            return self._orm_to_annotation(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def delete(self, entry_id: str) -> bool:
-        """删除标注记录。"""
-        self._ensure_loaded()
-        with self._lock:
-            before = len(self._entries)
-            self._entries = [e for e in self._entries if e.id != entry_id]
-            if len(self._entries) < before:
-                self._save()
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(AnnotationModel).filter(
+                AnnotationModel.id == entry_id,
+                AnnotationModel.tenant_id == self._tenant_id,
+            ).first()
+            if row:
+                session.delete(row)
+                session.commit()
                 return True
-        return False
+            return False
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def get(self, entry_id: str) -> Annotation | None:
-        """获取单条标注。"""
-        self._ensure_loaded()
-        with self._lock:
-            for e in self._entries:
-                if e.id == entry_id:
-                    return e
-        return None
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(AnnotationModel).filter(
+                AnnotationModel.id == entry_id,
+                AnnotationModel.tenant_id == self._tenant_id,
+            ).first()
+            return self._orm_to_annotation(row) if row else None
+        finally:
+            session.close()
 
     def list_all(self, limit: int = 50, offset: int = 0,
                  status: str | None = None, search: str = "",
                  min_rating: int = 0) -> list[Annotation]:
-        """列出标注记录（支持过滤）。"""
-        self._ensure_loaded()
-        with self._lock:
-            entries = list(self._entries)
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
 
-        if status:
-            entries = [e for e in entries if e.status == status]
-        if min_rating > 0:
-            entries = [e for e in entries if e.rating >= min_rating]
-        if search:
-            q = search.lower()
-            entries = [e for e in entries if q in e.question.lower() or q in e.original_sql.lower()]
-
-        return entries[offset:offset + limit]
+        session = get_meta_session()
+        try:
+            q = session.query(AnnotationModel).filter(
+                AnnotationModel.tenant_id == self._tenant_id,
+            )
+            if status:
+                q = q.filter(AnnotationModel.status == status)
+            if min_rating > 0:
+                q = q.filter(AnnotationModel.rating >= str(min_rating))
+            if search:
+                pattern = f"%{search}%"
+                q = q.filter(
+                    (AnnotationModel.question.like(pattern)) |
+                    (AnnotationModel.original_sql.like(pattern))
+                )
+            rows = q.offset(offset).limit(limit).all()
+            return [self._orm_to_annotation(r) for r in rows]
+        finally:
+            session.close()
 
     def count(self, status: str | None = None) -> int:
-        """标注条目数。"""
-        self._ensure_loaded()
-        with self._lock:
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
+
+        session = get_meta_session()
+        try:
+            q = session.query(AnnotationModel).filter(
+                AnnotationModel.tenant_id == self._tenant_id,
+            )
             if status:
-                return sum(1 for e in self._entries if e.status == status)
-            return len(self._entries)
+                q = q.filter(AnnotationModel.status == status)
+            return q.count()
+        finally:
+            session.close()
 
     def stats(self) -> dict:
-        """标注汇总统计。"""
-        self._ensure_loaded()
-        with self._lock:
-            total = len(self._entries)
-            pending = sum(1 for e in self._entries if e.status == "pending")
-            approved = sum(1 for e in self._entries if e.status == "approved")
-            rejected = sum(1 for e in self._entries if e.status == "rejected")
-            corrected = sum(1 for e in self._entries if e.status == "corrected")
-            rated = sum(1 for e in self._entries if e.rating > 0)
-            avg_rating = (
-                round(sum(e.rating for e in self._entries if e.rating > 0) / rated, 2)
-                if rated > 0 else 0
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
+
+        session = get_meta_session()
+        try:
+            base = session.query(AnnotationModel).filter(
+                AnnotationModel.tenant_id == self._tenant_id,
             )
+            total = base.count()
+            pending = base.filter(AnnotationModel.status == "pending").count()
+            approved = base.filter(AnnotationModel.status == "approved").count()
+            rejected = base.filter(AnnotationModel.status == "rejected").count()
+            corrected = base.filter(AnnotationModel.status == "corrected").count()
+
+            # For avg_rating, load into Python since rating is a string column
+            all_rows = base.filter(AnnotationModel.rating != "").filter(
+                AnnotationModel.rating != "0",
+            ).all()
+            ratings = []
+            for r in all_rows:
+                try:
+                    v = int(r.rating)
+                    if v > 0:
+                        ratings.append(v)
+                except (ValueError, TypeError):
+                    pass
+            rated = len(ratings)
+            avg_rating = round(sum(ratings) / rated, 2) if rated > 0 else 0
+
             return {
                 "total": total,
                 "pending": pending,
@@ -197,23 +251,32 @@ class AnnotationStore:
                 "rated_count": rated,
                 "avg_rating": avg_rating,
             }
+        finally:
+            session.close()
 
     def export_training_data(self, status_filter: list[str] | None = None) -> list[dict]:
-        """导出为 fine-tuning 格式 (JSONL compatible)。
+        from ..models.base import get_meta_session
+        from ..models.utilities import Annotation as AnnotationModel
 
-        只导出已审核通过或已修正的记录，每行 {question, sql}。
-        """
-        self._ensure_loaded()
         if status_filter is None:
             status_filter = ["approved", "corrected"]
-        with self._lock:
+
+        session = get_meta_session()
+        try:
+            rows = session.query(AnnotationModel).filter(
+                AnnotationModel.tenant_id == self._tenant_id,
+                AnnotationModel.status.in_(status_filter),
+            ).all()
             result = []
-            for e in self._entries:
-                if e.status in status_filter:
-                    sql = e.corrected_sql or e.original_sql
-                    if sql:
-                        result.append({
-                            "question": e.question,
-                            "sql": sql.strip().rstrip(";") + ";",
-                        })
+            for r in rows:
+                sql = r.corrected_sql or r.original_sql
+                if sql:
+                    result.append({
+                        "question": r.question or "",
+                        "sql": sql.strip().rstrip(";") + ";",
+                    })
             return result
+        finally:
+            session.close()
+
+

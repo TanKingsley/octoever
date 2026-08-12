@@ -274,6 +274,7 @@ async def _test_openai_compatible(body: dict, timeout: int):
 @router.post("/models/_test_unsaved")
 async def test_unsaved_model(request: Request):
     """测试未保存的模型配置——从表单直接传入参数。"""
+    _require_role(request, "analyst")
     body = await request.json()
     logger.info(f"模型测试(未保存)入参: {_json.dumps({k: v for k, v in body.items() if k not in ('api_key','secret_key','access_key')}, ensure_ascii=False)}")
 

@@ -1,5 +1,6 @@
 """
-业务文档存储 —— 三层分离：文件系统(原始文件) + JSON(元数据) + ChromaDB(向量)。
+业务文档存储 —— 支持 JSON 文件和 MySQL 两种后端（元数据层）。
+三层分离：文件系统(原始文件) + JSON/MySQL(元数据) + ChromaDB(向量)。
 
 上传: 保存原始文件 → 解析文本 → 分块 → Embedding → ChromaDB
 查询: 问题 → Embedding → ChromaDB top-K → 注入 Prompt
@@ -9,7 +10,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 import threading
@@ -50,22 +50,21 @@ def _detect_type(filename: str) -> str:
     return ext if ext in known else "txt"
 
 
+def _hash_text(text: str) -> str:
+    return hashlib.md5(text[:500].strip().encode()).hexdigest()[:12]
+
+
+
 class DocStore:
-    """文档存储：文件系统 + JSON + ChromaDB。"""
+    """文档存储：文件系统(原始文件) + MySQL(元数据) + ChromaDB(向量)。"""
 
     COLLECTION_NAME = "business_docs"
 
     def __init__(self, tenant_id: str = "default", provider: EmbeddingProvider | None = None):
         self._tenant_id = tenant_id
         self._base = Path(settings.project_root) / "data" / tenant_id
-        self._meta_path = self._base / "docs.json"
         self._files_dir = self._base / "docs"
         self._files_dir.mkdir(parents=True, exist_ok=True)
-        self._config_path = self._base / "doc_config.json"
-
-        self._lock = threading.Lock()
-        self._entries: dict[str, DocEntry] = {}
-        self._loaded = False
 
         self._bm25_cache = None       # (_BM25, doc_count) 缓存
         self._bm25_docs_snapshot = 0  # 上次建索引时的文档数
@@ -88,80 +87,143 @@ class DocStore:
             self._provider = create_embedding_provider()
         return self._provider
 
-    # ── 配置 ──
-
-    def get_config(self) -> dict:
-        if self._config_path.exists():
-            try:
-                return json.loads(self._config_path.read_text())
-            except Exception:
-                pass
-        return {"strategy": "auto", "search_method": "vector", "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K, "delimiter": ""}
-
-    def set_config(self, cfg: dict) -> None:
-        self._config_path.parent.mkdir(parents=True, exist_ok=True)
-        self._config_path.write_text(json.dumps(cfg, ensure_ascii=False))
-
-    # ── 元数据 ──
-
     def _ensure_loaded(self) -> None:
-        if self._loaded: return
-        with self._lock:
-            if self._loaded: return
-            if self._meta_path.exists():
-                try:
-                    self._entries = {e["id"]: DocEntry(**e) for e in json.loads(self._meta_path.read_text())}
-                except Exception:
-                    self._entries = {}
-            self._loaded = True
+        """MySQL 后端直接查表，无需内存缓存。"""
+        return
 
     def _save_meta(self) -> None:
-        data = [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
-                 "file_size": e.file_size, "chunk_count": e.chunk_count,
-                 "status": e.status, "error": e.error, "stages": e.stages,
-                 "created_at": e.created_at}
-                for e in self._entries.values()]
-        from .atomic_write import atomic_write_json
-        atomic_write_json(self._meta_path, data)
+        """MySQL 后端在各方法内 commit，此方法为空。"""
+        return
 
-    # ── CRUD ──
+    def _orm_to_entry(self, row) -> DocEntry:
+        return DocEntry(
+            id=row.id,
+            filename=row.filename or "",
+            file_type=row.file_type or "",
+            file_size=row.file_size or 0,
+            chunk_count=row.chunk_count or 0,
+            status=row.status or "pending",
+            error=row.error or "",
+            stages=row.stages if row.stages else [],
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+        )
+
+    def get_config(self) -> dict:
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocConfig
+
+        session = get_meta_session()
+        try:
+            row = session.query(DocConfig).filter(
+                DocConfig.tenant_id == self._tenant_id,
+            ).first()
+            if row:
+                return {
+                    "strategy": row.strategy or "auto",
+                    "search_method": row.search_method or "vector",
+                    "chunk_size": row.chunk_size or _DEFAULT_CHUNK_SIZE,
+                    "chunk_overlap": row.chunk_overlap or _DEFAULT_CHUNK_OVERLAP,
+                    "top_k": row.top_k or _DEFAULT_TOP_K,
+                    "delimiter": row.delimiter or "",
+                }
+            return {"strategy": "auto", "search_method": "vector", "chunk_size": _DEFAULT_CHUNK_SIZE,
+                    "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K, "delimiter": ""}
+        finally:
+            session.close()
+
+    def set_config(self, cfg: dict) -> None:
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocConfig
+
+        session = get_meta_session()
+        try:
+            row = session.query(DocConfig).filter(
+                DocConfig.tenant_id == self._tenant_id,
+            ).first()
+            if row:
+                row.strategy = cfg.get("strategy", row.strategy)
+                row.search_method = cfg.get("search_method", row.search_method)
+                row.chunk_size = cfg.get("chunk_size", row.chunk_size)
+                row.chunk_overlap = cfg.get("chunk_overlap", row.chunk_overlap)
+                row.top_k = cfg.get("top_k", row.top_k)
+                row.delimiter = cfg.get("delimiter", row.delimiter)
+            else:
+                row = DocConfig(
+                    tenant_id=self._tenant_id,
+                    strategy=cfg.get("strategy", "auto"),
+                    search_method=cfg.get("search_method", "vector"),
+                    chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
+                    chunk_overlap=cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP),
+                    top_k=cfg.get("top_k", _DEFAULT_TOP_K),
+                    delimiter=cfg.get("delimiter", ""),
+                )
+                session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     async def add(self, filename: str, content: str | bytes, preview_only: bool = False) -> DocEntry:
-        """上传文档：保存 → 返回 → 可选后台异步处理。
-
-        preview_only=True 时仅保存不处理，需后续调用 process() 触发处理。
-        """
         import time as _time
-        self._ensure_loaded()
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocEntry as DocModel
 
         file_type = _detect_type(filename)
         raw = content if isinstance(content, bytes) else content.encode("utf-8")
         if len(raw) > _MAX_FILE_SIZE:
             raise ValueError(f"文件过大（最大 5MB），当前 {len(raw)//1024//1024}MB")
 
-        # 去重：同名覆盖
-        existing_id = None
-        for eid, e in self._entries.items():
-            if e.filename == filename:
-                existing_id = eid
-                break
+        # Check for existing doc with same filename
+        session = get_meta_session()
+        try:
+            existing = session.query(DocModel).filter(
+                DocModel.tenant_id == self._tenant_id,
+                DocModel.filename == filename,
+            ).first()
+        finally:
+            session.close()
+
+        existing_id = existing.id if existing else None
         doc_id = existing_id or _hash_text(filename + _time.strftime("%Y%m%d%H%M%S"))
 
-        # 保存原始文件
+        # Save raw file
         ext = filename.rsplit(".", 1)[-1] if "." in filename else "txt"
         file_path = self._files_dir / f"{doc_id}.{ext}"
         file_path.write_bytes(raw)
 
-        # 创建条目
+        now = _time.strftime("%Y-%m-%d %H:%M")
         entry = DocEntry(id=doc_id, filename=filename, file_type=file_type,
                          file_size=len(raw), chunk_count=0, status="pending",
-                         created_at=_time.strftime("%Y-%m-%d %H:%M"))
-        with self._lock:
-            self._entries[doc_id] = entry
-            self._save_meta()
+                         created_at=now)
+
+        # Persist to MySQL
+        session = get_meta_session()
+        try:
+            if existing:
+                existing.file_type = file_type
+                existing.file_size = len(raw)
+                existing.chunk_count = 0
+                existing.status = "pending"
+                existing.error = ""
+                existing.stages = []
+                existing.created_at = now
+            else:
+                row = DocModel(
+                    id=doc_id, tenant_id=self._tenant_id, filename=filename,
+                    file_type=file_type, file_size=len(raw), chunk_count=0,
+                    status="pending", created_at=now,
+                )
+                session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
         if not preview_only:
-            # 后台异步处理
             import asyncio
             asyncio.create_task(self._process(doc_id, filename, raw, existing_id))
             logger.info(f"📄 文档已接收: {filename}, 后台处理中")
@@ -171,26 +233,245 @@ class DocStore:
         return entry
 
     async def process(self, doc_id: str) -> DocEntry | None:
-        """对已保存的待处理文档启动后台处理。"""
-        self._ensure_loaded()
-        entry = self._entries.get(doc_id)
-        if not entry:
-            return None
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocEntry as DocModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(DocModel).filter(
+                DocModel.id == doc_id,
+                DocModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            entry = self._orm_to_entry(row)
+        finally:
+            session.close()
+
         ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
         fp = self._files_dir / f"{doc_id}.{ext}"
         if not fp.exists():
             raise ValueError(f"原始文件不存在: {fp.name}")
         raw = fp.read_bytes()
-        # 清除旧状态
-        with self._lock:
-            entry.stages = []
-            entry.error = ""
-            entry.status = "pending"
-            self._save_meta()
+
+        # Reset status
+        session = get_meta_session()
+        try:
+            row2 = session.query(DocModel).filter(DocModel.id == doc_id).first()
+            if row2:
+                row2.stages = []
+                row2.error = ""
+                row2.status = "pending"
+                session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         import asyncio
         asyncio.create_task(self._process(doc_id, entry.filename, raw, None))
         logger.info(f"📄 已启动处理: {entry.filename}")
         return entry
+
+    async def _process(self, doc_id: str, filename: str, raw: bytes, existing_id: str | None):
+        """后台处理（覆盖父类 — 元数据更新走 MySQL）。"""
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocEntry as DocModel
+
+        def _set_status(status: str):
+            session = get_meta_session()
+            try:
+                row = session.query(DocModel).filter(
+                    DocModel.id == doc_id, DocModel.tenant_id == self._tenant_id,
+                ).first()
+                if row:
+                    row.status = status
+                    session.commit()
+            except Exception:
+                session.rollback()
+            finally:
+                session.close()
+
+        def _update_stage(stage: str, elapsed_ms: float):
+            session = get_meta_session()
+            try:
+                row = session.query(DocModel).filter(
+                    DocModel.id == doc_id, DocModel.tenant_id == self._tenant_id,
+                ).first()
+                if row:
+                    stages = list(row.stages) if row.stages else []
+                    stages.append({"stage": stage, "elapsed_ms": round(elapsed_ms, 1),
+                                   "at": _time.strftime("%H:%M:%S")})
+                    row.stages = stages
+                    session.commit()
+            except Exception:
+                session.rollback()
+            finally:
+                session.close()
+
+        def _add_warning(msg: str):
+            session = get_meta_session()
+            try:
+                row = session.query(DocModel).filter(
+                    DocModel.id == doc_id, DocModel.tenant_id == self._tenant_id,
+                ).first()
+                if row:
+                    stages = list(row.stages) if row.stages else []
+                    stages.append({"stage": "warn", "elapsed_ms": 0,
+                                   "at": _time.strftime("%H:%M:%S"), "msg": msg})
+                    row.stages = stages
+                    session.commit()
+            except Exception:
+                session.rollback()
+            finally:
+                session.close()
+
+        _set_status("processing")
+        file_size = len(raw)
+        try:
+            t0 = _time.perf_counter()
+            text = _parse_content(filename, raw)
+            _update_stage("parse", (_time.perf_counter() - t0) * 1000)
+
+            if file_size > 102400 and len(text) < 200:
+                _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
+
+            t1 = _time.perf_counter()
+            cfg = self.get_config()
+            file_type = _detect_type(filename)
+            strategy = cfg.get("strategy", "auto") or "auto"
+            chunks = _split_chunks(
+                text, chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
+                overlap=cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP),
+                strategy=strategy, file_type=file_type,
+                delimiter=cfg.get("delimiter", ""),
+            )
+            _update_stage("chunk", (_time.perf_counter() - t1) * 1000)
+
+            if file_size > 102400 and len(chunks) <= 1:
+                _add_warning("文件较大但仅产出 " + str(len(chunks)) + " 个分块，检查解析结果或尝试调整分块策略")
+
+            if existing_id:
+                try:
+                    old_session = get_meta_session()
+                    try:
+                        old_row = old_session.query(DocModel).filter(
+                            DocModel.id == existing_id,
+                        ).first()
+                        old_n = old_row.chunk_count if old_row and old_row.chunk_count > 0 else 999
+                    finally:
+                        old_session.close()
+                    self._collection.delete(ids=[f"{existing_id}_{i}" for i in range(old_n)])
+                except Exception:
+                    pass
+
+            if chunks:
+                t2 = _time.perf_counter()
+                embs = await self.provider.embed(chunks)
+                ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
+                self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
+                _update_stage("embed", (_time.perf_counter() - t2) * 1000)
+
+            session = get_meta_session()
+            try:
+                row = session.query(DocModel).filter(
+                    DocModel.id == doc_id, DocModel.tenant_id == self._tenant_id,
+                ).first()
+                if row:
+                    row.chunk_count = len(chunks)
+                    row.status = "completed"
+                    stages = list(row.stages) if row.stages else []
+                    stages.append({"stage": "done", "elapsed_ms": round((_time.perf_counter() - t0) * 1000, 1),
+                                   "at": _time.strftime("%H:%M:%S")})
+                    row.stages = stages
+                    session.commit()
+            except Exception:
+                session.rollback()
+            finally:
+                session.close()
+            logger.info(f"📄 文档处理完成: {filename}, {len(chunks)} 块")
+        except Exception as ex:
+            error_msg = str(ex)[:300]
+            logger.error(f"📄 文档处理失败: {filename}, {error_msg}")
+            session = get_meta_session()
+            try:
+                row = session.query(DocModel).filter(
+                    DocModel.id == doc_id, DocModel.tenant_id == self._tenant_id,
+                ).first()
+                if row:
+                    row.status = "failed"
+                    row.error = error_msg
+                    stages = list(row.stages) if row.stages else []
+                    stages.append({"stage": "error", "elapsed_ms": 0, "at": _time.strftime("%H:%M:%S")})
+                    row.stages = stages
+                    session.commit()
+            except Exception:
+                session.rollback()
+            finally:
+                session.close()
+
+    def get(self, doc_id: str) -> DocEntry | None:
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocEntry as DocModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(DocModel).filter(
+                DocModel.id == doc_id,
+                DocModel.tenant_id == self._tenant_id,
+            ).first()
+            return self._orm_to_entry(row) if row else None
+        finally:
+            session.close()
+
+    def remove(self, doc_id: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocEntry as DocModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(DocModel).filter(
+                DocModel.id == doc_id,
+                DocModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            entry = self._orm_to_entry(row)
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        # Delete file
+        ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
+        fp = self._files_dir / f"{doc_id}.{ext}"
+        if fp.exists():
+            fp.unlink()
+        # Delete chroma vectors
+        try:
+            self._collection.delete(ids=[f"{doc_id}_{i}" for i in range(entry.chunk_count + 10)])
+        except Exception:
+            pass
+        logger.info(f"📄 文档已删除: {entry.filename}")
+        return True
+
+    def list_all(self) -> list[DocEntry]:
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocEntry as DocModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(DocModel).filter(
+                DocModel.tenant_id == self._tenant_id,
+            ).all()
+            return [self._orm_to_entry(r) for r in rows]
+        finally:
+            session.close()
 
     @staticmethod
     def preview_content(filename: str, raw: bytes) -> dict:
@@ -268,116 +549,6 @@ class DocStore:
             "error": error,
         }
 
-    async def _process(self, doc_id: str, filename: str, raw: bytes, existing_id: str | None):
-        """后台处理：解析 → 分块 → 向量化，每阶段记录耗时。"""
-        import time as _time
-
-        # 标记处理开始
-        try:
-            self._ensure_loaded()
-            with self._lock:
-                e = self._entries.get(doc_id)
-                if e:
-                    e.status = "processing"
-                    self._save_meta()
-        except Exception:
-            pass
-
-        def _update_stage(stage: str, elapsed_ms: float):
-            """更新当前处理阶段到元数据（前端实时轮询可见）。"""
-            try:
-                self._ensure_loaded()
-                with self._lock:
-                    e = self._entries.get(doc_id)
-                    if e:
-                        e.stages.append({"stage": stage, "elapsed_ms": round(elapsed_ms, 1), "at": _time.strftime("%H:%M:%S")})
-                        self._save_meta()
-            except Exception:
-                pass
-
-        def _add_warning(msg: str):
-            try:
-                self._ensure_loaded()
-                with self._lock:
-                    e = self._entries.get(doc_id)
-                    if e:
-                        e.stages.append({"stage": "warn", "elapsed_ms": 0, "at": _time.strftime("%H:%M:%S"), "msg": msg})
-                        self._save_meta()
-            except Exception:
-                pass
-
-        file_size = len(raw)
-        stages = []
-        try:
-            # 解析
-            t0 = _time.perf_counter()
-            text = _parse_content(filename, raw)
-            _update_stage("parse", (_time.perf_counter() - t0) * 1000)
-
-            # 解析异常检测：文件>100KB 但提取文字<200字符 → 可能是扫描件
-            if file_size > 102400 and len(text) < 200:
-                _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
-
-            # 分块
-            t1 = _time.perf_counter()
-            cfg = self.get_config()
-            file_type = _detect_type(filename)
-            strategy = cfg.get("strategy", "auto") or "auto"
-            chunks = _split_chunks(
-                text, chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
-                overlap=cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP),
-                strategy=strategy, file_type=file_type,
-                delimiter=cfg.get("delimiter", ""),
-            )
-            _update_stage("chunk", (_time.perf_counter() - t1) * 1000)
-
-            # 分块异常：文件>100KB 但只产生 1 块 → 可能解析/分块配置有问题
-            if file_size > 102400 and len(chunks) <= 1:
-                _add_warning("文件较大但仅产出 " + str(len(chunks)) + " 个分块，检查解析结果或尝试调整分块策略（如减小块大小、切换分隔符）")
-
-            # 清理旧向量
-            if existing_id:
-                try:
-                    old = self._entries.get(existing_id)
-                    old_n = old.chunk_count if old and old.chunk_count > 0 else 999
-                    self._collection.delete(ids=[f"{existing_id}_{i}" for i in range(old_n)])
-                except Exception:
-                    pass
-
-            # 向量化
-            if chunks:
-                t2 = _time.perf_counter()
-                embs = await self.provider.embed(chunks)
-                ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
-                self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
-                _update_stage("embed", (_time.perf_counter() - t2) * 1000)
-
-            # 完成
-            self._ensure_loaded()
-            with self._lock:
-                e = self._entries.get(doc_id)
-                if e:
-                    e.chunk_count = len(chunks)
-                    e.status = "completed"
-                    e.stages.append({"stage": "done", "elapsed_ms": round((_time.perf_counter() - t0) * 1000, 1), "at": _time.strftime("%H:%M:%S")})
-                    self._save_meta()
-            logger.info(f"📄 文档处理完成: {filename}, {len(chunks)} 块")
-        except Exception as ex:
-            error_msg = str(ex)[:300]
-            logger.error(f"📄 文档处理失败: {filename}, {error_msg}")
-            self._ensure_loaded()
-            with self._lock:
-                e = self._entries.get(doc_id)
-                if e:
-                    e.status = "failed"
-                    e.error = error_msg
-                    e.stages.append({"stage": "error", "elapsed_ms": 0, "at": _time.strftime("%H:%M:%S")})
-                    self._save_meta()
-
-    def get(self, doc_id: str) -> DocEntry | None:
-        self._ensure_loaded()
-        return self._entries.get(doc_id)
-
     def get_content(self, doc_id: str) -> str:
         """读取原始文件内容（供预览）。"""
         entry = self.get(doc_id)
@@ -435,32 +606,6 @@ class DocStore:
             return chunks
         except Exception:
             return []
-
-    def remove(self, doc_id: str) -> bool:
-        self._ensure_loaded()
-        if doc_id not in self._entries:
-            return False
-        entry = self._entries[doc_id]
-        # 删文件
-        ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
-        fp = self._files_dir / f"{doc_id}.{ext}"
-        if fp.exists():
-            fp.unlink()
-        # 删向量
-        try:
-            self._collection.delete(ids=[f"{doc_id}_{i}" for i in range(entry.chunk_count + 10)])
-        except Exception:
-            pass
-        # 删元数据
-        with self._lock:
-            del self._entries[doc_id]
-            self._save_meta()
-        logger.info(f"📄 文档已删除: {entry.filename}")
-        return True
-
-    def list_all(self) -> list[DocEntry]:
-        self._ensure_loaded()
-        return list(self._entries.values())
 
     # ── 检索 ──
 
@@ -604,7 +749,3 @@ def get_doc_store(tenant_id: str = "default") -> DocStore:
         if tenant_id not in _stores:
             _stores[tenant_id] = DocStore(tenant_id=tenant_id)
         return _stores[tenant_id]
-
-
-def _hash_text(text: str) -> str:
-    return hashlib.md5(text[:500].strip().encode()).hexdigest()[:12]

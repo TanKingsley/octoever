@@ -65,6 +65,7 @@ async def update_channel(channel_type: str, request: Request):
 @router.post("/channels/{channel_type}/test")
 async def test_channel(channel_type: str, request: Request):
     """测试渠道连接。"""
+    _require_role(request, "admin")
     from ..alerts.senders import send_alert
     from ..alerts.store import get_alert_store
     ch = get_alert_store(get_tenant(request)).get_channel(channel_type)

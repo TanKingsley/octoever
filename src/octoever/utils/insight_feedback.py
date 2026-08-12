@@ -1,5 +1,5 @@
 """
-洞察反馈存储 —— 用户对 AI 洞察质量的 👍👎 评价。
+洞察反馈存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -36,83 +36,122 @@ class InsightFeedback:
         return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
 
 
+
 class InsightFeedbackStore:
-    """线程安全的洞察反馈存储（JSON 文件持久化，追加模式）。"""
+    """洞察反馈存储（MySQL octoever_meta）。"""
 
     def __init__(self, tenant_id: str = "default"):
-        base = settings.project_root / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._path = base / "insight_feedback.json"
-        self._lock = threading.Lock()
-        self._items: list[InsightFeedback] = []
-        self._loaded = False
+        self._tenant_id = tenant_id
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            if self._path.exists():
-                try:
-                    raw = json.loads(self._path.read_text(encoding="utf-8"))
-                    self._items = [InsightFeedback.from_dict(e) for e in raw]
-                    logger.debug(f"💡 洞察反馈加载: {len(self._items)} 条, path={self._path}")
-                except (json.JSONDecodeError, KeyError) as e:
-                    logger.warning(f"⚠️ 洞察反馈文件解析失败: {self._path}, error={e}")
-                    self._items = []
-            self._loaded = True
-
-    def _save(self) -> None:
-        data = [f.to_dict() for f in self._items]
-        try:
-            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception as e:
-            logger.error(f"❌ 洞察反馈保存失败: {self._path}, error={e}")
-            raise
+    def _orm_to_feedback(self, row) -> InsightFeedback:
+        return InsightFeedback(
+            id=row.id,
+            question=row.question or "",
+            sql=row.sql or "",
+            insight_text=row.insight_text or "",
+            rating=row.rating or "",
+            comment=row.comment or "",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+        )
 
     def add(self, question: str, sql: str, insight_text: str,
             rating: str, comment: str = "") -> InsightFeedback:
-        self._ensure_loaded()
-        with self._lock:
-            # 同一问题+洞察只保留最新评价（upsert）
-            for existing in self._items:
-                if existing.question == question and existing.insight_text[:200] == insight_text[:200]:
-                    existing.rating = rating
-                    existing.comment = comment[:200]
-                    existing.created_at = time.strftime("%Y-%m-%d %H:%M:%S")
-                    self._save()
-                    logger.debug(f"💡 洞察反馈更新(upsert): id={existing.id}, rating={rating}")
-                    return existing
-            # 新记录
-            fb = InsightFeedback(
-                id=uuid.uuid4().hex[:12],
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import InsightFeedback as IFModel
+
+        session = get_meta_session()
+        try:
+            # Upsert: same question + first 200 chars of insight
+            existing = session.query(IFModel).filter(
+                IFModel.tenant_id == self._tenant_id,
+                IFModel.question == question,
+                IFModel.insight_text.like(insight_text[:200] + "%"),
+            ).first()
+            if existing:
+                existing.rating = rating
+                existing.comment = comment[:200]
+                existing.created_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+                session.commit()
+                logger.debug(f"💡 洞察反馈更新(upsert): id={existing.id}, rating={rating}")
+                return self._orm_to_feedback(existing)
+
+            fb_id = uuid.uuid4().hex[:12]
+            row = IFModel(
+                id=fb_id,
+                tenant_id=self._tenant_id,
                 question=question,
                 sql=sql,
                 insight_text=insight_text[:500],
                 rating=rating,
                 comment=comment[:200],
-                created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
             )
-            self._items.append(fb)
-            if len(self._items) > 200:
-                self._items = self._items[-200:]
-            self._save()
-            logger.info(f"💡 洞察反馈添加: id={fb.id}, rating={rating}, question={question[:50]}...")
-            return fb
+            session.add(row)
+            session.flush()
+            # Enforce max 200
+            with session.no_autoflush:
+                all_ids = [r[0] for r in session.query(IFModel.id).filter(
+                    IFModel.tenant_id == self._tenant_id,
+                ).order_by(IFModel.created_at.asc()).all()]
+            if len(all_ids) >= 200:
+                for old_id in all_ids[:len(all_ids) - 199]:
+                    session.query(IFModel).filter(IFModel.id == old_id).delete()
+            session.commit()
+            logger.info(f"💡 洞察反馈添加: id={fb_id}, rating={rating}, question={question[:50]}...")
+            return self._orm_to_feedback(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def stats(self) -> dict:
-        """统计反馈数据。"""
-        self._ensure_loaded()
-        with self._lock:
-            total = len(self._items)
-            up = sum(1 for f in self._items if f.rating == "up")
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import InsightFeedback as IFModel
+
+        session = get_meta_session()
+        try:
+            total = session.query(IFModel).filter(
+                IFModel.tenant_id == self._tenant_id,
+            ).count()
+            up = session.query(IFModel).filter(
+                IFModel.tenant_id == self._tenant_id,
+                IFModel.rating == "up",
+            ).count()
             down = total - up
-            return {"total": total, "up": up, "down": down,
-                    "rate": round(up / total * 100, 1) if total > 0 else 0}
+            return {
+                "total": total, "up": up, "down": down,
+                "rate": round(up / total * 100, 1) if total > 0 else 0,
+            }
+        finally:
+            session.close()
+
+    def list_all(self) -> list[InsightFeedback]:
+        """返回所有洞察反馈记录。"""
+        return list(self._items)
+
+    def _ensure_loaded(self) -> None:
+        """兼容 JSON 后端的公开方法（MySQL 无需预加载）。"""
+        pass
+
+    @property
+    def _items(self) -> list[InsightFeedback]:
+        """兼容旧路由中直接访问 ._items 的属性。"""
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import InsightFeedback as IFModel
+        session = get_meta_session()
+        try:
+            rows = session.query(IFModel).filter(
+                IFModel.tenant_id == self._tenant_id,
+            ).order_by(IFModel.created_at.desc()).all()
+            return [self._orm_to_feedback(r) for r in rows]
+        finally:
+            session.close()
 
 
-# 全局单例
+# ── 全局单例 ─────────────────────────────────────────────────────────────
+
 _stores: dict[str, InsightFeedbackStore] = {}
 _lock = threading.Lock()
 

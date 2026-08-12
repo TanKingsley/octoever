@@ -1,5 +1,5 @@
 """
-业务看板存储 —— JSON 文件持久化，支持多看板。
+业务看板存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -65,177 +65,289 @@ class Board:
                    created_at=d.get("created_at", ""), updated_at=d.get("updated_at", ""))
 
 
+
 class BoardStore:
-    """线程安全的看板存储。"""
+    """看板存储（MySQL octoever_meta）。
+
+    boards 表 ← FK CASCADE DELETE → board_cards 表
+    """
 
     def __init__(self, tenant_id: str = "default"):
-        base = settings.project_root / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._path = base / "boards.json"
-        self._lock = threading.Lock()
-        self._boards: list[Board] = []
-        self._loaded = False
+        self._tenant_id = tenant_id
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            if self._path.exists():
-                try:
-                    raw = json.loads(self._path.read_text(encoding="utf-8"))
-                    self._boards = [Board.from_dict(b) for b in raw]
-                    total_cards = sum(len(b.cards) for b in self._boards)
-                    logger.debug(f"📋 看板数据加载: {len(self._boards)} 看板, {total_cards} 卡片, path={self._path}")
-                except (json.JSONDecodeError, KeyError) as e:
-                    logger.warning(f"⚠️ 看板配置文件解析失败: {self._path}, error={e}")
-                    self._boards = []
-            self._loaded = True
+    @staticmethod
+    def _orm_to_card(row) -> BoardCard:
+        return BoardCard(
+            id=row.id,
+            question=row.question or "",
+            sql=row.sql or "",
+            chart_type=row.chart_type or "bar",
+            x_col=row.x_col or 0,
+            y_col=row.y_col or 0,
+            y2_col=row.y2_col or 0,
+            width=row.width or 2,
+            position=row.position or 0,
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+        )
 
-    def _save(self) -> None:
-        data = [b.to_dict() for b in self._boards]
-        try:
-            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            logger.debug(f"💾 看板数据保存: {len(self._boards)} 看板")
-        except Exception as e:
-            logger.error(f"❌ 看板数据保存失败: {self._path}, error={e}")
-            raise
+    @staticmethod
+    def _orm_to_board(row) -> Board:
+        return Board(
+            id=row.id,
+            name=row.name or "",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+            updated_at=row.updated_at.strftime("%Y-%m-%d %H:%M:%S") if row.updated_at else "",
+            cards=[],  # populated separately
+        )
 
     def list_boards(self) -> list[Board]:
-        self._ensure_loaded()
-        with self._lock:
-            return list(self._boards)
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
+
+        session = get_meta_session()
+        try:
+            board_rows = session.query(BoardModel).filter(
+                BoardModel.tenant_id == self._tenant_id,
+            ).all()
+            result = []
+            for br in board_rows:
+                board = self._orm_to_board(br)
+                cards = session.query(CardModel).filter(
+                    CardModel.board_id == br.id,
+                ).order_by(CardModel.position).all()
+                board.cards = [self._orm_to_card(c) for c in cards]
+                result.append(board)
+            return result
+        finally:
+            session.close()
 
     def get_board(self, bid: str) -> Board | None:
-        self._ensure_loaded()
-        with self._lock:
-            for b in self._boards:
-                if b.id == bid:
-                    return b
-            return None
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
+
+        session = get_meta_session()
+        try:
+            br = session.query(BoardModel).filter(
+                BoardModel.id == bid,
+                BoardModel.tenant_id == self._tenant_id,
+            ).first()
+            if not br:
+                return None
+            board = self._orm_to_board(br)
+            cards = session.query(CardModel).filter(
+                CardModel.board_id == bid,
+            ).order_by(CardModel.position).all()
+            board.cards = [self._orm_to_card(c) for c in cards]
+            return board
+        finally:
+            session.close()
 
     def create_board(self, name: str) -> Board:
-        self._ensure_loaded()
-        with self._lock:
-            b = Board(id=uuid.uuid4().hex[:8], name=name,
-                      created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-                      updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
-            self._boards.append(b)
-            self._save()
-            logger.info(f"📋 看板创建: name={name}, id={b.id}")
-            return b
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel
+
+        bid = uuid.uuid4().hex[:8]
+        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        session = get_meta_session()
+        try:
+            row = BoardModel(
+                id=bid,
+                tenant_id=self._tenant_id,
+                name=name,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            session.commit()
+            logger.info(f"📋 看板创建: name={name}, id={bid}")
+            return self._orm_to_board(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update_board(self, bid: str, **kwargs) -> bool:
-        self._ensure_loaded()
-        with self._lock:
-            for b in self._boards:
-                if b.id == bid:
-                    for k, v in kwargs.items():
-                        if hasattr(b, k):
-                            setattr(b, k, v)
-                    self._save()
-                    logger.info(f"📋 看板更新: id={bid}, fields={list(kwargs.keys())}")
-                    return True
-            logger.debug(f"📋 看板不存在，无法更新: id={bid}")
-        return False
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(BoardModel).filter(
+                BoardModel.id == bid,
+                BoardModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            for k, v in kwargs.items():
+                if k == "cards":
+                    continue  # cards updated separately
+                if hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+            session.commit()
+            logger.info(f"📋 看板更新: id={bid}, fields={list(kwargs.keys())}")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def delete_board(self, bid: str) -> bool:
-        self._ensure_loaded()
-        with self._lock:
-            before = len(self._boards)
-            self._boards = [b for b in self._boards if b.id != bid]
-            if len(self._boards) < before:
-                self._save()
-                logger.info(f"📋 看板删除: id={bid}")
-                return True
-            logger.debug(f"📋 看板不存在，无法删除: id={bid}")
-            return False
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(BoardModel).filter(
+                BoardModel.id == bid,
+                BoardModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)  # CASCADE deletes board_cards
+            session.commit()
+            logger.info(f"📋 看板删除: id={bid}")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def add_card(self, bid: str, question: str, sql: str,
                  chart_type: str = "bar", x_col: int = 0, y_col: int = 1) -> BoardCard | None:
-        self._ensure_loaded()
-        with self._lock:
-            board = None
-            for b in self._boards:
-                if b.id == bid:
-                    board = b
-                    break
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
+
+        session = get_meta_session()
+        try:
+            # Verify board exists
+            board = session.query(BoardModel).filter(
+                BoardModel.id == bid,
+                BoardModel.tenant_id == self._tenant_id,
+            ).first()
             if not board:
                 logger.debug(f"📋 看板不存在，无法添加卡片: bid={bid}")
                 return None
-            card = BoardCard(id=uuid.uuid4().hex[:8], question=question, sql=sql,
-                             chart_type=chart_type, x_col=x_col, y_col=y_col,
-                             position=len(board.cards), width=2,
-                             created_at=time.strftime("%Y-%m-%d %H:%M:%S"))
-            board.cards.append(card)
-            board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
-            self._save()
-            logger.info(f"📋 卡片添加: bid={bid}, cid={card.id}, question={question[:50]}...")
-            return card
+
+            # Get current max position
+            max_pos = session.query(CardModel.position).filter(
+                CardModel.board_id == bid,
+            ).order_by(CardModel.position.desc()).first()
+            position = (max_pos[0] + 1) if max_pos and max_pos[0] is not None else 0
+
+            cid = uuid.uuid4().hex[:8]
+            now = _time.strftime("%Y-%m-%d %H:%M:%S")
+            row = CardModel(
+                id=cid,
+                board_id=bid,
+                question=question,
+                sql=sql,
+                chart_type=chart_type,
+                x_col=str(x_col),
+                y_col=str(y_col),
+                width=2,
+                position=position,
+                created_at=now,
+            )
+            session.add(row)
+            board.updated_at = now
+            session.commit()
+            logger.info(f"📋 卡片添加: bid={bid}, cid={cid}, question={question[:50]}...")
+            return self._orm_to_card(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update_card(self, bid: str, cid: str, **kwargs) -> bool:
-        """更新卡片字段（question, chart_type, x_col, y_col 等）。"""
-        self._ensure_loaded()
-        with self._lock:
-            for b in self._boards:
-                if b.id == bid:
-                    for c in b.cards:
-                        if c.id == cid:
-                            for k, v in kwargs.items():
-                                if hasattr(c, k):
-                                    setattr(c, k, v)
-                            self._save()
-                            logger.debug(f"📋 卡片更新: bid={bid}, cid={cid}, fields={list(kwargs.keys())}")
-                            return True
-            logger.debug(f"📋 卡片不存在，无法更新: bid={bid}, cid={cid}")
-        return False
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(CardModel).filter(
+                CardModel.id == cid,
+                CardModel.board_id == bid,
+            ).first()
+            if not row:
+                return False
+            for k, v in kwargs.items():
+                if hasattr(row, k):
+                    setattr(row, k, v)
+            # Touch board updated_at
+            session.query(BoardModel).filter(
+                BoardModel.id == bid,
+            ).update({"updated_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+            session.commit()
+            logger.debug(f"📋 卡片更新: bid={bid}, cid={cid}, fields={list(kwargs.keys())}")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def delete_card(self, bid: str, cid: str) -> bool:
-        self._ensure_loaded()
-        with self._lock:
-            board = None
-            for b in self._boards:
-                if b.id == bid:
-                    board = b
-                    break
-            if not board:
-                logger.debug(f"📋 看板不存在，无法删除卡片: bid={bid}, cid={cid}")
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(CardModel).filter(
+                CardModel.id == cid,
+                CardModel.board_id == bid,
+            ).first()
+            if not row:
                 return False
-            before = len(board.cards)
-            board.cards = [c for c in board.cards if c.id != cid]
-            if len(board.cards) < before:
-                board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
-                self._save()
-                logger.info(f"📋 卡片删除: bid={bid}, cid={cid}")
-                return True
-            logger.debug(f"📋 卡片不存在，无法删除: bid={bid}, cid={cid}")
-            return False
+            session.delete(row)
+            # Touch board updated_at
+            session.query(BoardModel).filter(
+                BoardModel.id == bid,
+            ).update({"updated_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+            session.commit()
+            logger.info(f"📋 卡片删除: bid={bid}, cid={cid}")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def reorder_cards(self, bid: str, card_ids: list[str]) -> bool:
-        """重新排序卡片。"""
-        self._ensure_loaded()
-        with self._lock:
-            board = None
-            for b in self._boards:
-                if b.id == bid:
-                    board = b
-                    break
-            if not board:
-                logger.debug(f"📋 看板不存在，无法排序卡片: bid={bid}")
-                return False
-            id_map = {c.id: c for c in board.cards}
-            reordered = []
-            for cid in card_ids:
-                if cid in id_map:
-                    reordered.append(id_map[cid])
-                    id_map[cid].position = len(reordered)
-            board.cards = reordered
-            board.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
-            self._save()
-            logger.info(f"📋 卡片排序: bid={bid}, cards={len(reordered)}")
-            return True
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
 
+        session = get_meta_session()
+        try:
+            for i, cid in enumerate(card_ids):
+                session.query(CardModel).filter(
+                    CardModel.id == cid,
+                    CardModel.board_id == bid,
+                ).update({"position": i})
+            session.query(BoardModel).filter(
+                BoardModel.id == bid,
+            ).update({"updated_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+            session.commit()
+            logger.info(f"📋 卡片排序: bid={bid}, cards={len(card_ids)}")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+
+# ── 全局单例 ─────────────────────────────────────────────────────────────
 
 _stores: dict[str, BoardStore] = {}
 _lock = threading.Lock()

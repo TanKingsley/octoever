@@ -228,7 +228,7 @@ async def revoke_all_sessions(request: Request):
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
     user.token_version += 1
-    get_user_store()._save()
+    get_user_store()._save(user)
     from ..utils.audit_log import audit; audit(username, "会话注销", f"用户 {username} 全端登出", request.client.host if request.client else "")
     logger.info(f"全端登出: username={username}")
     return {"status": "ok", "message": "所有设备已登出"}
@@ -244,7 +244,7 @@ async def setup_totp(request: Request):
     import pyotp as _pyotp
     secret = _pyotp.random_base32()
     user.totp_secret = secret
-    get_user_store()._save()
+    get_user_store()._save(user)
     uri = _pyotp.totp.TOTP(secret).provisioning_uri(name=username, issuer_name="OctoEver")
     logger.info(f"TOTP 设置: username={username}")
     return {"secret": secret, "uri": uri, "qr_hint": f"otpauth://... (使用 pyotp 客户端扫描)"}
@@ -262,7 +262,7 @@ async def verify_totp(req: TOTPVerifyRequest, request: Request):
     if not totp.verify(req.code):
         raise HTTPException(status_code=400, detail="验证码错误")
     user.totp_enabled = True
-    get_user_store()._save()
+    get_user_store()._save(user)
     logger.info(f"TOTP 启用: username={username}")
     return {"status": "ok", "message": "二次验证已启用"}
 
@@ -280,7 +280,7 @@ async def disable_totp(req: TOTPDisableRequest, request: Request):
         raise HTTPException(status_code=400, detail="验证码错误")
     user.totp_enabled = False
     user.totp_secret = ""
-    get_user_store()._save()
+    get_user_store()._save(user)
     logger.info(f"TOTP 关闭: username={username}")
     return {"status": "ok", "message": "二次验证已关闭"}
 

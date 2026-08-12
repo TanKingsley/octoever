@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 MAX_LOGS = 500           # 每任务最多保留日志条数
 MAX_FAILURE_ITEMS = 100  # 最多保留失败项
-RESULT_FLUSH_INTERVAL = 5  # 每 N 条 result 全量刷一次（兜底）
+RESULT_FLUSH_INTERVAL = 1  # 每条 result 都刷一次（前端轮询可见进度）
 
 # 运行中的任务控制（tenant_id → task_id → Control）
 _RUNNING_TASKS: dict[str, dict[str, _TaskControl]] = {}
@@ -503,6 +503,7 @@ class ExtractionEngine:
                             "model_avg_ms": task.model_avg_ms,
                             "cursor": task.cursor,
                             "failure_items": task.failure_items,
+                            "logs": task.logs,
                         })
 
                     # 检测并发恢复（降级 → 正常），每条都检查
@@ -557,8 +558,11 @@ class ExtractionEngine:
                             pending_count=0, progress_pct=100,
                             finished_at=_now(),
                             total_duration_ms=total_duration,
+                            avg_duration_ms=task.avg_duration_ms,
+                            model_avg_ms=task.model_avg_ms,
                             cursor=task.cursor,
-                            failure_items=task.failure_items)
+                            failure_items=task.failure_items,
+                            logs=task.logs)
         # 更新关联配置的最近调用时间
         if task.config_id:
             self._store.update_config(task.config_id, {"last_called_at": _now()})

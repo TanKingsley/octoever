@@ -1,5 +1,5 @@
 """
-多轮对话持久化存储 —— JSON 文件，管理会话和对话轮次。
+多轮对话持久化存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 from ..config import settings
-from ..utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -76,110 +75,135 @@ class Conversation:
         return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
 
 
-class ConversationStore:
-    """线程安全的多轮对话存储（JSON 文件持久化）。
 
-    两个文件：
-    - conversations.json  → [{id, title, created_at, updated_at}, ...]
-    - conversation_turns.json → [{id, conversation_id, question, sql, created_at}, ...]
+class ConversationStore:
+    """多轮对话存储（MySQL octoever_meta）。
+
+    2 张表：conversations / conversation_turns（FK CASCADE DELETE）。
     """
 
     def __init__(self, file_path: str | None = None, tenant_id: str = "default"):
-        base = Path(file_path) if file_path else settings.project_root / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._conv_path = base / DEFAULT_CONVERSATION_FILE
-        self._turns_path = base / "conversation_turns.json"
-        self._lock = threading.Lock()
-        self._conversations: list[Conversation] = []
-        self._turns: list[ConversationTurn] = []
-        self._loaded = False
+        self._tenant_id = tenant_id
 
-    # ---- Persistence ----
+    def _orm_to_conv(self, row) -> Conversation:
+        return Conversation(
+            id=row.id,
+            title=row.title or "",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+            updated_at=row.updated_at.strftime("%Y-%m-%d %H:%M:%S") if row.updated_at else "",
+        )
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            self._load()
-            self._loaded = True
-
-    def _load(self) -> None:
-        for path, target, cls in [
-            (self._conv_path, "_conversations", Conversation),
-            (self._turns_path, "_turns", ConversationTurn),
-        ]:
-            if path.exists():
-                try:
-                    raw = json.loads(path.read_text(encoding="utf-8"))
-                    setattr(self, target, [cls.from_dict(e) for e in raw])
-                except Exception as e:
-                    logger.warning(f"加载 {path.name} 失败: {e}")
-
-    def _save(self) -> None:
-        for path, data in [
-            (self._conv_path, [c.to_dict() for c in self._conversations]),
-            (self._turns_path, [t.to_dict() for t in self._turns]),
-        ]:
-            try:
-                atomic_write_json(path, data)
-            except Exception as e:
-                logger.error(f"保存 {path.name} 失败: {e}")
+    def _orm_to_turn(self, row) -> ConversationTurn:
+        return ConversationTurn(
+            id=row.id,
+            conversation_id=row.conversation_id,
+            question=row.question or "",
+            sql=row.sql or "",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+            row_count=row.row_count or 0,
+            columns=row.columns if row.columns else [],
+            columns_summary=row.columns_summary or "",
+            executed=bool(row.executed),
+            execution_error=row.execution_error or "",
+            key_insight=row.key_insight or "",
+            insight=row.insight or "",
+            followup_questions=row.followup_questions if row.followup_questions else [],
+            analysis_type=row.analysis_type or "",
+            rows=row.rows if row.rows else [],
+        )
 
     # ---- Conversation CRUD ----
 
     def create(self, title: str = "") -> Conversation:
-        """创建新对话。"""
-        self._ensure_loaded()
-        conv = Conversation(
-            id=uuid.uuid4().hex[:12],
-            title=title or "新对话",
-            created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-            updated_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-        )
-        with self._lock:
-            self._conversations.insert(0, conv)
-            self._save()
-        return conv
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import Conversation as ConvModel
+
+        conv_id = uuid.uuid4().hex[:12]
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+
+        session = get_meta_session()
+        try:
+            row = ConvModel(
+                id=conv_id, tenant_id=self._tenant_id,
+                title=title or "新对话",
+                created_at=now, updated_at=now,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        return Conversation(id=conv_id, title=title or "新对话", created_at=now, updated_at=now)
 
     def list_all(self) -> list[Conversation]:
-        """列出所有对话（按更新时间倒序）。"""
-        self._ensure_loaded()
-        with self._lock:
-            return sorted(self._conversations, key=lambda c: c.updated_at, reverse=True)
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import Conversation as ConvModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(ConvModel).filter(
+                ConvModel.tenant_id == self._tenant_id,
+            ).order_by(ConvModel.updated_at.desc()).all()
+            return [self._orm_to_conv(r) for r in rows]
+        finally:
+            session.close()
 
     def get(self, conv_id: str) -> Conversation | None:
-        """获取单个对话。"""
-        self._ensure_loaded()
-        with self._lock:
-            for c in self._conversations:
-                if c.id == conv_id:
-                    return c
-        return None
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import Conversation as ConvModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(ConvModel).filter(
+                ConvModel.id == conv_id,
+                ConvModel.tenant_id == self._tenant_id,
+            ).first()
+            return self._orm_to_conv(row) if row else None
+        finally:
+            session.close()
 
     def delete(self, conv_id: str) -> bool:
-        """删除对话及其所有轮次。"""
-        self._ensure_loaded()
-        with self._lock:
-            before = len(self._conversations)
-            self._conversations = [c for c in self._conversations if c.id != conv_id]
-            self._turns = [t for t in self._turns if t.conversation_id != conv_id]
-            if len(self._conversations) < before:
-                self._save()
-                return True
-        return False
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import Conversation as ConvModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(ConvModel).filter(
+                ConvModel.id == conv_id,
+                ConvModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            # FK CASCADE will delete turns
+            session.delete(row)
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update_title(self, conv_id: str, title: str) -> None:
-        """更新对话标题。"""
-        self._ensure_loaded()
-        with self._lock:
-            for c in self._conversations:
-                if c.id == conv_id:
-                    c.title = title
-                    c.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
-                    self._save()
-                    return
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import Conversation as ConvModel
+
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        session = get_meta_session()
+        try:
+            session.query(ConvModel).filter(
+                ConvModel.id == conv_id,
+                ConvModel.tenant_id == self._tenant_id,
+            ).update({"title": title, "updated_at": now})
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     # ---- Turns ----
 
@@ -192,82 +216,119 @@ class ConversationStore:
         execution_error: str = "",
         rows: list | None = None,
     ) -> ConversationTurn | None:
-        """添加一轮对话。自动更新对话标题（第一轮）+ 时间戳。"""
-        self._ensure_loaded()
-        with self._lock:
-            # 验证对话存在
-            conv = None
-            for c in self._conversations:
-                if c.id == conv_id:
-                    conv = c
-                    break
-            if conv is None:
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import Conversation as ConvModel
+        from ..models.nl2sql import ConversationTurn as TurnModel
+
+        turn_id = uuid.uuid4().hex[:12]
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+
+        session = get_meta_session()
+        try:
+            # Verify conversation exists
+            conv = session.query(ConvModel).filter(
+                ConvModel.id == conv_id,
+                ConvModel.tenant_id == self._tenant_id,
+            ).first()
+            if not conv:
                 return None
 
-            # 第一轮：自动用问题作为标题
-            existing_turns = [t for t in self._turns if t.conversation_id == conv_id]
-            if not existing_turns:
+            # First turn: auto-title
+            existing_count = session.query(TurnModel).filter(
+                TurnModel.conversation_id == conv_id,
+            ).count()
+            if existing_count == 0:
                 conv.title = question[:40] + ("..." if len(question) > 40 else "")
 
-            conv.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
+            conv.updated_at = now
 
-            turn = ConversationTurn(
-                id=uuid.uuid4().hex[:12],
+            # Add turn
+            turn_row = TurnModel(
+                id=turn_id, tenant_id=self._tenant_id,
                 conversation_id=conv_id,
-                question=question,
-                sql=sql,
-                created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-                row_count=row_count,
-                columns=columns or [],
-                columns_summary=columns_summary,
-                executed=executed,
-                execution_error=execution_error or "",
-                key_insight=key_insight,
-                insight=insight,
+                question=question, sql=sql,
+                created_at=now, row_count=row_count,
+                columns=columns or [], columns_summary=columns_summary,
+                executed=executed, execution_error=execution_error or "",
+                key_insight=key_insight, insight=insight,
                 followup_questions=followup_questions or [],
-                analysis_type=analysis_type,
-                rows=rows or [],
+                analysis_type=analysis_type, rows=rows or [],
             )
-            self._turns.append(turn)
+            session.add(turn_row)
+            session.flush()
 
-            # 限制最大轮次
-            conv_turns = [t for t in self._turns if t.conversation_id == conv_id]
-            if len(conv_turns) > MAX_TURNS_PER_CONVERSATION:
-                oldest = sorted(conv_turns, key=lambda t: t.created_at)[:len(conv_turns) - MAX_TURNS_PER_CONVERSATION]
-                for old in oldest:
-                    self._turns.remove(old)
+            # Enforce max turns per conversation
+            with session.no_autoflush:
+                all_turn_ids = [r[0] for r in session.query(TurnModel.id).filter(
+                    TurnModel.conversation_id == conv_id,
+                ).order_by(TurnModel.created_at.asc()).all()]
+            if len(all_turn_ids) > MAX_TURNS_PER_CONVERSATION:
+                for old_id in all_turn_ids[:len(all_turn_ids) - MAX_TURNS_PER_CONVERSATION]:
+                    session.query(TurnModel).filter(TurnModel.id == old_id).delete()
 
-            self._save()
-            return turn
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        return ConversationTurn(
+            id=turn_id, conversation_id=conv_id,
+            question=question, sql=sql, created_at=now,
+            row_count=row_count, columns=columns or [],
+            columns_summary=columns_summary, executed=executed,
+            execution_error=execution_error or "",
+            key_insight=key_insight, insight=insight,
+            followup_questions=followup_questions or [],
+            analysis_type=analysis_type, rows=rows or [],
+        )
 
     def get_turns(self, conv_id: str, limit: int = MAX_CONTEXT_TURNS) -> list[ConversationTurn]:
-        """获取对话的最近 N 轮（用于 LLM 上下文）。"""
-        self._ensure_loaded()
-        with self._lock:
-            turns = [t for t in self._turns if t.conversation_id == conv_id]
-            turns.sort(key=lambda t: t.created_at)
-            return turns[-limit:] if len(turns) > limit else turns
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import ConversationTurn as TurnModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(TurnModel).filter(
+                TurnModel.conversation_id == conv_id,
+                TurnModel.tenant_id == self._tenant_id,
+            ).order_by(TurnModel.created_at.desc()).limit(limit).all()
+            turns = [self._orm_to_turn(r) for r in rows]
+            turns.reverse()  # Return in chronological order
+            return turns
+        finally:
+            session.close()
 
     def get_all_turns(self, conv_id: str) -> list[ConversationTurn]:
-        """获取对话的所有轮次。"""
-        self._ensure_loaded()
-        with self._lock:
-            turns = [t for t in self._turns if t.conversation_id == conv_id]
-            turns.sort(key=lambda t: t.created_at)
-            return turns
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import ConversationTurn as TurnModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(TurnModel).filter(
+                TurnModel.conversation_id == conv_id,
+                TurnModel.tenant_id == self._tenant_id,
+            ).order_by(TurnModel.created_at.asc()).all()
+            return [self._orm_to_turn(r) for r in rows]
+        finally:
+            session.close()
 
     def count_turns(self, conv_id: str) -> int:
-        """对话轮次数。"""
-        self._ensure_loaded()
-        with self._lock:
-            return sum(1 for t in self._turns if t.conversation_id == conv_id)
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import ConversationTurn as TurnModel
+
+        session = get_meta_session()
+        try:
+            return session.query(TurnModel).filter(
+                TurnModel.conversation_id == conv_id,
+                TurnModel.tenant_id == self._tenant_id,
+            ).count()
+        finally:
+            session.close()
 
     def build_context_prompt(self, conv_id: str) -> str:
-        """构建对话上下文字符串，供 LLM prompt 使用。
-
-        包含历史问答对和执行结果摘要，帮助 LLM 理解指代关系：
-        "这个品类"、"按周拆分" 等代词可以通过上一轮结果中的列名和数据来解析。
-        """
+        """构建对话上下文字符串，供 LLM prompt 使用。"""
         turns = self.get_turns(conv_id, limit=MAX_CONTEXT_TURNS)
         if not turns:
             return ""
@@ -277,7 +338,6 @@ class ConversationStore:
             lines.append(f"Q{i}: {t.question}")
             lines.append(f"SQL{i}: {t.sql}")
             if t.key_insight:
-                # 截断过长的洞察
                 insight = t.key_insight[:200] + "..." if len(t.key_insight) > 200 else t.key_insight
                 lines.append(f"Result{i}: {insight}")
             elif t.columns_summary:
@@ -287,3 +347,16 @@ class ConversationStore:
         lines.append("When the user says 'this', 'that', 'these', 'it', refer to the most recent result columns and data.")
         lines.append("The current question may refer to entities, categories, or conditions from previous results.")
         return "\n".join(lines)
+
+
+# ── 单例 ─────────────────────────────────────────────────────────────────
+
+_stores: dict[str, ConversationStore] = {}
+_store_lock = threading.Lock()
+
+
+def get_conversation_store(tenant_id: str = "default") -> ConversationStore:
+    with _store_lock:
+        if tenant_id not in _stores:
+            _stores[tenant_id] = ConversationStore(tenant_id=tenant_id)
+        return _stores[tenant_id]

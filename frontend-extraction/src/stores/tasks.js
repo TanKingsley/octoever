@@ -79,9 +79,10 @@ export const useTaskStore = defineStore('tasks', () => {
       const r = await app.api(`/api/v1/extraction/tasks?${params.toString()}`)
       const d = await r.json()
       list.value = d.tasks || []
+      if(d.tasks&&d.tasks.length) console.log('[tasks.load] first task:', d.tasks[0].name?.slice(0,20), 'status='+d.tasks[0].status, 'success='+d.tasks[0].success_count, 'total='+d.tasks[0].total_count)
       total.value = d.total || 0
       if(total.value>0)hasData.value=true
-    } catch (e) {}
+    } catch (e) { console.error('[tasks.load]', e) }
   }
 
   async function loadStats() {

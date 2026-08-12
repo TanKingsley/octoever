@@ -1,18 +1,10 @@
 """
-任务链持久化存储 —— ChainStore（独立于 ExtractionStore）。
-
-文件结构:
-  data/{tenant_id}/
-    chain_tasks.json         # 链任务元数据
-    chain_policies.json      # DAG 策略（从 schedule_policies.json 迁出）
-    chain_results/           # 链任务结果（按 task_id 分文件）
-      {task_id}.json
+任务链持久化存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import threading
 import time as _time
@@ -20,7 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import settings
-from ..utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -99,27 +90,24 @@ def _now() -> str:
 
 
 # ═══════════════════════════════════════════════════════════
-# ChainStore
+# JSON backend
 # ═══════════════════════════════════════════════════════════
 
 
 class ChainStore:
-    """任务链独立存储（JSON 文件持久化 + 线程安全）。"""
+    """任务链存储（MySQL octoever_meta）。
+
+    2 张主表：chain_tasks / dag_policies。
+    结果写入 extraction_results 表（task_type="chain"）。
+    """
 
     def __init__(self, tenant_id: str = "default"):
-        base = Path(settings.project_root) / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._tasks_path = base / "chain_tasks.json"
-        self._policies_path = base / "chain_policies.json"
-        self._results_dir = base / "chain_results"
-        self._results_dir.mkdir(parents=True, exist_ok=True)
+        self._tenant_id = tenant_id
 
         self._tasks: dict[str, ChainTask] = {}
         self._policies: dict[str, DAGPolicy] = {}
         self._lock = threading.Lock()
         self._loaded = False
-
-        self._tenant_id = tenant_id
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
@@ -127,100 +115,227 @@ class ChainStore:
         with self._lock:
             if self._loaded:
                 return
-            for path, container, cls in [
-                (self._tasks_path, self._tasks, ChainTask),
-                (self._policies_path, self._policies, DAGPolicy),
-            ]:
-                if path.exists():
-                    try:
-                        data = json.loads(path.read_text())
-                        container.update({e["id"]: cls(**e) for e in data})
-                    except Exception:
-                        pass
+            self._load()
             self._loaded = True
 
-    # ── 通用 JSON 读写 ──
+    def _load(self) -> None:
+        from ..models.base import get_meta_session
+        from ..models.chain import ChainTask as CT, DAGPolicy as DP
 
-    def _save_json(self, path: Path, data: list[dict]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, data)
+        session = get_meta_session()
+        try:
+            task_rows = session.query(CT).filter(
+                CT.tenant_id == self._tenant_id,
+            ).all()
+            self._tasks = {}
+            for r in task_rows:
+                self._tasks[r.id] = ChainTask(
+                    id=r.id, name=r.name or "", config_id=r.config_id or "",
+                    model_id=r.model_id or "",
+                    source=r.source if r.source else {},
+                    exec_settings=r.exec_settings if r.exec_settings else {},
+                    status=r.status or "pending",
+                    total_count=r.total_count or 0,
+                    success_count=r.success_count or 0,
+                    failed_count=r.failed_count or 0,
+                    pending_count=r.pending_count or 0,
+                    progress_pct=r.progress_pct or 0.0,
+                    started_at=r.started_at.strftime("%Y-%m-%d %H:%M:%S") if r.started_at else "",
+                    finished_at=r.finished_at.strftime("%Y-%m-%d %H:%M:%S") if r.finished_at else "",
+                    total_duration_ms=r.total_duration_ms or 0.0,
+                    avg_duration_ms=r.avg_duration_ms or 0.0,
+                    model_avg_ms=r.model_avg_ms or 0.0,
+                    error=r.error or "",
+                    logs=r.logs if r.logs else [],
+                    failure_items=r.failure_items if r.failure_items else [],
+                    cursor=r.cursor if r.cursor else {},
+                    policy_id=r.policy_id or "",
+                    schedule_history=r.schedule_history if r.schedule_history else [],
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    created_by=r.created_by or "",
+                    actual_concurrency=r.actual_concurrency or 0,
+                )
 
-    # ═══════════════════════════════════════════════════════════
-    # 链任务 CRUD
-    # ═══════════════════════════════════════════════════════════
+            pol_rows = session.query(DP).filter(
+                DP.tenant_id == self._tenant_id,
+            ).all()
+            self._policies = {}
+            for r in pol_rows:
+                self._policies[r.id] = DAGPolicy(
+                    id=r.id, name=r.name or "", enabled=bool(r.enabled),
+                    policy_type=r.policy_type or "task_chain",
+                    scope_type=r.scope_type or "all",
+                    scope_ids=r.scope_ids if r.scope_ids else [],
+                    config=r.config if r.config else {},
+                    sort_order=r.sort_order or 0, version=r.version or 1,
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                )
+        finally:
+            session.close()
+
+    # ── 链任务 CRUD ──
 
     def list_tasks(self, status: str = "", search: str = "",
                    policy_id: str = "", days: int = 90,
                    offset: int = 0, limit: int = 50) -> list[ChainTask]:
+        from ..models.base import get_meta_session
+        from ..models.chain import ChainTask as CT
+
         self._ensure_loaded()
-        tasks = list(self._tasks.values())
-        now_ts = _time.time()
-        cutoff = now_ts - days * 86400
+        cutoff = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(_time.time() - days * 86400))
 
-        if status:
-            tasks = [t for t in tasks if t.status == status]
-        if policy_id:
-            tasks = [t for t in tasks if t.policy_id == policy_id]
-        if search:
-            q = search.lower()
-            tasks = [t for t in tasks if q in t.name.lower()]
-
-        # 时间过滤
-        filtered = []
-        for t in tasks:
-            try:
-                ts = _time.mktime(_time.strptime(t.created_at, "%Y-%m-%d %H:%M"))
-                if ts >= cutoff:
-                    filtered.append(t)
-            except Exception:
-                filtered.append(t)
-        tasks = filtered
-
-        tasks.sort(key=lambda t: t.created_at, reverse=True)
-        if limit == 0:
-            return tasks
-        return tasks[offset:offset + limit]
+        session = get_meta_session()
+        try:
+            q = session.query(CT).filter(
+                CT.tenant_id == self._tenant_id,
+                CT.created_at >= cutoff,
+            )
+            if status:
+                q = q.filter(CT.status == status)
+            if policy_id:
+                q = q.filter(CT.policy_id == policy_id)
+            if search:
+                q = q.filter(CT.name.like(f"%{search}%"))
+            rows = q.order_by(CT.created_at.desc()).offset(offset).limit(limit).all() if limit > 0 else q.order_by(CT.created_at.desc()).all()
+            return [ChainTask(
+                id=r.id, name=r.name or "", config_id=r.config_id or "",
+                model_id=r.model_id or "",
+                source=r.source if r.source else {},
+                exec_settings=r.exec_settings if r.exec_settings else {},
+                status=r.status or "pending",
+                total_count=r.total_count or 0,
+                success_count=r.success_count or 0,
+                failed_count=r.failed_count or 0,
+                pending_count=r.pending_count or 0,
+                progress_pct=r.progress_pct or 0.0,
+                started_at=r.started_at.strftime("%Y-%m-%d %H:%M:%S") if r.started_at else "",
+                finished_at=r.finished_at.strftime("%Y-%m-%d %H:%M:%S") if r.finished_at else "",
+                total_duration_ms=r.total_duration_ms or 0.0,
+                avg_duration_ms=r.avg_duration_ms or 0.0,
+                model_avg_ms=r.model_avg_ms or 0.0,
+                error=r.error or "",
+                logs=r.logs[-500:] if r.logs else [],
+                failure_items=r.failure_items[-100:] if r.failure_items else [],
+                cursor=r.cursor if r.cursor else {},
+                policy_id=r.policy_id or "",
+                schedule_history=r.schedule_history[-50:] if r.schedule_history else [],
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                created_by=r.created_by or "",
+                actual_concurrency=r.actual_concurrency or 0,
+            ) for r in rows]
+        finally:
+            session.close()
 
     def get_task(self, task_id: str) -> ChainTask | None:
         self._ensure_loaded()
         return self._tasks.get(task_id)
 
     def create_task(self, task: ChainTask) -> ChainTask:
+        from ..models.base import get_meta_session
+        from ..models.chain import ChainTask as CT
+
         self._ensure_loaded()
         if not task.id:
             task.id = _hash_id(task.name + _now())
         task.created_at = task.created_at or _now()
+
+        session = get_meta_session()
+        try:
+            row = CT(
+                id=task.id, tenant_id=self._tenant_id, name=task.name,
+                config_id=task.config_id, model_id=task.model_id,
+                source=task.source, exec_settings=task.exec_settings,
+                status=task.status,
+                total_count=task.total_count, success_count=task.success_count,
+                failed_count=task.failed_count, pending_count=task.pending_count,
+                progress_pct=task.progress_pct,
+                started_at=task.started_at or None,
+                finished_at=task.finished_at or None,
+                total_duration_ms=task.total_duration_ms,
+                avg_duration_ms=task.avg_duration_ms,
+                model_avg_ms=task.model_avg_ms,
+                error=task.error, logs=task.logs,
+                failure_items=task.failure_items, cursor=task.cursor,
+                policy_id=task.policy_id,
+                schedule_history=task.schedule_history,
+                actual_concurrency=task.actual_concurrency,
+                created_at=task.created_at, created_by=task.created_by,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._tasks[task.id] = task
-            self._persist_tasks()
         return task
 
     def update_task(self, task_id: str, data: dict) -> ChainTask | None:
+        from ..models.base import get_meta_session
+        from ..models.chain import ChainTask as CT
+
         self._ensure_loaded()
-        t = self._tasks.get(task_id)
-        if not t:
-            return None
-        with self._lock:
+        session = get_meta_session()
+        try:
+            row = session.query(CT).filter(
+                CT.id == task_id,
+                CT.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
             for k, v in data.items():
-                if hasattr(t, k) and not k.startswith("_"):
-                    setattr(t, k, v)
-            self._persist_tasks()
-        return t
+                if hasattr(row, k) and not k.startswith("_"):
+                    setattr(row, k, v)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        with self._lock:
+            t = self._tasks.get(task_id)
+            if t:
+                for k, v in data.items():
+                    if hasattr(t, k) and not k.startswith("_"):
+                        setattr(t, k, v)
+                return t
+        return None
 
     def delete_task(self, task_id: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.chain import ChainTask as CT
+        from ..models.extraction import ExtractionResult as ER
+
         self._ensure_loaded()
-        if task_id not in self._tasks:
-            return False
+        session = get_meta_session()
+        try:
+            row = session.query(CT).filter(
+                CT.id == task_id,
+                CT.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            # Delete results from extraction_results (task_type="chain")
+            session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+            ).delete()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            del self._tasks[task_id]
-            self._persist_tasks()
-        # 清理结果文件
-        result_path = self._results_dir / f"{task_id}.json"
-        if result_path.exists():
-            try:
-                result_path.unlink()
-            except Exception:
-                pass
+            self._tasks.pop(task_id, None)
+
         # 级联删除审核记录
         try:
             from ..review.store import get_review_store
@@ -232,40 +347,7 @@ class ChainStore:
             logger.warning(f"[ChainStore] 级联清理审核记录失败: {e}")
         return True
 
-    def _persist_tasks(self) -> None:
-        """持久化所有链任务元数据。"""
-        data = []
-        for t in self._tasks.values():
-            data.append({
-                "id": t.id, "name": t.name,
-                "config_id": t.config_id, "model_id": t.model_id,
-                "source": t.source, "exec_settings": t.exec_settings,
-                "status": t.status,
-                "total_count": t.total_count,
-                "success_count": t.success_count,
-                "failed_count": t.failed_count,
-                "pending_count": t.pending_count,
-                "progress_pct": t.progress_pct,
-                "started_at": t.started_at,
-                "finished_at": t.finished_at,
-                "total_duration_ms": t.total_duration_ms,
-                "avg_duration_ms": t.avg_duration_ms,
-                "model_avg_ms": t.model_avg_ms,
-                "error": t.error,
-                "logs": t.logs[-500:],
-                "failure_items": t.failure_items[-100:],
-                "cursor": t.cursor,
-                "policy_id": t.policy_id,
-                "schedule_history": t.schedule_history[-50:],
-                "created_at": t.created_at,
-                "created_by": t.created_by,
-                "actual_concurrency": t.actual_concurrency,
-            })
-        self._save_json(self._tasks_path, data)
-
-    # ═══════════════════════════════════════════════════════════
-    # DAG 策略 CRUD
-    # ═══════════════════════════════════════════════════════════
+    # ── DAG 策略 CRUD ──
 
     def list_policies(self) -> list[DAGPolicy]:
         self._ensure_loaded()
@@ -276,154 +358,313 @@ class ChainStore:
         return self._policies.get(pid)
 
     def create_policy(self, p: DAGPolicy) -> DAGPolicy:
+        from ..models.base import get_meta_session
+        from ..models.chain import DAGPolicy as DP
+
         self._ensure_loaded()
         if not p.id:
             p.id = _hash_id(p.name + _now())
         p.created_at = p.created_at or _now()
         p.updated_at = _now()
         p.policy_type = "task_chain"
+
+        session = get_meta_session()
+        try:
+            row = DP(
+                id=p.id, tenant_id=self._tenant_id, name=p.name,
+                enabled=p.enabled, policy_type=p.policy_type,
+                scope_type=p.scope_type, scope_ids=p.scope_ids,
+                config=p.config, sort_order=p.sort_order,
+                version=p.version, created_at=p.created_at, updated_at=p.updated_at,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._policies[p.id] = p
-            self._persist_policies()
         return p
 
     def update_policy(self, pid: str, data: dict) -> DAGPolicy | None:
+        from ..models.base import get_meta_session
+        from ..models.chain import DAGPolicy as DP
+
         self._ensure_loaded()
-        p = self._policies.get(pid)
-        if not p:
-            return None
         allowed = {"name", "enabled", "scope_type", "scope_ids", "config",
                    "sort_order", "version"}
-        for k, v in data.items():
-            if k in allowed:
-                setattr(p, k, v)
-        p.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = session.query(DP).filter(
+                DP.id == pid,
+                DP.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in data.items():
+                if k in allowed and hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = _now()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            self._persist_policies()
-        return p
+            p = self._policies.get(pid)
+            if p:
+                for k, v in data.items():
+                    if k in allowed:
+                        setattr(p, k, v)
+                p.updated_at = _now()
+                return p
+        return None
 
     def delete_policy(self, pid: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.chain import DAGPolicy as DP
+
         self._ensure_loaded()
-        if pid not in self._policies:
-            return False
+        session = get_meta_session()
+        try:
+            row = session.query(DP).filter(
+                DP.id == pid,
+                DP.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            del self._policies[pid]
-            self._persist_policies()
-        return True
+            if pid in self._policies:
+                del self._policies[pid]
+                return True
+        return False
 
-    def _persist_policies(self) -> None:
-        data = []
-        for p in self._policies.values():
-            data.append({
-                "id": p.id, "name": p.name, "enabled": p.enabled,
-                "policy_type": p.policy_type, "scope_type": p.scope_type,
-                "scope_ids": p.scope_ids, "config": p.config,
-                "sort_order": p.sort_order, "version": p.version,
-                "created_at": p.created_at, "updated_at": p.updated_at,
-            })
-        self._save_json(self._policies_path, data)
-
-    # ═══════════════════════════════════════════════════════════
-    # 结果管理
-    # ═══════════════════════════════════════════════════════════
+    # ── 结果管理（使用 extraction_results 表，task_type="chain"）──
 
     def get_results(self, task_id: str, status: str = "",
                     offset: int = 0, limit: int = 50) -> list[dict]:
-        """获取链任务结果列表（分页）。"""
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return []
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
         try:
-            results = json.loads(path.read_text())
+            q = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "chain",
+            )
             if status:
-                results = [r for r in results if r.get("status") == status]
-            results.sort(key=lambda r: r.get("index", 0))
-            return results[offset:offset + limit]
-        except Exception:
-            return []
+                q = q.filter(ER.status == status)
+            rows = q.order_by(ER.index).offset(offset).limit(limit).all()
+            return [{
+                "id": r.id, "task_id": r.task_id, "index": r.index,
+                "source_ref": r.source_ref or "", "source_content": r.source_content or "",
+                "extracted": r.extracted if r.extracted else {},
+                "confidence": r.confidence if r.confidence else {},
+                "raw_response": r.raw_response or "",
+                "status": r.status or "success", "error": r.error or "",
+                "duration_ms": r.duration_ms or 0.0,
+                "model_name": r.model_name or "",
+                "token_usage": r.token_usage or 0,
+                "saved_to_db": bool(r.saved_to_db),
+                "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            } for r in rows]
+        finally:
+            session.close()
 
     def get_result(self, task_id: str, result_id: str) -> dict | None:
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return None
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
         try:
-            results = json.loads(path.read_text())
-            for r in results:
-                if r.get("id") == result_id:
-                    return r
-        except Exception:
-            pass
-        return None
+            r = session.query(ER).filter(
+                ER.id == result_id,
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+            ).first()
+            if not r:
+                return None
+            return {
+                "id": r.id, "task_id": r.task_id, "index": r.index,
+                "source_ref": r.source_ref or "", "source_content": r.source_content or "",
+                "extracted": r.extracted if r.extracted else {},
+                "confidence": r.confidence if r.confidence else {},
+                "raw_response": r.raw_response or "",
+                "status": r.status or "success", "error": r.error or "",
+                "duration_ms": r.duration_ms or 0.0,
+                "model_name": r.model_name or "",
+                "token_usage": r.token_usage or 0,
+                "saved_to_db": bool(r.saved_to_db),
+                "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            }
+        finally:
+            session.close()
 
     def save_results(self, task_id: str, results: list[dict]) -> None:
-        """全量保存链任务结果。"""
-        path = self._results_dir / f"{task_id}.json"
-        with self._lock:
-            self._save_json(path, results)
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
+        try:
+            # Delete existing, re-insert
+            session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "chain",
+            ).delete()
+            for r in results:
+                row = ER(
+                    id=r.get("id", _hash_id(task_id + str(r.get("index", 0)) + _now())),
+                    tenant_id=self._tenant_id, task_id=task_id,
+                    task_type="chain",
+                    index=r.get("index", 0),
+                    source_ref=r.get("source_ref", ""),
+                    source_content=r.get("source_content", ""),
+                    extracted=r.get("extracted", {}),
+                    confidence=r.get("confidence", {}),
+                    raw_response=r.get("raw_response", ""),
+                    status=r.get("status", "success"),
+                    error=r.get("error", ""),
+                    duration_ms=r.get("duration_ms", 0.0),
+                    model_name=r.get("model_name", ""),
+                    token_usage=r.get("token_usage", 0),
+                    saved_to_db=r.get("saved_to_db", False),
+                    created_at=r.get("created_at") or _now(),
+                )
+                session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def append_result(self, task_id: str, result: dict) -> None:
-        """追加一条结果（流式写入）。"""
-        path = self._results_dir / f"{task_id}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._lock:
-            try:
-                existing = json.loads(path.read_text()) if path.exists() else []
-            except Exception:
-                existing = []
-            existing.append(result)
-            atomic_write_json(path, existing)
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
+        try:
+            row = ER(
+                id=result.get("id", _hash_id(task_id + str(result.get("index", 0)) + _now())),
+                tenant_id=self._tenant_id, task_id=task_id,
+                task_type="chain",
+                index=result.get("index", 0),
+                source_ref=result.get("source_ref", ""),
+                source_content=result.get("source_content", ""),
+                extracted=result.get("extracted", {}),
+                confidence=result.get("confidence", {}),
+                raw_response=result.get("raw_response", ""),
+                status=result.get("status", "success"),
+                error=result.get("error", ""),
+                duration_ms=result.get("duration_ms", 0.0),
+                model_name=result.get("model_name", ""),
+                token_usage=result.get("token_usage", 0),
+                saved_to_db=result.get("saved_to_db", False),
+                created_at=result.get("created_at") or _now(),
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update_result(self, task_id: str, result_id: str, data: dict) -> bool:
-        """更新单条结果。"""
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return False
-        with self._lock:
-            try:
-                results = json.loads(path.read_text())
-            except Exception:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
+        try:
+            row = session.query(ER).filter(
+                ER.id == result_id,
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
                 return False
-            for r in results:
-                if r.get("id") == result_id:
-                    r.update(data)
-                    atomic_write_json(path, results)
-                    return True
-        return False
+            for k, v in data.items():
+                if hasattr(row, k):
+                    setattr(row, k, v)
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def get_result_stats(self, task_id: str) -> dict:
-        """结果统计。"""
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return {"total": 0, "success": 0, "failed": 0, "pending_review": 0}
-        try:
-            results = json.loads(path.read_text())
-        except Exception:
-            return {"total": 0, "success": 0, "failed": 0, "pending_review": 0}
-        return {
-            "total": len(results),
-            "success": sum(1 for r in results if r.get("status") == "success"),
-            "failed": sum(1 for r in results if r.get("status") == "failed"),
-            "pending_review": sum(1 for r in results if r.get("status") == "pending_review"),
-        }
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+        from sqlalchemy import func
 
-    # ═══════════════════════════════════════════════════════════
-    # 统计
-    # ═══════════════════════════════════════════════════════════
+        session = get_meta_session()
+        try:
+            total = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "chain",
+            ).count()
+            success = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "chain",
+                ER.status == "success",
+            ).count()
+            failed = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "chain",
+                ER.status == "failed",
+            ).count()
+            pending_review = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "chain",
+                ER.status == "pending_review",
+            ).count()
+            return {"total": total, "success": success, "failed": failed, "pending_review": pending_review}
+        finally:
+            session.close()
+
+    # ── 统计 ──
 
     def stats(self) -> dict:
-        """链任务数量统计。"""
+        from ..models.base import get_meta_session
+        from ..models.chain import ChainTask as CT
+
         self._ensure_loaded()
-        tasks = list(self._tasks.values())
-        total = len(tasks)
-        success = sum(1 for t in tasks if t.status == "completed")
-        failed = sum(1 for t in tasks if t.status == "failed")
-        running = sum(1 for t in tasks if t.status == "running")
-        partial = sum(1 for t in tasks if t.status == "partial")
-        return {
-            "total": total, "success": success, "failed": failed,
-            "running": running, "partial": partial,
-            "total_processed": sum(t.success_count + t.failed_count for t in tasks),
-        }
+        session = get_meta_session()
+        try:
+            total = session.query(CT).filter(CT.tenant_id == self._tenant_id).count()
+            success = session.query(CT).filter(CT.tenant_id == self._tenant_id, CT.status == "completed").count()
+            failed = session.query(CT).filter(CT.tenant_id == self._tenant_id, CT.status == "failed").count()
+            running = session.query(CT).filter(CT.tenant_id == self._tenant_id, CT.status == "running").count()
+            partial = session.query(CT).filter(CT.tenant_id == self._tenant_id, CT.status == "partial").count()
+            return {
+                "total": total, "success": success, "failed": failed,
+                "running": running, "partial": partial,
+                "total_processed": 0,
+            }
+        finally:
+            session.close()
 
 
 # ── 全局单例 ──

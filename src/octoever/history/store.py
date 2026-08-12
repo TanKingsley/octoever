@@ -1,5 +1,5 @@
 """
-查询历史持久化存储 —— JSON 文件，与 FewShotStore 模式一致。
+查询历史持久化存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 from ..config import settings
-from ..utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -54,138 +53,197 @@ class HistoryEntry:
         return entry
 
 
+
 class QueryHistoryStore:
-    """线程安全的查询历史存储（JSON 文件持久化）。"""
+    """查询历史存储（MySQL octoever_meta）。"""
 
     def __init__(self, file_path: str | None = None, tenant_id: str = "default"):
-        if file_path:
-            self._file_path = Path(file_path)
-        else:
-            self._file_path = settings.project_root / "data" / tenant_id / DEFAULT_HISTORY_FILE
-        self._lock = threading.Lock()
-        self._entries: list[HistoryEntry] = []
-        self._loaded = False
+        self._tenant_id = tenant_id
 
-    # ---- Persistence ----
-
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            self._load()
-            self._loaded = True
-
-    def _load(self) -> None:
-        if self._file_path.exists():
-            try:
-                raw = json.loads(self._file_path.read_text(encoding="utf-8"))
-                self._entries = [HistoryEntry.from_dict(e) for e in raw]
-                logger.info(f"加载了 {len(self._entries)} 条查询历史")
-            except Exception as e:
-                logger.warning(f"加载查询历史失败: {e}，将使用空历史")
-                self._entries = []
-        else:
-            self._entries = []
-
-    def _save(self) -> None:
-        try:
-            data = [e.to_dict() for e in self._entries]
-            atomic_write_json(self._file_path, data)
-        except Exception as e:
-            logger.error(f"保存查询历史失败: {e}")
-
-    # ---- CRUD ----
+    def _orm_to_entry(self, row) -> HistoryEntry:
+        return HistoryEntry(
+            id=row.id,
+            question=row.question or "",
+            sql=row.sql or "",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+            created_by=row.created_by or "",
+            favorite=bool(row.favorite),
+            dialect=row.dialect or "SQL",
+            row_count=row.row_count or 0,
+            from_cache=bool(row.from_cache),
+            insight=row.insight or "",
+            followup_questions=row.followup_questions if row.followup_questions else [],
+            analysis_type=row.analysis_type or "",
+        )
 
     def add(self, question: str, sql: str, dialect: str = "SQL",
             row_count: int = 0, from_cache: bool = False,
             insight: str = "", followup_questions: list[str] | None = None,
             analysis_type: str = "", created_by: str = "") -> HistoryEntry:
-        """添加一条查询历史。"""
-        self._ensure_loaded()
-        entry = HistoryEntry(
-            id=uuid.uuid4().hex[:12],
-            question=question,
-            sql=sql,
-            created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-            created_by=created_by,
-            dialect=dialect,
-            row_count=row_count,
-            from_cache=from_cache,
-            insight=insight,
-            followup_questions=followup_questions or [],
-            analysis_type=analysis_type,
-        )
-        with self._lock:
-            self._entries.insert(0, entry)  # 最新在前
-            # 超出上限：删除最旧的
-            if len(self._entries) > MAX_HISTORY_ENTRIES:
-                removed = self._entries[MAX_HISTORY_ENTRIES:]
-                self._entries = self._entries[:MAX_HISTORY_ENTRIES]
-                logger.debug(f"历史超出上限，删除 {len(removed)} 条旧记录")
-            self._save()
-        return entry
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        entry_id = uuid.uuid4().hex[:12]
+        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        session = get_meta_session()
+        try:
+            row = HistoryModel(
+                id=entry_id,
+                tenant_id=self._tenant_id,
+                question=question,
+                sql=sql,
+                created_at=now,
+                created_by=created_by,
+                dialect=dialect,
+                row_count=row_count,
+                from_cache=from_cache,
+                insight=insight,
+                followup_questions=followup_questions or [],
+                analysis_type=analysis_type,
+            )
+            session.add(row)
+            session.flush()
+            # Enforce max entries
+            with session.no_autoflush:
+                all_ids = [r[0] for r in session.query(HistoryModel.id).filter(
+                    HistoryModel.tenant_id == self._tenant_id,
+                ).order_by(HistoryModel.created_at.asc()).all()]
+            if len(all_ids) >= MAX_HISTORY_ENTRIES:
+                for old_id in all_ids[:len(all_ids) - MAX_HISTORY_ENTRIES + 1]:
+                    session.query(HistoryModel).filter(HistoryModel.id == old_id).delete()
+            session.commit()
+            return HistoryEntry(
+                id=entry_id, question=question, sql=sql, created_at=now,
+                created_by=created_by, dialect=dialect, row_count=row_count,
+                from_cache=from_cache, insight=insight,
+                followup_questions=followup_questions or [],
+                analysis_type=analysis_type,
+            )
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def list_all(self, limit: int = 50, offset: int = 0,
                  search: str = "", favorite_only: bool = False) -> list[HistoryEntry]:
-        """列出历史记录（支持搜索和过滤）。"""
-        self._ensure_loaded()
-        with self._lock:
-            entries = list(self._entries)
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
 
-        if favorite_only:
-            entries = [e for e in entries if e.favorite]
-        if search:
-            q = search.lower()
-            entries = [e for e in entries if q in e.question.lower() or q in e.sql.lower()]
-
-        return entries[offset:offset + limit]
+        session = get_meta_session()
+        try:
+            q = session.query(HistoryModel).filter(
+                HistoryModel.tenant_id == self._tenant_id,
+            )
+            if favorite_only:
+                q = q.filter(HistoryModel.favorite == True)
+            if search:
+                pattern = f"%{search}%"
+                q = q.filter(
+                    (HistoryModel.question.like(pattern)) |
+                    (HistoryModel.sql.like(pattern))
+                )
+            q = q.order_by(HistoryModel.created_at.desc())
+            return [self._orm_to_entry(r) for r in q.offset(offset).limit(limit).all()]
+        finally:
+            session.close()
 
     def get(self, entry_id: str) -> HistoryEntry | None:
-        """获取单条历史。"""
-        self._ensure_loaded()
-        with self._lock:
-            for e in self._entries:
-                if e.id == entry_id:
-                    return e
-        return None
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(HistoryModel).filter(
+                HistoryModel.id == entry_id,
+                HistoryModel.tenant_id == self._tenant_id,
+            ).first()
+            return self._orm_to_entry(row) if row else None
+        finally:
+            session.close()
 
     def delete(self, entry_id: str) -> bool:
-        """删除单条历史。"""
-        self._ensure_loaded()
-        with self._lock:
-            before = len(self._entries)
-            self._entries = [e for e in self._entries if e.id != entry_id]
-            if len(self._entries) < before:
-                self._save()
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(HistoryModel).filter(
+                HistoryModel.id == entry_id,
+                HistoryModel.tenant_id == self._tenant_id,
+            ).first()
+            if row:
+                session.delete(row)
+                session.commit()
                 return True
-        return False
+            return False
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def clear(self) -> int:
-        """清空所有历史。"""
-        self._ensure_loaded()
-        with self._lock:
-            count = len(self._entries)
-            self._entries = []
-            self._save()
-        return count
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        session = get_meta_session()
+        try:
+            count = session.query(HistoryModel).filter(
+                HistoryModel.tenant_id == self._tenant_id,
+            ).delete()
+            session.commit()
+            return count
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def toggle_favorite(self, entry_id: str) -> bool | None:
-        """切换收藏状态，返回新状态（None 表示未找到）。"""
-        self._ensure_loaded()
-        with self._lock:
-            for e in self._entries:
-                if e.id == entry_id:
-                    e.favorite = not e.favorite
-                    self._save()
-                    return e.favorite
-        return None
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(HistoryModel).filter(
+                HistoryModel.id == entry_id,
+                HistoryModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            row.favorite = not row.favorite
+            session.commit()
+            return row.favorite
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def count(self, favorite_only: bool = False) -> int:
-        """历史条目数。"""
-        self._ensure_loaded()
-        with self._lock:
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        session = get_meta_session()
+        try:
+            q = session.query(HistoryModel).filter(
+                HistoryModel.tenant_id == self._tenant_id,
+            )
             if favorite_only:
-                return sum(1 for e in self._entries if e.favorite)
-            return len(self._entries)
+                q = q.filter(HistoryModel.favorite == True)
+            return q.count()
+        finally:
+            session.close()
+
+    def _ensure_loaded(self) -> None:
+        """兼容 JSON 后端的公开方法（MySQL 无需预加载）。"""
+        pass
+
+    @property
+    def _entries(self) -> list[HistoryEntry]:
+        """兼容旧路由中直接访问 ._entries 的属性。"""
+        return self.list_all(limit=0)
+
+

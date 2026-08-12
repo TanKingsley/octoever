@@ -41,10 +41,9 @@ async def clear_cache(request: Request):
 @router.get("/history/hot")
 async def hot_queries(request: Request, limit: int = 10):
     store = get_history_store(get_tenant(request))
-    store._ensure_loaded()
     from collections import Counter
     counter = Counter()
-    for e in store._entries:
+    for e in store.list_all():
         q = e.question.strip()
         if len(q) > 3:
             counter[q] += 1

@@ -1,4 +1,6 @@
-"""调度管理 —— 数据模型与 JSON 持久化。"""
+"""
+调度管理 —— 支持 JSON 文件和 MySQL 两种后端。
+"""
 
 from __future__ import annotations
 
@@ -59,18 +61,16 @@ class SchedulePolicy:
 
 
 # ═══════════════════════════════════════════════════════════
-# 存储层
+# JSON backend
 # ═══════════════════════════════════════════════════════════
 
 class ScheduleStore:
-    """调度数据持久化存储（JSON 文件）。"""
+    """调度数据持久化存储（MySQL octoever_meta）。"""
 
     def __init__(self, tenant_id: str = "default"):
-        base = Path(settings.project_root) / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._path = base / "schedule_policies.json"
-        self._policies: dict[str, SchedulePolicy] = {}
+        self._tenant_id = tenant_id
         self._lock = threading.Lock()
+        self._policies: dict[str, SchedulePolicy] = {}
         self._loaded = False
 
     def _ensure_loaded(self) -> None:
@@ -79,21 +79,33 @@ class ScheduleStore:
         with self._lock:
             if self._loaded:
                 return
-            if self._path.exists():
-                try:
-                    data = json.loads(self._path.read_text())
-                    self._policies = {e["id"]: SchedulePolicy(**e) for e in data}
-                except Exception:
-                    pass
+            self._load()
             self._loaded = True
 
-    def _save(self) -> None:
-        data = [{"id": p.id, "name": p.name, "enabled": p.enabled,
-                 "policy_type": p.policy_type, "scope_type": p.scope_type,
-                 "scope_ids": p.scope_ids, "config": p.config,
-                 "sort_order": p.sort_order, "created_at": p.created_at, "updated_at": p.updated_at}
-                for p in self._policies.values()]
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    def _load(self) -> None:
+        from ..models.base import get_meta_session
+        from ..models.schedule import SchedulePolicy as SPModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(SPModel).filter(
+                SPModel.tenant_id == self._tenant_id,
+            ).all()
+            self._policies = {}
+            for r in rows:
+                p = SchedulePolicy(
+                    id=r.id, name=r.name or "", enabled=bool(r.enabled),
+                    policy_type=r.policy_type or "priority",
+                    scope_type=r.scope_type or "all",
+                    scope_ids=r.scope_ids if r.scope_ids else [],
+                    config=r.config if r.config else {},
+                    sort_order=r.sort_order or 0,
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                )
+                self._policies[p.id] = p
+        finally:
+            session.close()
 
     def list(self) -> list[SchedulePolicy]:
         self._ensure_loaded()
@@ -104,38 +116,98 @@ class ScheduleStore:
         return self._policies.get(pid)
 
     def create(self, p: SchedulePolicy) -> SchedulePolicy:
+        from ..models.base import get_meta_session
+        from ..models.schedule import SchedulePolicy as SPModel
+
         self._ensure_loaded()
         if not p.id:
             p.id = _hash_id(p.name + _now())
         p.created_at = p.created_at or _now()
         p.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = SPModel(
+                id=p.id, tenant_id=self._tenant_id, name=p.name,
+                enabled=p.enabled, policy_type=p.policy_type,
+                scope_type=p.scope_type, scope_ids=p.scope_ids,
+                config=p.config, sort_order=p.sort_order,
+                created_at=p.created_at, updated_at=p.updated_at,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._policies[p.id] = p
-            self._save()
         return p
 
     def update(self, pid: str, data: dict) -> SchedulePolicy | None:
+        from ..models.base import get_meta_session
+        from ..models.schedule import SchedulePolicy as SPModel
+
         self._ensure_loaded()
-        p = self._policies.get(pid)
-        if not p:
-            return None
         allowed = {"name", "enabled", "policy_type", "scope_type", "scope_ids", "config", "sort_order"}
-        for k, v in data.items():
-            if k in allowed:
-                setattr(p, k, v)
-        p.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = session.query(SPModel).filter(
+                SPModel.id == pid,
+                SPModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in data.items():
+                if k in allowed and hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = _now()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            self._save()
-        return p
+            p = self._policies.get(pid)
+            if p:
+                for k, v in data.items():
+                    if k in allowed:
+                        setattr(p, k, v)
+                p.updated_at = _now()
+                return p
+        return None
 
     def delete(self, pid: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.schedule import SchedulePolicy as SPModel
+
         self._ensure_loaded()
-        if pid not in self._policies:
-            return False
+        session = get_meta_session()
+        try:
+            row = session.query(SPModel).filter(
+                SPModel.id == pid,
+                SPModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            del self._policies[pid]
-            self._save()
-        return True
+            if pid in self._policies:
+                del self._policies[pid]
+                return True
+        return False
 
 
 # ── 单例 ──

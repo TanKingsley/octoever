@@ -243,7 +243,7 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
         if not is_sa and req.role == "super_admin":
             raise HTTPException(status_code=403, detail="只有超级管理员可以授予 super_admin 角色")
         user.role = req.role
-        get_user_store()._save()
+        get_user_store()._save(user)
         from ..utils.audit_log import audit; audit(admin_user, "角色变更", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
     if req.tenant_ids is not None:
         # 只有 super_admin 可以修改用户的空间归属
@@ -252,7 +252,7 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
         old_tids = user.tenant_ids
         user.tenant_ids = req.tenant_ids
         user.tenant_id = req.tenant_ids[0] if req.tenant_ids else "default"
-        get_user_store()._save()
+        get_user_store()._save(user)
         from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"变更空间: {username} {old_tids}→{req.tenant_ids}", request.client.host if request.client else "")
     if req.nickname is not None or req.email is not None:
         ok = get_user_store().update_profile(username, nickname=req.nickname, email=req.email)
@@ -289,7 +289,7 @@ async def reset_user_password(username: str, req: dict, request: Request):
     user.must_change_password = True  # 重置后需要用户自己改密码
     user.failed_login_attempts = 0    # 清除锁定状态
     user.locked_until = ""
-    get_user_store()._save()
+    get_user_store()._save(user)
     from ..utils.audit_log import audit; audit(admin_user, "密码修改", f"重置密码: {username}", request.client.host if request.client else "")
     return {"status": "ok", "message": f"已重置 {username} 的密码"}
 
@@ -304,7 +304,7 @@ async def unlock_user(username: str, request: Request):
     _check_tenant_scope(username, admin_user, tenant_id, is_sa)
     user.failed_login_attempts = 0
     user.locked_until = ""
-    get_user_store()._save()
+    get_user_store()._save(user)
     from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"解锁用户: {username}", request.client.host if request.client else "")
     return {"status": "ok", "message": f"已解锁 {username}"}
 

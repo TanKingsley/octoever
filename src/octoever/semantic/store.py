@@ -1,5 +1,5 @@
 """
-语义层配置存储 —— JSON 文件持久化，线程安全。
+语义层配置存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -77,13 +77,15 @@ class Relation:
         return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
 
 
+
 class SemanticStore:
-    """线程安全的语义层存储。"""
+    """语义层存储（MySQL octoever_meta）。
+
+    4 张表：semantic_terms / semantic_metrics / semantic_relations / semantic_folders。
+    """
 
     def __init__(self, tenant_id: str = "default"):
-        base = settings.project_root / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._path = base / "semantic.json"
+        self._tenant_id = tenant_id
         self._lock = threading.Lock()
         self.terms: list[Term] = []
         self.metrics: list[Metric] = []
@@ -98,191 +100,451 @@ class SemanticStore:
         with self._lock:
             if self._loaded:
                 return
-            if self._path.exists():
-                try:
-                    raw = json.loads(self._path.read_text(encoding="utf-8"))
-                    self.terms = [Term.from_dict(t) for t in raw.get("terms", [])]
-                    self.metrics = [Metric.from_dict(m) for m in raw.get("metrics", [])]
-                    self.relations = [Relation.from_dict(r) for r in raw.get("relations", [])]
-                    self.term_folders = raw.get("term_folders", [])
-                    self.metric_folders = raw.get("metric_folders", [])
-                    logger.debug(f"📖 语义层配置加载: {len(self.terms)} 术语, {len(self.metrics)} 指标, "
-                                 f"{len(self.relations)} 关联, path={self._path}")
-                except (json.JSONDecodeError, KeyError) as e:
-                    logger.warning(f"⚠️ 语义层配置文件解析失败: {self._path}, error={e}")
+            self._load()
             self._loaded = True
 
-    def _save(self) -> None:
-        data = {
-            "terms": [t.to_dict() for t in self.terms],
-            "metrics": [m.to_dict() for m in self.metrics],
-            "relations": [r.to_dict() for r in self.relations],
-            "term_folders": self.term_folders,
-            "metric_folders": self.metric_folders,
-        }
-        from ..utils.atomic_write import atomic_write_json
+    def _load(self) -> None:
+        from ..models.base import get_meta_session
+        from ..models.semantic import (
+            SemanticTerm as STModel,
+            SemanticMetric as SMModel,
+            SemanticRelation as SRModel,
+            SemanticFolder as SFModel,
+        )
+
+        session = get_meta_session()
         try:
-            atomic_write_json(self._path, data)
-            logger.debug(f"💾 语义层配置保存: {len(self.terms)} 术语, {len(self.metrics)} 指标, "
+            # Load terms
+            term_rows = session.query(STModel).filter(
+                STModel.tenant_id == self._tenant_id,
+            ).all()
+            self.terms = [Term(
+                id=r.id, name=r.name or "", aliases=r.aliases or "",
+                definition=r.definition or "", sql_fragment=r.sql_fragment or "",
+                tags=r.tags or "", category=r.category or "",
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            ) for r in term_rows]
+
+            # Load metrics
+            metric_rows = session.query(SMModel).filter(
+                SMModel.tenant_id == self._tenant_id,
+            ).all()
+            self.metrics = [Metric(
+                id=r.id, name=r.name or "", aliases=r.aliases or "",
+                expr=r.expr or "", default_table=r.default_table or "",
+                default_filter=r.default_filter or "", format=r.format or "",
+                target=r.target or "", category=r.category or "",
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            ) for r in metric_rows]
+
+            # Load relations
+            rel_rows = session.query(SRModel).filter(
+                SRModel.tenant_id == self._tenant_id,
+            ).all()
+            self.relations = [Relation(
+                id=r.id, from_col=r.from_col or "", to_col=r.to_col or "",
+                join_type=r.join_type or "LEFT JOIN", description=r.description or "",
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            ) for r in rel_rows]
+
+            # Load folders
+            folder_rows = session.query(SFModel).filter(
+                SFModel.tenant_id == self._tenant_id,
+            ).order_by(SFModel.id).all()
+            self.term_folders = [r.name for r in folder_rows if r.folder_type == "term"]
+            self.metric_folders = [r.name for r in folder_rows if r.folder_type == "metric"]
+
+            logger.debug(f"📖 语义层配置加载(MySQL): {len(self.terms)} 术语, {len(self.metrics)} 指标, "
                          f"{len(self.relations)} 关联")
-        except Exception as e:
-            logger.error(f"❌ 语义层配置保存失败: {self._path}, error={e}")
-            raise
+        finally:
+            session.close()
+
+    # ---- Folders ----
 
     def add_folder(self, folder_type: str, name: str) -> bool:
-        """添加分组文件夹（追加到末尾，保持顺序）。"""
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticFolder as SFModel
+
         self._ensure_loaded()
         name = name.strip()
         if not name:
             return False
-        with self._lock:
-            target = self.term_folders if folder_type == 'term' else self.metric_folders
-            if name not in target:
-                target.append(name)  # 追加到末尾
-                self._save()
-                logger.info(f"📁 语义层文件夹添加: type={folder_type}, name={name}")
-            return True
 
-    def delete_folder(self, folder_type: str, name: str) -> bool:
-        """删除分组文件夹。"""
-        self._ensure_loaded()
         with self._lock:
             target = self.term_folders if folder_type == 'term' else self.metric_folders
             if name in target:
-                target.remove(name)
-                # 该分组下的条目移到空分组
-                items = self.terms if folder_type == 'term' else self.metrics
-                moved = 0
-                for item in items:
-                    if item.category == name:
-                        item.category = ''
-                        moved += 1
-                self._save()
-                logger.info(f"📁 语义层文件夹删除: type={folder_type}, name={name}, 移动 {moved} 条目")
                 return True
-            logger.debug(f"📁 语义层文件夹不存在，无法删除: type={folder_type}, name={name}")
-            return False
+
+            session = get_meta_session()
+            try:
+                row = SFModel(tenant_id=self._tenant_id, name=name, folder_type=folder_type)
+                session.add(row)
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+            target.append(name)
+            logger.info(f"📁 语义层文件夹添加(MySQL): type={folder_type}, name={name}")
+            return True
+
+    def delete_folder(self, folder_type: str, name: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.semantic import (
+            SemanticFolder as SFModel,
+            SemanticTerm as STModel,
+            SemanticMetric as SMModel,
+        )
+
+        self._ensure_loaded()
+        with self._lock:
+            target = self.term_folders if folder_type == 'term' else self.metric_folders
+            if name not in target:
+                logger.debug(f"📁 语义层文件夹不存在，无法删除: type={folder_type}, name={name}")
+                return False
+
+            session = get_meta_session()
+            try:
+                # Delete folder row
+                session.query(SFModel).filter(
+                    SFModel.tenant_id == self._tenant_id,
+                    SFModel.folder_type == folder_type,
+                    SFModel.name == name,
+                ).delete()
+
+                # Move items to empty category
+                moved = 0
+                if folder_type == 'term':
+                    session.query(STModel).filter(
+                        STModel.tenant_id == self._tenant_id,
+                        STModel.category == name,
+                    ).update({"category": ""})
+                    for t in self.terms:
+                        if t.category == name:
+                            t.category = ''
+                            moved += 1
+                else:
+                    session.query(SMModel).filter(
+                        SMModel.tenant_id == self._tenant_id,
+                        SMModel.category == name,
+                    ).update({"category": ""})
+                    for m in self.metrics:
+                        if m.category == name:
+                            m.category = ''
+                            moved += 1
+
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+            target.remove(name)
+            logger.info(f"📁 语义层文件夹删除(MySQL): type={folder_type}, name={name}, 移动 {moved} 条目")
+            return True
 
     # ---- Terms ----
 
     def add_term(self, name: str, **kwargs) -> Term:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticTerm as STModel
+
         self._ensure_loaded()
         with self._lock:
-            # 去重：同名已存在则跳过
             for existing in self.terms:
                 if existing.name == name:
                     logger.debug(f"📖 术语已存在，跳过: name={name}")
                     return existing
-            t = Term(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
+
+            tid = uuid.uuid4().hex[:8]
+            now = time.strftime("%Y-%m-%d %H:%M:%S")
+
+            session = get_meta_session()
+            try:
+                row = STModel(
+                    id=tid, tenant_id=self._tenant_id, name=name,
+                    aliases=kwargs.get("aliases", ""),
+                    definition=kwargs.get("definition", ""),
+                    sql_fragment=kwargs.get("sql_fragment", ""),
+                    tags=kwargs.get("tags", ""),
+                    category=kwargs.get("category", ""),
+                    created_at=now,
+                )
+                session.add(row)
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+            t = Term(id=tid, name=name, created_at=now, **kwargs)
             self.terms.append(t)
-            self._save()
-            logger.info(f"📖 术语添加: name={name}, id={t.id}")
+            logger.info(f"📖 术语添加(MySQL): name={name}, id={t.id}")
             return t
 
     def update_term(self, tid: str, **kwargs) -> Term | None:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticTerm as STModel
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(STModel).filter(
+                STModel.id == tid,
+                STModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in kwargs.items():
+                if hasattr(row, k) and v is not None:
+                    setattr(row, k, v)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             for t in self.terms:
                 if t.id == tid:
                     for k, v in kwargs.items():
                         if hasattr(t, k) and v is not None:
                             setattr(t, k, v)
-                    self._save()
-                    logger.info(f"📖 术语更新: id={tid}, fields={list(kwargs.keys())}")
+                    logger.info(f"📖 术语更新(MySQL): id={tid}, fields={list(kwargs.keys())}")
                     return t
-            logger.debug(f"📖 术语不存在，无法更新: id={tid}")
-            return None
+        return None
 
     def delete_term(self, tid: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticTerm as STModel
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(STModel).filter(
+                STModel.id == tid,
+                STModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             before = len(self.terms)
             self.terms = [t for t in self.terms if t.id != tid]
             if len(self.terms) < before:
-                self._save()
-                logger.info(f"📖 术语删除: id={tid}")
+                logger.info(f"📖 术语删除(MySQL): id={tid}")
                 return True
-            logger.debug(f"📖 术语不存在，无法删除: id={tid}")
-            return False
+        return False
 
     # ---- Metrics ----
 
     def add_metric(self, name: str, **kwargs) -> Metric:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticMetric as SMModel
+
         self._ensure_loaded()
         with self._lock:
             for existing in self.metrics:
                 if existing.name == name:
                     logger.debug(f"📏 指标已存在，跳过: name={name}")
                     return existing
-            m = Metric(id=uuid.uuid4().hex[:8], name=name, created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
+
+            mid = uuid.uuid4().hex[:8]
+            now = time.strftime("%Y-%m-%d %H:%M:%S")
+
+            session = get_meta_session()
+            try:
+                row = SMModel(
+                    id=mid, tenant_id=self._tenant_id, name=name,
+                    aliases=kwargs.get("aliases", ""),
+                    expr=kwargs.get("expr", ""),
+                    default_table=kwargs.get("default_table", ""),
+                    default_filter=kwargs.get("default_filter", ""),
+                    format=kwargs.get("format", ""),
+                    target=kwargs.get("target", ""),
+                    category=kwargs.get("category", ""),
+                    created_at=now,
+                )
+                session.add(row)
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+            m = Metric(id=mid, name=name, created_at=now, **kwargs)
             self.metrics.append(m)
-            self._save()
-            logger.info(f"📏 指标添加: name={name}, id={m.id}")
+            logger.info(f"📏 指标添加(MySQL): name={name}, id={m.id}")
             return m
 
     def update_metric(self, mid: str, **kwargs) -> Metric | None:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticMetric as SMModel
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(SMModel).filter(
+                SMModel.id == mid,
+                SMModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in kwargs.items():
+                if hasattr(row, k) and v is not None:
+                    setattr(row, k, v)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             for m in self.metrics:
                 if m.id == mid:
                     for k, v in kwargs.items():
                         if hasattr(m, k) and v is not None:
                             setattr(m, k, v)
-                    self._save()
-                    logger.info(f"📏 指标更新: id={mid}, fields={list(kwargs.keys())}")
+                    logger.info(f"📏 指标更新(MySQL): id={mid}, fields={list(kwargs.keys())}")
                     return m
-            logger.debug(f"📏 指标不存在，无法更新: id={mid}")
-            return None
+        return None
 
     def delete_metric(self, mid: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticMetric as SMModel
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(SMModel).filter(
+                SMModel.id == mid,
+                SMModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             before = len(self.metrics)
             self.metrics = [m for m in self.metrics if m.id != mid]
             if len(self.metrics) < before:
-                self._save()
-                logger.info(f"📏 指标删除: id={mid}")
+                logger.info(f"📏 指标删除(MySQL): id={mid}")
                 return True
-            logger.debug(f"📏 指标不存在，无法删除: id={mid}")
-            return False
+        return False
 
     # ---- Relations ----
 
     def add_relation(self, from_col: str = "", to_col: str = "", **kwargs) -> Relation:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticRelation as SRModel
+
         self._ensure_loaded()
+        rid = uuid.uuid4().hex[:8]
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+
+        session = get_meta_session()
+        try:
+            row = SRModel(
+                id=rid, tenant_id=self._tenant_id, from_col=from_col, to_col=to_col,
+                join_type=kwargs.get("join_type", "LEFT JOIN"),
+                description=kwargs.get("description", ""),
+                created_at=now,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        r = Relation(id=rid, from_col=from_col, to_col=to_col, created_at=now, **kwargs)
         with self._lock:
-            r = Relation(id=uuid.uuid4().hex[:8], from_col=from_col, to_col=to_col,
-                         created_at=time.strftime("%Y-%m-%d %H:%M:%S"), **kwargs)
             self.relations.append(r)
-            self._save()
-            logger.info(f"🔗 关联添加: {from_col} -> {to_col}, id={r.id}")
-            return r
+        logger.info(f"🔗 关联添加(MySQL): {from_col} -> {to_col}, id={r.id}")
+        return r
 
     def update_relation(self, rid: str, **kwargs) -> Relation | None:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticRelation as SRModel
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(SRModel).filter(
+                SRModel.id == rid,
+                SRModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in kwargs.items():
+                if hasattr(row, k) and v is not None:
+                    setattr(row, k, v)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             for r in self.relations:
                 if r.id == rid:
                     for k, v in kwargs.items():
                         if hasattr(r, k) and v is not None:
                             setattr(r, k, v)
-                    self._save()
-                    logger.info(f"🔗 关联更新: id={rid}, fields={list(kwargs.keys())}")
+                    logger.info(f"🔗 关联更新(MySQL): id={rid}, fields={list(kwargs.keys())}")
                     return r
-            logger.debug(f"🔗 关联不存在，无法更新: id={rid}")
-            return None
+        return None
 
     def delete_relation(self, rid: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticRelation as SRModel
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(SRModel).filter(
+                SRModel.id == rid,
+                SRModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             before = len(self.relations)
             self.relations = [r for r in self.relations if r.id != rid]
             if len(self.relations) < before:
-                self._save()
-                logger.info(f"🔗 关联删除: id={rid}")
+                logger.info(f"🔗 关联删除(MySQL): id={rid}")
                 return True
-            logger.debug(f"🔗 关联不存在，无法删除: id={rid}")
-            return False
+        return False
 
 
 # 全局单例

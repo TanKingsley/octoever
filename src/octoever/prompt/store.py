@@ -1,5 +1,5 @@
 """
-Prompt 模板持久化存储 —— JSON 文件，管理可配置的 LLM Prompt。
+Prompt 模板持久化存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -9,17 +9,15 @@ import logging
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, asdict
 from pathlib import Path
 
 from ..config import settings
-from ..utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PROMPTS_FILE = "prompt_templates.json"
 
-# 内置默认模板（硬编码兜底）
 BUILTIN_SYSTEM_PROMPT = """You are an expert SQL query generator. Your task is to convert natural
 language questions into valid, efficient SQL queries.
 
@@ -47,19 +45,15 @@ If you need to explain anything, put it in SQL comments (-- comment)."""
 
 BUILTIN_USER_PROMPT = "Question: {question}\n\nGenerate {dialect} query:"
 
-# 内置 Preset 模板（始终存在，不可删除）
 BUILTIN_PRESETS = {
     "builtin_default": {
-        "id": "builtin_default",
-        "name": "默认通用",
+        "id": "builtin_default", "name": "默认通用",
         "description": "通用 SQL 生成模板，适用于大多数场景",
-        "system_prompt": BUILTIN_SYSTEM_PROMPT,
-        "user_prompt": BUILTIN_USER_PROMPT,
+        "system_prompt": BUILTIN_SYSTEM_PROMPT, "user_prompt": BUILTIN_USER_PROMPT,
         "is_default": True,
     },
     "builtin_conservative": {
-        "id": "builtin_conservative",
-        "name": "保守严谨",
+        "id": "builtin_conservative", "name": "保守严谨",
         "description": "严格限制输出格式，减少 LLM 自由发挥",
         "system_prompt": (
             "You are a strict SQL query generator. Follow these rules exactly:\n\n"
@@ -81,8 +75,7 @@ BUILTIN_PRESETS = {
         "is_default": False,
     },
     "builtin_expert": {
-        "id": "builtin_expert",
-        "name": "专家模式",
+        "id": "builtin_expert", "name": "专家模式",
         "description": "允许生成复杂 SQL（CTE/窗口函数/子查询），适合高级分析",
         "system_prompt": (
             "You are an expert SQL developer. Generate sophisticated, production-quality SQL.\n\n"
@@ -102,8 +95,7 @@ BUILTIN_PRESETS = {
         "is_default": False,
     },
     "builtin_zh": {
-        "id": "builtin_zh",
-        "name": "中文友好",
+        "id": "builtin_zh", "name": "中文友好",
         "description": "中文 Prompt 模板，适合国产模型 (DeepSeek/Qwen 等)",
         "system_prompt": (
             "你是一个 SQL 查询生成专家。根据用户的自然语言问题生成高效、正确的 SQL。\n\n"
@@ -127,7 +119,6 @@ BUILTIN_PRESETS = {
     },
 }
 
-# 模板可用变量说明
 TEMPLATE_VARIABLES = {
     "schema_prompt": "数据库 Schema 的文本描述（自动检索）",
     "fewshot_prompt": "Few-shot 参考示例（自动检索）",
@@ -140,13 +131,12 @@ TEMPLATE_VARIABLES = {
 @dataclass
 class PromptTemplate:
     """一条 Prompt 模板。"""
-
     id: str
-    name: str                        # 模板名称
-    description: str = ""            # 用途说明
-    system_prompt: str = ""          # System Prompt 模板
-    user_prompt: str = ""            # User Prompt 模板
-    is_default: bool = False         # 是否为默认模板
+    name: str
+    description: str = ""
+    system_prompt: str = ""
+    user_prompt: str = ""
+    is_default: bool = False
     created_at: str = ""
     updated_at: str = ""
 
@@ -161,19 +151,19 @@ class PromptTemplate:
         return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
 
 
+
 class PromptTemplateStore:
-    """线程安全的 Prompt 模板存储（JSON 文件持久化）。"""
+    """Prompt 模板存储（MySQL octoever_meta）。
+
+    内置模板（builtin_*）始终在内存中提供，不持久化到 DB。
+    用户自定义模板写入 prompt_templates 表。
+    """
 
     def __init__(self, file_path: str | None = None, tenant_id: str = "default"):
-        if file_path:
-            self._file_path = Path(file_path)
-        else:
-            self._file_path = settings.project_root / "data" / tenant_id / DEFAULT_PROMPTS_FILE
+        self._tenant_id = tenant_id
         self._lock = threading.Lock()
         self._templates: list[PromptTemplate] = []
         self._loaded = False
-
-    # ---- Persistence ----
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
@@ -185,38 +175,44 @@ class PromptTemplateStore:
             self._loaded = True
 
     def _load(self) -> None:
-        if self._file_path.exists():
-            try:
-                raw = json.loads(self._file_path.read_text(encoding="utf-8"))
-                self._templates = [PromptTemplate.from_dict(e) for e in raw]
-            except Exception as e:
-                logger.warning(f"加载 Prompt 模板失败: {e}")
-                self._templates = []
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import PromptTemplate as PTModel
 
-        # 合并内置模板（不覆盖用户自定义同名 ID）
+        # Load user templates from DB
+        session = get_meta_session()
+        try:
+            rows = session.query(PTModel).filter(
+                PTModel.tenant_id == self._tenant_id,
+            ).all()
+            self._templates = [PromptTemplate(
+                id=r.id, name=r.name or "", description=r.description or "",
+                system_prompt=r.system_prompt or "", user_prompt=r.user_prompt or "",
+                is_default=bool(r.is_default),
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+            ) for r in rows]
+        finally:
+            session.close()
+
+        # Merge builtins
         existing_ids = {t.id for t in self._templates}
         for tid, tdata in BUILTIN_PRESETS.items():
             if tid not in existing_ids:
                 self._templates.append(PromptTemplate(
-                    id=tid,
-                    name=tdata["name"],
-                    description=tdata["description"],
-                    system_prompt=tdata["system_prompt"],
-                    user_prompt=tdata["user_prompt"],
+                    id=tid, name=tdata["name"], description=tdata["description"],
+                    system_prompt=tdata["system_prompt"], user_prompt=tdata["user_prompt"],
                     is_default=tdata["is_default"],
-                    created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-                    updated_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                    created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                    updated_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
                 ))
             else:
-                # 刷新内置模板内容到最新版本（如新增 GROUP BY 规则）
                 for t in self._templates:
                     if t.id == tid and t.system_prompt != tdata["system_prompt"]:
                         t.system_prompt = tdata["system_prompt"]
                         t.user_prompt = tdata["user_prompt"]
                         t.description = tdata["description"]
                         break
-
-        # 确保至少有一个默认模板
         has_default = any(t.is_default for t in self._templates)
         if not has_default:
             for t in self._templates:
@@ -224,28 +220,12 @@ class PromptTemplateStore:
                     t.is_default = True
                     break
 
-        if self._templates:
-            self._save()
-
-    def _save(self) -> None:
-        try:
-            # 只持久化非内置模板 + 内置默认
-            data = [t.to_dict() for t in self._templates
-                    if not t.id.startswith("builtin_") or t.id == "builtin_default"]
-            atomic_write_json(self._file_path, data)
-        except Exception as e:
-            logger.error(f"保存 Prompt 模板失败: {e}")
-
-    # ---- CRUD ----
-
     def list_all(self) -> list[PromptTemplate]:
-        """列出所有模板。"""
         self._ensure_loaded()
         with self._lock:
             return list(self._templates)
 
     def get(self, template_id: str) -> PromptTemplate | None:
-        """获取单个模板。"""
         self._ensure_loaded()
         with self._lock:
             for t in self._templates:
@@ -254,80 +234,137 @@ class PromptTemplateStore:
         return None
 
     def get_default(self) -> PromptTemplate:
-        """获取默认模板（没有则返回内置模板）。"""
         self._ensure_loaded()
         with self._lock:
             for t in self._templates:
                 if t.is_default:
                     return t
-            # 回退：返回第一个模板
             if self._templates:
                 return self._templates[0]
-            # 极端情况：返回内置模板对象（不在列表中）
             return PromptTemplate(
                 id="builtin_default", name="默认模板",
                 system_prompt=BUILTIN_SYSTEM_PROMPT,
-                user_prompt=BUILTIN_USER_PROMPT,
-                is_default=True,
+                user_prompt=BUILTIN_USER_PROMPT, is_default=True,
             )
 
     def create(self, name: str, system_prompt: str, user_prompt: str = "",
                description: str = "", is_default: bool = False) -> PromptTemplate:
-        """创建新模板。"""
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import PromptTemplate as PTModel
+
         self._ensure_loaded()
-        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        template_id = uuid.uuid4().hex[:12]
+
+        # Persist to DB
+        session = get_meta_session()
+        try:
+            if is_default:
+                session.query(PTModel).filter(
+                    PTModel.tenant_id == self._tenant_id,
+                ).update({"is_default": False})
+            row = PTModel(
+                id=template_id, tenant_id=self._tenant_id, name=name,
+                description=description, system_prompt=system_prompt,
+                user_prompt=user_prompt or BUILTIN_USER_PROMPT,
+                is_default=is_default, created_at=now, updated_at=now,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        # Update memory
         template = PromptTemplate(
-            id=uuid.uuid4().hex[:12],
-            name=name,
-            description=description,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt or BUILTIN_USER_PROMPT,
-            is_default=is_default,
-            created_at=now,
-            updated_at=now,
+            id=template_id, name=name, description=description,
+            system_prompt=system_prompt, user_prompt=user_prompt or BUILTIN_USER_PROMPT,
+            is_default=is_default, created_at=now, updated_at=now,
         )
         with self._lock:
             if is_default:
-                # 取消其他模板的默认标记
                 for t in self._templates:
                     t.is_default = False
             self._templates.insert(0, template)
-            self._save()
         return template
 
     def update(self, template_id: str, **kwargs) -> PromptTemplate | None:
-        """更新模板字段。"""
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import PromptTemplate as PTModel
+
         self._ensure_loaded()
+        if template_id in BUILTIN_PRESETS:
+            return None
+        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        session = get_meta_session()
+        try:
+            if kwargs.get("is_default"):
+                session.query(PTModel).filter(
+                    PTModel.tenant_id == self._tenant_id,
+                ).update({"is_default": False})
+            row = session.query(PTModel).filter(
+                PTModel.id == template_id,
+                PTModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in kwargs.items():
+                if hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = now
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             for t in self._templates:
                 if t.id == template_id:
                     for k, v in kwargs.items():
                         if hasattr(t, k):
                             setattr(t, k, v)
-                    t.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
+                    t.updated_at = now
                     if kwargs.get("is_default"):
                         for other in self._templates:
                             if other.id != template_id:
                                 other.is_default = False
-                    self._save()
                     return t
         return None
 
     def delete(self, template_id: str) -> bool:
-        """删除模板（内置模板不可删除）。"""
         if template_id in BUILTIN_PRESETS:
             return False
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import PromptTemplate as PTModel
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(PTModel).filter(
+                PTModel.id == template_id,
+                PTModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            before = len(self._templates)
             self._templates = [t for t in self._templates if t.id != template_id]
-            if len(self._templates) < before:
-                self._save()
-                return True
-        return False
+        return True
 
     def set_default(self, template_id: str) -> bool:
-        """设为默认模板。"""
         return self.update(template_id, is_default=True) is not None
 
     def count(self) -> int:
@@ -337,5 +374,6 @@ class PromptTemplateStore:
 
     @staticmethod
     def get_variables() -> dict[str, str]:
-        """返回可用变量名及其说明（供前端展示）。"""
         return dict(TEMPLATE_VARIABLES)
+
+

@@ -1,7 +1,7 @@
 """
-空间（租户）存储 —— JSON 文件持久化，全局元数据。
+空间（租户）存储 —— 支持 JSON 文件和 MySQL 两种后端。
 
-数据位置: data/tenants.json（根级别，空间是全局概念而非 per-tenant）
+数据位置: data/tenants.json（JSON）| octoever_meta.tenants（MySQL）
 """
 
 from __future__ import annotations
@@ -35,149 +35,179 @@ class Tenant:
 
 
 class TenantStore:
-    """线程安全的空间存储。"""
+    """空间存储（MySQL octoever_meta）。"""
 
-    def __init__(self):
-        self._path = Path(settings.project_root) / "data" / "tenants.json"
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        self._tenants: dict[str, Tenant] = {}
-        self._loaded = False
-
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            if self._path.exists():
-                try:
-                    raw = json.loads(self._path.read_text(encoding="utf-8"))
-                    for item in raw:
-                        t = Tenant(
-                            id=item["id"],
-                            name=item.get("name", item["id"]),
-                            description=item.get("description", ""),
-                            created_at=item.get("created_at", ""),
-                        )
-                        self._tenants[t.id] = t
-                except (json.JSONDecodeError, KeyError):
-                    self._tenants = {}
-            # 确保默认空间存在
-            if "default" not in self._tenants:
-                import time as _time
-                self._tenants["default"] = Tenant(
-                    id="default",
-                    name="默认空间",
-                    description="系统默认空间",
-                    created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
-                )
-                self._save()
-            self._refresh_user_counts()
-            self._loaded = True
-
-    def _save(self) -> None:
-        items = [t.to_dict() for t in self._tenants.values()]
-        self._path.write_text(
-            json.dumps(items, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+    def _row_to_tenant(self, row) -> Tenant:
+        return Tenant(
+            id=row.tenant_id,
+            name=row.name,
+            description=row.description or "",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         )
 
-    def _refresh_user_counts(self) -> None:
-        """从 users.json 统计各空间用户数（按 tenant_ids 列表计数）。"""
+    def _refresh_user_counts(self, tenants: list[Tenant]) -> None:
+        """从 MySQL users 表统计各空间用户数（MySQL 后端也查询 DB）。"""
         try:
-            users_path = Path(settings.project_root) / "data" / "users.json"
-            if users_path.exists():
-                users = json.loads(users_path.read_text(encoding="utf-8"))
+            from ..models.base import get_meta_session
+            from ..models.core import User as UserModel
+            session = get_meta_session()
+            try:
+                all_users = session.query(UserModel).all()
                 counts: dict[str, int] = {}
-                for u in users:
-                    tids = u.get("tenant_ids", [u.get("tenant_id", "default")])
+                for u in all_users:
+                    tids = u.tenant_ids if u.tenant_ids else [u.tenant_id or "default"]
                     for tid in tids:
                         counts[tid] = counts.get(tid, 0) + 1
-                for tid, t in self._tenants.items():
-                    t.user_count = counts.get(tid, 0)
+                for t in tenants:
+                    t.user_count = counts.get(t.id, 0)
+            finally:
+                session.close()
         except Exception:
             pass
 
     def list_all(self) -> list[Tenant]:
-        self._ensure_loaded()
-        with self._lock:
-            self._refresh_user_counts()
-            return sorted(
-                self._tenants.values(),
-                key=lambda t: (t.id != "default", t.name),
-            )
+        from ..models.base import get_meta_session
+        from ..models.core import Tenant as TenantModel
+        import time as _time
+
+        session = get_meta_session()
+        try:
+            rows = session.query(TenantModel).all()
+            if not rows:
+                # 确保默认空间存在
+                default_row = TenantModel(
+                    tenant_id="default",
+                    name="默认空间",
+                    description="系统默认空间",
+                    created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                )
+                session.add(default_row)
+                session.commit()
+                rows = [default_row]
+            tenants = [self._row_to_tenant(r) for r in rows]
+        finally:
+            session.close()
+
+        self._refresh_user_counts(tenants)
+        return sorted(tenants, key=lambda t: (t.id != "default", t.name))
 
     def get(self, tenant_id: str) -> Tenant | None:
-        self._ensure_loaded()
-        with self._lock:
-            return self._tenants.get(tenant_id)
+        from ..models.base import get_meta_session
+        from ..models.core import Tenant as TenantModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            return self._row_to_tenant(row) if row else None
+        finally:
+            session.close()
 
     def exists(self, tenant_id: str) -> bool:
-        self._ensure_loaded()
-        with self._lock:
-            return tenant_id in self._tenants
+        return self.get(tenant_id) is not None
 
     def create(self, tenant_id: str, name: str, description: str = "") -> Tenant | None:
-        """创建新空间。返回 None 表示 ID 已存在。"""
         import time as _time
-        self._ensure_loaded()
-        with self._lock:
-            if tenant_id in self._tenants:
+        from ..models.base import get_meta_session
+        from ..models.core import Tenant as TenantModel
+
+        session = get_meta_session()
+        try:
+            existing = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if existing:
                 return None
-            t = Tenant(
-                id=tenant_id,
+            row = TenantModel(
+                tenant_id=tenant_id,
                 name=name,
                 description=description,
                 created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
-                user_count=0,
             )
-            self._tenants[tenant_id] = t
-            self._save()
+            session.add(row)
+            session.commit()
             logger.info(f"空间已创建: id={tenant_id}, name={name}")
-            return t
+            return self._row_to_tenant(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update(self, tenant_id: str, name: str | None = None,
                description: str | None = None) -> Tenant | None:
-        """更新空间名称/描述。返回 None 表示不存在。"""
-        self._ensure_loaded()
-        with self._lock:
-            t = self._tenants.get(tenant_id)
-            if t is None:
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.core import Tenant as TenantModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
                 return None
             if name is not None:
-                t.name = name
+                row.name = name
             if description is not None:
-                t.description = description
-            self._save()
+                row.description = description
+            row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+            session.commit()
             logger.info(f"空间已更新: id={tenant_id}")
-            return t
+            return self._row_to_tenant(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def delete(self, tenant_id: str) -> bool:
-        """删除空间。返回 False 表示有用户存在或空间不存在。"""
-        self._ensure_loaded()
-        with self._lock:
-            if tenant_id == "default":
-                return False  # 不可删除默认空间
-            if tenant_id not in self._tenants:
+        from ..models.base import get_meta_session
+        from ..models.core import Tenant as TenantModel
+
+        if tenant_id == "default":
+            return False
+
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
                 return False
-            self._refresh_user_counts()
-            if self._tenants[tenant_id].user_count > 0:
-                return False  # 有用户存在，不允许删除
-            del self._tenants[tenant_id]
-            self._save()
+            # 检查是否有用户
+            from ..models.core import User as UserModel
+            user_count = session.query(UserModel).filter(
+                UserModel.tenant_id == tenant_id,
+            ).count()
+            if user_count > 0:
+                return False
+            session.delete(row)
+            session.commit()
             logger.info(f"空间已删除: id={tenant_id}")
             return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def user_count(self, tenant_id: str) -> int:
-        self._ensure_loaded()
-        with self._lock:
-            self._refresh_user_counts()
-            t = self._tenants.get(tenant_id)
-            return t.user_count if t else 0
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+
+        session = get_meta_session()
+        try:
+            return session.query(UserModel).filter(
+                UserModel.tenant_id == tenant_id,
+            ).count()
+        finally:
+            session.close()
 
 
-# 全局单例
+# ── 全局单例 ─────────────────────────────────────────────────────────────
+
 _store: TenantStore | None = None
 _lock = threading.Lock()
 

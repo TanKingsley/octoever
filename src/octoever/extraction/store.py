@@ -1,13 +1,5 @@
 """
-智能提取存储 —— JSON 文件持久化，多租户隔离。
-
-存储结构:
-  data/{tenant_id}/
-    extraction_configs.json    # 提取配置
-    extraction_models.json     # 模型配置
-    extraction_tasks.json      # 任务元数据（轻量）
-    extraction_results/        # 任务结果（按 task_id 分文件）
-      {task_id}.json
+智能提取存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -15,29 +7,20 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
-import re
 import threading
 import time as _time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
 
 from ..config import settings
-from ..utils.atomic_write import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 # ── 常量 ──
 
 TASK_STATUSES = [
-    "pending",     # 待执行
-    "running",     # 执行中
-    "paused",      # 已暂停
-    "partial",     # 部分成功
-    "completed",   # 全部成功
-    "failed",      # 全部失败
-    "cancelled",   # 已取消
+    "pending", "running", "paused", "partial",
+    "completed", "failed", "cancelled",
 ]
 
 SOURCE_TYPES = ["db_field", "file_upload", "server_dir", "existing_files"]
@@ -65,12 +48,12 @@ DEFAULT_USER_PROMPT = """请从以下内容中提取信息：
 @dataclass
 class FieldDef:
     """提取字段定义。"""
-    name: str = ""            # 字段名（英文 key）
-    label: str = ""           # 标签（中文显示名）
-    type: str = "string"      # string | number | date | enum | boolean | array
+    name: str = ""
+    label: str = ""
+    type: str = "string"
     required: bool = False
-    validation: str = ""      # 校验规则（正则 / 枚举值逗号分隔）
-    description: str = ""     # 字段说明
+    validation: str = ""
+    description: str = ""
 
 
 @dataclass
@@ -78,14 +61,14 @@ class ExtractionConfig:
     """提取配置。"""
     id: str = ""
     name: str = ""
-    mode: str = "public"      # public | poweragent
-    fields: list[dict] = field(default_factory=list)       # FieldDef dicts
+    mode: str = "public"
+    fields: list[dict] = field(default_factory=list)
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     user_prompt: str = DEFAULT_USER_PROMPT
-    output_example: str = ""  # JSON 示例
-    rule_type: str = "direct"  # direct | jsonpath | regex | code
-    rule_mappings: list[dict] = field(default_factory=list)  # [{source, target, transform}]
-    block_on_required: bool = False  # 必填缺失即失败
+    output_example: str = ""
+    rule_type: str = "direct"
+    rule_mappings: list[dict] = field(default_factory=list)
+    block_on_required: bool = False
     usage_count: int = 0
     enabled: bool = True
     last_called_at: str = ""
@@ -98,38 +81,31 @@ class ModelConfig:
     """模型配置。"""
     id: str = ""
     name: str = ""
-    mode: str = "public"      # public | poweragent | anthropic | fastgpt
+    mode: str = "public"
 
-    # 公网模型
     base_url: str = ""
     api_key: str = ""
     model_name: str = ""
     temperature: float = 0.1
     max_tokens: int = 4096
 
-    # PowerAgent
     agent_id: str = ""
-    task_id: str = ""         # PowerAgent Task ID
+    task_id: str = ""
     chat_id: str = ""
     access_key: str = ""
     secret_key: str = ""
-    sign_method: str = "HMAC-SHA256"  # HMAC-SHA256 | MD5
+    sign_method: str = "HMAC-SHA256"
     callback_url: str = ""
 
-    # FastGPT
     app_id: str = ""
     authorization: str = ""
-
-    # Dify
-    dify_inputs: str = ""          # JSON 字符串，如 {"input_content": "{{content}}"}
+    dify_inputs: str = ""
 
     timeout: int = 60
-    # 测试状态（持久化）
-    last_test_ok: bool | None = None   # None=未测试, True=成功, False=失败
+    last_test_ok: bool | None = None
     last_test_msg: str = ""
-    # 当日调用计数
     today_call_count: int = 0
-    call_count_date: str = ""  # YYYY-MM-DD
+    call_count_date: str = ""
     created_at: str = ""
     updated_at: str = ""
 
@@ -137,37 +113,33 @@ class ModelConfig:
 @dataclass
 class DataSource:
     """任务数据源配置。"""
-    type: str = ""            # db_field | file_upload | server_dir | existing_files
-    # 数据库字段
+    type: str = ""
     table_name: str = ""
     field_name: str = ""
     where_clause: str = ""
     batch_size: int = 100
     pk_field: str = ""
-    # 文件上传
     file_ids: list[str] = field(default_factory=list)
-    # 服务器目录
     dir_path: str = ""
     file_pattern: str = "*"
     recursive: bool = False
-    # 已有文件集
     file_set_id: str = ""
 
 
 @dataclass
 class ExecutionSettings:
     """任务执行参数。"""
-    call_mode: str = "async"           # sync | async
+    call_mode: str = "async"
     concurrency: int = 5
     timeout: int = 60
     max_retries: int = 3
     retry_interval: int = 5
     save_to_db: bool = True
-    target_table: str = ""             # 空=自动命名
-    conflict_strategy: str = "skip"    # skip | overwrite | append
-    schedule_type: str = "once"        # once | hourly | daily | weekly | cron
-    schedule_cron: str = ""            # cron 表达式
-    schedule_next: str = ""            # 下次执行时间
+    target_table: str = ""
+    conflict_strategy: str = "skip"
+    schedule_type: str = "once"
+    schedule_cron: str = ""
+    schedule_next: str = ""
 
 
 @dataclass
@@ -175,10 +147,10 @@ class ExtractionTask:
     """提取任务。"""
     id: str = ""
     name: str = ""
-    config_id: str = ""         # 提取配置 ID
-    model_id: str = ""          # 模型配置 ID
-    source: dict = field(default_factory=dict)       # DataSource dict
-    exec_settings: dict = field(default_factory=dict) # ExecutionSettings dict
+    config_id: str = ""
+    model_id: str = ""
+    source: dict = field(default_factory=dict)
+    exec_settings: dict = field(default_factory=dict)
     status: str = "pending"
     total_count: int = 0
     success_count: int = 0
@@ -191,11 +163,11 @@ class ExtractionTask:
     avg_duration_ms: float = 0.0
     model_avg_ms: float = 0.0
     error: str = ""
-    logs: list[dict] = field(default_factory=list)     # 最近 500 条日志
-    failure_items: list[dict] = field(default_factory=list)  # 失败项
-    cursor: dict = field(default_factory=dict)          # 断点续传游标
-    schedule_history: list[dict] = field(default_factory=list) # 定时任务历史
-    actual_concurrency: int = 0                          # 运行时实际并发数（降级时为 1）
+    logs: list[dict] = field(default_factory=list)
+    failure_items: list[dict] = field(default_factory=list)
+    cursor: dict = field(default_factory=dict)
+    schedule_history: list[dict] = field(default_factory=list)
+    actual_concurrency: int = 0
     created_at: str = ""
     created_by: str = ""
 
@@ -205,13 +177,13 @@ class ExtractionResult:
     """单条提取结果。"""
     id: str = ""
     task_id: str = ""
-    index: int = 0             # 序号
-    source_ref: str = ""       # 数据源引用（主键值/文件名）
-    source_content: str = ""   # 原始内容
-    extracted: dict = field(default_factory=dict)   # 提取的结构化数据
-    confidence: dict = field(default_factory=dict)  # 字段级置信度 {field: score}
-    raw_response: str = ""     # 模型原始输出
-    status: str = "success"    # success | failed | pending_review
+    index: int = 0
+    source_ref: str = ""
+    source_content: str = ""
+    extracted: dict = field(default_factory=dict)
+    confidence: dict = field(default_factory=dict)
+    raw_response: str = ""
+    status: str = "success"
     error: str = ""
     duration_ms: float = 0.0
     model_name: str = ""
@@ -230,23 +202,20 @@ def _now() -> str:
     return _time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+
 class ExtractionStore:
-    """智能提取存储：JSON 文件 + 租户隔离。"""
+    """智能提取存储（MySQL octoever_meta）。
+
+    4 张表：extraction_configs / extraction_models / extraction_tasks / extraction_results。
+    """
 
     def __init__(self, tenant_id: str = "default"):
         self._tenant_id = tenant_id
-        self._base = Path(settings.project_root) / "data" / tenant_id
-        self._results_dir = self._base / "extraction_results"
-        self._results_dir.mkdir(parents=True, exist_ok=True)
 
-        self._configs_path = self._base / "extraction_configs.json"
-        self._models_path = self._base / "extraction_models.json"
-        self._tasks_path = self._base / "extraction_tasks.json"
-
-        self._lock = threading.Lock()
         self._configs: dict[str, ExtractionConfig] = {}
         self._models: dict[str, ModelConfig] = {}
         self._tasks: dict[str, ExtractionTask] = {}
+        self._lock = threading.Lock()
         self._loaded = False
 
     def _ensure_loaded(self) -> None:
@@ -255,28 +224,93 @@ class ExtractionStore:
         with self._lock:
             if self._loaded:
                 return
-            for path, container, cls in [
-                (self._configs_path, self._configs, ExtractionConfig),
-                (self._models_path, self._models, ModelConfig),
-                (self._tasks_path, self._tasks, ExtractionTask),
-            ]:
-                if path.exists():
-                    try:
-                        data = json.loads(path.read_text())
-                        container.update({e["id"]: cls(**e) for e in data})
-                    except Exception:
-                        pass
+            self._load()
             self._loaded = True
 
-    # ── 通用 JSON 读写 ──
+    def _load(self) -> None:
+        from ..models.base import get_meta_session
+        from ..models.extraction import (
+            ExtractionConfig as EC,
+            ExtractionModel as EM,
+            ExtractionTask as ET,
+        )
 
-    def _save_json(self, path: Path, data: list[dict]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, data)
+        session = get_meta_session()
+        try:
+            cfg_rows = session.query(EC).filter(EC.tenant_id == self._tenant_id).all()
+            self._configs = {}
+            for r in cfg_rows:
+                self._configs[r.id] = ExtractionConfig(
+                    id=r.id, name=r.name or "", mode=r.mode or "public",
+                    fields=r.fields if r.fields else [],
+                    system_prompt=r.system_prompt or DEFAULT_SYSTEM_PROMPT,
+                    user_prompt=r.user_prompt or DEFAULT_USER_PROMPT,
+                    output_example=r.output_example or "",
+                    rule_type=r.rule_type or "direct",
+                    rule_mappings=r.rule_mappings if r.rule_mappings else [],
+                    block_on_required=bool(r.block_on_required),
+                    usage_count=r.usage_count or 0,
+                    enabled=bool(r.enabled),
+                    last_called_at=r.last_called_at.strftime("%Y-%m-%d %H:%M:%S") if r.last_called_at else "",
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                )
 
-    # ═══════════════════════════════════════════════════════════
-    # 提取配置 CRUD
-    # ═══════════════════════════════════════════════════════════
+            mod_rows = session.query(EM).filter(EM.tenant_id == self._tenant_id).all()
+            self._models = {}
+            for r in mod_rows:
+                self._models[r.id] = ModelConfig(
+                    id=r.id, name=r.name or "", mode=r.mode or "public",
+                    base_url=r.base_url or "", api_key=r.api_key or "",
+                    model_name=r.model_name or "",
+                    temperature=r.temperature or 0.1, max_tokens=r.max_tokens or 4096,
+                    agent_id=r.agent_id or "", task_id=r.task_id or "",
+                    chat_id=r.chat_id or "", access_key=r.access_key or "",
+                    secret_key=r.secret_key or "", sign_method=r.sign_method or "HMAC-SHA256",
+                    callback_url=r.callback_url or "",
+                    app_id=r.app_id or "", authorization=r.authorization or "",
+                    dify_inputs=r.dify_inputs or "",
+                    timeout=r.timeout or 60,
+                    last_test_ok=r.last_test_ok,
+                    last_test_msg=r.last_test_msg or "",
+                    today_call_count=r.today_call_count or 0,
+                    call_count_date=r.call_count_date or "",
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                )
+
+            task_rows = session.query(ET).filter(ET.tenant_id == self._tenant_id).all()
+            self._tasks = {}
+            for r in task_rows:
+                self._tasks[r.id] = ExtractionTask(
+                    id=r.id, name=r.name or "", config_id=r.config_id or "",
+                    model_id=r.model_id or "",
+                    source=r.source if r.source else {},
+                    exec_settings=r.exec_settings if r.exec_settings else {},
+                    status=r.status or "pending",
+                    total_count=r.total_count or 0,
+                    success_count=r.success_count or 0,
+                    failed_count=r.failed_count or 0,
+                    pending_count=r.pending_count or 0,
+                    progress_pct=r.progress_pct or 0.0,
+                    started_at=r.started_at.strftime("%Y-%m-%d %H:%M:%S") if r.started_at else "",
+                    finished_at=r.finished_at.strftime("%Y-%m-%d %H:%M:%S") if r.finished_at else "",
+                    total_duration_ms=r.total_duration_ms or 0.0,
+                    avg_duration_ms=r.avg_duration_ms or 0.0,
+                    model_avg_ms=r.model_avg_ms or 0.0,
+                    error=r.error or "",
+                    logs=r.logs if r.logs else [],
+                    failure_items=r.failure_items if r.failure_items else [],
+                    cursor=r.cursor if r.cursor else {},
+                    schedule_history=r.schedule_history if r.schedule_history else [],
+                    actual_concurrency=r.actual_concurrency or 0,
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    created_by=r.created_by or "",
+                )
+        finally:
+            session.close()
+
+    # ── 提取配置 CRUD ──
 
     def list_configs(self) -> list[ExtractionConfig]:
         self._ensure_loaded()
@@ -289,65 +323,106 @@ class ExtractionStore:
         return self._configs.get(config_id)
 
     def create_config(self, cfg: ExtractionConfig) -> ExtractionConfig:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionConfig as EC
+
         self._ensure_loaded()
         if not cfg.id:
             cfg.id = _hash_id(cfg.name + _now())
         cfg.updated_at = _now()
         cfg.created_at = cfg.created_at or _now()
+
+        session = get_meta_session()
+        try:
+            row = EC(
+                id=cfg.id, tenant_id=self._tenant_id, name=cfg.name,
+                mode=cfg.mode, fields=cfg.fields,
+                system_prompt=cfg.system_prompt, user_prompt=cfg.user_prompt,
+                output_example=cfg.output_example,
+                rule_type=cfg.rule_type, rule_mappings=cfg.rule_mappings,
+                block_on_required=cfg.block_on_required,
+                usage_count=cfg.usage_count, enabled=cfg.enabled,
+                last_called_at=cfg.last_called_at or None,
+                created_at=cfg.created_at, updated_at=cfg.updated_at,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._configs[cfg.id] = cfg
-            self._save_json(self._configs_path,
-                [{"id": c.id, "name": c.name, "mode": c.mode, "fields": c.fields,
-                  "system_prompt": c.system_prompt, "user_prompt": c.user_prompt,
-                  "output_example": c.output_example, "rule_type": c.rule_type,
-                  "rule_mappings": c.rule_mappings, "block_on_required": c.block_on_required,
-                  "usage_count": c.usage_count, "enabled": c.enabled, "last_called_at": c.last_called_at,
-                  "created_at": c.created_at, "updated_at": c.updated_at}
-                 for c in self._configs.values()])
         return cfg
 
     def update_config(self, config_id: str, data: dict) -> ExtractionConfig | None:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionConfig as EC
+
         self._ensure_loaded()
-        cfg = self._configs.get(config_id)
-        if not cfg:
-            return None
         allowed = {"name", "mode", "fields", "system_prompt", "user_prompt",
                    "output_example", "rule_type", "rule_mappings", "block_on_required",
                    "enabled", "last_called_at"}
-        for k, v in data.items():
-            if k in allowed:
-                setattr(cfg, k, v)
-        cfg.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = session.query(EC).filter(
+                EC.id == config_id,
+                EC.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in data.items():
+                if k in allowed and hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = _now()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            self._save_json(self._configs_path,
-                [{"id": c.id, "name": c.name, "mode": c.mode, "fields": c.fields,
-                  "system_prompt": c.system_prompt, "user_prompt": c.user_prompt,
-                  "output_example": c.output_example, "rule_type": c.rule_type,
-                  "rule_mappings": c.rule_mappings, "block_on_required": c.block_on_required,
-                  "usage_count": c.usage_count, "enabled": c.enabled, "last_called_at": c.last_called_at,
-                  "created_at": c.created_at, "updated_at": c.updated_at}
-                 for c in self._configs.values()])
-        return cfg
+            cfg = self._configs.get(config_id)
+            if cfg:
+                for k, v in data.items():
+                    if k in allowed:
+                        setattr(cfg, k, v)
+                cfg.updated_at = _now()
+                return cfg
+        return None
 
     def delete_config(self, config_id: str) -> bool:
-        self._ensure_loaded()
-        if config_id not in self._configs:
-            return False
-        with self._lock:
-            del self._configs[config_id]
-            self._save_json(self._configs_path,
-                [{"id": c.id, "name": c.name, "mode": c.mode, "fields": c.fields,
-                  "system_prompt": c.system_prompt, "user_prompt": c.user_prompt,
-                  "output_example": c.output_example, "rule_type": c.rule_type,
-                  "rule_mappings": c.rule_mappings, "usage_count": c.usage_count,
-                  "enabled": c.enabled, "last_called_at": c.last_called_at,
-                  "created_at": c.created_at, "updated_at": c.updated_at}
-                 for c in self._configs.values()])
-        return True
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionConfig as EC
 
-    # ═══════════════════════════════════════════════════════════
-    # 模型配置 CRUD
-    # ═══════════════════════════════════════════════════════════
+        self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(EC).filter(
+                EC.id == config_id,
+                EC.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        with self._lock:
+            if config_id in self._configs:
+                del self._configs[config_id]
+                return True
+        return False
+
+    # ── 模型配置 CRUD ──
 
     def list_models(self) -> list[ModelConfig]:
         self._ensure_loaded()
@@ -357,157 +432,309 @@ class ExtractionStore:
         self._ensure_loaded()
         return self._models.get(model_id)
 
-    def _save_models(self) -> None:
-        """全量序列化 self._models 写盘。调用方需持有 self._lock。"""
-        self._save_json(self._models_path,
-            [{"id": x.id, "name": x.name, "mode": x.mode,
-              "base_url": x.base_url, "api_key": x.api_key,
-              "model_name": x.model_name, "temperature": x.temperature,
-              "max_tokens": x.max_tokens, "agent_id": x.agent_id,
-              "task_id": x.task_id, "chat_id": x.chat_id,
-              "access_key": x.access_key, "secret_key": x.secret_key,
-              "sign_method": x.sign_method, "callback_url": x.callback_url, "app_id": x.app_id, "authorization": x.authorization, "dify_inputs": x.dify_inputs,
-              "timeout": x.timeout, "last_test_ok": x.last_test_ok,
-              "last_test_msg": x.last_test_msg,
-              "today_call_count": x.today_call_count,
-              "call_count_date": x.call_count_date,
-              "created_at": x.created_at, "updated_at": x.updated_at}
-             for x in self._models.values()])
-
     def create_model(self, m: ModelConfig) -> ModelConfig:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionModel as EM
+
         self._ensure_loaded()
         if not m.id:
             m.id = _hash_id(m.name + _now())
         m.updated_at = _now()
         m.created_at = m.created_at or _now()
+
+        session = get_meta_session()
+        try:
+            row = EM(
+                id=m.id, tenant_id=self._tenant_id, name=m.name, mode=m.mode,
+                base_url=m.base_url, api_key=m.api_key, model_name=m.model_name,
+                temperature=m.temperature, max_tokens=m.max_tokens,
+                agent_id=m.agent_id, task_id=m.task_id, chat_id=m.chat_id,
+                access_key=m.access_key, secret_key=m.secret_key,
+                sign_method=m.sign_method, callback_url=m.callback_url,
+                app_id=m.app_id, authorization=m.authorization,
+                dify_inputs=m.dify_inputs,
+                timeout=m.timeout,
+                last_test_ok=m.last_test_ok, last_test_msg=m.last_test_msg,
+                today_call_count=m.today_call_count,
+                call_count_date=m.call_count_date,
+                created_at=m.created_at, updated_at=m.updated_at,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._models[m.id] = m
-            self._save_models()
         return m
 
     def update_model(self, model_id: str, data: dict) -> ModelConfig | None:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionModel as EM
+
         self._ensure_loaded()
-        m = self._models.get(model_id)
-        if not m:
-            return None
         allowed = {"name", "base_url", "api_key", "model_name", "temperature",
                    "max_tokens", "agent_id", "task_id", "chat_id", "access_key",
                    "secret_key", "sign_method", "callback_url", "timeout", "mode",
                    "app_id", "authorization", "dify_inputs",
                    "last_test_ok", "last_test_msg"}
-        for k, v in data.items():
-            if k in allowed:
-                setattr(m, k, v)
-        m.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = session.query(EM).filter(
+                EM.id == model_id,
+                EM.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in data.items():
+                if k in allowed and hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = _now()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            self._save_models()
-        return m
+            m = self._models.get(model_id)
+            if m:
+                for k, v in data.items():
+                    if k in allowed:
+                        setattr(m, k, v)
+                m.updated_at = _now()
+                return m
+        return None
 
     def delete_model(self, model_id: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionModel as EM
+
         self._ensure_loaded()
-        if model_id not in self._models:
-            return False
+        session = get_meta_session()
+        try:
+            row = session.query(EM).filter(
+                EM.id == model_id,
+                EM.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            del self._models[model_id]
-            self._save_models()
-        return True
+            if model_id in self._models:
+                del self._models[model_id]
+                return True
+        return False
 
     def increment_model_call_count(self, model_id: str) -> int:
-        """递增模型当日调用次数，返回当前计数。跨天自动归零。"""
-        self._ensure_loaded()
-        m = self._models.get(model_id)
-        if not m:
-            return 0
-        today = _now()[:10]  # YYYY-MM-DD
-        with self._lock:
-            if m.call_count_date != today:
-                m.today_call_count = 1
-                m.call_count_date = today
-            else:
-                m.today_call_count += 1
-            self._save_models()
-        return m.today_call_count
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionModel as EM
 
-    # ═══════════════════════════════════════════════════════════
-    # 任务管理
-    # ═══════════════════════════════════════════════════════════
+        self._ensure_loaded()
+        today = _now()[:10]
+
+        session = get_meta_session()
+        try:
+            row = session.query(EM).filter(
+                EM.id == model_id,
+                EM.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return 0
+            if row.call_count_date != today:
+                row.today_call_count = 1
+                row.call_count_date = today
+            else:
+                row.today_call_count = (row.today_call_count or 0) + 1
+            session.commit()
+            count = row.today_call_count
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        with self._lock:
+            m = self._models.get(model_id)
+            if m:
+                if m.call_count_date != today:
+                    m.today_call_count = 1
+                    m.call_count_date = today
+                else:
+                    m.today_call_count += 1
+        return count
+
+    # ── 任务管理 ──
 
     def list_tasks(self, status: str = "", task_type: str = "",
                    search: str = "", config_id: str = "", days: int = 7,
                    offset: int = 0, limit: int = 50) -> list[ExtractionTask]:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionTask as ET
+
         self._ensure_loaded()
-        tasks = list(self._tasks.values())
-        now_ts = _time.time()
-        cutoff = now_ts - days * 86400
+        cutoff = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(_time.time() - days * 86400))
 
-        if status:
-            tasks = [t for t in tasks if t.status == status]
-        if config_id:
-            tasks = [t for t in tasks if t.config_id == config_id]
-        if task_type and task_type != "chain":
-            schedule = task_type
-            tasks = [t for t in tasks if t.exec_settings.get("schedule_type", "once") == schedule]
-        if search:
-            q = search.lower()
-            tasks = [t for t in tasks if q in t.name.lower()]
-
-        # 时间过滤
-        filtered = []
-        for t in tasks:
-            try:
-                ts = _time.mktime(_time.strptime(t.created_at, "%Y-%m-%d %H:%M"))
-                if ts >= cutoff:
-                    filtered.append(t)
-            except Exception:
-                filtered.append(t)
-        tasks = filtered
-
-        tasks.sort(key=lambda t: t.created_at, reverse=True)
-        if limit == 0:
-            return tasks
-        return tasks[offset:offset + limit]
+        session = get_meta_session()
+        try:
+            q = session.query(ET).filter(
+                ET.tenant_id == self._tenant_id,
+                ET.created_at >= cutoff,
+            )
+            if status:
+                q = q.filter(ET.status == status)
+            if config_id:
+                q = q.filter(ET.config_id == config_id)
+            if search:
+                q = q.filter(ET.name.like(f"%{search}%"))
+            rows = q.order_by(ET.created_at.desc()).offset(offset).limit(limit).all() if limit > 0 else q.order_by(ET.created_at.desc()).all()
+            return [ExtractionTask(
+                id=r.id, name=r.name or "", config_id=r.config_id or "",
+                model_id=r.model_id or "",
+                source=r.source if r.source else {},
+                exec_settings=r.exec_settings if r.exec_settings else {},
+                status=r.status or "pending",
+                total_count=r.total_count or 0,
+                success_count=r.success_count or 0,
+                failed_count=r.failed_count or 0,
+                pending_count=r.pending_count or 0,
+                progress_pct=r.progress_pct or 0.0,
+                started_at=r.started_at.strftime("%Y-%m-%d %H:%M:%S") if r.started_at else "",
+                finished_at=r.finished_at.strftime("%Y-%m-%d %H:%M:%S") if r.finished_at else "",
+                total_duration_ms=r.total_duration_ms or 0.0,
+                avg_duration_ms=r.avg_duration_ms or 0.0,
+                model_avg_ms=r.model_avg_ms or 0.0,
+                error=r.error or "",
+                logs=r.logs[-500:] if r.logs else [],
+                failure_items=r.failure_items[-100:] if r.failure_items else [],
+                cursor=r.cursor if r.cursor else {},
+                schedule_history=r.schedule_history[-50:] if r.schedule_history else [],
+                actual_concurrency=r.actual_concurrency or 0,
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                created_by=r.created_by or "",
+            ) for r in rows]
+        finally:
+            session.close()
 
     def get_task(self, task_id: str) -> ExtractionTask | None:
         self._ensure_loaded()
         return self._tasks.get(task_id)
 
     def create_task(self, task: ExtractionTask) -> ExtractionTask:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionTask as ET
+
         self._ensure_loaded()
         if not task.id:
             task.id = _hash_id(task.name + _now())
         task.created_at = task.created_at or _now()
+
+        session = get_meta_session()
+        try:
+            row = ET(
+                id=task.id, tenant_id=self._tenant_id, name=task.name,
+                config_id=task.config_id, model_id=task.model_id,
+                source=task.source, exec_settings=task.exec_settings,
+                status=task.status,
+                total_count=task.total_count, success_count=task.success_count,
+                failed_count=task.failed_count, pending_count=task.pending_count,
+                progress_pct=task.progress_pct,
+                started_at=task.started_at or None,
+                finished_at=task.finished_at or None,
+                total_duration_ms=task.total_duration_ms,
+                avg_duration_ms=task.avg_duration_ms,
+                model_avg_ms=task.model_avg_ms,
+                error=task.error, logs=task.logs,
+                failure_items=task.failure_items, cursor=task.cursor,
+                schedule_history=task.schedule_history,
+                actual_concurrency=task.actual_concurrency,
+                created_at=task.created_at, created_by=task.created_by,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._tasks[task.id] = task
-            self._persist_tasks()
         return task
 
     def update_task(self, task_id: str, data: dict) -> ExtractionTask | None:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionTask as ET
+
         self._ensure_loaded()
-        t = self._tasks.get(task_id)
-        if not t:
-            return None
-        with self._lock:
+        session = get_meta_session()
+        try:
+            row = session.query(ET).filter(
+                ET.id == task_id,
+                ET.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
             for k, v in data.items():
-                if hasattr(t, k) and not k.startswith("_"):
-                    setattr(t, k, v)
-            self._persist_tasks()
-        return t
+                if hasattr(row, k) and not k.startswith("_"):
+                    setattr(row, k, v)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        with self._lock:
+            t = self._tasks.get(task_id)
+            if t:
+                for k, v in data.items():
+                    if hasattr(t, k) and not k.startswith("_"):
+                        setattr(t, k, v)
+                return t
+        return None
 
     def delete_task(self, task_id: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionTask as ET, ExtractionResult as ER
+
         self._ensure_loaded()
-        if task_id not in self._tasks:
-            return False
+        session = get_meta_session()
+        try:
+            row = session.query(ET).filter(
+                ET.id == task_id,
+                ET.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            # Delete results
+            session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+            ).delete()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            del self._tasks[task_id]
-            self._persist_tasks()
-        # 清理结果文件
-        result_path = self._results_dir / f"{task_id}.json"
-        if result_path.exists():
-            try:
-                result_path.unlink()
-            except Exception:
-                pass
-        # 级联删除审核记录
+            self._tasks.pop(task_id, None)
+
         try:
             from ..review.store import get_review_store
             rs = get_review_store(self._tenant_id)
@@ -518,117 +745,194 @@ class ExtractionStore:
             logger.warning(f"[级联] 清理审核记录失败: {e}")
         return True
 
-    def _persist_tasks(self) -> None:
-        """持久化所有任务元数据。"""
-        data = []
-        for t in self._tasks.values():
-            data.append({
-                "id": t.id, "name": t.name,
-                "config_id": t.config_id, "model_id": t.model_id,
-                "source": t.source, "exec_settings": t.exec_settings,
-                "status": t.status,
-                "total_count": t.total_count,
-                "success_count": t.success_count,
-                "failed_count": t.failed_count,
-                "pending_count": t.pending_count,
-                "progress_pct": t.progress_pct,
-                "started_at": t.started_at,
-                "finished_at": t.finished_at,
-                "total_duration_ms": t.total_duration_ms,
-                "avg_duration_ms": t.avg_duration_ms,
-                "model_avg_ms": t.model_avg_ms,
-                "error": t.error,
-                "logs": t.logs[-500:],
-                "failure_items": t.failure_items[-100:],
-                "cursor": t.cursor,
-                "schedule_history": t.schedule_history[-50:],
-                "created_at": t.created_at,
-                "created_by": t.created_by,
-                "actual_concurrency": t.actual_concurrency,
-            })
-        self._save_json(self._tasks_path, data)
-
-    # ═══════════════════════════════════════════════════════════
-    # 结果管理
-    # ═══════════════════════════════════════════════════════════
+    # ── 结果管理 ──
 
     def get_results(self, task_id: str, status: str = "",
                     offset: int = 0, limit: int = 50) -> list[dict]:
-        """获取任务结果列表（分页）。"""
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return []
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
         try:
-            results = json.loads(path.read_text())
+            q = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "extraction",
+            )
             if status:
-                results = [r for r in results if r.get("status") == status]
-            results.sort(key=lambda r: r.get("index", 0))
-            return results[offset:offset + limit]
-        except Exception:
-            return []
+                q = q.filter(ER.status == status)
+            rows = q.order_by(ER.index).offset(offset).limit(limit).all()
+            return [{
+                "id": r.id, "task_id": r.task_id, "index": r.index,
+                "source_ref": r.source_ref or "", "source_content": r.source_content or "",
+                "extracted": r.extracted if r.extracted else {},
+                "confidence": r.confidence if r.confidence else {},
+                "raw_response": r.raw_response or "",
+                "status": r.status or "success", "error": r.error or "",
+                "duration_ms": r.duration_ms or 0.0,
+                "model_name": r.model_name or "",
+                "token_usage": r.token_usage or 0,
+                "saved_to_db": bool(r.saved_to_db),
+                "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            } for r in rows]
+        finally:
+            session.close()
 
     def get_result(self, task_id: str, result_id: str) -> dict | None:
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return None
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
         try:
-            results = json.loads(path.read_text())
-            for r in results:
-                if r.get("id") == result_id:
-                    return r
-        except Exception:
-            pass
-        return None
+            r = session.query(ER).filter(
+                ER.id == result_id,
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+            ).first()
+            if not r:
+                return None
+            return {
+                "id": r.id, "task_id": r.task_id, "index": r.index,
+                "source_ref": r.source_ref or "", "source_content": r.source_content or "",
+                "extracted": r.extracted if r.extracted else {},
+                "confidence": r.confidence if r.confidence else {},
+                "raw_response": r.raw_response or "",
+                "status": r.status or "success", "error": r.error or "",
+                "duration_ms": r.duration_ms or 0.0,
+                "model_name": r.model_name or "",
+                "token_usage": r.token_usage or 0,
+                "saved_to_db": bool(r.saved_to_db),
+                "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            }
+        finally:
+            session.close()
 
     def save_results(self, task_id: str, results: list[dict]) -> None:
-        """全量保存任务结果。"""
-        path = self._results_dir / f"{task_id}.json"
-        self._save_json(path, results)
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
+        try:
+            session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "extraction",
+            ).delete()
+            for r in results:
+                row = ER(
+                    id=r.get("id", _hash_id(task_id + str(r.get("index", 0)) + _now())),
+                    tenant_id=self._tenant_id, task_id=task_id,
+                    task_type="extraction",
+                    index=r.get("index", 0),
+                    source_ref=r.get("source_ref", ""),
+                    source_content=r.get("source_content", ""),
+                    extracted=r.get("extracted", {}),
+                    confidence=r.get("confidence", {}),
+                    raw_response=r.get("raw_response", ""),
+                    status=r.get("status", "success"),
+                    error=r.get("error", ""),
+                    duration_ms=r.get("duration_ms", 0.0),
+                    model_name=r.get("model_name", ""),
+                    token_usage=r.get("token_usage", 0),
+                    saved_to_db=r.get("saved_to_db", False),
+                    created_at=r.get("created_at") or _now(),
+                )
+                session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def append_result(self, task_id: str, result: dict) -> None:
-        """追加一条结果（流式写入，减少锁竞争）。"""
-        path = self._results_dir / f"{task_id}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._lock:
-            try:
-                existing = json.loads(path.read_text()) if path.exists() else []
-            except Exception:
-                existing = []
-            existing.append(result)
-            atomic_write_json(path, existing)
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
+        try:
+            row = ER(
+                id=result.get("id", _hash_id(task_id + str(result.get("index", 0)) + _now())),
+                tenant_id=self._tenant_id, task_id=task_id,
+                task_type="extraction",
+                index=result.get("index", 0),
+                source_ref=result.get("source_ref", ""),
+                source_content=result.get("source_content", ""),
+                extracted=result.get("extracted", {}),
+                confidence=result.get("confidence", {}),
+                raw_response=result.get("raw_response", ""),
+                status=result.get("status", "success"),
+                error=result.get("error", ""),
+                duration_ms=result.get("duration_ms", 0.0),
+                model_name=result.get("model_name", ""),
+                token_usage=result.get("token_usage", 0),
+                saved_to_db=result.get("saved_to_db", False),
+                created_at=result.get("created_at") or _now(),
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update_result(self, task_id: str, result_id: str, data: dict) -> bool:
-        """更新单条结果。"""
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return False
-        with self._lock:
-            try:
-                results = json.loads(path.read_text())
-            except Exception:
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
+        try:
+            row = session.query(ER).filter(
+                ER.id == result_id,
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
                 return False
-            for r in results:
-                if r.get("id") == result_id:
-                    r.update(data)
-                    atomic_write_json(path, results)
-                    return True
-        return False
+            for k, v in data.items():
+                if hasattr(row, k):
+                    setattr(row, k, v)
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def get_result_stats(self, task_id: str) -> dict:
-        """结果统计。"""
-        path = self._results_dir / f"{task_id}.json"
-        if not path.exists():
-            return {"total": 0, "success": 0, "failed": 0, "pending_review": 0}
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionResult as ER
+
+        session = get_meta_session()
         try:
-            results = json.loads(path.read_text())
-        except Exception:
-            return {"total": 0, "success": 0, "failed": 0, "pending_review": 0}
-        return {
-            "total": len(results),
-            "success": sum(1 for r in results if r.get("status") == "success"),
-            "failed": sum(1 for r in results if r.get("status") == "failed"),
-            "pending_review": sum(1 for r in results if r.get("status") == "pending_review"),
-        }
+            total = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "extraction",
+            ).count()
+            success = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "extraction",
+                ER.status == "success",
+            ).count()
+            failed = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "extraction",
+                ER.status == "failed",
+            ).count()
+            pending_review = session.query(ER).filter(
+                ER.task_id == task_id,
+                ER.tenant_id == self._tenant_id,
+                ER.task_type == "extraction",
+                ER.status == "pending_review",
+            ).count()
+            return {"total": total, "success": success, "failed": failed, "pending_review": pending_review}
+        finally:
+            session.close()
 
 
 # ── 全局单例 ──

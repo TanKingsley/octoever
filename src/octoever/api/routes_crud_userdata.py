@@ -136,9 +136,8 @@ async def create_share(req: dict, request: Request):
 async def list_shares(request: Request):
     from ..utils.share_store import get_share_store
     store = get_share_store(get_tenant(request))
-    store._ensure_loaded()
-    return [{"id": k, "question": v.question, "created_at": v.created_at, "expires_at": v.expires_at}
-            for k, v in store._items.items()]
+    return [{"id": s.id, "question": s.question, "created_at": s.created_at, "expires_at": s.expires_at}
+            for s in store.list_all()]
 
 
 @router.get("/shares/{sid}")

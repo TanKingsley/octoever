@@ -57,7 +57,6 @@ async def get_semantic(request: Request):
     """获取语义层完整配置。"""
     from ..semantic.store import get_semantic_store
     store = get_semantic_store(get_tenant(request))
-    store._ensure_loaded()
     return {
         "terms": [t.to_dict() for t in store.terms],
         "metrics": [m.to_dict() for m in store.metrics],
@@ -127,7 +126,7 @@ async def export_semantic(request: Request):
     """导出语义层为 Excel（xlsx）。"""
     from ..semantic.store import get_semantic_store
     import io as _io
-    store = get_semantic_store(get_tenant(request)); store._ensure_loaded()
+    store = get_semantic_store(get_tenant(request))
     wb = openpyxl.Workbook()
     # Terms sheet
     ws1 = wb.active; ws1.title = "术语"

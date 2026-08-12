@@ -99,8 +99,7 @@ async def insight_feedback_stats(request: Request):
 async def insight_feedback_list(request: Request):
     from ..utils.insight_feedback import get_insight_feedback_store
     store = get_insight_feedback_store(get_tenant(request))
-    store._ensure_loaded()
-    return [f.to_dict() for f in store._items]
+    return [f.to_dict() for f in store.list_all()]
 
 
 # ══ Export report ══

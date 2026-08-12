@@ -45,6 +45,30 @@ _FORBIDDEN_STATEMENT_TYPES = {
     "Merge", "Lock", "Unlock", "Call",
 }
 
+# 禁止的危险函数（文件读取 / 命令执行 / DoS），即使语句类型为 SELECT 也拒绝
+_FORBIDDEN_FUNCTIONS = {
+    # PostgreSQL 文件 / 系统目录访问
+    "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file",
+    "pg_logdir_ls",
+    # MySQL 文件访问
+    "load_file", "load_data",
+    # 命令执行（MySQL UDF / 扩展）
+    "sys_exec", "sys_eval", "sys_get", "sys_set",
+    # 时间型 DoS
+    "pg_sleep", "sleep", "benchmark",
+    # PostgreSQL 后端进程控制
+    "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf",
+    "pg_rotate_logfile",
+}
+
+
+def _func_name(node) -> str:
+    """提取函数节点名称（Anonymous 节点需从 .name 读取，其余用 sql_name()）。"""
+    from sqlglot import exp
+    if isinstance(node, exp.Anonymous):
+        return (node.name or "").lower()
+    return (node.sql_name() or "").lower()
+
 
 @dataclass
 class ExecuteResult:
@@ -185,6 +209,13 @@ class SQLExecutor:
                 for forbidden in forbidden_set:
                     if forbidden in node_type:
                         return False, f"子查询中包含禁止操作: {forbidden}"
+
+            # 4. 禁止危险函数（文件读取 / 命令执行 / DoS）
+            for node in stmt.walk():
+                if isinstance(node, exp.Func):
+                    fname = _func_name(node)
+                    if fname in _FORBIDDEN_FUNCTIONS:
+                        return False, f"禁止的 SQL 函数: {fname}"
 
         return True, None
 

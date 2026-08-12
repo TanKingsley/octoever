@@ -36,7 +36,6 @@ class SemanticResolver:
         3. 模糊匹配（字符重叠率 > 60%）
         4. 返回所有已知关联关系（作为 Schema 补充）
         """
-        self._store._ensure_loaded()
         q = question.lower()
         q_tokens = set(q.replace('，', ' ').replace(',', ' ').split())
         result = ResolveResult()

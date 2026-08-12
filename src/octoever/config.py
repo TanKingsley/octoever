@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     sql_timeout: int = 30
     max_result_rows: int = 1000
 
+    # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
+    server_dir_root: str = ""
+
     # API 鉴权（为空则不启用）
     api_key: str = ""
     # 速率限制：每分钟每 IP 最大请求数（0=不限，默认 120）

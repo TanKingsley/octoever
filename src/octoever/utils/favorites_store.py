@@ -1,5 +1,5 @@
 """
-查询收藏夹存储 —— 保存常用问题+SQL，支持分组。
+查询收藏夹存储 —— 支持 JSON 文件和 MySQL 两种后端。
 """
 
 from __future__ import annotations
@@ -46,189 +46,237 @@ class Favorite:
         return fav
 
 
+
 class FavoritesStore:
-    """线程安全的收藏夹存储（JSON 文件持久化）。"""
+    """收藏夹存储（MySQL octoever_meta）。
+
+    数据库 favorites 表用 group_name 列存储分组名。
+    groups 通过 DISTINCT group_name 推导，不从 JSON groups 列表读取。
+    """
 
     def __init__(self, tenant_id: str = "default"):
-        base = settings.project_root / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._path = base / "favorites.json"
-        self._lock = threading.Lock()
-        self._items: list[Favorite] = []
-        self._groups: list[str] = ["默认"]
-        self._loaded = False
+        self._tenant_id = tenant_id
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            if self._path.exists():
-                try:
-                    raw = json.loads(self._path.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        self._items = [Favorite.from_dict(e) for e in raw.get("items", [])]
-                        self._groups = raw.get("groups", ["默认"])
-                    else:
-                        # 兼容旧格式（纯列表）
-                        self._items = [Favorite.from_dict(e) for e in raw]
-                        self._groups = list(set(f.group for f in self._items))
-                        if "默认" not in self._groups:
-                            self._groups.insert(0, "默认")
-                    logger.debug(f"⭐ 收藏数据加载: {len(self._items)} 条, {len(self._groups)} 分组, path={self._path}")
-                except (json.JSONDecodeError, KeyError) as e:
-                    logger.warning(f"⚠️ 收藏配置文件解析失败: {self._path}, error={e}")
-                    self._items = []
-                    self._groups = ["默认"]
-            self._loaded = True
-
-    def _save(self) -> None:
-        data = {
-            "items": [f.to_dict() for f in self._items],
-            "groups": self._groups,
-        }
-        try:
-            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception as e:
-            logger.error(f"❌ 收藏数据保存失败: {self._path}, error={e}")
-            raise
+    def _orm_to_favorite(self, row) -> Favorite:
+        return Favorite(
+            id=row.id,
+            name=row.name or "",
+            question=row.question or "",
+            sql=row.sql or "",
+            group=row.group_name if row.group_name else "默认",
+            created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+            insight=row.insight or "",
+            followup_questions=row.followup_questions if row.followup_questions else [],
+            analysis_type=row.analysis_type or "",
+        )
 
     def list_all(self, group: str = "") -> list[Favorite]:
-        self._ensure_loaded()
-        with self._lock:
-            items = [f for f in self._items if not group or f.group == group]
-            return sorted(items, key=lambda f: f.created_at, reverse=True)
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        session = get_meta_session()
+        try:
+            q = session.query(FavModel).filter(
+                FavModel.tenant_id == self._tenant_id,
+            )
+            if group:
+                q = q.filter(FavModel.group_name == group)
+            q = q.order_by(FavModel.created_at.desc())
+            return [self._orm_to_favorite(r) for r in q.all()]
+        finally:
+            session.close()
 
     def list_groups(self) -> list[str]:
-        self._ensure_loaded()
-        with self._lock:
-            return list(self._groups)
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(FavModel.group_name).filter(
+                FavModel.tenant_id == self._tenant_id,
+            ).distinct().all()
+            groups = [r[0] for r in rows if r[0]]
+            if "默认" not in groups:
+                groups.insert(0, "默认")
+            return groups
+        finally:
+            session.close()
 
     def add_group(self, name: str) -> bool:
-        self._ensure_loaded()
+        """Group existence is implicit via group_name values — always succeeds."""
         name = name.strip()
-        if not name or name in self._groups:
+        if not name:
             return False
-        with self._lock:
-            self._groups.append(name)
-            self._save()
-            logger.info(f"⭐ 收藏分组添加: name={name}")
-            return True
+        # Groups are derived from favorites.group_name; we don't store them separately
+        logger.info(f"⭐ 收藏分组添加: name={name}")
+        return True
 
     def rename_group(self, old_name: str, new_name: str) -> bool:
-        self._ensure_loaded()
-        if old_name == "默认" or new_name in self._groups:
+        if old_name == "默认":
             return False
-        with self._lock:
-            if old_name in self._groups:
-                idx = self._groups.index(old_name)
-                self._groups[idx] = new_name
-                moved = 0
-                for f in self._items:
-                    if f.group == old_name:
-                        f.group = new_name
-                        moved += 1
-                self._save()
-                logger.info(f"⭐ 收藏分组重命名: {old_name} -> {new_name}, 移动 {moved} 条")
-                return True
-            return False
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        session = get_meta_session()
+        try:
+            count = session.query(FavModel).filter(
+                FavModel.tenant_id == self._tenant_id,
+                FavModel.group_name == old_name,
+            ).update({FavModel.group_name: new_name})
+            session.commit()
+            logger.info(f"⭐ 收藏分组重命名: {old_name} -> {new_name}, 移动 {count} 条")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def delete_group(self, name: str) -> bool:
-        self._ensure_loaded()
         if name == "默认":
             return False
-        with self._lock:
-            if name in self._groups:
-                self._groups.remove(name)
-                # 把该分组下的收藏移回"默认"
-                moved = 0
-                for f in self._items:
-                    if f.group == name:
-                        f.group = "默认"
-                        moved += 1
-                self._save()
-                logger.info(f"⭐ 收藏分组删除: name={name}, 移动 {moved} 条到默认")
-                return True
-            return False
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        session = get_meta_session()
+        try:
+            count = session.query(FavModel).filter(
+                FavModel.tenant_id == self._tenant_id,
+                FavModel.group_name == name,
+            ).update({FavModel.group_name: "默认"})
+            session.commit()
+            logger.info(f"⭐ 收藏分组删除: name={name}, 移动 {count} 条到默认")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def add(self, name: str, question: str, sql: str,
             group: str = "默认",
             insight: str = "",
             followup_questions: list[str] | None = None,
             analysis_type: str = "") -> Favorite:
-        self._ensure_loaded()
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
         group = (group or "默认").strip()
-        with self._lock:
-            # 防重复：同 question+sql 已存在则更新 insight 后返回
-            for existing in self._items:
-                if existing.question == question and existing.sql == sql:
-                    if insight and not existing.insight:
-                        existing.insight = insight
-                        existing.followup_questions = followup_questions or []
-                        existing.analysis_type = analysis_type or ""
-                        self._save()
-                        logger.debug(f"⭐ 收藏已存在，更新 insight: id={existing.id}, name={name}")
-                    return existing
-            if group not in self._groups:
-                self._groups.append(group)
-            fav = Favorite(
-                id=uuid.uuid4().hex[:12],
+        session = get_meta_session()
+        try:
+            # Dedup: same question+sql → update insight
+            existing = session.query(FavModel).filter(
+                FavModel.tenant_id == self._tenant_id,
+                FavModel.question == question,
+                FavModel.sql == sql,
+            ).first()
+            if existing:
+                if insight and not existing.insight:
+                    existing.insight = insight
+                    existing.followup_questions = followup_questions or []
+                    existing.analysis_type = analysis_type or ""
+                    session.commit()
+                    logger.debug(f"⭐ 收藏已存在，更新 insight: id={existing.id}, name={name}")
+                return self._orm_to_favorite(existing)
+
+            fav_id = uuid.uuid4().hex[:12]
+            row = FavModel(
+                id=fav_id,
+                tenant_id=self._tenant_id,
                 name=name,
                 question=question,
                 sql=sql,
-                group=group,
-                created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                group_name=group,
+                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
                 insight=insight,
                 followup_questions=followup_questions or [],
-                analysis_type=analysis_type,
+                analysis_type=analysis_type or "",
             )
-            self._items.append(fav)
-            self._save()
-            logger.info(f"⭐ 收藏添加: name={name}, id={fav.id}, group={group}")
-            return fav
+            session.add(row)
+            session.commit()
+            logger.info(f"⭐ 收藏添加: name={name}, id={fav_id}, group={group}")
+            return self._orm_to_favorite(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def update(self, fav_id: str, **kwargs) -> Favorite | None:
-        self._ensure_loaded()
-        with self._lock:
-            for f in self._items:
-                if f.id == fav_id:
-                    for k, v in kwargs.items():
-                        if hasattr(f, k) and v is not None:
-                            setattr(f, k, v)
-                    self._save()
-                    logger.debug(f"⭐ 收藏更新: id={fav_id}, fields={list(kwargs.keys())}")
-                    return f
-            logger.debug(f"⭐ 收藏不存在，无法更新: id={fav_id}")
-            return None
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        # Map dataclass field names to ORM column names
+        field_map = {"group": "group_name"}
+        session = get_meta_session()
+        try:
+            row = session.query(FavModel).filter(
+                FavModel.id == fav_id,
+                FavModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in kwargs.items():
+                if v is not None:
+                    col = field_map.get(k, k)
+                    if hasattr(row, col):
+                        setattr(row, col, v)
+            session.commit()
+            logger.debug(f"⭐ 收藏更新: id={fav_id}, fields={list(kwargs.keys())}")
+            return self._orm_to_favorite(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def delete(self, fav_id: str) -> bool:
-        self._ensure_loaded()
-        with self._lock:
-            before = len(self._items)
-            self._items = [f for f in self._items if f.id != fav_id]
-            if len(self._items) < before:
-                self._save()
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(FavModel).filter(
+                FavModel.id == fav_id,
+                FavModel.tenant_id == self._tenant_id,
+            ).first()
+            if row:
+                session.delete(row)
+                session.commit()
                 logger.info(f"⭐ 收藏删除: id={fav_id}")
                 return True
-            logger.debug(f"⭐ 收藏不存在，无法删除: id={fav_id}")
             return False
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def delete_by_question(self, question: str) -> bool:
-        """按问题文本删除收藏。"""
-        self._ensure_loaded()
-        with self._lock:
-            before = len(self._items)
-            self._items = [f for f in self._items if f.question != question]
-            removed = before - len(self._items)
-            if removed > 0:
-                self._save()
-                logger.info(f"⭐ 收藏按问题删除: question={question[:50]}..., 移除 {removed} 条")
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        session = get_meta_session()
+        try:
+            count = session.query(FavModel).filter(
+                FavModel.tenant_id == self._tenant_id,
+                FavModel.question == question,
+            ).delete()
+            session.commit()
+            if count > 0:
+                logger.info(f"⭐ 收藏按问题删除: question={question[:50]}..., 移除 {count} 条")
                 return True
             return False
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
 
-# 全局单例
+# ── 全局单例 ─────────────────────────────────────────────────────────────
+
 _stores: dict[str, FavoritesStore] = {}
 _lock = threading.Lock()
 

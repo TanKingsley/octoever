@@ -5,12 +5,42 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Callable
 
+from ..config import settings
 from .store import ExtractionTask, ModelConfig
 
 logger = logging.getLogger(__name__)
+
+# 合法 SQL 标识符：表名/字段名（允许 schema.table、table.column 等）
+_IDENT_RE = re.compile(r"^[A-Za-z0-9_.$]+$")
+
+
+def _valid_ident(name: str) -> bool:
+    """校验 SQL 标识符，拒绝注入字符（空格/分号/引号/注释等）。"""
+    return bool(name) and bool(_IDENT_RE.match(name.strip()))
+
+
+def _validate_read_sql(engine, sql: str) -> None:
+    """用 AST 校验器确认 SQL 为只读，拦截 WHERE 子句注入 / DML。"""
+    from ..db.executor import SQLExecutor
+    ok, err = SQLExecutor(engine).validate(sql)
+    if not ok:
+        raise ValueError(f"非法 SQL: {err}")
+
+
+def _resolve_server_dir(dir_path: str) -> Path:
+    """将 server_dir 数据源限制在配置的根目录内，阻止路径穿越 / 任意文件读取。"""
+    root = (settings.server_dir_root or "").strip()
+    if not root:
+        raise ValueError("server_dir 数据源未启用：请先在配置中设置 server_dir_root")
+    base = Path(root).expanduser().resolve()
+    p = (base / dir_path).resolve()
+    if p != base and not p.is_relative_to(base):
+        raise ValueError("目录路径越界")
+    return p
 
 
 async def _count_source(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> int:
@@ -25,10 +55,13 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None], tena
         where = source.get("where_clause", "")
         if not table or not field:
             return 0
+        if not (_valid_ident(table) and _valid_ident(field)):
+            return 0
         sql = f"SELECT COUNT(*) FROM {table}"
         if where:
             sql += f" WHERE {where}"
         try:
+            _validate_read_sql(connector.engine, sql)
             with connector.engine.connect() as conn:
                 result = conn.execute(sa.text(sql))
                 return result.scalar() or 0
@@ -79,10 +112,12 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None], tena
                 count += 1
         return count
     elif src_type == "server_dir":
-        dir_path = source.get("dir_path", "")
+        try:
+            p = _resolve_server_dir(source.get("dir_path", ""))
+        except ValueError:
+            return 0
         pattern = source.get("file_pattern", "*")
         recursive = source.get("recursive", False)
-        p = Path(dir_path)
         if not p.exists():
             return 0
         files = list(p.rglob(pattern)) if recursive else list(p.glob(pattern))
@@ -117,6 +152,8 @@ async def _read_db(source: dict, emit_log: Callable[[str, str], None]) -> list[d
 
     if not table or not field:
         raise ValueError("数据库字段数据源需指定 table_name 和 field_name")
+    if not (_valid_ident(table) and _valid_ident(field) and _valid_ident(pk)):
+        raise ValueError("table_name/field_name/pk_field 包含非法字符")
 
     from ..db.connector import DatabaseConnector
     connector = DatabaseConnector()
@@ -128,6 +165,8 @@ async def _read_db(source: dict, emit_log: Callable[[str, str], None]) -> list[d
         sql += f" WHERE {where}"
     if limit and int(limit) > 0:
         sql += f" LIMIT {int(limit)}"
+
+    _validate_read_sql(engine, sql)
 
     emit_log("INFO", f"[DB读取] SQL: {sql}")
     import sqlalchemy as sa
@@ -247,7 +286,7 @@ async def _read_dir(source: dict, emit_log: Callable[[str, str], None]) -> list[
     if not dir_path:
         raise ValueError("服务器目录数据源需指定 dir_path")
 
-    p = Path(dir_path)
+    p = _resolve_server_dir(dir_path)
     if not p.exists():
         raise ValueError(f"目录不存在: {dir_path}")
 

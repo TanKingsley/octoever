@@ -519,10 +519,10 @@ const currentSpeed=computed(()=>speedPerMin.value)
 const etaText=computed(()=>{if(!store.detail||!store.detail.pending_count||!store.detail.avg_duration_ms)return'';const eta=store.detail.pending_count*store.detail.avg_duration_ms;if(eta<60000)return Math.round(eta/1000)+' s';return Math.round(eta/60000)+' min'})
 
 // ── Lifecycle ──
-onMounted(async()=>{store.load();store.loadStats()
+onMounted(async()=>{store.detail=null;store.load();store.loadStats()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
-  setInterval(()=>{if(app.activeTab==='tasks'&&!store.detail){const hr=store.list.some(t=>t.status==='running');if(hr||!store.list.length){store.load();store.loadStats()}}},5000)})
+  setInterval(()=>{if(app.activeTab==='tasks'&&!store.detail){const active=store.list.some(t=>t.status==='running'||t.status==='pending'||t.status==='paused');if(active||!store.list.length){console.log('[poll] triggered, active='+active+' len='+store.list.length);store.load();store.loadStats()}else{console.log('[poll] skip, no active tasks, list len='+store.list.length)}}},2200)})
 onUnmounted(()=>{if(_rowObserver){_rowObserver.disconnect();_rowObserver=null}})
 
 // ── Methods: list ──
@@ -536,7 +536,7 @@ function failTip(t){if(!t)return'';if(t.status==='failed')return t.last_error||t
 let _poll=null,_sseSource=null
 async function openDetail(id){detailTab.value='results';resFilter.value='';failPage.value=1;store.resPage=1;await store.loadDetail(id);loadResults();connectSSE(id)}
 function stopPoll(){if(_poll){clearInterval(_poll);_poll=null}if(_sseSource){_sseSource.close();_sseSource=null}}
-function backToList(){stopPoll();store.detail=null;resFilter.value='';editingTaskName.value='';store.resPage=1;store.load()}
+function backToList(){console.log('[backToList] clearing detail, returning to list');stopPoll();store.detail=null;resFilter.value='';editingTaskName.value='';store.resPage=1;store.load()}
 async function resumeFromCheckpoint(){if(!store.detail)return;try{await store.resume(store.detail.id);app.t('已从断点继续','success');await store.loadDetail(store.detail.id);loadResults();connectSSE(store.detail.id)}catch(e){app.t('恢复失败: '+(e.message||''),'error')}}
 async function retryAndReload(){if(!store.detail)return;try{await store.retryFailed(store.detail.id);await store.loadDetail(store.detail.id);loadResults();connectSSE(store.detail.id)}catch(e){}}
 function startEditTaskName(){editingTaskName.value=store.detail.name;setTimeout(()=>{if(taskNameInput.value)taskNameInput.value.focus()},50)}

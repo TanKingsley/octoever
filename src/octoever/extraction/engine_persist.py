@@ -133,6 +133,9 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
         pk_field = source["pk_field"]
         src_table = source["table_name"]
         try:
+            from .engine_sources import _valid_ident
+            if not (_valid_ident(src_table) and _valid_ident(pk_field)):
+                raise ValueError("table_name/pk_field 包含非法字符")
             src_meta = sa.MetaData()
             src_tbl = sa.Table(src_table, src_meta, autoload_with=engine)
             # 确保源表有 extract_id 列

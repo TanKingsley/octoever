@@ -236,14 +236,18 @@ async def get_next_run(task_id: str, request: Request):
 @router.post("/tasks/_validate_dir")
 async def validate_dir(request: Request):
     """校验服务器目录路径。"""
+    _require_role(request, "analyst")
     body = await request.json()
     dir_path = body.get("dir_path", "").strip()
     pattern = body.get("file_pattern", "*")
     recursive = body.get("recursive", False)
     if not dir_path:
         return {"valid": False, "error": "路径为空"}
-    from pathlib import Path
-    p = Path(dir_path)
+    from ..extraction.engine_sources import _resolve_server_dir
+    try:
+        p = _resolve_server_dir(dir_path)
+    except ValueError as e:
+        return {"valid": False, "error": str(e)}
     if not p.exists():
         return {"valid": False, "error": "目录不存在"}
     if not p.is_dir():

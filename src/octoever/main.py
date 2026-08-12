@@ -66,6 +66,14 @@ async def lifespan(app: FastAPI):
     if not validation.ok:
         logger.warning("⚠️  配置校验未通过，部分功能可能不可用。请检查上述错误。")
 
+    # 元数据库表初始化（幂等 — Phase 3 MySQL 后端）
+    try:
+        from octoever.models.base import init_meta_db
+        init_meta_db()
+        logger.info("✅ 元数据库表已就绪（octoever_meta）")
+    except Exception as e:
+        logger.warning(f"⚠️  元数据库初始化失败（非致命）: {e}")
+
     # 用户数据迁移（幂等 — 补齐 v0.12 新增字段）
     try:
         from octoever.auth.migrate import migrate_all_tenants

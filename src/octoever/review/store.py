@@ -1,4 +1,6 @@
-"""审核管理 —— 数据模型与 JSON 持久化。"""
+"""
+审核管理 —— 支持 JSON 文件和 MySQL 两种后端。
+"""
 
 from __future__ import annotations
 
@@ -41,8 +43,6 @@ class ReviewRule:
     # ── 触发条件 ──
     trigger_mode: str = "any"   # any | all | none
     conditions: list[dict] = field(default_factory=list)
-    # [{field:"confidence", operator:"<", value:"80"},
-    #  {field:"extracted_field", operator:"contains", value:"身份证"}]
 
     # ── 审核人 ──
     primary_auditor: str = ""   # 主审核人 username
@@ -116,19 +116,17 @@ class ReviewLog:
 
 
 # ═══════════════════════════════════════════════════════════
-# 存储层
+# JSON backend
 # ═══════════════════════════════════════════════════════════
 
 class ReviewStore:
-    """审核数据持久化存储（JSON 文件）。"""
+    """审核数据持久化存储（MySQL octoever_meta）。
+
+    4 张表：review_rules / review_auditors / review_records / review_logs。
+    """
 
     def __init__(self, tenant_id: str = "default"):
-        base = Path(settings.project_root) / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._rules_path = base / "review_rules.json"
-        self._auditors_path = base / "review_auditors.json"
-        self._records_path = base / "review_records.json"
-        self._logs_path = base / "review_logs.json"
+        self._tenant_id = tenant_id
 
         self._rules: dict[str, ReviewRule] = {}
         self._auditors: dict[str, ReviewAuditor] = {}
@@ -144,55 +142,95 @@ class ReviewStore:
         with self._lock:
             if self._loaded:
                 return
-            for path, container, cls in [
-                (self._rules_path, self._rules, ReviewRule),
-                (self._auditors_path, self._auditors, ReviewAuditor),
-                (self._records_path, self._records, ReviewRecord),
-                (self._logs_path, self._logs, ReviewLog),
-            ]:
-                if path.exists():
-                    try:
-                        data = json.loads(path.read_text())
-                        if isinstance(data, list) and container in (self._records, self._logs):
-                            container.extend(cls(**e) for e in data)
-                        elif isinstance(data, list):
-                            container.update({e.get("id", _hash_id(e.get("name","")+_now())): cls(**e) for e in data})
-                    except Exception:
-                        pass
+            self._load()
             self._loaded = True
 
-    # ── 保存 ──
+    def _load(self) -> None:
+        from ..models.base import get_meta_session
+        from ..models.review import (
+            ReviewRule as RR,
+            ReviewAuditor as RA,
+            ReviewRecord as RRec,
+            ReviewLog as RL,
+        )
 
-    def _save_json(self, path: Path, items, fields: list[str]) -> None:
-        data = [{f: getattr(it, f) for f in fields} for it in items]
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        session = get_meta_session()
+        try:
+            # Load rules
+            rule_rows = session.query(RR).filter(
+                RR.tenant_id == self._tenant_id,
+            ).all()
+            self._rules = {}
+            for r in rule_rows:
+                self._rules[r.id] = ReviewRule(
+                    id=r.id, name=r.name or "", enabled=bool(r.enabled),
+                    config_ids=r.config_ids if r.config_ids else [],
+                    audit_mode=r.audit_mode or "single",
+                    trigger_mode=r.trigger_mode or "any",
+                    conditions=r.conditions if r.conditions else [],
+                    primary_auditor=r.primary_auditor or "",
+                    backup_auditors=r.backup_auditors if r.backup_auditors else [],
+                    audit_timeout=r.audit_timeout or 24,
+                    timeout_action=r.timeout_action or "auto_pass",
+                    joint_timeout=r.joint_timeout or 48,
+                    batch_limit=r.batch_limit or 50,
+                    allow_transfer=bool(r.allow_transfer),
+                    transfer_targets=r.transfer_targets if r.transfer_targets else [],
+                    sort_order=r.sort_order or 0,
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                )
 
-    def _save_rules(self):
-        self._save_json(self._rules_path, self._rules.values(), [
-            "id", "name", "enabled", "config_ids", "audit_mode", "trigger_mode", "conditions",
-            "primary_auditor", "backup_auditors", "audit_timeout", "timeout_action",
-            "joint_timeout", "batch_limit", "allow_transfer", "transfer_targets",
-            "sort_order", "created_at", "updated_at",
-        ])
+            # Load auditors
+            auditor_rows = session.query(RA).filter(
+                RA.tenant_id == self._tenant_id,
+            ).all()
+            self._auditors = {}
+            for r in auditor_rows:
+                self._auditors[r.id] = ReviewAuditor(
+                    id=r.id, username=r.username or "",
+                    config_types=r.config_types if r.config_types else [],
+                    daily_limit=r.daily_limit or 200,
+                    priority=r.priority or "high",
+                    status=r.status or "online",
+                    current_pending=r.current_pending or 0,
+                    today_reviewed=r.today_reviewed or 0,
+                    avg_duration_sec=r.avg_duration_sec or 0.0,
+                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                )
 
-    def _save_auditors(self):
-        self._save_json(self._auditors_path, self._auditors.values(), [
-            "id", "username", "config_types", "daily_limit", "priority", "status",
-            "current_pending", "today_reviewed", "avg_duration_sec",
-            "created_at", "updated_at",
-        ])
+            # Load records (recent 10000)
+            rec_rows = session.query(RRec).filter(
+                RRec.tenant_id == self._tenant_id,
+            ).order_by(RRec.created_at.desc()).limit(10000).all()
+            self._records = [ReviewRecord(
+                id=r.id, task_id=r.task_id or "", result_id=r.result_id or "",
+                rule_id=r.rule_id or "", auditor_username=r.auditor_username or "",
+                original_auditor=r.original_auditor or "",
+                status=r.status or "pending", action=r.action or "",
+                reject_reason=r.reject_reason or "",
+                corrections=r.corrections if r.corrections else {},
+                need_recheck=bool(r.need_recheck),
+                locked_by=r.locked_by or "",
+                locked_at=r.locked_at.strftime("%Y-%m-%d %H:%M:%S") if r.locked_at else "",
+                recheck_status=r.recheck_status or "",
+                audit_duration_sec=r.audit_duration_sec or 0.0,
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                completed_at=r.completed_at.strftime("%Y-%m-%d %H:%M:%S") if r.completed_at else "",
+            ) for r in rec_rows]
 
-    def _save_records(self):
-        self._save_json(self._records_path, self._records, [
-            "id", "task_id", "result_id", "rule_id", "auditor_username", "original_auditor",
-            "status", "action", "reject_reason", "corrections", "need_recheck", "recheck_status",
-            "audit_duration_sec", "locked_by", "locked_at", "created_at", "completed_at",
-        ])
-
-    def _save_logs(self):
-        self._save_json(self._logs_path, self._logs, [
-            "id", "username", "action", "target", "detail", "created_at",
-        ])
+            # Load logs (recent 2000)
+            log_rows = session.query(RL).filter(
+                RL.tenant_id == self._tenant_id,
+            ).order_by(RL.created_at.desc()).limit(2000).all()
+            self._logs = [ReviewLog(
+                id=r.id, username=r.username or "", action=r.action or "",
+                target=r.target or "", detail=r.detail or "",
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            ) for r in log_rows]
+        finally:
+            session.close()
 
     # ── 规则 CRUD ──
 
@@ -205,60 +243,153 @@ class ReviewStore:
         return self._rules.get(rule_id)
 
     def create_rule(self, r: ReviewRule) -> ReviewRule:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRule as RR
+
         self._ensure_loaded()
         if not r.id:
             r.id = _hash_id(r.name + _now())
         r.created_at = r.created_at or _now()
         r.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = RR(
+                id=r.id, tenant_id=self._tenant_id, name=r.name,
+                enabled=r.enabled, config_ids=r.config_ids,
+                audit_mode=r.audit_mode, trigger_mode=r.trigger_mode,
+                conditions=r.conditions, primary_auditor=r.primary_auditor,
+                backup_auditors=r.backup_auditors,
+                audit_timeout=r.audit_timeout, timeout_action=r.timeout_action,
+                joint_timeout=r.joint_timeout, batch_limit=r.batch_limit,
+                allow_transfer=r.allow_transfer, transfer_targets=r.transfer_targets,
+                sort_order=r.sort_order, created_at=r.created_at, updated_at=r.updated_at,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._rules[r.id] = r
-            self._save_rules()
         return r
 
     def update_rule(self, rule_id: str, data: dict) -> ReviewRule | None:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRule as RR
+
         self._ensure_loaded()
-        r = self._rules.get(rule_id)
-        if not r:
-            return None
         allowed = {"name", "enabled", "config_ids", "audit_mode", "trigger_mode", "conditions",
                    "primary_auditor", "backup_auditors", "audit_timeout", "timeout_action",
                    "joint_timeout", "batch_limit", "allow_transfer", "transfer_targets", "sort_order"}
-        for k, v in data.items():
-            if k in allowed:
-                setattr(r, k, v)
-        r.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = session.query(RR).filter(
+                RR.id == rule_id,
+                RR.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in data.items():
+                if k in allowed and hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = _now()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            self._save_rules()
-        return r
+            r = self._rules.get(rule_id)
+            if r:
+                for k, v in data.items():
+                    if k in allowed:
+                        setattr(r, k, v)
+                r.updated_at = _now()
+                return r
+        return None
 
     def delete_record(self, record_id: str) -> bool:
-        """删除单条审核记录。"""
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRecord as RRec
+
         self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = session.query(RRec).filter(
+                RRec.id == record_id,
+                RRec.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             before = len(self._records)
             self._records = [r for r in self._records if r.id != record_id]
-            if len(self._records) < before:
-                self._save_records()
-                return True
-        return False
+            return len(self._records) < before
 
     def delete_records_by_task(self, task_id: str) -> int:
-        """级联删除：删除指定任务的所有审核记录。返回删除条数。"""
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRecord as RRec
+
         self._ensure_loaded()
-        before = len(self._records)
+        session = get_meta_session()
+        try:
+            count = session.query(RRec).filter(
+                RRec.task_id == task_id,
+                RRec.tenant_id == self._tenant_id,
+            ).delete()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
+            before = len(self._records)
             self._records = [r for r in self._records if r.task_id != task_id]
-            self._save_records()
-        return before - len(self._records)
+            return before - len(self._records)
 
     def delete_rule(self, rule_id: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRule as RR
+
         self._ensure_loaded()
-        if rule_id not in self._rules:
-            return False
+        session = get_meta_session()
+        try:
+            row = session.query(RR).filter(
+                RR.id == rule_id,
+                RR.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            del self._rules[rule_id]
-            self._save_rules()
-        return True
+            if rule_id in self._rules:
+                del self._rules[rule_id]
+                return True
+        return False
 
     # ── 审核员 CRUD ──
 
@@ -267,117 +398,306 @@ class ReviewStore:
         return list(self._auditors.values())
 
     def create_auditor(self, a: ReviewAuditor) -> ReviewAuditor:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewAuditor as RA
+
         self._ensure_loaded()
         if not a.id:
             a.id = _hash_id(a.username + _now())
         a.created_at = a.created_at or _now()
         a.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = RA(
+                id=a.id, tenant_id=self._tenant_id, username=a.username,
+                config_types=a.config_types, daily_limit=a.daily_limit,
+                priority=a.priority, status=a.status,
+                current_pending=a.current_pending, today_reviewed=a.today_reviewed,
+                avg_duration_sec=a.avg_duration_sec,
+                created_at=a.created_at, updated_at=a.updated_at,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._auditors[a.id] = a
-            self._save_auditors()
         return a
 
     def update_auditor(self, auditor_id: str, data: dict) -> ReviewAuditor | None:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewAuditor as RA
+
         self._ensure_loaded()
-        a = self._auditors.get(auditor_id)
-        if not a:
-            return None
         allowed = {"username", "config_types", "daily_limit", "priority", "status",
                    "current_pending", "today_reviewed", "avg_duration_sec"}
-        for k, v in data.items():
-            if k in allowed:
-                setattr(a, k, v)
-        a.updated_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = session.query(RA).filter(
+                RA.id == auditor_id,
+                RA.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in data.items():
+                if k in allowed and hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = _now()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            self._save_auditors()
-        return a
+            a = self._auditors.get(auditor_id)
+            if a:
+                for k, v in data.items():
+                    if k in allowed:
+                        setattr(a, k, v)
+                a.updated_at = _now()
+                return a
+        return None
 
     def delete_auditor(self, auditor_id: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewAuditor as RA
+
         self._ensure_loaded()
-        if auditor_id not in self._auditors:
-            return False
+        session = get_meta_session()
+        try:
+            row = session.query(RA).filter(
+                RA.id == auditor_id,
+                RA.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return False
+            session.delete(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
-            del self._auditors[auditor_id]
-            self._save_auditors()
-        return True
+            if auditor_id in self._auditors:
+                del self._auditors[auditor_id]
+                return True
+        return False
 
     # ── 审核记录 ──
 
     def add_record(self, r: ReviewRecord) -> ReviewRecord:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRecord as RRec
+
         self._ensure_loaded()
         if not r.id:
-            r.id = _hash_id(r.task_id + r.result_id + _now())
+            import secrets
+            r.id = _hash_id(r.task_id + r.result_id + _now() + secrets.token_hex(4))
         r.created_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = RRec(
+                id=r.id, tenant_id=self._tenant_id, task_id=r.task_id,
+                result_id=r.result_id, rule_id=r.rule_id,
+                auditor_username=r.auditor_username,
+                original_auditor=r.original_auditor,
+                status=r.status, action=r.action,
+                reject_reason=r.reject_reason, corrections=r.corrections,
+                need_recheck=r.need_recheck, locked_by=r.locked_by,
+                locked_at=r.locked_at or None,
+                recheck_status=r.recheck_status,
+                audit_duration_sec=r.audit_duration_sec,
+                created_at=r.created_at, completed_at=r.completed_at or None,
+            )
+            session.add(row)
+            session.flush()
+            # Enforce 10000 limit
+            with session.no_autoflush:
+                all_ids = [x[0] for x in session.query(RRec.id).filter(
+                    RRec.tenant_id == self._tenant_id,
+                ).order_by(RRec.created_at.desc()).all()]
+            if len(all_ids) > 10000:
+                for old_id in all_ids[10000:]:
+                    session.query(RRec).filter(RRec.id == old_id).delete()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._records.insert(0, r)
             if len(self._records) > 10000:
                 self._records = self._records[:10000]
-            self._save_records()
         return r
 
     def list_records(self, status: str = "", days: int = 30, offset: int = 0, limit: int = 50) -> list[ReviewRecord]:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRecord as RRec
+
         self._ensure_loaded()
-        cutoff = _time.time() - days * 86400
-        result = []
-        for r in self._records:
-            if status and r.status != status:
-                continue
-            try:
-                ts = _time.mktime(_time.strptime(r.created_at, "%Y-%m-%d %H:%M:%S"))
-            except Exception:
-                ts = 0
-            if ts >= cutoff:
-                result.append(r)
-        result.sort(key=lambda r: r.created_at, reverse=True)
-        return result[offset:offset + limit]
+        cutoff = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(_time.time() - days * 86400))
+
+        session = get_meta_session()
+        try:
+            q = session.query(RRec).filter(
+                RRec.tenant_id == self._tenant_id,
+                RRec.created_at >= cutoff,
+            )
+            if status:
+                q = q.filter(RRec.status == status)
+            rows = q.order_by(RRec.created_at.desc()).offset(offset).limit(limit).all()
+            return [ReviewRecord(
+                id=r.id, task_id=r.task_id or "", result_id=r.result_id or "",
+                rule_id=r.rule_id or "", auditor_username=r.auditor_username or "",
+                original_auditor=r.original_auditor or "",
+                status=r.status or "pending", action=r.action or "",
+                reject_reason=r.reject_reason or "",
+                corrections=r.corrections if r.corrections else {},
+                need_recheck=bool(r.need_recheck),
+                locked_by=r.locked_by or "",
+                locked_at=r.locked_at.strftime("%Y-%m-%d %H:%M:%S") if r.locked_at else "",
+                recheck_status=r.recheck_status or "",
+                audit_duration_sec=r.audit_duration_sec or 0.0,
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                completed_at=r.completed_at.strftime("%Y-%m-%d %H:%M:%S") if r.completed_at else "",
+            ) for r in rows]
+        finally:
+            session.close()
 
     def get_pending_count(self) -> int:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRecord as RRec
+
         self._ensure_loaded()
-        return sum(1 for r in self._records if r.status == "pending")
+        session = get_meta_session()
+        try:
+            return session.query(RRec).filter(
+                RRec.tenant_id == self._tenant_id,
+                RRec.status == "pending",
+            ).count()
+        finally:
+            session.close()
 
     def get_stats(self) -> dict:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewRecord as RRec
+        from sqlalchemy import func
+
         self._ensure_loaded()
-        total = len(self._records)
-        if total == 0:
-            return {"pending": 0, "today_reviewed": 0, "pass_rate": 0, "avg_duration": 0}
-        approved = sum(1 for r in self._records if r.status in ("approved", "corrected"))
-        today = _time.strftime("%Y-%m-%d")
-        today_reviewed = sum(1 for r in self._records if r.completed_at.startswith(today))
-        durations = [r.audit_duration_sec for r in self._records if r.audit_duration_sec > 0]
-        return {
-            "pending": self.get_pending_count(),
-            "today_reviewed": today_reviewed,
-            "pass_rate": round(approved / total * 100, 1) if total > 0 else 0,
-            "avg_duration": round(sum(durations) / len(durations), 1) if durations else 0,
-        }
+        session = get_meta_session()
+        try:
+            total = session.query(RRec).filter(
+                RRec.tenant_id == self._tenant_id,
+            ).count()
+            if total == 0:
+                return {"pending": 0, "today_reviewed": 0, "pass_rate": 0, "avg_duration": 0}
+
+            pending = session.query(RRec).filter(
+                RRec.tenant_id == self._tenant_id,
+                RRec.status == "pending",
+            ).count()
+
+            approved = session.query(RRec).filter(
+                RRec.tenant_id == self._tenant_id,
+                RRec.status.in_(["approved", "corrected"]),
+            ).count()
+
+            today = _time.strftime("%Y-%m-%d")
+            today_reviewed = session.query(RRec).filter(
+                RRec.tenant_id == self._tenant_id,
+                RRec.completed_at >= today,
+            ).count()
+
+            avg_dur = session.query(func.avg(RRec.audit_duration_sec)).filter(
+                RRec.tenant_id == self._tenant_id,
+                RRec.audit_duration_sec > 0,
+            ).scalar()
+
+            return {
+                "pending": pending,
+                "today_reviewed": today_reviewed,
+                "pass_rate": round(approved / total * 100, 1),
+                "avg_duration": round(avg_dur, 1) if avg_dur else 0,
+            }
+        finally:
+            session.close()
 
     # ── 操作日志 ──
 
     def add_log(self, username: str, action: str, target: str, detail: str = "") -> ReviewLog:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewLog as RL
+
         self._ensure_loaded()
         entry = ReviewLog(username=username, action=action, target=target, detail=detail)
-        entry.id = _hash_id(entry.username + entry.action + entry.target + _now())
+        import secrets
+        entry.id = _hash_id(entry.username + entry.action + entry.target + _now() + secrets.token_hex(4))
         entry.created_at = _now()
+
+        session = get_meta_session()
+        try:
+            row = RL(
+                id=entry.id, tenant_id=self._tenant_id,
+                username=username, action=action,
+                target=target, detail=detail,
+                created_at=entry.created_at,
+            )
+            session.add(row)
+            session.flush()
+            # Enforce 2000 limit
+            with session.no_autoflush:
+                all_ids = [x[0] for x in session.query(RL.id).filter(
+                    RL.tenant_id == self._tenant_id,
+                ).order_by(RL.created_at.desc()).all()]
+            if len(all_ids) > 2000:
+                for old_id in all_ids[2000:]:
+                    session.query(RL).filter(RL.id == old_id).delete()
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
         with self._lock:
             self._logs.insert(0, entry)
             if len(self._logs) > 2000:
                 self._logs = self._logs[:2000]
-            self._save_logs()
         return entry
 
     def list_logs(self, days: int = 30, limit: int = 200) -> list[ReviewLog]:
+        from ..models.base import get_meta_session
+        from ..models.review import ReviewLog as RL
+
         self._ensure_loaded()
-        cutoff = _time.time() - days * 86400
-        result = []
-        for l in self._logs:
-            try:
-                ts = _time.mktime(_time.strptime(l.created_at, "%Y-%m-%d %H:%M:%S"))
-            except Exception:
-                ts = 0
-            if ts >= cutoff:
-                result.append(l)
-        result.sort(key=lambda l: l.created_at, reverse=True)
-        return result[:limit]
+        cutoff = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(_time.time() - days * 86400))
+
+        session = get_meta_session()
+        try:
+            rows = session.query(RL).filter(
+                RL.tenant_id == self._tenant_id,
+                RL.created_at >= cutoff,
+            ).order_by(RL.created_at.desc()).limit(limit).all()
+            return [ReviewLog(
+                id=r.id, username=r.username or "", action=r.action or "",
+                target=r.target or "", detail=r.detail or "",
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            ) for r in rows]
+        finally:
+            session.close()
 
 
 # ── 单例 ──

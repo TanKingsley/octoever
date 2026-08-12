@@ -29,6 +29,7 @@ def _get_cached_user_store() -> UserStore:
 
 # 公开路径（不需鉴权）
 _PUBLIC_PREFIXES = (
+    "/auth/",
     "/api/v1/auth/login",
     "/api/v1/health",
     "/docs", "/openapi.json", "/redoc",
