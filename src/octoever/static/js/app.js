@@ -54,7 +54,6 @@ app.component('left-nav-bar', {
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
-    <a v-if="App.role==='super_admin'" href="/spaces" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--text-secondary);font-size:14px" title="空间管理">${Icons.cube}</a>
   </nav>`,
 });
 
@@ -135,7 +134,7 @@ app.component('status-bar', {
   },
   template: `<div id="status-bar">
     <span class="brand"><img src="/img/octopus.png" class="sb-logo"> OctoEver</span>
-    <span class="sb-version">v0.11.12</span>
+    <span class="sb-version">v1.0.0</span>
     <span class="sb-indicator" @click="clickDot('db')" @mouseenter="tooltip='db'" @mouseleave="tooltip=null">
       <span class="dot" :class="statusCls('db')"></span><span class="sb-label">DB</span>
       <span class="sb-tip" v-if="tooltip==='db'" v-text="h('db')"></span>
@@ -166,7 +165,7 @@ app.component('status-bar', {
             <span v-if="App.role==='super_admin'" style="font-size:9px;color:var(--text-dim)">{{ t.user_count }} 用户</span>
           </div>
           <div class="sb-tenant-menu-footer" v-if="App.role==='super_admin'">
-            <a href="/spaces">⚙️ 管理空间</a>
+            <a href="/spaces" style="display:flex;align-items:center;gap:4px;">${Icons.cube}管理空间</a>
           </div>
         </div>
       </div>

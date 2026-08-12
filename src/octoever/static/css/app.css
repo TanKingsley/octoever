@@ -62,7 +62,7 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .sb-logo { width:18px; height:18px; flex-shrink:0; }
 
 /* Status Bar — version */
-.sb-version { font-size:9px; color:var(--text-dim); flex-shrink:0; }
+.sb-version { font-size:10px; color:var(--text-dim); flex-shrink:0; line-height:1; }
 
 /* Status Bar — health indicators */
 .sb-indicator { position:relative; display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:var(--r-sm); cursor:pointer; transition:background var(--transition); user-select:none; }
