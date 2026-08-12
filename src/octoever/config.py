@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     # ---- 数据库 ----
     database_url: str = "sqlite:///./data/dev.db"
 
+    # ---- 元数据数据库（OctoEver 自身存储） ----
+    meta_database_url: str = "mysql+pymysql://root:***REDACTED***@127.0.0.1:3306/octoever_meta"
+
     # ---- Embedding ----
     embedding_provider: Literal["local", "openai"] = "local"
     embedding_model: str = "all-MiniLM-L6-v2"
