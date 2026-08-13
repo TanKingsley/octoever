@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..config import settings
 from ..extraction.store import ModelConfig, get_extraction_store
-from .routes_extraction_utils import _require_role, get_tenant, _mask_sensitive, _log
+from .routes_extraction_utils import _require_role, get_tenant, _mask_sensitive, _log, _SENSITIVE_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -208,8 +208,7 @@ async def _test_fastgpt(base_url: str, app_id: str, authorization: str, timeout:
     if _auth != _raw_auth:
         logger.warning("[FastGPT] Authorization 含非 ASCII 字符，已自动清洗")
     headers = {"Authorization": _auth, "Content-Type": "application/json"}
-    _auth_masked = _auth[:20] + '...' if len(_auth) > 20 else _auth
-    logger.info(f"[FastGPT] 发送请求: url={base_url} appId={app_id} auth={_auth_masked}")
+    logger.info(f"[FastGPT] 发送请求: url={base_url} appId={app_id} auth={'***' if _auth else ''}")
     resp = httpx.post(base_url, json=payload, headers=headers, timeout=float(timeout))
     logger.info(f"[FastGPT] 响应: status={resp.status_code} content_type={resp.headers.get('content-type','')}")
     if resp.status_code >= 400:
@@ -276,7 +275,7 @@ async def test_unsaved_model(request: Request):
     """测试未保存的模型配置——从表单直接传入参数。"""
     _require_role(request, "analyst")
     body = await request.json()
-    logger.info(f"模型测试(未保存)入参: {_json.dumps({k: v for k, v in body.items() if k not in ('api_key','secret_key','access_key')}, ensure_ascii=False)}")
+    logger.info(f"模型测试(未保存)入参: {_json.dumps({k: v for k, v in body.items() if k not in _SENSITIVE_KEYS}, ensure_ascii=False)}")
 
     mode = body.get("mode", "public")
     missing = _check_model_missing(mode, body)
@@ -307,7 +306,7 @@ async def test_unsaved_model(request: Request):
         elif mode == "fastgpt" and body.get("base_url"):
             _auth = body.get("authorization", "")
             logger.info(f"[FastGPT] 测试入参: base_url={body.get('base_url','')} app_id={body.get('app_id','')} "
-                        f"authorization={_auth[:20] + ('...' if len(_auth) > 20 else '')} timeout={timeout}")
+                        f"authorization={'***' if _auth else ''} timeout={timeout}")
             return await _test_fastgpt(body["base_url"], body.get("app_id", ""),
                                        body.get("authorization", ""), timeout)
         else:
