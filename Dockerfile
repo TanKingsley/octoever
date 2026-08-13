@@ -5,7 +5,18 @@ WORKDIR /app
 # apt → 阿里云
 RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends curl && \
+    apt-get install -y --no-install-recommends \
+        curl \
+        # RapidOCR 依赖的 OpenCV 需要这些系统库；精简镜像缺了会在运行时报
+        # "libxcb.so.1 / libGL.so.1 / libgthread-2.0.so.0: cannot open shared object file"
+        libgl1 \
+        libglib2.0-0 \
+        libxcb1 \
+        libsm6 \
+        libxext6 \
+        libxrender1 \
+        libgomp1 \
+        && \
     rm -rf /var/lib/apt/lists/*
 
 COPY . .
