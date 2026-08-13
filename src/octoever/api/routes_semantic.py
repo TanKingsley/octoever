@@ -14,7 +14,6 @@ import openpyxl
 
 from ..config import settings
 from ..cache import CacheResult, SemanticCache
-from ..db.connector import DatabaseConnector
 from ..db.executor import SQLExecutor
 from ..fewshot.retriever import FewShotRetriever
 from ..fewshot.store import FewShotExample, FewShotStore
@@ -222,8 +221,7 @@ async def delete_folder(ftype: str, name: str, request: Request):
 async def auto_discover_relations(request: Request):
     """从数据库自动发现外键关联。"""
     from ..semantic.store import get_semantic_store
-    from ..db.connector import DatabaseConnector
-    connector = DatabaseConnector()
+    connector = get_connector(get_tenant(request))
     tables = connector.get_table_names()
     store = get_semantic_store(get_tenant(request))
     discovered = 0

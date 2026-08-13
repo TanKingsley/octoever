@@ -35,7 +35,7 @@ async def execute_dml_directly(request: Request):
     if not sql:
         raise HTTPException(status_code=400, detail="SQL 不能为空")
 
-    executor = get_executor()
+    executor = get_executor(get_tenant(request))
     valid, err = executor.validate(sql, allow_dml=True)
     if not valid:
         return {"status": "validation_failed", "error": err}
@@ -139,7 +139,7 @@ async def preview_dml(request: Request):
 
     if preview_sql:
         try:
-            executor = get_executor()
+            executor = get_executor(get_tenant(request))
             result = executor.execute(preview_sql)
             if result.success and result.rows:
                 affected = result.rows[0][0] if result.rows[0] else 0
@@ -194,7 +194,7 @@ async def approve_dml(entry_id: str, request: Request):
 
     # 执行 DML（admin 审批通过，允许增删改）
     username = request.scope.get("username", "")
-    executor = get_executor()
+    executor = get_executor(get_tenant(request))
     valid, err = executor.validate(entry.sql, allow_dml=True)
     if not valid:
         return {"status": "validation_failed", "error": err}

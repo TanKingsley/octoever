@@ -39,6 +39,7 @@ async def list_tenants(request: Request):
             id=t.id,
             name=t.name,
             description=t.description,
+            database_url=t.database_url,
             created_at=t.created_at,
             user_count=t.user_count,
         )
@@ -51,13 +52,14 @@ async def create_tenant(req: TenantCreateRequest, request: Request):
     """创建新空间（super_admin 专属）。"""
     _require_super_admin(request)
     store = get_tenant_store()
-    t = store.create(req.id, req.name, req.description)
+    t = store.create(req.id, req.name, req.description, database_url=req.database_url)
     if t is None:
         raise HTTPException(status_code=409, detail=f"空间 '{req.id}' 已存在")
     return TenantOut(
         id=t.id,
         name=t.name,
         description=t.description,
+        database_url=t.database_url,
         created_at=t.created_at,
         user_count=t.user_count,
     )
@@ -68,13 +70,14 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
     """更新空间名称/描述（super_admin 专属）。"""
     _require_super_admin(request)
     store = get_tenant_store()
-    t = store.update(tenant_id, name=req.name, description=req.description)
+    t = store.update(tenant_id, name=req.name, description=req.description, database_url=req.database_url)
     if t is None:
         raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
     return TenantOut(
         id=t.id,
         name=t.name,
         description=t.description,
+        database_url=t.database_url,
         created_at=t.created_at,
         user_count=t.user_count,
     )

@@ -13,6 +13,7 @@ from fastapi import Request
 
 from ..cache import SemanticCache
 from ..config import settings
+from ..db import tenant_connector as _tenant_connector
 from ..db.connector import DatabaseConnector
 from ..db.executor import SQLExecutor
 from ..fewshot.retriever import FewShotRetriever
@@ -30,18 +31,14 @@ logger = logging.getLogger(__name__)
 
 # ---- 全局单例 ----
 
-_connector: DatabaseConnector | None = None
-_lock_connector = threading.Lock()
-
-_executor: SQLExecutor | None = None
-_lock_executor = threading.Lock()
+_engine: dict[str, LangChainSQLAgent] = {}
+_engine_lock = threading.Lock()
 
 _validator: SQLValidator | None = None
 _lock_validator = threading.Lock()
 _validators_by_dialect: dict[str, SQLValidator] = {}
 _lock_validators_dialect = threading.Lock()
 
-_engine: LangChainSQLAgent | None = None
 _embedding_provider: Any = None
 
 
@@ -108,22 +105,14 @@ def insight_to_text(insight: str) -> str:
 
 # ---- 全局单例获取 ----
 
-def get_connector() -> DatabaseConnector:
-    global _connector
-    if _connector is None:
-        with _lock_connector:
-            if _connector is None:
-                _connector = DatabaseConnector()
-    return _connector
+def get_connector(tenant_id: str = "default") -> DatabaseConnector:
+    """获取某租户的业务库连接（租户级单例，见 db.tenant_connector）。"""
+    return _tenant_connector.get_connector(tenant_id)
 
 
-def get_executor() -> SQLExecutor:
-    global _executor
-    if _executor is None:
-        with _lock_executor:
-            if _executor is None:
-                _executor = SQLExecutor(get_connector().engine)
-    return _executor
+def get_executor(tenant_id: str = "default") -> SQLExecutor:
+    """获取某租户的业务库 SQL 执行器（租户级单例）。"""
+    return _tenant_connector.get_executor(tenant_id)
 
 
 def get_validator(dialect: str | None = None) -> SQLValidator:
@@ -144,11 +133,15 @@ def get_validator(dialect: str | None = None) -> SQLValidator:
     return _validators_by_dialect[key]
 
 
-def get_engine() -> LangChainSQLAgent:
-    global _engine
-    if _engine is None:
-        _engine = LangChainSQLAgent(mode=settings.sql_gen_mode)
-    return _engine
+def get_engine(tenant_id: str = "default") -> LangChainSQLAgent:
+    """获取某租户的 LLM SQL 引擎（租户级单例，绑定该租户的业务库 URL）。"""
+    with _engine_lock:
+        eng = _engine.get(tenant_id)
+        if eng is None:
+            url = _tenant_connector.resolve_tenant_database_url(tenant_id)
+            eng = LangChainSQLAgent(database_url=url, mode=settings.sql_gen_mode)
+            _engine[tenant_id] = eng
+        return eng
 
 
 def get_embedding_provider() -> Any:
@@ -257,19 +250,15 @@ def get_stats_aggregator(tid: str = "default") -> StatsAggregator:
 
 def shutdown_resources() -> None:
     """优雅关闭所有已初始化的资源（供 lifespan shutdown 调用）。"""
-    global _connector, _executor, _engine
-    # 数据库连接池
-    if _connector is not None and _connector._engine is not None:
+    # 数据库连接池（所有租户）
+    _tenant_connector.dispose_all()
+    # LLM 引擎（所有租户，httpx 客户端）
+    for eng in _engine.values():
         try:
-            _connector._engine.dispose()
-        except Exception as e:
-            logger.warning(f"释放数据库连接池失败: {e}")
-    # LLM 引擎（httpx 客户端）
-    if _engine is not None:
-        try:
-            _engine.close()
+            eng.close()
         except Exception as e:
             logger.warning(f"释放 LLM 引擎资源失败: {e}")
+    _engine.clear()
     # Embedding 提供者（ThreadPoolExecutor）
     if _embedding_provider is not None:
         try:
@@ -304,7 +293,7 @@ async def ensure_schema_indexed(tid: str = "default"):
     """确保 schema 已向量索引，返回 SchemaRetriever。"""
     retriever = get_schema_retriever(tid)
     if not _SCHEMA_INDEXED.get(tid):
-        connector = get_connector()
+        connector = get_connector(tid)
         tables = connector.get_all_tables_info()
         if tables:
             await retriever.index_tables(tables)

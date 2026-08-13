@@ -22,6 +22,7 @@ class Tenant:
     id: str
     name: str
     description: str = ""
+    database_url: str = ""
     created_at: str = ""
     user_count: int = 0
 
@@ -42,6 +43,7 @@ class TenantStore:
             id=row.tenant_id,
             name=row.name,
             description=row.description or "",
+            database_url=row.database_url or "",
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         )
 
@@ -107,7 +109,7 @@ class TenantStore:
     def exists(self, tenant_id: str) -> bool:
         return self.get(tenant_id) is not None
 
-    def create(self, tenant_id: str, name: str, description: str = "") -> Tenant | None:
+    def create(self, tenant_id: str, name: str, description: str = "", database_url: str = "") -> Tenant | None:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.core import Tenant as TenantModel
@@ -123,6 +125,7 @@ class TenantStore:
                 tenant_id=tenant_id,
                 name=name,
                 description=description,
+                database_url=database_url,
                 created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
             )
             session.add(row)
@@ -136,7 +139,7 @@ class TenantStore:
             session.close()
 
     def update(self, tenant_id: str, name: str | None = None,
-               description: str | None = None) -> Tenant | None:
+               description: str | None = None, database_url: str | None = None) -> Tenant | None:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.core import Tenant as TenantModel
@@ -152,6 +155,8 @@ class TenantStore:
                 row.name = name
             if description is not None:
                 row.description = description
+            if database_url is not None:
+                row.database_url = database_url
             row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
             session.commit()
             logger.info(f"空间已更新: id={tenant_id}")

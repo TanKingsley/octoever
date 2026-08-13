@@ -212,8 +212,8 @@ class SchemaRetriever:
 
         # 外键扩展：顺藤摸瓜补上关联表，让 LLM 知道 JOIN 关系
         if expand_fk and tables:
-            from ..db.connector import DatabaseConnector
-            connector = DatabaseConnector()
+            from ..db.tenant_connector import get_connector
+            connector = get_connector(self._tenant_id)
             all_tables = {t.name: t for t in connector.get_all_tables_info()}
             fk_tables: list[TableInfo] = []
             for t in tables:
@@ -233,8 +233,8 @@ class SchemaRetriever:
     async def retrieve_prompt(self, question: str, top_k: int = 8) -> str:
         """检索相关表并直接生成 prompt 文本（含样例数据）。"""
         tables = await self.retrieve(question, top_k=top_k)
-        from ..db.connector import DatabaseConnector
-        connector = DatabaseConnector()
+        from ..db.tenant_connector import get_connector
+        connector = get_connector(self._tenant_id)
         lines: list[str] = []
         for t in tables:
             sample = connector.get_table_sample(t.name)

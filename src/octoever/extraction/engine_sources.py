@@ -47,9 +47,9 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None], tena
     """快速估算数据源条目数（不加载全部数据）。"""
     src_type = source.get("type", "")
     if src_type == "db_field":
-        from ..db.connector import DatabaseConnector
+        from ..db.tenant_connector import get_connector
         import sqlalchemy as sa
-        connector = DatabaseConnector()
+        connector = get_connector(tenant_id)
         table = source.get("table_name", "")
         field = source.get("field_name", "")
         where = source.get("where_clause", "")
@@ -131,7 +131,7 @@ async def _read_source(source: dict, store, current_model: ModelConfig | None,
     src_type = source.get("type", "")
 
     if src_type == "db_field":
-        return await _read_db(source, emit_log)
+        return await _read_db(source, emit_log, tenant_id)
     elif src_type == "file_upload":
         return await _read_files(source, store, current_model, emit_log, tenant_id)
     elif src_type == "server_dir":
@@ -142,7 +142,7 @@ async def _read_source(source: dict, store, current_model: ModelConfig | None,
         raise ValueError(f"不支持的数据源类型: {src_type}")
 
 
-async def _read_db(source: dict, emit_log: Callable[[str, str], None]) -> list[dict]:
+async def _read_db(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
     """从数据库字段读取数据。"""
     table = source.get("table_name", "")
     field = source.get("field_name", "")
@@ -155,8 +155,8 @@ async def _read_db(source: dict, emit_log: Callable[[str, str], None]) -> list[d
     if not (_valid_ident(table) and _valid_ident(field) and _valid_ident(pk)):
         raise ValueError("table_name/field_name/pk_field 包含非法字符")
 
-    from ..db.connector import DatabaseConnector
-    connector = DatabaseConnector()
+    from ..db.tenant_connector import get_connector
+    connector = get_connector(tenant_id)
     engine = connector.engine
 
     limit = source.get("batch_size", 0)

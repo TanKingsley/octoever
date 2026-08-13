@@ -447,15 +447,18 @@ class TenantCreateRequest(BaseModel):
     id: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-z0-9_-]+$")
     name: str = Field(..., min_length=1, max_length=100)
     description: str = ""
+    database_url: str = ""
 
 class TenantUpdateRequest(BaseModel):
     name: str | None = None
     description: str | None = None
+    database_url: str | None = None
 
 class TenantOut(BaseModel):
     id: str
     name: str
     description: str = ""
+    database_url: str = ""
     created_at: str = ""
     user_count: int = 0
 

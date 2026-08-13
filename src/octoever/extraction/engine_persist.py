@@ -13,12 +13,12 @@ logger = logging.getLogger(__name__)
 
 
 async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
-                              result_ids: list[str] | None = None) -> int:
+                              result_ids: list[str] | None = None, tenant_id: str = "default") -> int:
     """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。"""
-    from ..db.connector import DatabaseConnector
+    from ..db.tenant_connector import get_connector
     import sqlalchemy as sa
 
-    connector = DatabaseConnector()
+    connector = get_connector(tenant_id)
     engine = connector.engine
     config = store.get_config(task.config_id) if task.config_id else None
     exec_s = task.exec_settings or {}

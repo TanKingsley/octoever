@@ -14,7 +14,6 @@ import openpyxl
 
 from ..config import settings
 from ..cache import CacheResult, SemanticCache
-from ..db.connector import DatabaseConnector
 from ..db.executor import SQLExecutor
 from ..fewshot.retriever import FewShotRetriever
 from ..fewshot.store import FewShotExample, FewShotStore
@@ -85,7 +84,7 @@ async def health_check(request: Request):
     db_dialect = ""
     table_count = 0
     try:
-        connector = get_connector()
+        connector = get_connector(get_tenant(request))
         db_ok = connector.test_connection()
         db_dialect = connector._get_dialect_name()
         table_count = len(connector.get_table_names()) if db_ok else 0
@@ -111,7 +110,7 @@ async def health_check(request: Request):
     engine_mode = ""
     engine_model = ""
     try:
-        engine = get_engine()
+        engine = get_engine(get_tenant(request))
         engine_mode = engine.mode
         engine_model = engine.model
         if settings.llm_provider == "openai":
@@ -146,7 +145,7 @@ async def health_check(request: Request):
 @router.get("/schema", response_model=SchemaInfo)
 async def get_schema(request: Request):
     """获取数据库完整 schema 信息。"""
-    connector = get_connector()
+    connector = get_connector(get_tenant(request))
     tables = connector.get_all_tables_info()
     return SchemaInfo(
         tables=[{
@@ -161,13 +160,13 @@ async def get_schema(request: Request):
 @router.post("/schema/index")
 async def index_schema(request: Request):
     """手动重建 schema 向量索引。"""
-    connector = get_connector()
+    connector = get_connector(get_tenant(request))
     retriever = get_schema_retriever(get_tenant(request))
     tables = connector.get_all_tables_info()
     retriever.clear_index()
     await retriever.index_tables(tables)
     from .deps import _SCHEMA_INDEXED, get_tenant
-    _SCHEMA_INDEXED["default"] = True
+    _SCHEMA_INDEXED[get_tenant(request)] = True
     logger.info(f"重建索引完成: tables={len(tables)}")
     return {"status": "ok", "indexed_tables": len(tables)}
 
@@ -182,8 +181,8 @@ async def get_schema_profile(request: Request, table: str | None = None):
     if not table:
         return {"tables": []}
 
-    connector = get_connector()
-    executor = get_executor()
+    connector = get_connector(get_tenant(request))
+    executor = get_executor(get_tenant(request))
 
     # 取该表的列信息
     try:
@@ -240,7 +239,7 @@ _CHAT_KEYWORDS = [
 @router.get("/schema/preview/{table_name}")
 async def preview_table(request: Request, table_name: str):
     """预览单张表：列信息 + 样例数据（0 LLM 调用，复用采样缓存）。"""
-    connector = get_connector()
+    connector = get_connector(get_tenant(request))
     # 查找表
     tables = connector.get_all_tables_info()
     target = None
@@ -274,7 +273,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
         # 意图分类：闲聊直接走 LLM，不触发 SQL 流水线
         intent = await _classify_intent(req.question)
         if intent == "chat":
-            engine = get_engine()
+            engine = get_engine(get_tenant(request))
             chat_result = await engine.generate_sql(
                 question=req.question,
                 schema_prompt="(chat mode)",
@@ -293,8 +292,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
 
         # 元数据问题：直接返回内省结果，不调 LLM
         if intent == "meta":
-            from ..db.connector import DatabaseConnector
-            connector = DatabaseConnector()
+            connector = get_connector(get_tenant(request))
             tables = connector.get_all_tables_info()
             # 用轻量 LLM 给每张表生成一句话描述（~100 token，< 1s）
             import asyncio as _asyncio
@@ -494,7 +492,7 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
     if not validation.is_valid:
         return SQLResult(sql=req.sql, validation_errors=validation.errors)
 
-    executor = get_executor()
+    executor = get_executor(get_tenant(request))
     result = await executor.execute_async(req.sql)
 
     clean_rows = []

@@ -191,7 +191,7 @@ async def run_pipeline(
         logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
     if not schema_prompt:
         # 降级：直接取全表 DDL，但限制 15 张防止 token 爆炸
-        all_tables = get_connector().get_all_tables_info()
+        all_tables = get_connector(tenant_id).get_all_tables_info()
         capped = all_tables[:15]
         schema_prompt = "\n".join(t.to_prompt_text() for t in capped)
         if len(all_tables) > 15:
@@ -259,7 +259,7 @@ async def run_pipeline(
                 logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
             elif cache_result.source == "cache_llm_fill_needed":
                 fill_sql = await _llm_fill_variables(
-                    engine=get_engine(), sql_template=cache_result.cached_sql_template or "",
+                    engine=get_engine(tenant_id), sql_template=cache_result.cached_sql_template or "",
                     cached_question=cache_result.cached_original_q or "",
                     new_question=req.question, new_var_map=cache_result.var_map or {},
                 )
@@ -347,7 +347,7 @@ async def run_pipeline(
     # ============================================================
     #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
     # ============================================================
-    engine = get_engine()
+    engine = get_engine(tenant_id)
     # 每次查询前更新成本追踪上下文
     try:
         if hasattr(engine._llm, "set_context"):
@@ -552,7 +552,7 @@ async def run_pipeline(
     # 7b. 执行 SQL
     if req.execute and gen_result.sql and not validation_errors and not is_dml:
         logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
-        exec_result = await get_executor().execute_async(gen_result.sql)
+        exec_result = await get_executor(tenant_id).execute_async(gen_result.sql)
         executed = True
         if exec_result.success:
             columns = exec_result.columns

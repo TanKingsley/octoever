@@ -651,7 +651,7 @@ class ExtractionEngine:
 
     async def _save_results_to_db(self, task: ExtractionTask, result_ids: list[str] | None = None) -> int:
         """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。"""
-        return await _save_results_to_db_impl(task, self._active_store, self._emit_log, result_ids)
+        return await _save_results_to_db_impl(task, self._active_store, self._emit_log, result_ids, tenant_id=self._tenant_id)
 
     def _recalc_stats(self, task: ExtractionTask, store=None) -> None:
         """重新统计任务成功/失败数。"""
