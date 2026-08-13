@@ -78,6 +78,12 @@ _FORBIDDEN_SET_SCOPE_RE = re.compile(
 # Command 类型中以 SET 开头的语句，走 SET 白名单校验（而非通用 Command 前缀白名单）
 _SET_COMMAND_RE = re.compile(r"^set\b", re.I)
 
+# 内部方言名 → sqlglot 方言名（sqlglot 使用 postgres/tsql，而非 postgresql/mssql）
+_SQLGLOT_DIALECT = {
+    "postgresql": "postgres",
+    "mssql": "tsql",
+}
+
 
 def _func_name(node) -> str:
     """提取函数节点名称（Anonymous 节点需从 .name 读取，其余用 sql_name()）。"""
@@ -184,7 +190,8 @@ class SQLExecutor:
             return False, "SQL 为空"
 
         try:
-            statements = sqlglot.parse(sql, read=self._dialect, error_level=sqlglot.ErrorLevel.RAISE)
+            read_dialect = _SQLGLOT_DIALECT.get(self._dialect, self._dialect)
+            statements = sqlglot.parse(sql, read=read_dialect, error_level=sqlglot.ErrorLevel.RAISE)
         except Exception as e:
             return False, f"SQL 解析失败: {e}"
 
