@@ -263,6 +263,10 @@ ALLOW_EXECUTION=true
 # 首次构建镜像（约 5~10 分钟，要下载 PyTorch + 模型）
 docker compose build
 
+# 关键：放开 data 目录写权限（容器以非 root 用户 octoever 运行，否则会 Permission denied）
+mkdir -p data
+chmod -R 777 data
+
 # 启动所有服务（后台运行）
 docker compose up -d
 
@@ -273,7 +277,7 @@ docker compose ps
 docker compose logs octoever --tail 50
 ```
 
-> Reranker 容器首次启动会自动下载约 1.1GB 的模型，需要几分钟。日志里看到 `模型加载成功` 才算就绪。
+> Reranker 容器首次启动会自动下载约 1.1GB 的模型，需要几分钟。日志里看到 `模型加载成功` 才算就绪。健康检查已放宽到约 10 分钟，下载慢也不会被误判 unhealthy。
 
 ---
 
@@ -445,6 +449,7 @@ docker compose up -d                 # 再次启动
 | LLM 报 401 | 检查 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`（DeepSeek 要带 `/v1`） |
 | Reranker 不生效 | `docker compose ps reranker` 看是否 healthy；`docker compose logs reranker` 看是否 `模型加载成功` |
 | Reranker 模型下载慢/失败 | 首次启动要下载 ~1.1GB 模型，耐心等待；网络受限可配置镜像 `HF_ENDPOINT=https://hf-mirror.com` |
+| Reranker 报 `Permission denied: /app/data/huggingface/...` | 容器以非 root 用户 `octoever` 运行，宿主机 `data/` 目录不可写。执行 `chmod -R 777 data` 后 `docker compose up -d` |
 | 容器起不来 | 用 `docker compose up -d`（不是 restart）；改了 yml 或 env 后要先 down 再 up |
 | 静态页面没更新 | 源码已挂载，`git pull` 后 `docker compose restart octoever` |
 
