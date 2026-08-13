@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,7 +15,6 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
 from ..config import settings
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,22 @@ _FORBIDDEN_FUNCTIONS = {
     "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf",
     "pg_rotate_logfile",
 }
+
+# SET 语句：仅允许会话级安全变量（超时/时区），禁止 GLOBAL/PERSIST 服务端全局配置。
+# 与 _ALLOWED_STATEMENT_TYPES 中 Set 的注释「用于超时/只读配置」保持一致。
+_ALLOWED_SET_VARS = {
+    "statement_timeout", "lock_timeout",      # PostgreSQL
+    "max_execution_time",                     # MySQL
+    "time_zone", "timezone",                  # 时区
+}
+
+# 服务端全局作用域（禁止）：SET GLOBAL / SET PERSIST / SET @@global. / SET @@persist.
+_FORBIDDEN_SET_SCOPE_RE = re.compile(
+    r"\bset\s+(?:global|persist)\b|\bset\s+@@(?:global|persist)\s*\.", re.I
+)
+
+# Command 类型中以 SET 开头的语句，走 SET 白名单校验（而非通用 Command 前缀白名单）
+_SET_COMMAND_RE = re.compile(r"^set\b", re.I)
 
 
 def _func_name(node) -> str:
@@ -200,8 +217,18 @@ class SQLExecutor:
             # 2.5 Command 类型额外检查 SQL 前缀
             if "Command" in stmt_type:
                 sql_upper = sql.upper().strip()
-                if not sql_upper.startswith(_ALLOWED_COMMAND_PREFIXES):
+                if _SET_COMMAND_RE.match(sql_upper):
+                    ok, err = self._validate_set(stmt)
+                    if not ok:
+                        return False, err
+                elif not sql_upper.startswith(_ALLOWED_COMMAND_PREFIXES):
                     return False, f"不允许的命令: {sql_upper[:50]}"
+
+            # 2.6 SET 语句白名单校验（仅会话级安全变量，禁止 GLOBAL/PERSIST）
+            if "Set" in stmt_type:
+                ok, err = self._validate_set(stmt)
+                if not ok:
+                    return False, err
 
             # 3. 深度遍历子查询，确保无写操作
             for node in stmt.walk():
@@ -217,6 +244,42 @@ class SQLExecutor:
                     if fname in _FORBIDDEN_FUNCTIONS:
                         return False, f"禁止的 SQL 函数: {fname}"
 
+        return True, None
+
+    def _validate_set(self, stmt) -> tuple[bool, str | None]:
+        """校验 SET 语句：仅放行会话级安全变量，禁止 GLOBAL/PERSIST 服务端全局配置。
+
+        - 作用域：拒绝 SET GLOBAL / SET PERSIST / SET @@global. / SET @@persist.
+          （sqlglot 在多数方言下会丢弃作用域关键字，故用 stmt.sql() 忠实重放的文本做正则）。
+        - 变量：逐项从 AST 提取目标名，命中 _ALLOWED_SET_VARS 白名单才放行；
+          SET TRANSACTION / SET NAMES 单独按前缀放行，其余一律拒绝。
+        """
+        from sqlglot import exp
+
+        stmt_sql = (stmt.sql() if stmt is not None else "").upper().strip()
+        if _FORBIDDEN_SET_SCOPE_RE.search(stmt_sql):
+            return False, "禁止修改服务端全局配置（SET GLOBAL / PERSIST）"
+
+        for item in getattr(stmt, "expressions", []):
+            this = item.this
+            if this is None:
+                # SET TRANSACTION READ ONLY / ISOLATION LEVEL
+                if not stmt_sql.startswith(("SET TRANSACTION", "SET SESSION TRANSACTION",
+                                            "SET LOCAL TRANSACTION")):
+                    return False, "不允许的 SET 语句"
+                continue
+            if isinstance(this, exp.Var):
+                # SET NAMES utf8mb4
+                if not stmt_sql.startswith("SET NAMES"):
+                    return False, "不允许的 SET 语句（仅允许 SET NAMES 字符集）"
+                continue
+            if isinstance(this, exp.EQ):
+                lhs = this.this
+                var = (getattr(lhs, "name", None) or "").lower()
+                if var not in _ALLOWED_SET_VARS:
+                    return False, f"不允许的 SET 变量: {var or lhs}"
+                continue
+            return False, "不允许的 SET 语句"
         return True, None
 
     def execute(self, sql: str, allow_dml: bool = False) -> ExecuteResult:

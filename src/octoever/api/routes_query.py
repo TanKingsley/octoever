@@ -486,7 +486,12 @@ async def format_sql(request: Request, req: FormatSQLRequest):
 @router.post("/execute", response_model=SQLResult)
 async def execute_sql(req: ExecuteSQLRequest, request: Request):
     """直接执行 SQL（安全模式：只读 + 超时 + 行数限制）。"""
-    logger.info(f"SQL 执行: user={request.scope.get('username', '')} sql={req.sql[:200]}")
+    # 角色门控：直接执行原始 SQL 属于分析师及以上能力，viewer/editor 走自然语言查询接口
+    role = request.scope.get("role", "")
+    if role not in ("admin", "super_admin", "analyst"):
+        raise HTTPException(status_code=403, detail="仅分析师及以上角色可直接执行 SQL")
+    username = request.scope.get("username", "")
+    logger.info(f"SQL 执行: user={username} sql={req.sql[:200]}")
     validator = get_validator()
     validation = validator.validate_syntax(req.sql)
     if not validation.is_valid:
@@ -512,6 +517,8 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
                     clean_row.append(v)
             clean_rows.append(clean_row)
 
+    from ..utils.audit_log import audit
+    audit(username, "SQL执行", f"直接执行 SQL: {req.sql[:120]}", request.client.host if request.client else "")
     return SQLResult(
         sql=req.sql,
         executed=True,
