@@ -29,6 +29,10 @@ sqlglot==25.34.1
 
 # ---- 向量数据库 ----
 chromadb==0.6.3
+# 锁 posthog 到 3.0.1：chromadb 0.6.3 的遥测按旧 API 调 posthog.capture(uid, event, props)，
+# 而 posthog 4.x+ 改签名只收 1 个位置参数，会抛 TypeError（即便 telemetry 已禁用），
+# 每次启动刷 ERROR 日志。3.0.1 签名兼容且 disabled 时静默。
+posthog==3.0.1
 
 # ---- Web 框架 ----
 fastapi==0.141.1
