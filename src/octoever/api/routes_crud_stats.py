@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from ..config import settings
 from .deps import get_stats_aggregator, get_tenant
 from .schemas import DashboardOut
 
 router = APIRouter()
+
+
+def _require_admin(request: Request) -> None:
+    """仅管理员（admin/super_admin）可访问邮件配置与审计日志。"""
+    role = request.scope.get("role", "")
+    if role not in ("admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="仅管理员可访问")
 
 
 # ══ Stats dashboard ══
@@ -41,12 +48,14 @@ async def stats_top_tables(request: Request, limit: int = 10):
 
 @router.get("/email-schedule")
 async def get_email_schedule(request: Request):
+    _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
     return get_email_scheduler().get_config()
 
 
 @router.put("/email-schedule")
 async def set_email_schedule(req: dict, request: Request):
+    _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
     from ..utils.audit_log import audit
     u = request.scope.get("username", "") if request else ""
@@ -56,6 +65,7 @@ async def set_email_schedule(req: dict, request: Request):
 
 @router.post("/email-schedule/test")
 async def test_email(request: Request):
+    _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
     return {"result": get_email_scheduler().send_test()}
 
@@ -64,11 +74,13 @@ async def test_email(request: Request):
 
 @router.get("/audit-log")
 async def get_audit_log(request: Request, action: str = "", limit: int = 100, offset: int = 0):
+    _require_admin(request)
     from ..utils.audit_log import get_audit_log
     return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)[offset:offset + limit]]
 
 
 @router.get("/audit-log/actions")
 async def get_audit_actions(request: Request):
+    _require_admin(request)
     from ..utils.audit_log import get_action_types
     return get_action_types()

@@ -40,6 +40,16 @@ def _deobfuscate(encoded: str) -> str:
         return ""  # 解码失败，返回空
 
 
+# 邮件配置允许写入的键（白名单，防止任意字段注入）
+_ALLOWED_EMAIL_KEYS = {
+    "enabled", "to", "subject", "smtp_host", "smtp_port", "smtp_user",
+    "smtp_pass", "hour", "minute", "board_id", "period", "weekdays", "monthday",
+}
+
+# SMTP 密码脱敏占位符（对外只返回此值，永不返回明文）
+_PASSWORD_MASK = "********"
+
+
 class EmailScheduler:
     """邮件定时推送调度器。"""
 
@@ -70,21 +80,27 @@ class EmailScheduler:
         atomic_write_json(self._path, self._config)
 
     def get_config(self) -> dict:
-        """返回配置，SMTP 密码已解密。"""
+        """返回配置，SMTP 密码脱敏（不返回明文）。"""
         self._ensure_loaded()
         cfg = dict(self._config)
-        if cfg.get("smtp_pass"):
-            cfg["smtp_pass"] = _deobfuscate(cfg["smtp_pass"])
+        stored = bool(cfg.get("smtp_pass"))
+        cfg["smtp_pass"] = _PASSWORD_MASK if stored else ""
+        cfg["smtp_pass_set"] = stored
         return cfg
 
     def set_config(self, **kwargs) -> dict:
-        """保存配置，SMTP 密码自动混淆存储。"""
+        """保存配置（键白名单），SMTP 密码混淆存储，空/占位不覆盖已存密码。"""
         self._ensure_loaded()
-        self._config.update(kwargs)
-        if self._config.get("smtp_pass"):
-            self._config["smtp_pass"] = _obfuscate(self._config["smtp_pass"])
+        smtp_pass = kwargs.pop("smtp_pass", None)
+        if smtp_pass in ("", _PASSWORD_MASK):
+            smtp_pass = None  # 前端回传的脱敏占位/空值 → 保留原密码
+        for k, v in kwargs.items():
+            if k in _ALLOWED_EMAIL_KEYS:
+                self._config[k] = v
+        if smtp_pass:
+            self._config["smtp_pass"] = _obfuscate(smtp_pass)
         self._save()
-        return self._config
+        return self.get_config()
 
     def send_test(self) -> str:
         """发送测试邮件。"""
