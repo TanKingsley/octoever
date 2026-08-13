@@ -121,6 +121,16 @@ class UserStore:
             except (ValueError, TypeError):
                 pass
 
+        # 迁移：admin 账号若仍使用已知默认口令 @staticpw110，强制首登改密（覆盖已有部署）
+        admin_row = session.query(UserModel).filter(UserModel.username == "admin").first()
+        if admin_row and not admin_row.must_change_password:
+            try:
+                if bcrypt.checkpw(b"@staticpw110", admin_row.password_hash.encode()):
+                    admin_row.must_change_password = True
+                    session.commit()
+            except (ValueError, TypeError):
+                pass
+
     def authenticate(self, username: str, password: str) -> tuple[bool, User | None, str]:
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
