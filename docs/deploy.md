@@ -1,46 +1,114 @@
-# OctoEver 部署指南
+# OctoEver 部署指南（面向小白）
 
-> 版本：v0.14.1 | 最后更新：2026-07-28
+> 最后更新：2026-08-13 | 适用版本：v0.25.x
+
+这份文档从零开始，手把手教你把这个系统跑起来。**不需要你会写代码**，只需要会复制粘贴命令、会编辑一个配置文件即可。
+
+如果你只想在本地电脑上先体验一下，看 [第 1 部分](#1-本地快速体验无-docker)；如果要部署到服务器给别人用，直接跳到 [第 2 部分](#2-docker-生产部署逐步教程)。
 
 ---
 
-## 快速启动（开发环境）
+## 先搞懂一件事：两个数据库
+
+OctoEver 其实会用到**两个数据库**，这是新手最容易搞混的地方，先花 1 分钟搞清楚：
+
+| 名称 | 环境变量 | 用途 | 用什么数据库 |
+|------|----------|------|--------------|
+| **元数据库** | `META_DATABASE_URL` | 存 OctoEver **自己的**数据：用户账号、租户、审计日志、成本记录等 | **MySQL（生产推荐）**，本地开发可用 SQLite |
+| **业务数据库** | `DATABASE_URL` | 存你**要查询的业务数据**（订单、用户、报表等），系统对这个库执行只读查询 | 任意：MySQL / PostgreSQL / SQLite / Oracle 等 |
+
+打个比方：
+
+- **元数据库** = 公司的「员工花名册」，记录谁是谁、有什么权限；
+- **业务数据库** = 公司真正的「业务台账」，是你想用自然语言提问的数据。
+
+两者完全独立，**不能填成同一个值**（即使地址相同，也应该用不同的库名区分开，避免表结构互相污染）。
+
+> ⚠️ 最关键的一步就是 `META_DATABASE_URL`。它不填的话，登录会直接报错（因为用户数据没地方存）。很多「部署失败/登录不了」都是漏了这一项。
+
+---
+
+## 1. 本地快速体验（无 Docker）
+
+适合：只是想在自己电脑上看看效果、没接触过服务器。
+
+**前置条件**：电脑装了 Python 3.10+ 和 Git。
 
 ```bash
-# 1. 安装依赖
-pip install -e ".[dev]"
+# 1. 拉代码
+git clone https://github.com/TanKingsley/octoever.git
+cd octoever
 
-# 2. 配置
+# 2. 建虚拟环境（隔离依赖，避免污染系统环境）
+python3 -m venv .venv
+source .venv/bin/activate          # Windows 用: .venv\Scripts\activate
+
+# 3. 安装依赖
+pip install -e ".[docs]"
+
+# 4. 复制配置模板
 cp .env.example .env
-# 编辑 .env，至少填入 LLM API Key、数据库连接、JWT_SECRET
-
-# 3. 启动
-./run.sh
-
-# → 工作台: http://localhost:8000
-# → 智能提取: http://localhost:8000/extraction
-# → 用户中心: http://localhost:8000/user
-# → API 文档: http://localhost:8000/docs
-# → 监控大盘: http://localhost:8000/dashboard
-# → 业务看板: http://localhost:8000/board
 ```
 
+打开 `.env`，**至少改 4 项**（用任意文本编辑器）：
+
+```ini
+# 1) 元数据库 —— 本地体验先用 SQLite 文件即可，不用装 MySQL
+META_DATABASE_URL=sqlite:///./data/octoever_meta.db
+
+# 2) 业务数据库 —— 也先用 SQLite（系统自带的空库）
+DATABASE_URL=sqlite:///./data/dev.db
+
+# 3) LLM 的 API Key（去 DeepSeek/OpenAI 官网申请）
+OPENAI_API_KEY=sk-你的Key
+OPENAI_BASE_URL=https://api.deepseek.com/v1
+LLM_PROVIDER=openai
+SQL_GEN_MODEL=deepseek-chat
+LIGHT_MODEL=deepseek-chat
+
+# 4) JWT 密钥 —— 用下面命令生成，不填的话程序会拒绝启动
+JWT_SECRET=粘贴生成的随机字符串
+```
+
+生成 JWT 密钥的命令：
+
+```bash
+python3 -c "import secrets; print(secrets.token_hex(32))"
+```
+
+然后启动：
+
+```bash
+./run.sh
+# 等价于: PYTHONPATH=src python -m octoever.main
+```
+
+看到日志后，浏览器打开 **http://localhost:8000**，用下面账号登录（首次登录会强制改密码）：
+
+- 管理员：`admin` / `@staticpw110`
+- 访客：`test` / `Aa123456`
+
+> 💡 首次启动会自动创建元数据库表（`init_meta_db`），也会自动创建上面两个默认账号。业务数据库 `dev.db` 如果不存在，需要你自己往里面导入业务数据，系统只是「只读查询」它。
+
+**停止**：终端里 `Ctrl+C`。
+
 ---
 
-## Docker 生产部署
+## 2. Docker 生产部署（逐步教程）
 
-> 目标：`https://你的域名` → Nginx(SSL) → OctoEver:8000 + ChromaDB
+> 目标：`https://你的域名` → Nginx(HTTPS) → OctoEver + ChromaDB + Reranker
 
----
+下面每一步都给你命令，照着敲就行。整个流程约 30~60 分钟（大部分时间在下载依赖）。
 
-### 前置准备
+### 前置准备清单
 
-| 准备项 | 说明 |
-|--------|------|
-| 云服务器 | Ubuntu 22.04，2 核 4G 起步 |
-| 域名 | 指向服务器 IP |
-| LLM API Key | DeepSeek / OpenAI 等 |
-| 数据库 | MySQL/PostgreSQL |
+| 准备项 | 说明 | 是否必需 |
+|--------|------|----------|
+| 云服务器 | Ubuntu 22.04 / 24.04，建议 **2 核 4G** 起步（Reranker 容器需要 2G 内存） | ✅ 必需 |
+| 域名 | 指向服务器 IP（备案按需，中国大陆服务器通常需要） | 建议 |
+| LLM API Key | DeepSeek / OpenAI 等，需要一个能访问的模型接口 | ✅ 必需 |
+| MySQL | compose 已内置 MySQL 容器（`mysql:8.0`），**无需单独安装** | ✅ 一键部署 |
+| 业务数据库 | 你要查询的那份数据（MySQL/PG/...），需自行导入到容器里的 MySQL | ✅ 必需 |
 
 ---
 
@@ -49,15 +117,22 @@ cp .env.example .env
 ```bash
 ssh root@你的服务器IP
 
-# 安装 Docker
+# 一键安装 Docker + Docker Compose
 curl -fsSL https://get.docker.com | bash
 sudo usermod -aG docker $USER
-exit  # 重新登录使权限生效
+
+# 退出重新登录，让 docker 权限生效
+exit
+ssh root@你的服务器IP
+
+# 验证安装成功
+docker --version
+docker compose version
 ```
 
 ---
 
-### 第 2 步：拉代码
+### 第 2 步：拉取代码
 
 ```bash
 cd /opt
@@ -67,59 +142,168 @@ cd octoever
 
 ---
 
-### 第 3 步：配置 .env
+### 第 3 步：准备 MySQL（一键部署，无需单独安装）
+
+现在 MySQL 已经**内置在 `docker-compose.yml` 里**了，`docker compose up -d` 时会自动拉取 `mysql:8.0` 镜像并启动，**不需要你手动装 MySQL**。
+
+它负责两件事：
+
+1. **元数据库** `octoever_meta` —— 首次启动自动创建（`MYSQL_DATABASE` 已配好），表结构由 OctoEver 启动时自动 `CREATE TABLE`（幂等）。
+2. **业务数据库** —— 容器只是「承载」，**你的业务表和数据要自己导入一次**（OctoEver 只读查询，不会帮你建业务表）。
+
+业务库数据迁移有**两种方式**，任选其一：
+
+**方式一：迁移脚本（推荐，省得手敲）**
+
+项目自带 [scripts/migrate_business_db.sh](../scripts/migrate_business_db.sh)，封装了 `mysqldump` 导出 + `docker compose` 导入。在你的**本地电脑**（有业务库数据的那台）执行：
 
 ```bash
-# 生成 JWT 密钥
+# 一键：本地导出 → scp 上传 → 服务器端导入（需要能 SSH 到服务器）
+export SRC_MYSQL_PASSWORD='本地MySQL密码'
+export DST_MYSQL_PASSWORD='服务端MySQL容器root密码'
+export SSH_HOST='服务器IP'
+./scripts/migrate_business_db.sh push anti_fraud_case anti_fraud_case
+```
+
+如果不想一键（本地和服务器传文件要经过你），拆成两步更稳：
+
+```bash
+# ① 本地导出
+export SRC_MYSQL_PASSWORD='本地MySQL密码'
+./scripts/migrate_business_db.sh dump anti_fraud_case   # 生成 anti_fraud_case_xxx.sql
+
+# ② 传到服务器
+scp anti_fraud_case_*.sql root@服务器IP:/opt/octoever/
+
+# ③ 在服务器上导入
+cd /opt/octoever
+export DST_MYSQL_PASSWORD='服务端MySQL容器root密码'
+./scripts/migrate_business_db.sh load anti_fraud_case anti_fraud_case_*.sql
+```
+
+**方式二：手动两条命令**（等价，脚本内部就是干这个）
+
+```bash
+# ① 在 MySQL 容器里创建你的业务库（库名自定）
+docker compose exec -T mysql mysql -uroot -p'你的密码' \
+  -e "CREATE DATABASE IF NOT EXISTS anti_fraud_case CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+
+# ② 把数据导入进去（从宿主机文件）
+docker compose exec -T mysql mysql -uroot -p'你的密码' anti_fraud_case < dump.sql
+```
+
+> 💡 如果你**只想先跑起来看效果**，可以先跳过业务库导入——元数据库 + 默认账号能正常登录，只是查询业务数据时会提示「表不存在」。
+
+---
+
+### 第 4 步：配置 .env（核心步骤）
+
+```bash
+# 生成两个随机密钥
 python3 -c "import secrets; print(secrets.token_hex(32))"
 
-# 创建 .env
+# 复制模板并编辑
+cp .env.example .env
 nano .env
 ```
 
+下面是**生产环境最小可用配置**，直接照着改（`#` 开头的行是注释，可删）：
+
 ```ini
-# ===== 必填 ====
-DATABASE_URL=mysql+pymysql://用户名:密码@数据库IP:3306/库名
-OPENAI_API_KEY=sk-你的APIKey
-JWT_SECRET=上一步生成的随机字符串
+# ============ 必填：MySQL root 密码（compose 内置 MySQL 容器用） ============
+# 设成你自己的强密码，与下面两个数据库 URL 里的密码保持一致
+MYSQL_ROOT_PASSWORD=你的强密码
 
-# ===== 域名 ====
-CORS_ORIGINS=http://你的服务器IP:8000
+# ============ 必填：元数据库 ============
+# OctoEver 自己的数据（用户/租户/审计）。主机名固定用服务名 `mysql`。
+META_DATABASE_URL=mysql+pymysql://root:你的强密码@mysql:3306/octoever_meta
 
-# ===== LLM ====
+# ============ 必填：业务数据库（你要查询的数据） ============
+# 同样落在 compose 的 MySQL 容器里；库名就是你在第 3 步 CREATE DATABASE 的名字。
+DATABASE_URL=mysql+pymysql://root:你的强密码@mysql:3306/你的业务库名
+
+# ============ 必填：LLM ============
 LLM_PROVIDER=openai
-LIGHT_MODEL=deepseek-v4-flash
+OPENAI_API_KEY=sk-你的APIKey
 OPENAI_BASE_URL=https://api.deepseek.com/v1
+SQL_GEN_MODEL=deepseek-chat
+SQL_GEN_MODE=direct
+LIGHT_MODEL=deepseek-chat
 
-# ===== 安全 ====
-RATE_LIMIT_PER_MINUTE=120
+# ============ 必填：安全 ============
+# 上面生成的随机字符串，32 字符以上。不填/用默认值都会拒绝启动
+JWT_SECRET=粘贴生成的随机字符串
 
-# ===== 其他 ====
-ALLOW_EXECUTION=true
+# ============ 必填：域名 / 访问来源 ============
+# 改成你的域名（用 IP 就写 http://你的IP）
+CORS_ORIGINS=https://你的域名
+
+# ============ 可选但推荐 ============
 EMBEDDING_PROVIDER=local
+EMBEDDING_MODEL=all-MiniLM-L6-v2
+CHROMA_PERSIST_DIR=./data/chroma
+RERANKER_SERVICE_URL=http://reranker:8002
+ALLOW_EXECUTION=true
 ```
+
+关键点说明：
+
+- **`MYSQL_ROOT_PASSWORD`**：compose 里 MySQL 容器的 root 密码，**只对首次启动生效**（数据落盘在 `data/mysql`，改密码要重建数据卷或进容器改）。必须与 `META_DATABASE_URL` / `DATABASE_URL` 里的密码一致。
+- **`META_DATABASE_URL`**：主机名用服务名 `mysql`（compose 内网 DNS 自动解析，不能用 `127.0.0.1`，那是容器自己）。元库 `octoever_meta` 由 MySQL 容器首次启动自动创建。
+- **`DATABASE_URL`**：库名填你在第 3 步 `CREATE DATABASE` 建的那个业务库名。
+- **`JWT_SECRET`**：不填的话程序启动时会打印 `❌ JWT_SECRET 仍为默认开发密钥...` 然后退出，这是**故意**的安全保护，不是 bug。
+- **`RERANKER_SERVICE_URL`**：Docker 部署下固定写 `http://reranker:8002`（容器间用服务名互通）。
+- 其他所有可选配置项的含义，参考 [.env.example](../.env.example) 里的注释。
 
 ---
 
-### 第 4 步：构建 + 启动
+### 第 5 步：构建 + 启动
 
 ```bash
-# 首次构建（3-5 分钟）
+# 首次构建镜像（约 5~10 分钟，要下载 PyTorch + 模型）
 docker compose build
 
-# 启动
+# 启动所有服务（后台运行）
 docker compose up -d
 
-# 查看状态
+# 看是否都起来了（4 个服务都应该 healthy / running）
 docker compose ps
+
+# 看主服务日志（确认没有报错、JWT 校验通过）
 docker compose logs octoever --tail 50
 ```
 
+> Reranker 容器首次启动会自动下载约 1.1GB 的模型，需要几分钟。日志里看到 `模型加载成功` 才算就绪。
+
 ---
 
-### 第 5 步：配置 Nginx + HTTPS
+### 第 6 步：首次登录 + 修改密码
 
-参考部署指南 8-9 步，或使用你已有的 Nginx 配置。关键配置：
+在服务器上先验证服务正常：
+
+```bash
+curl http://127.0.0.1:8000/api/v1/health
+# 返回 {"status":"ok",...} 就对了
+```
+
+然后用浏览器打开 `http://你的服务器IP:8000`，登录：
+
+- 账号：`admin`，密码：`@staticpw110`
+
+**首次登录会强制要求改密码**（这是安全设计）。改完密码后，建议顺手把 `test` 访客账号也登录一次改掉密码，或在管理后台禁用它。
+
+---
+
+### 第 7 步：配置 Nginx + HTTPS（对外访问）
+
+OctoEver 用到了 **SSE 流式响应**（查询结果实时推送），Nginx 配置必须关掉缓冲，否则前端会「一直转圈没结果」。
+
+```bash
+sudo apt install -y nginx
+sudo nano /etc/nginx/sites-available/octoever
+```
+
+粘贴以下配置（把 `你的域名` 换成真实域名）：
 
 ```nginx
 server {
@@ -133,62 +317,100 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_buffering off;          # SSE 必须
-        proxy_read_timeout 120s;      # 长查询
+
+        proxy_buffering off;           # ← SSE 必须关掉缓冲
+        proxy_cache off;
+        proxy_read_timeout 3600s;      # ← 长查询/流式不超时
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
     }
 }
 ```
 
-HTTPS 证书：
+启用并重载：
+
+```bash
+sudo ln -s /etc/nginx/sites-available/octoever /etc/nginx/sites-enabled/
+sudo nginx -t          # 测试配置语法
+sudo systemctl reload nginx
+```
+
+签发 HTTPS 证书（免费，自动续期）：
+
 ```bash
 sudo apt install -y certbot python3-certbot-nginx
 sudo certbot --nginx -d 你的域名
 ```
 
+完成后浏览器访问 `https://你的域名` 即可。
+
 ---
 
-### 日常更新代码
+## 3. 日常运维
 
-**重要：docker-compose.yml 已配置 `./src:/app/src:ro` 源码挂载，改代码无需重建镜像。**
+### 更新代码
 
 ```bash
 cd /opt/octoever
 git pull
-docker compose restart octoever    # 5 秒完成
+docker compose up -d        # 重新应用配置（源码已挂载，秒级生效）
 ```
 
-如果有新依赖或 Dockerfile 有变化才需要重建：
+> `docker-compose.yml` 里配了 `./src:/app/src:ro` 源码只读挂载，**改代码不用重建镜像**。只有以下情况才需要重建：
+> - `pyproject.toml` 新增了依赖；
+> - `Dockerfile` 有改动；
+> ```bash
+> docker compose build --no-cache && docker compose up -d
+> ```
+
+### 查看日志
+
 ```bash
-git pull
-docker compose build --no-cache
-docker compose up -d
+docker compose logs -f octoever      # 主服务，Ctrl+C 退出
+docker compose logs -f reranker      # 精排服务
+docker compose logs -f chromadb      # 向量库
 ```
-
----
 
 ### 备份数据
 
+重点备份 `data/` 目录（ChromaDB 向量索引、本地模型等）和 **MySQL 元数据库**：
+
 ```bash
+# 备份 data 目录
 tar czf backup-$(date +%Y%m%d).tar.gz data/
+
+# 备份 MySQL 元数据库（从 compose 的 MySQL 容器里导出）
+docker compose exec -T mysql mysqldump -uroot -p'你的密码' octoever_meta > meta-backup-$(date +%Y%m%d).sql
+```
+
+### 停止 / 重启
+
+```bash
+docker compose restart octoever      # 重启单个服务
+docker compose down                  # 停止全部（数据保留）
+docker compose up -d                 # 再次启动
 ```
 
 ---
 
-### Docker Compose 服务
+## 4. Docker Compose 服务一览
 
-| 服务 | 端口 | 说明 |
-|------|------|------|
-| octoever | 8000 | FastAPI 应用 + 内嵌前端页面，512M 内存 / 2 CPU |
-| reranker | 8002 | Cross-Encoder 精排服务，2G 内存 / 2 CPU |
-| chromadb | 内部 | ChromaDB 向量数据库，仅内部访问 |
+| 服务 | 端口 | 说明 | 内存 |
+|------|------|------|------|
+| `octoever` | 8000 | FastAPI 主应用 + 内嵌前端页面 | 512M 限制 |
+| `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 2G 限制 |
+| `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:0.6.3`），仅内部访问 | - |
+| `mysql` | 内部 | MySQL 8.0（元数据库 + 业务数据库宿主），仅内部访问 | 512M 限制 |
+
+> `postgres` 服务在 compose 里默认仍是**注释掉的**（可选），MySQL 已默认启用。
 
 ---
 
-## 所有页面
+## 5. 所有页面
 
 | 路径 | 说明 |
 |------|------|
-| `/` | 工作台（NL→SQL 查询） |
+| `/` | 工作台（NL→SQL 自然语言查询） |
 | `/extraction` | 智能提取（文件/DB → LLM → 结构化） |
 | `/user` | 用户中心（账户/成员/审计） |
 | `/dashboard` | 监控大盘 |
@@ -199,15 +421,39 @@ tar czf backup-$(date +%Y%m%d).tar.gz data/
 
 ---
 
-## 故障排查
+## 6. 默认账号
 
-| 问题 | 解决 |
-|------|------|
-| 端口占用 | `lsof -ti:8000 \| xargs kill -9` |
-| ChromaDB 报错 | `rm -rf data/chroma_server` 重建 |
-| LLM 401 | 检查 API Key + Base URL |
-| 静态文件没更新 | `git pull` + `docker compose restart`（源码已挂载） |
-| 容器起不来 | `docker compose up -d`（不是 restart，yml 有改动时） |
-| 备案号不显示 | 确认已 `git pull` 到最新代码 |
-| Reranker 不生效 | 检查 `docker compose ps reranker` 是否 healthy，查看日志 `docker compose logs reranker` |
-| Reranker 模型未下载 | reranker 容器首次启动自动下载 ~1.1GB，需 5-10 分钟（取决于网络），观察日志等待 `模型加载成功` |
+| 用户名 | 初始密码 | 角色 | 说明 |
+|--------|----------|------|------|
+| `admin` | `@staticpw110` | super_admin（超级管理员） | 首次登录强制改密 |
+| `test` | `Aa123456` | viewer（访客，只读） | 首次登录强制改密 |
+
+> ⚠️ **上线前务必修改这两个默认密码**，尤其是 `admin`。系统已强制首登改密，但请确保真的改了，并考虑直接禁用 `test` 账号。
+
+---
+
+## 7. 故障排查
+
+| 现象 | 原因 & 解决 |
+|------|-------------|
+| 启动即退出，日志报 `JWT_SECRET 仍为默认开发密钥` | `.env` 里 `JWT_SECRET` 没填或填了默认值。用 `python3 -c "import secrets; print(secrets.token_hex(32))"` 生成填入 |
+| 登录报错 / 页面提示服务器错误 | 99% 是 `META_DATABASE_URL` 没配或连不上。检查该值，确认 MySQL 可访问、库名正确 |
+| MySQL 容器起不来 / 一直 starting | `docker compose logs mysql` 看报错。常见：`MYSQL_ROOT_PASSWORD` 与 `META_DATABASE_URL` 里密码不一致；或 `data/mysql` 残留旧数据卷，密码已改但卷还是旧的 → `docker compose down -v` 清卷后重启（会删数据，谨慎） |
+| 查询一直转圈，不出结果 | Nginx 没配 `proxy_buffering off`（SSE 被缓冲）。按第 7 步检查 |
+| 端口被占用 | `lsof -ti:8000 \| xargs kill -9`（本地）或 `docker compose restart octoever` |
+| ChromaDB 报错 | 删除 `data/chroma_server`（或 `data/chroma`）后重启重建索引 |
+| LLM 报 401 | 检查 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`（DeepSeek 要带 `/v1`） |
+| Reranker 不生效 | `docker compose ps reranker` 看是否 healthy；`docker compose logs reranker` 看是否 `模型加载成功` |
+| Reranker 模型下载慢/失败 | 首次启动要下载 ~1.1GB 模型，耐心等待；网络受限可配置镜像 `HF_ENDPOINT=https://hf-mirror.com` |
+| 容器起不来 | 用 `docker compose up -d`（不是 restart）；改了 yml 或 env 后要先 down 再 up |
+| 静态页面没更新 | 源码已挂载，`git pull` 后 `docker compose restart octoever` |
+
+---
+
+## 8. 更多资料
+
+- 架构说明：[architecture.md](architecture.md)
+- 历史踩坑记录：[deploy-troubleshoot.md](deploy-troubleshoot.md)（部分过时，仅作参考）
+- 资源需求：[resource-requirements.md](resource-requirements.md)
+- 配置项完整说明：[../.env.example](../.env.example)
+- 版本演进：[versions/](versions/)

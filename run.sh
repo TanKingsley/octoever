@@ -32,7 +32,7 @@ else
     echo "  ║  API 文档:  http://localhost:8000/docs     ║"
     echo "  ║  监控大盘:  http://localhost:8000/dashboard ║"
     echo "  ║                                          ║"
-    echo "  ║  默认账号:  admin / admin123               ║"
+    echo "  ║  默认账号:  admin / @staticpw110             ║"
     echo "  ╚══════════════════════════════════════════╝"
     echo ""
 

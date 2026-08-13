@@ -28,6 +28,8 @@ services:
         condition: service_healthy
       reranker:
         condition: service_healthy
+      mysql:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-sf", "--max-time", "5", "http://localhost:8000/api/v1/health"]
       interval: 30s
@@ -78,8 +80,10 @@ services:
           cpus: "1"
 
   # ChromaDB Server —— 独立向量数据库，多实例共享
+  # 注意：镜像版本必须与 requirements.txt 中 chromadb 客户端版本一致（0.6.3），
+  # 否则客户端/服务端 API 不兼容，会静默降级为空桩导致向量检索失效。
   chromadb:
-    image: chromadb/chroma:0.5.23
+    image: chromadb/chroma:0.6.3
     container_name: octoever-chromadb
     # ports:  # 仅调试时取消注释，生产环境 ChromaDB 仅内部访问
     #   - "8001:8000"
@@ -105,24 +109,32 @@ services:
           memory: 128M
           cpus: "0.5"
 
-  # ---- Optional: MySQL for testing (uncomment to enable) ----
-  # mysql:
-  #   image: mysql:8.0
-  #   container_name: octoever-mysql
-  #   ports:
-  #     - "3306:3306"
-  #   environment:
-  #     MYSQL_ROOT_PASSWORD: root123
-  #     MYSQL_DATABASE: test
-  #   volumes:
-  #     - ./data/mysql:/var/lib/mysql
-  #   restart: unless-stopped
-  #   healthcheck:
-  #     test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 5
-  #
+  # MySQL —— 元数据库 + 业务数据库宿主（一键部署，无需单独安装 MySQL）
+  mysql:
+    image: mysql:8.0
+    container_name: octoever-mysql
+    # ports:  # 仅调试时取消注释；生产环境仅容器内部访问，不对外暴露
+    #   - "3306:3306"
+    environment:
+      # 首次启动自动创建元数据库 octoever_meta（表结构由 OctoEver 启动时自动建）
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-octoever-root-change-me}
+      MYSQL_DATABASE: octoever_meta
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-octoever-root-change-me}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1"
+
   # ---- Optional: PostgreSQL for demo (uncomment if needed) ----
   # postgres:
   #   image: postgres:16-alpine

@@ -24,6 +24,9 @@ htmlcov/
 .idea/
 .DS_Store
 
+# Claude Code（本地工具配置 + 会话记忆，不入库）
+.claude/
+
 # Env
 .env
 crawler

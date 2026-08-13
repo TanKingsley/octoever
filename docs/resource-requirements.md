@@ -1,8 +1,10 @@
-# NL2SQL 资源要求
+# OctoEver 资源要求
+
+> ⚠️ **本文档已过时，仅作历史参考。** 内容基于 v0.10.4（2026-06-28），其中包名 `nl2sql` 已改为 `octoever`、默认账号已变更、架构已引入 MySQL 元数据库与独立 Reranker 服务。最新部署与资源信息请参考：[deploy.md](deploy.md) 与 [architecture.md](architecture.md)。
 
 > 版本：v0.10.4 | 最后更新：2026-06-28
 
-本文档详尽说明 NL2SQL 项目的运行环境要求、资源占用和优化建议。
+本文档详尽说明 OctoEver 项目的运行环境要求、资源占用和优化建议。
 
 ---
 

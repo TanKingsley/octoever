@@ -7,13 +7,13 @@ install:
 	@echo "✅ 依赖安装完成"
 
 frontend:
-	@echo "🏗️  构建前端..."
-	cd frontend && npm install --silent && ./node_modules/.bin/vite build
-	@echo "✅ 前端构建完成 → src/octoever/static/dist/"
+	@echo "🏗️  构建智能提取前端 (frontend-extraction)..."
+	cd frontend-extraction && npm install --silent && npm run build
+	@echo "✅ 前端构建完成 → src/octoever/static/extraction-dist/"
 
 frontend-dev:
 	@echo "🔥 启动前端开发服务器 → http://localhost:5173"
-	cd frontend && ./node_modules/.bin/vite
+	cd frontend-extraction && npm run dev
 
 dev:
 	@echo "🚀 启动开发服务器 → http://localhost:8000"
@@ -67,8 +67,8 @@ print('OK')\
 "
 
 shell:
-	@echo "🐍 Python shell (nl2sql 已导入)..."
-	PYTHONPATH=src $(PYTHON) -c "import octoever; print('NL2SQL v0.10.2 ready.\\nSettings:', nl2sql.config.settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
+	@echo "🐍 Python shell (octoever 已导入)..."
+	PYTHONPATH=src $(PYTHON) -c "from octoever.config import settings; print('OctoEver ready.\\nSettings:', settings.database_url[:50]+'...')" && PYTHONPATH=src $(PYTHON)
 
 logs:
 	tail -f data/*.log 2>/dev/null || echo "无日志文件，服务日志在终端输出"

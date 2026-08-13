@@ -1,5 +1,7 @@
 # OctoEver 部署踩坑全记录
 
+> ⚠️ **本文档已过时，仅作历史参考。** 内容基于 v0.11.12（2026-07-08），其中部分信息已不适用：包名已从 `nl2sql` 改为 `octoever`、默认账号不再是 `admin/admin123`、元数据库已从 JSON 文件迁移到 MySQL（需配置 `META_DATABASE_URL`）、ChromaDB 版本已固定。**请以最新部署指南为准：[deploy.md](deploy.md)。**
+
 > 版本：v0.11.12 | 日期：2026-07-08 | 服务器：Ubuntu 22.04, Docker Compose
 
 本文档记录从零开始在腾讯云服务器上部署 OctoEver 遇到的所有问题及解决方案，按时间顺序排列。

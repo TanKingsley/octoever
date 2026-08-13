@@ -5,16 +5,16 @@
 ## 快速开始
 
 ```bash
-git clone <repo> && cd octoever-project
+git clone <repo> && cd octoever
 
 # 安装
 pip install -e ".[dev]"
 
 # 配置
-cp .env.example .env   # 编辑填入 OPENAI_API_KEY 和 DATABASE_URL
+cp .env.example .env   # 编辑填入 OPENAI_API_KEY、META_DATABASE_URL 和 DATABASE_URL
 
 # 启动
-python -m nl2sql.main
+python -m octoever.main
 # → http://localhost:8000 (工作台)  http://localhost:8000/docs (API)
 
 # 测试
@@ -60,7 +60,7 @@ pytest tests/ -v
 ### 运维
 - **Docker**: 多阶段构建 + Compose（含 ChromaDB 独立服务）
 - **Alembic**: 数据库迁移版本管理
-- **健康检查**: `/health` 检测 DB/LLM/ChromaDB/Embedding
+- **健康检查**: `/api/v1/health` 检测 DB/LLM/ChromaDB/Embedding
 - **SSE 流式**: 实时推送查询进度
 
 ## 项目结构
@@ -92,14 +92,14 @@ octoever-project/
 │   ├── interpreter/
 │   │   ├── insight_analyzer.py  # LLM 结果洞察分析
 │   │   └── followup_generator.py # LLM 追问推荐生成
-│   ├── history/store.py         # 查询历史 (JSON, 500 条)
+│   ├── history/store.py         # 查询历史 (MySQL 元库, 500 条)
 │   ├── conversation/store.py    # 多轮对话管理
 │   ├── annotation/              # 标注数据收集 (微调数据)
 │   ├── prompt/store.py          # 提示词模板 (4 套内置预设)
 │   ├── stats/aggregator.py      # 监控大盘统计
 │   ├── auth/
 │   │   ├── jwt_handler.py       # JWT 签发与验证 (HS256)
-│   │   └── user_store.py        # JSON 用户存储 (bcrypt)
+│   │   └── user_store.py        # 用户存储 (MySQL 元库, bcrypt)
 │   ├── admin/routes.py          # 管理后台 API (用户/配置/备份)
 │   ├── middleware/
 │   │   ├── tenant.py            # JWT 多租户中间件
@@ -110,7 +110,7 @@ octoever-project/
 │   │   ├── routes.py            # REST API (60+ 端点)
 │   │   └── schemas.py           # Pydantic 请求/响应模型
 │   └── static/                  # Vue 3 SPA (无构建步骤)
-├── data/                        # 运行时数据 (JSON + ChromaDB)
+├── data/                        # 运行时数据 (SQLite 库 + ChromaDB + 模型缓存)
 ├── alembic/                     # 数据库迁移
 ├── tests/                       # 测试套件
 ├── docs/                        # 文档
@@ -175,7 +175,8 @@ SQL_GEN_MODEL=gpt-4o
 SQL_GEN_MODE=direct              # direct | agent
 
 # ---- 数据库 ----
-DATABASE_URL=sqlite:///./data/dev.db
+META_DATABASE_URL=sqlite:///./data/octoever_meta.db   # 元数据库（必填，生产用 MySQL）
+DATABASE_URL=sqlite:///./data/dev.db                  # 业务数据库
 
 # ---- Embedding ----
 EMBEDDING_PROVIDER=local         # local | openai
@@ -197,12 +198,12 @@ RATE_LIMIT_PER_MINUTE=0          # 0=不限流
 ```bash
 docker compose up -d
 # → App: http://localhost:8000
-# → ChromaDB: http://localhost:8001
+# → ChromaDB: 仅内部访问（无对外端口）
 # → Prometheus metrics: http://localhost:8000/metrics
 
 # 含 PostgreSQL 的部署
 # 取消 docker-compose.yml 中 postgres 服务的注释
-# DATABASE_URL=postgresql://nl2sql:nl2sql@postgres:5432/demo
+# DATABASE_URL=postgresql://user:pass@postgres:5432/demo
 ```
 
 ## Pipeline
