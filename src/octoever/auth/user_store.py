@@ -106,9 +106,20 @@ class UserStore:
                     tenant_id="default",
                     tenant_ids=["default"],
                     role="viewer",
+                    must_change_password=True,
                     created_at=now,
                 ))
             session.commit()
+
+        # 迁移：test 账号若仍使用已知默认口令 Aa123456，强制首登改密（覆盖已有部署）
+        test_row = session.query(UserModel).filter(UserModel.username == "test").first()
+        if test_row and not test_row.must_change_password:
+            try:
+                if bcrypt.checkpw(b"Aa123456", test_row.password_hash.encode()):
+                    test_row.must_change_password = True
+                    session.commit()
+            except (ValueError, TypeError):
+                pass
 
     def authenticate(self, username: str, password: str) -> tuple[bool, User | None, str]:
         from ..models.base import get_meta_session
