@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 from .deps import get_conversation_store, get_tenant
+from ..utils.permissions import require_permission
 from .schemas import (
     ConversationDetailOut, ConversationOut, ConversationTurnOut, ConversationUpdateRequest,
 )
@@ -62,6 +63,7 @@ async def delete_conversation(request: Request, conv_id: str):
 
 @router.delete("/conversations")
 async def clear_all_conversations(request: Request):
+    require_permission(request, "cache")
     store = get_conversation_store(get_tenant(request))
     convs = store.list_all()
     count = 0

@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 from .deps import get_cache, get_history_store, get_tenant
+from ..utils.permissions import require_permission
 from .schemas import HistoryEntryOut, HistoryListOut, HistoryStatsOut
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ async def cache_stats(request: Request):
 
 @router.delete("/cache")
 async def clear_cache(request: Request):
+    require_permission(request, "cache")
     cache = get_cache(get_tenant(request))
     if cache is None:
         return {"status": "disabled", "cleared": 0}
@@ -73,6 +75,7 @@ async def history_stats(request: Request):
 
 @router.delete("/history/{entry_id}")
 async def delete_history(request: Request, entry_id: str):
+    require_permission(request, "cache")
     store = get_history_store(get_tenant(request))
     if store.delete(entry_id):
         return {"status": "deleted", "id": entry_id}
@@ -81,6 +84,7 @@ async def delete_history(request: Request, entry_id: str):
 
 @router.delete("/history")
 async def clear_history(request: Request):
+    require_permission(request, "cache")
     store = get_history_store(get_tenant(request))
     count = store.clear()
     logger.info(f"查询历史已清空，删除 {count} 条")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
 from .deps import get_tenant
+from ..utils.permissions import require_permission
 
 router = APIRouter()
 
@@ -171,6 +172,7 @@ async def list_boards(request: Request, limit: int = 50, offset: int = 0):
 
 @router.post("/boards")
 async def create_board(req: dict, request: Request):
+    require_permission(request, "board_create")
     from ..utils.board_store import get_board_store
     b = get_board_store(get_tenant(request)).create_board(req.get("name", "新看板"))
     from ..utils.audit_log import audit
@@ -181,6 +183,7 @@ async def create_board(req: dict, request: Request):
 
 @router.delete("/boards/{bid}")
 async def delete_board(bid: str, request: Request):
+    require_permission(request, "board_delete")
     from ..utils.board_store import get_board_store
     if get_board_store(get_tenant(request)).delete_board(bid):
         from ..utils.audit_log import audit
@@ -192,6 +195,7 @@ async def delete_board(bid: str, request: Request):
 
 @router.post("/boards/{bid}/cards")
 async def add_board_card(bid: str, req: dict, request: Request):
+    require_permission(request, "board_create")
     from ..utils.board_store import get_board_store
     card = get_board_store(get_tenant(request)).add_card(bid,
         question=req.get("question", ""), sql=req.get("sql", ""),
@@ -208,6 +212,7 @@ async def add_board_card(bid: str, req: dict, request: Request):
 
 @router.put("/boards/{bid}")
 async def update_board(bid: str, req: dict, request: Request):
+    require_permission(request, "board_create")
     from ..utils.board_store import get_board_store
     if get_board_store(get_tenant(request)).update_board(bid, **req):
         from ..utils.audit_log import audit
@@ -219,6 +224,7 @@ async def update_board(bid: str, req: dict, request: Request):
 
 @router.put("/boards/{bid}/cards/{cid}")
 async def update_board_card(bid: str, cid: str, req: dict, request: Request):
+    require_permission(request, "board_create")
     from ..utils.board_store import get_board_store
     if get_board_store(get_tenant(request)).update_card(bid, cid, **req):
         from ..utils.audit_log import audit
@@ -230,6 +236,7 @@ async def update_board_card(bid: str, cid: str, req: dict, request: Request):
 
 @router.delete("/boards/{bid}/cards/{cid}")
 async def delete_board_card(bid: str, cid: str, request: Request):
+    require_permission(request, "board_create")
     from ..utils.board_store import get_board_store
     if get_board_store(get_tenant(request)).delete_card(bid, cid):
         from ..utils.audit_log import audit
@@ -241,6 +248,7 @@ async def delete_board_card(bid: str, cid: str, request: Request):
 
 @router.put("/boards/{bid}/reorder")
 async def reorder_cards(bid: str, req: dict, request: Request):
+    require_permission(request, "board_create")
     from ..utils.board_store import get_board_store
     if get_board_store(get_tenant(request)).reorder_cards(bid, req.get("card_ids", [])):
         from ..utils.audit_log import audit

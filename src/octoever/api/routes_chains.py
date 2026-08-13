@@ -123,6 +123,7 @@ _NODE_LABELS = {
 @router.post("/dag/summarize")
 async def dag_summarize(request: Request):
     """AI 分析 DAG 链路，生成自然语言描述。"""
+    _require_role(request, "analyst")
     body = await request.json()
     nodes = body.get("nodes", [])
     edges = body.get("edges", [])

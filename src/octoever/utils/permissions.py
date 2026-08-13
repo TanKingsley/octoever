@@ -7,6 +7,7 @@ from __future__ import annotations
 from fastapi import HTTPException, Request
 
 ROLES = {
+    "super_admin": {"level": 200, "name": "超级管理员"},
     "admin":    {"level": 100, "name": "管理员"},
     "analyst":  {"level": 60,  "name": "分析师"},
     "editor":   {"level": 40,  "name": "编辑者"},
@@ -24,6 +25,13 @@ PERMISSIONS = {
     "board_delete": 60,  # analyst+
     "semantic":     60,  # analyst+
     "masking_config": 60, # analyst+
+    "template":     60,  # 模板/训练样例/标注
+    "cache":        60,  # 缓存与查询历史清理
+    "review":       60,  # 审校记录管理
+    "chain":        60,  # 任务链管理
+    "extraction":   60,  # 数据抽取配置/任务
+    "alert":        60,  # 告警配置/重发
+    "cost":         60,  # 成本统计查看
     "system_config": 100, # admin only
     "user_manage":   100, # admin only
 }
@@ -37,7 +45,7 @@ def _get_auth_from_req(request: Request) -> tuple[str, str, str]:
 
 
 def get_role_level(role: str) -> int:
-    return ROLES.get(role, {}).get("level", 0) if ROLES.get(role) else 0
+    return ROLES.get(role, {}).get("level", 0)
 
 
 def require_permission(request: Request, permission: str) -> str:
@@ -49,7 +57,12 @@ def require_permission(request: Request, permission: str) -> str:
 
     required = PERMISSIONS.get(permission, 100)
     if get_role_level(role) < required:
-        raise HTTPException(status_code=403, detail=f"权限不足（需要 {ROLES.get('analyst',{}).get('name','')} 或以上）")
+        min_name = next(
+            (r["name"] for _, r in sorted(ROLES.items(), key=lambda kv: kv[1]["level"])
+             if r["level"] >= required),
+            "管理员",
+        )
+        raise HTTPException(status_code=403, detail=f"权限不足（需要 {min_name} 或以上）")
 
     return username
 

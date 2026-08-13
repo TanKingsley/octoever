@@ -20,6 +20,7 @@ from ..fewshot.store import FewShotExample, FewShotStore
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..auth import create_token, UserStore
+from ..utils.permissions import require_permission
 from .deps import (
     get_tenant, fix_llm_json, insight_to_text,
     get_connector, get_executor, get_validator, get_engine,
@@ -142,6 +143,7 @@ async def export_semantic(request: Request):
 @router.post("/semantic/import")
 async def import_semantic(request: Request, file: UploadFile = File(...)):
     """从 Excel 导入语义层。"""
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     import io as _io
     store = get_semantic_store(get_tenant(request))
@@ -168,6 +170,7 @@ async def import_semantic(request: Request, file: UploadFile = File(...)):
 @router.post("/semantic/presets/{name}")
 async def import_preset(name: str, request: Request):
     """导入行业预设包。"""
+    require_permission(request, "semantic")
     from ..semantic.presets import INDUSTRY_PRESETS
     from ..semantic.store import get_semantic_store
     if name not in INDUSTRY_PRESETS:
@@ -193,6 +196,7 @@ async def import_preset(name: str, request: Request):
 @router.post("/semantic/folders/{ftype}")
 async def add_folder(ftype: str, req: dict, request: Request):
     """添加术语/指标分组文件夹。ftype: 'terms' | 'metrics'"""
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     name = req.get("name", "").strip()
     if not name:
@@ -208,6 +212,7 @@ async def add_folder(ftype: str, req: dict, request: Request):
 @router.delete("/semantic/folders/{ftype}/{name}")
 async def delete_folder(ftype: str, name: str, request: Request):
     """删除分组文件夹。"""
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     folder_type = 'term' if ftype == 'terms' else 'metric'
     if get_semantic_store(get_tenant(request)).delete_folder(folder_type, name):
@@ -220,6 +225,7 @@ async def delete_folder(ftype: str, name: str, request: Request):
 @router.post("/semantic/auto-discover")
 async def auto_discover_relations(request: Request):
     """从数据库自动发现外键关联。"""
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     connector = get_connector(get_tenant(request))
     tables = connector.get_table_names()
@@ -249,6 +255,7 @@ async def auto_discover_relations(request: Request):
 
 @router.post("/semantic/terms")
 async def create_term(req: SemanticTermCreate, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     t = get_semantic_store(get_tenant(request)).add_term(req.name, **req.model_dump(exclude={"name"}))
     from ..utils.audit_log import audit
@@ -258,6 +265,7 @@ async def create_term(req: SemanticTermCreate, request: Request):
 
 @router.put("/semantic/terms/{tid}")
 async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     t = get_semantic_store(get_tenant(request)).update_term(tid, **req.model_dump(exclude_none=True))
     if t:
@@ -269,6 +277,7 @@ async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
 
 @router.delete("/semantic/terms/{tid}")
 async def delete_term(tid: str, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     if get_semantic_store(get_tenant(request)).delete_term(tid):
         from ..utils.audit_log import audit
@@ -279,6 +288,7 @@ async def delete_term(tid: str, request: Request):
 
 @router.post("/semantic/metrics")
 async def create_metric(req: SemanticMetricCreate, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     m = get_semantic_store(get_tenant(request)).add_metric(req.name, **req.model_dump(exclude={"name"}))
     from ..utils.audit_log import audit
@@ -288,6 +298,7 @@ async def create_metric(req: SemanticMetricCreate, request: Request):
 
 @router.put("/semantic/metrics/{mid}")
 async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     m = get_semantic_store(get_tenant(request)).update_metric(mid, **req.model_dump(exclude_none=True))
     if m:
@@ -299,6 +310,7 @@ async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
 
 @router.delete("/semantic/metrics/{mid}")
 async def delete_metric(mid: str, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     if get_semantic_store(get_tenant(request)).delete_metric(mid):
         from ..utils.audit_log import audit
@@ -309,6 +321,7 @@ async def delete_metric(mid: str, request: Request):
 
 @router.post("/semantic/relations")
 async def create_relation(req: SemanticRelationCreate, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     r = get_semantic_store(get_tenant(request)).add_relation(**req.model_dump())
     from ..utils.audit_log import audit
@@ -319,6 +332,7 @@ async def create_relation(req: SemanticRelationCreate, request: Request):
 
 @router.put("/semantic/relations/{rid}")
 async def update_relation(rid: str, req: SemanticRelationUpdate, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     r = get_semantic_store(get_tenant(request)).update_relation(rid, **req.model_dump(exclude_none=True))
     if r:
@@ -330,6 +344,7 @@ async def update_relation(rid: str, req: SemanticRelationUpdate, request: Reques
 
 @router.delete("/semantic/relations/{rid}")
 async def delete_relation(rid: str, request: Request):
+    require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
     if get_semantic_store(get_tenant(request)).delete_relation(rid):
         from ..utils.audit_log import audit

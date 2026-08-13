@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from ..prompt.store import PromptTemplateStore
+from ..utils.permissions import require_permission
 from .deps import get_prompt_store, get_tenant
 from .schemas import PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut
 
@@ -24,6 +25,7 @@ async def list_prompts(request: Request):
 
 @router.post("/prompts", response_model=PromptTemplateOut)
 async def create_prompt(req: PromptTemplateCreate, request: Request):
+    require_permission(request, "template")
     store = get_prompt_store(get_tenant(request))
     tpl = store.create(
         name=req.name, system_prompt=req.system_prompt,
@@ -47,6 +49,7 @@ async def get_prompt(request: Request, tpl_id: str):
 
 @router.put("/prompts/{tpl_id}", response_model=PromptTemplateOut)
 async def update_prompt(tpl_id: str, req: PromptTemplateUpdate, request: Request):
+    require_permission(request, "template")
     store = get_prompt_store(get_tenant(request))
     kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
     if not kwargs:
@@ -62,6 +65,7 @@ async def update_prompt(tpl_id: str, req: PromptTemplateUpdate, request: Request
 
 @router.delete("/prompts/{tpl_id}")
 async def delete_prompt(tpl_id: str, request: Request):
+    require_permission(request, "template")
     if tpl_id == "builtin_default":
         raise HTTPException(status_code=400, detail="Cannot delete builtin default template")
     store = get_prompt_store(get_tenant(request))
@@ -75,6 +79,7 @@ async def delete_prompt(tpl_id: str, request: Request):
 
 @router.post("/prompts/{tpl_id}/default")
 async def set_default_prompt(tpl_id: str, request: Request):
+    require_permission(request, "template")
     store = get_prompt_store(get_tenant(request))
     if store.set_default(tpl_id):
         from ..utils.audit_log import audit

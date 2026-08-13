@@ -326,6 +326,7 @@ async def test_unsaved_model(request: Request):
 @router.post("/models/{model_id}/test")
 async def test_model(model_id: str, request: Request):
     """测试模型连接——发送简单 ping，仅验证连通性和认证。"""
+    _require_role(request, "analyst")
     m = get_extraction_store(get_tenant(request)).get_model(model_id)
     if not m:
         raise HTTPException(status_code=404, detail="模型配置不存在")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from .deps import get_tenant
+from ..utils.permissions import require_permission
 
 from .schemas import InsightTemplateCreate, InsightTemplateUpdate
 
@@ -20,6 +21,7 @@ async def list_insight_templates(request: Request):
 
 @router.post("/insight-templates")
 async def create_insight_template(req: InsightTemplateCreate, request: Request):
+    require_permission(request, "template")
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store(get_tenant(request))
     tpl = store.create(
@@ -36,6 +38,7 @@ async def create_insight_template(req: InsightTemplateCreate, request: Request):
 
 @router.put("/insight-templates/{tpl_id}")
 async def update_insight_template(tpl_id: str, req: InsightTemplateUpdate, request: Request):
+    require_permission(request, "template")
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store(get_tenant(request))
     tpl = store.update(tpl_id, **req.model_dump(exclude_none=True))
@@ -49,6 +52,7 @@ async def update_insight_template(tpl_id: str, req: InsightTemplateUpdate, reque
 
 @router.delete("/insight-templates/{tpl_id}")
 async def delete_insight_template(tpl_id: str, request: Request):
+    require_permission(request, "template")
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store(get_tenant(request))
     if store.delete(tpl_id):
@@ -61,6 +65,7 @@ async def delete_insight_template(tpl_id: str, request: Request):
 
 @router.post("/insight-templates/{tpl_id}/default")
 async def set_default_insight_template(tpl_id: str, request: Request):
+    require_permission(request, "template")
     from ..interpreter.template_store import get_insight_template_store
     store = get_insight_template_store(get_tenant(request))
     if store.set_default(tpl_id):

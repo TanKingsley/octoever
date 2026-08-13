@@ -151,6 +151,7 @@ async def delete_auditor(auditor_id: str, request: Request):
 
 @router.delete("/records/{record_id}")
 async def delete_record(record_id: str, request: Request):
+    _require_role(request, "admin")
     ok = get_review_store(get_tenant(request)).delete_record(record_id)
     if not ok:
         raise HTTPException(status_code=404, detail="审核记录不存在")

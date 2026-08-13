@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from ..fewshot.store import FewShotExample
+from ..utils.permissions import require_permission
 from .deps import get_annotation_store, get_fewshot_store, get_fewshot_retriever, get_tenant
 from .schemas import (
     AnnotationCreate, AnnotationListOut, AnnotationOut, AnnotationUpdate,
@@ -31,6 +32,7 @@ async def list_annotations(request: Request,
 
 @router.post("/annotations", response_model=AnnotationOut)
 async def create_annotation(req: AnnotationCreate, request: Request):
+    require_permission(request, "template")
     store = get_annotation_store(get_tenant(request))
     entry = store.add(question=req.question, original_sql=req.original_sql, tags=req.tags)
     from ..utils.audit_log import audit
@@ -42,6 +44,7 @@ async def create_annotation(req: AnnotationCreate, request: Request):
 
 @router.put("/annotations/{entry_id}", response_model=AnnotationOut)
 async def update_annotation(entry_id: str, req: AnnotationUpdate, request: Request):
+    require_permission(request, "template")
     store = get_annotation_store(get_tenant(request))
     kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
     if not kwargs:
@@ -58,6 +61,7 @@ async def update_annotation(entry_id: str, req: AnnotationUpdate, request: Reque
 
 @router.delete("/annotations/{entry_id}")
 async def delete_annotation(entry_id: str, request: Request):
+    require_permission(request, "template")
     store = get_annotation_store(get_tenant(request))
     if store.delete(entry_id):
         from ..utils.audit_log import audit
@@ -87,6 +91,7 @@ async def list_examples(request: Request, tag: str | None = None):
 
 @router.post("/examples")
 async def add_example(req: TrainExampleRequest, request: Request):
+    require_permission(request, "template")
     store = get_fewshot_store(get_tenant(request))
     retriever = get_fewshot_retriever(get_tenant(request))
     example = FewShotExample(
@@ -104,6 +109,7 @@ async def add_example(req: TrainExampleRequest, request: Request):
 
 @router.post("/examples/batch")
 async def add_examples_batch(req: TrainBatchRequest, request: Request):
+    require_permission(request, "template")
     store = get_fewshot_store(get_tenant(request))
     retriever = get_fewshot_retriever(get_tenant(request))
     examples = [
@@ -121,6 +127,7 @@ async def add_examples_batch(req: TrainBatchRequest, request: Request):
 
 @router.delete("/examples/{example_id}")
 async def delete_example(example_id: str, request: Request):
+    require_permission(request, "template")
     store = get_fewshot_store(get_tenant(request))
     if store.remove(example_id):
         store.save()

@@ -216,6 +216,7 @@ async def get_rule_history(request: Request, rule_id: str, days: int = Query(30)
 @router.post("/history/{history_id}/resend")
 async def resend_history(history_id: str, request: Request):
     """重新推送失败的告警历史记录。"""
+    _require_role(request, "analyst")
     from ..alerts.senders import send_alert
     store = get_alert_store(get_tenant(request))
     entry = store.get_history(history_id)
