@@ -60,6 +60,10 @@ async def execute_dml_directly(request: Request):
 @router.get("/notifications/stream")
 async def notification_stream(request: Request):
     """admin 订阅审批通知（SSE）。"""
+    role = request.scope.get("role", "")
+    if role not in ("admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="仅管理员可订阅审批通知")
+
     queue = subscribe()
     async def event_gen():
         try:
@@ -82,6 +86,10 @@ async def notification_stream(request: Request):
 @router.post("/submit")
 async def submit_dml(request: Request):
     """提交 DML 操作审批。Body: {question, sql}"""
+    role = request.scope.get("role", "")
+    if role not in ("admin", "super_admin", "analyst"):
+        raise HTTPException(status_code=403, detail="仅分析师及以上角色可提交 DML 审批")
+
     body = await request.json()
     question = body.get("question", "").strip()
     sql = body.get("sql", "").strip()
@@ -191,6 +199,10 @@ async def preview_dml(request: Request):
 @router.get("/pending")
 async def list_pending(request: Request):
     """admin 查看待审批列表。"""
+    role = request.scope.get("role", "")
+    if role not in ("admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="仅管理员可查看待审批列表")
+
     entries = get_approval_store(get_tenant(request)).list_pending()
     return [{
         "id": e.id, "question": e.question, "sql": e.sql,
