@@ -94,9 +94,11 @@ class TenantMiddleware(BaseHTTPMiddleware):
         if not payload:
             return JSONResponse(status_code=401, content={"detail": "Invalid or expired token"})
 
-        # 校验 token_version：密码修改后旧 token 立即失效
+        # 校验用户仍存在 + token_version：删除用户 / 修改密码后旧 token 立即失效
         user = _get_cached_user_store().get(payload.username)
-        if user and payload.token_version != user.token_version:
+        if user is None:
+            return JSONResponse(status_code=401, content={"detail": "User no longer exists"})
+        if payload.token_version != user.token_version:
             return JSONResponse(status_code=401, content={"detail": "Token revoked (password changed)"})
 
         # 存入 scope（跨中间件不会丢失）
