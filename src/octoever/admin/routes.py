@@ -192,6 +192,14 @@ def _mask_value(key: str, val: str) -> str:
     return val
 
 
+def _mask_url_password(url: str) -> str:
+    """将连接串中的 user:pass@ 密码打码，避免明文回显（sqlite 等无认证 URL 原样返回）。"""
+    import re as _re
+    if not url:
+        return url
+    return _re.sub(r"(://[^:/@]+:)[^@]*(@)", r"\1***\2", url)
+
+
 # ---- 用户管理 ----
 
 @router.get("/users")
@@ -500,6 +508,8 @@ async def get_config(request: Request):
     # 数据库连接拆分为独立字段
     db_url = env.get("DATABASE_URL") or settings.database_url
     db_parts = _parse_db_url(db_url)
+    if db_parts.get("db_pass"):
+        db_parts["db_pass"] = "********"  # 密码脱敏，不返回明文
     result["db"] = db_parts
     for field in _ALLOWED_FIELDS:
         if field == "database_url":
@@ -540,9 +550,9 @@ async def test_db_connection(req: dict, request: Request):
                 tables = [row[0] for row in rows.fetchmany(20)]
             except Exception:
                 tables = []
-        return {"ok": True, "tables": tables, "url": url}
+        return {"ok": True, "tables": tables, "url": _mask_url_password(url)}
     except Exception as e:
-        return {"ok": False, "error": str(e)[:200], "url": url, "hint": "检查主机名、端口、用户名、密码是否正确，MySQL 服务是否在运行"}
+        return {"ok": False, "error": str(e)[:200], "url": _mask_url_password(url), "hint": "检查主机名、端口、用户名、密码是否正确，MySQL 服务是否在运行"}
 
 
 @router.post("/test-llm")
@@ -581,8 +591,8 @@ async def update_config(req: dict, request: Request):
     # 处理数据库连接字段
     db = req.get("db", {})
     if db and db.get("db_type"):
-        # 密码未填写 → 保留旧密码
-        if not db.get("db_pass"):
+        # 密码未填写或回传的是脱敏值 → 保留旧密码
+        if not db.get("db_pass") or "***" in db.get("db_pass", ""):
             old = _parse_db_url(settings.database_url)
             db["db_pass"] = old.get("db_pass", "")
         updates["DATABASE_URL"] = _compose_db_url(db)

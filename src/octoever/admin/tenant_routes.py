@@ -11,6 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from ..api.schemas import TenantCreateRequest, TenantUpdateRequest, TenantOut
 from ..utils.tenant_store import get_tenant_store
 
+from .routes import _mask_url_password
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
@@ -39,7 +41,7 @@ async def list_tenants(request: Request):
             id=t.id,
             name=t.name,
             description=t.description,
-            database_url=t.database_url,
+            database_url=_mask_url_password(t.database_url),
             created_at=t.created_at,
             user_count=t.user_count,
         )
@@ -70,7 +72,12 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
     """更新空间名称/描述（super_admin 专属）。"""
     _require_super_admin(request)
     store = get_tenant_store()
-    t = store.update(tenant_id, name=req.name, description=req.description, database_url=req.database_url)
+    database_url = req.database_url
+    # 回传的是脱敏值 → 保留原 database_url，避免把 *** 写进连接串
+    if database_url is not None and "***" in database_url:
+        existing = store.get(tenant_id)
+        database_url = existing.database_url if existing else ""
+    t = store.update(tenant_id, name=req.name, description=req.description, database_url=database_url)
     if t is None:
         raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
     return TenantOut(
