@@ -180,8 +180,10 @@ def _parse_pdf(data: bytes) -> str:
             doc = pymupdf.open(stream=data, filetype="pdf")
             all_texts: list[str] = []
             limit = min(doc.page_count, 50)
+            # dpi=100（原 150）：像素量约为 44%，降低扫描件 OCR 的内存峰值，
+            # 避免 512M 容器处理扫描件时被 OOM kill。清晰度略降，常规识别足够。
             for page in doc[:limit]:
-                pix = page.get_pixmap(dpi=150)
+                pix = page.get_pixmap(dpi=100)
                 img_bytes = pix.tobytes("png")
                 result, _ = ocr(img_bytes)
                 if result:

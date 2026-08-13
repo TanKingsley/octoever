@@ -41,7 +41,10 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          # 512M 不够：主进程(embedding+torch)常驻 ~490MB，RapidOCR 处理扫描件时
+          # 还要加载 ONNX 模型 + 渲染整页 PNG，峰值会冲破 512M 被 OOM kill。
+          # 512M→1G 给 OCR 留出余量（宿主 available ~1.8Gi + swap 兜底）。
+          memory: 1G
           cpus: "2"
         reservations:
           memory: 128M
