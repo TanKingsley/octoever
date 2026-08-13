@@ -11,6 +11,8 @@ data/*.json
 data/default/
 data/company_a/
 data/models/
+data/logs/
+data/huggingbe/
 
 # Coverage
 .coverage
@@ -29,3 +31,4 @@ data/examples/
 frontend/node_modules/
 src/nl2sql/static/dist/
 frontend/data/
+frontend-extraction/data/
