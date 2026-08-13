@@ -45,6 +45,12 @@ def migrate_extraction_to_chain(tenant_id: str = "default") -> dict:
     new_tasks_path = base / "chain_tasks.json"
     new_policies_path = base / "chain_policies.json"
 
+    # ── 前置检查：没有待迁移的旧文件，直接跳过 ──
+    # 避免把 Docker 数据卷目录（mysql/chroma_server/huggingface 等）误当租户，
+    # 也避免在无写权限的目录上创建备份目录导致 Permission denied。
+    if not old_tasks_path.exists() and not old_policies_path.exists():
+        return {"tasks_migrated": 0, "policies_migrated": 0, "skipped": True}
+
     # ── 迁移前备份 ──
     backup_dir = base / ".pre_chain_migration_backup"
     backup_dir.mkdir(parents=True, exist_ok=True)
