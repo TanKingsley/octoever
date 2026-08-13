@@ -10,20 +10,18 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
 
 COPY . .
 
-# 安装依赖：清华源为主，pytorch.org CPU 为辅
-# 这样 torch 的依赖 sympy/networkx 等从清华源下载，只有 torch 本体走 pytorch.org
-# torch 单独锁版本（CPU wheel）；其余依赖统一走 requirements.txt 锁定，保证可复现。
+# 安装依赖：服务器无 GPU，torch 必须装 CPU-only 版，避免拉取几 GB 的 CUDA/nvidia 依赖。
+# 关键：torch 用 --index-url 指向 pytorch CPU 索引（不能是 extra-index-url），
+#       否则 pip 会同时看到清华源(PyPI 镜像)的 CUDA 版 torch 而误装，导致构建极慢。
 RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
-        -i https://pypi.tuna.tsinghua.edu.cn/simple \
-        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --index-url https://download.pytorch.org/whl/cpu \
+        --extra-index-url https://pypi.tuna.tsinghua.edu.cn/simple \
         --trusted-host pypi.tuna.tsinghua.edu.cn \
         --trusted-host download.pytorch.org \
         torch==2.13.0 && \
     pip install --no-cache-dir --default-timeout=120 --retries 5 \
         -i https://pypi.tuna.tsinghua.edu.cn/simple \
-        --extra-index-url https://download.pytorch.org/whl/cpu \
         --trusted-host pypi.tuna.tsinghua.edu.cn \
-        --trusted-host download.pytorch.org \
         -r requirements.txt
 
 # 预下载嵌入模型（失败不阻塞构建）
