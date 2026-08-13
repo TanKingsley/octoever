@@ -620,15 +620,44 @@ const app = Vue.createApp({
       const input = document.createElement('input'); input.type='file'; input.accept='image/*'
       input.onchange = async () => {
         const f = input.files[0]; if (!f) return
-        if (f.size > 200 * 1024) { this.toast('头像不超过200KB','err'); return }
-        const reader = new FileReader(); reader.onload = async () => {
-          this.profile.avatar = reader.result
-          try {
-            await fetch('/api/v1/auth/profile', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({avatar:reader.result}) })
-            this.toast('头像已更新','ok')
-          } catch(e) { this.toast('头像上传失败','err') }
-        }; reader.readAsDataURL(f)
+        if (f.size > 10 * 1024 * 1024) { this.toast('图片不能超过10MB','err'); return }
+        const dataUrl = await this.compressAvatar(f)
+        if (!dataUrl) { this.toast('图片处理失败','err'); return }
+        this.profile.avatar = dataUrl
+        try {
+          await fetch('/api/v1/auth/profile', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({avatar:dataUrl}) })
+          this.toast('头像已更新','ok')
+        } catch(e) { this.toast('头像上传失败','err') }
       }; input.click()
+    },
+    compressAvatar(file) {
+      // 缩放到最长边 256px 并压成 JPEG，避免 base64 超出数据库列上限
+      return new Promise((resolve) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+          const img = new Image()
+          img.onload = () => {
+            try {
+              const MAX = 256
+              let w = img.naturalWidth, h = img.naturalHeight
+              if (w > MAX || h > MAX) {
+                const ratio = Math.min(MAX / w, MAX / h)
+                w = Math.round(w * ratio); h = Math.round(h * ratio)
+              }
+              const canvas = document.createElement('canvas')
+              canvas.width = w; canvas.height = h
+              const ctx = canvas.getContext('2d')
+              ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h)
+              ctx.drawImage(img, 0, 0, w, h)
+              resolve(canvas.toDataURL('image/jpeg', 0.85))
+            } catch(e) { resolve(null) }
+          }
+          img.onerror = () => resolve(null)
+          img.src = reader.result
+        }
+        reader.onerror = () => resolve(null)
+        reader.readAsDataURL(file)
+      })
     },
 
     // Sessions

@@ -14,6 +14,7 @@ data/test/
 data/models/
 data/logs/
 data/huggingbe/
+anti_fraud_case_*.sql
 
 # Coverage
 .coverage

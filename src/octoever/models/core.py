@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -19,7 +20,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(32), default="user")
     nickname: Mapped[str] = mapped_column(String(64), default="")
     email: Mapped[str] = mapped_column(String(128), default="")
-    avatar: Mapped[str] = mapped_column(Text, default="")
+    avatar: Mapped[str] = mapped_column(Text().with_variant(LONGTEXT, "mysql"), default="")
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     token_version: Mapped[int] = mapped_column(Integer, default=1)
