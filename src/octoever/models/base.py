@@ -7,12 +7,15 @@ Follows the project's existing singleton-with-lock pattern
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -64,9 +67,20 @@ def get_meta_session() -> Session:
 # ── Convenience (dev / testing only) ──────────────────────────────────
 
 def init_meta_db() -> None:
-    """Create all tables if they don't exist.
+    """Create all tables if they don't exist (first-run / dev bootstrap).
 
-    For **development / testing** only.
-    Production must use Alembic migrations.
+    If the database is already managed by Alembic (an ``alembic_version`` table
+    is present), this becomes a no-op so ``create_all`` never fights migrations.
+    Production should run ``alembic upgrade head``; this path only bootstraps a
+    fresh dev database.
     """
-    Base.metadata.create_all(bind=get_meta_engine())
+    engine = get_meta_engine()
+    try:
+        from sqlalchemy import inspect
+        if "alembic_version" in inspect(engine).get_table_names():
+            logger.info("检测到 alembic_version 表，跳过 create_all（schema 由 Alembic 管理）")
+            return
+    except Exception:
+        # 无法自省（如空 URL / 未连接）时仍尝试 create_all，兼容旧行为
+        pass
+    Base.metadata.create_all(bind=engine)

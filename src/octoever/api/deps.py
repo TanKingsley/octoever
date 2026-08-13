@@ -40,6 +40,7 @@ _validators_by_dialect: dict[str, SQLValidator] = {}
 _lock_validators_dialect = threading.Lock()
 
 _embedding_provider: Any = None
+_embedding_provider_lock = threading.Lock()
 
 
 def get_tenant(request: Request) -> str:
@@ -147,8 +148,10 @@ def get_engine(tenant_id: str = "default") -> LangChainSQLAgent:
 def get_embedding_provider() -> Any:
     global _embedding_provider
     if _embedding_provider is None:
-        from ..embedding import create_embedding_provider as _cep
-        _embedding_provider = _cep()
+        with _embedding_provider_lock:
+            if _embedding_provider is None:
+                from ..embedding import create_embedding_provider as _cep
+                _embedding_provider = _cep()
     return _embedding_provider
 
 

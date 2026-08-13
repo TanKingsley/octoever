@@ -52,6 +52,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# 续签宽限期：token 过期后 7 天内仍可续签，超过则必须重新登录
+_REFRESH_GRACE_SECONDS = 7 * 24 * 3600
+
 # ---- Auth 端点 (无需鉴权) ----
 
 @router.post("/auth/login")
@@ -163,10 +166,17 @@ async def refresh_token(request: Request):
         raise HTTPException(status_code=401, detail="未提供 Token")
     try:
         import jwt as _jwt
+        import time as _time
         from ..config import settings as _settings
-        # 容忍短期过期（7天内均可续签）
+        # 容忍短期过期（7天内均可续签）：仍校验签名，但对过期时间做手动窗口校验，
+        # 避免 verify_exp=False 导致任意久远的过期 token 也能无限续签。
         payload = _jwt.decode(token, _settings.jwt_secret, algorithms=["HS256"],
                               options={"verify_exp": False})
+        exp = payload.get("exp", 0)
+        if not exp or exp < _time.time() - _REFRESH_GRACE_SECONDS:
+            raise HTTPException(status_code=401, detail="Token 已过期，请重新登录")
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=401, detail="Token 无效")
     username = payload.get("sub", "")

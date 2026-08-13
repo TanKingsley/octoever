@@ -143,6 +143,8 @@ class DatabaseConnector:
 
         if "sqlite" in url_lower:
             args["timeout"] = settings.sql_timeout
+            # 允许跨线程使用同一连接（FastAPI 线程池执行 SQL，连接可能在多个线程间复用）
+            args["check_same_thread"] = False
         elif "oracle" in url_lower:
             # Oracle: 需要 thick mode 来支持某些高级特性
             # 连接超时由 sqlnet.ora 或 connect string 控制

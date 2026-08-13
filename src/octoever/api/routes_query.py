@@ -75,7 +75,7 @@ async def system_info(request: Request):
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health_check(request: Request):
+async def health_check(request: Request, response: Response):
     """健康检查 —— 数据库 + ChromaDB + Embedding + LLM 配置。"""
     from ..config import settings
 
@@ -91,8 +91,13 @@ async def health_check(request: Request):
     except Exception as e:
         logger.warning(f"数据库健康检查失败: {e}")
 
-    # 2. ChromaDB
-    chroma_ok = True  # 跳过客户端版本检查，ChromaDB 服务由 docker healthcheck 保障
+    # 2. ChromaDB（真实探测：降级为桩客户端说明不可达）
+    chroma_ok = False
+    try:
+        from ..chroma import get_chroma_client, _StubClient
+        chroma_ok = not isinstance(get_chroma_client(), _StubClient)
+    except Exception as e:
+        logger.warning(f"ChromaDB 健康检查失败: {e}")
 
     # 3. Embedding（仅检查配置，不实际加载模型避免阻塞）
     embedding_ok = True
@@ -127,6 +132,10 @@ async def health_check(request: Request):
         status = "degraded"
     else:
         status = "down"
+
+    # 服务不可用时返回 503，使编排层 healthcheck（curl -sf）真正生效
+    if status == "down":
+        response.status_code = 503
 
     return HealthResponse(
         status=status,

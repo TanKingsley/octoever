@@ -188,7 +188,7 @@ def _compose_db_url(parts: dict) -> str:
 
 def _mask_value(key: str, val: str) -> str:
     if key in _SENSITIVE and val:
-        return val[:4] + "***" + val[-4:] if len(val) > 8 else "***"
+        return "***"
     return val
 
 

@@ -61,7 +61,7 @@ async def create_tenant(req: TenantCreateRequest, request: Request):
         id=t.id,
         name=t.name,
         description=t.description,
-        database_url=t.database_url,
+        database_url=_mask_url_password(t.database_url),
         created_at=t.created_at,
         user_count=t.user_count,
     )
@@ -84,7 +84,7 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         id=t.id,
         name=t.name,
         description=t.description,
-        database_url=t.database_url,
+        database_url=_mask_url_password(t.database_url),
         created_at=t.created_at,
         user_count=t.user_count,
     )

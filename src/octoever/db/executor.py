@@ -51,8 +51,13 @@ _FORBIDDEN_FUNCTIONS = {
     # PostgreSQL 文件 / 系统目录访问
     "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file",
     "pg_logdir_ls",
+    # PostgreSQL 大对象导入导出 / 跨库扩展（可用于文件读写/SSRF）
+    "lo_import", "lo_export", "dblink", "dblink_exec", "dblink_connect",
+    "server_import", "server_export", "copy_to_program", "copy_from_program",
     # MySQL 文件访问
     "load_file", "load_data",
+    # SQLite 文件读写 / 扩展加载
+    "readfile", "writefile", "load_extension",
     # 命令执行（MySQL UDF / 扩展）
     "sys_exec", "sys_eval", "sys_get", "sys_set",
     # 时间型 DoS
@@ -250,6 +255,11 @@ class SQLExecutor:
                     fname = _func_name(node)
                     if fname in _FORBIDDEN_FUNCTIONS:
                         return False, f"禁止的 SQL 函数: {fname}"
+
+            # 5. 拒绝 SELECT ... INTO（PG SELECT INTO 建表；MySQL SELECT INTO 变量等写语义）
+            for node in stmt.walk():
+                if isinstance(node, exp.Into):
+                    return False, "禁止的 SQL 操作: SELECT INTO"
 
         return True, None
 

@@ -248,14 +248,13 @@ async def _test_openai_compatible(body: dict, timeout: int):
         from ..cost.store import wrap_llm
         llm = wrap_llm(ChatAnthropic(**kwargs), label="test-model")
     elif body.get("base_url"):
-        orig_base, orig_key = settings.openai_base_url, settings.openai_api_key
-        try:
-            settings.openai_base_url = body.get("base_url", "")
-            settings.openai_api_key = body.get("api_key", "") or orig_key
-            llm = _build_llm(model=model_name, temperature=temperature, cost_label="test-model")
-        finally:
-            settings.openai_base_url = orig_base
-            settings.openai_api_key = orig_key
+        llm = _build_llm(
+            model=model_name,
+            temperature=temperature,
+            cost_label="test-model",
+            base_url=body.get("base_url", ""),
+            api_key=body.get("api_key", "") or settings.openai_api_key,
+        )
     else:
         llm = _build_llm(model=model_name, temperature=temperature, cost_label="test-model")
 

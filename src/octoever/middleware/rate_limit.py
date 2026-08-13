@@ -28,6 +28,14 @@ _UNLIMITED_PATHS = (
     "/favicon.ico",
 )
 
+# 可信反向代理 IP：仅当直连对端是这些 IP 时才采信 X-Forwarded-For 的客户端地址。
+# 默认只信任本机回环，避免直连暴露时客户端伪造 XFF 绕过限流。
+_TRUSTED_PROXIES = {"127.0.0.1", "::1", "testclient"}
+for _p in settings.rate_limit_trusted_proxies.split(","):
+    _p = _p.strip()
+    if _p:
+        _TRUSTED_PROXIES.add(_p)
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """基于滑动窗口的 IP 速率限制。
@@ -56,16 +64,22 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if any(path.startswith(p) for p in _UNLIMITED_PATHS):
             return await call_next(request)
 
-        # 获取客户端 IP：反向代理场景下采信 X-Forwarded-For
+        # 获取客户端 IP：仅当直连对端是可信代理时才采信 X-Forwarded-For
         remote_ip = request.client.host if request.client else "unknown"
         client_ip = remote_ip
-        if remote_ip in ("127.0.0.1", "testclient"):
+        if remote_ip in _TRUSTED_PROXIES:
             forwarded = request.headers.get("X-Forwarded-For", "")
             if forwarded:
-                client_ip = forwarded.split(",")[0].strip()
+                # 取最右侧第一个非可信代理 IP（XFF 由近到远追加，可被中间代理伪造左侧项）
+                for _ip in reversed([x.strip() for x in forwarded.split(",")]):
+                    if _ip and _ip not in _TRUSTED_PROXIES:
+                        client_ip = _ip
+                        break
+                else:
+                    client_ip = forwarded.split(",")[0].strip()
 
-        # 本地回环、测试客户端、Docker网桥不限流
-        if client_ip in ("127.0.0.1", "localhost", "testclient") or client_ip.startswith("172."):
+        # 本地回环、测试客户端不限流
+        if client_ip in ("127.0.0.1", "::1", "localhost", "testclient"):
             return await call_next(request)
 
         now = time.monotonic()

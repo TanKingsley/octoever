@@ -23,8 +23,8 @@ def _mask_sensitive(data: dict, request: Request) -> dict:
         return data
     masked = {}
     for k, v in data.items():
-        if k in _SENSITIVE_KEYS and v and isinstance(v, str) and len(v) > 4:
-            masked[k] = v[:4] + "****" + v[-2:]
+        if k in _SENSITIVE_KEYS and v and isinstance(v, str):
+            masked[k] = "****"
         elif k == "config" and isinstance(v, dict):
             masked[k] = _mask_sensitive(v, request)
         else:

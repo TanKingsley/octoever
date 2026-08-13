@@ -57,8 +57,14 @@ def _build_llm(
     temperature: float = 0.0,
     cost_label: str = "",
     cost_username: str = "",
+    base_url: str | None = None,
+    api_key: str | None = None,
 ) -> BaseChatModel:
-    """构造 LangChain 兼容的 LLM 实例（可选自动成本追踪）。"""
+    """构造 LangChain 兼容的 LLM 实例（可选自动成本追踪）。
+
+    ``base_url`` / ``api_key`` 允许调用方显式覆盖（如模型连通性测试），
+    避免通过全局 ``settings`` 临时改写造成并发竞态；未提供时回退到 settings。
+    """
     provider = provider or settings.llm_provider
 
     llm = None
@@ -66,7 +72,7 @@ def _build_llm(
         llm = ChatAnthropic(
             model=model or settings.sql_gen_model,
             temperature=temperature,
-            api_key=settings.anthropic_api_key,
+            api_key=api_key if api_key is not None else settings.anthropic_api_key,
         )
     elif provider == "ollama":
         try:
@@ -76,7 +82,7 @@ def _build_llm(
         llm = ChatOllama(
             model=model or settings.sql_gen_model,
             temperature=temperature,
-            base_url=settings.ollama_base_url,
+            base_url=base_url if base_url is not None else settings.ollama_base_url,
         )
     else:
         import httpx
@@ -84,10 +90,11 @@ def _build_llm(
         kwargs: dict[str, Any] = dict(
             model=model or settings.sql_gen_model,
             temperature=temperature,
-            api_key=settings.openai_api_key,
+            api_key=api_key if api_key is not None else settings.openai_api_key,
         )
-        if settings.openai_base_url:
-            kwargs["base_url"] = settings.openai_base_url
+        _url = base_url if base_url is not None else settings.openai_base_url
+        if _url:
+            kwargs["base_url"] = _url
         # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
         kwargs["http_client"] = httpx.Client(trust_env=False, timeout=60.0)
         llm = ChatOpenAI(**kwargs)

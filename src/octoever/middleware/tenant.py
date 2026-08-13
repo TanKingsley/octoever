@@ -34,7 +34,7 @@ _PUBLIC_PREFIXES = (
     "/api/v1/health",
     "/docs", "/openapi.json", "/redoc",
     "/static/", "/js/", "/css/", "/img/", "/extraction-dist/",
-    "/favicon.ico", "/metrics",
+    "/favicon.ico",
 )
 # 完整路径匹配（避免 "/" 误匹配所有路径）
 _PUBLIC_EXACT = {

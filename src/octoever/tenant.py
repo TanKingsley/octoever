@@ -53,6 +53,23 @@ class TenantRegistry:
         """返回所有已启动后台任务的租户 ID 列表。"""
         return list(self._active.keys())
 
+    async def shutdown(self) -> None:
+        """停止所有活跃租户的后台任务（提取调度器 + 任务调度引擎）。"""
+        for tenant_id in list(self._active.keys()):
+            try:
+                from octoever.extraction.scheduler import get_extraction_scheduler
+                await get_extraction_scheduler(tenant_id).stop()
+            except Exception as e:
+                logger.warning(f"停止租户 [{tenant_id}] 提取调度器失败: {e}")
+            try:
+                from octoever.schedule.engine import get_schedule_engine
+                engine = await get_schedule_engine(tenant_id)
+                engine.stop()
+            except Exception as e:
+                logger.warning(f"停止租户 [{tenant_id}] 调度引擎失败: {e}")
+        self._active.clear()
+        logger.info("🐙 所有租户后台任务已停止")
+
 
 def ensure_tenant_active(tenant_id: str) -> None:
     """同步 fire-and-forget：从 get_tenant() 中调用，为首次命中的租户启动后台任务。

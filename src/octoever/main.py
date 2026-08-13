@@ -53,13 +53,21 @@ async def lifespan(app: FastAPI):
     logger.info(f"   API:    http://{settings.api_host}:{settings.api_port}")
     logger.info(f"   Docs:   http://{settings.api_host}:{settings.api_port}/docs")
 
-    # JWT 密钥安全检查
-    import os as _os
-    if settings.jwt_secret == "octoever-dev-secret-change-in-production":
-        logger.critical("❌ JWT_SECRET 仍为默认开发密钥，服务拒绝启动。请通过环境变量 JWT_SECRET 设置密钥。")
-        logger.critical("   生成方式: python3 -c \"import secrets; print(secrets.token_hex(32))\"")
-        import sys as _sys
-        _sys.exit(1)
+    # JWT 密钥安全检查（生产强制：非空且 >=32 字符；显式测试旁路模式豁免）
+    if settings.test_auth_bypass != "1":
+        weak = (
+            not settings.jwt_secret
+            or settings.jwt_secret == "octoever-dev-secret-change-in-production"
+            or len(settings.jwt_secret) < 32
+        )
+        if weak:
+            logger.critical("❌ JWT_SECRET 缺失、过短或仍为默认值，服务拒绝启动。")
+            logger.critical("   请设置 JWT_SECRET 为至少 32 字符的随机字符串：")
+            logger.critical("   python3 -c \"import secrets; print(secrets.token_hex(32))\"")
+            import sys as _sys
+            _sys.exit(1)
+    else:
+        logger.warning("⚠️  测试认证旁路已启用 (TEST_AUTH_BYPASS=1)，生产环境请务必关闭！")
 
     # 配置校验
     validation = validate_config()
@@ -132,11 +140,12 @@ async def lifespan(app: FastAPI):
     _stop_email.set()
     _stop_file.set()
     _stop_patrol.set()
-    # 停止智能提取调度器
+    # 停止智能提取调度器与任务引擎（per-tenant）
     try:
-        await _extraction_scheduler.stop()
-    except Exception:
-        pass
+        from octoever.tenant import get_tenant_registry
+        await get_tenant_registry().shutdown()
+    except Exception as e:
+        logger.warning(f"停止后台调度器失败: {e}")
     logger.info("🛑 OctoEver 服务关闭中...")
     shutdown_resources()
 
