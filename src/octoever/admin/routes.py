@@ -618,9 +618,13 @@ async def update_config(req: dict, request: Request):
 
     _write_env_file(updates)
     for k, v in req.items():
-        if k == "db" or k not in _ALLOWED_FIELDS:
+        if k == "db" or k not in _ALLOWED_FIELDS or v is None:
             continue
-        if k in _ALLOWED_FIELDS and hasattr(settings, k):
+        # 打码值（***）不写入内存：否则会把密钥/API Key 热更新成字面量 "***"，
+        # 导致运行中进程 JWT 验签失败（全员掉线）、LLM 调用报错，直到重启
+        if "***" in str(v):
+            continue
+        if hasattr(settings, k):
             try:
                 field_type = type(getattr(settings, k))
                 if field_type == bool:
