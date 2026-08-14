@@ -377,15 +377,27 @@ docker compose logs -f chromadb      # 向量库
 
 ### 备份数据
 
-重点备份 `data/` 目录（ChromaDB 向量索引、本地模型等）和 **MySQL 元数据库**：
+项目自带一键备份脚本 [scripts/backup_data.sh](../scripts/backup_data.sh)，同时备份：
+- **`data/` 目录**（历史、标注、对话、任务链、租户数据、ChromaDB 向量索引、模型缓存）
+- **MySQL 元数据库 `octoever_meta`**（用户账号、权限、审计、成本记录）
 
 ```bash
-# 备份 data 目录
-tar czf backup-$(date +%Y%m%d).tar.gz data/
+# 一次性备份（默认输出到 ./backup/）
+./scripts/backup_data.sh
 
-# 备份 MySQL 元数据库（从 compose 的 MySQL 容器里导出）
-docker compose exec -T mysql mysqldump -uroot -p'你的密码' octoever_meta > meta-backup-$(date +%Y%m%d).sql
+# 备份到指定目录，并带上 MySQL 密码以同时导出元数据库
+MYSQL_PASSWORD='你的密码' ./scripts/backup_data.sh /opt/octoever-backup
 ```
+
+**建议配置 cron 每日自动备份**（每天凌晨 3 点，保留最近 14 份，自动清理）：
+
+```bash
+crontab -e
+# 加入这一行（注意把 /opt/octoever 换成你的实际项目路径）
+0 3 * * * cd /opt/octoever && MYSQL_PASSWORD='你的密码' ./scripts/backup_data.sh /opt/octoever-backup >> /opt/octoever-backup/backup.log 2>&1
+```
+
+> 备份恢复：解包 `octoever-data-*.tar.gz` 到项目目录（`tar xzf ... -C /opt/octoever`），SQL 用 `docker compose exec -T mysql mysql octoever_meta < 你的.sql` 导回。恢复前请先停掉 octoever 服务。
 
 ### 停止 / 重启
 
@@ -401,8 +413,8 @@ docker compose up -d                 # 再次启动
 
 | 服务 | 端口 | 说明 | 内存 |
 |------|------|------|------|
-| `octoever` | 8000 | FastAPI 主应用 + 内嵌前端页面 | 512M 限制 |
-| `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 2G 限制 |
+| `octoever` | 8000 | FastAPI 主应用 + 内嵌前端页面 | 1.5G 限制 |
+| `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 1.5G 限制 |
 | `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:0.6.3`），仅内部访问 | - |
 | `mysql` | 内部 | MySQL 8.0（元数据库 + 业务数据库宿主），仅内部访问 | 512M 限制 |
 
