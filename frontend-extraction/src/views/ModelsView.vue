@@ -143,7 +143,7 @@ async function batchDelete(){for(const id of selectedIds.value){try{await app.ap
 async function batchTest(){for(const id of selectedIds.value){try{await store.test(id)}catch(e){}};app.t('批量测试完成','success')}
 function applyPreset(){const p=llmPresets[llmPreset.value];if(p&&store.editing){store.editing.base_url=p.base_url;store.editing.model_name=p.model_name}}
 function beforeSave(){if(store.editing&&store.editing.mode==='dify')store.editing.dify_inputs=JSON.stringify(difyInputs.value);store.save(store.editing)}
-function testEditing(){if(store.editing&&store.editing.mode==='dify')store.editing.dify_inputs=JSON.stringify(difyInputs.value);store.test(store.editing.id||'_new')}
+function testEditing(){if(store.editing&&store.editing.mode==='dify')store.editing.dify_inputs=JSON.stringify(difyInputs.value);store.test(store.editing.id||'_new',store.editing)}
 function fmtUpdated(ts){if(!ts)return'';const d=ts.slice(0,10);const t=ts.slice(11,19);return'<span style="font-size:12px;">'+d+'</span> <span style="font-size:10px;color:var(--c-text-muted);">'+t+'</span>'}
 </script>
 <style scoped>

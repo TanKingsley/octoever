@@ -32,23 +32,28 @@ export const useModelStore = defineStore('models', () => {
     await app.api(`/api/v1/extraction/models/${id}`, { method: 'DELETE' }); load()
   }
 
-  async function test(id) {
+  async function test(id, body) {
+    // body 传入 = 测弹窗表单里的当前参数（新建 _new 或编辑已有模型）；
+    // 否则 = 测已保存的模型配置（卡片 ⚡ 图标 / 批量测试）。
     const app = useAppStore()
     testing.value = id; testResult.value = null; lastTestId.value = id
+    const useForm = !!(body || id === '_new')
     try {
       let r
-      if (id === '_new') {
+      if (useForm) {
         // 未保存的新配置：走 _test_unsaved，直接用表单参数测（/models/_new/test 会 404「模型配置不存在」）
-        r = await app.api('/api/v1/extraction/models/_test_unsaved', { method: 'POST', body: editing.value })
+        r = await app.api('/api/v1/extraction/models/_test_unsaved', { method: 'POST', body: body || editing.value })
       } else {
         r = await app.api(`/api/v1/extraction/models/${id}/test`, { method: 'POST' })
       }
       testResult.value = await r.json()
+      // 表单测试（新建/编辑中）只影响弹窗内展示，不动已保存模型的 last_test_ok
+      if (useForm) { testing.value = null; setTimeout(()=>{testResult.value=null;lastTestId.value=null},3000); return }
       if(testResult.value.status==='success'){
         const m=items.value.find(x=>x.id===id)
         if(m){m.last_test_ok=true;m.last_test_msg=testResult.value.duration_ms+'ms'}
         if(editing.value&&editing.value.id===id){editing.value.last_test_ok=true;editing.value.last_test_msg=testResult.value.duration_ms+'ms'}
-      }else if(id!=='_new'){
+      }else{
         const m=items.value.find(x=>x.id===id)
         if(m){m.last_test_ok=false;m.last_test_msg=testResult.value.error||'连接失败'}
         if(editing.value&&editing.value.id===id){editing.value.last_test_ok=false;editing.value.last_test_msg=testResult.value.error||'连接失败'}
