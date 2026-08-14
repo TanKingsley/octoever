@@ -325,8 +325,8 @@ server {
 
 # ══════════ HTTPS(443) —— 主入口 ══════════
 server {
-    listen 443 ssl;
-    http2 on;
+    # http2 直接并入 listen（兼容旧版 Nginx 1.18/1.24；新版 1.25+ 也可用）
+    listen 443 ssl http2;
     server_name 你的域名;
 
     # SSL 证书（certbot 签发后自动生成这个路径）
