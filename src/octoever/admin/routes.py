@@ -341,7 +341,10 @@ async def invite_user(req: InviteRequest, request: Request):
         expire_hours=settings.invite_token_expire_hours,
         token_version=0,
     )
-    invite_link = f"http://{settings.api_host}:{settings.api_port}/api/v1/admin/invite/{invite_token}"
+    # 用请求的 Origin 动态生成，HTTPS 部署下自动是 https://你的域名，
+    # 不再出现 http://0.0.0.0:8000 这种打不开的链接（依赖 Nginx 转发 X-Forwarded-Proto）。
+    origin = str(request.base_url).rstrip("/")
+    invite_link = f"{origin}/api/v1/admin/invite/{invite_token}"
     # 尝试发送邮件（复用 SMTP 配置）
     try:
         from ..utils.email_scheduler import EmailScheduler

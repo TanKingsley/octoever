@@ -348,6 +348,12 @@ sudo certbot --nginx -d 你的域名
 
 完成后浏览器访问 `https://你的域名` 即可。
 
+> ⚠️ **HTTPS 部署必须配套的 3 件事**（否则链接/邀请会出错）：
+>
+> 1. **后端已开启 `proxy_headers`**（v0.25.x 起默认开启）——它信任 Nginx 转发的 `X-Forwarded-Proto`，这样后端生成链接（如邀请链接）才能自动用 `https://你的域名`，而不是 `http://0.0.0.0:8000`。如果你用的是旧版本，需手动在启动命令加 `--proxy-headers`。
+> 2. **`.env` 的 `CORS_ORIGINS` 改成你的 https 域名**，例如 `CORS_ORIGINS=https://你的域名`。不要留 `*`（后端启动会告警）。
+> 3. **重新构建并重启**：改了 `.env` 和依赖后 `docker compose restart octoever`（源码改动会自动挂载生效）。
+
 ---
 
 ## 3. 日常运维

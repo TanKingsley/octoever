@@ -390,6 +390,10 @@ def main():
         reload=False,
         log_level="warning",
         access_log=False,
+        # HTTPS 反代部署必须：信任 Nginx 转发的 X-Forwarded-Proto / X-Forwarded-For，
+        # 否则 request.base_url 会误判为 http，邀请链接/重定向拼不出 https 域名。
+        proxy_headers=True,
+        forwarded_allow_ips="*",
     )
 
 
