@@ -19,7 +19,8 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
         && \
     rm -rf /var/lib/apt/lists/*
 
-COPY . .
+# 只 COPY 依赖清单，让依赖安装层独立缓存：改代码不会触发 torch/依赖重装
+COPY requirements.txt .
 
 # 安装依赖：服务器无 GPU，torch 必须装 CPU-only 版，避免拉取几 GB 的 CUDA/nvidia 依赖。
 # 关键：torch 用 --index-url 指向 pytorch CPU 索引（不能是 extra-index-url），
@@ -34,6 +35,9 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
         -i https://pypi.tuna.tsinghua.edu.cn/simple \
         --trusted-host pypi.tuna.tsinghua.edu.cn \
         -r requirements.txt
+
+# 依赖装完再 COPY 源码：此后改代码重建时，上面的依赖层缓存直接命中
+COPY . .
 
 # 预下载嵌入模型（失败不阻塞构建）
 RUN HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
