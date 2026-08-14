@@ -265,7 +265,7 @@ async function toggleAlertEnabled(r) { r.enabled = !r.enabled; try { await app.a
 async function deleteAlertRule(r) { try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'DELETE' }); loadAlerts() } catch (e) {} }
 function openAlertChannelConfig(ch) { channelTestResult.value = null; showChanUrl.value = false; showChanKey.value = false; alertChannelEdit.value = reactive(JSON.parse(JSON.stringify(ch))) }
 async function saveAlertChannel() { const ch = alertChannelEdit.value; const cfg = JSON.parse(JSON.stringify(ch.config)); cfg._manual = true; try { await app.api('/api/v1/alerts/channels/' + ch.type, { method: 'PUT', body: { enabled: ch.enabled, config: cfg } }); alertChannelEdit.value = null; loadAlerts() } catch (e) {} }
-async function testAlertChannel(ch) { try { const r = await app.api('/api/v1/alerts/channels/' + ch.type + '/test', { method: 'POST' }); channelTestResult.value = await r.json() } catch (e) { channelTestResult.value = { ok: false, msg: e.message || '测试失败' } } }
+async function testAlertChannel(ch) { try { const r = await app.api('/api/v1/alerts/channels/' + ch.type + '/test', { method: 'POST' }); channelTestResult.value = await r.json(); loadAlerts() } catch (e) { channelTestResult.value = { ok: false, msg: e.message || '测试失败' } } }
 
 defineExpose({ loadAlerts, alertChannels, alertRules })
 </script>

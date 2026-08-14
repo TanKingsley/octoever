@@ -68,14 +68,18 @@ async def test_channel(channel_type: str, request: Request):
     _require_role(request, "admin")
     from ..alerts.senders import send_alert
     from ..alerts.store import get_alert_store
-    ch = get_alert_store(get_tenant(request)).get_channel(channel_type)
+    store = get_alert_store(get_tenant(request))
+    ch = store.get_channel(channel_type)
     if not ch:
         raise HTTPException(status_code=404, detail="渠道不存在")
     if not ch.enabled:
         return {"ok": False, "msg": "渠道未启用"}
     result = await send_alert(channel_type, ch, "OctoEver 连接测试", timeout=10.0)
     if result.get("success"):
+        # 测试结果写回渠道记录，前端卡片状态灯据此变色
+        store.update_channel(channel_type, {"connected": True, "status_msg": ""})
         return {"ok": True, "msg": "连接正常"}
+    store.update_channel(channel_type, {"connected": False, "status_msg": result.get("error") or "连接失败"})
     return {"ok": False, "msg": result.get("error") or "连接失败"}
 
 
