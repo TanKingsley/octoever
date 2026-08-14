@@ -43,8 +43,8 @@ services:
         limits:
           # 512M 不够：主进程(embedding+torch)常驻 ~490MB，RapidOCR 处理扫描件时
           # 还要加载 ONNX 模型 + 渲染整页 PNG，峰值会冲破 512M 被 OOM kill。
-          # 512M→1G 给 OCR 留出余量（宿主 available ~1.8Gi + swap 兜底）。
-          memory: 1G
+          # 提到 1.5G：常驻 ~520M，给 OCR 峰值留 ~1G 余量（宿主 available ~1.8Gi + swap 兜底）。
+          memory: 1.5G
           cpus: "2"
         reservations:
           memory: 128M
@@ -77,7 +77,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2G
+          # 常驻 ~757MB，2G 上限用不满；降到 1.5G 仍留 ~740M 推理余量
+          #（批量精排 + 首次加载 1.1GB 模型），给宿主整体多留内存预算。
+          memory: 1.5G
           cpus: "2"
         reservations:
           memory: 1G
