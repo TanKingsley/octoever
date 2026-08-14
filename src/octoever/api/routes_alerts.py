@@ -64,7 +64,7 @@ async def update_channel(channel_type: str, request: Request):
 
 @router.post("/channels/{channel_type}/test")
 async def test_channel(channel_type: str, request: Request):
-    """测试渠道连接。"""
+    """测试渠道连接。前端约定返回 {ok, msg}。"""
     _require_role(request, "admin")
     from ..alerts.senders import send_alert
     from ..alerts.store import get_alert_store
@@ -72,9 +72,11 @@ async def test_channel(channel_type: str, request: Request):
     if not ch:
         raise HTTPException(status_code=404, detail="渠道不存在")
     if not ch.enabled:
-        return {"status": "failed", "error": "渠道未启用"}
+        return {"ok": False, "msg": "渠道未启用"}
     result = await send_alert(channel_type, ch, "OctoEver 连接测试", timeout=10.0)
-    return result
+    if result.get("success"):
+        return {"ok": True, "msg": "连接正常"}
+    return {"ok": False, "msg": result.get("error") or "连接失败"}
 
 
 # ═══════════════════════════════════════════════════════════

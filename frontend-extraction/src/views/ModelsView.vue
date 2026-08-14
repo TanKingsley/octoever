@@ -92,7 +92,7 @@
             <span v-if="store.testResult.status==='success'" style="font-size:12px;color:#065f46;">✅ 通过 · {{store.testResult.duration_ms}}ms</span>
             <span v-else style="font-size:12px;color:#991b1b;">❌ {{store.testResult.error||'连接失败'}}</span>
           </template>
-          <button class="btn btn-sm" @click="store.test(store.editing.id||'_new')" :disabled="store.testing" style="border:1px solid #3b82f6;background:#fff;display:flex;align-items:center;gap:6px;color:#3b82f6;"><span v-html="app.icons.zap" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;"></span>{{store.testing?'连接中':'测试连接'}}<span v-if="store.testing" class="model-spinner"></span></button>
+          <button class="btn btn-sm" @click="testEditing" :disabled="store.testing" style="border:1px solid #3b82f6;background:#fff;display:flex;align-items:center;gap:6px;color:#3b82f6;"><span v-html="app.icons.zap" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;"></span>{{store.testing?'连接中':'测试连接'}}<span v-if="store.testing" class="model-spinner"></span></button>
         </div>
       </div>
       <!-- 模型参数区 -->
@@ -143,6 +143,7 @@ async function batchDelete(){for(const id of selectedIds.value){try{await app.ap
 async function batchTest(){for(const id of selectedIds.value){try{await store.test(id)}catch(e){}};app.t('批量测试完成','success')}
 function applyPreset(){const p=llmPresets[llmPreset.value];if(p&&store.editing){store.editing.base_url=p.base_url;store.editing.model_name=p.model_name}}
 function beforeSave(){if(store.editing&&store.editing.mode==='dify')store.editing.dify_inputs=JSON.stringify(difyInputs.value);store.save(store.editing)}
+function testEditing(){if(store.editing&&store.editing.mode==='dify')store.editing.dify_inputs=JSON.stringify(difyInputs.value);store.test(store.editing.id||'_new')}
 function fmtUpdated(ts){if(!ts)return'';const d=ts.slice(0,10);const t=ts.slice(11,19);return'<span style="font-size:12px;">'+d+'</span> <span style="font-size:10px;color:var(--c-text-muted);">'+t+'</span>'}
 </script>
 <style scoped>

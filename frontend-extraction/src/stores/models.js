@@ -36,7 +36,13 @@ export const useModelStore = defineStore('models', () => {
     const app = useAppStore()
     testing.value = id; testResult.value = null; lastTestId.value = id
     try {
-      const r = await app.api(`/api/v1/extraction/models/${id}/test`, { method: 'POST' })
+      let r
+      if (id === '_new') {
+        // 未保存的新配置：走 _test_unsaved，直接用表单参数测（/models/_new/test 会 404「模型配置不存在」）
+        r = await app.api('/api/v1/extraction/models/_test_unsaved', { method: 'POST', body: editing.value })
+      } else {
+        r = await app.api(`/api/v1/extraction/models/${id}/test`, { method: 'POST' })
+      }
       testResult.value = await r.json()
       if(testResult.value.status==='success'){
         const m=items.value.find(x=>x.id===id)
