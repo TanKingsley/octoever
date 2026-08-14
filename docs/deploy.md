@@ -395,7 +395,32 @@ docker compose up -d        # 重新应用配置（源码已挂载，秒级生�
 
 **⚠️ 数据库表有新增时（如看板结果缓存表 `board_card_results`）：**
 
-服务端元数据库（`octoever_meta`）由 Alembic 管理，`create_all` 不会自动建新表，必须手动升级 schema。且迁移文件在项目根 `alembic/`（不在挂载的 `src/` 里），需先重建镜像把它打进容器：
+先判断元数据库是哪种管理方式，再按对应方式操作：
+
+```bash
+# 判断方法：有返回结果（存在 alembic_version 表）= 方式 B；无返回 = 方式 A
+docker compose exec mysql mysql -uroot -p"$(grep '^MYSQL_ROOT_PASSWORD=' .env | cut -d= -f2)" octoever_meta -e "SHOW TABLES LIKE 'alembic_version';"
+```
+
+**方式 A：无 `alembic_version` 表（create_all 自动建表模式，单机部署默认如此）**
+
+无需 alembic，重启即自动补建新表（`init_meta_db()` 的 create_all 只建缺失表，不动已有数据）：
+
+```bash
+cd /opt/octoever
+git pull
+docker compose restart octoever
+```
+
+> ⚠️ 这种模式下**不要**跑 `alembic upgrade head`：它会把全部迁移从头重放，撞上已存在的表直接报 `(1050, Table 'xxx' already exists)`。
+> 如果不小心跑失败过，会留下一个**空**的 `alembic_version` 表，导致 create_all 被跳过、新表建不出来。需先删掉它再重启：
+> ```bash
+> docker compose exec mysql mysql -uroot -p"$(grep '^MYSQL_ROOT_PASSWORD=' .env | cut -d= -f2)" octoever_meta -e "DROP TABLE IF EXISTS alembic_version;"
+> ```
+
+**方式 B：有 `alembic_version` 表（alembic 管理 schema）**
+
+迁移文件在项目根 `alembic/`（不在挂载的 `src/` 里），需先重建镜像把它打进容器，再升级：
 
 ```bash
 cd /opt/octoever
