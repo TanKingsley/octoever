@@ -85,6 +85,25 @@ class BoardCard(Base):
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class BoardCardResult(Base):
+    """卡片 SQL 结果缓存（看板重开不重查）。
+
+    card_id 为主键（uuid hex[:8]，跨租户碰撞概率极低），
+    但为保持与所有 meta 表一致的租户过滤模式，仍保留 tenant_id 索引列。
+    卡片删除时由 DB 级 ON DELETE CASCADE 级联清理。
+    """
+    __tablename__ = "board_card_results"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    card_id: Mapped[str] = mapped_column(
+        String(8), ForeignKey("board_cards.id", ondelete="CASCADE"), primary_key=True
+    )
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    columns: Mapped[list] = mapped_column(JSON, default=list)
+    rows: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 class ApprovalEntry(Base):
     __tablename__ = "approvals"
     __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}

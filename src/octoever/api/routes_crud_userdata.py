@@ -257,3 +257,29 @@ async def reorder_cards(bid: str, req: dict, request: Request):
               request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="看板不存在")
+
+
+@router.get("/boards/{bid}/results")
+async def get_board_card_results(bid: str, request: Request, card_ids: str = ""):
+    """批量读取看板卡片的结果缓存（一次请求，避免每卡一次并发查询）。"""
+    from ..utils.board_store import get_board_store
+    cids = [c for c in card_ids.split(",") if c]
+    if not cids:
+        return {}
+    store = get_board_store(get_tenant(request))
+    if not store.get_board(bid):  # 看板必须属于当前租户
+        raise HTTPException(status_code=404, detail="看板不存在")
+    return store.get_results_for_cards(cids)
+
+
+@router.put("/boards/{bid}/cards/{cid}/result")
+async def save_board_card_result(bid: str, cid: str, req: dict, request: Request):
+    """保存卡片结果缓存（columns + rows，最多 500 行）。"""
+    require_permission(request, "board_create")
+    from ..utils.board_store import get_board_store
+    store = get_board_store(get_tenant(request))
+    board = store.get_board(bid)
+    if not board or not any(c.id == cid for c in board.cards):
+        raise HTTPException(status_code=404, detail="卡片不存在")
+    store.save_result(cid, req.get("columns", []), req.get("rows", []))
+    return {"status": "ok"}

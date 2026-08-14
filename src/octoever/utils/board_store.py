@@ -269,7 +269,11 @@ class BoardStore:
     def update_card(self, bid: str, cid: str, **kwargs) -> bool:
         import time as _time
         from ..models.base import get_meta_session
-        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
+        from ..models.utilities import (
+            Board as BoardModel,
+            BoardCard as CardModel,
+            BoardCardResult as ResultModel,
+        )
 
         session = get_meta_session()
         try:
@@ -282,6 +286,12 @@ class BoardStore:
             for k, v in kwargs.items():
                 if hasattr(row, k):
                     setattr(row, k, v)
+            if "sql" in kwargs:
+                # SQL 变更 → 旧结果失效，删缓存（看板重开时以最新 SQL 重查）
+                session.query(ResultModel).filter(
+                    ResultModel.card_id == cid,
+                    ResultModel.tenant_id == self._tenant_id,
+                ).delete()
             # Touch board updated_at
             session.query(BoardModel).filter(
                 BoardModel.id == bid,
@@ -298,7 +308,11 @@ class BoardStore:
     def delete_card(self, bid: str, cid: str) -> bool:
         import time as _time
         from ..models.base import get_meta_session
-        from ..models.utilities import Board as BoardModel, BoardCard as CardModel
+        from ..models.utilities import (
+            Board as BoardModel,
+            BoardCard as CardModel,
+            BoardCardResult as ResultModel,
+        )
 
         session = get_meta_session()
         try:
@@ -308,6 +322,11 @@ class BoardStore:
             ).first()
             if not row:
                 return False
+            # 显式删除结果缓存：兼容无 FK 级联的 SQLite 开发库（MySQL 上有 DB 级 CASCADE 兜底）
+            session.query(ResultModel).filter(
+                ResultModel.card_id == cid,
+                ResultModel.tenant_id == self._tenant_id,
+            ).delete()
             session.delete(row)
             # Touch board updated_at
             session.query(BoardModel).filter(
@@ -340,6 +359,80 @@ class BoardStore:
             session.commit()
             logger.info(f"📋 卡片排序: bid={bid}, cards={len(card_ids)}")
             return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    # ── 卡片结果缓存 ──────────────────────────────────────────────────────
+
+    def get_results_for_cards(self, card_ids: list[str]) -> dict:
+        """批量读取卡片结果缓存。返回 {card_id: {columns, rows, updated_at}}。
+
+        一次查询取回看板内所有卡片结果，避免前端 N 次并发请求。
+        """
+        from ..models.base import get_meta_session
+        from ..models.utilities import BoardCardResult as ResultModel
+
+        if not card_ids:
+            return {}
+        session = get_meta_session()
+        try:
+            rows = session.query(ResultModel).filter(
+                ResultModel.card_id.in_(card_ids),
+                ResultModel.tenant_id == self._tenant_id,
+            ).all()
+            return {
+                r.card_id: {
+                    "columns": r.columns or [],
+                    "rows": r.rows or [],
+                    "updated_at": r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                }
+                for r in rows
+            }
+        finally:
+            session.close()
+
+    def save_result(self, card_id: str, columns: list, rows: list) -> bool:
+        """保存卡片结果缓存（upsert，rows 上限 500 行，与分享一致）。"""
+        from datetime import datetime
+        from ..models.base import get_meta_session
+        from ..models.utilities import BoardCardResult as ResultModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(ResultModel).filter(
+                ResultModel.card_id == card_id,
+                ResultModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                row = ResultModel(card_id=card_id, tenant_id=self._tenant_id)
+                session.add(row)
+            row.columns = columns or []
+            row.rows = (rows or [])[:500]
+            row.updated_at = datetime.now()
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def delete_result(self, card_id: str) -> bool:
+        """删除某卡片的结果缓存（SQL 变更 / 卡片删除时调用）。"""
+        from ..models.base import get_meta_session
+        from ..models.utilities import BoardCardResult as ResultModel
+
+        session = get_meta_session()
+        try:
+            n = session.query(ResultModel).filter(
+                ResultModel.card_id == card_id,
+                ResultModel.tenant_id == self._tenant_id,
+            ).delete()
+            session.commit()
+            return n > 0
         except Exception:
             session.rollback()
             raise

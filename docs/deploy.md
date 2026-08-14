@@ -393,6 +393,20 @@ docker compose up -d        # 重新应用配置（源码已挂载，秒级生�
 > docker compose build --no-cache && docker compose up -d
 > ```
 
+**⚠️ 数据库表有新增时（如看板结果缓存表 `board_card_results`）：**
+
+服务端元数据库（`octoever_meta`）由 Alembic 管理，`create_all` 不会自动建新表，必须手动升级 schema。且迁移文件在项目根 `alembic/`（不在挂载的 `src/` 里），需先重建镜像把它打进容器：
+
+```bash
+cd /opt/octoever
+git pull
+docker compose build                       # 把新迁移文件 COPY 进镜像（依赖层已缓存，只需几秒）
+docker compose run --rm octoever alembic upgrade head   # 建新表
+docker compose up -d
+```
+
+跑完再访问看板。漏跑不报错，但新功能（看板缓存）会静默失效回退为每次直查。
+
 ### 查看日志
 
 ```bash

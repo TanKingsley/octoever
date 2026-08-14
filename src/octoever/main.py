@@ -166,8 +166,18 @@ class NoCacheStaticMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: StarletteRequest, call_next):
         response = await call_next(request)
         path = request.url.path
-        if path.endswith('.html') or path.endswith('.js') or path.endswith('.css'):
+        if path.endswith('.html'):
+            # HTML 始终禁用缓存：页面每次都要拿到最新（内含 {{CACHE_VER}} 注入与业务改动）
             response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        elif path.endswith('.js') or path.endswith('.css'):
+            if request.query_params.get('v'):
+                # 带 ?v= 版本号的静态资源（vendored 库、app.css、icons.js 等）：
+                # URL 带版本参数，版本一换 URL 就换 → 等于换了缓存键，可放心长期缓存。
+                # 生产低配服务器下 echarts/vue 约 2MB，之前强制 no-store 导致每次导航重新下载 → 白屏+慢。
+                response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+            else:
+                # 无版本号的开发资源：继续禁用缓存，保证本地改动立即生效
+                response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
         return response
 app.add_middleware(NoCacheStaticMiddleware)
 

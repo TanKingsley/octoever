@@ -90,6 +90,12 @@
 </head>
 <body>
 <div id="app">
+  <!-- 页面级加载遮罩：盖住初始白屏期，显示进度 i/N + 已用时间 -->
+  <div v-if="state.loading" class="modal-mask" style="flex-direction:column;gap:12px;background:var(--bg)">
+    <div class="spinner" style="width:30px;height:30px;border-width:3px"></div>
+    <div style="font-size:14px;color:var(--text)">正在加载看板...</div>
+    <div style="font-size:12px;color:var(--text-muted)">已加载 <b>{{ state.loadDone }}/{{ state.loadTotal }}</b> · 已用时 {{ state.loadElapsed }}s</div>
+  </div>
   <div class="board-page">
     <div class="board-top">
       <a href="/" class="back">← 工作台</a>
@@ -121,8 +127,9 @@
                 <option v-for="t in allChartTypes" :key="t.key" :value="t.key">{{ t.label }}</option>
               </select>
             </div>
-            <div class="card-body" :id="'chart-'+card.id">
-              <div class="chart-loading">⏳ 加载图表...</div>
+            <div class="card-body">
+              <div :id="'chart-'+card.id" style="width:100%;height:100%"></div>
+              <div v-if="card._loading" class="chart-loading">⏳ 加载图表...</div>
             </div>
             <div class="card-ft">
               <span v-if="card._cols" style="display:flex;align-items:center;gap:4px;font-size:10px">
@@ -349,10 +356,24 @@ const app = createApp({
 var types = ['bar','hbar','line','area','combo','pie','scatter','funnel','stackBar','radar','heatmap','treemap','sunburst','metric-gauge','bar3D','scatter3D','wordcloud'];
 var allChartTypes = types.map(function(k){ return {key:k,label:chartNameFn(k)}; });
 
+// ── 卡片结果缓存（localStorage，TTL 600 秒；刷新按钮 force=true 绕过全部缓存）──
+var CARD_CACHE_TTL_MS = 600 * 1000;
+function _readCardCache() { try { return JSON.parse(localStorage.getItem('nl2sql_card_cache')||'{}'); } catch(e){ return {}; } }
+function _writeCardCache(obj) {
+  // 防膨胀：最多保留 300 张卡片的结果，超了按 ts 淘汰最旧
+  var keys = Object.keys(obj);
+  if (keys.length > 300) {
+    keys.sort(function(a,b){ return (obj[a].ts||0)-(obj[b].ts||0); });
+    keys.slice(0, keys.length - 300).forEach(function(k){ delete obj[k]; });
+  }
+  try { localStorage.setItem('nl2sql_card_cache', JSON.stringify(obj)); } catch(e) {}  // 超出配额静默忽略
+}
+
 var state = reactive({
       boards: [], currentBoardId: '', board: { cards: [] },
       editingName: false, renameText: '', dragCard: null, refreshInterval: 0, _refreshTimer: null,
       reportText:'', showReport:false, reportLoading:false, reportFormat:'markdown', showTitle: true, showFooter: true, showDate: true, _undoStack: [], _redoStack: [],
+      loading: true, loadDone: 0, loadTotal: 0, loadElapsed: 0, _loadTimer: null, _backendResults: null,
       showTmplModal: false, currentTmplIdx: 0, tmplSaved: false, showTrash: false, selectMode: false, showColorPicker: false,
       colorPalette: ['#1e293b','#475569','#94a3b8','#cbd5e1','#f1f5f9','#dc2626','#ea580c','#d97706','#ca8a04','#16a34a','#059669','#0891b2','#0284c7','#2563eb','#4f46e5','#7c3aed','#9333ea','#c026d3','#db2777','#be185d'],
       promptVars: [
@@ -408,24 +429,65 @@ var state = reactive({
         await nextTick();
         // 恢复回收站标记
         state._loadTrash();
-        // 并行渲染所有图表
         var cards = state.board.cards||[];
-        await Promise.all(cards.map(function(c){ return state.renderChart(c); }));
+        // 页面级加载进度（含耗时计时）
+        state.loading = true; state.loadTotal = cards.length; state.loadDone = 0; state.loadElapsed = 0;
+        var t0 = Date.now();
+        if (state._loadTimer) clearInterval(state._loadTimer);
+        state._loadTimer = setInterval(function(){ state.loadElapsed = Math.floor((Date.now()-t0)/1000); }, 1000);
+        try {
+          // 一次性批量读取后端结果缓存（一次请求，避免每卡一次并发）
+          state._backendResults = null;
+          if (cards.length) {
+            try {
+              var cids = cards.map(function(c){ return c.id; }).join(',');
+              var res = await fetch('/api/v1/boards/'+state.currentBoardId+'/results?card_ids='+encodeURIComponent(cids));
+              state._backendResults = await res.json();
+            } catch(e) { state._backendResults = null; }  // 后端无表/异常时优雅回退为直查
+          }
+          // 限流并发渲染：2 并发，避免 2 核服务器被 N 个 SQL 同时打爆
+          await state._runPool(cards, 2, function(c){ return state.renderChart(c); });
+        } finally {
+          if (state._loadTimer) { clearInterval(state._loadTimer); state._loadTimer = null; }
+          state.loadElapsed = Math.floor((Date.now()-t0)/1000);
+          state.loading = false;
+        }
       },
       async renderChart(card, force) {
         await nextTick();
         var el = document.getElementById('chart-'+card.id);
         if (!el) return;
+        card._loading = true;
         if (card._chart) card._chart.dispose();
         try {
-          // 有缓存且非强制刷新时，复用数据（切看板不重新查 SQL）
-          var d;
-          if (!force && card._rows && card._cols) {
-            d = { columns: card._cols, rows: card._rows };
-          } else {
+          // 分层取数：会话缓存 → localStorage → 后端批量缓存 → 直查 SQL
+          // force=true（刷新按钮 / 手动刷新）时跳过所有缓存
+          var d = null;
+          if (!force) {
+            // 1) 会话缓存：本会话已加载过（切看板 / 改列 / 换图不重查）
+            if (card._rows && card._cols) d = { columns: card._cols, rows: card._rows };
+            // 2) localStorage 缓存（TTL 内且 SQL 未变）
+            if (!d) d = state._fromLocalCache(card);
+            // 3) 后端批量缓存（loadBoard 一次性取回，TTL 内）
+            if (!d && state._backendResults) {
+              var br = state._backendResults[card.id];
+              if (br && br.columns && br.rows && state._ttlOk(br.updated_at)) d = { columns: br.columns, rows: br.rows };
+            }
+          }
+          if (!d) {
             var r = await fetch('/api/v1/execute', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sql:card.sql}) });
             d = await r.json();
-            card._cols = d.columns; card._rows = d.rows;
+            if (d.columns && d.rows) {
+              card._cols = d.columns; card._rows = d.rows;
+              state._writeLocalCache(card.id, card.sql, d.columns, d.rows);
+              // fire-and-forget 写后端缓存（失败不影响本次渲染；无结果表时静默回退为直查）
+              fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+card.id+'/result', {
+                method:'PUT', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({columns:d.columns, rows:d.rows})
+              }).catch(function(){});
+            }
+          } else {
+            card._cols = d.columns; card._rows = d.rows; card._fromCache = true;
           }
           if (!d.columns || !d.rows) { el.innerHTML='<div class="chart-loading">暂无数据</div>'; return; }
           el.style.width='100%'; el.style.height='100%';
@@ -468,11 +530,45 @@ var state = reactive({
           else { opt.series=[{type:ct,data:yD,smooth:ct==='line'}]; }
           chart.setOption(opt);
         } catch(e) { el.innerHTML='<div class="chart-loading" style="font-size:11px;line-height:1.6;padding:12px">加载失败<br><span style="color:var(--danger);font-size:10px">'+ (e.message||e) +'</span></div>'; }
+        finally { card._loading = false; }
         // 恢复持久化的分析结果
         if (!card._analysis) {
           var cache = JSON.parse(localStorage.getItem('nl2sql_analysis_cache')||'{}');
           if (cache[card.id]) card._analysis = cache[card.id];
         }
+      },
+      _ttlOk(updatedAtOrTs) {
+        // 兼容后端 "YYYY-MM-DD HH:MM:SS" 与 localStorage 的 epoch 毫秒；解析失败视为过期
+        var t = (typeof updatedAtOrTs === 'number') ? updatedAtOrTs : Date.parse(String(updatedAtOrTs||'').replace(' ','T'));
+        return t && (Date.now() - t) <= CARD_CACHE_TTL_MS;
+      },
+      _fromLocalCache(card) {
+        var hit = _readCardCache()[card.id];
+        if (hit && hit.columns && hit.rows && hit.sql === card.sql && (Date.now() - (hit.ts||0)) <= CARD_CACHE_TTL_MS) {
+          return { columns: hit.columns, rows: hit.rows };
+        }
+        return null;
+      },
+      _writeLocalCache(cardId, sql, columns, rows) {
+        var cache = _readCardCache();
+        cache[cardId] = { sql: sql, columns: columns, rows: rows, ts: Date.now() };
+        _writeCardCache(cache);
+      },
+      // 限流并发池：limit 个 worker 并行处理 items，完成数实时写入 loadDone（进度 i/N）
+      async _runPool(items, limit, worker) {
+        var n = items.length; if (!n) return;
+        var idx = 0, done = 0;
+        async function run() {
+          while (true) {
+            var i = idx++;
+            if (i >= n) break;
+            try { await worker(items[i], i); } catch(e) {}
+            state.loadDone = ++done;
+          }
+        }
+        var k, workers = [];
+        for (k = 0; k < Math.min(limit, n); k++) workers.push(run());
+        await Promise.all(workers);
       },
       async addBoard() { var n=prompt('看板名称：','新看板'); if(!n)return; var b=await fetch('/api/v1/boards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(function(r){return r.json();}); state.boards.push(b); state.currentBoardId=b.id; await state.loadBoard(); },
       async switchBoard() { await state.loadBoard(); },
@@ -490,7 +586,7 @@ var state = reactive({
       async emptyTrash() { state.board.cards = (state.board.cards||[]).filter(function(c){return !c._deleted_at;}); state._saveTrash(); state.showTrash = false; },
       async deleteBoard() { if(!confirm('确定删除看板「'+(state.board.name||'未命名')+'」？可在回收站恢复。'))return; var bid = state.currentBoardId; (state.boards||[]).forEach(function(b){ if(b.id===bid) b._deleted_at = new Date().toISOString(); }); var live = state.boards.filter(function(b){ return !b._deleted_at; }); if(live.length){ state.currentBoardId=live[0].id; await state.loadBoard(); } else { state.board={cards:[]}; state.currentBoardId=''; } state._saveTrash(); },
       setRefreshInterval(val) { state.refreshInterval=val; if(state._refreshTimer){clearInterval(state._refreshTimer);state._refreshTimer=null;} if(val>0){state._refreshTimer=setInterval(function(){state.refreshAll();},val*1000);} },
-      async refreshAll() { var cards=state.board.cards||[]; await Promise.all(cards.map(function(c){ return state.renderChart(c,true); })); },
+      async refreshAll() { var cards=state.board.cards||[]; await state._runPool(cards, 2, function(c){ return state.renderChart(c, true); }); },
       async refreshCard(card) { await state.renderChart(card, true); },
       async setCol(card, axis, val) {
         var idx = parseInt(val);
