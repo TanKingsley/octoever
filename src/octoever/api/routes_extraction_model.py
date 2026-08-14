@@ -160,11 +160,12 @@ def _check_model_missing(mode: str, body: dict) -> list[str]:
 async def _test_dify(base_url: str, authorization: str, dify_inputs: str, timeout: int):
     """测试 Dify Workflow API 连通性。"""
     import httpx
+    from ..extraction.engine_providers import _parse_dify_inputs
     t0 = _time.perf_counter()
-    _inputs = {}
-    try:
-        _inputs = _json.loads(dify_inputs or "{}")
-    except Exception:
+    # dify_inputs 可能是前端数组形式 [{key,val}] 或对象形式 {k:v}，统一转成 dict，
+    # 否则 json.loads 得到 list 后 .items() 会报 "'list' object has no attribute 'items'"
+    _inputs = _parse_dify_inputs(dify_inputs or "")
+    if not _inputs:
         _inputs = {"input_content": "你好"}
     for _k, _v in _inputs.items():
         if isinstance(_v, str) and "{{content}}" in _v:

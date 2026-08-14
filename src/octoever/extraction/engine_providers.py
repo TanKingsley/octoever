@@ -14,6 +14,34 @@ from .store import ModelConfig
 logger = logging.getLogger(__name__)
 
 
+def _parse_dify_inputs(raw: str) -> dict:
+    """把 dify_inputs 规范化成 dict（Dify API 要求 inputs 是对象）。
+
+    兼容两种存储形式：
+    - JSON 对象 {"question": "{{content}}"}（后端约定形式）
+    - 数组 [{"key":"question","val":"{{content}}"}]（前端「添加变量」表单形式）
+
+    空串 / 非法 JSON / 无法识别的内容 → 返回空 dict（由调用方决定兜底值）。
+    """
+    if not raw:
+        return {}
+    try:
+        parsed = _json.loads(raw)
+    except Exception:
+        return {}
+    if isinstance(parsed, dict):
+        return parsed
+    if isinstance(parsed, list):
+        out = {}
+        for it in parsed:
+            if isinstance(it, dict):
+                k = it.get("key") or it.get("k") or it.get("name")
+                if k:
+                    out[str(k)] = it.get("val", it.get("value", ""))
+        return out
+    return {}
+
+
 # ── Dify LLM 适配器 ──
 
 class _DifyLLM:
@@ -60,10 +88,9 @@ class _DifyLLM:
             elif isinstance(msg, dict):
                 user_content += str(msg.get("content", ""))
 
-        inputs = {}
-        try:
-            inputs = _json.loads(self._model.dify_inputs or "{}")
-        except Exception:
+        # dify_inputs 可能是前端数组形式 [{key,val}] 或对象形式 {k:v}，统一转成 dict
+        inputs = _parse_dify_inputs(self._model.dify_inputs or "")
+        if not inputs:
             inputs = {"input_content": "{{content}}"}
 
         for _k, _v in inputs.items():
