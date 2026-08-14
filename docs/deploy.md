@@ -307,12 +307,33 @@ sudo apt install -y nginx
 sudo nano /etc/nginx/sites-available/octoever
 ```
 
-粘贴以下配置（把 `你的域名` 换成真实域名）：
+粘贴以下配置（把 `你的域名` 换成真实域名）——**完整 HTTPS 版**，含 80→443 强制跳转：
 
 ```nginx
+# ══════════ HTTP(80) —— 强制跳转到 HTTPS ══════════
 server {
     listen 80;
     server_name 你的域名;
+    # 放行 ACME 证书验证请求，其余一律 301 到 https
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ══════════ HTTPS(443) —— 主入口 ══════════
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name 你的域名;
+
+    # SSL 证书（certbot 签发后自动生成这个路径）
+    ssl_certificate     /etc/letsencrypt/live/你的域名/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/你的域名/privkey.pem;
+
+    # 上传文档/图片限制 50M（OCR、附件上传用）
     client_max_body_size 50m;
 
     location / {
@@ -320,9 +341,9 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $scheme;   # ← HTTPS 关键，后端靠它认协议
 
-        proxy_buffering off;           # ← SSE 必须关掉缓冲
+        proxy_buffering off;           # ← SSE 必须关掉缓冲，否则前端一直转圈
         proxy_cache off;
         proxy_read_timeout 3600s;      # ← 长查询/流式不超时
         proxy_http_version 1.1;
@@ -334,7 +355,7 @@ server {
 启用并重载：
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/octoever /etc/nginx/sites-enabled/
+sudo ln -sf /etc/nginx/sites-available/octoever /etc/nginx/sites-enabled/
 sudo nginx -t          # 测试配置语法
 sudo systemctl reload nginx
 ```
@@ -349,7 +370,6 @@ sudo certbot --nginx -d 你的域名
 完成后浏览器访问 `https://你的域名` 即可。
 
 > ⚠️ **HTTPS 部署必须配套的 3 件事**（否则链接/邀请会出错）：
->
 > 1. **后端已开启 `proxy_headers`**（v0.25.x 起默认开启）——它信任 Nginx 转发的 `X-Forwarded-Proto`，这样后端生成链接（如邀请链接）才能自动用 `https://你的域名`，而不是 `http://0.0.0.0:8000`。如果你用的是旧版本，需手动在启动命令加 `--proxy-headers`。
 > 2. **`.env` 的 `CORS_ORIGINS` 改成你的 https 域名**，例如 `CORS_ORIGINS=https://你的域名`。不要留 `*`（后端启动会告警）。
 > 3. **重新构建并重启**：改了 `.env` 和依赖后 `docker compose restart octoever`（源码改动会自动挂载生效）。
