@@ -120,7 +120,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .role-stat .rs-icon svg { width:13px;height:13px;opacity:.7 }
 /* 角色自定义下拉 */
 .role-picker { position:relative;display:inline-block }
-.role-picker-btn { display:inline-flex;align-items:center;gap:6px;padding:4px 8px;font-size:11px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;white-space:nowrap;transition:border-color .15s }
+.role-picker-btn { display:inline-flex;align-items:center;gap:6px;padding:4px 8px;font-size:11px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;white-space:nowrap;overflow:visible;transition:border-color .15s }
 .role-picker-btn:hover { border-color:var(--primary) }
 .role-picker-btn.open { border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-light) }
 .role-picker-btn .rp-ic { display:inline-flex }
@@ -138,6 +138,20 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .btn-icon svg { width:13px;height:13px }
 .msg-icon { display:inline-flex;vertical-align:-2px;margin-right:3px }
 .msg-icon svg { width:12px;height:12px }
+/* 角色独立配色（与徽章一致，作用于图标） */
+.role-color-super_admin { color:#5b21b6 }
+.role-color-admin { color:#92400e }
+.role-color-analyst { color:#1e40af }
+.role-color-editor { color:#065f46 }
+.role-color-viewer { color:#374151 }
+/* 悬停气泡注释 */
+.tip { position:relative;display:inline-flex;align-items:center }
+.tip .tip-bubble { position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%) translateY(3px);width:max-content;max-width:260px;background:#1f2937;color:#e2e8f0;font-size:11px;line-height:1.5;padding:6px 9px;border-radius:7px;box-shadow:0 4px 14px rgba(0,0,0,.2);opacity:0;visibility:hidden;transition:opacity .15s,transform .15s;pointer-events:none;z-index:80;font-weight:400;white-space:normal;text-align:left }
+.tip:hover .tip-bubble { opacity:1;visibility:visible;transform:translateX(-50%) translateY(0) }
+.tip .tip-bubble::after { content:'';position:absolute;top:100%;left:50%;transform:translateX(-50%);border:5px solid transparent;border-top-color:#1f2937 }
+.tip .tip-bubble--right { bottom:auto;top:50%;left:calc(100% + 8px);transform:translateY(-50%) translateX(3px) }
+.tip:hover .tip-bubble--right { transform:translateY(-50%) translateX(0) }
+.tip .tip-bubble--right::after { top:50%;left:auto;right:100%;transform:translateY(-50%);border:5px solid transparent;border-right-color:#1f2937;border-top-color:transparent }
 /* User avatar small */
 .user-avatar-sm { width:28px;height:28px;border-radius:50%;background:var(--primary-light);color:var(--primary);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0 }
 /* Inline password change */
@@ -298,13 +312,13 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
                   <button class="role-picker-btn" :class="{open:pickerOpen==='newUser'}" type="button" @click.stop="togglePicker('newUser')">
-                    <span class="rp-ic" v-html="roleIcon(newUser.role)"></span>{{ roleName(newUser.role) }}
+                    <span class="tip" :class="'role-color-'+newUser.role"><span class="rp-ic" v-html="roleIcon(newUser.role)"></span><span class="tip-bubble">{{ roleDesc(newUser.role) }}</span></span>{{ roleName(newUser.role) }}
                     <span class="rp-caret" v-html="Icons.chevronDown"></span>
                   </button>
                   <div class="role-menu" v-if="pickerOpen==='newUser'">
                     <template v-for="o in roleOptions" :key="o.value">
                       <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:newUser.role===o.value}" @click.stop="selectRole('newUser', o.value)">
-                        <span v-html="o.icon"></span>{{ o.label }}
+                        <span class="tip" :class="'role-color-'+o.value"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
                       </div>
                     </template>
                   </div>
@@ -334,13 +348,13 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
                   <button class="role-picker-btn" :class="{open:pickerOpen==='invite'}" type="button" @click.stop="togglePicker('invite')">
-                    <span class="rp-ic" v-html="roleIcon(invite.role)"></span>{{ roleName(invite.role) }}
+                    <span class="tip" :class="'role-color-'+invite.role"><span class="rp-ic" v-html="roleIcon(invite.role)"></span><span class="tip-bubble">{{ roleDesc(invite.role) }}</span></span>{{ roleName(invite.role) }}
                     <span class="rp-caret" v-html="Icons.chevronDown"></span>
                   </button>
                   <div class="role-menu" v-if="pickerOpen==='invite'">
                     <template v-for="o in roleOptions" :key="o.value">
                       <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:invite.role===o.value}" @click.stop="selectRole('invite', o.value)">
-                        <span v-html="o.icon"></span>{{ o.label }}
+                        <span class="tip" :class="'role-color-'+o.value"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
                       </div>
                     </template>
                   </div>
@@ -357,7 +371,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             <div style="display:flex;align-items:center;gap:12px">
               <h3 style="margin:0"><span class="ic" v-html="Icons.users"></span>用户列表 ({{ filteredUsers.length }}/{{ userLimit }})</h3>
               <div class="role-stats">
-                <span class="role-stat" v-for="s in roleStats" :key="s.role"><span class="rs-icon" v-html="s.icon"></span>{{ s.label }} <strong>{{ s.count }}</strong></span>
+                <span class="role-stat" v-for="s in roleStats" :key="s.role"><span class="tip" :class="'role-color-'+s.role"><span class="rs-icon" v-html="s.icon"></span><span class="tip-bubble">{{ s.desc }}</span></span>{{ s.label }} <strong>{{ s.count }}</strong></span>
               </div>
             </div>
             <input class="form-input" v-model="userSearch" placeholder="搜索用户名或昵称..." style="width:200px;min-width:auto;padding:5px 10px;font-size:11px">
@@ -406,13 +420,13 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   </template>
                   <div v-else class="role-picker" @click.stop>
                     <button class="role-picker-btn" :class="{open:pickerOpen===u.username}" type="button" @click.stop="togglePicker(u.username)">
-                      <span class="rp-ic" v-html="roleIcon(u.role)"></span>{{ roleName(u.role) }}
+                      <span class="tip" :class="'role-color-'+u.role"><span class="rp-ic" v-html="roleIcon(u.role)"></span><span class="tip-bubble">{{ roleDesc(u.role) }}</span></span>{{ roleName(u.role) }}
                       <span class="rp-caret" v-html="Icons.chevronDown"></span>
                     </button>
                     <div class="role-menu" v-if="pickerOpen===u.username">
                       <template v-for="o in roleOptions" :key="o.value">
                         <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:u.role===o.value}" @click.stop="selectRole(u.username, o.value)">
-                          <span v-html="o.icon"></span>{{ o.label }}
+                          <span class="tip" :class="'role-color-'+o.value"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
                         </div>
                       </template>
                     </div>
@@ -535,6 +549,13 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 <script src="/js/icons.js?v={{CACHE_VER}}"></script>
 <script>
 const ROLE_ICONS = { super_admin: Icons.admin, admin: Icons.key, analyst: Icons.barChart, editor: Icons.edit, viewer: Icons.eye }
+const ROLE_DESC = {
+  super_admin: '最高权限。可创建/管理所有空间、管理全部成员与角色、执行全部操作。',
+  admin: '空间级管理。可管理本空间成员与角色、系统配置；不能管理空间，也不能提升超管。',
+  analyst: '数据分析主力。可查询/导出/分享，管理看板（含删除）、语义层、任务链、抽取、告警等。',
+  editor: '可查询数据，创建/编辑看板与图表；不能删除看板或修改数据配置。',
+  viewer: '只读。可查询、收藏、导出、分享、查看看板；不能创建或修改任何内容。',
+}
 const app = Vue.createApp({
   setup() { return { Icons } },
   data() {
@@ -617,7 +638,7 @@ const app = Vue.createApp({
       const label = {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}
       const counts = {}
       this.users.forEach(u => { counts[u.role] = (counts[u.role]||0) + 1 })
-      return order.map(r => ({role:r, icon:ROLE_ICONS[r], label:label[r], count:counts[r]||0}))
+      return order.map(r => ({role:r, icon:ROLE_ICONS[r], desc:ROLE_DESC[r], label:label[r], count:counts[r]||0}))
     },
     roleOptions() {
       const base = [
@@ -627,7 +648,7 @@ const app = Vue.createApp({
         {value:'editor', label:'编辑者'},
         {value:'viewer', label:'查看者'},
       ]
-      return base.map(o => ({...o, icon: ROLE_ICONS[o.value]}))
+      return base.map(o => ({...o, icon: ROLE_ICONS[o.value], desc: ROLE_DESC[o.value]}))
     },
     isDirty() {
       return this.profile.nickname !== this.profileOrig.nickname ||
@@ -652,6 +673,7 @@ const app = Vue.createApp({
   methods: {
     roleName(r) { return {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
     roleIcon(r) { return ROLE_ICONS[r] || Icons.role },
+    roleDesc(r) { return ROLE_DESC[r] || '' },
     togglePicker(k) { this.pickerOpen = this.pickerOpen === k ? null : k },
     selectRole(k, v) {
       if (k === 'newUser') this.newUser.role = v
