@@ -363,7 +363,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   <template v-if="roleChanging[u.username]">
                     <span style="font-size:10px">改为 {{ roleName(roleChanging[u.username]) }}？</span>
                     <button class="btn btn-primary btn-sm" style="font-size:10px;padding:2px 6px" @click="changeRole(u.username, roleChanging[u.username])">确认</button>
-                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="$set(roleChanging, u.username, null)">取消</button>
+                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="roleChanging[u.username] = null">取消</button>
                   </template>
                   <select v-else :value="u.role" @change="onRoleSelect(u.username, $event.target.value)" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer">
                     <option v-if="isSuperAdmin" value="super_admin">👑 超级管理员</option>
@@ -728,12 +728,13 @@ const app = Vue.createApp({
       this.inviting = false
     },
     onRoleSelect(uname, newRole) {
-      this.$set(this.roleChanging, uname, newRole)
+      this.roleChanging[uname] = newRole
     },
     async changeRole(uname, newRole) {
-      this.$set(this.roleChanging, uname, null)
+      this.roleChanging[uname] = null
       try {
-        await fetch('/api/v1/admin/users/'+uname, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({role:newRole}) })
+        const r = await fetch('/api/v1/admin/users/'+uname, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({role:newRole}) })
+        if (!r.ok) { const d = await r.json().catch(()=>({})); this.toast(d.detail || '更新失败', 'err'); return }
         await this.loadUsers(); this.toast('角色已更新','ok')
       } catch(e) { this.toast('更新失败','err') }
     },
