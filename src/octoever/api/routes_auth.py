@@ -71,8 +71,10 @@ async def auth_login(req: AuthLoginRequest, request: Request):
     token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
     logger.info(f"用户登录: username={user.username} role={user.role}")
     from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
+    from ..utils.tenant_store import tenant_ids_with_names
     return {
         "token": token, "tenant_id": user.tenant_id, "tenant_ids": user.tenant_ids,
+        "tenant_info": tenant_ids_with_names(user.tenant_ids),
         "username": user.username,
         "role": user.role, "nickname": user.nickname or user.username,
         "must_change_password": user.must_change_password,
@@ -274,7 +276,9 @@ async def refresh_token(request: Request):
         raise HTTPException(status_code=401, detail="Token 已失效（密码已修改）")
     new_token = create_token(username, tenant_id, role, token_version=user.token_version)
     logger.info(f"Token 续签: username={username}")
-    return {"token": new_token, "username": username, "role": role, "tenant_id": tenant_id, "tenant_ids": user.tenant_ids}
+    from ..utils.tenant_store import tenant_ids_with_names
+    return {"token": new_token, "username": username, "role": role, "tenant_id": tenant_id,
+            "tenant_ids": user.tenant_ids, "tenant_info": tenant_ids_with_names(user.tenant_ids)}
 
 
 @router.post("/auth/switch-tenant")
@@ -301,11 +305,13 @@ async def switch_tenant(req: TenantSwitchRequest, request: Request):
 
     new_token = create_token(username, req.tenant_id, role, token_version=user.token_version)
     logger.info(f"空间切换: user={username}, tenant={request.scope.get('tenant_id','')} → {req.tenant_id}")
+    from ..utils.tenant_store import tenant_ids_with_names
     return {
         "token": new_token,
         "username": username,
         "tenant_id": req.tenant_id,
         "tenant_ids": user.tenant_ids,
+        "tenant_info": tenant_ids_with_names(user.tenant_ids),
         "role": role,
         "tenant_name": tenant.name,
     }

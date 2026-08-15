@@ -95,6 +95,7 @@ async function login() {
       localStorage.setItem('nl2sql_token', data.token);
       localStorage.setItem('nl2sql_tenant', data.tenant_id);
       localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(data.tenant_ids || [data.tenant_id]));
+      localStorage.setItem('nl2sql_tenant_info', JSON.stringify(data.tenant_info || []));
       localStorage.setItem('nl2sql_user', data.username);
       localStorage.setItem('nl2sql_role', data.role || 'viewer');
       localStorage.setItem('nl2sql_last_user', data.username);

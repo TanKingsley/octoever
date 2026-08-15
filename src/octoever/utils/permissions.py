@@ -75,8 +75,10 @@ def get_user_info(request: Request) -> dict:
         from ..api.deps import get_user_store
         user = get_user_store().get(username)
         tenant_ids = user.tenant_ids if user else [tenant_id]
+        from ..utils.tenant_store import tenant_ids_with_names
         return {"username": username, "tenant_id": tenant_id, "tenant_ids": tenant_ids,
-                "role": role, "level": get_role_level(role)}
+                "role": role, "level": get_role_level(role),
+                "tenant_info": tenant_ids_with_names(tenant_ids)}
     except Exception:
         return {"username": "", "tenant_id": "default", "tenant_ids": ["default"],
                 "role": "viewer", "level": 0}

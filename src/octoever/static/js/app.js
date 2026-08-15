@@ -76,7 +76,20 @@ app.component('status-bar', {
       return false;
     },
     async loadTenants() { try { const r = await fetch('/api/v1/admin/tenants'); if (r.ok) this.tenants = await r.json(); } catch(e) {} },
-    loadMyTenants() { this.tenants = (App.tenant_ids || []).map(id => ({ id, name: id === 'default' ? '默认空间' : id })); },
+    loadMyTenants() {
+      // 后端 /auth/me 返回 tenant_info: [{id, name}]，空间切换器显示名称；缺名称时回退用 id
+      const info = App.tenant_info || [];
+      const nameById = {};
+      info.forEach(t => { if (t && t.id) nameById[t.id] = t.name; });
+      this.tenants = (App.tenant_ids || []).map(id => ({ id, name: nameById[id] || (id === 'default' ? '默认空间' : id) }));
+    },
+    tenantName(id) {
+      if (id === 'default') return '默认空间';
+      if (this.tenants && this.tenants.length) { const t = this.tenants.find(t => t.id === id); if (t && t.name) return t.name; }
+      const info = App.tenant_info || [];
+      const it = info.find(t => t.id === id);
+      return (it && it.name) ? it.name : id;
+    },
     async switchTenant(tid) {
       if (tid === App.tenant_id) { this.tenantMenuOpen = false; return; }
       try {
@@ -86,6 +99,7 @@ app.component('status-bar', {
           localStorage.setItem('nl2sql_token', d.token);
           localStorage.setItem('nl2sql_tenant', d.tenant_id);
           localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(d.tenant_ids || [d.tenant_id]));
+          if (d.tenant_info) localStorage.setItem('nl2sql_tenant_info', JSON.stringify(d.tenant_info));
           this.tenantMenuOpen = false;
           // 平滑淡出后刷新
           var el = document.getElementById('app');
@@ -157,7 +171,7 @@ app.component('status-bar', {
     <template v-if="App.role==='super_admin' || (App.tenant_ids && App.tenant_ids.length > 1)">
       <span class="sb-sep"></span>
       <div class="sb-tenant-switcher" @click.stop="tenantMenuOpen=!tenantMenuOpen">
-        <span class="sb-tenant-label"><span style="color:var(--primary)">${Icons.building}</span> {{ App.tenant_id === 'default' ? '默认空间' : App.tenant_id }}</span>
+        <span class="sb-tenant-label"><span style="color:var(--primary)">${Icons.building}</span> {{ tenantName(App.tenant_id) }}</span>
         <span class="sb-tenant-arrow">▾</span>
         <div class="sb-tenant-menu" v-if="tenantMenuOpen" @click.stop>
           <div v-for="t in tenants" :key="t.id" class="sb-tenant-item" :class="{active:t.id===App.tenant_id}" @click.stop="switchTenant(t.id)">

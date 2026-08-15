@@ -28,6 +28,7 @@ var AppStore = reactive({
   username: localStorage.getItem('nl2sql_user') || '',
   tenant_id: localStorage.getItem('nl2sql_tenant') || 'default',
   tenant_ids: (function() { try { return JSON.parse(localStorage.getItem('nl2sql_tenant_ids') || '["default"]'); } catch(e) { return ['default']; } })(),
+  tenant_info: (function() { try { return JSON.parse(localStorage.getItem('nl2sql_tenant_info') || '[]'); } catch(e) { return []; } })(),
   role: localStorage.getItem('nl2sql_role') || 'viewer',
   roleLevel: parseInt(localStorage.getItem('nl2sql_level')) || 0,
   get userInfo() { return this.username ? `${this.username} @ ${this.tenant_id}` : ''; },
@@ -74,7 +75,7 @@ var AppStore = reactive({
   auditLogOpen: false,
 
   can(permission) { const levels={query:20,favorite:20,export:20,share:20,board_view:20,board_create:40,board_delete:60,semantic:60,masking_config:60,system_config:100,user_manage:100}; return this.roleLevel >= (levels[permission]||100); },
-  async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; this.tenant_id=d.tenant_id||this.tenant_id; this.tenant_ids=d.tenant_ids||this.tenant_ids; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); localStorage.setItem('nl2sql_tenant',this.tenant_id); localStorage.setItem('nl2sql_tenant_ids',JSON.stringify(this.tenant_ids)); } catch(e) {} },
+  async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; this.tenant_id=d.tenant_id||this.tenant_id; this.tenant_ids=d.tenant_ids||this.tenant_ids; this.tenant_info=d.tenant_info||[]; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); localStorage.setItem('nl2sql_tenant',this.tenant_id); localStorage.setItem('nl2sql_tenant_ids',JSON.stringify(this.tenant_ids)); localStorage.setItem('nl2sql_tenant_info',JSON.stringify(this.tenant_info)); } catch(e) {} },
 
   toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; },
   toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; },

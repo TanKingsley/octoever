@@ -223,3 +223,17 @@ def get_tenant_store() -> TenantStore:
         if _store is None:
             _store = TenantStore()
         return _store
+
+
+def tenant_ids_with_names(tenant_ids: list[str]) -> list[dict]:
+    """把租户 id 列表转成 [{id, name}]，供前端空间切换器显示名称。
+
+    name 来自 tenants 表；查不到时回退用 id（default 回退为「默认空间」）。
+    """
+    store = get_tenant_store()
+    out = []
+    for tid in tenant_ids:
+        t = store.get(tid)
+        name = t.name if (t and t.name) else ("默认空间" if tid == "default" else tid)
+        out.append({"id": tid, "name": name})
+    return out
