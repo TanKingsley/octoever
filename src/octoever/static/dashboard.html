@@ -26,12 +26,12 @@ main { width:100%; padding:16px 24px; min-height:calc(100vh - 60px); display:fle
 .g-row { display:flex; flex:1 1 0; min-height:0; }
 .chart-box { display:flex; flex-direction:column; min-width:0; min-height:0; padding:14px; }
 .chart-box h3 { font-size:13px; margin-bottom:6px; color:var(--text-muted); flex-shrink:0; }
-.chart-box .chart { width:100%; flex:1 1 0; min-height:0; }
-.v-divider { flex:0 0 8px; cursor:col-resize; position:relative; }
-.v-divider::after { content:''; position:absolute; left:3px; top:0; bottom:0; width:2px; background:var(--border); }
+.chart-box .chart { width:100%; flex:1 1 0; min-height:0; display:flex; align-items:center; justify-content:center; }
+.v-divider { flex:0 0 4px; cursor:col-resize; position:relative; }
+.v-divider::after { content:''; position:absolute; left:1px; top:0; bottom:0; width:2px; background:var(--border); }
 .v-divider:hover::after, body.dragging-v .v-divider::after { background:var(--primary); }
-.h-divider { flex:0 0 8px; cursor:row-resize; position:relative; }
-.h-divider::after { content:''; position:absolute; top:3px; left:0; right:0; height:2px; background:var(--border); }
+.h-divider { flex:0 0 4px; cursor:row-resize; position:relative; }
+.h-divider::after { content:''; position:absolute; top:1px; left:0; right:0; height:2px; background:var(--border); }
 .h-divider:hover::after, body.dragging-h .h-divider::after { background:var(--primary); }
 @media (max-width:768px) { .g-row { flex-direction:column; } .v-divider { display:none; } .chart-box { flex-grow:1 !important; } }
 .refresh-bar { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:12px; flex-shrink:0; }
@@ -121,6 +121,7 @@ createApp({
     const autoRefresh = ref(true);
     const sysInfo = ref({version:'',uptime_seconds:0});
     const charts = {};
+    let chartObs = null;
     let timer, cdTimer;
 
     function toggleTheme() {
@@ -141,6 +142,11 @@ createApp({
       if (!el) return null;
       if (charts[id]) charts[id].dispose();
       charts[id] = echarts.init(el);
+      // 格子尺寸变化（flex/拖拽/窗口缩放）时图表自动铺满并居中
+      if (!chartObs) {
+        chartObs = new ResizeObserver(() => Object.values(charts).forEach(c => c.resize()));
+      }
+      chartObs.observe(el);
       return charts[id];
     }
 
@@ -149,7 +155,7 @@ createApp({
       const ct = initChart('c-trend');
       if (ct && data.daily_trend.length) {
         ct.setOption({
-          tooltip:{trigger:'axis'}, grid:{left:40,right:20,top:34,bottom:30},
+          tooltip:{trigger:'axis'}, grid:{left:44,right:44,top:34,bottom:30},
           legend:{data:['总量','缓存命中','错误'],top:4,left:'center',textStyle:{fontSize:10}},
           xAxis:{type:'category',data:data.daily_trend.map(d=>d.date.slice(5)),axisLabel:{rotate:30,fontSize:9}},
           yAxis:{type:'value'},
