@@ -25,10 +25,14 @@ header nav .back-link svg { width:13px; height:13px; }
 .kb-card .kb-del { opacity:0; transition:opacity .15s; }
 .kb-card:hover .kb-del { opacity:1; }
 .kb-badge { font-size:10px; font-weight:600; padding:2px 8px; border-radius:10px; background:var(--primary-light); color:var(--primary); border:1px solid transparent; white-space:nowrap; }
+/* 页面级 Tab：图标与文字垂直居中同一水平线 */
+.kb-tab-btn svg { width:15px !important; height:15px !important; display:block; }
+.kb-tab-btn > span:first-child { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.kb-tab-label { white-space:nowrap; }
 .kb-breadcrumb span[style*="cursor:pointer"]:hover svg { color:var(--primary); }
 /* ── 上传抽屉 ── */
 .drawer-overlay { position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:10000; display:flex; justify-content:flex-end; }
-.drawer-panel { width:440px; max-width:94vw; height:100%; background:var(--surface); display:flex; flex-direction:column; box-shadow:-12px 0 40px rgba(0,0,0,.15); }
+.drawer-panel { width:880px; max-width:94vw; height:100%; background:var(--surface); display:flex; flex-direction:column; box-shadow:-12px 0 40px rgba(0,0,0,.15); }
 .drawer-fade-enter-active, .drawer-fade-leave-active { transition:opacity .18s ease; }
 .drawer-fade-enter-active .drawer-panel, .drawer-fade-leave-active .drawer-panel { transition:transform .18s ease; }
 .drawer-fade-enter-from, .drawer-fade-leave-to { opacity:0; }

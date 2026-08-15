@@ -253,7 +253,7 @@ const DocsPage = {
                fontWeight:on?'700':'400', background:on?'var(--surface)':'transparent',
                color:on?'var(--primary)':'var(--text-muted)', border:'none',
                borderBottom:on?'2px solid var(--primary)':'2px solid transparent',
-               display:'inline-flex', alignItems:'center', gap:'6px' };
+               display:'inline-flex', alignItems:'center', gap:'7px', lineHeight:'1' };
     },
     sourceLabel: function(s) { return { exact:'精确匹配', vector:'向量检索', bm25:'BM25 关键词', rerank:'Rerank 重排' }[s] || s || ''; },
     sourceColor: function(s) { return { exact:'#10b981', vector:'#3b82f6', bm25:'#8b5cf6', rerank:'#f59e0b' }[s] || '#94a3b8'; },
@@ -506,11 +506,11 @@ const DocsPage = {
   template: `<div style="flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)">
     <!-- 页面级 Tab：知识库管理 | 检索测试 -->
     <div style="display:flex;align-items:flex-end;gap:4px;padding:6px 24px 0;background:linear-gradient(135deg,#f0f4ff,var(--surface));border-bottom:1px solid var(--border);flex-shrink:0">
-      <button @click="switchTab('kb')" :style="tabStyle('kb')">
-        <span v-html="Icons.doc" style="width:14px;height:14px;vertical-align:-2px;display:inline-flex"></span> 知识库管理
+      <button class="kb-tab-btn" @click="switchTab('kb')" :style="tabStyle('kb')">
+        <span v-html="Icons.doc"></span><span class="kb-tab-label">知识库管理</span>
       </button>
-      <button @click="switchTab('retrieve')" :style="tabStyle('retrieve')">
-        <span v-html="Icons.crosshair" style="width:14px;height:14px;vertical-align:-2px;display:inline-flex"></span> 检索测试
+      <button class="kb-tab-btn" @click="switchTab('retrieve')" :style="tabStyle('retrieve')">
+        <span v-html="Icons.crosshair"></span><span class="kb-tab-label">检索测试</span>
       </button>
     </div>
     <!-- 顶部条（知识库管理 tab） -->
