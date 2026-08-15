@@ -24,7 +24,7 @@ const Icons = {
   save:     I('<path d="M15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8l-6-5z"/><path d="M15 3v5h5M9 21v-7h6v7"/>'),
   trash:    I('<path d="M4 7h16M6 7v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'),
   edit:     I('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M16 2.5a1.5 1.5 0 0 1 2.1 2.1L11 16l-3 .7.7-3 7.3-7.2z"/>'),
-  download: I('<path d="M6 21h12a2 2 0 0 0 2-2v-2M12 3v12M8 11l4 4 4-4"/>'),
+  download: I('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
   search:   I('<circle cx="10.5" cy="10.5" r="7"/><line x1="21" y1="21" x2="15.8" y2="15.8"/>'),
   send:     I('<path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>'),
   zap:      I('<polygon points="12.5 2 4 13 11 13 10 22 20 10 13 10"/>'),
