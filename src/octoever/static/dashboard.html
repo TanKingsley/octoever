@@ -130,6 +130,17 @@ createApp({
       localStorage.setItem('nl2sql-theme', theme.value);
     }
 
+    function chartPalette() {
+      const dark = theme.value === 'dark';
+      return {
+        text: dark ? '#cbd5e1' : '#475569',        // 轴文字/图例/饼图 label
+        axis: dark ? '#64748b' : '#94a3b8',        // 轴线
+        split: dark ? '#334155' : '#e2e8f0',       // 网格线
+        tipBg: dark ? '#1e293b' : '#ffffff',       // tooltip 背景
+        tipBorder: dark ? '#475569' : '#e2e8f0',   // tooltip 边框
+      };
+    }
+
     function fmt(v) { return v != null ? v.toLocaleString() : '0'; }
     function colorRate(v, good, bad, invert) {
       if (v == null) return '';
@@ -151,14 +162,17 @@ createApp({
     }
 
     function renderCharts() {
+      const p = chartPalette();
+      const tip = { backgroundColor:p.tipBg, borderColor:p.tipBorder, textStyle:{color:p.text} };
+
       // Trend
       const ct = initChart('c-trend');
       if (ct && data.daily_trend.length) {
         ct.setOption({
-          tooltip:{trigger:'axis'}, grid:{left:44,right:44,top:34,bottom:30},
-          legend:{data:['总量','缓存命中','错误'],top:4,left:'center',textStyle:{fontSize:10}},
-          xAxis:{type:'category',data:data.daily_trend.map(d=>d.date.slice(5)),axisLabel:{rotate:30,fontSize:9}},
-          yAxis:{type:'value'},
+          tooltip:{trigger:'axis', ...tip}, grid:{left:44,right:44,top:34,bottom:30},
+          legend:{data:['总量','缓存命中','错误'],top:4,left:'center',textStyle:{fontSize:10,color:p.text}},
+          xAxis:{type:'category',data:data.daily_trend.map(d=>d.date.slice(5)),axisLabel:{rotate:30,fontSize:9,color:p.text},axisLine:{lineStyle:{color:p.axis}}},
+          yAxis:{type:'value',axisLabel:{color:p.text},axisLine:{lineStyle:{color:p.axis}},splitLine:{lineStyle:{color:p.split}}},
           series:[
             {name:'总量',type:'line',data:data.daily_trend.map(d=>d.total),smooth:true,itemStyle:{color:'#1E90FF'}},
             {name:'缓存命中',type:'line',data:data.daily_trend.map(d=>d.cache_hits),smooth:true,itemStyle:{color:'#10b981'}},
@@ -171,8 +185,8 @@ createApp({
       const cd = initChart('c-dialect');
       if (cd && data.dialect_distribution.length) {
         cd.setOption({
-          tooltip:{trigger:'item'},
-          series:[{type:'pie',radius:['40%','70%'],data:data.dialect_distribution.map(d=>({name:d.dialect,value:d.count})),label:{formatter:'{b}\n{d}%',fontSize:10}}]
+          tooltip:{trigger:'item', ...tip},
+          series:[{type:'pie',radius:['40%','70%'],data:data.dialect_distribution.map(d=>({name:d.dialect,value:d.count})),label:{formatter:'{b}\n{d}%',fontSize:10,color:p.text}}]
         });
       }
 
@@ -180,9 +194,10 @@ createApp({
       const cb = initChart('c-tables');
       if (cb && data.top_tables.length) {
         cb.setOption({
-          tooltip:{trigger:'axis'}, grid:{left:110,right:30,top:6,bottom:16},
-          xAxis:{type:'value'}, yAxis:{type:'category',data:data.top_tables.map(d=>d.table).reverse(),axisLabel:{fontSize:10}},
-          series:[{type:'bar',data:data.top_tables.map(d=>d.count).reverse(),itemStyle:{color:'#1E90FF'},label:{show:true,position:'right',fontSize:9}}]
+          tooltip:{trigger:'axis', ...tip}, grid:{left:110,right:30,top:6,bottom:16},
+          xAxis:{type:'value',axisLabel:{color:p.text},axisLine:{lineStyle:{color:p.axis}},splitLine:{lineStyle:{color:p.split}}},
+          yAxis:{type:'category',data:data.top_tables.map(d=>d.table).reverse(),axisLabel:{fontSize:10,color:p.text},axisLine:{lineStyle:{color:p.axis}}},
+          series:[{type:'bar',data:data.top_tables.map(d=>d.count).reverse(),itemStyle:{color:'#1E90FF'},label:{show:true,position:'right',fontSize:9,color:p.text}}]
         });
       }
 
@@ -191,13 +206,13 @@ createApp({
       if (ca && data.annotations?.total != null) {
         const d = data.annotations;
         ca.setOption({
-          tooltip:{trigger:'item'},
-          legend:{bottom:0,left:'center',itemWidth:8,itemHeight:8,textStyle:{fontSize:10}},
+          tooltip:{trigger:'item', ...tip},
+          legend:{bottom:0,left:'center',itemWidth:8,itemHeight:8,textStyle:{fontSize:10,color:p.text}},
           series:[{type:'pie',radius:['40%','70%'],center:['50%','48%'],
             data:[
               {name:'待审核',value:d.pending||0},{name:'已通过',value:d.approved||0},
               {name:'已拒绝',value:d.rejected||0},{name:'已修正',value:d.corrected||0}
-            ],label:{fontSize:9},color:['#f59e0b','#10b981','#ef4444','#1E90FF']}]
+            ],label:{fontSize:9,color:p.text},color:['#f59e0b','#10b981','#ef4444','#1E90FF']}]
         });
       }
     }
@@ -281,6 +296,8 @@ createApp({
       window.addEventListener('resize', () => Object.values(charts).forEach(c => c.resize()));
     });
     onBeforeUnmount(() => { clearInterval(timer); clearInterval(cdTimer); Object.values(charts).forEach(c => c.dispose()); });
+
+    watch(theme, () => renderCharts());
 
     return { Icons, theme, data, sysInfo, loading, lastUpdate, countdown, autoRefresh, toggleTheme, load, fmt, colorRate, fmtUptime };
   }
