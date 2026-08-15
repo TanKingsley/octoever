@@ -119,13 +119,13 @@ const DocsPage = {
       if (this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; })) this._poll = setInterval(function() { self.loadAll(); }, 3000);
     },
     triggerUpload: function() {
-      var i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.pdf,.docx,.doc,.txt,.md,.html,.csv,.xlsx,.xls';
+      var i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.pdf,.docx,.doc,.txt,.md,.html,.csv,.xlsx,.xls,.jpg,.jpeg,.png,.bmp,.tiff,.tif';
       var self = this;
       i.onchange = function(e) {
         var files = e.target.files; if (!files.length) return;
-        var maxSize = 50 * 1024 * 1024, maxBatch = 10, rejected = [];
+        var maxSize = 20 * 1024 * 1024, maxBatch = 10, rejected = [];
         if (files.length > maxBatch) { self.toast('单次最多 ' + maxBatch + ' 个', 'warning', 4000); return; }
-        for (var j = 0; j < files.length; j++) { var f = files[j], ext = f.name.split('.').pop().toLowerCase(); if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls'].indexOf(ext) === -1) rejected.push(f.name); }
+        for (var j = 0; j < files.length; j++) { var f = files[j], ext = f.name.split('.').pop().toLowerCase(); if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'].indexOf(ext) === -1) rejected.push(f.name); }
         if (rejected.length) {
           self.toast('以下文件不符合要求：' + rejected.join('、'), 'warning', 5000);
           if (files.length - rejected.length === 0) return;
@@ -140,9 +140,9 @@ const DocsPage = {
     confirmUpload: function(files) {
       // 拖拽上传入口：与 triggerUpload 相同的校验后直接上传
       if (!files || !files.length) return;
-      var maxSize = 50 * 1024 * 1024, maxBatch = 10, rejected = [];
+      var maxSize = 20 * 1024 * 1024, maxBatch = 10, rejected = [];
       if (files.length > maxBatch) { this.toast('单次最多 ' + maxBatch + ' 个', 'warning', 4000); return; }
-      for (var j = 0; j < files.length; j++) { var f = files[j], ext = f.name.split('.').pop().toLowerCase(); if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls'].indexOf(ext) === -1) rejected.push(f.name); }
+      for (var j = 0; j < files.length; j++) { var f = files[j], ext = f.name.split('.').pop().toLowerCase(); if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'].indexOf(ext) === -1) rejected.push(f.name); }
       if (rejected.length) {
         this.toast('以下文件不符合要求：' + rejected.join('、'), 'warning', 5000);
         if (files.length - rejected.length === 0) return;
@@ -301,8 +301,8 @@ const DocsPage = {
       }
       return h + '</div>';
     },
-    iconForType: function(t) { return ({ pdf: '📕', docx: '📘', doc: '📘', txt: '📄', md: '📝', html: '🌐', csv: '📊', xlsx: '📈' })[t] || '📄'; },
-    typeColor: function(t) { return ({ pdf: '#ef4444', docx: '#3b82f6', doc: '#3b82f6', txt: '#6b7280', md: '#8b5cf6', html: '#f59e0b', csv: '#10b981', xlsx: '#22c55e' })[t] || '#94a3b8'; },
+    iconForType: function(t) { return ({ pdf: '📕', docx: '📘', doc: '📘', txt: '📄', md: '📝', html: '🌐', csv: '📊', xlsx: '📈', jpg: '🖼️', jpeg: '🖼️', png: '🖼️', bmp: '🖼️', tiff: '🖼️', tif: '🖼️' })[t] || '📄'; },
+    typeColor: function(t) { return ({ pdf: '#ef4444', docx: '#3b82f6', doc: '#3b82f6', txt: '#6b7280', md: '#8b5cf6', html: '#f59e0b', csv: '#10b981', xlsx: '#22c55e', jpg: '#a855f7', jpeg: '#a855f7', png: '#a855f7', bmp: '#a855f7', tiff: '#a855f7', tif: '#a855f7' })[t] || '#94a3b8'; },
     toggleAll: function(e) { var v = e.target.checked; this.docs.forEach(function(d) { d._sel = v; }); },
     showDocTooltip: function(e, stages, status, err) { var h = this.stageTooltip(stages, status, err); if (!h) { this.docTooltipShow = false; return; } this.docTooltipHtml = h; this.docTooltipX = e.clientX; this.docTooltipY = e.clientY; this.docTooltipShow = true; },
     hideDocTooltip: function() { this.docTooltipShow = false; },
@@ -365,7 +365,7 @@ const DocsPage = {
         <div v-if="tab=='upload'">
           <div style="text-align:center;margin-bottom:18px">
             <div style="font-size:15px;font-weight:600;margin-bottom:5px">上传业务文档</div>
-            <div style="font-size:12px;color:var(--text-muted)">支持 PDF · DOCX · TXT · MD · HTML · CSV · XLSX，单文件 50MB，最多 10 个</div>
+            <div style="font-size:12px;color:var(--text-muted)">支持 PDF · DOCX · DOC · TXT · MD · HTML · CSV · XLSX · 图片(OCR)，单文件 20MB，最多 10 个</div>
           </div>
           <div class="upload-zone" @click="triggerUpload" @dragover.prevent @drop.prevent="e=>{if(e.dataTransfer.files.length)confirmUpload(e.dataTransfer.files)}" style="border:2.5px dashed var(--border);border-radius:14px;padding:56px 40px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc);margin-bottom:12px" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
             <span v-html="Icons.upload" style="color:var(--primary);opacity:.4;display:block;margin-bottom:12px;width:44px;height:44px;margin-left:auto;margin-right:auto"></span>

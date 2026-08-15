@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -39,10 +40,34 @@ def _get_ocr():
     return _ocr_engine
 
 
+# ── HTML 提取（网页 / Word「另存为 .doc」的 HTML 格式）──
+
+_HTML_RE_SCRIPT = re.compile(r"(?is)<(script|style)[^>]*>.*?</\1\s*>")
+_HTML_RE_HEAD = re.compile(r"(?is)<head[^>]*>.*?</head\s*>")
+_HTML_RE_TAG = re.compile(r"(?is)<[^>]+>")
+
+
+def _strip_html(data: bytes) -> str:
+    """HTML → 纯文本：去 script/style/head、剥标签、还原实体、折叠空白。"""
+    import html as _html
+
+    text = data.decode("utf-8", errors="replace")
+    text = _HTML_RE_SCRIPT.sub(" ", text)
+    text = _HTML_RE_HEAD.sub(" ", text)
+    text = _HTML_RE_TAG.sub(" ", text)
+    text = _html.unescape(text)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines)
+
+
 # ── 格式分发 ──
 
 def _parse_content(filename: str, raw: bytes) -> str:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    # 内容嗅探：HTML 文件（含 Word/WPS「另存为」的 HTML 格式 .doc）统一去标签提取正文
+    _head = raw[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if _head.startswith((b"<html", b"<!doctype")):
+        return _strip_html(raw)
     if ext in ("md", "txt", ""):
         return raw.decode("utf-8", errors="replace")
     elif ext == "csv":
@@ -51,7 +76,9 @@ def _parse_content(filename: str, raw: bytes) -> str:
         return _parse_xlsx(raw)
     elif ext == "pdf":
         return _parse_pdf(raw)
-    elif ext == "docx":
+    elif ext in ("docx", "doc"):
+        # docx 直接解析；旧版二进制 .doc 走 python-docx 失败后的 LibreOffice 降级
+        # （服务器未装 LibreOffice 时给出清晰报错，而非落进 utf-8 兜底变乱码）
         return _parse_docx(raw)
     elif ext in ("jpg", "jpeg", "png", "bmp", "tiff", "tif"):
         return _parse_image(raw)
