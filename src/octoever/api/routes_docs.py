@@ -41,7 +41,7 @@ def _require_upload(request: Request) -> None:
         raise HTTPException(status_code=403, detail="需 admin 或 analyst 权限")
 
 
-# ── 配置 ──
+# ── 配置（已废弃，兼容默认知识库：读/写均落到默认 KB，前端已改走 /kb/{id}/config） ──
 
 @router.get("/config")
 async def get_config(request: Request):
@@ -53,7 +53,7 @@ async def update_config(request: Request):
     _require_upload(request)
     body = await request.json()
     get_doc_store(tenant_id=get_tenant(request)).set_config(body)
-    logger.info(f"更新文档配置")
+    logger.info(f"更新文档配置（旧接口 → 默认知识库）")
     return {"status": "ok"}
 
 
@@ -72,7 +72,8 @@ async def list_docs(request: Request):
 
 @router.post("/upload")
 async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
-    """上传文档（支持批量，最多 10 个）。返回预览数据，需调用 process 确认入库。"""
+    """上传文档（已废弃，兼容默认知识库：落默认 KB，前端已改走 /kb/{kb_id}/upload）。
+    支持批量，最多 200 个。返回预览数据，需调用 process 确认入库。"""
     _require_upload(request)
     if len(files) > 200:
         raise HTTPException(status_code=400, detail="单次最多 200 个文件")

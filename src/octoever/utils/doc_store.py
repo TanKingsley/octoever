@@ -33,6 +33,8 @@ _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 @dataclass
 class DocEntry:
     id: str = ""
+    kb_id: str = ""          # 归属知识库
+    override: dict | None = None  # 单文档覆盖解析参数 {strategy?, chunk_size?, chunk_overlap?, delimiter?}
     filename: str = ""
     file_type: str = ""      # md, csv, xlsx, pdf, docx, txt
     file_size: int = 0       # 字节
@@ -98,6 +100,8 @@ class DocStore:
     def _orm_to_entry(self, row) -> DocEntry:
         return DocEntry(
             id=row.id,
+            kb_id=row.kb_id or "",
+            override=row.override,
             filename=row.filename or "",
             file_type=row.file_type or "",
             file_size=row.file_size or 0,
@@ -108,56 +112,104 @@ class DocStore:
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         )
 
-    def get_config(self) -> dict:
+    def _kb_context(self, doc_id: str) -> tuple[str, dict | None]:
+        """读取文档归属知识库 + 单文档覆盖参数（缺失时回退默认知识库）。"""
         from ..models.base import get_meta_session
-        from ..models.utilities import DocConfig
+        from ..models.utilities import DocEntry as DocModel
+        from ..kb.migrate import default_kb_id
 
         session = get_meta_session()
         try:
-            row = session.query(DocConfig).filter(
-                DocConfig.tenant_id == self._tenant_id,
+            row = session.query(DocModel).filter(
+                DocModel.id == doc_id, DocModel.tenant_id == self._tenant_id,
             ).first()
-            if row:
-                return {
-                    "strategy": row.strategy or "auto",
-                    "search_method": row.search_method or "vector",
-                    "chunk_size": row.chunk_size or _DEFAULT_CHUNK_SIZE,
-                    "chunk_overlap": row.chunk_overlap or _DEFAULT_CHUNK_OVERLAP,
-                    "top_k": row.top_k or _DEFAULT_TOP_K,
-                    "delimiter": row.delimiter or "",
-                }
-            return {"strategy": "auto", "search_method": "vector", "chunk_size": _DEFAULT_CHUNK_SIZE,
-                    "chunk_overlap": _DEFAULT_CHUNK_OVERLAP, "top_k": _DEFAULT_TOP_K, "delimiter": ""}
+            kb = (row.kb_id if row and row.kb_id else default_kb_id(self._tenant_id))
+            override = row.override if row else None
+            return kb, override
         finally:
             session.close()
 
-    def set_config(self, cfg: dict) -> None:
-        from ..models.base import get_meta_session
-        from ..models.utilities import DocConfig
+    def get_config(self, kb_id: str | None = None) -> dict:
+        """读取知识库配置（kb_id 为空时用该租户默认知识库，兼容旧全局配置）。
 
+        知识库行不存在时回退旧 doc_config 全局配置，再回退默认值。
+        """
+        from ..models.base import get_meta_session
+        from ..models.kb import KnowledgeBase
+        from ..models.utilities import DocConfig
+        from ..kb.migrate import default_kb_id
+
+        kb = kb_id or default_kb_id(self._tenant_id)
+        defaults = {"strategy": "auto", "search_method": "vector",
+                    "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
+                    "top_k": _DEFAULT_TOP_K, "delimiter": ""}
         session = get_meta_session()
         try:
-            row = session.query(DocConfig).filter(
-                DocConfig.tenant_id == self._tenant_id,
+            row = session.query(KnowledgeBase).filter(
+                KnowledgeBase.id == kb, KnowledgeBase.tenant_id == self._tenant_id,
             ).first()
             if row:
-                row.strategy = cfg.get("strategy", row.strategy)
-                row.search_method = cfg.get("search_method", row.search_method)
-                row.chunk_size = cfg.get("chunk_size", row.chunk_size)
-                row.chunk_overlap = cfg.get("chunk_overlap", row.chunk_overlap)
-                row.top_k = cfg.get("top_k", row.top_k)
-                row.delimiter = cfg.get("delimiter", row.delimiter)
-            else:
-                row = DocConfig(
-                    tenant_id=self._tenant_id,
-                    strategy=cfg.get("strategy", "auto"),
-                    search_method=cfg.get("search_method", "vector"),
-                    chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
-                    chunk_overlap=cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP),
-                    top_k=cfg.get("top_k", _DEFAULT_TOP_K),
-                    delimiter=cfg.get("delimiter", ""),
-                )
+                return {
+                    "strategy": row.strategy or defaults["strategy"],
+                    "search_method": row.search_method or defaults["search_method"],
+                    "chunk_size": row.chunk_size or defaults["chunk_size"],
+                    "chunk_overlap": row.chunk_overlap or defaults["chunk_overlap"],
+                    "top_k": row.top_k or defaults["top_k"],
+                    "delimiter": row.delimiter or defaults["delimiter"],
+                }
+            # 回退旧全局配置（迁移前数据或异常场景）
+            cfg_row = session.query(DocConfig).filter(
+                DocConfig.tenant_id == self._tenant_id,
+            ).first()
+            if cfg_row:
+                return {
+                    "strategy": cfg_row.strategy or defaults["strategy"],
+                    "search_method": cfg_row.search_method or defaults["search_method"],
+                    "chunk_size": cfg_row.chunk_size or defaults["chunk_size"],
+                    "chunk_overlap": cfg_row.chunk_overlap or defaults["chunk_overlap"],
+                    "top_k": cfg_row.top_k or defaults["top_k"],
+                    "delimiter": cfg_row.delimiter or defaults["delimiter"],
+                }
+            return defaults
+        finally:
+            session.close()
+
+    def set_config(self, cfg: dict, kb_id: str | None = None) -> None:
+        """写知识库配置（kb_id 为空时写默认知识库）。知识库缺失时自动补齐行。"""
+        from ..models.base import get_meta_session
+        from ..models.kb import KnowledgeBase
+        from ..models.utilities import DocConfig
+        from ..kb.migrate import default_kb_id
+
+        kb = kb_id or default_kb_id(self._tenant_id)
+        session = get_meta_session()
+        try:
+            row = session.query(KnowledgeBase).filter(
+                KnowledgeBase.id == kb, KnowledgeBase.tenant_id == self._tenant_id,
+            ).first()
+            if row is None:
+                row = KnowledgeBase(id=kb, tenant_id=self._tenant_id, name="默认知识库",
+                                    strategy="auto", search_method="vector",
+                                    chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
+                                    top_k=_DEFAULT_TOP_K, delimiter="")
                 session.add(row)
+            row.strategy = cfg.get("strategy", row.strategy)
+            row.search_method = cfg.get("search_method", row.search_method)
+            row.chunk_size = cfg.get("chunk_size", row.chunk_size)
+            row.chunk_overlap = cfg.get("chunk_overlap", row.chunk_overlap)
+            row.top_k = cfg.get("top_k", row.top_k)
+            row.delimiter = cfg.get("delimiter", row.delimiter)
+            # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
+            cfg_row = session.query(DocConfig).filter(
+                DocConfig.tenant_id == self._tenant_id,
+            ).first()
+            if cfg_row:
+                cfg_row.strategy = row.strategy
+                cfg_row.search_method = row.search_method
+                cfg_row.chunk_size = row.chunk_size
+                cfg_row.chunk_overlap = row.chunk_overlap
+                cfg_row.top_k = row.top_k
+                cfg_row.delimiter = row.delimiter
             session.commit()
         except Exception:
             session.rollback()
@@ -165,21 +217,25 @@ class DocStore:
         finally:
             session.close()
 
-    async def add(self, filename: str, content: str | bytes, preview_only: bool = False) -> DocEntry:
+    async def add(self, filename: str, content: str | bytes, preview_only: bool = False,
+                  kb_id: str | None = None, override: dict | None = None) -> DocEntry:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import DocEntry as DocModel
+        from ..kb.migrate import default_kb_id
 
         file_type = _detect_type(filename)
         raw = content if isinstance(content, bytes) else content.encode("utf-8")
         if len(raw) > _MAX_FILE_SIZE:
             raise ValueError(f"文件过大（最大 5MB），当前 {len(raw)//1024//1024}MB")
+        kb = kb_id or default_kb_id(self._tenant_id)
 
-        # Check for existing doc with same filename
+        # Check for existing doc with same filename in the SAME kb（跨知识库同名互不干扰）
         session = get_meta_session()
         try:
             existing = session.query(DocModel).filter(
                 DocModel.tenant_id == self._tenant_id,
+                DocModel.kb_id == kb,
                 DocModel.filename == filename,
             ).first()
         finally:
@@ -194,7 +250,8 @@ class DocStore:
         file_path.write_bytes(raw)
 
         now = _time.strftime("%Y-%m-%d %H:%M")
-        entry = DocEntry(id=doc_id, filename=filename, file_type=file_type,
+        entry = DocEntry(id=doc_id, kb_id=kb, override=override,
+                         filename=filename, file_type=file_type,
                          file_size=len(raw), chunk_count=0, status="pending",
                          created_at=now)
 
@@ -202,6 +259,8 @@ class DocStore:
         session = get_meta_session()
         try:
             if existing:
+                existing.kb_id = kb
+                existing.override = override
                 existing.file_type = file_type
                 existing.file_size = len(raw)
                 existing.chunk_count = 0
@@ -211,7 +270,8 @@ class DocStore:
                 existing.created_at = now
             else:
                 row = DocModel(
-                    id=doc_id, tenant_id=self._tenant_id, filename=filename,
+                    id=doc_id, tenant_id=self._tenant_id, kb_id=kb, override=override,
+                    filename=filename,
                     file_type=file_type, file_size=len(raw), chunk_count=0,
                     status="pending", created_at=now,
                 )
@@ -331,6 +391,9 @@ class DocStore:
         _set_status("processing")
         file_size = len(raw)
         try:
+            # 读取文档自身归属知识库 + 单文档覆盖参数（process 任务可能晚于上传，
+            # 必须在处理时重新读取，不能依赖入参）
+            _kb_id, _override = self._kb_context(doc_id)
             t0 = _time.perf_counter()
             text = _parse_content(filename, raw)
             _update_stage("parse", (_time.perf_counter() - t0) * 1000)
@@ -339,7 +402,11 @@ class DocStore:
                 _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
 
             t1 = _time.perf_counter()
-            cfg = self.get_config()
+            cfg = self.get_config(_kb_id)
+            if _override:
+                for k in ("strategy", "chunk_size", "chunk_overlap", "delimiter"):
+                    if _override.get(k) is not None:
+                        cfg[k] = _override[k]
             file_type = _detect_type(filename)
             strategy = cfg.get("strategy", "auto") or "auto"
             chunks = _split_chunks(
@@ -371,7 +438,8 @@ class DocStore:
                 t2 = _time.perf_counter()
                 embs = await self.provider.embed(chunks)
                 ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
-                self._collection.upsert(ids=ids, embeddings=embs, documents=chunks)
+                self._collection.upsert(ids=ids, embeddings=embs, documents=chunks,
+                                        metadatas=[{"kb_id": _kb_id}] * len(chunks))
                 _update_stage("embed", (_time.perf_counter() - t2) * 1000)
 
             session = get_meta_session()
@@ -460,18 +528,44 @@ class DocStore:
         logger.info(f"📄 文档已删除: {entry.filename}")
         return True
 
-    def list_all(self) -> list[DocEntry]:
+    def list_all(self, kb_id: str | None = None) -> list[DocEntry]:
         from ..models.base import get_meta_session
         from ..models.utilities import DocEntry as DocModel
 
         session = get_meta_session()
         try:
-            rows = session.query(DocModel).filter(
+            q = session.query(DocModel).filter(
                 DocModel.tenant_id == self._tenant_id,
-            ).all()
-            return [self._orm_to_entry(r) for r in rows]
+            )
+            if kb_id:
+                q = q.filter(DocModel.kb_id == kb_id)
+            return [self._orm_to_entry(r) for r in q.all()]
         finally:
             session.close()
+
+    async def delete_kb(self, kb_id: str) -> int:
+        """级联删除知识库：文档行 + 原始文件 + Chroma 向量 + 知识库行。返回删除文档数。"""
+        from ..models.base import get_meta_session
+        from ..models.kb import KnowledgeBase
+
+        docs = self.list_all(kb_id=kb_id)
+        for e in docs:
+            self.remove(e.id)
+        session = get_meta_session()
+        try:
+            row = session.query(KnowledgeBase).filter(
+                KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == self._tenant_id,
+            ).first()
+            if row:
+                session.delete(row)
+                session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+        logger.info(f"🗑️ 知识库已级联删除: {kb_id}, 文档 {len(docs)} 个")
+        return len(docs)
 
     @staticmethod
     def preview_content(filename: str, raw: bytes) -> dict:
@@ -562,11 +656,13 @@ class DocStore:
         return ""
 
     async def update_chunk(self, doc_id: str, chunk_index: int, new_text: str) -> bool:
-        """更新单个分块的内容并重新向量化。"""
+        """更新单个分块的内容并重新向量化（保留 kb_id metadata）。"""
         chunk_id = f"{doc_id}_{chunk_index}"
         try:
             emb = await self.provider.embed_single(new_text)
-            self._collection.upsert(ids=[chunk_id], embeddings=[emb], documents=[new_text])
+            kb, _ = self._kb_context(doc_id)
+            self._collection.upsert(ids=[chunk_id], embeddings=[emb], documents=[new_text],
+                                    metadatas=[{"kb_id": kb}])
             logger.info(f"📄 分块已更新: {chunk_id}, {len(new_text)} 字符")
             return True
         except Exception as e:
@@ -609,6 +705,11 @@ class DocStore:
 
     # ── 检索 ──
 
+    @staticmethod
+    def _kb_where(kb_id: str | None) -> dict | None:
+        """Chroma where 过滤条件（kb_id 为空返回 None = 不过滤全库）。"""
+        return {"kb_id": kb_id} if kb_id else None
+
     def _get_bm25(self, all_docs: list[str]) -> _BM25:
         """获取 BM25 索引（缓存，文档数变化时自动重建）。"""
         n = len(all_docs)
@@ -619,15 +720,16 @@ class DocStore:
             self._bm25_docs_snapshot = n
         return self._bm25_cache
 
-    async def retrieve(self, question: str) -> str:
-        """管线注入：精确匹配 + 向量 + BM25 + 邻块上下文。"""
-        if self._collection.count() == 0:
+    async def retrieve(self, question: str, kb_id: str | None = None) -> str:
+        """管线注入：精确匹配 + 向量 + BM25 + 邻块上下文（kb_id 为空 = 全库注入，保持现状）。"""
+        if self._collection is None or self._collection.count() == 0:
             return ""
         try:
-            cfg = self.get_config()
+            cfg = self.get_config(kb_id)
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
             method = cfg.get("search_method", "vector")
-            all_docs = self._collection.get(include=["documents"], limit=9999).get("documents") or []
+            where = self._kb_where(kb_id)
+            all_docs = self._collection.get(include=["documents"], limit=9999, where=where).get("documents") or []
 
             merged = []
 
@@ -643,7 +745,7 @@ class DocStore:
             emb = await self.provider.embed_single(question)
             results = self._collection.query(query_embeddings=[emb],
                                              n_results=top_k * (3 if method == "hybrid" else 2),
-                                             include=["documents"])
+                                             include=["documents"], where=where)
             vec_docs = results.get("documents", [[]])[0]
             seen = set(merged)
             for d in vec_docs:
@@ -680,13 +782,15 @@ class DocStore:
             logger.warning(f"文档检索失败: {e}")
             return ""
 
-    async def test_retrieve(self, question: str, rerank: bool = False) -> list[dict]:
-        """检索测试：向量 + BM25 混合 + 精确子串匹配。"""
+    async def test_retrieve(self, question: str, rerank: bool = False,
+                            kb_id: str | None = None, top_k: int | None = None) -> list[dict]:
+        """检索测试：向量 + BM25 混合 + 精确子串匹配（按 kb 过滤，top_k 可临时覆盖调试）。"""
         try:
-            cfg = self.get_config()
-            top_k = cfg.get("top_k", _DEFAULT_TOP_K)
+            cfg = self.get_config(kb_id)
+            tpk = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = cfg.get("search_method", "vector")
-            all_docs = self._collection.get(include=["documents"], limit=9999).get("documents") or []
+            where = self._kb_where(kb_id)
+            all_docs = self._collection.get(include=["documents"], limit=9999, where=where).get("documents") or []
 
             items = []
 
@@ -705,8 +809,8 @@ class DocStore:
             # 2. 向量检索
             if method in ("vector", "hybrid"):
                 emb = await self.provider.embed_single(question)
-                results = self._collection.query(query_embeddings=[emb], n_results=top_k * (3 if method == "hybrid" else 2),
-                                                 include=["documents", "distances"])
+                results = self._collection.query(query_embeddings=[emb], n_results=tpk * (3 if method == "hybrid" else 2),
+                                                 include=["documents", "distances"], where=where)
                 vec_docs = results.get("documents", [[]])[0]
                 vec_scores = results.get("distances", [[]])[0] or [1] * len(vec_docs)
                 seen = {it["text"] for it in items}
@@ -719,7 +823,7 @@ class DocStore:
             # 3. 关键词检索（BM25，缓存索引）
             if method == "hybrid":
                 bm25 = self._get_bm25(all_docs)
-                bm_results = bm25.search(question, top_k)
+                bm_results = bm25.search(question, tpk)
                 seen = {it["text"] for it in items}
                 for idx, score in bm_results:
                     doc = all_docs[idx]
@@ -728,7 +832,7 @@ class DocStore:
                         seen.add(doc)
 
             items.sort(key=lambda x: -x["score"])
-            result = items[:top_k]
+            result = items[:tpk]
 
             if rerank:
                 result.insert(0, {"text": f"检索模式: {method} | 共 {len(all_docs)} 块 | 命中 {len(items)} 条", "score": 1.0, "source": "info"})

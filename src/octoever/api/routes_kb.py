@@ -1,0 +1,423 @@
+"""知识库 API —— 分组文件夹 + 知识库二级层级管理。
+
+根目录视图（GET /kb/tree）：
+    分组文件夹卡片（名称/描述/子 KB 数）+ 根级知识库卡片（名称/描述/文档数/就绪·失败）。
+文档一律绑定知识库上传（POST /kb/{kb_id}/upload），可选携带本次覆盖解析参数。
+删除分组仅把其下知识库回归根目录；删除知识库级联清理文档 + 向量。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time as _time
+from datetime import datetime
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from sqlalchemy import func
+
+from ..kb.migrate import default_kb_id
+from ..models.base import get_meta_session
+from ..models.kb import DocFolder, KnowledgeBase
+from ..models.utilities import DocEntry as DocModel
+from ..utils.doc_store import DocStore, get_doc_store
+from .deps import get_tenant
+from .routes_docs import _doc_meta
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/kb", tags=["kb"])
+
+_DEFAULT_CHUNK_SIZE = 500
+_DEFAULT_CHUNK_OVERLAP = 50
+_DEFAULT_TOP_K = 3
+_MAX_NAME = 128
+_MAX_DESC = 2000
+
+
+def _new_id(prefix: str) -> str:
+    return hashlib.md5(f"{prefix}:{_time.time_ns()}".encode()).hexdigest()[:12]
+
+
+def _require_write(request: Request) -> None:
+    """建/改/删分组与知识库、上传文档均需管理/分析师权限。"""
+    role = request.scope.get("role", "")
+    if role not in ("admin", "super_admin", "analyst"):
+        raise HTTPException(status_code=403, detail="需 admin 或 analyst 权限")
+
+
+def _config_dict(k) -> dict:
+    return {
+        "strategy": k.strategy or "auto",
+        "search_method": k.search_method or "vector",
+        "chunk_size": k.chunk_size or _DEFAULT_CHUNK_SIZE,
+        "chunk_overlap": k.chunk_overlap or _DEFAULT_CHUNK_OVERLAP,
+        "top_k": k.top_k or _DEFAULT_TOP_K,
+        "delimiter": k.delimiter or "",
+    }
+
+
+def _kb_stats(session, tenant_id: str) -> dict:
+    """返回 {kb_id: (total, ready, failed)} 文档统计。"""
+    rows = (
+        session.query(DocModel.kb_id, DocModel.status, func.count(DocModel.id))
+        .filter(DocModel.tenant_id == tenant_id)
+        .group_by(DocModel.kb_id, DocModel.status)
+        .all()
+    )
+    stats: dict[str, list[int]] = {}
+    for kb, status, c in rows:
+        s = stats.setdefault(kb or "", [0, 0, 0])
+        s[0] += c
+        if status == "completed":
+            s[1] += c
+        elif status == "failed":
+            s[2] += c
+    return stats
+
+
+def _kb_dict(k, stats: list[int] | None = None) -> dict:
+    return {
+        "id": k.id,
+        "name": k.name or "",
+        "description": k.description or "",
+        "folder_id": k.folder_id,
+        "config": _config_dict(k),
+        "doc_total": stats[0] if stats else 0,
+        "doc_ready": stats[1] if stats else 0,
+        "doc_failed": stats[2] if stats else 0,
+        "created_at": k.created_at.strftime("%Y-%m-%d %H:%M") if k.created_at else "",
+    }
+
+
+def _get_kb(tenant_id: str, kb_id: str) -> KnowledgeBase:
+    session = get_meta_session()
+    try:
+        row = session.query(KnowledgeBase).filter(
+            KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == tenant_id,
+        ).first()
+        if not row:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        return row
+    finally:
+        session.close()
+
+
+def _kb_doc_list(store: DocStore, kb_id: str) -> list[dict]:
+    return [{
+        "id": e.id, "filename": e.filename, "file_type": e.file_type,
+        "file_size": e.file_size, "chunk_count": e.chunk_count,
+        "status": e.status, "error": e.error, "stages": e.stages,
+        "override": e.override,
+        "created_at": e.created_at,
+        "meta": _doc_meta(e, store),
+    } for e in store.list_all(kb_id=kb_id)]
+
+
+# ── 结构查询 ──
+
+@router.get("/tree")
+async def kb_tree(request: Request):
+    """根目录视图：分组文件夹 + 根级知识库 + 默认知识库 id。"""
+    tenant = get_tenant(request)
+    session = get_meta_session()
+    try:
+        folders = session.query(DocFolder).filter(DocFolder.tenant_id == tenant).all()
+        root_kbs = session.query(KnowledgeBase).filter(
+            KnowledgeBase.tenant_id == tenant, KnowledgeBase.folder_id.is_(None),
+        ).all()
+        # 文件夹内 KB 数
+        cnt_rows = (
+            session.query(KnowledgeBase.folder_id, func.count(KnowledgeBase.id))
+            .filter(KnowledgeBase.tenant_id == tenant, KnowledgeBase.folder_id.isnot(None))
+            .group_by(KnowledgeBase.folder_id).all()
+        )
+        cnt = {fid: c for fid, c in cnt_rows}
+        stats = _kb_stats(session, tenant)
+        return {
+            "default_kb_id": default_kb_id(tenant),
+            "folders": [{
+                "id": f.id, "name": f.name, "description": f.description or "",
+                "kb_count": cnt.get(f.id, 0),
+            } for f in folders],
+            "root_kbs": [_kb_dict(k, stats.get(k.id)) for k in root_kbs],
+        }
+    finally:
+        session.close()
+
+
+@router.get("/folder/{folder_id}/kbs")
+async def folder_kbs(folder_id: str, request: Request):
+    """文件夹视图：文件夹信息 + 其下知识库列表。"""
+    tenant = get_tenant(request)
+    session = get_meta_session()
+    try:
+        f = session.query(DocFolder).filter(
+            DocFolder.id == folder_id, DocFolder.tenant_id == tenant,
+        ).first()
+        if not f:
+            raise HTTPException(status_code=404, detail="分组文件夹不存在")
+        kbs = session.query(KnowledgeBase).filter(
+            KnowledgeBase.tenant_id == tenant, KnowledgeBase.folder_id == folder_id,
+        ).all()
+        stats = _kb_stats(session, tenant)
+        return {
+            "folder": {"id": f.id, "name": f.name, "description": f.description or ""},
+            "kbs": [_kb_dict(k, stats.get(k.id)) for k in kbs],
+        }
+    finally:
+        session.close()
+
+
+# ── 分组文件夹 CRUD ──
+
+@router.post("/folder")
+async def create_folder(request: Request):
+    _require_write(request)
+    tenant = get_tenant(request)
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="文件夹名称不能为空")
+    session = get_meta_session()
+    try:
+        f = DocFolder(id=_new_id("folder"), tenant_id=tenant, name=name[:_MAX_NAME],
+                      description=(body.get("description") or "")[:_MAX_DESC],
+                      created_at=datetime.now())
+        session.add(f)
+        session.commit()
+        return {"id": f.id, "name": f.name}
+    finally:
+        session.close()
+
+
+@router.put("/folder/{folder_id}")
+async def update_folder(folder_id: str, request: Request):
+    _require_write(request)
+    tenant = get_tenant(request)
+    body = await request.json()
+    session = get_meta_session()
+    try:
+        f = session.query(DocFolder).filter(
+            DocFolder.id == folder_id, DocFolder.tenant_id == tenant,
+        ).first()
+        if not f:
+            raise HTTPException(status_code=404, detail="分组文件夹不存在")
+        if body.get("name"):
+            f.name = str(body["name"]).strip()[:_MAX_NAME]
+        if body.get("description") is not None:
+            f.description = str(body["description"])[:_MAX_DESC]
+        session.commit()
+        return {"id": f.id, "name": f.name}
+    finally:
+        session.close()
+
+
+@router.delete("/folder/{folder_id}")
+async def delete_folder(folder_id: str, request: Request):
+    """删除分组：其下知识库回归根目录（folder_id 置空），不删数据。"""
+    _require_write(request)
+    tenant = get_tenant(request)
+    session = get_meta_session()
+    try:
+        f = session.query(DocFolder).filter(
+            DocFolder.id == folder_id, DocFolder.tenant_id == tenant,
+        ).first()
+        if not f:
+            raise HTTPException(status_code=404, detail="分组文件夹不存在")
+        session.query(KnowledgeBase).filter(
+            KnowledgeBase.folder_id == folder_id, KnowledgeBase.tenant_id == tenant,
+        ).update({KnowledgeBase.folder_id: None})
+        session.delete(f)
+        session.commit()
+        logger.info(f"🗑️ 分组文件夹已删除（其下 KB 回归根目录）: {folder_id}")
+        return {"status": "deleted"}
+    finally:
+        session.close()
+
+
+# ── 知识库 CRUD ──
+
+@router.post("")
+async def create_kb(request: Request):
+    _require_write(request)
+    tenant = get_tenant(request)
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="知识库名称不能为空")
+    folder_id = body.get("folder_id") or None
+    session = get_meta_session()
+    try:
+        if folder_id:
+            f = session.query(DocFolder).filter(
+                DocFolder.id == folder_id, DocFolder.tenant_id == tenant,
+            ).first()
+            if not f:
+                raise HTTPException(status_code=400, detail="分组文件夹不存在")
+        kb = KnowledgeBase(
+            id=_new_id("kb"), tenant_id=tenant, name=name[:_MAX_NAME],
+            description=(body.get("description") or "")[:_MAX_DESC],
+            folder_id=folder_id,
+            strategy="auto", search_method="vector",
+            chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
+            top_k=_DEFAULT_TOP_K, delimiter="",
+            created_at=datetime.now(),
+        )
+        session.add(kb)
+        session.commit()
+        return _kb_dict(kb)
+    finally:
+        session.close()
+
+
+@router.get("/{kb_id}")
+async def get_kb(kb_id: str, request: Request):
+    tenant = get_tenant(request)
+    session = get_meta_session()
+    try:
+        k = _get_kb(tenant, kb_id)
+        stats = _kb_stats(session, tenant)
+        return _kb_dict(k, stats.get(k.id))
+    finally:
+        session.close()
+
+
+@router.put("/{kb_id}")
+async def update_kb(kb_id: str, request: Request):
+    _require_write(request)
+    tenant = get_tenant(request)
+    body = await request.json()
+    session = get_meta_session()
+    try:
+        k = session.query(KnowledgeBase).filter(
+            KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == tenant,
+        ).first()
+        if not k:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        if body.get("name"):
+            k.name = str(body["name"]).strip()[:_MAX_NAME]
+        if body.get("description") is not None:
+            k.description = str(body["description"])[:_MAX_DESC]
+        if "folder_id" in body:
+            folder_id = body["folder_id"] or None
+            if folder_id:
+                f = session.query(DocFolder).filter(
+                    DocFolder.id == folder_id, DocFolder.tenant_id == tenant,
+                ).first()
+                if not f:
+                    raise HTTPException(status_code=400, detail="分组文件夹不存在")
+            k.folder_id = folder_id
+        session.commit()
+        return {"id": k.id, "name": k.name, "folder_id": k.folder_id}
+    finally:
+        session.close()
+
+
+@router.put("/{kb_id}/config")
+async def update_kb_config(kb_id: str, request: Request):
+    _require_write(request)
+    tenant = get_tenant(request)
+    body = await request.json()
+    session = get_meta_session()
+    try:
+        k = session.query(KnowledgeBase).filter(
+            KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == tenant,
+        ).first()
+        if not k:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        if body.get("strategy") is not None:
+            k.strategy = body["strategy"]
+        if body.get("search_method") is not None:
+            k.search_method = body["search_method"]
+        if body.get("chunk_size") is not None:
+            k.chunk_size = int(body["chunk_size"])
+        if body.get("chunk_overlap") is not None:
+            k.chunk_overlap = int(body["chunk_overlap"])
+        if body.get("top_k") is not None:
+            k.top_k = int(body["top_k"])
+        if body.get("delimiter") is not None:
+            k.delimiter = str(body["delimiter"])
+        session.commit()
+        logger.info(f"更新知识库配置: kb_id={kb_id}")
+        return {"status": "ok", "config": _config_dict(k)}
+    finally:
+        session.close()
+
+
+@router.delete("/{kb_id}")
+async def delete_kb(kb_id: str, request: Request):
+    """删除知识库：级联删文档行 + 原始文件 + Chroma 向量 + KB 行。前端二次强确认。"""
+    _require_write(request)
+    tenant = get_tenant(request)
+    store = get_doc_store(tenant_id=tenant)
+    n = await store.delete_kb(kb_id)
+    logger.info(f"🗑️ 知识库已删除: kb_id={kb_id}, docs={n}")
+    return {"status": "deleted", "docs_deleted": n}
+
+
+# ── 知识库内文档操作 ──
+
+@router.get("/{kb_id}/docs")
+async def kb_docs(kb_id: str, request: Request):
+    tenant = get_tenant(request)
+    _get_kb(tenant, kb_id)  # 校验存在
+    store = get_doc_store(tenant_id=tenant)
+    return _kb_doc_list(store, kb_id)
+
+
+@router.post("/{kb_id}/upload")
+async def kb_upload(kb_id: str, request: Request, files: list[UploadFile] = File(...)):
+    """上传文档到指定知识库（body 表单可选 override: 本次覆盖解析参数的 JSON 字符串）。"""
+    _require_write(request)
+    tenant = get_tenant(request)
+    _get_kb(tenant, kb_id)
+    if len(files) > 200:
+        raise HTTPException(status_code=400, detail="单次最多 200 个文件")
+    override = None
+    try:
+        form = await request.form()
+        ov = form.get("override")
+        if ov:
+            override = json.loads(str(ov))
+            if not isinstance(override, dict):
+                override = None
+    except Exception:
+        override = None
+
+    results = []
+    store = get_doc_store(tenant_id=tenant)
+    for file in files:
+        filename = file.filename or "untitled"
+        raw = await file.read()
+        if len(raw) > 20 * 1024 * 1024:
+            results.append({"filename": filename, "status": "rejected", "error": "超过 20MB 限制"})
+            continue
+        try:
+            entry = await store.add(filename, raw, preview_only=True, kb_id=kb_id, override=override)
+            preview = DocStore.preview_content(filename, raw)
+            results.append({"filename": filename, "id": entry.id, "status": "pending", "preview": preview})
+        except Exception as e:
+            results.append({"filename": filename, "status": "error", "error": str(e)[:200]})
+    logger.info(f"📤 知识库上传: kb_id={kb_id}, count={len(files)}")
+    return {"kb_id": kb_id, "results": results}
+
+
+@router.post("/{kb_id}/test-retrieve")
+async def kb_test_retrieve(kb_id: str, request: Request):
+    """按知识库检索测试：自动用该 KB 配置，top_k 可临时覆盖。"""
+    tenant = get_tenant(request)
+    _get_kb(tenant, kb_id)
+    body = await request.json()
+    q = (body.get("question") or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入测试问题")
+    rerank = bool(body.get("rerank", False))
+    top_k = body.get("top_k")
+    try:
+        top_k = int(top_k) if top_k not in (None, "") else None
+    except Exception:
+        top_k = None
+    store = get_doc_store(tenant_id=tenant)
+    return await store.test_retrieve(q, rerank=rerank, kb_id=kb_id, top_k=top_k)
