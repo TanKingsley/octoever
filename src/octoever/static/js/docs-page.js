@@ -528,8 +528,8 @@ const DocsPage = {
             <span class="kb-crumb-ic" v-html="Icons.folder" style="color:#f59e0b"></span><span>{{ currentFolder?.name }}</span>
           </span>
           <span v-if="currentKb?.folder_id" style="color:var(--text-muted);opacity:.5">/</span>
-          <span style="font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-            <span class="kb-crumb-ic" v-html="Icons.doc" style="color:var(--primary)"></span><span>{{ currentKb?.name }}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden">
+            <span class="kb-crumb-ic" v-html="Icons.doc" style="color:var(--primary)"></span><span style="font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ currentKb?.name }}</span>
           </span>
           <span v-if="isDefaultKb(currentKb?.id)" class="kb-badge">默认</span>
         </span>
