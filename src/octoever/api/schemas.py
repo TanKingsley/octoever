@@ -245,6 +245,10 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=1)
 
 
+class ForgotPasswordRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100)
+
+
 # ---- SQL ----
 
 class FormatSQLRequest(BaseModel):

@@ -105,7 +105,7 @@ class Settings(BaseSettings):
     invite_token_expire_hours: int = 24  # 邀请链接有效时长
 
     # ---- 安全 ----
-    max_login_attempts: int = 5          # 密码错误次数上限
+    max_login_attempts: int = 10         # 密码错误次数上限（达到后锁定，可走邮箱重置）
     login_lockout_minutes: int = 15      # 锁定时间（分钟）
 
     # ---- 多租户 ----

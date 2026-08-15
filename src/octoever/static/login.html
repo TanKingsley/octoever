@@ -20,6 +20,11 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
 .login-box button:hover:not(:disabled) { filter:brightness(1.1); transform:translateY(-1px); }
 .login-box button:disabled { opacity:.6; cursor:not-allowed; }
 .login-box .error { color:var(--danger); font-size:14px; margin-top:9px; min-height:21px; }
+.reset-area { margin-top:10px; }
+.reset-area button { width:100%; padding:9px; background:transparent; color:var(--primary); border:1.5px dashed var(--primary); border-radius:9px; font-size:13px; cursor:pointer; font-weight:500; transition:all .15s; }
+.reset-area button:hover:not(:disabled) { background:rgba(30,144,255,.06); }
+.reset-area button:disabled { opacity:.6; cursor:not-allowed; }
+.reset-area .reset-msg { font-size:12px; color:var(--text-muted); margin-top:8px; line-height:1.5; text-align:left; }
 .pw-wrap { position:relative; margin-bottom:16px; }
 .pw-wrap input { padding-right:36px !important; margin-bottom:0 !important; }
 .pw-toggle { position:absolute; right:10px; top:50%; transform:translateY(-50%); display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:none; background:none; cursor:pointer; color:var(--text-muted); line-height:0; outline:none; -webkit-tap-highlight-color:transparent; }
@@ -46,6 +51,10 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
     <button type="submit" id="login-btn">登 录</button>
   </form>
   <div class="error" id="error"></div>
+  <div class="reset-area" id="reset-area" style="display:none">
+    <button type="button" id="reset-btn" onclick="forgotPassword()">通过绑定邮箱重置密码</button>
+    <div class="reset-msg" id="reset-msg" style="display:none"></div>
+  </div>
 </div>
 
 <script>
@@ -93,11 +102,50 @@ async function login() {
       window.location.href = '/';
     } else {
       err.textContent = data.detail || '登录失败';
+      // 账号被锁定 → 显示邮箱重置入口（错误信息含"锁定"字样）
+      const locked = (data.detail || '').includes('锁定');
+      document.getElementById('reset-area').style.display = locked ? '' : 'none';
+      document.getElementById('reset-msg').style.display = 'none';
+      if (locked) {
+        const rb = document.getElementById('reset-btn');
+        rb.disabled = false; rb.textContent = '通过绑定邮箱重置密码';
+      }
       btn.disabled = false; btn.textContent = '登 录';
     }
   } catch(e) {
     err.textContent = '网络错误';
     btn.disabled = false; btn.textContent = '登 录';
+  }
+}
+
+// 忘记密码：向绑定邮箱发送随机新密码
+async function forgotPassword() {
+  const u = document.getElementById('username').value.trim();
+  const err = document.getElementById('error');
+  const btn = document.getElementById('reset-btn');
+  const msg = document.getElementById('reset-msg');
+  if (!u) { err.textContent = '请先输入用户名'; return; }
+
+  btn.disabled = true; btn.textContent = '发送中…';
+  try {
+    const resp = await fetch('/api/v1/auth/forgot-password', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({username:u})
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      err.textContent = '';
+      msg.textContent = '✅ ' + (data.message || '重置密码已发送至绑定邮箱，请查收后登录');
+      msg.style.display = '';
+      btn.style.display = 'none';
+      document.getElementById('password').value = '';
+    } else {
+      err.textContent = data.detail || '发送失败';
+      btn.disabled = false; btn.textContent = '通过绑定邮箱重置密码';
+    }
+  } catch(e) {
+    err.textContent = '网络错误';
+    btn.disabled = false; btn.textContent = '通过绑定邮箱重置密码';
   }
 }
 </script>

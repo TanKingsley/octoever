@@ -40,6 +40,7 @@ _PUBLIC_PREFIXES = (
 _PUBLIC_EXACT = {
     "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
     "/login.html", "/dashboard.html", "/board.html", "/share.html",
+    "/api/v1/auth/forgot-password",
 }
 
 def _is_public(path: str) -> bool:

@@ -272,6 +272,29 @@ class UserStore:
         finally:
             session.close()
 
+    def reset_password(self, username: str, new_password: str) -> bool:
+        """邮箱重置密码：写入新密码、解锁、清除失败计数、失效旧 token、标记首登改密。"""
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(UserModel).filter(UserModel.username == username).first()
+            if not row:
+                return False
+            row.password_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
+            row.token_version = (row.token_version or 1) + 1
+            row.failed_login_attempts = 0
+            row.locked_until = None
+            row.must_change_password = True
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     def record_login(self, username: str):
         import time as _time
         from ..models.base import get_meta_session

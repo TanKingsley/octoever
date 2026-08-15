@@ -32,7 +32,7 @@ from .deps import (
 )
 from .schemas import (
     AnnotationCreate, AnnotationListOut, AnnotationOut, AnnotationUpdate,
-    AuthLoginRequest, ChangePasswordRequest,
+    AuthLoginRequest, ChangePasswordRequest, ForgotPasswordRequest,
     ConversationDetailOut, ConversationOut, ConversationTurnOut, ConversationUpdateRequest,
     DashboardOut, ExportRequest, FormatSQLRequest,
     HealthResponse, HistoryEntryOut, HistoryListOut, HistoryStatsOut,
@@ -55,6 +55,10 @@ router = APIRouter()
 # 续签宽限期：token 过期后 7 天内仍可续签，超过则必须重新登录
 _REFRESH_GRACE_SECONDS = 7 * 24 * 3600
 
+# 忘记密码重置冷却：防止连发骚扰邮件（内存态，进程重启即清）
+_RESET_COOLDOWN_SECONDS = 600
+_reset_cooldowns: dict[str, float] = {}
+
 # ---- Auth 端点 (无需鉴权) ----
 
 @router.post("/auth/login")
@@ -73,6 +77,81 @@ async def auth_login(req: AuthLoginRequest, request: Request):
         "role": user.role, "nickname": user.nickname or user.username,
         "must_change_password": user.must_change_password,
     }
+
+
+@router.post("/auth/forgot-password")
+async def forgot_password(req: ForgotPasswordRequest, request: Request):
+    """忘记密码：账号锁定时，向绑定邮箱发送随机新密码，用新密码登录。
+
+    安全约束：
+    - 仅在账号处于锁定状态时允许（防止凭用户名即可重置正常账号、把真人挤下线）
+    - 管理员账号不锁定，也不走邮箱自助重置（由其他超管在成员管理里改密）
+    - 未绑定邮箱 / SMTP 未配置 → 明确提示，降级为联系管理员
+    - 10 分钟冷却，防止连发骚扰
+    """
+    store = get_user_store()
+    user = store.get(req.username)
+    if not user:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    # 管理员账号永远不锁定 → 邮箱重置不适用于管理员
+    if user.role in ("admin", "super_admin"):
+        raise HTTPException(status_code=400, detail="管理员账号不支持邮箱自助重置，请联系其他超管处理")
+    # 冷却检查
+    now = time.monotonic()
+    last = _reset_cooldowns.get(user.username, 0.0)
+    if now - last < _RESET_COOLDOWN_SECONDS:
+        remain_min = int((_RESET_COOLDOWN_SECONDS - (now - last)) / 60) + 1
+        raise HTTPException(status_code=429, detail=f"操作过于频繁，请 {remain_min} 分钟后再试")
+    # 必须在锁定状态下才能重置
+    locked = False
+    if user.locked_until:
+        try:
+            from datetime import datetime as _dt, timezone as _tz
+            locked_dt = _dt.strptime(user.locked_until, "%Y-%m-%d %H:%M:%S").replace(tzinfo=_tz.utc)
+            locked = locked_dt > _dt.now(_tz.utc)
+        except (ValueError, TypeError):
+            locked = False
+    if not locked:
+        raise HTTPException(status_code=400, detail="账号未锁定，无需重置密码")
+    if not user.email:
+        raise HTTPException(status_code=400, detail="该账号未绑定邮箱，请联系管理员重置密码")
+    # 生成随机新密码（先发邮件、确认成功后落库，避免"改密但邮件没发出去"把人锁死）
+    import secrets as _secrets
+    import string as _string
+    alphabet = _string.ascii_letters + _string.digits
+    from ..auth.user_store import validate_password_strength
+    new_pw = ""
+    for _ in range(10):
+        cand = ''.join(_secrets.choice(alphabet) for _ in range(12))
+        if validate_password_strength(cand) is None:
+            new_pw = cand
+            break
+    if not new_pw:
+        new_pw = "Reset@%s" % _secrets.token_hex(6)
+    try:
+        from ..utils.email_scheduler import EmailScheduler
+        scheduler = EmailScheduler(user.tenant_id or "default")
+        result = await asyncio.to_thread(
+            scheduler.send_single,
+            user.email,
+            "OctoEver — 密码重置",
+            f"您好 {user.nickname or user.username}！\n\n"
+            f"您刚刚申请了密码重置，新的临时密码如下：\n\n{new_pw}\n\n"
+            f"请使用该密码登录。登录后请立即到「用户中心 → 修改密码」更换新密码。\n\n"
+            f"如果这不是您本人的操作，请立即联系管理员。",
+        )
+    except Exception as e:
+        logger.warning(f"密码重置邮件发送失败: {e}")
+        result = str(e)
+    if result != "ok":
+        raise HTTPException(status_code=502, detail="邮件发送失败（SMTP 未配置或网络异常），请联系管理员重置密码")
+    if not store.reset_password(user.username, new_pw):
+        raise HTTPException(status_code=500, detail="重置密码失败，请稍后重试")
+    _reset_cooldowns[user.username] = time.monotonic()
+    from ..utils.audit_log import audit
+    audit(user.username, "密码重置", f"用户 {user.username} 通过邮箱重置密码", request.client.host if request.client else "")
+    logger.info(f"密码重置邮件已发送: username={user.username}")
+    return {"status": "ok", "message": "重置密码已发送至绑定邮箱，请查收后登录"}
 
 
 
