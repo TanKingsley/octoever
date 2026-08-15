@@ -165,7 +165,7 @@ app.component('status-bar', {
             <span v-if="App.role==='super_admin'" style="font-size:9px;color:var(--text-dim)">{{ t.user_count }} 用户</span>
           </div>
           <div class="sb-tenant-menu-footer" v-if="App.role==='super_admin'">
-            <a href="/spaces" style="display:flex;align-items:center;gap:4px;">${Icons.cube}管理空间</a>
+            <a href="/user?tab=spaces" style="display:flex;align-items:center;gap:4px;">${Icons.cube}管理空间</a>
           </div>
         </div>
       </div>

@@ -185,7 +185,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
         <span v-html="Icons.users"></span>成员管理<span v-if="tab!=='members'" class="tab-count">{{ users.length }}</span><span class="tab-dot"></span>
       </div>
       <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
-        <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
+        空间管理<span class="tab-dot"></span>
       </div>
       <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">
         <span v-html="Icons.doc"></span>操作审计<span class="tab-dot"></span>
@@ -762,8 +762,18 @@ const app = Vue.createApp({
   async mounted() {
     if (!localStorage.getItem('nl2sql_token')) { window.location.href='/login'; return }
     document.addEventListener('click', this.onDocClick)
+    // 支持 /user?tab=xxx 直达指定 tab（工作台「管理空间」入口 → tab=spaces）
+    const qtab = new URLSearchParams(location.search).get('tab')
+    if (qtab && ['overview','members','audit','spaces'].includes(qtab)) {
+      const ok = qtab==='spaces' ? this.isSuperAdmin : (qtab==='members'||qtab==='audit') ? this.isAdmin : true
+      if (ok) this.tab = qtab
+    }
     await this.loadProfile()
     await this.loadSessions()
+    // URL 直达时不触发 watch，需手动加载对应数据
+    if (this.tab==='members') { this.loadUsers(); this.loadTenants() }
+    else if (this.tab==='audit') { this.loadActionTypes(); this.loadAudit() }
+    else if (this.tab==='spaces') { this.loadSpaces() }
     this.pageLoading = false
   },
   beforeUnmount() {
