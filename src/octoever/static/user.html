@@ -132,6 +132,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .role-picker-btn.badge-analyst { background:#dbeafe; color:#1e40af }
 .role-picker-btn.badge-editor { background:#d1fae5; color:#065f46 }
 .role-picker-btn.badge-viewer { background:#e0f2fe; color:#0c4a6e }
+/* 禁用态：非超管 admin 对超级管理员行不可操作 */
+.btn:disabled { opacity:.45; cursor:not-allowed; filter:none; }
+.role-picker-btn:disabled { opacity:.55; cursor:not-allowed; filter:none; }
 .role-menu { position:absolute;top:calc(100% + 4px);left:0;z-index:60;min-width:152px;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:4px }
 .role-menu-item { display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:12px;border-radius:6px;cursor:pointer;color:var(--text);user-select:none }
 .role-menu-item:hover { background:var(--bg) }
@@ -438,11 +441,11 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="roleChanging[u.username] = null">取消</button>
                   </template>
                   <div v-else class="role-picker" @click.stop>
-                    <button class="role-picker-btn" :class="[{open:pickerOpen===u.username}, 'badge-'+u.role]" type="button" @click.stop="togglePicker(u.username)">
+                    <button class="role-picker-btn" :class="[{open:pickerOpen===u.username}, 'badge-'+u.role]" type="button" @click.stop="canOperate(u) && togglePicker(u.username)" :disabled="!canOperate(u)" :title="!canOperate(u) ? '超级管理员不可操作' : ''">
                       <span class="tip"><span class="rp-ic" v-html="roleIcon(u.role)"></span><span class="tip-bubble">{{ roleDesc(u.role) }}</span></span>{{ roleName(u.role) }}
                       <span class="rp-caret" v-html="Icons.chevronDown"></span>
                     </button>
-                    <div class="role-menu" v-if="pickerOpen===u.username">
+                    <div class="role-menu" v-if="pickerOpen===u.username && canOperate(u)">
                       <template v-for="o in roleOptions" :key="o.value">
                         <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="[{active:u.role===o.value}, 'role-color-'+o.value]" @click.stop="selectRole(u.username, o.value)">
                           <span class="tip"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
@@ -457,9 +460,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   <span v-else style="color:var(--text-dim)">从未登录</span>
                 </td>
                 <td style="white-space:nowrap">
-                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:#d97706;border-color:#d97706" @click="unlockUser(u.username)" title="该账户已被锁定"><span v-html="Icons.unlock"></span> 解锁</button>
-                  <button v-if="resettingPw!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)" @click="removingUser=null;resettingPw=u.username;resetPw='';resetPwMsg=''"><span v-html="Icons.key"></span> 改密</button>
-                  <button v-if="u.username!==profile.username && resettingPw!==u.username" class="btn btn-ghost btn-sm" :style="removingUser===u.username ? 'background:#e53e3e;color:#fff;border-color:#e53e3e;font-weight:600;font-size:10px;padding:3px 6px;margin-right:4px' : 'color:#e53e3e;border-color:#e53e3e;font-size:10px;padding:3px 6px;margin-right:4px'" :title="removingUser===u.username ? '再次点击确认移除' : '点击一次进入确认，再次点击移除'" @click="toggleRemove(u.username)" @mouseleave="disarmRemove(u.username)"><span v-html="Icons.trash"></span> 移除</button>
+                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:#d97706;border-color:#d97706" @click="unlockUser(u.username)" :disabled="!canOperate(u)" :title="!canOperate(u) ? '超级管理员不可操作' : '该账户已被锁定'"><span v-html="Icons.unlock"></span> 解锁</button>
+                  <button v-if="resettingPw!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)" @click="removingUser=null;resettingPw=u.username;resetPw='';resetPwMsg=''" :disabled="!canOperate(u)" :title="!canOperate(u) ? '超级管理员不可操作' : ''"><span v-html="Icons.key"></span> 改密</button>
+                  <button v-if="u.username!==profile.username && resettingPw!==u.username" class="btn btn-ghost btn-sm" :style="removingUser===u.username ? 'background:#e53e3e;color:#fff;border-color:#e53e3e;font-weight:600;font-size:10px;padding:3px 6px;margin-right:4px' : 'color:#e53e3e;border-color:#e53e3e;font-size:10px;padding:3px 6px;margin-right:4px'" :title="!canOperate(u) ? '超级管理员不可操作' : (removingUser===u.username ? '再次点击确认移除' : '点击一次进入确认，再次点击移除')" @click="toggleRemove(u.username)" @mouseleave="disarmRemove(u.username)" :disabled="!canOperate(u)"><span v-html="Icons.trash"></span> 移除</button>
                 </td>
               </tr>
               <!-- 改密内联行 -->
@@ -825,6 +828,11 @@ const app = Vue.createApp({
     roleName(r) { return {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
     roleIcon(r) { return ROLE_ICONS[r] || Icons.role },
     roleDesc(r) { return ROLE_DESC[r] || '' },
+    // admin 不能操作超级管理员（平台级账号）；super_admin 本人不受限
+    canOperate(u) {
+      if (this.isSuperAdmin) return true
+      return u.role !== 'super_admin'
+    },
     togglePicker(k) { this.pickerOpen = this.pickerOpen === k ? null : k },
     selectRole(k, v) {
       if (k === 'newUser') this.newUser.role = v

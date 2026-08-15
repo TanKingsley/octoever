@@ -65,6 +65,7 @@ def _check_tenant_scope(target_username: str, admin_username: str,
     规则：
     - super_admin → 通行
     - admin → 只能操作自己租户内的用户
+    - admin 不能操作超级管理员（平台级账号，不属于空间管辖）
     - admin 不能操作自己（防止误删/降级）
     """
     if is_super_admin:
@@ -72,6 +73,8 @@ def _check_tenant_scope(target_username: str, admin_username: str,
     user = get_user_store().get(target_username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+    if user.role == "super_admin":
+        raise HTTPException(status_code=403, detail="不能操作超级管理员")
     if admin_tenant_id not in user.tenant_ids:
         raise HTTPException(status_code=403, detail="不能操作其他租户的用户")
 
@@ -220,6 +223,8 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
     admin_user, tenant_id, is_sa = _require_admin(request)
     # 租户 admin 只能在自有租户下创建用户
     if not is_sa:
+        if req.role == "super_admin":
+            raise HTTPException(status_code=403, detail="只有超级管理员可以创建 super_admin 角色")
         # 租户 admin 强制只能在自己的空间创建用户
         req.tenant_id = tenant_id
         req.tenant_ids = [tenant_id]
