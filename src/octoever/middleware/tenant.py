@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 
 from ..auth.jwt_handler import verify_token
 from ..auth.user_store import UserStore
+from ..utils.audit_log import set_tenant_context
 
 logger = logging.getLogger(__name__)
 
@@ -60,18 +61,27 @@ class TenantMiddleware(BaseHTTPMiddleware):
     公开路径和 OPTIONS 请求直接放行。
     """
 
+    async def _dispatch_with_tenant(self, request: Request, call_next: Callable):
+        """在请求处理期间注入当前租户 contextvar（供审计记录使用），结束后重置。"""
+        tenant_id = request.scope.get("tenant_id", "default")
+        set_tenant_context(tenant_id)
+        try:
+            return await call_next(request)
+        finally:
+            set_tenant_context(None)
+
     async def dispatch(self, request: Request, call_next: Callable):
         path = request.url.path
 
         # 公开路径放行
         if _is_public(path):
-            return await call_next(request)
+            return await self._dispatch_with_tenant(request, call_next)
 
         if request.method == "OPTIONS":
-            return await call_next(request)
+            return await self._dispatch_with_tenant(request, call_next)
 
         if any(path.endswith(ext) for ext in (".js", ".css", ".html", ".png", ".ico", ".svg", ".json", ".mp4", ".woff2", ".woff", ".ttf", ".map")):
-            return await call_next(request)
+            return await self._dispatch_with_tenant(request, call_next)
 
         # 测试环境旁路：需同时满足 jwt_secret="test-bypass" + test_auth_bypass="1"
         # test_auth_bypass 默认为空，仅测试代码通过 monkeypatch 显式启用
@@ -80,7 +90,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
             request.scope["tenant_id"] = "default"
             request.scope["username"] = "test"
             request.scope["role"] = "admin"
-            return await call_next(request)
+            return await self._dispatch_with_tenant(request, call_next)
 
         # 验证 JWT
         auth = request.headers.get("Authorization", "")
@@ -106,4 +116,4 @@ class TenantMiddleware(BaseHTTPMiddleware):
         request.scope["tenant_id"] = payload.tenant_id
         request.scope["username"] = payload.username
         request.scope["role"] = payload.role
-        return await call_next(request)
+        return await self._dispatch_with_tenant(request, call_next)

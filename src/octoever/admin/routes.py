@@ -393,13 +393,13 @@ async def accept_invite(token: str, req: InviteAcceptRequest):
 # ---- 审计日志 ----
 
 @router.get("/audit")
-async def query_audit(request: Request, type: str = "", category: str = "", username: str = "",
-                       date_from: str = "", date_to: str = "",
+async def query_audit(request: Request, type: str = "", category: str = "", tenant: str = "",
+                       username: str = "", date_from: str = "", date_to: str = "",
                        limit: int = 50, offset: int = 0):
     """查询审计日志（支持筛选和分页）。"""
     _require_admin(request)
     from ..utils.audit_log import list_audit_logs, category_for_action
-    entries = list_audit_logs()
+    entries = list_audit_logs(all_tenants=True)
     # 旧英文名 → 中文名兼容映射（反向）
     _legacy_reverse = {
         "login": "登录", "query": "查询", "config": "配置变更",
@@ -418,6 +418,8 @@ async def query_audit(request: Request, type: str = "", category: str = "", user
         entries = [e for e in entries if e.get("action") in match_set]
     if category:
         entries = [e for e in entries if category_for_action(e.get("action", "")) == category]
+    if tenant:
+        entries = [e for e in entries if e.get("tenant_id", "default") == tenant]
     if username:
         entries = [e for e in entries if e.get("user") == username]
     if date_from:
@@ -430,7 +432,11 @@ async def query_audit(request: Request, type: str = "", category: str = "", user
     page = entries[offset:offset + limit]
     for e in page:
         e["category"] = category_for_action(e.get("action", ""))
-    return {"entries": page, "total": total}
+    # 涉及的租户 id → 名称映射（前端「所属空间」列显示）
+    from ..utils.tenant_store import tenant_ids_with_names
+    involved = {e.get("tenant_id") or "default" for e in page}
+    tenant_names = {t["id"]: t["name"] for t in tenant_ids_with_names(list(involved))}
+    return {"entries": page, "total": total, "tenants": tenant_names}
 
 
 # ---- 备份恢复 ----

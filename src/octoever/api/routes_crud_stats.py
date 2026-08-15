@@ -76,7 +76,7 @@ async def test_email(request: Request):
 async def get_audit_log(request: Request, action: str = "", limit: int = 100, offset: int = 0):
     _require_admin(request)
     from ..utils.audit_log import get_audit_log
-    return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action)[offset:offset + limit]]
+    return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action, all_tenants=True)[offset:offset + limit]]
 
 
 @router.get("/audit-log/actions")

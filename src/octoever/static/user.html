@@ -510,7 +510,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:10px;color:var(--text-dim)">
             <span>
               {{ auditLoading ? '加载中...' : '共 '+auditLogs.length+' 条记录' }}
-              <span v-if="auditFilter.type || auditFilter.username || auditFilter.category" style="color:var(--primary)">（已筛选）</span>
+              <span v-if="auditFilter.type || auditFilter.username || auditFilter.category || auditFilter.tenant" style="color:var(--primary)">（已筛选）</span>
               <span style="margin-left:8px">最多保留 5000 条</span>
             </span>
             <span v-if="auditFilter._preset" style="color:var(--primary);font-size:10px">{{ timePresetLabel }}</span>
@@ -525,6 +525,13 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                 <select class="th-select" v-model="auditFilter.username" @change="loadAudit()">
                   <option value="">全部</option>
                   <option v-for="u in uniqueUsers" :key="u" :value="u">{{ u }}</option>
+                </select>
+              </th>
+              <th style="width:110px;text-align:center">
+                所属空间
+                <select class="th-select" v-model="auditFilter.tenant" @change="loadAudit()">
+                  <option value="">全部</option>
+                  <option v-for="(name,id) in tenantNames" :key="id" :value="id">{{ name }}</option>
                 </select>
               </th>
               <th style="width:130px;text-align:center">
@@ -554,6 +561,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <tr v-for="a in auditLogs" :key="a.id">
                 <td style="font-size:10px;white-space:nowrap;color:var(--text-dim)">{{ fmtTime(a.timestamp) }}</td>
                 <td style="text-align:center"><span style="font-weight:500">{{ a.user }}</span></td>
+                <td style="text-align:center;font-size:10px">{{ tenantName(a.tenant_id) }}</td>
                 <td style="text-align:center"><span class="audit-badge" :style="categoryStyle(a.category)">{{ a.category || '其他' }}</span></td>
                 <td style="text-align:center"><span class="audit-badge" :style="auditBadgeStyle(a.action)">{{ a.action }}</span></td>
                 <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="a.detail">{{ a.detail }}</td>
@@ -702,7 +710,8 @@ const app = Vue.createApp({
       auditLogs: [],
       auditLoading: false,
       filterOpen: null,
-      auditFilter: { type:'', username:'', category:'', date_from:'', date_to:'', _preset:null },
+      auditFilter: { type:'', username:'', category:'', tenant:'', date_from:'', date_to:'', _preset:null },
+      tenantNames: {},
       timePresets: [
         {key:'today',label:'今日'},{key:'yesterday',label:'昨日'},
         {key:'7d',label:'近7天'},{key:'30d',label:'近30天'},
@@ -1099,6 +1108,10 @@ const app = Vue.createApp({
       const c = this.categoryColors[cat] || {bg:'#f1f5f9', fg:'#475569'}
       return {background:c.bg, color:c.fg}
     },
+    tenantName(id) {
+      if (!id) id = 'default'
+      return this.tenantNames[id] || '默认空间'
+    },
     async loadActionTypes() {
       try {
         this.actionTypes = await fetch('/api/v1/audit-log/actions').then(r => r.json())
@@ -1121,6 +1134,7 @@ const app = Vue.createApp({
       this.auditLoading = true
       try {
         let url = '/api/v1/admin/audit?limit=200'
+        if (this.auditFilter.tenant) url += '&tenant='+encodeURIComponent(this.auditFilter.tenant)
         if (this.auditFilter.category) url += '&category='+encodeURIComponent(this.auditFilter.category)
         if (this.auditFilter.type) url += '&type='+encodeURIComponent(this.auditFilter.type)
         if (this.auditFilter.username) url += '&username='+encodeURIComponent(this.auditFilter.username)
@@ -1128,6 +1142,7 @@ const app = Vue.createApp({
         if (this.auditFilter.date_to) url += '&date_to='+encodeURIComponent(this.auditFilter.date_to)
         const r = await fetch(url); const d = await r.json()
         this.auditLogs = d.entries || []
+        this.tenantNames = d.tenants || {}
       } catch(e) {}
       this.auditLoading = false
     },
@@ -1140,7 +1155,7 @@ const app = Vue.createApp({
       this.loadAudit()
     },
     clearAuditFilter() {
-      this.auditFilter = { type:'', username:'', category:'', date_from:'', date_to:'', _preset:null }
+      this.auditFilter = { type:'', username:'', category:'', tenant:'', date_from:'', date_to:'', _preset:null }
       this.loadAudit()
     },
     exportAuditCSV() {

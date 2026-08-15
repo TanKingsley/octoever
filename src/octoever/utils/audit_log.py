@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import threading
@@ -21,6 +22,14 @@ from ..config import settings
 
 logger = logging.getLogger(__name__)
 MAX_ENTRIES = settings.audit_max_entries
+
+# 当前请求所属空间（由 TenantMiddleware 注入，供审计记录使用）
+_current_tenant: contextvars.ContextVar = contextvars.ContextVar("octoever_current_tenant", default=None)
+
+
+def set_tenant_context(tenant_id: str | None) -> None:
+    """设置当前请求的租户上下文（请求处理完由中间件重置为 None）。"""
+    _current_tenant.set(tenant_id)
 
 # 旧英文 action → 新中文名（兼容历史数据）
 LEGACY_MAP = {
@@ -96,6 +105,7 @@ class AuditEntry:
     action: str       # query | config | semantic | user_mgmt | login
     detail: str       # 操作描述
     ip: str = ""
+    tenant_id: str = ""  # 所属空间（租户）
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -189,6 +199,7 @@ class AuditLog:
             action=row.action or "",
             detail=row.detail or "",
             ip=row.ip or "",
+            tenant_id=row.tenant_id or "",
         )
 
     def log(self, user: str, action: str, detail: str, ip: str = "") -> AuditEntry:
@@ -196,43 +207,46 @@ class AuditLog:
         from ..models.base import get_meta_session
         from ..models.utilities import AuditLogEntry as AuditModel
 
+        # 当前请求所属空间（无上下文时回退 default）
+        tenant_id = _current_tenant.get() or self._tenant_id
         entry_id = uuid.uuid4().hex[:8]
         now = _dt.now()
         ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
         session = get_meta_session()
         try:
             session.add(AuditModel(
-                id=entry_id, tenant_id=self._tenant_id, timestamp=now,
+                id=entry_id, tenant_id=tenant_id, timestamp=now,
                 user=user, action=action, detail=detail, ip=ip,
             ))
             session.flush()
             # 超过上限删除最旧记录（照抄 history/store.py 的 max-entries 清理模式）
             with session.no_autoflush:
                 all_ids = [r[0] for r in session.query(AuditModel.id).filter(
-                    AuditModel.tenant_id == self._tenant_id,
+                    AuditModel.tenant_id == tenant_id,
                 ).order_by(AuditModel.timestamp.asc()).all()]
             if len(all_ids) > MAX_ENTRIES:
                 for old_id in all_ids[:len(all_ids) - MAX_ENTRIES]:
                     session.query(AuditModel).filter(AuditModel.id == old_id).delete()
             session.commit()
-            return AuditEntry(id=entry_id, timestamp=ts_str, user=user, action=action, detail=detail, ip=ip)
+            return AuditEntry(id=entry_id, timestamp=ts_str, user=user, action=action, detail=detail, ip=ip, tenant_id=tenant_id)
         except Exception:
             session.rollback()
             raise
         finally:
             session.close()
 
-    def list(self, limit: int = 100, action: str = "") -> list[AuditEntry]:
-        """查询审计日志（最新在前），可按 action 过滤。"""
+    def list(self, limit: int = 100, action: str = "", all_tenants: bool = False) -> list[AuditEntry]:
+        """查询审计日志（最新在前），可按 action 过滤；all_tenants=True 时跨所有空间。"""
         self._migrate_json_once()
         from ..models.base import get_meta_session
         from ..models.utilities import AuditLogEntry as AuditModel
 
         session = get_meta_session()
         try:
-            rows = session.query(AuditModel).filter(
-                AuditModel.tenant_id == self._tenant_id,
-            ).order_by(AuditModel.timestamp.desc()).all()
+            q = session.query(AuditModel)
+            if not all_tenants:
+                q = q.filter(AuditModel.tenant_id == self._tenant_id)
+            rows = q.order_by(AuditModel.timestamp.desc()).all()
         finally:
             session.close()
         items = []
@@ -351,10 +365,10 @@ def audit(user: str, action: str, detail: str, ip: str = "") -> None:
         logger.warning(f"审计日志写入失败: {e}")
 
 
-def list_audit_logs(limit: int = MAX_ENTRIES, action: str = "") -> list[dict]:
+def list_audit_logs(limit: int = MAX_ENTRIES, action: str = "", all_tenants: bool = False) -> list[dict]:
     """获取审计日志列表（供 API 使用）。返回 dict 列表以便 JSON 序列化。"""
     try:
-        entries = get_audit_log().list(limit=limit, action=action)
+        entries = get_audit_log().list(limit=limit, action=action, all_tenants=all_tenants)
         return [e.to_dict() for e in entries]
     except Exception:
         return []
