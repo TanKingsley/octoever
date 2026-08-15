@@ -1,17 +1,21 @@
 """
-操作审计日志 —— JSON 文件持久化，记录关键操作。
+操作审计日志 —— MySQL meta 库存储（octoever_meta.audit_log），记录关键操作。
+
+由 JSON 文件（data/<tenant_id>/audit_log.json）迁移而来：首次访问时自动把
+存量 JSON 导入数据库，成功后把 JSON 改名备份（audit_log.json.migrated.bak）。
+上限 audit_max_entries（默认 5000）条/租户，超限删除最旧记录。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime as _dt
 from pathlib import Path
-
-import logging
 
 from ..config import settings
 
@@ -34,52 +38,145 @@ class AuditEntry:
 
 
 class AuditLog:
-    """线程安全的审计日志存储（环形缓冲，最多500条）。"""
+    """线程安全的审计日志存储（MySQL octoever_meta.audit_log，最多 audit_max_entries 条/租户）。"""
 
     def __init__(self, tenant_id: str = "default"):
-        base = settings.project_root / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
-        self._path = base / "audit_log.json"
+        self._tenant_id = tenant_id or "default"
         self._lock = threading.Lock()
-        self._entries: list[AuditEntry] = []
-        self._loaded = False
+        self._migrated = False
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded: return
+    def _migrate_json_once(self) -> None:
+        """把旧 JSON 文件中的审计记录一次性导入 MySQL。
+
+        幂等：跳过表中已存在的 id，只补缺失记录；迁移成功后才把 JSON 改名备份
+        （audit_log.json.migrated.bak），失败则保留 JSON 待下次重启重试。
+        """
+        if self._migrated:
+            return
         with self._lock:
-            if self._loaded: return
-            if self._path.exists():
+            if self._migrated:
+                return
+            json_path = settings.project_root / "data" / self._tenant_id / "audit_log.json"
+            if not json_path.exists():
+                self._migrated = True
+                return
+            try:
+                raw = json.loads(json_path.read_text(encoding="utf-8"))
+            except Exception as e:
+                logger.warning(f"审计日志 JSON 迁移读取失败，跳过: {e}")
+                self._migrated = True
+                return
+            if raw:
+                from ..models.base import get_meta_session
+                from ..models.utilities import AuditLogEntry as AuditModel
+                session = get_meta_session()
+                migrated = 0
+                success = False
                 try:
-                    raw = json.loads(self._path.read_text(encoding="utf-8"))
-                    self._entries = [AuditEntry(**e) for e in raw[-MAX_ENTRIES:]]
+                    existing_ids = {r[0] for r in session.query(AuditModel.id).filter(
+                        AuditModel.tenant_id == self._tenant_id,
+                    ).all()}
+                    for e in raw:
+                        eid = (e.get("id") or uuid.uuid4().hex[:8])[:8]
+                        if eid in existing_ids:
+                            continue
+                        ts = e.get("timestamp") or ""
+                        try:
+                            ts_dt = _dt.strptime(ts, "%Y-%m-%d %H:%M:%S")
+                        except (ValueError, TypeError):
+                            ts_dt = None
+                        session.add(AuditModel(
+                            id=eid,
+                            tenant_id=self._tenant_id,
+                            timestamp=ts_dt,
+                            user=(e.get("user") or "")[:64],
+                            action=(e.get("action") or "")[:32],
+                            detail=e.get("detail") or "",
+                            ip=(e.get("ip") or "")[:45],
+                        ))
+                        migrated += 1
+                    session.commit()
+                    success = True
+                    logger.info(f"审计日志 JSON 迁移: 导入 {migrated} 条，跳过 {len(raw) - migrated} 条已存在 (tenant={self._tenant_id})")
                 except Exception as e:
-                    logger.warning(f"审计日志读取失败: {e}")
-                    self._entries = []
-            self._loaded = True
+                    session.rollback()
+                    logger.warning(f"审计日志 JSON 迁移失败，保留 JSON 待重试: {e}")
+                finally:
+                    session.close()
+                if success:
+                    try:
+                        json_path.rename(json_path.with_suffix(".json.migrated.bak"))
+                    except OSError:
+                        pass
+            else:
+                # 空文件也备份，避免每次启动重复检查
+                try:
+                    json_path.rename(json_path.with_suffix(".json.migrated.bak"))
+                except OSError:
+                    pass
+            self._migrated = True
 
-    def _save(self) -> None:
-        data = [e.to_dict() for e in self._entries[-MAX_ENTRIES:]]
-        from .atomic_write import atomic_write_json
-        atomic_write_json(self._path, data)
+    @staticmethod
+    def _orm_to_entry(row) -> AuditEntry:
+        return AuditEntry(
+            id=row.id,
+            timestamp=row.timestamp.strftime("%Y-%m-%d %H:%M:%S") if row.timestamp else "",
+            user=row.user or "",
+            action=row.action or "",
+            detail=row.detail or "",
+            ip=row.ip or "",
+        )
 
     def log(self, user: str, action: str, detail: str, ip: str = "") -> AuditEntry:
-        self._ensure_loaded()
-        with self._lock:
-            e = AuditEntry(id=uuid.uuid4().hex[:8], timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
-                           user=user, action=action, detail=detail, ip=ip)
-            self._entries.append(e)
-            if len(self._entries) > MAX_ENTRIES:
-                self._entries = self._entries[-MAX_ENTRIES:]
-            self._save()
-            return e
+        self._migrate_json_once()
+        from ..models.base import get_meta_session
+        from ..models.utilities import AuditLogEntry as AuditModel
+
+        entry_id = uuid.uuid4().hex[:8]
+        now = _dt.now()
+        ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        session = get_meta_session()
+        try:
+            session.add(AuditModel(
+                id=entry_id, tenant_id=self._tenant_id, timestamp=now,
+                user=user, action=action, detail=detail, ip=ip,
+            ))
+            session.flush()
+            # 超过上限删除最旧记录（照抄 history/store.py 的 max-entries 清理模式）
+            with session.no_autoflush:
+                all_ids = [r[0] for r in session.query(AuditModel.id).filter(
+                    AuditModel.tenant_id == self._tenant_id,
+                ).order_by(AuditModel.timestamp.asc()).all()]
+            if len(all_ids) > MAX_ENTRIES:
+                for old_id in all_ids[:len(all_ids) - MAX_ENTRIES]:
+                    session.query(AuditModel).filter(AuditModel.id == old_id).delete()
+            session.commit()
+            return AuditEntry(id=entry_id, timestamp=ts_str, user=user, action=action, detail=detail, ip=ip)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def list(self, limit: int = 100, action: str = "") -> list[AuditEntry]:
-        self._ensure_loaded()
-        with self._lock:
-            items = self._entries
-            if action:
-                items = [e for e in items if e.action == action]
-            return list(reversed(items[-limit:]))
+        """查询审计日志（最新在前），可按 action 过滤。"""
+        self._migrate_json_once()
+        from ..models.base import get_meta_session
+        from ..models.utilities import AuditLogEntry as AuditModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(AuditModel).filter(
+                AuditModel.tenant_id == self._tenant_id,
+            ).order_by(AuditModel.timestamp.desc()).all()
+        finally:
+            session.close()
+        items = []
+        for row in rows:
+            if action and row.action != action:
+                continue
+            items.append(self._orm_to_entry(row))
+        return items[:limit]
 
     def action_types(self) -> list[dict]:
         """返回已有的操作类型及其颜色和计数（英文旧名自动归并到中文名）。"""
@@ -129,12 +226,21 @@ class AuditLog:
             "标注管理":   {"bg": "#ecfccb", "fg": "#4d7c0f"},
             "洞察反馈":   {"bg": "#fff7ed", "fg": "#c2410c"},
         }
-        self._ensure_loaded()
-        with self._lock:
-            counts: dict[str, int] = {}
-            for e in self._entries:
-                name = legacy_map.get(e.action, e.action)  # 归并旧英文名
-                counts[name] = counts.get(name, 0) + 1
+        self._migrate_json_once()
+        from ..models.base import get_meta_session
+        from ..models.utilities import AuditLogEntry as AuditModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(AuditModel.action).filter(
+                AuditModel.tenant_id == self._tenant_id,
+            ).all()
+        finally:
+            session.close()
+        counts: dict[str, int] = {}
+        for (act,) in rows:
+            name = legacy_map.get(act, act)  # 归并旧英文名
+            counts[name] = counts.get(name, 0) + 1
         result = []
         for action, count in sorted(counts.items(), key=lambda x: -x[1]):
             c = colors.get(action, {"bg": "#f5f5f4", "fg": "#78716c"})
@@ -164,7 +270,7 @@ def audit(user: str, action: str, detail: str, ip: str = "") -> None:
         logger.warning(f"审计日志写入失败: {e}")
 
 
-def list_audit_logs(limit: int = 500, action: str = "") -> list[dict]:
+def list_audit_logs(limit: int = MAX_ENTRIES, action: str = "") -> list[dict]:
     """获取审计日志列表（供 API 使用）。返回 dict 列表以便 JSON 序列化。"""
     try:
         entries = get_audit_log().list(limit=limit, action=action)

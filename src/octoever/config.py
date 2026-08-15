@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     history_max_entries: int = 500      # 查询历史最大条数
     conversation_max_turns: int = 100   # 每对话最大轮数
     conversation_context_turns: int = 5 # LLM 上下文最近轮数
-    audit_max_entries: int = 500        # 审计日志最大条数
+    audit_max_entries: int = 5000       # 审计日志最大条数
 
     # ---- 成员管理 ----
     max_users_per_tenant: int = 50       # 每租户最大用户数

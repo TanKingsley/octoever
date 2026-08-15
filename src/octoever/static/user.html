@@ -511,7 +511,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             <span>
               {{ auditLoading ? '加载中...' : '共 '+auditLogs.length+' 条记录' }}
               <span v-if="auditFilter.type || auditFilter.username" style="color:var(--primary)">（已筛选）</span>
-              <span style="margin-left:8px">最多保留 500 条</span>
+              <span style="margin-left:8px">最多保留 5000 条</span>
             </span>
             <span v-if="auditFilter._preset" style="color:var(--primary);font-size:10px">{{ timePresetLabel }}</span>
           </div>
