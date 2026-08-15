@@ -17,7 +17,7 @@
 }
 [data-theme="dark"] {
   --c-bg: #0f1117; --c-surface: #1a1d27; --c-surface-alt: #22262f;
-  --c-border: #2c303a; --c-border-light: #22262f;
+  --c-border: #232834; --c-border-light: #1e232d;
   --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #6b7080;
   --c-accent-light: #1e2440;
 }

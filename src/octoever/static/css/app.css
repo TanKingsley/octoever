@@ -30,7 +30,7 @@
 }
 
 [data-theme="dark"] {
-  --bg: #0c1929; --surface: #132238; --surface-alt: #152640; --border: #1e3a5c; --border-light: #182d48;
+  --bg: #0c1929; --surface: #132238; --surface-alt: #152640; --border: #16283f; --border-light: #12223a;
   --text: #e2e8f0; --text-secondary: #94a3b8; --text-muted: #64748b;
   --primary: #4da8ff; --primary-light: #0d2847; --primary-dark: #1E90FF;
   --shadow-sm: 0 1px 2px rgba(0,0,0,.3);
