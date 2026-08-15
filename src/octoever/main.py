@@ -103,6 +103,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️  任务链数据迁移失败（非致命）: {e}")
 
+    # 知识库迁移（业务文档平铺 → 分组文件夹+知识库二级层级，幂等）
+    try:
+        from octoever.kb.migrate import migrate_kb_all
+        result = migrate_kb_all()
+        if not result.get("skipped"):
+            logger.info(f"✅ 知识库迁移完成: {result}")
+    except Exception as e:
+        logger.warning(f"⚠️  知识库迁移失败（非致命）: {e}")
+
     # ── 后台任务启动 ──
     import asyncio as _asyncio
     from .background import (

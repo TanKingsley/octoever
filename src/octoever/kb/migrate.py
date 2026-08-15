@@ -1,0 +1,225 @@
+"""
+知识库数据迁移：业务文档平铺 → 分组文件夹 + 知识库二级层级（幂等，每次启动检查）。
+
+1. 建表 doc_folders / knowledge_bases（Base.metadata.create_all 指定表，内部 IF NOT EXISTS）
+2. ALTER TABLE docs 加 kb_id / override 列（先查 information_schema，MySQL 无 ADD COLUMN IF NOT EXISTS）
+3. 每个租户建默认知识库「默认知识库」（id 由 tenant 确定性哈希，folder_id=None）
+4. 旧 doc_config 全局配置复制为默认知识库配置（仅默认知识库新创建时）
+5. 回填 docs.kb_id = 默认知识库（仅 kb_id 为空的行）
+6. Chroma 存量 chunk 补 kb_id metadata（取现有 embeddings 同 id 重 upsert，不重 embed，秒级）
+
+用法:
+    from octoever.kb.migrate import migrate_kb_all
+    result = migrate_kb_all()
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from sqlalchemy import text
+
+from ..models.base import Base, get_meta_engine, get_meta_session
+from ..models.kb import DocFolder, KnowledgeBase  # noqa: F401 (注册 metadata)
+from ..models.utilities import DocConfig, DocEntry
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_KB_NAME = "默认知识库"
+
+# 与 doc_store 默认值保持一致
+_DEFAULT_CHUNK_SIZE = 500
+_DEFAULT_CHUNK_OVERLAP = 50
+_DEFAULT_TOP_K = 3
+
+
+def default_kb_id(tenant_id: str) -> str:
+    """每个租户的默认知识库 id —— 确定性哈希，避免多租户主键冲突。"""
+    return hashlib.md5(f"default_kb:{tenant_id}".encode()).hexdigest()[:12]
+
+
+# ── schema 幂等迁移 ──────────────────────────────────────────────────
+
+def _ensure_schema(engine) -> dict:
+    """建新表 + docs 加列（幂等）。"""
+    created = {"tables": [], "cols": []}
+    # 新表：create_all 只建缺失的（内部 IF NOT EXISTS），不影响已有表
+    Base.metadata.create_all(bind=engine, tables=[DocFolder.__table__, KnowledgeBase.__table__])
+    created["tables"] = ["doc_folders", "knowledge_bases"]
+
+    # docs 加列：MySQL 不支持 ADD COLUMN IF NOT EXISTS，先查 information_schema
+    with engine.connect() as conn:
+        existing = {
+            r[0]
+            for r in conn.execute(
+                text(
+                    "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='docs'"
+                )
+            )
+        }
+        if "kb_id" not in existing:
+            conn.execute(text("ALTER TABLE docs ADD COLUMN kb_id VARCHAR(12) NULL"))
+            conn.execute(text("ALTER TABLE docs ADD INDEX ix_docs_kb_id (kb_id)"))
+            created["cols"].append("docs.kb_id")
+        if "override" not in existing:
+            conn.execute(text("ALTER TABLE docs ADD COLUMN override JSON NULL"))
+            created["cols"].append("docs.override")
+        conn.commit()
+    return created
+
+
+# ── 默认知识库 ───────────────────────────────────────────────────────
+
+def _ensure_default_kb(engine, tenant_id: str) -> tuple[str, bool]:
+    """确保租户存在默认知识库，返回 (kb_id, 是否新建)。"""
+    kb_id = default_kb_id(tenant_id)
+    session = get_meta_session()
+    try:
+        kb = session.query(KnowledgeBase).filter(
+            KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == tenant_id,
+        ).first()
+        if kb is not None:
+            return kb.id, False
+        session.add(KnowledgeBase(
+            id=kb_id, tenant_id=tenant_id, name=DEFAULT_KB_NAME,
+            description="系统初始知识库：存量文档已自动迁入，可手动新建业务分组/知识库迁移文档",
+            folder_id=None, strategy="auto", search_method="vector",
+            chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
+            top_k=_DEFAULT_TOP_K, delimiter="",
+        ))
+        session.commit()
+        return kb_id, True
+    finally:
+        session.close()
+
+
+def _copy_global_config(tenant_id: str, kb_id: str) -> bool:
+    """把旧全局 doc_config 复制为默认知识库配置（仅新建时调用一次）。"""
+    session = get_meta_session()
+    try:
+        cfg = session.get(DocConfig, tenant_id)  # PK = tenant_id
+        if cfg is None:
+            return False
+        kb = session.query(KnowledgeBase).filter(KnowledgeBase.id == kb_id).first()
+        if kb is None:
+            return False
+        kb.strategy = cfg.strategy or "auto"
+        kb.search_method = cfg.search_method or "vector"
+        kb.chunk_size = cfg.chunk_size or _DEFAULT_CHUNK_SIZE
+        kb.chunk_overlap = cfg.chunk_overlap or _DEFAULT_CHUNK_OVERLAP
+        kb.top_k = cfg.top_k or _DEFAULT_TOP_K
+        kb.delimiter = cfg.delimiter or ""
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
+def _backfill_kb(engine, tenant_id: str, kb_id: str) -> int:
+    """回填 docs.kb_id（仅空行）。"""
+    with engine.connect() as conn:
+        result = conn.execute(
+            text("UPDATE docs SET kb_id=:kb WHERE tenant_id=:t AND (kb_id IS NULL OR kb_id='')"),
+            {"kb": kb_id, "t": tenant_id},
+        )
+        conn.commit()
+        return result.rowcount or 0
+
+
+# ── Chroma 存量补 metadata ───────────────────────────────────────────
+
+def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
+    """给存量 chunk 补 kb_id metadata（取 embeddings 重 upsert，不重 embed）。"""
+    try:
+        from ..chroma import get_chroma_client
+        from ..utils.doc_store import DocStore
+
+        client = get_chroma_client()
+        collection = client.get_or_create_collection(
+            name=f"{tenant_id}_{DocStore.COLLECTION_NAME}",
+            metadata={"hnsw:space": "cosine"},
+        )
+        if collection.count() == 0:
+            return 0
+        got = collection.get(include=["embeddings", "documents", "metadatas"])
+        ids = got.get("ids") or []
+        if not ids:
+            return 0
+        metas = got.get("metadatas") or []
+        need = [i for i, m in enumerate(metas) if not (m or {}).get("kb_id")]
+        if not need:
+            return 0
+
+        # 文档 → 知识库 映射
+        session = get_meta_session()
+        try:
+            rows = session.query(DocEntry.id, DocEntry.kb_id).filter(
+                DocEntry.tenant_id == tenant_id,
+            ).all()
+            kb_map = {doc_id: (kb or default_kb) for doc_id, kb in rows}
+        finally:
+            session.close()
+
+        re_ids, re_embs, re_docs, re_metas = [], [], [], []
+        for i in need:
+            doc_id = str(ids[i]).rsplit("_", 1)[0]
+            kb = kb_map.get(doc_id, default_kb)
+            re_ids.append(ids[i])
+            re_embs.append(got["embeddings"][i])
+            re_docs.append(got["documents"][i])
+            re_metas.append({"kb_id": kb})
+        if re_ids:
+            collection.upsert(ids=re_ids, embeddings=re_embs, documents=re_docs, metadatas=re_metas)
+        return len(re_ids)
+    except Exception as e:
+        logger.warning(f"Chroma 存量 metadata 回填失败（tenant={tenant_id}）: {e}")
+        return 0
+
+
+# ── 入口 ─────────────────────────────────────────────────────────────
+
+def migrate_kb_all() -> dict:
+    """幂等迁移所有租户，返回结构化结果。"""
+    engine = get_meta_engine()
+
+    # 1. schema
+    schema = _ensure_schema(engine)
+
+    # 2. 枚举租户（docs 表 distinct + 兜底 default）
+    session = get_meta_session()
+    try:
+        tenants = [r[0] for r in session.query(DocEntry.tenant_id).distinct().all()]
+    finally:
+        session.close()
+    tenants = sorted({t for t in tenants if t})
+    if "default" not in tenants:
+        tenants.insert(0, "default")
+
+    # 3-6. 每租户：默认知识库 → 复制配置 → 回填 → chroma
+    result = {
+        "schema": schema,
+        "default_kbs": [],
+        "config_copied": [],
+        "kb_backfilled": 0,
+        "chroma_backfilled": 0,
+        "skipped": False,
+    }
+    for tenant_id in tenants:
+        kb_id, created = _ensure_default_kb(engine, tenant_id)
+        if created:
+            result["default_kbs"].append(tenant_id)
+            if _copy_global_config(tenant_id, kb_id):
+                result["config_copied"].append(tenant_id)
+        result["kb_backfilled"] += _backfill_kb(engine, tenant_id, kb_id)
+        result["chroma_backfilled"] += _backfill_chroma(tenant_id, kb_id)
+
+    if result["default_kbs"] or result["kb_backfilled"] or result["chroma_backfilled"] or result["schema"]["cols"]:
+        logger.info(
+            f"✅ 知识库迁移完成: 建表{schema['tables']} 加列{schema['cols']} "
+            f"默认库{result['default_kbs']} 复制配置{result['config_copied']} "
+            f"回填kb_id={result['kb_backfilled']} chroma补metadata={result['chroma_backfilled']}"
+        )
+    else:
+        logger.info("✅ 知识库迁移完成（无变更，幂等跳过）")
+    return result

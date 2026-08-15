@@ -1,0 +1,46 @@
+"""
+知识库模型 —— 分组文件夹 + 知识库（业务文档二级层级）。
+
+唯一合法层级：根目录 → 分组文件夹 / 知识库
+- DocFolder：纯业务聚合容器，仅一级、禁止嵌套，不存文档、无配置、无向量规则。
+- KnowledgeBase：核心业务容器，唯一可存文档的单元，内嵌独立分块/检索配置。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import DateTime, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .base import Base
+
+
+class DocFolder(Base):
+    __tablename__ = "doc_folders"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class KnowledgeBase(Base):
+    __tablename__ = "knowledge_bases"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    folder_id: Mapped[str | None] = mapped_column(String(12), nullable=True, index=True)  # None = 根目录
+    # 独立分块 / 检索配置（原全局 doc_config 迁移到默认知识库）
+    strategy: Mapped[str] = mapped_column(String(32), default="auto")
+    search_method: Mapped[str] = mapped_column(String(32), default="vector")
+    chunk_size: Mapped[int] = mapped_column(Integer, default=500)
+    chunk_overlap: Mapped[int] = mapped_column(Integer, default=50)
+    top_k: Mapped[int] = mapped_column(Integer, default=3)
+    delimiter: Mapped[str] = mapped_column(String(16), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

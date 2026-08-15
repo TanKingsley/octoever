@@ -126,6 +126,8 @@ class DocEntry(Base):
 
     id: Mapped[str] = mapped_column(String(12), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    kb_id: Mapped[str | None] = mapped_column(String(12), nullable=True, index=True)  # 归属知识库（迁移回填）
+    override: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 单文档覆盖解析参数 {strategy?, chunk_size?, chunk_overlap?, delimiter?}
     filename: Mapped[str] = mapped_column(String(256), default="")
     file_type: Mapped[str] = mapped_column(String(16), default="")
     file_size: Mapped[int] = mapped_column(Integer, default=0)
