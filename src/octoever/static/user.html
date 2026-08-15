@@ -166,6 +166,12 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .th-filter { cursor:pointer;user-select:none;transition:color 0.15s }
 .th-filter:hover { color:var(--primary) }
 .filter-dropdown-row td { padding:6px 10px;background:var(--bg);border-bottom:1px solid var(--border) }
+/* 空间管理：内联编辑 / 确认 / 数量徽章 */
+.edit-inline { display: flex; align-items: center; gap: 6px; }
+.edit-inline input { padding: 4px 8px; border: 1px solid var(--primary); border-radius: 4px; font-size: 11px; background: var(--bg); color: var(--text); outline: none; }
+.edit-inline input:focus { box-shadow: 0 0 0 2px var(--primary-light); }
+.confirm-row { display: flex; align-items: center; gap: 6px; font-size: 10px; }
+.badge-count { background: var(--primary-light); color: var(--primary); }
 </style>
 <style></style>
 </head>
@@ -183,6 +189,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       </div>
       <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">
         <span v-html="Icons.doc"></span>操作审计<span class="tab-dot"></span>
+      </div>
+      <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
+        <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
       </div>
       <div class="sidebar-footer">
         <div class="footer-logout" @click="doLogout">
@@ -540,6 +549,91 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <div v-if="!auditLoading && !auditLogs.length" class="empty">暂无审计记录</div>
         </div>
       </div>
+
+      <!-- Tab: 空间管理 (super_admin only) -->
+      <div v-if="tab==='spaces'">
+        <div class="page-title">🏢 空间管理</div>
+
+        <!-- 创建空间 -->
+        <div class="card">
+          <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px"><span v-html="Icons.plus"></span>创建新空间</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label>空间 ID *</label>
+              <input class="form-input" v-model="spCreateForm.id" placeholder="小写字母、数字、-、_" style="width:160px" @input="spCreateForm.id = spCreateForm.id.toLowerCase().replace(/[^a-z0-9_-]/g,'')">
+            </div>
+            <div class="form-group">
+              <label>空间名称 *</label>
+              <input class="form-input" v-model="spCreateForm.name" placeholder="显示名称" style="width:180px" @keyup.enter="doCreateSpace">
+            </div>
+            <div class="form-group" style="flex:1">
+              <label>描述</label>
+              <input class="form-input" v-model="spCreateForm.description" placeholder="可选描述" style="width:100%">
+            </div>
+            <button class="btn btn-primary" @click="doCreateSpace" :disabled="spCreating">{{ spCreating ? '⏳ 创建中...' : '创建空间' }}</button>
+          </div>
+          <div v-if="spCreateMsg" class="msg" :class="spCreateMsg.includes('✅')?'msg-ok':'msg-err'">{{ spCreateMsg }}</div>
+        </div>
+
+        <!-- 空间列表 -->
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 12px">
+            <h3 style="margin:0;font-size:14px;display:flex;align-items:center;gap:6px"><span v-html="Icons.cube"></span>空间列表 ({{ tenants.length }})</h3>
+            <button class="btn btn-ghost btn-sm" @click="loadSpaces" :disabled="spLoading"><span v-html="Icons.refresh"></span> 刷新</button>
+          </div>
+          <div v-if="spLoading && !tenants.length" style="text-align:center;padding:20px"><span class="spinner"></span></div>
+          <table v-else class="data-table">
+            <thead><tr>
+              <th>空间名称</th>
+              <th>ID</th>
+              <th>描述</th>
+              <th style="width:60px">用户数</th>
+              <th style="width:130px">创建时间</th>
+              <th style="width:150px">操作</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="t in tenants" :key="t.id">
+                <td>
+                  <template v-if="spEditingId === t.id">
+                    <div class="edit-inline">
+                      <input v-model="spEditForm.name" style="width:130px" @keyup.enter="doUpdateSpace(t.id)" @keyup.escape="cancelEditSpace">
+                    </div>
+                  </template>
+                  <template v-else><span style="font-weight:600">{{ t.name }}</span></template>
+                </td>
+                <td style="font-family:var(--mono);font-size:11px;color:var(--text-muted)">{{ t.id }}</td>
+                <td>
+                  <template v-if="spEditingId === t.id">
+                    <div class="edit-inline">
+                      <input v-model="spEditForm.description" style="width:200px" @keyup.enter="doUpdateSpace(t.id)" @keyup.escape="cancelEditSpace">
+                    </div>
+                  </template>
+                  <template v-else><span style="font-size:11px;color:var(--text-dim)">{{ t.description || '—' }}</span></template>
+                </td>
+                <td style="text-align:center"><span class="badge badge-count">{{ t.user_count ?? 0 }}</span></td>
+                <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(t.created_at) || '—' }}</td>
+                <td style="white-space:nowrap">
+                  <template v-if="spEditingId === t.id">
+                    <button class="btn btn-primary btn-sm" style="font-size:10px;padding:3px 8px;margin-right:4px" @click="doUpdateSpace(t.id)">保存</button>
+                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 8px" @click="cancelEditSpace">取消</button>
+                  </template>
+                  <template v-else-if="spDeletingId === t.id">
+                    <span class="confirm-row">确定删除？
+                      <button class="btn btn-danger btn-sm" style="font-size:10px;padding:2px 6px" @click="doDeleteSpace(t.id)">确认</button>
+                      <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="spDeletingId=null">取消</button>
+                    </span>
+                  </template>
+                  <template v-else>
+                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)" @click="startEditSpace(t)"><span v-html="Icons.edit"></span> 编辑</button>
+                    <button v-if="t.id !== 'default'" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;color:var(--danger);border-color:var(--danger)" @click="spDeletingId=t.id"><span v-html="Icons.trash"></span> 删除</button>
+                  </template>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="!spLoading && !tenants.length" class="empty">暂无空间，请创建一个</div>
+        </div>
+      </div>
       </template>
     </div>
   </div>
@@ -613,6 +707,14 @@ const app = Vue.createApp({
       // 空间编辑（内联）
       editingTenants: null,
       editTenantIds: [],
+      // 空间管理 tab（super_admin）
+      spLoading: false,
+      spCreating: false,
+      spCreateForm: { id:'', name:'', description:'' },
+      spCreateMsg: '',
+      spEditingId: null,
+      spEditForm: { name:'', description:'' },
+      spDeletingId: null,
     }
   },
   computed: {
@@ -999,11 +1101,74 @@ const app = Vue.createApp({
       a.download='audit_log_'+new Date().toISOString().slice(0,10)+'.csv'; a.click()
       this.toast('已导出','ok')
     },
+    // ---- 空间管理（super_admin）----
+    async loadSpaces() {
+      this.spLoading = true
+      try {
+        const r = await fetch('/api/v1/admin/tenants')
+        if (r.ok) { this.tenants = await r.json() }
+        else if (r.status === 403) { this.toast('无权限查看空间','err') }
+      } catch(e) { this.toast('加载失败','err') }
+      this.spLoading = false
+    },
+    async doCreateSpace() {
+      const f = this.spCreateForm
+      if (!f.id || !f.name) { this.spCreateMsg = '请填写空间 ID 和名称'; return }
+      if (!/^[a-z0-9_-]+$/.test(f.id)) { this.spCreateMsg = 'ID 只能包含小写字母、数字、-、_'; return }
+      this.spCreating = true; this.spCreateMsg = ''
+      try {
+        const r = await fetch('/api/v1/admin/tenants', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(f) })
+        const d = await r.json()
+        if (r.ok) {
+          this.spCreateMsg = '✅ 空间 "'+d.name+'" 已创建'
+          this.spCreateForm = { id:'', name:'', description:'' }
+          await this.loadSpaces()
+        } else {
+          this.spCreateMsg = '❌ ' + (d.detail || '创建失败')
+        }
+      } catch(e) { this.spCreateMsg = '❌ 网络错误' }
+      this.spCreating = false
+    },
+    startEditSpace(t) {
+      this.spEditingId = t.id
+      this.spEditForm = { name: t.name, description: t.description || '' }
+    },
+    cancelEditSpace() {
+      this.spEditingId = null
+      this.spEditForm = { name:'', description:'' }
+    },
+    async doUpdateSpace(tid) {
+      try {
+        const r = await fetch('/api/v1/admin/tenants/'+tid, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(this.spEditForm) })
+        if (r.ok) {
+          this.toast('空间已更新','ok')
+          this.cancelEditSpace()
+          await this.loadSpaces()
+        } else {
+          const d = await r.json()
+          this.toast(d.detail || '更新失败','err')
+        }
+      } catch(e) { this.toast('网络错误','err') }
+    },
+    async doDeleteSpace(tid) {
+      this.spDeletingId = null
+      try {
+        const r = await fetch('/api/v1/admin/tenants/'+tid, { method:'DELETE' })
+        if (r.ok) {
+          this.toast('空间已删除','ok')
+          await this.loadSpaces()
+        } else {
+          const d = await r.json()
+          this.toast(d.detail || '删除失败','err')
+        }
+      } catch(e) { this.toast('网络错误','err') }
+    },
   },
   watch: {
     tab(v) {
       if (v==='members') { this.loadUsers(); this.loadTenants(); }
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
+      if (v==='spaces') { this.loadSpaces() }
     }
   }
 })
