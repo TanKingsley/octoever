@@ -65,7 +65,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .data-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .data-table tr:hover td { background: var(--bg); }
 /* Badge */
-.badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; }
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; }
+.badge-icon { display: inline-flex; }
+.badge-icon svg { width: 11px; height: 11px; }
 .badge-super_admin { background: #ede9fe; color: #5b21b6; }
 .badge-admin { background: #fef3c7; color: #92400e; }
 .badge-analyst { background: #dbeafe; color: #1e40af; }
@@ -112,8 +114,30 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .add-user-tab:hover { color:var(--text) }
 /* Role stats */
 .role-stats { display:flex;gap:8px;flex-wrap:wrap }
-.role-stat { font-size:10px;color:var(--text-dim);white-space:nowrap }
+.role-stat { font-size:10px;color:var(--text-dim);white-space:nowrap;display:inline-flex;align-items:center;gap:4px }
 .role-stat strong { color:var(--text) }
+.role-stat .rs-icon { display:inline-flex }
+.role-stat .rs-icon svg { width:13px;height:13px;opacity:.7 }
+/* 角色自定义下拉 */
+.role-picker { position:relative;display:inline-block }
+.role-picker-btn { display:inline-flex;align-items:center;gap:6px;padding:4px 8px;font-size:11px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;white-space:nowrap;transition:border-color .15s }
+.role-picker-btn:hover { border-color:var(--primary) }
+.role-picker-btn.open { border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-light) }
+.role-picker-btn .rp-ic { display:inline-flex }
+.role-picker-btn .rp-ic svg { width:15px;height:15px;opacity:.75 }
+.role-picker-btn .rp-caret { margin-left:2px;opacity:.5 }
+.role-menu { position:absolute;top:calc(100% + 4px);left:0;z-index:60;min-width:152px;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:4px }
+.role-menu-item { display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:12px;border-radius:6px;cursor:pointer;color:var(--text);user-select:none }
+.role-menu-item:hover { background:var(--bg) }
+.role-menu-item.active { background:var(--primary-light);color:var(--primary);font-weight:600 }
+.role-menu-item svg { width:15px;height:15px;opacity:.75;flex-shrink:0 }
+/* 内联图标辅助 */
+.ic { display:inline-flex;vertical-align:-2px }
+.ic svg { width:14px;height:14px }
+.btn-icon { display:inline-flex;vertical-align:-2px;margin-right:4px }
+.btn-icon svg { width:13px;height:13px }
+.msg-icon { display:inline-flex;vertical-align:-2px;margin-right:3px }
+.msg-icon svg { width:12px;height:12px }
 /* User avatar small */
 .user-avatar-sm { width:28px;height:28px;border-radius:50%;background:var(--primary-light);color:var(--primary);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0 }
 /* Inline password change */
@@ -154,7 +178,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           </div>
           <div class="footer-text">
             <div class="footer-name">{{ profile.nickname || profile.username }}</div>
-            <span :class="'badge badge-'+profile.role">{{ roleName(profile.role) }}</span>
+            <span :class="'badge badge-'+profile.role"><span class="badge-icon" v-html="roleIcon(profile.role)"></span>{{ roleName(profile.role) }}</span>
           </div>
         </div>
         <a href="/" class="btn-back">← 返回工作台</a>
@@ -175,7 +199,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <span v-else>{{ initial }}</span>
             </div>
             <div class="avatar-overlay">
-              <span style="font-size:20px">📷</span>
+              <span class="ic" style="color:#fff" v-html="Icons.camera"></span>
               <span style="font-size:9px;margin-top:2px">更换</span>
             </div>
           </div>
@@ -193,47 +217,50 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </div>
             <div class="form-row" style="align-items:center">
               <button class="btn" :class="saveBtnClass" @click="saveProfile" :disabled="profileSaving || !isDirty">
-                {{ profileSaving ? '⏳ 保存中...' : profileSaved ? '✅ 已保存' : '💾 保存资料' }}
+                <span v-if="profileSaving" class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:4px"></span>
+                <span v-else-if="profileSaved" class="btn-icon" v-html="Icons.check"></span>
+                <span v-else class="btn-icon" v-html="Icons.save"></span>
+                {{ profileSaving ? '保存中...' : profileSaved ? '已保存' : '保存资料' }}
               </button>
-              <button v-if="profile.avatar" class="btn btn-ghost btn-sm" @click="removeAvatar" style="font-size:10px">🗑 移除头像</button>
+              <button v-if="profile.avatar" class="btn btn-ghost btn-sm" @click="removeAvatar" style="font-size:10px"><span class="btn-icon" v-html="Icons.trash"></span>移除头像</button>
               <span v-if="isDirty" style="font-size:10px;color:var(--warning)">有未保存的修改</span>
             </div>
           </div>
         </div>
         <!-- 账户信息网格 -->
         <div class="card">
-          <h3>📋 账户信息</h3>
+          <h3><span class="ic" v-html="Icons.user"></span>账户信息</h3>
           <div class="info-grid">
             <div class="info-item"><span class="info-label">用户名</span><span class="info-value">{{ profile.username }}</span></div>
             <div class="info-item"><span class="info-label">所属空间</span><span class="info-value"><span v-for="(tid,i) in (profile.tenant_ids||[profile.tenant_id||'default'])" :key="tid" style="display:inline-block;padding:2px 8px;margin:1px 3px;background:var(--primary-light);color:var(--primary);border-radius:10px;font-size:11px;font-weight:500">{{ tid === 'default' ? '默认空间' : tid }}</span><span v-if="!(profile.tenant_ids||[]).length && !profile.tenant_id" style="color:var(--text-dim)">未分配</span></span></div>
-            <div class="info-item"><span class="info-label">角色</span><span class="info-value"><span :class="'badge badge-'+profile.role">{{ roleName(profile.role) }}</span></span></div>
+            <div class="info-item"><span class="info-label">角色</span><span class="info-value"><span :class="'badge badge-'+profile.role"><span class="badge-icon" v-html="roleIcon(profile.role)"></span>{{ roleName(profile.role) }}</span></span></div>
             <div class="info-item"><span class="info-label">注册时间</span><span class="info-value">{{ fmtTime(profile.created_at) || '暂无' }}</span></div>
             <div class="info-item"><span class="info-label">最近登录</span><span class="info-value">{{ fmtTime(profile.last_login_at) || '暂无记录' }}</span></div>
           </div>
-          <div @click="showPwChange=true" v-if="!showPwChange" style="margin-top:12px;font-size:11px;color:var(--primary);cursor:pointer;user-select:none">🔑 修改密码</div>
+          <div @click="showPwChange=true" v-if="!showPwChange" style="margin-top:12px;font-size:11px;color:var(--primary);cursor:pointer;user-select:none;display:inline-flex;align-items:center;gap:4px"><span class="ic" v-html="Icons.key"></span>修改密码</div>
           <div v-if="showPwChange" class="pw-inline">
             <div class="form-row">
               <div style="position:relative">
                 <input class="form-input" v-model="pw.old" :type="pwVisible.old?'text':'password'" placeholder="旧密码" autocomplete="off" style="padding-right:30px;width:150px">
-                <span @click="pwVisible.old=!pwVisible.old" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:13px;user-select:none">{{ pwVisible.old ? '🙈' : '👁️' }}</span>
+                <span @click="pwVisible.old=!pwVisible.old" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;display:inline-flex;user-select:none" v-html="pwVisible.old ? Icons.eyeOff : Icons.eye"></span>
               </div>
               <div style="position:relative">
                 <input class="form-input" v-model="pw.new1" :type="pwVisible.new1?'text':'password'" placeholder="新密码" autocomplete="new-password" style="padding-right:30px;width:150px">
-                <span @click="pwVisible.new1=!pwVisible.new1" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;font-size:13px;user-select:none">{{ pwVisible.new1 ? '🙈' : '👁️' }}</span>
+                <span @click="pwVisible.new1=!pwVisible.new1" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;display:inline-flex;user-select:none" v-html="pwVisible.new1 ? Icons.eyeOff : Icons.eye"></span>
               </div>
-              <button class="btn btn-primary btn-sm" @click="changePw" :disabled="pwLoading">{{ pwLoading?'⏳':'确认修改' }}</button>
+              <button class="btn btn-primary btn-sm" @click="changePw" :disabled="pwLoading"><span v-if="pwLoading" class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:4px"></span>确认修改</button>
               <button class="btn btn-ghost btn-sm" @click="showPwChange=false;pwMsg=''">取消</button>
             </div>
-            <div v-if="pwMsg" class="msg" :class="pwMsg.includes('✅')?'msg-ok':'msg-err'">{{ pwMsg }}</div>
+            <div v-if="pwMsg" class="msg" :class="pwMsg.includes('✅')?'msg-ok':'msg-err'" v-html="msgHtml(pwMsg)"></div>
           </div>
         </div>
         <!-- 登录设备 -->
         <div class="card">
-          <h3>🖥️ 登录设备</h3>
+          <h3><span class="ic" v-html="Icons.monitor"></span>登录设备</h3>
           <div v-if="sessions.length">
             <div v-for="s in sessions" :key="s.id" class="session-row">
               <div class="session-info">
-                <div class="session-device">💻 {{ s.device }}</div>
+                <div class="session-device"><span class="ic" v-html="Icons.monitor"></span> {{ s.device }}</div>
                 <div class="session-meta">
                   <span v-if="s.ip">IP {{ s.ip }}</span>
                   <span v-if="s.created_at">{{ (s.created_at||'').replace('T',' ') }}</span>
@@ -241,7 +268,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               </div>
               <span v-if="s.current" class="session-badge">当前</span>
             </div>
-            <button class="btn btn-ghost btn-sm" @click="revokeAll" style="margin-top:12px;color:var(--danger)">🚪 退出所有设备</button>
+            <button class="btn btn-ghost btn-sm" @click="revokeAll" style="margin-top:12px;color:var(--danger);display:inline-flex;align-items:center"><span class="btn-icon" v-html="Icons.logout"></span>退出所有设备</button>
           </div>
           <div v-else class="empty">暂无设备信息</div>
         </div>
@@ -253,8 +280,8 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
         <!-- 添加用户（合并卡片） -->
         <div class="card">
           <div style="display:flex;gap:0;margin-bottom:12px;border-bottom:1px solid var(--border)">
-            <button class="add-user-tab" :class="{active:addUserTab==='create'}" @click="addUserTab='create';createMsg=''">➕ 新建用户</button>
-            <button class="add-user-tab" :class="{active:addUserTab==='invite'}" @click="addUserTab='invite';inviteMsg=''">📧 邀请成员</button>
+            <button class="add-user-tab" :class="{active:addUserTab==='create'}" @click="addUserTab='create';createMsg=''"><span class="ic" v-html="Icons.plus"></span>新建用户</button>
+            <button class="add-user-tab" :class="{active:addUserTab==='invite'}" @click="addUserTab='invite';inviteMsg=''"><span class="ic" v-html="Icons.mail"></span>邀请成员</button>
           </div>
           <!-- 新建用户 -->
           <div v-if="addUserTab==='create'">
@@ -269,13 +296,19 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               </div>
               <div class="form-group">
                 <label>角色</label>
-                <select class="form-input" v-model="newUser.role" style="min-width:auto">
-                  <option v-if="isSuperAdmin" value="super_admin">👑 超级管理员</option>
-                  <option value="admin">🔑 管理员</option>
-                  <option value="analyst">📊 分析师</option>
-                  <option value="editor">✏️ 编辑者</option>
-                  <option value="viewer">👁️ 查看者</option>
-                </select>
+                <div class="role-picker" @click.stop>
+                  <button class="role-picker-btn" :class="{open:pickerOpen==='newUser'}" type="button" @click.stop="togglePicker('newUser')">
+                    <span class="rp-ic" v-html="roleIcon(newUser.role)"></span>{{ roleName(newUser.role) }}
+                    <span class="rp-caret" v-html="Icons.chevronDown"></span>
+                  </button>
+                  <div class="role-menu" v-if="pickerOpen==='newUser'">
+                    <template v-for="o in roleOptions" :key="o.value">
+                      <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:newUser.role===o.value}" @click.stop="selectRole('newUser', o.value)">
+                        <span v-html="o.icon"></span>{{ o.label }}
+                      </div>
+                    </template>
+                  </div>
+                </div>
               </div>
               <div class="form-group" v-if="isSuperAdmin">
                 <label>空间（可多选）</label>
@@ -286,9 +319,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   </label>
                 </div>
               </div>
-              <button class="btn btn-primary" @click="doCreateUser" :disabled="creating">{{ creating ? '⏳' : '创建用户' }}</button>
+              <button class="btn btn-primary" @click="doCreateUser" :disabled="creating"><span v-if="creating" class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:4px"></span>创建用户</button>
             </div>
-            <div v-if="createMsg" class="msg" :class="createMsg.includes('✅')?'msg-ok':'msg-err'">{{ createMsg }}</div>
+            <div v-if="createMsg" class="msg" :class="createMsg.includes('✅')?'msg-ok':'msg-err'" v-html="msgHtml(createMsg)"></div>
           </div>
           <!-- 邀请成员 -->
           <div v-if="addUserTab==='invite'">
@@ -299,26 +332,32 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               </div>
               <div class="form-group">
                 <label>角色</label>
-                <select class="form-input" v-model="invite.role" style="min-width:auto">
-                  <option v-if="isSuperAdmin" value="super_admin">👑 超级管理员</option>
-                  <option value="admin">🔑 管理员</option>
-                  <option value="analyst">📊 分析师</option>
-                  <option value="editor">✏️ 编辑者</option>
-                  <option value="viewer">👁️ 查看者</option>
-                </select>
+                <div class="role-picker" @click.stop>
+                  <button class="role-picker-btn" :class="{open:pickerOpen==='invite'}" type="button" @click.stop="togglePicker('invite')">
+                    <span class="rp-ic" v-html="roleIcon(invite.role)"></span>{{ roleName(invite.role) }}
+                    <span class="rp-caret" v-html="Icons.chevronDown"></span>
+                  </button>
+                  <div class="role-menu" v-if="pickerOpen==='invite'">
+                    <template v-for="o in roleOptions" :key="o.value">
+                      <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:invite.role===o.value}" @click.stop="selectRole('invite', o.value)">
+                        <span v-html="o.icon"></span>{{ o.label }}
+                      </div>
+                    </template>
+                  </div>
+                </div>
               </div>
-              <button class="btn btn-primary" @click="doInvite" :disabled="inviting">{{ inviting ? '⏳' : '发送邀请' }}</button>
+              <button class="btn btn-primary" @click="doInvite" :disabled="inviting"><span v-if="inviting" class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:4px"></span>发送邀请</button>
             </div>
-            <div v-if="inviteMsg" class="msg" :class="inviteMsg.includes('✅')?'msg-ok':'msg-err'">{{ inviteMsg }}</div>
+            <div v-if="inviteMsg" class="msg" :class="inviteMsg.includes('✅')?'msg-ok':'msg-err'" v-html="msgHtml(inviteMsg)"></div>
           </div>
         </div>
         <!-- 用户列表 -->
         <div class="card">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
             <div style="display:flex;align-items:center;gap:12px">
-              <h3 style="margin:0">👥 用户列表 ({{ filteredUsers.length }}/{{ userLimit }})</h3>
+              <h3 style="margin:0"><span class="ic" v-html="Icons.users"></span>用户列表 ({{ filteredUsers.length }}/{{ userLimit }})</h3>
               <div class="role-stats">
-                <span class="role-stat" v-for="s in roleStats" :key="s.role">{{ s.emoji }} {{ s.label }} <strong>{{ s.count }}</strong></span>
+                <span class="role-stat" v-for="s in roleStats" :key="s.role"><span class="rs-icon" v-html="s.icon"></span>{{ s.label }} <strong>{{ s.count }}</strong></span>
               </div>
             </div>
             <input class="form-input" v-model="userSearch" placeholder="搜索用户名或昵称..." style="width:200px;min-width:auto;padding:5px 10px;font-size:11px">
@@ -351,8 +390,8 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                       </label>
                     </div>
                     <div style="margin-top:3px;display:flex;gap:3px">
-                      <button class="btn btn-primary btn-sm" style="font-size:9px;padding:1px 6px" @click="saveTenantIds(u.username)">✓</button>
-                      <button class="btn btn-ghost btn-sm" style="font-size:9px;padding:1px 6px" @click="editingTenants=null">✗</button>
+                      <button class="btn btn-primary btn-sm" style="font-size:9px;padding:1px 6px;display:inline-flex" @click="saveTenantIds(u.username)"><span class="ic" v-html="Icons.check"></span></button>
+                      <button class="btn btn-ghost btn-sm" style="font-size:9px;padding:1px 6px;display:inline-flex" @click="editingTenants=null"><span class="ic" v-html="Icons.close"></span></button>
                     </div>
                   </template>
                   <template v-else>
@@ -365,13 +404,19 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <button class="btn btn-primary btn-sm" style="font-size:10px;padding:2px 6px" @click="changeRole(u.username, roleChanging[u.username])">确认</button>
                     <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="roleChanging[u.username] = null">取消</button>
                   </template>
-                  <select v-else :value="u.role" @change="onRoleSelect(u.username, $event.target.value)" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer">
-                    <option v-if="isSuperAdmin" value="super_admin">👑 超级管理员</option>
-                    <option value="admin">🔑 管理员</option>
-                    <option value="analyst">📊 分析师</option>
-                    <option value="editor">✏️ 编辑者</option>
-                    <option value="viewer">👁️ 查看者</option>
-                  </select>
+                  <div v-else class="role-picker" @click.stop>
+                    <button class="role-picker-btn" :class="{open:pickerOpen===u.username}" type="button" @click.stop="togglePicker(u.username)">
+                      <span class="rp-ic" v-html="roleIcon(u.role)"></span>{{ roleName(u.role) }}
+                      <span class="rp-caret" v-html="Icons.chevronDown"></span>
+                    </button>
+                    <div class="role-menu" v-if="pickerOpen===u.username">
+                      <template v-for="o in roleOptions" :key="o.value">
+                        <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:u.role===o.value}" @click.stop="selectRole(u.username, o.value)">
+                          <span v-html="o.icon"></span>{{ o.label }}
+                        </div>
+                      </template>
+                    </div>
+                  </div>
                 </td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(u.created_at) || '-' }}</td>
                 <td style="font-size:10px;color:var(--text-dim)">
@@ -379,7 +424,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   <span v-else style="color:var(--text-dim)">从未登录</span>
                 </td>
                 <td style="white-space:nowrap">
-                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:#e53e3e;border-color:#e53e3e" @click="unlockUser(u.username)" title="该账户已被锁定">🔓 解锁</button>
+                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:#e53e3e;border-color:#e53e3e;display:inline-flex;align-items:center" @click="unlockUser(u.username)" title="该账户已被锁定"><span class="btn-icon" v-html="Icons.unlock"></span>解锁</button>
                   <button v-if="resettingPw!==u.username && removingUser!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:var(--primary);border-color:var(--primary)" @click="resettingPw=u.username;resetPw='';resetPwMsg=''">改密</button>
                   <template v-if="u.username!==profile.username">
                     <button v-if="removingUser!==u.username && resettingPw!==u.username" class="btn btn-danger btn-sm" @click="removingUser=u.username">移除</button>
@@ -395,11 +440,11 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <tr v-if="resettingPw===u.username" style="background:var(--bg)">
                 <td :colspan="isSuperAdmin ? 7 : 6">
                   <div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px">
-                    <span style="color:var(--text);white-space:nowrap">🔑 重置 {{ u.username }} 的密码：</span>
+                    <span style="color:var(--text);white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="ic" v-html="Icons.key"></span>重置 {{ u.username }} 的密码：</span>
                     <input class="form-input" v-model="resetPw" type="password" placeholder="新密码（8位含字母+数字）" autocomplete="new-password" style="width:200px;padding:4px 8px;font-size:11px" @keyup.enter="doResetPw(u.username)">
                     <button class="btn btn-primary btn-sm" style="font-size:10px;padding:3px 8px" @click="doResetPw(u.username)">确认</button>
                     <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 8px" @click="resettingPw=null">取消</button>
-                    <span v-if="resetPwMsg" :class="resetPwMsg.includes('✅')?'msg-ok':'msg-err'" class="msg" style="margin:0">{{ resetPwMsg }}</span>
+                    <span v-if="resetPwMsg" :class="resetPwMsg.includes('✅')?'msg-ok':'msg-err'" class="msg" style="margin:0;display:inline-flex;align-items:center" v-html="msgHtml(resetPwMsg)"></span>
                   </div>
                 </td>
               </tr>
@@ -489,6 +534,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 <script src="/js/stores/app-store.js?v={{CACHE_VER}}"></script>
 <script src="/js/icons.js?v={{CACHE_VER}}"></script>
 <script>
+const ROLE_ICONS = { super_admin: Icons.admin, admin: Icons.key, analyst: Icons.barChart, editor: Icons.edit, viewer: Icons.eye }
 const app = Vue.createApp({
   setup() { return { Icons } },
   data() {
@@ -539,6 +585,8 @@ const app = Vue.createApp({
       tenants: [],
       // 角色变更确认
       roleChanging: {},
+      // 自定义角色下拉当前打开的键（'newUser' | 'invite' | 用户名 | null）
+      pickerOpen: null,
       // 移除确认（内联）
       removingUser: null,
       // 空间编辑（内联）
@@ -566,11 +614,20 @@ const app = Vue.createApp({
     },
     roleStats() {
       const order = ['super_admin','admin','analyst','editor','viewer']
-      const emoji = {super_admin:'👑',admin:'🔑',analyst:'📊',editor:'✏️',viewer:'👁️'}
       const label = {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}
       const counts = {}
       this.users.forEach(u => { counts[u.role] = (counts[u.role]||0) + 1 })
-      return order.map(r => ({role:r, emoji:emoji[r], label:label[r], count:counts[r]||0}))
+      return order.map(r => ({role:r, icon:ROLE_ICONS[r], label:label[r], count:counts[r]||0}))
+    },
+    roleOptions() {
+      const base = [
+        {value:'super_admin', label:'超级管理员', onlySuper:true},
+        {value:'admin', label:'管理员'},
+        {value:'analyst', label:'分析师'},
+        {value:'editor', label:'编辑者'},
+        {value:'viewer', label:'查看者'},
+      ]
+      return base.map(o => ({...o, icon: ROLE_ICONS[o.value]}))
     },
     isDirty() {
       return this.profile.nickname !== this.profileOrig.nickname ||
@@ -584,18 +641,39 @@ const app = Vue.createApp({
   },
   async mounted() {
     if (!localStorage.getItem('nl2sql_token')) { window.location.href='/login'; return }
+    document.addEventListener('click', this.onDocClick)
     await this.loadProfile()
     await this.loadSessions()
     this.pageLoading = false
   },
+  beforeUnmount() {
+    document.removeEventListener('click', this.onDocClick)
+  },
   methods: {
     roleName(r) { return {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
+    roleIcon(r) { return ROLE_ICONS[r] || Icons.role },
+    togglePicker(k) { this.pickerOpen = this.pickerOpen === k ? null : k },
+    selectRole(k, v) {
+      if (k === 'newUser') this.newUser.role = v
+      else if (k === 'invite') this.invite.role = v
+      else this.onRoleSelect(k, v)
+      this.pickerOpen = null
+    },
+    onDocClick() { this.pickerOpen = null },
+    msgHtml(m) {
+      if (!m) return ''
+      const ok = m.startsWith('✅'), bad = m.startsWith('❌')
+      const icon = ok ? Icons.check : bad ? Icons.error : ''
+      const text = m.replace(/^[✅❌]\s*/, '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      return (icon ? '<span class="msg-icon">'+icon+'</span>' : '') + text
+    },
     doLogout() {
       localStorage.clear();
       window.location.href = '/login';
     },
     toast(msg, ok) {
-      const el = document.createElement('div'); el.className = 'toast toast-'+(ok?'success':'error'); el.textContent = msg
+      const good = ok === true || ok === 'ok'
+      const el = document.createElement('div'); el.className = 'toast toast-'+(good?'success':'error'); el.textContent = msg
       document.body.appendChild(el); setTimeout(()=>el.remove(), 2500)
     },
 
@@ -774,8 +852,8 @@ const app = Vue.createApp({
       try {
         const r = await fetch('/api/v1/admin/users/'+uname+'/unlock', { method:'POST' })
         if (r.ok) { await this.loadUsers(); this.toast(uname+' 已解锁','ok') }
-        else { const d=await r.json(); this.toast('❌ '+(d.detail||'失败'),'error') }
-      } catch(e) { this.toast('❌ 网络错误','error') }
+        else { const d=await r.json(); this.toast(d.detail||'操作失败') }
+      } catch(e) { this.toast('网络错误') }
     },
     // Password
     async changePw() {
