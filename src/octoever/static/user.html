@@ -261,7 +261,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <h3><span class="ic" v-html="Icons.user"></span>账户信息</h3>
           <div class="info-grid">
             <div class="info-item"><span class="info-label">用户名</span><span class="info-value">{{ profile.username }}</span></div>
-            <div class="info-item"><span class="info-label">所属空间</span><span class="info-value"><span v-for="(tid,i) in (profile.tenant_ids||[profile.tenant_id||'default'])" :key="tid" style="display:inline-block;padding:2px 8px;margin:1px 3px;background:var(--primary-light);color:var(--primary);border-radius:10px;font-size:11px;font-weight:500">{{ tid === 'default' ? '默认空间' : tid }}</span><span v-if="!(profile.tenant_ids||[]).length && !profile.tenant_id" style="color:var(--text-dim)">未分配</span></span></div>
+            <div class="info-item"><span class="info-label">所属空间</span><span class="info-value"><span v-for="(tid,i) in (profile.tenant_ids||[profile.tenant_id||'default'])" :key="tid" style="display:inline-block;padding:2px 8px;margin:1px 3px;background:var(--primary-light);color:var(--primary);border-radius:10px;font-size:11px;font-weight:500">{{ tid === 'default' ? '默认空间' : (tenantNames[tid] || tid) }}</span><span v-if="!(profile.tenant_ids||[]).length && !profile.tenant_id" style="color:var(--text-dim)">未分配</span></span></div>
             <div class="info-item"><span class="info-label">角色</span><span class="info-value"><span class="tip"><span :class="'badge badge-'+profile.role"><span class="badge-icon" v-html="roleIcon(profile.role)"></span>{{ roleName(profile.role) }}</span><span class="tip-bubble tip-bubble--right">{{ roleDesc(profile.role) }}</span></span></span></div>
             <div class="info-item"><span class="info-label">注册时间</span><span class="info-value">{{ fmtTime(profile.created_at) || '暂无' }}</span></div>
             <div class="info-item"><span class="info-label">最近登录</span><span class="info-value">{{ fmtTime(profile.last_login_at) || '暂无记录' }}</span></div>
@@ -852,7 +852,7 @@ const app = Vue.createApp({
 
     // Profile
     async loadProfile() {
-      try { const r = await fetch('/api/v1/auth/profile'); const d = await r.json(); this.profile = d; this.profileOrig = {...d} } catch(e) {}
+      try { const r = await fetch('/api/v1/auth/profile'); const d = await r.json(); this.profile = d; this.profileOrig = {...d}; this.tenantNames = Object.assign(this.tenantNames || {}, d.tenant_info || {}) } catch(e) {}
     },
     async saveProfile() {
       if (this.profile.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.profile.email)) { this.emailError='邮箱格式不正确'; return }

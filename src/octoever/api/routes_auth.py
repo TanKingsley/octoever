@@ -183,6 +183,7 @@ async def get_profile(request: Request):
     user = get_user_store().get(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+    from ..utils.tenant_store import tenant_ids_with_names
     return {
         "username": user.username,
         "nickname": user.nickname or user.username,
@@ -190,6 +191,7 @@ async def get_profile(request: Request):
         "avatar": user.avatar,
         "tenant_id": user.tenant_id,
         "tenant_ids": user.tenant_ids,
+        "tenant_info": tenant_ids_with_names(user.tenant_ids),
         "role": user.role,
         "created_at": user.created_at,
         "last_login_at": user.last_login_at,
