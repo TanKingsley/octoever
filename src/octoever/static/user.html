@@ -879,7 +879,6 @@ const app = Vue.createApp({
         this.profile.avatar = dataUrl
         try {
           await fetch('/api/v1/auth/profile', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({avatar:dataUrl}) })
-          this.toast('头像已更新','ok')
         } catch(e) { this.toast('头像上传失败','err') }
       }; input.click()
     },
