@@ -1,11 +1,10 @@
 /* ===== OctoEver 知识库管理 — 独立全屏页面 =====
    由原业务文档管理页重构而来（Phase 3）：
-   - 根目录视图：分组文件夹卡片 + 根级知识库卡片（网格）
-   - 文件夹视图：文件夹内知识库卡片
-   - 知识库详情：文档列表 Tab + 知识库配置 Tab
+   - 页面级 Tab：【知识库管理】+【检索测试】两块同页切换
+   - 知识库管理：根目录卡片网格（分组文件夹 + 知识库）/ 文件夹视图 / 知识库详情双 Tab
    - 右侧上传抽屉：绑定当前知识库，高级配置默认折叠（本次覆盖解析参数）
-   - 删除知识库二次强确认（级联删文档+向量）
-   - 检索测试已拆到独立页 /retrieve */
+   - 检索测试：KB 下拉（/kb/list）+ Top-K 可改 + 按知识库召回（/kb/{id}/test-retrieve）
+   - 删除知识库二次强确认（级联删文档+向量） */
 console.log('[OctoEver] docs-page.js loaded');
 const { createApp } = Vue;
 // 注意：icons.js 已声明全局 const Icons（window.Icons），此处不得再声明同名 const
@@ -54,6 +53,10 @@ const DocsPage = {
   data: function() {
     return {
       Icons: window.Icons || {},
+      // 页面级 tab：kb=知识库管理 | retrieve=检索测试
+      pageTab: 'kb',
+      // 检索测试（tab 内嵌）
+      kbs: [], kbId: '', topK: 3, question: '', loading: false, results: [], searched: false, _err: '', kbConfig: null,
       // 视图：root=根目录网格 | folder=文件夹 | kb=知识库详情 | preview=文档预览
       view: 'root',
       tree: { folders: [], root_kbs: [], default_kb_id: '' },
@@ -92,6 +95,8 @@ const DocsPage = {
       });
     },
     hasProcessing: function() { return this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; }); },
+    currentKb: function() { return this.kbs.find(function(k) { return k.id === this.kbId; }.bind(this)) || null; },
+    canSearch: function() { return !!this.kbId && this.question.trim().length > 0 && !this.loading; },
     highlightedContent: function() {
       var pc = this.previewContent || '';
       if (this.selectedChunkIdx < 0 || !this.previewChunks[this.selectedChunkIdx]) return pc;
@@ -199,6 +204,60 @@ const DocsPage = {
     },
     isDefaultKb: function(id) { return !!id && id === this.tree.default_kb_id; },
     strategyLabel: function(s) { return { auto:'自动', recursive:'段落', fixed:'固定大小', row:'按行', delimiter:'分隔符', sliding:'滑动' }[s] || s; },
+
+    /* ── 检索测试（tab 内嵌） ── */
+    loadKbs: async function() {
+      try {
+        var r = await fetch('/api/v1/kb/list');
+        var list = await r.json();
+        this.kbs = list || [];
+        if (this.kbs.length) {
+          this.kbId = this.kbs[0].id;
+          await this.loadConfig();
+        }
+      } catch(e) { console.error('加载知识库失败', e); }
+    },
+    loadConfig: function() {
+      var k = this.currentKb;
+      if (!k) return;
+      this.kbConfig = k.config || {};
+      var t = parseInt(k.config && k.config.top_k, 10);
+      this.topK = (t && t > 0 && t <= 20) ? t : 3;
+    },
+    selectKb: function() { this.results = []; this.searched = false; this._err = ''; this.loadConfig(); },
+    onTopKChange: function() { this.results = []; this._err = ''; },
+    doSearch: async function() {
+      if (!this.canSearch) return;
+      this.loading = true; this.searched = false; this.results = []; this._err = '';
+      try {
+        var r = await fetch('/api/v1/kb/' + this.kbId + '/test-retrieve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: this.question.trim(), top_k: this.topK }),
+        });
+        if (!r.ok) { var j = await r.json().catch(function(){return {};}); throw new Error((j && j.detail) || ('HTTP ' + r.status)); }
+        this.results = await r.json();
+      } catch(e) { this._err = e.message || String(e); }
+      this.searched = true;
+      this.loading = false;
+    },
+    switchTab: function(tab) {
+      this.pageTab = tab;
+      this.drawerOpen = false; this.modal = null;
+      if (tab === 'retrieve' && !this.kbs.length) this.loadKbs();
+      if (tab === 'kb') clearInterval(this._poll);
+    },
+    tabStyle: function(tab) {
+      var on = this.pageTab === tab;
+      return { padding:'7px 18px', borderRadius:'9px 9px 0 0', fontSize:'13px', cursor:'pointer',
+               fontWeight:on?'700':'400', background:on?'var(--surface)':'transparent',
+               color:on?'var(--primary)':'var(--text-muted)', border:'none',
+               borderBottom:on?'2px solid var(--primary)':'2px solid transparent',
+               display:'inline-flex', alignItems:'center', gap:'6px' };
+    },
+    sourceLabel: function(s) { return { exact:'精确匹配', vector:'向量检索', bm25:'BM25 关键词', rerank:'Rerank 重排' }[s] || s || ''; },
+    sourceColor: function(s) { return { exact:'#10b981', vector:'#3b82f6', bm25:'#8b5cf6', rerank:'#f59e0b' }[s] || '#94a3b8'; },
+    fmtScore: function(s) { return (Math.round((s || 0) * 1000) / 10).toFixed(1) + '%'; },
 
     /* ── 弹窗：新建分组 / 新建知识库 ── */
     openFolderModal: function() { this.modal = 'folder'; this.modalName = ''; this.modalDesc = ''; },
@@ -445,8 +504,17 @@ const DocsPage = {
     hideDocTooltip: function() { this.docTooltipShow = false; },
   },
   template: `<div style="flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)">
-    <!-- 顶部条 -->
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid var(--border);background:linear-gradient(135deg,#f0f4ff,var(--surface));flex-shrink:0">
+    <!-- 页面级 Tab：知识库管理 | 检索测试 -->
+    <div style="display:flex;align-items:flex-end;gap:4px;padding:6px 24px 0;background:linear-gradient(135deg,#f0f4ff,var(--surface));border-bottom:1px solid var(--border);flex-shrink:0">
+      <button @click="switchTab('kb')" :style="tabStyle('kb')">
+        <span v-html="Icons.doc" style="width:14px;height:14px;vertical-align:-2px;display:inline-flex"></span> 知识库管理
+      </button>
+      <button @click="switchTab('retrieve')" :style="tabStyle('retrieve')">
+        <span v-html="Icons.crosshair" style="width:14px;height:14px;vertical-align:-2px;display:inline-flex"></span> 检索测试
+      </button>
+    </div>
+    <!-- 顶部条（知识库管理 tab） -->
+    <div v-if="pageTab==='kb'" style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid var(--border);background:linear-gradient(135deg,#f0f4ff,var(--surface));flex-shrink:0">
       <div class="kb-breadcrumb" style="display:flex;align-items:center;gap:8px;font-size:13px;min-width:0;flex:1">
         <span v-if="view!=='root'" @click="backToRoot" style="cursor:pointer;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;transition:color .12s;white-space:nowrap" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">
           <span v-html="Icons.doc" style="width:14px;height:14px;color:var(--primary)"></span> 知识库管理
@@ -485,8 +553,8 @@ const DocsPage = {
       </div>
     </div>
 
-    <!-- 主体 -->
-    <div style="flex:1;min-height:0;overflow-y:auto;padding:24px 28px;background:var(--surface)">
+    <!-- 主体：知识库管理 -->
+    <div v-if="pageTab==='kb'" style="flex:1;min-height:0;overflow-y:auto;padding:24px 28px;background:var(--surface)">
 
       <!-- ═══ 根目录：卡片网格 ═══ -->
       <div v-if="view==='root'">
@@ -728,6 +796,83 @@ const DocsPage = {
                 <div v-else style="line-height:1.6;color:var(--text)">{{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}{{ (c.full||c.text||'').length>200?'...':'' }}</div>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 主体：检索测试 -->
+    <div v-if="pageTab==='retrieve'" style="flex:1;min-height:0;overflow-y:auto;background:var(--bg)">
+      <div style="padding:20px 28px 0">
+        <div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">
+          <!-- 知识库选择 -->
+          <div style="flex:0 0 240px">
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">📚 检索知识库</div>
+            <select v-model="kbId" @change="selectKb" class="config-select" style="width:100%;font-size:13px">
+              <option v-for="k in kbs" :key="k.id" :value="k.id">{{ (k.folder_name ? k.folder_name + ' / ' : '') + k.name }}</option>
+            </select>
+          </div>
+          <!-- Top-K -->
+          <div style="flex:0 0 130px">
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">Top-K（可临时改）</div>
+            <select v-model.number="topK" @change="onTopKChange" class="config-select" style="width:100%;font-size:13px">
+              <option :value="1">1</option><option :value="2">2</option><option :value="3">3</option>
+              <option :value="4">4</option><option :value="5">5</option><option :value="8">8</option>
+              <option :value="10">10</option>
+            </select>
+          </div>
+          <!-- 检索参数回显 -->
+          <div style="flex:1;min-width:280px">
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">🔎 检索参数</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <span style="font-size:11px;background:var(--primary-light);color:var(--primary);padding:4px 10px;border-radius:12px">分块策略 · {{ strategyLabel(kbConfig?.strategy) }}</span>
+              <span style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">{{ kbConfig?.search_method==='hybrid' ? '混合检索' : '向量检索' }}</span>
+              <span style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">块大小 {{ kbConfig?.chunk_size }}</span>
+              <span v-if="kbConfig?.delimiter" style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">分隔符 {{ kbConfig.delimiter }}</span>
+            </div>
+          </div>
+        </div>
+        <!-- 问题输入 -->
+        <div style="display:flex;gap:10px;margin:16px 0 18px;align-items:stretch">
+          <div style="flex:1;position:relative">
+            <span v-html="Icons.search" style="position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--text-muted);opacity:.5;width:17px;height:17px"></span>
+            <input v-model="question" @keyup.enter="doSearch" placeholder="输入测试问题，例如：退货流程是什么？售后政策怎么规定的？" style="width:100%;box-sizing:border-box;padding:12px 14px 12px 40px;border:1.5px solid var(--border);border-radius:12px;font-size:14px;outline:none;background:var(--surface);color:var(--text);transition:border-color .15s, box-shadow .15s" @focus="e=>{e.target.style.borderColor='var(--primary)';e.target.style.boxShadow='0 0 0 3px var(--primary-light)'}" @blur="e=>{e.target.style.borderColor='var(--border)';e.target.style.boxShadow='none'}">
+          </div>
+          <button @click="doSearch" :disabled="!canSearch" :style="{display:'inline-flex',alignItems:'center',gap:'7px',padding:'12px 26px',borderRadius:'12px',fontSize:'13.5px',fontWeight:'600',cursor:'pointer',background:'var(--primary)',color:'#fff',border:'none',transition:'all .15s',opacity:canSearch?1:.45}">
+            <span v-if="loading" class="spinner" style="width:14px;height:14px;border-width:2px;border-color:#fff;border-top-color:transparent"></span>
+            <span v-html="Icons.crosshair" style="width:15px;height:15px"></span>
+            {{ loading ? '检索中...' : '检索' }}
+          </button>
+        </div>
+      </div>
+      <div style="padding:4px 28px 24px;border-top:1px solid var(--border)">
+        <div v-if="!searched && !loading" class="r-empty" style="padding-top:90px">
+          <span v-html="Icons.crosshair"></span>
+          <div style="font-size:14px;font-weight:600;color:var(--text-muted)">选择知识库并输入问题，测试该知识库的召回效果</div>
+          <div style="font-size:12px;color:var(--text-dim);margin-top:4px">支持精确匹配 / 向量检索 / BM25 混合，结果按相关度排序</div>
+        </div>
+        <div v-if="loading" class="r-loading">
+          <span class="spinner"></span>
+          <div style="font-size:12.5px;color:var(--text-muted)">正在向量化问题并检索「{{ currentKb?.name }}」...</div>
+        </div>
+        <div v-if="searched && !loading" style="padding-top:18px">
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;display:flex;align-items:center;gap:8px">
+            共 <b style="color:var(--primary)">{{ results.length }}</b> 条结果
+            <span v-if="_err" style="color:#ef4444">— {{ _err }}</span>
+            <span v-else-if="!results.length" style="color:#d97706">未召回相关内容，可尝试更换知识库或调整 Top-K</span>
+          </div>
+          <div v-for="(r,i) in results" :key="i" class="r-card">
+            <div class="r-card-head">
+              <span class="r-badge">#{{ i+1 }} · {{ sourceLabel(r.source) }}</span>
+              <span style="font-size:12px;font-weight:600" :style="{color:r.score>=0.6?'#10b981':r.score>=0.4?'#f59e0b':'#ef4444'}">{{ fmtScore(r.score) }}</span>
+            </div>
+            <div class="r-meta" style="margin-bottom:8px">
+              <span><b>来源</b> {{ sourceLabel(r.source) }}</span>
+              <span v-if="r.doc_name"><b>文档</b> {{ r.doc_name }}</span>
+              <span v-if="r.chunk_index!==undefined"><b>分块</b> #{{ r.chunk_index+1 }}</span>
+              <span><b>匹配度</b> {{ fmtScore(r.score) }}</span>
+            </div>
+            <div class="r-text">{{ r.text }}</div>
           </div>
         </div>
       </div>

@@ -282,7 +282,6 @@ if static_dir.exists():
         ("/extraction",  "extraction-dist/index.html"),
         ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
-        ("/retrieve",    "retrieve.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]
     for _p in _PAGES:
         _path, _file = _p[0], _p[1]

@@ -39,7 +39,7 @@ _PUBLIC_PREFIXES = (
 )
 # 完整路径匹配（避免 "/" 误匹配所有路径）
 _PUBLIC_EXACT = {
-    "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces", "/retrieve",
+    "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
     "/login.html", "/dashboard.html", "/board.html", "/share.html",
     "/api/v1/auth/forgot-password",
 }

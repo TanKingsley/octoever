@@ -33,6 +33,18 @@ header nav .back-link svg { width:13px; height:13px; }
 .drawer-fade-enter-active .drawer-panel, .drawer-fade-leave-active .drawer-panel { transition:transform .18s ease; }
 .drawer-fade-enter-from, .drawer-fade-leave-to { opacity:0; }
 .drawer-fade-enter-from .drawer-panel, .drawer-fade-leave-to .drawer-panel { transform:translateX(100%); }
+/* ── 检索测试结果卡片 ── */
+.r-card { border:1px solid var(--border); border-radius:10px; padding:14px 16px; margin-bottom:10px; background:var(--surface); transition:box-shadow .15s, border-color .15s; }
+.r-card:hover { box-shadow:0 4px 16px rgba(0,0,0,.06); }
+.r-card-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+.r-badge { font-size:11px; font-weight:600; padding:3px 10px; border-radius:12px; background:var(--primary-light); color:var(--primary); }
+.r-meta { font-size:11px; color:var(--text-muted); display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.r-meta b { color:var(--text); font-weight:600; }
+.r-text { font-size:12.5px; line-height:1.7; color:var(--text); max-height:140px; overflow-y:auto; white-space:pre-wrap; font-family:var(--mono,ui-monospace,monospace); }
+.r-loading { text-align:center; padding:48px 20px; color:var(--text-muted); }
+.r-loading .spinner { width:26px; height:26px; border-width:3px; margin:0 auto 12px; }
+.r-empty { text-align:center; padding:48px 20px; color:var(--text-muted); }
+.r-empty svg { opacity:.25; display:block; margin:0 auto 12px; width:40px; height:40px; }
 </style>
 </head>
 <body>

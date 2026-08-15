@@ -41,14 +41,19 @@ const app = createApp({
   },
 });
 
-/* LeftNavBar — 最左侧图标导航栏（Phase 3 精简：仅 ☰ + 知识库管理 + 检索测试） */
+/* LeftNavBar — 最左侧图标导航栏（业务文档入口 → 知识库管理 tab 页面，其余模块保留） */
 app.component('left-nav-bar', {
   template: `<nav id="leftnav" style="height:100%">
     <button @click="App.toggleSidebar()" title="切换Schema面板 (Ctrl+B)" :class="{active:App.sidebarOpen}">☰</button>
     <span class="nav-divider"></span>
     <div style="flex:1"></div>
-    <a href="/retrieve" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="检索测试">${Icons.crosshair}</a>
+    <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
+    <button @click="App.layoutConfigOpen=true" title="布局配置">${Icons.table}</button>
+    <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
+    <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
+    <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
+    <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
   </nav>`,
 });
 
