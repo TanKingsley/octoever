@@ -144,7 +144,9 @@ async def forgot_password(req: ForgotPasswordRequest, request: Request):
         logger.warning(f"密码重置邮件发送失败: {e}")
         result = str(e)
     if result != "ok":
-        raise HTTPException(status_code=502, detail="邮件发送失败（SMTP 未配置或网络异常），请联系管理员重置密码")
+        # 把 SMTP 真实返回暴露出来，方便定位（认证失败/网络/缺配置等）
+        logger.warning(f"密码重置邮件发送失败，SMTP 返回: {result}")
+        raise HTTPException(status_code=502, detail=f"邮件发送失败：{result}")
     if not store.reset_password(user.username, new_pw):
         raise HTTPException(status_code=500, detail="重置密码失败，请稍后重试")
     _reset_cooldowns[user.username] = time.monotonic()

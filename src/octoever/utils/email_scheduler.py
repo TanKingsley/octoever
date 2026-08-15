@@ -131,8 +131,12 @@ class EmailScheduler:
         self._ensure_loaded()
         html = f"<div style='font-family:sans-serif;max-width:600px;margin:0 auto'><p>{body.replace(chr(10), '<br>')}</p></div>"
         smtp_host, smtp_port, smtp_user, smtp_pass, from_addr = self._resolve_smtp()
-        if not smtp_host or not smtp_user:
-            return "SMTP 未配置"
+        if not smtp_host and not smtp_user:
+            return "SMTP 未配置（服务器地址与账号均未填写，请到设置页或 .env 配置 SMTP_HOST / SMTP_USERNAME）"
+        if not smtp_host:
+            return "SMTP 未配置（缺少服务器地址 SMTP_HOST，请到设置页 SMTP 或 .env 配置）"
+        if not smtp_user:
+            return "SMTP 未配置（缺少账号 SMTP_USERNAME，请到设置页 SMTP 或 .env 配置）"
         msg = MIMEText(html, "html", "utf-8")
         msg["Subject"] = subject
         msg["From"] = from_addr
