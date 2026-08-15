@@ -507,7 +507,7 @@ const DocsPage = {
     <!-- 页面级 Tab：知识库管理 | 检索测试 -->
     <div style="display:flex;align-items:flex-end;gap:4px;padding:6px 24px 0;background:linear-gradient(135deg,#f0f4ff,var(--surface));border-bottom:1px solid var(--border);flex-shrink:0">
       <button class="kb-tab-btn" @click="switchTab('kb')" :style="tabStyle('kb')">
-        <span v-html="Icons.doc"></span><span class="kb-tab-label">知识库管理</span>
+        <span v-html="Icons.rag"></span><span class="kb-tab-label">知识库管理</span>
       </button>
       <button class="kb-tab-btn" @click="switchTab('retrieve')" :style="tabStyle('retrieve')">
         <span v-html="Icons.crosshair"></span><span class="kb-tab-label">检索测试</span>
