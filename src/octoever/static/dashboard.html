@@ -27,6 +27,9 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 .bottom-charts { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 @media (max-width:768px) { .charts,.bottom-charts { grid-template-columns:1fr; } }
 .refresh-bar { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:12px; }
+.spin { display:inline-block; animation:spin 1s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.card .label svg, .chart-box h3 svg, header nav a svg, .btn svg { width:14px !important; height:14px !important; }
 </style>
 <style></style>
 </head>
@@ -34,12 +37,12 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 
 <div id="app">
 <header>
-  <h1>📊 OctoEver 监控大盘 <span v-if="sysInfo.version" style="font-size:11px;color:var(--text-dim);font-weight:400">v{{ sysInfo.version }}</span></h1>
+  <h1><span v-html="Icons.chart"></span> OctoEver 监控大盘 <span v-if="sysInfo.version" style="font-size:11px;color:var(--text-dim);font-weight:400">v{{ sysInfo.version }}</span></h1>
   <span v-if="sysInfo.uptime_seconds" style="font-size:11px;color:var(--text-dim)">运行 {{ fmtUptime(sysInfo.uptime_seconds) }}</span>
   <nav>
-    <button @click="toggleTheme" style="background:none;border:none;cursor:pointer;font-size:14px"><span v-if="theme==='light'">🌙</span><span v-else>☀️</span></button>
-    <a href="/">💬 工作台</a>
-    <a href="/dashboard" class="active">📊 监控大盘</a>
+    <button @click="toggleTheme" style="background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;color:var(--text-muted)"><span v-html="theme==='light' ? Icons.moon : Icons.sun"></span></button>
+    <a href="/"><span v-html="Icons.chat"></span> 工作台</a>
+    <a href="/dashboard" class="active"><span v-html="Icons.chart"></span> 监控大盘</a>
   </nav>
 </header>
 
@@ -48,30 +51,31 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
     <span style="color:var(--text-muted)">{{ lastUpdate }}</span>
     <span style="color:var(--text-dim);font-size:11px">下次刷新: {{ countdown }}s</span>
     <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:11px"><input type="checkbox" v-model="autoRefresh" style="accent-color:var(--primary)"> 自动刷新</label>
-    <button class="btn btn-sm btn-ghost" @click="load" :disabled="loading">{{ loading ? '⏳' : '🔄 刷新' }}</button>
+    <button class="btn btn-sm btn-ghost" @click="load" :disabled="loading"><span v-if="loading" v-html="Icons.loading" class="spin"></span><span v-else v-html="Icons.refresh"></span> 刷新</button>
   </div>
 
   <div class="cards">
-    <div class="card" style="border-left:3px solid #1E90FF"><div class="label">📝 总查询量</div><div class="value">{{ fmt(data.overview?.total_queries) }}</div><div class="sub">今日 +{{ fmt(data.overview?.today_queries) }}</div></div>
-    <div class="card" style="border-left:3px solid #10b981"><div class="label">⚡ 缓存命中率</div><div class="value" :style="{color:colorRate(data.overview?.cache_hit_rate,50,20)}">{{ data.overview?.cache_hit_rate ?? 0 }}%</div><div class="sub">命中 {{ Math.round((data.overview?.total_queries||0)*(data.overview?.cache_hit_rate||0)/100) }} 次</div></div>
-    <div class="card" style="border-left:3px solid #ef4444"><div class="label">❌ 错误率</div><div class="value" :style="{color:colorRate(data.overview?.error_rate,5,15,true)}">{{ data.overview?.error_rate ?? 0 }}%</div><div class="sub">执行 {{ fmt(data.overview?.executed_queries) }} 次</div></div>
-    <div class="card" style="border-left:3px solid #f59e0b"><div class="label">📋 返回行数</div><div class="value">{{ (data.overview?.total_rows_returned||0).toLocaleString() }}</div><div class="sub">累计数据行</div></div>
-    <div class="card" style="border-left:3px solid #8b5cf6"><div class="label">✏️ 已标注</div><div class="value" :style="{color:(data.annotations?.rated_count||0)>0?'var(--success)':''}">{{ data.annotations?.rated_count || 0 }}</div><div class="sub">平均 {{ data.annotations?.avg_rating||0 }} 分 | 待审 {{ data.annotations?.pending||0 }}</div></div>
+    <div class="card" style="border-left:3px solid #1E90FF"><div class="label"><span v-html="Icons.search"></span> 总查询量</div><div class="value">{{ fmt(data.overview?.total_queries) }}</div><div class="sub">今日 +{{ fmt(data.overview?.today_queries) }}</div></div>
+    <div class="card" style="border-left:3px solid #10b981"><div class="label"><span v-html="Icons.zap"></span> 缓存命中率</div><div class="value" :style="{color:colorRate(data.overview?.cache_hit_rate,50,20)}">{{ data.overview?.cache_hit_rate ?? 0 }}%</div><div class="sub">命中 {{ Math.round((data.overview?.total_queries||0)*(data.overview?.cache_hit_rate||0)/100) }} 次</div></div>
+    <div class="card" style="border-left:3px solid #ef4444"><div class="label"><span v-html="Icons.alert"></span> 错误率</div><div class="value" :style="{color:colorRate(data.overview?.error_rate,5,15,true)}">{{ data.overview?.error_rate ?? 0 }}%</div><div class="sub">执行 {{ fmt(data.overview?.executed_queries) }} 次</div></div>
+    <div class="card" style="border-left:3px solid #f59e0b"><div class="label"><span v-html="Icons.table"></span> 返回行数</div><div class="value">{{ (data.overview?.total_rows_returned||0).toLocaleString() }}</div><div class="sub">累计数据行</div></div>
+    <div class="card" style="border-left:3px solid #8b5cf6"><div class="label"><span v-html="Icons.edit"></span> 已标注</div><div class="value" :style="{color:(data.annotations?.rated_count||0)>0?'var(--success)':''}">{{ data.annotations?.rated_count || 0 }}</div><div class="sub">平均 {{ data.annotations?.avg_rating||0 }} 分 | 待审 {{ data.annotations?.pending||0 }}</div></div>
   </div>
 
   <div class="charts">
-    <div class="chart-box"><h3>📈 每日查询趋势 (近30天)</h3><div class="chart" id="c-trend"></div></div>
-    <div class="chart-box"><h3>🔣 SQL 方言分布</h3><div class="chart" id="c-dialect"></div></div>
+    <div class="chart-box"><h3><span v-html="Icons.trending"></span> 每日查询趋势 (近30天)</h3><div class="chart" id="c-trend"></div></div>
+    <div class="chart-box"><h3><span v-html="Icons.code"></span> SQL 方言分布</h3><div class="chart" id="c-dialect"></div></div>
   </div>
   <div class="charts bottom-charts">
-    <div class="chart-box"><h3>📋 最常查询的表 Top 10</h3><div class="chart" id="c-tables"></div></div>
-    <div class="chart-box"><h3>✏️ 标注统计</h3><div class="chart" id="c-annotations"></div></div>
+    <div class="chart-box"><h3><span v-html="Icons.table"></span> 最常查询的表 Top 10</h3><div class="chart" id="c-tables"></div></div>
+    <div class="chart-box"><h3><span v-html="Icons.edit"></span> 标注统计</h3><div class="chart" id="c-annotations"></div></div>
   </div>
 </main>
 </div>
 
 <script src="/js/lib/vue/vue.global.prod.js?v=300"></script>
 <script src="/js/lib/echarts/echarts.min.js?v=300"></script>
+<script src="/js/icons.js?v={{CACHE_VER}}"></script>
 <script>
 (function(){
   const token = localStorage.getItem('nl2sql_token');
@@ -93,6 +97,7 @@ const API = '/api/v1';
 
 createApp({
   setup() {
+    const Icons = window.Icons;
     const theme = ref(localStorage.getItem('nl2sql-theme') || 'light');
     const data = reactive({ overview:{}, daily_trend:[], dialect_distribution:[], top_tables:[], annotations:{} });
     const loading = ref(false);
@@ -214,7 +219,7 @@ createApp({
     });
     onBeforeUnmount(() => { clearInterval(timer); clearInterval(cdTimer); Object.values(charts).forEach(c => c.dispose()); });
 
-    return { theme, data, sysInfo, loading, lastUpdate, countdown, autoRefresh, toggleTheme, load, fmt, colorRate, fmtUptime };
+    return { Icons, theme, data, sysInfo, loading, lastUpdate, countdown, autoRefresh, toggleTheme, load, fmt, colorRate, fmtUptime };
   }
 }).mount('#app');
 </script>
