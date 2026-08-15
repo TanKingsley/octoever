@@ -184,11 +184,11 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='members'}" @click="tab='members'">
         <span v-html="Icons.users"></span>成员管理<span v-if="tab!=='members'" class="tab-count">{{ users.length }}</span><span class="tab-dot"></span>
       </div>
-      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">
-        <span v-html="Icons.doc"></span>操作审计<span class="tab-dot"></span>
-      </div>
       <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
         <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
+      </div>
+      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">
+        <span v-html="Icons.doc"></span>操作审计<span class="tab-dot"></span>
       </div>
       <div class="sidebar-footer">
         <div class="footer-logout" @click="doLogout">
