@@ -527,7 +527,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   <option v-for="u in uniqueUsers" :key="u" :value="u">{{ u }}</option>
                 </select>
               </th>
-              <th style="width:110px;text-align:center">
+              <th style="width:160px;text-align:center">
                 所属空间
                 <select class="th-select" v-model="auditFilter.tenant" @change="loadAudit()">
                   <option value="">全部</option>
