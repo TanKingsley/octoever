@@ -225,6 +225,8 @@ class AuditLog:
             "示例管理":   {"bg": "#f3e8ff", "fg": "#7c3aed"},
             "标注管理":   {"bg": "#ecfccb", "fg": "#4d7c0f"},
             "洞察反馈":   {"bg": "#fff7ed", "fg": "#c2410c"},
+            "任务运行":   {"bg": "#e0e7ff", "fg": "#4338ca"},
+            "任务链运行": {"bg": "#ddd6fe", "fg": "#5b21b6"},
         }
         self._migrate_json_once()
         from ..models.base import get_meta_session

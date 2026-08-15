@@ -477,7 +477,7 @@ var state = reactive({
             }
           }
           if (!d) {
-            var r = await fetch('/api/v1/execute', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sql:card.sql}) });
+            var r = await fetch('/api/v1/execute', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sql:card.sql, board_name: (state.board && state.board.name) || ''}) });
             d = await r.json();
             if (d.columns && d.rows) {
               card._cols = d.columns; card._rows = d.rows;

@@ -195,6 +195,8 @@ async def retry_task(task_id: str, request: Request):
     _require_role(request, "analyst")
     count = await get_extraction_engine(get_tenant(request)).retry_failed(task_id)
     logger.info(f"重试任务失败项: id={task_id[:12]} retried={count}")
+    t = get_extraction_store(get_tenant(request)).get_task(task_id)
+    _log(request, "任务运行", f"重跑任务: {t.name}" if t else f"重跑任务: id={task_id}")
     return {"status": "ok", "retried": count}
 
 

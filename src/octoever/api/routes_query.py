@@ -527,7 +527,10 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
             clean_rows.append(clean_row)
 
     from ..utils.audit_log import audit
-    audit(username, "SQL执行", f"直接执行 SQL: {req.sql[:120]}", request.client.host if request.client else "")
+    detail = f"直接执行 SQL: {req.sql[:120]}"
+    if req.board_name:
+        detail += f"（看板: {req.board_name}）"
+    audit(username, "SQL执行", detail, request.client.host if request.client else "")
     return SQLResult(
         sql=req.sql,
         executed=True,

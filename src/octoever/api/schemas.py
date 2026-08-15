@@ -40,6 +40,7 @@ class TrainBatchRequest(BaseModel):
 class ExecuteSQLRequest(BaseModel):
     sql: str = Field(..., min_length=1, max_length=10000)
     limit: int | None = Field(default=None, ge=1, le=10000)
+    board_name: str | None = Field(default=None, description="来源看板名称（看板卡片执行时传入，用于审计标注）")
 
 
 class ExportRequest(BaseModel):

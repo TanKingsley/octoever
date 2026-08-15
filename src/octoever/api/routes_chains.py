@@ -325,6 +325,8 @@ async def retry_chain_task(task_id: str, request: Request):
     _require_role(request, "analyst")
     count = await get_extraction_engine(get_tenant(request)).retry_failed(task_id)
     logger.info(f"重试链任务失败项: id={task_id[:12]} retried={count}")
+    t = get_chain_store(get_tenant(request)).get_task(task_id)
+    _log(request, "任务链运行", f"重跑任务链: {t.name}" if t else f"重跑任务链: id={task_id}")
     return {"status": "ok", "retried": count}
 
 
