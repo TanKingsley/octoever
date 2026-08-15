@@ -510,23 +510,10 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:10px;color:var(--text-dim)">
             <span>
               {{ auditLoading ? '加载中...' : '共 '+auditLogs.length+' 条记录' }}
-              <span v-if="auditFilter.type || auditFilter.username" style="color:var(--primary)">（已筛选）</span>
+              <span v-if="auditFilter.type || auditFilter.username || auditFilter.category" style="color:var(--primary)">（已筛选）</span>
               <span style="margin-left:8px">最多保留 5000 条</span>
             </span>
             <span v-if="auditFilter._preset" style="color:var(--primary);font-size:10px">{{ timePresetLabel }}</span>
-          </div>
-          <!-- 类型概览：板块（左）| 操作类型（右） -->
-          <div style="margin-bottom:12px;border:1px solid var(--border);border-radius:8px;padding:10px 12px">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;font-size:11px;font-weight:600">
-              <span>操作类型（按板块）</span>
-              <span style="font-size:10px;color:var(--text-dim)">共 {{ actionTypes.length }} 种</span>
-            </div>
-            <div v-for="g in auditCategories" :key="g.category" style="display:flex;gap:10px;padding:4px 0;border-top:1px dashed var(--border)">
-              <div style="flex:0 0 84px;font-size:11px;font-weight:600;padding-top:2px">{{ g.category }}</div>
-              <div style="flex:1;display:flex;flex-wrap:wrap;gap:5px">
-                <span v-for="t in g.types" :key="t.action" class="audit-badge" :style="{background:t.bg,color:t.fg}" :title="t.action + ' ×' + t.count">{{ t.action }}<span style="opacity:.55;margin-left:3px">{{ t.count }}</span></span>
-              </div>
-            </div>
           </div>
           <!-- 表格 -->
           <div v-if="auditLoading" style="text-align:center;padding:30px"><span class="spinner"></span></div>
@@ -540,13 +527,22 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   <option v-for="u in uniqueUsers" :key="u" :value="u">{{ u }}</option>
                 </select>
               </th>
-              <th style="width:200px;text-align:center">
-                类型
+              <th style="width:130px;text-align:center">
+                板块
+                <select class="th-select" v-model="auditFilter.category" @change="onCategoryFilter()">
+                  <option value="">全部</option>
+                  <option v-for="g in auditCategories" :key="g.category" :value="g.category">{{ g.category }}</option>
+                </select>
+              </th>
+              <th style="width:170px;text-align:center">
+                操作类型
                 <select class="th-select" v-model="auditFilter.type" @change="loadAudit()">
                   <option value="">全部</option>
-                  <optgroup v-for="g in auditCategories" :key="'g'+g.category" :label="g.category">
-                    <option v-for="t in g.types" :key="t.action" :value="t.action">{{ t.action }}</option>
-                  </optgroup>
+                  <template v-for="g in auditCategories" :key="'g'+g.category">
+                    <optgroup v-if="!auditFilter.category || auditFilter.category===g.category" :label="g.category">
+                      <option v-for="t in g.types" :key="t.action" :value="t.action">{{ t.action }}</option>
+                    </optgroup>
+                  </template>
                 </select>
               </th>
               <th>详情</th>
@@ -558,6 +554,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <tr v-for="a in auditLogs" :key="a.id">
                 <td style="font-size:10px;white-space:nowrap;color:var(--text-dim)">{{ fmtTime(a.timestamp) }}</td>
                 <td style="text-align:center"><span style="font-weight:500">{{ a.user }}</span></td>
+                <td style="text-align:center;font-size:10px;color:var(--text-dim)">{{ a.category || '其他' }}</td>
                 <td style="text-align:center"><span class="audit-badge" :style="auditBadgeStyle(a.action)">{{ a.action }}</span></td>
                 <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="a.detail">{{ a.detail }}</td>
                 <td style="font-size:10px;color:var(--text-dim);font-family:var(--mono)">{{ a.ip || '-' }}</td>
@@ -705,7 +702,7 @@ const app = Vue.createApp({
       auditLogs: [],
       auditLoading: false,
       filterOpen: null,
-      auditFilter: { type:'', username:'', date_from:'', date_to:'', _preset:null },
+      auditFilter: { type:'', username:'', category:'', date_from:'', date_to:'', _preset:null },
       timePresets: [
         {key:'today',label:'今日'},{key:'yesterday',label:'昨日'},
         {key:'7d',label:'近7天'},{key:'30d',label:'近30天'},
@@ -1111,6 +1108,7 @@ const app = Vue.createApp({
       this.auditLoading = true
       try {
         let url = '/api/v1/admin/audit?limit=200'
+        if (this.auditFilter.category) url += '&category='+encodeURIComponent(this.auditFilter.category)
         if (this.auditFilter.type) url += '&type='+encodeURIComponent(this.auditFilter.type)
         if (this.auditFilter.username) url += '&username='+encodeURIComponent(this.auditFilter.username)
         if (this.auditFilter.date_from) url += '&date_from='+encodeURIComponent(this.auditFilter.date_from)
@@ -1120,8 +1118,16 @@ const app = Vue.createApp({
       } catch(e) {}
       this.auditLoading = false
     },
+    onCategoryFilter() {
+      // 切换板块后，若已选类型不属于新板块则清空类型
+      if (this.auditFilter.type) {
+        const t = this.actionTypes.find(x => x.action === this.auditFilter.type)
+        if (t && (t.category || '其他') !== this.auditFilter.category) this.auditFilter.type = ''
+      }
+      this.loadAudit()
+    },
     clearAuditFilter() {
-      this.auditFilter = { type:'', username:'', date_from:'', date_to:'', _preset:null }
+      this.auditFilter = { type:'', username:'', category:'', date_from:'', date_to:'', _preset:null }
       this.loadAudit()
     },
     exportAuditCSV() {

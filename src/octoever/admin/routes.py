@@ -393,12 +393,12 @@ async def accept_invite(token: str, req: InviteAcceptRequest):
 # ---- 审计日志 ----
 
 @router.get("/audit")
-async def query_audit(request: Request, type: str = "", username: str = "",
+async def query_audit(request: Request, type: str = "", category: str = "", username: str = "",
                        date_from: str = "", date_to: str = "",
                        limit: int = 50, offset: int = 0):
     """查询审计日志（支持筛选和分页）。"""
     _require_admin(request)
-    from ..utils.audit_log import list_audit_logs
+    from ..utils.audit_log import list_audit_logs, category_for_action
     entries = list_audit_logs()
     # 旧英文名 → 中文名兼容映射（反向）
     _legacy_reverse = {
@@ -416,6 +416,8 @@ async def query_audit(request: Request, type: str = "", username: str = "",
         legacy_keys = [k for k, v in _legacy_reverse.items() if v == type]
         match_set = {type, *legacy_keys}
         entries = [e for e in entries if e.get("action") in match_set]
+    if category:
+        entries = [e for e in entries if category_for_action(e.get("action", "")) == category]
     if username:
         entries = [e for e in entries if e.get("user") == username]
     if date_from:
@@ -425,7 +427,10 @@ async def query_audit(request: Request, type: str = "", username: str = "",
         dt = date_to + " 23:59:59" if " " not in date_to else date_to
         entries = [e for e in entries if e.get("timestamp", "") <= dt]
     total = len(entries)
-    return {"entries": entries[offset:offset + limit], "total": total}
+    page = entries[offset:offset + limit]
+    for e in page:
+        e["category"] = category_for_action(e.get("action", ""))
+    return {"entries": page, "total": total}
 
 
 # ---- 备份恢复 ----
