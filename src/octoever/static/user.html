@@ -309,6 +309,10 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                 <input class="form-input" v-model="newUser.password" type="password" placeholder="至少8位，含字母+数字" autocomplete="new-password" style="width:200px">
               </div>
               <div class="form-group">
+                <label>邮箱（可选）</label>
+                <input class="form-input" v-model="newUser.email" placeholder="用于通知和邀请" style="width:200px">
+              </div>
+              <div class="form-group">
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
                   <button class="role-picker-btn" :class="[{open:pickerOpen==='newUser'}, 'role-color-'+newUser.role]" type="button" @click.stop="togglePicker('newUser')">
@@ -573,7 +577,7 @@ const app = Vue.createApp({
       userSearch: '',
       addUserTab: 'create',  // 'create' | 'invite'
       // 新建用户
-      newUser: { username:'', password:'', role:'viewer', tenant_id:'default', tenant_ids:['default'] },
+      newUser: { username:'', password:'', email:'', role:'viewer', tenant_id:'default', tenant_ids:['default'] },
       creating: false,
       createMsg: '',
       // 邀请
@@ -805,13 +809,14 @@ const app = Vue.createApp({
       const u = this.newUser
       if (!u.username || !u.password) { this.createMsg='请填写用户名和密码'; return }
       if (u.password.length < 8 || !/[a-zA-Z]/.test(u.password) || !/[0-9]/.test(u.password)) { this.createMsg='密码需8位以上，含字母和数字'; return }
+      if (u.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.email)) { this.createMsg='邮箱格式不正确'; return }
       if (!u.tenant_ids || !u.tenant_ids.length) { this.createMsg='请至少选择一个空间'; return }
       this.creating = true; this.createMsg = ''
       try {
-        const body = { username: u.username, password: u.password, role: u.role, tenant_id: u.tenant_ids[0], tenant_ids: u.tenant_ids }
+        const body = { username: u.username, password: u.password, email: u.email, role: u.role, tenant_id: u.tenant_ids[0], tenant_ids: u.tenant_ids }
         const r = await fetch('/api/v1/admin/users', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) })
         const d = await r.json()
-        if (r.ok) { this.createMsg='✅ 用户 '+d.username+' 已创建'; this.newUser={username:'',password:'',role:'viewer',tenant_id:'default',tenant_ids:['default']}; await this.loadUsers() }
+        if (r.ok) { this.createMsg='✅ 用户 '+d.username+' 已创建'; this.newUser={username:'',password:'',email:'',role:'viewer',tenant_id:'default',tenant_ids:['default']}; await this.loadUsers() }
         else this.createMsg = '❌ ' + (d.detail||'失败')
       } catch(e) { this.createMsg='❌ 网络错误' }
       this.creating = false
