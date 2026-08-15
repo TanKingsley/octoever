@@ -157,6 +157,8 @@ app = FastAPI(
     description="Natural Language to SQL — 自然语言查询数据库",
     version="0.11.12",
     lifespan=lifespan,
+    # /docs 被业务文档管理页面占用，Swagger 挪到 /api/docs
+    docs_url="/api/docs",
 )
 
 # 静态资源禁用缓存（开发阶段，js/css 修改后立即生效）
@@ -270,6 +272,7 @@ if static_dir.exists():
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
         ("/spaces",      "spaces.html"),
+        ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]
     for _p in _PAGES:
         _path, _file = _p[0], _p[1]

@@ -33,7 +33,7 @@ _PUBLIC_PREFIXES = (
     "/auth/",
     "/api/v1/auth/login",
     "/api/v1/health",
-    "/docs", "/openapi.json", "/redoc",
+    "/docs", "/api/docs", "/openapi.json", "/redoc",
     "/static/", "/js/", "/css/", "/img/", "/extraction-dist/",
     "/favicon.ico",
 )

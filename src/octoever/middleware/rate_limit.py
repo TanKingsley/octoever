@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 # 不限制速率的路径前缀
 _UNLIMITED_PATHS = (
     "/api/v1/health",
-    "/docs",
+    "/docs", "/api/docs",
     "/openapi.json",
     "/redoc",
     "/static",

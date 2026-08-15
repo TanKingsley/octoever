@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<script>document.documentElement.setAttribute('data-theme', localStorage.getItem('nl2sql-theme')||'light')</script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OctoEver 业务文档</title>
+<link rel="icon" type="image/png" sizes="16x16" href="/img/octopus_logo_red_16.png?v={{CACHE_VER}}">
+<link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
+<link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
+<style>
+body { margin:0; background:var(--bg); }
+#app { height:100vh; display:flex; flex-direction:column; }
+header { padding:0 24px; display:flex; align-items:center; justify-content:space-between; background:var(--surface); border-bottom:1px solid var(--border); height:56px; flex-shrink:0; }
+header h1 { margin:0; font-size:16px; font-weight:700; color:var(--text); display:flex; align-items:center; gap:8px; letter-spacing:-0.3px; }
+header h1 svg { width:20px; height:20px; }
+header nav { display:flex; gap:16px; align-items:center; }
+header nav .back-link { color:var(--primary); display:inline-flex; align-items:center; gap:5px; font-weight:500; border:1px solid var(--primary); border-radius:999px; padding:0 12px; height:26px; box-sizing:border-box; text-decoration:none; font-size:13px; }
+header nav .back-link:hover { color:var(--primary-dark); border-color:var(--primary-dark); }
+header nav .back-link svg { width:13px; height:13px; }
+</style>
+</head>
+<body>
+
+<div id="app">
+<header>
+  <nav>
+    <a href="/" class="back-link"><span v-html="Icons.chat"></span> 返回工作台</a>
+  </nav>
+  <h1><span v-html="Icons.doc" style="color:var(--primary)"></span> 业务文档管理</h1>
+  <nav>
+    <button @click="toggleTheme" title="切换主题" style="background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;color:var(--text-muted);width:26px;height:26px;padding:0"><span v-html="theme==='light' ? Icons.moon : Icons.sun"></span></button>
+  </nav>
+</header>
+<docs-page></docs-page>
+</div>
+
+<script src="/js/lib/vue/vue.global.prod.js?v=20250713"></script>
+<script src="/js/icons.js?v={{CACHE_VER}}"></script>
+<script src="/js/docs-page.js?v={{CACHE_VER}}"></script>
+</body>
+</html>
