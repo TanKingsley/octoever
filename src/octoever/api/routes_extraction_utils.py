@@ -46,7 +46,7 @@ def get_tenant(request: Request) -> str:
 def _log(request: Request, action: str, detail: str = "") -> None:
     try:
         from ..utils.audit_log import audit as _audit
-        user = request.scope.get("user", "unknown")
+        user = request.scope.get("username", "unknown")
         ip = request.client.host if request.client else ""
         _audit(user, action, detail, ip)
     except Exception:
