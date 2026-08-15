@@ -30,6 +30,9 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
 .spin { display:inline-block; animation:spin 1s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
 .card .label svg, .chart-box h3 svg, header nav a svg, .btn svg { width:14px !important; height:14px !important; }
+.refresh-btn { padding:4px 14px; box-shadow:0 1px 2px rgba(0,0,0,.08); }
+.refresh-btn:hover { transform:translateY(-1px); box-shadow:0 2px 6px rgba(0,0,0,.15); }
+.refresh-btn:active { transform:translateY(0) scale(.96); }
 </style>
 <style></style>
 </head>
@@ -50,7 +53,7 @@ main { max-width:1400px; width:100%; margin:0 auto; padding:16px 24px; }
     <span style="color:var(--text-muted)">{{ lastUpdate }}</span>
     <span style="color:var(--text-dim);font-size:11px">下次刷新: {{ countdown }}s</span>
     <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:11px"><input type="checkbox" v-model="autoRefresh" style="accent-color:var(--primary)"> 自动刷新</label>
-    <button class="btn btn-sm btn-ghost" @click="load" :disabled="loading"><span v-if="loading" v-html="Icons.loading" class="spin"></span><span v-else v-html="Icons.refresh"></span> 刷新</button>
+    <button class="btn btn-sm btn-primary refresh-btn" @click="load" :disabled="loading"><span v-if="loading" v-html="Icons.loading" class="spin"></span><span v-else v-html="Icons.refresh"></span> 刷新</button>
   </div>
 
   <div class="cards">
