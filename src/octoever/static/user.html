@@ -120,12 +120,18 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .role-stat .rs-icon svg { width:13px;height:13px;opacity:.7 }
 /* 角色自定义下拉 */
 .role-picker { position:relative;display:inline-block }
-.role-picker-btn { display:inline-flex;align-items:center;gap:6px;padding:4px 8px;font-size:11px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;white-space:nowrap;overflow:visible;transition:border-color .15s }
-.role-picker-btn:hover { border-color:var(--primary) }
+.role-picker-btn { display:inline-flex;align-items:center;gap:5px;padding:2px 8px;font-size:10px;font-weight:600;border:1px solid transparent;border-radius:10px;cursor:pointer;white-space:nowrap;overflow:visible;transition:filter .15s,box-shadow .15s,border-color .15s }
+.role-picker-btn:hover { filter:brightness(.96) }
 .role-picker-btn.open { border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-light) }
 .role-picker-btn .rp-ic { display:inline-flex }
-.role-picker-btn .rp-ic svg { width:15px;height:15px;opacity:.75 }
-.role-picker-btn .rp-caret { margin-left:2px;opacity:.5 }
+.role-picker-btn .rp-ic svg { width:11px;height:11px;opacity:.8 }
+.role-picker-btn .rp-caret { margin-left:1px;opacity:.5 }
+/* 胶囊徽章配色（特异性高于 .badge-* 基础类，使按钮继承角色底色） */
+.role-picker-btn.badge-super_admin { background:#ede9fe; color:#5b21b6 }
+.role-picker-btn.badge-admin { background:#fef3c7; color:#92400e }
+.role-picker-btn.badge-analyst { background:#dbeafe; color:#1e40af }
+.role-picker-btn.badge-editor { background:#d1fae5; color:#065f46 }
+.role-picker-btn.badge-viewer { background:#f3f4f6; color:#374151 }
 .role-menu { position:absolute;top:calc(100% + 4px);left:0;z-index:60;min-width:152px;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:4px }
 .role-menu-item { display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:12px;border-radius:6px;cursor:pointer;color:var(--text);user-select:none }
 .role-menu-item:hover { background:var(--bg) }
@@ -324,7 +330,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <div class="form-group">
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
-                  <button class="role-picker-btn" :class="[{open:pickerOpen==='newUser'}, 'role-color-'+newUser.role]" type="button" @click.stop="togglePicker('newUser')">
+                  <button class="role-picker-btn" :class="[{open:pickerOpen==='newUser'}, 'badge-'+newUser.role]" type="button" @click.stop="togglePicker('newUser')">
                     <span class="tip"><span class="rp-ic" v-html="roleIcon(newUser.role)"></span><span class="tip-bubble">{{ roleDesc(newUser.role) }}</span></span>{{ roleName(newUser.role) }}
                     <span class="rp-caret" v-html="Icons.chevronDown"></span>
                   </button>
@@ -360,7 +366,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <div class="form-group">
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
-                  <button class="role-picker-btn" :class="[{open:pickerOpen==='invite'}, 'role-color-'+invite.role]" type="button" @click.stop="togglePicker('invite')">
+                  <button class="role-picker-btn" :class="[{open:pickerOpen==='invite'}, 'badge-'+invite.role]" type="button" @click.stop="togglePicker('invite')">
                     <span class="tip"><span class="rp-ic" v-html="roleIcon(invite.role)"></span><span class="tip-bubble">{{ roleDesc(invite.role) }}</span></span>{{ roleName(invite.role) }}
                     <span class="rp-caret" v-html="Icons.chevronDown"></span>
                   </button>
@@ -432,7 +438,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="roleChanging[u.username] = null">取消</button>
                   </template>
                   <div v-else class="role-picker" @click.stop>
-                    <button class="role-picker-btn" :class="[{open:pickerOpen===u.username}, 'role-color-'+u.role]" type="button" @click.stop="togglePicker(u.username)">
+                    <button class="role-picker-btn" :class="[{open:pickerOpen===u.username}, 'badge-'+u.role]" type="button" @click.stop="togglePicker(u.username)">
                       <span class="tip"><span class="rp-ic" v-html="roleIcon(u.role)"></span><span class="tip-bubble">{{ roleDesc(u.role) }}</span></span>{{ roleName(u.role) }}
                       <span class="rp-caret" v-html="Icons.chevronDown"></span>
                     </button>
