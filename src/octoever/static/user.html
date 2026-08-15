@@ -554,7 +554,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <tr v-for="a in auditLogs" :key="a.id">
                 <td style="font-size:10px;white-space:nowrap;color:var(--text-dim)">{{ fmtTime(a.timestamp) }}</td>
                 <td style="text-align:center"><span style="font-weight:500">{{ a.user }}</span></td>
-                <td style="text-align:center;font-size:10px;color:var(--text-dim)">{{ a.category || '其他' }}</td>
+                <td style="text-align:center"><span class="audit-badge" :style="categoryStyle(a.category)">{{ a.category || '其他' }}</span></td>
                 <td style="text-align:center"><span class="audit-badge" :style="auditBadgeStyle(a.action)">{{ a.action }}</span></td>
                 <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="a.detail">{{ a.detail }}</td>
                 <td style="font-size:10px;color:var(--text-dim);font-family:var(--mono)">{{ a.ip || '-' }}</td>
@@ -709,6 +709,15 @@ const app = Vue.createApp({
       ],
       actionTypes: [],
       categoryOrder: ['账号与权限','数据查询','智能提取','数据资产','系统配置','审批管控','其他'],
+      categoryColors: {
+        '账号与权限': { bg:'#fda4af', fg:'#881337' },
+        '数据查询':   { bg:'#93c5fd', fg:'#1e40af' },
+        '智能提取':   { bg:'#c4b5fd', fg:'#5b21b6' },
+        '数据资产':   { bg:'#6ee7b7', fg:'#065f46' },
+        '系统配置':   { bg:'#fdba74', fg:'#9a3412' },
+        '审批管控':   { bg:'#f0abfc', fg:'#86198f' },
+        '其他':       { bg:'#cbd5e1', fg:'#334155' },
+      },
       // 空间列表
       tenants: [],
       // 角色变更确认
@@ -1085,6 +1094,10 @@ const app = Vue.createApp({
     auditBadgeStyle(action) {
       const t = this.actionTypes.find(x => x.action === action)
       return t ? {background:t.bg, color:t.fg} : {background:'#f5f5f4', color:'#78716c'}
+    },
+    categoryStyle(cat) {
+      const c = this.categoryColors[cat] || {bg:'#f1f5f9', fg:'#475569'}
+      return {background:c.bg, color:c.fg}
     },
     async loadActionTypes() {
       try {
