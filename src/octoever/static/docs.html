@@ -29,7 +29,10 @@ header nav .back-link svg { width:13px; height:13px; }
 .kb-tab-btn svg { width:15px !important; height:15px !important; display:block; }
 .kb-tab-btn > span:first-child { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
 .kb-tab-label { white-space:nowrap; }
-.kb-breadcrumb span[style*="cursor:pointer"]:hover svg { color:var(--primary); }
+/* 面包屑：图标与文字水平居中同一水平线 */
+.kb-breadcrumb { line-height:1; }
+.kb-crumb-ic { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.kb-crumb-ic svg { width:15px !important; height:15px !important; }
 /* ── 上传抽屉 ── */
 .drawer-overlay { position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:10000; display:flex; justify-content:flex-end; }
 .drawer-panel { width:880px; max-width:94vw; height:100%; background:var(--surface); display:flex; flex-direction:column; box-shadow:-12px 0 40px rgba(0,0,0,.15); }

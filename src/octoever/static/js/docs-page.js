@@ -517,25 +517,25 @@ const DocsPage = {
     <div v-if="pageTab==='kb'" style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid var(--border);background:linear-gradient(135deg,#f0f4ff,var(--surface));flex-shrink:0">
       <div class="kb-breadcrumb" style="display:flex;align-items:center;gap:8px;font-size:13px;min-width:0;flex:1">
         <span v-if="view!=='root'" @click="backToRoot" style="cursor:pointer;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;transition:color .12s;white-space:nowrap" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">
-          <span v-html="Icons.doc" style="width:14px;height:14px;color:var(--primary)"></span> 知识库管理
+          <span class="kb-crumb-ic" v-html="Icons.doc" style="color:var(--primary)"></span><span>知识库</span>
         </span>
         <span v-if="view!=='root'" style="color:var(--text-muted);opacity:.5">/</span>
         <span v-if="view==='folder'" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--text);white-space:nowrap">
-          <span v-html="Icons.folder" style="width:14px;height:14px;color:#f59e0b"></span> {{ currentFolder?.name }}
+          <span class="kb-crumb-ic" v-html="Icons.folder" style="color:#f59e0b"></span><span>{{ currentFolder?.name }}</span>
         </span>
         <span v-if="view==='kb'" style="display:inline-flex;align-items:center;gap:6px;min-width:0">
           <span v-if="currentKb?.folder_id" @click="backToFolder" style="cursor:pointer;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;transition:color .12s" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">
-            <span v-html="Icons.folder" style="width:14px;height:14px;color:#f59e0b"></span> {{ currentFolder?.name }}
+            <span class="kb-crumb-ic" v-html="Icons.folder" style="color:#f59e0b"></span><span>{{ currentFolder?.name }}</span>
           </span>
           <span v-if="currentKb?.folder_id" style="color:var(--text-muted);opacity:.5">/</span>
           <span style="font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-            <span v-html="Icons.doc" style="width:14px;height:14px;color:var(--primary);display:inline-block;vertical-align:-2px"></span> {{ currentKb?.name }}
+            <span class="kb-crumb-ic" v-html="Icons.doc" style="color:var(--primary)"></span><span>{{ currentKb?.name }}</span>
           </span>
           <span v-if="isDefaultKb(currentKb?.id)" class="kb-badge">默认</span>
         </span>
         <span v-if="view==='root'" style="font-weight:600;color:var(--text);display:inline-flex;align-items:center;gap:6px">
-          <span v-html="Icons.doc" style="width:14px;height:14px;color:var(--primary)"></span> 知识库管理
-          <span style="font-weight:400;font-size:11px;color:var(--text-muted)">（{{ tree.folders.length + tree.root_kbs.length }} 个知识库）</span>
+          <span class="kb-crumb-ic" v-html="Icons.doc" style="color:var(--primary)"></span><span>知识库</span>
+          <span style="font-weight:400;font-size:11px;color:var(--text-muted)">（文件夹 {{ tree.folders.length }} · 知识库 {{ tree.root_kbs.length }}）</span>
         </span>
       </div>
       <!-- 根/文件夹视图工具栏 -->
