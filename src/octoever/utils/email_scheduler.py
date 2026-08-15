@@ -107,25 +107,35 @@ class EmailScheduler:
         self._ensure_loaded()
         return self._send_email("<h3>NL2SQL 邮件推送测试</h3><p>配置成功！</p>")
 
+    def _resolve_smtp(self) -> tuple[str, int, str, str, str]:
+        """解析 SMTP：优先设置页 email_schedule.json，字段为空时逐项回退 .env（settings）。
+
+        返回 (host, port, user, password, from_addr)。发件人规则：
+        - 设置页配了 smtp_user → 发件人就是它
+        - 否则用 .env 的 SMTP_FROM_ADDR（未配则退回 SMTP_USERNAME）
+        """
+        self._ensure_loaded()
+        cfg = self._config
+        host = cfg.get("smtp_host") or settings.smtp_host
+        port = int(cfg.get("smtp_port") or settings.smtp_port or 587)
+        user = cfg.get("smtp_user") or settings.smtp_username
+        password = _deobfuscate(cfg.get("smtp_pass") or "") or settings.smtp_password
+        if cfg.get("smtp_user"):
+            from_addr = cfg["smtp_user"]
+        else:
+            from_addr = settings.smtp_from_addr or settings.smtp_username
+        return host, port, user, password, from_addr
+
     def send_single(self, to: str, subject: str, body: str) -> str:
-        """发送单封邮件（用于邀请等场景）。"""
+        """发送单封邮件（用于邀请/重置密码等场景）。"""
         self._ensure_loaded()
         html = f"<div style='font-family:sans-serif;max-width:600px;margin:0 auto'><p>{body.replace(chr(10), '<br>')}</p></div>"
-        cfg = self._config.copy()
-        cfg["to"] = to
-        cfg["subject"] = subject
-        # 临时覆盖配置
-        import smtplib
-        from email.mime.text import MIMEText
-        smtp_host = cfg.get("smtp_host", "")
-        smtp_port = int(cfg.get("smtp_port", 587))
-        smtp_user = cfg.get("smtp_user", "")
-        smtp_pass = _deobfuscate(cfg.get("smtp_pass", ""))
+        smtp_host, smtp_port, smtp_user, smtp_pass, from_addr = self._resolve_smtp()
         if not smtp_host or not smtp_user:
             return "SMTP 未配置"
         msg = MIMEText(html, "html", "utf-8")
         msg["Subject"] = subject
-        msg["From"] = smtp_user
+        msg["From"] = from_addr
         msg["To"] = to
         try:
             if smtp_port == 465:
@@ -134,7 +144,7 @@ class EmailScheduler:
                 server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
                 server.starttls()
             server.login(smtp_user, smtp_pass)
-            server.sendmail(smtp_user, [to], msg.as_string())
+            server.sendmail(from_addr, [to], msg.as_string())
             server.quit()
             return "ok"
         except Exception as e:
@@ -178,24 +188,25 @@ class EmailScheduler:
         return self._send_email(body)
 
     def _send_email(self, html_body: str) -> str:
-        """实际发送邮件。"""
+        """实际发送邮件（日报/测试）。"""
+        self._ensure_loaded()
         cfg = self._config
-        if not cfg.get("to") or not cfg.get("smtp_host"):
-            return "请先配置收件人和 SMTP 服务器"
+        smtp_host, smtp_port, smtp_user, smtp_pass, from_addr = self._resolve_smtp()
+        if not cfg.get("to") or not smtp_host or not smtp_user:
+            return "请先配置收件人和 SMTP"
         try:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = cfg.get("subject", "NL2SQL")
-            msg["From"] = cfg.get("smtp_user", "")
+            msg["From"] = from_addr
             msg["To"] = cfg["to"]
             msg.attach(MIMEText(html_body, "html", "utf-8"))
-            port = int(cfg.get("smtp_port", 587))
-            if port == 465:
-                server = smtplib.SMTP_SSL(cfg["smtp_host"], port, timeout=30)
+            if smtp_port == 465:
+                server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30)
             else:
-                server = smtplib.SMTP(cfg["smtp_host"], port, timeout=30)
+                server = smtplib.SMTP(smtp_host, smtp_port, timeout=30)
                 server.starttls()
-            server.login(cfg["smtp_user"], _deobfuscate(cfg.get("smtp_pass", "")))
-            server.sendmail(cfg["smtp_user"], [cfg["to"]], msg.as_string())
+            server.login(smtp_user, smtp_pass)
+            server.sendmail(from_addr, [cfg["to"]], msg.as_string())
             server.quit()
             return "邮件发送成功"
         except Exception as e:
