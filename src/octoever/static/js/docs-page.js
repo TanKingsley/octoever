@@ -6,7 +6,7 @@
    - 新增 confirmUpload（原模板引用了但从未定义，拖拽上传会报错，顺带修复） */
 console.log('[OctoEver] docs-page.js loaded');
 const { createApp } = Vue;
-const Icons = window.Icons || {};
+// 注意：icons.js 已声明全局 const Icons（window.Icons），此处不得再声明同名 const
 
 /* ── 鉴权：/api 请求自动带 token，401 跳登录 ── */
 (function() {
@@ -51,7 +51,7 @@ const DocsPage = {
   name: 'docs-page',
   data: function() {
     return {
-      Icons: Icons,
+      Icons: window.Icons || {},
       tab: 'list',
       docs: [],
       fileTypeFilter: 'all',
@@ -613,7 +613,7 @@ const DocsPage = {
 
 /* ── 根组件：顶部导航栏（返回/标题/主题切换） ── */
 const rootApp = createApp({
-  data() { return { Icons: Icons, theme: (document.documentElement.getAttribute('data-theme') || 'light') }; },
+  data() { return { Icons: window.Icons || {}, theme: (document.documentElement.getAttribute('data-theme') || 'light') }; },
   methods: {
     toggleTheme() {
       this.theme = this.theme === 'light' ? 'dark' : 'light';
