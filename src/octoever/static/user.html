@@ -115,7 +115,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 /* Role stats */
 .role-stats { display:flex;gap:8px;flex-wrap:wrap }
 .role-stat { font-size:10px;color:var(--text-dim);white-space:nowrap;display:inline-flex;align-items:center;gap:4px }
-.role-stat strong { color:var(--text) }
+.role-stat strong { color:inherit }
 .role-stat .rs-icon { display:inline-flex }
 .role-stat .rs-icon svg { width:13px;height:13px;opacity:.7 }
 /* 角色自定义下拉 */
@@ -129,7 +129,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .role-menu { position:absolute;top:calc(100% + 4px);left:0;z-index:60;min-width:152px;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:4px }
 .role-menu-item { display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:12px;border-radius:6px;cursor:pointer;color:var(--text);user-select:none }
 .role-menu-item:hover { background:var(--bg) }
-.role-menu-item.active { background:var(--primary-light);color:var(--primary);font-weight:600 }
+.role-menu-item.active { background:var(--primary-light);font-weight:600 }
 .role-menu-item svg { width:15px;height:15px;opacity:.75;flex-shrink:0 }
 /* 内联图标辅助 */
 .ic { display:inline-flex;vertical-align:-2px }
@@ -311,14 +311,14 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <div class="form-group">
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
-                  <button class="role-picker-btn" :class="{open:pickerOpen==='newUser'}" type="button" @click.stop="togglePicker('newUser')">
-                    <span class="tip" :class="'role-color-'+newUser.role"><span class="rp-ic" v-html="roleIcon(newUser.role)"></span><span class="tip-bubble">{{ roleDesc(newUser.role) }}</span></span>{{ roleName(newUser.role) }}
+                  <button class="role-picker-btn" :class="[{open:pickerOpen==='newUser'}, 'role-color-'+newUser.role]" type="button" @click.stop="togglePicker('newUser')">
+                    <span class="tip"><span class="rp-ic" v-html="roleIcon(newUser.role)"></span><span class="tip-bubble">{{ roleDesc(newUser.role) }}</span></span>{{ roleName(newUser.role) }}
                     <span class="rp-caret" v-html="Icons.chevronDown"></span>
                   </button>
                   <div class="role-menu" v-if="pickerOpen==='newUser'">
                     <template v-for="o in roleOptions" :key="o.value">
-                      <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:newUser.role===o.value}" @click.stop="selectRole('newUser', o.value)">
-                        <span class="tip" :class="'role-color-'+o.value"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
+                      <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="[{active:newUser.role===o.value}, 'role-color-'+o.value]" @click.stop="selectRole('newUser', o.value)">
+                        <span class="tip"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
                       </div>
                     </template>
                   </div>
@@ -347,14 +347,14 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <div class="form-group">
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
-                  <button class="role-picker-btn" :class="{open:pickerOpen==='invite'}" type="button" @click.stop="togglePicker('invite')">
-                    <span class="tip" :class="'role-color-'+invite.role"><span class="rp-ic" v-html="roleIcon(invite.role)"></span><span class="tip-bubble">{{ roleDesc(invite.role) }}</span></span>{{ roleName(invite.role) }}
+                  <button class="role-picker-btn" :class="[{open:pickerOpen==='invite'}, 'role-color-'+invite.role]" type="button" @click.stop="togglePicker('invite')">
+                    <span class="tip"><span class="rp-ic" v-html="roleIcon(invite.role)"></span><span class="tip-bubble">{{ roleDesc(invite.role) }}</span></span>{{ roleName(invite.role) }}
                     <span class="rp-caret" v-html="Icons.chevronDown"></span>
                   </button>
                   <div class="role-menu" v-if="pickerOpen==='invite'">
                     <template v-for="o in roleOptions" :key="o.value">
-                      <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:invite.role===o.value}" @click.stop="selectRole('invite', o.value)">
-                        <span class="tip" :class="'role-color-'+o.value"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
+                      <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="[{active:invite.role===o.value}, 'role-color-'+o.value]" @click.stop="selectRole('invite', o.value)">
+                        <span class="tip"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
                       </div>
                     </template>
                   </div>
@@ -371,7 +371,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             <div style="display:flex;align-items:center;gap:12px">
               <h3 style="margin:0"><span class="ic" v-html="Icons.users"></span>用户列表 ({{ filteredUsers.length }}/{{ userLimit }})</h3>
               <div class="role-stats">
-                <span class="role-stat" v-for="s in roleStats" :key="s.role"><span class="tip" :class="'role-color-'+s.role"><span class="rs-icon" v-html="s.icon"></span><span class="tip-bubble">{{ s.desc }}</span></span>{{ s.label }} <strong>{{ s.count }}</strong></span>
+                <span class="role-stat" :class="'role-color-'+s.role" v-for="s in roleStats" :key="s.role"><span class="tip"><span class="rs-icon" v-html="s.icon"></span><span class="tip-bubble">{{ s.desc }}</span></span>{{ s.label }} <strong>{{ s.count }}</strong></span>
               </div>
             </div>
             <input class="form-input" v-model="userSearch" placeholder="搜索用户名或昵称..." style="width:200px;min-width:auto;padding:5px 10px;font-size:11px">
@@ -419,14 +419,14 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="roleChanging[u.username] = null">取消</button>
                   </template>
                   <div v-else class="role-picker" @click.stop>
-                    <button class="role-picker-btn" :class="{open:pickerOpen===u.username}" type="button" @click.stop="togglePicker(u.username)">
-                      <span class="tip" :class="'role-color-'+u.role"><span class="rp-ic" v-html="roleIcon(u.role)"></span><span class="tip-bubble">{{ roleDesc(u.role) }}</span></span>{{ roleName(u.role) }}
+                    <button class="role-picker-btn" :class="[{open:pickerOpen===u.username}, 'role-color-'+u.role]" type="button" @click.stop="togglePicker(u.username)">
+                      <span class="tip"><span class="rp-ic" v-html="roleIcon(u.role)"></span><span class="tip-bubble">{{ roleDesc(u.role) }}</span></span>{{ roleName(u.role) }}
                       <span class="rp-caret" v-html="Icons.chevronDown"></span>
                     </button>
                     <div class="role-menu" v-if="pickerOpen===u.username">
                       <template v-for="o in roleOptions" :key="o.value">
-                        <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="{active:u.role===o.value}" @click.stop="selectRole(u.username, o.value)">
-                          <span class="tip" :class="'role-color-'+o.value"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
+                        <div v-if="!o.onlySuper || isSuperAdmin" class="role-menu-item" :class="[{active:u.role===o.value}, 'role-color-'+o.value]" @click.stop="selectRole(u.username, o.value)">
+                          <span class="tip"><span v-html="o.icon"></span><span class="tip-bubble--right tip-bubble">{{ o.desc }}</span></span>{{ o.label }}
                         </div>
                       </template>
                     </div>
