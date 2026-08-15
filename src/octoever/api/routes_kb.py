@@ -117,6 +117,27 @@ def _kb_doc_list(store: DocStore, kb_id: str) -> list[dict]:
 
 # ── 结构查询 ──
 
+@router.get("/list")
+async def kb_list(request: Request):
+    """全量知识库平铺列表（含文件夹名，检索测试页 KB 下拉等使用）。"""
+    tenant = get_tenant(request)
+    session = get_meta_session()
+    try:
+        folders = {f.id: f.name for f in session.query(DocFolder).filter(DocFolder.tenant_id == tenant).all()}
+        kbs = session.query(KnowledgeBase).filter(
+            KnowledgeBase.tenant_id == tenant,
+        ).order_by(KnowledgeBase.created_at).all()
+        stats = _kb_stats(session, tenant)
+        out = []
+        for k in kbs:
+            d = _kb_dict(k, stats.get(k.id))
+            d["folder_name"] = folders.get(k.folder_id, "")
+            out.append(d)
+        return out
+    finally:
+        session.close()
+
+
 @router.get("/tree")
 async def kb_tree(request: Request):
     """根目录视图：分组文件夹 + 根级知识库 + 默认知识库 id。"""

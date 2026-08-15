@@ -4,7 +4,7 @@
 <script>document.documentElement.setAttribute('data-theme', localStorage.getItem('nl2sql-theme')||'light')</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OctoEver 业务文档</title>
+<title>OctoEver 知识库管理</title>
 <link rel="icon" type="image/png" sizes="16x16" href="/img/octopus_logo_red_16.png?v={{CACHE_VER}}">
 <link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
 <link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
@@ -18,6 +18,21 @@ header nav { display:flex; gap:16px; align-items:center; }
 header nav .back-link { color:var(--primary); display:inline-flex; align-items:center; gap:5px; font-weight:500; border:1px solid var(--primary); border-radius:999px; padding:0 12px; height:26px; box-sizing:border-box; text-decoration:none; font-size:13px; }
 header nav .back-link:hover { color:var(--primary-dark); border-color:var(--primary-dark); }
 header nav .back-link svg { width:13px; height:13px; }
+/* ── 知识库卡片网格 ── */
+.kb-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:16px; }
+.kb-card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,.04); transition:transform .15s, box-shadow .15s, border-color .15s; }
+.kb-card:hover { box-shadow:0 8px 24px rgba(0,0,0,.08); border-color:var(--primary); }
+.kb-card .kb-del { opacity:0; transition:opacity .15s; }
+.kb-card:hover .kb-del { opacity:1; }
+.kb-badge { font-size:10px; font-weight:600; padding:2px 8px; border-radius:10px; background:var(--primary-light); color:var(--primary); border:1px solid transparent; white-space:nowrap; }
+.kb-breadcrumb span[style*="cursor:pointer"]:hover svg { color:var(--primary); }
+/* ── 上传抽屉 ── */
+.drawer-overlay { position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:10000; display:flex; justify-content:flex-end; }
+.drawer-panel { width:440px; max-width:94vw; height:100%; background:var(--surface); display:flex; flex-direction:column; box-shadow:-12px 0 40px rgba(0,0,0,.15); }
+.drawer-fade-enter-active, .drawer-fade-leave-active { transition:opacity .18s ease; }
+.drawer-fade-enter-active .drawer-panel, .drawer-fade-leave-active .drawer-panel { transition:transform .18s ease; }
+.drawer-fade-enter-from, .drawer-fade-leave-to { opacity:0; }
+.drawer-fade-enter-from .drawer-panel, .drawer-fade-leave-to .drawer-panel { transform:translateX(100%); }
 </style>
 </head>
 <body>
@@ -27,7 +42,7 @@ header nav .back-link svg { width:13px; height:13px; }
   <nav>
     <a href="/" class="back-link"><span v-html="Icons.chat"></span> 返回工作台</a>
   </nav>
-  <h1><span v-html="Icons.doc" style="color:var(--primary)"></span> 业务文档管理</h1>
+  <h1><span v-html="Icons.doc" style="color:var(--primary)"></span> 知识库管理</h1>
   <nav>
     <button @click="toggleTheme" title="切换主题" style="background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;color:var(--text-muted);width:26px;height:26px;padding:0"><span v-html="theme==='light' ? Icons.moon : Icons.sun"></span></button>
   </nav>

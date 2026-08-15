@@ -1,9 +1,11 @@
-/* ===== OctoEver 业务文档管理 — 独立全屏页面 =====
-   由原 index.html 中的 docs-panel 弹窗组件抽取而来：
-   - 外层 modal-overlay/modal-box 改为全屏 flex 布局
-   - Q.toast → 组件内自带的 toast()（独立页面不加载 query-store.js）
-   - window.showConfirm 全局确认框复制自 app.js
-   - 新增 confirmUpload（原模板引用了但从未定义，拖拽上传会报错，顺带修复） */
+/* ===== OctoEver 知识库管理 — 独立全屏页面 =====
+   由原业务文档管理页重构而来（Phase 3）：
+   - 根目录视图：分组文件夹卡片 + 根级知识库卡片（网格）
+   - 文件夹视图：文件夹内知识库卡片
+   - 知识库详情：文档列表 Tab + 知识库配置 Tab
+   - 右侧上传抽屉：绑定当前知识库，高级配置默认折叠（本次覆盖解析参数）
+   - 删除知识库二次强确认（级联删文档+向量）
+   - 检索测试已拆到独立页 /retrieve */
 console.log('[OctoEver] docs-page.js loaded');
 const { createApp } = Vue;
 // 注意：icons.js 已声明全局 const Icons（window.Icons），此处不得再声明同名 const
@@ -46,23 +48,37 @@ window.showConfirm = function(msg, okText, cancelText) {
   });
 };
 
-/* ── 业务文档页面组件 ── */
+/* ── 知识库管理页面组件 ── */
 const DocsPage = {
   name: 'docs-page',
   data: function() {
     return {
       Icons: window.Icons || {},
-      tab: 'list',
+      // 视图：root=根目录网格 | folder=文件夹 | kb=知识库详情 | preview=文档预览
+      view: 'root',
+      tree: { folders: [], root_kbs: [], default_kb_id: '' },
+      currentFolder: null,   // {id,name,description}
+      currentKb: null,       // {id,name,description,folder_id,config,doc_*}
+      kbTab: 'docs',         // docs | config
+      // 文档列表（当前知识库）
       docs: [],
       fileTypeFilter: 'all',
+      docSearch: '',
+      // 知识库配置
       config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'' },
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
+      // 文档预览
       previewId: null, previewSheetIdx: 0, previewContent: '', previewChunks: [], previewTable: null,
       selectedChunkIdx: -1, editingChunkIdx: -1, editingChunkText: '',
-      testQ: '', testResults: [], testRerank: false,
-      uploading: false, uploadMsg: '',
-      docSearch: '', docTooltipHtml: '', docTooltipX: 0, docTooltipY: 0, docTooltipShow: false,
-      previewOpen: false, previewItems: [], previewExpanded: {}, confirming: false,
+      // 工具提示
+      docTooltipHtml: '', docTooltipX: 0, docTooltipY: 0, docTooltipShow: false,
+      // 上传抽屉
+      drawerOpen: false, drawerFiles: [], uploading: false, uploadMsg: '',
+      uploadAdv: { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'' },
+      uploadAdvOpen: false,
+      // 弹窗
+      modal: null, modalName: '', modalDesc: '', modalFolderId: '',
+      confirming: false,
     };
   },
   computed: {
@@ -75,10 +91,7 @@ const DocsPage = {
         return nameOk && typeOk;
       });
     },
-    uploadMsgClass: function() {
-      var m = this.uploadMsg; if (!m) return '';
-      return m.indexOf('失败') >= 0 ? 'text-danger' : m.indexOf('完成') >= 0 ? 'text-success' : '';
-    },
+    hasProcessing: function() { return this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; }); },
     highlightedContent: function() {
       var pc = this.previewContent || '';
       if (this.selectedChunkIdx < 0 || !this.previewChunks[this.selectedChunkIdx]) return pc;
@@ -90,7 +103,7 @@ const DocsPage = {
       return pc.substring(0, idx) + '<mark class="chunk-highlight">' + pc.substring(idx, idx + t.length) + '</mark>' + pc.substring(idx + t.length);
     },
   },
-  mounted: function() { this.loadAll(); },
+  mounted: function() { this.loadTree(); },
   methods: {
     toast: function(msg, type, duration) {
       var dur = duration || 2500;
@@ -112,171 +125,295 @@ const DocsPage = {
       }, dur);
     },
 
-    loadAll: async function() {
-      try { var r = await fetch('/api/v1/docs'); var all = (await r.json()) || []; var newDocs = all.filter(function(d) { return d.status !== 'pending'; }); var sm = {}; this.docs.forEach(function(d) { if (d._sel) sm[d.id] = true; }); newDocs.forEach(function(d) { if (sm[d.id]) d._sel = true; }); this.docs = newDocs; } catch(e) {}
-      try { var r2 = await fetch('/api/v1/docs/config'); var c = await r2.json(); if (c && c.chunk_size) this.config = c; } catch(e) {}
-      var self = this; clearInterval(this._poll);
-      if (this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; })) this._poll = setInterval(function() { self.loadAll(); }, 3000);
+    /* ── 导航 ── */
+    loadTree: async function() {
+      try {
+        var r = await fetch('/api/v1/kb/tree');
+        this.tree = (await r.json()) || { folders: [], root_kbs: [], default_kb_id: '' };
+      } catch(e) {}
     },
-    triggerUpload: function() {
+    backToRoot: async function() {
+      clearInterval(this._poll);
+      this.view = 'root'; this.currentFolder = null; this.currentKb = null;
+      await this.loadTree();
+    },
+    backToFolder: async function() {
+      clearInterval(this._poll);
+      var folder = this.currentFolder;
+      this.view = 'folder'; this.currentKb = null;
+      if (folder && folder.id) { this.currentFolder = folder; this.loadFolderKbs(folder.id); }
+      else this.loadTree();
+    },
+    loadFolderKbs: async function(folderId) {
+      try {
+        var r = await fetch('/api/v1/kb/folder/' + folderId + '/kbs');
+        var d = await r.json();
+        this.currentFolder = d.folder || this.currentFolder;
+        this.currentFolder._kbs = d.kbs || [];
+      } catch(e) { this.loadTree(); }
+    },
+    enterFolder: async function(folder) {
+      clearInterval(this._poll);
+      this.currentFolder = folder;
+      try {
+        var r = await fetch('/api/v1/kb/folder/' + folder.id + '/kbs');
+        var d = await r.json();
+        this.tree.folders = this.tree.folders.map(function(f) { return f.id === folder.id ? (d.folder ? Object.assign({}, f, d.folder) : f) : f; });
+        this.currentFolder = d.folder || folder;
+        this.currentFolder._kbs = d.kbs || [];
+        this.view = 'folder';
+      } catch(e) { this.toast('加载文件夹失败', 'error'); }
+    },
+    enterKb: async function(kb) {
+      this.currentKb = kb;
+      this.kbTab = 'docs';
+      this.docSearch = ''; this.fileTypeFilter = 'all';
+      await this.loadKbDetail();
+      await this.loadKbDocs();
+      this.view = 'kb';
+    },
+    loadKbDetail: async function() {
+      if (!this.currentKb) return;
+      try {
+        var r = await fetch('/api/v1/kb/' + this.currentKb.id);
+        var d = await r.json();
+        if (d && d.id) { this.currentKb = d; this.config = JSON.parse(JSON.stringify(d.config || this.config)); }
+      } catch(e) {}
+    },
+    loadKbDocs: async function() {
+      if (!this.currentKb) return;
+      try {
+        var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/docs');
+        var all = (await r.json()) || [];
+        var newDocs = all.filter(function(d) { return d.status !== 'pending'; });
+        var sm = {}; this.docs.forEach(function(d) { if (d._sel) sm[d.id] = true; });
+        newDocs.forEach(function(d) { if (sm[d.id]) d._sel = true; });
+        this.docs = newDocs;
+      } catch(e) {}
+      var self = this; clearInterval(this._poll);
+      if (this.hasProcessing) this._poll = setInterval(function() { self.loadKbDocs(); self.loadKbDetail(); }, 3000);
+    },
+    refreshStats: async function() {
+      await this.loadTree();
+      await this.loadKbDetail();
+    },
+    isDefaultKb: function(id) { return !!id && id === this.tree.default_kb_id; },
+    strategyLabel: function(s) { return { auto:'自动', recursive:'段落', fixed:'固定大小', row:'按行', delimiter:'分隔符', sliding:'滑动' }[s] || s; },
+
+    /* ── 弹窗：新建分组 / 新建知识库 ── */
+    openFolderModal: function() { this.modal = 'folder'; this.modalName = ''; this.modalDesc = ''; },
+    openKbModal: function(folderId) {
+      this.modal = 'kb'; this.modalName = ''; this.modalDesc = ''; this.modalFolderId = folderId || (this.view === 'folder' && this.currentFolder ? this.currentFolder.id : null);
+    },
+    closeModal: function() { this.modal = null; this.modalName = ''; this.modalDesc = ''; },
+    createFolder: async function() {
+      if (!this.modalName.trim()) { this.toast('请输入文件夹名称', 'warning'); return; }
+      try {
+        var r = await fetch('/api/v1/kb/folder', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ name: this.modalName.trim(), description: this.modalDesc }) });
+        var j = await r.json();
+        if (!r.ok) { this.toast(j.detail || '创建失败', 'error'); return; }
+        this.toast('已创建分组「' + j.name + '」', 'success');
+        this.closeModal(); await this.loadTree();
+      } catch(e) { this.toast('创建失败', 'error'); }
+    },
+    createKb: async function() {
+      if (!this.modalName.trim()) { this.toast('请输入知识库名称', 'warning'); return; }
+      try {
+        var r = await fetch('/api/v1/kb', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ name: this.modalName.trim(), description: this.modalDesc, folder_id: this.modalFolderId || null }) });
+        var j = await r.json();
+        if (!r.ok) { this.toast(j.detail || '创建失败', 'error'); return; }
+        this.toast('已创建知识库「' + j.name + '」', 'success');
+        this.closeModal();
+        if (this.view === 'folder' && this.currentFolder) await this.enterFolder(this.currentFolder);
+        else await this.loadTree();
+      } catch(e) { this.toast('创建失败', 'error'); }
+    },
+
+    /* ── 删除分组 / 知识库 ── */
+    deleteFolder: async function(folder) {
+      var ok = await window.showConfirm('删除分组「' + folder.name + '」？\n其下知识库将回归根目录，文档数据不会删除。', '删除分组');
+      if (!ok) return;
+      try {
+        var r = await fetch('/api/v1/kb/folder/' + folder.id, { method: 'DELETE' });
+        if (!r.ok) { this.toast('删除失败', 'error'); return; }
+        this.toast('已删除分组', 'success');
+        if (this.view === 'folder' && this.currentFolder && this.currentFolder.id === folder.id) { this.backToRoot(); }
+        else await this.loadTree();
+      } catch(e) { this.toast('删除失败', 'error'); }
+    },
+    deleteKb: async function(kb) {
+      // 二次强确认：级联删文档 + 向量
+      var name = kb.name || '该知识库';
+      var ok1 = await window.showConfirm('删除知识库「' + name + '」？\n将级联删除其中全部文档（原始文件 + 向量），此操作不可撤销！', '继续');
+      if (!ok1) return;
+      var ok2 = await window.showConfirm('⚠️ 再次确认：确定删除「' + name + '」及其全部文档与向量？', '确认删除');
+      if (!ok2) return;
+      try {
+        var r = await fetch('/api/v1/kb/' + kb.id, { method: 'DELETE' });
+        var j = await r.json();
+        if (!r.ok) { this.toast(j.detail || '删除失败', 'error'); return; }
+        this.toast('已删除知识库，级联清理 ' + (j.docs_deleted || 0) + ' 个文档', 'success');
+        if (this.view === 'kb' && this.currentKb && this.currentKb.id === kb.id) { this.backToRoot(); }
+        else if (this.view === 'folder' && this.currentFolder) await this.enterFolder(this.currentFolder);
+        else await this.loadTree();
+      } catch(e) { this.toast('删除失败', 'error'); }
+    },
+
+    /* ── 上传抽屉 ── */
+    openDrawer: function() { this.drawerOpen = true; this.drawerFiles = []; this.uploadMsg = ''; this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'' }; this.uploadAdvOpen = false; },
+    closeDrawer: function() { if (this.uploading) return; this.drawerOpen = false; this.drawerFiles = []; },
+    pickFiles: function() {
       var i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.pdf,.docx,.doc,.txt,.md,.html,.csv,.xlsx,.xls,.jpg,.jpeg,.png,.bmp,.tiff,.tif';
       var self = this;
-      i.onchange = function(e) {
-        var files = e.target.files; if (!files.length) return;
-        var maxSize = 20 * 1024 * 1024, maxBatch = 10, rejected = [];
-        if (files.length > maxBatch) { self.toast('单次最多 ' + maxBatch + ' 个', 'warning', 4000); return; }
-        for (var j = 0; j < files.length; j++) { var f = files[j], ext = f.name.split('.').pop().toLowerCase(); if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'].indexOf(ext) === -1) rejected.push(f.name); }
-        if (rejected.length) {
-          self.toast('以下文件不符合要求：' + rejected.join('、'), 'warning', 5000);
-          if (files.length - rejected.length === 0) return;
-          var dt = new DataTransfer();
-          for (var k = 0; k < files.length; k++) { if (rejected.indexOf(files[k].name) === -1) dt.items.add(files[k]); }
-          files = dt.files;
-        }
-        self.doUpload(files);
-      };
+      i.onchange = function(e) { var files = Array.prototype.slice.call(e.target.files || []); if (files.length) self.addFiles(files); };
       i.click();
     },
-    confirmUpload: function(files) {
-      // 拖拽上传入口：与 triggerUpload 相同的校验后直接上传
-      if (!files || !files.length) return;
+    addFiles: function(files) {
       var maxSize = 20 * 1024 * 1024, maxBatch = 10, rejected = [];
-      if (files.length > maxBatch) { this.toast('单次最多 ' + maxBatch + ' 个', 'warning', 4000); return; }
-      for (var j = 0; j < files.length; j++) { var f = files[j], ext = f.name.split('.').pop().toLowerCase(); if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'].indexOf(ext) === -1) rejected.push(f.name); }
-      if (rejected.length) {
-        this.toast('以下文件不符合要求：' + rejected.join('、'), 'warning', 5000);
-        if (files.length - rejected.length === 0) return;
-        var dt = new DataTransfer();
-        for (var k = 0; k < files.length; k++) { if (rejected.indexOf(files[k].name) === -1) dt.items.add(files[k]); }
-        files = dt.files;
+      var keep = [];
+      for (var j = 0; j < files.length; j++) {
+        var f = files[j], ext = f.name.split('.').pop().toLowerCase();
+        if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'].indexOf(ext) === -1) rejected.push(f.name);
+        else keep.push(f);
       }
-      this.doUpload(files);
+      if (rejected.length) this.toast('以下文件不符合要求：' + rejected.join('、'), 'warning', 5000);
+      // 去重（同名已在列表）
+      var names = {}; this.drawerFiles.forEach(function(f) { names[f.name] = true; });
+      keep = keep.filter(function(f) { if (names[f.name]) { rejected.push(f.name); return false; } names[f.name] = true; return true; });
+      this.drawerFiles = this.drawerFiles.concat(keep.slice(0, maxBatch - this.drawerFiles.length));
+      if (rejected.length) this.toast('已忽略 ' + rejected.length + ' 个文件（格式/大小/重名）', 'warning', 4000);
+      this.uploadMsg = '';
     },
-    doUpload: async function(files) {
+    removeDrawerFile: function(idx) { this.drawerFiles.splice(idx, 1); },
+    onDrop: function(e) {
+      if (e.dataTransfer && e.dataTransfer.files.length) this.addFiles(Array.prototype.slice.call(e.dataTransfer.files));
+    },
+    doUpload: async function() {
+      if (!this.drawerFiles.length || this.uploading) return;
       this.uploading = true; this.uploadMsg = '';
       try {
         var fd = new FormData();
-        for (var i = 0; i < files.length; i++) fd.append('files', files[i]);
-        var r = await fetch('/api/v1/docs/upload', { method: 'POST', body: fd });
+        for (var i = 0; i < this.drawerFiles.length; i++) fd.append('files', this.drawerFiles[i]);
+        if (this.uploadAdvOpen) {
+          fd.append('override', JSON.stringify({
+            strategy: this.uploadAdv.strategy,
+            chunk_size: this.uploadAdv.chunk_size,
+            chunk_overlap: this.uploadAdv.chunk_overlap,
+            delimiter: this.uploadAdv.delimiter || '',
+          }));
+        }
+        var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/upload', { method: 'POST', body: fd });
         var j = await r.json();
-        this.previewItems = j.results || []; this.previewExpanded = {};
-        if (this.previewItems.length > 0) this.previewExpanded[this.previewItems[0].filename] = true;
-        this.previewOpen = true; this.tab = "upload";
-      } catch(e) { this.uploadMsg = '上传失败'; }
+        var okN = 0, errList = [];
+        for (var k = 0; k < (j.results || []).length; k++) {
+          var res = j.results[k];
+          if (res.id && res.status === 'pending') {
+            try { await fetch('/api/v1/docs/' + res.id + '/process', { method: 'POST' }); okN++; }
+            catch(e2) { errList.push(res.filename); }
+          } else { errList.push((res.filename || '') + (res.error ? '：' + res.error : '')); }
+        }
+        this.drawerOpen = false; this.drawerFiles = [];
+        this.loadKbDocs(); this.refreshStats();
+        if (errList.length) this.toast('部分失败：' + errList.join('、'), 'warning', 5000);
+        else this.toast('已上传并入库 ' + okN + ' 个文档', 'success');
+      } catch(e) { this.uploadMsg = '上传失败：' + (e.message || e); }
       this.uploading = false;
     },
-    confirmPreview: async function(item) {
-      if (!item || !item.id) return;
-      this.confirming = true;
+
+    /* ── 知识库配置 ── */
+    saveConfig: async function() {
+      if (!this.currentKb) return;
       try {
-        await fetch('/api/v1/docs/' + item.id + '/process', { method: 'POST' });
-        this.previewItems = this.previewItems.filter(function(x) { return x.id !== item.id; });
-        if (!this.previewItems.length) { this.previewOpen = false; this.tab = "list"; }
-        this.loadAll(); this.toast("已入库", "success");
-      } catch(e) { this.toast('入库失败', 'error'); }
-      this.confirming = false;
+        var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(this.config) });
+        if (!r.ok) { this.toast('保存失败', 'error'); return; }
+        this.toast('配置已保存', 'success');
+        await this.loadKbDetail();
+        var ok = await window.showConfirm('配置仅对后续上传文档生效，存量文档需手动重新处理。\n是否对全部已完成文档重新分块？', '全部重处理');
+        if (ok) this.reprocessAll();
+      } catch(e) { this.toast('保存失败', 'error'); }
     },
-    cancelPreview: async function(item) {
-      if (!item || !item.id) return;
-      try {
-        await fetch('/api/v1/docs/' + item.id, { method: 'DELETE' });
-        this.previewItems = this.previewItems.filter(function(x) { return x.id !== item.id; });
-        if (!this.previewItems.length) { this.previewOpen = false; this.tab = 'list'; this.loadAll(); }
-      } catch(e) {
-        this.previewItems = this.previewItems.filter(function(x) { return x.id !== item.id; });
-        if (!this.previewItems.length) this.previewOpen = false;
-      }
+    reprocessAll: async function() {
+      var d = this.docs.filter(function(x) { return x.status === 'completed'; });
+      if (!d.length) { this.toast('当前没有已完成文档', 'warning'); return; }
+      var ok = await window.showConfirm('将对全部 ' + d.length + ' 个已完成文档重新处理，继续？', '重新处理');
+      if (!ok) return;
+      for (var i = 0; i < d.length; i++) { try { await fetch('/api/v1/docs/' + d[i].id + '/reprocess', { method: 'POST' }); } catch(e) {} }
+      this.loadKbDocs(); this.toast('已开始', 'success');
     },
-    confirmAllPreviews: async function() {
-      var all = this.previewItems.filter(function(x) { return x.status === 'pending' || x.status === 'ok'; });
-      this.confirming = true;
-      for (var i = 0; i < all.length; i++) { try { await fetch('/api/v1/docs/' + all[i].id + '/process', { method: 'POST' }); } catch(e) {} }
-      this.previewOpen = false; this.tab = 'list'; this.loadAll();
-      this.toast('已入库 ' + all.length + ' 个文档', 'success');
-      this.confirming = false;
+    reprocessFailed: async function() {
+      var d = this.docs.filter(function(x) { return x.status === 'failed'; });
+      if (!d.length) { this.toast('当前没有失败文档', 'warning'); return; }
+      var ok = await window.showConfirm('将重试全部 ' + d.length + ' 个失败文档，继续？', '重试失败');
+      if (!ok) return;
+      for (var i = 0; i < d.length; i++) { try { await fetch('/api/v1/docs/' + d[i].id + '/reprocess', { method: 'POST' }); } catch(e) {} }
+      var self = this;
+      setTimeout(function() { self.loadKbDocs(); }, 1500);
+      this.toast('已提交 ' + d.length + ' 个重试', 'success');
     },
-    cancelAllPreviews: async function() {
-      var all = this.previewItems;
-      for (var i = 0; i < all.length; i++) { try { await fetch('/api/v1/docs/' + all[i].id, { method: 'DELETE' }); } catch(e) {} }
-      this.previewOpen = false; this.tab = 'list'; this.loadAll();
-    },
-    preview: async function(id) {
-      this.previewId = id; this.tab = 'preview'; this.previewSheetIdx = 0; this.previewTable = null;
-      try { this.previewContent = ((await (await fetch('/api/v1/docs/' + id + '/content')).json()).content || ''); } catch(e) {}
-      try { var r = await fetch('/api/v1/docs/' + id + '/chunks'); this.previewChunks = await r.json(); } catch(e) {}
-      var doc = this.docs.find(function(x) { return x.id === id; });
-      if (doc && ['xlsx','xls','csv'].indexOf(doc.file_type) >= 0) { try { var r2 = await fetch('/api/v1/docs/' + id + '/table'); if (r2.ok) this.previewTable = await r2.json(); } catch(e) {} }
+    reprocess: async function(id) {
+      var ok = await window.showConfirm('重新处理该文档？', '重新处理');
+      if (!ok) return;
+      try { await fetch('/api/v1/docs/' + id + '/reprocess', { method: 'POST' }); this.loadKbDocs(); this.toast('已开始重新处理', 'success'); } catch(e) {}
     },
     deleteDoc: async function(id) {
-      var self = this;
       var ok = await window.showConfirm('确定删除该文档？此操作不可撤销。', '删除');
       if (!ok) return;
-      try { await fetch('/api/v1/docs/' + id, { method: 'DELETE' }); this.previewId = null; this.loadAll(); self.toast('已删除', 'success'); } catch(e) {}
+      try {
+        await fetch('/api/v1/docs/' + id, { method: 'DELETE' });
+        if (this.previewId === id) { this.previewId = null; this.view = 'kb'; }
+        this.loadKbDocs(); this.refreshStats(); this.toast('已删除', 'success');
+      } catch(e) {}
     },
     deleteSelected: async function() {
-      var self = this, sel = this.docs.filter(function(d) { return d._sel; });
+      var sel = this.docs.filter(function(d) { return d._sel; });
       if (!sel.length) return;
       var ok = await window.showConfirm('确定删除选中的 ' + sel.length + ' 个文档？此操作不可撤销。', '删除');
       if (!ok) return;
       try {
         await fetch('/api/v1/docs/batch-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: sel.map(function(d) { return d.id; }) }) });
-        this.loadAll(); self.toast('已删除 ' + sel.length + ' 个文档', 'success');
+        this.loadKbDocs(); this.refreshStats(); this.toast('已删除 ' + sel.length + ' 个文档', 'success');
       } catch(e) {}
     },
-    saveConfig: async function() {
-      var self = this;
+
+    /* ── 文档预览 ── */
+    preview: async function(id) {
+      this.previewId = id; this.view = 'preview'; this.previewSheetIdx = 0; this.previewTable = null;
+      try { this.previewContent = ((await (await fetch('/api/v1/docs/' + id + '/content')).json()).content || ''); } catch(e) {}
+      try { var r = await fetch('/api/v1/docs/' + id + '/chunks'); this.previewChunks = await r.json(); } catch(e) {}
+      var doc = this.docs.find(function(x) { return x.id === id; });
+      if (doc && ['xlsx','xls','csv'].indexOf(doc.file_type) >= 0) { try { var r2 = await fetch('/api/v1/docs/' + id + '/table'); if (r2.ok) this.previewTable = await r2.json(); } catch(e) {} }
+    },
+    backFromPreview: function() { this.view = 'kb'; this.previewId = null; },
+    selectChunk: function(idx) {
+      this.selectedChunkIdx = idx;
+      setTimeout(function() {
+        var el = document.getElementById('doc-preview-raw');
+        if (!el) return;
+        var mk = el.querySelector('mark.chunk-highlight');
+        if (mk) mk.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 50);
+    },
+    startEditChunk: function(idx) { this.editingChunkIdx = idx; var c = this.previewChunks[idx]; this.editingChunkText = (c ? (c.full || c.text || '') : ''); },
+    cancelEditChunk: function() { this.editingChunkIdx = -1; this.editingChunkText = ''; },
+    saveChunk: async function(idx) {
+      if (!this.editingChunkText.trim()) return;
       try {
-        await fetch('/api/v1/docs/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.config) });
-        this.toast('配置已保存', 'success');
-        var ok = await window.showConfirm('配置已更新，是否对已有文档重新分块？', '重新分块');
-        if (ok) this.reprocessAll();
-      } catch(e) {}
+        var r = await fetch('/api/v1/docs/' + this.previewId + '/chunks/' + idx, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: this.editingChunkText })
+        });
+        if (r.ok) {
+          this.toast('分块已更新', 'success');
+          var chunks = JSON.parse(JSON.stringify(this.previewChunks));
+          chunks[idx].full = this.editingChunkText;
+          chunks[idx].text = this.editingChunkText.length > 200 ? this.editingChunkText.substring(0, 200) + '...' : this.editingChunkText;
+          chunks[idx].char_count = this.editingChunkText.length;
+          this.previewChunks = chunks;
+        } else { this.toast('保存失败', 'error'); }
+      } catch(e) { this.toast('保存失败', 'error'); }
+      this.editingChunkIdx = -1; this.editingChunkText = '';
     },
-    reprocessAll: async function() {
-      var self = this, d = this.docs.filter(function(x) { return x.status === 'completed'; });
-      if (!d.length) return;
-      var ok = await window.showConfirm('将对全部 ' + d.length + ' 个已完成文档重新处理，继续？', '重新处理');
-      if (!ok) return;
-      this.tab = 'list';
-      for (var i = 0; i < d.length; i++) { try { await fetch('/api/v1/docs/' + d[i].id + '/reprocess', { method: 'POST' }); } catch(e) {} }
-      this.loadAll(); self.toast('已开始', 'success');
-    },
-    reprocessFailed: async function() {
-      var self = this, d = this.docs.filter(function(x) { return x.status === 'failed'; });
-      if (!d.length) return;
-      var ok = await window.showConfirm('将重试全部 ' + d.length + ' 个失败文档，继续？', '重试失败');
-      if (!ok) return;
-      this.tab = 'list';
-      for (var i = 0; i < d.length; i++) { try { await fetch('/api/v1/docs/' + d[i].id + '/reprocess', { method: 'POST' }); } catch(e) {} }
-      setTimeout(function() { self.loadAll(); }, 1500);
-      self.toast('已提交 ' + d.length + ' 个重试', 'success');
-    },
-    doTest: async function() {
-      if (!this.testQ.trim()) return;
-      try {
-        this.testResults = await (await fetch('/api/v1/docs/test-retrieve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: this.testQ, rerank: this.testRerank }) })).json();
-        if (this.testQ) {
-          var qq = this.testQ;
-          this.testResults.forEach(function(r) {
-            r._html = r.text;
-            try { qq.split(/\s+/).filter(function(w) { return w.length > 1; }).forEach(function(w) { r._html = r._html.replace(new RegExp('(' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark style="background:#fde68a;color:#92400e;padding:0 2px;border-radius:2px">$1</mark>'); }); } catch(e) {}
-          });
-        }
-      } catch(e) {}
-    },
-    highlight: function(text, q) {
-      if (!q || !text) return text;
-      var words = q.split(/\s+/).filter(function(w) { return w.length > 1; });
-      var t = text;
-      words.forEach(function(w) { try { t = t.replace(new RegExp('(' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark style="background:#fde68a;color:#92400e;padding:0 2px;border-radius:2px">$1</mark>'); } catch(e) {} });
-      return t;
-    },
-    reprocess: async function(id) {
-      var self = this;
-      var ok = await window.showConfirm('重新处理该文档？', '重新处理');
-      if (!ok) return;
-      try { await fetch('/api/v1/docs/' + id + '/reprocess', { method: 'POST' }); this.loadAll(); self.toast('已开始重新处理', 'success'); } catch(e) {}
-    },
+
+    /* ── 展示辅助 ── */
     fmtSize: function(b) { return b < 1024 ? b + 'B' : b < 1048576 ? (b / 1024).toFixed(1) + 'KB' : (b / 1048576).toFixed(1) + 'MB'; },
     fmtMs: function(ms) { if (ms < 1) return '<1ms'; if (ms < 1000) return ms.toFixed(1) + 'ms'; if (ms < 60000) return (ms / 1000).toFixed(1) + 's'; return (ms / 60000).toFixed(1) + 'm'; },
     stageIconHtml: function(s) { var I = window.Icons || {}; return ({ parse: (I.file || '') + ' Parse', chunk: (I.cube || '') + ' Chunk', embed: (I.brain || '') + ' Embed', done: (I.check || '') + ' Done', error: (I.alert || '') + ' Failed', warn: (I.alert || '') + ' Warning' })[s] || s; },
@@ -306,95 +443,142 @@ const DocsPage = {
     toggleAll: function(e) { var v = e.target.checked; this.docs.forEach(function(d) { d._sel = v; }); },
     showDocTooltip: function(e, stages, status, err) { var h = this.stageTooltip(stages, status, err); if (!h) { this.docTooltipShow = false; return; } this.docTooltipHtml = h; this.docTooltipX = e.clientX; this.docTooltipY = e.clientY; this.docTooltipShow = true; },
     hideDocTooltip: function() { this.docTooltipShow = false; },
-    selectChunk: function(idx) {
-      this.selectedChunkIdx = idx;
-      var self = this;
-      setTimeout(function() {
-        var el = document.getElementById('doc-preview-raw');
-        if (!el) return;
-        var mk = el.querySelector('mark.chunk-highlight');
-        if (mk) mk.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 50);
-    },
-    startEditChunk: function(idx) { this.editingChunkIdx = idx; var c = this.previewChunks[idx]; this.editingChunkText = (c ? (c.full || c.text || '') : ''); },
-    cancelEditChunk: function() { this.editingChunkIdx = -1; this.editingChunkText = ''; },
-    saveChunk: async function(idx) {
-      var self = this;
-      if (!this.editingChunkText.trim()) return;
-      try {
-        var r = await fetch('/api/v1/docs/' + this.previewId + '/chunks/' + idx, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: this.editingChunkText })
-        });
-        if (r.ok) {
-          self.toast('分块已更新', 'success');
-          var chunks = JSON.parse(JSON.stringify(self.previewChunks));
-          chunks[idx].full = self.editingChunkText;
-          chunks[idx].text = self.editingChunkText.length > 200 ? self.editingChunkText.substring(0, 200) + '...' : self.editingChunkText;
-          chunks[idx].char_count = self.editingChunkText.length;
-          self.previewChunks = chunks;
-        } else {
-          self.toast('保存失败', 'error');
-        }
-      } catch(e) { self.toast('保存失败', 'error'); }
-      this.editingChunkIdx = -1;
-      this.editingChunkText = '';
-    },
   },
   template: `<div style="flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)">
-    <!-- Header -->
+    <!-- 顶部条 -->
     <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid var(--border);background:linear-gradient(135deg,#f0f4ff,var(--surface));flex-shrink:0">
-      <div style="display:flex;align-items:center;gap:12px;font-size:11px;color:var(--text-muted)">
-        <span v-html="Icons.doc" style="color:var(--primary);opacity:.85"></span>
-        <span>{{ docs.length }} 个文档 · {{ config.strategy==='auto'?'自动':config.strategy==='recursive'?'段落':config.strategy==='fixed'?'固定大小':config.strategy==='row'?'按行':'分隔符' }} · {{ config.search_method==='hybrid'?'混合':'向量' }}检索</span>
+      <div class="kb-breadcrumb" style="display:flex;align-items:center;gap:8px;font-size:13px;min-width:0;flex:1">
+        <span v-if="view!=='root'" @click="backToRoot" style="cursor:pointer;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;transition:color .12s;white-space:nowrap" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">
+          <span v-html="Icons.doc" style="width:14px;height:14px;color:var(--primary)"></span> 知识库管理
+        </span>
+        <span v-if="view!=='root'" style="color:var(--text-muted);opacity:.5">/</span>
+        <span v-if="view==='folder'" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--text);white-space:nowrap">
+          <span v-html="Icons.folder" style="width:14px;height:14px;color:#f59e0b"></span> {{ currentFolder?.name }}
+        </span>
+        <span v-if="view==='kb'" style="display:inline-flex;align-items:center;gap:6px;min-width:0">
+          <span v-if="currentKb?.folder_id" @click="backToFolder" style="cursor:pointer;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;transition:color .12s" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">
+            <span v-html="Icons.folder" style="width:14px;height:14px;color:#f59e0b"></span> {{ currentFolder?.name }}
+          </span>
+          <span v-if="currentKb?.folder_id" style="color:var(--text-muted);opacity:.5">/</span>
+          <span style="font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            <span v-html="Icons.doc" style="width:14px;height:14px;color:var(--primary);display:inline-block;vertical-align:-2px"></span> {{ currentKb?.name }}
+          </span>
+          <span v-if="isDefaultKb(currentKb?.id)" class="kb-badge">默认</span>
+        </span>
+        <span v-if="view==='root'" style="font-weight:600;color:var(--text);display:inline-flex;align-items:center;gap:6px">
+          <span v-html="Icons.doc" style="width:14px;height:14px;color:var(--primary)"></span> 知识库管理
+          <span style="font-weight:400;font-size:11px;color:var(--text-muted)">（{{ tree.folders.length + tree.root_kbs.length }} 个知识库）</span>
+        </span>
       </div>
-      <span v-if="docs.some(d=>d.status==='processing')" style="font-size:11px;color:#d97706;display:flex;align-items:center;gap:5px;background:#fffbeb;padding:4px 10px;border-radius:12px"><span class="spinner" style="width:11px;height:11px;border-width:2px"></span> {{ docs.filter(d=>d.status==='processing').length }} 个处理中</span>
+      <!-- 根/文件夹视图工具栏 -->
+      <div v-if="view==='root'||view==='folder'" style="display:flex;gap:8px;flex-shrink:0">
+        <button @click="openFolderModal" style="display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;font-size:12.5px;font-weight:500;cursor:pointer;background:var(--surface);color:var(--text);border:1px solid var(--border);transition:all .15s" @mouseenter="e=>e.currentTarget.style.borderColor='var(--primary)'" @mouseleave="e=>e.currentTarget.style.borderColor='var(--border)'"><span v-html="Icons.folderPlus" style="width:14px;height:14px;color:#f59e0b"></span> 新建分组文件夹</button>
+        <button @click="openKbModal(null)" style="display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;background:var(--primary);color:#fff;border:none;transition:all .15s"><span v-html="Icons.plus" style="width:14px;height:14px"></span> 新建知识库</button>
+      </div>
+      <!-- KB 详情工具栏 -->
+      <div v-if="view==='kb'" style="display:flex;gap:8px;flex-shrink:0">
+        <div style="display:flex;gap:0;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:3px">
+          <button @click="kbTab='docs'" :style="{padding:'5px 16px',borderRadius:'7px',fontSize:'12.5px',cursor:'pointer',fontWeight:kbTab==='docs'?'600':'400',background:kbTab==='docs'?'var(--primary)':'transparent',color:kbTab==='docs'?'#fff':'var(--text-secondary)',border:'none',transition:'all .15s'}">文档列表</button>
+          <button @click="kbTab='config'" :style="{padding:'5px 16px',borderRadius:'7px',fontSize:'12.5px',cursor:'pointer',fontWeight:kbTab==='config'?'600':'400',background:kbTab==='config'?'var(--primary)':'transparent',color:kbTab==='config'?'#fff':'var(--text-secondary)',border:'none',transition:'all .15s'}">知识库配置</button>
+        </div>
+        <button @click="openDrawer" style="display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;background:var(--primary);color:#fff;border:none;transition:all .15s"><span v-html="Icons.upload" style="width:14px;height:14px"></span> 上传文档</button>
+      </div>
     </div>
-    <!-- Body -->
-    <div style="display:flex;flex:1;min-height:0;overflow:hidden">
-      <!-- Left Nav -->
-      <div style="width:155px;border-right:1px solid var(--border);padding:8px 0;flex-shrink:0;background:var(--surface-alt,#fafbfc)">
-        <div v-for="t in [{k:'upload',n:'上传文档',i:'upload'},{k:'list',n:'我的文档',i:'file'},{k:'config',n:'分块配置',i:'sliders'},{k:'test',n:'检索测试',i:'crosshair'}]" :key="t.k" @click="tab=t.k" style="display:flex;align-items:center;gap:8px;padding:9px 14px;margin:2px 8px;cursor:pointer;font-size:12.5px;border-radius:8px;transition:all .15s" :style="{background:tab===t.k?'var(--primary-light)':'transparent',color:tab===t.k?'var(--primary)':'var(--text-secondary)',fontWeight:tab===t.k?'600':'400'}">
-          <span v-html="Icons[t.i]" style="width:15px;height:15px;opacity:tab===t.k?1:.55;transition:opacity .15s"></span>{{ t.n }}
+
+    <!-- 主体 -->
+    <div style="flex:1;min-height:0;overflow-y:auto;padding:24px 28px;background:var(--surface)">
+
+      <!-- ═══ 根目录：卡片网格 ═══ -->
+      <div v-if="view==='root'">
+        <div v-if="!tree.folders.length && !tree.root_kbs.length" style="text-align:center;padding:80px 20px">
+          <span v-html="Icons.doc" style="color:var(--text-muted);opacity:.2;display:block;margin:0 auto 16px;width:48px;height:48px"></span>
+          <div style="font-size:14px;color:var(--text-muted);font-weight:500">暂无知识库</div>
+          <div style="font-size:12px;color:var(--text-dim);margin-top:4px">点击右上角「新建分组文件夹」或「新建知识库」开始</div>
+        </div>
+        <div v-else class="kb-grid">
+          <!-- 分组文件夹卡片 -->
+          <div v-for="f in tree.folders" :key="'f'+f.id" class="kb-card" style="cursor:pointer;border-top:3px solid #f59e0b" @click="enterFolder(f)" @mouseenter="e=>e.currentTarget.style.transform='translateY(-3px)'" @mouseleave="e=>e.currentTarget.style.transform=''">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+              <span v-html="Icons.folderOpen" style="color:#f59e0b;width:30px;height:30px"></span>
+              <span class="kb-del" style="display:flex;gap:2px">
+                <button @click.stop="deleteFolder(f)" title="删除分组" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;display:inline-flex" @mouseenter="e=>e.currentTarget.style.color='#ef4444'" @mouseleave="e=>e.currentTarget.style.color=''"><span v-html="Icons.trash" style="width:15px;height:15px"></span></button>
+              </span>
+            </div>
+            <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ f.name }}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.5;height:34px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:10px">{{ f.description || '未填写描述' }}</div>
+            <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted)"><span v-html="Icons.doc" style="width:13px;height:13px"></span> {{ f.kb_count }} 个知识库</div>
+          </div>
+          <!-- 根级知识库卡片 -->
+          <div v-for="k in tree.root_kbs" :key="'k'+k.id" class="kb-card" style="cursor:pointer;border-top:3px solid var(--primary)" @click="enterKb(k)" @mouseenter="e=>e.currentTarget.style.transform='translateY(-3px)'" @mouseleave="e=>e.currentTarget.style.transform=''">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+              <span style="display:inline-flex;align-items:center;gap:8px"><span v-html="Icons.doc" style="color:var(--primary);width:30px;height:30px"></span>
+                <span v-if="isDefaultKb(k.id)" class="kb-badge" style="background:#e0e7ff;color:#3730a3;border:1px solid #c7d2fe">默认</span>
+              </span>
+              <span class="kb-del" style="display:flex;gap:2px">
+                <button @click.stop="deleteKb(k)" title="删除知识库（级联）" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;display:inline-flex" @mouseenter="e=>e.currentTarget.style.color='#ef4444'" @mouseleave="e=>e.currentTarget.style.color=''"><span v-html="Icons.trash" style="width:15px;height:15px"></span></button>
+              </span>
+            </div>
+            <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ k.name }}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.5;height:34px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:10px">{{ k.description || '未填写描述' }}</div>
+            <div style="display:flex;align-items:center;gap:8px;font-size:11px;flex-wrap:wrap">
+              <span style="color:var(--text-muted)">📄 {{ k.doc_total }} 篇</span>
+              <span style="color:#10b981">● {{ k.doc_ready }} 就绪</span>
+              <span v-if="k.doc_failed>0" style="color:#ef4444">● {{ k.doc_failed }} 失败</span>
+              <span v-if="k.doc_total===0" style="color:var(--text-dim)">空知识库</span>
+            </div>
+          </div>
         </div>
       </div>
-      <!-- Content -->
-      <div style="flex:1;overflow-y:auto;padding:24px 28px;background:var(--surface)">
-        <!-- Upload Tab -->
-        <div v-if="tab=='upload'">
-          <div style="text-align:center;margin-bottom:18px">
-            <div style="font-size:15px;font-weight:600;margin-bottom:5px">上传业务文档</div>
-            <div style="font-size:12px;color:var(--text-muted)">支持 PDF · DOCX · DOC · TXT · MD · HTML · CSV · XLSX · 图片(OCR)，单文件 20MB，最多 10 个</div>
-          </div>
-          <div class="upload-zone" @click="triggerUpload" @dragover.prevent @drop.prevent="e=>{if(e.dataTransfer.files.length)confirmUpload(e.dataTransfer.files)}" style="border:2.5px dashed var(--border);border-radius:14px;padding:56px 40px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc);margin-bottom:12px" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
-            <span v-html="Icons.upload" style="color:var(--primary);opacity:.4;display:block;margin-bottom:12px;width:44px;height:44px;margin-left:auto;margin-right:auto"></span>
-            <div style="font-size:14px;font-weight:600;color:var(--primary);margin-bottom:4px">拖拽文件到此处</div>
-            <div style="font-size:12px;color:var(--text-muted)">或点击选择文件</div>
-          </div>
-          <div v-if="uploading" style="margin-top:16px;text-align:center">
-            <span class="spinner" style="width:20px;height:20px;border-width:3px;border-color:var(--primary);border-top-color:transparent;display:inline-block"></span>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:8px">上传中...</div>
-          </div>
-          <div v-if="uploadMsg&&!previewOpen" style="margin-top:12px;text-align:center;padding:10px 16px;border-radius:10px;font-size:13px;background:#fef2f2;color:#991b1b">{{ uploadMsg }}</div>
+
+      <!-- ═══ 文件夹视图：KB 卡片网格 ═══ -->
+      <div v-if="view==='folder'">
+        <div v-if="currentFolder && !currentFolder._kbs?.length" style="text-align:center;padding:80px 20px">
+          <span v-html="Icons.folderOpen" style="color:#f59e0b;opacity:.3;display:block;margin:0 auto 16px;width:48px;height:48px"></span>
+          <div style="font-size:14px;color:var(--text-muted);font-weight:500">该分组下还没有知识库</div>
+          <div style="font-size:12px;color:var(--text-dim);margin-top:4px">点击右上角「新建知识库」创建</div>
         </div>
-        <!-- List Tab -->
-        <div v-if="tab=='list'">
-          <div v-if="!docs.length&&!docSearch" style="text-align:center;padding:80px 20px">
+        <div v-else class="kb-grid">
+          <div v-for="k in currentFolder?currentFolder._kbs:[]" :key="'fk'+k.id" class="kb-card" style="cursor:pointer;border-top:3px solid var(--primary)" @click="enterKb(k)" @mouseenter="e=>e.currentTarget.style.transform='translateY(-3px)'" @mouseleave="e=>e.currentTarget.style.transform=''">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+              <span style="display:inline-flex;align-items:center;gap:8px"><span v-html="Icons.doc" style="color:var(--primary);width:30px;height:30px"></span>
+                <span v-if="isDefaultKb(k.id)" class="kb-badge" style="background:#e0e7ff;color:#3730a3;border:1px solid #c7d2fe">默认</span>
+              </span>
+              <span class="kb-del" style="display:flex;gap:2px">
+                <button @click.stop="deleteKb(k)" title="删除知识库（级联）" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;display:inline-flex" @mouseenter="e=>e.currentTarget.style.color='#ef4444'" @mouseleave="e=>e.currentTarget.style.color=''"><span v-html="Icons.trash" style="width:15px;height:15px"></span></button>
+              </span>
+            </div>
+            <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ k.name }}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.5;height:34px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:10px">{{ k.description || '未填写描述' }}</div>
+            <div style="display:flex;align-items:center;gap:8px;font-size:11px;flex-wrap:wrap">
+              <span style="color:var(--text-muted)">📄 {{ k.doc_total }} 篇</span>
+              <span style="color:#10b981">● {{ k.doc_ready }} 就绪</span>
+              <span v-if="k.doc_failed>0" style="color:#ef4444">● {{ k.doc_failed }} 失败</span>
+              <span v-if="k.doc_total===0" style="color:var(--text-dim)">空知识库</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═══ 知识库详情 ═══ -->
+      <div v-if="view==='kb'">
+        <!-- 文档列表 Tab -->
+        <div v-if="kbTab==='docs'">
+          <div v-if="!docs.length && !docSearch" style="text-align:center;padding:60px 20px">
             <span v-html="Icons.file" style="color:var(--text-muted);opacity:.2;display:block;margin:0 auto 16px;width:48px;height:48px"></span>
-            <div style="font-size:14px;color:var(--text-muted);font-weight:500">暂无文档</div>
-            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">点击左侧「上传文档」开始</div>
+            <div style="font-size:14px;color:var(--text-muted);font-weight:500">该知识库还没有文档</div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">点击右上角「上传文档」开始</div>
           </div>
           <div v-else>
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">
               <button v-for="ft in [{k:'all',n:'全部'},{k:'pdf',n:'PDF'},{k:'doc',n:'DOC'},{k:'txt',n:'TXT'},{k:'md',n:'MD'},{k:'csv',n:'CSV'},{k:'xlsx',n:'Excel'}]" :key="ft.k" @click="fileTypeFilter=ft.k" :style="{padding:'4px 10px',borderRadius:'16px',fontSize:'11px',cursor:'pointer',border:'1.5px solid '+(fileTypeFilter===ft.k?'var(--primary)':'var(--border)'),background:fileTypeFilter===ft.k?'var(--primary-light)':'transparent',color:fileTypeFilter===ft.k?'var(--primary)':'var(--text-muted)',fontWeight:fileTypeFilter===ft.k?'600':'400',transition:'all .12s'}">{{ ft.n }}</button>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-              <div style="flex:1;position:relative">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap">
+              <div style="flex:1;position:relative;min-width:180px">
                 <span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--text-muted);opacity:.5;width:15px;height:15px"></span>
                 <input v-model="docSearch" placeholder="搜索文档..." style="width:100%;padding:8px 12px 8px 32px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
               </div>
               <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;font-weight:500">{{ filteredDocs.length }}/{{ docs.length }}</span>
+              <span v-if="hasProcessing" style="font-size:11px;color:#d97706;display:flex;align-items:center;gap:5px;background:#fffbeb;padding:4px 10px;border-radius:12px"><span class="spinner" style="width:11px;height:11px;border-width:2px"></span> 处理中</span>
               <label style="font-size:12px;display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;color:var(--text-secondary)"><input type="checkbox" @change="toggleAll"> 全选</label>
               <button class="btn btn-sm" style="background:var(--danger);color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="deleteSelected"><span v-html="Icons.trash" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>删除选中</button>
               <button v-if="docs.some(d=>d.status==='failed')" class="btn btn-sm" style="background:#f59e0b;color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessFailed"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>重试失败</button>
@@ -406,7 +590,7 @@ const DocsPage = {
                 <tbody>
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px"><input type="checkbox" v-model="d._sel"></td>
-                    <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}</td>
+                    <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}<span v-if="d.override" title="该文档有独立解析参数覆盖" style="margin-left:6px;font-size:10px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">⚙覆盖</span></td>
                     <td style="padding:8px 12px;font-size:11px"><span :style="{display:'inline-block',padding:'2px 8px',borderRadius:'10px',fontSize:'10px',fontWeight:'600',textTransform:'uppercase',color:'#fff',background:typeColor(d.file_type)}">{{ d.file_type }}</span></td>
                     <td style="padding:8px 12px;color:var(--text-muted);font-size:11px">{{ fmtSize(d.file_size) }}</td>
                     <td style="padding:8px 12px;font-size:11px;cursor:default" @mouseenter="showDocTooltip($event,d.stages||[],d.status,d.error)" @mouseleave="hideDocTooltip">
@@ -435,9 +619,11 @@ const DocsPage = {
             </div>
           </div>
         </div>
-        <!-- Config Tab -->
-        <div v-if="tab=='config'">
-          <div style="font-size:15px;font-weight:600;margin-bottom:18px">分块与检索配置</div>
+
+        <!-- 配置 Tab -->
+        <div v-if="kbTab==='config'">
+          <div style="font-size:15px;font-weight:600;margin-bottom:4px">分块与检索配置</div>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">配置仅对后续上传文档生效，存量文档可在文档列表执行「全部重处理」。</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
             <div class="config-card" style="grid-column:1/-1">
               <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
@@ -479,89 +665,67 @@ const DocsPage = {
           </div>
           <button class="btn btn-primary" @click="saveConfig" style="margin-top:18px;padding:9px 26px;font-size:13px;border-radius:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.save" style="width:14px;height:14px"></span> 保存配置</button>
         </div>
-        <!-- Test Tab -->
-        <div v-if="tab=='test'">
-          <div style="font-size:15px;font-weight:600;margin-bottom:18px">检索测试</div>
-          <div style="display:flex;gap:10px;margin-bottom:18px">
-            <div style="flex:1;position:relative">
-              <span v-html="Icons.search" style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--text-muted);opacity:.5;width:15px;height:15px"></span>
-              <input v-model="testQ" placeholder="输入测试问题..." class="test-input" @keyup.enter="doTest" style="width:100%;padding:10px 14px 10px 36px;border:1.5px solid var(--border);border-radius:10px;font-size:13.5px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
-            </div>
-            <button class="btn btn-primary" @click="doTest" style="padding:10px 20px;font-size:13px;border-radius:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.crosshair" style="width:14px;height:14px"></span> 检索</button>
-            <label style="font-size:12px;display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;padding:8px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text-secondary)"><input type="checkbox" v-model="testRerank" @change="doTest"> Rerank</label>
-          </div>
-          <div v-if="testResults.length">
-            <div v-for="(r,i) in testResults" :key="i" class="test-card" style="margin-bottom:10px;padding:14px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;transition:all .15s" @mouseenter="e=>e.currentTarget.style.borderColor='var(--primary-light)'" @mouseleave="e=>e.currentTarget.style.borderColor='var(--border)'">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-                <div style="display:flex;align-items:center;gap:8px">
-                  <span style="font-weight:700;font-size:12px;color:var(--primary);background:var(--primary-light);padding:2px 8px;border-radius:8px">#{{ i+1 }}</span>
-                  <span class="tag" style="font-size:10px;padding:2px 8px;border-radius:8px" :style="{background:r.source==='bm25'?'#fef3c7':'#e0e7ff',color:r.source==='bm25'?'#92400e':'#3730a3'}">{{ r.source==='bm25'?'BM25':'向量' }}</span>
-                </div>
-                <span style="font-weight:600;font-size:12px" :style="{color:r.score>.7?'#059669':r.score>.4?'#d97706':'#94a3b8'}">{{ (r.score*100).toFixed(0) }}%</span>
-              </div>
-              <div style="line-height:1.7;font-size:12px;color:var(--text);white-space:pre-wrap" v-html="r._html||r.text"></div>
-            </div>
-          </div>
-          <div v-else style="text-align:center;padding:80px 20px">
-            <span v-html="Icons.crosshair" style="color:var(--text-muted);opacity:.15;display:block;margin:0 auto 14px;width:44px;height:44px"></span>
-            <div style="font-size:14px;color:var(--text-muted);font-weight:500">输入测试问题查看检索效果</div>
-            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">系统会检索最相关的文档片段并显示相似度</div>
+      </div>
+
+      <!-- ═══ 文档预览（全屏覆盖） ═══ -->
+      <div v-if="view==='preview'&&previewId">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
+          <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600">
+            <button @click="backFromPreview" style="display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer"><span v-html="'<svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; style=&quot;width:12px;height:12px&quot;><polyline points=&quot;15 18 9 12 15 6&quot;/></svg>'" style="width:12px;height:12px;display:inline-flex"></span> 返回</button>
+            <span style="color:var(--text-muted)">文档预览</span>
           </div>
         </div>
-        <!-- Preview Tab -->
-        <div v-if="tab=='preview'&&previewId">
-          <div v-if="previewTable&&previewTable.sheets" style="margin-bottom:20px">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-              <div style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px"><span v-html="Icons.table" style="color:var(--primary);width:16px;height:16px"></span> 表格预览 · {{ previewTable.sheets.length }} 个 Sheet</div>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px">
-              <button v-for="(sh,si) in previewTable.sheets" :key="si" @click="previewSheetIdx=si"
-                :style="{padding:'5px 14px',borderRadius:'18px',fontSize:'12px',cursor:'pointer',border:'1.5px solid '+(previewSheetIdx===si?'var(--primary)':'var(--border)'),background:previewSheetIdx===si?'var(--primary-light)':'var(--bg)',color:previewSheetIdx===si?'var(--primary)':'var(--text)',fontWeight:previewSheetIdx===si?'600':'400',transition:'all .15s'}">
-                {{ sh.name }} · {{ sh.row_count }} 行
-              </button>
-            </div>
-            <div v-if="previewTable.sheets[previewSheetIdx]" style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
-              <div style="overflow-x:auto;max-height:320px">
-                <table style="width:100%;border-collapse:collapse;font-size:12px">
-                  <thead><tr style="background:var(--surface-alt,#fafbfc);position:sticky;top:0"><th v-for="(h,i) in previewTable.sheets[previewSheetIdx].headers" :key="i" style="padding:8px 14px;text-align:left;border-bottom:2px solid var(--border);font-weight:600;white-space:nowrap;color:var(--text)">{{ h }}</th></tr></thead>
-                  <tbody><tr v-for="(r,ri) in previewTable.sheets[previewSheetIdx].rows.slice(0,100)" :key="ri" :style="{background:ri%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}"><td v-for="(c,ci) in r" :key="ci" style="padding:6px 14px;border-bottom:1px solid var(--border);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c }}</td></tr></tbody>
-                </table>
-              </div>
+        <div v-if="previewTable&&previewTable.sheets" style="margin-bottom:20px">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+            <div style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px"><span v-html="Icons.table" style="color:var(--primary);width:16px;height:16px"></span> 表格预览 · {{ previewTable.sheets.length }} 个 Sheet</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px">
+            <button v-for="(sh,si) in previewTable.sheets" :key="si" @click="previewSheetIdx=si"
+              :style="{padding:'5px 14px',borderRadius:'18px',fontSize:'12px',cursor:'pointer',border:'1.5px solid '+(previewSheetIdx===si?'var(--primary)':'var(--border)'),background:previewSheetIdx===si?'var(--primary-light)':'var(--bg)',color:previewSheetIdx===si?'var(--primary)':'var(--text)',fontWeight:previewSheetIdx===si?'600':'400',transition:'all .15s'}">
+              {{ sh.name }} · {{ sh.row_count }} 行
+            </button>
+          </div>
+          <div v-if="previewTable.sheets[previewSheetIdx]" style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
+            <div style="overflow-x:auto;max-height:320px">
+              <table style="width:100%;border-collapse:collapse;font-size:12px">
+                <thead><tr style="background:var(--surface-alt,#fafbfc);position:sticky;top:0"><th v-for="(h,i) in previewTable.sheets[previewSheetIdx].headers" :key="i" style="padding:8px 14px;text-align:left;border-bottom:2px solid var(--border);font-weight:600;white-space:nowrap;color:var(--text)">{{ h }}</th></tr></thead>
+                <tbody><tr v-for="(r,ri) in previewTable.sheets[previewSheetIdx].rows.slice(0,100)" :key="ri" :style="{background:ri%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}"><td v-for="(c,ci) in r" :key="ci" style="padding:6px 14px;border-bottom:1px solid var(--border);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c }}</td></tr></tbody>
+              </table>
             </div>
           </div>
-          <div style="display:flex;gap:16px">
-            <div style="flex:1;min-width:0">
-              <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.file" style="color:var(--text-muted);width:14px;height:14px"></span> 原始文本 <span v-if="selectedChunkIdx>=0" style="font-weight:400;color:var(--primary);font-size:11px">— 关联分块 #{{ selectedChunkIdx+1 }}</span></div>
-              <div id="doc-preview-raw" style="background:var(--surface-alt,#fafbfc);border:1px solid var(--border);border-radius:10px;padding:14px;font-size:12px;line-height:1.7;white-space:pre-wrap;max-height:420px;overflow:auto;font-family:var(--mono)" v-html="highlightedContent"></div>
-            </div>
-            <div style="flex:1;min-width:0">
-              <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.cube" style="color:var(--primary);width:14px;height:14px"></span> 分块列表 · {{ previewChunks.length }}</div>
-              <div style="max-height:420px;overflow-y:auto">
-                <div v-if="!previewChunks.length" style="color:var(--text-muted);text-align:center;padding:40px 20px">
-                  <span v-html="Icons.alert" style="opacity:.2;display:block;margin:0 auto 10px;width:32px;height:32px"></span>
-                  <div style="font-size:12px">暂无分块</div>
-                </div>
-                <div v-for="c in previewChunks" :key="c.index" @click="selectChunk(c.index)" :style="{marginBottom:'10px',padding:'12px 14px',borderRadius:'10px',fontSize:'12px',transition:'all .15s',cursor:'pointer',background:selectedChunkIdx===c.index?'#eef2ff':'var(--surface-alt,#fafbfc)',border:(selectedChunkIdx===c.index?'2px solid var(--primary)':'1px solid var(--border)')}">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                    <div style="display:flex;align-items:center;gap:6px">
-                      <span :style="{fontWeight:'700',fontSize:'11px',color:selectedChunkIdx===c.index?'var(--primary)':'var(--text-muted)'}">#{{ c.index+1 }}</span>
-                      <span class="tag" v-if="c.meta?.source" style="font-size:10px;padding:1px 6px;border-radius:6px;background:var(--bg)">{{ c.meta.source }}</span>
-                      <span class="tag" v-if="c.meta?.format" style="font-size:10px;padding:1px 6px;border-radius:6px;background:var(--bg)">{{ c.meta.format }}</span>
-                    </div>
-                    <div style="display:flex;align-items:center;gap:6px">
-                      <span style="font-size:10px;color:var(--text-muted)">{{ c.char_count }} 字</span>
-                      <button @click.stop="startEditChunk(c.index)" title="编辑" style="border:none;background:transparent;cursor:pointer;opacity:.4;padding:2px;transition:opacity .12s" v-html="Icons.edit" @mouseenter="e=>e.target.style.opacity='.8'" @mouseleave="e=>e.target.style.opacity='.4'"></button>
-                    </div>
+        </div>
+        <div style="display:flex;gap:16px">
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.file" style="color:var(--text-muted);width:14px;height:14px"></span> 原始文本 <span v-if="selectedChunkIdx>=0" style="font-weight:400;color:var(--primary);font-size:11px">— 关联分块 #{{ selectedChunkIdx+1 }}</span></div>
+            <div id="doc-preview-raw" style="background:var(--surface-alt,#fafbfc);border:1px solid var(--border);border-radius:10px;padding:14px;font-size:12px;line-height:1.7;white-space:pre-wrap;max-height:420px;overflow:auto;font-family:var(--mono)" v-html="highlightedContent"></div>
+          </div>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.cube" style="color:var(--primary);width:14px;height:14px"></span> 分块列表 · {{ previewChunks.length }}</div>
+            <div style="max-height:420px;overflow-y:auto">
+              <div v-if="!previewChunks.length" style="color:var(--text-muted);text-align:center;padding:40px 20px">
+                <span v-html="Icons.alert" style="opacity:.2;display:block;margin:0 auto 10px;width:32px;height:32px"></span>
+                <div style="font-size:12px">暂无分块</div>
+              </div>
+              <div v-for="c in previewChunks" :key="c.index" @click="selectChunk(c.index)" :style="{marginBottom:'10px',padding:'12px 14px',borderRadius:'10px',fontSize:'12px',transition:'all .15s',cursor:'pointer',background:selectedChunkIdx===c.index?'#eef2ff':'var(--surface-alt,#fafbfc)',border:(selectedChunkIdx===c.index?'2px solid var(--primary)':'1px solid var(--border)')}">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <span :style="{fontWeight:'700',fontSize:'11px',color:selectedChunkIdx===c.index?'var(--primary)':'var(--text-muted)'}">#{{ c.index+1 }}</span>
+                    <span class="tag" v-if="c.meta?.source" style="font-size:10px;padding:1px 6px;border-radius:6px;background:var(--bg)">{{ c.meta.source }}</span>
+                    <span class="tag" v-if="c.meta?.format" style="font-size:10px;padding:1px 6px;border-radius:6px;background:var(--bg)">{{ c.meta.format }}</span>
                   </div>
-                  <div v-if="editingChunkIdx===c.index">
-                    <textarea v-model="editingChunkText" rows="4" style="width:100%;padding:8px;border:1.5px solid var(--primary);border-radius:6px;font-size:12px;font-family:var(--mono,monospace);resize:vertical;outline:none;background:var(--surface);color:var(--text);line-height:1.6"></textarea>
-                    <div style="display:flex;gap:6px;margin-top:6px">
-                      <button @click.stop="saveChunk(c.index)" style="padding:5px 14px;background:var(--primary);color:#fff;border:none;border-radius:6px;font-size:11px;cursor:pointer;display:flex;align-items:center;gap:4px"><span v-html="Icons.check" style="width:12px;height:12px"></span> 保存</button>
-                      <button @click.stop="cancelEditChunk()" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:11px;cursor:pointer">取消</button>
-                    </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <span style="font-size:10px;color:var(--text-muted)">{{ c.char_count }} 字</span>
+                    <button @click.stop="startEditChunk(c.index)" title="编辑" style="border:none;background:transparent;cursor:pointer;opacity:.4;padding:2px;transition:opacity .12s" v-html="Icons.edit" @mouseenter="e=>e.target.style.opacity='.8'" @mouseleave="e=>e.target.style.opacity='.4'"></button>
                   </div>
-                  <div v-else style="line-height:1.6;color:var(--text)">{{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}{{ (c.full||c.text||'').length>200?'...':'' }}</div>
                 </div>
+                <div v-if="editingChunkIdx===c.index">
+                  <textarea v-model="editingChunkText" rows="4" style="width:100%;padding:8px;border:1.5px solid var(--primary);border-radius:6px;font-size:12px;font-family:var(--mono,monospace);resize:vertical;outline:none;background:var(--surface);color:var(--text);line-height:1.6"></textarea>
+                  <div style="display:flex;gap:6px;margin-top:6px">
+                    <button @click.stop="saveChunk(c.index)" style="padding:5px 14px;background:var(--primary);color:#fff;border:none;border-radius:6px;font-size:11px;cursor:pointer;display:flex;align-items:center;gap:4px"><span v-html="Icons.check" style="width:12px;height:12px"></span> 保存</button>
+                    <button @click.stop="cancelEditChunk()" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:11px;cursor:pointer">取消</button>
+                  </div>
+                </div>
+                <div v-else style="line-height:1.6;color:var(--text)">{{ c.full?c.full.slice(0,200):c.text.slice(0,200) }}{{ (c.full||c.text||'').length>200?'...':'' }}</div>
               </div>
             </div>
           </div>
@@ -569,44 +733,97 @@ const DocsPage = {
       </div>
     </div>
 
-    <!-- Preview Modal (上传后预览确认) -->
-    <div v-if="previewOpen" class="modal-overlay open" @click.self="cancelAllPreviews" style="z-index:9999"><div style="max-width:720px;width:90%;max-height:80vh;margin:5vh auto;background:var(--surface);border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.2);display:flex;flex-direction:column">
-      <div style="background:var(--primary-light);padding:14px 20px;display:flex;align-items:center;justify-content:space-between">
-        <div style="display:flex;align-items:center;gap:8px">
-          <span v-html="Icons.eye" style="color:var(--primary);width:16px;height:16px"></span>
-          <span style="font-weight:700;font-size:14px">解析预览 · {{ previewItems.length }} 个文件</span>
-        </div>
-        <div style="display:flex;gap:8px">
-          <button @click="cancelAllPreviews" style="padding:6px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;font-size:12px;cursor:pointer">全部放弃</button>
-          <button @click="confirmAllPreviews" :disabled="confirming" style="padding:6px 14px;background:var(--primary);color:#fff;border:none;border-radius:7px;font-size:12px;cursor:pointer">{{ confirming?'处理中...':'全部确认入库' }}</button>
+    <!-- 上传抽屉 -->
+    <transition name="drawer-fade">
+      <div v-if="drawerOpen" class="drawer-overlay" @click.self="closeDrawer">
+        <div class="drawer-panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border)">
+            <div style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700">
+              <span v-html="Icons.upload" style="color:var(--primary);width:16px;height:16px"></span> 上传文档
+              <span style="font-size:11px;font-weight:400;color:var(--text-muted);background:var(--primary-light);padding:2px 8px;border-radius:10px">{{ currentKb?.name }}</span>
+            </div>
+            <button @click="closeDrawer" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;display:inline-flex" v-html="Icons.close"></button>
+          </div>
+          <div style="flex:1;overflow-y:auto;padding:18px 20px">
+            <div class="upload-zone" @click="pickFiles" @dragover.prevent @drop.prevent="onDrop" style="border:2px dashed var(--border);border-radius:14px;padding:36px 24px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc);margin-bottom:12px" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
+              <span v-html="Icons.upload" style="color:var(--primary);opacity:.4;display:block;margin-bottom:10px;width:38px;height:38px;margin-left:auto;margin-right:auto"></span>
+              <div style="font-size:13px;font-weight:600;color:var(--primary);margin-bottom:3px">拖拽文件到此处</div>
+              <div style="font-size:11.5px;color:var(--text-muted)">或点击选择 · PDF/DOCX/DOC/TXT/MD/HTML/CSV/XLSX/图片(OCR) · 单文件 20MB · 最多 10 个</div>
+            </div>
+            <div v-if="drawerFiles.length" style="margin-bottom:14px">
+              <div v-for="(f,idx) in drawerFiles" :key="f.name" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--bg)">
+                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">{{ iconForType(f.name.split('.').pop().toLowerCase()) }} {{ f.name }}</span>
+                <span style="font-size:10.5px;color:var(--text-muted);flex-shrink:0">{{ fmtSize(f.size) }}</span>
+                <button @click="removeDrawerFile(idx)" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);padding:2px;display:inline-flex;flex-shrink:0" v-html="Icons.close"></button>
+              </div>
+            </div>
+            <!-- 高级配置（本次覆盖，默认折叠） -->
+            <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:14px">
+              <div @click="uploadAdvOpen=!uploadAdvOpen" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;cursor:pointer;background:var(--surface-alt,#fafbfc);font-size:12.5px;font-weight:600">
+                <span style="display:flex;align-items:center;gap:6px"><span v-html="Icons.sliders" style="width:14px;height:14px;color:var(--text-muted)"></span> 高级配置（本次覆盖解析参数）</span>
+                <span v-html="uploadAdvOpen?Icons.chevronDown:Icons.chevronRight" style="color:var(--text-muted);width:13px;height:13px"></span>
+              </div>
+              <div v-if="uploadAdvOpen" style="padding:14px">
+                <div style="margin-bottom:12px">
+                  <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">分块策略</div>
+                  <select v-model="uploadAdv.strategy" class="config-select" style="font-size:12.5px;width:100%">
+                    <option value="auto">🤖 自动选择</option>
+                    <option value="recursive">📝 递归拆分 — 按段落</option>
+                    <option value="fixed">📏 固定大小 — 按字符数</option>
+                    <option value="row">📊 按行拆分 — 表格专用</option>
+                    <option value="delimiter">✂️ 自定义分隔符</option>
+                  </select>
+                </div>
+                <div v-if="uploadAdv.strategy=='delimiter'" style="margin-bottom:12px">
+                  <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">分隔符</div>
+                  <input v-model="uploadAdv.delimiter" placeholder="符号或正则..." style="width:100%;padding:6px 10px;border:1.5px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
+                </div>
+                <div style="margin-bottom:12px">
+                  <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">块大小 <span style="color:var(--primary);font-weight:600">{{ uploadAdv.chunk_size }}</span></div>
+                  <input type="range" min="100" max="2000" step="50" v-model.number="uploadAdv.chunk_size" class="config-slider" style="width:100%">
+                </div>
+                <div style="margin-bottom:8px">
+                  <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">重叠大小 <span style="color:var(--primary);font-weight:600">{{ uploadAdv.chunk_overlap }}</span></div>
+                  <input type="range" min="0" max="500" step="10" v-model.number="uploadAdv.chunk_overlap" class="config-slider" style="width:100%">
+                </div>
+                <div style="font-size:11px;color:var(--text-muted);background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:8px 10px;line-height:1.5">本次覆盖仅影响本次上传的文档，未展开高级配置则使用知识库默认配置。</div>
+              </div>
+            </div>
+            <div v-if="uploadMsg" style="font-size:12px;color:#991b1b;background:#fef2f2;border-radius:8px;padding:8px 12px;margin-bottom:10px">{{ uploadMsg }}</div>
+          </div>
+          <div style="padding:14px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px">
+            <button @click="closeDrawer" style="padding:8px 16px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:12.5px;cursor:pointer">取消</button>
+            <button @click="doUpload" :disabled="uploading||!drawerFiles.length" :style="{padding:'8px 20px',background:'var(--primary)',color:'#fff',border:'none',borderRadius:'8px',fontSize:'12.5px',fontWeight:'600',cursor:'pointer',display:'inline-flex',alignItems:'center',gap:'6px',opacity:(uploading||!drawerFiles.length)?0.65:1}">
+              <span v-if="uploading" class="spinner" style="width:13px;height:13px;border-width:2px;border-color:#fff;border-top-color:transparent"></span>
+              {{ uploading ? '上传入库中...' : '开始上传' }}
+            </button>
+          </div>
         </div>
       </div>
-      <div v-for="item in previewItems" :key="item.filename" style="border-bottom:1px solid var(--border)">
-        <!-- Compact row -->
-        <div @click="previewExpanded[item.filename]=!previewExpanded[item.filename]" style="display:flex;align-items:center;justify-content:space-between;padding:12px 20px;cursor:pointer;transition:background .12s" @mouseenter="e=>e.currentTarget.style.background='var(--surface-alt,#fafbfc)'" @mouseleave="e=>e.currentTarget.style.background=''">
-          <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
-            <span style="color:var(--text-muted);flex-shrink:0;width:14px;text-align:center" v-html="previewExpanded[item.filename]?Icons.chevronDown:Icons.chevronRight"></span>
-            <span style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.filename }}</span>
-            <span style="font-size:11px;color:var(--text-muted);white-space:nowrap">{{ fmtSize(item.preview?.file_size||0) }} · {{ item.preview?.char_count||0 }} 字 · {{ item.preview?.parse_ms||0 }}ms</span>
-            <span v-if="item.preview?.warnings?.length" style="font-size:11px;color:#f59e0b" title="有警告">⚠️</span>
-            <span v-if="item.preview?.error" style="font-size:11px;color:#ef4444" title="无法入库">❌</span>
-          </div>
-          <div style="display:flex;gap:6px;flex-shrink:0">
-            <button @click.stop="cancelPreview(item)" style="padding:4px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:11px;cursor:pointer">放弃</button>
-            <button v-if="!item.preview?.error" @click.stop="confirmPreview(item)" :disabled="confirming" style="padding:4px 12px;background:var(--primary);color:#fff;border:none;border-radius:6px;font-size:11px;cursor:pointer">确认入库</button>
-            <span v-else style="font-size:11px;color:var(--text-muted)">无法入库</span>
-          </div>
+    </transition>
+
+    <!-- 新建分组 / 新建知识库 弹窗 -->
+    <div v-if="modal" class="modal-overlay open" @click.self="closeModal" style="z-index:9999">
+      <div style="width:420px;max-width:92%;background:var(--surface);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.2);padding:22px 24px">
+        <div style="font-size:15px;font-weight:700;margin-bottom:16px;display:flex;align-items:center;gap:8px">
+          <span v-html="modal==='folder'?Icons.folderPlus:Icons.plus" :style="{color:modal==='folder'?'#f59e0b':'var(--primary)',width:'16px',height:'16px'}"></span>
+          {{ modal==='folder' ? '新建分组文件夹' : '新建知识库' }}
+          <span v-if="modal==='kb'&&modalFolderId" style="font-weight:400;font-size:11px;color:var(--text-muted);background:var(--primary-light);padding:2px 8px;border-radius:10px">归入当前分组</span>
         </div>
-        <!-- Expanded -->
-        <div v-if="previewExpanded[item.filename]" style="padding:0 20px 16px 42px">
-          <div v-if="item.preview?.warnings?.length" style="margin-bottom:8px;padding:8px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:11px;color:#92400e;line-height:1.5"><div v-for="w in item.preview.warnings" :key="w">⚠️ {{ w }}</div></div>
-          <div v-if="docs.some(function(d){return d.filename===item.filename})" style="margin-bottom:8px;padding:8px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:11px;color:#1e40af;line-height:1.5">ℹ️ 同名文件已存在，确认入库将覆盖并重新处理</div>
-          <div v-if="item.preview?.error" style="margin-bottom:8px;padding:8px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:11px;color:#991b1b;line-height:1.5">❌ {{ item.preview.error }}</div>
-          <div v-if="item.preview?.is_table&&item.preview?.table_preview" style="background:var(--surface-alt,#fafbfc);border:1px solid var(--border);border-radius:8px;overflow:hidden;max-height:320px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr style="background:var(--bg)"><th v-for="(c,ci) in item.preview.table_preview.rows[0]?.cells||[]" :key="ci" style="padding:6px 10px;text-align:left;border-bottom:2px solid var(--border);font-weight:600;white-space:nowrap;position:sticky;top:0;background:var(--bg)">{{ c }}</th></tr></thead><tbody><tr v-for="(r,ri) in item.preview.table_preview.rows.slice(1)" :key="ri" :style="{background:ri%2===0?'var(--surface)':'transparent'}"><td v-for="(c,ci) in r.cells" :key="ci" style="padding:5px 10px;border-bottom:1px solid var(--border);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c }}</td></tr></tbody></table></div>
-          <div v-else-if="item.preview" style="background:var(--surface-alt,#fafbfc);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:11.5px;line-height:1.6;white-space:pre-wrap;max-height:240px;overflow:auto;font-family:var(--mono)">{{ item.preview.preview_text }}</div>
+        <div style="margin-bottom:14px">
+          <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">名称 <span style="color:#ef4444">*</span></div>
+          <input v-model="modalName" placeholder="请输入名称" maxlength="128" style="width:100%;padding:9px 12px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);box-sizing:border-box" @keyup.enter="modal==='folder'?createFolder():createKb()">
+        </div>
+        <div style="margin-bottom:18px">
+          <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">描述（选填）</div>
+          <textarea v-model="modalDesc" placeholder="用途说明..." rows="3" maxlength="2000" style="width:100%;padding:9px 12px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);resize:vertical;box-sizing:border-box"></textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button @click="closeModal" style="padding:8px 16px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:12.5px;cursor:pointer">取消</button>
+          <button @click="modal==='folder'?createFolder():createKb()" :style="{padding:'8px 20px',borderRadius:'8px',fontSize:'12.5px',fontWeight:'600',cursor:'pointer',border:'none',background:modal==='folder'?'#f59e0b':'var(--primary)',color:'#fff'}">创建</button>
         </div>
       </div>
-    </div></div>
+    </div>
   </div>
   <div v-if="docTooltipShow" class="doc-tooltip" :style="{left:docTooltipX+'px',top:docTooltipY+'px'}" v-html="docTooltipHtml"></div>`,
 };
