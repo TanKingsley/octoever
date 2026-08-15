@@ -88,13 +88,9 @@ async function login() {
       localStorage.setItem('nl2sql_user', data.username);
       localStorage.setItem('nl2sql_role', data.role || 'viewer');
       localStorage.setItem('nl2sql_last_user', data.username);
-      if (data.must_change_password) {
-        localStorage.setItem('nl2sql_must_change_pw', '1');
-        window.location.href = '/user';
-      } else {
-        localStorage.removeItem('nl2sql_must_change_pw');
-        window.location.href = '/';
-      }
+      // 登录成功一律进主页（不再因默认口令强制跳 /user 改密）
+      localStorage.removeItem('nl2sql_must_change_pw');
+      window.location.href = '/';
     } else {
       err.textContent = data.detail || '登录失败';
       btn.disabled = false; btn.textContent = '登 录';
