@@ -24,7 +24,8 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
 .reset-area button { width:100%; padding:9px; background:transparent; color:var(--primary); border:1.5px dashed var(--primary); border-radius:9px; font-size:13px; cursor:pointer; font-weight:500; transition:all .15s; }
 .reset-area button:hover:not(:disabled) { background:rgba(30,144,255,.06); }
 .reset-area button:disabled { opacity:.6; cursor:not-allowed; }
-.reset-area .reset-msg { font-size:12px; color:var(--text-muted); margin-top:8px; line-height:1.5; text-align:left; }
+.reset-area .reset-msg { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--text-muted); margin-top:8px; line-height:1.5; text-align:left; }
+.reset-area .reset-msg svg { flex-shrink:0; }
 .pw-wrap { position:relative; margin-bottom:16px; }
 .pw-wrap input { padding-right:36px !important; margin-bottom:0 !important; }
 .pw-toggle { position:absolute; right:10px; top:50%; transform:translateY(-50%); display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:none; background:none; cursor:pointer; color:var(--text-muted); line-height:0; outline:none; -webkit-tap-highlight-color:transparent; }
@@ -135,7 +136,7 @@ async function forgotPassword() {
     const data = await resp.json();
     if (resp.ok) {
       err.textContent = '';
-      msg.textContent = '✅ ' + (data.message || '重置密码已发送至绑定邮箱，请查收后登录');
+      msg.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="var(--success)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;vertical-align:-2px"><polyline points="20 6 9 17 4 12"/></svg>' + (data.message || '重置密码已发送至绑定邮箱，请查收后登录');
       msg.style.display = '';
       btn.style.display = 'none';
       document.getElementById('password').value = '';
