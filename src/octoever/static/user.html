@@ -136,6 +136,8 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .ic svg { width:14px;height:14px }
 .btn-icon { display:inline-flex;vertical-align:-2px;margin-right:4px }
 .btn-icon svg { width:13px;height:13px }
+/* 操作列按钮：统一尺寸，仅颜色区分 */
+.act-btn { padding:2px 6px !important; font-size:10px !important; line-height:1.4; margin-right:2px; }
 .msg-icon { display:inline-flex;vertical-align:-2px;margin-right:3px }
 .msg-icon svg { width:12px;height:12px }
 /* 角色独立配色（与徽章一致，作用于图标） */
@@ -442,16 +444,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   <span v-else style="color:var(--text-dim)">从未登录</span>
                 </td>
                 <td style="white-space:nowrap">
-                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:#e53e3e;border-color:#e53e3e;display:inline-flex;align-items:center" @click="unlockUser(u.username)" title="该账户已被锁定"><span class="btn-icon" v-html="Icons.unlock"></span>解锁</button>
-                  <button v-if="resettingPw!==u.username && removingUser!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px;margin-right:2px;color:var(--primary);border-color:var(--primary)" @click="resettingPw=u.username;resetPw='';resetPwMsg=''">改密</button>
-                  <template v-if="u.username!==profile.username">
-                    <button v-if="removingUser!==u.username && resettingPw!==u.username" class="btn btn-danger btn-sm" @click="removingUser=u.username">移除</button>
-                    <span v-else-if="removingUser===u.username" style="font-size:10px;display:inline-flex;align-items:center;gap:3px">
-                      确定？
-                      <button class="btn btn-danger btn-sm" style="font-size:10px;padding:2px 6px" @click="removeUser(u.username)">确认</button>
-                      <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="removingUser=null">取消</button>
-                    </span>
-                  </template>
+                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm act-btn" style="color:#d97706;border-color:#d97706" @click="unlockUser(u.username)" title="该账户已被锁定"><span class="btn-icon" v-html="Icons.unlock"></span>解锁</button>
+                  <button v-if="resettingPw!==u.username && removingUser!==u.username" class="btn btn-ghost btn-sm act-btn" style="color:var(--primary);border-color:var(--primary)" @click="resettingPw=u.username;resetPw='';resetPwMsg=''"><span class="btn-icon" v-html="Icons.key"></span>改密</button>
+                  <button v-if="u.username!==profile.username && resettingPw!==u.username" class="btn btn-ghost btn-sm act-btn" :style="removingUser===u.username ? 'background:#e53e3e;color:#fff;border-color:#e53e3e;font-weight:600' : 'color:#e53e3e;border-color:#e53e3e'" :title="removingUser===u.username ? '再次点击确认移除' : '点击一次进入确认，再次点击移除'" @click="toggleRemove(u.username)" @mouseleave="disarmRemove(u.username)"><span class="btn-icon" v-html="Icons.trash"></span>移除</button>
                 </td>
               </tr>
               <!-- 改密内联行 -->
@@ -855,6 +850,14 @@ const app = Vue.createApp({
         this.editingTenants = null; this.editTenantIds = []
         await this.loadUsers(); this.toast('空间已更新','ok')
       } catch(e) { this.toast('更新失败','err') }
+    },
+    // 移除用户：初次点击进入确认态（按钮填充红色），再次点击才真正移除；移出按钮自动取消确认态
+    toggleRemove(uname) {
+      if (this.removingUser === uname) { this.removeUser(uname) }
+      else { this.removingUser = uname }
+    },
+    disarmRemove(uname) {
+      if (this.removingUser === uname) this.removingUser = null
     },
     async removeUser(uname) {
       this.removingUser = null
