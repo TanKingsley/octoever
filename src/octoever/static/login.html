@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OctoEver - 登录</title>
-<link rel="icon" href="/img/removebg-preview.png?v=20260708">
+<link rel="icon" type="image/png" href="/img/favicon.png?v={{CACHE_VER}}">
 <link rel="stylesheet" href="/css/app.css?v=276">
 <style>
 [data-theme="dark"] body { background:linear-gradient(135deg, #0c1929 0%, #0d2847 100%); }
@@ -39,7 +39,7 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
     <div class="pw-wrap">
       <input type="password" id="password" placeholder="密码" autocomplete="current-password">
       <span class="pw-toggle" id="pw-toggle" title="显示密码">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
       </span>
     </div>
     <button type="submit" id="login-btn">登 录</button>
@@ -55,11 +55,12 @@ document.getElementById('username').value = localStorage.getItem('nl2sql_last_us
 (function(){
   var pw = document.getElementById('password');
   var btn = document.getElementById('pw-toggle');
-  var on  = btn.innerHTML;  // 睁眼 SVG
-  var off = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  // 状态导向：图标反映「当前是否明文」——明文=睁眼(亮蓝)，掩码中=划线眼(灰)
+  var masked = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  var shown  = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
   btn.onclick = function(){
-    if (pw.type === 'password') { pw.type = 'text'; btn.innerHTML = off; btn.title = '隐藏密码'; }
-    else { pw.type = 'password'; btn.innerHTML = on; btn.title = '显示密码'; }
+    if (pw.type === 'password') { pw.type = 'text'; btn.innerHTML = shown; btn.title = '隐藏密码'; }
+    else { pw.type = 'password'; btn.innerHTML = masked; btn.title = '显示密码'; }
   };
   // 输入内容时显示按钮，为空时隐藏
   pw.oninput = function(){ btn.style.display = pw.value ? '' : 'none'; };
