@@ -574,10 +574,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 
         <!-- 空间列表 -->
         <div class="card">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 12px">
-            <h3 style="margin:0;font-size:14px;display:flex;align-items:center;gap:6px"><span v-html="Icons.cube"></span>空间列表 ({{ tenants.length }})</h3>
-            <button class="btn btn-ghost btn-sm" @click="loadSpaces" :disabled="spLoading"><span v-html="Icons.refresh"></span> 刷新</button>
-          </div>
+          <h3 style="margin:0 0 12px;font-size:14px;display:flex;align-items:center;gap:6px"><span v-html="Icons.cube"></span>空间列表 ({{ tenants.length }})</h3>
           <div v-if="spLoading && !tenants.length" style="text-align:center;padding:20px"><span class="spinner"></span></div>
           <table v-else class="data-table">
             <thead><tr>
