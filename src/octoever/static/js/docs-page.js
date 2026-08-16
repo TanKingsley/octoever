@@ -374,27 +374,32 @@ const DocsPage = {
       if (method === 'vl') return [];   // VL 模型尚未接入，下拉为空
       return [];
     },
-    // 重排模型选项：只展示实际已部署的模型（默认模型恒有），未部署的不出现
+    // 重排模型选项：就是当前实际部署的模型列表（来自 /rerank/models），部署啥显示啥
     rerankModelOptions: function() {
       var d = this.rerankDeployed || [];
-      var opts = [ { v:'', label:'默认模型', badge:'已部署' } ];
-      var known = [
-        { v:'bge-reranker-base', label:'BGE Reranker Base', badge:'默认' },
-        { v:'bge-reranker-large', label:'BGE Reranker Large' },
-        { v:'bge-reranker-v2-m3', label:'BGE Reranker V2 M3' },
-      ];
-      for (var i = 0; i < known.length; i++) {
-        if (d.indexOf(known[i].v) >= 0) opts.push(known[i]);
+      var labels = {
+        'bge-reranker-base': 'BGE Reranker Base',
+        'bge-reranker-large': 'BGE Reranker Large',
+        'bge-reranker-v2-m3': 'BGE Reranker V2 M3',
+      };
+      var opts = [];
+      for (var i = 0; i < d.length; i++) {
+        opts.push({ v: d[i], label: labels[d[i]] || d[i], badge: d[i] === 'bge-reranker-base' ? '默认' : '' });
       }
       return opts;
     },
-    // 拉取 reranker 服务已部署模型（标注下拉可用性）；失败留空数组，仅默认项可用
+    // 拉取 reranker 服务已部署模型（下拉只显示这些）；失败留空数组
     loadRerankModels: async function() {
       try {
         var r = await fetch('/api/v1/kb/rerank/models');
         if (!r.ok) { this.rerankDeployed = []; return; }
         var j = await r.json();
         this.rerankDeployed = (j && j.deployed) || [];
+        // 当前选中值为空/已不在部署列表 → 自动落到第一个已部署模型，保证下拉有选中态
+        if (this.rerankDeployed.length) {
+          var cur = this.config.rerank_model || '';
+          if (this.rerankDeployed.indexOf(cur) < 0) this.config.rerank_model = this.rerankDeployed[0];
+        }
       } catch(e) { this.rerankDeployed = []; }
     },
     // 切换解析方式时重置模型为该方法默认（auto→''，ocr→rapidocr，vl→''）
