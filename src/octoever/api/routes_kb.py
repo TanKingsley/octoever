@@ -425,10 +425,10 @@ async def kb_upload(kb_id: str, request: Request, files: list[UploadFile] = File
             results.append({"filename": filename, "status": "rejected", "error": "超过 20MB 限制"})
             continue
         try:
+            # 只入库不解析：同步跑 preview（图片/扫描件会当场 OCR）会阻塞上传且前端并不使用该预览，
+            # 解析统一留给 process 的后台任务（只跑一次）
             entry = await store.add(filename, raw, preview_only=True, kb_id=kb_id, override=override)
-            pm = (override or {}).get("parse_method") or "auto"
-            preview = DocStore.preview_content(filename, raw, parse_method=pm)
-            results.append({"filename": filename, "id": entry.id, "status": "pending", "preview": preview})
+            results.append({"filename": filename, "id": entry.id, "status": "pending"})
         except Exception as e:
             results.append({"filename": filename, "status": "error", "error": str(e)[:200]})
     logger.info(f"📤 知识库上传: kb_id={kb_id}, count={len(files)}")
