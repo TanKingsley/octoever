@@ -288,7 +288,7 @@ const DocsPage = {
     },
     parseMethodLabel: function(v) { return { auto:'Auto', ocr:'OCR', vl:'vLLM' }[v] || ''; },
     parseMethodStyle: function(v) {
-      var m = { auto:{ color:'#475569', background:'#e2e8f0' }, ocr:{ color:'var(--primary)', background:'var(--primary-light)' }, vl:{ color:'#6d28d9', background:'#ddd6fe' } }[v] || { color:'#475569', background:'#e2e8f0' };
+      var m = { auto:{ color:'#0e7490', background:'#cffafe' }, ocr:{ color:'var(--primary)', background:'var(--primary-light)' }, vl:{ color:'#6d28d9', background:'#ddd6fe' } }[v] || { color:'#0e7490', background:'#cffafe' };
       return { display:'inline-block', padding:'1px 6px', borderRadius:'8px', fontSize:'10px', fontWeight:'600', color:m.color, background:m.background };
     },
     docParseMethod: function(d) {
