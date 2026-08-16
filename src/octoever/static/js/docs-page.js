@@ -622,10 +622,15 @@ const DocsPage = {
     /* ── 文档预览 ── */
     preview: async function(id) {
       this.previewId = id; this.view = 'preview'; this.previewSheetIdx = 0; this.previewTable = null;
-      try { this.previewContent = ((await (await fetch('/api/v1/docs/' + id + '/content')).json()).content || ''); } catch(e) {}
-      try { var r = await fetch('/api/v1/docs/' + id + '/chunks'); this.previewChunks = await r.json(); } catch(e) {}
+      var self = this;
       var doc = this.docs.find(function(x) { return x.id === id; });
-      if (doc && ['xlsx','xls','csv'].indexOf(doc.file_type) >= 0) { try { var r2 = await fetch('/api/v1/docs/' + id + '/table'); if (r2.ok) this.previewTable = await r2.json(); } catch(e) {} }
+      var isTable = doc && ['xlsx','xls','csv'].indexOf(doc.file_type) >= 0;
+      // 三个请求并行，避免 content/chunks/table 串行等待
+      try { await Promise.all([
+        fetch('/api/v1/docs/' + id + '/content').then(function(r) { return r.json(); }).then(function(j) { self.previewContent = j.content || ''; }),
+        fetch('/api/v1/docs/' + id + '/chunks').then(function(r) { return r.json(); }).then(function(j) { self.previewChunks = j; }),
+        isTable ? fetch('/api/v1/docs/' + id + '/table').then(function(r) { if (r.ok) return r.json(); return null; }).then(function(j) { if (j) self.previewTable = j; }) : Promise.resolve(),
+      ]); } catch(e) {}
     },
     backFromPreview: function() { this.view = 'kb'; this.previewId = null; },
     selectChunk: function(idx) {

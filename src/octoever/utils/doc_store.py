@@ -682,10 +682,25 @@ class DocStore:
         }
 
     def get_content(self, doc_id: str) -> str:
-        """读取原始文件内容（供预览）。"""
+        """读取解析后文本（供预览）。
+
+        优先从 Chroma 分块拼接（入库时已持久化，避免每次预览重新解析原始文件——
+        PDF 文本提取 / 图片 OCR / Excel 遍历在低配服务器上可能耗时数百 ms~数秒）。
+        表格类(row 策略)每个 chunk 是整行，拼接即原文；文本类 chunks 带 overlap，
+        拼接后开头与原文一致，预览取前 1 万字符足够。
+        """
         entry = self.get(doc_id)
         if not entry:
             return ""
+        try:
+            chunks = self.get_chunks(doc_id)
+            parts = [c.get("full") or c.get("text") for c in chunks]
+            parts = [p for p in parts if p]
+            if parts:
+                return "\n".join(parts)
+        except Exception:
+            logger.warning(f"预览从分块拼接失败，回退重新解析: doc_id={doc_id}", exc_info=True)
+        # 兜底：无分块/拼接失败时重新解析原始文件（兼容旧文档）
         ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
         fp = self._files_dir / f"{doc_id}.{ext}"
         if fp.exists():
