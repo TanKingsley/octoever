@@ -82,6 +82,12 @@ def _ensure_schema(engine) -> dict:
                 "VARCHAR(32) NOT NULL DEFAULT 'auto'"
             ))
             created["cols"].append("knowledge_bases.parse_method")
+        if "parse_model" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN parse_model "
+                "VARCHAR(32) NOT NULL DEFAULT ''"
+            ))
+            created["cols"].append("knowledge_bases.parse_model")
         conn.commit()
     return created
 
@@ -103,7 +109,7 @@ def _ensure_default_kb(engine, tenant_id: str) -> tuple[str, bool]:
             description="系统初始知识库：存量文档已自动迁入，可手动新建业务分组/知识库迁移文档",
             folder_id=None, strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
-            top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto",
+            top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
         ))
         session.commit()
         return kb_id, True
@@ -128,6 +134,7 @@ def _copy_global_config(tenant_id: str, kb_id: str) -> bool:
         kb.top_k = cfg.top_k or _DEFAULT_TOP_K
         kb.delimiter = cfg.delimiter or ""
         kb.parse_method = "auto"  # 旧全局配置无此列，统一默认自动解析
+        kb.parse_model = ""       # 旧全局配置无此列，默认空（auto 无模型）
         session.commit()
         return True
     finally:

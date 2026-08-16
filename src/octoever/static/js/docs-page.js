@@ -73,7 +73,7 @@ const DocsPage = {
       fileTypeFilter: 'all',
       docSearch: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto' },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'' },
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
       previewId: null, previewSheetIdx: 0, previewContent: '', previewChunks: [], previewTable: null,
@@ -84,7 +84,7 @@ const DocsPage = {
       drawerOpen: false, drawerFiles: [], uploading: false, uploadMsg: '',
       // 上传单批上限（.env UPLOAD_MAX_BATCH → 后端注入 window.UPLOAD_MAX_BATCH，兜底 20）
       uploadMaxBatch: window.UPLOAD_MAX_BATCH || 20,
-      uploadAdv: { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method:'auto' },
+      uploadAdv: { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method:'auto', parse_model:'' },
       uploadAdvOpen: false,
       // 弹窗
       modal: null, modalName: '', modalDesc: '', modalFolderId: '',
@@ -203,7 +203,11 @@ const DocsPage = {
       try {
         var r = await fetch('/api/v1/kb/' + this.currentKb.id);
         var d = await r.json();
-        if (d && d.id) { this.currentKb = d; this.config = JSON.parse(JSON.stringify(d.config || this.config)); }
+        if (d && d.id) {
+          this.currentKb = d;
+          this.config = JSON.parse(JSON.stringify(d.config || this.config));
+          if (this.config.parse_method === 'ocr' && !this.config.parse_model) this.config.parse_model = 'rapidocr';  // OCR 默认引擎
+        }
       } catch(e) {}
     },
     loadKbDocs: async function() {
@@ -279,6 +283,23 @@ const DocsPage = {
       return { background: on ? 'var(--primary)' : 'transparent',
                color: on ? '#fff' : 'var(--text-muted)' };
     },
+    // 各解析方式释义（随选中动态显示，互相区别）
+    parseMethodDesc: function(v) {
+      return {
+        auto: '按文件类型自动解析：文本文件提取内嵌文字，扫描件/图片自动 OCR，无需手动选择。',
+        ocr:  '强制对图片/扫描件做 OCR 识别（RapidOCR，CPU 本地）。适合扫描件、截图、拍照件，比自动模式慢。',
+        vl:   '使用视觉大模型解析图片（预留，尚未接入）。当前会回退自动解析，处理时记录警告。',
+      }[v] || '';
+    },
+    // 各解析方式可选的模型（ocr→RapidOCR 现有；vl→暂无模型，预留下拉结构）
+    parseModelOptions: function(method) {
+      if (method === 'ocr') return [{ v:'rapidocr', label:'RapidOCR', badge:'现有' }];
+      if (method === 'vl') return [];   // VL 模型尚未接入，下拉为空
+      return [];
+    },
+    // 切换解析方式时重置模型为该方法默认（auto→''，ocr→rapidocr，vl→''）
+    parseMethodDefault: function(v) { return v === 'ocr' ? 'rapidocr' : ''; },
+    setParseMethod: function(v, target) { target.parse_method = v; target.parse_model = this.parseMethodDefault(v); },
     clearDrawerFiles: function() { this.drawerFiles = []; },
     onTopKChange: function() { this.results = []; this._err = ''; },
     onSearchMethodChange: function() { this.results = []; this._err = ''; },
@@ -380,10 +401,12 @@ const DocsPage = {
 
     /* ── 上传抽屉 ── */
     openDrawer: function() {
-      // 解析方式初值 = 知识库默认（读 this.config，loadKbDetail 已填充；currentKb 是 computed 不可写）
+      // 解析方式/模型初值 = 知识库默认（读 this.config，loadKbDetail 已填充；currentKb 是 computed 不可写）
       var kbPm = this.config.parse_method || 'auto';
+      var kbModel = this.config.parse_model || '';
+      if (kbPm === 'ocr' && !kbModel) kbModel = 'rapidocr';   // OCR 默认引擎
       this.drawerOpen = true; this.drawerFiles = []; this.uploadMsg = '';
-      this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method: kbPm };
+      this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method: kbPm, parse_model: kbModel };
       this.uploadAdvOpen = false;
     },
     closeDrawer: function() { if (this.uploading) return; this.drawerOpen = false; this.drawerFiles = []; },
@@ -448,6 +471,9 @@ const DocsPage = {
         }
         if (this.uploadAdv.parse_method && this.uploadAdv.parse_method !== (this.config.parse_method || 'auto')) {
           override.parse_method = this.uploadAdv.parse_method;
+          if (this.uploadAdv.parse_model) override.parse_model = this.uploadAdv.parse_model;
+        } else if (this.uploadAdv.parse_model && this.uploadAdv.parse_model !== (this.config.parse_model || '')) {
+          override.parse_model = this.uploadAdv.parse_model;
         }
         if (Object.keys(override).length) fd.append('override', JSON.stringify(override));
         var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/upload', { method: 'POST', body: fd });
@@ -758,7 +784,7 @@ const DocsPage = {
                         <span v-else-if="d.status==='failed'" v-html="Icons.dot" style="color:#ef4444"></span>
                         <span style="color:var(--text-muted)">{{ d.status==='processing'?'处理中':d.status==='pending'?'待确认':d.status==='completed'?'就绪':d.status==='failed'?'失败':'' }}</span>
                         <span v-if="d.stages&&d.stages.some(function(s){return s.stage==='warn'})" style="color:#f59e0b;font-size:10px;cursor:default" title="处理中有警告">⚠️</span>
-                        <span v-if="d.override&&d.override.parse_method&&d.override.parse_method!=='auto'" :title="'解析方式：'+parseMethodLabel(d.override.parse_method)" style="font-size:9px;font-weight:600;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">{{ parseMethodLabel(d.override.parse_method) }}</span>
+                        <span v-if="d.override&&d.override.parse_method&&d.override.parse_method!=='auto'" :title="'解析方式：'+parseMethodLabel(d.override.parse_method)+(d.override.parse_model?' · 模型：'+d.override.parse_model:'')" style="font-size:9px;font-weight:600;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">{{ parseMethodLabel(d.override.parse_method) }}</span>
                       </span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ d.chunk_count }} 块</td>
@@ -786,12 +812,19 @@ const DocsPage = {
             <div class="config-card" style="grid-column:1/-1">
               <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 默认解析方式，上传时可单独覆盖；VL 视觉模型即将接入</span></div>
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
-                <button v-for="op in parseMethodOptions()" :key="op.v" @click="config.parse_method=op.v" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, config)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
                   <span>{{ op.label }}</span>
                   <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
                 </button>
               </div>
-              <div class="config-hint" style="margin-top:8px">自动按类型识别（扫描件自动 OCR）· OCR 强制识别图片/扫描件 · VL 预留视觉模型</div>
+              <div class="config-hint" style="margin-top:8px">{{ parseMethodDesc(config.parse_method) }}</div>
+              <div v-if="config.parse_method==='ocr'||config.parse_method==='vl'" style="margin-top:10px">
+                <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">{{ config.parse_method==='ocr' ? 'OCR 模型' : 'VL 模型' }}</div>
+                <select v-model="config.parse_model" class="config-select" style="font-size:12.5px;width:100%">
+                  <option v-for="m in parseModelOptions(config.parse_method)" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
+                  <option v-if="config.parse_method==='vl'" value="" disabled>暂无可用模型 · 即将接入</option>
+                </select>
+              </div>
             </div>
             <div class="config-card" style="grid-column:1/-1">
               <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
@@ -1034,12 +1067,20 @@ const DocsPage = {
                 <span style="font-size:10.5px;color:var(--text-muted)">作用于本次上传 · 图片/扫描件适用</span>
               </div>
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
-                <button v-for="op in parseMethodOptions()" :key="op.v" @click="uploadAdv.parse_method=op.v" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s'}, parseMethodBtnStyle(op.v, uploadAdv.parse_method))">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, uploadAdv)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s'}, parseMethodBtnStyle(op.v, uploadAdv.parse_method))">
                   <span>{{ op.label }}</span>
                   <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
                 </button>
               </div>
-              <div style="font-size:10.5px;color:var(--text-muted);margin-top:8px;line-height:1.5">自动：按类型识别，扫描件自动 OCR · OCR：强制识别图片/扫描件 · VL：视觉模型（即将接入）</div>
+              <div style="font-size:10.5px;color:var(--text-secondary);margin-top:8px;line-height:1.5">{{ parseMethodDesc(uploadAdv.parse_method) }}</div>
+              <!-- 模型选择：OCR 选引擎；VL 预留（暂无模型） -->
+              <div v-if="uploadAdv.parse_method==='ocr'||uploadAdv.parse_method==='vl'" style="margin-top:10px">
+                <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">{{ uploadAdv.parse_method==='ocr' ? 'OCR 模型' : 'VL 模型' }}</div>
+                <select v-model="uploadAdv.parse_model" class="config-select" style="font-size:12.5px;width:100%">
+                  <option v-for="m in parseModelOptions(uploadAdv.parse_method)" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
+                  <option v-if="uploadAdv.parse_method==='vl'" value="" disabled>暂无可用模型 · 即将接入</option>
+                </select>
+              </div>
             </div>
             <!-- 文件列表 -->
             <div v-if="drawerFiles.length" style="margin-bottom:14px">

@@ -141,7 +141,8 @@ class DocStore:
 
         defaults = {"strategy": "auto", "search_method": "vector",
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
-                    "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto"}
+                    "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
+                    "parse_model": ""}
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -160,6 +161,7 @@ class DocStore:
                     "top_k": row.top_k or defaults["top_k"],
                     "delimiter": row.delimiter or defaults["delimiter"],
                     "parse_method": row.parse_method or defaults["parse_method"],
+                    "parse_model": row.parse_model or defaults["parse_model"],
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -174,6 +176,7 @@ class DocStore:
                     "top_k": cfg_row.top_k or defaults["top_k"],
                     "delimiter": cfg_row.delimiter or defaults["delimiter"],
                     "parse_method": defaults["parse_method"],  # 旧全局配置无此列
+                    "parse_model": defaults["parse_model"],
                 }
             return defaults
         finally:
@@ -205,6 +208,7 @@ class DocStore:
             row.top_k = cfg.get("top_k", row.top_k)
             row.delimiter = cfg.get("delimiter", row.delimiter)
             row.parse_method = cfg.get("parse_method", row.parse_method)
+            row.parse_model = cfg.get("parse_model", row.parse_model)
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,
@@ -403,11 +407,13 @@ class DocStore:
             _kb_id, _override = self._kb_context(doc_id)
             cfg = self.get_config(_kb_id)
             if _override:
-                for k in ("strategy", "chunk_size", "chunk_overlap", "delimiter", "parse_method"):
+                for k in ("strategy", "chunk_size", "chunk_overlap", "delimiter", "parse_method", "parse_model"):
                     if _override.get(k) is not None:
                         cfg[k] = _override[k]
             file_type = _detect_type(filename)
             parse_method = _normalize_parse_method(cfg.get("parse_method", "auto"))
+            # 解析模型（预留：现仅 RapidOCR，后续多引擎时据此路由；VL 未接入前一律回退 auto）
+            parse_model = (cfg.get("parse_model") or "").strip()
 
             t0 = _time.perf_counter()
             text = _parse_content(filename, raw, parse_method=parse_method)

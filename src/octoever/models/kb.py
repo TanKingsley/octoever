@@ -44,4 +44,5 @@ class KnowledgeBase(Base):
     top_k: Mapped[int] = mapped_column(Integer, default=3)
     delimiter: Mapped[str] = mapped_column(String(16), default="")
     parse_method: Mapped[str] = mapped_column(String(32), default="auto", nullable=False)
+    parse_model: Mapped[str] = mapped_column(String(32), default="", nullable=False)  # 解析模型（ocr→rapidocr 等），预留
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

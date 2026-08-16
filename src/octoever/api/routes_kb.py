@@ -59,6 +59,7 @@ def _config_dict(k) -> dict:
         "top_k": k.top_k or _DEFAULT_TOP_K,
         "delimiter": k.delimiter or "",
         "parse_method": k.parse_method or "auto",
+        "parse_model": k.parse_model or "",
     }
 
 
@@ -287,7 +288,7 @@ async def create_kb(request: Request):
             folder_id=folder_id,
             strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
-            top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto",
+            top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
             created_at=datetime.now(),
         )
         session.add(kb)
@@ -366,6 +367,8 @@ async def update_kb_config(kb_id: str, request: Request):
             k.delimiter = str(body["delimiter"])
         if body.get("parse_method") is not None:
             k.parse_method = _normalize_parse_method(str(body["parse_method"]))
+        if body.get("parse_model") is not None:
+            k.parse_model = str(body["parse_model"])[:32]
         session.commit()
         logger.info(f"更新知识库配置: kb_id={kb_id}")
         return {"status": "ok", "config": _config_dict(k)}
