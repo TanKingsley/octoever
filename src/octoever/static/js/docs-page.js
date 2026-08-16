@@ -1064,7 +1064,6 @@ const DocsPage = {
                   <select v-model="config.rerank_model" class="config-select" style="font-size:13px">
                     <option v-for="m in rerankModelOptions()" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
                   </select>
-                  <div class="config-hint">仅展示已部署模型{{ rerankDeployed.length ? '：' + rerankDeployed.join('、') : '' }}</div>
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">重排阈值 <span class="config-value">{{ config.rerank_threshold }}</span></div>
