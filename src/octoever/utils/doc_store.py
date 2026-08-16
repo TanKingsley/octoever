@@ -19,7 +19,7 @@ from pathlib import Path
 from ..chroma import get_chroma_client
 from ..config import settings
 from ..embedding import EmbeddingProvider, create_embedding_provider
-from .doc_parser import _parse_content
+from .doc_parser import _normalize_parse_method, _parse_content
 from .doc_chunker import _BM25, _split_chunks
 
 logger = logging.getLogger(__name__)
@@ -141,7 +141,7 @@ class DocStore:
 
         defaults = {"strategy": "auto", "search_method": "vector",
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
-                    "top_k": _DEFAULT_TOP_K, "delimiter": ""}
+                    "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto"}
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -159,6 +159,7 @@ class DocStore:
                     "chunk_overlap": row.chunk_overlap or defaults["chunk_overlap"],
                     "top_k": row.top_k or defaults["top_k"],
                     "delimiter": row.delimiter or defaults["delimiter"],
+                    "parse_method": row.parse_method or defaults["parse_method"],
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -172,6 +173,7 @@ class DocStore:
                     "chunk_overlap": cfg_row.chunk_overlap or defaults["chunk_overlap"],
                     "top_k": cfg_row.top_k or defaults["top_k"],
                     "delimiter": cfg_row.delimiter or defaults["delimiter"],
+                    "parse_method": defaults["parse_method"],  # 旧全局配置无此列
                 }
             return defaults
         finally:
@@ -202,6 +204,7 @@ class DocStore:
             row.chunk_overlap = cfg.get("chunk_overlap", row.chunk_overlap)
             row.top_k = cfg.get("top_k", row.top_k)
             row.delimiter = cfg.get("delimiter", row.delimiter)
+            row.parse_method = cfg.get("parse_method", row.parse_method)
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,
@@ -395,22 +398,31 @@ class DocStore:
         file_size = len(raw)
         try:
             # 读取文档自身归属知识库 + 单文档覆盖参数（process 任务可能晚于上传，
-            # 必须在处理时重新读取，不能依赖入参）
+            # 必须在处理时重新读取，不能依赖入参）。配置必须先于解析拿到，
+            # 因为解析方式决定走文本提取还是 OCR。
             _kb_id, _override = self._kb_context(doc_id)
+            cfg = self.get_config(_kb_id)
+            if _override:
+                for k in ("strategy", "chunk_size", "chunk_overlap", "delimiter", "parse_method"):
+                    if _override.get(k) is not None:
+                        cfg[k] = _override[k]
+            file_type = _detect_type(filename)
+            parse_method = _normalize_parse_method(cfg.get("parse_method", "auto"))
+
             t0 = _time.perf_counter()
-            text = _parse_content(filename, raw)
+            text = _parse_content(filename, raw, parse_method=parse_method)
             _update_stage("parse", (_time.perf_counter() - t0) * 1000)
 
+            if parse_method == "vl":
+                _add_warning("VL 视觉解析尚未接入，本次已回退自动解析")
+            if parse_method == "text" and not text.strip() and file_type in (
+                "pdf", "jpg", "jpeg", "png", "bmp", "tiff", "tif"
+            ):
+                _add_warning("解析方式=文本：未提取到文字（图片/扫描件需 OCR）")
             if file_size > 102400 and len(text) < 200:
                 _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
 
             t1 = _time.perf_counter()
-            cfg = self.get_config(_kb_id)
-            if _override:
-                for k in ("strategy", "chunk_size", "chunk_overlap", "delimiter"):
-                    if _override.get(k) is not None:
-                        cfg[k] = _override[k]
-            file_type = _detect_type(filename)
             strategy = cfg.get("strategy", "auto") or "auto"
             chunks = _split_chunks(
                 text, chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
@@ -572,12 +584,13 @@ class DocStore:
         return len(docs)
 
     @staticmethod
-    def preview_content(filename: str, raw: bytes) -> dict:
+    def preview_content(filename: str, raw: bytes, parse_method: str = "auto") -> dict:
         """解析文件并返回预览数据（不保存，仅用于上传前预览）。"""
         import time as _time
+        pm = _normalize_parse_method(parse_method)
         t0 = _time.perf_counter()
         try:
-            text = _parse_content(filename, raw)
+            text = _parse_content(filename, raw, parse_method=pm)
         except Exception as e:
             text = ""
             logger.warning(f"预览解析失败: {filename}, {e}")
@@ -590,6 +603,8 @@ class DocStore:
         table_rows = [l for l in lines if " | " in l or l.startswith("## Sheet:")]
 
         warnings = []
+        if pm == "vl":
+            warnings.append("VL 视觉解析尚未接入，预览已按自动解析处理")
         error = None
 
         # 检测1: 空文件/损坏文件
@@ -656,7 +671,9 @@ class DocStore:
         fp = self._files_dir / f"{doc_id}.{ext}"
         if fp.exists():
             raw = fp.read_bytes()
-            return _parse_content(entry.filename, raw)
+            # 按文档存储时的解析方式解析，保证预览与入库一致（如 text 存的不二次 OCR）
+            pm = (entry.override or {}).get("parse_method") if isinstance(entry.override, dict) else None
+            return _parse_content(entry.filename, raw, parse_method=pm or "auto")
         return ""
 
     async def update_chunk(self, doc_id: str, chunk_index: int, new_text: str) -> bool:

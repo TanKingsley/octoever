@@ -65,6 +65,23 @@ def _ensure_schema(engine) -> dict:
         if "override" not in existing:
             conn.execute(text("ALTER TABLE docs ADD COLUMN override JSON NULL"))
             created["cols"].append("docs.override")
+
+        # knowledge_bases 加列（新库由 create_all 自建，此处只补存量库）
+        kb_cols = {
+            r[0]
+            for r in conn.execute(
+                text(
+                    "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_bases'"
+                )
+            )
+        }
+        if "parse_method" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN parse_method "
+                "VARCHAR(32) NOT NULL DEFAULT 'auto'"
+            ))
+            created["cols"].append("knowledge_bases.parse_method")
         conn.commit()
     return created
 
@@ -86,7 +103,7 @@ def _ensure_default_kb(engine, tenant_id: str) -> tuple[str, bool]:
             description="系统初始知识库：存量文档已自动迁入，可手动新建业务分组/知识库迁移文档",
             folder_id=None, strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
-            top_k=_DEFAULT_TOP_K, delimiter="",
+            top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto",
         ))
         session.commit()
         return kb_id, True
@@ -110,6 +127,7 @@ def _copy_global_config(tenant_id: str, kb_id: str) -> bool:
         kb.chunk_overlap = cfg.chunk_overlap or _DEFAULT_CHUNK_OVERLAP
         kb.top_k = cfg.top_k or _DEFAULT_TOP_K
         kb.delimiter = cfg.delimiter or ""
+        kb.parse_method = "auto"  # 旧全局配置无此列，统一默认自动解析
         session.commit()
         return True
     finally:

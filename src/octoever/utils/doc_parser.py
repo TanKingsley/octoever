@@ -60,10 +60,24 @@ def _strip_html(data: bytes) -> str:
     return "\n".join(lines)
 
 
+# ── 解析方式 ──
+
+PARSE_METHODS = ("auto", "text", "ocr", "vl")   # vl = VL 视觉模型（预留，接入前回退 auto）
+
+
+def _normalize_parse_method(v: str | None) -> str:
+    """归一化解析方式，非法值回退 auto。"""
+    return v if v in PARSE_METHODS else "auto"
+
+
 # ── 格式分发 ──
 
-def _parse_content(filename: str, raw: bytes) -> str:
+def _parse_content(filename: str, raw: bytes, parse_method: str = "auto") -> str:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    pm = _normalize_parse_method(parse_method)
+    # VL 视觉解析为预留能力：接入前统一回退自动解析（告警由调用方在 stages 记录）
+    if pm == "vl":
+        pm = "auto"
     # 内容嗅探：HTML 文件（含 Word/WPS「另存为」的 HTML 格式 .doc）统一去标签提取正文
     _head = raw[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
     if _head.startswith((b"<html", b"<!doctype")):
@@ -75,12 +89,20 @@ def _parse_content(filename: str, raw: bytes) -> str:
     elif ext in ("xlsx", "xls"):
         return _parse_xlsx(raw)
     elif ext == "pdf":
-        return _parse_pdf(raw)
+        if pm == "text":
+            return _parse_pdf_text(raw)
+        if pm == "ocr":
+            return _parse_pdf_ocr(raw)
+        return _parse_pdf(raw)  # auto：文本优先，无文字层自动 OCR
     elif ext in ("docx", "doc"):
         # docx 直接解析；旧版二进制 .doc 走 python-docx 失败后的 LibreOffice 降级
         # （服务器未装 LibreOffice 时给出清晰报错，而非落进 utf-8 兜底变乱码）
         return _parse_docx(raw)
     elif ext in ("jpg", "jpeg", "png", "bmp", "tiff", "tif"):
+        # 图片无文字层，文本模式不 OCR（返回空，告警由调用方加）；其余方法一律 OCR
+        if pm == "text":
+            logger.warning("解析方式=文本：图片不适用，跳过 OCR")
+            return ""
         return _parse_image(raw)
     return raw.decode("utf-8", errors="replace")
 
@@ -154,9 +176,8 @@ def _parse_xlsx(data: bytes) -> str:
 
 # ── PDF ──
 
-def _parse_pdf(data: bytes) -> str:
-
-    # 策略：PyMuPDF → pypdf → 报错，每层失败自动降级
+def _parse_pdf_text(data: bytes) -> str:
+    """仅提取 PDF 内嵌文本层（PyMuPDF → pypdf）；无文字层返回空串，不做 OCR。"""
     def _try_pymupdf(buf: bytes) -> str:
         import pymupdf
         doc = pymupdf.open(stream=buf, filetype="pdf")
@@ -176,7 +197,7 @@ def _parse_pdf(data: bytes) -> str:
         doc.close()
         if not texts:
             raise RuntimeError("PDF 无文字内容，可能是扫描件或纯图片 PDF")
-        logger.info(f"PDF 解析完成(PyMuPDF): {page_count} 页, {len(texts)} 页有文字, {sum(len(t) for t in texts)} 字符")
+        logger.info(f"PDF 文本提取完成(PyMuPDF): {page_count} 页, {len(texts)} 页有文字, {sum(len(t) for t in texts)} 字符")
         return "\n\n".join(texts)
 
     def _try_pypdf(buf: bytes) -> str:
@@ -186,7 +207,7 @@ def _parse_pdf(data: bytes) -> str:
         texts = [p.extract_text() for p in reader.pages[:limit] if p.extract_text()]
         if not texts:
             raise RuntimeError("PDF 无文字内容，可能是扫描件或纯图片 PDF")
-        logger.info(f"PDF 解析完成(pypdf): {len(texts)} 页, {sum(len(t) for t in texts)} 字符")
+        logger.info(f"PDF 文本提取完成(pypdf): {len(texts)} 页, {sum(len(t) for t in texts)} 字符")
         return "\n\n".join(texts)
 
     for name, fn in [("PyMuPDF", _try_pymupdf), ("pypdf", _try_pypdf)]:
@@ -195,39 +216,49 @@ def _parse_pdf(data: bytes) -> str:
         except ImportError:
             continue
         except Exception as e:
-            logger.warning(f"PDF 解析 {name} 失败: {e}，尝试降级...")
+            logger.warning(f"PDF 文本提取 {name} 失败: {e}，尝试降级...")
+    logger.warning("PDF 无文字层（可能是扫描件或纯图片 PDF），文本模式不进行 OCR")
+    return ""
 
-    # 文本提取失败 → 尝试 OCR（扫描件）
+
+def _parse_pdf_ocr(data: bytes) -> str:
+    """渲染整页 PNG + RapidOCR（扫描件识别）。OCR 不可用或无文字时 raise。"""
     ocr = _get_ocr()
-    if ocr is not None:
-        logger.info("PDF 无文字内容，尝试 OCR（扫描件识别）...")
-        try:
-            import pymupdf
+    if ocr is None:
+        raise RuntimeError("PDF OCR 不可用：pip install rapidocr-onnxruntime")
+    try:
+        import pymupdf
 
-            doc = pymupdf.open(stream=data, filetype="pdf")
-            all_texts: list[str] = []
-            limit = min(doc.page_count, 50)
-            # dpi=100（原 150）：像素量约为 44%，降低扫描件 OCR 的内存峰值，
-            # 避免 512M 容器处理扫描件时被 OOM kill。清晰度略降，常规识别足够。
-            for page in doc[:limit]:
-                pix = page.get_pixmap(dpi=100)
-                img_bytes = pix.tobytes("png")
-                result, _ = ocr(img_bytes)
-                if result:
-                    page_texts = [item[1] for item in result if item[1]]
-                    if page_texts:
-                        all_texts.append("\n".join(page_texts))
-            doc.close()
+        doc = pymupdf.open(stream=data, filetype="pdf")
+        all_texts: list[str] = []
+        limit = min(doc.page_count, 50)
+        # dpi=100（原 150）：像素量约为 44%，降低扫描件 OCR 的内存峰值，
+        # 避免 512M 容器处理扫描件时被 OOM kill。清晰度略降，常规识别足够。
+        for page in doc[:limit]:
+            pix = page.get_pixmap(dpi=100)
+            img_bytes = pix.tobytes("png")
+            result, _ = ocr(img_bytes)
+            if result:
+                page_texts = [item[1] for item in result if item[1]]
+                if page_texts:
+                    all_texts.append("\n".join(page_texts))
+        doc.close()
 
-            if all_texts:
-                text = "\n\n".join(all_texts)
-                logger.info(f"PDF OCR 完成: {len(all_texts)}/{limit} 页有文字, {len(text)} 字符")
-                return text
+        if not all_texts:
             raise RuntimeError("OCR 未识别到文字")
-        except Exception as ocr_e:
-            raise RuntimeError(f"PDF OCR 失败: {ocr_e}") from ocr_e
+        text = "\n\n".join(all_texts)
+        logger.info(f"PDF OCR 完成: {len(all_texts)}/{limit} 页有文字, {len(text)} 字符")
+        return text
+    except Exception as ocr_e:
+        raise RuntimeError(f"PDF OCR 失败: {ocr_e}") from ocr_e
 
-    raise RuntimeError("PDF 解析失败：无文字内容且 OCR 不可用（pip install rapidocr-onnxruntime）")
+
+def _parse_pdf(data: bytes) -> str:
+    """自动解析：文本层优先，无文字层自动降级 OCR（扫描件）。"""
+    text = _parse_pdf_text(data)
+    if text:
+        return text
+    return _parse_pdf_ocr(data)
 
 
 # ── DOCX ──

@@ -240,6 +240,7 @@ async def reprocess_doc(doc_id: str, request: Request):
     raw = fp.read_bytes()
     if not raw:
         raise HTTPException(status_code=400, detail="原始文件为空")
-    new_entry = await store.add(entry.filename, raw)
+    # 透传 kb_id + override：重处理不丢覆盖/解析方式，且不把文档改绑默认知识库
+    new_entry = await store.add(entry.filename, raw, kb_id=entry.kb_id, override=entry.override)
     logger.info(f"重新处理文档: doc_id={doc_id} new_id={new_entry.id}")
     return {"status": "ok", "id": new_entry.id, "chunk_count": new_entry.chunk_count}

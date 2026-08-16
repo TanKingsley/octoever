@@ -73,7 +73,7 @@ const DocsPage = {
       fileTypeFilter: 'all',
       docSearch: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'' },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto' },
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
       previewId: null, previewSheetIdx: 0, previewContent: '', previewChunks: [], previewTable: null,
@@ -84,7 +84,7 @@ const DocsPage = {
       drawerOpen: false, drawerFiles: [], uploading: false, uploadMsg: '',
       // 上传单批上限（.env UPLOAD_MAX_BATCH → 后端注入 window.UPLOAD_MAX_BATCH，兜底 20）
       uploadMaxBatch: window.UPLOAD_MAX_BATCH || 20,
-      uploadAdv: { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'' },
+      uploadAdv: { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method:'auto' },
       uploadAdvOpen: false,
       // 弹窗
       modal: null, modalName: '', modalDesc: '', modalFolderId: '',
@@ -265,6 +265,22 @@ const DocsPage = {
       return { background: on ? 'var(--primary)' : 'transparent',
                color: on ? '#fff' : 'var(--text-muted)' };
     },
+    /* ── 解析方式 ── */
+    parseMethodOptions: function() {
+      return [
+        { v:'auto', label:'🤖 自动', tip:'按文件类型自动选择（文本优先，扫描件自动 OCR）' },
+        { v:'text', label:'📝 文本', tip:'仅提取内嵌文字，图片/扫描件返回空' },
+        { v:'ocr',  label:'🔍 OCR',  tip:'强制识别图片/扫描件（较慢）' },
+        { v:'vl',   label:'👁 VL',   tip:'视觉大模型解析（预留）', badge:'即将接入' },
+      ];
+    },
+    parseMethodLabel: function(v) { return { auto:'自动', text:'文本', ocr:'OCR', vl:'VL' }[v] || ''; },
+    parseMethodBtnStyle: function(v, cur) {
+      var on = this.uploadAdv.parse_method === v;
+      return { background: on ? 'var(--primary)' : 'transparent',
+               color: on ? '#fff' : 'var(--text-muted)' };
+    },
+    clearDrawerFiles: function() { this.drawerFiles = []; },
     onTopKChange: function() { this.results = []; this._err = ''; },
     onSearchMethodChange: function() { this.results = []; this._err = ''; },
     doSearch: async function() {
@@ -364,7 +380,13 @@ const DocsPage = {
     },
 
     /* ── 上传抽屉 ── */
-    openDrawer: function() { this.drawerOpen = true; this.drawerFiles = []; this.uploadMsg = ''; this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'' }; this.uploadAdvOpen = false; },
+    openDrawer: function() {
+      // 解析方式初值 = 知识库默认（读 this.config，loadKbDetail 已填充；currentKb 是 computed 不可写）
+      var kbPm = this.config.parse_method || 'auto';
+      this.drawerOpen = true; this.drawerFiles = []; this.uploadMsg = '';
+      this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method: kbPm };
+      this.uploadAdvOpen = false;
+    },
     closeDrawer: function() { if (this.uploading) return; this.drawerOpen = false; this.drawerFiles = []; },
     pickFiles: function() {
       var i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.pdf,.docx,.doc,.txt,.md,.html,.csv,.xlsx,.xls,.jpg,.jpeg,.png,.bmp,.tiff,.tif';
@@ -416,14 +438,19 @@ const DocsPage = {
         var fd = new FormData();
         // 第 3 参设置 multipart 文件名 → 后端 file.filename = name（文件夹模式为相对路径）
         for (var i = 0; i < this.drawerFiles.length; i++) fd.append('files', this.drawerFiles[i].file, this.drawerFiles[i].name);
+        // override 整包 JSON：分块参数仅展开高级配置时发送；解析方式始终生效，
+        // 但等于知识库默认时不写（避免给每个文档打 ⚙ 覆盖标记，事后改 KB 默认可联动）
+        var override = {};
         if (this.uploadAdvOpen) {
-          fd.append('override', JSON.stringify({
-            strategy: this.uploadAdv.strategy,
-            chunk_size: this.uploadAdv.chunk_size,
-            chunk_overlap: this.uploadAdv.chunk_overlap,
-            delimiter: this.uploadAdv.delimiter || '',
-          }));
+          override.strategy = this.uploadAdv.strategy;
+          override.chunk_size = this.uploadAdv.chunk_size;
+          override.chunk_overlap = this.uploadAdv.chunk_overlap;
+          override.delimiter = this.uploadAdv.delimiter || '';
         }
+        if (this.uploadAdv.parse_method && this.uploadAdv.parse_method !== (this.config.parse_method || 'auto')) {
+          override.parse_method = this.uploadAdv.parse_method;
+        }
+        if (Object.keys(override).length) fd.append('override', JSON.stringify(override));
         var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/upload', { method: 'POST', body: fd });
         var j = await r.json();
         var okN = 0, errList = [];
@@ -732,6 +759,7 @@ const DocsPage = {
                         <span v-else-if="d.status==='failed'" v-html="Icons.dot" style="color:#ef4444"></span>
                         <span style="color:var(--text-muted)">{{ d.status==='processing'?'处理中':d.status==='pending'?'待确认':d.status==='completed'?'就绪':d.status==='failed'?'失败':'' }}</span>
                         <span v-if="d.stages&&d.stages.some(function(s){return s.stage==='warn'})" style="color:#f59e0b;font-size:10px;cursor:default" title="处理中有警告">⚠️</span>
+                        <span v-if="d.override&&d.override.parse_method&&d.override.parse_method!=='auto'" :title="'解析方式：'+parseMethodLabel(d.override.parse_method)" style="font-size:9px;font-weight:600;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">{{ parseMethodLabel(d.override.parse_method) }}</span>
                       </span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ d.chunk_count }} 块</td>
@@ -756,6 +784,16 @@ const DocsPage = {
           <div style="font-size:15px;font-weight:600;margin-bottom:4px">分块与检索配置</div>
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">配置仅对后续上传文档生效，存量文档可在文档列表执行「全部重处理」。</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
+            <div class="config-card" style="grid-column:1/-1">
+              <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 默认解析方式，上传时可单独覆盖；VL 视觉模型即将接入</span></div>
+              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="config.parse_method=op.v" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
+                  <span>{{ op.label }}</span>
+                  <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
+                </button>
+              </div>
+              <div class="config-hint" style="margin-top:8px">自动按类型识别（扫描件自动 OCR）· 文本仅内嵌文字 · OCR 强制识别图片/扫描件 · VL 预留视觉模型</div>
+            </div>
             <div class="config-card" style="grid-column:1/-1">
               <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
               <select v-model="config.strategy" class="config-select" style="font-size:13px">
@@ -989,17 +1027,37 @@ const DocsPage = {
                 <div style="font-size:11px;color:var(--text-muted);line-height:1.6">文件 / 文件夹均可拖入<br>或点击选择文件夹 · 保留子目录结构<br>最多 {{ uploadMaxBatch }} 个</div>
               </div>
             </div>
+            <!-- 解析方式（作用于本次上传，默认可见，始终生效） -->
+            <div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px">
+              <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px">
+                <span v-html="Icons.zap" style="width:13px;height:13px;color:var(--primary)"></span>
+                <span style="font-size:12.5px;font-weight:600">解析方式</span>
+                <span style="font-size:10.5px;color:var(--text-muted)">作用于本次上传 · 图片/扫描件适用</span>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="uploadAdv.parse_method=op.v" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s'}, parseMethodBtnStyle(op.v, uploadAdv.parse_method))">
+                  <span>{{ op.label }}</span>
+                  <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
+                </button>
+              </div>
+              <div style="font-size:10.5px;color:var(--text-muted);margin-top:8px;line-height:1.5">自动：按类型识别，扫描件自动 OCR · 文本：仅内嵌文字 · OCR：强制识别 · VL：视觉模型（即将接入）</div>
+            </div>
+            <!-- 文件列表 -->
             <div v-if="drawerFiles.length" style="margin-bottom:14px">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+                <span style="font-size:12px;font-weight:600">已选 {{ drawerFiles.length }} 个文件</span>
+                <button @click="clearDrawerFiles" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);font-size:11px;padding:2px 6px;border-radius:6px">清空</button>
+              </div>
               <div v-for="(f,idx) in drawerFiles" :key="f.name" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--bg)">
                 <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">{{ iconForType(f.name.split('.').pop().toLowerCase()) }} {{ f.name }}</span>
                 <span style="font-size:10.5px;color:var(--text-muted);flex-shrink:0">{{ fmtSize(f.size) }}</span>
                 <button @click="removeDrawerFile(idx)" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);padding:2px;display:inline-flex;flex-shrink:0" v-html="Icons.close"></button>
               </div>
             </div>
-            <!-- 高级配置（本次覆盖，默认折叠） -->
+            <!-- 高级配置（本次覆盖分块策略与参数，默认折叠；解析方式在上方独立设置） -->
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:14px">
               <div @click="uploadAdvOpen=!uploadAdvOpen" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;cursor:pointer;background:var(--surface-alt,#fafbfc);font-size:12.5px;font-weight:600">
-                <span style="display:flex;align-items:center;gap:6px"><span v-html="Icons.sliders" style="width:14px;height:14px;color:var(--text-muted)"></span> 高级配置（本次覆盖解析参数）</span>
+                <span style="display:flex;align-items:center;gap:6px"><span v-html="Icons.sliders" style="width:14px;height:14px;color:var(--text-muted)"></span> 高级配置（分块策略与参数）</span>
                 <span v-html="uploadAdvOpen?Icons.chevronDown:Icons.chevronRight" style="color:var(--text-muted);width:13px;height:13px"></span>
               </div>
               <div v-if="uploadAdvOpen" style="padding:14px">
@@ -1025,7 +1083,7 @@ const DocsPage = {
                   <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">重叠大小 <span style="color:var(--primary);font-weight:600">{{ uploadAdv.chunk_overlap }}</span></div>
                   <input type="range" min="0" max="500" step="10" v-model.number="uploadAdv.chunk_overlap" class="config-slider" style="width:100%">
                 </div>
-                <div style="font-size:11px;color:var(--text-muted);background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:8px 10px;line-height:1.5">本次覆盖仅影响本次上传的文档，未展开高级配置则使用知识库默认配置。</div>
+                <div style="font-size:11px;color:var(--text-muted);background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:8px 10px;line-height:1.5">分块未展开则用知识库默认；解析方式在上方独立设置、始终生效。</div>
               </div>
             </div>
             <div v-if="uploadMsg" style="font-size:12px;color:#991b1b;background:#fef2f2;border-radius:8px;padding:8px 12px;margin-bottom:10px">{{ uploadMsg }}</div>

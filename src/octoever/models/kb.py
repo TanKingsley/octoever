@@ -43,4 +43,5 @@ class KnowledgeBase(Base):
     chunk_overlap: Mapped[int] = mapped_column(Integer, default=50)
     top_k: Mapped[int] = mapped_column(Integer, default=3)
     delimiter: Mapped[str] = mapped_column(String(16), default="")
+    parse_method: Mapped[str] = mapped_column(String(32), default="auto", nullable=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
