@@ -313,7 +313,7 @@ const DocsPage = {
       var armed = this.confirmBatch === kind;
       var base = { borderRadius:'7px', fontSize:'12px', padding:'6px 14px', cursor:'pointer', display:'inline-flex', alignItems:'center', gap:'6px', lineHeight:'1', whiteSpace:'nowrap', transition:'all .15s' };
       if (armed) return Object.assign({ background:'#ff8a8a', color:'#fff', border:'1px solid #ff8a8a' }, base);
-      return Object.assign({ background:'transparent', color:'var(--text)', border:'1px solid var(--border)' }, base);
+      return Object.assign({ background:'transparent', color:'var(--text-muted)', border:'1px solid var(--border)' }, base);
     },
     batchBtnHover: function(el, kind) {
       if (this.confirmBatch === kind) return;
