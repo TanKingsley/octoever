@@ -75,7 +75,7 @@ const DocsPage = {
       // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.5, rerank_min:0 },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.5, rerank_min:10 },
       rerankDeployed: [],   // reranker 服务已部署的重排模型名（用于下拉标注可用性）
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
@@ -238,7 +238,7 @@ const DocsPage = {
           if (typeof this.config.rerank_enabled === 'undefined') this.config.rerank_enabled = false;
           if (typeof this.config.rerank_model === 'undefined') this.config.rerank_model = '';
           if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.5;
-          if (typeof this.config.rerank_min === 'undefined') this.config.rerank_min = 0;
+          if (typeof this.config.rerank_min === 'undefined') this.config.rerank_min = 10;
         }
         this.loadRerankModels();  // 刷新重排模型可用性标注（不阻塞，失败仅默认项可用）
       } catch(e) {}
@@ -1042,8 +1042,8 @@ const DocsPage = {
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
-                  <input type="range" min="1" max="10" v-model.number="config.top_k" class="config-slider">
-                  <div class="config-hint">每次查询返回的文档片段数</div>
+                  <input type="range" min="5" max="100" step="5" v-model.number="config.top_k" class="config-slider">
+                  <div class="config-hint">向量召回的分片数（默认 50）；开启重排后精排从中返回「精排 Top-K」条</div>
                 </div>
               </div>
             </div>
@@ -1051,7 +1051,7 @@ const DocsPage = {
             <!-- ④ 重排（实时生效） -->
             <div class="config-section" style="align-self:start;border:1.5px solid #06b6d4">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#06b6d4;display:inline-block;flex-shrink:0"></span> 重排 <span class="config-tag">实时生效 · 改完即用</span></div>
-              <div class="config-section-desc">对召回片段做 Cross-Encoder 精排：按重排分从高到低返回，低于阈值的片段被过滤；无论阈值多高，最少返回下面设置的分片数（默认跟 Top-K），防止召回为空。需 reranker 服务可用。</div>
+              <div class="config-section-desc">对召回的片段做 Cross-Encoder 精排：从检索 Top-K 中按重排分从高到低返回「精排 Top-K」条（默认 10）；低于阈值的片段被过滤，但无论阈值多高，至少返回精排 Top-K 条，防止召回为空。需 reranker 服务可用。</div>
               <div style="display:grid;grid-template-columns:1fr;gap:14px">
                 <div class="config-card">
                   <div class="config-card-title" style="display:flex;align-items:center;justify-content:space-between;width:100%">
@@ -1069,12 +1069,12 @@ const DocsPage = {
                 <div class="config-card">
                   <div class="config-card-title">重排阈值 <span class="config-value">{{ config.rerank_threshold }}</span></div>
                   <input type="range" min="0" max="1" step="0.05" v-model.number="config.rerank_threshold" class="config-slider">
-                  <div class="config-hint">保留重排分 ≥ 阈值的片段；阈值再高也至少返回「最少返回分片」条</div>
+                  <div class="config-hint">保留重排分 ≥ 阈值的片段；阈值再高也至少返回「精排 Top-K」条</div>
                 </div>
                 <div class="config-card">
-                  <div class="config-card-title">最少返回分片 <span class="config-value">{{ config.rerank_min === 0 ? '跟 Top-K (' + config.top_k + ')' : config.rerank_min }}</span></div>
-                  <input type="range" min="0" :max="config.top_k" step="1" v-model.number="config.rerank_min" class="config-slider">
-                  <div class="config-hint">0 = 跟随检索 Top-K；阈值过滤后再严，也至少返回这么多条，防止召回为空</div>
+                  <div class="config-card-title">精排 Top-K <span class="config-value">{{ config.rerank_min }}</span></div>
+                  <input type="range" min="1" :max="config.top_k" step="1" v-model.number="config.rerank_min" class="config-slider">
+                  <div class="config-hint">重排后最终返回的分片数（默认 10）；阈值过滤后再严，也至少返回这么多条，防止召回为空</div>
                 </div>
               </div>
             </div>

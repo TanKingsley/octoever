@@ -33,7 +33,8 @@ DEFAULT_KB_NAME = "默认知识库"
 # 与 doc_store 默认值保持一致
 _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
-_DEFAULT_TOP_K = 3
+_DEFAULT_TOP_K = 50        # 检索召回 Top-K
+_DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K
 
 
 def default_kb_id(tenant_id: str) -> str:
@@ -115,7 +116,7 @@ def _ensure_schema(engine) -> dict:
         if "rerank_min" not in kb_cols:
             conn.execute(text(
                 "ALTER TABLE knowledge_bases ADD COLUMN rerank_min "
-                "INT NOT NULL DEFAULT 0"
+                "INT NOT NULL DEFAULT 10"
             ))
             created["cols"].append("knowledge_bases.rerank_min")
         conn.commit()
@@ -242,6 +243,18 @@ def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
         return 0
 
 
+def _backfill_retrieval_defaults(engine) -> int:
+    """存量知识库默认值升级（幂等）：检索 Top-K 3→50、精排 Top-K 0→10。
+
+    只升级仍停留在旧默认值的行（top_k<=3 / rerank_min=0），已改过的行不动。
+    """
+    with engine.connect() as conn:
+        r1 = conn.execute(text("UPDATE knowledge_bases SET top_k=50 WHERE top_k<=3"))
+        r2 = conn.execute(text("UPDATE knowledge_bases SET rerank_min=10 WHERE rerank_min=0"))
+        conn.commit()
+        return (r1.rowcount or 0) + (r2.rowcount or 0)
+
+
 def _backfill_created_at(tenant_id: str) -> int:
     """回填 docs.created_at（Phase 1 JSON→MySQL 迁移遗留的 NULL 行）。
 
@@ -282,6 +295,9 @@ def migrate_kb_all() -> dict:
     # 1. schema
     schema = _ensure_schema(engine)
 
+    # 1.5 存量知识库默认值升级（检索 Top-K 50 / 精排 Top-K 10）
+    default_bumped = _backfill_retrieval_defaults(engine)
+
     # 2. 枚举租户（docs 表 distinct + 兜底 default）
     session = get_meta_session()
     try:
@@ -298,6 +314,7 @@ def migrate_kb_all() -> dict:
         "default_kbs": [],
         "config_copied": [],
         "kb_backfilled": 0,
+        "defaults_bumped": default_bumped,
         "chroma_backfilled": 0,
         "created_at_backfilled": 0,
         "skipped": False,
@@ -313,12 +330,14 @@ def migrate_kb_all() -> dict:
         result["created_at_backfilled"] += _backfill_created_at(tenant_id)
 
     if (result["default_kbs"] or result["kb_backfilled"] or result["chroma_backfilled"]
-            or result["created_at_backfilled"] or result["schema"]["cols"]):
+            or result["created_at_backfilled"] or result["schema"]["cols"]
+            or result["defaults_bumped"]):
         logger.info(
             f"✅ 知识库迁移完成: 建表{schema['tables']} 加列{schema['cols']} "
             f"默认库{result['default_kbs']} 复制配置{result['config_copied']} "
             f"回填kb_id={result['kb_backfilled']} chroma补metadata={result['chroma_backfilled']} "
-            f"created_at回填={result['created_at_backfilled']}"
+            f"created_at回填={result['created_at_backfilled']} "
+            f"默认值升级={result['defaults_bumped']}"
         )
     else:
         logger.info("✅ 知识库迁移完成（无变更，幂等跳过）")

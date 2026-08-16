@@ -27,9 +27,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
-_DEFAULT_TOP_K = 3
-_CANDIDATE_FACTOR = 8     # 向量优先：召回 top_k × 8 个候选块，作为精确/BM25 过滤集
-_RERANK_MAX = 50          # 重排候选上限（控延迟，只精排前 50 条）
+_DEFAULT_TOP_K = 50        # 检索召回 Top-K（向量一次取前 N 候选，作为精确/BM25 过滤集）
+_DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K（重排后最终返回的分片数，也是保底数）
+_RERANK_MAX = 50           # 重排候选上限（控延迟，只精排前 50 条）
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 
@@ -157,7 +157,7 @@ class DocStore:
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
                     "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
                     "parse_model": "", "rerank_enabled": False, "rerank_model": "",
-                    "rerank_threshold": 0.5, "rerank_min": 0}
+                    "rerank_threshold": 0.5, "rerank_min": _DEFAULT_RERANK_MIN}
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -180,7 +180,7 @@ class DocStore:
                     "rerank_enabled": bool(getattr(row, "rerank_enabled", False)),
                     "rerank_model": getattr(row, "rerank_model", "") or "",
                     "rerank_threshold": float(getattr(row, "rerank_threshold", 0.5) or 0.5),
-                    "rerank_min": int(getattr(row, "rerank_min", 0) or 0),
+                    "rerank_min": int(getattr(row, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -231,7 +231,7 @@ class DocStore:
             row.rerank_enabled = str(cfg.get("rerank_enabled", row.rerank_enabled)).lower() in ("1", "true", "yes", "on")
             row.rerank_model = str(cfg.get("rerank_model", row.rerank_model))[:64]
             row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold) or 0.5)
-            row.rerank_min = min(max(int(cfg.get("rerank_min", row.rerank_min) or 0), 0), 10)
+            row.rerank_min = min(max(int(cfg.get("rerank_min", row.rerank_min) or _DEFAULT_RERANK_MIN), 1), 100)
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,
@@ -832,7 +832,7 @@ class DocStore:
     async def _candidates(self, question: str, kb_id: str | None, n: int) -> list[dict]:
         """向量召回候选块（向量优先）：一次 query 取 top-N，作为精确/BM25 的过滤集。
 
-        候选集规模固定（top_k × _CANDIDATE_FACTOR），检索耗时与知识库总量解耦。
+        候选集规模 = 检索 Top-K（top_k），检索耗时与知识库总量解耦。
         """
         if self._collection is None or self._collection.count() == 0:
             return []
@@ -861,10 +861,10 @@ class DocStore:
 
     async def retrieve(self, question: str, kb_id: str | list[str] | None = None,
                        top_k: int | None = None, search_method: str | None = None) -> str:
-        """管线注入：向量优先召回候选 → 候选集内精确/BM25 过滤 → 邻块上下文。
+        """管线注入：向量优先召回 top_k 候选 → 候选集内精确/BM25 过滤 → 重排精排 → 邻块上下文。
 
-        检索耗时与知识库总量解耦（只扫描 top_k × _CANDIDATE_FACTOR 个候选块），
-        邻块按 chunk id 精确取（`{doc_id}_{i±1}`），不再全量载入 + index() 查找。
+        两段式：检索召回 Top-K（默认 50）→ 开启重排时精排返回「精排 Top-K」条（默认 10）。
+        邻块按 chunk id 精确取（`{doc_id}_{i±1}`），检索耗时与知识库总量解耦。
         注入文本带来源文件名（`-- 📄 业务文档 [文件名]: ...`）。
         kb_id 可为列表（文件夹多库检索）；top_k / search_method 可显式覆盖（多库场景建议传入）。
         """
@@ -873,7 +873,7 @@ class DocStore:
             top_k = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = search_method or cfg.get("search_method", "vector")
 
-            cands = await self._candidates(question, kb_id, max(top_k * _CANDIDATE_FACTOR, 20))
+            cands = await self._candidates(question, kb_id, max(top_k, 5))
             if not cands:
                 return ""
             names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
@@ -904,8 +904,9 @@ class DocStore:
                 for idx, _ in bm25.search(question, top_k):
                     _push(cands[idx])
 
-            # 4. 重排（知识库配置实时生效）：精排候选 → 过滤低分 → 至少保留 rerank_min 条（防空结果）
-            if cfg.get("rerank_enabled") and len(merged) > top_k:
+            final_n = top_k  # 最终注入条数：默认 = 检索召回 Top-K
+            # 4. 重排（知识库配置实时生效）：精排候选 → 阈值过滤 → 返回精排 Top-K 条（保底，防空结果）
+            if cfg.get("rerank_enabled") and len(merged) > 1:
                 rr = self._get_reranker()
                 if rr is not None:
                     try:
@@ -913,21 +914,22 @@ class DocStore:
                         scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
                         ranked = sorted(zip(scores, merged[:_RERANK_MAX]), key=lambda x: -x[0])
                         threshold = float(cfg.get("rerank_threshold") or 0.5)
-                        # 最少返回分片数：rerank_min>0 用配置值（≤top_k），否则跟 top_k
-                        floor = int(cfg.get("rerank_min") or 0)
-                        floor = min(floor if floor > 0 else top_k, top_k)
+                        # 精排返回 Top-K：rerank_min>0 用配置值（≤top_k），否则跟 top_k
+                        rerank_n = int(cfg.get("rerank_min") or 0)
+                        rerank_n = min(rerank_n if rerank_n > 0 else top_k, top_k)
                         kept = [c for s, c in ranked if s >= threshold]
-                        if len(kept) < floor:  # 阈值再高也别空手，至少给 floor 条
-                            kept = [c for _, c in ranked[:floor]]
-                        merged = kept
-                        logger.info(f"重排: 候选 {len(ranked)} → 保留 {len(kept)}（阈值 {threshold}，最少 {floor}）")
+                        if len(kept) < rerank_n:  # 阈值再高也别空手，至少给 rerank_n 条
+                            kept = [c for _, c in ranked[:rerank_n]]
+                        merged = kept[:rerank_n]
+                        final_n = len(merged)
+                        logger.info(f"重排: 候选 {len(ranked)} → 返回 {len(merged)}（阈值 {threshold}，精排 Top-K {rerank_n}）")
                     except Exception as e:
                         logger.warning(f"重排失败，回退原顺序: {e}")
 
             # 拼 prompt + 邻块上下文
             lines = []
             ctx_seen = set()
-            for c in merged[:top_k]:
+            for c in merged[:final_n]:
                 ctx_seen.add(c["text"])
                 doc_id, chunk_index = self._chunk_attr(c["chunk_id"])
                 name = names.get(doc_id, doc_id) or "?"
@@ -956,9 +958,9 @@ class DocStore:
     async def test_retrieve(self, question: str, rerank: bool = False,
                             kb_id: str | list[str] | None = None,
                             top_k: int | None = None, search_method: str | None = None) -> list[dict]:
-        """检索测试：向量优先召回候选 → 候选集内精确/BM25 过滤（按 kb 过滤）。
+        """检索测试：向量优先召回 top_k 候选 → 精确/BM25 过滤 → 重排精排返回精排 Top-K 条。
 
-        检索耗时与知识库总量解耦（只扫描 top_k × _CANDIDATE_FACTOR 个候选块），
+        两条路径：开重排时按「精排 Top-K」返回（阈值过滤 + 保底），否则按检索 Top-K 返回。
         每条结果带 doc_id / doc_name（来源文档）/ chunk_index（分块序号），供前端溯源。
         kb_id 可为列表（文件夹多库检索）；top_k / search_method 可显式覆盖。
         """
@@ -967,7 +969,7 @@ class DocStore:
             tpk = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = search_method or cfg.get("search_method", "vector")
 
-            cands = await self._candidates(question, kb_id, max(tpk * _CANDIDATE_FACTOR, 20))
+            cands = await self._candidates(question, kb_id, max(tpk, 5))
             if not cands:
                 return []
             names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
@@ -1009,8 +1011,9 @@ class DocStore:
 
             items.sort(key=lambda x: -x["score"])
             rerank_on = rerank or bool(cfg.get("rerank_enabled"))
+            final_n = tpk  # 最终返回条数：默认 = 检索 Top-K
 
-            # 真实重排：对前 _RERANK_MAX 条精排，覆盖原始分并标记 source=rerank
+            # 真实重排：对前 _RERANK_MAX 条精排，阈值过滤 + 精排 Top-K 保底返回
             if rerank_on:
                 rr = self._get_reranker()
                 if rr is not None:
@@ -1021,16 +1024,24 @@ class DocStore:
                             it["score"] = round(float(s), 3)
                             it["source"] = "rerank"
                         items.sort(key=lambda x: -x["score"])
+                        rn = int(cfg.get("rerank_min") or 0)
+                        rn = min(rn if rn > 0 else tpk, tpk)
+                        threshold = float(cfg.get("rerank_threshold") or 0.5)
+                        kept = [it for it in items if it["score"] >= threshold]
+                        if len(kept) < rn:  # 阈值再高也别空手，至少给 rn 条
+                            kept = items[:rn]
+                        items = kept[:rn]
+                        final_n = len(items)
                     except Exception as e:
                         logger.warning(f"重排失败，回退原排序: {e}")
 
-            result = items[:tpk]
+            result = items[:final_n]
 
             if rerank_on:
                 rr_model = cfg.get("rerank_model") or "默认模型"
                 result.insert(0, {
-                    "text": f"检索模式: {method} | 候选 {len(cands)} 块 | 命中 {len(items)} 条"
-                            f" | 重排: {rr_model}",
+                    "text": f"检索模式: {method} | 召回 {len(cands)} 块 | 返回 {len(result)} 条"
+                            f" | 精排: {rr_model}",
                     "score": 1.0, "source": "info",
                 })
             return result

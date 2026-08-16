@@ -35,7 +35,8 @@ router = APIRouter(prefix="/kb", tags=["kb"])
 
 _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
-_DEFAULT_TOP_K = 3
+_DEFAULT_TOP_K = 50        # 检索召回 Top-K
+_DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K
 _MAX_NAME = 128
 _MAX_DESC = 2000
 
@@ -64,7 +65,7 @@ def _config_dict(k) -> dict:
         "rerank_enabled": bool(getattr(k, "rerank_enabled", False)),
         "rerank_model": getattr(k, "rerank_model", "") or "",
         "rerank_threshold": float(getattr(k, "rerank_threshold", 0.5) or 0.5),
-        "rerank_min": int(getattr(k, "rerank_min", 0) or 0),
+        "rerank_min": int(getattr(k, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
     }
 
 
@@ -294,7 +295,8 @@ async def create_kb(request: Request):
             strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
-            rerank_enabled=False, rerank_model="", rerank_threshold=0.5, rerank_min=0,
+            rerank_enabled=False, rerank_model="", rerank_threshold=0.5,
+            rerank_min=_DEFAULT_RERANK_MIN,
             created_at=datetime.now(),
         )
         session.add(kb)
@@ -388,7 +390,7 @@ async def update_kb_config(kb_id: str, request: Request):
                 pass
         if body.get("rerank_min") is not None:
             try:
-                k.rerank_min = min(max(int(body["rerank_min"]), 0), 10)  # 0=跟 Top-K
+                k.rerank_min = min(max(int(body["rerank_min"]), 1), 100)  # 精排返回 Top-K（运行时再 cap 到 top_k）
             except (TypeError, ValueError):
                 pass
         session.commit()
