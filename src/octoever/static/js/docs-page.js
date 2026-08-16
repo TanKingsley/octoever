@@ -9,6 +9,9 @@ console.log('[OctoEver] docs-page.js loaded');
 const { createApp } = Vue;
 // 注意：icons.js 已声明全局 const Icons（window.Icons），此处不得再声明同名 const
 
+/* 上传支持的文件扩展名（文件/文件夹共用校验白名单） */
+const UPLOAD_EXTS = ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'];
+
 /* ── 鉴权：/api 请求自动带 token，401 跳登录 ── */
 (function() {
   const token = localStorage.getItem('nl2sql_token');
@@ -367,32 +370,48 @@ const DocsPage = {
       i.onchange = function(e) { var files = Array.prototype.slice.call(e.target.files || []); if (files.length) self.addFiles(files); };
       i.click();
     },
-    addFiles: function(files) {
-      var maxSize = 20 * 1024 * 1024, maxBatch = 10, rejected = [];
+    addFiles: function(files) { this._enqueueFiles(files, false); },
+    addFolderFiles: function(files) { this._enqueueFiles(files, true); },
+    _enqueueFiles: function(files, folderMode) {
+      var maxSize = 20 * 1024 * 1024, maxBatch = folderMode ? 50 : 10, rejected = [];
       var keep = [];
       for (var j = 0; j < files.length; j++) {
-        var f = files[j], ext = f.name.split('.').pop().toLowerCase();
-        if (f.size > maxSize || ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'].indexOf(ext) === -1) rejected.push(f.name);
-        else keep.push(f);
+        var f = files[j];
+        // 文件夹模式：文件带 webkitRelativePath（如 "子目录/a.pdf"），保留相对路径
+        // 既避免不同子目录同名冲突，也让文档列表/检索来源能看出原始目录结构
+        var name = (folderMode && f.webkitRelativePath) ? f.webkitRelativePath : f.name;
+        var ext = name.split('.').pop().toLowerCase();
+        if (f.size > maxSize || UPLOAD_EXTS.indexOf(ext) === -1) rejected.push(name);
+        else keep.push({ name: name, file: f, size: f.size });
       }
       if (rejected.length) this.toast('以下文件不符合要求：' + rejected.join('、'), 'warning', 5000);
       // 去重（同名已在列表）
-      var names = {}; this.drawerFiles.forEach(function(f) { names[f.name] = true; });
-      keep = keep.filter(function(f) { if (names[f.name]) { rejected.push(f.name); return false; } names[f.name] = true; return true; });
+      var names = {}; this.drawerFiles.forEach(function(x) { names[x.name] = true; });
+      keep = keep.filter(function(x) { if (names[x.name]) { rejected.push(x.name); return false; } names[x.name] = true; return true; });
       this.drawerFiles = this.drawerFiles.concat(keep.slice(0, maxBatch - this.drawerFiles.length));
-      if (rejected.length) this.toast('已忽略 ' + rejected.length + ' 个文件（格式/大小/重名）', 'warning', 4000);
+      if (rejected.length) this.toast('已忽略 ' + rejected.length + ' 个文件（格式/大小/重名' + (folderMode ? '/超上限' : '') + '）', 'warning', 4000);
       this.uploadMsg = '';
     },
     removeDrawerFile: function(idx) { this.drawerFiles.splice(idx, 1); },
     onDrop: function(e) {
       if (e.dataTransfer && e.dataTransfer.files.length) this.addFiles(Array.prototype.slice.call(e.dataTransfer.files));
     },
+    onDropFolder: function(e) {
+      if (e.dataTransfer && e.dataTransfer.files.length) this.addFolderFiles(Array.prototype.slice.call(e.dataTransfer.files));
+    },
+    pickFolder: function() {
+      var i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.webkitdirectory = true;
+      var self = this;
+      i.onchange = function(e) { var files = Array.prototype.slice.call(e.target.files || []); if (files.length) self.addFolderFiles(files); };
+      i.click();
+    },
     doUpload: async function() {
       if (!this.drawerFiles.length || this.uploading) return;
       this.uploading = true; this.uploadMsg = '';
       try {
         var fd = new FormData();
-        for (var i = 0; i < this.drawerFiles.length; i++) fd.append('files', this.drawerFiles[i]);
+        // 第 3 参设置 multipart 文件名 → 后端 file.filename = name（文件夹模式为相对路径）
+        for (var i = 0; i < this.drawerFiles.length; i++) fd.append('files', this.drawerFiles[i].file, this.drawerFiles[i].name);
         if (this.uploadAdvOpen) {
           fd.append('override', JSON.stringify({
             strategy: this.uploadAdv.strategy,
@@ -954,10 +973,17 @@ const DocsPage = {
             <button @click="closeDrawer" style="border:none;background:transparent;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;display:inline-flex" v-html="Icons.close"></button>
           </div>
           <div style="flex:1;overflow-y:auto;padding:18px 20px">
-            <div class="upload-zone" @click="pickFiles" @dragover.prevent @drop.prevent="onDrop" style="border:2px dashed var(--border);border-radius:14px;padding:36px 24px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc);margin-bottom:12px" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
-              <span v-html="Icons.upload" style="color:var(--primary);opacity:.4;display:block;margin-bottom:10px;width:38px;height:38px;margin-left:auto;margin-right:auto"></span>
-              <div style="font-size:13px;font-weight:600;color:var(--primary);margin-bottom:3px">拖拽文件到此处</div>
-              <div style="font-size:11.5px;color:var(--text-muted)">或点击选择 · PDF/DOCX/DOC/TXT/MD/HTML/CSV/XLSX/图片(OCR) · 单文件 20MB · 最多 10 个</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
+              <div class="upload-zone" @click="pickFiles" @dragover.prevent @drop.prevent="onDrop" style="border:2px dashed var(--border);border-radius:14px;padding:24px 14px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc)" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
+                <span v-html="Icons.upload" style="color:var(--primary);opacity:.4;display:block;margin-bottom:8px;width:30px;height:30px;margin-left:auto;margin-right:auto"></span>
+                <div style="font-size:13px;font-weight:600;color:var(--primary);margin-bottom:4px">上传文件</div>
+                <div style="font-size:11px;color:var(--text-muted);line-height:1.6">拖拽或点击选择<br>单文件 20MB · 最多 10 个</div>
+              </div>
+              <div class="upload-zone" @click="pickFolder" @dragover.prevent @drop.prevent="onDropFolder" style="border:2px dashed var(--border);border-radius:14px;padding:24px 14px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc)" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
+                <span v-html="Icons.folder" style="color:var(--primary);opacity:.4;display:block;margin-bottom:8px;width:30px;height:30px;margin-left:auto;margin-right:auto"></span>
+                <div style="font-size:13px;font-weight:600;color:var(--primary);margin-bottom:4px">上传文件夹</div>
+                <div style="font-size:11px;color:var(--text-muted);line-height:1.6">拖拽或点击选择整个文件夹<br>保留子目录结构 · 最多 50 个</div>
+              </div>
             </div>
             <div v-if="drawerFiles.length" style="margin-bottom:14px">
               <div v-for="(f,idx) in drawerFiles" :key="f.name" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--bg)">
