@@ -50,6 +50,29 @@ window.showConfirm = function(msg, okText, cancelText) {
   });
 };
 
+/* ── 三按钮确认框：resolve 返回 'primary'（最右高亮）/ 'secondary'（中间次按钮）/ 'cancel' ── */
+window.showConfirm3 = function(msg, primaryText, secondaryText, cancelText) {
+  primaryText = primaryText || '确认'; secondaryText = secondaryText || ''; cancelText = cancelText || '取消';
+  return new Promise(function(resolve) {
+    var overlay = document.createElement('div');
+    overlay.className = 'confirm-overlay';
+    var box = document.createElement('div');
+    box.className = 'confirm-box';
+    var btns = '<button class="btn-confirm-cancel">' + cancelText + '</button>';
+    if (secondaryText) btns += '<button class="btn-confirm-cancel" data-role="secondary">' + secondaryText + '</button>';
+    btns += '<button class="btn-confirm-ok">' + primaryText + '</button>';
+    box.innerHTML = '<div class="confirm-msg">' + msg.replace(/\n/g, '<br>') + '</div>'
+      + '<div class="confirm-btns">' + btns + '</div>';
+    overlay.appendChild(box);
+    var rm = function() { if(overlay.parentNode) overlay.parentNode.removeChild(overlay); };
+    box.querySelector('.btn-confirm-ok').onclick = function() { rm(); resolve('primary'); };
+    if (secondaryText) box.querySelector('[data-role="secondary"]').onclick = function() { rm(); resolve('secondary'); };
+    box.querySelector('.btn-confirm-cancel').onclick = function() { rm(); resolve('cancel'); };
+    overlay.onclick = function(e) { if(e.target===overlay) { rm(); resolve('cancel'); } };
+    document.body.appendChild(overlay);
+  });
+};
+
 /* ── 知识库管理页面组件 ── */
 const DocsPage = {
   name: 'docs-page',
@@ -622,7 +645,6 @@ const DocsPage = {
       try {
         var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(this.config) });
         if (!r.ok) { this.toast('保存失败', 'error'); return; }
-        this.toast('配置已保存', 'success');
         await this.loadKbDetail();
         var choice = await window.showConfirm3(
           '配置已保存。分块模板仅对后续上传文档生效，存量文档不会自动重新分块。\n是否现在对全部已完成文档重新分块？',
