@@ -215,7 +215,7 @@ def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
         client = get_chroma_client()
         collection = client.get_or_create_collection(
             name=f"{tenant_id}_{DocStore.COLLECTION_NAME}",
-            metadata={"hnsw:space": "cosine"},
+            metadata={"hnsw:space": "cosine", "embed_model": settings.embedding_model},
         )
         if collection.count() == 0:
             return 0
@@ -279,7 +279,14 @@ def _migrate_embedding_model(tenant_id: str) -> int:
             col = client.get_collection(name)
             old = (col.metadata or {}).get("embed_model")
         except Exception:
-            old = None
+            # 集合尚不存在：无需迁移，确保按当前模型建好带标记的空集合即可
+            try:
+                client.get_or_create_collection(
+                    name, metadata={"hnsw:space": "cosine", "embed_model": current},
+                )
+            except Exception:
+                pass
+            return 0
         if old == current:
             return 0  # 模型未变，无需迁移
         # 删除旧 collection（旧模型向量与新模型维度/空间不一致，无法复用）

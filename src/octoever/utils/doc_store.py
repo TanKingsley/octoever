@@ -100,7 +100,9 @@ class DocStore:
             self._client = get_chroma_client()
             self._collection = self._client.get_or_create_collection(
                 name=f"{tenant_id}_{self.COLLECTION_NAME}",
-                metadata={"hnsw:space": "cosine"},
+                # embed_model 标记当前向量对应的 embedding 模型 —— 迁移 _migrate_embedding_model
+                # 依赖它判断是否需重置；新建集合必须写，否则下次启动会被误判为模型不符而重置
+                metadata={"hnsw:space": "cosine", "embed_model": settings.embedding_model},
             )
         except Exception as e:
             logger.warning(f"ChromaDB 初始化失败（文件存储仍可用）: {e}")
