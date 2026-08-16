@@ -110,6 +110,7 @@ const DocsPage = {
       });
     },
     hasProcessing: function() { return this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; }); },
+    allChecked: function() { return this.docs.length > 0 && this.docs.every(function(d) { return d._sel; }); },
     currentKb: function() { return this.kbs.find(function(k) { return k.id === this.kbId; }.bind(this)) || null; },
     canSearch: function() {
       var ok = this.scope === 'folder' ? !!this.folderId : !!this.kbId;
@@ -781,14 +782,13 @@ const DocsPage = {
                 <input v-model="docSearch" placeholder="搜索文档..." style="width:100%;padding:8px 12px 8px 32px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
               </div>
               <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;font-weight:500">{{ filteredDocs.length }}/{{ docs.length }}</span>
-              <label style="font-size:12px;display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;color:var(--text-secondary)"><input type="checkbox" @change="toggleAll"> 全选</label>
               <button class="btn btn-sm" style="background:var(--danger);color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="deleteSelected"><span v-html="Icons.trash" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>删除选中</button>
               <button v-if="docs.some(d=>d.status==='failed')" class="btn btn-sm" style="background:#f59e0b;color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessFailed"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>重试失败</button>
               <button v-if="docs.some(d=>d.status==='completed')" class="btn btn-sm" style="background:var(--primary);color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessAll"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>全部重处理</button>
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
-                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">解析方式</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:110px;text-align:center">操作</th></tr></thead>
+                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"><input type="checkbox" :checked="allChecked" @change="toggleAll" title="全选" style="cursor:pointer"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">解析方式</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:110px;text-align:center">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px;text-align:center"><input type="checkbox" v-model="d._sel"></td>
