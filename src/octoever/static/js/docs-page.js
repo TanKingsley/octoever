@@ -624,8 +624,10 @@ const DocsPage = {
         if (!r.ok) { this.toast('保存失败', 'error'); return; }
         this.toast('配置已保存', 'success');
         await this.loadKbDetail();
-        var ok = await window.showConfirm('分块模板仅对后续上传文档生效，存量文档需手动重新处理。\n是否对全部已完成文档重新分块？', '全部重处理');
-        if (ok) this._doReprocessAll(this.docs.filter(function(x) { return x.status === 'completed'; }));
+        var choice = await window.showConfirm3(
+          '配置已保存。分块模板仅对后续上传文档生效，存量文档不会自动重新分块。\n是否现在对全部已完成文档重新分块？',
+          '保存', '全部重处理');
+        if (choice === 'secondary') this._doReprocessAll(this.docs.filter(function(x) { return x.status === 'completed'; }));
       } catch(e) { this.toast('保存失败', 'error'); }
     },
     reprocessAll: async function() {
@@ -1086,7 +1088,7 @@ const DocsPage = {
             </div>
 
             <div style="display:flex;justify-content:flex-end;grid-column:1/-1">
-              <button class="btn btn-primary" @click="saveConfig" style="padding:10px 30px;font-size:13px;border-radius:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.save" style="width:14px;height:14px"></span> 保存配置</button>
+              <button class="btn btn-primary" @click="saveConfig" style="padding:10px 30px;font-size:13px;border-radius:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.save" style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:16px;height:16px"></span> 保存配置</button>
             </div>
           </div>
         </div>

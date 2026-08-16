@@ -1789,5 +1789,28 @@ window.showConfirm = function(msg, okText, cancelText) {
   });
 };
 
+/* ── 三按钮确认框：resolve 返回 'primary'（最右高亮）/ 'secondary'（中间次按钮）/ 'cancel' ── */
+window.showConfirm3 = function(msg, primaryText, secondaryText, cancelText) {
+  primaryText = primaryText || '确认'; secondaryText = secondaryText || ''; cancelText = cancelText || '取消';
+  return new Promise(function(resolve) {
+    var overlay = document.createElement('div');
+    overlay.className = 'confirm-overlay';
+    var box = document.createElement('div');
+    box.className = 'confirm-box';
+    var btns = '<button class="btn-confirm-cancel">' + cancelText + '</button>';
+    if (secondaryText) btns += '<button class="btn-confirm-cancel" data-role="secondary">' + secondaryText + '</button>';
+    btns += '<button class="btn-confirm-ok">' + primaryText + '</button>';
+    box.innerHTML = '<div class="confirm-msg">' + msg.replace(/\n/g, '<br>') + '</div>'
+      + '<div class="confirm-btns">' + btns + '</div>';
+    overlay.appendChild(box);
+    var rm = function() { if(overlay.parentNode) overlay.parentNode.removeChild(overlay); };
+    box.querySelector('.btn-confirm-ok').onclick = function() { rm(); resolve('primary'); };
+    if (secondaryText) box.querySelector('[data-role="secondary"]').onclick = function() { rm(); resolve('secondary'); };
+    box.querySelector('.btn-confirm-cancel').onclick = function() { rm(); resolve('cancel'); };
+    overlay.onclick = function(e) { if(e.target===overlay) { rm(); resolve('cancel'); } };
+    document.body.appendChild(overlay);
+  });
+};
+
 app.mount('#app');
 
