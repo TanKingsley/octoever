@@ -832,9 +832,9 @@ const DocsPage = {
                     <td style="padding:8px 12px;color:var(--text-muted);font-size:11px;text-align:center">{{ d.created_at }}</td>
                     <td style="padding:8px 12px;white-space:nowrap;text-align:center">
                       <span style="display:inline-flex;align-items:center;gap:8px">
-                        <button class="op-icon-btn" @click="preview(d.id)" title="预览" v-html="Icons.eye" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
-                        <button v-if="d.status==='failed'" class="op-icon-btn" @click="reprocess(d.id)" title="重试" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#f59e0b')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
-                        <button v-if="d.status!=='failed'" class="op-icon-btn" @click="reprocess(d.id)" title="重新处理" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button class="op-icon-btn" @click="preview(d.id)" title="预览" v-html="Icons.search" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button v-if="d.status==='failed'" class="op-icon-btn" @click="reprocess(d.id)" title="重试" v-html="Icons.sync" @mouseenter="opBtnHover($event.currentTarget,'#f59e0b')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button v-if="d.status!=='failed'" class="op-icon-btn" @click="reprocess(d.id)" title="重新处理" v-html="Icons.sync" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
                         <button v-if="confirmDelId===d.id" :style="opBtnDelStyle()" @click="deleteDoc(d.id)" title="再次点击确认删除">确认删除</button>
                         <button v-else class="op-icon-btn" @click="deleteDoc(d.id)" title="删除" v-html="Icons.trash" @mouseenter="opBtnHover($event.currentTarget,'#ef4444')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
                       </span>
