@@ -377,9 +377,10 @@ const DocsPage = {
       var keep = [];
       for (var j = 0; j < files.length; j++) {
         var f = files[j];
-        // 文件夹模式：文件带 webkitRelativePath（如 "子目录/a.pdf"），保留相对路径
-        // 既避免不同子目录同名冲突，也让文档列表/检索来源能看出原始目录结构
-        var name = (folderMode && f.webkitRelativePath) ? f.webkitRelativePath : f.name;
+        // 每个文件独立判断：带 webkitRelativePath（文件夹内文件，如 "子目录/a.pdf"）则保留
+        // 相对路径（避免子目录同名冲突 + 文档列表/检索来源可看出目录结构），否则用原文件名。
+        // folderMode 仅决定上限（文件 10 / 文件夹 50）与忽略提示文案。
+        var name = f.webkitRelativePath ? f.webkitRelativePath : f.name;
         var ext = name.split('.').pop().toLowerCase();
         if (f.size > maxSize || UPLOAD_EXTS.indexOf(ext) === -1) rejected.push(name);
         else keep.push({ name: name, file: f, size: f.size });
@@ -393,11 +394,12 @@ const DocsPage = {
       this.uploadMsg = '';
     },
     removeDrawerFile: function(idx) { this.drawerFiles.splice(idx, 1); },
+    // 统一拖拽：拖文件或文件夹到任意格子都能识别（webkitRelativePath 判定文件夹）
     onDrop: function(e) {
-      if (e.dataTransfer && e.dataTransfer.files.length) this.addFiles(Array.prototype.slice.call(e.dataTransfer.files));
-    },
-    onDropFolder: function(e) {
-      if (e.dataTransfer && e.dataTransfer.files.length) this.addFolderFiles(Array.prototype.slice.call(e.dataTransfer.files));
+      if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+      var files = Array.prototype.slice.call(e.dataTransfer.files);
+      var hasFolder = files.some(function(f) { return !!f.webkitRelativePath; });
+      this._enqueueFiles(files, hasFolder);
     },
     pickFolder: function() {
       var i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.webkitdirectory = true;
@@ -977,12 +979,12 @@ const DocsPage = {
               <div class="upload-zone" @click="pickFiles" @dragover.prevent @drop.prevent="onDrop" style="border:2px dashed var(--border);border-radius:14px;padding:24px 14px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc)" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
                 <span v-html="Icons.upload" style="color:var(--primary);opacity:.4;display:block;margin-bottom:8px;width:30px;height:30px;margin-left:auto;margin-right:auto"></span>
                 <div style="font-size:13px;font-weight:600;color:var(--primary);margin-bottom:4px">上传文件</div>
-                <div style="font-size:11px;color:var(--text-muted);line-height:1.6">拖拽或点击选择<br>单文件 20MB · 最多 10 个</div>
+                <div style="font-size:11px;color:var(--text-muted);line-height:1.6">文件 / 文件夹均可拖入<br>或点击选择文件 · 单文件 20MB<br>最多 10 个</div>
               </div>
-              <div class="upload-zone" @click="pickFolder" @dragover.prevent @drop.prevent="onDropFolder" style="border:2px dashed var(--border);border-radius:14px;padding:24px 14px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc)" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
+              <div class="upload-zone" @click="pickFolder" @dragover.prevent @drop.prevent="onDrop" style="border:2px dashed var(--border);border-radius:14px;padding:24px 14px;text-align:center;cursor:pointer;transition:all .25s;background:var(--surface-alt,#fafbfc)" @mouseenter="e=>{e.currentTarget.style.borderColor='var(--primary)';e.currentTarget.style.background='var(--primary-light)'}" @mouseleave="e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.background='var(--surface-alt,#fafbfc)'}">
                 <span v-html="Icons.folder" style="color:var(--primary);opacity:.4;display:block;margin-bottom:8px;width:30px;height:30px;margin-left:auto;margin-right:auto"></span>
                 <div style="font-size:13px;font-weight:600;color:var(--primary);margin-bottom:4px">上传文件夹</div>
-                <div style="font-size:11px;color:var(--text-muted);line-height:1.6">拖拽或点击选择整个文件夹<br>保留子目录结构 · 最多 50 个</div>
+                <div style="font-size:11px;color:var(--text-muted);line-height:1.6">文件 / 文件夹均可拖入<br>或点击选择文件夹 · 保留子目录结构<br>最多 50 个</div>
               </div>
             </div>
             <div v-if="drawerFiles.length" style="margin-bottom:14px">
