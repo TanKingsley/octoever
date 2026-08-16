@@ -615,7 +615,8 @@ const DocsPage = {
       return h + '</div>';
     },
     iconForType: function(t) { return ({ pdf: '📕', docx: '📘', doc: '📘', txt: '📄', md: '📝', html: '🌐', csv: '📊', xlsx: '📈', jpg: '🖼️', jpeg: '🖼️', png: '🖼️', bmp: '🖼️', tiff: '🖼️', tif: '🖼️' })[t] || '📄'; },
-    typeColor: function(t) { return ({ pdf: '#ef4444', docx: '#3b82f6', doc: '#3b82f6', txt: '#6b7280', md: '#8b5cf6', html: '#f59e0b', csv: '#10b981', xlsx: '#22c55e', jpg: '#a855f7', jpeg: '#a855f7', png: '#a855f7', bmp: '#a855f7', tiff: '#a855f7', tif: '#a855f7' })[t] || '#94a3b8'; },
+    typeColor: function(t) { return ({ pdf: '#fecaca', docx: '#bfdbfe', doc: '#bfdbfe', txt: '#e5e7eb', md: '#ddd6fe', html: '#fde68a', csv: '#a7f3d0', xlsx: '#bbf7d0', jpg: '#f5d0fe', jpeg: '#f5d0fe', png: '#f5d0fe', bmp: '#f5d0fe', tiff: '#f5d0fe', tif: '#f5d0fe' })[t] || '#e2e8f0'; },
+    typeColorText: function(t) { return ({ pdf: '#b91c1c', docx: '#1d4ed8', doc: '#1d4ed8', txt: '#4b5563', md: '#6d28d9', html: '#b45309', csv: '#047857', xlsx: '#15803d', jpg: '#a21caf', jpeg: '#a21caf', png: '#a21caf', bmp: '#a21caf', tiff: '#a21caf', tif: '#a21caf' })[t] || '#475569'; },
     toggleAll: function(e) { var v = e.target.checked; this.docs.forEach(function(d) { d._sel = v; }); },
     showDocTooltip: function(e, stages, status, err) { var h = this.stageTooltip(stages, status, err); if (!h) { this.docTooltipShow = false; return; } this.docTooltipHtml = h; this.docTooltipX = e.clientX; this.docTooltipY = e.clientY; this.docTooltipShow = true; },
     hideDocTooltip: function() { this.docTooltipShow = false; },
@@ -776,7 +777,7 @@ const DocsPage = {
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px;text-align:center"><input type="checkbox" v-model="d._sel"></td>
                     <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s;text-align:left" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}<span v-if="d.override" title="该文档有独立解析参数覆盖" style="margin-left:6px;font-size:10px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">⚙覆盖</span></td>
-                    <td style="padding:8px 12px;font-size:11px;text-align:center"><span :style="{display:'inline-block',padding:'2px 8px',borderRadius:'10px',fontSize:'10px',fontWeight:'600',textTransform:'uppercase',color:'#fff',background:typeColor(d.file_type)}">{{ d.file_type }}</span></td>
+                    <td style="padding:8px 12px;font-size:11px;text-align:center"><span :style="{display:'inline-block',padding:'2px 8px',borderRadius:'10px',fontSize:'10px',fontWeight:'600',textTransform:'uppercase',color:typeColorText(d.file_type),background:typeColor(d.file_type)}">{{ d.file_type }}</span></td>
                     <td style="padding:8px 12px;color:var(--text-muted);font-size:11px;text-align:center">{{ fmtSize(d.file_size) }}</td>
                     <td style="padding:8px 12px;font-size:11px;cursor:default;text-align:center" @mouseenter="showDocTooltip($event,d.stages||[],d.status,d.error)" @mouseleave="hideDocTooltip">
                       <span :style="{display:'inline-flex',alignItems:'center',gap:'5px',pointerEvents:'none'}">
