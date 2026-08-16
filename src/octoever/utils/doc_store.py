@@ -437,10 +437,6 @@ class DocStore:
 
             if parse_method == "vl":
                 _add_warning("VL 视觉解析尚未接入，本次已回退自动解析")
-            if parse_method == "text" and not text.strip() and file_type in (
-                "pdf", "jpg", "jpeg", "png", "bmp", "tiff", "tif"
-            ):
-                _add_warning("解析方式=文本：未提取到文字（图片/扫描件需 OCR）")
             if file_size > 102400 and len(text) < 200:
                 _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
 

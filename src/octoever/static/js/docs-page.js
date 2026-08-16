@@ -278,7 +278,7 @@ const DocsPage = {
         { v:'vl',   label:'VL',   icon:I.model || '', tip:'视觉大模型解析（预留）' },
       ];
     },
-    parseMethodLabel: function(v) { return { auto:'自动', text:'文本', ocr:'OCR', vl:'VL' }[v] || ''; },
+    parseMethodLabel: function(v) { return { auto:'自动', ocr:'OCR', vl:'VL' }[v] || ''; },
     parseMethodBtnStyle: function(v, cur) {
       var on = this.uploadAdv.parse_method === v;
       return { background: on ? 'var(--primary)' : 'transparent',

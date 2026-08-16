@@ -62,7 +62,7 @@ def _strip_html(data: bytes) -> str:
 
 # ── 解析方式 ──
 
-PARSE_METHODS = ("auto", "text", "ocr", "vl")   # vl = VL 视觉模型（预留，接入前回退 auto）
+PARSE_METHODS = ("auto", "ocr", "vl")   # vl = VL 视觉模型（预留，接入前回退 auto）；text 模式已废弃，传值归一化回 auto
 
 
 def _normalize_parse_method(v: str | None) -> str:
@@ -89,8 +89,6 @@ def _parse_content(filename: str, raw: bytes, parse_method: str = "auto") -> str
     elif ext in ("xlsx", "xls"):
         return _parse_xlsx(raw)
     elif ext == "pdf":
-        if pm == "text":
-            return _parse_pdf_text(raw)
         if pm == "ocr":
             return _parse_pdf_ocr(raw)
         return _parse_pdf(raw)  # auto：文本优先，无文字层自动 OCR
@@ -99,10 +97,6 @@ def _parse_content(filename: str, raw: bytes, parse_method: str = "auto") -> str
         # （服务器未装 LibreOffice 时给出清晰报错，而非落进 utf-8 兜底变乱码）
         return _parse_docx(raw)
     elif ext in ("jpg", "jpeg", "png", "bmp", "tiff", "tif"):
-        # 图片无文字层，文本模式不 OCR（返回空，告警由调用方加）；其余方法一律 OCR
-        if pm == "text":
-            logger.warning("解析方式=文本：图片不适用，跳过 OCR")
-            return ""
         return _parse_image(raw)
     return raw.decode("utf-8", errors="replace")
 
