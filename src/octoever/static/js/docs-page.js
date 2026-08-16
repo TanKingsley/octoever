@@ -824,14 +824,12 @@ const DocsPage = {
             <div style="font-size:12px;color:var(--text-dim);margin-top:4px">点击右上角「上传文档」开始</div>
           </div>
           <div v-else>
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">
-              <button v-for="ft in [{k:'all',n:'全部'},{k:'pdf',n:'PDF'},{k:'doc',n:'DOC'},{k:'txt',n:'TXT'},{k:'md',n:'MD'},{k:'csv',n:'CSV'},{k:'xlsx',n:'Excel'}]" :key="ft.k" @click="fileTypeFilter=ft.k" :style="{padding:'4px 10px',borderRadius:'16px',fontSize:'11px',cursor:'pointer',border:'1.5px solid '+(fileTypeFilter===ft.k?'var(--primary)':'var(--border)'),background:fileTypeFilter===ft.k?'var(--primary-light)':'transparent',color:fileTypeFilter===ft.k?'var(--primary)':'var(--text-muted)',fontWeight:fileTypeFilter===ft.k?'600':'400',transition:'all .12s'}">{{ ft.n }}</button>
-            </div>
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap">
               <div style="flex:1;position:relative;min-width:180px">
                 <span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--text-muted);opacity:.5;width:15px;height:15px"></span>
                 <input v-model="docSearch" placeholder="搜索文档..." style="width:100%;padding:8px 12px 8px 32px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
               </div>
+              <button v-for="ft in [{k:'all',n:'全部'},{k:'pdf',n:'PDF'},{k:'doc',n:'DOC'},{k:'txt',n:'TXT'},{k:'md',n:'MD'},{k:'csv',n:'CSV'},{k:'xlsx',n:'Excel'}]" :key="ft.k" @click="fileTypeFilter=ft.k" :style="{flexShrink:'0',padding:'4px 10px',borderRadius:'16px',fontSize:'11px',cursor:'pointer',border:'1.5px solid '+(fileTypeFilter===ft.k?'var(--primary)':'var(--border)'),background:fileTypeFilter===ft.k?'var(--primary-light)':'transparent',color:fileTypeFilter===ft.k?'var(--primary)':'var(--text-muted)',fontWeight:fileTypeFilter===ft.k?'600':'400',transition:'all .12s'}">{{ ft.n }}</button>
               <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;font-weight:500">{{ filteredDocs.length }}/{{ docs.length }}</span>
               <button v-if="selCount() > 0" class="btn btn-sm" :style="batchBtnStyle('delete')" @click="deleteSelected" @mouseenter="batchBtnHover($event.currentTarget,'delete')" @mouseleave="batchBtnLeave($event.currentTarget,'delete')"><span v-html="Icons.trash" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='delete' ? '确认删除 ' + selCount() + ' 个' : '删除选中' }}</button>
               <button v-if="docs.some(d=>d.status==='failed')" class="btn btn-sm" style="background:#f59e0b;color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessFailed"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>重试失败</button>
