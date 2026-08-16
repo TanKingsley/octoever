@@ -305,14 +305,21 @@ const DocsPage = {
         { v:'vl',   label:'vLLM', icon:I.model || '', tip:'视觉大模型解析（预留）' },
       ];
     },
-    parseMethodLabel: function(v) { return { auto:'Auto', ocr:'OCR', vl:'vLLM' }[v] || ''; },
+    parseMethodLabel: function(v) { return { auto:'Auto', ocr:'OCR', vl:'vLLM', text:'文本' }[v] || ''; },
     parseMethodStyle: function(v) {
-      var m = { auto:{ color:'#0e7490', background:'#cffafe' }, ocr:{ color:'var(--primary)', background:'var(--primary-light)' }, vl:{ color:'#6d28d9', background:'#ddd6fe' } }[v] || { color:'#0e7490', background:'#cffafe' };
+      var m = { auto:{ color:'#0e7490', background:'#cffafe' }, ocr:{ color:'var(--primary)', background:'var(--primary-light)' }, vl:{ color:'#6d28d9', background:'#ddd6fe' }, text:{ color:'#475569', background:'#e2e8f0' } }[v] || { color:'#0e7490', background:'#cffafe' };
       return { display:'inline-block', padding:'1px 6px', borderRadius:'8px', fontSize:'10px', fontWeight:'600', color:m.color, background:m.background };
     },
+    // 徽标显示「实际解析路径」，与后端 _parse_content 路由一致：
+    // OCR 只对 PDF/图片生效；txt/csv/xlsx/docx/md 等有文字层的文件永远走文档解析库（显示「文本」）。
     docParseMethod: function(d) {
-      if (d.override && d.override.parse_method && d.override.parse_method !== 'auto') return d.override.parse_method;
-      return this.config.parse_method || 'auto';
+      var ext = (d.filename || '').split('.').pop().toLowerCase();
+      if (ext === 'pdf') {
+        var m = (d.override && d.override.parse_method && d.override.parse_method !== 'auto') ? d.override.parse_method : (this.config.parse_method || 'auto');
+        if (m === 'vl') m = 'auto';   // VL 未接入回退 auto（与后端一致）
+        return m;
+      }
+      return ({ jpg:1, jpeg:1, png:1, bmp:1, tiff:1, tif:1 })[ext] ? 'ocr' : 'text';
     },
     docParseOverridden: function(d) { return !!(d.override && d.override.parse_method && d.override.parse_method !== 'auto'); },
     // 操作列图标按钮：样式走 CSS 类 .op-icon-btn（灰底+边框+圆角，hover 变色+缩放）
@@ -352,7 +359,7 @@ const DocsPage = {
     parseMethodDesc: function(v) {
       return {
         auto: '按文件类型自动解析：文本文件提取内嵌文字，扫描件/图片自动 OCR，无需手动选择。',
-        ocr:  '强制对图片/扫描件做 OCR 识别（RapidOCR，CPU 本地）。适合扫描件、截图、拍照件，比自动模式慢。',
+        ocr:  '对 PDF/图片强制 OCR 识别（RapidOCR，CPU 本地）。txt/Word/Excel 等有文字层的文件仍走文档解析库。适合扫描件、截图、拍照件，比自动模式慢。',
         vl:   '使用视觉大模型解析图片（预留，尚未接入）。当前会回退自动解析，处理时记录警告。',
       }[v] || '';
     },
@@ -893,7 +900,7 @@ const DocsPage = {
                       </span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;text-align:center">
-                      <span :style="parseMethodStyle(docParseMethod(d))" :title="'解析方式：'+parseMethodLabel(docParseMethod(d))+(docParseOverridden(d)?'（本次上传覆盖）':'（知识库默认）')+(d.override&&d.override.parse_model?' · 模型：'+d.override.parse_model:'')">{{ parseMethodLabel(docParseMethod(d)) }}</span>
+                      <span :style="parseMethodStyle(docParseMethod(d))" :title="'解析方式：'+parseMethodLabel(docParseMethod(d))+(docParseOverridden(d)?'（本次上传覆盖）':'（知识库默认）')+(docParseMethod(d)==='ocr'&&d.override&&d.override.parse_model?' · 模型：'+d.override.parse_model:'')">{{ parseMethodLabel(docParseMethod(d)) }}</span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.chunk_count }} 块</td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.text_chars > 0 ? d.text_chars.toLocaleString() : '—' }}</td>
