@@ -89,6 +89,8 @@ const DocsPage = {
       // 弹窗
       modal: null, modalName: '', modalDesc: '', modalFolderId: '',
       confirming: false,
+      // 操作列：删除按钮两击确认（第一击武装成红色「确认删除」，第二击执行）
+      confirmDelId: null,
     };
   },
   computed: {
@@ -297,10 +299,13 @@ const DocsPage = {
       return this.config.parse_method || 'auto';
     },
     docParseOverridden: function(d) { return !!(d.override && d.override.parse_method && d.override.parse_method !== 'auto'); },
-    // 操作列图标按钮（参考智能提取-任务中心 .btn-icon 样式：透明底、圆角、hover 变色+缩放）
-    opBtnStyle: { display:'inline-flex', alignItems:'center', justifyContent:'center', width:'30px', height:'30px', borderRadius:'8px', border:'none', background:'transparent', cursor:'pointer', color:'var(--text-muted)', transition:'all .15s', lineHeight:'1', flexShrink:'0' },
-    opBtnHover: function(el, color) { el.style.color = color; el.style.transform = 'scale(1.12)'; el.style.background = 'var(--surface-alt,#fafbfc)'; },
-    opBtnLeave: function(el) { el.style.color = ''; el.style.transform = ''; el.style.background = ''; },
+    // 操作列图标按钮：样式走 CSS 类 .op-icon-btn（灰底+边框+圆角，hover 变色+缩放）
+    opBtnHover: function(el, color) { el.style.color = color; el.style.transform = 'scale(1.1)'; },
+    opBtnLeave: function(el) { el.style.color = ''; el.style.transform = ''; },
+    // 删除确认态（第一击武装）：红底白字「确认删除」
+    opBtnDelStyle: function() {
+      return { display:'inline-flex', alignItems:'center', justifyContent:'center', height:'32px', borderRadius:'8px', background:'#ff8a8a', color:'#fff', border:'1px solid #ff8a8a', cursor:'pointer', transition:'all .15s', lineHeight:'1', padding:'0 12px', fontWeight:'600', fontSize:'12px', whiteSpace:'nowrap' };
+    },
     parseMethodBtnStyle: function(v, cur) {
       var on = this.uploadAdv.parse_method === v;
       return { background: on ? 'var(--primary)' : 'transparent',
@@ -553,8 +558,17 @@ const DocsPage = {
       try { await fetch('/api/v1/docs/' + id + '/reprocess', { method: 'POST' }); this.loadKbDocs(); this.toast('已开始重新处理', 'success'); } catch(e) {}
     },
     deleteDoc: async function(id) {
-      var ok = await window.showConfirm('确定删除该文档？此操作不可撤销。', '删除');
-      if (!ok) return;
+      // 两击确认：第一击武装成红色「确认删除」，第二击才真正删除
+      if (this.confirmDelId !== id) {
+        var self = this;
+        this.confirmDelId = id;
+        // 5 秒内未二次点击则自动解除武装
+        if (this._delTimer) clearTimeout(this._delTimer);
+        this._delTimer = setTimeout(function() { self.confirmDelId = null; }, 5000);
+        return;
+      }
+      this.confirmDelId = null;
+      if (this._delTimer) { clearTimeout(this._delTimer); this._delTimer = null; }
       try {
         await fetch('/api/v1/docs/' + id, { method: 'DELETE' });
         if (this.previewId === id) { this.previewId = null; this.view = 'kb'; }
@@ -817,11 +831,12 @@ const DocsPage = {
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ docTime(d.stages) }}</td>
                     <td style="padding:8px 12px;color:var(--text-muted);font-size:11px;text-align:center">{{ d.created_at }}</td>
                     <td style="padding:8px 12px;white-space:nowrap;text-align:center">
-                      <span style="display:inline-flex;align-items:center;gap:2px">
-                        <button :style="opBtnStyle" @click="preview(d.id)" title="预览" v-html="Icons.eye" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
-                        <button v-if="d.status==='failed'" :style="opBtnStyle" @click="reprocess(d.id)" title="重试" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#f59e0b')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
-                        <button v-if="d.status!=='failed'" :style="opBtnStyle" @click="reprocess(d.id)" title="重新处理" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
-                        <button :style="opBtnStyle" @click="deleteDoc(d.id)" title="删除" v-html="Icons.trash" @mouseenter="opBtnHover($event.currentTarget,'#ef4444')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                      <span style="display:inline-flex;align-items:center;gap:8px">
+                        <button class="op-icon-btn" @click="preview(d.id)" title="预览" v-html="Icons.eye" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button v-if="d.status==='failed'" class="op-icon-btn" @click="reprocess(d.id)" title="重试" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#f59e0b')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button v-if="d.status!=='failed'" class="op-icon-btn" @click="reprocess(d.id)" title="重新处理" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button v-if="confirmDelId===d.id" :style="opBtnDelStyle()" @click="deleteDoc(d.id)" title="再次点击确认删除">确认删除</button>
+                        <button v-else class="op-icon-btn" @click="deleteDoc(d.id)" title="删除" v-html="Icons.trash" @mouseenter="opBtnHover($event.currentTarget,'#ef4444')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
                       </span>
                     </td>
                   </tr>
