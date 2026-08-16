@@ -273,12 +273,12 @@ const DocsPage = {
     parseMethodOptions: function() {
       var I = this.Icons || {};
       return [
-        { v:'auto', label:'自动', icon:I.automation || '', tip:'按文件类型自动选择（文本优先，扫描件自动 OCR）' },
+        { v:'auto', label:'Auto', icon:I.automation || '', tip:'按文件类型自动选择（文本优先，扫描件自动 OCR）' },
         { v:'ocr',  label:'OCR',  icon:I.fileSearch || I.search || '', tip:'强制识别图片/扫描件（较慢）' },
-        { v:'vl',   label:'VL',   icon:I.model || '', tip:'视觉大模型解析（预留）' },
+        { v:'vl',   label:'vLLM', icon:I.model || '', tip:'视觉大模型解析（预留）' },
       ];
     },
-    parseMethodLabel: function(v) { return { auto:'自动', ocr:'OCR', vl:'VL' }[v] || ''; },
+    parseMethodLabel: function(v) { return { auto:'Auto', ocr:'OCR', vl:'vLLM' }[v] || ''; },
     parseMethodBtnStyle: function(v, cur) {
       var on = this.uploadAdv.parse_method === v;
       return { background: on ? 'var(--primary)' : 'transparent',
