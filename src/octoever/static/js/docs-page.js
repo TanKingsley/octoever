@@ -287,6 +287,15 @@ const DocsPage = {
       ];
     },
     parseMethodLabel: function(v) { return { auto:'Auto', ocr:'OCR', vl:'vLLM' }[v] || ''; },
+    parseMethodStyle: function(v) {
+      var m = { auto:{ color:'#475569', background:'#e2e8f0' }, ocr:{ color:'var(--primary)', background:'var(--primary-light)' }, vl:{ color:'#6d28d9', background:'#ddd6fe' } }[v] || { color:'#475569', background:'#e2e8f0' };
+      return { display:'inline-block', padding:'1px 6px', borderRadius:'8px', fontSize:'10px', fontWeight:'600', color:m.color, background:m.background };
+    },
+    docParseMethod: function(d) {
+      if (d.override && d.override.parse_method && d.override.parse_method !== 'auto') return d.override.parse_method;
+      return this.config.parse_method || 'auto';
+    },
+    docParseOverridden: function(d) { return !!(d.override && d.override.parse_method && d.override.parse_method !== 'auto'); },
     parseMethodBtnStyle: function(v, cur) {
       var on = this.uploadAdv.parse_method === v;
       return { background: on ? 'var(--primary)' : 'transparent',
@@ -798,8 +807,7 @@ const DocsPage = {
                       </span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;text-align:center">
-                      <span v-if="d.override&&d.override.parse_method&&d.override.parse_method!=='auto'" :title="'解析方式：'+parseMethodLabel(d.override.parse_method)+(d.override.parse_model?' · 模型：'+d.override.parse_model:'')+'（本次上传覆盖）'" style="display:inline-block;padding:1px 6px;border-radius:8px;font-size:10px;font-weight:600;color:var(--primary);background:var(--primary-light)">{{ parseMethodLabel(d.override.parse_method) }}</span>
-                      <span v-else :title="'解析方式：'+parseMethodLabel(config.parse_method||'auto')+'（知识库默认）'" style="color:var(--text-muted)">{{ parseMethodLabel(config.parse_method||'auto') }}</span>
+                      <span :style="parseMethodStyle(docParseMethod(d))" :title="'解析方式：'+parseMethodLabel(docParseMethod(d))+(docParseOverridden(d)?'（本次上传覆盖）':'（知识库默认）')+(d.override&&d.override.parse_model?' · 模型：'+d.override.parse_model:'')">{{ parseMethodLabel(docParseMethod(d)) }}</span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.chunk_count }} 块</td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.text_chars > 0 ? d.text_chars.toLocaleString() : '—' }}</td>
