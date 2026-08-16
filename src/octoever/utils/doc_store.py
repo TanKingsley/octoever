@@ -438,8 +438,9 @@ class DocStore:
                 t2 = _time.perf_counter()
                 embs = await self.provider.embed(chunks)
                 ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
+                # metadata 带 kb_id + doc_id：检索时可溯源到具体文档
                 self._collection.upsert(ids=ids, embeddings=embs, documents=chunks,
-                                        metadatas=[{"kb_id": _kb_id}] * len(chunks))
+                                        metadatas=[{"kb_id": _kb_id, "doc_id": doc_id}] * len(chunks))
                 _update_stage("embed", (_time.perf_counter() - t2) * 1000)
 
             session = get_meta_session()
@@ -662,7 +663,7 @@ class DocStore:
             emb = await self.provider.embed_single(new_text)
             kb, _ = self._kb_context(doc_id)
             self._collection.upsert(ids=[chunk_id], embeddings=[emb], documents=[new_text],
-                                    metadatas=[{"kb_id": kb}])
+                                    metadatas=[{"kb_id": kb, "doc_id": doc_id}])
             logger.info(f"📄 分块已更新: {chunk_id}, {len(new_text)} 字符")
             return True
         except Exception as e:
@@ -710,6 +711,29 @@ class DocStore:
         """Chroma where 过滤条件（kb_id 为空返回 None = 不过滤全库）。"""
         return {"kb_id": kb_id} if kb_id else None
 
+    def _doc_names(self, doc_ids: set) -> dict:
+        """doc_id → 文件名 映射（一次查询，供检索结果溯源）。"""
+        if not doc_ids:
+            return {}
+        from ..models.base import get_meta_session
+        from ..models.utilities import DocEntry as DocModel
+
+        session = get_meta_session()
+        try:
+            rows = session.query(DocModel.id, DocModel.filename).filter(
+                DocModel.id.in_(list(doc_ids)), DocModel.tenant_id == self._tenant_id,
+            ).all()
+            return {r[0]: r[1] for r in rows}
+        finally:
+            session.close()
+
+    @staticmethod
+    def _chunk_attr(chunk_id: str) -> tuple[str, str | None]:
+        """由 chunk id `{doc_id}_{i}` 解析出 (doc_id, chunk_index)。"""
+        cid = str(chunk_id)
+        doc_id, _, idx = cid.rpartition("_")
+        return doc_id, (int(idx) if idx.isdigit() else None)
+
     def _get_bm25(self, all_docs: list[str]) -> _BM25:
         """获取 BM25 索引（缓存，文档数变化时自动重建）。"""
         n = len(all_docs)
@@ -721,7 +745,10 @@ class DocStore:
         return self._bm25_cache
 
     async def retrieve(self, question: str, kb_id: str | None = None) -> str:
-        """管线注入：精确匹配 + 向量 + BM25 + 邻块上下文（kb_id 为空 = 全库注入，保持现状）。"""
+        """管线注入：精确匹配 + 向量 + BM25 + 邻块上下文（kb_id 为空 = 全库注入，保持现状）。
+
+        注入文本带来源文件名（`-- 📄 业务文档 [文件名]: ...`），便于 LLM 引用来源。
+        """
         if self._collection is None or self._collection.count() == 0:
             return ""
         try:
@@ -729,17 +756,28 @@ class DocStore:
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
             method = cfg.get("search_method", "vector")
             where = self._kb_where(kb_id)
-            all_docs = self._collection.get(include=["documents"], limit=9999, where=where).get("documents") or []
+            got = self._collection.get(include=["documents", "metadatas"], limit=9999, where=where)
+            all_docs = got.get("documents") or []
+            all_metas = got.get("metadatas") or []
+            all_ids = got.get("ids") or []
 
-            merged = []
+            doc_ids = {str(cid).rsplit("_", 1)[0] for cid in all_ids if cid}
+            names = self._doc_names(doc_ids)
+
+            merged = []        # 命中的分块文本（按合并顺序）
+            merged_ids = []    # 与 merged 平行：对应 chunk id
+
+            def _push(doc: str, cid: str):
+                if doc and doc not in merged:
+                    merged.append(doc); merged_ids.append(cid)
 
             # 1. 精确子串匹配
             q = question.strip()
             if len(q) >= 3:
                 q_flat = re.sub(r'\s+', '', q)
-                for doc in all_docs:
+                for i, doc in enumerate(all_docs):
                     if q_flat in re.sub(r'\s+', '', doc):
-                        merged.append(doc)
+                        _push(doc, all_ids[i] if i < len(all_ids) else "")
 
             # 2. 向量检索
             emb = await self.provider.embed_single(question)
@@ -747,26 +785,25 @@ class DocStore:
                                              n_results=top_k * (3 if method == "hybrid" else 2),
                                              include=["documents"], where=where)
             vec_docs = results.get("documents", [[]])[0]
-            seen = set(merged)
-            for d in vec_docs:
-                if d and d not in seen:
-                    merged.append(d); seen.add(d)
+            vec_ids = results.get("ids", [[]])[0] or []
+            for i, d in enumerate(vec_docs):
+                _push(d, vec_ids[i] if i < len(vec_ids) else "")
 
             # 3. BM25 关键词（混合模式，缓存索引）
             if method == "hybrid":
                 bm25 = self._get_bm25(all_docs)
                 for idx, _ in bm25.search(question, top_k):
-                    d = all_docs[idx]
-                    if d and d not in seen:
-                        merged.append(d); seen.add(d)
+                    _push(all_docs[idx], all_ids[idx] if idx < len(all_ids) else "")
 
             # 拼 prompt + 邻块上下文
             lines = []
             ctx_seen = set()
-            for doc in merged[:top_k]:
+            for doc, cid in zip(merged[:top_k], merged_ids[:top_k]):
                 if not doc: continue
                 ctx_seen.add(doc)
-                lines.append(f"-- 📄 业务文档: {doc[:300]}")
+                doc_id, _ = self._chunk_attr(cid)
+                name = names.get(doc_id, doc_id) or "?"
+                lines.append(f"-- 📄 业务文档 [{name}]: {doc[:300]}")
                 try:
                     idx = all_docs.index(doc) if doc in all_docs else -1
                     if idx > 0 and all_docs[idx-1] not in ctx_seen:
@@ -784,13 +821,30 @@ class DocStore:
 
     async def test_retrieve(self, question: str, rerank: bool = False,
                             kb_id: str | None = None, top_k: int | None = None) -> list[dict]:
-        """检索测试：向量 + BM25 混合 + 精确子串匹配（按 kb 过滤，top_k 可临时覆盖调试）。"""
+        """检索测试：向量 + BM25 混合 + 精确子串匹配（按 kb 过滤，top_k 可临时覆盖调试）。
+
+        每条结果带 doc_id / doc_name（来源文档）/ chunk_index（分块序号），供前端溯源。
+        """
         try:
             cfg = self.get_config(kb_id)
             tpk = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = cfg.get("search_method", "vector")
             where = self._kb_where(kb_id)
-            all_docs = self._collection.get(include=["documents"], limit=9999, where=where).get("documents") or []
+            got = self._collection.get(include=["documents", "metadatas"], limit=9999, where=where)
+            all_docs = got.get("documents") or []
+            all_metas = got.get("metadatas") or []
+            all_ids = got.get("ids") or []
+
+            doc_ids = {str(cid).rsplit("_", 1)[0] for cid in all_ids if cid}
+            names = self._doc_names(doc_ids)
+
+            def _item(doc: str, score: float, source: str, cid: str) -> dict:
+                doc_id, chunk_index = self._chunk_attr(cid)
+                return {
+                    "text": doc[:300], "score": score, "source": source,
+                    "doc_id": doc_id, "doc_name": names.get(doc_id, doc_id),
+                    "chunk_index": chunk_index,
+                }
 
             items = []
 
@@ -804,7 +858,7 @@ class DocStore:
                         # 命中位置越靠前分数越高
                         pos = doc.index(q)
                         score = round(0.95 - pos / max(len(doc), 1) * 0.3, 3)
-                        items.append({"text": doc[:300], "score": score, "source": "exact"})
+                        items.append(_item(doc, score, "exact", all_ids[i] if i < len(all_ids) else ""))
 
             # 2. 向量检索
             if method in ("vector", "hybrid"):
@@ -812,12 +866,13 @@ class DocStore:
                 results = self._collection.query(query_embeddings=[emb], n_results=tpk * (3 if method == "hybrid" else 2),
                                                  include=["documents", "distances"], where=where)
                 vec_docs = results.get("documents", [[]])[0]
+                vec_ids = results.get("ids", [[]])[0] or []
                 vec_scores = results.get("distances", [[]])[0] or [1] * len(vec_docs)
                 seen = {it["text"] for it in items}
                 for i, doc in enumerate(vec_docs):
                     if doc and doc not in seen:
                         s = round(1 - vec_scores[i], 3) if i < len(vec_scores) else 0
-                        items.append({"text": doc[:300], "score": s, "source": "vector"})
+                        items.append(_item(doc, s, "vector", vec_ids[i] if i < len(vec_ids) else ""))
                         seen.add(doc)
 
             # 3. 关键词检索（BM25，缓存索引）
@@ -828,7 +883,7 @@ class DocStore:
                 for idx, score in bm_results:
                     doc = all_docs[idx]
                     if doc and doc not in seen:
-                        items.append({"text": doc[:300], "score": round(score * 0.5, 3), "source": "bm25"})
+                        items.append(_item(doc, round(score * 0.5, 3), "bm25", all_ids[idx] if idx < len(all_ids) else ""))
                         seen.add(doc)
 
             items.sort(key=lambda x: -x["score"])

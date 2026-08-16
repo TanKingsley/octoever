@@ -130,7 +130,12 @@ def _backfill_kb(engine, tenant_id: str, kb_id: str) -> int:
 # ── Chroma 存量补 metadata ───────────────────────────────────────────
 
 def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
-    """给存量 chunk 补 kb_id metadata（取 embeddings 重 upsert，不重 embed）。"""
+    """给存量 chunk 补 kb_id / doc_id metadata（取 embeddings 重 upsert，不重 embed）。
+
+    - kb_id：文档 → 默认知识库映射
+    - doc_id：由 chunk id `{doc_id}_{i}` 直接解析（无需查表）
+    已有字段保留（不覆盖），只有缺字段的 chunk 才重写 → 幂等。
+    """
     try:
         from ..chroma import get_chroma_client
         from ..utils.doc_store import DocStore
@@ -147,11 +152,12 @@ def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
         if not ids:
             return 0
         metas = got.get("metadatas") or []
-        need = [i for i, m in enumerate(metas) if not (m or {}).get("kb_id")]
+        # 缺 kb_id 或缺 doc_id 的 chunk 才需要补
+        need = [i for i, m in enumerate(metas) if not (m or {}).get("kb_id") or not (m or {}).get("doc_id")]
         if not need:
             return 0
 
-        # 文档 → 知识库 映射
+        # 文档 → 知识库 映射（只回填缺 kb_id 的 chunk 用）
         session = get_meta_session()
         try:
             rows = session.query(DocEntry.id, DocEntry.kb_id).filter(
@@ -163,12 +169,16 @@ def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
 
         re_ids, re_embs, re_docs, re_metas = [], [], [], []
         for i in need:
-            doc_id = str(ids[i]).rsplit("_", 1)[0]
-            kb = kb_map.get(doc_id, default_kb)
+            cid = str(ids[i])
+            doc_id = cid.rsplit("_", 1)[0]
+            old = metas[i] or {}
             re_ids.append(ids[i])
             re_embs.append(got["embeddings"][i])
             re_docs.append(got["documents"][i])
-            re_metas.append({"kb_id": kb})
+            re_metas.append({
+                "kb_id": old.get("kb_id") or kb_map.get(doc_id, default_kb),
+                "doc_id": old.get("doc_id") or doc_id,
+            })
         if re_ids:
             collection.upsert(ids=re_ids, embeddings=re_embs, documents=re_docs, metadatas=re_metas)
         return len(re_ids)
