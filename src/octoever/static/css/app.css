@@ -658,16 +658,14 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 @keyframes docPulse { 0%,100%{opacity:.4;transform:scale(.85)} 50%{opacity:1;transform:scale(1.05)} }
 .doc-processing-dot { display:inline-flex;width:10px;height:10px;border-radius:50%;background:#3b82f6;animation:docPulse 1.2s ease-in-out infinite;flex-shrink:0; }
 
-/* ── 文档操作列图标按钮（参考智能提取-任务中心 .btn-icon：灰底+边框+圆角，hover 变色+缩放） ── */
+/* ── 文档操作列图标按钮（参考智能提取-任务中心 .btn-icon：无填充+边框+圆角，hover 变色+缩放） ── */
 .op-icon-btn {
   display:inline-flex; align-items:center; justify-content:center;
-  width:32px; height:32px; border-radius:8px; padding:0; cursor:pointer;
-  background:#eef1f6; border:1px solid var(--border); color:var(--text-muted);
+  width:28px; height:28px; border-radius:8px; padding:0; cursor:pointer;
+  background:transparent; border:1px solid var(--border); color:var(--text-muted);
   transition:all .15s; line-height:1; flex-shrink:0;
 }
-[data-theme="dark"] .op-icon-btn { background:#1a2c4a; }
-.op-icon-btn:hover { background:#e6eaf0; transform:scale(1.1); }
-[data-theme="dark"] .op-icon-btn:hover { background:#20345a; }
+.op-icon-btn:hover { transform:scale(1.1); }
 .op-icon-btn:active { transform:scale(.95); }
 
 /* ── Confirm Dialog ── */
