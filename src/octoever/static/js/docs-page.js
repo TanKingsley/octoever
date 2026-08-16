@@ -374,16 +374,19 @@ const DocsPage = {
       if (method === 'vl') return [];   // VL 模型尚未接入，下拉为空
       return [];
     },
-    // 重排模型选项：空 = 用默认已部署模型；其余标注是否已部署（未部署置灰禁用）
+    // 重排模型选项：只展示实际已部署的模型（默认模型恒有），未部署的不出现
     rerankModelOptions: function() {
       var d = this.rerankDeployed || [];
-      var has = function(n) { return d.indexOf(n) >= 0; };
-      return [
-        { v:'', label:'默认模型', badge:'已部署', deployed:true },
-        { v:'bge-reranker-base', label:'BGE Reranker Base', badge:'默认', deployed:has('bge-reranker-base') },
-        { v:'bge-reranker-large', label:'BGE Reranker Large', deployed:has('bge-reranker-large') },
-        { v:'bge-reranker-v2-m3', label:'BGE Reranker V2 M3', deployed:has('bge-reranker-v2-m3') },
+      var opts = [ { v:'', label:'默认模型', badge:'已部署' } ];
+      var known = [
+        { v:'bge-reranker-base', label:'BGE Reranker Base', badge:'默认' },
+        { v:'bge-reranker-large', label:'BGE Reranker Large' },
+        { v:'bge-reranker-v2-m3', label:'BGE Reranker V2 M3' },
       ];
+      for (var i = 0; i < known.length; i++) {
+        if (d.indexOf(known[i].v) >= 0) opts.push(known[i]);
+      }
+      return opts;
     },
     // 拉取 reranker 服务已部署模型（标注下拉可用性）；失败留空数组，仅默认项可用
     loadRerankModels: async function() {
@@ -1054,9 +1057,9 @@ const DocsPage = {
                 <div class="config-card">
                   <div class="config-card-title">重排模型</div>
                   <select v-model="config.rerank_model" class="config-select" style="font-size:13px">
-                    <option v-for="m in rerankModelOptions()" :key="m.v" :value="m.v" :disabled="!m.deployed" :style="m.deployed?'':'color:#94a3b8'">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}{{ m.deployed ? '' : ' — 未部署' }}</option>
+                    <option v-for="m in rerankModelOptions()" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
                   </select>
-                  <div class="config-hint">已部署：{{ rerankDeployed.length ? rerankDeployed.join('、') : '仅默认模型' }}；未部署模型置灰禁用</div>
+                  <div class="config-hint">仅展示已部署模型{{ rerankDeployed.length ? '：' + rerankDeployed.join('、') : '' }}</div>
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">重排阈值 <span class="config-value">{{ config.rerank_threshold }}</span></div>
