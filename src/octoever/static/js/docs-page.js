@@ -320,7 +320,12 @@ const DocsPage = {
       el.style.borderColor = kind === 'delete' ? 'var(--danger)' : 'var(--primary)';
       el.style.color = kind === 'delete' ? 'var(--danger)' : 'var(--primary)';
     },
-    batchBtnLeave: function(el) { el.style.borderColor = ''; el.style.color = ''; },
+    batchBtnLeave: function(el, kind) {
+      // 武装态保持红底白字；未武装态还原成无填充样式的绑定色，清空后由 :style 回填
+      if (this.confirmBatch === kind) return;
+      el.style.borderColor = '';
+      el.style.color = '';
+    },
     selCount: function() { return this.docs.filter(function(d) { return d._sel; }).length; },
     completedCount: function() { return this.docs.filter(function(d) { return d.status === 'completed'; }).length; },
     parseMethodBtnStyle: function(v, cur) {
@@ -827,9 +832,9 @@ const DocsPage = {
                 <input v-model="docSearch" placeholder="搜索文档..." style="width:100%;padding:8px 12px 8px 32px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
               </div>
               <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;font-weight:500">{{ filteredDocs.length }}/{{ docs.length }}</span>
-              <button class="btn btn-sm" :style="batchBtnStyle('delete')" @click="deleteSelected" @mouseenter="batchBtnHover($event.currentTarget,'delete')" @mouseleave="batchBtnLeave($event.currentTarget)"><span v-html="Icons.trash" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='delete' ? '确认删除 ' + selCount() + ' 个' : '删除选中' }}</button>
+              <button class="btn btn-sm" :style="batchBtnStyle('delete')" @click="deleteSelected" @mouseenter="batchBtnHover($event.currentTarget,'delete')" @mouseleave="batchBtnLeave($event.currentTarget,'delete')"><span v-html="Icons.trash" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='delete' ? '确认删除 ' + selCount() + ' 个' : '删除选中' }}</button>
               <button v-if="docs.some(d=>d.status==='failed')" class="btn btn-sm" style="background:#f59e0b;color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessFailed"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>重试失败</button>
-              <button v-if="docs.some(d=>d.status==='completed')" class="btn btn-sm" :style="batchBtnStyle('reprocess')" @click="reprocessAll" @mouseenter="batchBtnHover($event.currentTarget,'reprocess')" @mouseleave="batchBtnLeave($event.currentTarget)"><span v-html="Icons.sync" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='reprocess' ? '确认重处理 ' + completedCount() + ' 个' : '全部重处理' }}</button>
+              <button v-if="docs.some(d=>d.status==='completed')" class="btn btn-sm" :style="batchBtnStyle('reprocess')" @click="reprocessAll" @mouseenter="batchBtnHover($event.currentTarget,'reprocess')" @mouseleave="batchBtnLeave($event.currentTarget,'reprocess')"><span v-html="Icons.sync" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='reprocess' ? '确认重处理 ' + completedCount() + ' 个' : '全部重处理' }}</button>
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
