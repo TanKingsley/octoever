@@ -611,7 +611,7 @@ const DocsPage = {
       try {
         await fetch('/api/v1/docs/' + id, { method: 'DELETE' });
         if (this.previewId === id) { this.previewId = null; this.view = 'kb'; }
-        this.loadKbDocs(); this.refreshStats(); this.toast('已删除', 'success');
+        this.loadKbDocs(); this.refreshStats();
       } catch(e) {}
     },
     // 批量按钮统一的两击确认：返回 true 表示本次应执行，false 表示已武装待二次点击
@@ -629,7 +629,7 @@ const DocsPage = {
       if (!this._armBatch('delete')) return;
       try {
         await fetch('/api/v1/docs/batch-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: sel.map(function(d) { return d.id; }) }) });
-        this.loadKbDocs(); this.refreshStats(); this.toast('已删除 ' + sel.length + ' 个文档', 'success');
+        this.loadKbDocs(); this.refreshStats();
       } catch(e) {}
     },
 
