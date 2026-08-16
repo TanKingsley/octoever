@@ -975,7 +975,7 @@ const DocsPage = {
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;width:100%;padding-bottom:28px">
 
             <!-- ① 解析方式（上传模板） -->
-            <div class="config-section" style="align-self:start">
+            <div class="config-section" style="align-self:start;border:1.5px solid var(--primary)">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:var(--primary);display:inline-block;flex-shrink:0"></span> 解析方式 <span class="config-tag">上传模板 · 上传时可单独覆盖</span></div>
               <div class="config-section-desc">决定文档文字如何被提取：Auto 按文件类型自动选择；OCR 对 PDF/图片强制识别，文本类文件（Word/Excel/txt）始终走文档解析库。</div>
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:420px">
@@ -995,7 +995,7 @@ const DocsPage = {
             </div>
 
             <!-- ② 分块策略（上传模板） -->
-            <div class="config-section" style="align-self:start">
+            <div class="config-section" style="align-self:start;border:1.5px solid #f59e0b">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#f59e0b;display:inline-block;flex-shrink:0"></span> 分块策略 <span class="config-tag">上传模板 · 仅影响新上传文件</span></div>
               <div class="config-section-desc">决定文档如何切成片段。切换到此知识库时，上传抽屉自动预填下列参数；手动改动仅影响本次上传的文件，不修改知识库模板。</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
@@ -1031,7 +1031,7 @@ const DocsPage = {
             </div>
 
             <!-- ③ 检索策略（实时生效） -->
-            <div class="config-section" style="align-self:start">
+            <div class="config-section" style="align-self:start;border:1.5px solid #22c55e">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#22c55e;display:inline-block;flex-shrink:0"></span> 检索策略 <span class="config-tag">实时生效 · 改完即用</span></div>
               <div class="config-section-desc">决定检索时如何召回和返回结果。修改后立即影响检索测试与实际问答，无需重新处理文档。</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
@@ -1048,7 +1048,7 @@ const DocsPage = {
             </div>
 
             <!-- ④ 重排（实时生效） -->
-            <div class="config-section" style="align-self:start">
+            <div class="config-section" style="align-self:start;border:1.5px solid #06b6d4">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#06b6d4;display:inline-block;flex-shrink:0"></span> 重排 <span class="config-tag">实时生效 · 改完即用</span></div>
               <div class="config-section-desc">对召回片段做 Cross-Encoder 精排：按重排分从高到低返回，低于阈值的片段被过滤（至少保留 Top-K 条）。需 reranker 服务可用。</div>
               <div style="display:grid;grid-template-columns:1fr;gap:14px">
