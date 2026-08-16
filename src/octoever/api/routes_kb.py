@@ -17,6 +17,8 @@ from datetime import datetime
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from sqlalchemy import func
 
+from ..config import settings
+
 from ..kb.migrate import default_kb_id
 from ..models.base import get_meta_session
 from ..models.kb import DocFolder, KnowledgeBase
@@ -394,8 +396,8 @@ async def kb_upload(kb_id: str, request: Request, files: list[UploadFile] = File
     _require_write(request)
     tenant = get_tenant(request)
     _get_kb(tenant, kb_id)
-    if len(files) > 200:
-        raise HTTPException(status_code=400, detail="单次最多 200 个文件")
+    if len(files) > settings.upload_max_batch:
+        raise HTTPException(status_code=400, detail=f"单次最多 {settings.upload_max_batch} 个文件")
     override = None
     try:
         form = await request.form()

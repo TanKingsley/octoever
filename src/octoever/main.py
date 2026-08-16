@@ -290,6 +290,7 @@ if static_dir.exists():
         async def _page(_file=_file, _headers=_headers):
             content = (static_dir / _file).read_text()
             content = content.replace(_CACHE_VER_PLACEHOLDER, _CACHE_VER)
+            content = content.replace("{{UPLOAD_MAX_BATCH}}", str(settings.upload_max_batch))
             return Response(content=content, media_type="text/html", headers=_headers or {})
 
         app.get(_path, include_in_schema=False)(_page)

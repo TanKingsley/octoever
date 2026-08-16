@@ -92,6 +92,7 @@ class Settings(BaseSettings):
 
     # ---- 限制与阈值 ----
     sql_fix_max_retries: int = 2        # SQL 修复最大重试次数
+    upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     stats_max_trend_days: int = 90      # 监控趋势最大天数
     stats_top_tables_limit: int = 50    # 热门表 Top N
