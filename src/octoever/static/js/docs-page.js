@@ -771,14 +771,14 @@ const DocsPage = {
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
-                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:60px">类型</th><th style="padding:10px 12px;width:70px">大小</th><th style="padding:10px 12px;width:80px">状态</th><th style="padding:10px 12px;width:60px">分块</th><th style="padding:10px 12px;width:70px">字符数</th><th style="padding:10px 12px;width:70px">耗时</th><th style="padding:10px 12px;width:110px">上传时间</th><th style="padding:10px 12px;width:90px">操作</th></tr></thead>
+                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:110px;text-align:center">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
-                    <td style="padding:8px 12px"><input type="checkbox" v-model="d._sel"></td>
-                    <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}<span v-if="d.override" title="该文档有独立解析参数覆盖" style="margin-left:6px;font-size:10px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">⚙覆盖</span></td>
-                    <td style="padding:8px 12px;font-size:11px"><span :style="{display:'inline-block',padding:'2px 8px',borderRadius:'10px',fontSize:'10px',fontWeight:'600',textTransform:'uppercase',color:'#fff',background:typeColor(d.file_type)}">{{ d.file_type }}</span></td>
-                    <td style="padding:8px 12px;color:var(--text-muted);font-size:11px">{{ fmtSize(d.file_size) }}</td>
-                    <td style="padding:8px 12px;font-size:11px;cursor:default" @mouseenter="showDocTooltip($event,d.stages||[],d.status,d.error)" @mouseleave="hideDocTooltip">
+                    <td style="padding:8px 12px;text-align:center"><input type="checkbox" v-model="d._sel"></td>
+                    <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s;text-align:left" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}<span v-if="d.override" title="该文档有独立解析参数覆盖" style="margin-left:6px;font-size:10px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">⚙覆盖</span></td>
+                    <td style="padding:8px 12px;font-size:11px;text-align:center"><span :style="{display:'inline-block',padding:'2px 8px',borderRadius:'10px',fontSize:'10px',fontWeight:'600',textTransform:'uppercase',color:'#fff',background:typeColor(d.file_type)}">{{ d.file_type }}</span></td>
+                    <td style="padding:8px 12px;color:var(--text-muted);font-size:11px;text-align:center">{{ fmtSize(d.file_size) }}</td>
+                    <td style="padding:8px 12px;font-size:11px;cursor:default;text-align:center" @mouseenter="showDocTooltip($event,d.stages||[],d.status,d.error)" @mouseleave="hideDocTooltip">
                       <span :style="{display:'inline-flex',alignItems:'center',gap:'5px',pointerEvents:'none'}">
                         <span v-if="d.status==='processing'" class="doc-processing-dot"></span>
                         <span v-else-if="d.status==='pending'" v-html="Icons.dotOutline" style="color:#f59e0b"></span>
@@ -789,11 +789,11 @@ const DocsPage = {
                         <span v-if="d.override&&d.override.parse_method&&d.override.parse_method!=='auto'" :title="'解析方式：'+parseMethodLabel(d.override.parse_method)+(d.override.parse_model?' · 模型：'+d.override.parse_model:'')" style="font-size:9px;font-weight:600;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">{{ parseMethodLabel(d.override.parse_method) }}</span>
                       </span>
                     </td>
-                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ d.chunk_count }} 块</td>
-                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ d.text_chars > 0 ? d.text_chars.toLocaleString() : '—' }}</td>
-                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ docTime(d.stages) }}</td>
-                    <td style="padding:8px 12px;color:var(--text-muted);font-size:11px">{{ d.created_at }}</td>
-                    <td style="padding:8px 12px;white-space:nowrap">
+                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.chunk_count }} 块</td>
+                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.text_chars > 0 ? d.text_chars.toLocaleString() : '—' }}</td>
+                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ docTime(d.stages) }}</td>
+                    <td style="padding:8px 12px;color:var(--text-muted);font-size:11px;text-align:center">{{ d.created_at }}</td>
+                    <td style="padding:8px 12px;white-space:nowrap;text-align:center">
                       <span style="display:inline-flex;align-items:center;gap:2px">
                         <button style="border:none;background:transparent;cursor:pointer;padding:4px 5px;border-radius:5px;color:var(--text-muted);display:inline-flex;align-items:center;line-height:1" @click="preview(d.id)" title="预览" v-html="Icons.eye" @mouseenter="e=>e.target.style.background='var(--primary-light)'" @mouseleave="e=>e.target.style.background='transparent'"></button>
                         <button v-if="d.status==='failed'" style="border:none;background:transparent;cursor:pointer;padding:4px 5px;border-radius:5px;color:#f59e0b;display:inline-flex;align-items:center;line-height:1" @click="reprocess(d.id)" title="重试" v-html="Icons.refresh" @mouseenter="e=>e.target.style.background='#fef9c3'" @mouseleave="e=>e.target.style.background='transparent'"></button>
