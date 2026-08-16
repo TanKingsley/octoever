@@ -51,6 +51,6 @@ class KnowledgeBase(Base):
     rerank_threshold: Mapped[float] = mapped_column(Float, default=0.7, nullable=False)  # 0~1，重排分低于此丢弃（至少保底 rerank_min）
     rerank_min: Mapped[int] = mapped_column(Integer, default=10, nullable=False)  # 精排返回 Top-K：重排后最终返回分片数（也是阈值过滤的保底数），防空结果
     # 检索相似度 / 混合权重（实时生效，与 rerank 同属检索策略）
-    min_score: Mapped[float] = mapped_column(Float, default=0, nullable=False)        # 检索相似度阈值 0~1（0 = 不过滤）：仅保留向量相似度 ≥ 阈值的片段
+    min_score: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)      # 检索相似度阈值 0~1（0 = 不过滤）：仅保留相似度 ≥ 阈值的片段
     hybrid_weight: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)  # 混合检索向量权重 0~1（关键词权重 = 1-此值）
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

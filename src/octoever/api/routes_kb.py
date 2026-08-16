@@ -38,6 +38,7 @@ _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 50        # 检索召回 Top-K
 _DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K
 _DEFAULT_RERANK_THRESHOLD = 0.7
+_DEFAULT_MIN_SCORE = 0.5  # 检索相似度阈值默认
 _MAX_NAME = 128
 _MAX_DESC = 2000
 
@@ -65,10 +66,10 @@ def _config_dict(k) -> dict:
         "parse_model": k.parse_model or "",
         "rerank_enabled": bool(getattr(k, "rerank_enabled", False)),
         "rerank_model": getattr(k, "rerank_model", "") or "",
-        "rerank_threshold": float(getattr(k, "rerank_threshold", _DEFAULT_RERANK_THRESHOLD) or _DEFAULT_RERANK_THRESHOLD),
+        "rerank_threshold": float(getattr(k, "rerank_threshold", _DEFAULT_RERANK_THRESHOLD)),  # 0 是合法值
         "rerank_min": int(getattr(k, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
-        "min_score": float(getattr(k, "min_score", 0) or 0),
-        "hybrid_weight": float(getattr(k, "hybrid_weight", 0.5) or 0.5),
+        "min_score": float(getattr(k, "min_score", _DEFAULT_MIN_SCORE)),   # 0 是合法值（不过滤）
+        "hybrid_weight": float(getattr(k, "hybrid_weight", 0.5)),          # 0 是合法值（纯关键词）
     }
 
 
@@ -299,7 +300,7 @@ async def create_kb(request: Request):
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
             rerank_enabled=False, rerank_model="", rerank_threshold=_DEFAULT_RERANK_THRESHOLD,
-            rerank_min=_DEFAULT_RERANK_MIN, min_score=0, hybrid_weight=0.5,
+            rerank_min=_DEFAULT_RERANK_MIN, min_score=_DEFAULT_MIN_SCORE, hybrid_weight=0.5,
             created_at=datetime.now(),
         )
         session.add(kb)

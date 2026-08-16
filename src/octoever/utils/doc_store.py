@@ -30,7 +30,7 @@ _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 50        # 检索召回 Top-K（向量一次取前 N 候选，作为精确/BM25 过滤集）
 _DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K（重排后最终返回的分片数，也是保底数）
 _DEFAULT_RERANK_THRESHOLD = 0.7  # 重排阈值默认
-_DEFAULT_MIN_SCORE = 0           # 检索相似度阈值默认（0 = 不过滤）
+_DEFAULT_MIN_SCORE = 0.5         # 检索相似度阈值默认
 _DEFAULT_HYBRID_WEIGHT = 0.5     # 混合检索向量权重默认（0~1，关键词权重 = 1-此值）
 _RERANK_MAX = 50           # 重排候选上限（控延迟，只精排前 50 条）
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
@@ -183,10 +183,10 @@ class DocStore:
                     "parse_model": row.parse_model or defaults["parse_model"],
                     "rerank_enabled": bool(getattr(row, "rerank_enabled", False)),
                     "rerank_model": getattr(row, "rerank_model", "") or "",
-                    "rerank_threshold": float(getattr(row, "rerank_threshold", _DEFAULT_RERANK_THRESHOLD) or _DEFAULT_RERANK_THRESHOLD),
+                    "rerank_threshold": float(getattr(row, "rerank_threshold", _DEFAULT_RERANK_THRESHOLD)),
                     "rerank_min": int(getattr(row, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
-                    "min_score": float(getattr(row, "min_score", _DEFAULT_MIN_SCORE) or _DEFAULT_MIN_SCORE),
-                    "hybrid_weight": float(getattr(row, "hybrid_weight", _DEFAULT_HYBRID_WEIGHT) or _DEFAULT_HYBRID_WEIGHT),
+                    "min_score": float(getattr(row, "min_score", _DEFAULT_MIN_SCORE)),
+                    "hybrid_weight": float(getattr(row, "hybrid_weight", _DEFAULT_HYBRID_WEIGHT)),
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -238,10 +238,10 @@ class DocStore:
             row.parse_model = cfg.get("parse_model", row.parse_model)
             row.rerank_enabled = str(cfg.get("rerank_enabled", row.rerank_enabled)).lower() in ("1", "true", "yes", "on")
             row.rerank_model = str(cfg.get("rerank_model", row.rerank_model))[:64]
-            row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold) or _DEFAULT_RERANK_THRESHOLD)
+            row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold))  # 0 是合法值
             row.rerank_min = min(max(int(cfg.get("rerank_min", row.rerank_min) or _DEFAULT_RERANK_MIN), 1), 100)
-            row.min_score = min(max(float(cfg.get("min_score", row.min_score) or _DEFAULT_MIN_SCORE), 0.0), 1.0)
-            row.hybrid_weight = min(max(float(cfg.get("hybrid_weight", row.hybrid_weight) or _DEFAULT_HYBRID_WEIGHT), 0.0), 1.0)
+            row.min_score = min(max(float(cfg.get("min_score", row.min_score)), 0.0), 1.0)      # 0 是合法值（不过滤），不能 or 默认
+            row.hybrid_weight = min(max(float(cfg.get("hybrid_weight", row.hybrid_weight)), 0.0), 1.0)  # 0 是合法值（纯关键词）
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,

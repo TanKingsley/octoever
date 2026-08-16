@@ -36,6 +36,7 @@ _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 50        # 检索召回 Top-K
 _DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K
 _DEFAULT_RERANK_THRESHOLD = 0.7
+_DEFAULT_MIN_SCORE = 0.5  # 检索相似度阈值默认
 
 
 def default_kb_id(tenant_id: str) -> str:
@@ -123,8 +124,10 @@ def _ensure_schema(engine) -> dict:
         if "min_score" not in kb_cols:
             conn.execute(text(
                 "ALTER TABLE knowledge_bases ADD COLUMN min_score "
-                "FLOAT NOT NULL DEFAULT 0"
+                f"FLOAT NOT NULL DEFAULT {_DEFAULT_MIN_SCORE}"
             ))
+            # 一次性回填：仅加列这次，把新列默认值落到存量行（此后显式设为 0 不会被覆盖）
+            conn.execute(text(f"UPDATE knowledge_bases SET min_score={_DEFAULT_MIN_SCORE} WHERE min_score=0"))
             created["cols"].append("knowledge_bases.min_score")
         if "hybrid_weight" not in kb_cols:
             conn.execute(text(
