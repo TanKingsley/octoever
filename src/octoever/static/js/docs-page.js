@@ -761,7 +761,7 @@ const DocsPage = {
       <div v-if="view==='kb'" style="display:flex;gap:8px;flex-shrink:0">
         <div style="display:flex;gap:0;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:3px">
           <button @click="kbTab='docs'" :style="{padding:'5px 16px',borderRadius:'7px',fontSize:'12.5px',cursor:'pointer',fontWeight:kbTab==='docs'?'600':'400',background:kbTab==='docs'?'var(--primary)':'transparent',color:kbTab==='docs'?'#fff':'var(--text-secondary)',border:'none',transition:'all .15s'}">文档列表</button>
-          <button @click="kbTab='config'" :style="{padding:'5px 16px',borderRadius:'7px',fontSize:'12.5px',cursor:'pointer',fontWeight:kbTab==='config'?'600':'400',background:kbTab==='config'?'var(--primary)':'transparent',color:kbTab==='config'?'#fff':'var(--text-secondary)',border:'none',transition:'all .15s'}">知识库配置</button>
+          <button @click="kbTab='config'" :style="{padding:'5px 16px',borderRadius:'7px',fontSize:'12.5px',cursor:'pointer',fontWeight:kbTab==='config'?'600':'400',background:kbTab==='config'?'var(--primary)':'transparent',color:kbTab==='config'?'#fff':'var(--text-secondary)',border:'none',transition:'all .15s'}">参数配置</button>
         </div>
         <button @click="openDrawer" style="display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;background:var(--primary);color:#fff;border:none;transition:all .15s"><span v-html="Icons.upload" style="width:14px;height:14px"></span> 上传文档</button>
       </div>
