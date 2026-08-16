@@ -772,7 +772,7 @@ const DocsPage = {
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
-                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:110px;text-align:center">操作</th></tr></thead>
+                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">解析方式</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:110px;text-align:center">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px;text-align:center"><input type="checkbox" v-model="d._sel"></td>
@@ -787,8 +787,11 @@ const DocsPage = {
                         <span v-else-if="d.status==='failed'" v-html="Icons.dot" style="color:#ef4444"></span>
                         <span style="color:var(--text-muted)">{{ d.status==='processing'?'处理中':d.status==='pending'?'待确认':d.status==='completed'?'就绪':d.status==='failed'?'失败':'' }}</span>
                         <span v-if="d.stages&&d.stages.some(function(s){return s.stage==='warn'})" style="color:#f59e0b;font-size:10px;cursor:default" title="处理中有警告">⚠️</span>
-                        <span v-if="d.override&&d.override.parse_method&&d.override.parse_method!=='auto'" :title="'解析方式：'+parseMethodLabel(d.override.parse_method)+(d.override.parse_model?' · 模型：'+d.override.parse_model:'')" style="font-size:9px;font-weight:600;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">{{ parseMethodLabel(d.override.parse_method) }}</span>
                       </span>
+                    </td>
+                    <td style="padding:8px 12px;font-size:11px;text-align:center">
+                      <span v-if="d.override&&d.override.parse_method&&d.override.parse_method!=='auto'" :title="'解析方式：'+parseMethodLabel(d.override.parse_method)+(d.override.parse_model?' · 模型：'+d.override.parse_model:'')+'（本次上传覆盖）'" style="display:inline-block;padding:1px 6px;border-radius:8px;font-size:10px;font-weight:600;color:var(--primary);background:var(--primary-light)">{{ parseMethodLabel(d.override.parse_method) }}</span>
+                      <span v-else :title="'解析方式：'+parseMethodLabel(config.parse_method||'auto')+'（知识库默认）'" style="color:var(--text-muted)">{{ parseMethodLabel(config.parse_method||'auto') }}</span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.chunk_count }} 块</td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted);text-align:center">{{ d.text_chars > 0 ? d.text_chars.toLocaleString() : '—' }}</td>
