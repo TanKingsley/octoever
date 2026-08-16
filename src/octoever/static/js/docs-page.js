@@ -233,7 +233,6 @@ const DocsPage = {
         if (d && d.id) {
           this.currentKb = d;
           this.config = JSON.parse(JSON.stringify(d.config || this.config));
-          if (this.config.parse_method === 'ocr' && !this.config.parse_model) this.config.parse_model = 'rapidocr';  // OCR 默认引擎
         }
       } catch(e) {}
     },
@@ -312,7 +311,7 @@ const DocsPage = {
     },
     docParseMethod: function(d) {
       if (d.override && d.override.parse_method && d.override.parse_method !== 'auto') return d.override.parse_method;
-      return this.config.parse_method || 'auto';
+      return 'auto';
     },
     docParseOverridden: function(d) { return !!(d.override && d.override.parse_method && d.override.parse_method !== 'auto'); },
     // 操作列图标按钮：样式走 CSS 类 .op-icon-btn（灰底+边框+圆角，hover 变色+缩放）
@@ -466,12 +465,9 @@ const DocsPage = {
 
     /* ── 上传抽屉 ── */
     openDrawer: function() {
-      // 解析方式/模型初值 = 知识库默认（读 this.config，loadKbDetail 已填充；currentKb 是 computed 不可写）
-      var kbPm = this.config.parse_method || 'auto';
-      var kbModel = this.config.parse_model || '';
-      if (kbPm === 'ocr' && !kbModel) kbModel = 'rapidocr';   // OCR 默认引擎
+      // 解析方式/分块参数均为本次上传的临时配置（固定默认，不上层读知识库配置）
       this.drawerOpen = true; this.drawerFiles = []; this.uploadMsg = '';
-      this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method: kbPm, parse_model: kbModel };
+      this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method:'auto', parse_model:'' };
       this.uploadAdvOpen = false;
     },
     closeDrawer: function() { if (this.uploading) return; this.drawerOpen = false; this.drawerFiles = []; },
@@ -526,7 +522,7 @@ const DocsPage = {
         // 第 3 参设置 multipart 文件名 → 后端 file.filename = name（文件夹模式为相对路径）
         for (var i = 0; i < this.drawerFiles.length; i++) fd.append('files', this.drawerFiles[i].file, this.drawerFiles[i].name);
         // override 整包 JSON：分块参数仅展开高级配置时发送；解析方式始终生效，
-        // 但等于知识库默认时不写（避免给每个文档打 ⚙ 覆盖标记，事后改 KB 默认可联动）
+        // 但等于默认（auto）时不写（避免给每个文档打 ⚙ 覆盖标记）——分块参数均为本次上传的临时配置
         var override = {};
         if (this.uploadAdvOpen) {
           override.strategy = this.uploadAdv.strategy;
@@ -534,10 +530,10 @@ const DocsPage = {
           override.chunk_overlap = this.uploadAdv.chunk_overlap;
           override.delimiter = this.uploadAdv.delimiter || '';
         }
-        if (this.uploadAdv.parse_method && this.uploadAdv.parse_method !== (this.config.parse_method || 'auto')) {
+        if (this.uploadAdv.parse_method && this.uploadAdv.parse_method !== 'auto') {
           override.parse_method = this.uploadAdv.parse_method;
           if (this.uploadAdv.parse_model) override.parse_model = this.uploadAdv.parse_model;
-        } else if (this.uploadAdv.parse_model && this.uploadAdv.parse_model !== (this.config.parse_model || '')) {
+        } else if (this.uploadAdv.parse_model) {
           override.parse_model = this.uploadAdv.parse_model;
         }
         if (Object.keys(override).length) fd.append('override', JSON.stringify(override));
@@ -563,12 +559,11 @@ const DocsPage = {
     saveConfig: async function() {
       if (!this.currentKb) return;
       try {
-        var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(this.config) });
+        // 参数配置页仅含检索参数（实时生效），分块/解析参数在上传抽屉按文件配置
+        var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ search_method: this.config.search_method, top_k: this.config.top_k }) });
         if (!r.ok) { this.toast('保存失败', 'error'); return; }
-        this.toast('配置已保存', 'success');
+        this.toast('检索参数已保存', 'success');
         await this.loadKbDetail();
-        var ok = await window.showConfirm('配置仅对后续上传文档生效，存量文档需手动重新处理。\n是否对全部已完成文档重新分块？', '全部重处理');
-        if (ok) this._doReprocessAll(this.docs.filter(function(x) { return x.status === 'completed'; }));
       } catch(e) { this.toast('保存失败', 'error'); }
     },
     reprocessAll: async function() {
@@ -918,57 +913,12 @@ const DocsPage = {
 
         <!-- 配置 Tab -->
         <div v-if="kbTab==='config'" style="flex:1;min-height:0;overflow-y:auto">
-          <div style="font-size:15px;font-weight:600;margin-bottom:4px">分块与检索配置</div>
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">配置仅对后续上传文档生效，存量文档可在文档列表执行「全部重处理」。</div>
+          <div style="font-size:15px;font-weight:600;margin-bottom:4px">检索参数配置</div>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">检索参数实时生效，修改后立即影响检索结果。分块与解析方式在「上传文档」时按文件配置。</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
-            <div class="config-card" style="grid-column:1/-1">
-              <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 默认解析方式，上传时可单独覆盖</span></div>
-              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
-                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, config)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'8px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'6px',lineHeight:'1',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
-                  <span v-if="op.icon" v-html="op.icon" style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0"></span>
-                  <span>{{ op.label }}</span>
-                </button>
-              </div>
-              <div class="config-hint" style="margin-top:8px">{{ parseMethodDesc(config.parse_method) }}</div>
-              <div v-if="config.parse_method==='ocr'||config.parse_method==='vl'" style="margin-top:10px">
-                <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">{{ config.parse_method==='ocr' ? 'OCR 模型' : 'VL 模型' }}</div>
-                <select v-model="config.parse_model" class="config-select" style="font-size:12.5px;width:100%">
-                  <option v-for="m in parseModelOptions(config.parse_method)" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
-                  <option v-if="config.parse_method==='vl'" value="" disabled>暂无可用模型</option>
-                </select>
-              </div>
-            </div>
-            <div class="config-card" style="grid-column:1/-1">
-              <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
-              <select v-model="config.strategy" class="config-select" style="font-size:13px">
-                <option value="auto">自动选择（推荐）</option>
-                <option value="recursive">递归拆分 — 按段落</option>
-                <option value="fixed">固定大小 — 按字符数</option>
-                <option value="row">按行拆分 — 表格专用</option>
-                <option value="delimiter">自定义分隔符</option>
-              </select>
-            </div>
-            <div v-if="config.strategy=='delimiter'" class="config-card" style="grid-column:1/-1">
-              <div class="config-card-title">分隔符</div>
-              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-                <button v-for="p in delimiterPresets" :key="p.v" @click="config.delimiter=p.v" class="delim-preset-btn" :style="{background:config.delimiter===p.v?'var(--primary)':'var(--bg)',color:config.delimiter===p.v?'#fff':'var(--text)',border:'1px solid '+(config.delimiter===p.v?'var(--primary)':'var(--border)')}">{{ p.n }}</button>
-                <input v-model="config.delimiter" placeholder="或手动输入符号/正则..." style="flex:1;min-width:120px;padding:6px 10px;border:1.5px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
-              </div>
-              <div class="config-hint">支持正则，如 <code>第[一二三四五六七八九十]+条</code> 按法条拆分</div>
-            </div>
             <div class="config-card">
               <div class="config-card-title">检索方式</div>
               <select v-model="config.search_method" class="config-select"><option value="vector">🔍 向量检索</option><option value="hybrid">🔍+📝 混合检索 (向量+BM25)</option></select>
-            </div>
-            <div class="config-card">
-              <div class="config-card-title">块大小 <span class="config-value">{{ config.chunk_size }}</span></div>
-              <input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" class="config-slider">
-              <div class="config-hint">Chunk 最大字符数，越小越精细</div>
-            </div>
-            <div class="config-card">
-              <div class="config-card-title">重叠大小 <span class="config-value">{{ config.chunk_overlap }}</span></div>
-              <input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" class="config-slider">
-              <div class="config-hint">相邻 Chunk 重叠字符，保证连贯</div>
             </div>
             <div class="config-card">
               <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>

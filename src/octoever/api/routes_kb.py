@@ -23,7 +23,6 @@ from ..kb.migrate import default_kb_id
 from ..models.base import get_meta_session
 from ..models.kb import DocFolder, KnowledgeBase
 from ..models.utilities import DocEntry as DocModel
-from ..utils.doc_parser import _normalize_parse_method
 from ..utils.doc_store import DocStore, get_doc_store
 from .deps import get_tenant
 from .routes_docs import _doc_meta
@@ -353,22 +352,11 @@ async def update_kb_config(kb_id: str, request: Request):
         ).first()
         if not k:
             raise HTTPException(status_code=404, detail="知识库不存在")
-        if body.get("strategy") is not None:
-            k.strategy = body["strategy"]
+        # 参数配置页仅含检索参数（实时生效）；分块/解析参数为上传抽屉的单文件配置，不在此受理
         if body.get("search_method") is not None:
             k.search_method = body["search_method"]
-        if body.get("chunk_size") is not None:
-            k.chunk_size = int(body["chunk_size"])
-        if body.get("chunk_overlap") is not None:
-            k.chunk_overlap = int(body["chunk_overlap"])
         if body.get("top_k") is not None:
             k.top_k = int(body["top_k"])
-        if body.get("delimiter") is not None:
-            k.delimiter = str(body["delimiter"])
-        if body.get("parse_method") is not None:
-            k.parse_method = _normalize_parse_method(str(body["parse_method"]))
-        if body.get("parse_model") is not None:
-            k.parse_model = str(body["parse_model"])[:32]
         session.commit()
         logger.info(f"更新知识库配置: kb_id={kb_id}")
         return {"status": "ok", "config": _config_dict(k)}

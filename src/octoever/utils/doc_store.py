@@ -420,16 +420,14 @@ class DocStore:
             # 读取文档自身归属知识库 + 单文档覆盖参数（process 任务可能晚于上传，
             # 必须在处理时重新读取，不能依赖入参）。配置必须先于解析拿到，
             # 因为解析方式决定走文本提取还是 OCR。
+            # 分块/解析参数为本次上传的临时配置：缺省用固定默认，仅单文档 override 可覆盖，
+            # 不再从知识库行读取（分块参数非知识库级，见参数配置页收敛）。
             _kb_id, _override = self._kb_context(doc_id)
-            cfg = self.get_config(_kb_id)
-            if _override:
-                for k in ("strategy", "chunk_size", "chunk_overlap", "delimiter", "parse_method", "parse_model"):
-                    if _override.get(k) is not None:
-                        cfg[k] = _override[k]
+            _ov = _override or {}
             file_type = _detect_type(filename)
-            parse_method = _normalize_parse_method(cfg.get("parse_method", "auto"))
+            parse_method = _normalize_parse_method(_ov.get("parse_method") or "auto")
             # 解析模型（预留：现仅 RapidOCR，后续多引擎时据此路由；VL 未接入前一律回退 auto）
-            parse_model = (cfg.get("parse_model") or "").strip()
+            parse_model = (_ov.get("parse_model") or "").strip()
 
             t0 = _time.perf_counter()
             text = _parse_content(filename, raw, parse_method=parse_method)
@@ -441,12 +439,12 @@ class DocStore:
                 _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
 
             t1 = _time.perf_counter()
-            strategy = cfg.get("strategy", "auto") or "auto"
+            strategy = _ov.get("strategy") or "auto"
             chunks = _split_chunks(
-                text, chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
-                overlap=cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP),
+                text, chunk_size=_ov.get("chunk_size") or _DEFAULT_CHUNK_SIZE,
+                overlap=_ov.get("chunk_overlap") or _DEFAULT_CHUNK_OVERLAP,
                 strategy=strategy, file_type=file_type,
-                delimiter=cfg.get("delimiter", ""),
+                delimiter=_ov.get("delimiter") or "",
             )
             _update_stage("chunk", (_time.perf_counter() - t1) * 1000)
 
