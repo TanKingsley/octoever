@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from datetime import datetime
+from pathlib import Path
 from sqlalchemy import text
 
+from ..config import settings
 from ..models.base import Base, get_meta_engine, get_meta_session
 from ..models.kb import DocFolder, KnowledgeBase  # noqa: F401 (注册 metadata)
 from ..models.utilities import DocConfig, DocEntry
@@ -212,6 +215,37 @@ def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
         return 0
 
 
+def _backfill_created_at(tenant_id: str) -> int:
+    """回填 docs.created_at（Phase 1 JSON→MySQL 迁移遗留的 NULL 行）。
+
+    用磁盘原始文件 mtime 近似上传时间；无对应文件的行保持 NULL 不动。
+    幂等：只处理 created_at IS NULL 的行。
+    """
+    session = get_meta_session()
+    try:
+        rows = session.query(DocEntry.id, DocEntry.filename).filter(
+            DocEntry.tenant_id == tenant_id,
+            DocEntry.created_at.is_(None),
+        ).all()
+        if not rows:
+            return 0
+        docs_dir = Path(settings.project_root) / "data" / tenant_id / "docs"
+        updated = 0
+        for doc_id, filename in rows:
+            ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "txt"
+            fp = docs_dir / f"{doc_id}.{ext}"
+            if not fp.exists():
+                continue
+            entry = session.query(DocEntry).filter(DocEntry.id == doc_id).first()
+            if entry and entry.created_at is None:
+                entry.created_at = datetime.fromtimestamp(fp.stat().st_mtime)
+                updated += 1
+        session.commit()
+        return updated
+    finally:
+        session.close()
+
+
 # ── 入口 ─────────────────────────────────────────────────────────────
 
 def migrate_kb_all() -> dict:
@@ -238,6 +272,7 @@ def migrate_kb_all() -> dict:
         "config_copied": [],
         "kb_backfilled": 0,
         "chroma_backfilled": 0,
+        "created_at_backfilled": 0,
         "skipped": False,
     }
     for tenant_id in tenants:
@@ -248,12 +283,15 @@ def migrate_kb_all() -> dict:
                 result["config_copied"].append(tenant_id)
         result["kb_backfilled"] += _backfill_kb(engine, tenant_id, kb_id)
         result["chroma_backfilled"] += _backfill_chroma(tenant_id, kb_id)
+        result["created_at_backfilled"] += _backfill_created_at(tenant_id)
 
-    if result["default_kbs"] or result["kb_backfilled"] or result["chroma_backfilled"] or result["schema"]["cols"]:
+    if (result["default_kbs"] or result["kb_backfilled"] or result["chroma_backfilled"]
+            or result["created_at_backfilled"] or result["schema"]["cols"]):
         logger.info(
             f"✅ 知识库迁移完成: 建表{schema['tables']} 加列{schema['cols']} "
             f"默认库{result['default_kbs']} 复制配置{result['config_copied']} "
-            f"回填kb_id={result['kb_backfilled']} chroma补metadata={result['chroma_backfilled']}"
+            f"回填kb_id={result['kb_backfilled']} chroma补metadata={result['chroma_backfilled']} "
+            f"created_at回填={result['created_at_backfilled']}"
         )
     else:
         logger.info("✅ 知识库迁移完成（无变更，幂等跳过）")

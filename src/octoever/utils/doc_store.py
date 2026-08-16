@@ -269,15 +269,28 @@ class DocStore:
         session = get_meta_session()
         try:
             if existing:
-                existing.kb_id = kb
-                existing.override = override
-                existing.file_type = file_type
-                existing.file_size = len(raw)
-                existing.chunk_count = 0
-                existing.status = "pending"
-                existing.error = ""
-                existing.stages = []
-                existing.created_at = now
+                # existing 来自上一个已关闭的 session（detached），直接改属性不会持久化——
+                # 必须在当前 session 重新加载再更新，否则 created_at/override/status 全部丢失。
+                row = session.get(DocModel, existing.id)
+                if row:
+                    row.kb_id = kb
+                    row.override = override
+                    row.file_type = file_type
+                    row.file_size = len(raw)
+                    row.chunk_count = 0
+                    row.status = "pending"
+                    row.error = ""
+                    row.stages = []
+                    row.created_at = now
+                else:
+                    # 行已被并发删除：按新行插入（沿用原 doc_id，避免孤儿文件）
+                    row = DocModel(
+                        id=doc_id, tenant_id=self._tenant_id, kb_id=kb, override=override,
+                        filename=filename,
+                        file_type=file_type, file_size=len(raw), chunk_count=0,
+                        status="pending", created_at=now,
+                    )
+                    session.add(row)
             else:
                 row = DocModel(
                     id=doc_id, tenant_id=self._tenant_id, kb_id=kb, override=override,
