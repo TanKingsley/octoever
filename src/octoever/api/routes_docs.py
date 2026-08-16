@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from ..utils.doc_store import get_doc_store
 from .deps import get_tenant
@@ -42,6 +42,30 @@ def _require_upload(request: Request) -> None:
 
 
 # ── 文档操作 ──
+
+@router.post("/upload")
+async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
+    """上传文档（智能提取模块使用：仅入库返回 doc id，不做同步预览解析）。
+    支持批量，最多 200 个。解析由调用方（提取任务引擎）或后台处理完成。"""
+    _require_upload(request)
+    if len(files) > 200:
+        raise HTTPException(status_code=400, detail="单次最多 200 个文件")
+    results = []
+    store = get_doc_store(tenant_id=get_tenant(request))
+    for file in files:
+        filename = file.filename or "untitled"
+        raw = await file.read()
+        if len(raw) > 20 * 1024 * 1024:
+            results.append({"filename": filename, "status": "rejected", "error": "超过 20MB 限制"})
+            continue
+        try:
+            entry = await store.add(filename, raw, preview_only=True)
+            results.append({"filename": filename, "id": entry.id, "status": "pending"})
+        except Exception as e:
+            results.append({"filename": filename, "status": "error", "error": str(e)[:200]})
+    logger.info(f"上传文档: count={len(files)}")
+    return {"results": results}
+
 
 @router.get("")
 async def list_docs(request: Request):
