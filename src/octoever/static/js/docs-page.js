@@ -770,7 +770,7 @@ const DocsPage = {
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
-                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:60px">类型</th><th style="padding:10px 12px;width:70px">大小</th><th style="padding:10px 12px;width:80px">状态</th><th style="padding:10px 12px;width:60px">分块</th><th style="padding:10px 12px;width:100px">时间</th><th style="padding:10px 12px;width:90px">操作</th></tr></thead>
+                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:60px">类型</th><th style="padding:10px 12px;width:70px">大小</th><th style="padding:10px 12px;width:80px">状态</th><th style="padding:10px 12px;width:60px">分块</th><th style="padding:10px 12px;width:110px">上传时间</th><th style="padding:10px 12px;width:90px">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px"><input type="checkbox" v-model="d._sel"></td>
