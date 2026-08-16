@@ -271,10 +271,11 @@ const DocsPage = {
     },
     /* ── 解析方式 ── */
     parseMethodOptions: function() {
+      var I = this.Icons || {};
       return [
-        { v:'auto', label:'🤖 自动', tip:'按文件类型自动选择（文本优先，扫描件自动 OCR）' },
-        { v:'ocr',  label:'🔍 OCR',  tip:'强制识别图片/扫描件（较慢）' },
-        { v:'vl',   label:'👁 VL',   tip:'视觉大模型解析（预留）', badge:'即将接入' },
+        { v:'auto', label:'自动', icon:I.automation || '', tip:'按文件类型自动选择（文本优先，扫描件自动 OCR）' },
+        { v:'ocr',  label:'OCR',  icon:I.fileSearch || I.search || '', tip:'强制识别图片/扫描件（较慢）' },
+        { v:'vl',   label:'VL',   icon:I.eye || '', tip:'视觉大模型解析（预留）' },
       ];
     },
     parseMethodLabel: function(v) { return { auto:'自动', text:'文本', ocr:'OCR', vl:'VL' }[v] || ''; },
@@ -810,11 +811,11 @@ const DocsPage = {
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">配置仅对后续上传文档生效，存量文档可在文档列表执行「全部重处理」。</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
             <div class="config-card" style="grid-column:1/-1">
-              <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 默认解析方式，上传时可单独覆盖；VL 视觉模型即将接入</span></div>
+              <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 默认解析方式，上传时可单独覆盖</span></div>
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
-                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, config)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, config)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'8px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'6px',lineHeight:'1',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
+                  <span v-if="op.icon" v-html="op.icon" style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0"></span>
                   <span>{{ op.label }}</span>
-                  <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
                 </button>
               </div>
               <div class="config-hint" style="margin-top:8px">{{ parseMethodDesc(config.parse_method) }}</div>
@@ -822,7 +823,7 @@ const DocsPage = {
                 <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">{{ config.parse_method==='ocr' ? 'OCR 模型' : 'VL 模型' }}</div>
                 <select v-model="config.parse_model" class="config-select" style="font-size:12.5px;width:100%">
                   <option v-for="m in parseModelOptions(config.parse_method)" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
-                  <option v-if="config.parse_method==='vl'" value="" disabled>暂无可用模型 · 即将接入</option>
+                  <option v-if="config.parse_method==='vl'" value="" disabled>暂无可用模型</option>
                 </select>
               </div>
             </div>
@@ -1067,9 +1068,9 @@ const DocsPage = {
                 <span style="font-size:10.5px;color:var(--text-muted)">作用于本次上传 · 图片/扫描件适用</span>
               </div>
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
-                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, uploadAdv)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s'}, parseMethodBtnStyle(op.v, uploadAdv.parse_method))">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, uploadAdv)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'8px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'6px',lineHeight:'1',transition:'all .15s'}, parseMethodBtnStyle(op.v, uploadAdv.parse_method))">
+                  <span v-if="op.icon" v-html="op.icon" style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0"></span>
                   <span>{{ op.label }}</span>
-                  <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
                 </button>
               </div>
               <div style="font-size:10.5px;color:var(--text-secondary);margin-top:8px;line-height:1.5">{{ parseMethodDesc(uploadAdv.parse_method) }}</div>
@@ -1078,7 +1079,7 @@ const DocsPage = {
                 <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">{{ uploadAdv.parse_method==='ocr' ? 'OCR 模型' : 'VL 模型' }}</div>
                 <select v-model="uploadAdv.parse_model" class="config-select" style="font-size:12.5px;width:100%">
                   <option v-for="m in parseModelOptions(uploadAdv.parse_method)" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
-                  <option v-if="uploadAdv.parse_method==='vl'" value="" disabled>暂无可用模型 · 即将接入</option>
+                  <option v-if="uploadAdv.parse_method==='vl'" value="" disabled>暂无可用模型</option>
                 </select>
               </div>
             </div>
