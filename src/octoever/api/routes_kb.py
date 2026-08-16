@@ -64,6 +64,7 @@ def _config_dict(k) -> dict:
         "rerank_enabled": bool(getattr(k, "rerank_enabled", False)),
         "rerank_model": getattr(k, "rerank_model", "") or "",
         "rerank_threshold": float(getattr(k, "rerank_threshold", 0.5) or 0.5),
+        "rerank_min": int(getattr(k, "rerank_min", 0) or 0),
     }
 
 
@@ -293,7 +294,7 @@ async def create_kb(request: Request):
             strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
-            rerank_enabled=False, rerank_model="", rerank_threshold=0.5,
+            rerank_enabled=False, rerank_model="", rerank_threshold=0.5, rerank_min=0,
             created_at=datetime.now(),
         )
         session.add(kb)
@@ -383,6 +384,11 @@ async def update_kb_config(kb_id: str, request: Request):
         if body.get("rerank_threshold") is not None:
             try:
                 k.rerank_threshold = min(max(float(body["rerank_threshold"]), 0.0), 1.0)
+            except (TypeError, ValueError):
+                pass
+        if body.get("rerank_min") is not None:
+            try:
+                k.rerank_min = min(max(int(body["rerank_min"]), 0), 10)  # 0=跟 Top-K
             except (TypeError, ValueError):
                 pass
         session.commit()

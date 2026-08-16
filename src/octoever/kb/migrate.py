@@ -112,6 +112,12 @@ def _ensure_schema(engine) -> dict:
                 "FLOAT NOT NULL DEFAULT 0.5"
             ))
             created["cols"].append("knowledge_bases.rerank_threshold")
+        if "rerank_min" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN rerank_min "
+                "INT NOT NULL DEFAULT 0"
+            ))
+            created["cols"].append("knowledge_bases.rerank_min")
         conn.commit()
     return created
 

@@ -48,5 +48,6 @@ class KnowledgeBase(Base):
     # 重排配置（检索运行时实时生效）：开关 / 模型 / 阈值
     rerank_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     rerank_model: Mapped[str] = mapped_column(String(64), default="", nullable=False)  # 空 = 用默认已部署模型
-    rerank_threshold: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)  # 0~1，重排分低于此丢弃（至少保留 top_k）
+    rerank_threshold: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)  # 0~1，重排分低于此丢弃（至少保留 rerank_min）
+    rerank_min: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # 0=跟 Top-K；阈值过滤后最少返回的分片数，防空结果
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

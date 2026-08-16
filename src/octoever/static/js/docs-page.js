@@ -75,7 +75,7 @@ const DocsPage = {
       // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.5 },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.5, rerank_min:0 },
       rerankDeployed: [],   // reranker 服务已部署的重排模型名（用于下拉标注可用性）
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
@@ -238,6 +238,7 @@ const DocsPage = {
           if (typeof this.config.rerank_enabled === 'undefined') this.config.rerank_enabled = false;
           if (typeof this.config.rerank_model === 'undefined') this.config.rerank_model = '';
           if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.5;
+          if (typeof this.config.rerank_min === 'undefined') this.config.rerank_min = 0;
         }
         this.loadRerankModels();  // 刷新重排模型可用性标注（不阻塞，失败仅默认项可用）
       } catch(e) {}
@@ -997,7 +998,7 @@ const DocsPage = {
             <!-- ② 分块策略（上传模板） -->
             <div class="config-section" style="align-self:start;border:1.5px solid #f59e0b">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#f59e0b;display:inline-block;flex-shrink:0"></span> 分块策略 <span class="config-tag">上传模板 · 仅影响新上传文件</span></div>
-              <div class="config-section-desc">决定文档如何切成片段。切换到此知识库时，上传抽屉自动预填下列参数；手动改动仅影响本次上传的文件，不修改知识库模板。</div>
+              <div class="config-section-desc">决定文档如何切成片段。切换至本知识库，上传文档抽屉将自动预填下面参数；上传时手动修改仅作用本次文件，不会变更知识库模板。</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
                 <div class="config-card">
                   <div class="config-card-title">分块策略</div>
@@ -1050,7 +1051,7 @@ const DocsPage = {
             <!-- ④ 重排（实时生效） -->
             <div class="config-section" style="align-self:start;border:1.5px solid #06b6d4">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#06b6d4;display:inline-block;flex-shrink:0"></span> 重排 <span class="config-tag">实时生效 · 改完即用</span></div>
-              <div class="config-section-desc">对召回片段做 Cross-Encoder 精排：按重排分从高到低返回，低于阈值的片段被过滤（至少保留 Top-K 条）。需 reranker 服务可用。</div>
+              <div class="config-section-desc">对召回片段做 Cross-Encoder 精排：按重排分从高到低返回，低于阈值的片段被过滤；无论阈值多高，最少返回下面设置的分片数（默认跟 Top-K），防止召回为空。需 reranker 服务可用。</div>
               <div style="display:grid;grid-template-columns:1fr;gap:14px">
                 <div class="config-card">
                   <div class="config-card-title" style="display:flex;align-items:center;justify-content:space-between;width:100%">
@@ -1068,7 +1069,12 @@ const DocsPage = {
                 <div class="config-card">
                   <div class="config-card-title">重排阈值 <span class="config-value">{{ config.rerank_threshold }}</span></div>
                   <input type="range" min="0" max="1" step="0.05" v-model.number="config.rerank_threshold" class="config-slider">
-                  <div class="config-hint">保留重排分 ≥ 阈值的片段（至少保留 Top-K 条）</div>
+                  <div class="config-hint">保留重排分 ≥ 阈值的片段；阈值再高也至少返回「最少返回分片」条</div>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">最少返回分片 <span class="config-value">{{ config.rerank_min === 0 ? '跟 Top-K (' + config.top_k + ')' : config.rerank_min }}</span></div>
+                  <input type="range" min="0" :max="config.top_k" step="1" v-model.number="config.rerank_min" class="config-slider">
+                  <div class="config-hint">0 = 跟随检索 Top-K；阈值过滤后再严，也至少返回这么多条，防止召回为空</div>
                 </div>
               </div>
             </div>

@@ -157,7 +157,7 @@ class DocStore:
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
                     "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
                     "parse_model": "", "rerank_enabled": False, "rerank_model": "",
-                    "rerank_threshold": 0.5}
+                    "rerank_threshold": 0.5, "rerank_min": 0}
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -180,6 +180,7 @@ class DocStore:
                     "rerank_enabled": bool(getattr(row, "rerank_enabled", False)),
                     "rerank_model": getattr(row, "rerank_model", "") or "",
                     "rerank_threshold": float(getattr(row, "rerank_threshold", 0.5) or 0.5),
+                    "rerank_min": int(getattr(row, "rerank_min", 0) or 0),
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -230,6 +231,7 @@ class DocStore:
             row.rerank_enabled = str(cfg.get("rerank_enabled", row.rerank_enabled)).lower() in ("1", "true", "yes", "on")
             row.rerank_model = str(cfg.get("rerank_model", row.rerank_model))[:64]
             row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold) or 0.5)
+            row.rerank_min = min(max(int(cfg.get("rerank_min", row.rerank_min) or 0), 0), 10)
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,
@@ -902,7 +904,7 @@ class DocStore:
                 for idx, _ in bm25.search(question, top_k):
                     _push(cands[idx])
 
-            # 4. 重排（知识库配置实时生效）：精排候选 → 过滤低分 → 至少保留 top_k
+            # 4. 重排（知识库配置实时生效）：精排候选 → 过滤低分 → 至少保留 rerank_min 条（防空结果）
             if cfg.get("rerank_enabled") and len(merged) > top_k:
                 rr = self._get_reranker()
                 if rr is not None:
@@ -911,11 +913,14 @@ class DocStore:
                         scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
                         ranked = sorted(zip(scores, merged[:_RERANK_MAX]), key=lambda x: -x[0])
                         threshold = float(cfg.get("rerank_threshold") or 0.5)
+                        # 最少返回分片数：rerank_min>0 用配置值（≤top_k），否则跟 top_k
+                        floor = int(cfg.get("rerank_min") or 0)
+                        floor = min(floor if floor > 0 else top_k, top_k)
                         kept = [c for s, c in ranked if s >= threshold]
-                        if len(kept) < top_k:  # 阈值过严也别空手，至少给 top_k 条
-                            kept = [c for _, c in ranked[:top_k]]
+                        if len(kept) < floor:  # 阈值再高也别空手，至少给 floor 条
+                            kept = [c for _, c in ranked[:floor]]
                         merged = kept
-                        logger.info(f"重排: 候选 {len(ranked)} → 保留 {len(kept)}（阈值 {threshold}）")
+                        logger.info(f"重排: 候选 {len(ranked)} → 保留 {len(kept)}（阈值 {threshold}，最少 {floor}）")
                     except Exception as e:
                         logger.warning(f"重排失败，回退原顺序: {e}")
 
