@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 3
+_CANDIDATE_FACTOR = 8     # 向量优先：召回 top_k × 8 个候选块，作为精确/BM25 过滤集
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 
@@ -67,9 +68,6 @@ class DocStore:
         self._base = Path(settings.project_root) / "data" / tenant_id
         self._files_dir = self._base / "docs"
         self._files_dir.mkdir(parents=True, exist_ok=True)
-
-        self._bm25_cache = None       # (_BM25, doc_count) 缓存
-        self._bm25_docs_snapshot = 0  # 上次建索引时的文档数
 
         self._provider = provider
         try:
@@ -734,86 +732,103 @@ class DocStore:
         doc_id, _, idx = cid.rpartition("_")
         return doc_id, (int(idx) if idx.isdigit() else None)
 
-    def _get_bm25(self, all_docs: list[str]) -> _BM25:
-        """获取 BM25 索引（缓存，文档数变化时自动重建）。"""
-        n = len(all_docs)
-        if self._bm25_cache is None or self._bm25_docs_snapshot != n:
-            bm25 = _BM25()
-            bm25.index(all_docs)
-            self._bm25_cache = bm25
-            self._bm25_docs_snapshot = n
-        return self._bm25_cache
+    async def _candidates(self, question: str, kb_id: str | None, n: int) -> list[dict]:
+        """向量召回候选块（向量优先）：一次 query 取 top-N，作为精确/BM25 的过滤集。
 
-    async def retrieve(self, question: str, kb_id: str | None = None) -> str:
-        """管线注入：精确匹配 + 向量 + BM25 + 邻块上下文（kb_id 为空 = 全库注入，保持现状）。
-
-        注入文本带来源文件名（`-- 📄 业务文档 [文件名]: ...`），便于 LLM 引用来源。
+        候选集规模固定（top_k × _CANDIDATE_FACTOR），检索耗时与知识库总量解耦。
         """
         if self._collection is None or self._collection.count() == 0:
-            return ""
+            return []
+        where = self._kb_where(kb_id)
+        emb = await self.provider.embed_single(question)
+        results = self._collection.query(
+            query_embeddings=[emb], n_results=n,
+            include=["documents", "distances"], where=where,
+        )
+        docs = results.get("documents", [[]])[0]
+        ids = results.get("ids", [[]])[0] or []
+        dists = results.get("distances", [[]])[0] or [1] * len(docs)
+        out = []
+        for i, d in enumerate(docs):
+            if d:
+                out.append({"text": d,
+                            "chunk_id": ids[i] if i < len(ids) else "",
+                            "score": round(1 - dists[i], 3) if i < len(dists) else 0})
+        return out
+
+    def _neighbors(self, doc_id: str, chunk_index: int | None) -> tuple[str, str]:
+        """由 chunk id 精确算出上下邻块 id（替代全量 index() 查找）。"""
+        if chunk_index is None:
+            return "", ""
+        return f"{doc_id}_{chunk_index - 1}", f"{doc_id}_{chunk_index + 1}"
+
+    async def retrieve(self, question: str, kb_id: str | None = None) -> str:
+        """管线注入：向量优先召回候选 → 候选集内精确/BM25 过滤 → 邻块上下文。
+
+        检索耗时与知识库总量解耦（只扫描 top_k × _CANDIDATE_FACTOR 个候选块），
+        邻块按 chunk id 精确取（`{doc_id}_{i±1}`），不再全量载入 + index() 查找。
+        注入文本带来源文件名（`-- 📄 业务文档 [文件名]: ...`）。
+        """
         try:
             cfg = self.get_config(kb_id)
             top_k = cfg.get("top_k", _DEFAULT_TOP_K)
             method = cfg.get("search_method", "vector")
-            where = self._kb_where(kb_id)
-            got = self._collection.get(include=["documents", "metadatas"], limit=9999, where=where)
-            all_docs = got.get("documents") or []
-            all_metas = got.get("metadatas") or []
-            all_ids = got.get("ids") or []
 
-            doc_ids = {str(cid).rsplit("_", 1)[0] for cid in all_ids if cid}
-            names = self._doc_names(doc_ids)
+            cands = await self._candidates(question, kb_id, max(top_k * _CANDIDATE_FACTOR, 20))
+            if not cands:
+                return ""
+            names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
 
-            merged = []        # 命中的分块文本（按合并顺序）
-            merged_ids = []    # 与 merged 平行：对应 chunk id
+            merged = []        # 命中的分块（向量 → 精确 → BM25 合并去重）
+            seen = set()
 
-            def _push(doc: str, cid: str):
-                if doc and doc not in merged:
-                    merged.append(doc); merged_ids.append(cid)
+            def _push(c: dict):
+                if c["text"] not in seen:
+                    merged.append(c); seen.add(c["text"])
 
-            # 1. 精确子串匹配
+            # 1. 向量候选（主信号）
+            for c in cands:
+                _push(c)
+
+            # 2. 精确子串：只在候选集内匹配
             q = question.strip()
             if len(q) >= 3:
                 q_flat = re.sub(r'\s+', '', q)
-                for i, doc in enumerate(all_docs):
-                    if q_flat in re.sub(r'\s+', '', doc):
-                        _push(doc, all_ids[i] if i < len(all_ids) else "")
+                for c in cands:
+                    if c["text"] not in seen and q_flat in re.sub(r'\s+', '', c["text"]):
+                        _push(c)
 
-            # 2. 向量检索
-            emb = await self.provider.embed_single(question)
-            results = self._collection.query(query_embeddings=[emb],
-                                             n_results=top_k * (3 if method == "hybrid" else 2),
-                                             include=["documents"], where=where)
-            vec_docs = results.get("documents", [[]])[0]
-            vec_ids = results.get("ids", [[]])[0] or []
-            for i, d in enumerate(vec_docs):
-                _push(d, vec_ids[i] if i < len(vec_ids) else "")
-
-            # 3. BM25 关键词（混合模式，缓存索引）
+            # 3. BM25 关键词（hybrid 模式，候选集小索引）
             if method == "hybrid":
-                bm25 = self._get_bm25(all_docs)
+                bm25 = _BM25()
+                bm25.index([c["text"] for c in cands])
                 for idx, _ in bm25.search(question, top_k):
-                    _push(all_docs[idx], all_ids[idx] if idx < len(all_ids) else "")
+                    _push(cands[idx])
 
             # 拼 prompt + 邻块上下文
             lines = []
             ctx_seen = set()
-            for doc, cid in zip(merged[:top_k], merged_ids[:top_k]):
-                if not doc: continue
-                ctx_seen.add(doc)
-                doc_id, _ = self._chunk_attr(cid)
+            for c in merged[:top_k]:
+                ctx_seen.add(c["text"])
+                doc_id, chunk_index = self._chunk_attr(c["chunk_id"])
                 name = names.get(doc_id, doc_id) or "?"
-                lines.append(f"-- 📄 业务文档 [{name}]: {doc[:300]}")
-                try:
-                    idx = all_docs.index(doc) if doc in all_docs else -1
-                    if idx > 0 and all_docs[idx-1] not in ctx_seen:
-                        lines.append(f"-- 📄 (上文): {all_docs[idx-1][:150]}")
-                        ctx_seen.add(all_docs[idx-1])
-                    if idx >= 0 and idx + 1 < len(all_docs) and all_docs[idx+1] not in ctx_seen:
-                        lines.append(f"-- 📄 (下文): {all_docs[idx+1][:150]}")
-                        ctx_seen.add(all_docs[idx+1])
-                except ValueError:
-                    pass
+                lines.append(f"-- 📄 业务文档 [{name}]: {c['text'][:300]}")
+                prev_id, next_id = self._neighbors(doc_id, chunk_index)
+                if prev_id or next_id:
+                    try:
+                        got_n = self._collection.get(ids=[pid for pid in (prev_id, next_id) if pid],
+                                                     include=["documents"])
+                        n_ids = got_n.get("ids") or []
+                        n_docs = got_n.get("documents") or []
+                        by_id = {str(i): d for i, d in zip(n_ids, n_docs)}
+                        if prev_id in by_id and by_id[prev_id] and by_id[prev_id] not in ctx_seen:
+                            lines.append(f"-- 📄 (上文): {by_id[prev_id][:150]}")
+                            ctx_seen.add(by_id[prev_id])
+                        if next_id in by_id and by_id[next_id] and by_id[next_id] not in ctx_seen:
+                            lines.append(f"-- 📄 (下文): {by_id[next_id][:150]}")
+                            ctx_seen.add(by_id[next_id])
+                    except Exception:
+                        pass
             return "\n".join(lines) if lines else ""
         except Exception as e:
             logger.warning(f"文档检索失败: {e}")
@@ -821,76 +836,61 @@ class DocStore:
 
     async def test_retrieve(self, question: str, rerank: bool = False,
                             kb_id: str | None = None, top_k: int | None = None) -> list[dict]:
-        """检索测试：向量 + BM25 混合 + 精确子串匹配（按 kb 过滤，top_k 可临时覆盖调试）。
+        """检索测试：向量优先召回候选 → 候选集内精确/BM25 过滤（按 kb 过滤）。
 
+        检索耗时与知识库总量解耦（只扫描 top_k × _CANDIDATE_FACTOR 个候选块），
         每条结果带 doc_id / doc_name（来源文档）/ chunk_index（分块序号），供前端溯源。
         """
         try:
             cfg = self.get_config(kb_id)
             tpk = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = cfg.get("search_method", "vector")
-            where = self._kb_where(kb_id)
-            got = self._collection.get(include=["documents", "metadatas"], limit=9999, where=where)
-            all_docs = got.get("documents") or []
-            all_metas = got.get("metadatas") or []
-            all_ids = got.get("ids") or []
 
-            doc_ids = {str(cid).rsplit("_", 1)[0] for cid in all_ids if cid}
-            names = self._doc_names(doc_ids)
+            cands = await self._candidates(question, kb_id, max(tpk * _CANDIDATE_FACTOR, 20))
+            if not cands:
+                return []
+            names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
 
-            def _item(doc: str, score: float, source: str, cid: str) -> dict:
-                doc_id, chunk_index = self._chunk_attr(cid)
+            def _item(c: dict, score: float, source: str) -> dict:
+                doc_id, chunk_index = self._chunk_attr(c["chunk_id"])
                 return {
-                    "text": doc[:300], "score": score, "source": source,
+                    "text": c["text"][:300], "score": score, "source": source,
                     "doc_id": doc_id, "doc_name": names.get(doc_id, doc_id),
                     "chunk_index": chunk_index,
                 }
 
             items = []
+            seen = set()
 
-            # 1. 精确子串匹配：忽略空白和换行，原文片段直接命中
+            # 1. 向量候选（主信号，携带相似度）
+            for c in cands:
+                items.append(_item(c, c["score"], "vector")); seen.add(c["text"])
+
+            # 2. 精确子串：只在候选集内匹配，忽略空白和换行
             q = question.strip()
             if len(q) >= 3:
                 q_flat = re.sub(r'\s+', '', q)
-                for i, doc in enumerate(all_docs):
-                    doc_flat = re.sub(r'\s+', '', doc)
-                    if q_flat in doc_flat:
+                for c in cands:
+                    if c["text"] not in seen and q_flat in re.sub(r'\s+', '', c["text"]):
                         # 命中位置越靠前分数越高
-                        pos = doc.index(q)
-                        score = round(0.95 - pos / max(len(doc), 1) * 0.3, 3)
-                        items.append(_item(doc, score, "exact", all_ids[i] if i < len(all_ids) else ""))
+                        pos = c["text"].index(q)
+                        score = round(0.95 - pos / max(len(c["text"]), 1) * 0.3, 3)
+                        items.append(_item(c, score, "exact")); seen.add(c["text"])
 
-            # 2. 向量检索
-            if method in ("vector", "hybrid"):
-                emb = await self.provider.embed_single(question)
-                results = self._collection.query(query_embeddings=[emb], n_results=tpk * (3 if method == "hybrid" else 2),
-                                                 include=["documents", "distances"], where=where)
-                vec_docs = results.get("documents", [[]])[0]
-                vec_ids = results.get("ids", [[]])[0] or []
-                vec_scores = results.get("distances", [[]])[0] or [1] * len(vec_docs)
-                seen = {it["text"] for it in items}
-                for i, doc in enumerate(vec_docs):
-                    if doc and doc not in seen:
-                        s = round(1 - vec_scores[i], 3) if i < len(vec_scores) else 0
-                        items.append(_item(doc, s, "vector", vec_ids[i] if i < len(vec_ids) else ""))
-                        seen.add(doc)
-
-            # 3. 关键词检索（BM25，缓存索引）
+            # 3. BM25 关键词（hybrid 模式，候选集小索引）
             if method == "hybrid":
-                bm25 = self._get_bm25(all_docs)
-                bm_results = bm25.search(question, tpk)
-                seen = {it["text"] for it in items}
-                for idx, score in bm_results:
-                    doc = all_docs[idx]
-                    if doc and doc not in seen:
-                        items.append(_item(doc, round(score * 0.5, 3), "bm25", all_ids[idx] if idx < len(all_ids) else ""))
-                        seen.add(doc)
+                bm25 = _BM25()
+                bm25.index([c["text"] for c in cands])
+                for idx, score in bm25.search(question, tpk):
+                    c = cands[idx]
+                    if c["text"] not in seen:
+                        items.append(_item(c, round(score * 0.5, 3), "bm25")); seen.add(c["text"])
 
             items.sort(key=lambda x: -x["score"])
             result = items[:tpk]
 
             if rerank:
-                result.insert(0, {"text": f"检索模式: {method} | 共 {len(all_docs)} 块 | 命中 {len(items)} 条", "score": 1.0, "source": "info"})
+                result.insert(0, {"text": f"检索模式: {method} | 候选 {len(cands)} 块 | 命中 {len(items)} 条", "score": 1.0, "source": "info"})
             return result
         except Exception as e:
             logger.warning(f"检索测试失败: {e}")

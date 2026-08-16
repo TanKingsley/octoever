@@ -109,7 +109,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          # HNSW 索引常驻内存（约向量体积 2-3×），块数增多时 512M 会 OOM。
+          # 1G 支撑约 10 万块（≈2000 份文档）；再大需继续上调。
+          memory: 1G
           cpus: "1"
         reservations:
           memory: 128M
