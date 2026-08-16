@@ -767,11 +767,11 @@ const DocsPage = {
       </div>
     </div>
 
-    <!-- 主体：知识库管理 -->
-    <div v-if="pageTab==='kb'" style="flex:1;min-height:0;overflow-y:auto;padding:24px 28px;background:var(--surface)">
+    <!-- 主体：知识库管理（仿任务中心：锁定视口高度不滚动，各视图内部滚动） -->
+    <div v-if="pageTab==='kb'" style="flex:1;min-height:0;overflow:hidden;padding:24px 28px;background:var(--surface);display:flex;flex-direction:column">
 
       <!-- ═══ 根目录：卡片网格 ═══ -->
-      <div v-if="view==='root'">
+      <div v-if="view==='root'" style="flex:1;min-height:0;overflow-y:auto">
         <div v-if="!tree.folders.length && !tree.root_kbs.length" style="text-align:center;padding:80px 20px">
           <span v-html="Icons.doc" style="color:var(--text-muted);opacity:.2;display:block;margin:0 auto 16px;width:48px;height:48px"></span>
           <div style="font-size:14px;color:var(--text-muted);font-weight:500">暂无知识库</div>
@@ -813,7 +813,7 @@ const DocsPage = {
       </div>
 
       <!-- ═══ 文件夹视图：KB 卡片网格 ═══ -->
-      <div v-if="view==='folder'">
+      <div v-if="view==='folder'" style="flex:1;min-height:0;overflow-y:auto">
         <div v-if="currentFolder && !currentFolder._kbs?.length" style="text-align:center;padding:80px 20px">
           <span v-html="Icons.folderOpen" style="color:#f59e0b;opacity:.3;display:block;margin:0 auto 16px;width:48px;height:48px"></span>
           <div style="font-size:14px;color:var(--text-muted);font-weight:500">该分组下还没有知识库</div>
@@ -842,16 +842,16 @@ const DocsPage = {
       </div>
 
       <!-- ═══ 知识库详情 ═══ -->
-      <div v-if="view==='kb'">
+      <div v-if="view==='kb'" style="flex:1;min-height:0;display:flex;flex-direction:column">
         <!-- 文档列表 Tab -->
-        <div v-if="kbTab==='docs'">
+        <div v-if="kbTab==='docs'" style="flex:1;min-height:0;display:flex;flex-direction:column">
           <div v-if="!docs.length && !docSearch" style="text-align:center;padding:60px 20px">
             <span v-html="Icons.file" style="color:var(--text-muted);opacity:.2;display:block;margin:0 auto 16px;width:48px;height:48px"></span>
             <div style="font-size:14px;color:var(--text-muted);font-weight:500">该知识库还没有文档</div>
             <div style="font-size:12px;color:var(--text-dim);margin-top:4px">点击右上角「上传文档」开始</div>
           </div>
-          <div v-else>
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+          <div v-else style="flex:1;min-height:0;display:flex;flex-direction:column">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap;flex-shrink:0">
               <div style="flex:1;position:relative;min-width:180px">
                 <span v-html="Icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--text-muted);opacity:.5;width:15px;height:15px"></span>
                 <input v-model="docSearch" placeholder="搜索文档..." style="width:100%;padding:8px 12px 8px 32px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
@@ -862,7 +862,8 @@ const DocsPage = {
               <button v-if="docs.some(d=>d.status==='failed')" class="btn btn-sm" style="background:#f59e0b;color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessFailed"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>重试失败</button>
               <button v-if="selCount() > 0 && docs.some(d=>d.status==='completed')" class="btn btn-sm" :style="batchBtnStyle('reprocess')" @click="reprocessAll" @mouseenter="batchBtnHover($event.currentTarget,'reprocess')" @mouseleave="batchBtnLeave($event.currentTarget,'reprocess')"><span v-html="Icons.sync" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='reprocess' ? '确认重处理 ' + completedCount() + ' 个' : '全部重处理' }}</button>
             </div>
-            <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
+            <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;flex:1;min-height:0;display:flex;flex-direction:column">
+              <div style="flex:1;min-height:0;overflow-y:auto">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
                 <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"><input type="checkbox" :checked="allChecked" @change="toggleAll" title="全选" style="cursor:pointer"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">解析方式</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:150px;text-align:center">操作</th></tr></thead>
                 <tbody>
@@ -900,22 +901,23 @@ const DocsPage = {
                   </tr>
                 </tbody>
               </table>
-            </div>
-            <!-- 分页：仿任务中心彩虹页码控件（有文档即显示，便于观察；一页时按钮禁用） -->
-            <div v-if="filteredDocs.length > 0" style="display:flex;align-items:center;gap:10px;justify-content:center;margin-top:12px;flex-wrap:wrap">
-              <span style="font-size:12px;color:var(--text-muted)">共 {{ filteredDocs.length }} 条</span>
-              <button :disabled="docPage<=1" @click="docPage--" :style="{borderRadius:'6px',padding:'4px 10px',fontSize:'12px',cursor:docPage<=1?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage<=1?0.5:1,transition:'all .15s'}">◀ 上一页</button>
-              <span :style="{padding:'4px 12px',borderRadius:'6px',fontWeight:'600',fontSize:'12px',background:'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)',color:'#fff'}">第 {{ docPage }} 页</span>
-              <span style="font-size:12px;color:var(--text-muted)">/ 共 {{ docTotalPages }} 页</span>
-              <button :disabled="docPage>=docTotalPages" @click="docPage++" :style="{borderRadius:'6px',padding:'4px 10px',fontSize:'12px',cursor:docPage>=docTotalPages?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage>=docTotalPages?0.5:1,transition:'all .15s'}">下一页 ▶</button>
-              <span style="margin-left:12px;font-size:11px;color:var(--text-muted)">跳至</span>
-              <input v-model.number="docJump" @keyup.enter="goDocPage" placeholder="页码" style="width:52px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
+              </div>
+              <!-- 分页：仿任务中心，固定在表格容器底部（flex-shrink:0），表格滚动时始终可见 -->
+              <div v-if="filteredDocs.length > 0" style="display:flex;align-items:center;gap:6px;justify-content:center;padding:10px 12px;flex-wrap:wrap;font-size:12.5px;border-top:1px solid var(--border);flex-shrink:0">
+                <span style="font-size:12px;color:var(--text-muted)">共 {{ filteredDocs.length }} 条</span>
+                <button :disabled="docPage<=1" @click="docPage--" :style="{borderRadius:'6px',padding:'5px 12px',fontSize:'12px',cursor:docPage<=1?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage<=1?0.4:1,transition:'all .15s'}">◀ 上一页</button>
+                <span :style="{padding:'4px 12px',borderRadius:'6px',fontWeight:'600',fontSize:'12px',background:'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)',color:'#fff'}">第 {{ docPage }} 页</span>
+                <span style="font-size:12px;color:var(--text-muted)">/ 共 {{ docTotalPages }} 页</span>
+                <button :disabled="docPage>=docTotalPages" @click="docPage++" :style="{borderRadius:'6px',padding:'5px 12px',fontSize:'12px',cursor:docPage>=docTotalPages?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage>=docTotalPages?0.4:1,transition:'all .15s'}">下一页 ▶</button>
+                <span style="margin-left:12px;font-size:11px;color:var(--text-muted)">跳至</span>
+                <input v-model.number="docJump" @keyup.enter="goDocPage" placeholder="页码" style="width:52px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
+              </div>
             </div>
           </div>
         </div>
 
         <!-- 配置 Tab -->
-        <div v-if="kbTab==='config'">
+        <div v-if="kbTab==='config'" style="flex:1;min-height:0;overflow-y:auto">
           <div style="font-size:15px;font-weight:600;margin-bottom:4px">分块与检索配置</div>
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">配置仅对后续上传文档生效，存量文档可在文档列表执行「全部重处理」。</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
