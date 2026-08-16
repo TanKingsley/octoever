@@ -127,20 +127,25 @@ class DocStore:
         finally:
             session.close()
 
-    def get_config(self, kb_id: str | None = None) -> dict:
+    def get_config(self, kb_id: str | list[str] | None = None) -> dict:
         """读取知识库配置（kb_id 为空时用该租户默认知识库，兼容旧全局配置）。
 
         知识库行不存在时回退旧 doc_config 全局配置，再回退默认值。
+        kb_id 为列表（文件夹多库检索）时返回默认配置——多库场景配置由调用方
+        显式传 top_k / search_method，不依赖任何单个库。
         """
         from ..models.base import get_meta_session
         from ..models.kb import KnowledgeBase
         from ..models.utilities import DocConfig
         from ..kb.migrate import default_kb_id
 
-        kb = kb_id or default_kb_id(self._tenant_id)
         defaults = {"strategy": "auto", "search_method": "vector",
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
                     "top_k": _DEFAULT_TOP_K, "delimiter": ""}
+        if isinstance(kb_id, list):
+            return dict(defaults)
+
+        kb = kb_id or default_kb_id(self._tenant_id)
         session = get_meta_session()
         try:
             row = session.query(KnowledgeBase).filter(
@@ -705,8 +710,14 @@ class DocStore:
     # ── 检索 ──
 
     @staticmethod
-    def _kb_where(kb_id: str | None) -> dict | None:
-        """Chroma where 过滤条件（kb_id 为空返回 None = 不过滤全库）。"""
+    def _kb_where(kb_id: str | list[str] | None) -> dict | None:
+        """Chroma where 过滤条件。
+        - 单个 kb_id → {"kb_id": kb_id}
+        - kb_id 列表 → {"kb_id": {"$in": [...]}}（文件夹多库检索）
+        - None → 不过滤（全租户）
+        """
+        if isinstance(kb_id, list):
+            return {"kb_id": {"$in": kb_id}} if kb_id else None
         return {"kb_id": kb_id} if kb_id else None
 
     def _doc_names(self, doc_ids: set) -> dict:
@@ -762,17 +773,19 @@ class DocStore:
             return "", ""
         return f"{doc_id}_{chunk_index - 1}", f"{doc_id}_{chunk_index + 1}"
 
-    async def retrieve(self, question: str, kb_id: str | None = None) -> str:
+    async def retrieve(self, question: str, kb_id: str | list[str] | None = None,
+                       top_k: int | None = None, search_method: str | None = None) -> str:
         """管线注入：向量优先召回候选 → 候选集内精确/BM25 过滤 → 邻块上下文。
 
         检索耗时与知识库总量解耦（只扫描 top_k × _CANDIDATE_FACTOR 个候选块），
         邻块按 chunk id 精确取（`{doc_id}_{i±1}`），不再全量载入 + index() 查找。
         注入文本带来源文件名（`-- 📄 业务文档 [文件名]: ...`）。
+        kb_id 可为列表（文件夹多库检索）；top_k / search_method 可显式覆盖（多库场景建议传入）。
         """
         try:
             cfg = self.get_config(kb_id)
-            top_k = cfg.get("top_k", _DEFAULT_TOP_K)
-            method = cfg.get("search_method", "vector")
+            top_k = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
+            method = search_method or cfg.get("search_method", "vector")
 
             cands = await self._candidates(question, kb_id, max(top_k * _CANDIDATE_FACTOR, 20))
             if not cands:
@@ -835,16 +848,18 @@ class DocStore:
             return ""
 
     async def test_retrieve(self, question: str, rerank: bool = False,
-                            kb_id: str | None = None, top_k: int | None = None) -> list[dict]:
+                            kb_id: str | list[str] | None = None,
+                            top_k: int | None = None, search_method: str | None = None) -> list[dict]:
         """检索测试：向量优先召回候选 → 候选集内精确/BM25 过滤（按 kb 过滤）。
 
         检索耗时与知识库总量解耦（只扫描 top_k × _CANDIDATE_FACTOR 个候选块），
         每条结果带 doc_id / doc_name（来源文档）/ chunk_index（分块序号），供前端溯源。
+        kb_id 可为列表（文件夹多库检索）；top_k / search_method 可显式覆盖。
         """
         try:
             cfg = self.get_config(kb_id)
             tpk = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
-            method = cfg.get("search_method", "vector")
+            method = search_method or cfg.get("search_method", "vector")
 
             cands = await self._candidates(question, kb_id, max(tpk * _CANDIDATE_FACTOR, 20))
             if not cands:

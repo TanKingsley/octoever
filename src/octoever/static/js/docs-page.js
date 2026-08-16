@@ -57,6 +57,8 @@ const DocsPage = {
       pageTab: 'kb',
       // 检索测试（tab 内嵌）
       kbs: [], kbId: '', topK: 3, question: '', loading: false, results: [], searched: false, _err: '', kbConfig: null,
+      // 检索作用域：kb=按知识库 | folder=按文件夹（跨其下全部知识库）
+      scope: 'kb', folders: [], folderId: '', searchMethod: 'vector',
       // 视图：root=根目录网格 | folder=文件夹 | kb=知识库详情 | preview=文档预览
       view: 'root',
       tree: { folders: [], root_kbs: [], default_kb_id: '' },
@@ -96,7 +98,21 @@ const DocsPage = {
     },
     hasProcessing: function() { return this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; }); },
     currentKb: function() { return this.kbs.find(function(k) { return k.id === this.kbId; }.bind(this)) || null; },
-    canSearch: function() { return !!this.kbId && this.question.trim().length > 0 && !this.loading; },
+    canSearch: function() {
+      var ok = this.scope === 'folder' ? !!this.folderId : !!this.kbId;
+      return ok && this.question.trim().length > 0 && !this.loading;
+    },
+    scopeLabel: function() {
+      if (this.scope === 'folder') {
+        var f = this.folders.find(function(x) { return x.id === this.folderId; }.bind(this));
+        return (f && f.name) || '文件夹';
+      }
+      return (this.currentKb && this.currentKb.name) || '知识库';
+    },
+    folderKbCount: function() {
+      var f = this.folders.find(function(x) { return x.id === this.folderId; }.bind(this));
+      return (f && f.kb_count) || 0;
+    },
     highlightedContent: function() {
       var pc = this.previewContent || '';
       if (this.selectedChunkIdx < 0 || !this.previewChunks[this.selectedChunkIdx]) return pc;
@@ -217,23 +233,46 @@ const DocsPage = {
         }
       } catch(e) { console.error('加载知识库失败', e); }
     },
+    loadFolders: async function() {
+      // 每次进入检索 tab 都刷新，保证新增文件夹可见（保留已选 folderId）
+      await this.loadTree();
+      this.folders = (this.tree.folders || []).slice();
+      if (this.folders.length && !this.folders.some(function(f) { return f.id === this.folderId; }.bind(this))) {
+        this.folderId = this.folders[0].id;
+      }
+    },
     loadConfig: function() {
       var k = this.currentKb;
       if (!k) return;
       this.kbConfig = k.config || {};
       var t = parseInt(k.config && k.config.top_k, 10);
       this.topK = (t && t > 0 && t <= 20) ? t : 3;
+      this.searchMethod = (k.config && k.config.search_method) || 'vector';
     },
     selectKb: function() { this.results = []; this.searched = false; this._err = ''; this.loadConfig(); },
+    selectFolder: function() { this.results = []; this.searched = false; this._err = ''; },
+    onScopeChange: async function() {
+      this.results = []; this.searched = false; this._err = '';
+      if (this.scope === 'folder') await this.loadFolders();
+    },
+    scopeBtnStyle: function(t) {
+      var on = this.scope === t;
+      return { background: on ? 'var(--primary)' : 'transparent',
+               color: on ? '#fff' : 'var(--text-muted)' };
+    },
     onTopKChange: function() { this.results = []; this._err = ''; },
+    onSearchMethodChange: function() { this.results = []; this._err = ''; },
     doSearch: async function() {
       if (!this.canSearch) return;
       this.loading = true; this.searched = false; this.results = []; this._err = '';
+      var url = this.scope === 'folder'
+        ? '/api/v1/kb/folder/' + this.folderId + '/test-retrieve'
+        : '/api/v1/kb/' + this.kbId + '/test-retrieve';
       try {
-        var r = await fetch('/api/v1/kb/' + this.kbId + '/test-retrieve', {
+        var r = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question: this.question.trim(), top_k: this.topK }),
+          body: JSON.stringify({ question: this.question.trim(), top_k: this.topK, search_method: this.searchMethod }),
         });
         if (!r.ok) { var j = await r.json().catch(function(){return {};}); throw new Error((j && j.detail) || ('HTTP ' + r.status)); }
         this.results = await r.json();
@@ -245,6 +284,7 @@ const DocsPage = {
       this.pageTab = tab;
       this.drawerOpen = false; this.modal = null;
       if (tab === 'retrieve' && !this.kbs.length) this.loadKbs();
+      if (tab === 'retrieve') this.loadFolders();
       if (tab === 'kb') clearInterval(this._poll);
     },
     tabStyle: function(tab) {
@@ -805,15 +845,26 @@ const DocsPage = {
     <div v-if="pageTab==='retrieve'" style="flex:1;min-height:0;overflow-y:auto;background:var(--bg)">
       <div style="padding:20px 28px 0">
         <div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">
-          <!-- 知识库选择 -->
-          <div style="flex:0 0 240px">
-            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">📚 检索知识库</div>
-            <select v-model="kbId" @change="selectKb" class="config-select" style="width:100%;font-size:13px">
+          <!-- 作用域切换 -->
+          <div style="flex:0 0 auto">
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">检索范围</div>
+            <div style="display:flex;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:3px;gap:2px">
+              <button @click="scope='kb'; onScopeChange()" :style="scopeBtnStyle('kb')" style="border:none;cursor:pointer;padding:6px 16px;border-radius:8px;font-size:12.5px;font-weight:600;transition:all .15s">按知识库</button>
+              <button @click="scope='folder'; onScopeChange()" :style="scopeBtnStyle('folder')" style="border:none;cursor:pointer;padding:6px 16px;border-radius:8px;font-size:12.5px;font-weight:600;transition:all .15s">按文件夹</button>
+            </div>
+          </div>
+          <!-- 知识库 / 文件夹选择 -->
+          <div style="flex:0 0 260px">
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">{{ scope==='folder' ? '📁 检索文件夹（跨其下全部知识库）' : '📚 检索知识库' }}</div>
+            <select v-if="scope==='folder'" v-model="folderId" @change="selectFolder" class="config-select" style="width:100%;font-size:13px">
+              <option v-for="f in folders" :key="f.id" :value="f.id">{{ f.name }}（{{ f.kb_count || 0 }} 个知识库）</option>
+            </select>
+            <select v-else v-model="kbId" @change="selectKb" class="config-select" style="width:100%;font-size:13px">
               <option v-for="k in kbs" :key="k.id" :value="k.id">{{ (k.folder_name ? k.folder_name + ' / ' : '') + k.name }}</option>
             </select>
           </div>
           <!-- Top-K -->
-          <div style="flex:0 0 130px">
+          <div style="flex:0 0 120px">
             <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">Top-K（可临时改）</div>
             <select v-model.number="topK" @change="onTopKChange" class="config-select" style="width:100%;font-size:13px">
               <option :value="1">1</option><option :value="2">2</option><option :value="3">3</option>
@@ -821,10 +872,23 @@ const DocsPage = {
               <option :value="10">10</option>
             </select>
           </div>
+          <!-- 检索方式 -->
+          <div style="flex:0 0 120px">
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">检索方式</div>
+            <select v-model="searchMethod" @change="onSearchMethodChange" class="config-select" style="width:100%;font-size:13px">
+              <option value="vector">向量检索</option>
+              <option value="hybrid">混合检索</option>
+            </select>
+          </div>
           <!-- 检索参数回显 -->
-          <div style="flex:1;min-width:280px">
+          <div style="flex:1;min-width:260px">
             <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">🔎 检索参数</div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <div v-if="scope==='folder'" style="display:flex;gap:8px;flex-wrap:wrap">
+              <span style="font-size:11px;background:var(--primary-light);color:var(--primary);padding:4px 10px;border-radius:12px">跨 {{ folderKbCount }} 个知识库检索</span>
+              <span style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">{{ searchMethod==='hybrid' ? '混合检索' : '向量检索' }}</span>
+              <span style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">Top-K {{ topK }}</span>
+            </div>
+            <div v-else style="display:flex;gap:8px;flex-wrap:wrap">
               <span style="font-size:11px;background:var(--primary-light);color:var(--primary);padding:4px 10px;border-radius:12px">分块策略 · {{ strategyLabel(kbConfig?.strategy) }}</span>
               <span style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">{{ kbConfig?.search_method==='hybrid' ? '混合检索' : '向量检索' }}</span>
               <span style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">块大小 {{ kbConfig?.chunk_size }}</span>
@@ -853,7 +917,7 @@ const DocsPage = {
         </div>
         <div v-if="loading" class="r-loading">
           <span class="spinner"></span>
-          <div style="font-size:12.5px;color:var(--text-muted)">正在向量化问题并检索「{{ currentKb?.name }}」...</div>
+          <div style="font-size:12.5px;color:var(--text-muted)">正在向量化问题并检索「{{ scopeLabel }}」...</div>
         </div>
         <div v-if="searched && !loading" style="padding-top:18px">
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;display:flex;align-items:center;gap:8px">

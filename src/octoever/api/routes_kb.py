@@ -425,20 +425,61 @@ async def kb_upload(kb_id: str, request: Request, files: list[UploadFile] = File
     return {"kb_id": kb_id, "results": results}
 
 
-@router.post("/{kb_id}/test-retrieve")
-async def kb_test_retrieve(kb_id: str, request: Request):
-    """按知识库检索测试：自动用该 KB 配置，top_k 可临时覆盖。"""
-    tenant = get_tenant(request)
-    _get_kb(tenant, kb_id)
-    body = await request.json()
-    q = (body.get("question") or "").strip()
-    if not q:
-        raise HTTPException(status_code=400, detail="请输入测试问题")
+def _retrieve_params(body: dict) -> tuple[bool, int | None, str | None]:
+    """解析检索测试请求体 → (rerank, top_k, search_method)。"""
     rerank = bool(body.get("rerank", False))
     top_k = body.get("top_k")
     try:
         top_k = int(top_k) if top_k not in (None, "") else None
     except Exception:
         top_k = None
+    method = body.get("search_method") or ""
+    method = method if method in ("vector", "hybrid") else None
+    return rerank, top_k, method
+
+
+@router.post("/{kb_id}/test-retrieve")
+async def kb_test_retrieve(kb_id: str, request: Request):
+    """按知识库检索测试：自动用该 KB 配置，top_k / search_method 可临时覆盖。"""
+    tenant = get_tenant(request)
+    _get_kb(tenant, kb_id)
+    body = await request.json()
+    q = (body.get("question") or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入测试问题")
+    rerank, top_k, method = _retrieve_params(body)
     store = get_doc_store(tenant_id=tenant)
-    return await store.test_retrieve(q, rerank=rerank, kb_id=kb_id, top_k=top_k)
+    return await store.test_retrieve(q, rerank=rerank, kb_id=kb_id,
+                                     top_k=top_k, search_method=method)
+
+
+@router.post("/folder/{folder_id}/test-retrieve")
+async def folder_test_retrieve(folder_id: str, request: Request):
+    """按文件夹检索测试：跨其下全部知识库召回（kb_id 列表 $in 过滤）。
+
+    多库场景配置不依赖任何单个库，top_k / search_method 由调用方显式传入。
+    """
+    tenant = get_tenant(request)
+    session = get_meta_session()
+    try:
+        f = session.query(DocFolder).filter(
+            DocFolder.id == folder_id, DocFolder.tenant_id == tenant,
+        ).first()
+        if not f:
+            raise HTTPException(status_code=404, detail="分组文件夹不存在")
+        kb_ids = [k.id for k in session.query(KnowledgeBase).filter(
+            KnowledgeBase.tenant_id == tenant, KnowledgeBase.folder_id == folder_id,
+        ).all()]
+    finally:
+        session.close()
+    if not kb_ids:
+        raise HTTPException(status_code=400, detail="该文件夹下暂无知识库")
+
+    body = await request.json()
+    q = (body.get("question") or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入测试问题")
+    rerank, top_k, method = _retrieve_params(body)
+    store = get_doc_store(tenant_id=tenant)
+    return await store.test_retrieve(q, rerank=rerank, kb_id=kb_ids,
+                                     top_k=top_k, search_method=method)
