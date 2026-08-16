@@ -293,7 +293,7 @@ async def create_kb(request: Request):
             id=_new_id("kb"), tenant_id=tenant, name=name[:_MAX_NAME],
             description=(body.get("description") or "")[:_MAX_DESC],
             folder_id=folder_id,
-            strategy="auto", search_method="vector",
+            strategy="recursive", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
             rerank_enabled=False, rerank_model="", rerank_threshold=_DEFAULT_RERANK_THRESHOLD,

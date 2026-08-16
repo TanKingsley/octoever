@@ -125,6 +125,7 @@ def _split_chunks(text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE,
         logger.info("分隔符分块无结果，降级为 recursive")
 
     # Recursive / Fixed / delimiter-fallback → 统一走语义分块
+    # 「固定大小」也按 chunk_size 为参考、保证语句完整，块大小在 chunk_size 上下浮动
     return _smart_split(text, chunk_size, overlap)
 
 

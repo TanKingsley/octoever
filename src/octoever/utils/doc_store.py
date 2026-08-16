@@ -154,7 +154,7 @@ class DocStore:
         from ..models.utilities import DocConfig
         from ..kb.migrate import default_kb_id
 
-        defaults = {"strategy": "auto", "search_method": "vector",
+        defaults = {"strategy": "recursive", "search_method": "vector",
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
                     "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
                     "parse_model": "", "rerank_enabled": False, "rerank_model": "",
@@ -217,7 +217,7 @@ class DocStore:
             ).first()
             if row is None:
                 row = KnowledgeBase(id=kb, tenant_id=self._tenant_id, name="默认知识库",
-                                    strategy="auto", search_method="vector",
+                                    strategy="recursive", search_method="vector",
                                     chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
                                     top_k=_DEFAULT_TOP_K, delimiter="")
                 session.add(row)
@@ -465,7 +465,7 @@ class DocStore:
                 _add_warning("文件较大但文字极少，可能是扫描件或图片型 PDF（需 OCR），也可能为加密文件")
 
             t1 = _time.perf_counter()
-            strategy = cfg.get("strategy", "auto") or "auto"
+            strategy = cfg.get("strategy", "recursive") or "recursive"
             chunks = _split_chunks(
                 text, chunk_size=cfg.get("chunk_size", _DEFAULT_CHUNK_SIZE),
                 overlap=cfg.get("chunk_overlap", _DEFAULT_CHUNK_OVERLAP),
