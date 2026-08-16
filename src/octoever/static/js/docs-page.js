@@ -1028,7 +1028,7 @@ const DocsPage = {
 
             <!-- ④ 重排（实时生效） -->
             <div class="config-section" style="align-self:start">
-              <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#f59e0b;display:inline-block;flex-shrink:0"></span> 重排 <span class="config-tag">实时生效 · 改完即用</span></div>
+              <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#06b6d4;display:inline-block;flex-shrink:0"></span> 重排 <span class="config-tag">实时生效 · 改完即用</span></div>
               <div class="config-section-desc">对召回片段做 Cross-Encoder 精排：按重排分从高到低返回，低于阈值的片段被过滤（至少保留 Top-K 条）。需 reranker 服务可用。</div>
               <div style="display:grid;grid-template-columns:1fr;gap:14px">
                 <div class="config-card">
