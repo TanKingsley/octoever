@@ -72,6 +72,8 @@ const DocsPage = {
       docs: [],
       fileTypeFilter: 'all',
       docSearch: '',
+      // 文档列表分页（20 条/页，仿任务中心彩虹页码控件）
+      docPage: 1, docPageSize: 20, docJump: '',
       // 知识库配置
       config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'' },
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
@@ -114,6 +116,14 @@ const DocsPage = {
       });
     },
     hasProcessing: function() { return this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; }); },
+    // 文档列表分页：对 filteredDocs 按页切片（彩虹页码控件配套）
+    pagedDocs: function() {
+      var start = (this.docPage - 1) * this.docPageSize;
+      return this.filteredDocs.slice(start, start + this.docPageSize);
+    },
+    docTotalPages: function() {
+      return Math.max(1, Math.ceil(this.filteredDocs.length / this.docPageSize));
+    },
     allChecked: function() { return this.docs.length > 0 && this.docs.every(function(d) { return d._sel; }); },
     currentKb: function() { return this.kbs.find(function(k) { return k.id === this.kbId; }.bind(this)) || null; },
     canSearch: function() {
@@ -143,6 +153,10 @@ const DocsPage = {
     },
   },
   mounted: function() { this.loadTree(); },
+  watch: {
+    // 筛选/搜索/删除后 filteredDocs 变化，当前页超界时钳制到最后一页
+    filteredDocs: function() { if (this.docPage > this.docTotalPages) this.docPage = this.docTotalPages; },
+  },
   methods: {
     toast: function(msg, type, duration) {
       var dur = duration || 2500;
@@ -619,6 +633,14 @@ const DocsPage = {
       } catch(e) {}
     },
 
+    // 跳转到指定页（钳制到 [1, totalPages]），仿任务中心「跳至」输入框
+    goDocPage: function() {
+      var p = parseInt(this.docJump, 10);
+      if (isNaN(p)) return;
+      this.docPage = Math.min(this.docTotalPages, Math.max(1, p));
+      this.docJump = '';
+    },
+
     /* ── 文档预览 ── */
     preview: async function(id) {
       this.previewId = id; this.view = 'preview'; this.previewSheetIdx = 0; this.previewTable = null;
@@ -844,7 +866,7 @@ const DocsPage = {
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
                 <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"><input type="checkbox" :checked="allChecked" @change="toggleAll" title="全选" style="cursor:pointer"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">解析方式</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:150px;text-align:center">操作</th></tr></thead>
                 <tbody>
-                  <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
+                  <tr v-for="(d,i) in pagedDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px;text-align:center"><input type="checkbox" v-model="d._sel"></td>
                     <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s;text-align:left" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}<span v-if="d.override" title="该文档有独立解析参数覆盖" style="margin-left:6px;font-size:10px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">⚙覆盖</span></td>
                     <td style="padding:8px 12px;font-size:11px;text-align:center"><span :style="{display:'inline-block',padding:'2px 8px',borderRadius:'10px',fontSize:'10px',fontWeight:'600',textTransform:'uppercase',color:typeColorText(d.file_type),background:typeColor(d.file_type)}">{{ d.file_type }}</span></td>
@@ -878,6 +900,16 @@ const DocsPage = {
                   </tr>
                 </tbody>
               </table>
+            </div>
+            <!-- 分页：仿任务中心彩虹页码控件 -->
+            <div v-if="docTotalPages > 1" style="display:flex;align-items:center;gap:10px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap">
+              <span style="font-size:12px;color:var(--text-muted)">共 {{ filteredDocs.length }} 条</span>
+              <button :disabled="docPage<=1" @click="docPage--" :style="{borderRadius:'6px',padding:'4px 10px',fontSize:'12px',cursor:docPage<=1?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage<=1?0.5:1,transition:'all .15s'}">◀ 上一页</button>
+              <span :style="{padding:'4px 12px',borderRadius:'6px',fontWeight:'600',fontSize:'12px',background:'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)',color:'#fff'}">第 {{ docPage }} 页</span>
+              <span style="font-size:12px;color:var(--text-muted)">/ 共 {{ docTotalPages }} 页</span>
+              <button :disabled="docPage>=docTotalPages" @click="docPage++" :style="{borderRadius:'6px',padding:'4px 10px',fontSize:'12px',cursor:docPage>=docTotalPages?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage>=docTotalPages?0.5:1,transition:'all .15s'}">下一页 ▶</button>
+              <span style="margin-left:12px;font-size:11px;color:var(--text-muted)">跳至</span>
+              <input v-model.number="docJump" @keyup.enter="goDocPage" placeholder="页码" style="width:52px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
             </div>
           </div>
         </div>
