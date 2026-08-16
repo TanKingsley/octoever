@@ -935,65 +935,89 @@ const DocsPage = {
 
         <!-- 配置 Tab：分块与检索配置（分块为知识库上传模板，检索实时生效） -->
         <div v-if="kbTab==='config'" style="flex:1;min-height:0;overflow-y:auto">
-          <div style="font-size:15px;font-weight:600;margin-bottom:4px">分块与检索配置</div>
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">分块参数为「上传模板」：切换到此知识库时上传抽屉自动预填，可手动改仅影响本次文件。检索参数实时生效，修改后立即影响检索结果。</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
-            <div class="config-card" style="grid-column:1/-1">
-              <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 上传模板默认，上传时可单独覆盖</span></div>
-              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
-                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, config)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'8px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'6px',lineHeight:'1',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
+          <div style="margin-bottom:14px">
+            <div style="font-size:16px;font-weight:700">分块与检索配置</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:3px">分三板块管理：解析方式与分块策略是「上传模板」，切换知识库时上传抽屉自动预填；检索策略实时生效。</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:16px;max-width:1000px;padding-bottom:28px">
+
+            <!-- ① 解析方式（上传模板） -->
+            <div class="config-section">
+              <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:var(--primary);display:inline-block;flex-shrink:0"></span> 解析方式 <span class="config-tag">上传模板 · 上传时可单独覆盖</span></div>
+              <div class="config-section-desc">决定文档文字如何被提取：Auto 按文件类型自动选择；OCR 对 PDF/图片强制识别，文本类文件（Word/Excel/txt）始终走文档解析库。</div>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:420px">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, config)" :title="op.tip" :style="Object.assign({border:'1.5px solid var(--border)',borderRadius:'9px',padding:'10px 4px',fontSize:'12.5px',fontWeight:'600',cursor:'pointer',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'6px',lineHeight:'1',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'var(--surface)',color:config.parse_method===op.v?'#fff':'var(--text)'})">
                   <span v-if="op.icon" v-html="op.icon" style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0"></span>
                   <span>{{ op.label }}</span>
                 </button>
               </div>
-              <div class="config-hint" style="margin-top:8px">{{ parseMethodDesc(config.parse_method) }}</div>
-              <div v-if="config.parse_method==='ocr'||config.parse_method==='vl'" style="margin-top:10px">
+              <div class="config-hint" style="margin-top:10px;font-size:11px">{{ parseMethodDesc(config.parse_method) }}</div>
+              <div v-if="config.parse_method==='ocr'||config.parse_method==='vl'" style="margin-top:12px;max-width:420px">
                 <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">{{ config.parse_method==='ocr' ? 'OCR 模型' : 'VL 模型' }}</div>
-                <select v-model="config.parse_model" class="config-select" style="font-size:12.5px;width:100%">
+                <select v-model="config.parse_model" class="config-select" style="font-size:12.5px">
                   <option v-for="m in parseModelOptions(config.parse_method)" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
                   <option v-if="config.parse_method==='vl'" value="" disabled>暂无可用模型</option>
                 </select>
               </div>
             </div>
-            <div class="config-card" style="grid-column:1/-1">
-              <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
-              <select v-model="config.strategy" class="config-select" style="font-size:13px">
-                <option value="auto">自动选择（推荐）</option>
-                <option value="recursive">递归拆分 — 按段落</option>
-                <option value="fixed">固定大小 — 按字符数</option>
-                <option value="row">按行拆分 — 表格专用</option>
-                <option value="delimiter">自定义分隔符</option>
-              </select>
-            </div>
-            <div v-if="config.strategy=='delimiter'" class="config-card" style="grid-column:1/-1">
-              <div class="config-card-title">分隔符</div>
-              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-                <button v-for="p in delimiterPresets" :key="p.v" @click="config.delimiter=p.v" class="delim-preset-btn" :style="{background:config.delimiter===p.v?'var(--primary)':'var(--bg)',color:config.delimiter===p.v?'#fff':'var(--text)',border:'1px solid '+(config.delimiter===p.v?'var(--primary)':'var(--border)')}">{{ p.n }}</button>
-                <input v-model="config.delimiter" placeholder="或手动输入符号/正则..." style="flex:1;min-width:120px;padding:6px 10px;border:1.5px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
+
+            <!-- ② 分块策略（上传模板） -->
+            <div class="config-section">
+              <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#f59e0b;display:inline-block;flex-shrink:0"></span> 分块策略 <span class="config-tag">上传模板 · 仅影响新上传文件</span></div>
+              <div class="config-section-desc">决定文档如何切成片段。切换到此知识库时，上传抽屉自动预填下列参数；手动改动仅影响本次上传的文件，不修改知识库模板。</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
+                <div class="config-card">
+                  <div class="config-card-title">分块策略</div>
+                  <select v-model="config.strategy" class="config-select" style="font-size:13px">
+                    <option value="auto">自动选择（推荐）</option>
+                    <option value="recursive">递归拆分 — 按段落</option>
+                    <option value="fixed">固定大小 — 按字符数</option>
+                    <option value="row">按行拆分 — 表格专用</option>
+                    <option value="delimiter">自定义分隔符</option>
+                  </select>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">块大小 <span class="config-value">{{ config.chunk_size }}</span></div>
+                  <input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" class="config-slider">
+                  <div class="config-hint">Chunk 最大字符数，越小越精细</div>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">重叠大小 <span class="config-value">{{ config.chunk_overlap }}</span></div>
+                  <input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" class="config-slider">
+                  <div class="config-hint">相邻 Chunk 重叠字符，保证连贯</div>
+                </div>
+                <div v-if="config.strategy=='delimiter'" class="config-card" style="grid-column:1/-1">
+                  <div class="config-card-title">分隔符</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                    <button v-for="p in delimiterPresets" :key="p.v" @click="config.delimiter=p.v" class="delim-preset-btn" :style="{background:config.delimiter===p.v?'var(--primary)':'var(--bg)',color:config.delimiter===p.v?'#fff':'var(--text)',border:'1px solid '+(config.delimiter===p.v?'var(--primary)':'var(--border)')}">{{ p.n }}</button>
+                    <input v-model="config.delimiter" placeholder="或手动输入符号/正则..." style="flex:1;min-width:120px;padding:6px 10px;border:1.5px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
+                  </div>
+                  <div class="config-hint">支持正则，如 <code>第[一二三四五六七八九十]+条</code> 按法条拆分</div>
+                </div>
               </div>
-              <div class="config-hint">支持正则，如 <code>第[一二三四五六七八九十]+条</code> 按法条拆分</div>
             </div>
-            <div class="config-card">
-              <div class="config-card-title">检索方式</div>
-              <select v-model="config.search_method" class="config-select"><option value="vector">🔍 向量检索</option><option value="hybrid">🔍+📝 混合检索 (向量+BM25)</option></select>
+
+            <!-- ③ 检索策略（实时生效） -->
+            <div class="config-section">
+              <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#22c55e;display:inline-block;flex-shrink:0"></span> 检索策略 <span class="config-tag">实时生效 · 改完即用</span></div>
+              <div class="config-section-desc">决定检索时如何召回和返回结果。修改后立即影响检索测试与实际问答，无需重新处理文档。</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
+                <div class="config-card">
+                  <div class="config-card-title">检索方式</div>
+                  <select v-model="config.search_method" class="config-select"><option value="vector">🔍 向量检索</option><option value="hybrid">🔍+📝 混合检索 (向量+BM25)</option></select>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
+                  <input type="range" min="1" max="10" v-model.number="config.top_k" class="config-slider">
+                  <div class="config-hint">每次查询返回的文档片段数</div>
+                </div>
+              </div>
             </div>
-            <div class="config-card">
-              <div class="config-card-title">块大小 <span class="config-value">{{ config.chunk_size }}</span></div>
-              <input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" class="config-slider">
-              <div class="config-hint">Chunk 最大字符数，越小越精细</div>
-            </div>
-            <div class="config-card">
-              <div class="config-card-title">重叠大小 <span class="config-value">{{ config.chunk_overlap }}</span></div>
-              <input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" class="config-slider">
-              <div class="config-hint">相邻 Chunk 重叠字符，保证连贯</div>
-            </div>
-            <div class="config-card">
-              <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
-              <input type="range" min="1" max="10" v-model.number="config.top_k" class="config-slider">
-              <div class="config-hint">每次查询返回的文档片段数</div>
+
+            <div style="display:flex;justify-content:flex-end">
+              <button class="btn btn-primary" @click="saveConfig" style="padding:10px 30px;font-size:13px;border-radius:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.save" style="width:14px;height:14px"></span> 保存配置</button>
             </div>
           </div>
-          <button class="btn btn-primary" @click="saveConfig" style="margin-top:18px;padding:9px 26px;font-size:13px;border-radius:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.save" style="width:14px;height:14px"></span> 保存配置</button>
         </div>
       </div>
 
