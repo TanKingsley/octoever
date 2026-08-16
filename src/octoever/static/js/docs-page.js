@@ -297,6 +297,10 @@ const DocsPage = {
       return this.config.parse_method || 'auto';
     },
     docParseOverridden: function(d) { return !!(d.override && d.override.parse_method && d.override.parse_method !== 'auto'); },
+    // 操作列图标按钮（参考智能提取-任务中心 .btn-icon 样式：透明底、圆角、hover 变色+缩放）
+    opBtnStyle: { display:'inline-flex', alignItems:'center', justifyContent:'center', width:'30px', height:'30px', borderRadius:'8px', border:'none', background:'transparent', cursor:'pointer', color:'var(--text-muted)', transition:'all .15s', lineHeight:'1', flexShrink:'0' },
+    opBtnHover: function(el, color) { el.style.color = color; el.style.transform = 'scale(1.12)'; el.style.background = 'var(--surface-alt,#fafbfc)'; },
+    opBtnLeave: function(el) { el.style.color = ''; el.style.transform = ''; el.style.background = ''; },
     parseMethodBtnStyle: function(v, cur) {
       var on = this.uploadAdv.parse_method === v;
       return { background: on ? 'var(--primary)' : 'transparent',
@@ -788,7 +792,7 @@ const DocsPage = {
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
-                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"><input type="checkbox" :checked="allChecked" @change="toggleAll" title="全选" style="cursor:pointer"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">解析方式</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:110px;text-align:center">操作</th></tr></thead>
+                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px;text-align:center"><input type="checkbox" :checked="allChecked" @change="toggleAll" title="全选" style="cursor:pointer"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:70px;text-align:center">类型</th><th style="padding:10px 12px;width:90px;text-align:center">大小</th><th style="padding:10px 12px;width:90px;text-align:center">状态</th><th style="padding:10px 12px;width:90px;text-align:center">解析方式</th><th style="padding:10px 12px;width:90px;text-align:center">分块</th><th style="padding:10px 12px;width:90px;text-align:center">字符数</th><th style="padding:10px 12px;width:90px;text-align:center">耗时</th><th style="padding:10px 12px;width:150px;text-align:center">上传时间</th><th style="padding:10px 12px;width:150px;text-align:center">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px;text-align:center"><input type="checkbox" v-model="d._sel"></td>
@@ -814,10 +818,10 @@ const DocsPage = {
                     <td style="padding:8px 12px;color:var(--text-muted);font-size:11px;text-align:center">{{ d.created_at }}</td>
                     <td style="padding:8px 12px;white-space:nowrap;text-align:center">
                       <span style="display:inline-flex;align-items:center;gap:2px">
-                        <button style="border:none;background:transparent;cursor:pointer;padding:4px 5px;border-radius:5px;color:var(--text-muted);display:inline-flex;align-items:center;line-height:1" @click="preview(d.id)" title="预览" v-html="Icons.eye" @mouseenter="e=>e.target.style.background='var(--primary-light)'" @mouseleave="e=>e.target.style.background='transparent'"></button>
-                        <button v-if="d.status==='failed'" style="border:none;background:transparent;cursor:pointer;padding:4px 5px;border-radius:5px;color:#f59e0b;display:inline-flex;align-items:center;line-height:1" @click="reprocess(d.id)" title="重试" v-html="Icons.refresh" @mouseenter="e=>e.target.style.background='#fef9c3'" @mouseleave="e=>e.target.style.background='transparent'"></button>
-                        <button v-if="d.status!=='failed'" style="border:none;background:transparent;cursor:pointer;padding:4px 5px;border-radius:5px;color:var(--text-muted);display:inline-flex;align-items:center;line-height:1" @click="reprocess(d.id)" title="重新处理" v-html="Icons.refresh" @mouseenter="e=>e.target.style.background='var(--primary-light)'" @mouseleave="e=>e.target.style.background='transparent'"></button>
-                        <button style="border:none;background:transparent;cursor:pointer;padding:4px 5px;border-radius:5px;color:var(--text-muted);display:inline-flex;align-items:center;line-height:1" @click="deleteDoc(d.id)" title="删除" v-html="Icons.trash" @mouseenter="e=>e.target.style.background='#fef2f2'" @mouseleave="e=>e.target.style.background='transparent'"></button>
+                        <button :style="opBtnStyle" @click="preview(d.id)" title="预览" v-html="Icons.eye" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button v-if="d.status==='failed'" :style="opBtnStyle" @click="reprocess(d.id)" title="重试" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#f59e0b')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button v-if="d.status!=='failed'" :style="opBtnStyle" @click="reprocess(d.id)" title="重新处理" v-html="Icons.refresh" @mouseenter="opBtnHover($event.currentTarget,'#3b82f6')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
+                        <button :style="opBtnStyle" @click="deleteDoc(d.id)" title="删除" v-html="Icons.trash" @mouseenter="opBtnHover($event.currentTarget,'#ef4444')" @mouseleave="opBtnLeave($event.currentTarget)"></button>
                       </span>
                     </td>
                   </tr>
