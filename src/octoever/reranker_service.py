@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import logging
 import sys
+import math
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from sentence_transformers import CrossEncoder
+
+from .config import settings
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,14 +31,20 @@ logging.basicConfig(
 logger = logging.getLogger("octoever.reranker")
 
 
+def _sigmoid(x: float) -> float:
+    """Logit → 0~1 概率（单调，仅影响阈值语义，不影响排序）。"""
+    try:
+        return 1.0 / (1.0 + math.exp(-max(-50.0, min(50.0, x))))
+    except Exception:
+        return 0.5
+
+
 # ---------------------------------------------------------------------------
 # 模型加载
 # ---------------------------------------------------------------------------
 
 def _resolve_model_path() -> str:
     """解析模型路径：优先本地目录，否则从 HF Hub 下载。"""
-    from .config import settings
-
     local = Path(__file__).resolve().parent.parent.parent / settings.reranker_local_dir
     if local.exists():
         logger.info(f"使用本地模型: {local}")
@@ -57,12 +66,16 @@ def load_model() -> CrossEncoder:
 # ---------------------------------------------------------------------------
 
 model: CrossEncoder | None = None
+_default_model_name: str = ""  # 启动加载的默认模型标识（本地路径或 HF 名）
+# 按需懒加载的额外模型缓存（低配服务器仅加载已部署/本地存在的模型，失败回退默认）
+_extra_models: dict[str, CrossEncoder] = {}
 
 
 @asynccontextmanager
 async def lifespan(app: Any) -> Any:
-    global model
+    global model, _default_model_name
     model = load_model()
+    _default_model_name = str(_resolve_model_path())
     yield
     # 关闭阶段无需特殊处理
 
@@ -79,10 +92,34 @@ app = FastAPI(
 
 class RerankRequest(BaseModel):
     pairs: list[tuple[str, str]]  # [(question, document), ...]
+    model: str | None = None      # 可选：指定重排模型（未部署时回退默认）
 
 
 class RerankResponse(BaseModel):
-    scores: list[float]
+    scores: list[float]           # sigmoid 归一化 0~1
+
+
+def _resolve_request_model(req_model: str | None) -> CrossEncoder:
+    """按请求选择模型：默认已加载模型；指定且本地存在时懒加载缓存，失败回退默认。"""
+    if not req_model or req_model in (settings.reranker_model_name, _default_model_name):
+        return model  # 请求的就是默认模型，直接用已加载实例
+    loaded = _extra_models.get(req_model)
+    if loaded is not None:
+        return loaded
+    # 仅从本地模型目录加载，避免低配服务器运行时下载
+    local = Path(__file__).resolve().parent.parent.parent / settings.reranker_local_dir
+    cand = local.parent / req_model
+    if not (cand.exists() and (cand / "config.json").exists()):
+        logger.warning(f"Rerank 模型 {req_model} 未部署（本地目录无 {cand}），回退默认模型 {_default_model_name}")
+        return model
+    try:
+        logger.info(f"懒加载 Rerank 模型: {cand}")
+        loaded = CrossEncoder(str(cand))
+        _extra_models[req_model] = loaded
+        return loaded
+    except Exception as e:
+        logger.warning(f"Rerank 模型 {req_model} 加载失败: {e}，回退默认模型 {_default_model_name}")
+        return model
 
 
 @app.get("/health")
@@ -95,7 +132,8 @@ async def rerank(req: RerankRequest):
     if model is None:
         raise HTTPException(status_code=503, detail="模型未加载")
     try:
-        scores = model.predict(req.pairs).tolist()
-        return {"scores": scores}
+        m = _resolve_request_model(req.model)
+        scores = m.predict(req.pairs).tolist()
+        return {"scores": [_sigmoid(s) for s in scores]}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

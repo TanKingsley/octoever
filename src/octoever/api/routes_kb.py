@@ -60,6 +60,9 @@ def _config_dict(k) -> dict:
         "delimiter": k.delimiter or "",
         "parse_method": k.parse_method or "auto",
         "parse_model": k.parse_model or "",
+        "rerank_enabled": bool(getattr(k, "rerank_enabled", False)),
+        "rerank_model": getattr(k, "rerank_model", "") or "",
+        "rerank_threshold": float(getattr(k, "rerank_threshold", 0.5) or 0.5),
     }
 
 
@@ -289,6 +292,7 @@ async def create_kb(request: Request):
             strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
+            rerank_enabled=False, rerank_model="", rerank_threshold=0.5,
             created_at=datetime.now(),
         )
         session.add(kb)
@@ -370,6 +374,16 @@ async def update_kb_config(kb_id: str, request: Request):
             k.parse_method = _normalize_parse_method(str(body["parse_method"]))
         if body.get("parse_model") is not None:
             k.parse_model = str(body["parse_model"])[:32]
+        # 重排配置（检索运行时实时生效）
+        if body.get("rerank_enabled") is not None:
+            k.rerank_enabled = str(body["rerank_enabled"]).lower() in ("1", "true", "yes", "on")
+        if body.get("rerank_model") is not None:
+            k.rerank_model = str(body["rerank_model"])[:64]
+        if body.get("rerank_threshold") is not None:
+            try:
+                k.rerank_threshold = min(max(float(body["rerank_threshold"]), 0.0), 1.0)
+            except (TypeError, ValueError):
+                pass
         session.commit()
         logger.info(f"更新知识库配置: kb_id={kb_id}")
         return {"status": "ok", "config": _config_dict(k)}

@@ -94,6 +94,24 @@ def _ensure_schema(engine) -> dict:
                 "VARCHAR(32) NOT NULL DEFAULT ''"
             ))
             created["cols"].append("knowledge_bases.parse_model")
+        if "rerank_enabled" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN rerank_enabled "
+                "TINYINT(1) NOT NULL DEFAULT 0"
+            ))
+            created["cols"].append("knowledge_bases.rerank_enabled")
+        if "rerank_model" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN rerank_model "
+                "VARCHAR(64) NOT NULL DEFAULT ''"
+            ))
+            created["cols"].append("knowledge_bases.rerank_model")
+        if "rerank_threshold" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN rerank_threshold "
+                "FLOAT NOT NULL DEFAULT 0.5"
+            ))
+            created["cols"].append("knowledge_bases.rerank_threshold")
         conn.commit()
     return created
 

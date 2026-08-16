@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -45,4 +45,8 @@ class KnowledgeBase(Base):
     delimiter: Mapped[str] = mapped_column(String(16), default="")
     parse_method: Mapped[str] = mapped_column(String(32), default="auto", nullable=False)
     parse_model: Mapped[str] = mapped_column(String(32), default="", nullable=False)  # 解析模型（ocr→rapidocr 等），预留
+    # 重排配置（检索运行时实时生效）：开关 / 模型 / 阈值
+    rerank_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    rerank_model: Mapped[str] = mapped_column(String(64), default="", nullable=False)  # 空 = 用默认已部署模型
+    rerank_threshold: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)  # 0~1，重排分低于此丢弃（至少保留 top_k）
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

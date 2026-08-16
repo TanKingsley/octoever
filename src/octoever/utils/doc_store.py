@@ -19,6 +19,7 @@ from pathlib import Path
 from ..chroma import get_chroma_client
 from ..config import settings
 from ..embedding import EmbeddingProvider, create_embedding_provider
+from ..schema.retriever import RerankerClient
 from .doc_parser import _normalize_parse_method, _parse_content
 from .doc_chunker import _BM25, _split_chunks
 
@@ -28,6 +29,7 @@ _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 3
 _CANDIDATE_FACTOR = 8     # 向量优先：召回 top_k × 8 个候选块，作为精确/BM25 过滤集
+_RERANK_MAX = 50          # 重排候选上限（控延迟，只精排前 50 条）
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 
@@ -70,6 +72,7 @@ class DocStore:
         self._files_dir = self._base / "docs"
         self._files_dir.mkdir(parents=True, exist_ok=True)
 
+        self._reranker = None  # 懒加载重排 HTTP 客户端（服务不可用时保持 None）
         self._provider = provider
         try:
             self._client = get_chroma_client()
@@ -91,6 +94,15 @@ class DocStore:
     def _ensure_loaded(self) -> None:
         """MySQL 后端直接查表，无需内存缓存。"""
         return
+
+    def _get_reranker(self) -> RerankerClient | None:
+        """懒加载重排 HTTP 客户端；服务不可用时返回 None，不阻塞检索。"""
+        if self._reranker is None:
+            try:
+                self._reranker = RerankerClient()
+            except Exception as e:
+                logger.warning(f"重排客户端初始化失败，重排关闭: {e}")
+        return self._reranker
 
     def _save_meta(self) -> None:
         """MySQL 后端在各方法内 commit，此方法为空。"""
@@ -144,7 +156,8 @@ class DocStore:
         defaults = {"strategy": "auto", "search_method": "vector",
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
                     "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
-                    "parse_model": ""}
+                    "parse_model": "", "rerank_enabled": False, "rerank_model": "",
+                    "rerank_threshold": 0.5}
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -164,6 +177,9 @@ class DocStore:
                     "delimiter": row.delimiter or defaults["delimiter"],
                     "parse_method": row.parse_method or defaults["parse_method"],
                     "parse_model": row.parse_model or defaults["parse_model"],
+                    "rerank_enabled": bool(getattr(row, "rerank_enabled", False)),
+                    "rerank_model": getattr(row, "rerank_model", "") or "",
+                    "rerank_threshold": float(getattr(row, "rerank_threshold", 0.5) or 0.5),
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -211,6 +227,9 @@ class DocStore:
             row.delimiter = cfg.get("delimiter", row.delimiter)
             row.parse_method = cfg.get("parse_method", row.parse_method)
             row.parse_model = cfg.get("parse_model", row.parse_model)
+            row.rerank_enabled = str(cfg.get("rerank_enabled", row.rerank_enabled)).lower() in ("1", "true", "yes", "on")
+            row.rerank_model = str(cfg.get("rerank_model", row.rerank_model))[:64]
+            row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold) or 0.5)
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,
@@ -883,6 +902,23 @@ class DocStore:
                 for idx, _ in bm25.search(question, top_k):
                     _push(cands[idx])
 
+            # 4. 重排（知识库配置实时生效）：精排候选 → 过滤低分 → 至少保留 top_k
+            if cfg.get("rerank_enabled") and len(merged) > top_k:
+                rr = self._get_reranker()
+                if rr is not None:
+                    try:
+                        docs = [c["text"] for c in merged[:_RERANK_MAX]]
+                        scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
+                        ranked = sorted(zip(scores, merged[:_RERANK_MAX]), key=lambda x: -x[0])
+                        threshold = float(cfg.get("rerank_threshold") or 0.5)
+                        kept = [c for s, c in ranked if s >= threshold]
+                        if len(kept) < top_k:  # 阈值过严也别空手，至少给 top_k 条
+                            kept = [c for _, c in ranked[:top_k]]
+                        merged = kept
+                        logger.info(f"重排: 候选 {len(ranked)} → 保留 {len(kept)}（阈值 {threshold}）")
+                    except Exception as e:
+                        logger.warning(f"重排失败，回退原顺序: {e}")
+
             # 拼 prompt + 邻块上下文
             lines = []
             ctx_seen = set()
@@ -967,10 +1003,31 @@ class DocStore:
                         items.append(_item(c, round(score * 0.5, 3), "bm25")); seen.add(c["text"])
 
             items.sort(key=lambda x: -x["score"])
+            rerank_on = rerank or bool(cfg.get("rerank_enabled"))
+
+            # 真实重排：对前 _RERANK_MAX 条精排，覆盖原始分并标记 source=rerank
+            if rerank_on:
+                rr = self._get_reranker()
+                if rr is not None:
+                    try:
+                        docs = [it["text"] for it in items[:_RERANK_MAX]]
+                        scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
+                        for it, s in zip(items[:_RERANK_MAX], scores):
+                            it["score"] = round(float(s), 3)
+                            it["source"] = "rerank"
+                        items.sort(key=lambda x: -x["score"])
+                    except Exception as e:
+                        logger.warning(f"重排失败，回退原排序: {e}")
+
             result = items[:tpk]
 
-            if rerank:
-                result.insert(0, {"text": f"检索模式: {method} | 候选 {len(cands)} 块 | 命中 {len(items)} 条", "score": 1.0, "source": "info"})
+            if rerank_on:
+                rr_model = cfg.get("rerank_model") or "默认模型"
+                result.insert(0, {
+                    "text": f"检索模式: {method} | 候选 {len(cands)} 块 | 命中 {len(items)} 条"
+                            f" | 重排: {rr_model}",
+                    "score": 1.0, "source": "info",
+                })
             return result
         except Exception as e:
             logger.warning(f"检索测试失败: {e}")

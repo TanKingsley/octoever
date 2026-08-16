@@ -75,7 +75,7 @@ const DocsPage = {
       // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'' },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.5 },
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
       previewId: null, previewSheetIdx: 0, previewContent: '', previewChunks: [], previewTable: null,
@@ -234,6 +234,9 @@ const DocsPage = {
           this.currentKb = d;
           this.config = JSON.parse(JSON.stringify(d.config || this.config));
           if (this.config.parse_method === 'ocr' && !this.config.parse_model) this.config.parse_model = 'rapidocr';  // OCR 默认引擎
+          if (typeof this.config.rerank_enabled === 'undefined') this.config.rerank_enabled = false;
+          if (typeof this.config.rerank_model === 'undefined') this.config.rerank_model = '';
+          if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.5;
         }
       } catch(e) {}
     },
@@ -368,6 +371,15 @@ const DocsPage = {
       if (method === 'ocr') return [{ v:'rapidocr', label:'RapidOCR', badge:'现有' }];
       if (method === 'vl') return [];   // VL 模型尚未接入，下拉为空
       return [];
+    },
+    // 重排模型选项：空 = 用默认已部署模型；其余需本地 data/models/ 下存在（未部署回退默认）
+    rerankModelOptions: function() {
+      return [
+        { v:'', label:'默认模型', badge:'已部署' },
+        { v:'bge-reranker-base', label:'BGE Reranker Base', badge:'默认' },
+        { v:'bge-reranker-large', label:'BGE Reranker Large' },
+        { v:'bge-reranker-v2-m3', label:'BGE Reranker V2 M3' },
+      ];
     },
     // 切换解析方式时重置模型为该方法默认（auto→''，ocr→rapidocr，vl→''）
     parseMethodDefault: function(v) { return v === 'ocr' ? 'rapidocr' : ''; },
@@ -936,13 +948,13 @@ const DocsPage = {
         <!-- 配置 Tab：分块与检索配置（分块为知识库上传模板，检索实时生效） -->
         <div v-if="kbTab==='config'" style="flex:1;min-height:0;overflow-y:auto">
           <div style="margin-bottom:14px">
-            <div style="font-size:16px;font-weight:700">分块与检索配置</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:3px">分三板块管理：解析方式与分块策略是「上传模板」，切换知识库时上传抽屉自动预填；检索策略实时生效。</div>
+            <div style="font-size:16px;font-weight:700">知识库配置</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:3px">分四板块管理：解析方式与分块策略是「上传模板」，切换知识库时上传抽屉自动预填；检索策略与重排实时生效。</div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:16px;max-width:1000px;padding-bottom:28px">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;width:100%;padding-bottom:28px">
 
             <!-- ① 解析方式（上传模板） -->
-            <div class="config-section">
+            <div class="config-section" style="align-self:start">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:var(--primary);display:inline-block;flex-shrink:0"></span> 解析方式 <span class="config-tag">上传模板 · 上传时可单独覆盖</span></div>
               <div class="config-section-desc">决定文档文字如何被提取：Auto 按文件类型自动选择；OCR 对 PDF/图片强制识别，文本类文件（Word/Excel/txt）始终走文档解析库。</div>
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:420px">
@@ -962,7 +974,7 @@ const DocsPage = {
             </div>
 
             <!-- ② 分块策略（上传模板） -->
-            <div class="config-section">
+            <div class="config-section" style="align-self:start">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#f59e0b;display:inline-block;flex-shrink:0"></span> 分块策略 <span class="config-tag">上传模板 · 仅影响新上传文件</span></div>
               <div class="config-section-desc">决定文档如何切成片段。切换到此知识库时，上传抽屉自动预填下列参数；手动改动仅影响本次上传的文件，不修改知识库模板。</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
@@ -998,7 +1010,7 @@ const DocsPage = {
             </div>
 
             <!-- ③ 检索策略（实时生效） -->
-            <div class="config-section">
+            <div class="config-section" style="align-self:start">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#22c55e;display:inline-block;flex-shrink:0"></span> 检索策略 <span class="config-tag">实时生效 · 改完即用</span></div>
               <div class="config-section-desc">决定检索时如何召回和返回结果。修改后立即影响检索测试与实际问答，无需重新处理文档。</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
@@ -1014,7 +1026,34 @@ const DocsPage = {
               </div>
             </div>
 
-            <div style="display:flex;justify-content:flex-end">
+            <!-- ④ 重排（实时生效） -->
+            <div class="config-section" style="align-self:start">
+              <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#f59e0b;display:inline-block;flex-shrink:0"></span> 重排 <span class="config-tag">实时生效 · 改完即用</span></div>
+              <div class="config-section-desc">对召回片段做 Cross-Encoder 精排：按重排分从高到低返回，低于阈值的片段被过滤（至少保留 Top-K 条）。需 reranker 服务可用。</div>
+              <div style="display:grid;grid-template-columns:1fr;gap:14px">
+                <div class="config-card">
+                  <div class="config-card-title" style="display:flex;align-items:center;justify-content:space-between;width:100%">
+                    <span>启用重排</span>
+                    <label class="toggle"><input type="checkbox" v-model="config.rerank_enabled"><span class="slider"></span></label>
+                  </div>
+                  <div class="config-hint">开启后检索结果经精排模型重新打分排序</div>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">重排模型</div>
+                  <select v-model="config.rerank_model" class="config-select" style="font-size:13px">
+                    <option v-for="m in rerankModelOptions()" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
+                  </select>
+                  <div class="config-hint">仅已部署模型生效，未部署自动回退默认</div>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">重排阈值 <span class="config-value">{{ config.rerank_threshold }}</span></div>
+                  <input type="range" min="0" max="1" step="0.05" v-model.number="config.rerank_threshold" class="config-slider">
+                  <div class="config-hint">保留重排分 ≥ 阈值的片段（至少保留 Top-K 条）</div>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:flex-end;grid-column:1/-1">
               <button class="btn btn-primary" @click="saveConfig" style="padding:10px 30px;font-size:13px;border-radius:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.save" style="width:14px;height:14px"></span> 保存配置</button>
             </div>
           </div>

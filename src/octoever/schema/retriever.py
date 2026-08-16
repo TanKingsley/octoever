@@ -48,13 +48,19 @@ class RerankerClient:
             self._client = httpx.Client(timeout=httpx.Timeout(30))
         return self._client
 
-    def rerank(self, question: str, docs: list[str]) -> list[float]:
-        """对 (question, doc) 对打分，返回分数列表（高分 = 更相关）。"""
+    def rerank(self, question: str, docs: list[str], model: str | None = None) -> list[float]:
+        """对 (question, doc) 对打分，返回 sigmoid 归一化分数（0~1，高分 = 更相关）。
+
+        model 可选：指定重排模型名（未部署/加载失败时服务端回退默认模型）。
+        """
         try:
             pairs = [(question, doc) for doc in docs]
+            payload: dict = {"pairs": pairs}
+            if model:
+                payload["model"] = model
             resp = self._http.post(
                 f"{self._base_url}/rerank",
-                json={"pairs": pairs},
+                json=payload,
             )
             if resp.status_code != 200:
                 raise RuntimeError(f"Reranker 返回 {resp.status_code}: {resp.text[:200]}")
