@@ -642,14 +642,17 @@ const DocsPage = {
     /* ── 知识库配置 ── */
     saveConfig: async function() {
       if (!this.currentKb) return;
+      var d = this.docs.filter(function(x) { return x.status === 'completed'; });
+      // 保存前确认：取消=不写库；保存=写库；保存并全部重处理=写库+重处理存量文档
+      var choice = await window.showConfirm3(
+        '确认保存当前配置？分块模板仅对后续上传文档生效，存量文档不会自动重新分块。\n是否顺带对全部已完成文档重新分块？',
+        '保存', d.length ? '保存并全部重处理' : null);
+      if (choice === 'cancel') return;
       try {
         var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(this.config) });
         if (!r.ok) { this.toast('保存失败', 'error'); return; }
         await this.loadKbDetail();
-        var choice = await window.showConfirm3(
-          '配置已保存。分块模板仅对后续上传文档生效，存量文档不会自动重新分块。\n是否现在对全部已完成文档重新分块？',
-          '保存', '全部重处理');
-        if (choice === 'secondary') this._doReprocessAll(this.docs.filter(function(x) { return x.status === 'completed'; }));
+        if (choice === 'secondary' && d.length) this._doReprocessAll(d);
       } catch(e) { this.toast('保存失败', 'error'); }
     },
     reprocessAll: async function() {
