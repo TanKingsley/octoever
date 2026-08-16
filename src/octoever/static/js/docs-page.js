@@ -72,8 +72,8 @@ const DocsPage = {
       docs: [],
       fileTypeFilter: 'all',
       docSearch: '',
-      // 文档列表分页（20 条/页，仿任务中心彩虹页码控件）
-      docPage: 1, docPageSize: 20, docJump: '',
+      // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
+      docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
       config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'' },
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
@@ -902,7 +902,7 @@ const DocsPage = {
               </table>
             </div>
             <!-- 分页：仿任务中心彩虹页码控件（有文档即显示，便于观察；一页时按钮禁用） -->
-            <div v-if="filteredDocs.length > 0" style="display:flex;align-items:center;gap:10px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap">
+            <div v-if="filteredDocs.length > 0" style="display:flex;align-items:center;gap:10px;justify-content:center;margin-top:12px;flex-wrap:wrap">
               <span style="font-size:12px;color:var(--text-muted)">共 {{ filteredDocs.length }} 条</span>
               <button :disabled="docPage<=1" @click="docPage--" :style="{borderRadius:'6px',padding:'4px 10px',fontSize:'12px',cursor:docPage<=1?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage<=1?0.5:1,transition:'all .15s'}">◀ 上一页</button>
               <span :style="{padding:'4px 12px',borderRadius:'6px',fontWeight:'600',fontSize:'12px',background:'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)',color:'#fff'}">第 {{ docPage }} 页</span>
