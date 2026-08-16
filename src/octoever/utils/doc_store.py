@@ -685,12 +685,24 @@ class DocStore:
         """读取解析后文本（供预览）。
 
         优先从 Chroma 分块拼接（入库时已持久化，避免每次预览重新解析原始文件——
-        PDF 文本提取 / 图片 OCR / Excel 遍历在低配服务器上可能耗时数百 ms~数秒）。
-        表格类(row 策略)每个 chunk 是整行，拼接即原文；文本类 chunks 带 overlap，
-        拼接后开头与原文一致，预览取前 1 万字符足够。
+        PDF 文本提取 / 图片 OCR 在低配服务器上可能耗时数百 ms~数秒）。
+        文本类 chunks 带 overlap，拼接后开头与原文一致，预览取前 1 万字符足够。
+
+        注意：表格类（xlsx/xls/csv）不走分块拼接 —— row 策略只把首个 sheet 的
+        "## Sheet:" 头拼进 chunk，后续 sheet 头在拼接时丢失，会把所有行合并到
+        第一个 sheet（表格预览变"汇总"）。表格类必须按原始文件重新解析以保留
+        完整 sheet 结构（openpyxl 遍历比 OCR/PDF 快，性能可接受）。
         """
         entry = self.get(doc_id)
         if not entry:
+            return ""
+        if entry.file_type in ("xlsx", "xls", "csv"):
+            ext = entry.filename.rsplit(".", 1)[-1] if "." in entry.filename else "txt"
+            fp = self._files_dir / f"{doc_id}.{ext}"
+            if fp.exists():
+                raw = fp.read_bytes()
+                pm = (entry.override or {}).get("parse_method") if isinstance(entry.override, dict) else None
+                return _parse_content(entry.filename, raw, parse_method=pm or "auto")
             return ""
         try:
             chunks = self.get_chunks(doc_id)
