@@ -36,8 +36,14 @@ services:
       timeout: 5s
       retries: 3
       start_period: 45s
-    command: >
-      sh -c "python -m octoever.main"
+    command: |
+      sh -c "python - <<'PY'
+      import os
+      from sentence_transformers import SentenceTransformer
+      m = os.environ.get('EMBEDDING_MODEL', 'BAAI/bge-small-zh-v1.5')
+      SentenceTransformer(m)
+      PY
+      exec python -m octoever.main"
     deploy:
       resources:
         limits:

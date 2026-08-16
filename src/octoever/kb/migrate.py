@@ -259,6 +259,59 @@ def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
         return 0
 
 
+def _migrate_embedding_model(tenant_id: str) -> int:
+    """Embedding 模型切换迁移（幂等）：向量库 collection 元数据存 embed_model 标记，
+    与当前 settings.embedding_model 不一致 → 删旧 collection 重建空库（旧模型维度可能
+    与新模型不同，无法复用向量），返回需重新处理的已完成文档数。已完成的文档保持
+    completed 状态，由用户点「全部重处理」用新模型重建向量。
+    """
+    try:
+        from ..chroma import get_chroma_client
+        from ..config import settings
+        from ..utils.doc_store import DocStore
+
+        client = get_chroma_client()
+        if client is None or not hasattr(client, "delete_collection"):
+            return 0
+        name = f"{tenant_id}_{DocStore.COLLECTION_NAME}"
+        current = settings.embedding_model
+        try:
+            col = client.get_collection(name)
+            old = (col.metadata or {}).get("embed_model")
+        except Exception:
+            old = None
+        if old == current:
+            return 0  # 模型未变，无需迁移
+        # 删除旧 collection（旧模型向量与新模型维度/空间不一致，无法复用）
+        try:
+            client.delete_collection(name)
+        except Exception as e:
+            logger.warning(f"删除旧 collection 失败（tenant={tenant_id}）: {e}")
+        # 以新模型标记重建空 collection（维度在首次 upsert 时确定）
+        try:
+            client.get_or_create_collection(
+                name, metadata={"hnsw:space": "cosine", "embed_model": current},
+            )
+        except Exception as e:
+            logger.warning(f"重建 collection 失败（tenant={tenant_id}）: {e}")
+        session = get_meta_session()
+        try:
+            n = session.query(DocEntry).filter(
+                DocEntry.tenant_id == tenant_id,
+                DocEntry.status == "completed",
+            ).count()
+        finally:
+            session.close()
+        logger.warning(
+            f"🔄 Embedding 模型 {old or '?'} → {current}：已重置 {name} 向量库，"
+            f"{n} 个已完成文档需在「全部重处理」中重建向量"
+        )
+        return n
+    except Exception as e:
+        logger.warning(f"Embedding 模型迁移失败（tenant={tenant_id}）: {e}")
+        return 0
+
+
 def _backfill_retrieval_defaults(engine) -> int:
     """存量知识库默认值升级（幂等）：检索 Top-K 3→50、精排 Top-K 0→10、重排阈值 0.5→0.7。
 
@@ -334,6 +387,7 @@ def migrate_kb_all() -> dict:
         "defaults_bumped": default_bumped,
         "chroma_backfilled": 0,
         "created_at_backfilled": 0,
+        "embedding_reset": 0,
         "skipped": False,
     }
     for tenant_id in tenants:
@@ -345,16 +399,18 @@ def migrate_kb_all() -> dict:
         result["kb_backfilled"] += _backfill_kb(engine, tenant_id, kb_id)
         result["chroma_backfilled"] += _backfill_chroma(tenant_id, kb_id)
         result["created_at_backfilled"] += _backfill_created_at(tenant_id)
+        result["embedding_reset"] += _migrate_embedding_model(tenant_id)
 
     if (result["default_kbs"] or result["kb_backfilled"] or result["chroma_backfilled"]
             or result["created_at_backfilled"] or result["schema"]["cols"]
-            or result["defaults_bumped"]):
+            or result["defaults_bumped"] or result["embedding_reset"]):
         logger.info(
             f"✅ 知识库迁移完成: 建表{schema['tables']} 加列{schema['cols']} "
             f"默认库{result['default_kbs']} 复制配置{result['config_copied']} "
             f"回填kb_id={result['kb_backfilled']} chroma补metadata={result['chroma_backfilled']} "
             f"created_at回填={result['created_at_backfilled']} "
-            f"默认值升级={result['defaults_bumped']}"
+            f"默认值升级={result['defaults_bumped']} "
+            f"embedding模型重置(需重处理)={result['embedding_reset']}"
         )
     else:
         logger.info("✅ 知识库迁移完成（无变更，幂等跳过）")

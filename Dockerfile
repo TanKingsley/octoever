@@ -39,8 +39,8 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
 # 依赖装完再 COPY 源码：此后改代码重建时，上面的依赖层缓存直接命中
 COPY . .
 
-# 预下载嵌入模型（失败不阻塞构建）
-RUN HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
+# 预下载嵌入模型（失败不阻塞构建；运行时 compose 另有幂等预下载兜底）
+RUN HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-zh-v1.5')" || echo "embedding skip"
 
 RUN useradd octoever && chown -R octoever:octoever /app
 USER octoever
