@@ -233,6 +233,7 @@ const DocsPage = {
         if (d && d.id) {
           this.currentKb = d;
           this.config = JSON.parse(JSON.stringify(d.config || this.config));
+          if (this.config.parse_method === 'ocr' && !this.config.parse_model) this.config.parse_model = 'rapidocr';  // OCR 默认引擎
         }
       } catch(e) {}
     },
@@ -311,7 +312,7 @@ const DocsPage = {
     },
     docParseMethod: function(d) {
       if (d.override && d.override.parse_method && d.override.parse_method !== 'auto') return d.override.parse_method;
-      return 'auto';
+      return this.config.parse_method || 'auto';
     },
     docParseOverridden: function(d) { return !!(d.override && d.override.parse_method && d.override.parse_method !== 'auto'); },
     // 操作列图标按钮：样式走 CSS 类 .op-icon-btn（灰底+边框+圆角，hover 变色+缩放）
@@ -465,9 +466,15 @@ const DocsPage = {
 
     /* ── 上传抽屉 ── */
     openDrawer: function() {
-      // 解析方式/分块参数均为本次上传的临时配置（固定默认，不上层读知识库配置）
+      // 分块/解析参数初值 = 当前知识库的上传模板（this.config 由 loadKbDetail 填充）。
+      // 切到 A 库预填 A 的模板（如 800/100），切 B 库预填 B 的模板（如 300/30）；
+      // 用户可手动改滑块，仅影响本次上传（override），不修改知识库模板。
+      var cfg = this.config || {};
+      var kbPm = cfg.parse_method || 'auto';
+      var kbModel = cfg.parse_model || '';
+      if (kbPm === 'ocr' && !kbModel) kbModel = 'rapidocr';   // OCR 默认引擎
       this.drawerOpen = true; this.drawerFiles = []; this.uploadMsg = '';
-      this.uploadAdv = { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method:'auto', parse_model:'' };
+      this.uploadAdv = { strategy: cfg.strategy || 'auto', chunk_size: cfg.chunk_size || 500, chunk_overlap: cfg.chunk_overlap || 50, delimiter: cfg.delimiter || '', parse_method: kbPm, parse_model: kbModel };
       this.uploadAdvOpen = false;
     },
     closeDrawer: function() { if (this.uploading) return; this.drawerOpen = false; this.drawerFiles = []; },
@@ -521,19 +528,26 @@ const DocsPage = {
         var fd = new FormData();
         // 第 3 参设置 multipart 文件名 → 后端 file.filename = name（文件夹模式为相对路径）
         for (var i = 0; i < this.drawerFiles.length; i++) fd.append('files', this.drawerFiles[i].file, this.drawerFiles[i].name);
-        // override 整包 JSON：分块参数仅展开高级配置时发送；解析方式始终生效，
-        // 但等于默认（auto）时不写（避免给每个文档打 ⚙ 覆盖标记）——分块参数均为本次上传的临时配置
+        // override 整包 JSON：仅当本次上传值与知识库模板不同才写（用户手动改才固化到本文件）。
+        // 未修改时跟随模板 → 日后模板变更 + 存量重处理可联动，不残留旧模板值到 override。
+        var cfg = this.config || {};
+        var tpl = {
+          strategy: cfg.strategy || 'auto',
+          chunk_size: cfg.chunk_size || 500,
+          chunk_overlap: cfg.chunk_overlap || 50,
+          delimiter: cfg.delimiter || '',
+          parse_method: cfg.parse_method || 'auto',
+          parse_model: cfg.parse_model || ''
+        };
         var override = {};
-        if (this.uploadAdvOpen) {
-          override.strategy = this.uploadAdv.strategy;
-          override.chunk_size = this.uploadAdv.chunk_size;
-          override.chunk_overlap = this.uploadAdv.chunk_overlap;
-          override.delimiter = this.uploadAdv.delimiter || '';
-        }
-        if (this.uploadAdv.parse_method && this.uploadAdv.parse_method !== 'auto') {
+        if (this.uploadAdv.strategy && this.uploadAdv.strategy !== tpl.strategy) override.strategy = this.uploadAdv.strategy;
+        if (this.uploadAdv.chunk_size !== tpl.chunk_size) override.chunk_size = this.uploadAdv.chunk_size;
+        if (this.uploadAdv.chunk_overlap !== tpl.chunk_overlap) override.chunk_overlap = this.uploadAdv.chunk_overlap;
+        if ((this.uploadAdv.delimiter || '') !== tpl.delimiter) override.delimiter = this.uploadAdv.delimiter || '';
+        if (this.uploadAdv.parse_method && this.uploadAdv.parse_method !== tpl.parse_method) {
           override.parse_method = this.uploadAdv.parse_method;
           if (this.uploadAdv.parse_model) override.parse_model = this.uploadAdv.parse_model;
-        } else if (this.uploadAdv.parse_model) {
+        } else if (this.uploadAdv.parse_model && this.uploadAdv.parse_model !== tpl.parse_model) {
           override.parse_model = this.uploadAdv.parse_model;
         }
         if (Object.keys(override).length) fd.append('override', JSON.stringify(override));
@@ -559,11 +573,12 @@ const DocsPage = {
     saveConfig: async function() {
       if (!this.currentKb) return;
       try {
-        // 参数配置页仅含检索参数（实时生效），分块/解析参数在上传抽屉按文件配置
-        var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ search_method: this.config.search_method, top_k: this.config.top_k }) });
+        var r = await fetch('/api/v1/kb/' + this.currentKb.id + '/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(this.config) });
         if (!r.ok) { this.toast('保存失败', 'error'); return; }
-        this.toast('检索参数已保存', 'success');
+        this.toast('配置已保存', 'success');
         await this.loadKbDetail();
+        var ok = await window.showConfirm('分块模板仅对后续上传文档生效，存量文档需手动重新处理。\n是否对全部已完成文档重新分块？', '全部重处理');
+        if (ok) this._doReprocessAll(this.docs.filter(function(x) { return x.status === 'completed'; }));
       } catch(e) { this.toast('保存失败', 'error'); }
     },
     reprocessAll: async function() {
@@ -911,14 +926,59 @@ const DocsPage = {
           </div>
         </div>
 
-        <!-- 配置 Tab -->
+        <!-- 配置 Tab：分块与检索配置（分块为知识库上传模板，检索实时生效） -->
         <div v-if="kbTab==='config'" style="flex:1;min-height:0;overflow-y:auto">
-          <div style="font-size:15px;font-weight:600;margin-bottom:4px">检索参数配置</div>
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">检索参数实时生效，修改后立即影响检索结果。分块与解析方式在「上传文档」时按文件配置。</div>
+          <div style="font-size:15px;font-weight:600;margin-bottom:4px">分块与检索配置</div>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:18px">分块参数为「上传模板」：切换到此知识库时上传抽屉自动预填，可手动改仅影响本次文件。检索参数实时生效，修改后立即影响检索结果。</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
+            <div class="config-card" style="grid-column:1/-1">
+              <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 上传模板默认，上传时可单独覆盖</span></div>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
+                <button v-for="op in parseMethodOptions()" :key="op.v" @click="setParseMethod(op.v, config)" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'8px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'6px',lineHeight:'1',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
+                  <span v-if="op.icon" v-html="op.icon" style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0"></span>
+                  <span>{{ op.label }}</span>
+                </button>
+              </div>
+              <div class="config-hint" style="margin-top:8px">{{ parseMethodDesc(config.parse_method) }}</div>
+              <div v-if="config.parse_method==='ocr'||config.parse_method==='vl'" style="margin-top:10px">
+                <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">{{ config.parse_method==='ocr' ? 'OCR 模型' : 'VL 模型' }}</div>
+                <select v-model="config.parse_model" class="config-select" style="font-size:12.5px;width:100%">
+                  <option v-for="m in parseModelOptions(config.parse_method)" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
+                  <option v-if="config.parse_method==='vl'" value="" disabled>暂无可用模型</option>
+                </select>
+              </div>
+            </div>
+            <div class="config-card" style="grid-column:1/-1">
+              <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
+              <select v-model="config.strategy" class="config-select" style="font-size:13px">
+                <option value="auto">自动选择（推荐）</option>
+                <option value="recursive">递归拆分 — 按段落</option>
+                <option value="fixed">固定大小 — 按字符数</option>
+                <option value="row">按行拆分 — 表格专用</option>
+                <option value="delimiter">自定义分隔符</option>
+              </select>
+            </div>
+            <div v-if="config.strategy=='delimiter'" class="config-card" style="grid-column:1/-1">
+              <div class="config-card-title">分隔符</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                <button v-for="p in delimiterPresets" :key="p.v" @click="config.delimiter=p.v" class="delim-preset-btn" :style="{background:config.delimiter===p.v?'var(--primary)':'var(--bg)',color:config.delimiter===p.v?'#fff':'var(--text)',border:'1px solid '+(config.delimiter===p.v?'var(--primary)':'var(--border)')}">{{ p.n }}</button>
+                <input v-model="config.delimiter" placeholder="或手动输入符号/正则..." style="flex:1;min-width:120px;padding:6px 10px;border:1.5px solid var(--border);border-radius:6px;font-size:12px;outline:none;background:var(--bg);color:var(--text)">
+              </div>
+              <div class="config-hint">支持正则，如 <code>第[一二三四五六七八九十]+条</code> 按法条拆分</div>
+            </div>
             <div class="config-card">
               <div class="config-card-title">检索方式</div>
               <select v-model="config.search_method" class="config-select"><option value="vector">🔍 向量检索</option><option value="hybrid">🔍+📝 混合检索 (向量+BM25)</option></select>
+            </div>
+            <div class="config-card">
+              <div class="config-card-title">块大小 <span class="config-value">{{ config.chunk_size }}</span></div>
+              <input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" class="config-slider">
+              <div class="config-hint">Chunk 最大字符数，越小越精细</div>
+            </div>
+            <div class="config-card">
+              <div class="config-card-title">重叠大小 <span class="config-value">{{ config.chunk_overlap }}</span></div>
+              <input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" class="config-slider">
+              <div class="config-hint">相邻 Chunk 重叠字符，保证连贯</div>
             </div>
             <div class="config-card">
               <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
