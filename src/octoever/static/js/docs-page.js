@@ -269,7 +269,6 @@ const DocsPage = {
     parseMethodOptions: function() {
       return [
         { v:'auto', label:'🤖 自动', tip:'按文件类型自动选择（文本优先，扫描件自动 OCR）' },
-        { v:'text', label:'📝 文本', tip:'仅提取内嵌文字，图片/扫描件返回空' },
         { v:'ocr',  label:'🔍 OCR',  tip:'强制识别图片/扫描件（较慢）' },
         { v:'vl',   label:'👁 VL',   tip:'视觉大模型解析（预留）', badge:'即将接入' },
       ];
@@ -786,13 +785,13 @@ const DocsPage = {
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:700px">
             <div class="config-card" style="grid-column:1/-1">
               <div class="config-card-title">解析方式 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— 默认解析方式，上传时可单独覆盖；VL 视觉模型即将接入</span></div>
-              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
                 <button v-for="op in parseMethodOptions()" :key="op.v" @click="config.parse_method=op.v" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s',background:config.parse_method===op.v?'var(--primary)':'transparent',color:config.parse_method===op.v?'#fff':'var(--text-muted)'})">
                   <span>{{ op.label }}</span>
                   <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
                 </button>
               </div>
-              <div class="config-hint" style="margin-top:8px">自动按类型识别（扫描件自动 OCR）· 文本仅内嵌文字 · OCR 强制识别图片/扫描件 · VL 预留视觉模型</div>
+              <div class="config-hint" style="margin-top:8px">自动按类型识别（扫描件自动 OCR）· OCR 强制识别图片/扫描件 · VL 预留视觉模型</div>
             </div>
             <div class="config-card" style="grid-column:1/-1">
               <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
@@ -1034,13 +1033,13 @@ const DocsPage = {
                 <span style="font-size:12.5px;font-weight:600">解析方式</span>
                 <span style="font-size:10.5px;color:var(--text-muted)">作用于本次上传 · 图片/扫描件适用</span>
               </div>
-              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
                 <button v-for="op in parseMethodOptions()" :key="op.v" @click="uploadAdv.parse_method=op.v" :title="op.tip" :style="Object.assign({border:'1px solid var(--border)',borderRadius:'8px',padding:'7px 4px',fontSize:'12px',fontWeight:'600',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',lineHeight:'1.2',transition:'all .15s'}, parseMethodBtnStyle(op.v, uploadAdv.parse_method))">
                   <span>{{ op.label }}</span>
                   <span v-if="op.badge" style="font-size:9px;font-weight:400;color:#f59e0b;background:#fffbeb;border-radius:8px;padding:1px 6px">{{ op.badge }}</span>
                 </button>
               </div>
-              <div style="font-size:10.5px;color:var(--text-muted);margin-top:8px;line-height:1.5">自动：按类型识别，扫描件自动 OCR · 文本：仅内嵌文字 · OCR：强制识别 · VL：视觉模型（即将接入）</div>
+              <div style="font-size:10.5px;color:var(--text-muted);margin-top:8px;line-height:1.5">自动：按类型识别，扫描件自动 OCR · OCR：强制识别图片/扫描件 · VL：视觉模型（即将接入）</div>
             </div>
             <!-- 文件列表 -->
             <div v-if="drawerFiles.length" style="margin-bottom:14px">
