@@ -30,6 +30,8 @@ _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 50        # 检索召回 Top-K（向量一次取前 N 候选，作为精确/BM25 过滤集）
 _DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K（重排后最终返回的分片数，也是保底数）
 _DEFAULT_RERANK_THRESHOLD = 0.7  # 重排阈值默认
+_DEFAULT_MIN_SCORE = 0           # 检索相似度阈值默认（0 = 不过滤）
+_DEFAULT_HYBRID_WEIGHT = 0.5     # 混合检索向量权重默认（0~1，关键词权重 = 1-此值）
 _RERANK_MAX = 50           # 重排候选上限（控延迟，只精排前 50 条）
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
@@ -158,7 +160,8 @@ class DocStore:
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
                     "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
                     "parse_model": "", "rerank_enabled": False, "rerank_model": "",
-                    "rerank_threshold": _DEFAULT_RERANK_THRESHOLD, "rerank_min": _DEFAULT_RERANK_MIN}
+                    "rerank_threshold": _DEFAULT_RERANK_THRESHOLD, "rerank_min": _DEFAULT_RERANK_MIN,
+                    "min_score": _DEFAULT_MIN_SCORE, "hybrid_weight": _DEFAULT_HYBRID_WEIGHT}
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -182,6 +185,8 @@ class DocStore:
                     "rerank_model": getattr(row, "rerank_model", "") or "",
                     "rerank_threshold": float(getattr(row, "rerank_threshold", _DEFAULT_RERANK_THRESHOLD) or _DEFAULT_RERANK_THRESHOLD),
                     "rerank_min": int(getattr(row, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
+                    "min_score": float(getattr(row, "min_score", _DEFAULT_MIN_SCORE) or _DEFAULT_MIN_SCORE),
+                    "hybrid_weight": float(getattr(row, "hybrid_weight", _DEFAULT_HYBRID_WEIGHT) or _DEFAULT_HYBRID_WEIGHT),
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -197,6 +202,8 @@ class DocStore:
                     "delimiter": cfg_row.delimiter or defaults["delimiter"],
                     "parse_method": defaults["parse_method"],  # 旧全局配置无此列
                     "parse_model": defaults["parse_model"],
+                    "min_score": _DEFAULT_MIN_SCORE,
+                    "hybrid_weight": _DEFAULT_HYBRID_WEIGHT,
                 }
             return defaults
         finally:
@@ -233,6 +240,8 @@ class DocStore:
             row.rerank_model = str(cfg.get("rerank_model", row.rerank_model))[:64]
             row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold) or _DEFAULT_RERANK_THRESHOLD)
             row.rerank_min = min(max(int(cfg.get("rerank_min", row.rerank_min) or _DEFAULT_RERANK_MIN), 1), 100)
+            row.min_score = min(max(float(cfg.get("min_score", row.min_score) or _DEFAULT_MIN_SCORE), 0.0), 1.0)
+            row.hybrid_weight = min(max(float(cfg.get("hybrid_weight", row.hybrid_weight) or _DEFAULT_HYBRID_WEIGHT), 0.0), 1.0)
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,
@@ -873,6 +882,8 @@ class DocStore:
             cfg = self.get_config(kb_id)
             top_k = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = search_method or cfg.get("search_method", "vector")
+            min_score = float(cfg.get("min_score") or _DEFAULT_MIN_SCORE)
+            hw = float(cfg.get("hybrid_weight") or _DEFAULT_HYBRID_WEIGHT)  # 混合检索向量权重
 
             cands = await self._candidates(question, kb_id, max(top_k, 5))
             if not cands:
@@ -898,12 +909,22 @@ class DocStore:
                     if c["text"] not in seen and q_flat in re.sub(r'\s+', '', c["text"]):
                         _push(c)
 
-            # 3. BM25 关键词（hybrid 模式，候选集小索引）
+            # 3. 混合检索：向量分 × 权重 + BM25 归一化分 × (1-权重)，按融合分排序
             if method == "hybrid":
                 bm25 = _BM25()
                 bm25.index([c["text"] for c in cands])
-                for idx, _ in bm25.search(question, top_k):
-                    _push(cands[idx])
+                hits = bm25.search(question, len(cands))
+                max_b = max((s for _, s in hits), default=0) or 1  # BM25 分归一化到 0~1
+                bm_norm = {cands[i]["chunk_id"]: s / max_b for i, s in hits}
+                for c in merged:
+                    c["_blend"] = hw * c["score"] + (1 - hw) * bm_norm.get(c["chunk_id"], 0)
+                merged.sort(key=lambda c: c["_blend"], reverse=True)
+
+            # 检索相似度阈值：按最终排序分过滤（向量模式=向量分，混合模式=融合分）；0 = 不过滤
+            if min_score > 0:
+                merged = [c for c in merged if c.get("_blend", c["score"]) >= min_score]
+            if not merged:
+                return ""
 
             final_n = top_k  # 最终注入条数：默认 = 检索召回 Top-K
             # 4. 重排（知识库配置实时生效）：精排候选 → 阈值过滤 → 返回精排 Top-K 条（保底，防空结果）
@@ -969,6 +990,8 @@ class DocStore:
             cfg = self.get_config(kb_id)
             tpk = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = search_method or cfg.get("search_method", "vector")
+            min_score = float(cfg.get("min_score") or _DEFAULT_MIN_SCORE)
+            hw = float(cfg.get("hybrid_weight") or _DEFAULT_HYBRID_WEIGHT)  # 混合检索向量权重
 
             cands = await self._candidates(question, kb_id, max(tpk, 5))
             if not cands:
@@ -1001,14 +1024,24 @@ class DocStore:
                         score = round(0.95 - pos / max(len(c["text"]), 1) * 0.3, 3)
                         items.append(_item(c, score, "exact")); seen.add(c["text"])
 
-            # 3. BM25 关键词（hybrid 模式，候选集小索引）
+            # 3. 混合检索：向量分 × 权重 + BM25 归一化分 × (1-权重)，按融合分排序
             if method == "hybrid":
                 bm25 = _BM25()
                 bm25.index([c["text"] for c in cands])
-                for idx, score in bm25.search(question, tpk):
-                    c = cands[idx]
-                    if c["text"] not in seen:
-                        items.append(_item(c, round(score * 0.5, 3), "bm25")); seen.add(c["text"])
+                hits = bm25.search(question, len(cands))
+                max_b = max((s for _, s in hits), default=0) or 1  # BM25 分归一化到 0~1
+                bm_norm = {cands[i]["chunk_id"]: s / max_b for i, s in hits}
+                for i, it in enumerate(items[:len(cands)]):  # 前 len(cands) 项即向量候选，与 cands 按序对齐
+                    b = bm_norm.get(cands[i]["chunk_id"], 0)
+                    it["score"] = round(hw * it["score"] + (1 - hw) * b, 3)
+                    if b > 0:
+                        it["source"] = "hybrid"
+
+            # 检索相似度阈值：按最终排序分过滤（向量模式=向量分，混合模式=融合分）；0 = 不过滤
+            if min_score > 0:
+                items = [it for it in items if it["score"] >= min_score]
+            if not items:
+                return []
 
             items.sort(key=lambda x: -x["score"])
             rerank_on = rerank or bool(cfg.get("rerank_enabled"))

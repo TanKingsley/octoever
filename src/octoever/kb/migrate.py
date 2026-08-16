@@ -120,6 +120,18 @@ def _ensure_schema(engine) -> dict:
                 "INT NOT NULL DEFAULT 10"
             ))
             created["cols"].append("knowledge_bases.rerank_min")
+        if "min_score" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN min_score "
+                "FLOAT NOT NULL DEFAULT 0"
+            ))
+            created["cols"].append("knowledge_bases.min_score")
+        if "hybrid_weight" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN hybrid_weight "
+                "FLOAT NOT NULL DEFAULT 0.5"
+            ))
+            created["cols"].append("knowledge_bases.hybrid_weight")
         conn.commit()
     return created
 

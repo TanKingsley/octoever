@@ -98,7 +98,7 @@ const DocsPage = {
       // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.7, rerank_min:10 },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.7, rerank_min:10, min_score:0, hybrid_weight:0.5 },
       rerankDeployed: [],   // reranker 服务已部署的重排模型名（用于下拉标注可用性）
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
@@ -268,6 +268,8 @@ const DocsPage = {
           if (typeof this.config.rerank_model === 'undefined') this.config.rerank_model = '';
           if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.7;
           if (typeof this.config.rerank_min === 'undefined') this.config.rerank_min = 10;
+          if (typeof this.config.min_score === 'undefined') this.config.min_score = 0;
+          if (typeof this.config.hybrid_weight === 'undefined') this.config.hybrid_weight = 0.5;
         }
         this.loadRerankModels();  // 刷新重排模型可用性标注（不阻塞，失败仅默认项可用）
       } catch(e) {}
@@ -471,8 +473,8 @@ const DocsPage = {
                borderBottom:on?'2px solid var(--primary)':'2px solid transparent',
                display:'inline-flex', alignItems:'center', gap:'7px', lineHeight:'1' };
     },
-    sourceLabel: function(s) { return { exact:'精确匹配', vector:'向量检索', bm25:'BM25 关键词', rerank:'Rerank 重排' }[s] || s || ''; },
-    sourceColor: function(s) { return { exact:'#10b981', vector:'#3b82f6', bm25:'#8b5cf6', rerank:'#f59e0b' }[s] || '#94a3b8'; },
+    sourceLabel: function(s) { return { exact:'精确匹配', vector:'向量检索', hybrid:'混合检索', bm25:'BM25 关键词', rerank:'Rerank 重排' }[s] || s || ''; },
+    sourceColor: function(s) { return { exact:'#10b981', vector:'#3b82f6', hybrid:'#22c55e', bm25:'#8b5cf6', rerank:'#f59e0b' }[s] || '#94a3b8'; },
     fmtScore: function(s) { return (Math.round((s || 0) * 1000) / 10).toFixed(1) + '%'; },
 
     /* ── 弹窗：新建分组 / 新建知识库 ── */
@@ -1071,12 +1073,22 @@ const DocsPage = {
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
                 <div class="config-card">
                   <div class="config-card-title">检索方式</div>
-                  <select v-model="config.search_method" class="config-select"><option value="vector">🔍 向量检索</option><option value="hybrid">🔍+📝 混合检索 (向量+BM25)</option></select>
+                  <select v-model="config.search_method" class="config-select"><option value="vector">向量检索</option><option value="hybrid">混合检索（向量 + 关键词）</option></select>
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
                   <input type="range" min="5" max="100" step="5" v-model.number="config.top_k" class="config-slider" :style="sliderStyle(config.top_k, 5, 100, '#22c55e')">
                   <div class="config-hint">向量召回的分片数（默认 50）；开启重排后精排从中返回「精排 Top-K」条</div>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">检索相似度阈值 <span class="config-value">{{ config.min_score }}</span></div>
+                  <input type="range" min="0" max="1" step="0.05" v-model.number="config.min_score" class="config-slider" :style="sliderStyle(config.min_score, 0, 1, '#22c55e')">
+                  <div class="config-hint">仅保留相似度 ≥ 阈值的片段（混合检索按融合分）；0 = 不过滤</div>
+                </div>
+                <div v-if="config.search_method=='hybrid'" class="config-card">
+                  <div class="config-card-title">混合权重 <span class="config-value">向量 {{ Math.round(config.hybrid_weight*100) }}% / 关键词 {{ Math.round((1-config.hybrid_weight)*100) }}%</span></div>
+                  <input type="range" min="0" max="1" step="0.05" v-model.number="config.hybrid_weight" class="config-slider" :style="sliderStyle(config.hybrid_weight, 0, 1, '#22c55e')">
+                  <div class="config-hint">混合检索下向量分与 BM25 关键词分的占比</div>
                 </div>
               </div>
             </div>
