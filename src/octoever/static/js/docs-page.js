@@ -1042,7 +1042,7 @@ const DocsPage = {
         <div class="drawer-panel">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border)">
             <div style="display:flex;align-items:center;gap:5px;font-size:14px;font-weight:700">
-              <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:1px solid rgba(30,144,255,.55);border-radius:6px;flex-shrink:0"><span v-html="Icons.upload" style="color:var(--primary);display:inline-flex;align-items:center;justify-content:center"></span></span>
+              <span v-html="Icons.upload" style="color:#9ec9ff;display:inline-flex;align-items:center;justify-content:center"></span>
               <span>上传文档</span>
               <span style="font-size:11px;font-weight:400;color:var(--text-muted);background:var(--primary-light);padding:2px 8px;border-radius:10px">{{ currentKb?.name }}</span>
             </div>
@@ -1064,7 +1064,7 @@ const DocsPage = {
             <!-- 解析方式（作用于本次上传，默认可见，始终生效） -->
             <div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px">
               <div style="display:flex;align-items:center;gap:5px;margin-bottom:8px">
-                <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:1px solid rgba(30,144,255,.55);border-radius:6px;flex-shrink:0"><span v-html="Icons.zap" style="color:var(--primary);display:inline-flex;align-items:center;justify-content:center"></span></span>
+                <span v-html="Icons.zap" style="color:#9ec9ff;display:inline-flex;align-items:center;justify-content:center"></span>
                 <span style="font-size:12.5px;font-weight:600">解析方式</span>
                 <span style="font-size:10.5px;color:var(--text-muted)">作用于本次上传 · 图片/扫描件适用</span>
               </div>
@@ -1099,7 +1099,7 @@ const DocsPage = {
             <!-- 高级配置（本次覆盖分块策略与参数，默认折叠；解析方式在上方独立设置） -->
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:14px">
               <div @click="uploadAdvOpen=!uploadAdvOpen" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;cursor:pointer;background:var(--surface-alt,#fafbfc);font-size:12.5px;font-weight:600">
-                <span style="display:flex;align-items:center;gap:5px"><span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:1px solid rgba(30,144,255,.55);border-radius:6px;flex-shrink:0"><span v-html="Icons.sliders" style="color:var(--text-muted);display:inline-flex;align-items:center;justify-content:center"></span></span><span>高级配置（分块策略与参数）</span></span>
+                <span style="display:flex;align-items:center;gap:5px"><span v-html="Icons.sliders" style="color:#9ec9ff;display:inline-flex;align-items:center;justify-content:center"></span><span>高级配置（分块策略与参数）</span></span>
                 <span v-html="uploadAdvOpen?Icons.chevronDown:Icons.chevronRight" style="color:var(--text-muted);width:13px;height:13px"></span>
               </div>
               <div v-if="uploadAdvOpen" style="padding:14px">
