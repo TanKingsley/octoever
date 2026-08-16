@@ -139,7 +139,7 @@ def _ensure_default_kb(engine, tenant_id: str) -> tuple[str, bool]:
         session.add(KnowledgeBase(
             id=kb_id, tenant_id=tenant_id, name=DEFAULT_KB_NAME,
             description="系统初始知识库：存量文档已自动迁入，可手动新建业务分组/知识库迁移文档",
-            folder_id=None, strategy="recursive", search_method="vector",
+            folder_id=None, strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
         ))

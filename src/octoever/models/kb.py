@@ -37,7 +37,7 @@ class KnowledgeBase(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     folder_id: Mapped[str | None] = mapped_column(String(12), nullable=True, index=True)  # None = 根目录
     # 独立分块 / 检索配置（原全局 doc_config 迁移到默认知识库）
-    strategy: Mapped[str] = mapped_column(String(32), default="recursive")
+    strategy: Mapped[str] = mapped_column(String(32), default="auto")
     search_method: Mapped[str] = mapped_column(String(32), default="vector")
     chunk_size: Mapped[int] = mapped_column(Integer, default=500)
     chunk_overlap: Mapped[int] = mapped_column(Integer, default=50)

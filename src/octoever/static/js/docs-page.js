@@ -98,7 +98,7 @@ const DocsPage = {
       // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
-      config: { strategy:'recursive', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.7, rerank_min:10 },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.7, rerank_min:10 },
       rerankDeployed: [],   // reranker 服务已部署的重排模型名（用于下拉标注可用性）
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
@@ -110,7 +110,7 @@ const DocsPage = {
       drawerOpen: false, drawerFiles: [], uploading: false, uploadMsg: '',
       // 上传单批上限（.env UPLOAD_MAX_BATCH → 后端注入 window.UPLOAD_MAX_BATCH，兜底 20）
       uploadMaxBatch: window.UPLOAD_MAX_BATCH || 20,
-      uploadAdv: { strategy:'recursive', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method:'auto', parse_model:'' },
+      uploadAdv: { strategy:'auto', chunk_size:500, chunk_overlap:50, delimiter:'', parse_method:'auto', parse_model:'' },
       uploadAdvOpen: false,
       // 弹窗
       modal: null, modalName: '', modalDesc: '', modalFolderId: '',
@@ -264,7 +264,6 @@ const DocsPage = {
           this.currentKb = d;
           this.config = JSON.parse(JSON.stringify(d.config || this.config));
           if (this.config.parse_method === 'ocr' && !this.config.parse_model) this.config.parse_model = 'rapidocr';  // OCR 默认引擎
-          if (this.config.strategy === 'auto') this.config.strategy = 'recursive';  // 已移除「自动选择」选项，存量 auto 归一到递归拆分
           if (typeof this.config.rerank_enabled === 'undefined') this.config.rerank_enabled = false;
           if (typeof this.config.rerank_model === 'undefined') this.config.rerank_model = '';
           if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.7;
@@ -545,7 +544,7 @@ const DocsPage = {
       var kbModel = cfg.parse_model || '';
       if (kbPm === 'ocr' && !kbModel) kbModel = 'rapidocr';   // OCR 默认引擎
       this.drawerOpen = true; this.drawerFiles = []; this.uploadMsg = '';
-      this.uploadAdv = { strategy: cfg.strategy || 'recursive', chunk_size: cfg.chunk_size || 500, chunk_overlap: cfg.chunk_overlap || 50, delimiter: cfg.delimiter || '', parse_method: kbPm, parse_model: kbModel };
+      this.uploadAdv = { strategy: cfg.strategy || 'auto', chunk_size: cfg.chunk_size || 500, chunk_overlap: cfg.chunk_overlap || 50, delimiter: cfg.delimiter || '', parse_method: kbPm, parse_model: kbModel };
       this.uploadAdvOpen = false;
     },
     closeDrawer: function() { if (this.uploading) return; this.drawerOpen = false; this.drawerFiles = []; },
@@ -603,7 +602,7 @@ const DocsPage = {
         // 未修改时跟随模板 → 日后模板变更 + 存量重处理可联动，不残留旧模板值到 override。
         var cfg = this.config || {};
         var tpl = {
-          strategy: cfg.strategy || 'recursive',
+          strategy: cfg.strategy || 'auto',
           chunk_size: cfg.chunk_size || 500,
           chunk_overlap: cfg.chunk_overlap || 50,
           delimiter: cfg.delimiter || '',
@@ -1037,6 +1036,7 @@ const DocsPage = {
                 <div class="config-card">
                   <div class="config-card-title">分块策略</div>
                   <select v-model="config.strategy" class="config-select" style="font-size:13px">
+                    <option value="auto">自动选择（推荐）— 表格按行、文档按块</option>
                     <option value="recursive">递归拆分 — 按段落语义分块</option>
                     <option value="fixed">固定分块 — 按块大小切分，保证语句完整（500 上下）</option>
                     <option value="row">按行拆分 — 表格专用</option>
@@ -1356,6 +1356,7 @@ const DocsPage = {
                 <div style="margin-bottom:12px">
                   <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">分块策略</div>
                   <select v-model="uploadAdv.strategy" class="config-select" style="font-size:12.5px;width:100%">
+                    <option value="auto">自动选择（推荐）— 表格按行、文档按块</option>
                     <option value="recursive">递归拆分 — 按段落语义分块</option>
                     <option value="fixed">固定分块 — 按块大小切分，保证语句完整（500 上下）</option>
                     <option value="row">按行拆分 — 表格专用</option>
