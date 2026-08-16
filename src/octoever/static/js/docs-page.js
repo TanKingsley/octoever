@@ -1036,7 +1036,7 @@ const DocsPage = {
                 <div class="config-card">
                   <div class="config-card-title">分块策略</div>
                   <select v-model="config.strategy" class="config-select" style="font-size:13px">
-                    <option value="auto">自动选择（推荐）— 表格按行、文档按块、扫描件 OCR</option>
+                    <option value="auto">自动选择（推荐）— 表格按行、文档按块</option>
                     <option value="recursive">递归拆分 — 按段落语义分块，内容更连贯</option>
                     <option value="fixed">固定分块 — 按目标大小切块，保证语句完整</option>
                     <option value="row">按行拆分 — 表格专用，每行一个分块</option>
@@ -1356,7 +1356,7 @@ const DocsPage = {
                 <div style="margin-bottom:12px">
                   <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">分块策略</div>
                   <select v-model="uploadAdv.strategy" class="config-select" style="font-size:12.5px;width:100%">
-                    <option value="auto">自动选择（推荐）— 表格按行、文档按块、扫描件 OCR</option>
+                    <option value="auto">自动选择（推荐）— 表格按行、文档按块</option>
                     <option value="recursive">递归拆分 — 按段落语义分块，内容更连贯</option>
                     <option value="fixed">固定分块 — 按目标大小切块，保证语句完整</option>
                     <option value="row">按行拆分 — 表格专用，每行一个分块</option>
