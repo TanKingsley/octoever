@@ -95,10 +95,18 @@ const DocsPage = {
     filteredDocs: function() {
       var s = this.docSearch.trim().toLowerCase();
       var ft = this.fileTypeFilter;
-      return this.docs.filter(function(d) {
+      var list = this.docs.filter(function(d) {
         var nameOk = !s || d.filename.toLowerCase().indexOf(s) >= 0;
         var typeOk = ft === 'all' || d.file_type === ft || (ft === 'doc' && (d.file_type === 'doc' || d.file_type === 'docx'));
         return nameOk && typeOk;
+      });
+      // 按上传时间倒序（最新上传在最上）；无时间的排最后。created_at 为 YYYY-MM-DD HH:MM:SS 字符串可直接比较
+      return list.sort(function(a, b) {
+        var ta = a.created_at || '', tb = b.created_at || '';
+        if (ta === tb) return 0;
+        if (ta === '') return 1;
+        if (tb === '') return -1;
+        return ta < tb ? 1 : -1;
       });
     },
     hasProcessing: function() { return this.docs.some(function(d) { return d.status === 'processing' || d.status === 'pending'; }); },
