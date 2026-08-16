@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -508,3 +509,19 @@ async def folder_test_retrieve(folder_id: str, request: Request):
     store = get_doc_store(tenant_id=tenant)
     return await store.test_retrieve(q, rerank=rerank, kb_id=kb_ids,
                                      top_k=top_k, search_method=method)
+
+
+@router.get("/rerank/models")
+async def kb_rerank_models(request: Request):
+    """查询 reranker 服务已部署的重排模型（供前端下拉标注可用性）。
+
+    路由顺序在 /{kb_id} 之后，路径 /rerank/models 有两段不会误匹配单段 /{kb_id}。
+    reranker 服务不可用时降级为仅默认模型，不阻塞配置页。
+    """
+    get_tenant(request)
+    try:
+        from ..schema.retriever import RerankerClient
+        return await asyncio.to_thread(RerankerClient().models)
+    except Exception as e:
+        logger.warning(f"查询重排模型列表失败: {e}")
+        return {"deployed": [], "default": "bge-reranker-base"}

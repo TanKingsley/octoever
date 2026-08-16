@@ -48,6 +48,19 @@ class RerankerClient:
             self._client = httpx.Client(timeout=httpx.Timeout(30))
         return self._client
 
+    def models(self) -> dict:
+        """查询 reranker 服务已部署的模型列表（{deployed: [...], default: "..."}）。
+
+        服务不可用时返回空列表（前端按仅默认模型处理，不阻塞配置页）。
+        """
+        try:
+            resp = self._http.get(f"{self._base_url}/models", timeout=httpx.Timeout(5))
+            if resp.status_code != 200:
+                return {"deployed": [], "default": ""}
+            return resp.json()
+        except Exception:
+            return {"deployed": [], "default": ""}
+
     def rerank(self, question: str, docs: list[str], model: str | None = None) -> list[float]:
         """对 (question, doc) 对打分，返回 sigmoid 归一化分数（0~1，高分 = 更相关）。
 

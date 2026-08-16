@@ -76,6 +76,7 @@ const DocsPage = {
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
       config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:3, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.5 },
+      rerankDeployed: [],   // reranker 服务已部署的重排模型名（用于下拉标注可用性）
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
       previewId: null, previewSheetIdx: 0, previewContent: '', previewChunks: [], previewTable: null,
@@ -238,6 +239,7 @@ const DocsPage = {
           if (typeof this.config.rerank_model === 'undefined') this.config.rerank_model = '';
           if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.5;
         }
+        this.loadRerankModels();  // 刷新重排模型可用性标注（不阻塞，失败仅默认项可用）
       } catch(e) {}
     },
     loadKbDocs: async function() {
@@ -372,14 +374,25 @@ const DocsPage = {
       if (method === 'vl') return [];   // VL 模型尚未接入，下拉为空
       return [];
     },
-    // 重排模型选项：空 = 用默认已部署模型；其余需本地 data/models/ 下存在（未部署回退默认）
+    // 重排模型选项：空 = 用默认已部署模型；其余标注是否已部署（未部署置灰禁用）
     rerankModelOptions: function() {
+      var d = this.rerankDeployed || [];
+      var has = function(n) { return d.indexOf(n) >= 0; };
       return [
-        { v:'', label:'默认模型', badge:'已部署' },
-        { v:'bge-reranker-base', label:'BGE Reranker Base', badge:'默认' },
-        { v:'bge-reranker-large', label:'BGE Reranker Large' },
-        { v:'bge-reranker-v2-m3', label:'BGE Reranker V2 M3' },
+        { v:'', label:'默认模型', badge:'已部署', deployed:true },
+        { v:'bge-reranker-base', label:'BGE Reranker Base', badge:'默认', deployed:has('bge-reranker-base') },
+        { v:'bge-reranker-large', label:'BGE Reranker Large', deployed:has('bge-reranker-large') },
+        { v:'bge-reranker-v2-m3', label:'BGE Reranker V2 M3', deployed:has('bge-reranker-v2-m3') },
       ];
+    },
+    // 拉取 reranker 服务已部署模型（标注下拉可用性）；失败留空数组，仅默认项可用
+    loadRerankModels: async function() {
+      try {
+        var r = await fetch('/api/v1/kb/rerank/models');
+        if (!r.ok) { this.rerankDeployed = []; return; }
+        var j = await r.json();
+        this.rerankDeployed = (j && j.deployed) || [];
+      } catch(e) { this.rerankDeployed = []; }
     },
     // 切换解析方式时重置模型为该方法默认（auto→''，ocr→rapidocr，vl→''）
     parseMethodDefault: function(v) { return v === 'ocr' ? 'rapidocr' : ''; },
@@ -1041,9 +1054,9 @@ const DocsPage = {
                 <div class="config-card">
                   <div class="config-card-title">重排模型</div>
                   <select v-model="config.rerank_model" class="config-select" style="font-size:13px">
-                    <option v-for="m in rerankModelOptions()" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
+                    <option v-for="m in rerankModelOptions()" :key="m.v" :value="m.v" :disabled="!m.deployed" :style="m.deployed?'':'color:#94a3b8'">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}{{ m.deployed ? '' : ' — 未部署' }}</option>
                   </select>
-                  <div class="config-hint">仅已部署模型生效，未部署自动回退默认</div>
+                  <div class="config-hint">已部署：{{ rerankDeployed.length ? rerankDeployed.join('、') : '仅默认模型' }}；未部署模型置灰禁用</div>
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">重排阈值 <span class="config-value">{{ config.rerank_threshold }}</span></div>

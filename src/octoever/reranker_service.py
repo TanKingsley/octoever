@@ -101,8 +101,16 @@ class RerankResponse(BaseModel):
 
 def _resolve_request_model(req_model: str | None) -> CrossEncoder:
     """按请求选择模型：默认已加载模型；指定且本地存在时懒加载缓存，失败回退默认。"""
-    if not req_model or req_model in (settings.reranker_model_name, _default_model_name):
-        return model  # 请求的就是默认模型，直接用已加载实例
+    if not req_model:
+        return model  # 空 = 默认模型，直接用已加载实例
+    # 别名归一化：默认模型可用 完整本地路径 / HF 名 / 目录名 任意形式指定，避免重复加载
+    default_aliases = {settings.reranker_model_name, _default_model_name}
+    if _default_model_name:
+        default_aliases.add(Path(_default_model_name).name)
+    if settings.reranker_model_name and "/" in settings.reranker_model_name:
+        default_aliases.add(settings.reranker_model_name.split("/")[-1])
+    if req_model in default_aliases:
+        return model
     loaded = _extra_models.get(req_model)
     if loaded is not None:
         return loaded
@@ -125,6 +133,25 @@ def _resolve_request_model(req_model: str | None) -> CrossEncoder:
 @app.get("/health")
 async def health():
     return {"status": "ok", "model_loaded": model is not None}
+
+
+@app.get("/models")
+async def list_models() -> dict:
+    """列出已部署的重排模型（data/models 下含 config.json 的目录 + 默认模型）。
+
+    前端用它标注下拉可用性：未部署的模型选项置灰禁用，避免选了又静默回退。
+    """
+    local = Path(__file__).resolve().parent.parent.parent / settings.reranker_local_dir
+    base = local.parent
+    deployed: list[str] = []
+    if base.exists():
+        for p in base.iterdir():
+            if p.is_dir() and (p / "config.json").exists():
+                deployed.append(p.name)
+    default = Path(_default_model_name).name if _default_model_name else settings.reranker_model_name
+    if default and default not in deployed:
+        deployed.insert(0, default)
+    return {"deployed": sorted(deployed), "default": default}
 
 
 @app.post("/rerank", response_model=RerankResponse)
