@@ -981,14 +981,14 @@ const DocsPage = {
       </div>
 
       <!-- ═══ 文档预览（全屏覆盖） ═══ -->
-      <div v-if="view==='preview'&&previewId" style="flex:1;min-height:0;overflow-y:auto;padding-bottom:16px">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
+      <div v-if="view==='preview'&&previewId" style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-shrink:0">
           <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600">
             <button @click="backFromPreview" style="display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer"><span v-html="'<svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; style=&quot;width:12px;height:12px&quot;><polyline points=&quot;15 18 9 12 15 6&quot;/></svg>'" style="width:12px;height:12px;display:inline-flex"></span> 返回</button>
             <span style="color:var(--text-muted)">文档预览</span>
           </div>
         </div>
-        <div v-if="previewTable&&previewTable.sheets" style="margin-bottom:20px">
+        <div v-if="previewTable&&previewTable.sheets" style="margin-bottom:20px;flex-shrink:0">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
             <div style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px"><span v-html="Icons.table" style="color:var(--primary);width:16px;height:16px"></span> 表格预览 · {{ previewTable.sheets.length }} 个 Sheet</div>
           </div>
@@ -1007,14 +1007,14 @@ const DocsPage = {
             </div>
           </div>
         </div>
-        <div style="display:flex;gap:16px">
-          <div style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.file" style="color:var(--text-muted);width:14px;height:14px"></span> 原始文本 <span v-if="selectedChunkIdx>=0" style="font-weight:400;color:var(--primary);font-size:11px">— 关联分块 #{{ selectedChunkIdx+1 }}</span></div>
-            <div id="doc-preview-raw" style="background:var(--surface-alt,#fafbfc);border:1px solid var(--border);border-radius:10px;padding:14px;font-size:12px;line-height:1.7;white-space:pre-wrap;max-height:420px;overflow:auto;font-family:var(--mono)" v-html="highlightedContent"></div>
+        <div style="display:flex;gap:16px;flex:1;min-height:0">
+          <div style="flex:1;min-width:0;min-height:0;display:flex;flex-direction:column">
+            <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-shrink:0"><span v-html="Icons.file" style="color:var(--text-muted);width:14px;height:14px"></span> 原始文本 <span v-if="selectedChunkIdx>=0" style="font-weight:400;color:var(--primary);font-size:11px">— 关联分块 #{{ selectedChunkIdx+1 }}</span></div>
+            <div id="doc-preview-raw" style="background:var(--surface-alt,#fafbfc);border:1px solid var(--border);border-radius:10px;padding:14px;font-size:12px;line-height:1.7;white-space:pre-wrap;flex:1;min-height:0;overflow:auto;font-family:var(--mono)" v-html="highlightedContent"></div>
           </div>
-          <div style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.cube" style="color:var(--primary);width:14px;height:14px"></span> 分块列表 · {{ previewChunks.length }}</div>
-            <div style="max-height:420px;overflow-y:auto">
+          <div style="flex:1;min-width:0;min-height:0;display:flex;flex-direction:column">
+            <div style="font-weight:600;font-size:12px;margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-shrink:0"><span v-html="Icons.cube" style="color:var(--primary);width:14px;height:14px"></span> 分块列表 · {{ previewChunks.length }}</div>
+            <div style="flex:1;min-height:0;overflow-y:auto">
               <div v-if="!previewChunks.length" style="color:var(--text-muted);text-align:center;padding:40px 20px">
                 <span v-html="Icons.alert" style="opacity:.2;display:block;margin:0 auto 10px;width:32px;height:32px"></span>
                 <div style="font-size:12px">暂无分块</div>
