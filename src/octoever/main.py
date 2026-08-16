@@ -239,23 +239,27 @@ except Exception as e:
 static_dir = Path(__file__).parent / "static"
 
 def _cache_version() -> str:
-    """每次启动时计算版本号，用于前端资源缓存破坏。"""
+    """前端资源缓存破坏版本号 = static/js + static/css 最新文件修改时间（秒）。
+
+    每次渲染页面时实时计算（仅 os.stat，微秒级），不再冻结在启动时：
+    - git pull 更新任意 js/css → 下次刷新 ?v= 变化 → 浏览器自动拉新，前端改动无需重启
+    - 不依赖 git（容器内无 .git 也正常）；Python 改动仍需重启进程
+    """
     try:
-        r = _sp.run(["git","rev-parse","--short","HEAD"], capture_output=True, text=True, timeout=5, cwd=Path(__file__).parent.parent.parent)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip()
-    except Exception:
-        pass
-    # 回退：用 static/js 目录下最新文件的修改时间
-    try:
-        js_dir = static_dir / "js"
-        if js_dir.exists():
-            return str(int(max(f.stat().st_mtime for f in js_dir.rglob("*.js") if f.is_file())))
+        latest = 0.0
+        for sub in ("js", "css"):
+            d = static_dir / sub
+            if d.exists():
+                latest = max(latest, max(
+                    f.stat().st_mtime for f in d.rglob("*")
+                    if f.is_file() and f.suffix in (".js", ".css")
+                ))
+        if latest:
+            return str(int(latest))
     except Exception:
         pass
     return "dev"
 
-_CACHE_VER = _cache_version()
 _CACHE_VER_PLACEHOLDER = "{{CACHE_VER}}"
 if static_dir.exists():
     # 子目录挂载（必须在 /static 之前，否则会被拦截）
@@ -289,7 +293,7 @@ if static_dir.exists():
 
         async def _page(_file=_file, _headers=_headers):
             content = (static_dir / _file).read_text()
-            content = content.replace(_CACHE_VER_PLACEHOLDER, _CACHE_VER)
+            content = content.replace(_CACHE_VER_PLACEHOLDER, _cache_version())
             content = content.replace("{{UPLOAD_MAX_BATCH}}", str(settings.upload_max_batch))
             return Response(content=content, media_type="text/html", headers=_headers or {})
 
