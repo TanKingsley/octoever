@@ -903,7 +903,7 @@ const DocsPage = {
               </table>
               </div>
               <!-- 分页：仿任务中心，固定在表格容器底部（flex-shrink:0），表格滚动时始终可见 -->
-              <div v-if="filteredDocs.length > 0" style="display:flex;align-items:center;gap:6px;justify-content:center;padding:10px 12px;flex-wrap:wrap;font-size:12.5px;border-top:1px solid var(--border);flex-shrink:0">
+              <div v-if="filteredDocs.length > 0" style="display:flex;align-items:center;gap:6px;justify-content:center;padding:10px 12px;flex-wrap:wrap;font-size:12.5px;flex-shrink:0">
                 <span style="font-size:12px;color:var(--text-muted)">共 {{ filteredDocs.length }} 条</span>
                 <button :disabled="docPage<=1" @click="docPage--" :style="{borderRadius:'6px',padding:'5px 12px',fontSize:'12px',cursor:docPage<=1?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage<=1?0.4:1,transition:'all .15s'}">◀ 上一页</button>
                 <span :style="{padding:'4px 12px',borderRadius:'6px',fontWeight:'600',fontSize:'12px',background:'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)',color:'#fff'}">第 {{ docPage }} 页</span>
