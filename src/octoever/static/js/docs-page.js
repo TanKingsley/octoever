@@ -901,8 +901,8 @@ const DocsPage = {
                 </tbody>
               </table>
             </div>
-            <!-- 分页：仿任务中心彩虹页码控件 -->
-            <div v-if="docTotalPages > 1" style="display:flex;align-items:center;gap:10px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap">
+            <!-- 分页：仿任务中心彩虹页码控件（有文档即显示，便于观察；一页时按钮禁用） -->
+            <div v-if="filteredDocs.length > 0" style="display:flex;align-items:center;gap:10px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap">
               <span style="font-size:12px;color:var(--text-muted)">共 {{ filteredDocs.length }} 条</span>
               <button :disabled="docPage<=1" @click="docPage--" :style="{borderRadius:'6px',padding:'4px 10px',fontSize:'12px',cursor:docPage<=1?'not-allowed':'pointer',border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',opacity:docPage<=1?0.5:1,transition:'all .15s'}">◀ 上一页</button>
               <span :style="{padding:'4px 12px',borderRadius:'6px',fontWeight:'600',fontSize:'12px',background:'linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa)',color:'#fff'}">第 {{ docPage }} 页</span>
