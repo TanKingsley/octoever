@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Request
 
-from ..utils.doc_store import DocStore, get_doc_store
+from ..utils.doc_store import get_doc_store
 from .deps import get_tenant
 
 logger = logging.getLogger(__name__)
@@ -41,22 +41,6 @@ def _require_upload(request: Request) -> None:
         raise HTTPException(status_code=403, detail="需 admin 或 analyst 权限")
 
 
-# ── 配置（已废弃，兼容默认知识库：读/写均落到默认 KB，前端已改走 /kb/{id}/config） ──
-
-@router.get("/config")
-async def get_config(request: Request):
-    return get_doc_store(tenant_id=get_tenant(request)).get_config()
-
-
-@router.put("/config")
-async def update_config(request: Request):
-    _require_upload(request)
-    body = await request.json()
-    get_doc_store(tenant_id=get_tenant(request)).set_config(body)
-    logger.info(f"更新文档配置（旧接口 → 默认知识库）")
-    return {"status": "ok"}
-
-
 # ── 文档操作 ──
 
 @router.get("")
@@ -68,32 +52,6 @@ async def list_docs(request: Request):
              "status": e.status, "error": e.error, "stages": e.stages,
              "created_at": e.created_at, "text_chars": e.text_chars,
              "meta": _doc_meta(e, store)} for e in store.list_all()]
-
-
-@router.post("/upload")
-async def upload_docs(request: Request, files: list[UploadFile] = File(...)):
-    """上传文档（已废弃，兼容默认知识库：落默认 KB，前端已改走 /kb/{kb_id}/upload）。
-    支持批量，最多 200 个。返回预览数据，需调用 process 确认入库。"""
-    _require_upload(request)
-    if len(files) > 200:
-        raise HTTPException(status_code=400, detail="单次最多 200 个文件")
-    results = []
-    store = get_doc_store(tenant_id=get_tenant(request))
-    for file in files:
-        filename = file.filename or "untitled"
-        raw = await file.read()
-        if len(raw) > 20 * 1024 * 1024:
-            results.append({"filename": filename, "status": "rejected", "error": "超过 20MB 限制"})
-            continue
-        try:
-            entry = await store.add(filename, raw, preview_only=True)
-            preview = DocStore.preview_content(filename, raw)
-            results.append({"filename": filename, "id": entry.id, "status": "pending",
-                            "preview": preview})
-        except Exception as e:
-            results.append({"filename": filename, "status": "error", "error": str(e)[:200]})
-    logger.info(f"上传文档: count={len(files)}")
-    return {"results": results}
 
 
 @router.post("/{doc_id}/process")

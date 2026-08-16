@@ -128,18 +128,21 @@ data/{tenant_id}/
 ## 五、API 设计
 
 ```
+# 知识库文档管理（现行）：上传/配置走 /kb，文档操作走 /docs/{id}
+POST   /api/v1/kb/{kb_id}/upload     → 上传文档到知识库（异步后台解析）
+PUT    /api/v1/kb/{kb_id}/config     → 更新知识库配置（含解析方式）
+GET    /api/v1/kb/{kb_id}/docs       → 知识库文档列表
 GET    /api/v1/docs                  → 文档列表
-GET    /api/v1/docs/config           → 分块配置
-PUT    /api/v1/docs/config           → 更新配置
-POST   /api/v1/docs/upload           → 上传文档（异步）
-GET    /api/v1/docs/jobs/{id}        → 任务状态
 GET    /api/v1/docs/{id}             → 文档详情
 GET    /api/v1/docs/{id}/content     → 原始文本预览
 GET    /api/v1/docs/{id}/chunks      → 分块列表
+POST   /api/v1/docs/{id}/process     → 确认入库（后台解析）
 POST   /api/v1/docs/test-retrieve    → 检索测试
 DELETE /api/v1/docs/{id}             → 删除文档
 POST   /api/v1/docs/batch-delete     → 批量删除
 POST   /api/v1/docs/{id}/reprocess   → 重新处理
+
+# 已删除（v0.12 前废弃接口）：/docs/config（读/写）、/docs/upload
 ```
 
 ## 六、异常处理
