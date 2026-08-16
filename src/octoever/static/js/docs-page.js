@@ -1076,14 +1076,14 @@ const DocsPage = {
                   <select v-model="config.search_method" class="config-select"><option value="vector">向量检索</option><option value="hybrid">混合检索（向量 + 关键词）</option></select>
                 </div>
                 <div class="config-card">
-                  <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
-                  <input type="range" min="5" max="100" step="5" v-model.number="config.top_k" class="config-slider" :style="sliderStyle(config.top_k, 5, 100, '#22c55e')">
-                  <div class="config-hint">向量召回的分片数（默认 50）；开启重排后精排从中返回「精排 Top-K」条</div>
-                </div>
-                <div class="config-card">
                   <div class="config-card-title">检索相似度阈值 <span class="config-value">{{ config.min_score }}</span></div>
                   <input type="range" min="0" max="1" step="0.05" v-model.number="config.min_score" class="config-slider" :style="sliderStyle(config.min_score, 0, 1, '#22c55e')">
                   <div class="config-hint">仅保留相似度 ≥ 阈值的片段（混合检索按融合分）；0 = 不过滤</div>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
+                  <input type="range" min="5" max="100" step="5" v-model.number="config.top_k" class="config-slider" :style="sliderStyle(config.top_k, 5, 100, '#22c55e')">
+                  <div class="config-hint">最多返回的分块数（默认 50）；开启重排后精排从中返回「精排 Top-K」条</div>
                 </div>
                 <div v-if="config.search_method=='hybrid'" class="config-card">
                   <div class="config-card-title">混合权重 <span class="config-value">向量 {{ Math.round(config.hybrid_weight*100) }}% / 关键词 {{ Math.round((1-config.hybrid_weight)*100) }}%</span></div>
