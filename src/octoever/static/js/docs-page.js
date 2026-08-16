@@ -91,6 +91,8 @@ const DocsPage = {
       confirming: false,
       // 操作列：删除按钮两击确认（第一击武装成红色「确认删除」，第二击执行）
       confirmDelId: null,
+      // 批量按钮两击确认：'delete'=删除选中 | 'reprocess'=全部重处理 | null=未武装
+      confirmBatch: null,
     };
   },
   computed: {
@@ -306,6 +308,21 @@ const DocsPage = {
     opBtnDelStyle: function() {
       return { display:'inline-flex', alignItems:'center', justifyContent:'center', height:'32px', borderRadius:'8px', background:'#ff8a8a', color:'#fff', border:'1px solid #ff8a8a', cursor:'pointer', transition:'all .15s', lineHeight:'1', padding:'0 12px', fontWeight:'600', fontSize:'12px', whiteSpace:'nowrap' };
     },
+    // 批量按钮（删除选中/全部重处理）：无填充 + 边框，武装后红底白字
+    batchBtnStyle: function(kind) {
+      var armed = this.confirmBatch === kind;
+      var base = { borderRadius:'7px', fontSize:'12px', padding:'6px 14px', cursor:'pointer', display:'inline-flex', alignItems:'center', gap:'6px', lineHeight:'1', whiteSpace:'nowrap', transition:'all .15s' };
+      if (armed) return Object.assign({ background:'#ff8a8a', color:'#fff', border:'1px solid #ff8a8a' }, base);
+      return Object.assign({ background:'transparent', color:'var(--text)', border:'1px solid var(--border)' }, base);
+    },
+    batchBtnHover: function(el, kind) {
+      if (this.confirmBatch === kind) return;
+      el.style.borderColor = kind === 'delete' ? 'var(--danger)' : 'var(--primary)';
+      el.style.color = kind === 'delete' ? 'var(--danger)' : 'var(--primary)';
+    },
+    batchBtnLeave: function(el) { el.style.borderColor = ''; el.style.color = ''; },
+    selCount: function() { return this.docs.filter(function(d) { return d._sel; }).length; },
+    completedCount: function() { return this.docs.filter(function(d) { return d.status === 'completed'; }).length; },
     parseMethodBtnStyle: function(v, cur) {
       var on = this.uploadAdv.parse_method === v;
       return { background: on ? 'var(--primary)' : 'transparent',
@@ -531,14 +548,16 @@ const DocsPage = {
         this.toast('配置已保存', 'success');
         await this.loadKbDetail();
         var ok = await window.showConfirm('配置仅对后续上传文档生效，存量文档需手动重新处理。\n是否对全部已完成文档重新分块？', '全部重处理');
-        if (ok) this.reprocessAll();
+        if (ok) this._doReprocessAll(this.docs.filter(function(x) { return x.status === 'completed'; }));
       } catch(e) { this.toast('保存失败', 'error'); }
     },
     reprocessAll: async function() {
       var d = this.docs.filter(function(x) { return x.status === 'completed'; });
       if (!d.length) { this.toast('当前没有已完成文档', 'warning'); return; }
-      var ok = await window.showConfirm('将对全部 ' + d.length + ' 个已完成文档重新处理，继续？', '重新处理');
-      if (!ok) return;
+      if (!this._armBatch('reprocess')) return;
+      this._doReprocessAll(d);
+    },
+    _doReprocessAll: async function(d) {
       for (var i = 0; i < d.length; i++) { try { await fetch('/api/v1/docs/' + d[i].id + '/reprocess', { method: 'POST' }); } catch(e) {} }
       this.loadKbDocs(); this.toast('已开始', 'success');
     },
@@ -575,11 +594,19 @@ const DocsPage = {
         this.loadKbDocs(); this.refreshStats(); this.toast('已删除', 'success');
       } catch(e) {}
     },
+    // 批量按钮统一的两击确认：返回 true 表示本次应执行，false 表示已武装待二次点击
+    _armBatch: function(kind) {
+      if (this.confirmBatch === kind) { this.confirmBatch = null; if (this._batchTimer) { clearTimeout(this._batchTimer); this._batchTimer = null; } return true; }
+      var self = this;
+      this.confirmBatch = kind;
+      if (this._batchTimer) clearTimeout(this._batchTimer);
+      this._batchTimer = setTimeout(function() { self.confirmBatch = null; self._batchTimer = null; }, 5000);
+      return false;
+    },
     deleteSelected: async function() {
       var sel = this.docs.filter(function(d) { return d._sel; });
       if (!sel.length) return;
-      var ok = await window.showConfirm('确定删除选中的 ' + sel.length + ' 个文档？此操作不可撤销。', '删除');
-      if (!ok) return;
+      if (!this._armBatch('delete')) return;
       try {
         await fetch('/api/v1/docs/batch-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: sel.map(function(d) { return d.id; }) }) });
         this.loadKbDocs(); this.refreshStats(); this.toast('已删除 ' + sel.length + ' 个文档', 'success');
@@ -800,9 +827,9 @@ const DocsPage = {
                 <input v-model="docSearch" placeholder="搜索文档..." style="width:100%;padding:8px 12px 8px 32px;border:1.5px solid var(--border);border-radius:8px;font-size:13px;outline:none;background:var(--bg);color:var(--text);transition:border-color .15s" @focus="e=>e.target.style.borderColor='var(--primary)'" @blur="e=>e.target.style.borderColor='var(--border)'">
               </div>
               <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;font-weight:500">{{ filteredDocs.length }}/{{ docs.length }}</span>
-              <button class="btn btn-sm" style="background:var(--danger);color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="deleteSelected"><span v-html="Icons.trash" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>删除选中</button>
+              <button class="btn btn-sm" :style="batchBtnStyle('delete')" @click="deleteSelected" @mouseenter="batchBtnHover($event.currentTarget,'delete')" @mouseleave="batchBtnLeave($event.currentTarget)"><span v-html="Icons.trash" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='delete' ? '确认删除 ' + selCount() + ' 个' : '删除选中' }}</button>
               <button v-if="docs.some(d=>d.status==='failed')" class="btn btn-sm" style="background:#f59e0b;color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessFailed"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>重试失败</button>
-              <button v-if="docs.some(d=>d.status==='completed')" class="btn btn-sm" style="background:var(--primary);color:#fff;border:none;border-radius:7px;font-size:12px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1;white-space:nowrap" @click="reprocessAll"><span v-html="Icons.refresh" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>全部重处理</button>
+              <button v-if="docs.some(d=>d.status==='completed')" class="btn btn-sm" :style="batchBtnStyle('reprocess')" @click="reprocessAll" @mouseenter="batchBtnHover($event.currentTarget,'reprocess')" @mouseleave="batchBtnLeave($event.currentTarget)"><span v-html="Icons.sync" style="display:inline-flex;width:14px;height:14px;flex-shrink:0;align-items:center"></span>{{ confirmBatch==='reprocess' ? '确认重处理 ' + completedCount() + ' 个' : '全部重处理' }}</button>
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
