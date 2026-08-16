@@ -82,7 +82,7 @@ const DocsPage = {
       // 页面级 tab：kb=知识库管理 | retrieve=检索测试
       pageTab: 'kb',
       // 检索测试（tab 内嵌）
-      kbs: [], kbId: '', topK: 3, question: '', loading: false, results: [], searched: false, searchErr: '', kbConfig: null,
+      kbs: [], kbId: '', topK: 3, question: '', loading: false, results: [], searched: false, searchErr: '', retrieveInfo: '', kbConfig: null,
       // 检索作用域：kb=按知识库 | folder=按文件夹（跨其下全部知识库）
       scope: 'kb', folders: [], folderId: '', searchMethod: 'vector',
       // 视图：root=根目录网格 | folder=文件夹 | kb=知识库详情 | preview=文档预览
@@ -322,10 +322,10 @@ const DocsPage = {
       this.topK = (t && t > 0 && t <= 20) ? t : 3;
       this.searchMethod = (k.config && k.config.search_method) || 'vector';
     },
-    selectKb: function() { this.results = []; this.searched = false; this.searchErr = ''; this.loadConfig(); },
-    selectFolder: function() { this.results = []; this.searched = false; this.searchErr = ''; },
+    selectKb: function() { this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = ''; this.loadConfig(); },
+    selectFolder: function() { this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = ''; },
     onScopeChange: async function() {
-      this.results = []; this.searched = false; this.searchErr = '';
+      this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = '';
       if (this.scope === 'folder') await this.loadFolders();
     },
     scopeBtnStyle: function(t) {
@@ -438,8 +438,8 @@ const DocsPage = {
     parseMethodDefault: function(v) { return v === 'ocr' ? 'rapidocr' : ''; },
     setParseMethod: function(v, target) { target.parse_method = v; target.parse_model = this.parseMethodDefault(v); },
     clearDrawerFiles: function() { this.drawerFiles = []; },
-    onTopKChange: function() { this.results = []; this.searchErr = ''; },
-    onSearchMethodChange: function() { this.results = []; this.searchErr = ''; },
+    onTopKChange: function() { this.results = []; this.searchErr = ''; this.retrieveInfo = ''; },
+    onSearchMethodChange: function() { this.results = []; this.searchErr = ''; this.retrieveInfo = ''; },
     doSearch: async function() {
       if (!this.canSearch) return;
       this.loading = true; this.searched = false; this.results = []; this.searchErr = '';
@@ -454,6 +454,10 @@ const DocsPage = {
         });
         if (!r.ok) { var j = await r.json().catch(function(){return {};}); throw new Error((j && j.detail) || ('HTTP ' + r.status)); }
         this.results = await r.json();
+        // 后端可能返回一条 source=info 的说明项（重排模式提示），单独展示为顶部提示，不进结果卡片
+        this.retrieveInfo = '';
+        var _info = this.results.find(function(x){ return x.source === 'info'; });
+        if (_info) { this.retrieveInfo = _info.text || ''; this.results = this.results.filter(function(x){ return x.source !== 'info'; }); }
       } catch(e) { this.searchErr = e.message || String(e); }
       this.searched = true;
       this.loading = false;
@@ -1276,6 +1280,7 @@ const DocsPage = {
           <div style="font-size:12.5px;color:var(--text-muted)">正在向量化问题并检索「{{ scopeLabel }}」...</div>
         </div>
         <div v-if="searched && !loading" style="padding-top:18px">
+          <div v-if="retrieveInfo" style="font-size:12px;color:var(--text-secondary);background:var(--bg);border:1px solid var(--border);border-left:3px solid var(--primary);padding:8px 12px;border-radius:8px;margin-bottom:12px;line-height:1.5">{{ retrieveInfo }}</div>
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;display:flex;align-items:center;gap:8px">
             共 <b style="color:var(--primary)">{{ results.length }}</b> 条结果
             <span v-if="searchErr" style="color:#ef4444">— {{ searchErr }}</span>

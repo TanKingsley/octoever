@@ -36,6 +36,25 @@ _RERANK_MAX = 50           # 重排候选上限（控延迟，只精排前 50 �
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 
+def _diversify(items: list[dict], final_n: int) -> list[dict]:
+    """跨文档分散：每个文档最多出 max(1, min(3, ceil(final_n/3))) 条，
+    避免单个大文件（如数百块的按行拆分表格）在 top-k 里霸榜、挤掉其他文档。
+    items 需已按相关度降序（含重排），结果仍保持该顺序。
+    """
+    max_per_doc = max(1, min(3, (final_n + 2) // 3))
+    count: dict[str, int] = {}
+    out: list[dict] = []
+    for it in items:
+        d = it.get("doc_id") or str(it.get("chunk_id", "")).rsplit("_", 1)[0]
+        if count.get(d, 0) >= max_per_doc:
+            continue
+        out.append(it)
+        count[d] = count.get(d, 0) + 1
+        if len(out) >= final_n:
+            break
+    return out
+
+
 @dataclass
 class DocEntry:
     id: str = ""
@@ -948,10 +967,13 @@ class DocStore:
                     except Exception as e:
                         logger.warning(f"重排失败，回退原顺序: {e}")
 
+            # 跨文档分散：避免单个大文件（如数百块的行拆分表格）在 top-k 里霸榜
+            merged = _diversify(merged, final_n)
+
             # 拼 prompt + 邻块上下文
             lines = []
             ctx_seen = set()
-            for c in merged[:final_n]:
+            for c in merged:
                 ctx_seen.add(c["text"])
                 doc_id, chunk_index = self._chunk_attr(c["chunk_id"])
                 name = names.get(doc_id, doc_id) or "?"
@@ -1069,7 +1091,8 @@ class DocStore:
                     except Exception as e:
                         logger.warning(f"重排失败，回退原排序: {e}")
 
-            result = items[:final_n]
+            # 跨文档分散：避免单个大文件霸榜，保证结果覆盖多个文档
+            result = _diversify(items, final_n)
 
             if rerank_on:
                 rr_model = cfg.get("rerank_model") or "默认模型"
