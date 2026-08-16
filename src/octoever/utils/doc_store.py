@@ -29,6 +29,7 @@ _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 50        # 检索召回 Top-K（向量一次取前 N 候选，作为精确/BM25 过滤集）
 _DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K（重排后最终返回的分片数，也是保底数）
+_DEFAULT_RERANK_THRESHOLD = 0.7  # 重排阈值默认
 _RERANK_MAX = 50           # 重排候选上限（控延迟，只精排前 50 条）
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
@@ -157,7 +158,7 @@ class DocStore:
                     "chunk_size": _DEFAULT_CHUNK_SIZE, "chunk_overlap": _DEFAULT_CHUNK_OVERLAP,
                     "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
                     "parse_model": "", "rerank_enabled": False, "rerank_model": "",
-                    "rerank_threshold": 0.5, "rerank_min": _DEFAULT_RERANK_MIN}
+                    "rerank_threshold": _DEFAULT_RERANK_THRESHOLD, "rerank_min": _DEFAULT_RERANK_MIN}
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -179,7 +180,7 @@ class DocStore:
                     "parse_model": row.parse_model or defaults["parse_model"],
                     "rerank_enabled": bool(getattr(row, "rerank_enabled", False)),
                     "rerank_model": getattr(row, "rerank_model", "") or "",
-                    "rerank_threshold": float(getattr(row, "rerank_threshold", 0.5) or 0.5),
+                    "rerank_threshold": float(getattr(row, "rerank_threshold", _DEFAULT_RERANK_THRESHOLD) or _DEFAULT_RERANK_THRESHOLD),
                     "rerank_min": int(getattr(row, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
@@ -230,7 +231,7 @@ class DocStore:
             row.parse_model = cfg.get("parse_model", row.parse_model)
             row.rerank_enabled = str(cfg.get("rerank_enabled", row.rerank_enabled)).lower() in ("1", "true", "yes", "on")
             row.rerank_model = str(cfg.get("rerank_model", row.rerank_model))[:64]
-            row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold) or 0.5)
+            row.rerank_threshold = float(cfg.get("rerank_threshold", row.rerank_threshold) or _DEFAULT_RERANK_THRESHOLD)
             row.rerank_min = min(max(int(cfg.get("rerank_min", row.rerank_min) or _DEFAULT_RERANK_MIN), 1), 100)
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
@@ -913,7 +914,7 @@ class DocStore:
                         docs = [c["text"] for c in merged[:_RERANK_MAX]]
                         scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
                         ranked = sorted(zip(scores, merged[:_RERANK_MAX]), key=lambda x: -x[0])
-                        threshold = float(cfg.get("rerank_threshold") or 0.5)
+                        threshold = float(cfg.get("rerank_threshold") or _DEFAULT_RERANK_THRESHOLD)
                         # 精排返回 Top-K：rerank_min>0 用配置值（≤top_k），否则跟 top_k
                         rerank_n = int(cfg.get("rerank_min") or 0)
                         rerank_n = min(rerank_n if rerank_n > 0 else top_k, top_k)
@@ -1026,7 +1027,7 @@ class DocStore:
                         items.sort(key=lambda x: -x["score"])
                         rn = int(cfg.get("rerank_min") or 0)
                         rn = min(rn if rn > 0 else tpk, tpk)
-                        threshold = float(cfg.get("rerank_threshold") or 0.5)
+                        threshold = float(cfg.get("rerank_threshold") or _DEFAULT_RERANK_THRESHOLD)
                         kept = [it for it in items if it["score"] >= threshold]
                         if len(kept) < rn:  # 阈值再高也别空手，至少给 rn 条
                             kept = items[:rn]

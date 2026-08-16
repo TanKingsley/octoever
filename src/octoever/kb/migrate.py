@@ -35,6 +35,7 @@ _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 50        # 检索召回 Top-K
 _DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K
+_DEFAULT_RERANK_THRESHOLD = 0.7
 
 
 def default_kb_id(tenant_id: str) -> str:
@@ -110,7 +111,7 @@ def _ensure_schema(engine) -> dict:
         if "rerank_threshold" not in kb_cols:
             conn.execute(text(
                 "ALTER TABLE knowledge_bases ADD COLUMN rerank_threshold "
-                "FLOAT NOT NULL DEFAULT 0.5"
+                f"FLOAT NOT NULL DEFAULT {_DEFAULT_RERANK_THRESHOLD}"
             ))
             created["cols"].append("knowledge_bases.rerank_threshold")
         if "rerank_min" not in kb_cols:
@@ -244,15 +245,16 @@ def _backfill_chroma(tenant_id: str, default_kb: str) -> int:
 
 
 def _backfill_retrieval_defaults(engine) -> int:
-    """存量知识库默认值升级（幂等）：检索 Top-K 3→50、精排 Top-K 0→10。
+    """存量知识库默认值升级（幂等）：检索 Top-K 3→50、精排 Top-K 0→10、重排阈值 0.5→0.7。
 
-    只升级仍停留在旧默认值的行（top_k<=3 / rerank_min=0），已改过的行不动。
+    只升级仍停留在旧默认值的行（top_k<=3 / rerank_min=0 / rerank_threshold=0.5），已改过的行不动。
     """
     with engine.connect() as conn:
         r1 = conn.execute(text("UPDATE knowledge_bases SET top_k=50 WHERE top_k<=3"))
         r2 = conn.execute(text("UPDATE knowledge_bases SET rerank_min=10 WHERE rerank_min=0"))
+        r3 = conn.execute(text("UPDATE knowledge_bases SET rerank_threshold=0.7 WHERE rerank_threshold=0.5"))
         conn.commit()
-        return (r1.rowcount or 0) + (r2.rowcount or 0)
+        return (r1.rowcount or 0) + (r2.rowcount or 0) + (r3.rowcount or 0)
 
 
 def _backfill_created_at(tenant_id: str) -> int:

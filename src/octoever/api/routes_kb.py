@@ -37,6 +37,7 @@ _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
 _DEFAULT_TOP_K = 50        # 检索召回 Top-K
 _DEFAULT_RERANK_MIN = 10   # 精排返回 Top-K
+_DEFAULT_RERANK_THRESHOLD = 0.7
 _MAX_NAME = 128
 _MAX_DESC = 2000
 
@@ -64,7 +65,7 @@ def _config_dict(k) -> dict:
         "parse_model": k.parse_model or "",
         "rerank_enabled": bool(getattr(k, "rerank_enabled", False)),
         "rerank_model": getattr(k, "rerank_model", "") or "",
-        "rerank_threshold": float(getattr(k, "rerank_threshold", 0.5) or 0.5),
+        "rerank_threshold": float(getattr(k, "rerank_threshold", _DEFAULT_RERANK_THRESHOLD) or _DEFAULT_RERANK_THRESHOLD),
         "rerank_min": int(getattr(k, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
     }
 
@@ -295,7 +296,7 @@ async def create_kb(request: Request):
             strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
-            rerank_enabled=False, rerank_model="", rerank_threshold=0.5,
+            rerank_enabled=False, rerank_model="", rerank_threshold=_DEFAULT_RERANK_THRESHOLD,
             rerank_min=_DEFAULT_RERANK_MIN,
             created_at=datetime.now(),
         )

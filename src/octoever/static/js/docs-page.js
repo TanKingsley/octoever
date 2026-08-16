@@ -75,7 +75,7 @@ const DocsPage = {
       // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.5, rerank_min:10 },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.7, rerank_min:10 },
       rerankDeployed: [],   // reranker 服务已部署的重排模型名（用于下拉标注可用性）
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
@@ -159,6 +159,12 @@ const DocsPage = {
     filteredDocs: function() { if (this.docPage > this.docTotalPages) this.docPage = this.docTotalPages; },
   },
   methods: {
+    // 滑块填充比例 + 强调色（配合 .config-slider 的 --p / --accent 自定义属性）
+    sliderStyle: function(v, min, max, color) {
+      var pct = max === min ? 50 : ((v - min) / (max - min)) * 100;
+      pct = Math.max(0, Math.min(100, pct));
+      return { '--p': pct + '%', '--accent': color || 'var(--primary)' };
+    },
     toast: function(msg, type, duration) {
       var dur = duration || 2500;
       var container = document.querySelector('.docs-toast-container');
@@ -237,7 +243,7 @@ const DocsPage = {
           if (this.config.parse_method === 'ocr' && !this.config.parse_model) this.config.parse_model = 'rapidocr';  // OCR 默认引擎
           if (typeof this.config.rerank_enabled === 'undefined') this.config.rerank_enabled = false;
           if (typeof this.config.rerank_model === 'undefined') this.config.rerank_model = '';
-          if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.5;
+          if (typeof this.config.rerank_threshold === 'undefined') this.config.rerank_threshold = 0.7;
           if (typeof this.config.rerank_min === 'undefined') this.config.rerank_min = 10;
         }
         this.loadRerankModels();  // 刷新重排模型可用性标注（不阻塞，失败仅默认项可用）
@@ -1012,12 +1018,12 @@ const DocsPage = {
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">块大小 <span class="config-value">{{ config.chunk_size }}</span></div>
-                  <input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" class="config-slider">
+                  <input type="range" min="100" max="2000" step="50" v-model.number="config.chunk_size" class="config-slider" :style="sliderStyle(config.chunk_size, 100, 2000, '#f59e0b')">
                   <div class="config-hint">Chunk 最大字符数，越小越精细</div>
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">重叠大小 <span class="config-value">{{ config.chunk_overlap }}</span></div>
-                  <input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" class="config-slider">
+                  <input type="range" min="0" max="500" step="10" v-model.number="config.chunk_overlap" class="config-slider" :style="sliderStyle(config.chunk_overlap, 0, 500, '#f59e0b')">
                   <div class="config-hint">相邻 Chunk 重叠字符，保证连贯</div>
                 </div>
                 <div v-if="config.strategy=='delimiter'" class="config-card" style="grid-column:1/-1">
@@ -1042,7 +1048,7 @@ const DocsPage = {
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">检索 Top-K <span class="config-value">{{ config.top_k }}</span></div>
-                  <input type="range" min="5" max="100" step="5" v-model.number="config.top_k" class="config-slider">
+                  <input type="range" min="5" max="100" step="5" v-model.number="config.top_k" class="config-slider" :style="sliderStyle(config.top_k, 5, 100, '#22c55e')">
                   <div class="config-hint">向量召回的分片数（默认 50）；开启重排后精排从中返回「精排 Top-K」条</div>
                 </div>
               </div>
@@ -1068,12 +1074,12 @@ const DocsPage = {
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">重排阈值 <span class="config-value">{{ config.rerank_threshold }}</span></div>
-                  <input type="range" min="0" max="1" step="0.05" v-model.number="config.rerank_threshold" class="config-slider">
+                  <input type="range" min="0" max="1" step="0.05" v-model.number="config.rerank_threshold" class="config-slider" :style="sliderStyle(config.rerank_threshold, 0, 1, '#06b6d4')">
                   <div class="config-hint">保留重排分 ≥ 阈值的片段；阈值再高也至少返回「精排 Top-K」条</div>
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">精排 Top-K <span class="config-value">{{ config.rerank_min }}</span></div>
-                  <input type="range" min="1" :max="config.top_k" step="1" v-model.number="config.rerank_min" class="config-slider">
+                  <input type="range" min="1" :max="config.top_k" step="1" v-model.number="config.rerank_min" class="config-slider" :style="sliderStyle(config.rerank_min, 1, config.top_k, '#06b6d4')">
                   <div class="config-hint">重排后最终返回的分片数（默认 10）；阈值过滤后再严，也至少返回这么多条，防止召回为空</div>
                 </div>
               </div>
@@ -1336,11 +1342,11 @@ const DocsPage = {
                 </div>
                 <div style="margin-bottom:12px">
                   <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">块大小 <span style="color:var(--primary);font-weight:600">{{ uploadAdv.chunk_size }}</span></div>
-                  <input type="range" min="100" max="2000" step="50" v-model.number="uploadAdv.chunk_size" class="config-slider" style="width:100%">
+                  <input type="range" min="100" max="2000" step="50" v-model.number="uploadAdv.chunk_size" class="config-slider" :style="Object.assign({width:'100%'}, sliderStyle(uploadAdv.chunk_size, 100, 2000, '#f59e0b'))">
                 </div>
                 <div style="margin-bottom:8px">
                   <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">重叠大小 <span style="color:var(--primary);font-weight:600">{{ uploadAdv.chunk_overlap }}</span></div>
-                  <input type="range" min="0" max="500" step="10" v-model.number="uploadAdv.chunk_overlap" class="config-slider" style="width:100%">
+                  <input type="range" min="0" max="500" step="10" v-model.number="uploadAdv.chunk_overlap" class="config-slider" :style="Object.assign({width:'100%'}, sliderStyle(uploadAdv.chunk_overlap, 0, 500, '#f59e0b'))">
                 </div>
                 <div style="font-size:11px;color:var(--text-muted);background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:8px 10px;line-height:1.5">分块未展开则用知识库默认；解析方式在上方独立设置、始终生效。</div>
               </div>
