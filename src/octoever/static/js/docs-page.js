@@ -313,7 +313,7 @@ const DocsPage = {
       var armed = this.confirmBatch === kind;
       var base = { borderRadius:'7px', fontSize:'12px', padding:'6px 14px', cursor:'pointer', display:'inline-flex', alignItems:'center', gap:'6px', lineHeight:'1', whiteSpace:'nowrap', transition:'all .15s' };
       if (armed) return Object.assign({ background:'#ff8a8a', color:'#fff', border:'1px solid #ff8a8a' }, base);
-      return Object.assign({ background:'transparent', color:'#93c5fd', border:'1px solid #93c5fd' }, base);
+      return Object.assign({ background:'transparent', color:'#60a5fa', border:'1px solid #60a5fa' }, base);
     },
     batchBtnHover: function(el, kind) {
       if (this.confirmBatch === kind) return;
@@ -324,8 +324,8 @@ const DocsPage = {
       // 武装态保持红底白字（Vue :style）；未武装态显式回填浅蓝文字+浅蓝边框。
       // 不能清空成 ''：hover 设置的是内联样式，清空后会回退到 .btn 类深色，且 :style 不会主动回填
       if (this.confirmBatch === kind) return;
-      el.style.borderColor = '#93c5fd';
-      el.style.color = '#93c5fd';
+      el.style.borderColor = '#60a5fa';
+      el.style.color = '#60a5fa';
     },
     selCount: function() { return this.docs.filter(function(d) { return d._sel; }).length; },
     completedCount: function() { return this.docs.filter(function(d) { return d.status === 'completed'; }).length; },
