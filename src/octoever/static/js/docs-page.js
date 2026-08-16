@@ -981,7 +981,7 @@ const DocsPage = {
       </div>
 
       <!-- ═══ 文档预览（全屏覆盖） ═══ -->
-      <div v-if="view==='preview'&&previewId">
+      <div v-if="view==='preview'&&previewId" style="flex:1;min-height:0;overflow-y:auto;padding-bottom:24px">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
           <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600">
             <button @click="backFromPreview" style="display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer"><span v-html="'<svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; style=&quot;width:12px;height:12px&quot;><polyline points=&quot;15 18 9 12 15 6&quot;/></svg>'" style="width:12px;height:12px;display:inline-flex"></span> 返回</button>
