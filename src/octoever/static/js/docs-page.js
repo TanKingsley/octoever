@@ -275,7 +275,7 @@ const DocsPage = {
       return [
         { v:'auto', label:'自动', icon:I.automation || '', tip:'按文件类型自动选择（文本优先，扫描件自动 OCR）' },
         { v:'ocr',  label:'OCR',  icon:I.fileSearch || I.search || '', tip:'强制识别图片/扫描件（较慢）' },
-        { v:'vl',   label:'VL',   icon:I.eye || '', tip:'视觉大模型解析（预留）' },
+        { v:'vl',   label:'VL',   icon:I.model || '', tip:'视觉大模型解析（预留）' },
       ];
     },
     parseMethodLabel: function(v) { return { auto:'自动', text:'文本', ocr:'OCR', vl:'VL' }[v] || ''; },
@@ -830,11 +830,11 @@ const DocsPage = {
             <div class="config-card" style="grid-column:1/-1">
               <div class="config-card-title">分块策略 <span style="font-weight:400;font-size:11px;color:var(--text-muted)">— CSV/Excel 自动按行，PDF/Word 按段落</span></div>
               <select v-model="config.strategy" class="config-select" style="font-size:13px">
-                <option value="auto">🤖 自动选择（推荐）</option>
-                <option value="recursive">📝 递归拆分 — 按段落</option>
-                <option value="fixed">📏 固定大小 — 按字符数</option>
-                <option value="row">📊 按行拆分 — 表格专用</option>
-                <option value="delimiter">✂️ 自定义分隔符</option>
+                <option value="auto">自动选择（推荐）</option>
+                <option value="recursive">递归拆分 — 按段落</option>
+                <option value="fixed">固定大小 — 按字符数</option>
+                <option value="row">按行拆分 — 表格专用</option>
+                <option value="delimiter">自定义分隔符</option>
               </select>
             </div>
             <div v-if="config.strategy=='delimiter'" class="config-card" style="grid-column:1/-1">
@@ -1105,11 +1105,11 @@ const DocsPage = {
                 <div style="margin-bottom:12px">
                   <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">分块策略</div>
                   <select v-model="uploadAdv.strategy" class="config-select" style="font-size:12.5px;width:100%">
-                    <option value="auto">🤖 自动选择</option>
-                    <option value="recursive">📝 递归拆分 — 按段落</option>
-                    <option value="fixed">📏 固定大小 — 按字符数</option>
-                    <option value="row">📊 按行拆分 — 表格专用</option>
-                    <option value="delimiter">✂️ 自定义分隔符</option>
+                    <option value="auto">自动选择</option>
+                    <option value="recursive">递归拆分 — 按段落</option>
+                    <option value="fixed">固定大小 — 按字符数</option>
+                    <option value="row">按行拆分 — 表格专用</option>
+                    <option value="delimiter">自定义分隔符</option>
                   </select>
                 </div>
                 <div v-if="uploadAdv.strategy=='delimiter'" style="margin-bottom:12px">
