@@ -116,11 +116,14 @@ async def lifespan(app: FastAPI):
     import asyncio as _asyncio
     from .background import (
         run_warmup, run_email_scheduler, run_file_cleanup,
-        run_cost_patrol, run_cost_flush,
+        run_cost_patrol, run_cost_flush, run_text_chars_backfill,
     )
 
     if settings.embedding_provider == "local":
         _asyncio.create_task(run_warmup())
+
+    # 存量文档 text_chars 回填（0.13 新列，异步执行不阻塞启动）
+    _asyncio.create_task(run_text_chars_backfill())
 
     _stop_email = _asyncio.Event()
     _asyncio.create_task(run_email_scheduler(_stop_email))

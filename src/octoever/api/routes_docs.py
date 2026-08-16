@@ -66,7 +66,7 @@ async def list_docs(request: Request):
     return [{"id": e.id, "filename": e.filename, "file_type": e.file_type,
              "file_size": e.file_size, "chunk_count": e.chunk_count,
              "status": e.status, "error": e.error, "stages": e.stages,
-             "created_at": e.created_at,
+             "created_at": e.created_at, "text_chars": e.text_chars,
              "meta": _doc_meta(e, store)} for e in store.list_all()]
 
 

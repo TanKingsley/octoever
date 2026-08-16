@@ -591,6 +591,7 @@ const DocsPage = {
     /* ── 展示辅助 ── */
     fmtSize: function(b) { return b < 1024 ? b + 'B' : b < 1048576 ? (b / 1024).toFixed(1) + 'KB' : (b / 1048576).toFixed(1) + 'MB'; },
     fmtMs: function(ms) { if (ms < 1) return '<1ms'; if (ms < 1000) return ms.toFixed(1) + 'ms'; if (ms < 60000) return (ms / 1000).toFixed(1) + 's'; return (ms / 60000).toFixed(1) + 'm'; },
+    docTime: function(stages) { var done = (stages || []).find(function(s) { return s.stage === 'done'; }); return done && done.elapsed_ms !== undefined ? this.fmtMs(done.elapsed_ms) : '—'; },
     stageIconHtml: function(s) { var I = window.Icons || {}; return ({ parse: (I.file || '') + ' Parse', chunk: (I.cube || '') + ' Chunk', embed: (I.brain || '') + ' Embed', done: (I.check || '') + ' Done', error: (I.alert || '') + ' Failed', warn: (I.alert || '') + ' Warning' })[s] || s; },
     stageTooltip: function(stages, status, err) {
       var h = '<div class=doc-stages>';
@@ -770,7 +771,7 @@ const DocsPage = {
             </div>
             <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
               <table style="width:100%;border-collapse:collapse;font-size:12.5px">
-                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:60px">类型</th><th style="padding:10px 12px;width:70px">大小</th><th style="padding:10px 12px;width:80px">状态</th><th style="padding:10px 12px;width:60px">分块</th><th style="padding:10px 12px;width:110px">上传时间</th><th style="padding:10px 12px;width:90px">操作</th></tr></thead>
+                <thead><tr style="background:var(--surface-alt,#fafbfc);text-align:left"><th style="padding:10px 12px;width:30px"></th><th style="padding:10px 12px">文件名</th><th style="padding:10px 12px;width:60px">类型</th><th style="padding:10px 12px;width:70px">大小</th><th style="padding:10px 12px;width:80px">状态</th><th style="padding:10px 12px;width:60px">分块</th><th style="padding:10px 12px;width:70px">字符数</th><th style="padding:10px 12px;width:70px">耗时</th><th style="padding:10px 12px;width:110px">上传时间</th><th style="padding:10px 12px;width:90px">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(d,i) in filteredDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px"><input type="checkbox" v-model="d._sel"></td>
@@ -789,6 +790,8 @@ const DocsPage = {
                       </span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ d.chunk_count }} 块</td>
+                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ d.text_chars > 0 ? d.text_chars.toLocaleString() : '—' }}</td>
+                    <td style="padding:8px 12px;font-size:11px;color:var(--text-muted)">{{ docTime(d.stages) }}</td>
                     <td style="padding:8px 12px;color:var(--text-muted);font-size:11px">{{ d.created_at }}</td>
                     <td style="padding:8px 12px;white-space:nowrap">
                       <span style="display:inline-flex;align-items:center;gap:2px">

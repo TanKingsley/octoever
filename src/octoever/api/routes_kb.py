@@ -115,7 +115,7 @@ def _kb_doc_list(store: DocStore, kb_id: str) -> list[dict]:
         "file_size": e.file_size, "chunk_count": e.chunk_count,
         "status": e.status, "error": e.error, "stages": e.stages,
         "override": e.override,
-        "created_at": e.created_at,
+        "created_at": e.created_at, "text_chars": e.text_chars,
         "meta": _doc_meta(e, store),
     } for e in store.list_all(kb_id=kb_id)]
 

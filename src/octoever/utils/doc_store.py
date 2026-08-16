@@ -44,6 +44,7 @@ class DocEntry:
     error: str = ""          # 失败原因（仅 status=failed 时有值）
     stages: list = field(default_factory=list)  # [{stage, elapsed_ms, at}, ...]
     created_at: str = ""
+    text_chars: int = 0  # 解析出的文本字符数（None/未处理时 0）
 
 
 def _detect_type(filename: str) -> str:
@@ -108,6 +109,7 @@ class DocStore:
             error=row.error or "",
             stages=row.stages if row.stages else [],
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
+            text_chars=row.text_chars if row.text_chars is not None else 0,
         )
 
     def _kb_context(self, doc_id: str) -> tuple[str, dict | None]:
@@ -282,13 +284,14 @@ class DocStore:
                     row.error = ""
                     row.stages = []
                     row.created_at = now
+                    row.text_chars = 0  # 重传后待重新处理，字符数清零
                 else:
                     # 行已被并发删除：按新行插入（沿用原 doc_id，避免孤儿文件）
                     row = DocModel(
                         id=doc_id, tenant_id=self._tenant_id, kb_id=kb, override=override,
                         filename=filename,
                         file_type=file_type, file_size=len(raw), chunk_count=0,
-                        status="pending", created_at=now,
+                        status="pending", created_at=now, text_chars=0,
                     )
                     session.add(row)
             else:
@@ -296,7 +299,7 @@ class DocStore:
                     id=doc_id, tenant_id=self._tenant_id, kb_id=kb, override=override,
                     filename=filename,
                     file_type=file_type, file_size=len(raw), chunk_count=0,
-                    status="pending", created_at=now,
+                    status="pending", created_at=now, text_chars=0,
                 )
                 session.add(row)
             session.commit()
@@ -485,6 +488,7 @@ class DocStore:
                 if row:
                     row.chunk_count = len(chunks)
                     row.status = "completed"
+                    row.text_chars = len(text)
                     stages = list(row.stages) if row.stages else []
                     stages.append({"stage": "done", "elapsed_ms": round((_time.perf_counter() - t0) * 1000, 1),
                                    "at": _time.strftime("%H:%M:%S")})

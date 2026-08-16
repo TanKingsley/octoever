@@ -136,6 +136,7 @@ class DocEntry(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     stages: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    text_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 解析出的文本字符数（0.13 新增）
 
 
 class DocConfig(Base):

@@ -253,3 +253,58 @@ async def run_cost_flush(stop: asyncio.Event) -> None:
         except Exception:
             pass
         await asyncio.sleep(30)
+
+
+# ═══════════════════════════════════════════════════════════
+# ⑨ text_chars 回填（老文档 NULL → 重解析原文件补字符数）
+# ═══════════════════════════════════════════════════════════
+
+async def run_text_chars_backfill() -> None:
+    """后台回填 docs.text_chars（0.13 新列，存量 NULL 行）。
+
+    用 store.get_content 按文档存储时的解析方式重解析原文件（文本提取快，
+    扫描件会走 OCR），只处理 text_chars IS NULL 的行，幂等。启动后异步执行，
+    不阻塞启动（OCR 可能较慢）。
+    """
+    from octoever.models.base import get_meta_session
+    from octoever.models.utilities import DocEntry
+    from octoever.tenant import get_tenant_registry
+    from octoever.utils.doc_store import get_doc_store
+
+    try:
+        await get_tenant_registry().ensure_active("default")
+    except Exception:
+        pass
+    tenants = ["default"]
+    for tenant_id in tenants:
+        session = get_meta_session()
+        try:
+            rows = session.query(DocEntry.id).filter(
+                DocEntry.tenant_id == tenant_id,
+                DocEntry.text_chars.is_(None),
+            ).all()
+        finally:
+            session.close()
+        if not rows:
+            continue
+        store = get_doc_store(tenant_id=tenant_id)
+        logger.info(f"📄 开始回填 text_chars（tenant={tenant_id}）: {len(rows)} 个文档")
+        n = 0
+        for (doc_id,) in rows:
+            try:
+                # 原始文件缺失的行保持 NULL（前端显示「—」），不误回填成 0
+                if not list(store._files_dir.glob(f"{doc_id}.*")):
+                    continue
+                text = store.get_content(doc_id)
+                session = get_meta_session()
+                try:
+                    row = session.query(DocEntry).filter(DocEntry.id == doc_id).first()
+                    if row and row.text_chars is None:
+                        row.text_chars = len(text)
+                        session.commit()
+                        n += 1
+                finally:
+                    session.close()
+            except Exception as e:
+                logger.warning(f"回填 text_chars 失败（{doc_id}）: {e}")
+        logger.info(f"📄 text_chars 回填完成（tenant={tenant_id}）: {n}/{len(rows)}")

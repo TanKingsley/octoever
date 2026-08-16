@@ -68,6 +68,9 @@ def _ensure_schema(engine) -> dict:
         if "override" not in existing:
             conn.execute(text("ALTER TABLE docs ADD COLUMN override JSON NULL"))
             created["cols"].append("docs.override")
+        if "text_chars" not in existing:
+            conn.execute(text("ALTER TABLE docs ADD COLUMN text_chars INT NULL"))
+            created["cols"].append("docs.text_chars")
 
         # knowledge_bases 加列（新库由 create_all 自建，此处只补存量库）
         kb_cols = {
