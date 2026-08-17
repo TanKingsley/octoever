@@ -301,11 +301,14 @@ const DocsPage = {
     /* ── 检索测试（tab 内嵌） ── */
     loadKbs: async function() {
       try {
+        this.cancelPendingSearch();  // 重新进入检索 tab，丢弃上一轮在途检索
         var r = await fetch('/api/v1/kb/list');
         var list = await r.json();
         this.kbs = list || [];
         if (this.kbs.length) {
-          this.kbId = this.kbs[0].id;
+          // 刷新时保留当前选中（若仍存在），否则回退第一个 —— 保证新建知识库立即可见
+          var keep = this.kbs.some(function(k) { return k.id === this.kbId; }.bind(this));
+          if (!keep) this.kbId = this.kbs[0].id;
           await this.loadConfig();
         }
       } catch(e) { console.error('加载知识库失败', e); }
@@ -503,7 +506,7 @@ const DocsPage = {
     switchTab: function(tab) {
       this.pageTab = tab;
       this.drawerOpen = false; this.modal = null;
-      if (tab === 'retrieve' && !this.kbs.length) this.loadKbs();
+      if (tab === 'retrieve') this.loadKbs();   // 每次进入都刷新，新增知识库立即可见（文件夹已是此策略）
       if (tab === 'retrieve') this.loadFolders();
       if (tab === 'kb') clearInterval(this._poll);
     },
