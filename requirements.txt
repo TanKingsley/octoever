@@ -7,7 +7,7 @@
 # 说明：
 #   - torch 不在此列 —— Dockerfile 单独从 CPU 源安装（见下方注释）。
 #   - chromadb 客户端版本必须与 docker-compose.yml 中 chromadb 服务镜像
-#     版本保持一致（当前均为 0.6.3），否则 HTTP 客户端/服务端不兼容，
+#     版本保持一致（当前均为 1.5.9），否则 HTTP 客户端/服务端不兼容，
 #     会静默降级为空桩（向量检索失效）。
 # ============================================================
 
@@ -28,11 +28,9 @@ oracledb==2.5.1
 sqlglot==25.34.1
 
 # ---- 向量数据库 ----
-chromadb==0.6.3
-# 锁 posthog 到 3.0.1：chromadb 0.6.3 的遥测按旧 API 调 posthog.capture(uid, event, props)，
-# 而 posthog 4.x+ 改签名只收 1 个位置参数，会抛 TypeError（即便 telemetry 已禁用），
-# 每次启动刷 ERROR 日志。3.0.1 签名兼容且 disabled 时静默。
-posthog==3.0.1
+# chromadb 1.5.9 遥测改用 OpenTelemetry，不再依赖 posthog（0.6.3 时期为兼容其
+# posthog.capture(uid, event, props) 旧 API 锁过 posthog==3.0.1，现已移除）。
+chromadb==1.5.9
 
 # ---- Web 框架 ----
 fastapi==0.141.1

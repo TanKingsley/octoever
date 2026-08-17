@@ -41,7 +41,8 @@ services:
       import os
       from sentence_transformers import SentenceTransformer
       m = os.environ.get('EMBEDDING_MODEL', 'BAAI/bge-small-zh-v1.5')
-      SentenceTransformer(m)
+      SentenceTransformer(m)                       # 默认向量模型
+      SentenceTransformer('all-MiniLM-L6-v2')      # 按库可选的英文向量模型（预下载，避免首次检索卡懒下载）
       PY
       exec python -m octoever.main"
     deploy:
@@ -92,10 +93,10 @@ services:
           cpus: "1"
 
   # ChromaDB Server —— 独立向量数据库，多实例共享
-  # 注意：镜像版本必须与 requirements.txt 中 chromadb 客户端版本一致（0.6.3），
+  # 注意：镜像版本必须与 requirements.txt 中 chromadb 客户端版本一致（1.5.9），
   # 否则客户端/服务端 API 不兼容，会静默降级为空桩导致向量检索失效。
   chromadb:
-    image: chromadb/chroma:0.6.3
+    image: chromadb/chroma:1.5.9
     container_name: octoever-chromadb
     # ports:  # 仅调试时取消注释，生产环境 ChromaDB 仅内部访问
     #   - "8001:8000"

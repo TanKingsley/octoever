@@ -480,7 +480,7 @@ docker compose up -d                 # 再次启动
 |------|------|------|------|
 | `octoever` | 8000 | FastAPI 主应用 + 内嵌前端页面 | 1.5G 限制 |
 | `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 1.5G 限制 |
-| `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:0.6.3`），仅内部访问 | - |
+| `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:1.5.9`），仅内部访问 | - |
 | `mysql` | 内部 | MySQL 8.0（元数据库 + 业务数据库宿主），仅内部访问 | 512M 限制 |
 
 > `postgres` 服务在 compose 里默认仍是**注释掉的**（可选），MySQL 已默认启用。
