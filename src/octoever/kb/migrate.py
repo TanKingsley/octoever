@@ -135,6 +135,12 @@ def _ensure_schema(engine) -> dict:
                 "FLOAT NOT NULL DEFAULT 0.5"
             ))
             created["cols"].append("knowledge_bases.hybrid_weight")
+        if "embed_model" not in kb_cols:
+            conn.execute(text(
+                "ALTER TABLE knowledge_bases ADD COLUMN embed_model "
+                "VARCHAR(64) NOT NULL DEFAULT ''"
+            ))
+            created["cols"].append("knowledge_bases.embed_model")
         conn.commit()
     return created
 

@@ -42,6 +42,14 @@ _DEFAULT_MIN_SCORE = 0.5  # 检索相似度阈值默认
 _MAX_NAME = 128
 _MAX_DESC = 2000
 
+# 知识库可显式选择的向量模型（空 = 跟随系统默认 settings.embedding_model）。
+# 白名单防止拼错模型名建出坏的 collection；新增模型需在此登记并部署。
+_ALLOWED_EMBED_MODELS = {"", "BAAI/bge-small-zh-v1.5", "all-MiniLM-L6-v2"}
+_EMBED_MODEL_OPTIONS = [
+    {"value": "BAAI/bge-small-zh-v1.5", "label": "BGE Small ZH v1.5", "badge": "中文优先 · 512 维"},
+    {"value": "all-MiniLM-L6-v2",       "label": "MiniLM L6 v2",      "badge": "英文优先 · 384 维"},
+]
+
 
 def _new_id(prefix: str) -> str:
     return hashlib.md5(f"{prefix}:{_time.time_ns()}".encode()).hexdigest()[:12]
@@ -70,6 +78,7 @@ def _config_dict(k) -> dict:
         "rerank_min": int(getattr(k, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
         "min_score": float(getattr(k, "min_score", _DEFAULT_MIN_SCORE)),   # 0 是合法值（不过滤）
         "hybrid_weight": float(getattr(k, "hybrid_weight", 0.5)),          # 0 是合法值（纯关键词）
+        "embed_model": getattr(k, "embed_model", "") or "",                # 向量模型：空 = 跟随系统默认
     }
 
 
@@ -181,6 +190,19 @@ async def kb_tree(request: Request):
         }
     finally:
         session.close()
+
+
+@router.get("/embed-models")
+async def kb_embed_models(request: Request):
+    """可用向量模型列表（配置页下拉用）：default = 系统默认模型。
+
+    注意：单段路径，必须在 /{kb_id} 之前注册，否则被其吞掉返回 404。
+    """
+    get_tenant(request)
+    return {
+        "default": settings.embedding_model,
+        "models": [dict(m) for m in _EMBED_MODEL_OPTIONS],
+    }
 
 
 @router.get("/folder/{folder_id}/kbs")
@@ -299,6 +321,7 @@ async def create_kb(request: Request):
             strategy="auto", search_method="vector",
             chunk_size=_DEFAULT_CHUNK_SIZE, chunk_overlap=_DEFAULT_CHUNK_OVERLAP,
             top_k=_DEFAULT_TOP_K, delimiter="", parse_method="auto", parse_model="",
+            embed_model="",  # 向量模型：空 = 跟随系统默认
             rerank_enabled=False, rerank_model="", rerank_threshold=_DEFAULT_RERANK_THRESHOLD,
             rerank_min=_DEFAULT_RERANK_MIN, min_score=_DEFAULT_MIN_SCORE, hybrid_weight=0.5,
             created_at=datetime.now(),
@@ -365,6 +388,8 @@ async def update_kb_config(kb_id: str, request: Request):
         ).first()
         if not k:
             raise HTTPException(status_code=404, detail="知识库不存在")
+        # 记录切换前的生效向量模型（切换后清旧向量，避免检索命中旧模型残留）
+        old_model = (getattr(k, "embed_model", "") or "").strip() or settings.embedding_model
         # 分块/解析参数为知识库上传模板（参数配置页可编辑，上传抽屉预填、本次可覆盖）
         if body.get("strategy") is not None:
             k.strategy = body["strategy"]
@@ -408,8 +433,26 @@ async def update_kb_config(kb_id: str, request: Request):
                 k.hybrid_weight = min(max(float(body["hybrid_weight"]), 0.0), 1.0)
             except (TypeError, ValueError):
                 pass
+        # 向量模型（需重处理）：白名单校验，防拼错模型名建出坏的 collection
+        if body.get("embed_model") is not None:
+            em = str(body["embed_model"])[:64]
+            if em not in _ALLOWED_EMBED_MODELS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="embed_model 仅支持系统默认（空）、BAAI/bge-small-zh-v1.5、all-MiniLM-L6-v2",
+                )
+            k.embed_model = em
         session.commit()
         logger.info(f"更新知识库配置: kb_id={kb_id}")
+        # 切换向量模型 → 清该库全部模型集合的旧向量（检索命中旧模型残留前强制重处理）。
+        # 此操作会让该库向量暂空：前端提示「保存并全部重处理」重建。
+        new_model = (k.embed_model or "").strip() or settings.embedding_model
+        if old_model != new_model:
+            try:
+                get_doc_store(tenant_id=tenant).delete_kb_vectors(kb_id)
+                logger.info(f"知识库切换向量模型 {old_model} → {new_model}：已清理该库旧向量，需重处理")
+            except Exception as e:
+                logger.warning(f"清理知识库旧向量失败（kb={kb_id}）: {e}")
         return {"status": "ok", "config": _config_dict(k)}
     finally:
         session.close()

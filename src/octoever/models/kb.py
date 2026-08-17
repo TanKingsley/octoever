@@ -45,6 +45,8 @@ class KnowledgeBase(Base):
     delimiter: Mapped[str] = mapped_column(String(16), default="")
     parse_method: Mapped[str] = mapped_column(String(32), default="auto", nullable=False)
     parse_model: Mapped[str] = mapped_column(String(32), default="", nullable=False)  # 解析模型（ocr→rapidocr 等），预留
+    # 向量模型：空 = 跟随系统默认 settings.embedding_model；显式非默认模型 → 独立后缀 collection
+    embed_model: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     # 重排配置（检索运行时实时生效）：开关 / 模型 / 阈值
     rerank_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     rerank_model: Mapped[str] = mapped_column(String(64), default="", nullable=False)  # 空 = 用默认已部署模型
