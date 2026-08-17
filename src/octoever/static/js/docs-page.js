@@ -98,8 +98,10 @@ const DocsPage = {
       // 文档列表分页（15 条/页，仿任务中心彩虹页码控件）
       docPage: 1, docPageSize: 15, docJump: '',
       // 知识库配置
-      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.7, rerank_min:10, min_score:0.5, hybrid_weight:0.5 },
+      config: { strategy:'auto', search_method:'vector', chunk_size:500, chunk_overlap:50, top_k:50, delimiter:'', parse_method:'auto', parse_model:'', rerank_enabled:false, rerank_model:'', rerank_threshold:0.7, rerank_min:10, min_score:0.5, hybrid_weight:0.5, embed_model:'' },
       rerankDeployed: [],   // reranker 服务已部署的重排模型名（用于下拉标注可用性）
+      embedModelDefault: '',  // 系统默认向量模型（来自 /embed-models，标注「系统默认」选项）
+      embedModelList: [],     // 可选的向量模型列表 [{value,label,badge}]
       delimiterPresets: [{n:'换行 \\n',v:'\\n'},{n:'空行 \\n\\n',v:'\\n\\n'},{n:'分号 ；',v:'；'},{n:'加号 +',v:'+'},{n:'制表 \\t',v:'\\t'}],
       // 文档预览
       previewId: null, previewSheetIdx: 0, previewContent: '', previewChunks: [], previewTable: null,
@@ -270,8 +272,10 @@ const DocsPage = {
           if (typeof this.config.rerank_min === 'undefined') this.config.rerank_min = 10;
           if (typeof this.config.min_score === 'undefined') this.config.min_score = 0.5;
           if (typeof this.config.hybrid_weight === 'undefined') this.config.hybrid_weight = 0.5;
+          if (typeof this.config.embed_model === 'undefined') this.config.embed_model = '';
         }
         this.loadRerankModels();  // 刷新重排模型可用性标注（不阻塞，失败仅默认项可用）
+        this.loadEmbedModels();   // 刷新可选向量模型（标注「系统默认」选项）
       } catch(e) {}
     },
     loadKbDocs: async function() {
@@ -319,12 +323,13 @@ const DocsPage = {
       if (!k) return;
       this.kbConfig = k.config || {};
       var t = parseInt(k.config && k.config.top_k, 10);
-      this.topK = (t && t > 0 && t <= 20) ? t : 3;
+      this.topK = (t && t > 0 && t <= 50) ? t : 3;
       this.searchMethod = (k.config && k.config.search_method) || 'vector';
     },
-    selectKb: function() { this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = ''; this.loadConfig(); },
-    selectFolder: function() { this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = ''; },
+    selectKb: function() { this.cancelPendingSearch(); this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = ''; this.loadConfig(); },
+    selectFolder: function() { this.cancelPendingSearch(); this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = ''; },
     onScopeChange: async function() {
+      this.cancelPendingSearch();
       this.results = []; this.searched = false; this.searchErr = ''; this.retrieveInfo = '';
       if (this.scope === 'folder') await this.loadFolders();
     },
@@ -434,14 +439,40 @@ const DocsPage = {
         }
       } catch(e) { this.rerankDeployed = []; }
     },
+    // 拉取可选向量模型列表 + 系统默认模型（配置页「向量模型」下拉用）
+    loadEmbedModels: async function() {
+      try {
+        var r = await fetch('/api/v1/kb/embed-models');
+        if (!r.ok) return;
+        var j = await r.json();
+        this.embedModelList = (j && j.models) || [];
+        this.embedModelDefault = (j && j.default) || '';
+      } catch(e) {}
+    },
+    // 向量模型下拉选项：首位「系统默认（默认模型）」+ 各可选模型（带特征标注）
+    embedModelOptions: function() {
+      var d = this.embedModelDefault || '';
+      var dLabel = '系统默认';
+      (this.embedModelList || []).forEach(function(m) {
+        if (m.value === d) dLabel += '（' + (m.label || m.value) + '）';
+      });
+      var opts = [{ v:'', label:dLabel, badge:'' }];
+      (this.embedModelList || []).forEach(function(m) {
+        opts.push({ v:m.value, label:m.label, badge:m.badge || '' });
+      });
+      return opts;
+    },
     // 切换解析方式时重置模型为该方法默认（auto→''，ocr→rapidocr，vl→''）
     parseMethodDefault: function(v) { return v === 'ocr' ? 'rapidocr' : ''; },
     setParseMethod: function(v, target) { target.parse_method = v; target.parse_model = this.parseMethodDefault(v); },
     clearDrawerFiles: function() { this.drawerFiles = []; },
-    onTopKChange: function() { this.results = []; this.searchErr = ''; this.retrieveInfo = ''; },
-    onSearchMethodChange: function() { this.results = []; this.searchErr = ''; this.retrieveInfo = ''; },
+    onTopKChange: function() { this.cancelPendingSearch(); this.results = []; this.searchErr = ''; this.retrieveInfo = ''; },
+    onSearchMethodChange: function() { this.cancelPendingSearch(); this.results = []; this.searchErr = ''; this.retrieveInfo = ''; },
+    // 竞态守卫：切换范围/参数后，把在途检索标记为过期，其响应到达时丢弃，避免覆盖新结果
+    cancelPendingSearch: function() { this._searchSeq = (this._searchSeq || 0) + 1; },
     doSearch: async function() {
       if (!this.canSearch) return;
+      var seq = (this._searchSeq = (this._searchSeq || 0) + 1);
       this.loading = true; this.searched = false; this.results = []; this.searchErr = '';
       var url = this.scope === 'folder'
         ? '/api/v1/kb/folder/' + this.folderId + '/test-retrieve'
@@ -452,13 +483,20 @@ const DocsPage = {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ question: this.question.trim(), top_k: this.topK, search_method: this.searchMethod }),
         });
+        if (seq !== this._searchSeq) return; // 期间已切换范围/参数，丢弃过期响应
         if (!r.ok) { var j = await r.json().catch(function(){return {};}); throw new Error((j && j.detail) || ('HTTP ' + r.status)); }
         this.results = await r.json();
+        // 后端异常返回一条 {error} 项：转入错误条，不渲染成结果卡片
+        var _err = this.results.find(function(x){ return !!x.error; });
+        if (_err) { this.searchErr = _err.error || '检索失败'; this.results = []; }
         // 后端可能返回一条 source=info 的说明项（重排模式提示），单独展示为顶部提示，不进结果卡片
         this.retrieveInfo = '';
         var _info = this.results.find(function(x){ return x.source === 'info'; });
         if (_info) { this.retrieveInfo = _info.text || ''; this.results = this.results.filter(function(x){ return x.source !== 'info'; }); }
-      } catch(e) { this.searchErr = e.message || String(e); }
+      } catch(e) {
+        if (seq !== this._searchSeq) return;
+        this.searchErr = e.message || String(e);
+      }
       this.searched = true;
       this.loading = false;
     },
@@ -480,6 +518,25 @@ const DocsPage = {
     sourceLabel: function(s) { return { exact:'精确匹配', vector:'向量检索', hybrid:'混合检索', bm25:'BM25 关键词', rerank:'Rerank 重排' }[s] || s || ''; },
     sourceColor: function(s) { return { exact:'#10b981', vector:'#3b82f6', hybrid:'#22c55e', bm25:'#8b5cf6', rerank:'#f59e0b' }[s] || '#94a3b8'; },
     fmtScore: function(s) { return (Math.round((s || 0) * 1000) / 10).toFixed(1) + '%'; },
+    // 命中词高亮：按空格拆分问题逐词高亮，先转义 HTML 再包裹 <mark>，避免文档内容注入
+    highlight: function(text) {
+      var q = (this.question || '').trim();
+      if (!q || !text) return text || '';
+      var escHtml = function(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); };
+      var terms = q.split(/\s+/).filter(Boolean);
+      if (!terms.length) return escHtml(text);
+      var escRe = function(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+      var re = new RegExp('(' + terms.map(escRe).join('|') + ')', 'gi');
+      var out = '', last = 0, m;
+      while ((m = re.exec(text)) !== null) {
+        if (m.index > last) out += escHtml(text.slice(last, m.index));
+        out += '<mark style="background:#fde047;color:#854d0e;border-radius:3px;padding:0 2px">' + escHtml(m[0]) + '</mark>';
+        last = re.lastIndex;
+        if (m[0].length === 0) re.lastIndex++; // 防空匹配死循环
+      }
+      if (last < text.length) out += escHtml(text.slice(last));
+      return out;
+    },
 
     /* ── 弹窗：新建分组 / 新建知识库 ── */
     openFolderModal: function() { this.modal = 'folder'; this.modalName = ''; this.modalDesc = ''; },
@@ -1073,11 +1130,18 @@ const DocsPage = {
             <!-- ③ 检索策略（实时生效） -->
             <div class="config-section" style="grid-column:1;grid-row:3;align-self:start;border:1.5px solid #22c55e">
               <div class="config-section-title"><span style="width:8px;height:8px;border-radius:2px;background:#22c55e;display:inline-block;flex-shrink:0"></span> 检索策略 <span class="config-tag">实时生效 · 改完即用</span></div>
-              <div class="config-section-desc">决定检索时如何召回和返回结果。修改后立即影响检索测试与实际问答，无需重新处理文档。</div>
+              <div class="config-section-desc">决定检索时如何召回和返回结果。修改后立即影响检索测试与实际问答（向量模型切换除外，需重处理该库文档）。</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
                 <div class="config-card">
                   <div class="config-card-title">检索方式</div>
                   <select v-model="config.search_method" class="config-select"><option value="vector">向量检索</option><option value="hybrid">混合检索（向量 + 关键词）</option></select>
+                </div>
+                <div class="config-card">
+                  <div class="config-card-title">向量模型</div>
+                  <select v-model="config.embed_model" class="config-select" style="font-size:13px">
+                    <option v-for="m in embedModelOptions()" :key="m.v" :value="m.v">{{ m.label }}{{ m.badge ? '（'+m.badge+'）' : '' }}</option>
+                  </select>
+                  <div class="config-hint">切换模型后需点「保存并全部重处理」重建该库向量（保存后、重处理前该库检索为空）。</div>
                 </div>
                 <div class="config-card">
                   <div class="config-card-title">检索相似度阈值 <span class="config-value">{{ config.min_score }}</span></div>
@@ -1229,7 +1293,8 @@ const DocsPage = {
             <select v-model.number="topK" @change="onTopKChange" class="config-select" style="width:100%;font-size:13px">
               <option :value="1">1</option><option :value="2">2</option><option :value="3">3</option>
               <option :value="4">4</option><option :value="5">5</option><option :value="8">8</option>
-              <option :value="10">10</option>
+              <option :value="10">10</option><option :value="15">15</option><option :value="20">20</option>
+              <option :value="30">30</option><option :value="50">50</option>
             </select>
           </div>
           <!-- 检索方式 -->
@@ -1297,7 +1362,7 @@ const DocsPage = {
               <span v-if="r.chunk_index!==undefined"><b>分块</b> #{{ r.chunk_index+1 }}</span>
               <span><b>匹配度</b> {{ fmtScore(r.score) }}</span>
             </div>
-            <div class="r-text">{{ r.text }}</div>
+            <div class="r-text" v-html="highlight(r.text)"></div>
           </div>
         </div>
       </div>

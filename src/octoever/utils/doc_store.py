@@ -33,6 +33,7 @@ _DEFAULT_RERANK_THRESHOLD = 0.7  # 重排阈值默认
 _DEFAULT_MIN_SCORE = 0.5         # 检索相似度阈值默认
 _DEFAULT_HYBRID_WEIGHT = 0.5     # 混合检索向量权重默认（0~1，关键词权重 = 1-此值）
 _RERANK_MAX = 50           # 重排候选上限（控延迟，只精排前 50 条）
+_FLAT_RE = re.compile(r"\s+")  # 精确子串匹配：去掉空白/换行后比较，避免空差异步
 _MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 
@@ -96,6 +97,9 @@ class DocStore:
 
         self._reranker = None  # 懒加载重排 HTTP 客户端（服务不可用时保持 None）
         self._provider = provider
+        self._providers: dict = {}      # 模型 → embedding provider（懒加载多模型缓存）
+        self._provider_lock = threading.Lock()
+        self._collections: dict = {}    # 模型 → collection（base + 各显式模型后缀库）
         try:
             self._client = get_chroma_client()
             self._collection = self._client.get_or_create_collection(
@@ -108,12 +112,28 @@ class DocStore:
             logger.warning(f"ChromaDB 初始化失败（文件存储仍可用）: {e}")
             self._client = None
             self._collection = None
+        if self._collection is not None:
+            # base 集合 = 系统默认模型的库（存量 ~970 chunks 零迁移）
+            self._collections[settings.embedding_model] = self._collection
 
     @property
     def provider(self) -> EmbeddingProvider:
-        if self._provider is None:
-            self._provider = create_embedding_provider()
-        return self._provider
+        return self.provider_for(None)
+
+    def provider_for(self, model: str | None = None) -> EmbeddingProvider:
+        """按模型解析 embedding provider（懒加载缓存）。空/None → 系统默认模型。
+
+        默认模型优先走外部注入的 _provider（pipeline 的 SchemaRetriever.provider，保持管线行为），
+        显式非默认模型用 create_embedding_provider(model=model) 懒建并缓存。
+        """
+        model = (model or "").strip() or settings.embedding_model
+        if model == settings.embedding_model and self._provider is not None:
+            return self._provider
+        with self._provider_lock:
+            prov = self._providers.get(model)
+            if prov is None:
+                self._providers[model] = create_embedding_provider(model=model)
+            return self._providers[model]
 
     def _ensure_loaded(self) -> None:
         """MySQL 后端直接查表，无需内存缓存。"""
@@ -182,7 +202,8 @@ class DocStore:
                     "top_k": _DEFAULT_TOP_K, "delimiter": "", "parse_method": "auto",
                     "parse_model": "", "rerank_enabled": False, "rerank_model": "",
                     "rerank_threshold": _DEFAULT_RERANK_THRESHOLD, "rerank_min": _DEFAULT_RERANK_MIN,
-                    "min_score": _DEFAULT_MIN_SCORE, "hybrid_weight": _DEFAULT_HYBRID_WEIGHT}
+                    "min_score": _DEFAULT_MIN_SCORE, "hybrid_weight": _DEFAULT_HYBRID_WEIGHT,
+                    "embed_model": ""}  # 空 = 跟随系统默认 settings.embedding_model
         if isinstance(kb_id, list):
             return dict(defaults)
 
@@ -208,6 +229,7 @@ class DocStore:
                     "rerank_min": int(getattr(row, "rerank_min", _DEFAULT_RERANK_MIN) or _DEFAULT_RERANK_MIN),
                     "min_score": float(getattr(row, "min_score", _DEFAULT_MIN_SCORE)),
                     "hybrid_weight": float(getattr(row, "hybrid_weight", _DEFAULT_HYBRID_WEIGHT)),
+                    "embed_model": getattr(row, "embed_model", "") or "",
                 }
             # 回退旧全局配置（迁移前数据或异常场景）
             cfg_row = session.query(DocConfig).filter(
@@ -225,6 +247,7 @@ class DocStore:
                     "parse_model": defaults["parse_model"],
                     "min_score": _DEFAULT_MIN_SCORE,
                     "hybrid_weight": _DEFAULT_HYBRID_WEIGHT,
+                    "embed_model": "",
                 }
             return defaults
         finally:
@@ -263,6 +286,7 @@ class DocStore:
             row.rerank_min = min(max(int(cfg.get("rerank_min", row.rerank_min) or _DEFAULT_RERANK_MIN), 1), 100)
             row.min_score = min(max(float(cfg.get("min_score", row.min_score)), 0.0), 1.0)      # 0 是合法值（不过滤），不能 or 默认
             row.hybrid_weight = min(max(float(cfg.get("hybrid_weight", row.hybrid_weight)), 0.0), 1.0)  # 0 是合法值（纯关键词）
+            row.embed_model = str(cfg.get("embed_model", getattr(row, "embed_model", ""))) or ""  # 空 = 跟随系统默认
             # 旧全局配置同步（保持兼容：旧 /docs/config 读接口仍能取到）
             cfg_row = session.query(DocConfig).filter(
                 DocConfig.tenant_id == self._tenant_id,
@@ -508,26 +532,19 @@ class DocStore:
                 _add_warning("文件较大但仅产出 " + str(len(chunks)) + " 个分块，检查解析结果或尝试调整分块策略")
 
             if existing_id:
-                try:
-                    old_session = get_meta_session()
-                    try:
-                        old_row = old_session.query(DocModel).filter(
-                            DocModel.id == existing_id,
-                        ).first()
-                        old_n = old_row.chunk_count if old_row and old_row.chunk_count > 0 else 999
-                    finally:
-                        old_session.close()
-                    self._collection.delete(ids=[f"{existing_id}_{i}" for i in range(old_n)])
-                except Exception:
-                    pass
+                # 模型无关删除：旧 chunk 可能在切换向量模型前的旧集合里，按 doc_id 扫全部模型集合
+                self._delete_doc_chunks(existing_id)
 
             if chunks:
                 t2 = _time.perf_counter()
-                embs = await self.provider.embed(chunks)
+                model = self._model_from_cfg(cfg)  # cfg 已含该库 embed_model（模板 + override）
+                prov = self.provider_for(model)
+                col = self._collection_for(model)
+                embs = await prov.embed(chunks)
                 ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
                 # metadata 带 kb_id + doc_id：检索时可溯源到具体文档
-                self._collection.upsert(ids=ids, embeddings=embs, documents=chunks,
-                                        metadatas=[{"kb_id": _kb_id, "doc_id": doc_id}] * len(chunks))
+                col.upsert(ids=ids, embeddings=embs, documents=chunks,
+                           metadatas=[{"kb_id": _kb_id, "doc_id": doc_id}] * len(chunks))
                 _update_stage("embed", (_time.perf_counter() - t2) * 1000)
 
             session = get_meta_session()
@@ -609,11 +626,8 @@ class DocStore:
         fp = self._files_dir / f"{doc_id}.{ext}"
         if fp.exists():
             fp.unlink()
-        # Delete chroma vectors
-        try:
-            self._collection.delete(ids=[f"{doc_id}_{i}" for i in range(entry.chunk_count + 10)])
-        except Exception:
-            pass
+        # Delete chroma vectors（模型无关：扫全部模型集合，清切模型后的旧集合残留）
+        self._delete_doc_chunks(doc_id)
         logger.info(f"📄 文档已删除: {entry.filename}")
         return True
 
@@ -777,13 +791,16 @@ class DocStore:
         return ""
 
     async def update_chunk(self, doc_id: str, chunk_index: int, new_text: str) -> bool:
-        """更新单个分块的内容并重新向量化（保留 kb_id metadata）。"""
+        """更新单个分块的内容并重新向量化（保留 kb_id metadata）。按该库向量模型落正确集合。"""
         chunk_id = f"{doc_id}_{chunk_index}"
         try:
-            emb = await self.provider.embed_single(new_text)
             kb, _ = self._kb_context(doc_id)
-            self._collection.upsert(ids=[chunk_id], embeddings=[emb], documents=[new_text],
-                                    metadatas=[{"kb_id": kb, "doc_id": doc_id}])
+            model = self._model_from_cfg(self.get_config(kb))
+            prov = self.provider_for(model)
+            col = self._collection_for(model)
+            emb = await prov.embed_single(new_text)
+            col.upsert(ids=[chunk_id], embeddings=[emb], documents=[new_text],
+                       metadatas=[{"kb_id": kb, "doc_id": doc_id}])
             logger.info(f"📄 分块已更新: {chunk_id}, {len(new_text)} 字符")
             return True
         except Exception as e:
@@ -791,12 +808,16 @@ class DocStore:
             return False
 
     def get_chunks(self, doc_id: str) -> list[dict]:
-        """返回文档的分块列表（含元数据：字符数、来源信息）。"""
+        """返回文档的分块列表（含元数据：字符数、来源信息）。按该库向量模型读正确集合。"""
         entry = self.get(doc_id)
         n = entry.chunk_count if entry and entry.chunk_count > 0 else 999
         try:
-            results = self._collection.get(ids=[f"{doc_id}_{i}" for i in range(n)],
-                                           include=["documents"])
+            kb, _ = self._kb_context(doc_id)
+            col = self._collection_for(self._model_from_cfg(self.get_config(kb)))
+            if col is None:
+                return []
+            results = col.get(ids=[f"{doc_id}_{i}" for i in range(n)],
+                              include=["documents"])
             docs = results.get("documents") or []
             chunks = []
             for i, d in enumerate(docs):
@@ -823,6 +844,94 @@ class DocStore:
             return chunks
         except Exception:
             return []
+
+    # ── 多向量模型：provider + collection 解析 ──
+
+    @staticmethod
+    def _model_slug(model: str) -> str:
+        """模型名 → 集合名后缀：`BAAI/all-MiniLM-L6-v2` → `all_MiniLM_L6_v2`（合规：字母数字下划线）。"""
+        return model.split("/")[-1].replace(".", "_").replace("-", "_")
+
+    @staticmethod
+    def _model_from_cfg(cfg: dict) -> str:
+        """知识库配置 → 生效向量模型（空 = 跟随系统默认 settings.embedding_model）。"""
+        return (cfg.get("embed_model") or "").strip() or settings.embedding_model
+
+    def _model_for(self, kb_id: str | list[str] | None) -> str:
+        """知识库 id → 生效向量模型（列表=文件夹多库检索 → 默认模型，见 get_config）。"""
+        return self._model_from_cfg(self.get_config(kb_id))
+
+    def _collection_name_for(self, model: str) -> str:
+        """模型 → collection 名：默认模型用 base 集合，显式非默认模型加 slug 后缀。"""
+        if model == settings.embedding_model:
+            return f"{self._tenant_id}_{self.COLLECTION_NAME}"
+        return f"{self._tenant_id}_{self.COLLECTION_NAME}_{self._model_slug(model)}"
+
+    def _collection_for(self, model: str | None = None):
+        """按模型取 collection（缓存）。默认模型 → base；显式非默认 → 后缀集合。失败返回 None。"""
+        model = (model or "").strip() or settings.embedding_model
+        if model in self._collections:
+            return self._collections[model]
+        if self._client is None:
+            return None
+        name = self._collection_name_for(model)
+        try:
+            col = self._client.get_or_create_collection(
+                name=name, metadata={"hnsw:space": "cosine", "embed_model": model})
+        except Exception as e:
+            logger.warning(f"获取向量集合失败 {name}: {e}")
+            col = None
+        self._collections[model] = col
+        return col
+
+    def _collection_names(self) -> list[str]:
+        """本租户所有业务文档 collection：base + 各显式模型后缀库（切模型清残留用）。"""
+        prefix = f"{self._tenant_id}_{self.COLLECTION_NAME}"
+        names = [prefix]
+        client = self._client
+        if client is None or not hasattr(client, "list_collections"):
+            return names
+        try:
+            for c in client.list_collections():
+                # 0.6.x 返回 CollectionName（str 子类，str(c)=裸名，.name 抛 NotImplementedError）；
+                # 1.5+ 返回 Collection 对象（.name 才是裸名，str(c) 是 repr）。用 isinstance 分流。
+                if isinstance(c, str):
+                    name = c
+                else:
+                    name = getattr(c, "name", None) or str(c)
+                if name and name.startswith(prefix + "_"):
+                    names.append(name)
+        except Exception:
+            pass
+        return names
+
+    def _delete_doc_chunks(self, doc_id: str) -> None:
+        """模型无关地删除某文档在全部模型 collection 中的 chunk（含切模型后的旧集合残留）。"""
+        if self._client is None:
+            return
+        for name in self._collection_names():
+            try:
+                col = self._client.get_or_create_collection(name)
+                got = col.get(where={"doc_id": doc_id}, include=[])
+                ids = got.get("ids") or []
+                if ids:
+                    col.delete(ids=ids)
+            except Exception:
+                pass
+
+    def delete_kb_vectors(self, kb_id: str) -> None:
+        """模型无关地删除某知识库在全部模型 collection 中的 chunk（切换模型清旧向量用）。"""
+        if self._client is None:
+            return
+        for name in self._collection_names():
+            try:
+                col = self._client.get_or_create_collection(name)
+                got = col.get(where={"kb_id": kb_id}, include=[])
+                ids = got.get("ids") or []
+                if ids:
+                    col.delete(ids=ids)
+            except Exception:
+                pass
 
     # ── 检索 ──
 
@@ -864,12 +973,15 @@ class DocStore:
         """向量召回候选块（向量优先）：一次 query 取 top-N，作为精确/BM25 的过滤集。
 
         候选集规模 = 检索 Top-K（top_k），检索耗时与知识库总量解耦。
+        按该知识库的向量模型解析 collection（默认模型 → base；显式非默认 → 后缀集合）。
         """
-        if self._collection is None or self._collection.count() == 0:
+        model = self._model_for(kb_id)
+        col = self._collection_for(model)
+        if col is None or col.count() == 0:
             return []
         where = self._kb_where(kb_id)
-        emb = await self.provider.embed_single(question)
-        results = self._collection.query(
+        emb = await self.provider_for(model).embed_single(question)
+        results = col.query(
             query_embeddings=[emb], n_results=n,
             include=["documents", "distances"], where=where,
         )
@@ -890,12 +1002,121 @@ class DocStore:
             return "", ""
         return f"{doc_id}_{chunk_index - 1}", f"{doc_id}_{chunk_index + 1}"
 
+    async def _retrieve_items(
+        self, question: str, kb_id: str | list[str] | None, top_k: int,
+        method: str, cfg: dict, rerank_on: bool, exact_pos_score: bool = False,
+    ) -> tuple[list[dict], dict, dict]:
+        """共享检索核心：向量召回 → 精确子串 → BM25 混合 → 阈值 → 重排 → 跨文档分散。
+
+        - 供 retrieve / test_retrieve 共用，杜绝两条路径各自实现导致的逻辑漂移。
+        - 返回 (items, names, meta)：
+            items: 最终条目（按相关度降序），键含 text / chunk_id / score / source
+                   （source ∈ vector | exact | hybrid | rerank）；
+            names: doc_id → 文件名 映射（溯源用）；
+            meta:  {cands, rerank_on, rerank_active, rerank_model} —— 重排是否真正执行
+                   及其模型，供 test_retrieve 生成说明行、retrieve 记日志。
+        - rerank_on=True 但重排服务不可用/报错时静默回退召回排序（rerank_active=False），
+          不阻塞检索。
+        """
+        min_score = float(cfg.get("min_score") or _DEFAULT_MIN_SCORE)
+        hw = float(cfg.get("hybrid_weight") or _DEFAULT_HYBRID_WEIGHT)  # 混合检索向量权重
+
+        cands = await self._candidates(question, kb_id, max(top_k, 5))
+        empty_meta = {"cands": len(cands), "rerank_on": rerank_on,
+                      "rerank_active": False, "rerank_model": None}
+        if not cands:
+            return [], {}, empty_meta
+        names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
+
+        items: list[dict] = []   # 命中的分块（向量 → 精确 → BM25 合并去重）
+        seen: set[str] = set()
+
+        def _push(c: dict, score: float, source: str) -> None:
+            if c["text"] not in seen:
+                items.append({"text": c["text"], "chunk_id": c["chunk_id"],
+                              "score": round(score, 3), "source": source})
+                seen.add(c["text"])
+
+        # 1. 向量候选（主信号，携带相似度）
+        for c in cands:
+            _push(c, c["score"], "vector")
+
+        # 2. 精确子串：只在候选集内匹配，忽略空白和换行。
+        #    位置分按 flat 文本（去空白）索引算，避免对原 q 用 index() 因空格错位抛 ValueError。
+        q = question.strip()
+        if len(q) >= 3:
+            q_flat = _FLAT_RE.sub("", q)
+            for c in cands:
+                if c["text"] in seen:
+                    continue
+                text_flat = _FLAT_RE.sub("", c["text"])
+                if q_flat in text_flat:
+                    if exact_pos_score:  # 命中位置越靠前分数越高
+                        pos = text_flat.index(q_flat)
+                        score = 0.95 - pos / max(len(text_flat), 1) * 0.3
+                    else:
+                        score = c["score"]  # 管线注入路径保持向量分，不干预排序
+                    _push(c, score, "exact")
+
+        # 3. 混合检索：向量分 × 权重 + BM25 归一化分 × (1-权重)，融合分并入 score 排序
+        if method == "hybrid":
+            bm25 = _BM25()
+            bm25.index([c["text"] for c in cands])
+            hits = bm25.search(question, len(cands))
+            max_b = max((s for _, s in hits), default=0) or 1  # BM25 分归一化到 0~1
+            bm_norm = {cands[i]["chunk_id"]: s / max_b for i, s in hits}
+            for it in items:
+                b = bm_norm.get(it["chunk_id"], 0)
+                it["score"] = round(hw * it["score"] + (1 - hw) * b, 3)
+                if b > 0:
+                    it["source"] = "hybrid"
+
+        # 检索相似度阈值：按最终排序分过滤（向量模式=向量分，混合模式=融合分）；0 = 不过滤
+        if min_score > 0:
+            items = [it for it in items if it["score"] >= min_score]
+        if not items:
+            return [], {}, empty_meta
+
+        items.sort(key=lambda x: -x["score"])
+
+        meta = dict(empty_meta, rerank_active=False)
+        final_n = top_k  # 最终返回条数：默认 = 检索 Top-K
+
+        # 4. 重排（知识库配置实时生效）：精排候选 → 阈值过滤 → 返回精排 Top-K 条（保底，防空结果）
+        if rerank_on and len(items) > 1:
+            rr = self._get_reranker()
+            if rr is not None:
+                try:
+                    docs = [it["text"] for it in items[:_RERANK_MAX]]
+                    scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
+                    for it, s in zip(items[:_RERANK_MAX], scores):
+                        it["score"] = round(float(s), 3)
+                        it["source"] = "rerank"
+                    items.sort(key=lambda x: -x["score"])
+                    rn = int(cfg.get("rerank_min") or 0)
+                    rn = min(rn if rn > 0 else top_k, top_k)
+                    threshold = float(cfg.get("rerank_threshold") or _DEFAULT_RERANK_THRESHOLD)
+                    kept = [it for it in items if it["score"] >= threshold]
+                    if len(kept) < rn:  # 阈值再高也别空手，至少给 rn 条
+                        kept = items[:rn]
+                    items = kept[:rn]
+                    final_n = len(items)
+                    meta["rerank_active"] = True
+                    meta["rerank_model"] = cfg.get("rerank_model") or "默认模型"
+                    logger.info(f"重排: 候选 {len(scores)} → 返回 {len(items)}（阈值 {threshold}，精排 Top-K {rn}）")
+                except Exception as e:
+                    logger.warning(f"重排失败，回退原排序: {e}")
+
+        # 跨文档分散：避免单个大文件（如数百块的行拆分表格）在 top-k 里霸榜
+        items = _diversify(items, final_n)
+        return items, names, meta
+
     async def retrieve(self, question: str, kb_id: str | list[str] | None = None,
                        top_k: int | None = None, search_method: str | None = None) -> str:
         """管线注入：向量优先召回 top_k 候选 → 候选集内精确/BM25 过滤 → 重排精排 → 邻块上下文。
 
         两段式：检索召回 Top-K（默认 50）→ 开启重排时精排返回「精排 Top-K」条（默认 10）。
-        邻块按 chunk id 精确取（`{doc_id}_{i±1}`），检索耗时与知识库总量解耦。
+        邻块按 chunk id 精确取（`{doc_id}_{i±1}`，一次性批量取），检索耗时与知识库总量解耦。
         注入文本带来源文件名（`-- 📄 业务文档 [文件名]: ...`）。
         kb_id 可为列表（文件夹多库检索）；top_k / search_method 可显式覆盖（多库场景建议传入）。
         """
@@ -903,99 +1124,50 @@ class DocStore:
             cfg = self.get_config(kb_id)
             top_k = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = search_method or cfg.get("search_method", "vector")
-            min_score = float(cfg.get("min_score") or _DEFAULT_MIN_SCORE)
-            hw = float(cfg.get("hybrid_weight") or _DEFAULT_HYBRID_WEIGHT)  # 混合检索向量权重
+            rerank_on = bool(cfg.get("rerank_enabled"))
+            # 邻块上下文须与召回落在同一模型集合（与 _candidates 解析一致）
+            col = self._collection_for(self._model_from_cfg(cfg))
 
-            cands = await self._candidates(question, kb_id, max(top_k, 5))
-            if not cands:
-                return ""
-            names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
-
-            merged = []        # 命中的分块（向量 → 精确 → BM25 合并去重）
-            seen = set()
-
-            def _push(c: dict):
-                if c["text"] not in seen:
-                    merged.append(c); seen.add(c["text"])
-
-            # 1. 向量候选（主信号）
-            for c in cands:
-                _push(c)
-
-            # 2. 精确子串：只在候选集内匹配
-            q = question.strip()
-            if len(q) >= 3:
-                q_flat = re.sub(r'\s+', '', q)
-                for c in cands:
-                    if c["text"] not in seen and q_flat in re.sub(r'\s+', '', c["text"]):
-                        _push(c)
-
-            # 3. 混合检索：向量分 × 权重 + BM25 归一化分 × (1-权重)，按融合分排序
-            if method == "hybrid":
-                bm25 = _BM25()
-                bm25.index([c["text"] for c in cands])
-                hits = bm25.search(question, len(cands))
-                max_b = max((s for _, s in hits), default=0) or 1  # BM25 分归一化到 0~1
-                bm_norm = {cands[i]["chunk_id"]: s / max_b for i, s in hits}
-                for c in merged:
-                    c["_blend"] = hw * c["score"] + (1 - hw) * bm_norm.get(c["chunk_id"], 0)
-                merged.sort(key=lambda c: c["_blend"], reverse=True)
-
-            # 检索相似度阈值：按最终排序分过滤（向量模式=向量分，混合模式=融合分）；0 = 不过滤
-            if min_score > 0:
-                merged = [c for c in merged if c.get("_blend", c["score"]) >= min_score]
-            if not merged:
+            items, names, _ = await self._retrieve_items(
+                question, kb_id, top_k, method, cfg, rerank_on)
+            if not items:
                 return ""
 
-            final_n = top_k  # 最终注入条数：默认 = 检索召回 Top-K
-            # 4. 重排（知识库配置实时生效）：精排候选 → 阈值过滤 → 返回精排 Top-K 条（保底，防空结果）
-            if cfg.get("rerank_enabled") and len(merged) > 1:
-                rr = self._get_reranker()
-                if rr is not None:
-                    try:
-                        docs = [c["text"] for c in merged[:_RERANK_MAX]]
-                        scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
-                        ranked = sorted(zip(scores, merged[:_RERANK_MAX]), key=lambda x: -x[0])
-                        threshold = float(cfg.get("rerank_threshold") or _DEFAULT_RERANK_THRESHOLD)
-                        # 精排返回 Top-K：rerank_min>0 用配置值（≤top_k），否则跟 top_k
-                        rerank_n = int(cfg.get("rerank_min") or 0)
-                        rerank_n = min(rerank_n if rerank_n > 0 else top_k, top_k)
-                        kept = [c for s, c in ranked if s >= threshold]
-                        if len(kept) < rerank_n:  # 阈值再高也别空手，至少给 rerank_n 条
-                            kept = [c for _, c in ranked[:rerank_n]]
-                        merged = kept[:rerank_n]
-                        final_n = len(merged)
-                        logger.info(f"重排: 候选 {len(ranked)} → 返回 {len(merged)}（阈值 {threshold}，精排 Top-K {rerank_n}）")
-                    except Exception as e:
-                        logger.warning(f"重排失败，回退原顺序: {e}")
-
-            # 跨文档分散：避免单个大文件（如数百块的行拆分表格）在 top-k 里霸榜
-            merged = _diversify(merged, final_n)
+            # 批量取全部上下邻块：一次 col.get 替代逐条 N+1 往返
+            want_ids: set[str] = set()
+            for c in items:
+                doc_id, chunk_index = self._chunk_attr(c["chunk_id"])
+                prev_id, next_id = self._neighbors(doc_id, chunk_index)
+                if prev_id:
+                    want_ids.add(prev_id)
+                if next_id:
+                    want_ids.add(next_id)
+            neigh_by_id: dict[str, str] = {}
+            if want_ids and col is not None:
+                try:
+                    got_n = col.get(ids=list(want_ids), include=["documents"])
+                    for nid, nd in zip(got_n.get("ids") or [], got_n.get("documents") or []):
+                        if nd:
+                            neigh_by_id[str(nid)] = nd
+                except Exception:
+                    neigh_by_id = {}
 
             # 拼 prompt + 邻块上下文
             lines = []
             ctx_seen = set()
-            for c in merged:
-                ctx_seen.add(c["text"])
+            for c in items:
                 doc_id, chunk_index = self._chunk_attr(c["chunk_id"])
                 name = names.get(doc_id, doc_id) or "?"
-                lines.append(f"-- 📄 业务文档 [{name}]: {c['text'][:300]}")
+                text = c["text"]
+                ctx_seen.add(text)
+                lines.append(f"-- 📄 业务文档 [{name}]: {text[:300]}")
                 prev_id, next_id = self._neighbors(doc_id, chunk_index)
-                if prev_id or next_id:
-                    try:
-                        got_n = self._collection.get(ids=[pid for pid in (prev_id, next_id) if pid],
-                                                     include=["documents"])
-                        n_ids = got_n.get("ids") or []
-                        n_docs = got_n.get("documents") or []
-                        by_id = {str(i): d for i, d in zip(n_ids, n_docs)}
-                        if prev_id in by_id and by_id[prev_id] and by_id[prev_id] not in ctx_seen:
-                            lines.append(f"-- 📄 (上文): {by_id[prev_id][:150]}")
-                            ctx_seen.add(by_id[prev_id])
-                        if next_id in by_id and by_id[next_id] and by_id[next_id] not in ctx_seen:
-                            lines.append(f"-- 📄 (下文): {by_id[next_id][:150]}")
-                            ctx_seen.add(by_id[next_id])
-                    except Exception:
-                        pass
+                if prev_id and prev_id in neigh_by_id and neigh_by_id[prev_id] not in ctx_seen:
+                    lines.append(f"-- 📄 (上文): {neigh_by_id[prev_id][:150]}")
+                    ctx_seen.add(neigh_by_id[prev_id])
+                if next_id and next_id in neigh_by_id and neigh_by_id[next_id] not in ctx_seen:
+                    lines.append(f"-- 📄 (下文): {neigh_by_id[next_id][:150]}")
+                    ctx_seen.add(neigh_by_id[next_id])
             return "\n".join(lines) if lines else ""
         except Exception as e:
             logger.warning(f"文档检索失败: {e}")
@@ -1008,101 +1180,33 @@ class DocStore:
 
         两条路径：开重排时按「精排 Top-K」返回（阈值过滤 + 保底），否则按检索 Top-K 返回。
         每条结果带 doc_id / doc_name（来源文档）/ chunk_index（分块序号），供前端溯源。
+        顶部 info 说明行仅在真正执行重排时标注「精排: 模型」，否则如实标注重排未生效。
         kb_id 可为列表（文件夹多库检索）；top_k / search_method 可显式覆盖。
         """
         try:
             cfg = self.get_config(kb_id)
             tpk = top_k or cfg.get("top_k", _DEFAULT_TOP_K)
             method = search_method or cfg.get("search_method", "vector")
-            min_score = float(cfg.get("min_score") or _DEFAULT_MIN_SCORE)
-            hw = float(cfg.get("hybrid_weight") or _DEFAULT_HYBRID_WEIGHT)  # 混合检索向量权重
+            rerank_on = rerank or bool(cfg.get("rerank_enabled"))
 
-            cands = await self._candidates(question, kb_id, max(tpk, 5))
-            if not cands:
-                return []
-            names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
-
-            def _item(c: dict, score: float, source: str) -> dict:
-                doc_id, chunk_index = self._chunk_attr(c["chunk_id"])
-                return {
-                    "text": c["text"][:300], "score": score, "source": source,
+            items, names, meta = await self._retrieve_items(
+                question, kb_id, tpk, method, cfg, rerank_on, exact_pos_score=True)
+            result = []
+            for it in items:
+                doc_id, chunk_index = self._chunk_attr(it["chunk_id"])
+                result.append({
+                    "text": it["text"][:300], "score": it["score"], "source": it["source"],
                     "doc_id": doc_id, "doc_name": names.get(doc_id, doc_id),
                     "chunk_index": chunk_index,
-                }
-
-            items = []
-            seen = set()
-
-            # 1. 向量候选（主信号，携带相似度）
-            for c in cands:
-                items.append(_item(c, c["score"], "vector")); seen.add(c["text"])
-
-            # 2. 精确子串：只在候选集内匹配，忽略空白和换行
-            q = question.strip()
-            if len(q) >= 3:
-                q_flat = re.sub(r'\s+', '', q)
-                for c in cands:
-                    if c["text"] not in seen and q_flat in re.sub(r'\s+', '', c["text"]):
-                        # 命中位置越靠前分数越高
-                        pos = c["text"].index(q)
-                        score = round(0.95 - pos / max(len(c["text"]), 1) * 0.3, 3)
-                        items.append(_item(c, score, "exact")); seen.add(c["text"])
-
-            # 3. 混合检索：向量分 × 权重 + BM25 归一化分 × (1-权重)，按融合分排序
-            if method == "hybrid":
-                bm25 = _BM25()
-                bm25.index([c["text"] for c in cands])
-                hits = bm25.search(question, len(cands))
-                max_b = max((s for _, s in hits), default=0) or 1  # BM25 分归一化到 0~1
-                bm_norm = {cands[i]["chunk_id"]: s / max_b for i, s in hits}
-                for i, it in enumerate(items[:len(cands)]):  # 前 len(cands) 项即向量候选，与 cands 按序对齐
-                    b = bm_norm.get(cands[i]["chunk_id"], 0)
-                    it["score"] = round(hw * it["score"] + (1 - hw) * b, 3)
-                    if b > 0:
-                        it["source"] = "hybrid"
-
-            # 检索相似度阈值：按最终排序分过滤（向量模式=向量分，混合模式=融合分）；0 = 不过滤
-            if min_score > 0:
-                items = [it for it in items if it["score"] >= min_score]
-            if not items:
-                return []
-
-            items.sort(key=lambda x: -x["score"])
-            rerank_on = rerank or bool(cfg.get("rerank_enabled"))
-            final_n = tpk  # 最终返回条数：默认 = 检索 Top-K
-
-            # 真实重排：对前 _RERANK_MAX 条精排，阈值过滤 + 精排 Top-K 保底返回
-            if rerank_on:
-                rr = self._get_reranker()
-                if rr is not None:
-                    try:
-                        docs = [it["text"] for it in items[:_RERANK_MAX]]
-                        scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
-                        for it, s in zip(items[:_RERANK_MAX], scores):
-                            it["score"] = round(float(s), 3)
-                            it["source"] = "rerank"
-                        items.sort(key=lambda x: -x["score"])
-                        rn = int(cfg.get("rerank_min") or 0)
-                        rn = min(rn if rn > 0 else tpk, tpk)
-                        threshold = float(cfg.get("rerank_threshold") or _DEFAULT_RERANK_THRESHOLD)
-                        kept = [it for it in items if it["score"] >= threshold]
-                        if len(kept) < rn:  # 阈值再高也别空手，至少给 rn 条
-                            kept = items[:rn]
-                        items = kept[:rn]
-                        final_n = len(items)
-                    except Exception as e:
-                        logger.warning(f"重排失败，回退原排序: {e}")
-
-            # 跨文档分散：避免单个大文件霸榜，保证结果覆盖多个文档
-            result = _diversify(items, final_n)
-
-            if rerank_on:
-                rr_model = cfg.get("rerank_model") or "默认模型"
-                result.insert(0, {
-                    "text": f"检索模式: {method} | 召回 {len(cands)} 块 | 返回 {len(result)} 条"
-                            f" | 精排: {rr_model}",
-                    "score": 1.0, "source": "info",
                 })
+
+            if rerank_on and result:
+                head = f"检索模式: {method} | 召回 {meta['cands']} 块 | 返回 {len(result)} 条"
+                if meta["rerank_active"]:
+                    head += f" | 精排: {meta['rerank_model']}"
+                else:
+                    head += " | 重排未生效（服务不可用），按召回排序返回"
+                result.insert(0, {"text": head, "score": 1.0, "source": "info"})
             return result
         except Exception as e:
             logger.warning(f"检索测试失败: {e}")
