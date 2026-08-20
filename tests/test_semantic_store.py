@@ -1,36 +1,16 @@
 """语义层存储测试 —— Term/Metric/Relation CRUD + 文件夹管理。"""
 
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from octoever.semantic.store import (
-    Metric, Relation, SemanticStore, Term, get_semantic_store,
+    SemanticStore,
 )
 
 
 @pytest.fixture
 def store():
-    """使用临时文件创建语义存储实例。"""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # monkey-patch settings.project_root
-        import octoever.config as _config
-        old_root = _config.settings.project_root
-        _config.settings._project_root_override = Path(tmpdir)
-        # Instead use a store with explicit path
-        data_dir = Path(tmpdir) / "data" / "default"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        s = SemanticStore.__new__(SemanticStore)
-        s._path = data_dir / "semantic.json"
-        s._lock = __import__("threading").Lock()
-        s.terms = []
-        s.metrics = []
-        s.relations = []
-        s.term_folders = []
-        s.metric_folders = []
-        s._loaded = False
-        yield s
+    """语义存储：走 MySQL 后端，使用独立租户保证每测试隔离。"""
+    return SemanticStore(tenant_id="test-semantic")
 
 
 class TestTermCRUD:
@@ -50,13 +30,8 @@ class TestTermCRUD:
 
     def test_add_term_persists(self, store):
         store.add_term("VIP客户")
-        # Reload from same path
-        s2 = SemanticStore.__new__(SemanticStore)
-        s2._path = store._path
-        s2._lock = store._lock
-        s2.terms = []; s2.metrics = []; s2.relations = []
-        s2.term_folders = []; s2.metric_folders = []
-        s2._loaded = False
+        # 新实例从同一租户重新加载，验证持久化到 meta DB
+        s2 = SemanticStore(tenant_id="test-semantic")
         s2._ensure_loaded()
         assert len(s2.terms) == 1
         assert s2.terms[0].name == "VIP客户"
@@ -156,8 +131,8 @@ class TestThreadSafety:
         def add_term(i):
             try:
                 store.add_term(f"Term_{i}")
-            except Exception as e:
-                errors.append(e)
+            except Exception as exc:
+                errors.append(exc)
 
         threads = [threading.Thread(target=add_term, args=(i,)) for i in range(20)]
         for t in threads:

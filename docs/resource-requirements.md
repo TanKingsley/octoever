@@ -66,7 +66,7 @@ httpx              732 KB    HTTP 客户端
 
 ```
 ~/.cache/huggingface/hub/
-  models--sentence-transformers--all-MiniLM-L6-v2/
+  models--BAAI--bge-small-zh-v1.5/
     model.safetensors      ~45 MB    模型权重
     tokenizer.json          ~1 MB    分词器
     其他文件                ~34 MB    配置/词表/onnx
@@ -110,7 +110,7 @@ frontend/
 ```
 组件                      内存        说明
 ──────────────────────────────────────────
-SentenceTransformer     ~100-200MB   加载 all-MiniLM-L6-v2 到内存
+SentenceTransformer     ~100-200MB   加载 BAAI/bge-small-zh-v1.5 到内存
   - 模型权重              ~45MB       FP32 原始大小
   - PyTorch 运行时         ~50MB      计算图 + 梯度缓存
   - Tokenizer 缓存         ~10MB      词表 + 特殊 token

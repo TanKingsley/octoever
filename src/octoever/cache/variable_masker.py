@@ -40,8 +40,10 @@ _MASK_PATTERNS: list[tuple[str, list[str]]] = [
     ]),
 
     # 4. 数字（最后匹配，避免日期被拆分）
+    #    前后守卫含字母/下划线：标识符内嵌数字（risk_level_2、category_3、v2）不掩码，
+    #    否则同结构不同字段的提问会因掩码碰撞而错误命中缓存。
     ("NUM", [
-        r"(?<!\d)(?<!-)\d+(?:\.\d+)?(?!\d)(?!-)",  # 100, 99.9
+        r"(?<![\dA-Za-z_-])\d+(?:\.\d+)?(?![\dA-Za-z_-])",  # 100, 99.9
     ]),
 ]
 
@@ -178,7 +180,13 @@ class VariableMasker:
             logger.debug("变量结构不兼容，无法直接替换")
             return None
 
-        result = sql
+        # 单趟替换：把「旧值→新值」收集成一个交替正则，一次性 sub。
+        # 关键：re.sub 从匹配末尾继续扫描，不会重扫替换产物，
+        # 因此多值场景下（100↔200 交叉映射）不会出现
+        # 「先替换出的新值被下一轮旧值再次匹配」的污染。
+        sub_map: dict[str, str] = {}
+        alternatives: list[str] = []
+
         for placeholder, old_val in old_var_map.items():
             new_val = new_var_map[placeholder]
 
@@ -191,14 +199,21 @@ class VariableMasker:
             if safe_val is None:
                 return None
 
-            # 替换 SQL 中所有出现
-            # 数字/日期：用正则边界避免 100→500 误匹配 1000→5000
+            # 数字/日期：用正则边界避免 100→500 误匹配 1000→5000，
+            # 守卫与掩码 NUM/DATE 对齐（含字母/下划线，不碰标识符内嵌值）。
             var_type = placeholder.rsplit("_", 1)[0]
             if var_type in ("NUM", "DATE"):
-                pattern = re.compile(r"(?<!\d)" + re.escape(old_val) + r"(?!\d)")
-                result = pattern.sub(safe_val, result)
+                alternative = rf"(?<![\dA-Za-z_-]){re.escape(old_val)}(?![\dA-Za-z_-])"
             else:
-                result = result.replace(old_val, safe_val)
+                alternative = re.escape(old_val)
+
+            alternatives.append(alternative)
+            sub_map[old_val] = safe_val
+
+        # 长值优先，避免短值是长值前缀时（100 vs 1000）在相同位置抢先匹配
+        alternatives.sort(key=len, reverse=True)
+        combined = re.compile("|".join(alternatives))
+        result = combined.sub(lambda m: sub_map[m.group(0)], sql)
 
         # 替换后做基础 SQL 安全校验
         if not self._validate_substituted_sql(result):

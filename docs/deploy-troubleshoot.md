@@ -239,7 +239,7 @@ environment:
 pip3 install sentence-transformers -q
 HF_ENDPOINT=https://hf-mirror.com python3 -c "
 from sentence_transformers import SentenceTransformer
-model = SentenceTransformer('all-MiniLM-L6-v2', cache_folder='/opt/octoever/data/huggingface')
+model = SentenceTransformer('BAAI/bge-small-zh-v1.5', cache_folder='/opt/octoever/data/huggingface')
 print('done')
 "
 ```
@@ -341,7 +341,7 @@ docker compose up -d
 pip3 install sentence-transformers -q
 HF_ENDPOINT=https://hf-mirror.com python3 -c "
 from sentence_transformers import SentenceTransformer
-SentenceTransformer('all-MiniLM-L6-v2', cache_folder='/opt/octoever/data/huggingface')
+SentenceTransformer('BAAI/bge-small-zh-v1.5', cache_folder='/opt/octoever/data/huggingface')
 "
 mkdir -p data/huggingface/hub
 mv data/huggingface/models--* data/huggingface/hub/
@@ -456,7 +456,7 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
 
 # 预下载嵌入模型（失败不阻塞构建）
 RUN HF_ENDPOINT=https://hf-mirror.com python -c \
-    "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" \
+    "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-zh-v1.5')" \
     || echo "embedding skip (will download on first run)"
 
 RUN useradd octoever && chown -R octoever:octoever /app

@@ -260,14 +260,12 @@ class ScheduleEngine:
                                 continue
                             # 无其他用户 → 队列全是该用户的，允许执行
 
-                self._running[item.task_id] = item
                 wait_sec = round(_time.time() - item.submitted_at, 1)
-                # degrade 模式：排队出来的任务标记降级
-                running = len(self._running)
-                max_c = settings.max_concurrent_tasks or 3
-                if running >= max_c:
-                    item.degraded = True
-                    logger.info(f"[调度] 任务 {item.task_id} 降级执行（槽位紧张 running={running}/{max_c}）")
+                # 出队不再预占槽位：槽位唯一由 run_task 的 enqueue 获取（enqueue 返回 "running" 才占槽）。
+                # 此前这里先 self._running[task_id]=item 再 fire-and-forget 派发 run_task，而 run_task
+                # 内部会再次 enqueue；并发满时 enqueue 返回 "queued"、run_task 提前 return 且不调 task_done
+                # → 预占槽位永不归还、_running 只增不减、调度器逐步瘫痪。degrade 标记已由 _enqueue_locked
+                # 在 reason=="degraded" 时对新建 item 重新派生，此处无需重复。
                 logger.info(f"[调度] 任务 {item.task_id} 出队执行 priority={-item.priority} 等待={wait_sec}s user={item.username}")
                 if self._executor:
                     asyncio.create_task(self._executor(item.task_id))

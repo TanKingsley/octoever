@@ -48,6 +48,32 @@ class TestSemanticCache:
         assert cache.stats()["total_entries"] == 0
 
     @pytest.mark.asyncio
+    async def test_stale_handle_self_heal(self, cache):
+        """孤儿句柄自愈：集合被外部删库后，lookup/store 应自动刷新句柄而非静默失败。"""
+        name = f"{cache._collection_name}"
+        await cache.store("统计每个部门的员工人数", "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;")
+        assert cache.stats()["total_entries"] == 1
+
+        # 模拟外部删库：同一客户端删除同名集合，缓存句柄变成孤儿
+        cache._client.delete_collection(name)
+        with pytest.raises(Exception) as exc_info:
+            cache._collection.query(
+                query_embeddings=[[0.0] * 64], n_results=1,
+                include=["metadatas", "documents", "distances"],
+            )
+        assert "does not exist" in str(exc_info.value).lower()
+
+        # lookup 应自愈：刷新句柄 → 新集合为空 → miss（不抛错）
+        result = await cache.lookup("统计每个部门的员工人数")
+        assert result.source == "miss"
+        # store 应自愈：刷新句柄后写入成功，且旧记录被清空后仅剩新记录
+        await cache.store("查询订单数量", "SELECT COUNT(*) FROM orders;")
+        assert cache.stats()["total_entries"] == 1
+        hit = await cache.lookup("查询订单数量")
+        assert hit.source == "cache_direct"
+        assert "orders" in hit.sql
+
+    @pytest.mark.asyncio
     async def test_dissimilar_misses(self, cache):
         await cache.store("查询用户", "SELECT * FROM users;")
         result = await cache.lookup("统计订单总额")  # 完全不同
@@ -67,6 +93,41 @@ class TestSemanticCache:
     def test_masker_accessible(self, cache):
         from octoever.cache.variable_masker import VariableMasker
         assert isinstance(cache.masker, VariableMasker)
+
+    @pytest.mark.asyncio
+    async def test_prune_invalid(self, cache):
+        """清理脏条目：引用幻觉表（users 不存在于 schema）的缓存被删，合法条目保留。"""
+        from octoever.validator import SQLValidator
+
+        await cache.store("统计员工人数", "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;")
+        await cache.store("查询用户", "SELECT id, name, email FROM users;")  # users 是幻觉表
+        assert cache.stats()["total_entries"] == 2
+
+        removed = cache.prune_invalid(
+            SQLValidator(), {"emp"}, {"emp": {"dept_id"}})
+        assert removed == 1, f"应删除 1 条幻觉表缓存，实际 {removed}"
+        assert cache.stats()["total_entries"] == 1
+        hit = await cache.lookup("统计员工人数")
+        assert hit.source == "cache_direct"
+
+    @pytest.mark.asyncio
+    async def test_prune_invalid_dry_run(self, cache):
+        """dry-run：统计但不删除。"""
+        from octoever.validator import SQLValidator
+
+        await cache.store("查询用户", "SELECT id FROM users;")
+        removed = cache.prune_invalid(SQLValidator(), {"emp"}, {"emp": {"id"}}, dry_run=True)
+        assert removed == 1
+        assert cache.stats()["total_entries"] == 1  # 未删除
+
+    @pytest.mark.asyncio
+    async def test_remove_single_entry(self, cache):
+        """按 (question, sql) 定位删除单条：与 store() 用同款 id 规则。"""
+        sql = "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;"
+        await cache.store("统计员工人数", sql)
+        assert cache.stats()["total_entries"] == 1
+        cache.remove("统计员工人数", sql)
+        assert cache.stats()["total_entries"] == 0
 
 
 class TestCacheWithVariableSubstitution:

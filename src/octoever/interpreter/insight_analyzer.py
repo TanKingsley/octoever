@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Callable
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -44,6 +45,7 @@ class InsightAnalyzer:
         row_count: int,
         schema_prompt: str = "",
         template_id: str | None = None,
+        on_chunk: Callable[[str, str], None] | None = None,
     ) -> InsightResult:
         """分析查询结果并生成自然语言洞察。
 
@@ -55,6 +57,8 @@ class InsightAnalyzer:
             row_count: 总行数
             schema_prompt: 数据库 schema（可选，用于上下文）
             template_id: 洞察模板 ID，为空则使用默认模板
+            on_chunk: 非空时走 raw openai 实时流式，逐段回调 (reasoning, content)
+                供前端实时展示思考与解读文本。
 
         Returns:
             InsightResult 包含洞察文本和分析元信息
@@ -114,8 +118,17 @@ class InsightAnalyzer:
                     results_table=results_table,
                 )),
             ]
-            response = await self._llm.ainvoke(messages)
-            insight_text = (response.content or "").strip()
+            if on_chunk is not None:
+                from ..llm.langchain_agent import astream_completion
+                full_text, _reasoning, usage = await astream_completion(
+                    self._llm, messages,
+                    on_chunk=on_chunk,
+                    temperature=self._llm.temperature or 0.3,
+                )
+                insight_text = (full_text or "").strip()
+            else:
+                response = await self._llm.ainvoke(messages)
+                insight_text = (response.content or "").strip()
             logger.info(f"LLM原始输出: {insight_text[:300]}")
             analysis_type = self._detect_analysis_type(question, columns, rows)
 

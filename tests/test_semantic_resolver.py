@@ -1,8 +1,5 @@
 """语义解析器测试 —— 术语/指标匹配 + Prompt 构建。"""
 
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from octoever.semantic.resolver import ResolveResult, SemanticResolver
@@ -11,22 +8,8 @@ from octoever.semantic.store import SemanticStore
 
 @pytest.fixture
 def resolver():
-    """创建带预置数据的 resolver 实例。"""
-    store = SemanticStore.__new__(SemanticStore)
-
-    # Use temp file
-    import threading
-    tmpdir = tempfile.mkdtemp()
-    data_dir = Path(tmpdir) / "data" / "default"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    store._path = data_dir / "semantic.json"
-    store._lock = threading.Lock()
-    store.terms = []
-    store.metrics = []
-    store.relations = []
-    store.term_folders = []
-    store.metric_folders = []
-    store._loaded = True  # Skip file load
+    """创建带预置数据的 resolver 实例（meta DB 后端）。"""
+    store = SemanticStore(tenant_id="test-resolver")
 
     # Add test data
     store.add_term("VIP客户", aliases="高价值客户, 大客户",
@@ -138,3 +121,77 @@ class TestResolveResult:
         t = Term(id="t1", name="Test")
         r = ResolveResult(matched_terms=[t])
         assert len(r.matched_terms) == 1
+
+
+class TestAntiFraudPreset:
+    """反诈预设包：把用户失败查询的业务词映射到真实 schema 列（P1 治本）。"""
+
+    @pytest.fixture
+    def resolver(self):
+        from octoever.semantic.presets import INDUSTRY_PRESETS
+        from octoever.semantic.store import SemanticStore
+
+        store = SemanticStore(tenant_id="test-antifraud-preset")
+        preset = INDUSTRY_PRESETS["反诈"]
+        for t in preset["terms"]:
+            store.add_term(t["name"], aliases=t.get("aliases", ""),
+                           definition=t.get("definition", ""),
+                           sql_fragment=t.get("sql_fragment", ""),
+                           category=t.get("category", ""), tags=t.get("tags", ""))
+        for m in preset["metrics"]:
+            store.add_metric(m["name"], aliases=m.get("aliases", ""), expr=m.get("expr", ""),
+                             default_table=m.get("default_table", ""),
+                             default_filter=m.get("default_filter", ""),
+                             format=m.get("format", ""), target=m.get("target", ""),
+                             category=m.get("category", ""))
+        for r in preset.get("relations", []):
+            store.add_relation(r.get("from_col", ""), r.get("to_col", ""),
+                               join_type=r.get("join_type", "LEFT JOIN"),
+                               description=r.get("description", ""))
+        return SemanticResolver(store)
+
+    def test_region_inflow_query_resolves(self, resolver):
+        """现场查询「不同地区的流入分布哪里最高」应命中反诈术语/指标，
+        prompt 注入真实列名（native_place / total_in_flow），而非让 LLM 裸猜。"""
+        result = resolver.resolve("不同地区的流入分布哪里最高？")
+        names = [t.name for t in result.matched_terms]
+        assert "地区" in names and "流入" in names
+        assert any(m.name == "流入总额" for m in result.matched_metrics)
+        assert "case_suspect.native_place" in result.prompt_snippet
+        assert "case_account.total_in_flow" in result.prompt_snippet
+        assert "case_suspect.suspect_id" in result.prompt_snippet  # 关联注入
+
+    def test_category_inflow_query_resolves(self, resolver):
+        result = resolver.resolve("各分类的流入占总流入的比例是多少？")
+        names = [t.name for t in result.matched_terms]
+        assert "账户分类" in names
+        assert any(m.name == "流入总额" for m in result.matched_metrics)
+
+    def test_account_type_query_resolves(self, resolver):
+        result = resolver.resolve("各账户类型的账户数量分别有多少？")
+        names = [t.name for t in result.matched_terms]
+        assert "账户分类" in names
+        assert "case_account.account_type" in result.prompt_snippet
+
+
+class TestEnsureLoaded:
+    def test_resolve_triggers_lazy_load(self, monkeypatch):
+        """回归（P1）：resolver 读取 store 前必须触发懒加载。
+        此前进程启动后无人增删改时 store.terms 是空列表，语义上下文永不注入 prompt，
+        反诈术语形同虚设。"""
+        from octoever.semantic.store import SemanticStore, Term
+
+        store = SemanticStore(tenant_id="test-lazyload")
+
+        def fake_load():
+            store.terms = [Term(id="t1", name="流入", aliases="转入, 入账",
+                                definition="资金进入账户，聚合看 case_account.total_in_flow",
+                                sql_fragment="", category="资金流向")]
+            store.metrics = []
+            store.relations = []
+
+        monkeypatch.setattr(store, "_load", fake_load)
+        assert store._loaded is False  # 尚未加载
+        result = SemanticResolver(store).resolve("不同地区的流入分布")
+        assert any(t.name == "流入" for t in result.matched_terms)
+        assert "case_account.total_in_flow" in result.prompt_snippet

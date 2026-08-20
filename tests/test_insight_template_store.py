@@ -1,29 +1,19 @@
 """洞察模板存储测试 —— CRUD + 默认模板管理。"""
 
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from octoever.interpreter.template_store import (
-    BUILTIN_TEMPLATES, BUILTIN_DEFAULT, InsightTemplate,
+    BUILTIN_DEFAULT,
+    BUILTIN_TEMPLATES,
+    InsightTemplate,
     InsightTemplateStore,
 )
 
 
 @pytest.fixture
 def store():
-    """创建模板存储实例（使用临时文件）。"""
-    import threading
-    tmpdir = tempfile.mkdtemp()
-    data_dir = Path(tmpdir) / "data" / "default"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    s = InsightTemplateStore.__new__(InsightTemplateStore)
-    s._path = data_dir / "insight_templates.json"
-    s._lock = threading.Lock()
-    s._templates = {}
-    s._loaded = False
-    yield s
+    """创建模板存储实例（meta DB 后端）。"""
+    yield InsightTemplateStore(tenant_id="test-insight-tpl")
 
 
 class TestBuiltinTemplates:

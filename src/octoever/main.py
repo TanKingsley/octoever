@@ -413,6 +413,10 @@ def main():
         _l.setLevel(logging.WARNING)
         _l.handlers = []
 
+    # openai SDK / httpx 客户端告警可见（限流、5xx、连接错误，便于定位 LLM 耗时）
+    for _name in ("openai", "httpx"):
+        logging.getLogger(_name).setLevel(logging.WARNING)
+
     uvicorn.run(
         "octoever.main:app",
         host=host,
@@ -420,10 +424,12 @@ def main():
         reload=False,
         log_level="warning",
         access_log=False,
-        # HTTPS 反代部署必须：信任 Nginx 转发的 X-Forwarded-Proto / X-Forwarded-For，
-        # 否则 request.base_url 会误判为 http，邀请链接/重定向拼不出 https 域名。
-        proxy_headers=True,
-        forwarded_allow_ips="*",
+        # 反向代理部署：仅当在 .env 显式配置 FORWARDED_ALLOW_IPS=代理IP 时才信任
+        # Nginx 转发的 X-Forwarded-Proto / X-Forwarded-For（用于生成正确的 https 邀请链接）。
+        # 默认不信任任何 X-Forwarded-*：直连/内网部署下客户端伪造 XFF 无法绕过每 IP 限流，
+        # request.client 保持真实对端 IP（此前 forwarded_allow_ips="*" 会被任意客户端伪造）。
+        proxy_headers=bool(settings.forwarded_allow_ips),
+        forwarded_allow_ips=settings.forwarded_allow_ips or "127.0.0.1",
     )
 
 

@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 import uuid
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 
 from ..config import settings
@@ -28,7 +28,10 @@ language questions into valid, efficient SQL queries.
 {fewshot_prompt}
 
 ## Rules
-1. Always use the exact table and column names as shown in the schema.
+1. Use ONLY the table and column names exactly as shown in the schema. Never invent a table or
+   column name — fabricating one is the most expensive failure (it fails at the database).
+   If the question needs a field that is NOT in the schema, do NOT make one up; say the field is
+   missing or use a real column from the schema instead.
 2. Use appropriate JOINs when querying across multiple tables.
 3. Add meaningful aliases for readability.
 4. Include comments explaining complex logic.
@@ -61,12 +64,14 @@ BUILTIN_PRESETS = {
             "## Reference Examples\n{fewshot_prompt}\n\n"
             "## Strict Rules\n"
             "1. Return ONLY the SQL, no explanation, no markdown outside the code block.\n"
-            "2. Always fully qualify column names (table.column).\n"
+            "2. Always fully qualify column names (table.column) — using ONLY columns listed in the schema.\n"
             "3. Always use explicit JOIN syntax, never implicit joins.\n"
             "4. Always add WHERE 1=1 before appending dynamic conditions.\n"
             "5. Use COALESCE for nullable columns in comparisons.\n"
             "6. Add LIMIT 1000 if no LIMIT is specified.\n"
             "7. In GROUP BY queries, every non-aggregated SELECT column must appear in GROUP BY (MySQL ONLY_FULL_GROUP_BY requirement).\n"
+            "8. NEVER invent a table or column name not present in the schema. If a required field is "
+            "missing from the schema, state that it is missing instead of fabricating it.\n"
             "{conversation_history}\n\n"
             "## Output Format\n"
             "```sql\nSELECT ...\n```"
@@ -87,6 +92,7 @@ BUILTIN_PRESETS = {
             "- Use subqueries, lateral joins, and correlated subqueries where needed.\n"
             "- Optimize for performance: prefer EXISTS over IN, use appropriate indexes hints.\n"
             "- Add meaningful table aliases and column comments.\n"
+            "- Use ONLY tables and columns present in the schema. Never fabricate a table or column name.\n"
             "{conversation_history}\n\n"
             "## Output Format\n"
             "```sql\n-- 简要说明查询思路\nWITH ...\nSELECT ...\n```"
@@ -102,7 +108,9 @@ BUILTIN_PRESETS = {
             "## 数据库结构\n{schema_prompt}\n\n"
             "## 参考示例\n{fewshot_prompt}\n\n"
             "## 规则\n"
-            "1. 严格使用 Schema 中的表名和列名，不要编造。\n"
+            "1. 只使用 Schema 中列出的表和列名，严禁编造。Schema 中不存在的表名/列名属于幻觉，"
+            "一旦出现会在数据库执行时报错，是最昂贵的失败。如果问题需要的字段在 Schema 中不存在，"
+            "直接说明字段缺失，不要自行虚构字段。\n"
             "2. 跨表查询时使用规范的 JOIN 语法。\n"
             "3. 添加清晰的中文注释。\n"
             "4. 对可能返回大量数据的查询添加 LIMIT。\n"
@@ -175,7 +183,6 @@ class PromptTemplateStore:
             self._loaded = True
 
     def _load(self) -> None:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.nl2sql import PromptTemplate as PTModel
 
@@ -203,8 +210,8 @@ class PromptTemplateStore:
                     id=tid, name=tdata["name"], description=tdata["description"],
                     system_prompt=tdata["system_prompt"], user_prompt=tdata["user_prompt"],
                     is_default=tdata["is_default"],
-                    created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
-                    updated_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                    created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 ))
             else:
                 for t in self._templates:
@@ -249,12 +256,12 @@ class PromptTemplateStore:
 
     def create(self, name: str, system_prompt: str, user_prompt: str = "",
                description: str = "", is_default: bool = False) -> PromptTemplate:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.nl2sql import PromptTemplate as PTModel
 
         self._ensure_loaded()
-        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
         template_id = uuid.uuid4().hex[:12]
 
         # Persist to DB
@@ -282,7 +289,7 @@ class PromptTemplateStore:
         template = PromptTemplate(
             id=template_id, name=name, description=description,
             system_prompt=system_prompt, user_prompt=user_prompt or BUILTIN_USER_PROMPT,
-            is_default=is_default, created_at=now, updated_at=now,
+            is_default=is_default, created_at=now_str, updated_at=now_str,
         )
         with self._lock:
             if is_default:
@@ -292,14 +299,14 @@ class PromptTemplateStore:
         return template
 
     def update(self, template_id: str, **kwargs) -> PromptTemplate | None:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.nl2sql import PromptTemplate as PTModel
 
         self._ensure_loaded()
         if template_id in BUILTIN_PRESETS:
             return None
-        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
         session = get_meta_session()
         try:
             if kwargs.get("is_default"):
@@ -329,7 +336,7 @@ class PromptTemplateStore:
                     for k, v in kwargs.items():
                         if hasattr(t, k):
                             setattr(t, k, v)
-                    t.updated_at = now
+                    t.updated_at = now_str
                     if kwargs.get("is_default"):
                         for other in self._templates:
                             if other.id != template_id:

@@ -10,6 +10,9 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+import sqlglot
+from sqlglot import exp
+
 from ..llm.base import GenerationResult
 
 logger = logging.getLogger(__name__)
@@ -57,8 +60,89 @@ def _syntax_score(is_valid: bool, was_fixed: bool) -> int:
         return 0
 
 
-def _columns_score(sql: str, schema_text: str) -> tuple[int, list[str]]:
-    """列存在：SQL 中的列名是否能在 schema 里找到。"""
+def _parse_schema_map(schema_text: str) -> dict[str, set[str]]:
+    r"""解析 to_prompt_text 风格 schema → {表名_lower: {列名_lower}}。
+
+    兼容新旧两种格式：
+    - 旧: `[users]: id (INTEGER) PK, name (VARCHAR) | FK: ...`（列在表头行内）
+    - 新: `[users]` 表头行 + 下一行起 `  col TYPE — 注释`（列在缩进行）
+    列提取要求 `(` 前有空白（`\b([a-z_][a-z0-9_]*)\s+\(`），避免误抓 DECIMAL(10,2)
+    这类类型名与 FK 段的 `orders(id)`。缩进列行要求 `列名 + 空白 + 大写类型` 开头，
+    `-- 样例:` / `-- 可用值:` 块与 doc/semantic 前缀行不匹配表头 → 全部跳过。
+    空 map 由调用方回退旧逻辑。
+    """
+    schema_map: dict[str, set[str]] = {}
+    col_re = re.compile(r'\b([a-z_][a-z0-9_]*)\s+\(')
+    header_re = re.compile(r'\s*\[([^\]]+)\](?::\s*(.*))?$')
+    indented_col_re = re.compile(r'^\s{2,}([a-z_][a-z0-9_]*)\s+[A-Za-z_]')
+    current: str | None = None
+    for line in schema_text.splitlines():
+        m = header_re.match(line)
+        if m:
+            name = m.group(1).strip().lower()
+            body = (m.group(2) or "").strip()
+            current = name
+            if body:
+                cols = {c.lower() for c in col_re.findall(body)}
+                if cols:
+                    schema_map.setdefault(name, set()).update(cols)
+            continue
+        # 新格式：当前表头后的缩进列行 `  col TYPE — 注释`
+        if current is not None:
+            cm = indented_col_re.match(line)
+            if cm:
+                schema_map.setdefault(current, set()).add(cm.group(1).lower())
+    return schema_map
+
+
+def _sql_refs(sql: str) -> tuple[set[str], set[str], dict[str, str], list[tuple[str, str]]] | None:
+    """用 sqlglot AST 提取 SQL 引用 → (tables, ctes, alias_map, columns)。
+
+    - tables: 所有被引用表名（小写，含 CTE 体内部表）
+    - ctes:   CTE 名（小写，用 alias_or_name —— 实测 c.name 恒为空串）
+    - alias_map: {别名_lower: 真实表名_lower}，逐条记录（自连接两个别名都要映射）
+    - columns: [(列名_lower, 限定符_lower)]，未限定列限定符为 ""，`*` 列跳过
+
+    解析失败（含反引号方言等）返回 None，调用方回退 legacy regex 逻辑。
+    方言贯通（复用 validator 的 _DIALECT_MAP 作 read 参数）留作未来优化。
+    """
+    # 剥 markdown fence（照抄 SQLExecutor.is_dml 的 3 行）
+    clean = sql.strip()
+    if clean.startswith("```"):
+        clean = clean.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+
+    try:
+        statements = sqlglot.parse(clean)
+    except Exception:
+        return None
+    if not statements or statements[0] is None:  # parse("") 实测返回 [None]
+        return None
+
+    tables: set[str] = set()
+    ctes: set[str] = set()
+    alias_map: dict[str, str] = {}
+    columns: list[tuple[str, str]] = []
+
+    for stmt in statements:
+        if stmt is None:
+            continue
+        for c in stmt.find_all(exp.CTE):
+            ctes.add(c.alias_or_name.lower())
+        for t in stmt.find_all(exp.Table):
+            tables.add(t.name.lower())
+            if t.alias:
+                alias_map[t.alias.lower()] = t.name.lower()
+        for col in stmt.find_all(exp.Column):
+            name = col.name.lower()
+            if name == "*":  # users.* 会产生 ('*', 'users')
+                continue
+            columns.append((name, col.table.lower() if col.table else ""))
+
+    return tables, ctes, alias_map, columns
+
+
+def _columns_score_legacy(sql: str, schema_text: str) -> tuple[int, list[str]]:
+    """列存在（legacy 回退）：AST 解析失败或 schema 无法结构化解析时的保险丝。"""
     warnings: list[str] = []
     # 简单提取：所有形如 table.column 或单独 column_name 的标识符
     identifiers = set(re.findall(r'\b(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\b', sql, re.I))
@@ -82,8 +166,44 @@ def _columns_score(sql: str, schema_text: str) -> tuple[int, list[str]]:
         return 0, [f"{len(missing)} 个列不在 schema 中: {', '.join(missing[:5])}"]
 
 
-def _tables_score(sql: str, schema_text: str) -> tuple[int, list[str]]:
-    """表覆盖：SQL 引用的表是否都在 schema 里。"""
+def _columns_score(sql: str, schema_text: str) -> tuple[int, list[str]]:
+    """列存在：AST 精确比对 SQL 列引用与 schema 列集。
+
+    限定符经别名映射到真实表后命中 schema → 查该表列集；否则查引用表列并集
+    （ref_union = ∪ schema[表] for 表 in tables-ctes），比全局并集更精准：
+    `SELECT email FROM orders`（email 只在 users）能判缺失。
+    """
+    schema_map = _parse_schema_map(schema_text)
+    refs = _sql_refs(sql)
+    if not schema_map or refs is None:
+        return _columns_score_legacy(sql, schema_text)
+
+    tables, ctes, alias_map, columns = refs
+    ref_union: set[str] = set()
+    for t in tables - ctes:
+        ref_union |= schema_map.get(t, set())
+
+    missing_raw: list[str] = []
+    for col, qual in columns:
+        base = alias_map.get(qual, qual)
+        cols = schema_map[base] if base in schema_map else ref_union
+        if col not in cols:
+            missing_raw.append(col)
+
+    # 去重保序（自连接等重复引用同一缺失列只报一次）
+    seen: set[str] = set()
+    missing = [m for m in missing_raw if not (m in seen or seen.add(m))]
+
+    if not missing:
+        return 20, []
+    elif len(missing) <= 2:
+        return 10, [f"列 '{m}' 未在 schema 中找到" for m in missing]
+    else:
+        return 0, [f"{len(missing)} 个列不在 schema 中: {', '.join(missing[:5])}"]
+
+
+def _tables_score_legacy(sql: str, schema_text: str) -> tuple[int, list[str]]:
+    """表覆盖（legacy 回退）：AST 解析失败或 schema 无法结构化解析时的保险丝。"""
     # 匹配 FROM / JOIN 后的表名
     tables = set(re.findall(
         r'\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)', sql, re.I))
@@ -95,8 +215,27 @@ def _tables_score(sql: str, schema_text: str) -> tuple[int, list[str]]:
         return 2, [f"表 '{t}' 未在 schema 中" for t in missing]
 
 
+def _tables_score(sql: str, schema_text: str) -> tuple[int, list[str]]:
+    """表覆盖：AST 精确比对引用的真实表（剔除 CTE 引用）与 schema 表集。"""
+    schema_map = _parse_schema_map(schema_text)
+    refs = _sql_refs(sql)
+    if not schema_map or refs is None:
+        return _tables_score_legacy(sql, schema_text)
+
+    tables, ctes, _, _ = refs
+    missing = [t for t in tables - ctes if t not in schema_map]
+    if not missing:
+        return 5, []
+    else:
+        return 2, [f"表 '{t}' 未在 schema 中" for t in missing]
+
+
 def _join_warnings(sql: str, schema_text: str) -> list[str]:
-    """检测 SQL 是否用了 FK 列但没 JOIN 关联表。"""
+    """检测 SQL 是否用了 FK 列但没 JOIN 关联表。
+
+    FK 关系仍从 schema 的 `| FK:` 段提取（regex 原样保留）；joined 表集合改为复用
+    _sql_refs 并剔除 CTE 引用，消掉「CTE 内表误触发建议 JOIN」的现存假阳性。
+    """
     warnings: list[str] = []
     # 从 schema 提取 FK 关系: col_name -> table(col)
     fk_map: dict[str, str] = {}
@@ -106,10 +245,15 @@ def _join_warnings(sql: str, schema_text: str) -> list[str]:
     if not fk_map:
         return []
 
-    sql_lower = sql.lower()
-    joined_tables = set(re.findall(
-        r'\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)', sql, re.I))
+    refs = _sql_refs(sql)
+    if refs is None:
+        joined_tables = set(re.findall(
+            r'\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)', sql, re.I))
+    else:
+        tables, ctes, _, _ = refs
+        joined_tables = tables - ctes
 
+    sql_lower = sql.lower()
     for fk_col, ref_table in fk_map.items():
         # 检查 SQL 是否引用了 FK 列
         if re.search(rf'\b{re.escape(fk_col)}\b', sql_lower):

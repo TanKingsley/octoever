@@ -16,6 +16,15 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _display_type(col_type: str) -> str:
+    """精简类型展示：剥掉 COLLATE / CHARACTER SET 噪音（对 LLM 无价值且占 token）。"""
+    import re as _re
+    t = col_type or ""
+    t = _re.sub(r"\s+COLLATE\s+\S+", "", t, flags=_re.I)
+    t = _re.sub(r"\s+CHARACTER SET\s+\S+", "", t, flags=_re.I)
+    return t.strip()
+
+
 class TableInfo:
     """单表元信息（送给 LLM 的结构化描述）。"""
 
@@ -42,18 +51,24 @@ class TableInfo:
         return "\n".join(lines)
 
     def to_prompt_text(self, sample_rows: list[list] | None = None) -> str:
-        """紧凑文本表示，适合放入 prompt。可选附加样例数据 + 低基数列值推断。"""
-        cols = ", ".join(
-            f"{c['name']} ({c['type']})" + (" PK" if c.get("primary_key") else "")
-            for c in self.columns
-        )
-        text = f"[{self.name}]: {cols}"
+        """紧凑文本表示，适合放入 prompt。含列注释 + 可选样例数据 + 低基数列值推断。
+
+        让 LLM「先懂表再写 SQL」：每列带中文注释（如 total_in_flow → 入账总流水），
+        模型可直接把「流入/地区」映射到真实列，而不是凭空编造列名。
+        """
+        lines = [f"[{self.name}]"]
+        for c in self.columns:
+            line = f"  {c['name']} {_display_type(c['type'])}" + (" PK" if c.get("primary_key") else "")
+            if c.get("comment"):
+                line += f"  — {c['comment']}"
+            lines.append(line)
+        text = "\n".join(lines)
         if self.foreign_keys:
-            fks = ", ".join(
+            fks = "; ".join(
                 f"{fk['column']} -> {fk['referred_table']}({fk['referred_column']})"
                 for fk in self.foreign_keys
             )
-            text += f"  | FK: {fks}"
+            text += f"\n  FK: {fks}"
         if sample_rows:
             col_names = [c['name'] for c in self.columns]
             sample_lines = []
@@ -83,8 +98,9 @@ def _infer_low_cardinality_values(
         if not col_values:
             continue
         unique = list(set(col_values))
-        if len(unique) <= 2 and len(col_values) >= 2:
-            # 3 行中只有 1-2 种值 → 很可能是枚举列
+        # 必须是「出现重复值」才算枚举列——否则唯一列（如 account_no）每行都不重复，
+        # 2 行样例会有 2 个不同值，被误当枚举塞进「可用值」噪音。
+        if len(unique) < len(col_values) and len(unique) <= 2:
             hints.append(f"  {col_name}: {', '.join(repr(v) for v in unique)}")
     return hints
 

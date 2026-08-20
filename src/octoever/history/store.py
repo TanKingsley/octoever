@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from ..config import settings
@@ -80,12 +80,12 @@ class QueryHistoryStore:
             row_count: int = 0, from_cache: bool = False,
             insight: str = "", followup_questions: list[str] | None = None,
             analysis_type: str = "", created_by: str = "") -> HistoryEntry:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.nl2sql import HistoryEntry as HistoryModel
 
         entry_id = uuid.uuid4().hex[:12]
-        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
         session = get_meta_session()
         try:
             row = HistoryModel(
@@ -109,12 +109,12 @@ class QueryHistoryStore:
                 all_ids = [r[0] for r in session.query(HistoryModel.id).filter(
                     HistoryModel.tenant_id == self._tenant_id,
                 ).order_by(HistoryModel.created_at.asc()).all()]
-            if len(all_ids) >= MAX_HISTORY_ENTRIES:
-                for old_id in all_ids[:len(all_ids) - MAX_HISTORY_ENTRIES + 1]:
+            if len(all_ids) > MAX_HISTORY_ENTRIES:
+                for old_id in all_ids[:len(all_ids) - MAX_HISTORY_ENTRIES]:
                     session.query(HistoryModel).filter(HistoryModel.id == old_id).delete()
             session.commit()
             return HistoryEntry(
-                id=entry_id, question=question, sql=sql, created_at=now,
+                id=entry_id, question=question, sql=sql, created_at=now_str,
                 created_by=created_by, dialect=dialect, row_count=row_count,
                 from_cache=from_cache, insight=insight,
                 followup_questions=followup_questions or [],

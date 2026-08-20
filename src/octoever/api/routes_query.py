@@ -174,7 +174,7 @@ async def index_schema(request: Request):
     tables = connector.get_all_tables_info()
     retriever.clear_index()
     await retriever.index_tables(tables)
-    from .deps import _SCHEMA_INDEXED, get_tenant
+    from .deps import _SCHEMA_INDEXED
     _SCHEMA_INDEXED[get_tenant(request)] = True
     logger.info(f"重建索引完成: tables={len(tables)}")
     return {"status": "ok", "indexed_tables": len(tables)}

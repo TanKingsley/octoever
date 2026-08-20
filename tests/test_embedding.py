@@ -16,7 +16,7 @@ class TestSentenceTransformerProvider:
         return SentenceTransformerProvider(model_name="all-MiniLM-L6-v2")
 
     def test_dimension(self, provider):
-        """默认模型应为 384 维。"""
+        """显式指定的 all-MiniLM-L6-v2 应为 384 维（系统默认已是 bge-small-zh-v1.5/512）。"""
         assert provider.dimension == 384
 
     @pytest.mark.asyncio

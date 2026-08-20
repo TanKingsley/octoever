@@ -134,7 +134,7 @@ octoever/
 
 | 模块 | 文件 | 职责 |
 |------|------|------|
-| **Embedding** | `embedding/` | 本地 `SentenceTransformerProvider`（默认 `all-MiniLM-L6-v2`）/ 远程 OpenAI |
+| **Embedding** | `embedding/` | 本地 `SentenceTransformerProvider`（默认 `BAAI/bge-small-zh-v1.5`）/ 远程 OpenAI |
 | **Schema 检索** | `schema/retriever.py` | 表结构向量化 → ChromaDB → Top-K 相关表 |
 | **Few-shot** | `fewshot/` | 相似问题-SQL 示例检索 |
 
@@ -424,7 +424,7 @@ tests/
 | **LLM 模型** | deepseek-chat / deepseek-v4-flash | 可配置 `sql_gen_model` / `light_model` |
 | **ORM** | SQLAlchemy 2.0 | 元数据库（MySQL 为主，SQLite 兼容） |
 | **向量数据库** | ChromaDB | Schema 索引 + Few-shot + 语义缓存 |
-| **Embedding** | SentenceTransformer（本地）/ OpenAI（远程） | 默认 `all-MiniLM-L6-v2` |
+| **Embedding** | SentenceTransformer（本地）/ OpenAI（远程） | 默认 `BAAI/bge-small-zh-v1.5` |
 | **Reranker** | BGE Cross-Encoder | 独立服务 `reranker_service.py`（端口 8002） |
 | **SQL 解析** | sqlglot | AST 校验 + 格式化 |
 | **DB 迁移** | Alembic | 元数据库版本管理 |

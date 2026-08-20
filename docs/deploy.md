@@ -240,7 +240,7 @@ CORS_ORIGINS=https://你的域名
 
 # ============ 可选但推荐 ============
 EMBEDDING_PROVIDER=local
-EMBEDDING_MODEL=all-MiniLM-L6-v2
+EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5
 CHROMA_PERSIST_DIR=./data/chroma
 RERANKER_SERVICE_URL=http://reranker:8002
 ALLOW_EXECUTION=true

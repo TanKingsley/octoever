@@ -448,7 +448,43 @@ app.component('msg-question', {
     </div>
   </div>`,
 });
-app.component('msg-loading', { props:['stage','text'], template: `<div class="chat-a"><span class="spinner"></span> {{ text||'AI 正在生成 SQL...' }}</div>` });
+app.component('msg-loading', {
+  props:['stage','text','stages','procVersion'],
+  data() { return { pinned: true }; },
+  methods: {
+    onScroll() {
+      const el = this.$refs.panel;
+      if (!el) return;
+      // 距底部 <40px 视为钉在底部（自动滚动），否则暂停跟随让用户翻阅
+      this.pinned = (el.scrollHeight - el.scrollTop - el.clientHeight) < 40;
+    },
+    scrollToBottom() {
+      const el = this.$refs.panel;
+      if (el) el.scrollTop = el.scrollHeight;
+    },
+  },
+  watch: {
+    procVersion() {
+      if (!this.pinned) return;
+      this.$nextTick(() => this.scrollToBottom());
+    },
+  },
+  mounted() { this.$nextTick(() => this.scrollToBottom()); },
+  template: `<div class="chat-a">
+    <div class="proc-panel" ref="panel" @scroll="onScroll">
+      <div class="proc-head">
+        <span class="spinner"></span> <span class="proc-title">{{ text||'AI 正在处理...' }}</span>
+      </div>
+      <div v-if="stages && stages.length" class="proc-body">
+        <template v-for="b in stages" :key="b.id">
+          <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">Step {{ b.id }}:</span> {{ l }}</div>
+          <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag">💭</span> {{ b.reasoning }}</div>
+          <div v-if="b.text" class="proc-output"><span class="proc-tag">▸</span> <code>{{ b.text }}</code></div>
+        </template>
+      </div>
+    </div>
+  </div>`
+});
 app.component('msg-error', { props:['text'], template: `<div class="error-box"><strong>❌ 请求失败</strong><br>{{ text }}</div>` });
 app.component('msg-chat', { props:['text'], template: `<div class="chat-a"><div style="font-size:13px;white-space:pre-wrap">{{ text }}</div></div>` });
 
@@ -720,8 +756,8 @@ app.component('insight-card', {
 });
 
 app.component('result-card', {
-  props: ['data'],
-  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false }; },
+  props: ['data','thinkStages'],
+  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false }; },
   computed: {
     cmTheme() { return App.theme; },
     sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
@@ -781,8 +817,9 @@ app.component('result-card', {
       }
     },
   },
-  template: `<div class="chat-a">
-    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span :class="confidenceBadgeClass" v-if="data.confidence">{{ confidenceBadgeText }}</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span></div>
+  template: `<div class="chat-a result-wrap" :class="{split:thinkOpen}">
+    <div class="result-main">
+    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span :class="confidenceBadgeClass" v-if="data.confidence">{{ confidenceBadgeText }}</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span><button v-if="thinkStages && thinkStages.length" class="btn btn-sm btn-ghost think-toggle" @click="thinkOpen=!thinkOpen" title="查看思考过程">💭 思考过程 {{ thinkOpen?'◂':'▸' }}</button></div>
     <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">${Icons.copy} 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">📋 cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button class="btn btn-sm btn-ghost" @click="Q.pinToBoard(data); $event.target.textContent='📌 ✓'" title="固定到看板">📌</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">📄</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接">🔗</button></div></div>
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
@@ -812,6 +849,15 @@ app.component('result-card', {
       <insight-card v-if="tab==='insight' && data.insight" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
       <result-table v-if="tab==='table'" :columns="data.columns" :rows="data.rows" :row-count="data.row_count" :truncated="data.truncated"></result-table>
       <chart-view v-if="tab==='chart'" :columns="data.columns" :rows="data.rows"></chart-view>
+    </div>
+    </div><!-- /result-main -->
+    <!-- 思考过程：右上角按钮切换，右侧 1/3 区域展示，与结果卡片等高 -->
+    <div v-if="thinkOpen && thinkStages && thinkStages.length" class="result-think">
+      <template v-for="b in thinkStages" :key="b.id">
+        <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">Step {{ b.id }}:</span> {{ l }}</div>
+        <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag">💭</span> {{ b.reasoning }}</div>
+        <div v-if="b.text" class="proc-output"><span class="proc-tag">▸</span> <code>{{ b.text }}</code></div>
+      </template>
     </div>
   </div>`,
 });

@@ -10,8 +10,9 @@ LangChain SQL Agent —— 高度可控的 SQL 生成 Agent。
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from langchain_community.agent_toolkits import create_sql_agent
 from langchain_community.utilities import SQLDatabase
@@ -36,7 +37,10 @@ language questions into valid, efficient SQL queries.
 {fewshot_prompt}
 
 ## Rules
-1. Always use the exact table and column names as shown in the schema.
+1. Use ONLY the table and column names exactly as shown in the schema. Never invent a table or
+   column name — fabricating one is the most expensive failure (it fails at the database).
+   If the question needs a field that is NOT in the schema, do NOT make one up; say the field is
+   missing or use a real column from the schema instead.
 2. Use appropriate JOINs when querying across multiple tables.
 3. Add meaningful aliases for readability.
 4. Include comments explaining complex logic.
@@ -73,6 +77,7 @@ def _build_llm(
             model=model or settings.sql_gen_model,
             temperature=temperature,
             api_key=api_key if api_key is not None else settings.anthropic_api_key,
+            max_tokens=settings.llm_max_tokens,
         )
     elif provider == "ollama":
         try:
@@ -91,7 +96,15 @@ def _build_llm(
             model=model or settings.sql_gen_model,
             temperature=temperature,
             api_key=api_key if api_key is not None else settings.openai_api_key,
+            # 输出上限 + 重试次数显式化：防啰嗦输出拖长生成耗时，
+            # 重试叠加的服务端延迟也可控可见（0=关闭自动重试）
+            max_tokens=settings.llm_max_tokens,
+            max_retries=settings.llm_max_retries,
         )
+        # 关闭 deepseek-v4-flash 默认开启的思考模式：SQL 任务用不到 CoT，
+        # 思考会在修复提示上跑出 2 万+ token 内部推理（实测单次 205s）
+        if settings.llm_reasoning_effort:
+            kwargs["reasoning_effort"] = settings.llm_reasoning_effort
         _url = base_url if base_url is not None else settings.openai_base_url
         if _url:
             kwargs["base_url"] = _url
@@ -103,6 +116,123 @@ def _build_llm(
         from ..cost.store import wrap_llm
         return wrap_llm(llm, cost_label, cost_username)
     return llm
+
+
+def _to_openai_message(m: BaseMessage) -> dict:
+    """langchain BaseMessage → openai chat message dict（BaseMessage 无 to_openai()）。"""
+    role = {"system": "system", "human": "user", "ai": "assistant"}.get(m.type, "user")
+    return {"role": role, "content": m.content}
+
+
+def _usage_val(usage: Any, key: str) -> int:
+    """兼容 dict / pydantic 对象的 token 用量取值。"""
+    if isinstance(usage, dict):
+        return int(usage.get(key, 0) or 0)
+    return int(getattr(usage, key, 0) or 0)
+
+
+async def astream_completion(
+    llm: Any,
+    messages: list[BaseMessage],
+    on_chunk: Callable[[str, str], None] | None = None,
+    temperature: float = 0.0,
+    timeout: float | None = None,
+) -> tuple[str, str, dict]:
+    """Raw openai 流式调用，保留 deepseek 的 reasoning_content（langchain 流式会剥掉）。
+
+    langchain-openai 的流式路径（_convert_delta_to_message_chunk）只保留
+    content/tool_calls，丢弃 reasoning_content —— 因此这里绕开 langchain，
+    直接用底层 AsyncCompletions 客户端流式消费，把「思考 + 输出」逐段回调给
+    ``on_chunk(reasoning, content)``（如 pipeline 实时推给前端）。
+
+    Args:
+        llm: CostTrackingLLM 包装或裸 ChatOpenAI（.model / .async_client 可访问）。
+        messages: langchain 消息列表。
+        on_chunk: 每个 delta 回调 (reasoning_text, content_text)。
+        temperature: 覆盖 LLM 温度（多候选并行用）。
+        timeout: 整体流式超时（s），None=不限。
+
+    Returns:
+        (full_text, full_reasoning, usage)
+    """
+    import time
+
+    t0 = time.time()
+    # 兼容 CostTrackingLLM 包装与裸 ChatOpenAI：裸 ChatOpenAI 没有 model 属性（初始化别名），
+    # 实际模型名在 model_name 上；CostTrackingLLM.__getattr__ 转发过来同样只拿得到 model_name
+    _model = getattr(llm, "model", None) or getattr(llm, "model_name", None)
+    payload: dict[str, Any] = {
+        "model": _model,
+        "messages": [_to_openai_message(m) for m in messages],
+        "stream": True,
+        "temperature": temperature,
+        # 对齐非流式路径的输出上限（deepseek 原生参数名；个别端点不认时见下方降级重试）
+        "max_tokens": settings.llm_max_tokens,
+        "stream_options": {"include_usage": True},  # 尾部块携带 token 用量
+    }
+    if settings.llm_reasoning_effort:
+        payload["reasoning_effort"] = settings.llm_reasoning_effort
+
+    stream_ctl = llm.async_client  # langchain-openai 直接暴露 AsyncCompletions
+    full_text = ""
+    full_reasoning = ""
+    usage: Any = None
+
+    def _consume(chunk: Any) -> None:
+        nonlocal full_text, full_reasoning, usage
+        if getattr(chunk, "usage", None):
+            usage = chunk.usage
+        if not chunk.choices:
+            return
+        delta = chunk.choices[0].delta
+        c = getattr(delta, "content", None) or ""
+        r = getattr(delta, "reasoning_content", None) or ""
+        if c:
+            full_text += c
+        if r:
+            full_reasoning += r
+        if on_chunk and (c or r):
+            on_chunk(r, c)
+
+    async def _run() -> None:
+        stream = await stream_ctl.create(**payload)
+        async for chunk in stream:
+            _consume(chunk)
+
+    try:
+        async with asyncio.timeout(timeout):  # timeout=None 即不限制
+            await _run()
+    except asyncio.TimeoutError:
+        # 超时语义交给调用方（fix_sql 据此返回超时标记而非静默等待；generate_sql 无超时不触发）
+        raise
+    except Exception as e:
+        # 仅当尚未收到任何内容（多为 create 阶段参数不被端点接受）才降级重试，
+        # 避免流中途断开时重试导致已推内容重复；中途断开则保留已收内容返回
+        if not full_text and not full_reasoning:
+            logger.warning(f"[cost] LLM stream 首次失败，尝试降级参数重试: {e}")
+            payload.pop("stream_options", None)
+            if "max_tokens" in payload:
+                payload["max_completion_tokens"] = payload.pop("max_tokens")
+            try:
+                async with asyncio.timeout(timeout):
+                    await _run()
+            except asyncio.TimeoutError:
+                logger.warning(f"[cost] LLM stream [{getattr(llm, '_label', '')}] 降级重试后超时")
+            except Exception as e2:
+                logger.error(f"[cost] LLM stream 降级重试仍失败: {e2}")
+        else:
+            logger.warning(f"[cost] LLM stream 流中途中断，返回已收内容: {e}")
+
+    # 耗时 + 成本日志（对齐 CostTrackingLLM.ainvoke 的 [cost] 格式）
+    elapsed = time.time() - t0
+    if elapsed >= 0.5:
+        in_t = _usage_val(usage, "prompt_tokens")
+        out_t = _usage_val(usage, "completion_tokens")
+        logger.info(
+            f"[cost] LLM stream [{getattr(llm, '_label', '')}] 耗时 {elapsed:.2f}s | "
+            f"input={in_t}tok output={out_t}tok | 输出 {len(full_text)} 字符 | 思考 {len(full_reasoning)} 字符"
+        )
+    return full_text, full_reasoning, usage
 
 
 class LangChainSQLAgent(LLMProvider):
@@ -169,6 +299,7 @@ class LangChainSQLAgent(LLMProvider):
         user_prompt_template: str | None = None,
         temperature: float | None = None,
         last_sql: str = "",
+        on_chunk: Callable[[str, str], None] | None = None,
     ) -> GenerationResult:
         """生成 SQL（Direct 模式：异步 LLM 调用，不阻塞事件循环）。
 
@@ -178,6 +309,8 @@ class LangChainSQLAgent(LLMProvider):
             user_prompt_template: 自定义 User Prompt 模板（支持 {variables}）。
             temperature: 可选覆盖 LLM 温度（用于多候选并行生成）。
             last_sql: 上一轮 SQL（用于迭代编辑模式）。
+            on_chunk: 非空时走 raw openai 实时流式，逐段回调 (reasoning, content)
+                供前端实时展示思考与输出；为空保持原 ainvoke 一次性返回。
         """
         if self.mode == "agent" and self._agent is not None:
             return self._generate_via_agent(question)
@@ -226,6 +359,23 @@ class LangChainSQLAgent(LLMProvider):
         ]
 
         try:
+            if on_chunk is not None:
+                # 实时流式：思考 + 输出逐段回调（temperature 直接进 payload，无需改实例温度）
+                full_text, _reasoning, usage = await astream_completion(
+                    self._llm, messages,
+                    on_chunk=on_chunk,
+                    temperature=temperature if temperature is not None else (self._llm.temperature or 0.0),
+                )
+                content = full_text
+                sql = self._extract_sql(content)
+                tokens = _usage_val(usage, "prompt_tokens") + _usage_val(usage, "completion_tokens")
+                return GenerationResult(
+                    sql=sql,
+                    explanation="",
+                    raw_response=content,
+                    tokens_used=tokens,
+                    model=self.model,
+                )
             old_temp = self._llm.temperature
             if temperature is not None:
                 self._llm.temperature = temperature
@@ -318,8 +468,21 @@ class LangChainSQLAgent(LLMProvider):
         )
         return result.insight_text
 
-    async def fix_sql(self, sql: str, error_message: str, schema_prompt: str) -> GenerationResult:
-        """根据错误信息修复 SQL。"""
+    async def fix_sql(
+        self, sql: str, error_message: str, schema_prompt: str,
+        on_chunk: Callable[[str, str], None] | None = None,
+    ) -> GenerationResult:
+        """根据错误信息修复 SQL。
+
+        ainvoke 外包一层 ``asyncio.wait_for`` 超时：修复调用是 Step 6 最大的单点耗时
+        （实测 19~34s，慢时可达 60s+ 且等待期间无任何日志，看起来像卡死）。
+        超时后放弃修复并明确返回，而不是无限静默等待。
+        ``on_chunk`` 非空时走实时流式（思考 + 修复 SQL 逐段回调），同样受超时约束。
+        """
+        logger.info(
+            f"[fix] 开始修复: schema={len(schema_prompt)}字符 sql={len(sql)}字符 "
+            f"err={error_message[:100]} 超时={settings.sql_fix_timeout}s"
+        )
         messages = [
             SystemMessage(
                 content=f"You are an SQL expert. Fix the broken SQL based on the error.\n\n"
@@ -332,10 +495,24 @@ class LangChainSQLAgent(LLMProvider):
             ),
         ]
         try:
-            response = await self._llm.ainvoke(messages)
+            if on_chunk is not None:
+                full_text, _reasoning, usage = await astream_completion(
+                    self._llm, messages,
+                    on_chunk=on_chunk,
+                    temperature=self._llm.temperature or 0.0,
+                    timeout=settings.sql_fix_timeout,
+                )
+                fixed = self._extract_sql(full_text)
+                return GenerationResult(sql=fixed, raw_response=full_text, model=self.model)
+            response = await asyncio.wait_for(
+                self._llm.ainvoke(messages), timeout=settings.sql_fix_timeout
+            )
             content = response.content if hasattr(response, "content") else str(response)
             fixed = self._extract_sql(content)
             return GenerationResult(sql=fixed, raw_response=content, model=self.model)
+        except asyncio.TimeoutError:
+            logger.warning(f"[fix] LLM 修复超时（>{settings.sql_fix_timeout}s），放弃修复")
+            return GenerationResult(sql="", explanation=f"LLM 修复超时（>{settings.sql_fix_timeout}s）")
         except Exception as e:
             return GenerationResult(sql="", explanation=str(e))
 

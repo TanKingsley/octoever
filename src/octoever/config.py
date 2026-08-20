@@ -23,7 +23,12 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     sql_gen_model: str = "deepseek-chat"
     sql_gen_mode: Literal["direct", "agent"] = "direct"
+    sql_gen_candidates: int = 3        # 多候选并行生成数（wall-clock 不变，提升选对概率）
     light_model: str = "deepseek-v4-flash"
+    llm_max_tokens: int = 2048         # 单次 LLM 输出上限（防啰嗦输出把生成耗时无限拉长）
+    llm_max_retries: int = 2           # openai SDK 自动重试次数（0=关闭；重试会叠加服务端延迟）
+    llm_reasoning_effort: str = "low"  # deepseek-v4-flash 思考档位：low/high/max=开启思考（供前端实时展示思考链），
+                                       # none=关闭（最快）。注意 high 会对修复提示跑出 2 万+ token 的内部推理（实测 205s）
 
     # ---- 数据库 ----
     database_url: str = "sqlite:///./data/dev.db"
@@ -34,7 +39,7 @@ class Settings(BaseSettings):
 
     # ---- Embedding ----
     embedding_provider: Literal["local", "openai"] = "local"
-    embedding_model: str = "all-MiniLM-L6-v2"
+    embedding_model: str = "BAAI/bge-small-zh-v1.5"
 
     # ---- 向量库 ----
     chroma_persist_dir: str = "./data/chroma"
@@ -55,6 +60,10 @@ class Settings(BaseSettings):
     doc_retrieval_enabled: bool = True  # 管线是否整合文档检索
     cache_similarity_threshold: float = 0.08
 
+    # ---- Schema 检索 ----
+    schema_sample_rows: int = 2         # 每表样例行数（0=不带样例，schema prompt 更小）
+    rerank_min_count: int = 6           # 检索候选数 ≥ 该值才启用 HTTP 精排（小候选集直接余弦排序，省延迟）
+
     # ---- 安全 ----
     allow_execution: bool = True
     sql_timeout: int = 30
@@ -70,6 +79,11 @@ class Settings(BaseSettings):
     # 可信反向代理 IP（逗号分隔）。仅当直连对端是这些 IP 时才采信 X-Forwarded-For。
     # 反向代理（Nginx/Docker 网桥）部署时应配置，否则所有客户端会塌缩为代理 IP。
     rate_limit_trusted_proxies: str = ""
+    # uvicorn 反向代理信任（逗号分隔的代理 IP）。为空则完全不信任 X-Forwarded-*，
+    # request.client 保持真实对端 IP，客户端伪造 XFF 无法绕过限流（推荐默认）。
+    # 经 Nginx 等反代部署时填代理 IP（如 172.17.0.1），才能生成正确的 https 链接、
+    # 并按真实客户端 IP 限流。应与 rate_limit_trusted_proxies 保持一致。
+    forwarded_allow_ips: str = ""
     # CORS 允许来源：逗号分隔，如 "https://example.com,http://localhost:8000"。* 表示全部（仅开发）
     cors_origins: str = "http://localhost:8000,http://localhost:5173"
     # 日志格式：text=纯文本（默认）| json=结构化 JSON
@@ -92,6 +106,7 @@ class Settings(BaseSettings):
 
     # ---- 限制与阈值 ----
     sql_fix_max_retries: int = 2        # SQL 修复最大重试次数
+    sql_fix_timeout: float = 45.0       # 单次 LLM 修复超时上限（s），超时放弃修复明确报错，避免"看似卡死"的静默等待
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     stats_max_trend_days: int = 90      # 监控趋势最大天数

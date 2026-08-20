@@ -3,13 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
-import time
-from unittest.mock import patch, MagicMock, PropertyMock
-
-import pytest
-
 
 # ---- 工具函数：模拟 settings.project_root ----
 
@@ -26,7 +19,7 @@ def _patch_project_root(monkeypatch, tmp_path):
 
 def test_migrate_users_idempotent(monkeypatch, tmp_path):
     """迁移脚本幂等：重复执行不丢失数据、不重复补齐字段。"""
-    from octoever.auth.migrate import migrate_users, _NEW_FIELDS
+    from octoever.auth.migrate import _NEW_FIELDS, migrate_users
     _patch_project_root(monkeypatch, tmp_path)
 
     # 创建临时 users.json（模拟旧格式数据）
@@ -76,19 +69,14 @@ def test_last_admin_protection(monkeypatch, tmp_path):
     """删除最后一位 admin 被阻止。"""
     from octoever.auth.user_store import UserStore
 
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    users_file = data_dir / "users.json"
-    _patch_project_root(monkeypatch, tmp_path)
+    store = UserStore()
+    store.create("admin", "Admin@12345", "default", role="admin")
 
-    store = UserStore(file_path=str(users_file))
-    store._ensure_loaded()
-
-    # 默认 admin 用户不能删除
+    # 唯一 admin 不能删除
     assert store.delete("admin") is False
 
     # 添加第二个 admin 后可以删除
-    store.create("admin2", "pw123456", "default", "admin")
+    store.create("admin2", "Admin@12345", "default", role="admin")
     assert store.delete("admin") is True
 
     # 现在只剩 admin2，不能再删
@@ -99,13 +87,8 @@ def test_update_profile(monkeypatch, tmp_path):
     """更新用户资料。"""
     from octoever.auth.user_store import UserStore
 
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    users_file = data_dir / "users.json"
-    _patch_project_root(monkeypatch, tmp_path)
-
-    store = UserStore(file_path=str(users_file))
-    store._ensure_loaded()
+    store = UserStore()
+    store.create("admin", "Admin@12345", "default", role="admin")
 
     assert store.update_profile("admin", nickname="Alice", email="a@test.com") is True
     u = store.get("admin")
@@ -117,16 +100,11 @@ def test_change_password_increments_token_version(monkeypatch, tmp_path):
     """密码修改后 token_version 递增。"""
     from octoever.auth.user_store import UserStore
 
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    users_file = data_dir / "users.json"
-    _patch_project_root(monkeypatch, tmp_path)
-
-    store = UserStore(file_path=str(users_file))
-    store._ensure_loaded()
+    store = UserStore()
+    store.create("admin", "Admin@12345", "default", role="admin")
 
     old_tv = store.get("admin").token_version
-    ok, token = store.change_password("admin", "admin123", "newPassword1")
+    ok, token = store.change_password("admin", "Admin@12345", "newPassword1")
     assert ok is True
     assert token is not None
     assert store.get("admin").token_version == old_tv + 1
@@ -147,18 +125,14 @@ def test_jwt_token_version_in_payload(monkeypatch):
 
 def test_jwt_token_version_mismatch(monkeypatch, tmp_path):
     """token_version 不匹配时中间件返回 401。"""
-    from octoever.auth.user_store import UserStore
     from octoever.auth.jwt_handler import create_token
+    from octoever.auth.user_store import UserStore
 
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    users_file = data_dir / "users.json"
-    _patch_project_root(monkeypatch, tmp_path)
     monkeypatch.setattr("octoever.auth.jwt_handler.settings.jwt_secret", "test-secret")
     monkeypatch.setattr("octoever.config.settings.jwt_secret", "test-secret")
 
-    store = UserStore(file_path=str(users_file))
-    store._ensure_loaded()
+    store = UserStore()
+    store.create("admin", "Admin@12345", "default", role="admin")
 
     # 用旧 token_version 签发 token
     token = create_token("admin", "default", "admin", token_version=999)
@@ -187,7 +161,7 @@ def test_password_strength():
 # ---- 权限校验 ----
 
 def test_permission_levels():
-    from octoever.utils.permissions import get_role_level, ROLES
+    from octoever.utils.permissions import get_role_level
 
     assert get_role_level("admin") == 100
     assert get_role_level("analyst") == 60
@@ -265,5 +239,5 @@ def test_new_config_defaults():
     s = Settings()
     assert s.max_users_per_tenant == 50
     assert s.invite_token_expire_hours == 24
-    assert s.max_login_attempts == 5
+    assert s.max_login_attempts == 10
     assert s.login_lockout_minutes == 15

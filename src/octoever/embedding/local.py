@@ -25,7 +25,7 @@ class SentenceTransformerProvider(EmbeddingProvider):
 
     def __init__(
         self,
-        model_name: str = "all-MiniLM-L6-v2",
+        model_name: str = "BAAI/bge-small-zh-v1.5",
         max_workers: int = 2,
     ):
         self._model_name = model_name
@@ -73,4 +73,5 @@ class SentenceTransformerProvider(EmbeddingProvider):
 
     @property
     def dimension(self) -> int:
-        return self._get_model().get_embedding_dimension()
+        # sentence-transformers 3.x 移除了 get_embedding_dimension()，改用 get_sentence_embedding_dimension()
+        return self._get_model().get_sentence_embedding_dimension()

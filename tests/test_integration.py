@@ -2,8 +2,6 @@
 集成测试 —— 端到端测试新 API 端点。
 """
 
-import io
-import pytest
 import tempfile
 from pathlib import Path
 
@@ -13,7 +11,6 @@ from fastapi.testclient import TestClient
 
 def _make_test_app():
     """构建独立测试应用，不依赖真实数据库。"""
-    import threading
     from fastapi import FastAPI
 
     app = FastAPI()
@@ -30,7 +27,6 @@ class TestExportEndpoint:
 
     def test_export_csv(self):
         """CSV 导出应返回带 BOM 的 UTF-8 文本。"""
-        import octoever.api.deps as m
         from octoever.main import app
 
         # 使用 monkeypatch 避免真实依赖
@@ -160,11 +156,11 @@ class TestConversationAPI:
     """测试对话 API 端点。"""
 
     def test_list_conversations_empty(self):
-        from octoever.api.routes import router
-        from octoever.conversation.store import ConversationStore
+
         import octoever.api.deps as m
         import octoever.api.routes_crud as rc
-        import threading
+        from octoever.api.routes import router
+        from octoever.conversation.store import ConversationStore
 
         # Reset LRU cache in deps
         m._get_conversation_store_cached.cache_clear()
@@ -184,11 +180,11 @@ class TestConversationAPI:
             assert resp.json() == []
 
     def test_create_and_list(self):
-        from octoever.api.routes import router
-        from octoever.conversation.store import ConversationStore
+
         import octoever.api.deps as m
         import octoever.api.routes_crud as rc
-        import threading
+        from octoever.api.routes import router
+        from octoever.conversation.store import ConversationStore
 
         m._get_conversation_store_cached.cache_clear()
 
@@ -223,11 +219,11 @@ class TestPromptAPI:
     """测试 Prompt 模板 API 端点。"""
 
     def test_list_prompts(self):
-        from octoever.api.routes import router
-        from octoever.prompt.store import PromptTemplateStore
+
         import octoever.api.deps as m
         import octoever.api.routes_crud as rc
-        import threading
+        from octoever.api.routes import router
+        from octoever.prompt.store import PromptTemplateStore
 
         m._get_prompt_store_cached.cache_clear()
 
@@ -248,11 +244,11 @@ class TestPromptAPI:
             assert data[0]["is_default"] is True
 
     def test_get_variables(self):
-        from octoever.api.routes import router
-        from octoever.prompt.store import PromptTemplateStore
+
         import octoever.api.deps as m
         import octoever.api.routes_crud as rc
-        import threading
+        from octoever.api.routes import router
+        from octoever.prompt.store import PromptTemplateStore
 
         m._get_prompt_store_cached.cache_clear()
 
@@ -277,39 +273,41 @@ class TestSSEStreaming:
 
     def test_sse_returns_event_stream(self):
         """SSE 端点应返回 text/event-stream 并包含阶段事件。"""
-        import octoever.api.deps as m
-        from octoever.api.routes import router as _sse_router
-        import threading
-        from octoever.db.connector import DatabaseConnector
-        from octoever.db.executor import SQLExecutor
-        from octoever.schema.retriever import SchemaRetriever
-        from octoever.fewshot.retriever import FewShotRetriever
-        from octoever.fewshot.store import FewShotStore
-        from octoever.conversation.store import ConversationStore
-        from octoever.prompt.store import PromptTemplateStore
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
         import tempfile
         from pathlib import Path
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import octoever.api.deps as m
+        from octoever.api.routes import router as _sse_router
+        from octoever.conversation.store import ConversationStore
+        from octoever.db.connector import DatabaseConnector
+        from octoever.db.executor import SQLExecutor
+        from octoever.fewshot.retriever import FewShotRetriever
+        from octoever.fewshot.store import FewShotStore
+        from octoever.prompt.store import PromptTemplateStore
+        from octoever.schema.retriever import SchemaRetriever
 
         # Setup mocks similar to test_api.py
         class MockEngine:
             mode, model = "direct", "mock"
             async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
                              conversation_history="", system_prompt_template=None,
-                             user_prompt_template=None, temperature=None, last_sql=""):
+                             user_prompt_template=None, temperature=None, last_sql="",
+                             on_chunk=None):
                 from octoever.llm.base import GenerationResult
                 return GenerationResult(sql="SELECT * FROM users", tokens_used=10, model="mock")
             async def explain_sql(self, sql, schema_prompt):
                 return "explanation"
-            async def fix_sql(self, sql, error_message, schema_prompt):
+            async def fix_sql(self, sql, error_message, schema_prompt, on_chunk=None):
                 from octoever.llm.base import GenerationResult
                 return GenerationResult(sql=sql, tokens_used=5, model="mock")
 
-        # Reset globals (适配 v0.10.3 LRU 缓存重构)
-        for attr in ("_connector", "_executor", "_engine", "_validator"):
-            if hasattr(m, attr):
-                setattr(m, attr, None)
+        # Reset globals（monkeypatch 提前创建，用于受管重置 deps 模块级缓存）
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(m, "_validator", None)
+        monkeypatch.setattr(m, "_engine", {})
         m._clear_tenant_caches()
         m._SCHEMA_INDEXED = {}
 
@@ -327,8 +325,10 @@ class TestSSEStreaming:
             mock_emb = __import__('tests.conftest', fromlist=['MockEmbeddingProvider']).MockEmbeddingProvider(dimension=64)
 
             # Wire up singletons
-            m._connector = DatabaseConnector(f"sqlite:///{dbfile.name}")
-            m._executor = SQLExecutor(m._connector.engine)
+            _connector = DatabaseConnector(f"sqlite:///{dbfile.name}")
+            # deps 模块无 _connector/_executor 属性（已迁 tenant_connector），用 raising=False 动态注入
+            monkeypatch.setattr(m, "_connector", _connector, raising=False)
+            monkeypatch.setattr(m, "_executor", SQLExecutor(_connector.engine), raising=False)
             _schema_retriever = SchemaRetriever(provider=mock_emb, persist_dir=str(Path(tmp)/"chroma"))
             _fewshot_store = FewShotStore(file_path=str(Path(tmp)/"fewshot.json"))
             _fewshot_store._examples = {}
@@ -336,12 +336,10 @@ class TestSSEStreaming:
             _conversation_store = ConversationStore(file_path=str(Path(tmp)))
             _prompt_store = PromptTemplateStore(file_path=str(Path(tmp)/"prompts.json"))
             m._SCHEMA_INDEXED = {"default": False}
-            # 用 monkeypatch 直接替换 deps 模块的 getter 函数
-            monkeypatch = pytest.MonkeyPatch()
             # SchemaRetriever.retrieve_prompt() 内部 new DatabaseConnector() 使用此 URL
             monkeypatch.setattr("octoever.config.settings.database_url", f"sqlite:///{dbfile.name}")
-            monkeypatch.setattr(m, "get_connector", lambda: m._connector)
-            monkeypatch.setattr(m, "get_executor", lambda: m._executor)
+            monkeypatch.setattr(m, "get_connector", lambda tid="default": m._connector)
+            monkeypatch.setattr(m, "get_executor", lambda tid="default": m._executor)
             monkeypatch.setattr(m, "get_schema_retriever", lambda tid="default": _schema_retriever)
             monkeypatch.setattr(m, "get_fewshot_store", lambda tid="default": _fewshot_store)
             monkeypatch.setattr(m, "get_fewshot_retriever", lambda tid="default": _fewshot_retriever)
@@ -351,11 +349,11 @@ class TestSSEStreaming:
             monkeypatch.setattr(m, "get_history_store", lambda tid="default": None)
             monkeypatch.setattr(m, "get_annotation_store", lambda tid="default": None)
             monkeypatch.setattr(m, "get_stats_aggregator", lambda tid="default": None)
-            monkeypatch.setattr(m, "get_engine", lambda: MockEngine())
+            monkeypatch.setattr(m, "get_engine", lambda tid="default": MockEngine())
             # pipeline.py 直接 import 了这些函数，需额外 patch
-            monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda: MockEngine())
-            monkeypatch.setattr("octoever.api.pipeline.get_connector", lambda: m._connector)
-            monkeypatch.setattr("octoever.api.pipeline.get_executor", lambda: m._executor)
+            monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default": MockEngine())
+            monkeypatch.setattr("octoever.api.pipeline.get_connector", lambda tid="default": m._connector)
+            monkeypatch.setattr("octoever.api.pipeline.get_executor", lambda tid="default": m._executor)
 
             test_app = FastAPI()
             test_app.include_router(_sse_router)

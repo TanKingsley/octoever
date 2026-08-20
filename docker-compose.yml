@@ -40,9 +40,14 @@ services:
       sh -c "python - <<'PY'
       import os
       from sentence_transformers import SentenceTransformer
-      m = os.environ.get('EMBEDDING_MODEL', 'BAAI/bge-small-zh-v1.5')
-      SentenceTransformer(m)                       # 默认向量模型
-      SentenceTransformer('all-MiniLM-L6-v2')      # 按库可选的英文向量模型（预下载，避免首次检索卡懒下载）
+      # 预下载失败不阻塞启动（内网/离线场景直接跳过；应用运行时按 HF_HUB_OFFLINE=1 只读缓存，
+      # 模型缺失时返回明确错误而非让容器崩溃重启）。
+      m = os.environ.get('EMBEDDING_MODEL', 'BAAI/bge-small-zh-v1.5')   # 兜底与 config.py 默认对齐
+      for name in {m, 'all-MiniLM-L6-v2'}:   # all-MiniLM 仅保留用于旧知识库（embed_model 显式选择）兼容
+          try:
+              SentenceTransformer(name)
+          except Exception as e:
+              print(f'[preload-skip] {name}: {e}')
       PY
       exec python -m octoever.main"
     deploy:

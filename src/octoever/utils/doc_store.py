@@ -1023,7 +1023,7 @@ class DocStore:
 
         cands = await self._candidates(question, kb_id, max(top_k, 5))
         empty_meta = {"cands": len(cands), "rerank_on": rerank_on,
-                      "rerank_active": False, "rerank_model": None}
+                      "rerank_active": False, "rerank_model": None, "rerank_reason": None}
         if not cands:
             return [], {}, empty_meta
         names = self._doc_names({str(c["chunk_id"]).rsplit("_", 1)[0] for c in cands if c["chunk_id"]})
@@ -1083,29 +1083,36 @@ class DocStore:
         final_n = top_k  # 最终返回条数：默认 = 检索 Top-K
 
         # 4. 重排（知识库配置实时生效）：精排候选 → 阈值过滤 → 返回精排 Top-K 条（保底，防空结果）
-        if rerank_on and len(items) > 1:
-            rr = self._get_reranker()
-            if rr is not None:
-                try:
-                    docs = [it["text"] for it in items[:_RERANK_MAX]]
-                    scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
-                    for it, s in zip(items[:_RERANK_MAX], scores):
-                        it["score"] = round(float(s), 3)
-                        it["source"] = "rerank"
-                    items.sort(key=lambda x: -x["score"])
-                    rn = int(cfg.get("rerank_min") or 0)
-                    rn = min(rn if rn > 0 else top_k, top_k)
-                    threshold = float(cfg.get("rerank_threshold") or _DEFAULT_RERANK_THRESHOLD)
-                    kept = [it for it in items if it["score"] >= threshold]
-                    if len(kept) < rn:  # 阈值再高也别空手，至少给 rn 条
-                        kept = items[:rn]
-                    items = kept[:rn]
-                    final_n = len(items)
-                    meta["rerank_active"] = True
-                    meta["rerank_model"] = cfg.get("rerank_model") or "默认模型"
-                    logger.info(f"重排: 候选 {len(scores)} → 返回 {len(items)}（阈值 {threshold}，精排 Top-K {rn}）")
-                except Exception as e:
-                    logger.warning(f"重排失败，回退原排序: {e}")
+        #    rerank_reason 记录未真正重排的原因（候选不足/服务不可用），供 test_retrieve 如实标注
+        if rerank_on:
+            if len(items) <= 1:
+                meta["rerank_reason"] = f"候选不足（{len(items)} 条），跳过重排"
+            else:
+                rr = self._get_reranker()
+                if rr is None:
+                    meta["rerank_reason"] = "重排服务不可用"
+                else:
+                    try:
+                        docs = [it["text"] for it in items[:_RERANK_MAX]]
+                        scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
+                        for it, s in zip(items[:_RERANK_MAX], scores):
+                            it["score"] = round(float(s), 3)
+                            it["source"] = "rerank"
+                        items.sort(key=lambda x: -x["score"])
+                        rn = int(cfg.get("rerank_min") or 0)
+                        rn = min(rn if rn > 0 else top_k, top_k)
+                        threshold = float(cfg.get("rerank_threshold") or _DEFAULT_RERANK_THRESHOLD)
+                        kept = [it for it in items if it["score"] >= threshold]
+                        if len(kept) < rn:  # 阈值再高也别空手，至少给 rn 条
+                            kept = items[:rn]
+                        items = kept[:rn]
+                        final_n = len(items)
+                        meta["rerank_active"] = True
+                        meta["rerank_model"] = cfg.get("rerank_model") or "默认模型"
+                        logger.info(f"重排: 候选 {len(scores)} → 返回 {len(items)}（阈值 {threshold}，精排 Top-K {rn}）")
+                    except Exception as e:
+                        meta["rerank_reason"] = f"重排调用失败: {e}"
+                        logger.warning(f"重排失败，回退原排序: {e}")
 
         # 跨文档分散：避免单个大文件（如数百块的行拆分表格）在 top-k 里霸榜
         items = _diversify(items, final_n)
@@ -1204,8 +1211,10 @@ class DocStore:
                 head = f"检索模式: {method} | 召回 {meta['cands']} 块 | 返回 {len(result)} 条"
                 if meta["rerank_active"]:
                     head += f" | 精排: {meta['rerank_model']}"
+                elif meta.get("rerank_reason"):
+                    head += f" | {meta['rerank_reason']}"
                 else:
-                    head += " | 重排未生效（服务不可用），按召回排序返回"
+                    head += " | 重排未生效，按召回排序返回"
                 result.insert(0, {"text": head, "score": 1.0, "source": "info"})
             return result
         except Exception as e:

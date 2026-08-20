@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 
@@ -13,7 +12,6 @@ from octoever.fewshot.store import (
     FewShotStore,
     _sql_skeleton,
 )
-
 
 # ---------------------------------------------------------------------------
 # FewShotExample
@@ -118,8 +116,8 @@ def test_save_and_load(store):
     store.add(ex2)
     store.save()
 
-    # 重新创建 store 加载同一文件
-    store2 = FewShotStore(file_path=store.file_path)
+    # 重新创建 store 从同一租户加载
+    store2 = FewShotStore(tenant_id=store._tenant_id)
     loaded = store2.load()
     assert len(loaded) == 2
 

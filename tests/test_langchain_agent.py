@@ -123,3 +123,189 @@ class TestMockEngineCompatibility:
         )
         assert result.sql is not None
         assert result.model == "mock-model"
+
+    @pytest.mark.asyncio
+    async def test_mock_engine_accepts_on_chunk(self):
+        """pipeline 现在总会传 on_chunk，Mock 必须接得住（generate_sql / fix_sql）。"""
+        from tests.test_api import MockEngine
+        engine = MockEngine()
+        calls = []
+        result = await engine.generate_sql(
+            question="test", schema_prompt="schema",
+            on_chunk=lambda r, c: calls.append((r, c)),
+        )
+        assert result.sql is not None
+        assert calls == []  # Mock 不流式，on_chunk 不触发
+
+
+class TestAstreamCompletion:
+    """astream_completion 流式 helper 单测（raw openai 流，保留 reasoning_content）。"""
+
+    @pytest.mark.asyncio
+    async def test_aggregates_and_callbacks(self):
+        import asyncio
+        from types import SimpleNamespace
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from octoever.llm.langchain_agent import _usage_val, astream_completion
+
+        class _FakeStream:
+            def __init__(self, chunks):
+                self._chunks = chunks
+            def __aiter__(self):
+                return self
+            async def __anext__(self):
+                if self._chunks:
+                    return self._chunks.pop(0)
+                raise StopAsyncIteration
+
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, reasoning_content="思考1"))], usage=None),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="SELECT", reasoning_content=None))], usage=None),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=" * FROM users;", reasoning_content=None))], usage=None),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, reasoning_content="继续思考"))], usage=None),
+            SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5)),
+        ]
+
+        create_payloads = []
+
+        class _FakeLLM:
+            model = "deepseek-v4-flash"
+            _label = "test-stream"
+            def __init__(self, chunks):
+                self.async_client = _FakeCtrl(chunks, create_payloads)
+
+        class _FakeCtrl:
+            def __init__(self, chunks, payloads):
+                self._chunks = chunks
+                self._payloads = payloads
+            async def create(self, **payload):
+                self._payloads.append(payload)
+                return _FakeStream(list(self._chunks))
+
+        llm = _FakeLLM(chunks)
+        received = []
+        full_text, full_reasoning, usage = await astream_completion(
+            llm,
+            [SystemMessage(content="sys"), HumanMessage(content="q")],
+            on_chunk=lambda r, c: received.append((r, c)),
+        )
+        assert full_text == "SELECT * FROM users;"
+        assert full_reasoning == "思考1继续思考"
+        assert received == [("思考1", ""), ("", "SELECT"), ("", " * FROM users;"), ("继续思考", "")]
+        assert _usage_val(usage, "prompt_tokens") == 10
+        assert _usage_val(usage, "completion_tokens") == 5
+
+        payload = create_payloads[-1]
+        assert payload["model"] == "deepseek-v4-flash"
+        assert payload["stream"] is True
+        assert payload["messages"] == [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "q"},
+        ]
+        assert payload["stream_options"] == {"include_usage": True}
+
+    @pytest.mark.asyncio
+    async def test_timeout_raises(self):
+        import asyncio
+        from types import SimpleNamespace
+        from octoever.llm.langchain_agent import astream_completion
+
+        class _HangStream:
+            def __aiter__(self):
+                return self
+            async def __anext__(self):
+                await asyncio.sleep(1)
+                return SimpleNamespace(choices=[], usage=None)
+
+        class _HangCtl:
+            @staticmethod
+            async def create(**payload):
+                return _HangStream()
+
+        class _FakeLLM:
+            model = "m"
+            _label = "hang"
+            async_client = _HangCtl()
+
+        with pytest.raises(asyncio.TimeoutError):
+            await astream_completion(_FakeLLM(), [], timeout=0.05)
+
+    @pytest.mark.asyncio
+    async def test_param_fallback_retry(self):
+        """create 因参数不被端点接受而失败时，去 stream_options + 换 max_completion_tokens 重试。"""
+        import asyncio
+        from types import SimpleNamespace
+        from langchain_core.messages import HumanMessage
+        from octoever.llm.langchain_agent import astream_completion
+
+        payloads = []
+
+        class _FakeStream:
+            def __init__(self):
+                self.done = False
+            def __aiter__(self):
+                return self
+            async def __anext__(self):
+                if not self.done:
+                    self.done = True
+                    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="OK", reasoning_content=None))], usage=None)
+                raise StopAsyncIteration
+
+        class _FakeLLM:
+            model = "m"
+            _label = "retry"
+            def __init__(self):
+                self.calls = 0
+            @property
+            def async_client(self):
+                return SimpleNamespace(create=self._create)
+            async def _create(self, **payload):
+                payloads.append(payload)
+                self.calls += 1
+                if self.calls == 1:
+                    raise TypeError("max_tokens is not supported")
+                return _FakeStream()
+
+        llm = _FakeLLM()
+        full_text, _r, _u = await astream_completion(llm, [HumanMessage(content="q")])
+        assert full_text == "OK"
+        assert llm.calls == 2
+        # 第二次请求已换参数
+        assert "stream_options" not in payloads[1]
+        assert payloads[1].get("max_completion_tokens") is not None
+
+    @pytest.mark.asyncio
+    async def test_model_name_fallback(self):
+        """裸 ChatOpenAI 只有 model_name（无 model 属性）时，应回退用 model_name 构造 payload。
+        回归：insight 解读曾因 'ChatOpenAI' object has no attribute 'model' 直接降级。"""
+        from types import SimpleNamespace
+        from langchain_core.messages import HumanMessage
+        from octoever.llm.langchain_agent import astream_completion
+
+        payloads = []
+
+        class _FakeStream:
+            def __init__(self):
+                self.done = False
+            def __aiter__(self):
+                return self
+            async def __anext__(self):
+                if not self.done:
+                    self.done = True
+                    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi", reasoning_content=None))], usage=None)
+                raise StopAsyncIteration
+
+        class _FakeCtl:
+            @staticmethod
+            async def create(**payload):
+                payloads.append(payload)
+                return _FakeStream()
+
+        class _FakeLLM:
+            model_name = "light-model-x"   # 裸 ChatOpenAI：只有 model_name，没有 model
+            _label = "insight"
+            async_client = _FakeCtl()
+
+        full_text, _r, _u = await astream_completion(_FakeLLM(), [HumanMessage(content="q")])
+        assert full_text == "hi"
+        assert payloads[-1]["model"] == "light-model-x"

@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 import uuid
+from datetime import datetime
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -102,6 +103,14 @@ class SemanticStore:
                 return
             self._load()
             self._loaded = True
+
+    def ensure_loaded(self) -> None:
+        """公开的懒加载入口：读 terms/metrics/relations 前调用，确保数据已从库中加载。
+
+        此前只有增删改会触发加载——若进程启动后无人做过增删改，resolver 直接读
+        空列表，语义上下文永远不会注入 prompt（语义层形同虚设）。
+        """
+        self._ensure_loaded()
 
     def _load(self) -> None:
         from ..models.base import get_meta_session
@@ -260,7 +269,8 @@ class SemanticStore:
                     return existing
 
             tid = uuid.uuid4().hex[:8]
-            now = time.strftime("%Y-%m-%d %H:%M:%S")
+            now = datetime.now()
+            now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
             session = get_meta_session()
             try:
@@ -281,7 +291,7 @@ class SemanticStore:
             finally:
                 session.close()
 
-            t = Term(id=tid, name=name, created_at=now, **kwargs)
+            t = Term(id=tid, name=name, created_at=now_str, **kwargs)
             self.terms.append(t)
             logger.info(f"📖 术语添加(MySQL): name={name}, id={t.id}")
             return t
@@ -362,7 +372,8 @@ class SemanticStore:
                     return existing
 
             mid = uuid.uuid4().hex[:8]
-            now = time.strftime("%Y-%m-%d %H:%M:%S")
+            now = datetime.now()
+            now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
             session = get_meta_session()
             try:
@@ -385,7 +396,7 @@ class SemanticStore:
             finally:
                 session.close()
 
-            m = Metric(id=mid, name=name, created_at=now, **kwargs)
+            m = Metric(id=mid, name=name, created_at=now_str, **kwargs)
             self.metrics.append(m)
             logger.info(f"📏 指标添加(MySQL): name={name}, id={m.id}")
             return m
@@ -460,7 +471,8 @@ class SemanticStore:
 
         self._ensure_loaded()
         rid = uuid.uuid4().hex[:8]
-        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
         session = get_meta_session()
         try:
@@ -478,7 +490,7 @@ class SemanticStore:
         finally:
             session.close()
 
-        r = Relation(id=rid, from_col=from_col, to_col=to_col, created_at=now, **kwargs)
+        r = Relation(id=rid, from_col=from_col, to_col=to_col, created_at=now_str, **kwargs)
         with self._lock:
             self.relations.append(r)
         logger.info(f"🔗 关联添加(MySQL): {from_col} -> {to_col}, id={r.id}")

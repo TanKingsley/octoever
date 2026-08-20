@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 import time as _time
 from dataclasses import dataclass, field
 from pathlib import Path
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 
 def _hash_id(text: str) -> str:
@@ -381,10 +384,34 @@ class CostTrackingLLM:
         import time, asyncio
         t0 = time.time()
         response = await self._llm.ainvoke(*args, **kwargs)
+        elapsed = time.time() - t0
         try:
             response._cost_t0 = t0
         except Exception:
             pass
+        # 每次 LLM 往返计时 + 输入/输出 token + 输出字符数 → 定位耗时卡点：
+        # 排队/重试 vs 输出生成长度（耗时长但 out_t 小 = 服务端慢；out_t 大 = 生成耗时主导）
+        if elapsed >= 0.5:
+            try:
+                content = getattr(response, "content", None)
+                if isinstance(content, str):
+                    out_len = len(content)
+                elif isinstance(content, list):
+                    out_len = sum(len(str(c.get("text", ""))) for c in content if isinstance(c, dict))
+                else:
+                    out_len = len(str(content))
+            except Exception:
+                out_len = -1
+            try:
+                usage = (getattr(response, "response_metadata", {}) or {}).get("token_usage", {}) or {}
+                in_t = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
+                out_t = usage.get("output_tokens") or usage.get("completion_tokens") or 0
+            except Exception:
+                in_t = out_t = 0
+            logger.info(
+                f"[cost] LLM ainvoke [{self._label}] 耗时 {elapsed:.2f}s | "
+                f"input={in_t}tok output={out_t}tok | 输出 {out_len} 字符"
+            )
         if self._use_main_store:
             asyncio.ensure_future(record_extraction_cost(response, self._label, self._username))
         else:

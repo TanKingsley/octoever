@@ -90,6 +90,23 @@ class ExtractionEngine:
             pass
         return self._store  # fallback
 
+    def _try_claim(self, task_id: str, task: ExtractionTask) -> _TaskControl | None:
+        """尝试认领任务执行权（进程内去重）。
+
+        单事件循环下「检查+写入」无 await，天然原子，无需加锁。
+        认领失败返回 None，两种情况：
+          1. 已有副本在运行（_RUNNING_TASKS 中已登记）→ 并发重复，调用方让出；
+          2. 任务已终结（completed/cancelled）→ 队列里的陈旧副本，不再重复执行。
+        成功则登记控制对象并返回，调用方必须在 finally 中注销（pop）。
+        """
+        if task_id in _RUNNING_TASKS.get(self._tenant_id, {}):
+            return None
+        if task.status in ("completed", "cancelled"):
+            return None
+        control = _TaskControl()
+        _RUNNING_TASKS.setdefault(self._tenant_id, {})[task_id] = control
+        return control
+
     # ── 公开 API ──
 
     async def run_task(
@@ -131,6 +148,13 @@ class ExtractionEngine:
                 self._active_store.update_task(task_id, {"status": "running"})
                 self._emit(on_event, "resumed", "")
                 return
+
+        # 已终结的任务（completed/cancelled）不再执行：挡住队列里的陈旧副本。
+        # 否则它在容量满时被派发，enqueue 返回 "queued" 会走下方 _update_status(task,"pending")
+        # 把已终结任务重置回 pending，之后再被派发就会重复执行（顺序性双倍成本）。
+        if task.status in ("completed", "cancelled"):
+            self._emit(on_event, "warn", "任务已结束")
+            return
 
         # ── 调度引擎容量检查（所有任务统一入口，含 DAG 任务链）──
         sched = None
@@ -184,6 +208,16 @@ class ExtractionEngine:
                     from .dag_engine import DAGExecutor
                     _chain_store = get_chain_store(self._tenant_id)
                     executor = DAGExecutor(self, store=_chain_store)
+                    # 认领执行权（与标准路径一致的并发去重）
+                    if self._try_claim(task_id, task) is None:
+                        self._emit(on_event, "warn", "任务已在运行中")
+                        if task_id not in _RUNNING_TASKS.get(self._tenant_id, {}):
+                            try:
+                                if sched:
+                                    sched.task_done(task_id)
+                            except Exception:
+                                pass
+                        return
                     self._current_task = task
                     self._update_status(task, "running", started_at=_now())
                     pname = _policy.name if hasattr(_policy, "name") else _policy.get("name", "")
@@ -206,6 +240,7 @@ class ExtractionEngine:
                         self._update_status(task, "failed", error=str(e)[:500])
                         self._emit(on_event, "error", str(e)[:500])
                     finally:
+                        _RUNNING_TASKS.get(self._tenant_id, {}).pop(task_id, None)
                         if sched:
                             try:
                                 sched.task_done(task_id)
@@ -216,8 +251,18 @@ class ExtractionEngine:
             if chain_policy_id:
                 logger.warning(f"[DAG] 策略 {chain_policy_id[:12]} 未找到或已禁用，回退标准流程")
 
-        control = _TaskControl()
-        _RUNNING_TASKS.setdefault(self._tenant_id, {})[task_id] = control
+        control = self._try_claim(task_id, task)
+        if control is None:
+            self._emit(on_event, "warn", "任务已在运行中")
+            # _running 按 task_id 为键：并发重复时败者的 enqueue 覆盖了胜者条目（len 不变），
+            # 调 task_done 反而会弹掉胜者的槽；只有「任务已终结」时败者才真正新增了条目需归还。
+            if task_id not in _RUNNING_TASKS.get(self._tenant_id, {}):
+                try:
+                    if sched:
+                        sched.task_done(task_id)
+                except Exception:
+                    pass
+            return
 
         try:
             await self._execute(task, on_event, control)
@@ -282,6 +327,9 @@ class ExtractionEngine:
         """重试任务中所有失败项。返回重试数量。"""
         store = self._get_store_for_task(task_id)
         task = store.get_task(task_id)
+        if task_id in _RUNNING_TASKS.get(self._tenant_id, {}):
+            logger.warning(f"重试失败项: 任务 {task_id[:12]} 正在运行，跳过（避免与执行中 pass 并发重试产生双倍成本）")
+            return 0
         if not task or not task.failure_items:
             logger.warning(f"重试失败项: 无失败项 task_id={task_id[:12]}")
             return 0

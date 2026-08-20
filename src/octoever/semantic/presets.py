@@ -185,4 +185,45 @@ INDUSTRY_PRESETS = {
             {"name": "合规整改率", "aliases": "整改完成率", "expr": "COUNT(已整改)/COUNT(合规问题)*100", "category": "合规", "format": "percentage", "target": "100%"},
         ],
     },
+    "反诈": {
+        "terms": [
+            # ---- 资金流向（对应 case_fund_flow / case_account） ----
+            {"name": "流入", "aliases": "流入资金, 转入, 转入金额, 入账", "definition": "资金进入账户。聚合看 case_account.total_in_flow（账户累计流入），逐笔明细看 case_fund_flow.transfer_money（transfer_type='转入'）", "category": "资金流向", "tags": "资金, 流入"},
+            {"name": "流出", "aliases": "流出资金, 转出, 转出金额, 出账", "definition": "资金流出账户，用 case_account.total_out_flow（账户累计流出）或 case_fund_flow.transfer_money（transfer_type='转出'）", "category": "资金流向", "tags": "资金, 流出"},
+            {"name": "转账金额", "aliases": "转账数额, 转账, 交易金额", "definition": "单笔转账交易金额，字段 case_fund_flow.transfer_money", "category": "资金流向", "tags": "资金, 明细"},
+            {"name": "转账类型", "aliases": "交易类型, 收付方向, 转账方向", "definition": "资金进出方向（转入/转出），字段 case_fund_flow.transfer_type", "category": "资金流向", "tags": "资金, 方向"},
+            {"name": "涉案金额", "aliases": "损失金额, 被骗金额, 损失", "definition": "受害人被骗损失金额，字段 case_victim.loss_money；案件总损失看 case_info.total_loss_money", "category": "资金流向", "tags": "资金, 损失"},
+            {"name": "收款账户", "aliases": "收款方, 收款卡, 收款人", "definition": "资金流水收款账户，字段 case_fund_flow.receive_account", "category": "账户维度", "tags": "账户, 收款"},
+            {"name": "付款账户", "aliases": "付款方, 付款卡, 付款人", "definition": "资金流水付款账户，字段 case_fund_flow.pay_account", "category": "账户维度", "tags": "账户, 付款"},
+            {"name": "开户银行", "aliases": "银行, 归属银行, 涉案银行", "definition": "账户所属银行，字段 case_account.bank_name；流水侧收/付款银行看 case_fund_flow.receive_bank / pay_bank", "category": "账户维度", "tags": "账户, 银行"},
+            # ---- 账户维度（case_account） ----
+            {"name": "账户分类", "aliases": "账户类型, 分类, 账户种类", "definition": "涉案账户类型，字段 case_account.account_type", "category": "账户维度", "tags": "账户, 分类"},
+            {"name": "风险等级", "aliases": "风险, 涉险等级, 风险级别", "definition": "账户风险等级，字段 case_account.risk_level", "category": "账户维度", "tags": "账户, 风险"},
+            {"name": "冻结", "aliases": "冻结状态, 账户冻结, 是否冻结", "definition": "账户是否冻结，字段 case_account.freeze_status", "category": "账户维度", "tags": "账户, 冻结"},
+            # ---- 人员维度（case_suspect / case_victim） ----
+            {"name": "地区", "aliases": "籍贯, 户籍地, 地域, 地方", "definition": "嫌疑人户籍地，字段 case_suspect.native_place；现住址看 current_address，案发地看 case_info.crime_address", "category": "人员维度", "tags": "人员, 地区"},
+            {"name": "嫌疑人", "aliases": "嫌犯, 涉案人员, 犯罪嫌疑人", "definition": "涉案嫌疑人表 case_suspect（姓名 name、身份证 id_card、涉案金额 involve_money）", "category": "人员维度", "tags": "人员, 嫌疑人"},
+            {"name": "受害人", "aliases": "被害人, 被骗人, 受害者", "definition": "涉案受害人表 case_victim（姓名 name、身份证 id_card、损失 loss_money）", "category": "人员维度", "tags": "人员, 受害人"},
+            # ---- 案件维度（case_info） ----
+            {"name": "案件", "aliases": "案件信息, 案子", "definition": "案件主表 case_info（案号 case_code、案由 case_type、案发地 crime_address、总损失 total_loss_money）", "category": "案件维度", "tags": "案件"},
+        ],
+        "metrics": [
+            {"name": "流入总额", "aliases": "总流入, 转入总额, 流入合计", "expr": "SUM(case_account.total_in_flow)", "default_table": "case_account", "category": "资金流向", "format": "currency", "target": ""},
+            {"name": "流出总额", "aliases": "总流出, 转出总额, 流出合计", "expr": "SUM(case_account.total_out_flow)", "default_table": "case_account", "category": "资金流向", "format": "currency", "target": ""},
+            {"name": "转账总额", "aliases": "转账合计, 交易总额", "expr": "SUM(case_fund_flow.transfer_money)", "default_table": "case_fund_flow", "category": "资金流向", "format": "currency", "target": ""},
+            {"name": "转账笔数", "aliases": "交易笔数, 流水笔数, 转账次数", "expr": "COUNT(*)", "default_table": "case_fund_flow", "category": "资金流向", "format": "number", "target": ""},
+            {"name": "冻结账户数", "aliases": "冻结数, 冻结账户数量", "expr": "COUNT(*)", "default_table": "case_account", "default_filter": "freeze_status = '冻结'", "category": "账户维度", "format": "number", "target": ""},
+            {"name": "涉案嫌疑人数量", "aliases": "嫌疑人数量, 嫌疑人人数", "expr": "COUNT(*)", "default_table": "case_suspect", "category": "人员维度", "format": "number", "target": ""},
+            {"name": "涉案受害人数量", "aliases": "受害人数量, 受害人人数", "expr": "COUNT(*)", "default_table": "case_victim", "category": "人员维度", "format": "number", "target": ""},
+            {"name": "案件数量", "aliases": "案件总数, 案件量", "expr": "COUNT(*)", "default_table": "case_info", "category": "案件维度", "format": "number", "target": ""},
+        ],
+        "relations": [
+            {"from_col": "case_fund_flow.suspect_id", "to_col": "case_suspect.suspect_id", "join_type": "LEFT JOIN", "description": "资金流水 → 嫌疑人"},
+            {"from_col": "case_fund_flow.victim_id", "to_col": "case_victim.victim_id", "join_type": "LEFT JOIN", "description": "资金流水 → 受害人"},
+            {"from_col": "case_account.suspect_id", "to_col": "case_suspect.suspect_id", "join_type": "LEFT JOIN", "description": "涉案账户 → 嫌疑人"},
+            {"from_col": "case_account.case_id", "to_col": "case_info.case_id", "join_type": "LEFT JOIN", "description": "涉案账户 → 案件"},
+            {"from_col": "case_fund_flow.case_id", "to_col": "case_info.case_id", "join_type": "LEFT JOIN", "description": "资金流水 → 案件"},
+            {"from_col": "case_suspect.case_id", "to_col": "case_info.case_id", "join_type": "LEFT JOIN", "description": "嫌疑人 → 案件"},
+        ],
+    },
 }

@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..config import settings
@@ -67,15 +67,14 @@ class ShareStore:
     def create(self, question: str, sql: str, insight: str = "",
                columns: list | None = None, rows: list | None = None,
                chart_img: str = "", expire_days: int = 0) -> Share:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Share as ShareModel
 
         sid = uuid.uuid4().hex[:8]
+        now = datetime.now()
         expires_at = None
         if expire_days > 0:
-            expires_at = _time.strftime("%Y-%m-%d %H:%M:%S",
-                                        _time.localtime(_time.time() + expire_days * 86400))
+            expires_at = now + timedelta(days=expire_days)
 
         session = get_meta_session()
         try:
@@ -88,7 +87,7 @@ class ShareStore:
                 columns=columns or [],
                 rows=(rows or [])[:500],
                 chart_img=chart_img,
-                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                created_at=now,
                 expires_at=expires_at,
             )
             session.add(row)
@@ -98,8 +97,8 @@ class ShareStore:
                 all_ids = [r[0] for r in session.query(ShareModel.id).filter(
                     ShareModel.tenant_id == self._tenant_id,
                 ).order_by(ShareModel.created_at.asc()).all()]
-            if len(all_ids) >= 100:
-                for old_id in all_ids[:len(all_ids) - 99]:
+            if len(all_ids) > 100:
+                for old_id in all_ids[:len(all_ids) - 100]:
                     session.query(ShareModel).filter(ShareModel.id == old_id).delete()
             session.commit()
             logger.info(f"🔗 分享创建: id={sid}, question={question[:50]}..., expire_days={expire_days}")

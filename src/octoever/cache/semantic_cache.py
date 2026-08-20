@@ -69,6 +69,22 @@ class SemanticCache:
     def masker(self) -> VariableMasker:
         return self._masker
 
+    def _refresh_collection_if_stale(self, exc: Exception) -> bool:
+        """孤儿句柄自愈：集合被外部删库重建后，旧句柄查询/写入抛 NotFound。
+
+        重新获取同名集合并替换句柄，返回 True 表示已刷新（调用方应重试一次）。
+        """
+        if "does not exist" not in str(exc).lower():
+            return False
+        try:
+            self._collection = self._client.get_or_create_collection(
+                name=self._collection_name,
+                metadata={"hnsw:space": "cosine"},
+            )
+            return True
+        except Exception:
+            return False
+
     # ── 查询 ──
 
     async def lookup(self, question: str) -> CacheResult:
@@ -83,11 +99,21 @@ class SemanticCache:
 
             # 2. 向量检索（取 top-3，避免第一条结构不兼容就放弃）
             query_emb = await self._provider.embed_single(masked_q)
-            results = self._collection.query(
-                query_embeddings=[query_emb],
-                n_results=3,
-                include=["metadatas", "documents", "distances"],
-            )
+            try:
+                results = self._collection.query(
+                    query_embeddings=[query_emb],
+                    n_results=3,
+                    include=["metadatas", "documents", "distances"],
+                )
+            except Exception as e:
+                # 孤儿句柄自愈：旧句柄指向已删除的集合 → 刷新后重试一次
+                if not self._refresh_collection_if_stale(e):
+                    raise
+                results = self._collection.query(
+                    query_embeddings=[query_emb],
+                    n_results=3,
+                    include=["metadatas", "documents", "distances"],
+                )
 
             distances = results.get("distances", [[]])[0]
             if not distances:
@@ -189,12 +215,23 @@ class SemanticCache:
             except Exception:
                 pass
 
-            self._collection.upsert(
-                ids=[cache_id],
-                embeddings=[emb],
-                documents=[masked_q],
-                metadatas=[meta],
-            )
+            try:
+                self._collection.upsert(
+                    ids=[cache_id],
+                    embeddings=[emb],
+                    documents=[masked_q],
+                    metadatas=[meta],
+                )
+            except Exception as e:
+                # 孤儿句柄自愈：旧句柄指向已删除的集合 → 刷新后重试一次
+                if not self._refresh_collection_if_stale(e):
+                    raise
+                self._collection.upsert(
+                    ids=[cache_id],
+                    embeddings=[emb],
+                    documents=[masked_q],
+                    metadatas=[meta],
+                )
             logger.debug(
                 f"缓存已写入: id={cache_id}, masked_q={masked_q[:60]}..."
                 + (f", vars={len(var_map)}" if var_map else "")
@@ -228,6 +265,62 @@ class SemanticCache:
             logger.debug(f"缓存清理跳过: {e}")
 
     # ── 管理 ──
+
+    def remove(self, question: str, sql: str) -> None:
+        """按 store() 同款 id 规则定位并删除单条缓存。
+
+        管线在缓存命中但 SQL 校验不过时调用（脏缓存自愈）：与其下次再命中
+        同样失败的旧 SQL，不如直接删掉，走重新生成。
+        """
+        try:
+            masked_q, _ = self._masker.mask(question)
+            sql_sig = hashlib.md5(_sql_skeleton(sql).encode()).hexdigest()[:8]
+            cache_id = f"{_hash_question(masked_q)}_{sql_sig}"
+            self._collection.delete(ids=[cache_id])
+            logger.info(f"缓存删除: id={cache_id}")
+        except Exception as e:
+            logger.warning(f"缓存删除失败: {e}")
+
+    def prune_invalid(self, validator, schema_table_names, schema_columns,
+                      dry_run: bool = False) -> int:
+        """全量扫描缓存，删除校验不过（语法/表/字段非法）的脏条目，返回删除条数。
+
+        用于清理 demo 时代残留的脏缓存（如 FROM users 而真实库只有 case_* 表），
+        以及变量掩码导致结构异常的条目。`validator` 为 octoever.validator.SQLValidator。
+        `dry_run=True` 只统计不删除。
+        """
+        removed = 0
+        try:
+            all_data = self._collection.get(include=["metadatas"])
+            if not all_data or not all_data.get("ids"):
+                return 0
+            ids = all_data["ids"]
+            metas = all_data.get("metadatas") or []
+            to_delete: list[str] = []
+            for mid, meta in zip(ids, metas):
+                if meta is None:
+                    continue
+                sql = meta.get("sql", "")
+                if not sql:
+                    to_delete.append(mid)  # 无 SQL 的条目无意义
+                    continue
+                try:
+                    result = validator.validate(sql, schema_table_names, schema_columns)
+                    if not result.is_valid:
+                        to_delete.append(mid)
+                except Exception:
+                    to_delete.append(mid)  # 校验异常也视为脏条目
+            if to_delete:
+                if dry_run:
+                    removed = len(to_delete)
+                    logger.info(f"缓存脏条目清理(dry-run): 将删除 {removed} 条（校验不过）")
+                else:
+                    self._collection.delete(ids=to_delete)
+                    removed = len(to_delete)
+                    logger.info(f"缓存脏条目清理: 删除 {removed} 条（校验不过）")
+        except Exception as e:
+            logger.warning(f"缓存脏条目清理失败: {e}")
+        return removed
 
     def stats(self) -> dict:
         try:

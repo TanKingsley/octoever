@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from octoever.middleware.auth import APIKeyMiddleware
 from octoever.middleware.rate_limit import RateLimitMiddleware
+from octoever.middleware.tenant import TenantMiddleware
 
 
 class TestAPIKeyMiddleware:
@@ -94,7 +95,8 @@ class TestRateLimitMiddleware:
             return {"data": "ok"}
 
         app.add_middleware(RateLimitMiddleware, max_per_minute=3)
-        client = TestClient(app)
+        # TestClient 默认 client IP 是 testclient（被中间件放行），需指定真实 IP 触发限流
+        client = TestClient(app, client=("203.0.113.7", 50000))
 
         # 前 3 个请求应该通过
         for _ in range(3):
@@ -159,6 +161,95 @@ class TestRateLimitMiddleware:
         # IP B 第一个通过
         resp = client.get("/protected", headers={"X-Forwarded-For": "10.0.0.2"})
         assert resp.status_code == 200
+
+    def test_xff_spoof_cannot_bypass_from_untrusted_peer(self):
+        """直连对端非可信代理时，伪造 X-Forwarded-For 不能绕过限流。
+
+        回归背景：uvicorn 曾以 forwarded_allow_ips="*" 信任任意 XFF 并改写
+        request.client，攻击者发 X-Forwarded-For: 127.0.0.1 即可命中回环豁免
+        使每 IP 限流完全失效。修复后限流只按真实对端 IP 计数。
+        """
+        app = FastAPI()
+
+        @app.get("/protected")
+        async def protected():
+            return {"data": "ok"}
+
+        app.add_middleware(RateLimitMiddleware, max_per_minute=2)
+        # 真实对端 203.0.113.7 不在可信代理集内 → XFF 一律忽略
+        client = TestClient(app, client=("203.0.113.7", 50000))
+
+        # 三次请求换不同伪造 XFF（含回环），都应按同一真实 IP 计数
+        assert client.get("/protected", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 200
+        assert client.get("/protected", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 200
+        resp = client.get("/protected", headers={"X-Forwarded-For": "10.9.9.9"})
+        assert resp.status_code == 429, "伪造 XFF 不应重置限流计数"
+
+
+class TestTenantMiddlewareSecurity:
+    """TenantMiddleware 安全回归测试 —— 扩展名鉴权绕过。
+
+    回归背景：中间件曾对"任意路径以 .js/.json/.html 等结尾"放行，而 FastAPI
+    路径参数天然匹配带点号段（如 /api/v1/docs/{doc_id}），导致攻击者给 API 路径
+    加 .json 后缀即可绕过 JWT 校验读取租户数据。修复后扩展名豁免仅对非 /api/ 路径生效。
+    """
+
+    def _build_app(self):
+        app = FastAPI()
+
+        @app.get("/api/v1/docs/{doc_id}")
+        async def get_doc(doc_id: str):
+            return {"doc_id": doc_id, "content": "secret"}
+
+        @app.get("/{path:path}")
+        async def catch_all(path: str):
+            return {"path": path}
+
+        app.add_middleware(TenantMiddleware)
+        return TestClient(app)
+
+    @pytest.fixture
+    def _sec(self, monkeypatch):
+        """关闭测试旁路，使用固定 JWT 密钥。"""
+        monkeypatch.setattr("octoever.config.settings.jwt_secret", "test-secret-mw")
+        monkeypatch.setattr("octoever.config.settings.test_auth_bypass", "")
+
+    def test_api_extension_path_requires_auth(self, _sec):
+        """API 路径带 .json 后缀不再绕过 JWT（回归：此前返回 200）。"""
+        client = self._build_app()
+        assert client.get("/api/v1/docs/abc.json").status_code == 401
+
+    def test_api_extension_path_html_requires_auth(self, _sec):
+        """API 路径带 .html 等其它扩展名同样需要鉴权。"""
+        client = self._build_app()
+        assert client.get("/api/v1/docs/abc.html").status_code == 401
+
+    def test_api_plain_path_requires_auth(self, _sec):
+        """无扩展名的 API 路径仍需鉴权（不回归）。"""
+        client = self._build_app()
+        assert client.get("/api/v1/docs/abc").status_code == 401
+
+    def test_valid_token_allows_extension_path(self, _sec):
+        """携带有效 JWT 时，扩展名 API 路径正常放行（不过度拦截）。"""
+        from octoever.auth.user_store import UserStore
+        UserStore().create("alice", "Passw0rd!", "default", role="analyst")
+        from octoever.auth.jwt_handler import create_token
+        token = create_token("alice", "default", "analyst")
+        client = self._build_app()
+        resp = client.get("/api/v1/docs/abc.json", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200
+        assert resp.json()["doc_id"] == "abc.json"
+
+    def test_static_assets_still_public(self, _sec):
+        """静态资源前缀与公开接口保持放行（不回归）。"""
+        client = self._build_app()
+        assert client.get("/js/app.js").status_code == 200
+        assert client.get("/api/v1/health").status_code == 200
+
+    def test_non_api_extension_path_still_exempt(self, _sec):
+        """非 API 路径的扩展名豁免保持原行为（不影响既有静态资源兜底）。"""
+        client = self._build_app()
+        assert client.get("/foo/bar.html").status_code == 200
 
 
 class TestCombinedMiddleware:

@@ -34,7 +34,7 @@ jobs:
 
       - name: Type check with mypy
         run: |
-          mypy src/nl2sql/ --ignore-missing-imports --no-error-unused-ignore || true
+          mypy src/octoever/ --ignore-missing-imports --no-error-unused-ignore || true
 
       - name: Run tests
         run: |

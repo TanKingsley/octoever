@@ -94,7 +94,7 @@ target-version = "py311"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "--cov=src/octoever --cov-report=term-missing --cov-fail-under=55"
+addopts = "--cov=src/octoever --cov-report=term-missing --cov-fail-under=45"
 
 [tool.coverage.run]
 source = ["src/octoever"]

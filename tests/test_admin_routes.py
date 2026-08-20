@@ -1,6 +1,5 @@
 """管理 API 测试 —— 配置管理 + 用户管理 + 数据库 URL 拼接。"""
 
-import json
 import tempfile
 from pathlib import Path
 
@@ -12,10 +11,12 @@ from octoever.main import app
 
 @pytest.fixture
 def admin_token():
-    """使用 test-bypass 模式获取 token — 先登录获取 admin 凭证。"""
-    # 使用 test-bypass secret 使得任意 JWT 都能通过
+    """创建 admin 用户并签发 token。"""
     import octoever.config as _config
     _config.settings.jwt_secret = "test-secret-for-admin-tests"
+    from octoever.auth.user_store import UserStore
+    # meta DB 被 conftest 隔离为临时 SQLite，需预置 admin 用户
+    UserStore().create("admin", "Admin@12345", "default", role="admin")
     from octoever.auth.jwt_handler import create_token
     return create_token("admin", "default", "admin")
 
@@ -125,9 +126,48 @@ class TestDBUrlParsing:
         assert url.startswith("sqlite:///")
 
     def test_roundtrip(self):
-        from octoever.admin.routes import _parse_db_url, _compose_db_url
+        from octoever.admin.routes import _compose_db_url, _parse_db_url
         original = "mysql+pymysql://user:pw@db.example.com:3307/testdb"
         parsed = _parse_db_url(original)
         composed = _compose_db_url(parsed)
         assert "db.example.com" in composed
         assert "testdb" in composed
+
+
+class TestInviteSecurity:
+    """邀请接口防提权回归测试。
+
+    回归背景：invite_user 此前未校验 role，非超级管理员可邀请 super_admin 角色，
+    accept_invite 作为公开接口直接按 token 内 role 建号 → 垂直越权。修复后：
+    - 非 super_admin 邀请 super_admin → 403（与 create_user/update_user 一致）
+    - 未知角色 → 400
+    """
+
+    def test_tenant_admin_cannot_invite_super_admin(self, client):
+        """非超级管理员邀请 super_admin 应被拒绝。"""
+        resp = client.post("/api/v1/admin/invite", json={
+            "email": "escalate@example.com",
+            "role": "super_admin",
+            "tenant_id": "default",
+        })
+        assert resp.status_code == 403
+        assert "super_admin" in resp.json()["detail"]
+
+    def test_invite_rejects_unknown_role(self, client):
+        """未知角色应被拒绝（ROLES 是闭合集合）。"""
+        resp = client.post("/api/v1/admin/invite", json={
+            "email": "evil@example.com",
+            "role": "god",
+            "tenant_id": "default",
+        })
+        assert resp.status_code == 400
+
+    def test_tenant_admin_can_invite_normal_role(self, client):
+        """普通角色邀请不受影响（不回归）。"""
+        resp = client.post("/api/v1/admin/invite", json={
+            "email": "newbie@example.com",
+            "role": "viewer",
+            "tenant_id": "default",
+        })
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "sent"

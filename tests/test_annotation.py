@@ -2,9 +2,6 @@
 AnnotationStore 测试。
 """
 
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from octoever.annotation import Annotation, AnnotationStore
@@ -15,8 +12,7 @@ class TestAnnotationStore:
 
     @pytest.fixture
     def store(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            yield AnnotationStore(file_path=str(Path(tmp) / "test_annotations.json"))
+        yield AnnotationStore(tenant_id="test-annotation")
 
     def test_add_pending(self, store):
         a = store.add("查询所有用户", "SELECT * FROM users")
@@ -118,22 +114,20 @@ class TestAnnotationStore:
         assert sqls == {"SELECT * FROM users;", "SELECT * FROM orders;"}
 
     def test_export_excludes_pending(self, store):
-        a = store.add("查询", "SELECT 1")
+        store.add("查询", "SELECT 1")
         # still pending
         data = store.export_training_data()
         assert len(data) == 0
 
     def test_persistence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = str(Path(tmp) / "persist.json")
-            s1 = AnnotationStore(file_path=path)
-            a = s1.add("持久化测试", "SELECT 1")
-            s1.update(a.id, status="approved", rating=5)
+        s1 = AnnotationStore(tenant_id="persist-a")
+        a = s1.add("持久化测试", "SELECT 1")
+        s1.update(a.id, status="approved", rating=5)
 
-            s2 = AnnotationStore(file_path=path)
-            found = s2.get(a.id)
-            assert found.status == "approved"
-            assert found.rating == 5
+        s2 = AnnotationStore(tenant_id="persist-a")
+        found = s2.get(a.id)
+        assert found.status == "approved"
+        assert found.rating == 5
 
 
 class TestAnnotationModel:

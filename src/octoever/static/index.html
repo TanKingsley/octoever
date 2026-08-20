@@ -9,7 +9,28 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
 <link rel="stylesheet" href="/css/lib/codemirror/codemirror.min.css?v=20250713">
 <link rel="stylesheet" href="/css/lib/codemirror/theme/dracula.min.css?v=20250713">
-<link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}"><style>body{margin:0!important;background:var(--bg)}#app{display:flex;flex-direction:column;height:100vh;background:var(--bg)}#app-body{display:flex;flex:1;overflow:hidden;position:relative;background:var(--bg)}#status-bar{display:flex;align-items:center;gap:8px;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--border);font-size:12px;height:34px}.rightbar-toggle{position:absolute;right:0;top:50%;transform:translateY(-50%);width:24px;height:56px;background:var(--surface);border:1px solid var(--border);border-right:none;border-radius:8px 0 0 8px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--text-muted);z-index:12}.rightbar-toggle-close{right:266px;border-radius:0}@keyframes spin{to{transform:rotate(360deg)}}@keyframes octoLoadingBounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}.spinner{display:inline-block;width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin .6s linear infinite}</style>
+<link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}"><style>body{margin:0!important;background:var(--bg)}#app{display:flex;flex-direction:column;height:100vh;background:var(--bg)}#app-body{display:flex;flex:1;overflow:hidden;position:relative;background:var(--bg)}#status-bar{display:flex;align-items:center;gap:8px;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--border);font-size:12px;height:34px}.rightbar-toggle{position:absolute;right:0;top:50%;transform:translateY(-50%);width:24px;height:56px;background:var(--surface);border:1px solid var(--border);border-right:none;border-radius:8px 0 0 8px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--text-muted);z-index:12}.rightbar-toggle-close{right:266px;border-radius:0}@keyframes spin{to{transform:rotate(360deg)}}@keyframes octoLoadingBounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}.spinner{display:inline-block;width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin .6s linear infinite}
+/* 实时处理窗口：按 pipeline 阶段紧凑文本流（stepN: xxx），高度随内容增长，最大为原固定高度的 1/3（14vh） */
+.proc-panel{margin:8px 0 2px;background:var(--surface);border:1px solid var(--border);border-radius:8px;max-height:14vh;overflow:auto}
+.proc-head{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);color:var(--text-muted);font-size:12px;position:sticky;top:0;background:var(--surface);z-index:1}
+.proc-title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.proc-body{padding:6px 10px;font-size:12px;line-height:1.6}
+.proc-line{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.proc-step{color:var(--primary);font-weight:600;margin-right:4px}
+.proc-reasoning{color:var(--text-muted);white-space:pre-wrap;word-break:break-all;padding-left:22px;margin:1px 0}
+.proc-output{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;color:var(--text);padding-left:22px;margin:1px 0}
+.proc-tag{margin-right:4px}
+/* 结果卡片思考过程：右上角按钮 + 右侧 1/3 分栏；思考区绝对定位，高度始终跟随左栏 tab 内容，超长内部滚动 */
+.think-toggle{margin-left:auto;white-space:nowrap}
+.result-wrap.split{position:relative}
+.result-main{flex:2 1 0;min-width:0}
+.result-wrap.split .result-main{flex:none;width:calc(66.666% - 8px)}
+.result-think{position:absolute;top:0;right:0;bottom:0;width:calc(33.333% - 4px);border-left:1px solid var(--border);padding-left:12px;font-size:12px;line-height:1.6;overflow:auto}
+.result-think .proc-line{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.result-think .proc-step{color:var(--primary);font-weight:600;margin-right:4px}
+.result-think .proc-reasoning{color:var(--text-muted);white-space:pre-wrap;word-break:break-all;padding-left:22px;margin:1px 0}
+.result-think .proc-output{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;color:var(--text);padding-left:22px;margin:1px 0}
+.result-think .proc-tag{margin-right:4px}</style>
 <style></style>
 </head>
 <body>
@@ -30,10 +51,10 @@
         <welcome-view v-if="!Q.messages.length" @query="Q.doQuery($event)"></welcome-view>
         <template v-for="(m, i) in Q.messages" :key="m.id">
           <msg-question v-if="m.type==='q'" :text="m.text" :index="i" @edit="Q._fillInput($event)" @favorite="Q.favLastQuery()"></msg-question>
-          <msg-loading v-else-if="m.type==='loading'" :stage="m.stage" :text="m.text"></msg-loading>
+          <msg-loading v-else-if="m.type==='loading'" :stage="m.stage" :text="m.text" :stages="m.stages" :proc-version="m.procVersion"></msg-loading>
           <msg-error v-else-if="m.type==='error'" :text="m.text"></msg-error>
           <msg-chat v-else-if="m.type==='chat'" :text="m.text"></msg-chat>
-          <result-card v-else-if="m.type==='result'" :data="m.data"></result-card>
+          <result-card v-else-if="m.type==='result'" :data="m.data" :think-stages="m.thinkStages"></result-card>
           <div v-else-if="m.type==='hist-sql'" class="chat-a">
             <sql-block :sql="m.sql"></sql-block>
           </div>

@@ -8,6 +8,7 @@ import json
 import threading
 import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 
 from ..config import settings
@@ -173,13 +174,13 @@ class InsightTemplateStore:
                followup_system_prompt: str = "",
                json_format: bool = False,
                json_template: str = "") -> InsightTemplate:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.nl2sql import InsightTemplate as ITModel
 
         self._ensure_loaded()
         tpl_id = uuid.uuid4().hex[:12]
-        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
         session = get_meta_session()
         try:
@@ -203,14 +204,13 @@ class InsightTemplateStore:
             insight_system_prompt=insight_system_prompt,
             followup_system_prompt=followup_system_prompt or FOLLOWUP_SYSTEM_PROMPT,
             json_format=json_format, json_template=json_template,
-            created_at=now, updated_at=now,
+            created_at=now_str, updated_at=now_str,
         )
         with self._lock:
             self._templates[tpl.id] = tpl
         return tpl
 
     def update(self, template_id: str, **kwargs) -> InsightTemplate | None:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.nl2sql import InsightTemplate as ITModel
 
@@ -218,7 +218,8 @@ class InsightTemplateStore:
         if template_id.startswith("builtin_"):
             return None
 
-        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
         session = get_meta_session()
         try:
             row = session.query(ITModel).filter(
@@ -244,7 +245,7 @@ class InsightTemplateStore:
                 for k, v in kwargs.items():
                     if hasattr(tpl, k) and v is not None:
                         setattr(tpl, k, v)
-                tpl.updated_at = now
+                tpl.updated_at = now_str
                 return tpl
         return None
 
@@ -277,7 +278,6 @@ class InsightTemplateStore:
         return True
 
     def set_default(self, template_id: str) -> bool:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.nl2sql import InsightTemplate as ITModel
 
@@ -302,7 +302,7 @@ class InsightTemplateStore:
             ).first()
             if row:
                 row.is_default = True
-                row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+                row.updated_at = datetime.now()
             session.commit()
         except Exception:
             session.rollback()

@@ -9,7 +9,8 @@ import logging
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -83,7 +84,6 @@ class AnnotationStore:
         )
 
     def add(self, question: str, original_sql: str, tags: list[str] | None = None) -> Annotation:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Annotation as AnnotationModel
 
@@ -97,7 +97,7 @@ class AnnotationStore:
                 original_sql=original_sql,
                 tags=tags or [],
                 status="pending",
-                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                created_at=datetime.now(),
             )
             session.add(row)
             session.commit()
@@ -109,7 +109,6 @@ class AnnotationStore:
             session.close()
 
     def update(self, entry_id: str, **kwargs) -> Annotation | None:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Annotation as AnnotationModel
 
@@ -127,7 +126,7 @@ class AnnotationStore:
                 if hasattr(row, k):
                     setattr(row, k, v)
             if "status" in kwargs and kwargs["status"] != "pending":
-                row.reviewed_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+                row.reviewed_at = datetime.now()
             session.commit()
             return self._orm_to_annotation(row)
         except Exception:

@@ -180,7 +180,7 @@ DATABASE_URL=sqlite:///./data/dev.db                  # 业务数据库
 
 # ---- Embedding ----
 EMBEDDING_PROVIDER=local         # local | openai
-EMBEDDING_MODEL=all-MiniLM-L6-v2 # 或 text-embedding-3-small
+EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5 # 中文检索推荐；或 all-MiniLM-L6-v2 / text-embedding-3-small
 
 # ---- 缓存 ----
 CACHE_ENABLED=true

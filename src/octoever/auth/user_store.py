@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass, asdict, field
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import bcrypt
@@ -82,13 +83,12 @@ class UserStore:
     def _ensure_default_users(self, session):
         """Ensure admin and test users exist. Idempotent."""
         from ..models.core import User as UserModel
-        import time as _time
 
         existing = session.query(UserModel).filter(
             UserModel.username.in_(["admin", "test"]),
         ).count()
         if existing < 2:
-            now = _time.strftime("%Y-%m-%d %H:%M:%S")
+            now = datetime.now()
             if not session.query(UserModel).filter(UserModel.username == "admin").first():
                 session.add(UserModel(
                     username="admin",
@@ -176,7 +176,7 @@ class UserStore:
             if row.failed_login_attempts >= max_attempts:
                 from datetime import datetime as _dt, timezone as _tz, timedelta as _td
                 lock_time = _dt.now(_tz.utc) + _td(minutes=lockout_minutes)
-                row.locked_until = lock_time.strftime("%Y-%m-%d %H:%M:%S")
+                row.locked_until = lock_time
                 session.commit()
                 return False, user, f"密码错误，账户已被锁定 {lockout_minutes} 分钟"
 
@@ -198,7 +198,6 @@ class UserStore:
 
     def create(self, username: str, password: str, tenant_id: str = "default",
                tenant_ids: list[str] | None = None, role: str = "user") -> User:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
 
@@ -211,7 +210,7 @@ class UserStore:
                 tenant_id=tenant_id,
                 tenant_ids=tids,
                 role=role,
-                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                created_at=datetime.now(),
             )
             session.add(row)
             session.commit()
@@ -296,7 +295,6 @@ class UserStore:
             session.close()
 
     def record_login(self, username: str):
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
 
@@ -304,7 +302,7 @@ class UserStore:
         try:
             row = session.query(UserModel).filter(UserModel.username == username).first()
             if row:
-                row.last_login_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+                row.last_login_at = datetime.now()
                 session.commit()
         finally:
             session.close()

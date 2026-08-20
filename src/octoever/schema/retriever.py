@@ -118,6 +118,29 @@ class SchemaRetriever:
         ddl = table.to_ddl()
         return hashlib.md5(ddl.encode()).hexdigest()[:12]
 
+    @staticmethod
+    def _is_rebuild_trigger(e: Exception) -> bool:
+        """是否为需要重建集合的错误：维度不匹配，或句柄指向已被删库重建的集合。"""
+        err = str(e).lower()
+        return "dimension" in err or "expecting" in err or "does not exist" in err
+
+    def _refresh_collection_if_stale(self, exc: Exception) -> bool:
+        """孤儿句柄自愈：旧 Collection 句柄指向已删除的集合（外部删库重建后）。
+
+        重新获取同名集合并替换句柄，返回 True 表示已刷新（调用方应重试一次）。
+        注意：重建后的集合可能是空库，重试查询会命中空结果而非旧数据。
+        """
+        if "does not exist" not in str(exc).lower():
+            return False
+        try:
+            self._collection = self._client.get_or_create_collection(
+                name=f"{self._tenant_id}_{self.COLLECTION_NAME}",
+                metadata={"hnsw:space": "cosine"},
+            )
+            return True
+        except Exception:
+            return False
+
     # ---- 建索引 ----
 
     async def index_tables(self, tables: list[TableInfo]) -> None:
@@ -145,17 +168,20 @@ class SchemaRetriever:
                 "fks_json": json.dumps(table.foreign_keys),
             })
 
-        # Upsert：重复表自动更新（维度不匹配时自动重建）
+        # Upsert：重复表自动更新（维度不匹配 / 集合失效时自动重建）
         try:
             self._collection.upsert(
                 ids=ids, embeddings=embeddings,
                 documents=docs, metadatas=metadatas,
             )
         except Exception as e:
-            if "dimension" in str(e).lower() or "expecting" in str(e).lower():
-                logging.getLogger(__name__).warning(f"ChromaDB 维度不匹配，自动重建: {e}")
+            if self._is_rebuild_trigger(e):
+                logging.getLogger(__name__).warning(f"ChromaDB 集合失效/维度不匹配，自动重建: {e}")
                 name = f"{self._tenant_id}_{self.COLLECTION_NAME}"
-                self._client.delete_collection(name)
+                try:
+                    self._client.delete_collection(name)
+                except Exception:
+                    pass  # 集合可能已被外部删除，无需再删
                 self._collection = self._client.get_or_create_collection(
                     name=name, metadata={"hnsw:space": "cosine"}
                 )
@@ -175,6 +201,28 @@ class SchemaRetriever:
             metadata={"hnsw:space": "cosine"},
         )
 
+    async def rebuild_index(self, tables: list[TableInfo]) -> None:
+        """清空并重建索引。
+
+        与「upsert 增量写入」不同：先清空再写入，确保索引与当前库表
+        精确一致，不残留已删除/过期/演示表（陈旧记录会污染检索结果）。
+        """
+        self.clear_index()
+        await self.index_tables(tables)
+
+    def get_indexed_table_names(self) -> set[str]:
+        """返回当前索引中已存在的表名集合（含孤儿句柄自愈）。
+
+        供 ensure_schema_indexed 做「索引 vs 库表」一致性比对。
+        """
+        try:
+            metas = self._collection.get(include=["metadatas"]).get("metadatas", [])
+        except Exception as e:
+            if not self._refresh_collection_if_stale(e):
+                raise
+            metas = self._collection.get(include=["metadatas"]).get("metadatas", [])
+        return {m["table_name"] for m in metas if m and m.get("table_name")}
+
     # ---- 检索 ----
 
     async def retrieve(self, question: str, top_k: int = 5,
@@ -190,14 +238,27 @@ class SchemaRetriever:
         logger = logging.getLogger(__name__)
         logger.info(f"Retrieve: embedding question '{question[:30]}...'")
         query_emb = await self._provider.embed_single(question)
-        logger.info(f"Retrieve: embed took {time.perf_counter()-t0:.1f}s, querying ChromaDB (count={self._collection.count()})...")
+        logger.info(f"Retrieve: embed took {time.perf_counter()-t0:.1f}s, querying ChromaDB...")
 
-        results = self._collection.query(
-            query_embeddings=[query_emb],
-            n_results=top_k,
-            include=["metadatas", "documents", "distances"],
-        )
-        logger.info(f"Retrieve: ChromaDB query done in {time.perf_counter()-t0:.1f}s, got {len(results.get('metadatas',[[]])[0])} results")
+        # count 与 query 一起放入保护块：孤儿句柄在 count 阶段就会抛 NotFound
+        try:
+            count = self._collection.count()
+            results = self._collection.query(
+                query_embeddings=[query_emb],
+                n_results=top_k,
+                include=["metadatas", "documents", "distances"],
+            )
+        except Exception as e:
+            # 孤儿句柄自愈：旧句柄指向已删除的集合 → 刷新后重试一次
+            if not self._refresh_collection_if_stale(e):
+                raise
+            count = self._collection.count()
+            results = self._collection.query(
+                query_embeddings=[query_emb],
+                n_results=top_k,
+                include=["metadatas", "documents", "distances"],
+            )
+        logger.info(f"Retrieve: ChromaDB query done in {time.perf_counter()-t0:.1f}s, count={count}, got {len(results.get('metadatas',[[]])[0])} results")
 
         tables: list[TableInfo] = []
         seen: set[str] = set()
@@ -216,7 +277,8 @@ class SchemaRetriever:
                 tables.append(TableInfo(name=name, columns=columns, foreign_keys=foreign_keys))
 
         # Cross-Encoder Rerank：向量粗排 → 精排服务重打分
-        if self._reranker is not None and len(tables) > 3:
+        # 候选集较小（< rerank_min_count）时跳过 HTTP 精排，直接余弦排序（省 1~3s 延迟）
+        if self._reranker is not None and len(tables) >= settings.rerank_min_count:
             try:
                 t_rerank = time.perf_counter()
                 docs = [t.to_ddl() for t in tables]
@@ -247,6 +309,8 @@ class SchemaRetriever:
                 tables.extend(fk_tables)
                 logger.info(f"Retrieve: FK 扩展 +{len(fk_tables)} 表 → 共 {len(tables)} 表")
 
+        # P2 诊断：完整召回表名落日志——排查「字段幻觉」是召回未命中还是模型没忠实用 schema
+        logger.info(f"Retrieve: 最终召回表 ({len(tables)}): {', '.join(t.name for t in tables)}")
         return tables
 
     async def retrieve_prompt(self, question: str, top_k: int = 8) -> str:
@@ -256,6 +320,8 @@ class SchemaRetriever:
         connector = get_connector(self._tenant_id)
         lines: list[str] = []
         for t in tables:
-            sample = connector.get_table_sample(t.name)
+            sample = None
+            if settings.schema_sample_rows > 0:
+                sample = connector.get_table_sample(t.name, limit=settings.schema_sample_rows)
             lines.append(t.to_prompt_text(sample_rows=sample))
         return "\n".join(lines)

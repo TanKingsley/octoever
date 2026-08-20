@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlglot
 from sqlglot import errors as sqlglot_errors
 from sqlglot import exp
@@ -53,6 +54,156 @@ class SQLValidator:
             return ValidationResult(is_valid=False, sql=sql, errors=errors)
         return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
 
+    def validate_tables(self, sql: str, table_names: set[str]) -> list[str]:
+        """校验 SQL 引用的表（CTE 除外）是否都在 schema 中，返回缺失表名列表。
+
+        空列表 = 全部存在。CTE 别名不算真实表，不误报；
+        CTE 体内的真实表（FROM orders）仍会被检查。
+        """
+        import re as _re
+        clean = sql.strip()
+        # 剥 markdown 代码块围栏（LLM 输出可能带 ```sql ... ```）
+        if clean.startswith("```"):
+            clean = _re.sub(r"^```[a-zA-Z0-9_]*\s*", "", clean)
+            clean = _re.sub(r"\s*```$", "", clean)
+        try:
+            parsed = sqlglot.parse(clean, read=self.dialect)
+        except Exception:
+            return []
+
+        known = {t.lower() for t in table_names}
+        missing: list[str] = []
+        seen: set[str] = set()
+        for stmt in parsed:
+            if stmt is None:
+                continue
+            ctes = {c.alias_or_name.lower() for c in (getattr(stmt, "ctes", None) or ())}
+            for t in stmt.find_all(exp.Table):
+                name = t.name
+                if not name:
+                    continue
+                lower = name.lower()
+                if lower in ctes or lower in seen:
+                    continue
+                seen.add(lower)
+                if lower not in known:
+                    missing.append(name)
+        return missing
+
+    def repair_tables(self, sql: str, table_names: set[str]) -> str | None:
+        """无 LLM 的表名幻觉修复：SQL 引用不存在的表时，按名称相似度本地改写。
+
+        仅当**每个**缺失表都有唯一强匹配的真实表时返回改写后的 SQL；
+        无缺失表 / 无强匹配 / 存在歧义 / 解析失败 → None（调用方回退 LLM 修复）。
+        命中场景如 `FROM accounts` → `FROM case_account`，毫秒级完成，无需付 LLM 修复往返。
+        """
+        clean = sql.strip()
+        # 剥 markdown 代码块围栏
+        if clean.startswith("```"):
+            clean = re.sub(r"^```[a-zA-Z0-9_]*\s*", "", clean)
+            clean = re.sub(r"\s*```$", "", clean)
+        try:
+            parsed = sqlglot.parse(clean, read=self.dialect)
+        except Exception:
+            return None
+        if not parsed:
+            return None
+
+        known = {t.lower() for t in table_names}
+        missing: set[str] = set()
+        for stmt in parsed:
+            if stmt is None:
+                continue
+            ctes = {c.alias_or_name.lower() for c in (getattr(stmt, "ctes", None) or ())}
+            for t in stmt.find_all(exp.Table):
+                n = t.name
+                if n and n.lower() not in ctes and n.lower() not in known:
+                    missing.add(n.lower())
+        if not missing:
+            return None
+
+        repairs: dict[str, str] = {}
+        for m in missing:
+            best = self._best_table_match(m, table_names)
+            if best is None:
+                return None  # 任一缺失表无强匹配 → 不冒险，回退 LLM
+            repairs[m] = best
+
+        try:
+            rewritten: list[str] = []
+            for stmt in parsed:
+                if stmt is None:
+                    continue
+                for t in stmt.find_all(exp.Table):
+                    if t.name and t.name.lower() in repairs:
+                        t.set("this", exp.to_identifier(repairs[t.name.lower()]))
+                rewritten.append(stmt.sql(dialect=self.dialect))
+            return "\n".join(rewritten)
+        except Exception as e:
+            logger.warning(f"表名修复改写失败: {e}")
+            return None
+
+    def _best_table_match(self, name: str, table_names: set[str]) -> str | None:
+        """从真实表集合中找唯一强匹配（名称 token 重叠 + 编辑相似度）。
+
+        仅当最佳分 ≥ 0.6 且明显领先次佳（≥ 0.15）时返回最佳表名，否则 None。
+        """
+        import difflib as _difflib
+
+        norm_cache: dict[str, str] = {}
+
+        def _norm(n: str) -> str:
+            if n not in norm_cache:
+                base = n.rsplit(".", 1)[-1].lower()
+                # 去尾复数（仅限词长 > 4，避免 address 这类误删）
+                if base.endswith("s") and len(base) > 4:
+                    base = base[:-1]
+                norm_cache[n] = base
+            return norm_cache[n]
+
+        name_n = _norm(name)
+        name_tok = set(re.split(r"[\-_.]", name_n))
+        scored: list[tuple[float, str]] = []
+        for cand in table_names:
+            cand_n = _norm(cand)
+            cand_tok = set(re.split(r"[\-_.]", cand_n))
+            shared = len(name_tok & cand_tok)
+            token_score = shared / max(1, min(len(name_tok), len(cand_tok))) if shared else 0.0
+            ratio = _difflib.SequenceMatcher(None, name_n, cand_n).ratio()
+            scored.append((max(token_score, ratio), cand))
+
+        scored.sort(key=lambda x: -x[0])
+        best_score, best = scored[0]
+        second_score = scored[1][0] if len(scored) > 1 else 0.0
+        if best_score >= 0.6 and best_score - second_score >= 0.15:
+            return best
+        return None
+
+    def validate(
+        self,
+        sql: str,
+        table_names: set[str] | None = None,
+        schema_columns: dict[str, set[str]] | None = None,
+    ) -> ValidationResult:
+        """语法校验 + 可选表存在性校验 + 可选字段存在性校验（管线 Step 6 的主入口）。
+
+        传 table_names 时，SQL 引用的表必须全部在 schema 中（CTE 除外），
+        防止模型幻觉出不存在的表名（如把 case_account 写成 accounts）。
+        传 schema_columns 时，SQL 引用的每个字段必须属于其表在 schema 中的真实列，
+        防止模型幻觉出不存在的字段（如把 inflow 写成 region）。这是执行前唯一能
+        拦下字段幻觉的一层——否则字段错误只能等数据库抛 Unknown column 才暴露。
+        """
+        result = self.validate_syntax(sql)
+        if not result.is_valid:
+            return result
+        errors = list(result.errors)
+        if table_names:
+            for m in self.validate_tables(sql, table_names):
+                errors.append(f"表 '{m}' 不存在于 schema 中")
+        if schema_columns:
+            errors.extend(self.validate_columns(sql, schema_columns))
+        return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
+
     # ---- 表名 / 字段校验 ----
 
     def validate_references(
@@ -95,6 +246,149 @@ class SQLValidator:
                         errors.append(f"字段 '{col}' 不存在于 schema 中")
 
         return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
+
+    # ---- 字段级 AST 校验（表→字段白名单） ----
+
+    @staticmethod
+    def _strip_fence(sql: str) -> str:
+        """剥 markdown 代码块围栏（LLM 输出可能带 ```sql ... ```）。"""
+        clean = sql.strip()
+        if clean.startswith("```"):
+            clean = re.sub(r"^```[a-zA-Z0-9_]*\s*", "", clean)
+            clean = re.sub(r"\s*```$", "", clean)
+        return clean
+
+    @staticmethod
+    def _select_output_cols(select: exp.Select | None) -> set[str]:
+        """计算 SELECT 输出列名（含别名），用于 CTE / 派生表的列集合。"""
+        cols: set[str] = set()
+        if select is None or not isinstance(select, exp.Select):
+            return cols
+        for e in (select.expressions or []):
+            if e is None:
+                continue
+            name = e.alias_or_name
+            if name:
+                cols.add(str(name).lower())
+        return cols
+
+    def _collect_source(self, node: exp.Expression | None,
+                        alias_map: dict[str, str],
+                        derived_cols: dict[str, set[str]]) -> None:
+        """递归收集 FROM/JOIN 源：真实表 → alias_map；子查询/派生表 → derived_cols。"""
+        if node is None:
+            return
+        if isinstance(node, exp.Subquery):
+            alias = str(node.alias_or_name).lower()
+            inner = node.this
+            if isinstance(inner, exp.Select):
+                derived_cols[alias] = self._select_output_cols(inner)
+                self._collect_select_sources(inner, alias_map, derived_cols)
+        elif isinstance(node, exp.Select):
+            self._collect_select_sources(node, alias_map, derived_cols)
+        elif isinstance(node, exp.Table):
+            real = node.name.lower()
+            alias_map[real] = real
+            alias = str(node.alias_or_name).lower()
+            if alias and alias != real:
+                alias_map[alias] = real
+
+    def _collect_select_sources(self, select: exp.Select | None,
+                                alias_map: dict[str, str],
+                                derived_cols: dict[str, set[str]]) -> None:
+        if select is None or not isinstance(select, exp.Select):
+            return
+        from_node = select.args.get("from")
+        if from_node is not None:
+            self._collect_source(from_node.this, alias_map, derived_cols)
+        for join in (select.args.get("joins") or []):
+            self._collect_source(join.this, alias_map, derived_cols)
+
+    @staticmethod
+    def _col_error(col: str, table: str, available: set[str]) -> str:
+        """构造字段错误信息：附带可用列提示，既面向用户，也作为 LLM 修复参考。"""
+        if available:
+            listed = ", ".join(sorted(available)[:12])
+            hint = f"（可用列: {listed}" + ("…" if len(available) > 12 else "") + "）"
+        else:
+            hint = "（无可用列信息）"
+        return f"字段 '{col}' 不存在于表 '{table}' 中{hint}"
+
+    def validate_columns(self, sql: str,
+                         schema_columns: dict[str, set[str]]) -> list[str]:
+        """AST 级字段校验：SQL 引用的每一列必须属于其表在 schema 中的真实列。
+
+        Args:
+            sql: 待校验 SQL
+            schema_columns: {表名(小写): {列名小写...}} —— schema 白名单
+
+        Returns:
+            错误列表（空 = 全部字段通过）。错误信息附带该表的可用列，
+            供 LLM 修复直接参考（见管线 Step 6 / 修复 prompt）。
+
+        解析规则：
+        - 限定列（t.amount）：t 经别名映射到真实表后，查该表列集；
+        - 无限定列：查「引用表全部真实列 ∪ CTE/派生表输出列 ∪ 顶层 SELECT 别名」，
+          避免 ORDER BY/HAVING 引用输出别名（total）被误报；
+        - CTE / 派生表列：只校验其内层 SELECT 输出列（计算不出则不误伤）。
+        """
+        errors: list[str] = []
+        if not schema_columns:
+            return errors  # 无白名单时跳过（向后兼容）
+        clean = self._strip_fence(sql)
+        try:
+            parsed = sqlglot.parse(clean, read=self.dialect)
+        except Exception:
+            return errors  # 语法错误交给 validate_syntax 兜底
+
+        for stmt in parsed:
+            if stmt is None:
+                continue
+            alias_map: dict[str, str] = {}
+            derived_cols: dict[str, set[str]] = {}
+            # CTE：输出列集合 + 体内真实表
+            for cte in (getattr(stmt, "ctes", None) or ()):
+                inner = cte.this
+                if isinstance(inner, exp.Select):
+                    derived_cols[str(cte.alias_or_name).lower()] = self._select_output_cols(inner)
+                    self._collect_select_sources(inner, alias_map, derived_cols)
+            self._collect_select_sources(stmt, alias_map, derived_cols)
+
+            # 无限定列的作用域白名单（真实表列 ∪ CTE/派生表输出列）
+            allowed_unqualified: set[str] = set()
+            for real in alias_map.values():
+                allowed_unqualified |= schema_columns.get(real, set())
+            for cols in derived_cols.values():
+                allowed_unqualified |= cols
+            # SELECT 输出别名（如 SUM(total) AS grand 的 grand）：仅当在 ORDER BY /
+            # GROUP BY / HAVING 中引用时才豁免。绝不能进全局白名单——否则 SELECT 投影里
+            # 的幻觉列（如 orders 上不存在的 order_id）会被当成「输出别名」放行。
+            select_aliases = self._select_output_cols(stmt) if isinstance(stmt, exp.Select) else set()
+
+            for col in stmt.find_all(exp.Column):
+                name = (col.name or "").strip().lower()
+                if not name or name == "*":
+                    continue
+                qual = (col.table or "").strip().lower()
+                if qual:
+                    if qual in derived_cols:
+                        if name not in derived_cols[qual]:
+                            errors.append(self._col_error(name, qual, derived_cols[qual]))
+                        continue
+                    real = alias_map.get(qual)
+                    if real is None:
+                        continue  # 表不存在由表校验兜底，避免重复报
+                    real_cols = schema_columns.get(real, set())
+                    if name not in real_cols:
+                        errors.append(self._col_error(name, real, real_cols))
+                elif name not in allowed_unqualified:
+                    is_alias_ref = (
+                        name in select_aliases
+                        and col.find_ancestor(exp.Order, exp.Group, exp.Having) is not None
+                    )
+                    if not is_alias_ref:
+                        errors.append(f"字段 '{name}' 不存在于任何已引用表的字段中")
+        return errors
 
     # ---- 格式化 ----
 

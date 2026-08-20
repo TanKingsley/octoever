@@ -51,6 +51,25 @@ class TestMask:
         assert "NUM_0" in masked
         assert m["NUM_0"] == "99.9"
 
+    def test_mask_identifier_internal_digit_not_masked(self, masker):
+        """标识符内嵌数字不掩码：risk_level_2 的 2 是字段名一部分，掩掉会与
+        risk_level_3 碰撞产生错误缓存命中。"""
+        masked, m = masker.mask("查询risk_level_2大于100的记录")
+        assert "risk_level_2" in masked
+        assert "NUM_0" in masked
+        assert m["NUM_0"] == "100"
+        assert len(m) == 1
+
+    def test_mask_number_adjacent_to_letter_not_masked(self, masker):
+        """汉字/空白旁的数值照常掩码（不受新守卫影响）。"""
+        masked, m = masker.mask("近3个月金额前10名")
+        # 3 跟在汉字「近」后、10 跟在「前」后，都不是标识符内嵌 —— 都仍需掩码。
+        # 编号从右往左（reversed 替换），所以右侧的 10 是 NUM_0、左侧的 3 是 NUM_1。
+        assert "NUM_0" in masked
+        assert "NUM_1" in masked
+        assert m["NUM_0"] == "10"
+        assert m["NUM_1"] == "3"
+
 
 class TestExtractVariables:
     """变量提取测试。"""
@@ -170,3 +189,24 @@ class TestSubstitute:
             {"NUM_0": "200; DROP TABLE orders; --"},
         )
         assert sql is None
+
+    def test_substitute_multiple_numbers_no_cross_pollution(self, masker):
+        """多值交叉替换不互相污染：Q1(金额100/数量200) 命中 Q2(金额200/数量100)，
+        单趟替换必须各自落到正确阈值。"""
+        sql = masker.substitute(
+            "SELECT * FROM t WHERE amount > 200 AND quantity > 100",
+            {"NUM_0": "200", "NUM_1": "100"},
+            {"NUM_0": "100", "NUM_1": "200"},
+        )
+        assert sql is not None
+        assert sql == "SELECT * FROM t WHERE amount > 100 AND quantity > 200"
+
+    def test_substitute_value_is_prefix_of_another(self, masker):
+        """旧值互为前缀（100 与 1000）时，数字边界防止误替换。"""
+        sql = masker.substitute(
+            "SELECT * FROM t WHERE a > 1000 AND b > 100",
+            {"NUM_0": "100", "NUM_1": "1000"},
+            {"NUM_0": "500", "NUM_1": "800"},
+        )
+        assert sql is not None
+        assert sql == "SELECT * FROM t WHERE a > 800 AND b > 500"

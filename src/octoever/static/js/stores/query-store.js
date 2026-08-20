@@ -1,6 +1,22 @@
 /* Query & conversation state */
 var reactive = Vue.reactive, ref = Vue.ref, computed = Vue.computed;
 
+/* Pipeline 阶段标签（与后端 think/llm_delta 事件的 step 字段对应） */
+var _STAGE_LABELS = {
+  '0':   'Step 0 · 语义解析',
+  '1':   'Step 1 · 检索 Schema',
+  '1.5': 'Step 1.5 · 文档检索',
+  '2':   'Step 2 · 相似示例',
+  '3':   'Step 3 · 语义缓存',
+  '4':   'Step 4 · 上下文/意图',
+  '4.5': 'Step 4.5 · 时间解析',
+  '5':   'Step 5 · 生成 SQL',
+  '6':   'Step 6 · 校验/修复',
+  '7':   'Step 7 · 执行查询',
+  '7b':  'Step 7b · AI 解读',
+  '8':   'Step 8 · 记录历史',
+};
+
 var QueryStore = reactive({
   /* Current query */
   question: '',
@@ -631,11 +647,40 @@ var QueryStore = reactive({
             } else if (stageLabels[evt.stage]) {
               this.messages[msgIdx].stage = evt.stage;
               this.messages[msgIdx].text = stageLabels[evt.stage] + '...';
+            } else if (evt.stage === 'think' || evt.stage === 'llm_delta') {
+              // 单窗口按 pipeline 阶段聚合：每个阶段一个块（话术行 + 思考链 + 流式输出）
+              const m = this.messages[msgIdx];
+              if (!m.stages) m.stages = [];
+              let blk = null;
+              for (let i = 0; i < m.stages.length; i++) {
+                if (m.stages[i].id === evt.step) { blk = m.stages[i]; break; }
+              }
+              if (!blk) {
+                blk = { id: evt.step, label: _STAGE_LABELS[evt.step] || ('Step ' + evt.step),
+                        lines: [], reasoning: '', text: '' };
+                m.stages.push(blk);
+              }
+              if (evt.stage === 'think') {
+                blk.lines.push(evt.text);
+                if (blk.lines.length > 40) blk.lines.shift();
+              } else {
+                if (evt.reasoning) blk.reasoning = (blk.reasoning || '') + evt.reasoning;
+                if (evt.text) blk.text = (blk.text || '') + evt.text;
+                if (blk.text.length > 6000) blk.text = blk.text.slice(-6000);
+                if (blk.reasoning.length > 12000) blk.reasoning = blk.reasoning.slice(-12000);
+                m.phase = evt.phase;
+                m.text = ({generate:'AI 生成 SQL', fix:'修复 SQL', insight:'AI 解读结果'})[evt.phase] + '...';
+              }
+              // 递增版本号，触发面板自动滚动到最新（仅当用户停在底部时）
+              m.procVersion = (m.procVersion || 0) + 1;
             }
           } catch(e) {}
         }
       }
 
+      // 保留本次思考过程（供结果卡片展开查看 + localStorage 当天存档）
+      const thinkStages = this.messages[msgIdx] && this.messages[msgIdx].stages && this.messages[msgIdx].stages.length
+        ? this.messages[msgIdx].stages : null;
       this.messages.splice(msgIdx, 1);
       // 兜底：SSE 未正常结束（如手机端连接中断）
       if (!finalData) {
@@ -647,6 +692,7 @@ var QueryStore = reactive({
       if (replaceMode && replaceIdx >= 0 && this.messages[replaceIdx]) {
         this.messages[replaceIdx].type = 'result';
         this.messages[replaceIdx].data = finalData;
+        if (thinkStages) this.messages[replaceIdx].thinkStages = thinkStages;
       }
 
       if (finalData && finalData.sql) {
@@ -674,7 +720,14 @@ var QueryStore = reactive({
           if (this.yCol < 0) this.yCol = 1;
           this.xCol = this.yCol === 0 ? 1 : 0;
         }
-        if (!replaceMode) this.addMessage({ type:'result', data: finalData });
+        if (!replaceMode) {
+          const rm = { type:'result', data: finalData };
+          if (thinkStages) {
+            rm.thinkStages = thinkStages;
+            this._saveThinkLog({ question: fullQ, sql: finalData.sql, ts: Date.now(), stages: thinkStages });
+          }
+          this.addMessage(rm);
+        }
         if (this.currentConvId) this.loadConversations();
         await this.loadHistory();
         // 补标记：pipeline 中途点击收藏，现在历史已入库
@@ -713,6 +766,42 @@ var QueryStore = reactive({
       if (el) el.scrollTop = el.scrollHeight;
     }, 50);
     return this.messages.length - 1;
+  },
+
+  /* ---------- 思考过程 localStorage 存档（只保留当天，跨天自动清空） ---------- */
+  _thinkLogKey() { return 'octoever_think_log'; },
+  _today() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  },
+  _readThinkLog() {
+    try {
+      const raw = localStorage.getItem(this._thinkLogKey());
+      if (!raw) return { date: this._today(), entries: [] };
+      const data = JSON.parse(raw);
+      if (data.date !== this._today()) return { date: this._today(), entries: [] }; // 跨天自动清理
+      return data;
+    } catch(e) { return { date: this._today(), entries: [] }; }
+  },
+  _saveThinkLog(entry) {
+    try {
+      const data = this._readThinkLog();
+      // 压缩超长内容（思考链/输出），防 localStorage 5MB 超限
+      const compact = (entry.stages || []).map(b => ({
+        id: b.id,
+        lines: (b.lines || []).slice(-20),
+        reasoning: (b.reasoning || '').slice(-4000),
+        text: (b.text || '').slice(-2000),
+      }));
+      data.entries.unshift({ question: entry.question, sql: entry.sql, ts: entry.ts, stages: compact });
+      if (data.entries.length > 30) data.entries = data.entries.slice(0, 30);
+      localStorage.setItem(this._thinkLogKey(), JSON.stringify(data));
+    } catch(e) {
+      // 空间不足则只保留最新一条，避免整个功能失效
+      try {
+        localStorage.setItem(this._thinkLogKey(), JSON.stringify({ date: this._today(), entries: [entry] }));
+      } catch(e2) {}
+    }
   },
 
   /* Conversation */

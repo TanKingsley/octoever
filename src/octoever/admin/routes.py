@@ -328,6 +328,13 @@ async def unlock_user(username: str, request: Request):
 async def invite_user(req: InviteRequest, request: Request):
     """发送邀请邮件（含注册链接）。"""
     admin_user, tenant_id, is_sa = _require_admin(request)
+    # 角色白名单：拒绝未知角色（与 create_user 一致，ROLES 是闭合集合）
+    from ..utils.permissions import ROLES
+    if req.role not in ROLES:
+        raise HTTPException(status_code=400, detail=f"无效的角色: {req.role}")
+    # 非 super_admin 不能邀请 super_admin 角色（与 create_user/update_user 保持一致，防提权）
+    if not is_sa and req.role == "super_admin":
+        raise HTTPException(status_code=403, detail="只有超级管理员可以邀请 super_admin 角色")
     # 租户 admin 只能邀请到自己的租户
     if not is_sa:
         if req.tenant_id and req.tenant_id != tenant_id:

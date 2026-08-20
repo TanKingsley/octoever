@@ -80,7 +80,13 @@ class TenantMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS":
             return await self._dispatch_with_tenant(request, call_next)
 
-        if any(path.endswith(ext) for ext in (".js", ".css", ".html", ".png", ".ico", ".svg", ".json", ".mp4", ".woff2", ".woff", ".ttf", ".map")):
+        # 扩展名豁免仅对非 API 路径生效。所有业务数据接口都在 /api/v1 前缀下，
+        # FastAPI 路径参数天然匹配带点号段（如 /api/v1/docs/{doc_id}），此前攻击者
+        # 给任意 API 路径加 .json/.html 等后缀即可绕过 JWT 校验读取租户数据。
+        # 静态资源路径已由上方 _PUBLIC_PREFIXES 覆盖，此处仅作兜底。
+        if not path.startswith("/api/") and any(
+            path.endswith(ext) for ext in (".js", ".css", ".html", ".png", ".ico", ".svg", ".json", ".mp4", ".woff2", ".woff", ".ttf", ".map")
+        ):
             return await self._dispatch_with_tenant(request, call_next)
 
         # 测试环境旁路：需同时满足 jwt_secret="test-bypass" + test_auth_bypass="1"

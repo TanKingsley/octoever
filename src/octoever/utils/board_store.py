@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 
 from ..config import settings
@@ -143,12 +143,11 @@ class BoardStore:
             session.close()
 
     def create_board(self, name: str) -> Board:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Board as BoardModel
 
         bid = uuid.uuid4().hex[:8]
-        now = _time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
         session = get_meta_session()
         try:
             row = BoardModel(
@@ -169,7 +168,6 @@ class BoardStore:
             session.close()
 
     def update_board(self, bid: str, **kwargs) -> bool:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Board as BoardModel
 
@@ -186,7 +184,7 @@ class BoardStore:
                     continue  # cards updated separately
                 if hasattr(row, k):
                     setattr(row, k, v)
-            row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+            row.updated_at = datetime.now()
             session.commit()
             logger.info(f"📋 看板更新: id={bid}, fields={list(kwargs.keys())}")
             return True
@@ -220,7 +218,6 @@ class BoardStore:
 
     def add_card(self, bid: str, question: str, sql: str,
                  chart_type: str = "bar", x_col: int = 0, y_col: int = 1) -> BoardCard | None:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Board as BoardModel, BoardCard as CardModel
 
@@ -242,7 +239,7 @@ class BoardStore:
             position = (max_pos[0] + 1) if max_pos and max_pos[0] is not None else 0
 
             cid = uuid.uuid4().hex[:8]
-            now = _time.strftime("%Y-%m-%d %H:%M:%S")
+            now = datetime.now()
             row = CardModel(
                 id=cid,
                 board_id=bid,
@@ -267,7 +264,6 @@ class BoardStore:
             session.close()
 
     def update_card(self, bid: str, cid: str, **kwargs) -> bool:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import (
             Board as BoardModel,
@@ -295,7 +291,7 @@ class BoardStore:
             # Touch board updated_at
             session.query(BoardModel).filter(
                 BoardModel.id == bid,
-            ).update({"updated_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+            ).update({"updated_at": datetime.now()})
             session.commit()
             logger.debug(f"📋 卡片更新: bid={bid}, cid={cid}, fields={list(kwargs.keys())}")
             return True
@@ -306,7 +302,6 @@ class BoardStore:
             session.close()
 
     def delete_card(self, bid: str, cid: str) -> bool:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import (
             Board as BoardModel,
@@ -331,7 +326,7 @@ class BoardStore:
             # Touch board updated_at
             session.query(BoardModel).filter(
                 BoardModel.id == bid,
-            ).update({"updated_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+            ).update({"updated_at": datetime.now()})
             session.commit()
             logger.info(f"📋 卡片删除: bid={bid}, cid={cid}")
             return True
@@ -342,7 +337,6 @@ class BoardStore:
             session.close()
 
     def reorder_cards(self, bid: str, card_ids: list[str]) -> bool:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Board as BoardModel, BoardCard as CardModel
 
@@ -355,7 +349,7 @@ class BoardStore:
                 ).update({"position": i})
             session.query(BoardModel).filter(
                 BoardModel.id == bid,
-            ).update({"updated_at": _time.strftime("%Y-%m-%d %H:%M:%S")})
+            ).update({"updated_at": datetime.now()})
             session.commit()
             logger.info(f"📋 卡片排序: bid={bid}, cards={len(card_ids)}")
             return True
@@ -396,7 +390,6 @@ class BoardStore:
 
     def save_result(self, card_id: str, columns: list, rows: list) -> bool:
         """保存卡片结果缓存（upsert，rows 上限 500 行，与分享一致）。"""
-        from datetime import datetime
         from ..models.base import get_meta_session
         from ..models.utilities import BoardCardResult as ResultModel
 

@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from ..config import settings
@@ -119,7 +119,8 @@ class ConversationStore:
         from ..models.nl2sql import Conversation as ConvModel
 
         conv_id = uuid.uuid4().hex[:12]
-        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
         session = get_meta_session()
         try:
@@ -136,7 +137,7 @@ class ConversationStore:
         finally:
             session.close()
 
-        return Conversation(id=conv_id, title=title or "新对话", created_at=now, updated_at=now)
+        return Conversation(id=conv_id, title=title or "新对话", created_at=now_str, updated_at=now_str)
 
     def list_all(self) -> list[Conversation]:
         from ..models.base import get_meta_session
@@ -191,13 +192,12 @@ class ConversationStore:
         from ..models.base import get_meta_session
         from ..models.nl2sql import Conversation as ConvModel
 
-        now = time.strftime("%Y-%m-%d %H:%M:%S")
         session = get_meta_session()
         try:
             session.query(ConvModel).filter(
                 ConvModel.id == conv_id,
                 ConvModel.tenant_id == self._tenant_id,
-            ).update({"title": title, "updated_at": now})
+            ).update({"title": title, "updated_at": datetime.now()})
             session.commit()
         except Exception:
             session.rollback()
@@ -221,7 +221,8 @@ class ConversationStore:
         from ..models.nl2sql import ConversationTurn as TurnModel
 
         turn_id = uuid.uuid4().hex[:12]
-        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
         session = get_meta_session()
         try:
@@ -275,7 +276,7 @@ class ConversationStore:
 
         return ConversationTurn(
             id=turn_id, conversation_id=conv_id,
-            question=question, sql=sql, created_at=now,
+            question=question, sql=sql, created_at=now_str,
             row_count=row_count, columns=columns or [],
             columns_summary=columns_summary, executed=executed,
             execution_error=execution_error or "",

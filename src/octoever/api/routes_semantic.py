@@ -187,9 +187,15 @@ async def import_preset(name: str, request: Request):
                          default_table=m.get("default_table",""), default_filter=m.get("default_filter",""),
                          format=m.get("format",""), target=m.get("target",""), category=m.get("category",""))
         imported["metrics"] += 1
+    imported["relations"] = 0
+    for r in preset.get("relations", []):
+        store.add_relation(r.get("from_col",""), r.get("to_col",""),
+                           join_type=r.get("join_type","LEFT JOIN"),
+                           description=r.get("description",""))
+        imported["relations"] += 1
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "语义层配置",
-          f"导入预设包: {name}, 术语={imported['terms']}, 指标={imported['metrics']}",
+          f"导入预设包: {name}, 术语={imported['terms']}, 指标={imported['metrics']}, 关联={imported['relations']}",
           request.client.host if request.client else "")
     return {"status": "ok", "imported": imported, "name": name}
 

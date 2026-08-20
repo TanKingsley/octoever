@@ -12,7 +12,6 @@ from sqlalchemy.engine import Engine
 
 from octoever.embedding import EmbeddingProvider
 
-
 # ---- Mock Embedding Provider ----
 
 class MockEmbeddingProvider(EmbeddingProvider):
@@ -36,6 +35,47 @@ class MockEmbeddingProvider(EmbeddingProvider):
     @property
     def dimension(self) -> int:
         return self._dimension
+
+
+# ---- Meta 数据库隔离 ----
+# 所有 store 现在走 get_meta_session()（SQLAlchemy 单例引擎，绑定 settings.meta_database_url）。
+# 测试必须重定向到临时 SQLite，绝不读写真实 MySQL（octoever_meta），并在每个测试前清空。
+
+_ORIG_META_DATABASE_URL: str | None = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _meta_db_session(tmp_path_factory):
+    """把元数据库重定向到临时 SQLite 文件，并建全量表（仅一次）。"""
+    import octoever.models as _models  # noqa: F401  # 注册全部 ORM 表
+    import octoever.models.base as _mb
+    from octoever.config import settings
+
+    global _ORIG_META_DATABASE_URL
+    _ORIG_META_DATABASE_URL = settings.meta_database_url
+    db_path = tmp_path_factory.mktemp("meta") / "meta_test.db"
+    settings.meta_database_url = f"sqlite:///{db_path}"
+    _mb._meta_engine = None
+    _mb._MetaSessionFactory = None
+    _mb.Base.metadata.create_all(bind=_mb.get_meta_engine())
+    yield
+    settings.meta_database_url = _ORIG_META_DATABASE_URL
+    _mb._meta_engine = None
+    _mb._MetaSessionFactory = None
+
+
+@pytest.fixture(autouse=True)
+def _clean_meta_db(_meta_db_session):
+    """每个测试前清空所有 meta 表，保证 store 测试从干净状态开始。"""
+    from octoever.models.base import Base, get_meta_session
+
+    session = get_meta_session()
+    try:
+        for table in reversed(Base.metadata.sorted_tables):
+            session.execute(table.delete())
+        session.commit()
+    finally:
+        session.close()
 
 
 # ---- 测试数据库 ----

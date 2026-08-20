@@ -8,8 +8,8 @@ import asyncio
 import json
 import logging
 import threading
-import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from ..config import settings
 
@@ -90,7 +90,6 @@ class ApprovalStore:
 
     def submit(self, question: str, sql: str, submitter: str) -> ApprovalEntry:
         import uuid as _uuid
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import ApprovalEntry as ApprovalModel
 
@@ -104,10 +103,11 @@ class ApprovalStore:
                 sql=sql,
                 submitter=submitter,
                 status="pending",
-                created_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                created_at=datetime.now(),
             )
             session.add(row)
             session.commit()
+            entry = self._orm_to_entry(row)
         except Exception:
             session.rollback()
             raise
@@ -116,7 +116,7 @@ class ApprovalStore:
 
         logger.info(f"审批已提交: id={entry_id}, by={submitter}")
         _notify({"type": "new_approval", "id": entry_id, "submitter": submitter})
-        return self._orm_to_entry(row)
+        return entry
 
     def list_pending(self) -> list[ApprovalEntry]:
         from ..models.base import get_meta_session
@@ -148,7 +148,6 @@ class ApprovalStore:
             session.close()
 
     def approve(self, entry_id: str, reviewer: str) -> ApprovalEntry | None:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import ApprovalEntry as ApprovalModel
 
@@ -162,7 +161,7 @@ class ApprovalStore:
                 return None
             row.status = "approved"
             row.reviewer = reviewer
-            row.reviewed_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+            row.reviewed_at = datetime.now()
             session.commit()
             entry = self._orm_to_entry(row)
         except Exception:
@@ -176,7 +175,6 @@ class ApprovalStore:
         return entry
 
     def reject(self, entry_id: str, reviewer: str) -> ApprovalEntry | None:
-        import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import ApprovalEntry as ApprovalModel
 
@@ -190,7 +188,7 @@ class ApprovalStore:
                 return None
             row.status = "rejected"
             row.reviewer = reviewer
-            row.reviewed_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+            row.reviewed_at = datetime.now()
             session.commit()
             entry = self._orm_to_entry(row)
         except Exception:

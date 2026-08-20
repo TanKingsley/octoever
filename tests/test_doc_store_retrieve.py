@@ -120,13 +120,28 @@ async def test_rerank_active_marks_scores_and_info():
 
 @pytest.mark.asyncio
 async def test_rerank_service_down_info_says_not_active():
-    """重排配置开启但服务不可用 → 如实标注重排未生效，不谎称精排。"""
+    """重排配置开启但服务不可用 → 如实标注原因（服务不可用），不谎称精排。"""
     store = _make_store(_candidates=_cands_ok, _get_reranker=lambda: None)  # 服务挂
     cfg = store.get_config()
     cfg["rerank_enabled"] = True
     res = await store.test_retrieve("退款", top_k=3, search_method="vector")
     assert res[0]["source"] == "info"
-    assert "重排未生效" in res[0]["text"] and "精排:" not in res[0]["text"]
+    assert "重排服务不可用" in res[0]["text"] and "精排:" not in res[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_rerank_skipped_when_too_few_candidates():
+    """召回候选不足 2 条 → 如实标注跳过重排，不误报服务不可用。"""
+    async def one(q, kb, n):
+        return [CHUNK1]
+
+    store = _make_store(_candidates=one, _get_reranker=lambda: object())  # 服务其实可用
+    cfg = store.get_config()
+    cfg["rerank_enabled"] = True
+    res = await store.test_retrieve("退款", top_k=3, search_method="vector")
+    assert res[0]["source"] == "info"
+    assert "候选不足" in res[0]["text"]
+    assert "不可用" not in res[0]["text"]
 
 
 @pytest.mark.asyncio

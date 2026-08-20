@@ -104,3 +104,274 @@ class TestSQLValidator:
         )
         assert "users" in tables
         assert "orders" in tables
+
+    # ---- 表存在性闸门（validate_tables / validate） ----
+
+    def test_validate_tables_missing(self):
+        """引用不存在的表（如把 case_account 幻觉成 accounts）→ 返回缺失表。"""
+        missing = self.validator.validate_tables(
+            "SELECT account_type, COUNT(*) FROM accounts GROUP BY account_type",
+            {"case_account", "case_victim", "case_suspect"},
+        )
+        assert missing == ["accounts"]
+
+    def test_validate_tables_all_exist(self):
+        missing = self.validator.validate_tables(
+            "SELECT account_type, COUNT(*) FROM case_account GROUP BY account_type",
+            {"case_account", "case_victim"},
+        )
+        assert missing == []
+
+    def test_validate_tables_case_insensitive(self):
+        missing = self.validator.validate_tables(
+            "SELECT * FROM CASE_ACCOUNT",
+            {"case_account"},
+        )
+        assert missing == []
+
+    def test_validate_tables_cte_not_flagged(self):
+        """CTE 别名不算真实表；CTE 体内的真实表仍被检查。"""
+        missing = self.validator.validate_tables(
+            "WITH r AS (SELECT * FROM case_info) SELECT * FROM r JOIN case_victim ON r.case_id = case_victim.case_id",
+            {"case_info", "case_victim"},
+        )
+        assert missing == []
+
+    def test_validate_tables_cte_internal_table_missing(self):
+        """CTE 体内引用不存在的表 → 仍报缺失。"""
+        missing = self.validator.validate_tables(
+            "WITH r AS (SELECT * FROM ghost) SELECT * FROM r",
+            {"case_info"},
+        )
+        assert missing == ["ghost"]
+
+    def test_validate_tables_strips_markdown_fence(self):
+        missing = self.validator.validate_tables(
+            "```sql\nSELECT * FROM accounts\n```",
+            {"case_account"},
+        )
+        assert missing == ["accounts"]
+
+    def test_validate_combined_bad_table(self):
+        result = self.validator.validate(
+            "SELECT account_type FROM accounts GROUP BY account_type",
+            table_names={"case_account"},
+        )
+        assert not result.is_valid
+        assert any("accounts" in e for e in result.errors)
+
+    def test_validate_combined_valid(self):
+        result = self.validator.validate(
+            "SELECT account_type, COUNT(*) FROM case_account GROUP BY account_type",
+            table_names={"case_account"},
+        )
+        assert result.is_valid
+
+    def test_validate_combined_syntax_error_shortcircuits(self):
+        """语法错误优先返回，不做表校验（避免解析错误掩盖语法问题）。"""
+        result = self.validator.validate(
+            "SELECT FROM WHERE",
+            table_names={"case_account"},
+        )
+        assert not result.is_valid
+
+    # ---- 确定性表名修复（repair_tables） ----
+
+    def test_repair_tables_hallucinated(self):
+        """幻觉表本地改对：accounts → case_account（无 LLM）。"""
+        repaired = self.validator.repair_tables(
+            "SELECT account_type, COUNT(*) FROM accounts GROUP BY account_type",
+            {"case_account", "case_victim"},
+        )
+        assert repaired is not None
+        assert "case_account" in repaired
+        assert "accounts" not in repaired
+
+    def test_repair_tables_no_missing_returns_none(self):
+        """无缺失表 → 不需要修复。"""
+        assert self.validator.repair_tables(
+            "SELECT * FROM case_account", {"case_account", "case_victim"}
+        ) is None
+
+    def test_repair_tables_ambiguous_returns_none(self):
+        """歧义（missing 表与多个真实表强匹配）→ 不冒险，回退 LLM。"""
+        assert self.validator.repair_tables(
+            "SELECT * FROM account", {"case_account", "bank_account"}
+        ) is None
+
+    def test_repair_tables_no_strong_match_returns_none(self):
+        """无强匹配（users 与 case_* 表毫无相似）→ 回退 LLM。"""
+        assert self.validator.repair_tables(
+            "SELECT * FROM users", {"case_account", "case_victim"}
+        ) is None
+
+    def test_repair_tables_cte_body_repaired_alias_untouched(self):
+        """CTE 体内幻觉表修复；CTE 别名（r）不被误改。"""
+        repaired = self.validator.repair_tables(
+            "WITH r AS (SELECT * FROM accounts) SELECT * FROM r",
+            {"case_account"},
+        )
+        assert repaired is not None
+        assert "case_account" in repaired  # 体内 FROM accounts 被修复
+        assert "FROM r" in repaired  # 别名 r 保留
+
+    def test_repair_tables_markdown_fence(self):
+        """剥 markdown 围栏后修复。"""
+        repaired = self.validator.repair_tables(
+            "```sql\nSELECT * FROM accounts\n```",
+            {"case_account"},
+        )
+        assert repaired is not None
+        assert "case_account" in repaired
+
+    def test_repair_tables_plural_matches_singular(self):
+        """单复数：FROM order 匹配真实表 orders。"""
+        repaired = self.validator.repair_tables(
+            "SELECT * FROM order", {"orders", "departments"}
+        )
+        assert repaired is not None
+        assert "FROM orders" in repaired
+
+    def test_repair_tables_joins(self):
+        """JOIN 中多个幻觉表逐一修复。"""
+        repaired = self.validator.repair_tables(
+            "SELECT u.name, o.total FROM user u JOIN order o ON u.id = o.user_id",
+            {"users", "orders"},
+        )
+        assert repaired is not None
+        assert "FROM users" in repaired
+        assert "JOIN orders" in repaired
+
+
+class TestValidateColumns:
+    """表→字段白名单的 AST 字段校验（P0：执行前拦截字段幻觉，如 region/inflow）。"""
+
+    def setup_method(self):
+        self.validator = SQLValidator()
+
+    SCHEMA = {
+        "users": {"id", "name", "email", "department_id"},
+        "departments": {"id", "dept_name"},
+        "orders": {"id", "user_id", "total"},
+        "case_fund_flow": {"inflow", "suspect_id", "create_time", "amount"},
+    }
+
+    def _check(self, sql):
+        return self.validator.validate_columns(sql, self.SCHEMA)
+
+    def test_valid_basic(self):
+        assert self._check("SELECT id, name, email FROM users") == []
+
+    def test_hallucinated_column(self):
+        """幻觉列（region 不存在于 case_fund_flow）→ 报错（原始故障场景）。"""
+        errs = self._check(
+            "SELECT region, SUM(inflow) AS total_inflow FROM case_fund_flow GROUP BY region")
+        assert any("region" in e for e in errs)
+
+    def test_hallucinated_column_in_projection_not_exempted(self):
+        """投影里的幻觉列不能借「输出别名」豁免放行（order_id 不在 orders 中）。"""
+        errs = self._check("SELECT order_id, total FROM orders WHERE user_id = 1")
+        assert any("order_id" in e for e in errs)
+
+    def test_alias_in_order_by_not_flagged(self):
+        """ORDER BY 引用 SELECT 输出别名（grand）→ 不误报。"""
+        assert self._check(
+            "SELECT user_id, SUM(total) AS grand FROM orders GROUP BY user_id "
+            "ORDER BY grand DESC"
+        ) == []
+
+    def test_alias_in_group_by_not_flagged(self):
+        assert self._check(
+            "SELECT user_id, SUM(total) AS grand FROM orders GROUP BY grand"
+        ) == []
+
+    def test_valid_join(self):
+        assert self._check(
+            "SELECT u.name, d.dept_name FROM users u "
+            "JOIN departments d ON u.department_id = d.id"
+        ) == []
+
+    def test_column_from_unreferenced_table_rejected(self):
+        """email 只在 users 中，但本查询只 FROM orders → 判缺失。"""
+        errs = self._check("SELECT email FROM orders")
+        assert any("email" in e for e in errs)
+
+    def test_qualified_column_via_alias(self):
+        errs = self._check("SELECT u.nonexist FROM users u")
+        assert any("nonexist" in e for e in errs)
+        assert any("users" in e for e in errs)  # 错误信息带归属表
+
+    def test_error_includes_available_columns(self):
+        """限定列错误信息附带该表可用列，供 LLM 修复参考。"""
+        errs = self._check("SELECT cf.region FROM case_fund_flow cf")
+        assert errs
+        assert "region" in errs[0]
+        assert "可用列" in errs[0]
+        assert "inflow" in errs[0]
+
+    def test_cte_output_columns(self):
+        assert self._check(
+            "WITH r AS (SELECT id, name FROM users) SELECT r.id, r.name FROM r"
+        ) == []
+
+    def test_cte_hallucinated_column(self):
+        errs = self._check(
+            "WITH r AS (SELECT id, name FROM users) SELECT r.bad FROM r")
+        assert any("bad" in e for e in errs)
+
+    def test_derived_table_output_columns(self):
+        assert self._check(
+            "SELECT t.total FROM (SELECT SUM(total) AS total FROM orders) t"
+        ) == []
+
+    def test_markdown_fence_stripped(self):
+        assert self._check("```sql\nSELECT id FROM users\n```") == []
+
+    def test_empty_schema_skips(self):
+        """空白名单 → 不校验（向后兼容）。"""
+        assert self.validator.validate_columns("SELECT x FROM y", {}) == []
+
+
+class TestValidateWithColumns:
+    """validate() 集成：语法 + 表名 + 字段三层一起校验。"""
+
+    def setup_method(self):
+        self.validator = SQLValidator()
+
+    SCHEMA = {
+        "users": {"id", "name", "email"},
+        "orders": {"id", "user_id", "total"},
+    }
+
+    def test_valid_with_columns(self):
+        r = self.validator.validate(
+            "SELECT u.name, o.total FROM users u JOIN orders o ON u.id = o.user_id",
+            table_names={"users", "orders"},
+            schema_columns=self.SCHEMA,
+        )
+        assert r.is_valid
+
+    def test_bad_column_rejected(self):
+        r = self.validator.validate(
+            "SELECT id, bad_col FROM users",
+            table_names={"users"},
+            schema_columns=self.SCHEMA,
+        )
+        assert not r.is_valid
+        assert any("bad_col" in e for e in r.errors)
+
+    def test_bad_table_and_column_both_reported(self):
+        r = self.validator.validate(
+            "SELECT region, SUM(inflow) FROM flows",
+            table_names={"case_fund_flow"},
+            schema_columns={"case_fund_flow": {"inflow", "amount"}},
+        )
+        assert not r.is_valid
+        joined = "; ".join(r.errors)
+        assert "flows" in joined and "region" in joined
+
+    def test_without_schema_columns_backward_compat(self):
+        """不传 schema_columns 时只查表名（旧行为，不误伤）。"""
+        r = self.validator.validate(
+            "SELECT id, bad_col FROM users", table_names={"users"})
+        assert r.is_valid

@@ -1,26 +1,14 @@
 """业务看板存储测试 —— Board CRUD + Card 管理。"""
 
-import tempfile
-from pathlib import Path
-
 import pytest
 
-from octoever.utils.board_store import Board, BoardCard, BoardStore
+from octoever.utils.board_store import BoardCard, BoardStore
 
 
 @pytest.fixture
 def store():
-    """创建看板存储实例（使用临时文件）。"""
-    import threading
-    tmpdir = tempfile.mkdtemp()
-    data_dir = Path(tmpdir) / "data" / "default"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    s = BoardStore.__new__(BoardStore)
-    s._path = data_dir / "boards.json"
-    s._lock = threading.Lock()
-    s._boards = []
-    s._loaded = False
-    yield s
+    """创建看板存储实例（meta DB 后端）。"""
+    yield BoardStore(tenant_id="test-board")
 
 
 class TestBoardCRUD:

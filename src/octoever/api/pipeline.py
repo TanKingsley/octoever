@@ -71,6 +71,108 @@ Return ONLY the modified SQL, no explanation."""
     return None
 
 
+def _build_fix_schema(sql: str, tenant_id: str, fallback: str) -> str:
+    """为 SQL 修复构建精简 schema：只含 SQL 引用的真实表 + FK 邻居（DDL，无样例行）。
+
+    - 正常：只带相关表 DDL，省掉文档/语义/时间上下文与样例行 —— 修复 prompt 输入
+      从 ~10k 字符降到 ~2-3k，单次修复 LLM 往返显著变快。
+    - 幻觉表：SQL 引用了不存在的表（如 accounts 而真实表是 case_account）时，
+      附全部真实表名清单 + 全量 DDL（库表少时），让模型从真实表里选对名字。
+    - 解析失败 / 无相关表：回退完整 schema_prompt，不劣化。
+    """
+    try:
+        connector = get_connector(tenant_id)
+        all_tables = connector.get_all_tables_info()
+    except Exception:
+        return fallback
+    if not all_tables:
+        return fallback
+    try:
+        refs = set(get_validator().get_referenced_tables(sql))
+    except Exception:
+        refs = set()
+    name_map = {t.name.lower(): t for t in all_tables}
+
+    relevant: list = []
+    seen: set[str] = set()
+    for r in refs:
+        t = name_map.get(r.lower())
+        if t and t.name not in seen:
+            seen.add(t.name)
+            relevant.append(t)
+    # FK 邻居：JOIN 修复需要关联表结构
+    for t in list(relevant):
+        for fk in t.foreign_keys:
+            ref = name_map.get(fk.get("referred_table", "").lower())
+            if ref and ref.name not in seen:
+                seen.add(ref.name)
+                relevant.append(ref)
+
+    missing = [r for r in refs if r.lower() not in name_map]
+    lines = [t.to_prompt_text() for t in relevant]  # DDL，无样例行
+    if missing:
+        # 幻觉表 → 补全部真实表名清单 + 全量 DDL，防止模型再编造
+        names = ", ".join(t.name for t in all_tables)
+        lines.append(f"-- ⚠️ 表 {', '.join(sorted(missing))} 不存在。可用表: {names}")
+        if len(relevant) < len(all_tables):
+            for t in all_tables:
+                if t.name not in seen:
+                    lines.append(t.to_prompt_text())
+    if not lines:
+        return fallback
+    return "\n".join(lines)
+
+
+async def _repair_and_fix(
+    *,
+    engine: LangChainSQLAgent,
+    validator,
+    gen_result: GenerationResult,
+    validation,
+    schema_table_names: set[str],
+    schema_columns: dict[str, set[str]],
+    schema_prompt: str,
+    tenant_id: str,
+    request_id: str = "",
+    on_chunk=None,
+):
+    """SQL 校验失败的统一兜底：确定性表名修复 → 仍非法则 LLM 修复。
+
+    普通多候选路径与缓存重生成路径共用同一套修复逻辑，避免缓存分支重生成失败后
+    直接 retries=0 放弃（幻觉表名/字段再无修复机会，只能靠重跑生成碰运气）。
+
+    Returns:
+        (gen_result, validation, retry_count)
+    """
+    retry_count = 1
+    # 确定性表名修复：命中幻觉表时本地改对（accounts→case_account），跳过整段 LLM 修复。
+    # 注意：只改表名不改字段——修复后必须带 schema_columns 重校验，
+    # 字段仍幻觉（如 region 不存在于 case_fund_flow）时不能放行，交给 LLM 修字段。
+    repaired = validator.repair_tables(gen_result.sql, schema_table_names) if schema_table_names else None
+    if repaired is not None and repaired != gen_result.sql:
+        repaired_validation = validator.validate(repaired, schema_table_names, schema_columns)
+        if repaired_validation.is_valid:
+            gen_result = GenerationResult(sql=repaired, tokens_used=0, model="rule-repair")
+            validation = repaired_validation
+            logger.info(f"[{request_id}] Step 6/8 — 确定性表名修复生效（跳过 LLM）: {repaired[:120]}")
+        else:
+            # 表名已改对但字段仍非法 → 以修复版为基底交 LLM（只补字段，DDL 用对表，往返更快）
+            gen_result = GenerationResult(sql=repaired, tokens_used=0, model="rule-repair")
+            validation = repaired_validation
+            logger.info(f"[{request_id}] Step 6/8 — 表名修复后字段仍非法，以修复版为基底走 LLM 修复: {repaired[:120]}")
+    if not validation.is_valid:
+        fix_result = await engine.fix_sql(
+            sql=gen_result.sql,
+            error_message="; ".join(validation.errors),
+            schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt),
+            on_chunk=on_chunk,
+        )
+        if fix_result.sql and fix_result.sql != gen_result.sql:
+            gen_result = fix_result
+            validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
+    return gen_result, validation, retry_count
+
+
 # ---- 意图分类 ----
 
 _INTENT_LLM_PROMPT = """判断以下用户输入的意图，只回答一个词: chat / meta / edit / query
@@ -157,6 +259,32 @@ async def run_pipeline(
         if on_event:
             on_event(data)
 
+    # ---- 实时"思考过程"展示辅助 ----
+    # _think: 每个步骤发一条人类可读话术（程序化），前端按 step 分组滚动展示为步骤日志
+    def _think(text: str, step: str = "") -> None:
+        _emit({"stage": "think", "text": text, "step": step})
+
+    # _mk_llm_delta_cb: LLM 流式回调闭包工厂——把 reasoning(思考)/content(输出) 约每 40 字符
+    # 攒一批发射 llm_delta 事件（避免逐 token 海量事件；多候选只流 cand 0，防止面板文本交错）。
+    # step 归属对应 pipeline 阶段（generate=5 / fix=6 / insight=7b），前端并入同一阶段块
+    def _mk_llm_delta_cb(phase: str, step: str, cand: int = 0):
+        st = {"rbuf": "", "tbuf": "", "rl": 0, "tl": 0}
+
+        def _cb(reasoning: str, text: str) -> None:
+            if cand != 0:
+                return
+            if reasoning:
+                st["rbuf"] += reasoning
+            if text:
+                st["tbuf"] += text
+            if len(st["rbuf"]) - st["rl"] >= 40 or len(st["tbuf"]) - st["tl"] >= 40:
+                st["rl"], st["tl"] = len(st["rbuf"]), len(st["tbuf"])
+                _emit({"stage": "llm_delta", "phase": phase, "step": step, "cand": cand,
+                       "reasoning": st["rbuf"], "text": st["tbuf"]})
+                st["rbuf"], st["tbuf"] = "", ""
+
+        return _cb
+
     gen_result = GenerationResult(sql="")  # 初始值，各分支覆盖
     candidate_results: list[GenerationResult] = []
 
@@ -164,6 +292,7 @@ async def run_pipeline(
     #  Step 0 — 语义解析
     # ============================================================
     t0 = time.perf_counter()
+    _think("解析问题语义，匹配领域术语与指标…", "0")
     semantic_context = ""
     try:
         from ..semantic.resolver import SemanticResolver
@@ -171,16 +300,20 @@ async def run_pipeline(
         resolve_result = resolver.resolve(req.question)
         if resolve_result.prompt_snippet:
             semantic_context = resolve_result.prompt_snippet
+            _think(f"语义解析：命中 {len(resolve_result.matched_terms)} 个术语、{len(resolve_result.matched_metrics)} 个指标", "0")
             logger.info(f"[{request_id}] Step 0/8 — 语义匹配: {len(resolve_result.matched_terms)} terms, {len(resolve_result.matched_metrics)} metrics")
         else:
+            _think("语义解析：未匹配到领域术语，按字面理解", "0")
             logger.info(f"[{request_id}] Step 0/8 — 无语义词匹配")
     except Exception as e:
+        _think("语义解析失败，继续处理…", "0")
         logger.warning(f"[{request_id}] Step 0/8 — 语义解析失败（非致命）: {e}")
 
     # ============================================================
     #  Step 1 — Schema 检索
     # ============================================================
     t1 = time.perf_counter()
+    _think("检索数据库 Schema，定位相关表结构…", "1")
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索开始 (top_k={req.top_k_schema})")
     schema_prompt = ""
     schema_retriever = None
@@ -201,10 +334,20 @@ async def run_pipeline(
         _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
     if semantic_context:
         schema_prompt = semantic_context + "\n" + schema_prompt
+    import re as _re
+    _schema_tables = _re.findall(r"CREATE TABLE(?: IF NOT EXISTS)?\s+[`\"']?([A-Za-z_][\w]*)", schema_prompt, _re.I)
+    if _schema_tables:
+        _names = "、".join(_schema_tables[:6]) + ("…" if len(_schema_tables) > 6 else "")
+        _think(f"Schema 检索：定位 {len(_schema_tables)} 张相关表（{_names}）", "1")
+    elif schema_prompt:
+        _think(f"Schema 检索：获得 {len(schema_prompt)} 字符 Schema 上下文", "1")
+    else:
+        _think("Schema 检索：未检索到表结构，尝试降级…", "1")
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索完成 ({time.perf_counter()-t1:.2f}s, {len(schema_prompt)} chars)")
 
     # 1.5. 业务文档检索
     t15 = time.perf_counter()
+    _think("检索业务文档，补充查询上下文…", "1.5")
     doc_context = ""
     if settings.doc_retrieval_enabled:
         try:
@@ -212,16 +355,28 @@ async def run_pipeline(
             doc_store = DocStore(provider=schema_retriever.provider if schema_retriever else None)
             doc_context = await doc_store.retrieve(req.question)
             if doc_context:
-                schema_prompt = doc_context + "\n" + schema_prompt
+                # 文档上下文只作背景知识，绝不前置到 Schema 前（会误导模型把口语词当列名，
+                # 如「金额/转入/地区」→ 幻觉 region/inflow）。移到 Schema 之后，
+                # 并显式声明：表名/列名一律以 Schema 部分为准，文档词严禁当列名。
+                _doc_wrapped = (
+                    "## 业务文档背景（仅供参考，非表结构定义）\n"
+                    "以下是从业务文档中检索到的相关描述，用于理解业务口径。"
+                    "文档中的词语是口语化表述，**严禁将文档中的词当作表名或列名**；\n"
+                    "表名与列名一律以本文档上方的 Schema 为准，只能引用 Schema 中真实存在的表与列。\n\n"
+                    + doc_context
+                )
+                schema_prompt = schema_prompt + "\n\n" + _doc_wrapped
                 logger.info(f"[{request_id}] Step 1.5/8 — 文档检索: {len(doc_context)} chars")
         except Exception as e:
             logger.warning(f"[{request_id}] Step 1.5/8 — 文档检索失败: {e}")
+    _think(f"文档检索：命中 {len(doc_context)} 字符业务文档上下文" if doc_context else "文档检索：无匹配业务文档", "1.5")
     logger.info(f"[{request_id}] Step 1.5/8 — 文档检索 ({time.perf_counter()-t15:.2f}s, {'hit' if doc_context else 'skip'})")
 
     # ============================================================
     #  Step 2 — Few-shot 检索
     # ============================================================
     t2 = time.perf_counter()
+    _think("检索相似问题示例（Few-shot）…", "2")
     logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索开始 (top_k={req.top_k_fewshot})")
     fewshot_prompt = ""
     try:
@@ -235,6 +390,7 @@ async def run_pipeline(
         _emit({"stage": "fewshot", "status": "done", "elapsed_ms": round((time.perf_counter()-t2)*1000)})
     else:
         _emit({"stage": "fewshot", "status": "degraded", "reason": "fallback_empty"})
+    _think(f"Few-shot 检索：命中 {len(fewshot_prompt)} 字符相似示例" if fewshot_prompt else "Few-shot 检索：无相似示例", "2")
     logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索完成 ({time.perf_counter()-t2:.2f}s, {len(fewshot_prompt)} chars)")
 
     # ============================================================
@@ -249,12 +405,14 @@ async def run_pipeline(
     cache = get_cache(tenant_id)
     if cache is not None and not _is_dml_question:
         t_cache = time.perf_counter()
+        _think("查询语义缓存，尝试复用已有结果…", "3")
         logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
         try:
             cache_result = await cache.lookup(req.question)
             if cache_result.source in ("cache_direct", "cache_substituted"):
                 from_cache = True
                 gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
+                _think(f"缓存命中 ✓ 复用 SQL：{(cache_result.sql or '').replace(chr(10), ' ').strip()[:120]}", "3")
                 _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                 logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
             elif cache_result.source == "cache_llm_fill_needed":
@@ -266,12 +424,15 @@ async def run_pipeline(
                 if fill_sql:
                     from_cache = True
                     gen_result = GenerationResult(sql=fill_sql, tokens_used=0, model="cache+llm_fill")
+                    _think(f"缓存模板命中，变量填充后复用：{fill_sql.replace(chr(10), ' ').strip()[:120]}", "3")
                     _emit({"stage": "cache", "status": "fill", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                     logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充成功 ({time.perf_counter()-t_cache:.2f}s)")
                 else:
+                    _think("缓存填充失败，继续生成…", "3")
                     _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                     logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充失败")
             else:
+                _think("缓存未命中，继续生成…", "3")
                 _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                 logger.info(f"[{request_id}] Step 3/8 — 缓存未命中 ({time.perf_counter()-t_cache:.2f}s)")
         except Exception as e:
@@ -284,6 +445,7 @@ async def run_pipeline(
     #  Step 4 — 上下文 + Prompt 模板
     # ============================================================
     t4 = time.perf_counter()
+    _think("分析对话上下文与查询意图，组装 Prompt…", "4")
     logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板构建开始")
     conv_history = ""
     if req.conversation_id:
@@ -328,10 +490,13 @@ async def run_pipeline(
         sys_tpl = _EDIT_SYS
         usr_tpl = "Existing SQL:\n{last_sql}\n\nInstruction: {question}\n\nReturn ONLY the modified SQL:"
 
+    _intent_cn = {"chat": "闲聊", "meta": "元数据查询", "edit": "编辑修改", "query": "新查询"}.get(_intent, _intent)
+    _think(f"上下文组装：对话意图「{_intent_cn}」" + (f"，复用 {len(conv_history)} 字符历史" if conv_history else ""), "4")
     logger.info(f"[{request_id}] Step 4/8 — 上下文 + Prompt 模板完成 ({time.perf_counter()-t4:.2f}s)")
 
     # 4.5. 时间智能：规则初筛 → LLM 解析时间表达
     t45 = time.perf_counter()
+    _think("识别时间表达，解析相对时间…", "4.5")
     time_context = ""
     from ..utils.time_resolver import has_time_expression, resolve as resolve_time
     if has_time_expression(req.question):
@@ -343,6 +508,7 @@ async def run_pipeline(
         except Exception as e:
             logger.warning(f"[{request_id}] Step 4.5/8 — 时间解析失败: {e}")
     logger.info(f"[{request_id}] Step 4.5/8 — 时间智能 ({time.perf_counter()-t45:.2f}s, {'hit' if time_context else 'skip'})")
+    _think(f"时间解析：识别到时间表达「{time_context[:60]}」" if time_context else "时间解析：未识别到时间表达", "4.5")
 
     # ============================================================
     #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
@@ -366,6 +532,7 @@ async def run_pipeline(
         t5 = time.perf_counter()
         # 编辑模式：1 路生成（确定性高，省 token）
         if is_edit:
+            _think("生成 SQL：编辑模式，基于上一轮 SQL 修改…", "5")
             logger.info(f"[{request_id}] Step 5/8 — 迭代编辑 SQL 生成 (model={settings.sql_gen_model})")
             candidate_results = [await engine.generate_sql(
                 question=req.question, schema_prompt=schema_prompt,
@@ -373,6 +540,7 @@ async def run_pipeline(
                 conversation_history=conv_history,
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
                 temperature=0, last_sql=last_sql,
+                on_chunk=_mk_llm_delta_cb("generate", "5", 0),
             )]
             total_tokens = candidate_results[0].tokens_used or 0
             _emit({"stage": "llm", "status": "done",
@@ -381,25 +549,24 @@ async def run_pipeline(
                    "candidates": 1, "mode": "edit"})
             logger.info(f"[{request_id}] Step 5/8 — 编辑生成完成 ({time.perf_counter()-t5:.2f}s, tokens={total_tokens})")
         else:
-            logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, 2-way parallel)")
-            candidate_results = await asyncio.gather(
+            temps = [0.0, 0.5, 0.8][:max(1, min(settings.sql_gen_candidates, 5))]
+            _think(f"生成 SQL（{len(temps)} 路并行不同温度，取最优）…", "5")
+            logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, {len(temps)}-way parallel)")
+            candidate_results = await asyncio.gather(*[
                 engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
                     fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                     conversation_history=conv_history,
                     system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-                    temperature=0),
-                engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
-                    fewshot_prompt=fewshot_prompt, dialect=req.dialect,
-                    conversation_history=conv_history,
-                    system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
-                    temperature=0.5),
-            )
+                    temperature=temp,
+                    on_chunk=_mk_llm_delta_cb("generate", "5", i))
+                for i, temp in enumerate(temps)
+            ])
             total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
             _emit({"stage": "llm", "status": "done",
                    "tokens": total_tokens, "model": engine.model,
                    "elapsed_ms": round((time.perf_counter()-t5)*1000),
-                   "candidates": 2})
-            logger.info(f"[{request_id}] Step 5/8 — 2 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
+                   "candidates": len(temps)})
+            logger.info(f"[{request_id}] Step 5/8 — {len(temps)} 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
     else:
         _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
         logger.info(f"[{request_id}] Step 5/8 — LLM 生成跳过（缓存命中）")
@@ -408,6 +575,7 @@ async def run_pipeline(
     #  Step 6 — 校验（多候选择优，替代串行修复）
     # ============================================================
     t6 = time.perf_counter()
+    _think("校验 SQL 语法与表引用…", "6")
 
     # 6a. DML 提前检测：先剥 markdown 再检查（LLM 输出通常带 ```sql ... ```）
     is_dml = False
@@ -429,6 +597,21 @@ async def run_pipeline(
     validation_errors: list[str] = []
     retry_count = 0
 
+    # 表存在性校验用的真实 schema 表名：生成 SQL 引用的表必须真实存在，
+    # 防止模型幻觉出不存在的表名（如把 case_account 写成 accounts）。
+    # schema_columns 是「表→字段」白名单：SQL 引用的每个字段必须属于其表，
+    # 防止模型幻觉出不存在的字段（如把 inflow 写成 region）——执行前拦截字段错误。
+    schema_table_names: set[str] = set()
+    schema_columns: dict[str, set[str]] = {}
+    try:
+        for _t in get_connector(tenant_id).get_all_tables_info():
+            schema_table_names.add(_t.name)
+            schema_columns.setdefault(_t.name.lower(), set()).update(
+                (c.get("name") or "").lower() for c in _t.columns
+            )
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 6/8 — 读取 schema 元数据失败，跳过表名/字段校验: {e}")
+
     if is_dml:
         # DML 操作：只做语法校验，不拦增删改类型
         validation = validator.validate_syntax(gen_result.sql)
@@ -437,7 +620,8 @@ async def run_pipeline(
             fix_result = await engine.fix_sql(
                 sql=gen_result.sql,
                 error_message="; ".join(validation.errors),
-                schema_prompt=schema_prompt,
+                schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt),
+                on_chunk=_mk_llm_delta_cb("fix", "6", 0),
             )
             if fix_result.sql and fix_result.sql != gen_result.sql:
                 gen_result = fix_result
@@ -447,8 +631,9 @@ async def run_pipeline(
         logger.info(f"[{request_id}] Step 6/8 — DML 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'}")
 
     elif not from_cache:
-        # 并行校验所有候选，选第一条通过的
-        validations = [validator.validate_syntax(r.sql) for r in candidate_results]
+        # 并行校验所有候选（语法 + 表存在性 + 字段存在性），选第一条通过的
+        validations = [validator.validate(r.sql, schema_table_names, schema_columns)
+                       for r in candidate_results]
         best_idx = -1
         best_error_count = 999
         for i, (r, v) in enumerate(zip(candidate_results, validations)):
@@ -463,8 +648,8 @@ async def run_pipeline(
         if best_idx >= 0:
             gen_result = candidate_results[best_idx]
             validation = validations[best_idx]
-            chosen = "first-valid" if validation.is_valid else f"best-of-3 ({best_error_count} errors)"
-            logger.info(f"[{request_id}] Step 6/8 — 候选选择: {chosen} (idx={best_idx})")
+            chosen = "first-valid" if validation.is_valid else f"best-of-{len(candidate_results)} ({best_error_count} errors)"
+            logger.info(f"[{request_id}] Step 6/8 — 候选选择: {chosen} (idx={best_idx}) errors={validation.errors}")
         else:
             gen_result = candidate_results[0]
             validation = validations[0]
@@ -472,32 +657,52 @@ async def run_pipeline(
         if not validation.is_valid:
             retry_count = 1
             logger.info(f"[{request_id}] Step 6/8 — 候选均不合法，尝试修复（{best_error_count} errors）")
-            fix_result = await engine.fix_sql(
-                sql=gen_result.sql,
-                error_message="; ".join(validation.errors),
-                schema_prompt=schema_prompt,
+            gen_result, validation, retry_count = await _repair_and_fix(
+                engine=engine, validator=validator,
+                gen_result=gen_result, validation=validation,
+                schema_table_names=schema_table_names, schema_columns=schema_columns,
+                schema_prompt=schema_prompt, tenant_id=tenant_id, request_id=request_id,
+                on_chunk=_mk_llm_delta_cb("fix", "6", 0),
             )
-            if fix_result.sql and fix_result.sql != gen_result.sql:
-                gen_result = fix_result
-                validation = validator.validate_syntax(gen_result.sql)
         validation_errors = validation.errors if not validation.is_valid else []
     else:
-        # 缓存命中：直接校验
-        validation = validator.validate_syntax(gen_result.sql)
+        # 缓存命中：直接校验（语法 + 表存在性 + 字段存在性，防缓存残留错误表名/字段）
+        validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
         if not validation.is_valid:
+            # 命中脏缓存 → 顺手删掉，避免下次再命中同样失败的旧 SQL（自愈）。
+            # 非致命：删除失败也不影响走重生成路径。
+            try:
+                if cache is not None and hasattr(cache, "remove"):
+                    cache.remove(req.question, gen_result.sql)
+            except Exception as _e:
+                logger.warning(f"[{request_id}] Step 6/8 — 缓存脏条目删除失败（非致命）: {_e}")
             logger.info(f"[{request_id}] Step 6/8 — 缓存 SQL 校验失败，重新生成...")
             gen_result = await engine.generate_sql(
                 question=req.question, schema_prompt=schema_prompt,
                 fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                 conversation_history=conv_history,
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
+                on_chunk=_mk_llm_delta_cb("generate", "5", 0),
             )
             from_cache = False
-            validation = validator.validate_syntax(gen_result.sql)
+            validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
+            if not validation.is_valid:
+                # 与正常路径同款兜底：确定性表名修复 → LLM 修复。
+                # 此前这里重生成失败直接 retries=0 放弃，幻觉字段再无修复机会，
+                # 只能靠重跑一次生成碰运气——同样的一批错误反复出现。
+                gen_result, validation, retry_count = await _repair_and_fix(
+                    engine=engine, validator=validator,
+                    gen_result=gen_result, validation=validation,
+                    schema_table_names=schema_table_names, schema_columns=schema_columns,
+                    schema_prompt=schema_prompt, tenant_id=tenant_id, request_id=request_id,
+                    on_chunk=_mk_llm_delta_cb("fix", "6", 0),
+                )
         validation_errors = validation.errors if not validation.is_valid else []
     if validation_errors:
         from ..utils.error_i18n import translate_validation_errors
         validation_errors = translate_validation_errors(validation_errors)
+        logger.info(f"[{request_id}] Step 6/8 — 校验错误详情: {'; '.join(validation_errors)}")
+    _think("校验通过 ✓" if not validation_errors else f"校验发现 {len(validation_errors)} 处问题，尝试修复…", "6")
     _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
@@ -519,26 +724,16 @@ async def run_pipeline(
     else:
         logger.info(f"[{request_id}] Step 6.5/8 — SQL 解释跳过")
 
-    # 6.6. 置信度预评分（执行前信号：一致性+语法+列存在+表覆盖）
+    # 置信度评分（执行前信号不再预评：Step 7a2 用真实执行结果一次性计算，
+    # 此前 6.6 的乐观预评分会在 7a2 被无条件重算覆盖，纯白跑一遍信号打分）
     from ..confidence.scorer import ConfidenceScore, compute_signals, semantic_check, finalize as finalize_score
     confidence: ConfidenceScore | None = None
-    if not from_cache and gen_result.sql:
-        signal = compute_signals(
-            candidates=candidate_results if candidate_results else [gen_result],
-            chosen_sql=gen_result.sql,
-            is_valid=not validation_errors,
-            was_fixed=retry_count > 0,
-            schema_text=schema_prompt,
-            execution_success=True,  # 乐观假设（执行后修正）
-            row_count=0,
-        )
-        confidence = signal
-        logger.info(f"[{request_id}] Step 6.6/8 — 置信度预评分: {confidence.score}/100 ({confidence.level})")
 
     # ============================================================
     #  Step 7 — 执行 + 结果解读 + 推荐追问
     # ============================================================
     t7 = time.perf_counter()
+    _think("执行查询，获取结果…", "7")
     executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
 
     # 7a. DML 检测并跳过自动执行（需确认/审批）
@@ -580,6 +775,7 @@ async def run_pipeline(
                     logger.info(f"[{request_id}] Step 7/8 — 数据脱敏已应用")
                 except Exception as e:
                     logger.warning(f"[{request_id}] Step 7/8 — 脱敏失败: {e}")
+            _think(f"查询执行成功，返回 {row_count} 行 × {len(columns)} 列", "7")
             _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t7)*1000)})
             logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
         else:
@@ -601,8 +797,11 @@ async def run_pipeline(
         _emit({"stage": "execution", "status": "skipped"})
         logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (缺少 SQL 或校验失败)")
 
-    # 7a2. 置信度最终评分（补上执行+结果信号；中间分触发 LLM 语义校验）
-    if confidence is not None:
+    # 7a2. 置信度评分：信号打分（纯计算）立即做；中间分触发的 LLM 语义校验
+    # 创建任务与 7b 的解读/追问并行跑，不再占一段串行 LLM 往返
+    semantic_task: asyncio.Task | None = None
+    _sem_awaited = False
+    if not from_cache and gen_result.sql:
         confidence = compute_signals(
             candidates=candidate_results if candidate_results else [gen_result],
             chosen_sql=gen_result.sql,
@@ -612,26 +811,17 @@ async def run_pipeline(
             execution_success=executed and not exec_err,
             row_count=row_count,
         )
-        # 中间分 → 调轻量 LLM 做语义校验
+        # 中间分 → 轻量 LLM 语义校验（任务化，与解读/追问并行）
         if confidence.level == "medium":
-            logger.info(f"[{request_id}] Step 7a2/8 — LLM 语义校验（中间分 {confidence.score}）")
-            try:
-                decision, reason = await semantic_check(
+            logger.info(f"[{request_id}] Step 7a2/8 — LLM 语义校验（中间分 {confidence.score}，与解读并行）")
+            semantic_task = asyncio.create_task(
+                semantic_check(
                     question=req.question, sql=gen_result.sql,
                     columns=columns, rows=rows_data, row_count=row_count,
                 )
-                confidence = finalize_score(confidence, decision, reason)
-                logger.info(f"[{request_id}] Step 7a2/8 — 语义校验: {decision} ({reason})")
-            except Exception as e:
-                logger.warning(f"[{request_id}] Step 7a2/8 — 语义校验失败: {e}")
+            )
         else:
             confidence = finalize_score(confidence)
-        if confidence is not None:
-            _emit({"stage": "confidence", "status": "done",
-                   "score": confidence.score, "level": confidence.level,
-                   "details": confidence.details, "warnings": confidence.warnings,
-                   "semantic_check": confidence.semantic_check})
-            logger.info(f"[{request_id}] Step 7a2/8 — 置信度: {confidence.score}/100 ({confidence.level})")
 
     # 7b 前：空结果诊断（0 行输出，无需 LLM）
     insight = ""
@@ -650,6 +840,7 @@ async def run_pipeline(
     # 7b. 结果解读 + 推荐追问
     if req.include_insight and executed and rows_data and gen_result.sql:
         t_insight = time.perf_counter()
+        _think("解读查询结果，生成洞察…", "7b")
         logger.info(f"[{request_id}] Step 7/8 — 结果解读 + 推荐追问开始 (model={settings.light_model}, parallel)")
         try:
             from ..interpreter.insight_analyzer import InsightAnalyzer
@@ -663,6 +854,7 @@ async def run_pipeline(
                 question=req.question, sql=gen_result.sql,
                 columns=columns, rows=rows_data, row_count=row_count,
                 schema_prompt=schema_prompt, template_id=req.insight_template_id,
+                on_chunk=_mk_llm_delta_cb("insight", "7b", 0),
             )
             followup_task = generator.generate(
                 question=req.question, sql=gen_result.sql,
@@ -670,11 +862,21 @@ async def run_pipeline(
                 insight_text="", template_id=req.insight_template_id,
             )
 
-            insight_result, followup_result = await asyncio.gather(insight_task, followup_task)
+            _gather_tasks = [insight_task, followup_task]
+            if semantic_task is not None:
+                _gather_tasks.append(semantic_task)
+            _results = await asyncio.gather(*_gather_tasks)
+            insight_result, followup_result = _results[0], _results[1]
+            if semantic_task is not None:
+                _sem_awaited = True
+                _sem_decision, _sem_reason = _results[2]
+                confidence = finalize_score(confidence, _sem_decision, _sem_reason)
+                logger.info(f"[{request_id}] Step 7a2/8 — 语义校验: {_sem_decision} ({_sem_reason})")
 
             insight = insight_result.insight_text
             analysis_type = insight_result.analysis_type
             followup_questions = followup_result.questions
+            _think("解读完成 ✓", "7b")
             logger.info(f"[{request_id}] Step 7/8 — 解读+追问并行完成 (insight={analysis_type}, followup={len(followup_questions)} questions, {time.perf_counter()-t_insight:.2f}s)")
 
             _emit({"stage": "insight", "status": "done", "analysis_type": analysis_type, "followup_count": len(followup_questions), "elapsed_ms": round((time.perf_counter()-t_insight)*1000)})
@@ -687,15 +889,39 @@ async def run_pipeline(
             analysis_type = "summary"
             followup_questions = []
             _emit({"stage": "insight", "status": "degraded", "error": str(e)[:100]})
+            # 解读失败时，语义校验结果仍要收敛
+            if semantic_task is not None and not _sem_awaited:
+                try:
+                    _d, _r = await semantic_task
+                    _sem_awaited = True
+                    confidence = finalize_score(confidence, _d, _r)
+                except Exception:
+                    pass
     elif not req.include_insight:
         logger.info(f"[{request_id}] Step 7/8 — 解读跳过 (include_insight=false)")
     elif not rows_data:
         logger.info(f"[{request_id}] Step 7/8 — 解读跳过 (无数据)")
 
+    # 语义校验结果收敛（解读分支未 gather 时补 await）+ 置信度事件
+    if semantic_task is not None and not _sem_awaited:
+        try:
+            decision, reason = await semantic_task
+            confidence = finalize_score(confidence, decision, reason)
+            logger.info(f"[{request_id}] Step 7a2/8 — 语义校验: {decision} ({reason})")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 7a2/8 — 语义校验失败: {e}")
+    if confidence is not None:
+        _emit({"stage": "confidence", "status": "done",
+               "score": confidence.score, "level": confidence.level,
+               "details": confidence.details, "warnings": confidence.warnings,
+               "semantic_check": confidence.semantic_check})
+        logger.info(f"[{request_id}] Step 7a2/8 — 置信度: {confidence.score}/100 ({confidence.level})")
+
     # ============================================================
     #  Step 8 — 记录历史 + 对话
     # ============================================================
     t8 = time.perf_counter()
+    _think("记录查询历史与对话…", "8")
     logger.info(f"[{request_id}] Step 8/8 — 记录历史 + 对话开始")
     history_id = ""
     if gen_result.sql:
@@ -736,6 +962,8 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 8/8 — 记录完成 ({time.perf_counter()-t8:.2f}s)")
 
     # 8b. 知识库自动积累：优质查询自动入库
+    # P3 闸门：入库前必须通过表名+字段校验。防止「列名是业务别名 / 与当前 schema 错位」
+    # 的 SQL 进 few-shot 库反向污染后续生成（自动入库只应沉淀 canonical、schema 干净的样本）。
     _conf_score = confidence.score if confidence else 0
     if (executed and row_count > 0 and not is_dml and not from_cache
             and _conf_score >= 80 and gen_result.sql):
@@ -743,7 +971,13 @@ async def run_pipeline(
             from ..fewshot.store import FewShotExample
             example = FewShotExample(question=req.question, sql=gen_result.sql, tags=["auto"])
             store = get_fewshot_store(tenant_id)
-            if store.add_auto(example):
+            # P3 闸门：表名/字段不在当前 schema 白名单内的样本不入库
+            _ingest_validation = validator.validate(
+                gen_result.sql, schema_table_names, schema_columns)
+            if not _ingest_validation.is_valid:
+                logger.info(f"[{request_id}] Step 8b/8 — 自动入库跳过（字段校验不过）: "
+                            f"{'; '.join(_ingest_validation.errors[:3])}")
+            elif store.add_auto(example):
                 store.save()
                 # 同步到向量检索器
                 try:

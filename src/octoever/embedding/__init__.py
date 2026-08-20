@@ -25,7 +25,7 @@ def create_embedding_provider(provider: str | None = None, model: str | None = N
     if provider == "openai":
         return OpenAIEmbeddingProvider(model=model or "text-embedding-3-small")
     else:
-        return SentenceTransformerProvider(model_name=model or "all-MiniLM-L6-v2")
+        return SentenceTransformerProvider(model_name=model or "BAAI/bge-small-zh-v1.5")
 
 
 __all__ = [

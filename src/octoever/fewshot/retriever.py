@@ -47,6 +47,22 @@ class FewShotRetriever:
     def provider(self) -> EmbeddingProvider:
         return self._provider
 
+    def _refresh_collection_if_stale(self, exc: Exception) -> bool:
+        """孤儿句柄自愈：集合被外部删库重建后，旧句柄查询/写入抛 NotFound。
+
+        重新获取同名集合并替换句柄，返回 True 表示已刷新（调用方应重试一次）。
+        """
+        if "does not exist" not in str(exc).lower():
+            return False
+        try:
+            self._collection = self._client.get_or_create_collection(
+                name=f"{self._tenant_id}_{self.COLLECTION_NAME}",
+                metadata={"hnsw:space": "cosine"},
+            )
+            return True
+        except Exception:
+            return False
+
     # ---- 建索引 ----
 
     async def build_index(self, examples: list[FewShotExample] | None = None) -> None:
@@ -67,26 +83,47 @@ class FewShotRetriever:
             for ex in examples
         ]
 
-        self._collection.upsert(
-            ids=ids,
-            embeddings=embeddings,
-            documents=docs,
-            metadatas=metadatas,
-        )
+        try:
+            self._collection.upsert(
+                ids=ids,
+                embeddings=embeddings,
+                documents=docs,
+                metadatas=metadatas,
+            )
+        except Exception as e:
+            if not self._refresh_collection_if_stale(e):
+                raise
+            self._collection.upsert(
+                ids=ids,
+                embeddings=embeddings,
+                documents=docs,
+                metadatas=metadatas,
+            )
 
     async def add_example(self, example: FewShotExample) -> None:
         """增量添加单条示例到向量库。"""
         emb = await self._provider.embed_single(example.question)
-        self._collection.upsert(
-            ids=[example.id],
-            embeddings=[emb],
-            documents=[example.question],
-            metadatas=[{
-                "sql": example.sql,
-                "tables": ",".join(example.tables),
-                "tags": ",".join(example.tags),
-            }],
-        )
+        meta = {
+            "sql": example.sql,
+            "tables": ",".join(example.tables),
+            "tags": ",".join(example.tags),
+        }
+        try:
+            self._collection.upsert(
+                ids=[example.id],
+                embeddings=[emb],
+                documents=[example.question],
+                metadatas=[meta],
+            )
+        except Exception as e:
+            if not self._refresh_collection_if_stale(e):
+                raise
+            self._collection.upsert(
+                ids=[example.id],
+                embeddings=[emb],
+                documents=[example.question],
+                metadatas=[meta],
+            )
 
     # ---- 检索 ----
 
@@ -100,11 +137,21 @@ class FewShotRetriever:
         query_emb = await self._provider.embed_single(question)
         logger.info(f"FewShot: embed done in {time.perf_counter()-t0:.1f}s, querying ChromaDB...")
 
-        results = self._collection.query(
-            query_embeddings=[query_emb],
-            n_results=top_k,
-            include=["metadatas", "documents", "distances"],
-        )
+        try:
+            results = self._collection.query(
+                query_embeddings=[query_emb],
+                n_results=top_k,
+                include=["metadatas", "documents", "distances"],
+            )
+        except Exception as e:
+            # 孤儿句柄自愈：旧句柄指向已删除的集合 → 刷新后重试一次
+            if not self._refresh_collection_if_stale(e):
+                raise
+            results = self._collection.query(
+                query_embeddings=[query_emb],
+                n_results=top_k,
+                include=["metadatas", "documents", "distances"],
+            )
 
         examples: list[FewShotExample] = []
         ids = results.get("ids", [[]])[0]

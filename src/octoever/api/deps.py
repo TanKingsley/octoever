@@ -293,14 +293,35 @@ def reset_schema_index(tid: str = "default") -> None:
 
 
 async def ensure_schema_indexed(tid: str = "default"):
-    """确保 schema 已向量索引，返回 SchemaRetriever。"""
+    """确保 schema 已向量索引，且与当前库表集合一致，返回 SchemaRetriever。
+
+    一致性检查：每次调用对比「已索引表名集合」与「当前库表名集合」，
+    不一致（新增表 / 删除表 / 残留过期记录 / 索引为空）时自动清空重建。
+    重建走 clear+index 而非 upsert，防止陈旧/演示表残留污染检索结果。
+    """
     retriever = get_schema_retriever(tid)
-    if not _SCHEMA_INDEXED.get(tid):
-        connector = get_connector(tid)
-        tables = connector.get_all_tables_info()
-        if tables:
-            await retriever.index_tables(tables)
-            _SCHEMA_INDEXED[tid] = True
+    connector = get_connector(tid)
+    db_tables = connector.get_all_tables_info()
+    db_names = {t.name for t in db_tables}
+
+    try:
+        indexed = retriever.get_indexed_table_names()
+    except Exception as e:
+        logger.warning(f"[{tid}] 读取已索引表清单失败，将重建: {e}")
+        indexed = None
+
+    if not db_tables:
+        # 库无表：清掉陈旧索引，避免污染（空库查询走 fallback DDL）
+        if indexed:
+            logger.warning(f"[{tid}] 库无表但索引残留 {len(indexed)} 张，清空索引")
+            retriever.clear_index()
+        _SCHEMA_INDEXED[tid] = True
+        return retriever
+
+    if not _SCHEMA_INDEXED.get(tid) or indexed != db_names:
+        logger.info(f"[{tid}] Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
+        await retriever.rebuild_index(db_tables)
+        _SCHEMA_INDEXED[tid] = True
     return retriever
 
 

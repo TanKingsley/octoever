@@ -109,3 +109,27 @@ class TestFewShotRetriever:
     @pytest.mark.asyncio
     async def test_provider_access(self, retriever, mock_embedding_provider):
         assert retriever.provider is mock_embedding_provider
+
+    @pytest.mark.asyncio
+    async def test_stale_handle_self_heal(self, retriever):
+        """孤儿句柄自愈：集合被外部删库后，旧句柄检索/写入应自动刷新而非抛错。"""
+        name = f"{retriever._tenant_id}_{retriever.COLLECTION_NAME}"
+        await retriever.build_index()
+        assert len(await retriever.retrieve("统计用户数量", top_k=2)) > 0
+
+        # 模拟外部删库：同一客户端删除同名集合，缓存句柄变成孤儿
+        retriever._client.delete_collection(name)
+        with pytest.raises(Exception) as exc_info:
+            retriever._collection.query(
+                query_embeddings=[[0.0] * 64], n_results=1,
+                include=["metadatas", "documents", "distances"],
+            )
+        assert "does not exist" in str(exc_info.value).lower()
+
+        # 检索自愈：刷新句柄 → 新集合为空 → 空结果（不抛错）
+        examples = await retriever.retrieve("统计用户数量", top_k=2)
+        assert isinstance(examples, list) and len(examples) == 0
+        # 重新 build_index（自愈句柄写入）后能检索到
+        await retriever.build_index()
+        examples = await retriever.retrieve("统计用户数量", top_k=2)
+        assert len(examples) > 0
