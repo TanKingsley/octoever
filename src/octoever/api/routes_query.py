@@ -305,32 +305,82 @@ async def _build_chat_result(question: str, tenant_id: str) -> dict:
     }
 
 
+_META_PROMPT = """你是数据库结构讲解助手。根据用户的问题和数据库表结构作答。
+
+数据库表结构：
+{schema}
+
+用户问题：{question}
+
+判断用户是想「查看全部表清单」还是「介绍某一张具体表」：
+- 若指向某一张具体表（如"介绍下XX表"、"XX表有哪些字段/结构/用途"）：
+  先写一句该表用途的中文介绍（30字以内），接着单独一行输出 `## TABLE 表名`。
+  例如：\n案件受害人表，记录受害人的身份与联系方式等基本信息。\n## TABLE case_victim
+- 否则（泛指所有表/想了解整个数据库）：
+  为每张表写一句10字以内的中文说明，输出格式：表名|说明，每行一个。
+只输出上述内容，不要额外解释，不要用代码块围栏。"""
+
+
 async def _build_meta_result(question: str, tenant_id: str) -> dict:
-    """元数据问题：实时内省数据库表结构并返回表清单，不调 SQL 生成。
-    表详情来自 live introspection（information_schema），无需额外维护表详情数据。"""
+    """元数据问题：实时内省数据库表结构，不调 SQL 生成。
+
+    - 泛指"有哪些表" → 全表清单（表名/列数/说明）；
+    - 指向具体表（"介绍下XX表"）→ 该表结构卡片（用途 + 全部字段/类型/说明）。
+    表详情来自 live introspection（information_schema），无需额外维护表详情数据。
+    """
     connector = get_connector(tenant_id)
     tables = connector.get_all_tables_info()
-    # 用轻量 LLM 给每张表生成一句话描述（~100 token，< 1s）
+
+    def _schema_summary(max_cols: int = 100) -> str:
+        lines = []
+        for t in tables:
+            cols = ", ".join(
+                f"{c['name']}({c['type']})"
+                + (f" — {c['comment']}" if c.get("comment") else "")
+                for c in t.columns[:max_cols]
+            )
+            lines.append(f"{t.name}: {cols}")
+        return "\n".join(lines)
+
     table_descriptions: dict[str, str] = {}
+    single_table: str | None = None
+    single_intro: str = ""
     try:
         from ..interpreter import _get_light_llm
         from langchain_core.messages import HumanMessage
         llm = _get_light_llm("chat")
-        schema_summary = "\n".join(
-            f"{t.name}: {', '.join(c['name']+'('+c['type']+')' for c in t.columns[:6])}"
-            for t in tables
-        )
-        prompt = f"以下是一个数据库的所有表及字段。请为每张表写一句简短的中文说明（10字以内），描述这张表大概是做什么的。输出格式: 表名|说明，每行一个。\n\n{schema_summary}"
+        prompt = _META_PROMPT.format(schema=_schema_summary(), question=question)
         resp = await llm.ainvoke([HumanMessage(content=prompt)])
         text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
-        for line in text.split("\n"):
-            parts = line.strip().split("|", 1)
-            if len(parts) == 2:
-                table_descriptions[parts[0].strip()] = parts[1].strip()
+        # 具体表模式：`## TABLE <name>` 之前的文本 = 用途介绍
+        m = re.search(r"^##\s*TABLE\s+(\S+)\s*$", text, re.M)
+        if m and any(t.name == m.group(1) for t in tables):
+            single_table = m.group(1)
+            before = text[:m.start()].strip()
+            single_intro = " ".join(before.split())[:120]
+        else:
+            # 全表清单模式：每行 `表名|说明`
+            for line in text.split("\n"):
+                parts = line.strip().split("|", 1)
+                if len(parts) == 2:
+                    table_descriptions[parts[0].strip()] = parts[1].strip()
     except Exception:
         pass  # LLM 不可用时降级为字段名
 
-    columns = ["表名", "列数", "说明"]
+    # —— 单表详情卡片 ——
+    if single_table:
+        t = next(x for x in tables if x.name == single_table)
+        rows = [[c["name"], c["type"], c.get("comment") or ""] for c in t.columns]
+        return {
+            "question": question,
+            "sql": f"-- 表结构介绍：{t.name}",
+            "explanation": single_intro or f"「{t.name}」表结构（{len(t.columns)} 个字段）：",
+            "columns": ["字段名", "类型", "说明"],
+            "rows": rows, "row_count": len(rows),
+            "executed": True, "from_cache": False,
+        }
+
+    # —— 全表清单 ——
     rows: list[list] = []
     for t in tables:
         desc = table_descriptions.get(t.name, "")
@@ -343,7 +393,7 @@ async def _build_meta_result(question: str, tenant_id: str) -> dict:
         "question": question,
         "sql": "-- 系统内省（元数据总结，~100 token）",
         "explanation": f"数据库共有 {len(tables)} 张表",
-        "columns": columns, "rows": rows, "row_count": len(rows),
+        "columns": ["表名", "列数", "说明"], "rows": rows, "row_count": len(rows),
         "executed": True, "from_cache": False,
     }
 

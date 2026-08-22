@@ -674,7 +674,7 @@ class TestMetaShortCircuit:
         assert len(calls) >= 1, "数据查询应触发 SQL 生成（不被短路）"
 
     def _patch_chat_llm(self, monkeypatch, text):
-        """把闲聊 LLM 换成固定回复的 fake，避免真实 LLM 不稳定。"""
+        """把闲聊/meta LLM 换成固定回复的 fake，避免真实 LLM 不稳定。"""
         from types import SimpleNamespace as _NS
 
         class _FakeChatLLM:
@@ -683,6 +683,64 @@ class TestMetaShortCircuit:
 
         monkeypatch.setattr("octoever.interpreter._get_light_llm",
                             lambda role="chat": _FakeChatLLM())
+
+    def _patch_meta_llm(self, monkeypatch, chat_text, precheck_intent="meta"):
+        """按 role 分发：precheck → 固定意图（让"介绍下X表"被判 meta），chat → meta 内容。"""
+        from types import SimpleNamespace as _NS
+
+        class _FakeLLM:
+            def __init__(self, role):
+                self._role = role
+
+            async def ainvoke(self, messages):
+                if self._role == "precheck":
+                    return _NS(content=precheck_intent)
+                return _NS(content=chat_text)
+
+        monkeypatch.setattr("octoever.interpreter._get_light_llm",
+                            lambda role="chat": _FakeLLM(role))
+
+    def test_meta_specific_table_returns_single_card(self, client, monkeypatch):
+        """回归：'介绍下XX表' 应返回该表的结构卡片，而非全表清单。
+        meta 的 LLM 输出 `## TABLE users` 标记 → 切换到单表详情卡片。"""
+        self._patch_meta_llm(monkeypatch, "用户表，存放用户基本信息。\n## TABLE users")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={"question": "介绍下用户表吧"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sql"] == "-- 表结构介绍：users"
+        assert data["explanation"] == "用户表，存放用户基本信息。"
+        assert data["columns"] == ["字段名", "类型", "说明"]
+        names = [r[0] for r in data["rows"]]
+        assert names == ["id", "name", "email"], f"应返回 users 的字段，实际 {names}"
+        assert all(len(r) == 3 for r in data["rows"])
+        assert calls == [], "单表介绍不应触发 SQL 生成"
+
+    def test_meta_specific_table_unknown_falls_back_to_list(self, client, monkeypatch):
+        """LLM 输出不存在的表名 → 安全回退为全表清单，不报错。"""
+        self._patch_meta_llm(monkeypatch, "用户表介绍\n## TABLE not_exist")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={"question": "介绍下用户表吧"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert sorted(r[0] for r in data["rows"]) == ["orders", "users"]
+        assert data["explanation"] == "数据库共有 2 张表"
+        assert calls == []
+
+    def test_meta_general_list_still_full_list(self, client, monkeypatch):
+        """回归：泛指'有哪些表'仍输出全表清单，不因 meta LLM 有说明能力就切成单表。"""
+        self._patch_chat_llm(monkeypatch, "users|用户表\norders|订单表")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={"question": "数据库有哪些表？"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["explanation"] == "数据库共有 2 张表"
+        assert sorted(r[0] for r in data["rows"]) == ["orders", "users"]
+        # 全表清单模式：说明来自 LLM 的行 `表名|说明`
+        desc_by_name = {r[0]: r[2] for r in data["rows"]}
+        assert desc_by_name["users"] == "用户表"
+        assert desc_by_name["orders"] == "订单表"
+        assert calls == []
 
     def test_chat_short_circuits_non_stream(self, client, monkeypatch):
         """闲聊短路：返回纯文本回复，sql 为空，不触发 SQL 生成。"""
