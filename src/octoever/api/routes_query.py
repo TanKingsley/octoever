@@ -3,7 +3,7 @@
 """
 from __future__ import annotations
 
-import asyncio, json, logging, re, time, uuid
+import asyncio, hashlib, json, logging, re, time, uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, AsyncGenerator
@@ -14,6 +14,7 @@ import openpyxl
 
 from ..config import settings
 from ..cache import CacheResult, SemanticCache
+from ..db.db_profile import get_db_profile
 from ..db.executor import SQLExecutor
 from ..fewshot.retriever import FewShotRetriever
 from ..fewshot.store import FewShotExample, FewShotStore
@@ -271,6 +272,28 @@ async def preview_table(request: Request, table_name: str):
     }
 
 
+def _get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
+    """辅助提示词（meta/闲聊）：从模板存储取可编辑模板，缺失则惰性种子化。
+
+    模板 id 用 `{key}_{md5(tenant)[:6]}` 命名空间——PromptTemplate.id 是全局主键，
+    裸 key 会跨 tenant 撞。id 不以 builtin_ 开头 → 管理后台可编辑。"""
+    store = get_prompt_store(tenant_id)
+    if store is None:
+        return fallback
+    tpl_id = f"{key}_{hashlib.md5(tenant_id.encode()).hexdigest()[:6]}"
+    try:
+        tpl = store.get(tpl_id)
+        if tpl and tpl.system_prompt:
+            return tpl.system_prompt
+        store.create_with_id(tpl_id, name=f"{key}（系统辅助·可编辑）",
+                             system_prompt=fallback,
+                             description="惰性种子化的辅助提示词，可在管理后台编辑",
+                             is_default=False)
+    except Exception as e:
+        logger.warning(f"辅助模板 {key} 读取/种子化失败，用内置兜底: {e}")
+    return fallback
+
+
 _CHAT_SYS = """你是 OctoEver 数据查询助手，用中文与用户轻松交谈。
 用户可能只是打招呼/闲聊（你好、谢谢、再见、问你能做什么），也可能提出数据查询问题。
 - 闲聊：直接友好回应，一句话即可，不要生成任何 SQL 或代码。
@@ -289,8 +312,9 @@ async def _build_chat_result(question: str, tenant_id: str) -> dict:
         from langchain_core.messages import HumanMessage, SystemMessage
         from ..interpreter import _get_light_llm
         llm = _get_light_llm("chat")
+        sys_prompt = _get_aux_prompt(tenant_id, "chat_default", _CHAT_SYS)
         resp = await llm.ainvoke([
-            SystemMessage(content=_CHAT_SYS),
+            SystemMessage(content=sys_prompt),
             HumanMessage(content=question),
         ])
         text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
@@ -305,20 +329,20 @@ async def _build_chat_result(question: str, tenant_id: str) -> dict:
     }
 
 
-_META_PROMPT = """你是数据库结构讲解助手。根据用户的问题和数据库表结构作答。
+_META_PROMPT = """你是 OctoEver 的数据库结构讲解助手。下面是当前数据库的「表概览」（已理解每张表的用途与字段含义）和原始表结构摘要。
 
-数据库表结构：
+【数据库表概览】
+{profile}
+
+【原始表结构摘要】
 {schema}
 
 用户问题：{question}
 
-判断用户是想「查看全部表清单」还是「介绍某一张具体表」：
-- 若指向某一张具体表（如"介绍下XX表"、"XX表有哪些字段/结构/用途"）：
-  先写一句该表用途的中文介绍（30字以内），接着单独一行输出 `## TABLE 表名`。
-  例如：\n案件受害人表，记录受害人的身份与联系方式等基本信息。\n## TABLE case_victim
-- 否则（泛指所有表/想了解整个数据库）：
-  为每张表写一句10字以内的中文说明，输出格式：表名|说明，每行一个。
-只输出上述内容，不要额外解释，不要用代码块围栏。"""
+只输出结果，不要额外解释，不要使用代码块围栏：
+- 问「有哪些表 / 数据库结构 / 当前数据库情况」→ 每行输出 `表名|一句话说明`（10字以内），优先使用表概览中的用途。
+- 问「介绍下XX表 / XX表的结构/字段/用途」→ 先写一句该表用途的中文介绍（20~30字，结合表概览与该表字段），再单独一行输出 `## TABLE 表名`，表名必须与上面列出的完全一致。
+若表概览为空，则以原始表结构摘要为准作答。"""
 
 
 async def _build_meta_result(question: str, tenant_id: str) -> dict:
@@ -339,8 +363,17 @@ async def _build_meta_result(question: str, tenant_id: str) -> dict:
                 + (f" — {c['comment']}" if c.get("comment") else "")
                 for c in t.columns[:max_cols]
             )
-            lines.append(f"{t.name}: {cols}")
+            head = f"{t.name}" + (f" — {t.comment}" if getattr(t, "comment", "") else "")
+            lines.append(f"{head}: {cols}")
         return "\n".join(lines)
+
+    # 全库表概览（指纹缓存，失败不致命）：让 LLM 不用每次从原始列堆重新推导表用途
+    profile = ""
+    if settings.db_profile_enabled:
+        try:
+            profile = await get_db_profile(tenant_id)
+        except Exception as e:
+            logger.warning(f"表概览获取失败，meta 退化为纯结构摘要: {e}")
 
     table_descriptions: dict[str, str] = {}
     single_table: str | None = None
@@ -348,8 +381,9 @@ async def _build_meta_result(question: str, tenant_id: str) -> dict:
     try:
         from ..interpreter import _get_light_llm
         from langchain_core.messages import HumanMessage
-        llm = _get_light_llm("chat")
-        prompt = _META_PROMPT.format(schema=_schema_summary(), question=question)
+        llm = _get_light_llm("meta")
+        prompt = _get_aux_prompt(tenant_id, "meta_default", _META_PROMPT).format(
+            profile=profile, schema=_schema_summary(), question=question)
         resp = await llm.ainvoke([HumanMessage(content=prompt)])
         text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
         # 具体表模式：`## TABLE <name>` 之前的文本 = 用途介绍

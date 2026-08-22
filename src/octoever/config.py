@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     schema_sample_rows: int = 2         # 每表样例行数（0=不带样例，schema prompt 更小）
     rerank_min_count: int = 6           # 检索候选数 ≥ 该值才启用 HTTP 精排（小候选集直接余弦排序，省延迟）
 
+    # ---- 数据库表概览（全库中文理解，指纹缓存）----
+    db_profile_enabled: bool = True         # 总开关
+    db_profile_in_sql_prompt: bool = True   # 是否注入 SQL 生成 schema 提示词（meta 问答不受此控）
+    db_profile_max_chars: int = 1500        # SQL 生成注入长度上限（控制 token 成本；meta 问答不限）
+
     # ---- 安全 ----
     allow_execution: bool = True
     sql_timeout: int = 30

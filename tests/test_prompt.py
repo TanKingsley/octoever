@@ -47,6 +47,24 @@ class TestPromptTemplateStore:
         # user_prompt 应使用默认值
         assert "{question}" in tpl.user_prompt or tpl.user_prompt == BUILTIN_USER_PROMPT
 
+    def test_create_with_id(self, store):
+        """固定 id 创建：可 get 到；重复创建幂等返回已有记录。"""
+        tpl = store.create_with_id("custom_id1", name="固定ID模板", system_prompt="prompt A")
+        assert tpl.id == "custom_id1"
+        got = store.get("custom_id1")
+        assert got is not None and got.system_prompt == "prompt A"
+
+        again = store.create_with_id("custom_id1", name="重名", system_prompt="prompt B")
+        assert again.id == "custom_id1"
+        assert again.system_prompt == "prompt A"  # 幂等，不覆盖已有记录
+        assert store.get("custom_id1").system_prompt == "prompt A"
+
+    def test_create_delegates_to_create_with_id(self, store):
+        """create 仍是 uuid id，行为不变（回归）。"""
+        tpl = store.create(name="委托", system_prompt="p")
+        assert tpl.id and tpl.id != "custom_id1"
+        assert store.get(tpl.id) is not None
+
     def test_create_as_default(self, store):
         tpl = store.create(name="新默认", system_prompt="prompt", is_default=True)
         assert tpl.is_default is True

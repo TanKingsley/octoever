@@ -254,15 +254,21 @@ class PromptTemplateStore:
                 user_prompt=BUILTIN_USER_PROMPT, is_default=True,
             )
 
-    def create(self, name: str, system_prompt: str, user_prompt: str = "",
-               description: str = "", is_default: bool = False) -> PromptTemplate:
+    def create_with_id(self, template_id: str, name: str, system_prompt: str,
+                       user_prompt: str = "", description: str = "",
+                       is_default: bool = False) -> PromptTemplate:
+        """以固定 id 创建模板（幂等：已存在直接返回；跨 worker 竞态经 IntegrityError 兜底）。"""
+        from sqlalchemy.exc import IntegrityError
         from ..models.base import get_meta_session
         from ..models.nl2sql import PromptTemplate as PTModel
 
         self._ensure_loaded()
+        existing = self.get(template_id)
+        if existing is not None:
+            return existing
+
         now = datetime.now()
         now_str = now.strftime("%Y-%m-%d %H:%M:%S")
-        template_id = uuid.uuid4().hex[:12]
 
         # Persist to DB
         session = get_meta_session()
@@ -279,6 +285,14 @@ class PromptTemplateStore:
             )
             session.add(row)
             session.commit()
+        except IntegrityError:
+            session.rollback()
+            # 跨 worker 竞态：另一进程已插入同 id → 重新加载并读回
+            self._load()
+            existing = self.get(template_id)
+            if existing is not None:
+                return existing
+            raise
         except Exception:
             session.rollback()
             raise
@@ -297,6 +311,12 @@ class PromptTemplateStore:
                     t.is_default = False
             self._templates.insert(0, template)
         return template
+
+    def create(self, name: str, system_prompt: str, user_prompt: str = "",
+               description: str = "", is_default: bool = False) -> PromptTemplate:
+        return self.create_with_id(uuid.uuid4().hex[:12], name=name, system_prompt=system_prompt,
+                                   user_prompt=user_prompt, description=description,
+                                   is_default=is_default)
 
     def update(self, template_id: str, **kwargs) -> PromptTemplate | None:
         from ..models.base import get_meta_session

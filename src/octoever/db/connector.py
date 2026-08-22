@@ -28,10 +28,12 @@ def _display_type(col_type: str) -> str:
 class TableInfo:
     """单表元信息（送给 LLM 的结构化描述）。"""
 
-    def __init__(self, name: str, columns: list[dict[str, Any]], foreign_keys: list[dict[str, Any]]):
+    def __init__(self, name: str, columns: list[dict[str, Any]], foreign_keys: list[dict[str, Any]],
+                 comment: str = ""):
         self.name = name
         self.columns = columns  # [{name, type, nullable, primary_key, comment}]
         self.foreign_keys = foreign_keys  # [{column, referred_table, referred_column}]
+        self.comment = comment  # 表级注释（如「涉案银行卡/支付账户表」）
 
     def to_ddl(self) -> str:
         """生成简化的 CREATE TABLE 语句供 LLM 理解。"""
@@ -217,8 +219,18 @@ class DatabaseConnector:
                         "referred_column": ref_col,
                     })
 
+            # 表级注释（MySQL DDL 的 COMMENT='...'）；SQLite 等方言不支持，静默降级为空
+            table_comment = ""
+            try:
+                _tc = inspector.get_table_comment(table_name)
+                if _tc and _tc.get("text"):
+                    table_comment = _tc["text"]
+            except Exception:
+                table_comment = ""
+
             logger.debug(f"📋 表结构提取: {table_name}, {len(columns)} 列, {len(foreign_keys)} 外键")
-            return TableInfo(name=table_name, columns=columns, foreign_keys=foreign_keys)
+            return TableInfo(name=table_name, columns=columns, foreign_keys=foreign_keys,
+                             comment=table_comment)
         except Exception as e:
             logger.warning(f"⚠️ 表结构提取失败: {table_name}, error={e}")
             raise

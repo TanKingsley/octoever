@@ -15,6 +15,7 @@ from typing import Callable
 from ..config import settings
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
+from ..db.db_profile import get_db_profile
 from ..db.executor import SQLExecutor
 from .deps import (
     get_connector, get_executor, get_validator, get_engine,
@@ -380,6 +381,16 @@ async def run_pipeline(
         _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
     if semantic_context:
         schema_prompt = semantic_context + "\n" + schema_prompt
+    # 1.1 数据库表概览：全库中文理解（指纹缓存），前置给生成模型做业务背景
+    if settings.db_profile_enabled and settings.db_profile_in_sql_prompt and schema_prompt:
+        try:
+            _profile = await get_db_profile(tenant_id)
+            if _profile:
+                if len(_profile) > settings.db_profile_max_chars:
+                    _profile = _profile[:settings.db_profile_max_chars]
+                schema_prompt = f"# 数据库表概览\n{_profile}\n\n# 本次查询相关表结构\n{schema_prompt}"
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 1/8 — 表概览注入失败（非致命）: {e}")
     import re as _re
     _schema_tables = _re.findall(r"CREATE TABLE(?: IF NOT EXISTS)?\s+[`\"']?([A-Za-z_][\w]*)", schema_prompt, _re.I)
     if _schema_tables:

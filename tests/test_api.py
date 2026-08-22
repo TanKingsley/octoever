@@ -156,6 +156,14 @@ def client(monkeypatch, mock_embedding_provider):
     monkeypatch.setattr("octoever.api.deps.get_stats_aggregator", lambda tid="default": None)
     monkeypatch.setattr("octoever.api.deps._SCHEMA_INDEXED", {"default": False})
 
+    # 表概览隔离：meta/SQL 测试不触发 db_profile 的 LLM 生成与 data/ 落盘
+    # （get_db_profile 名字在 routes_query/pipeline import 时已绑定，需各模块分别 patch）
+    async def _no_db_profile(tenant_id="default", *, persist_dir=None):
+        return ""
+    monkeypatch.setattr("octoever.db.db_profile.get_db_profile", _no_db_profile)
+    monkeypatch.setattr("octoever.api.routes_query.get_db_profile", _no_db_profile)
+    monkeypatch.setattr("octoever.api.pipeline.get_db_profile", _no_db_profile)
+
     # routes_query / routes_crud_training 直接 import 了这些函数，需额外 patch 本地引用
     # （routes_crud 现在是纯 router 聚合，不再持有 store 函数，无需 patch）
     monkeypatch.setattr("octoever.api.routes_query.get_fewshot_store", _mock_fewshot_store)
