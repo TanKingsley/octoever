@@ -608,6 +608,12 @@ var QueryStore = reactive({
         const data = await fallback.json();
         this._lastDurationMs = Date.now() - t0;
         this.messages.splice(msgIdx, 1);
+        // 闲聊回复（无 SQL，有 explanation）→ 卡片输出
+        if (!data.sql && data.explanation) {
+          this.addMessage({ type:'chat', text: data.explanation });
+          this.executing = false;
+          return;
+        }
         if (data.sql) {
           this._setResult(data); this.currentPage = 1;
           (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
@@ -695,6 +701,15 @@ var QueryStore = reactive({
         if (thinkStages) this.messages[replaceIdx].thinkStages = thinkStages;
       }
 
+      // 闲聊回复（无 SQL，有 explanation）→ 卡片输出，不走 SQL 结果卡
+      if (finalData && !finalData.sql && finalData.explanation) {
+        this.addMessage({ type:'chat', text: finalData.explanation });
+        if (this.currentConvId) this.loadConversations();
+        await this.loadHistory();
+        this.executing = false;
+        return;
+      }
+
       if (finalData && finalData.sql) {
         if (finalData.conversation_id && !this.currentConvId) {
           this.currentConvId = finalData.conversation_id;
@@ -706,14 +721,6 @@ var QueryStore = reactive({
         this._lastDurationMs = finalData.total_elapsed_ms || 0;
         this._setResult(finalData);
         this.currentPage = 1;
-        // 闲聊回复（无 SQL，有 explanation）
-        if (!finalData.sql && finalData.explanation) {
-          this.addMessage({ type:'chat', text:finalData.explanation });
-          if (this.currentConvId) this.loadConversations();
-          this.loadHistory();
-          this.executing = false;
-          return;
-        }
         // Smart chart Y axis: pick first numeric column
         if (finalData.columns && finalData.rows && finalData.rows.length) {
           this.yCol = finalData.columns.findIndex((c,i) => finalData.rows.some(r => typeof r[i] === 'number'));

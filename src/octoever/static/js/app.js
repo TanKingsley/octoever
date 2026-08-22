@@ -486,7 +486,10 @@ app.component('msg-loading', {
   </div>`
 });
 app.component('msg-error', { props:['text'], template: `<div class="error-box"><strong>❌ 请求失败</strong><br>{{ text }}</div>` });
-app.component('msg-chat', { props:['text'], template: `<div class="chat-a"><div style="font-size:13px;white-space:pre-wrap">{{ text }}</div></div>` });
+app.component('msg-chat', { props:['text'], template: `<div class="chat-a chat-card">
+  <div class="chat-card-head">🤖 AI 助手</div>
+  <div class="chat-card-body">{{ text }}</div>
+</div>` });
 
 /* Scroll-to-bottom FAB + auto-scroll */
 app.component('scroll-bottom-fab', {
