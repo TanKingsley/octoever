@@ -618,6 +618,62 @@ class TestQueryEndpoint:
         assert captured["question"] == "帮我查一下张某的涉案流水"
 
 
+class TestMetaShortCircuit:
+    """元数据/闲聊问题在路由层短路：不触发 SQL 生成流水线（普通 + SSE 端点都要）。"""
+
+    def _spy_engine(self, monkeypatch):
+        """给 MockEngine.generate_sql 加调用计数（meta 短路时不应被调用）。"""
+        calls = []
+        orig_gen = MockEngine.generate_sql
+
+        async def _spy_gen(self, question, *a, **k):
+            calls.append(question)
+            return await orig_gen(self, question, *a, **k)
+
+        monkeypatch.setattr(MockEngine, "generate_sql", _spy_gen)
+        return calls
+
+    def test_meta_short_circuits_non_stream(self, client, monkeypatch):
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={"question": "数据库有多少张表？"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["executed"] is True
+        assert data["explanation"] == "数据库共有 2 张表"          # 测试库 users + orders
+        assert sorted(r[0] for r in data["rows"]) == ["orders", "users"]  # 实时内省，无需 SQL
+        assert data["row_count"] == 2
+        assert calls == [], "meta 问题不应触发 SQL 生成"
+
+    def test_meta_short_circuits_stream(self, client, monkeypatch):
+        """SSE 端点同样短路 meta —— 回归：UI 走 /query/stream，此前 meta 会漏进 SQL 生成。"""
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query/stream", json={"question": "有多少张表？"})
+        assert resp.status_code == 200
+        body = resp.content.decode("utf-8")
+        # 收集所有 SSE 事件
+        events = []
+        for line in body.split("\n"):
+            if line.startswith("data: "):
+                import json as _json
+                events.append(_json.loads(line[6:]))
+        assert len(events) >= 1
+        done = [e for e in events if e.get("stage") == "done"]
+        assert len(done) == 1, f"应恰好一个 done 事件，实际 {len(done)} 个"
+        d = done[0]
+        assert d["sql"].startswith("--")                     # 内省注释，非真实 SQL
+        assert d["explanation"] == "数据库共有 2 张表"
+        assert sorted(r[0] for r in d["rows"]) == ["orders", "users"]
+        assert calls == [], "SSE 端点 meta 也不应触发 SQL 生成"
+
+    def test_data_query_still_generates(self, client, monkeypatch):
+        """回归：普通数据查询不被短路，仍走 SQL 生成。"""
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={"question": "查询所有用户的姓名", "execute": False})
+        assert resp.status_code == 200
+        assert resp.json()["sql"] == "SELECT * FROM users"
+        assert len(calls) >= 1, "数据查询应触发 SQL 生成（不被短路）"
+
+
 class TestBuildFixSchema:
     """_build_fix_schema 精简修复 schema 的行为（P0：fix_sql 提示词瘦身）。"""
 

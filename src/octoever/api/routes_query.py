@@ -271,6 +271,68 @@ async def preview_table(request: Request, table_name: str):
     }
 
 
+async def _build_chat_result(question: str, tenant_id: str) -> dict:
+    """闲聊回复：直接调 LLM 生成非 SQL 文本。返回 dict；若 LLM 误判成 SQL 返回 {}（走正常流水线）。"""
+    engine = get_engine(tenant_id)
+    chat_result = await engine.generate_sql(
+        question=question,
+        schema_prompt="(chat mode)",
+        fewshot_prompt="",
+    )
+    chat_text = chat_result.raw_response or ""
+    # 如果包含代码块，说明 LLM 误判为 SQL，走正常流水线
+    if "```sql" not in chat_text.lower() and "```" not in chat_text:
+        return {
+            "sql": "",
+            "explanation": chat_text[:settings.sse_rows_cap] or "你好！我是 NL2SQL 助手，可以帮你把自然语言转成 SQL 查询。试试输入「查询所有用户」吧！",
+            "executed": False,
+        }
+    return {}
+
+
+async def _build_meta_result(question: str, tenant_id: str) -> dict:
+    """元数据问题：实时内省数据库表结构并返回表清单，不调 SQL 生成。
+    表详情来自 live introspection（information_schema），无需额外维护表详情数据。"""
+    connector = get_connector(tenant_id)
+    tables = connector.get_all_tables_info()
+    # 用轻量 LLM 给每张表生成一句话描述（~100 token，< 1s）
+    table_descriptions: dict[str, str] = {}
+    try:
+        from ..interpreter import _get_light_llm
+        from langchain_core.messages import HumanMessage
+        llm = _get_light_llm("chat")
+        schema_summary = "\n".join(
+            f"{t.name}: {', '.join(c['name']+'('+c['type']+')' for c in t.columns[:6])}"
+            for t in tables
+        )
+        prompt = f"以下是一个数据库的所有表及字段。请为每张表写一句简短的中文说明（10字以内），描述这张表大概是做什么的。输出格式: 表名|说明，每行一个。\n\n{schema_summary}"
+        resp = await llm.ainvoke([HumanMessage(content=prompt)])
+        text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
+        for line in text.split("\n"):
+            parts = line.strip().split("|", 1)
+            if len(parts) == 2:
+                table_descriptions[parts[0].strip()] = parts[1].strip()
+    except Exception:
+        pass  # LLM 不可用时降级为字段名
+
+    columns = ["表名", "列数", "说明"]
+    rows: list[list] = []
+    for t in tables:
+        desc = table_descriptions.get(t.name, "")
+        if not desc:
+            desc = ", ".join(c["name"] for c in t.columns[:4])
+            if len(t.columns) > 4:
+                desc += f" (+{len(t.columns) - 4})"
+        rows.append([t.name, len(t.columns), desc])
+    return {
+        "question": question,
+        "sql": "-- 系统内省（元数据总结，~100 token）",
+        "explanation": f"数据库共有 {len(tables)} 张表",
+        "columns": columns, "rows": rows, "row_count": len(rows),
+        "executed": True, "from_cache": False,
+    }
+
+
 @router.post("/query", response_model=SQLResult)
 async def natural_language_query(req: NLQueryRequest, request: Request):
     """核心接口：自然语言 → SQL → (可选执行)。"""
@@ -279,66 +341,15 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
     logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
     t0 = time.perf_counter()
     try:
-        # 意图分类：闲聊直接走 LLM，不触发 SQL 流水线
+        # 意图分类：闲聊/元数据直接短路，不触发 SQL 流水线
         intent = await _classify_intent(req.question)
         if intent == "chat":
-            engine = get_engine(get_tenant(request))
-            chat_result = await engine.generate_sql(
-                question=req.question,
-                schema_prompt="(chat mode)",
-                fewshot_prompt="",
-            )
-            # 提取 LLM 回复文本（非 SQL）
-            import re as _re
-            chat_text = chat_result.raw_response or ""
-            # 如果包含代码块，说明 LLM 误判为 SQL，走正常流水线
-            if "```sql" not in chat_text.lower() and "```" not in chat_text:
-                return SQLResult(
-                    sql="",
-                    explanation=chat_text[:settings.sse_rows_cap] or "你好！我是 NL2SQL 助手，可以帮你把自然语言转成 SQL 查询。试试输入「查询所有用户」吧！",
-                    executed=False,
-                )
-
-        # 元数据问题：直接返回内省结果，不调 LLM
+            chat_result = await _build_chat_result(req.question, get_tenant(request))
+            if chat_result:
+                return SQLResult(**chat_result)
+        # 元数据问题：直接返回内省结果，不调 SQL 生成
         if intent == "meta":
-            connector = get_connector(get_tenant(request))
-            tables = connector.get_all_tables_info()
-            # 用轻量 LLM 给每张表生成一句话描述（~100 token，< 1s）
-            import asyncio as _asyncio
-            table_descriptions: dict[str, str] = {}
-            try:
-                from ..interpreter import _get_light_llm
-                from langchain_core.messages import HumanMessage
-                llm = _get_light_llm("chat")
-                schema_summary = "\n".join(
-                    f"{t.name}: {', '.join(c['name']+'('+c['type']+')' for c in t.columns[:6])}"
-                    for t in tables
-                )
-                prompt = f"以下是一个数据库的所有表及字段。请为每张表写一句简短的中文说明（10字以内），描述这张表大概是做什么的。输出格式: 表名|说明，每行一个。\n\n{schema_summary}"
-                resp = await llm.ainvoke([HumanMessage(content=prompt)])
-                text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
-                for line in text.split("\n"):
-                    parts = line.strip().split("|", 1)
-                    if len(parts) == 2:
-                        table_descriptions[parts[0].strip()] = parts[1].strip()
-            except Exception:
-                pass  # LLM 不可用时降级为字段名
-
-            columns = ["表名", "列数", "说明"]
-            rows: list[list] = []
-            for t in tables:
-                desc = table_descriptions.get(t.name, "")
-                if not desc:
-                    desc = ", ".join(c["name"] for c in t.columns[:4])
-                    if len(t.columns) > 4:
-                        desc += f" (+{len(t.columns) - 4})"
-                rows.append([t.name, len(t.columns), desc])
-            return SQLResult(
-                sql="-- 系统内省（元数据总结，~100 token）",
-                explanation=f"数据库共有 {len(tables)} 张表",
-                columns=columns, rows=rows, row_count=len(rows),
-                executed=True, from_cache=False,
-            )
+            return SQLResult(**await _build_meta_result(req.question, get_tenant(request)))
 
         data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request), intent_hint=intent)
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
@@ -373,6 +384,20 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
         async def _run_pipeline():
             try:
                 intent = await _classify_intent(req.question)
+                # 闲聊 / 元数据短路：不触发 SQL 流水线（与 /query 端点一致）
+                if intent == "chat":
+                    chat_result = await _build_chat_result(req.question, get_tenant(request))
+                    if chat_result:
+                        chat_result["total_elapsed_ms"] = round((time.perf_counter()-t0)*1000)
+                        await queue.put({"stage": "done", **chat_result})
+                        return
+                if intent == "meta":
+                    meta_result = await _build_meta_result(req.question, get_tenant(request))
+                    await queue.put({
+                        "stage": "done", **meta_result,
+                        "total_elapsed_ms": round((time.perf_counter()-t0)*1000),
+                    })
+                    return
                 data = await run_pipeline(req, request_id, on_event=_collect, username=username, tenant_id=get_tenant(request), intent_hint=intent)
                 total_ms = round((time.perf_counter()-t0)*1000)
                 await queue.put({
