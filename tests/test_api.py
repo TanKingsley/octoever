@@ -673,6 +673,42 @@ class TestMetaShortCircuit:
         assert resp.json()["sql"] == "SELECT * FROM users"
         assert len(calls) >= 1, "数据查询应触发 SQL 生成（不被短路）"
 
+    def _patch_chat_llm(self, monkeypatch, text):
+        """把闲聊 LLM 换成固定回复的 fake，避免真实 LLM 不稳定。"""
+        from types import SimpleNamespace as _NS
+
+        class _FakeChatLLM:
+            async def ainvoke(self, messages):
+                return _NS(content=text)
+
+        monkeypatch.setattr("octoever.interpreter._get_light_llm",
+                            lambda role="chat": _FakeChatLLM())
+
+    def test_chat_short_circuits_non_stream(self, client, monkeypatch):
+        """闲聊短路：返回纯文本回复，sql 为空，不触发 SQL 生成。"""
+        self._patch_chat_llm(monkeypatch, "你好呀！有什么想查的？")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={"question": "你好"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sql"] == ""
+        assert data["explanation"] == "你好呀！有什么想查的？"
+        assert calls == [], "闲聊不应触发 SQL 生成"
+
+    def test_chat_short_circuits_stream(self, client, monkeypatch):
+        """SSE 端点闲聊同样短路（回归：UI 主走流式端点）。"""
+        self._patch_chat_llm(monkeypatch, "在的，有什么数据要查？")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query/stream", json={"question": "谢谢"})
+        assert resp.status_code == 200
+        import json as _json
+        events = [_json.loads(l[6:]) for l in resp.content.decode("utf-8").split("\n") if l.startswith("data: ")]
+        done = [e for e in events if e.get("stage") == "done"]
+        assert len(done) == 1
+        assert done[0]["sql"] == ""
+        assert done[0]["explanation"] == "在的，有什么数据要查？"
+        assert calls == [], "SSE 闲聊也不应触发 SQL 生成"
+
 
 class TestBuildFixSchema:
     """_build_fix_schema 精简修复 schema 的行为（P0：fix_sql 提示词瘦身）。"""

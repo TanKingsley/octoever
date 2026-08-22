@@ -271,23 +271,38 @@ async def preview_table(request: Request, table_name: str):
     }
 
 
+_CHAT_SYS = """你是 OctoEver 数据查询助手，用中文与用户轻松交谈。
+用户可能只是打招呼/闲聊（你好、谢谢、再见、问你能做什么），也可能提出数据查询问题。
+- 闲聊：直接友好回应，一句话即可，不要生成任何 SQL 或代码。
+- 数据查询：简短引导用户说清要查什么，同样不要生成 SQL。
+只输出纯文本回复，不要使用任何 markdown 代码块（```）围栏。"""
+
+
 async def _build_chat_result(question: str, tenant_id: str) -> dict:
-    """闲聊回复：直接调 LLM 生成非 SQL 文本。返回 dict；若 LLM 误判成 SQL 返回 {}（走正常流水线）。"""
-    engine = get_engine(tenant_id)
-    chat_result = await engine.generate_sql(
-        question=question,
-        schema_prompt="(chat mode)",
-        fewshot_prompt="",
-    )
-    chat_text = chat_result.raw_response or ""
-    # 如果包含代码块，说明 LLM 误判为 SQL，走正常流水线
-    if "```sql" not in chat_text.lower() and "```" not in chat_text:
-        return {
-            "sql": "",
-            "explanation": chat_text[:settings.sse_rows_cap] or "你好！我是 NL2SQL 助手，可以帮你把自然语言转成 SQL 查询。试试输入「查询所有用户」吧！",
-            "executed": False,
-        }
-    return {}
+    """闲聊回复：用专用闲聊 prompt 调轻量 LLM，不触发 SQL 生成流水线。
+
+    曾复用 SQL 生成引擎（SQL_AGENT_PROMPT + "(chat mode)"），真实 LLM 对着
+    "请生成 SQL"的指令回闲聊时经常包代码块/带 SQL 注释，被误判为"LLM 误判成 SQL"
+    而漏回完整 SQL 流水线——闲聊又走了一次 SQL 生成。改用独立 chat prompt 后稳定。
+    """
+    try:
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from ..interpreter import _get_light_llm
+        llm = _get_light_llm("chat")
+        resp = await llm.ainvoke([
+            SystemMessage(content=_CHAT_SYS),
+            HumanMessage(content=question),
+        ])
+        text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
+    except Exception as e:
+        logger.warning(f"闲聊回复失败，用默认话术: {e}")
+        text = ""
+    return {
+        "sql": "",
+        "explanation": (text[:settings.sse_rows_cap]
+                        or "你好！我是数据查询助手，可以帮你把自然语言转成 SQL 查询。试试输入「查询所有用户」吧！"),
+        "executed": False,
+    }
 
 
 async def _build_meta_result(question: str, tenant_id: str) -> dict:
