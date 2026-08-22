@@ -107,10 +107,29 @@ class TestConversationStore:
         store.add_turn(conv.id, "筛选北京的", "SELECT * FROM users WHERE city='北京'")
 
         prompt = store.build_context_prompt(conv.id)
-        assert "Conversation History" in prompt
-        assert "查询所有用户" in prompt
-        assert "SELECT * FROM users" in prompt
+        # 最近一轮全量（问题 + SQL + 结果），标"重点参考"
+        assert "最近一轮（最重要，重点参考）" in prompt
         assert "筛选北京的" in prompt
+        assert "SELECT * FROM users WHERE city='北京'" in prompt
+        # 更早轮次压缩为问题 + 结果摘要，不带 SQL（权重排版：最近全量、早前摘要）
+        assert "查询所有用户" in prompt
+        assert prompt.count("SQL:") == 1, "只有最近一轮带完整 SQL，早前轮次压缩掉"
+        assert "早前第 1 轮" in prompt
+
+    def test_get_query_turns_filters_chat(self, store):
+        conv = store.create()
+        store.add_turn(conv.id, "你好呀", "")  # 闲聊轮（无 SQL）
+        store.add_turn(conv.id, "查询账户", "SELECT * FROM case_account")
+        store.add_turn(conv.id, "谢谢", "")  # 无 SQL
+        store.add_turn(conv.id, "按金额排序", "SELECT * FROM case_account ORDER BY total_in_flow")
+
+        q = store.get_query_turns(conv.id, limit=5)
+        assert [t.question for t in q] == ["查询账户", "按金额排序"]
+
+    def test_get_query_turns_meta_only_empty(self, store):
+        conv = store.create()
+        store.add_turn(conv.id, "有哪些表", "")
+        assert store.get_query_turns(conv.id) == []
 
     def test_build_context_prompt_empty(self, store):
         conv = store.create()

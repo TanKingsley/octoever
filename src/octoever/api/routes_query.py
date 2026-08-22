@@ -340,7 +340,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
                 executed=True, from_cache=False,
             )
 
-        data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request))
+        data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request), intent_hint=intent)
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
         return SQLResult(**data)
     except Exception as e:
@@ -372,7 +372,8 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
         # 后台运行 pipeline，事件通过 queue 实时流出
         async def _run_pipeline():
             try:
-                data = await run_pipeline(req, request_id, on_event=_collect, username=username, tenant_id=get_tenant(request))
+                intent = await _classify_intent(req.question)
+                data = await run_pipeline(req, request_id, on_event=_collect, username=username, tenant_id=get_tenant(request), intent_hint=intent)
                 total_ms = round((time.perf_counter()-t0)*1000)
                 await queue.put({
                     'stage': 'done', 'question': data['question'], 'sql': data['sql'],

@@ -53,6 +53,8 @@ class ExportRequest(BaseModel):
 
 class SQLResult(BaseModel):
     question: str = ""
+    effective_question: str = ""  # 多轮上下文改写后的自包含问题（未改写时=question）
+    retrieval_query: str = ""  # 方案 b：检索用紧凑关键词（schema/doc/few-shot 用）
     sql: str
     explanation: str = ""
     executed: bool = False

@@ -472,6 +472,151 @@ class TestQueryEndpoint:
         assert has_error or not data["executed"], \
             f"DELETE should be blocked, got exec_err={data['execution_error']!r}, val_errs={data['validation_errors']}"
 
+    def test_multiturn_followup_uses_effective_question(self, client, monkeypatch):
+        """多轮追问：Step 0.5 判别为 follow_up 后改写为自包含问题，驱动生成；历史仍记原问题。"""
+        from types import SimpleNamespace
+
+        from octoever.conversation import contextualizer as ctx_mod
+        from octoever.conversation.store import ConversationTurn
+
+        turn = ConversationTurn(
+            id="t1", conversation_id="conv-test", created_at="2026-08-20 10:00:00",
+            question="不同地区的流入分布哪里最高？",
+            sql="SELECT native_place, SUM(total_in_flow) FROM case_account GROUP BY native_place",
+            row_count=10, key_insight="安徽省最高",
+        )
+
+        class FakeConvStore:
+            def __init__(self):
+                self.added = []
+
+            def get_query_turns(self, conv_id, limit=5):
+                return [turn]
+
+            def build_context_prompt(self, conv_id):
+                return "## 对话上下文"
+
+            def get_turns(self, conv_id, limit=1):
+                return [turn]
+
+            def create(self, title=""):
+                return SimpleNamespace(id="conv-test")
+
+            def add_turn(self, *a, **k):
+                self.added.append(a)
+
+        fake_store = FakeConvStore()
+        # Step 0.5 走 conversation.store.get_conversation_store（独立导入路径），
+        # Step 4/8 走 pipeline 模块级引用
+        monkeypatch.setattr("octoever.conversation.store.get_conversation_store", lambda tid="default": fake_store)
+        monkeypatch.setattr("octoever.api.pipeline.get_conversation_store", lambda tid="default": fake_store)
+
+        # 固定上下文理解结果：判别 follow_up → 改写为自包含问题（含紧凑检索关键词）
+        async def _fake_ctx(question, turns, *, intent="query", llm=None):
+            from octoever.conversation.contextualizer import ContextResult
+            return ContextResult(intent="query", relation="follow_up",
+                                 effective_question="浙江省的流入分布情况如何",
+                                 retrieval_query="浙江 地区 流入 分布", rewritten=True)
+
+        monkeypatch.setattr(ctx_mod, "contextualize", _fake_ctx)
+
+        # 捕获生成阶段实际拿到的 question
+        orig_gen = MockEngine.generate_sql
+        captured: dict = {}
+
+        async def _spy_gen(self, question, *a, **k):
+            captured["question"] = question
+            return await orig_gen(self, question, *a, **k)
+
+        monkeypatch.setattr(MockEngine, "generate_sql", _spy_gen)
+
+        # 捕获 few-shot 检索收到的关键词（方案 b：应为紧凑 retrieval_query）
+        retrieval_captured: dict = {}
+
+        class _SpyRetriever:
+            async def retrieve_prompt(self, question, top_k=5, **k):
+                retrieval_captured["question"] = question
+                return "-- ref: SELECT native_place, SUM(total_in_flow) FROM case_account GROUP BY native_place"
+
+        monkeypatch.setattr("octoever.api.pipeline.get_fewshot_retriever",
+                            lambda tid="default": _SpyRetriever())
+
+        resp = client.post("/api/v1/query", json={
+            "question": "那浙江的呢？",
+            "conversation_id": "conv-test",
+            "execute": False,
+            "include_explanation": False,
+        })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["question"] == "那浙江的呢？"                          # 展示用原问题
+        assert data["effective_question"] == "浙江省的流入分布情况如何"      # 改写后问题透出
+        assert data["retrieval_query"] == "浙江 地区 流入 分布"             # 检索关键词透出
+        assert captured["question"] == "浙江省的流入分布情况如何"            # 生成用的是改写后问题
+        assert retrieval_captured["question"] == "浙江 地区 流入 分布"       # few-shot 检索用紧凑关键词
+        assert any("那浙江的呢？" in str(a) for a in fake_store.added)     # 历史记录用原问题
+
+    def test_multiturn_independent_keeps_question(self, client, monkeypatch):
+        """多轮自包含/换话题问题：不改写，effective == 原问题。"""
+        from types import SimpleNamespace
+
+        from octoever.conversation import contextualizer as ctx_mod
+        from octoever.conversation.store import ConversationTurn
+
+        turn = ConversationTurn(
+            id="t1", conversation_id="conv-test", created_at="2026-08-20 10:00:00",
+            question="不同地区的流入分布哪里最高？",
+            sql="SELECT native_place, SUM(total_in_flow) FROM case_account GROUP BY native_place",
+            row_count=10, key_insight="安徽省最高",
+        )
+
+        class FakeConvStore:
+            def get_query_turns(self, conv_id, limit=5):
+                return [turn]
+
+            def build_context_prompt(self, conv_id):
+                return ""
+
+            def get_turns(self, conv_id, limit=1):
+                return [turn]
+
+            def create(self, title=""):
+                return SimpleNamespace(id="conv-test")
+
+            def add_turn(self, *a, **k):
+                return None
+
+        monkeypatch.setattr("octoever.conversation.store.get_conversation_store", lambda tid="default": FakeConvStore())
+        monkeypatch.setattr("octoever.api.pipeline.get_conversation_store", lambda tid="default": FakeConvStore())
+
+        async def _fake_ctx(question, turns, *, intent="query", llm=None):
+            from octoever.conversation.contextualizer import ContextResult
+            return ContextResult(intent="query", relation="independent",
+                                 effective_question=question, rewritten=False)
+
+        monkeypatch.setattr(ctx_mod, "contextualize", _fake_ctx)
+
+        orig_gen = MockEngine.generate_sql
+        captured: dict = {}
+
+        async def _spy_gen(self, question, *a, **k):
+            captured["question"] = question
+            return await orig_gen(self, question, *a, **k)
+
+        monkeypatch.setattr(MockEngine, "generate_sql", _spy_gen)
+
+        resp = client.post("/api/v1/query", json={
+            "question": "帮我查一下张某的涉案流水",
+            "conversation_id": "conv-test",
+            "execute": False,
+            "include_explanation": False,
+        })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["effective_question"] == "帮我查一下张某的涉案流水"
+        assert data["retrieval_query"] == "帮我查一下张某的涉案流水"   # 独立问题：检索词回退到完整问题
+        assert captured["question"] == "帮我查一下张某的涉案流水"
+
 
 class TestBuildFixSchema:
     """_build_fix_schema 精简修复 schema 的行为（P0：fix_sql 提示词瘦身）。"""

@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     history_max_entries: int = 500      # 查询历史最大条数
     conversation_max_turns: int = 100   # 每对话最大轮数
     conversation_context_turns: int = 5 # LLM 上下文最近轮数
+    conversation_context_enabled: bool = True  # 多轮上下文理解总开关（判别+改写）
+    conversation_rewrite_min_len: int = 40     # 超过此长度且无代词标记 → 判自包含，免 LLM
     audit_max_entries: int = 5000       # 审计日志最大条数
 
     # ---- 成员管理 ----

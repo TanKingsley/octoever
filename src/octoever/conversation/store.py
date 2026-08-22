@@ -301,6 +301,15 @@ class ConversationStore:
         finally:
             session.close()
 
+    def get_query_turns(self, conv_id: str, limit: int = MAX_CONTEXT_TURNS) -> list[ConversationTurn]:
+        """获取最近 N 轮「携带真实查询」的对话（过滤闲聊/meta 等无 SQL 轮次）。
+
+        多轮上下文理解的锚点不该机械取上一轮——上一轮可能是 chat/meta 或生成失败。
+        这里多取几轮再过滤，保证过滤后仍能凑满 limit 个查询轮。
+        """
+        raw = self.get_turns(conv_id, limit=max(limit * 3, 30))
+        return [t for t in raw if (t.sql or "").strip()][-limit:]
+
     def get_all_turns(self, conv_id: str) -> list[ConversationTurn]:
         from ..models.base import get_meta_session
         from ..models.nl2sql import ConversationTurn as TurnModel
@@ -329,24 +338,39 @@ class ConversationStore:
             session.close()
 
     def build_context_prompt(self, conv_id: str) -> str:
-        """构建对话上下文字符串，供 LLM prompt 使用。"""
-        turns = self.get_turns(conv_id, limit=MAX_CONTEXT_TURNS)
+        """构建对话上下文字符串（按权重排版），供 LLM prompt 使用。
+
+        最近一轮给完整 SQL + 结果（最重要的参照，模型天然最依赖它）；
+        更早轮次只留问题 + 一行结果摘要（控 token、降噪音）——这就是"前一轮权重最大"。
+        只纳入有 SQL 的查询轮，闲聊/meta 轮不进入生成上下文。
+        """
+        turns = self.get_query_turns(conv_id, limit=MAX_CONTEXT_TURNS)
         if not turns:
             return ""
 
-        lines = ["## Conversation History (previous Q&A in this session)"]
-        for i, t in enumerate(turns, 1):
-            lines.append(f"Q{i}: {t.question}")
-            lines.append(f"SQL{i}: {t.sql}")
+        def _result_line(t: ConversationTurn, max_len: int = 100) -> str:
             if t.key_insight:
-                insight = t.key_insight[:200] + "..." if len(t.key_insight) > 200 else t.key_insight
-                lines.append(f"Result{i}: {insight}")
-            elif t.columns_summary:
-                lines.append(f"Result{i}: [{t.row_count} rows, columns: {t.columns_summary}]")
+                insight = t.key_insight.replace("\n", " ").strip()
+                return insight[:max_len] + ("…" if len(insight) > max_len else "")
+            if t.columns_summary:
+                return f"[{t.row_count} rows, columns: {t.columns_summary}]"
+            return f"[{t.row_count} rows]"
+
+        lines = ["## 对话上下文（最近多轮 Q/A，越靠后越接近当前问题）"]
+        last_idx = len(turns) - 1
+        for i, t in enumerate(turns):
+            if i == last_idx:
+                lines.append("-- 最近一轮（最重要，重点参考）:")
+                lines.append(f"Q: {t.question}")
+                lines.append(f"SQL: {t.sql}")
+                lines.append(f"结果: {_result_line(t)}")
+            else:
+                lines.append(f"-- 早前第 {i + 1} 轮:")
+                lines.append(f"Q: {t.question}")
+                lines.append(f"结果: {_result_line(t, 80)}")
         lines.append("")
-        lines.append("Use the conversation history to understand pronouns, references, and context.")
-        lines.append("When the user says 'this', 'that', 'these', 'it', refer to the most recent result columns and data.")
-        lines.append("The current question may refer to entities, categories, or conditions from previous results.")
+        lines.append("理解代词、省略与延续时，优先以最近一轮为准；更早轮次用于补全话题背景。")
+        lines.append("当前问题可能引用前面轮次的实体、类别或查询条件。")
         return "\n".join(lines)
 
 

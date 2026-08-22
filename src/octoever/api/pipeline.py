@@ -243,6 +243,7 @@ async def run_pipeline(
     on_event: Callable[[dict], None] | None = None,
     username: str = "",
     tenant_id: str = "default",
+    intent_hint: str = "",
 ) -> dict:
     """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
 
@@ -289,6 +290,50 @@ async def run_pipeline(
     candidate_results: list[GenerationResult] = []
 
     # ============================================================
+    #  Step 0.5 — 对话上下文理解（判别关联 → 必要时改写为自包含问题）
+    #  改写后问题（effective_question）驱动后续所有检索/缓存/生成；
+    #  原始问题 req.question 仅用于展示与历史。锚点是最近有 SQL 的查询轮。
+    # ============================================================
+    t05 = time.perf_counter()
+    _think("分析对话上下文，判断是否为追问…", "0.5")
+    effective_question = req.question
+    retrieval_query = req.question  # 方案 b：检索用紧凑关键词，默认回退到完整问题
+    intent = intent_hint or "query"
+    ctx_relation = "independent"
+    if settings.conversation_context_enabled and req.conversation_id:
+        try:
+            from ..conversation.contextualizer import contextualize
+            # 注意：不能 `from ..conversation.store import get_conversation_store` ——
+            # 函数内 import 会把该名变成 run_pipeline 的局部变量，遮蔽模块顶部 from .deps 的引用，
+            # 导致无 conversation_id 的普通查询在 Step 4/8 抛 UnboundLocalError。
+            # 统一用模块级（deps 缓存实例），两个 store 都写同一张 meta 库，行为一致。
+            _conv_store = get_conversation_store(tenant_id)
+            turns = _conv_store.get_query_turns(
+                req.conversation_id, limit=settings.conversation_context_turns)
+            if turns:
+                if not intent_hint:
+                    intent = await _classify_intent(req.question)
+                ctx = await contextualize(req.question, turns, intent=intent)
+                effective_question = ctx.effective_question or req.question
+                retrieval_query = ctx.retrieval_query or effective_question
+                intent = ctx.intent
+                ctx_relation = ctx.relation
+                if ctx.rewritten:
+                    _think(f"识别为追问，改写为完整问题：{effective_question}", "0.5")
+                else:
+                    _think(f"上下文理解：{ctx_relation}，按当前问题处理", "0.5")
+                logger.info(f"[{request_id}] Step 0.5/8 — 上下文理解: relation={ctx.relation}, rewritten={ctx.rewritten}, intent={intent}, effective={effective_question[:60]}, retrieval={retrieval_query[:40]}")
+        except Exception as e:
+            effective_question = req.question
+            retrieval_query = req.question
+            logger.warning(f"[{request_id}] Step 0.5/8 — 上下文理解失败（非致命，按独立处理）: {e}")
+    else:
+        if not intent_hint:
+            intent = await _classify_intent(req.question)
+        logger.info(f"[{request_id}] Step 0.5/8 — 无对话上下文，独立查询 (intent={intent})")
+    logger.info(f"[{request_id}] Step 0.5/8 — 上下文理解完成 ({time.perf_counter()-t05:.2f}s)")
+
+    # ============================================================
     #  Step 0 — 语义解析
     # ============================================================
     t0 = time.perf_counter()
@@ -297,7 +342,7 @@ async def run_pipeline(
     try:
         from ..semantic.resolver import SemanticResolver
         resolver = SemanticResolver()
-        resolve_result = resolver.resolve(req.question)
+        resolve_result = resolver.resolve(effective_question)
         if resolve_result.prompt_snippet:
             semantic_context = resolve_result.prompt_snippet
             _think(f"语义解析：命中 {len(resolve_result.matched_terms)} 个术语、{len(resolve_result.matched_metrics)} 个指标", "0")
@@ -319,7 +364,8 @@ async def run_pipeline(
     schema_retriever = None
     try:
         schema_retriever = await ensure_schema_indexed(tenant_id)
-        schema_prompt = await schema_retriever.retrieve_prompt(req.question, top_k=req.top_k_schema)
+        # 方案 b：检索用紧凑关键词（retrieval_query），更贴近表/列 DDL 的 embedding
+        schema_prompt = await schema_retriever.retrieve_prompt(retrieval_query, top_k=req.top_k_schema)
     except Exception as e:
         logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
     if not schema_prompt:
@@ -353,7 +399,7 @@ async def run_pipeline(
         try:
             from ..utils.doc_store import DocStore
             doc_store = DocStore(provider=schema_retriever.provider if schema_retriever else None)
-            doc_context = await doc_store.retrieve(req.question)
+            doc_context = await doc_store.retrieve(retrieval_query)
             if doc_context:
                 # 文档上下文只作背景知识，绝不前置到 Schema 前（会误导模型把口语词当列名，
                 # 如「金额/转入/地区」→ 幻觉 region/inflow）。移到 Schema 之后，
@@ -383,7 +429,7 @@ async def run_pipeline(
         fewshot_retriever = get_fewshot_retriever(tenant_id)
         if schema_retriever is not None:
             fewshot_retriever._provider = schema_retriever.provider
-        fewshot_prompt = await fewshot_retriever.retrieve_prompt(req.question, top_k=req.top_k_fewshot)
+        fewshot_prompt = await fewshot_retriever.retrieve_prompt(retrieval_query, top_k=req.top_k_fewshot)
     except Exception as e:
         logger.warning(f"[{request_id}] Step 2/8 — Few-shot 检索失败，降级为空: {e}")
     if fewshot_prompt:
@@ -401,14 +447,14 @@ async def run_pipeline(
     # DML 类问题跳过缓存（避免返回旧 SELECT）
     _dml_keywords = ["修改", "删除", "插入", "更新", "添加", "新增", "改成", "改为", "改成", "删除掉",
                      "update", "delete", "insert", "drop", "alter", "replace"]
-    _is_dml_question = any(kw in req.question.lower() for kw in _dml_keywords)
+    _is_dml_question = any(kw in effective_question.lower() for kw in _dml_keywords)
     cache = get_cache(tenant_id)
     if cache is not None and not _is_dml_question:
         t_cache = time.perf_counter()
         _think("查询语义缓存，尝试复用已有结果…", "3")
         logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
         try:
-            cache_result = await cache.lookup(req.question)
+            cache_result = await cache.lookup(effective_question)
             if cache_result.source in ("cache_direct", "cache_substituted"):
                 from_cache = True
                 gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
@@ -419,7 +465,7 @@ async def run_pipeline(
                 fill_sql = await _llm_fill_variables(
                     engine=get_engine(tenant_id), sql_template=cache_result.cached_sql_template or "",
                     cached_question=cache_result.cached_original_q or "",
-                    new_question=req.question, new_var_map=cache_result.var_map or {},
+                    new_question=effective_question, new_var_map=cache_result.var_map or {},
                 )
                 if fill_sql:
                     from_cache = True
@@ -456,14 +502,15 @@ async def run_pipeline(
         logger.info(f"[{request_id}] Step 4/8 — 无对话上下文")
 
     # 编辑模式：取得上一轮 SQL 作为修改基础
-    _intent = await _classify_intent(req.question)
+    # intent 已在 Step 0.5 分类（intent_hint 或 _classify_intent），不再重复调用
+    _intent = intent
     is_edit = (_intent == "edit" and conv_history)
     last_sql = ""
     if is_edit:
         conv_store = get_conversation_store(tenant_id)
-        turns = conv_store.get_turns(req.conversation_id, limit=1)
-        if turns:
-            last_sql = turns[0].sql
+        q_turns = conv_store.get_query_turns(req.conversation_id, limit=1)
+        if q_turns:
+            last_sql = q_turns[0].sql
             logger.info(f"[{request_id}] Step 4/8 — 迭代编辑模式: last_sql={last_sql[:80]}...")
 
     sys_tpl, usr_tpl = None, None
@@ -499,9 +546,9 @@ async def run_pipeline(
     _think("识别时间表达，解析相对时间…", "4.5")
     time_context = ""
     from ..utils.time_resolver import has_time_expression, resolve as resolve_time
-    if has_time_expression(req.question):
+    if has_time_expression(effective_question):
         try:
-            time_context = await resolve_time(req.question)
+            time_context = await resolve_time(effective_question)
             if time_context:
                 schema_prompt = f"-- ⏰ 时间上下文: {time_context}\n\n{schema_prompt}"
                 logger.info(f"[{request_id}] Step 4.5/8 — 时间解析: {time_context[:80]}")
@@ -535,7 +582,7 @@ async def run_pipeline(
             _think("生成 SQL：编辑模式，基于上一轮 SQL 修改…", "5")
             logger.info(f"[{request_id}] Step 5/8 — 迭代编辑 SQL 生成 (model={settings.sql_gen_model})")
             candidate_results = [await engine.generate_sql(
-                question=req.question, schema_prompt=schema_prompt,
+                question=effective_question, schema_prompt=schema_prompt,
                 fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                 conversation_history=conv_history,
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
@@ -553,7 +600,7 @@ async def run_pipeline(
             _think(f"生成 SQL（{len(temps)} 路并行不同温度，取最优）…", "5")
             logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, {len(temps)}-way parallel)")
             candidate_results = await asyncio.gather(*[
-                engine.generate_sql(question=req.question, schema_prompt=schema_prompt,
+                engine.generate_sql(question=effective_question, schema_prompt=schema_prompt,
                     fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                     conversation_history=conv_history,
                     system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
@@ -673,12 +720,12 @@ async def run_pipeline(
             # 非致命：删除失败也不影响走重生成路径。
             try:
                 if cache is not None and hasattr(cache, "remove"):
-                    cache.remove(req.question, gen_result.sql)
+                    cache.remove(effective_question, gen_result.sql)
             except Exception as _e:
                 logger.warning(f"[{request_id}] Step 6/8 — 缓存脏条目删除失败（非致命）: {_e}")
             logger.info(f"[{request_id}] Step 6/8 — 缓存 SQL 校验失败，重新生成...")
             gen_result = await engine.generate_sql(
-                question=req.question, schema_prompt=schema_prompt,
+                question=effective_question, schema_prompt=schema_prompt,
                 fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                 conversation_history=conv_history,
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
@@ -709,7 +756,7 @@ async def run_pipeline(
     # Cache write
     if not from_cache and gen_result.sql and not validation_errors and not is_dml and cache is not None:
         try:
-            await cache.store(req.question, gen_result.sql)
+            await cache.store(effective_question, gen_result.sql)
             logger.info(f"[{request_id}] Step 6/8 — 有效 SQL 已写入缓存")
         except Exception as e:
             logger.warning(f"[{request_id}] Step 6/8 — 缓存写入失败（非致命）: {e}")
@@ -816,7 +863,7 @@ async def run_pipeline(
             logger.info(f"[{request_id}] Step 7a2/8 — LLM 语义校验（中间分 {confidence.score}，与解读并行）")
             semantic_task = asyncio.create_task(
                 semantic_check(
-                    question=req.question, sql=gen_result.sql,
+                    question=effective_question, sql=gen_result.sql,
                     columns=columns, rows=rows_data, row_count=row_count,
                 )
             )
@@ -830,7 +877,7 @@ async def run_pipeline(
     if executed and row_count == 0 and gen_result.sql:
         from ..confidence.empty_diagnoser import diagnose
         insight = await diagnose(
-            question=req.question, sql=gen_result.sql, columns=columns,
+            question=effective_question, sql=gen_result.sql, columns=columns,
             schema_text=schema_prompt, row_count=row_count,
         )
         analysis_type = "empty_diagnosis"
@@ -851,13 +898,13 @@ async def run_pipeline(
 
             logger.info(f"[{request_id}] Step 7/8 — 洞察: template_id={req.insight_template_id or '(默认)'}")
             insight_task = analyzer.analyze(
-                question=req.question, sql=gen_result.sql,
+                question=effective_question, sql=gen_result.sql,
                 columns=columns, rows=rows_data, row_count=row_count,
                 schema_prompt=schema_prompt, template_id=req.insight_template_id,
                 on_chunk=_mk_llm_delta_cb("insight", "7b", 0),
             )
             followup_task = generator.generate(
-                question=req.question, sql=gen_result.sql,
+                question=effective_question, sql=gen_result.sql,
                 columns=columns, rows=rows_data, row_count=row_count,
                 insight_text="", template_id=req.insight_template_id,
             )
@@ -997,6 +1044,8 @@ async def run_pipeline(
 
     return dict(
         question=req.question,
+        effective_question=effective_question,
+        retrieval_query=retrieval_query,
         sql=gen_result.sql, explanation=explanation, executed=executed,
         columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
         execution_error=exec_err, validation_errors=validation_errors,
