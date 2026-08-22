@@ -3,6 +3,7 @@ LangChainSQLAgent 单元测试 —— SQL 提取、Prompt 构建。
 """
 
 import pytest
+from types import SimpleNamespace
 
 from octoever.llm.langchain_agent import LangChainSQLAgent, _looks_like_sql
 
@@ -309,3 +310,56 @@ class TestAstreamCompletion:
         full_text, _r, _u = await astream_completion(_FakeLLM(), [HumanMessage(content="q")])
         assert full_text == "hi"
         assert payloads[-1]["model"] == "light-model-x"
+
+
+class TestSchemaGroundingFallback:
+    """generate_sql 兜底：模板未注入 schema/few-shot 时补齐，防占位符模板零 grounding 幻觉。"""
+
+    @pytest.mark.asyncio
+    async def test_placeholder_template_gets_schema_appended(self, monkeypatch):
+        import octoever.llm.langchain_agent as la
+        from langchain_core.messages import SystemMessage
+
+        monkeypatch.setattr(la, "_build_llm", lambda *a, **k: SimpleNamespace(temperature=0.0))
+        agent = la.LangChainSQLAgent(provider="fake", model="fake-model", mode="direct")
+
+        schema = "CREATE TABLE case_account (total_in_flow DECIMAL);"
+        few = "-- ref: SELECT 1"
+
+        # 1) 占位符模板（如 "test prompt"，无 {schema_prompt}）→ 兜底追加 schema/few-shot
+        captured: dict = {}
+
+        async def _fake_astream(llm, messages, **kwargs):
+            captured["messages"] = messages
+            return "SELECT 1", "", None
+
+        monkeypatch.setattr(la, "astream_completion", _fake_astream)
+        await agent.generate_sql(
+            question="查询流入", schema_prompt=schema, fewshot_prompt=few,
+            dialect="MySQL", system_prompt_template="test prompt",
+            user_prompt_template="Question: {question}",
+            on_chunk=lambda r, c: None,
+        )
+        sys_msg = captured["messages"][0]
+        assert isinstance(sys_msg, SystemMessage)
+        assert schema in sys_msg.content, "占位模板应被兜底补上 schema"
+        assert few in sys_msg.content, "占位模板应被兜底补上 few-shot"
+
+        # 2) 正常模板（含占位符）→ 不重复注入
+        captured2: dict = {}
+
+        async def _fake_astream2(llm, messages, **kwargs):
+            captured2["messages"] = messages
+            return "SELECT 1", "", None
+
+        monkeypatch.setattr(la, "astream_completion", _fake_astream2)
+        await agent.generate_sql(
+            question="查询流入", schema_prompt=schema, fewshot_prompt=few,
+            dialect="MySQL",
+            system_prompt_template="Schema:\n{schema_prompt}\nFewshot:\n{fewshot_prompt}",
+            user_prompt_template="Question: {question}",
+            on_chunk=lambda r, c: None,
+        )
+        sys2 = captured2["messages"][0].content
+        assert sys2.count(schema) == 1, "已注入 schema 的模板不应重复追加"
+        assert sys2.count(few) == 1

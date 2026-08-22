@@ -335,6 +335,12 @@ class LangChainSQLAgent(LLMProvider):
                     schema_prompt=template_vars["schema_prompt"],
                     fewshot_prompt=template_vars["fewshot_prompt"],
                 )
+            # 兜底：模板若未注入 schema/few-shot（如占位符模板 "test prompt"），
+            # 生成会零 grounding 而幻觉表/列。这里按原始入参补齐，保证至少带 schema。
+            if schema_prompt and schema_prompt not in sys_prompt:
+                sys_prompt += f"\n\n## Database Schema\n{schema_prompt}"
+            if fewshot_prompt and fewshot_prompt not in sys_prompt:
+                sys_prompt += f"\n\n## Reference Examples\n{fewshot_prompt}"
         else:
             sys_prompt = SQL_AGENT_PROMPT.format(
                 schema_prompt=template_vars["schema_prompt"],
