@@ -3,12 +3,46 @@ console.log('[OctoEver] app.js loaded');
 const { createApp } = Vue;
 var App = window.AppStore, Q = window.QueryStore;
 
+/* ===== Markdown 渲染（RAG / AI 回答的正文与代码块） =====
+ * marked 解析 + DOMPurify 净化后输出安全 HTML（v-html 用）；代码块走 highlight.js
+ * 语法高亮（language-x 命中→按语言高亮，未命中→自动检测）；任一库缺失或解析失败
+ * → 回退 HTML 转义后的纯文本，杜绝 XSS / 白屏。 */
+function mdEscape(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+if (window.marked) {
+  const mdRenderer = new window.marked.Renderer();
+  mdRenderer.code = function(code, infostring) {
+    const lang = ((infostring || '').trim().match(/^\S*/) || [''])[0].replace(/[^A-Za-z0-9_+-]/g, '');
+    let body;
+    if (window.hljs) {
+      try {
+        body = (lang && window.hljs.getLanguage(lang))
+          ? window.hljs.highlight(code, { language: lang, ignoreIllegals: true }).value
+          : window.hljs.highlightAuto(code).value;
+      } catch (e) { body = mdEscape(code); }
+    } else {
+      body = mdEscape(code);
+    }
+    return `<pre><code${lang ? ` class="hljs language-${lang}"` : ' class="hljs"'}>${body}\n</code></pre>`;
+  };
+  window.marked.use({ gfm: true, breaks: true, renderer: mdRenderer });  // GFM 表格 + 单换行转行
+}
+window.renderMarkdown = function(text) {
+  if (text == null || text === '') return '';
+  if (window.marked && window.DOMPurify) {
+    try { return window.DOMPurify.sanitize(window.marked.parse(String(text))); }
+    catch (e) { console.warn('[markdown] 渲染失败，回退纯文本', e); }
+  }
+  return mdEscape(text);
+};
+
 
 const app = createApp({
   setup() { return { App, Q }; },
   mounted() {
     const el = document.getElementById('app-loading'); if (el) { el.style.opacity = '0'; setTimeout(() => { if (el) el.style.display = 'none'; }, 300); }
-    App.checkHealth(); App.loadRole(); Q.loadSchema(); Q.loadConversations(); Q.loadHistory(); Q.loadTemplates(); Q.loadInsightTemplates(); Q.initMaskDefault(); Q.loadHotQueries();
+    App.checkHealth(); App.loadRole(); Q.loadDatasources().then(()=>Q.loadDatabases(Q.opts.datasourceId).then(()=>Q.loadSchema(Q.opts.datasourceId||undefined, Q.opts.dbName||undefined))); Q.loadConversations(); Q.loadHistory(); Q.loadTemplates(); Q.loadInsightTemplates(); Q.initMaskDefault(); Q.loadHotQueries(); Q.loadKbs(); Q.resumeLastConversation();
     setInterval(() => App.checkHealth(), 30000);
     document.addEventListener('keydown', e => {
       const mod = e.ctrlKey || e.metaKey;
@@ -20,6 +54,7 @@ const app = createApp({
         // 优先关弹窗（后进先出不够精确，按列表顺序即可——通常只开一个）
         if (App.settingsOpen) { App.settingsOpen = false; return; }
         if (App.semanticOpen) { App.semanticOpen = false; return; }
+        if (App.datasourceOpen) { App.datasourceOpen = false; return; }
         if (App.tplModalOpen) { App.tplModalOpen = false; return; }
         if (App.insightTplOpen) { App.insightTplOpen = false; return; }
         if (App.paramModalOpen) { App.paramModalOpen = false; return; }
@@ -113,7 +148,7 @@ app.component('status-bar', {
       const h = App.health;
       if (h.status === 'loading') return '正在检查...';
       if (ok === 'db') return h.database_connected
-        ? `${h.database_dialect || '已连接'} · ${h.table_count ?? 0} 张表`
+        ? `${Q.activeDbDialect() || '已连接'} · ${Q.activeTableCount()} 张表`
         : '数据库断开，请检查配置';
       if (ok === 'llm') return h.llm_configured
         ? `${h.model || h.engine || '已配置'}`
@@ -196,7 +231,8 @@ app.component('schema-panel', {
     async previewTable(t) {
       this.previewLoad=true; this.previewName=t.name;
       try {
-        const r=await fetch('/api/v1/schema/preview/'+encodeURIComponent(t.name));
+        // 带 _dsQuery 限定到当前库（多库时 db_names 逗号分隔，单库时 db_name）
+        const r=await fetch('/api/v1/schema/preview/'+encodeURIComponent(t.name)+(Q._dsQuery()||''));
         if (r.ok) { this.previewData=await r.json(); this.previewOpen=true; }
         else { Q.toast('加载失败','error'); }
       } catch(e) { Q.toast('网络错误','error'); }
@@ -211,6 +247,18 @@ app.component('schema-panel', {
   computed: {
     filtered() { if (!this.search) return Q.schema; const q = this.search.toLowerCase(); return Q.schema.filter(t => t.name.toLowerCase().includes(q) || (t.columns||[]).some(c => c.name.toLowerCase().includes(q))); },
     filteredConvs() { const q = (this.convSearch || '').toLowerCase(); if (!q) return Q.conversations; return Q.conversations.filter(c => (c.title||'新对话').toLowerCase().includes(q)); },
+    // 多库模式在 t.db_name 变化处插入库分组头；单库（db_name 为空）无分组头，外观不变
+    schemaRows() {
+      const rows = [];
+      let lastDb = null;
+      this.filtered.forEach((t, i) => {
+        const db = t.db_name || '';
+        if (db && db !== lastDb) rows.push({ type:'hdr', db });
+        lastDb = db;
+        rows.push({ type:'tbl', t, idx: i });
+      });
+      return rows;
+    },
   },
   template: `<aside id="sidebar" :class="{closed:!App.sidebarOpen}">
     <div class="side-section conv"><div class="side-header"><span style="display:inline-flex;align-items:center;gap:5px">${Icons.chat} 对话</span><span><button class="btn-icon" @click.stop="showExport=!showExport" title="导出对话">${Icons.export}</button><div v-if="showExport" class="export-popover"><div class="export-item" @click.stop="Q.exportConv('md');showExport=false"><span class="export-fmt">MD</span> Markdown</div><div class="export-item" @click.stop="Q.exportConv('json');showExport=false"><span class="export-fmt">{ }</span> JSON</div></div><button class="btn-icon" @click="Q.newConversation()" title="新建对话">${Icons.plus}</button></span></div>
@@ -225,10 +273,14 @@ app.component('schema-panel', {
       <div class="schema-actions"><button @click="expandAll" title="展开全部">${Icons.folder}</button><button @click="collapseAll" title="折叠全部" class="flip-icon">${Icons.folder}</button><button @click="showER" title="表关系图谱">${Icons.link}</button></div>
       <input class="schema-search" v-model="search" placeholder="搜索表或字段...">
       <div class="schema-wrap"><div v-if="Q.schemaLoading" class="empty-state"><span class="spinner"></span></div>
-        <div v-for="(t,i) in filtered" :key="t.name">
-          <div class="table-node" @click="toggle(i)" @dblclick="previewTable(t)" :title="'单击展开列 / 双击预览数据'">{{ t.name }} <span class="col-count">({{ (t.columns||[]).length }})</span></div>
-          <div class="col-list" :class="{open:expanded[i]}"><div v-for="c in (t.columns||[])" class="col-item" style="cursor:pointer" @click.stop="Q._fillInput('查询 '+t.name+' 的 '+c.name)" :title="'查询 '+t.name+' 的 '+c.name"><span class="pk" v-if="c.primary_key">🔑</span> {{ c.name }} <span style="color:var(--text-dim)">{{ c.type }}</span></div></div>
-        </div>
+        <div v-if="!Q.schemaLoading && Q.opts.datasourceId && Q._effectiveDatasource() && !Q._effectiveDatasource().db_name && !Q.opts.dbName && !(Q.opts.dbNames && Q.opts.dbNames.length)" class="empty-state" style="font-size:12px;color:var(--text-dim);line-height:1.6">在右上角「库」下拉勾选一个或多个数据库，即可加载对应库的表结构</div>
+        <template v-for="row in schemaRows" :key="row.type==='hdr' ? 'hdr-'+row.db : row.t.name">
+          <div v-if="row.type==='hdr'" class="schema-db-hdr">{{ row.db }}</div>
+          <template v-else>
+            <div class="table-node" @click="toggle(row.idx)" @dblclick="previewTable(row.t)" :title="'单击展开列 / 双击预览数据'">{{ row.t.name }} <span class="col-count">({{ (row.t.columns||[]).length }})</span></div>
+            <div class="col-list" :class="{open:expanded[row.idx]}"><div v-for="c in (row.t.columns||[])" class="col-item" style="cursor:pointer" @click.stop="Q._fillInput('查询 '+row.t.name+' 的 '+c.name)" :title="'查询 '+row.t.name+' 的 '+c.name"><span class="pk" v-if="c.primary_key"><span v-html="Icons.key"></span></span> {{ c.name }} <span style="color:var(--text-dim)">{{ c.type }}</span></div></div>
+          </template>
+        </template>
       </div>
     </div>
     <div v-if="previewOpen" class="modal-overlay open" @click.self="previewOpen=false"><div class="modal-box" style="max-width:680px;max-height:85vh;overflow-y:auto;padding:0">
@@ -373,7 +425,7 @@ app.component('welcome-view', {
     </div>
     <div class="welcome-db">
       <span class="welcome-db-dot" :class="App.health.database_connected?'ok':'down'"></span>
-      <span v-if="App.health.database_connected">{{ App.health.database_dialect||'数据库' }} · {{ App.health.table_count||0 }} 张表 · <em>在线</em></span>
+      <span v-if="App.health.database_connected">{{ Q.activeDbDialect() }} · {{ Q.activeTableCount() }} 张表 · <em>在线</em></span>
       <span v-else>数据库未连接 <em>· 请检查配置</em></span>
     </div>
     <div class="welcome-section-title">试试这些</div>
@@ -384,7 +436,7 @@ app.component('welcome-view', {
       </div>
     </div>
     <div v-if="Q.hotQueries.length" class="welcome-hot">
-      <div class="welcome-section-title">🔥 大家都在问</div>
+      <div class="welcome-section-title"><span v-html="Icons.trending"></span> 大家都在问</div>
       <div class="welcome-hot-chips">
         <span v-for="h in Q.hotQueries.slice(0,6)" :key="h.question" class="welcome-hot-chip" @click="Q._fillInput(h.question);Q.doQuery()">{{ h.question }} <em>{{ h.count }}次</em></span>
       </div>
@@ -449,7 +501,7 @@ app.component('msg-question', {
   </div>`,
 });
 app.component('msg-loading', {
-  props:['stage','text','stages','procVersion'],
+  props:['stage','text','stages','procVersion','rag'],
   data() { return { pinned: true }; },
   methods: {
     onScroll() {
@@ -470,7 +522,7 @@ app.component('msg-loading', {
     },
   },
   mounted() { this.$nextTick(() => this.scrollToBottom()); },
-  template: `<div class="chat-a">
+  template: `<div class="chat-a" :class="{ 'chat-rag': rag }">
     <div class="proc-panel" ref="panel" @scroll="onScroll">
       <div class="proc-head">
         <span class="spinner"></span> <span class="proc-title">{{ text||'AI 正在处理...' }}</span>
@@ -478,17 +530,82 @@ app.component('msg-loading', {
       <div v-if="stages && stages.length" class="proc-body">
         <template v-for="b in stages" :key="b.id">
           <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">Step {{ b.id }}:</span> {{ l }}</div>
-          <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag">💭</span> {{ b.reasoning }}</div>
+          <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag"><span v-html="Icons.thinking"></span></span> {{ b.reasoning }}</div>
           <div v-if="b.text" class="proc-output"><span class="proc-tag">▸</span> <code>{{ b.text }}</code></div>
         </template>
       </div>
     </div>
   </div>`
 });
-app.component('msg-error', { props:['text'], template: `<div class="error-box"><strong>❌ 请求失败</strong><br>{{ text }}</div>` });
+app.component('msg-error', { props:['text'], template: `<div class="error-box"><strong><span v-html="Icons.error"></span> 请求失败</strong><br>{{ text }}</div>` });
 app.component('msg-chat', { props:['text'], template: `<div class="chat-a chat-card">
-  <div class="chat-card-head">🤖 AI 助手</div>
-  <div class="chat-card-body">{{ text }}</div>
+  <div class="chat-card-head"><span class="hd-ico" v-html="Icons.robot"></span><span>AI 助手</span></div>
+  <div class="chat-card-body md-body" v-html="md(text)"></div>
+</div>` });
+app.component('msg-rag', {
+  props:['text','snippets','reliability','selfCheck','totalElapsedMs'],
+  data(){ return { snipOpen:false, expanded: new Set() }; },
+  methods:{
+    toggleSnip(i){ if(this.expanded.has(i)) this.expanded.delete(i); else this.expanded.add(i); },
+    relBadge(){  // 可靠性徽标：按后端判定展示 🟢可靠 / 🟡需核实 / ⚪仅供参考
+      const r = this.reliability;
+      if(!r || !r.level) return null;
+      const m = { high:{label:'可靠'}, medium:{label:'需核实'}, low:{label:'仅供参考'} }[r.level];
+      if(!m) return null;
+      return { label:m.label, cls:r.level, score:r.score, basis:r.basis, reason:r.reason };
+    },
+    srcLabel(s){ return s.source === 'rerank' ? '精排' : (s.source || 'vector'); },
+    checkText(){  // 自检摘要：依据召回 + 置信度 + 引用片段
+      const c = this.selfCheck;
+      if(!c) return '';
+      const parts = [];
+      if(c.grounded) parts.push('依据召回:' + c.grounded);
+      if(typeof c.confidence === 'number') parts.push('置信度 ' + Math.round(c.confidence*100) + '%');
+      if(c.used && c.used.length) parts.push('引用片段 ' + c.used.join(','));
+      return parts.join(' · ');
+    },
+    snipSrcSummary(){  // 召回片段去重后的来源文档摘要（头部行展示，替代独立来源卡片）
+      const names = [];
+      for (const s of (this.snippets || [])) {
+        if (s.doc_name && names.indexOf(s.doc_name) === -1) names.push(s.doc_name);
+      }
+      if (names.length <= 2) return names.join('、');
+      return names.slice(0, 2).join('、') + ` 等 ${names.length} 个文档`;
+    },
+  },
+  template: `<div class="chat-a chat-card chat-rag">
+  <div class="chat-card-head">
+    <span class="hd-ico" v-html="Icons.robot"></span><span>知识库问答</span>
+    <span v-if="totalElapsedMs" class="badge time" title="总耗时"><span v-html="Icons.clock"></span>{{ (totalElapsedMs/1000).toFixed(2) }}s</span>
+    <span v-if="relBadge()" class="rag-reliability" :class="'rl-'+relBadge().cls" :title="relBadge().reason">
+      <span class="rl-dot" v-html="Icons.dot"></span>{{ relBadge().label }}
+      <span v-if="relBadge().score" class="rl-score">· {{ relBadge().basis === 'rerank' ? '精排' : '相似度' }} {{ relBadge().score.toFixed(2) }}</span>
+    </span>
+  </div>
+  <div class="chat-card-body md-body" v-html="md(text)"></div>
+  <div v-if="checkText()" class="rag-selfcheck" :title="selfCheck && selfCheck.reason">
+    <span class="sc-item"><span class="sc-ico" v-html="Icons.search"></span>{{ checkText() }}</span>
+    <span v-if="selfCheck && selfCheck.reason" class="sc-reason">{{ selfCheck.reason }}</span>
+  </div>
+  <div v-if="snippets && snippets.length" class="rag-snippets">
+    <div class="rag-snippets-head" @click="snipOpen=!snipOpen" :title="'来源文档：' + snipSrcSummary()">
+      <span class="rag-caret">{{ snipOpen ? '▾' : '▸' }}</span>
+      <span class="rag-snip-title"><span class="rag-snip-ico" v-html="Icons.folderOpen"></span><span>召回片段（{{ snippets.length }}）</span></span>
+      <span class="rag-snip-src">· 来源：{{ snipSrcSummary() }}</span>
+    </div>
+    <div v-show="snipOpen" class="rag-snippets-body">
+      <div v-for="(s,i) in snippets" :key="i" class="rag-snippet" :class="{open: expanded.has(i)}">
+        <div class="rag-snippet-head" @click="toggleSnip(i)">
+          <span class="rag-caret">{{ expanded.has(i) ? '▾' : '▸' }}</span>
+          <span class="rag-snippet-doc"><span class="rag-snippet-doc-ico" v-html="Icons.doc"></span><span class="rag-snippet-doc-name">{{ s.doc_name }}</span></span>
+          <span class="rag-snippet-chunk">#{{ s.chunk_index }}</span>
+          <span class="rag-snippet-src">{{ srcLabel(s) }}</span>
+          <span class="rag-snippet-score" :title="s.source === 'rerank' ? '精排分' : '检索分'">{{ Math.round((s.score||0)*100) }}%</span>
+        </div>
+        <div v-show="expanded.has(i)" class="rag-snippet-text">{{ s.text }}</div>
+      </div>
+    </div>
+  </div>
 </div>` });
 
 /* Scroll-to-bottom FAB + auto-scroll */
@@ -733,7 +850,7 @@ app.component('insight-card', {
   },
   template: `<div class="insight-card">
     <div class="insight-header">
-      <span class="insight-badge" :class="analysisType">💡 数据洞察</span>
+      <span class="insight-badge" :class="analysisType"><span v-html="Icons.bulb"></span> 数据洞察</span>
       <span class="insight-type-tag">{{ analysisType }}</span>
     </div>
     <div v-if="!useCard" class="insight-body" v-html="renderedInsight"></div>
@@ -743,13 +860,13 @@ app.component('insight-card', {
         <div class="card-body" v-html="renderCardBody(c.body, c.dot)"></div>
       </div>
     </div>
-    <div v-if="useCard && !cards" class="hint-warn" style="padding:12px;border-radius:8px;font-size:12px">💡 提示：当前洞察内容无明确板块结构，已自动降级为文字模式。如需卡片展示，请在 Prompt 模板中优化 Prompt 模板以生成结构化内容。</div><div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight"></div>
+    <div v-if="useCard && !cards" class="hint-warn" style="padding:12px;border-radius:8px;font-size:12px"><span v-html="Icons.bulb"></span> 提示：当前洞察内容无明确板块结构，已自动降级为文字模式。如需卡片展示，请在 Prompt 模板中优化 Prompt 模板以生成结构化内容。</div><div v-if="useCard && !cards" class="insight-body" v-html="renderedInsight"></div>
     <div style="display:flex;justify-content:flex-end;gap:2px;margin-top:6px">
-      <button @click="sendFeedback('up')" :style="{background:'none',border:'none',cursor:'pointer',padding:'1px 3px',fontSize:'13px',opacity:myRating==='down'?'0.35':'1'}" title="有帮助">👍</button>
-      <button @click="sendFeedback('down')" :style="{background:'none',border:'none',cursor:'pointer',padding:'1px 3px',fontSize:'13px',opacity:myRating==='up'?'0.35':'1'}" title="不够好">👎</button>
+      <button class="fb-btn" @click="sendFeedback('up')" :style="{opacity:myRating==='down'?'0.35':'1'}" title="有帮助"><span v-html="Icons.thumbUp"></span></button>
+      <button class="fb-btn" @click="sendFeedback('down')" :style="{opacity:myRating==='up'?'0.35':'1'}" title="不够好"><span v-html="Icons.thumbDown"></span></button>
     </div>
     <div v-if="questions && questions.length" class="followup-section">
-      <div class="followup-title">💭 继续探索:</div>
+      <div class="followup-title"><span v-html="Icons.thinking"></span> 继续探索:</div>
       <div class="followup-chips">
         <button v-for="(q, i) in questions" :key="i" class="followup-chip"
                 @click="$emit('followup', q)">{{ q }}</button>
@@ -760,12 +877,11 @@ app.component('insight-card', {
 
 app.component('result-card', {
   props: ['data','thinkStages'],
-  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false }; },
+  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false, pinned:false }; },
   computed: {
     cmTheme() { return App.theme; },
     sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
     confidenceBadgeClass() { const l=this.data?.confidence?.level; return 'badge conf-'+l; },
-    confidenceBadgeText() { const c=this.data?.confidence; if(!c)return''; const l=c.level; return (l==='high'?'🟢':l==='medium'?'🟡':'🔴')+' 置信度 '+(c.score||0); },
   },
   watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
@@ -822,25 +938,25 @@ app.component('result-card', {
   },
   template: `<div class="chat-a result-wrap" :class="{split:thinkOpen}">
     <div class="result-main">
-    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'">{{ data.from_cache?'⚡ 缓存命中':'🤖 LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0">🔧 修复 {{ data.retry_count }} 次</span><span :class="confidenceBadgeClass" v-if="data.confidence">{{ confidenceBadgeText }}</span><span class="badge time" v-if="data.total_elapsed_ms">⏱️ {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span><button v-if="thinkStages && thinkStages.length" class="btn btn-sm btn-ghost think-toggle" @click="thinkOpen=!thinkOpen" title="查看思考过程">💭 思考过程 {{ thinkOpen?'◂':'▸' }}</button></div>
-    <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">${Icons.copy} 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">📋 cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button class="btn btn-sm btn-ghost" @click="Q.pinToBoard(data); $event.target.textContent='📌 ✓'" title="固定到看板">📌</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">📄</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接">🔗</button></div></div>
-    <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun">▶️ 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
-    <div class="error-box" v-if="data.execution_error"><strong>❌ 执行错误</strong><br>{{ data.execution_error }}</div>
-    <div class="hint-warn" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong>⚠️ SQL 校验未通过</strong><div style="margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>
+    <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'"><span v-html="data.from_cache?Icons.zap:Icons.robot"></span> {{ data.from_cache?'缓存命中':'LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0"><span v-html="Icons.tool"></span> 修复 {{ data.retry_count }} 次</span><span :class="confidenceBadgeClass" v-if="data.confidence"><span class="conf-dot" v-html="Icons.dot"></span> 置信度 {{ data.confidence.score||0 }}</span><span class="badge time" v-if="data.total_elapsed_ms"><span v-html="Icons.clock"></span> {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span><button v-if="thinkStages && thinkStages.length" class="btn btn-sm btn-ghost think-toggle" @click="thinkOpen=!thinkOpen" title="查看思考过程"><span v-html="Icons.thinking"></span> 思考过程 {{ thinkOpen?'◂':'▸' }}</button></div>
+    <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">${Icons.copy} 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">${Icons.terminal} cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button class="btn btn-sm btn-ghost" @click="Q.pinToBoard(data); pinned=true" title="固定到看板"><span v-html="pinned?Icons.check:Icons.pin"></span>{{ pinned?' 已固定':'' }}</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">${Icons.download}</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接">${Icons.link}</button></div></div>
+    <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun"><span v-html="Icons.play"></span> 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
+    <div class="error-box" v-if="data.execution_error"><strong><span v-html="Icons.error"></span> 执行错误</strong><br>{{ data.execution_error }}</div>
+    <div class="hint-warn" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong><span v-html="Icons.warning"></span> SQL 校验未通过</strong><div style="margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>
     <!-- DML 操作确认 -->
     <div v-if="data.is_dml && !data.executed" class="hint-warn" style="padding:10px 14px;border-radius:8px;font-size:12px;margin-bottom:8px">
       <div style="display:flex;align-items:center;justify-content:space-between">
-        <span><strong>⚠️ 数据修改操作</strong>（{{ data.sql.slice(0,6).toUpperCase() }}），需确认后执行。</span>
+        <span><strong><span v-html="Icons.warning"></span> 数据修改操作</strong>（{{ data.sql.slice(0,6).toUpperCase() }}），需确认后执行。</span>
         <div style="display:flex;gap:4px">
-          <button v-if="App.role!=='admin'" class="btn btn-sm btn-primary" style="font-size:11px" @click="submitApproval(data)">📝 提交审批</button>
+          <button v-if="App.role!=='admin'" class="btn btn-sm btn-primary" style="font-size:11px" @click="submitApproval(data)"><span v-html="Icons.approval"></span> 提交审批</button>
           <template v-else>
-            <button class="btn btn-sm btn-ghost" style="font-size:11px" @click="previewDml(data)" :disabled="dmlLoading">{{ dmlLoading?'⏳':'🔍' }} 预估影响</button>
-            <button class="btn btn-sm" style="font-size:11px;background:var(--success);color:#fff;border:none;border-radius:4px" @click="executeDmlAsAdmin(data)">⚡ 确认执行</button>
+            <button class="btn btn-sm btn-ghost" style="font-size:11px" @click="previewDml(data)" :disabled="dmlLoading"><span :class="dmlLoading?'icon-spin':''" v-html="dmlLoading?Icons.loading:Icons.search"></span> 预估影响</button>
+            <button class="btn btn-sm" style="font-size:11px;background:var(--success);color:#fff;border:none;border-radius:4px" @click="executeDmlAsAdmin(data)"><span v-html="Icons.zap"></span> 确认执行</button>
           </template>
         </div>
       </div>
       <div v-if="dmlPreview" style="margin-top:8px;padding:6px 10px;background:var(--bg);border-radius:4px;font-size:11px">
-        <span v-if="dmlPreview.estimated_rows !== undefined">📊 预估影响: <strong>{{ dmlPreview.estimated_rows }}</strong> 行 ({{ dmlPreview.type }})</span>
+        <span v-if="dmlPreview.estimated_rows !== undefined"><span v-html="Icons.barChart"></span> 预估影响: <strong>{{ dmlPreview.estimated_rows }}</strong> 行 ({{ dmlPreview.type }})</span>
         <span v-else>{{ dmlPreview.note }}</span>
       </div>
     </div>
@@ -848,7 +964,7 @@ app.component('result-card', {
     <insight-card v-if="data.insight && !(data.executed&&data.rows&&data.rows.length)" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
     <!-- 正常查询：有数据时带 tab 切换 -->
     <div v-if="data.executed&&data.columns&&data.columns.length&&data.rows&&data.rows.length">
-      <div class="result-tabs"><button v-if="data.insight" class="result-tab" :class="{active:tab==='insight'}" @click="tab='insight'">${Icons.bulb} 洞察</button><button class="result-tab" :class="{active:tab==='table'}" @click="tab='table'">📊 表格</button><button class="result-tab" :class="{active:tab==='chart'}" @click="tab='chart'">📈 图表</button></div>
+      <div class="result-tabs"><button v-if="data.insight" class="result-tab" :class="{active:tab==='insight'}" @click="tab='insight'">${Icons.bulb} 洞察</button><button class="result-tab" :class="{active:tab==='table'}" @click="tab='table'">${Icons.table} 表格</button><button class="result-tab" :class="{active:tab==='chart'}" @click="tab='chart'">${Icons.chart} 图表</button></div>
       <insight-card v-if="tab==='insight' && data.insight" :insight="data.insight" :questions="data.followup_questions" :analysis-type="data.analysis_type" :question="data.question" :sql="data.sql" @followup="Q.followUp($event)"></insight-card>
       <result-table v-if="tab==='table'" :columns="data.columns" :rows="data.rows" :row-count="data.row_count" :truncated="data.truncated"></result-table>
       <chart-view v-if="tab==='chart'" :columns="data.columns" :rows="data.rows"></chart-view>
@@ -858,7 +974,7 @@ app.component('result-card', {
     <div v-if="thinkOpen && thinkStages && thinkStages.length" class="result-think">
       <template v-for="b in thinkStages" :key="b.id">
         <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">Step {{ b.id }}:</span> {{ l }}</div>
-        <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag">💭</span> {{ b.reasoning }}</div>
+        <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag"><span v-html="Icons.thinking"></span></span> {{ b.reasoning }}</div>
         <div v-if="b.text" class="proc-output"><span class="proc-tag">▸</span> <code>{{ b.text }}</code></div>
       </template>
     </div>
@@ -881,7 +997,7 @@ app.component('result-table', {
       this.page = 1;
     },
   },
-  template: `<div><div class="result-table-wrap"><table class="result-table"><thead><tr><th v-for="(c,i) in columns" @click="sort(i)">{{ c }}<span v-if="Q._maskedCols&&Q._maskedCols.includes(c)" style="font-size:10px;margin-left:2px" title="已脱敏">🔒</span><span class="sort-icon">{{ sortCol===i?(sortAsc?'▲':'▼'):'' }}</span></th></tr><tr><th v-for="(c,i) in columns"><input :value="filters[i]||''" @input="filters[i]=$event.target.value;page=1" placeholder="筛选..." style="width:100%;border:1px solid var(--border);border-radius:3px;padding:2px 4px;font-size:10px;background:var(--surface);color:var(--text)"></th></tr></thead><tbody><tr v-for="(r,ri) in paged"><td v-for="(v,ci) in r" @click.stop="filterBy(ci, v)" style="cursor:pointer" :title="'点击筛选: '+columns[ci]+' = '+v">{{ v??'' }}</td></tr></tbody></table></div><div class="result-info"><span>共 <strong>{{ rowCount }}</strong> 行{{ truncated?' (截断)':'' }} | 每页 <select v-model.number="pageSize" style="border:1px solid var(--border);border-radius:3px;padding:1px 4px;font-size:10px"><option :value="20">20</option><option :value="50">50</option><option :value="100">100</option><option :value="200">200</option></select> 行 <span v-if="filtered.length!==(rows||[]).length" style="color:var(--primary)">| 筛选 {{ filtered.length }} 行</span></span><div class="page-btns"><button :disabled="page<=1" @click="page--">◀</button><button v-for="p in Math.min(totalPages,10)" :key="p" :class="{active:p===page}" @click="page=p">{{ p }}</button><button :disabled="page>=totalPages" @click="page++">▶</button></div><span><button class="btn btn-sm btn-ghost" @click="Q.exportCSV()">${Icons.download} CSV</button> <button class="btn btn-sm btn-ghost" @click="Q.exportXLSX()">${Icons.chart} Excel</button></span></div></div>`,
+  template: `<div><div class="result-table-wrap"><table class="result-table"><thead><tr><th v-for="(c,i) in columns" @click="sort(i)">{{ c }}<span v-if="Q._maskedCols&&Q._maskedCols.includes(c)" style="margin-left:2px" title="已脱敏"><span class="mask-ico" v-html="Icons.lock"></span></span><span class="sort-icon">{{ sortCol===i?(sortAsc?'▲':'▼'):'' }}</span></th></tr><tr><th v-for="(c,i) in columns"><input :value="filters[i]||''" @input="filters[i]=$event.target.value;page=1" placeholder="筛选..." style="width:100%;border:1px solid var(--border);border-radius:3px;padding:2px 4px;font-size:10px;background:var(--surface);color:var(--text)"></th></tr></thead><tbody><tr v-for="(r,ri) in paged"><td v-for="(v,ci) in r" @click.stop="filterBy(ci, v)" style="cursor:pointer" :title="'点击筛选: '+columns[ci]+' = '+v">{{ v??'' }}</td></tr></tbody></table></div><div class="result-info"><span>共 <strong>{{ rowCount }}</strong> 行{{ truncated?' (截断)':'' }} | 每页 <select v-model.number="pageSize" style="border:1px solid var(--border);border-radius:3px;padding:1px 4px;font-size:10px"><option :value="20">20</option><option :value="50">50</option><option :value="100">100</option><option :value="200">200</option></select> 行 <span v-if="filtered.length!==(rows||[]).length" style="color:var(--primary)">| 筛选 {{ filtered.length }} 行</span></span><div class="page-btns"><button :disabled="page<=1" @click="page--">◀</button><button v-for="p in Math.min(totalPages,10)" :key="p" :class="{active:p===page}" @click="page=p">{{ p }}</button><button :disabled="page>=totalPages" @click="page++">▶</button></div><span><button class="btn btn-sm btn-ghost" @click="Q.exportCSV()">${Icons.download} CSV</button> <button class="btn btn-sm btn-ghost" @click="Q.exportXLSX()">${Icons.chart} Excel</button></span></div></div>`,
 });
 
 /* Chart View */
@@ -891,12 +1007,12 @@ app.component('chart-view', {
   mounted() { this.$nextTick(()=>this.render()); },
   methods: { render() { const el=document.getElementById('chart-container'); if(!el)return; if(this.chart)this.chart.dispose(); this.chart=echarts.init(el); const xD=this.rows.map(r=>r[this.xIdx]); const yD=this.rows.map(r=>parseFloat(r[this.yIdx])||0); if(this.type==='metric-gauge'){ this.chart.setOption({series:[{type:'gauge',detail:{formatter:'{value}',fontSize:32},data:[{value:yD[0]||0,name:xD[0]||'值'}]}]}); return; } const t=this.type; const noAxis=t==='pie'||t==='funnel'||t==='treemap'||t==='sunburst'||t==='wordcloud'; const opt={tooltip:{trigger:'axis'},grid:{left:60,right:24,top:10,bottom:40},xAxis:noAxis?null:{type:'category',data:xD,axisLabel:{rotate:30,fontSize:10}},yAxis:t==='hbar'?{type:'category',data:xD,axisLabel:{fontSize:10}}:noAxis?null:{type:'value',axisLabel:{fontSize:10}}}; if(t==='pie'){ opt.series=[{type:'pie',radius:['30%','65%'],data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='funnel'){ opt.series=[{type:'funnel',sort:'descending',data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='scatter'){ opt.series=[{type:'scatter',data:yD.map((v,i)=>[xD[i],v])}]; opt.xAxis={type:'value'};opt.yAxis={type:'value'}; }else if(t==='hbar'){ opt.xAxis={type:'value',axisLabel:{fontSize:10}};opt.yAxis={type:'category',data:xD,axisLabel:{fontSize:10}};opt.grid={left:70,right:24,top:10,bottom:30};opt.series=[{type:'bar',data:yD}]; }else if(t==='combo'){ const yD2=this.rows.map(r=>parseFloat(r[this.y2Idx])||0); opt.series=[{type:'bar',data:yD},{type:'line',data:yD2,smooth:true}]; if(yD2.length>0)opt.yAxis=[{type:'value'},{type:'value'}]; }else if(t==='radar'){ opt.radar={indicator:xD.map(n=>({name:String(n),max:Math.max(...yD)*1.2}))};opt.series=[{type:'radar',data:[{value:yD}]}];opt.xAxis=null;opt.yAxis=null; }else if(t==='heatmap'){ opt.xAxis={type:'category',data:[''],axisLabel:{show:false}};opt.yAxis={type:'category',data:xD,axisLabel:{fontSize:10}};opt.series=[{type:'heatmap',data:xD.map((n,i)=>[0,i,yD[i]]),label:{show:true,fontSize:10}}];opt.visualMap={min:0,max:Math.max(...yD),calculable:true,orient:'vertical',right:0,top:'center'}; }else if(t==='treemap'){ opt.series=[{type:'treemap',data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='sunburst'){ opt.series=[{type:'sunburst',data:xD.map((n,i)=>({name:String(n),value:yD[i]})),radius:[0,'90%']}]; }else if(t==='wordcloud'){ opt.series=[{type:'wordCloud',shape:'circle',sizeRange:[14,48],rotationRange:[-45,45],gridSize:6,drawOutOfBound:false,data:xD.map((n,i)=>({name:String(n),value:Math.max(yD[i],1)}))}]; }else if(t==='area'){ opt.series=[{type:'line',areaStyle:{},data:yD,smooth:true}]; }else if(t==='stackBar'){ opt.series=[{type:'bar',data:yD,stack:'total'}]; }else{ opt.series=[{type:t,data:yD,smooth:t==='line'}]; } this.chart.setOption(opt); } },
   watch: { type() { this.$nextTick(()=>this.render()); }, xIdx() { this.render(); }, yIdx() { this.render(); }, y2Idx() { this.render(); } },
-  template: `<div><div class="chart-config"><label>图表: <select v-model="type" style="max-width:90px"><option value="bar">柱状图</option><option value="hbar">条形图</option><option value="stackBar">堆叠柱状</option><option value="line">折线图</option><option value="area">面积图</option><option value="combo">组合图</option><option value="pie">饼图</option><option value="funnel">漏斗图</option><option value="scatter">散点图</option><option value="radar">雷达图</option><option value="heatmap">热力图</option><option value="treemap">矩形树图</option><option value="sunburst">旭日图</option><option value="metric-gauge">仪表盘</option><option value="wordcloud">词云</option></select></label><label>X轴: <select v-model.number="xIdx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><label v-if="type!=='metric-gauge'&&type!=='wordcloud'">Y轴: <select v-model.number="yIdx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><label v-if="type==='combo'">Y2: <select v-model.number="y2Idx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><button class="btn btn-sm btn-ghost" @click="render">🔄</button></div><div id="chart-container"></div></div>`,
+  template: `<div><div class="chart-config"><label>图表: <select v-model="type" style="max-width:90px"><option value="bar">柱状图</option><option value="hbar">条形图</option><option value="stackBar">堆叠柱状</option><option value="line">折线图</option><option value="area">面积图</option><option value="combo">组合图</option><option value="pie">饼图</option><option value="funnel">漏斗图</option><option value="scatter">散点图</option><option value="radar">雷达图</option><option value="heatmap">热力图</option><option value="treemap">矩形树图</option><option value="sunburst">旭日图</option><option value="metric-gauge">仪表盘</option><option value="wordcloud">词云</option></select></label><label>X轴: <select v-model.number="xIdx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><label v-if="type!=='metric-gauge'&&type!=='wordcloud'">Y轴: <select v-model.number="yIdx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><label v-if="type==='combo'">Y2: <select v-model.number="y2Idx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><button class="btn btn-sm btn-ghost" @click="render">${Icons.refresh}</button></div><div id="chart-container"></div></div>`,
 });
 
 /* HistoryPanel */
 app.component('history-panel', {
-  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null, knowledgeList:[] }; },
+  data() { return { expandedId: null, expandedFavId: null, pendingList:[], historyList:[], pendingCount:0, _approvalSub:null, expandedApprovalId:null }; },
   methods: {
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
@@ -904,7 +1020,6 @@ app.component('history-panel', {
     toggleExpand(id) { if (window.getSelection()?.toString()) return; this.expandedId = this.expandedId === id ? null : id; },
     toggleFavExpand(id) { if (window.getSelection()?.toString()) return; this.expandedFavId = this.expandedFavId === id ? null : id; },
     toggleApprovalExpand(id) { this.expandedApprovalId = this.expandedApprovalId === id ? null : id; },
-    async loadKnowledge() { try { this.knowledgeList = await fetch('/api/v1/examples').then(r=>r.json()); } catch(e) {} },
     fillInput(text) { Q._fillInput(text); this.expandedId = null; },
     fillFav(text) { Q._fillInput(text); this.expandedFavId = null; },
     executeFav(text, fav) { Q._fillInput(text); this.expandedFavId = null; Q._executeSavedFav(fav); },
@@ -945,7 +1060,7 @@ app.component('history-panel', {
   },
   beforeUnmount() { if (this._approvalSub) this._approvalSub.close(); },
   template: `<aside id="rightbar" :class="{closed:!App.rightbarOpen}">
-    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()">📋 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()">⭐ 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'">✏️ 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()">📝 审批<span v-if="pendingCount>0" style="background:var(--danger);color:#fff;border-radius:10px;padding:0 5px;font-size:9px;margin-left:3px">{{ pendingCount }}</span></button><button class="right-tab" :class="{active:App.rightTab==='knowledge'}" @click="App.rightTab='knowledge';loadKnowledge()">📚 知识库</button></div>
+    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()"><span v-html="Icons.history"></span> 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()"><span v-html="Icons.star"></span> 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'"><span v-html="Icons.edit"></span> 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()"><span v-html="Icons.approval"></span> 审批<span v-if="pendingCount>0" class="pending-badge">{{ pendingCount }}</span></button></div>
     <div class="panel-content">
       <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
         <div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" :class="{expanded: expandedId===h.id}" @click="toggleExpand(h.id)">
@@ -956,7 +1071,7 @@ app.component('history-panel', {
           <div class="hist-expand" v-if="expandedId===h.id">
             <button class="hist-fill-btn" @click.stop="fillInput(h.question)" title="填入输入框"><span class="hist-fill-icon"></span> 填入</button>
           </div>
-          <div class="meta">{{ h.created_at?.slice(0,16) }} {{ h.row_count?h.row_count+'行':'' }} {{ h.from_cache?'⚡':'' }}</div>
+          <div class="meta hist-meta"><span class="hist-mode-tag" :class="h.analysis_type==='rag'?'rag':'sql'">{{ h.analysis_type==='rag'?'RAG':'SQL' }}</span>{{ h.created_at?.slice(0,16) }} {{ h.row_count?h.row_count+'行':'' }}<span v-if="h.from_cache" v-html="Icons.zap"></span></div>
         </div>
       </div>
       <div v-if="App.rightTab==='favorites'" style="display:flex;flex-direction:column;height:100%">
@@ -966,7 +1081,7 @@ app.component('history-panel', {
           <div style="display:flex;gap:6px">
             <div style="flex:1;position:relative">
               <input :value="Q.favoriteSearch" @input="Q.favoriteSearch=$event.target.value" placeholder="搜索收藏..." style="width:100%;font-size:11px;padding:5px 8px 5px 22px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)">
-              <span style="position:absolute;left:7px;top:50%;transform:translateY(-50%);font-size:10px;color:var(--text-dim);pointer-events:none">🔍</span>
+              <span style="position:absolute;left:7px;top:50%;transform:translateY(-50%);color:var(--text-dim);pointer-events:none"><span class="icon-12" v-html="Icons.search"></span></span>
             </div>
             <button @click="Q._showNewGroup=!Q._showNewGroup" style="font-size:10px;border:1px dashed var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:5px 8px;white-space:nowrap;flex-shrink:0">+</button>
           </div>
@@ -991,7 +1106,7 @@ app.component('history-panel', {
         <!-- 收藏列表 -->
         <div style="flex:1;overflow-y:auto;padding:0 8px">
           <div v-if="!Q.filteredFavorites.length" class="empty-state" style="padding:24px 8px;text-align:center">
-            <div style="font-size:24px;margin-bottom:6px;opacity:.5">⭐</div>
+            <div class="empty-star" style="margin-bottom:6px"><span v-html="Icons.star"></span></div>
             <div style="font-size:11px;color:var(--text-muted)">{{ Q.favorites.length ? '无匹配结果' : '还没有收藏' }}</div>
             <div v-if="!Q.favorites.length" style="font-size:10px;color:var(--text-dim);margin-top:2px">悬停问题气泡，点击 ☆ 即可收藏</div>
           </div>
@@ -1004,9 +1119,9 @@ app.component('history-panel', {
               <button @click.stop="Q.deleteFavorite(f.id)" class="fav-card-del" title="删除">${Icons.trash}</button>
             </div>
             <!-- 问题 -->
-            <div class="fav-q" style="font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:3px">💬 {{ f.question }}</div>
+            <div class="fav-q" style="font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:3px"><span v-html="Icons.chat"></span> {{ f.question }}</div>
             <!-- SQL 预览 -->
-            <div class="fav-sql" :class="{expanded: expandedFavId===f.id}" @contextmenu.stop style="font-size:9px;color:var(--text-dim);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--bg);padding:3px 6px;border-radius:4px">{{ f.sql }}</div>
+            <div class="fav-sql" :class="{expanded: expandedFavId===f.id}" @contextmenu.stop style="font-size:9px;color:var(--text-dim);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--bg);padding:3px 6px;border-radius:4px">{{ f.sql || (f.analysis_type==='rag' ? '知识库问答' : '') }}</div>
             <div v-if="expandedFavId===f.id && f.insight" class="hist-insight" @contextmenu.stop><span class="hist-insight-tag">{{ f.analysis_type||'洞察' }}</span>{{ f.insight }}</div>
             <!-- 展开操作 -->
             <div v-if="expandedFavId===f.id" class="hist-expand" style="justify-content:flex-end;gap:6px">
@@ -1038,8 +1153,8 @@ app.component('history-panel', {
                 <div style="flex:1;min-width:0">
                   <div style="font-weight:600;font-size:12px;line-height:1.4;margin-bottom:4px">{{ a.question||'（无描述）' }}</div>
                   <div style="display:flex;gap:8px;font-size:10px;color:var(--text-muted)">
-                    <span>👤 {{ a.submitter }}</span>
-                    <span>🕐 {{ (a.created_at||'').slice(5,16) }}</span>
+                    <span style="display:inline-flex;align-items:center;gap:3px"><span v-html="Icons.user"></span> {{ a.submitter }}</span>
+                    <span style="display:inline-flex;align-items:center;gap:3px"><span v-html="Icons.clock"></span> {{ (a.created_at||'').slice(5,16) }}</span>
                   </div>
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0">
@@ -1070,31 +1185,195 @@ app.component('history-panel', {
             </div>
           </div>
         </div>
-      <div v-if="App.rightTab==='knowledge'">
-        <div v-if="knowledgeList.length===0" class="empty-state">知识库为空<br><small style="color:var(--text-dim)">优质查询（置信≥80）会自动积累</small></div>
-        <div v-for="k in knowledgeList" :key="k.id" style="margin:0 6px 4px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:10px">
-          <div style="display:flex;align-items:center;gap:4px;margin-bottom:3px">
-            <span style="font-size:9px;padding:1px 5px;border-radius:8px" :style="{background:(k.tags||[]).includes('auto')?'var(--primary-light)':'var(--bg)',color:(k.tags||[]).includes('auto')?'var(--primary)':'var(--text-muted)'}">{{ (k.tags||[]).includes('auto')?'自动':'手动' }}</span>
-            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500">{{ k.question }}</span>
-          </div>
-          <div class="sql-block" style="font-size:10px;padding:4px 6px;max-height:60px;overflow-y:auto">{{ k.sql }}</div>
+    </div>
+  </aside>`,
+});
+
+/* 通用自定义单选下拉（方言/Prompt/洞察等）：与「库/数据源」下拉一致的交互
+   （veil 点击外部收起、Esc 收起、多个下拉互斥、靠近视口底部自动向上翻转） */
+app.component('app-select', {
+  props: {
+    options: Array,        // [{value,label,sub?}] 或 [string]
+    modelValue: [String, Number],
+    placeholder: { type:String, default:'' },
+    title: { type:String, default:'' },
+    width: { type:Number, default:150 },   // 按钮 max-width（px）
+    loading: { type:Boolean, default:false },
+  },
+  emits: ['update:modelValue', 'change'],
+  data() { return { open:false, up:false, maxH:320 }; },
+  computed: {
+    items() {
+      return (this.options||[]).map(o => typeof o === 'string' ? {value:o, label:o} : {value:o.value, label:o.label, sub:o.sub});
+    },
+    label() {
+      if (this.loading) return '加载中…';
+      const hit = this.items.find(i => String(i.value) === String(this.modelValue));
+      return hit ? hit.label : (this.placeholder || '请选择');
+    },
+  },
+  mounted() {
+    document.addEventListener('app-select:open', this._onOtherOpen);
+    document.addEventListener('keydown', this._onKey);
+  },
+  beforeUnmount() {
+    document.removeEventListener('app-select:open', this._onOtherOpen);
+    document.removeEventListener('keydown', this._onKey);
+  },
+  methods: {
+    toggle() { if (this.open) this.close(); else this.openIt(); },
+    openIt() {
+      this.position(); this.open = true;
+      document.dispatchEvent(new CustomEvent('app-select:open', {detail: this}));  // 通知其它 app-select 收起
+      if (window.QueryStore) { window.QueryStore.dbSelOpen = false; window.QueryStore.dsSelOpen = false; }
+    },
+    close() { this.open = false; },
+    _onOtherOpen(e) { if (e.detail !== this) this.open = false; },
+    _onKey(e) { if (e.key === 'Escape') this.open = false; },
+    position() {
+      const btn = this.$el ? this.$el.querySelector('.db-multi-btn') : null;
+      const vh = window.innerHeight || 600;
+      const natural = Math.min(320, vh*0.55);
+      if (!btn) { this.up=false; this.maxH=natural; return; }
+      const r = btn.getBoundingClientRect();
+      const below = vh - r.bottom, above = r.top;
+      if (below < natural+8 && above >= below) { this.up=true; this.maxH=Math.min(320, Math.max(60, above-8)); }
+      else { this.up=false; this.maxH=Math.min(320, Math.max(60, below-8)); }
+    },
+    pick(item) { this.$emit('update:modelValue', item.value); this.$emit('change', item.value); this.close(); },
+  },
+  template: `<span class="db-multi" :class="{ 'db-multi-up': up }" style="display:inline-flex;max-width:100%">
+    <button type="button" class="db-multi-btn" :style="{maxWidth: (width||150)+'px'}" @click="toggle()" :title="title || label">
+      <span class="db-multi-val" :class="{dim: !modelValue}">{{ label }}</span>
+      <span class="db-multi-caret">▾</span>
+    </button>
+    <div v-if="open" class="db-multi-veil" @click="close()"></div>
+    <div v-if="open" class="db-multi-menu" @click.stop :style="{ maxHeight: maxH + 'px' }">
+      <div class="db-multi-body">
+        <div v-if="!items.length" style="padding:10px 12px;color:var(--text-muted)">暂无选项</div>
+        <div v-for="it in items" :key="it.value" class="db-multi-opt" :class="{checked: String(it.value)===String(modelValue)}" @click="pick(it)">
+          <span class="db-multi-check">{{ String(it.value)===String(modelValue) ? '✓' : '' }}</span>
+          <span class="db-multi-text">{{ it.label }}<span v-if="it.sub" class="db-multi-sub">{{ it.sub }}</span></span>
         </div>
       </div>
     </div>
-  </aside>`,
+  </span>`
 });
 
 /* QueryControls */
 app.component('query-controls', {
   template: `<div class="controls">
-    <div class="ctrl-group"><label class="ctrl-toggle"><input type="checkbox" v-model="Q.opts.execute"><span class="slider"></span>执行SQL</label><label class="ctrl-toggle"><input type="checkbox" :checked="Q.opts.masking" @change="Q.toggleMasking()"><span class="slider"></span>脱敏</label></div>
+    <svg class="ctrl-defs" aria-hidden="true"><defs>
+      <linearGradient id="ctrl-rainbow" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#ef4444"/><stop offset="16%" stop-color="#f97316"/><stop offset="33%" stop-color="#facc15"/><stop offset="50%" stop-color="#22c55e"/><stop offset="66%" stop-color="#06b6d4"/><stop offset="83%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#8b5cf6"/>
+      </linearGradient>
+    </defs></svg>
+    <div class="ctrl-group">
+      <label class="ctrl-toggle"><input type="checkbox" v-model="Q.opts.execute"><span class="mini-switch"></span><span class="toggle-label">执行SQL</span></label>
+      <label class="ctrl-toggle"><input type="checkbox" :checked="Q.opts.masking" @change="Q.toggleMasking()"><span class="mini-switch"></span><span class="toggle-label">脱敏</span></label>
+    </div>
     <span class="ctrl-sep"></span>
-    <div class="ctrl-group"><label>方言 <select v-model="Q.opts.dialect"><option>SQL</option><option>MySQL</option><option>PostgreSQL</option><option>SQLite</option><option>Oracle</option></select></label><label>行数 <input type="number" v-model.number="Q.opts.maxRows" min="1" max="500" @change="Q.opts.maxRows=Math.min($event.target.value,500)"></label></div>
+    <div class="ctrl-group">
+      <span class="ctrl-item" title="目标 SQL 方言"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 1.8h7a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H8.3L6 13.8V9.8H4.5a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 4.5 1.8z"/><path d="M5.6 5.2h4.8"/><path d="M5.6 7.2h3.2"/></svg><span class="ctrl-label">方言</span> <app-select title="目标 SQL 方言" :model-value="Q.opts.dialect" :options="['SQL','MySQL','PostgreSQL','SQLite','Oracle']" @update:model-value="Q.opts.dialect=$event" width="130"></app-select></span>
+      <span class="ctrl-item" title="查询目标数据源（空间级多库，切换后左侧 Schema 与查询目标跟随）"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4" rx="5.5" ry="2.2"/><path d="M2.5 4v4c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V4"/><path d="M2.5 8v4c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V8"/></svg><span class="ctrl-label">数据源</span>
+        <div class="db-multi ds-multi" :class="{ 'db-multi-up': Q.dsSelUp }">
+          <button type="button" class="db-multi-btn ds-multi-btn" @click="Q.toggleDsSel()" :title="Q.dsSelLabel()">
+            <span class="db-multi-val">{{ Q.dsSelLabel() }}</span>
+            <span class="db-multi-caret">▾</span>
+          </button>
+          <div v-if="Q.dsSelOpen" class="db-multi-veil" @click="Q.closeDsSel()"></div>
+          <div v-if="Q.dsSelOpen" class="db-multi-menu" @click.stop :style="{ maxHeight: (Q._dsSelMenuMaxH||320) + 'px' }">
+            <div class="db-multi-head"><span>选择数据源</span></div>
+            <div class="db-multi-body">
+              <div class="db-multi-section-title">默认连接</div>
+              <div class="db-multi-opt" :class="{checked: !Q.opts.datasourceId}" @click="Q.selectDs('')"><span class="db-multi-check">{{ !Q.opts.datasourceId ? '✓' : '' }}</span><span class="db-multi-text">默认数据库</span></div>
+              <div v-if="Q.datasources.length" class="db-multi-section-title">数据源</div>
+              <div v-for="d in Q.datasources" :key="d.id" class="db-multi-opt" :class="{checked: Q.opts.datasourceId===d.id}" @click="Q.selectDs(d.id)"><span class="db-multi-check">{{ Q.opts.datasourceId===d.id ? '✓' : '' }}</span><span class="db-multi-text">{{ d.name }}<span class="db-multi-sub">{{ d.db_type }}{{ d.host ? (' · '+d.host) : '' }}</span></span></div>
+            </div>
+          </div>
+        </div>
+      </span>
+      <span class="ctrl-item" v-if="Q.opts.datasourceId && Q._effectiveDatasource() && !Q._effectiveDatasource().db_name && Q._effectiveDatasource().db_type==='mysql'" title="实例级 MySQL 数据源：勾选一个或多个库，左侧 Schema 与查询目标跟随；跨库问答引用选中的全部库"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="1.8" width="10.4" height="12.4" rx="1.5"/><path d="M2.8 6.2h10.4"/><path d="M2.8 10.6h10.4"/></svg><span class="ctrl-label">库</span>
+        <div class="db-multi" :class="{ 'db-multi-up': Q.dbSelUp }">
+          <button type="button" class="db-multi-btn" @click="Q.toggleDbSel()" :title="Q.dbSelLabel()">
+            <span class="db-multi-val" :class="{dim: !Q.opts.dbName && !(Q.opts.dbNames && Q.opts.dbNames.length)}">{{ Q.dbLoading ? '加载中…' : Q.dbSelLabel() }}</span>
+            <span class="db-multi-caret">▾</span>
+          </button>
+          <div v-if="Q.dbSelOpen" class="db-multi-veil" @click="Q.closeDbSel()"></div>
+          <div v-if="Q.dbSelOpen" class="db-multi-menu" @click.stop :style="{ maxHeight: (Q._dbSelMenuMaxH||320) + 'px' }">
+            <div class="db-multi-head"><span>选择数据库</span><span class="db-multi-hint"><a @click.stop="Q.setDbSelAll()">全选</a><a @click.stop="Q.setDbSelNone()" style="margin-left:8px">清空</a></span></div>
+            <div class="db-multi-body">
+              <div v-if="Q.dbLoading" style="padding:12px;text-align:center"><span class="spinner"></span></div>
+              <div v-for="d in Q.databases" :key="d" class="db-multi-opt" :class="{checked: Q._dbSelDraft.includes(d), disabled: Q.dbSelDisabled(d)}" @click="Q.toggleDb(d)" :title="Q.dbSelDisabled(d) ? '系统库不可作为问答目标' : ''"><span class="db-multi-check">{{ Q.dbSelDisabled(d) ? '✕' : (Q._dbSelDraft.includes(d) ? '✓' : '') }}</span><span class="db-multi-text">{{ d }}</span></div>
+            </div>
+            <div class="db-multi-foot"><button type="button" class="btn btn-primary" style="padding:3px 14px;font-size:12px" @click="Q.saveDbSelection()">应用</button></div>
+          </div>
+        </div>
+      </span>
+      <span class="ctrl-item" v-else-if="Q.opts.datasourceId && Q._effectiveDatasource() && !Q._effectiveDatasource().db_name" title="实例级数据源选中的库：选哪个库，左侧 Schema 与查询目标跟随哪个库"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="1.8" width="10.4" height="12.4" rx="1.5"/><path d="M2.8 6.2h10.4"/><path d="M2.8 10.6h10.4"/></svg><span class="ctrl-label">库</span> <select class="ctrl-narrow" v-model="Q.opts.dbName" @change="Q.switchDb($event.target.value)"><option value="">{{ Q.dbLoading ? '加载中…' : '请选择数据库' }}</option><option v-for="d in Q.databases" :value="d">{{ d }}</option></select></span>
+      <label title="结果最多返回多少行"><span class="ctrl-label">行数</span> <input type="number" v-model.number="Q.opts.maxRows" min="1" max="500" @change="Q.opts.maxRows=Math.min($event.target.value,500)"></label>
+    </div>
     <span class="ctrl-sep"></span>
-    <div class="ctrl-group"><label>Prompt <select v-model="Q.selectedTplId"><option value="">默认</option><option v-for="t in Q.templates" :value="t.id">{{ t.name }}{{ t.is_default?'⭐':'' }}</option></select></label><button class="btn btn-sm btn-ghost" @click="App.tplModalOpen=true" title="编辑模板">✎</button></div>
-    <div class="ctrl-group"><label>洞察 <select v-model="Q.insightTemplateId"><option value="">默认通用</option><option v-for="t in Q.insightTemplates" :value="t.id">{{ t.name }}{{ t.is_default?'⭐':'' }}</option></select></label><button class="btn btn-sm btn-ghost" @click="App.insightTplOpen=true" title="编辑洞察模板">✎</button></div>
+    <div class="ctrl-group">
+      <span class="ctrl-item" title="NL2SQL 生成提示词模板"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 1.8h4l3.2 3.2v7.3a1.7 1.7 0 0 1-1.7 1.7H5a1.7 1.7 0 0 1-1.7-1.7V3.5a1.7 1.7 0 0 1 1.7-1.7z"/><path d="M9 1.8v3.2h3.2"/><path d="M5.4 8.3h5.2"/><path d="M5.4 10.4h5.2"/><path d="M5.4 12.5h3.2"/></svg><span class="ctrl-label">Prompt</span> <app-select title="NL2SQL 生成提示词模板" :model-value="Q.selectedTplId" :options="[{value:'',label:'默认'}, ...(Q.templates||[]).map(t=>({value:t.id,label:t.name+(t.is_default?'⭐':'')}))]" @update:model-value="Q.selectedTplId=$event" width="130"></app-select></span>
+      <button class="ctrl-edit" @click="App.tplModalOpen=true" title="编辑 Prompt 模板">✎</button>
+    </div>
+    <div class="ctrl-group">
+      <span class="ctrl-item" title="洞察分析提示词模板"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.9a4.5 4.5 0 1 0 0 9a4.5 4.5 0 0 0 0-9z"/><path d="M6 11.7h4"/><path d="M6.6 13.6h2.8"/></svg><span class="ctrl-label">洞察</span> <app-select title="洞察分析提示词模板" :model-value="Q.insightTemplateId" :options="[{value:'',label:'默认通用'}, ...(Q.insightTemplates||[]).map(t=>({value:t.id,label:t.name+(t.is_default?'⭐':'')}))]" @update:model-value="Q.insightTemplateId=$event" width="130"></app-select></span>
+      <button class="ctrl-edit" @click="App.insightTplOpen=true" title="编辑洞察模板">✎</button>
+    </div>
     <span class="ctrl-sep"></span>
-    <button class="btn btn-sm btn-ghost" @click="Q.messages=[];Q.currentResult=null" title="清屏">清屏</button>
+    <button class="ctrl-clear" @click="Q.messages=[];Q.currentResult=null" title="清屏">清屏</button>
+    <span class="ctrl-sep"></span>
+    <div class="qa-controls">
+      <div class="qa-switch">
+        <button :class="{active: Q.opts.qaMode==='sql'}" @click="Q.setQAMode('sql')" title="SQL 问答（NL2SQL 生成并执行）">SQL 问答</button>
+        <button :class="{active: Q.opts.qaMode==='rag'}" @click="Q.setQAMode('rag')" title="RAG 问答（基于知识库文档直接回答）">RAG 问答</button>
+      </div>
+      <div class="ctrl-group" title="RAG 问答使用的知识库：可选单个库，或整个文件夹（跨其下全部库检索）"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 2H6a2.5 2.5 0 0 1 2.5 2.5V14a2 2 0 0 0-2-2H1.5z"/><path d="M14.5 2H10a2.5 2.5 0 0 0-2.5 2.5V14a2 2 0 0 1 2-2h4.5z"/></svg><span class="ctrl-label">知识库</span>
+        <div class="kb-picker" :class="{disabled: Q.opts.qaMode!=='rag'}">
+          <button type="button" class="kb-picker-btn" :disabled="Q.opts.qaMode!=='rag'" @click="Q.kbSelOpen=!Q.kbSelOpen">
+            <span class="kb-picker-val" :title="Q.kbSelLabel()"><span v-if="Q.opts.kbTarget==='folder'" v-html="Icons.folderOpen"></span> {{ Q.kbSelLabel() }}</span>
+            <span class="kb-picker-caret">▾</span>
+          </button>
+          <div v-if="Q.kbSelOpen" class="kb-picker-veil" @click="Q.kbSelOpen=false"></div>
+          <div v-if="Q.kbSelOpen" class="kb-picker-menu">
+            <div class="kb-picker-head"><span>检索范围</span><span class="kb-picker-hint">点文件夹名 = 跨其下全部库检索</span></div>
+            <div class="kb-picker-body">
+              <div class="kb-picker-opt" :class="{active: Q.opts.kbTarget===''}" @click="Q.kbPick('','')">
+                <span class="kb-picker-ico kb-picker-ico-muted" v-html="Icons.database"></span>
+                <span class="kb-picker-text">默认（租户默认库）</span>
+              </div>
+              <template v-if="Q.kbGroups().groups.length">
+                <div class="kb-picker-sec">文件夹</div>
+                <template v-for="g in Q.kbGroups().groups" :key="g.id">
+                  <div class="kb-picker-folder" :class="{active: Q.opts.kbTarget==='folder' && Q.opts.kbId===g.id}">
+                    <span class="kb-picker-fcaret" @click="Q.kbToggleFolder(g.id)">{{ Q.kbExpanded[g.id] ? '▾' : '▸' }}</span>
+                    <span class="kb-picker-ico kb-picker-fico" v-html="Q.kbExpanded[g.id] ? Icons.folderOpen : Icons.folder"></span>
+                    <span class="kb-picker-fname" @click="Q.kbPick('folder', g.id)" :title="'跨库检索文件夹：'+g.name">{{ g.name }}</span>
+                    <span class="kb-picker-count">{{ g.kbs.length }}</span>
+                  </div>
+                  <template v-if="Q.kbExpanded[g.id]">
+                    <div v-for="k in g.kbs" :key="k.id" class="kb-picker-opt kb-picker-kb" :title="k.name" :class="{active: Q.opts.kbTarget==='kb' && Q.opts.kbId===k.id}" @click="Q.kbPick('kb', k.id)">
+                      <span class="kb-picker-ico" v-html="Icons.doc"></span>
+                      <span class="kb-picker-text">{{ k.name }}</span>
+                    </div>
+                  </template>
+                </template>
+              </template>
+              <template v-if="Q.kbGroups().root.length">
+                <div class="kb-picker-sec">根级知识库</div>
+                <div v-for="k in Q.kbGroups().root" :key="k.id" class="kb-picker-opt kb-picker-kb" :title="k.name" :class="{active: Q.opts.kbTarget==='kb' && Q.opts.kbId===k.id}" @click="Q.kbPick('kb', k.id)">
+                  <span class="kb-picker-ico" v-html="Icons.doc"></span>
+                  <span class="kb-picker-text">{{ k.name }}</span>
+                </div>
+              </template>
+              <div v-if="Q.kbGroups().groups.length===0 && Q.kbGroups().root.length===0" class="kb-picker-empty">暂无知识库</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>`,
 });
 
@@ -1113,7 +1392,7 @@ ERModal.render = () => {
 app.component('er-modal', {
   setup() { return { ER: ERModal }; },
   methods: { close() { ERModal.open=false; if(ERModal.chart){ERModal.chart.dispose();ERModal.chart=null;} } },
-  template: `<div class="modal-overlay" :class="{open:ER.open}" id="er-modal"><div class="modal-box" style="max-width:850px;height:75vh"><h2>🔗 表关系图谱 <button class="modal-close" @click="close">✕</button></h2><div id="er-chart" style="flex:1"></div></div></div>`,
+  template: `<div class="modal-overlay" :class="{open:ER.open}" id="er-modal"><div class="modal-box" style="max-width:850px;height:75vh"><h2><span class="h2-ico" v-html="Icons.nodes"></span> 表关系图谱 <button class="modal-close" @click="close">✕</button></h2><div id="er-chart" style="flex:1"></div></div></div>`,
 });
 
 /* Toast */
@@ -1129,7 +1408,7 @@ app.component('param-templates', {
   methods: {
     save() { if(!this.name||!this.question)return; Q.saveParamTemplate(this.name,this.question,this.sql); this.name='';this.question='';this.sql=''; },
   },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:700px;max-height:75vh"><h2>📋 查询参数模板 <button class="modal-close" @click="$emit('close')">✕</button></h2><div style="display:flex;gap:12px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><div v-if="!Q.paramTemplates.length" class="empty-state">暂无模板</div><div v-for="t in Q.paramTemplates" :key="t.id" style="padding:6px 8px;cursor:pointer;font-size:11px" @click="Q.applyParamTemplate(t)"><strong>{{ t.name }}</strong><div style="color:var(--text-muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ t.question }}</div></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px"><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><input v-model="question" placeholder="自然语言模板" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><textarea v-model="sql" placeholder="SQL 模板 (可选)" rows="6" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><button class="btn btn-sm btn-primary" @click="save">💾 保存模板</button></div></div></div></div>`,
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:700px;max-height:75vh"><h2><span class="h2-ico" v-html="Icons.copy"></span> 查询参数模板 <button class="modal-close" @click="$emit('close')">✕</button></h2><div style="display:flex;gap:12px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><div v-if="!Q.paramTemplates.length" class="empty-state">暂无模板</div><div v-for="t in Q.paramTemplates" :key="t.id" style="padding:6px 8px;cursor:pointer;font-size:11px" @click="Q.applyParamTemplate(t)"><strong>{{ t.name }}</strong><div style="color:var(--text-muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ t.question }}</div></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px"><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><input v-model="question" placeholder="自然语言模板" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><textarea v-model="sql" placeholder="SQL 模板 (可选)" rows="6" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><button class="btn btn-sm btn-primary" @click="save"><span v-html="Icons.save"></span> 保存模板</button></div></div></div></div>`,
 });
 
 /* Shortcuts Modal */
@@ -1142,7 +1421,7 @@ app.component('shortcuts-modal', {
     {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
     {key:'Enter', desc:'发送查询（输入框聚焦时）'},{key:'Shift+Enter', desc:'输入框换行'},
   ]}; },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:500px"><h2>⌨️ 快捷键 <button class="modal-close" @click="$emit('close')">✕</button></h2><table style="width:100%;font-size:13px;border-collapse:collapse"><tr v-for="s in shortcuts" :key="s.key" style="border-bottom:1px solid var(--border)"><td style="padding:8px 12px;font-family:monospace;font-weight:600;color:var(--primary)">{{ s.key }}</td><td style="padding:8px 12px">{{ s.desc }}</td></tr></table></div></div>`,
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:500px"><h2><span class="h2-ico" v-html="Icons.keyboard"></span> 快捷键 <button class="modal-close" @click="$emit('close')">✕</button></h2><table style="width:100%;font-size:13px;border-collapse:collapse"><tr v-for="s in shortcuts" :key="s.key" style="border-bottom:1px solid var(--border)"><td style="padding:8px 12px;font-family:monospace;font-weight:600;color:var(--primary)">{{ s.key }}</td><td style="padding:8px 12px">{{ s.desc }}</td></tr></table></div></div>`,
 });
 
 /* TPL Modal */
@@ -1162,7 +1441,7 @@ app.component('tpl-modal', {
   },
   computed: { isBuiltin() { return (this.editingId||'').startsWith('builtin_'); } },
   mounted() { this._initModal(); },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:960px;height:80vh"><h2>📝 Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div style="display:flex;flex-wrap:wrap;gap:3px"><span v-for="(desc,k) in vars" :key="k" style="font-size:10px;background:var(--primary-light);color:var(--primary);padding:2px 6px;border-radius:3px;cursor:pointer;font-family:monospace" @click="insertVar(k)" :title="desc">{{ \'{\'+k+\'}\' }}</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">System Prompt</label><textarea v-model="sys" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">User Prompt</label><textarea v-model="usr" rows="3" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)">📋 JSON示例</button><button class="btn btn-sm btn-ghost" @click="setDefault">⭐ 设为默认</button><button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isBuiltin">🗑 删除</button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin">💾 保存</button></div></div></div></div></div>',
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:960px;height:80vh"><h2><span class="h2-ico" v-html="Icons.prompt"></span> Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div style="display:flex;flex-wrap:wrap;gap:3px"><span v-for="(desc,k) in vars" :key="k" style="font-size:10px;background:var(--primary-light);color:var(--primary);padding:2px 6px;border-radius:3px;cursor:pointer;font-family:monospace" @click="insertVar(k)" :title="desc">{{ \'{\'+k+\'}\' }}</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">System Prompt</label><textarea v-model="sys" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">User Prompt</label><textarea v-model="usr" rows="3" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)"><span v-html="Icons.copy"></span> JSON示例</button><button class="btn btn-sm btn-ghost" @click="setDefault"><span v-html="Icons.star"></span> 设为默认</button><button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isBuiltin"><span v-html="Icons.trash"></span> 删除</button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin"><span v-html="Icons.save"></span> 保存</button></div></div></div></div></div>',
 });
 
 /* Insight Template Modal */
@@ -1181,7 +1460,7 @@ app.component('insight-tpl-modal', {
   },
   computed: { isBuiltin() { return (this.editingId||'').startsWith('builtin_'); } },
   mounted() { this._initModal(); },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:800px;height:75vh"><h2>🧠 洞察 Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div v-if="isBuiltin" class="hint-info" style="border-radius:6px;padding:8px 12px;font-size:11px;display:flex;align-items:center;gap:6px"<span>🔒</span> 内置模板不可修改，请点 <strong>+ 新建</strong> 创建副本后自定义编辑</div><div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><label class="toggle"><input type="checkbox" v-model="jsonFormat" :disabled="isBuiltin"><span class="slider"></span></label><span style="font-size:12px;color:var(--text)">JSON 格式输出</span><span style="font-size:10px;color:var(--text-muted)">（卡片模式需要 JSON 格式）</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px" :disabled="isBuiltin"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">洞察 System Prompt</label><textarea v-model="insightPrompt" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">追问 System Prompt</label><textarea v-model="followupPrompt" rows="4" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div v-if="jsonFormat" style="margin-top:4px"><label style="font-size:11px;color:var(--text-muted)">🃏 JSON 卡片模板 (定义卡片标题和数量)</label><textarea v-model="jsonTemplate" rows="5" :disabled="isBuiltin"  style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--primary);border-radius:4px;resize:vertical;width:100%;background:var(--primary-light)" ></textarea><div v-if="jsonError" style="font-size:11px;color:var(--danger);margin-top:2px">{{ jsonError }}</div></div><div v-if="showJsonPreview" class="json-preview-card"><div class="json-preview-header"><strong>📋 JSON 输出格式预览</strong><button @click="showJsonPreview=false">✕</button></div><pre>{\n  &quot;cards&quot;: [\n    { &quot;title&quot;: &quot;标题1&quot;, &quot;body&quot;: &quot;内容1&quot; },\n    { &quot;title&quot;: &quot;标题2&quot;, &quot;body&quot;: &quot;内容2&quot; }\n  ]\n}</pre></div><div style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><span v-if="saved" style="font-size:11px;color:var(--success);font-weight:500">✅ 已保存</span><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)">📋 JSON格式预览</button><button class="btn btn-sm btn-ghost" @click="setDefault">⭐ 设为默认</button><button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isBuiltin">🗑 删除</button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin">💾 保存</button></div></div></div></div></div>',
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:800px;height:75vh"><h2><span class="h2-ico" v-html="Icons.brain"></span> 洞察 Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div v-if="isBuiltin" class="hint-info" style="border-radius:6px;padding:8px 12px;font-size:11px;display:flex;align-items:center;gap:6px"><span class="icon-12" v-html="Icons.lock"></span> 内置模板不可修改，请点 <strong>+ 新建</strong> 创建副本后自定义编辑</div><div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><label class="toggle"><input type="checkbox" v-model="jsonFormat" :disabled="isBuiltin"><span class="slider"></span></label><span style="font-size:12px;color:var(--text)">JSON 格式输出</span><span style="font-size:10px;color:var(--text-muted)">（卡片模式需要 JSON 格式）</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px" :disabled="isBuiltin"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">洞察 System Prompt</label><textarea v-model="insightPrompt" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">追问 System Prompt</label><textarea v-model="followupPrompt" rows="4" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div v-if="jsonFormat" style="margin-top:4px"><label style="font-size:11px;color:var(--text-muted)">🃏 JSON 卡片模板 (定义卡片标题和数量)</label><textarea v-model="jsonTemplate" rows="5" :disabled="isBuiltin"  style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--primary);border-radius:4px;resize:vertical;width:100%;background:var(--primary-light)" ></textarea><div v-if="jsonError" style="font-size:11px;color:var(--danger);margin-top:2px">{{ jsonError }}</div></div><div v-if="showJsonPreview" class="json-preview-card"><div class="json-preview-header"><strong><span v-html="Icons.copy"></span> JSON 输出格式预览</strong><button @click="showJsonPreview=false">✕</button></div><pre>{\n  &quot;cards&quot;: [\n    { &quot;title&quot;: &quot;标题1&quot;, &quot;body&quot;: &quot;内容1&quot; },\n    { &quot;title&quot;: &quot;标题2&quot;, &quot;body&quot;: &quot;内容2&quot; }\n  ]\n}</pre></div><div style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><span v-if="saved" style="font-size:11px;color:var(--success);font-weight:500;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.check"></span> 已保存</span><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)"><span v-html="Icons.copy"></span> JSON格式预览</button><button class="btn btn-sm btn-ghost" @click="setDefault"><span v-html="Icons.star"></span> 设为默认</button><button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isBuiltin"><span v-html="Icons.trash"></span> 删除</button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin"><span v-html="Icons.save"></span> 保存</button></div></div></div></div></div>',
 });
 
 /* Semantic Modal */
@@ -1213,7 +1492,7 @@ app.component('semantic-modal', {
   },
   methods: {
     async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; },
-    heat(id) { const n= (this.stats||{})[id]||0; if(n>=20)return'🔥🔥🔥'; if(n>=10)return'🔥🔥'; if(n>=5)return'🔥'; return''; },
+    heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
     resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
@@ -1307,7 +1586,7 @@ app.component('semantic-modal', {
       if (this._graph) this._graph.dispose();
       const hasData = (this.sdata.terms||[]).length + (this.sdata.metrics||[]).length + (this.sdata.relations||[]).length > 0;
       if (!hasData) {
-        el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px"><div style="text-align:center">🕸️<br><br>暂无术语/指标/关联数据<br><br><span style="font-size:11px">请在术语/指标 tab 配置数据后查看</span></div></div>'; return;
+        el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px"><div style="text-align:center"><span style="display:inline-flex;opacity:.6">'+Icons.nodes+'</span><br><br>暂无术语/指标/关联数据<br><br><span style="font-size:11px">请在术语/指标 tab 配置数据后查看</span></div></div>'; return;
       }
       el.style.width = '100%'; el.style.height = '100%';
       const nodes = [], links = [], nameSet = new Set();
@@ -1397,14 +1676,14 @@ app.component('semantic-modal', {
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v){this.load();this.resetForm();this.selectedFolder='';} }, tab() { this.selectedFolder=''; this.resetForm(); if (this.tab==='graph') setTimeout(()=>this.renderGraph(), 100); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:860px;height:80vh"><h2>🏷️ 语义层配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:860px;height:80vh"><h2><span class="h2-ico" v-html="Icons.tag"></span> 语义层配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div style="display:flex;gap:0;border-bottom:2px solid var(--border);margin-bottom:0">
-      <button @click="tab='terms'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='terms'?'var(--primary)':'transparent'),color:tab==='terms'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='terms'?'600':'400'}">📝 业务术语 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
-      <button @click="tab='metrics'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='metrics'?'var(--primary)':'transparent'),color:tab==='metrics'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='metrics'?'600':'400'}">📊 业务指标 <span style="font-size:10px;opacity:.6">({{ sdata.metrics.length }})</span></button>
-      <button @click="tab='relations'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='relations'?'var(--primary)':'transparent'),color:tab==='relations'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='relations'?'600':'400'}">🔗 表关联 <span style="font-size:10px;opacity:.6">({{ sdata.relations.length }})</span></button>
-      <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400'}">🕸️ 图谱</button>
+      <button @click="tab='terms'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='terms'?'var(--primary)':'transparent'),color:tab==='terms'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='terms'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.tag"></span> 业务术语 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
+      <button @click="tab='metrics'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='metrics'?'var(--primary)':'transparent'),color:tab==='metrics'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='metrics'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.barChart"></span> 业务指标 <span style="font-size:10px;opacity:.6">({{ sdata.metrics.length }})</span></button>
+      <button @click="tab='relations'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='relations'?'var(--primary)':'transparent'),color:tab==='relations'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='relations'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.link"></span> 表关联 <span style="font-size:10px;opacity:.6">({{ sdata.relations.length }})</span></button>
+      <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.nodes"></span> 图谱</button>
     </div>
-    <div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">📥 预设:</span><button v-for="p in ['公安','金融','电商','医疗','制造','法律']" :key="p" @click="importPreset(p)" style="font-size:10px;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text-muted);cursor:pointer;padding:3px 10px;white-space:nowrap;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)';$event.currentTarget.style.color='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-muted)'">{{ p }}</button><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap">📤 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap">📥 Excel</button></div>
+    <div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim);display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> 预设:</span><button v-for="p in ['公安','金融','电商','医疗','制造','法律']" :key="p" @click="importPreset(p)" style="font-size:10px;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text-muted);cursor:pointer;padding:3px 10px;white-space:nowrap;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)';$event.currentTarget.style.color='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-muted)'">{{ p }}</button><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
     <div v-show="!loading" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button></div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
     <div v-else style="flex:1;overflow-y:auto;margin-top:10px">
@@ -1421,20 +1700,20 @@ app.component('semantic-modal', {
             <button @click="showNewFolder=false" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer;padding:5px 4px">✕</button>
           </div>
           <div v-for="f in folders" :key="f" @click="selectFolder(f)" style="padding:7px 10px;cursor:pointer;border-radius:6px;font-size:12px;margin-bottom:2px;display:flex;align-items:center;gap:6px;transition:all .1s" :style="{background:selectedFolder===f?'var(--primary-light)':'transparent',color:selectedFolder===f?'var(--primary)':'var(--text)'}">
-            <span style="font-size:14px">{{ selectedFolder===f?'📂':'📁' }}</span>
+            <span><span class="icon-14" v-html="selectedFolder===f?Icons.folderOpen:Icons.folder"></span></span>
             <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(f)"></span>
             <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ (tab==='terms'?sdata.terms:sdata.metrics).filter(x=>x.category===f).length }}</span>
           </div>
         </div>
         <div style="flex:1;overflow-y:auto;padding-left:14px;display:flex;flex-direction:column;gap:10px">
           <div v-if="!selectedFolder" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:13px">
-            <div style="text-align:center"><div style="font-size:32px;margin-bottom:8px;opacity:.4">📁</div><div>选择左侧分组或新建一个</div></div>
+            <div style="text-align:center"><div style="margin-bottom:8px;opacity:.4"><span class="big-ico" v-html="Icons.folder"></span></div><div>选择左侧分组或新建一个</div></div>
           </div>
           <template v-if="selectedFolder">
           <div style="display:flex;align-items:center;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--border)">
             <span style="font-size:14px;font-weight:600;color:var(--text)" v-html="highlight(selectedFolder)"></span>
             <span @click="toggleSelectAll()" style="font-size:10px;color:var(--text-dim);cursor:pointer;user-select:none" :title="'全选/取消'">{{ folderItems.length }} 项{{ selectedItems.length?' (已选'+selectedItems.length+')':'' }}</span>
-            <button @click="aiSuggest()" style="padding:5px 10px;border:1px dashed var(--primary);border-radius:5px;background:none;color:var(--primary);cursor:pointer;font-size:10px;white-space:nowrap" title="AI 根据分组和已有数据生成建议">🤖 生成</button>
+            <button @click="aiSuggest()" style="padding:5px 10px;border:1px dashed var(--primary);border-radius:5px;background:none;color:var(--primary);cursor:pointer;font-size:10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px" title="AI 根据分组和已有数据生成建议"><span class="icon-12" v-html="Icons.robot"></span> 生成</button>
             <button @click="newItem()" style="margin-left:auto;padding:5px 12px;border:none;border-radius:5px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">+ 新增</button>
           </div>
           <!-- 条目卡片 -->
@@ -1442,9 +1721,9 @@ app.component('semantic-modal', {
             <div v-for="item in folderItems" :key="item.id" style="padding:10px 12px;cursor:pointer;border-radius:8px;border:1px solid var(--border);font-size:12px;display:flex;align-items:center;gap:8px;transition:all .15s;background:var(--surface)" :style="{borderColor:editing&&editing.id===item.id?'var(--primary)':selectedItems.some(x=>x.id===item.id)?'var(--primary)':'var(--border)'}">
               <input type="checkbox" :checked="selectedItems.some(x=>x.id===item.id)" @click.stop="toggleSelect(item)" style="flex-shrink:0;accent-color:var(--primary);cursor:pointer">
               <div @click="tab==='terms'?editTerm(item):editMetric(item)" style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
-              <span style="font-size:16px;flex-shrink:0">{{ tab==='terms'?'📝':'📊' }}</span>
+              <span class="icon-14" style="flex-shrink:0"><span v-html="tab==='terms'?Icons.prompt:Icons.barChart"></span></span>
               <div style="flex:1;min-width:0">
-                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'">{{ heat(item.id) }}</span>
+                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'" v-html="heat(item.id)"></span>
                 <div v-if="item.aliases" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.aliases }}</div>
                 <div v-if="item.definition" style="font-size:9px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px">{{ item.definition }}</div>
               </div>
@@ -1457,8 +1736,8 @@ app.component('semantic-modal', {
           <div v-if="batchMode" style="display:flex;flex-direction:column;gap:6px;padding:8px 12px;background:var(--primary-light);border-radius:8px;font-size:11px">
             <div style="display:flex;align-items:center;gap:8px">
               <span style="color:var(--primary);font-weight:600">已选 {{ selectedItems.length }} 项</span>
-              <button @click="toggleBatchMove()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:3px 8px">📁 移动到</button>
-              <button @click="batchDelete()" style="font-size:10px;border:1px solid var(--danger);border-radius:4px;background:none;color:var(--danger);cursor:pointer;padding:3px 8px">🗑 删除</button>
+              <button @click="toggleBatchMove()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:3px 8px;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.folder"></span> 移动到</button>
+              <button @click="batchDelete()" style="font-size:10px;border:1px solid var(--danger);border-radius:4px;background:none;color:var(--danger);cursor:pointer;padding:3px 8px;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.trash"></span> 删除</button>
               <button @click="selectedItems=[];batchMode=false;showBatchMove=false" style="margin-left:auto;font-size:10px;border:none;background:none;color:var(--text-dim);cursor:pointer">取消选择</button>
             </div>
             <div v-if="showBatchMove" style="display:flex;gap:4px;flex-wrap:wrap">
@@ -1467,16 +1746,16 @@ app.component('semantic-modal', {
           </div>
           <!-- AI 建议面板 -->
           <div v-if="showSuggest" style="background:var(--surface);border:1px solid var(--primary);border-radius:10px;padding:12px;margin-top:4px">
-            <div style="display:flex;align-items:center;margin-bottom:8px"><span style="font-size:12px;font-weight:600;color:var(--primary)">🤖 AI 建议</span><span style="font-size:9px;color:var(--text-dim);margin-left:6px">点击添加或编辑后添加</span><button @click="showSuggest=false;suggestions=[]" style="margin-left:auto;background:none;border:none;font-size:16px;cursor:pointer;color:var(--text-dim)">✕</button></div>
+            <div style="display:flex;align-items:center;margin-bottom:8px"><span style="font-size:12px;font-weight:600;color:var(--primary);display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.robot"></span> AI 建议</span><span style="font-size:9px;color:var(--text-dim);margin-left:6px">点击添加或编辑后添加</span><button @click="showSuggest=false;suggestions=[]" style="margin-left:auto;background:none;border:none;font-size:16px;cursor:pointer;color:var(--text-dim)">✕</button></div>
             <div v-if="suggestLoading" style="text-align:center;padding:16px"><span class="spinner"></span> 生成中...</div>
             <div v-else-if="!suggestions.length" style="font-size:11px;color:var(--text-muted);padding:8px">未能生成建议，请重试</div>
             <div v-else v-for="(sug,i) in suggestions" :key="i" style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--border);font-size:11px">
               <template v-if="!sug.editing">
                 <span style="flex:1;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ sug.name||'未命名' }}</span>
                 <span v-if="sug.alias" style="font-size:9px;color:var(--text-dim);flex-shrink:0;max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ sug.alias }}</span>
-                <button @click="sug.editing=true" style="background:none;border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:10px;padding:2px 6px;color:var(--text-muted);flex-shrink:0">✏️</button>
+                <button @click="sug.editing=true" style="background:none;border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:10px;padding:2px 6px;color:var(--text-muted);flex-shrink:0"><span class="icon-12" v-html="Icons.edit"></span></button>
                 <button v-if="!sug.added" @click="addSuggestion(sug)" style="background:var(--primary);color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:10px;padding:3px 10px;flex-shrink:0;white-space:nowrap">+ 添加</button>
-                <span v-else style="font-size:10px;color:var(--success);flex-shrink:0;white-space:nowrap">✅ 已添加</span>
+                <span v-else style="font-size:10px;color:var(--success);flex-shrink:0;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.check"></span> 已添加</span>
               </template>
               <template v-else>
                 <input v-model="sug.name" placeholder="名称" style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--primary);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
@@ -1499,12 +1778,12 @@ app.component('semantic-modal', {
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">一句话定义</label>
               <div style="position:relative">
                 <input v-model="form.definition" placeholder="累计消费金额超过 10,000 的用户" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
-                <button @click="aiPolish('definition')" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色">🪄</button>
+                <button @click="aiPolish('definition')" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
               </div>
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 片段</label>
               <div style="position:relative">
                 <textarea v-model="form.sql_fragment" rows="3" placeholder="user_id IN (SELECT user_id FROM orders GROUP BY user_id HAVING SUM(amount) > 10000)" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
-                <button @click="aiPolish('sql_fragment')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色">🪄</button>
+                <button @click="aiPolish('sql_fragment')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
               </div>
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">标签</label>
               <input v-model="form.tags" placeholder="用户, 分层" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
@@ -1517,7 +1796,7 @@ app.component('semantic-modal', {
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 表达式 *</label>
               <div style="position:relative">
                 <textarea v-model="form.expr" rows="3" placeholder="(SUM(amount)-SUM(cost))/SUM(amount)*100" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
-                <button @click="aiPolish('expr')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色">🪄</button>
+                <button @click="aiPolish('expr')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认表</label><input v-model="form.default_table" placeholder="orders o" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
@@ -1525,8 +1804,8 @@ app.component('semantic-modal', {
               </div>
             </template>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
-              <button v-if="editing" @click="del()" class="btn btn-sm btn-ghost" style="color:var(--danger)">🗑 删除</button>
-              <button @click="save" class="btn btn-sm btn-primary">💾 {{ editing?'保存':'添加' }}</button>
+              <button v-if="editing" @click="del()" class="btn btn-sm btn-ghost" style="color:var(--danger)">${Icons.trash} 删除</button>
+              <button @click="save" class="btn btn-sm btn-primary">${Icons.save} {{ editing?'保存':'添加' }}</button>
             </div>
           </div>
         </template>
@@ -1535,15 +1814,15 @@ app.component('semantic-modal', {
       <div v-if="tab==='relations'" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
         <!-- 说明卡片 -->
         <div style="background:var(--primary-light);border:1px solid var(--primary);border-radius:10px;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-shrink:0">
-          <span style="font-size:24px;flex-shrink:0">💡</span>
+          <span style="flex-shrink:0"><span class="big-ico" v-html="Icons.bulb"></span></span>
           <div style="flex:1;font-size:11px;line-height:1.6">
             <b style="color:var(--primary)">表关联</b> 告诉 LLM 两张表如何 JOIN。<br>
             问 <b>「每个用户的订单总额」</b> → LLM 自动写出 <code style="background:var(--bg);padding:1px 4px;border-radius:3px;font-size:10px">orders LEFT JOIN users ON orders.user_id = users.id</code>
           </div>
-          <span style="font-size:9px;color:var(--text-dim);flex-shrink:0;writing-mode:vertical-rl;letter-spacing:2px">🕸️ 图谱可见</span>
+          <span style="font-size:9px;color:var(--text-dim);flex-shrink:0;writing-mode:vertical-rl;letter-spacing:2px">图谱可见</span>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-shrink:0">
-          <button @click="autoDiscover()" style="padding:6px 12px;border:none;border-radius:6px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">🔍 发现外键</button>
+          <button @click="autoDiscover()" style="padding:6px 12px;border:none;border-radius:6px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 发现外键</button>
           <button @click="resetForm();showForm=true" style="padding:6px 12px;border:1px dashed var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;font-size:11px">+ 手动添加</button>
         </div>
         <!-- 关联卡片列表 -->
@@ -1558,8 +1837,8 @@ app.component('semantic-modal', {
           </div>
         </div>
         <div v-else style="padding:30px;text-align:center;color:var(--text-muted);font-size:12px;border:1px dashed var(--border);border-radius:10px">
-          <div style="font-size:24px;margin-bottom:8px;opacity:.4">🔗</div>
-          <div>还没有表关联，点「🔍 发现外键」从数据库读取</div>
+          <div style="margin-bottom:8px;opacity:.4"><span class="big-ico" v-html="Icons.link"></span></div>
+          <div>还没有表关联，点「发现外键」从数据库读取</div>
           <div style="font-size:10px;color:var(--text-dim);margin-top:4px">读取后，查询跨表问题时 LLM 自动知道怎么 JOIN</div>
         </div>
         <!-- 编辑表单 -->
@@ -1569,9 +1848,219 @@ app.component('semantic-modal', {
             <input v-model="form.from_col" placeholder="来源列: orders.user_id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
             <select v-model="form.join_type" style="width:90px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none;flex-shrink:0"><option>LEFT JOIN</option><option>INNER JOIN</option></select>
             <input v-model="form.to_col" placeholder="目标列: users.id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
-            <button @click="save" class="btn btn-sm btn-primary" :disabled="!form.from_col" style="flex-shrink:0">💾 保存</button>
+            <button @click="save" class="btn btn-sm btn-primary" :disabled="!form.from_col" style="flex-shrink:0">${Icons.save} 保存</button>
           </div>
         </div>
+      </div>
+    </div>
+  </div></div>`,
+});
+
+/* Datasource Modal —— 空间级多数据源管理 */
+app.component('datasource-modal', {
+  props: ['open'], emits: ['close'],
+  data() { return { list: [], loading:false, editing:null, showForm:false, testing:false, testResult:null, scopeDs:null,
+    form:{ name:'', db_type:'mysql', host:'localhost', port:'3306', user:'', pass:'', db_name:'' } }; },
+  methods: {
+    openScope(d) { this.scopeDs = d; },
+    async load() {
+      this.loading = true;
+      try {
+        const r = await fetch('/api/v1/admin/datasources');
+        const list = await r.json();
+        this.list = Array.isArray(list) ? list : [];
+        Q.datasources = this.list;
+      } catch(e) { Q.toast('加载数据源失败', 'error'); }
+      this.loading = false;
+    },
+    newItem() { this.editing=null; this.form={ name:'', db_type:'mysql', host:'localhost', port:'3306', user:'', pass:'', db_name:'' }; this.testResult=null; this.showForm=true; },
+    editItem(d) { this.editing=d.id; this.form={ name:d.name||'', db_type:d.db_type||'mysql', host:d.host||'', port:d.port||'', user:d.user||'', pass:'', db_name:d.db_name||'' }; this.testResult=null; this.showForm=true; },
+    cancelEdit() { this.editing=null; this.showForm=false; this.testResult=null; },
+    async testConn(dsId) {
+      const db = dsId ? { datasource_id: dsId } : { db_type:this.form.db_type, db_host:this.form.host, db_port:this.form.port, db_user:this.form.user, db_pass:this.form.pass, db_name:this.form.db_name };
+      this.testing = true; this.testResult = null;
+      try {
+        const r = await fetch('/api/v1/admin/test-db', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ db }) });
+        const d = await r.json();
+        this.testResult = d;
+        if (d.ok) {
+          const names = d.list_mode === 'databases' ? (d.databases||[]) : (d.tables||[]);
+          const label = d.list_mode === 'databases' ? '个数据库' : '张表';
+          Q.toast('连接成功，发现 ' + names.length + ' ' + label + (names.length && d.list_mode === 'databases' ? '：' + names.join('、') : ''), 'success');
+        } else { Q.toast(d.error || '连接失败', 'error'); }
+      } catch(e) { this.testResult = { ok:false, error:e.message }; Q.toast('连接失败', 'error'); }
+      this.testing = false;
+    },
+    async save() {
+      if (!this.form.name.trim()) return Q.toast('请填写数据源名称', 'error');
+      const body = JSON.stringify({ name:this.form.name, db_type:this.form.db_type, host:this.form.host, port:this.form.port, user:this.form.user, pass:this.form.pass, db_name:this.form.db_name });
+      try {
+        const r = this.editing
+          ? await fetch('/api/v1/admin/datasources/' + this.editing, { method:'PUT', headers:{'Content-Type':'application/json'}, body })
+          : await fetch('/api/v1/admin/datasources', { method:'POST', headers:{'Content-Type':'application/json'}, body });
+        if (!r.ok) {
+          let detail = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch(_) {}
+          return Q.toast('保存失败: ' + detail, 'error');
+        }
+        Q.toast('已保存', 'success');
+        await this.load();
+        this.cancelEdit();
+      } catch(e) { Q.toast('保存失败: '+e.message, 'error'); }
+    },
+    async del(d) {
+      if (!confirm('删除数据源「'+d.name+'」？当前连接将断开。')) return;
+      try {
+        await fetch('/api/v1/admin/datasources/' + d.id, { method:'DELETE' });
+        Q.toast('已删除', 'success');
+        if (Q.opts.datasourceId === d.id) await Q.switchDatasource('');
+        await this.load();
+      } catch(e) { Q.toast('删除失败', 'error'); }
+    },
+  },
+  mounted() { this.load(); },
+  watch: { open(v) { if (v) this.load(); } },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:880px;max-height:80vh">
+    <h2><span class="h2-ico" v-html="Icons.database"></span> 数据源管理 <span style="font-weight:normal;font-size:12px;color:var(--text-dim)">（空间级：当前空间可接入多个数据库，查询控件可切换目标库）</span> <button class="modal-close" @click="$emit('close')">✕</button></h2>
+    <div style="padding:6px 0 10px;border-bottom:1px solid var(--border)"><button class="btn btn-sm btn-primary" @click="newItem"><span v-html="Icons.plus"></span> 新增数据源</button></div>
+    <div style="flex:1;overflow-y:auto;padding:10px 0">
+      <div v-if="showForm" class="set-card" style="border-color:var(--primary);margin-top:10px">
+        <div class="set-card-title"><span v-html="Icons.plus"></span> {{ editing ? '编辑数据源' : '新增数据源' }}</div>
+        <div class="set-grid cols-3">
+          <div class="set-field"><label>名称</label><input v-model="form.name" placeholder="如：PG 测试库"></div>
+          <div class="set-field"><label>类型</label><select v-model="form.db_type"><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="sqlite">SQLite</option><option value="oracle">Oracle</option><option value="mssql">MSSQL（需装 pyodbc）</option></select></div>
+          <div class="set-field"><label>主机</label><input v-model="form.host" placeholder="SQLite 忽略"></div>
+          <div class="set-field"><label>端口</label><input v-model="form.port" placeholder="3306"></div>
+          <div class="set-field"><label>用户名</label><input v-model="form.user"></div>
+          <div class="set-field"><label>密码</label><input v-model="form.pass" :type="form.db_type==='sqlite'?'text':'password'"></div>
+          <div class="set-field" style="grid-column:span 3"><label>{{ form.db_type==='sqlite'?'文件路径':'数据库名' }}</label><input v-model="form.db_name" :placeholder="form.db_type==='sqlite'?'/path/to/db.sqlite':'留空 = 整台服务器，连接后选库'"></div>
+        </div>
+        <div class="set-toolbar" style="border-top:none;padding:0;margin-top:12px">
+          <button class="btn btn-sm btn-primary" @click="save"><span v-html="Icons.save"></span> 保存</button>
+          <button class="btn btn-sm" @click="testConn()" :disabled="testing"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> {{ testing ? '测试中...' : '测试连接' }}</button>
+          <button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button>
+          <span v-if="testResult && testResult.ok" class="set-msg ok" style="margin:0">✅ 连接成功，发现 {{ (testResult.list_mode==='databases' ? (testResult.databases||[]).length : (testResult.tables||[]).length) }} {{ testResult.list_mode==='databases' ? '个数据库' : '张表' }}{{ testResult.list_mode==='databases' && (testResult.databases||[]).length ? '：' + (testResult.databases||[]).join('、') : '' }}</span>
+          <span v-else-if="testResult && testResult.error" class="set-msg err" style="margin:0">❌ {{ testResult.error }}</span>
+        </div>
+      </div>
+      <div v-if="!list.length && !loading" class="empty-state">暂无数据源，点击「新增数据源」接入</div>
+      <div v-for="d in list" :key="d.id" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--surface)">
+        <span v-html="Icons.database" style="color:var(--primary);flex-shrink:0"></span>
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">{{ d.name }} <span style="font-size:10px;color:var(--text-dim);border:1px solid var(--border);border-radius:4px;padding:0 4px">{{ d.db_type }}</span><span v-if="Q.opts.datasourceId===d.id" style="font-size:10px;color:#059669;border:1px solid #059669;border-radius:4px;padding:0 4px">当前使用</span><span v-if="d.table_scope && Object.keys(d.table_scope).length" style="font-size:10px;color:var(--primary);border:1px solid var(--primary);border-radius:4px;padding:0 4px" title="已配置业务表白名单">业务表已配置</span></div>
+          <div style="color:var(--text-dim);font-size:11px">{{ d.db_type==='sqlite' ? d.db_name : ((d.host||'') + (d.port?(':'+d.port):'') + '/' + (d.db_name ? d.db_name : '整台服务器·连接后选库')) }}</div>
+        </div>
+        <button class="btn btn-sm" @click="testConn(d.id)" :disabled="testing" title="用存储的凭据测试连接">{{ testing ? '…' : '测试' }}</button>
+        <button class="btn btn-sm" @click="openScope(d)" title="勾选参与问答的业务表">表范围</button>
+        <button class="btn btn-sm" @click="editItem(d)">编辑</button>
+        <button class="btn btn-sm" style="color:#dc2626;border-color:#dc2626" @click="del(d)">删除</button>
+      </div>
+    </div>
+    <ds-scope-modal v-if="scopeDs" :open="true" :ds="scopeDs" @close="scopeDs=null" @saved="scopeDs=null;load()"></ds-scope-modal>
+  </div></div>`,
+});
+
+/* 业务表白名单 Modal（数据源可勾选参与问答的表） */
+app.component('ds-scope-modal', {
+  props: ['open', 'ds'], emits: ['close', 'saved'],
+  data() { return { dbName:'', dbList:[], tables:[], checked:{}, loading:false, saving:false, search:'', hasScope:false }; },
+  computed: {
+    filteredTables() { const q=this.search.toLowerCase(); if(!q)return this.tables; return this.tables.filter(t=>t.name.toLowerCase().includes(q)); },
+    selectedCount() { return this.tables.filter(t=>this.checked[t.name]).length; },
+  },
+  methods: {
+    async load() {
+      if (!this.ds) return;
+      this.loading = true; this.search='';
+      try {
+        // 实例级数据源（db_name 空）：先列出库，选中后加载表
+        if (!this.ds.db_name) {
+          const r = await fetch('/api/v1/admin/datasources/' + this.ds.id + '/databases');
+          const d = await r.json();
+          this.dbList = Array.isArray(d.databases) ? d.databases.filter(Boolean) : [];
+          this.dbName = this.dbList.length ? this.dbList[0] : '';
+        } else {
+          this.dbList = [];
+          this.dbName = this.ds.db_name;
+        }
+        if (this.dbName) await this.loadScope();
+        else this.tables = [];
+      } catch(e) { this.tables = []; }
+      this.loading = false;
+    },
+    async loadScope() {
+      if (!this.dbName) return;
+      // 表清单：ignore_scope=1 拿全部表（已配置范围时也能看到被排除的表，便于重新勾选）
+      const r = await fetch('/api/v1/schema?datasource_id=' + this.ds.id + '&db_name=' + encodeURIComponent(this.dbName) + '&ignore_scope=1');
+      const d = await r.json();
+      this.tables = (d.tables || []).map(t => ({ name: t.name, cols: (t.columns||[]).length }));
+      // 已配置范围
+      let scope = null;
+      try {
+        const s = await fetch('/api/v1/admin/datasources/' + this.ds.id + '/table-scope?db_name=' + encodeURIComponent(this.dbName));
+        const sj = await s.json();
+        if (sj && sj.limited) scope = sj.tables || [];
+      } catch(_) {}
+      this.hasScope = scope !== null;
+      this.checked = {};
+      this.tables.forEach(t => { this.checked[t.name] = scope === null ? true : scope.includes(t.name); });
+    },
+    toggleAll() {
+      const all = this.tables.length > 0 && this.tables.every(t => this.checked[t.name]);
+      this.tables.forEach(t => { this.checked[t.name] = !all; });
+    },
+    clearAll() { this.tables.forEach(t => { this.checked[t.name] = false; }); },
+    async save() {
+      if (!this.dbName) return Q.toast('请先选择库', 'error');
+      this.saving = true;
+      try {
+        const all = this.tables.length > 0 && this.tables.every(t => this.checked[t.name]);
+        const selected = this.tables.filter(t => this.checked[t.name]).map(t => t.name);
+        const r = await fetch('/api/v1/admin/datasources/' + this.ds.id + '/table-scope', {
+          method:'PUT', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ db_name: this.dbName, tables: all ? [] : selected }),
+        });
+        if (!r.ok) {
+          let detail = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch(_) {}
+          return Q.toast('保存失败: ' + detail, 'error');
+        }
+        Q.toast(all ? '已恢复全部表参与问答' : '业务表已保存', 'success');
+        this.$emit('saved');
+      } catch(e) { Q.toast('保存失败: '+e.message, 'error'); }
+      this.saving = false;
+    },
+  },
+  mounted() { this.load(); },
+  watch: { open(v) { if (v) this.load(); } },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:720px;height:78vh">
+    <h2><span class="h2-ico" v-html="Icons.filter"></span> 业务表白名单 <span style="font-weight:normal;font-size:12px;color:var(--text-dim)">{{ ds.name }}</span> <button class="modal-close" @click="$emit('close')">✕</button></h2>
+    <div style="padding:6px 0 10px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0">
+      <label v-if="!ds.db_name" style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px">库
+        <select v-model="dbName" @change="loadScope" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--bg);color:var(--text);outline:none">
+          <option v-for="db in dbList" :key="db" :value="db">{{ db }}</option>
+        </select>
+      </label>
+      <span v-else style="font-size:12px;color:var(--text-muted)">库：<strong>{{ ds.db_name }}</strong></span>
+      <input v-model="search" placeholder="搜索表名..." style="flex:1;min-width:140px;font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)">
+      <button class="btn btn-sm" @click="toggleAll" :disabled="!tables.length">全选</button>
+      <button class="btn btn-sm" @click="clearAll" :disabled="!tables.length">清空</button>
+    </div>
+    <div style="font-size:11px;color:var(--text-muted);padding:8px 2px;flex-shrink:0;line-height:1.5"><span v-html="Icons.info"></span> 不勾选 = 全部表参与问答；勾选后仅这些表参与 schema 检索与 SQL 生成。</div>
+    <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
+    <div v-else-if="!dbName" style="text-align:center;padding:40px;color:var(--text-dim)">未发现可用的库</div>
+    <div v-else style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+      <div v-for="t in filteredTables" :key="t.name" style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);flex-shrink:0">
+        <input type="checkbox" v-model="checked[t.name]" :id="'sc_'+t.name" style="accent-color:var(--primary);width:15px;height:15px;flex-shrink:0">
+        <label :for="'sc_'+t.name" style="flex:1;font-size:12px;color:var(--text);cursor:pointer;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden">{{ t.name }} <span style="font-size:10px;color:var(--text-dim);flex-shrink:0">{{ t.cols }} 列</span></label>
+      </div>
+      <div v-if="!filteredTables.length" style="text-align:center;padding:30px;color:var(--text-dim)">该库无表 / 无匹配</div>
+    </div>
+    <div style="padding:10px 0 0;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-shrink:0">
+      <span style="font-size:11px" :style="{color:hasScope?'var(--primary)':'var(--text-dim)'}">{{ hasScope ? '已勾选 ' + selectedCount + '/' + tables.length + ' 张业务表' : '全部 ' + tables.length + ' 张表参与问答' }}</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-sm" @click="$emit('close')">取消</button>
+        <button class="btn btn-sm btn-primary" @click="save" :disabled="saving || loading">{{ saving ? '保存中...' : '保存' }}</button>
       </div>
     </div>
   </div></div>`,
@@ -1593,14 +2082,14 @@ app.component('mask-config-modal', {
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:700px;height:80vh"><h2>🔒 脱敏配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:700px;height:80vh"><h2><span class="h2-ico" v-html="Icons.lock"></span> 脱敏配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
     <div v-else style="display:flex;flex-direction:column;gap:6px;flex:1;overflow:hidden">
       <input v-model="search" placeholder="搜索表名或列名..." style="font-size:12px;padding:8px 12px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text);flex-shrink:0">
-      <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先；留空自动检测。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap">🔍 智能检测</button></div>
+      <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先；留空自动检测。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 智能检测</button></div>
       <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
         <div v-for="t in filteredSchema" :key="t.name" style="border:1px solid var(--border);border-radius:8px;overflow:hidden;flex-shrink:0">
-          <div @click="expanded[t.name]=!expanded[t.name]" style="display:flex;align-items:center;padding:8px 12px;cursor:pointer;font-weight:600;font-size:12px;gap:6px;background:var(--bg)">{{ expanded[t.name]?\'📂\':\'📁\' }} {{ t.name }} <span style="font-size:10px;color:var(--text-dim);font-weight:400">{{ (t.columns||[]).length }} 列</span><span v-if="config[t.name]" style="font-size:10px;color:var(--primary);margin-left:auto">{{ Object.keys(config[t.name]).length }} 规则</span></div>
+          <div @click="expanded[t.name]=!expanded[t.name]" style="display:flex;align-items:center;padding:8px 12px;cursor:pointer;font-weight:600;font-size:12px;gap:6px;background:var(--bg)"><span class="icon-14" v-html="expanded[t.name]?Icons.folderOpen:Icons.folder"></span> {{ t.name }} <span style="font-size:10px;color:var(--text-dim);font-weight:400">{{ (t.columns||[]).length }} 列</span><span v-if="config[t.name]" style="font-size:10px;color:var(--primary);margin-left:auto">{{ Object.keys(config[t.name]).length }} 规则</span></div>
           <div v-if="expanded[t.name]" style="padding:4px 12px 8px">
             <div v-for="c in (t.columns||[])" :key="c.name" style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px;border-bottom:1px solid var(--border)">
               <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)">{{ c.name }}</span>
@@ -1625,7 +2114,7 @@ app.component('email-schedule-modal', {
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:520px"><h2>📧 定时邮件推送 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:520px"><h2><span class="h2-ico" v-html="Icons.mail"></span> 定时邮件推送 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div style="display:flex;flex-direction:column;gap:8px">
       <label style="font-size:12px"><input type="checkbox" v-model="cfg.enabled" style="margin-right:6px">启用定时推送</label>
       <div style="display:grid;grid-template-columns:80px 1fr;gap:6px;align-items:center">
@@ -1640,8 +2129,8 @@ app.component('email-schedule-modal', {
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center">
         <span v-if="msg" style="font-size:11px;flex:1" :style="{color:msg.includes('成功')?'var(--success)':msg.includes(\'失败\')?'var(--danger)':'var(--text-muted)'}">{{ msg }}</span>
-        <button @click="test()" :disabled="testing" class="btn btn-sm btn-ghost">{{ testing?'发送中...':'📧 测试' }}</button>
-        <button @click="save()" class="btn btn-sm btn-primary">💾 保存</button>
+        <button @click="test()" :disabled="testing" class="btn btn-sm btn-ghost">{{ testing?'发送中...':'' }}<template v-if="!testing"><span v-html="Icons.mail"></span> 测试</template></button>
+        <button @click="save()" class="btn btn-sm btn-primary">${Icons.save} 保存</button>
       </div>
     </div>
   </div></div>`,
@@ -1658,14 +2147,14 @@ app.component('share-list-modal', {
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:560px;max-height:70vh"><h2>🔗 分享管理 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:560px;max-height:70vh"><h2><span class="h2-ico" v-html="Icons.link"></span> 分享管理 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div v-if="loading" style="text-align:center;padding:30px"><span class="spinner"></span></div>
     <div v-else style="overflow-y:auto;flex:1">
-      <div v-if="!shares.length" style="text-align:center;padding:40px;color:var(--text-muted);font-size:13px">暂无分享记录，查询结果后点 🔗 创建</div>
+      <div v-if="!shares.length" style="text-align:center;padding:40px;color:var(--text-muted);font-size:13px">暂无分享记录，查询结果后可通过分享按钮创建</div>
       <div v-for="s in shares" :key="s.id" style="display:flex;align-items:center;padding:8px 10px;border-bottom:1px solid var(--border);gap:8px;font-size:11px">
         <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ s.question||'未命名' }}</span>
         <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ s.created_at?.slice(0,10) }}</span>
-        <button @click="copy(s.id)" style="background:none;border:none;cursor:pointer;font-size:12px;padding:2px 4px;color:var(--primary)">📋</button>
+        <button @click="copy(s.id)" style="background:none;border:none;cursor:pointer;font-size:12px;padding:2px 4px;color:var(--primary);display:inline-flex"><span class="icon-12" v-html="Icons.copy"></span></button>
         <button @click="del(s.id)" style="background:none;border:none;cursor:pointer;font-size:12px;padding:2px 4px;color:var(--danger)">${Icons.trash}</button>
       </div>
     </div>
@@ -1685,7 +2174,7 @@ app.component('audit-log-modal', {
   },
   mounted() { this.loadActions(); this.load(); },
   watch: { open(v) { if(v){this.loadActions();this.load();} }, filter() { this.load(); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:680px;max-height:78vh"><h2>📜 操作日志 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:680px;max-height:78vh"><h2><span class="h2-ico" v-html="Icons.history"></span> 操作日志 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px;flex-shrink:0">
       <button @click="filter=''" :style="btnStyle('')">全部</button>
       <button v-for="t in actionTypes" :key="t.action" @click="filter=t.action" :style="btnStyle(t.action)">{{ t.action }}<span style="font-size:8px;margin-left:2px;opacity:0.6">{{ t.count }}</span></button>
@@ -1719,7 +2208,7 @@ app.component('user-manage-modal', {
   template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:560px;max-height:80vh"><h2><span v-html="iuser"></span> 用户管理 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div style="display:flex;flex-direction:column;gap:12px;flex:1;overflow:hidden">
       <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 14px">
-        <div style="font-weight:600;font-size:12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center"><span>🔒 修改密码</span><button @click="App.logout()" style="display:inline-flex;align-items:center;gap:4px;padding:4px 12px;border:1px solid var(--danger);border-radius:6px;background:none;color:var(--danger);cursor:pointer;font-size:11px">${Icons.close} 登出</button></div>
+        <div style="font-weight:600;font-size:12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center"><span style="display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.lock"></span> 修改密码</span><button @click="App.logout()" style="display:inline-flex;align-items:center;gap:4px;padding:4px 12px;border:1px solid var(--danger);border-radius:6px;background:none;color:var(--danger);cursor:pointer;font-size:11px">${Icons.close} 登出</button></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <input v-model="oldPw" type="password" placeholder="旧密码" autocomplete="off" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none;width:140px">
           <input v-model="newPw" type="password" placeholder="新密码" autocomplete="new-password" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none;width:140px">
@@ -1728,7 +2217,7 @@ app.component('user-manage-modal', {
         </div>
       </div>
       <div v-if="App.can(\'user_manage\')" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px">
-        <div style="font-weight:600;font-size:13px;margin-bottom:10px">➕ 新增用户</div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:4px"><span v-html="Icons.plus"></span> 新增用户</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <div><label style="font-size:10px;color:var(--text-muted);display:block;margin-bottom:3px">用户名 *</label><input v-model="newUser.username" placeholder="登录账号" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--bg);color:var(--text);outline:none"></div>
           <div><label style="font-size:10px;color:var(--text-muted);display:block;margin-bottom:3px">密码 *</label><input v-model="newUser.password" type="password" placeholder="登录密码" autocomplete="new-password" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--bg);color:var(--text);outline:none"></div>
@@ -1768,26 +2257,101 @@ app.component('settings-modal', {
     async backupAll() { try{const r=await fetch('/api/v1/admin/backup');const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
     restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(!confirm('恢复将覆盖当前全部配置数据，确定？'))return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败','error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
     async testLLM() { this.testing=true;this.llmMsg='⏳ 测试中...'; try{const r=await fetch('/api/v1/admin/test-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();this.llmMsg=d.ok?'✅ 成功! 响应: '+d.response:'❌ '+ (d.error||'失败');}catch(e){this.llmMsg='❌ 网络错误'} this.testing=false; },
-    async testConnection() { this.testing=true;this.testMsg='⏳'; try{const r=await fetch('/api/v1/admin/test-db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({db:this.cfg.db})});const d=await r.json();this.testMsg=d.ok?'✅ 连接成功! '+(d.tables||[]).length+' 表':'❌ '+(d.error||'失败')+' ['+(d.url||'')+']';}catch(e){this.testMsg='❌ 网络错误'} this.testing=false; },
+    async testConnection() { this.testing=true;this.testMsg='⏳'; try{const r=await fetch('/api/v1/admin/test-db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({db:this.cfg.db})});const d=await r.json();const cnt=d.list_mode==='databases'?(d.databases||[]).length:(d.tables||[]).length;this.testMsg=d.ok?('✅ 连接成功! '+cnt+(d.list_mode==='databases'?' 个库':' 表')):'❌ '+(d.error||'失败')+' ['+(d.url||'')+']';}catch(e){this.testMsg='❌ 网络错误'} this.testing=false; },
     isSQLite() { return (this.cfg.db||{}).db_type==='sqlite'; },
     dbPreview() { const d=this.cfg.db||{}; if(!d.db_type)return ''; if(d.db_type==='sqlite')return d.db_name?'sqlite:///'+d.db_name:''; const dr={mysql:'pymysql',postgresql:'psycopg2',oracle:'oracledb',mssql:'pyodbc'}[d.db_type]||''; const p=dr?d.db_type+'+'+dr:d.db_type; var parts=[]; if(d.db_user)parts.push(d.db_user+(d.db_pass?':***':'')+'@'); if(d.db_host)parts.push(d.db_host); if(d.db_port)parts.push(':'+d.db_port); if(d.db_name)parts.push('/'+d.db_name); return parts.length>0?p+'://'+parts.join(''):p+'://'; },
     async loadUsers() { try{this.users=await fetch('/api/v1/admin/users').then(r=>r.json());}catch(e){} },
     async addUser() { const u=this.newUser; if(!u.username||!u.password)return; try{await fetch('/api/v1/admin/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(u)});this.newUser={username:'',password:'',tenant_id:'default',role:'user'};await this.loadUsers();Q.toast('用户已创建','success');}catch(e){Q.toast('创建失败','error');} },
     async delUser(uname) { if(!confirm('删除 '+uname+'?'))return; try{await fetch('/api/v1/admin/users/'+uname,{method:'DELETE'});await this.loadUsers();Q.toast('已删除','success');}catch(e){Q.toast('删除失败','error');} },
   },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:640px;max-height:85vh;overflow-y:auto;padding:0"><div style="padding:16px 20px 0"><h2>⚙️ 系统配置 <button class="modal-close" @click="$emit('close')">✕</button></h2><div style="display:flex;border-bottom:2px solid var(--border);margin-bottom:0">
-  <button @click="tab='llm'" :style="{flex:1,padding:'10px 0',border:'none',background:'transparent',borderBottom:tab==='llm'?'2px solid var(--primary)':'2px solid transparent',color:tab==='llm'?'var(--primary)':'var(--text-muted)',fontWeight:tab==='llm'?600:400,fontSize:'13px',cursor:'pointer'}">${Icons.brain} LLM</button>
-  <button @click="tab='db'" :style="{flex:1,padding:'10px 0',border:'none',background:'transparent',borderBottom:tab==='db'?'2px solid var(--primary)':'2px solid transparent',color:tab==='db'?'var(--primary)':'var(--text-muted)',fontWeight:tab==='db'?600:400,fontSize:'13px',cursor:'pointer'}">${Icons.database} 数据库</button>
-  <button @click="tab='other'" :style="{flex:1,padding:'10px 0',border:'none',background:'transparent',borderBottom:tab==='other'?'2px solid var(--primary)':'2px solid transparent',color:tab==='other'?'var(--primary)':'var(--text-muted)',fontWeight:tab==='other'?600:400,fontSize:'13px',cursor:'pointer'}">${Icons.settings} 高级</button>
-</div>
-<div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;background:var(--bg);border-bottom:1px solid var(--border)">
-  <button @click="App.maskConfigOpen=true" style="padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;font-size:11px;display:inline-flex;align-items:center;gap:4px">${Icons.lock} 脱敏</button>
-  <button @click="App.emailScheduleOpen=true" style="padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;font-size:11px;display:inline-flex;align-items:center;gap:4px">${Icons.mail} 推送</button>
-  <button @click="App.shareListOpen=true" style="padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;font-size:11px;display:inline-flex;align-items:center;gap:4px">${Icons.share} 分享</button>
-  
-  <button @click="backupAll()" style="padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;font-size:11px;display:inline-flex;align-items:center;gap:4px">${Icons.save} 备份</button>
-  <button @click="restoreAll()" style="padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;font-size:11px;display:inline-flex;align-items:center;gap:4px">${Icons.download} 恢复</button>
-</div></div><div v-if="loading" style="padding:40px;text-align:center"><span class="spinner"></span></div><div v-else style="padding:16px 20px;background:var(--bg);min-height:200px"><div v-if="tab==='llm'"><div style="background:var(--surface);padding:12px;border-radius:8px;margin-bottom:8px"><div style="font-weight:600;margin-bottom:6px">${Icons.key} API 连接</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><div><label style="font-size:10px;color:var(--text-muted)">Provider</label><select v-model="cfg.llm_provider" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"><option value="openai">OpenAI / 兼容</option><option value="anthropic">Anthropic</option></select></div><div><label style="font-size:10px;color:var(--text-muted)">Base URL</label><input v-model="cfg.openai_base_url" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div style="grid-column:1/-1"><label style="font-size:10px;color:var(--text-muted)">API Key</label><input v-model="cfg.openai_api_key" type="password" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div></div><button @click="testLLM" :disabled="testing" style="margin-top:6px;width:100%;padding:6px;border:1px solid var(--primary);border-radius:4px;background:var(--surface);color:var(--primary);cursor:pointer">{{ testing?'⏳':'🔌' }} 测试 LLM 连接</button><div v-if="llmMsg" style="font-size:11px;margin-top:4px" :style="{color:llmMsg.includes('✅')?'var(--success)':llmMsg.includes('⏳')?'var(--text-muted)':'var(--danger)'}">{{ llmMsg }}</div></div><div style="background:var(--surface);padding:12px;border-radius:8px"><div style="font-weight:600;margin-bottom:6px">${Icons.brain} 模型选择</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><div><label style="font-size:10px;color:var(--text-muted)">主模型</label><input v-model="cfg.sql_gen_model" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div><label style="font-size:10px;color:var(--text-muted)">轻量模型</label><input v-model="cfg.light_model" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div></div></div></div><div v-if="tab==='db'"><div style="background:var(--surface);padding:12px;border-radius:8px;margin-bottom:8px"><div style="font-weight:600;margin-bottom:6px">${Icons.database} 连接信息</div><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px"><div><label style="font-size:10px;color:var(--text-muted)">类型</label><select v-model="cfg.db.db_type" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="oracle">Oracle</option><option value="mssql">MSSQL</option></select></div><div v-if="!isSQLite()"><label style="font-size:10px;color:var(--text-muted)">主机</label><input v-model="cfg.db.db_host" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div v-if="!isSQLite()"><label style="font-size:10px;color:var(--text-muted)">端口</label><input v-model="cfg.db.db_port" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div v-if="!isSQLite()"><label style="font-size:10px;color:var(--text-muted)">用户名</label><input v-model="cfg.db.db_user" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div v-if="!isSQLite()"><label style="font-size:10px;color:var(--text-muted)">密码</label><input v-model="cfg.db.db_pass" type="password" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div><label style="font-size:10px;color:var(--text-muted)">{{ isSQLite()?'文件路径':'数据库名' }}</label><input v-model="cfg.db.db_name" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div></div></div><div><label style="font-size:10px;color:var(--text-muted)">连接串</label><input :value="dbPreview()" disabled style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text-dim);font-size:11px"></div><button @click="testConnection" :disabled="testing" style="margin-top:6px;width:100%;padding:6px;border:1px solid var(--primary);border-radius:4px;background:var(--surface);color:var(--primary);cursor:pointer">{{ testing?'⏳':'🔌' }} 测试连接</button><div v-if="testMsg" style="font-size:11px;margin-top:4px" :style="{color:testMsg.includes('✅')?'var(--success)':testMsg.includes('⏳')?'var(--text-muted)':'var(--danger)'}">{{ testMsg }}</div></div><div v-if="tab==='other'"><div style="background:var(--surface);padding:12px;border-radius:8px"><div style="font-weight:600;margin-bottom:6px">Embedding</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><div><label style="font-size:10px;color:var(--text-muted)">Provider</label><select v-model="cfg.embedding_provider" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"><option value="local">本地</option><option value="openai">OpenAI</option></select></div><div><label style="font-size:10px;color:var(--text-muted)">Model <span style="color:var(--warning);font-size:9px;font-weight:600">⚠ 改后重启</span></label><input v-model="cfg.embedding_model" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div></div></div><div style="background:var(--surface);padding:12px;border-radius:8px;margin-top:8px"><div style="font-weight:600;margin-bottom:6px">${Icons.zap} 缓存与性能</div><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px"><div><label style="font-size:10px;color:var(--text-muted)">语义缓存</label><select v-model="cfg.cache_enabled" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"><option value="true">启用</option><option value="false">禁用</option></select></div><div><label style="font-size:10px;color:var(--text-muted)">相似度</label><input v-model="cfg.cache_similarity_threshold" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div><label style="font-size:10px;color:var(--text-muted)">超时(s)</label><input v-model="cfg.sql_timeout" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div><div><label style="font-size:10px;color:var(--text-muted)">最大行数</label><input v-model="cfg.max_result_rows" type="number" min="1" max="500" style="width:100%;padding:5px;border:1px solid var(--border);border-radius:4px"></div></div></div></div><div style="padding:12px 20px;background:var(--surface);border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center"><span style="font-size:11px" :style="{color:msg&&msg.includes('✅')?'var(--success)':msg&&msg.includes('❌')?'var(--danger)':''}">{{ msg }}</span><button class="btn btn-primary" @click="save" :disabled="loading">${Icons.save} 保存配置</button></div></div></div>`,
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box settings-box">
+    <div class="modal-head">
+      <h2><span class="h2-ico" v-html="Icons.settings"></span> 系统设置</h2>
+      <button class="modal-close" @click="$emit('close')">✕</button>
+    </div>
+    <div class="set-tabs">
+      <button class="set-tab" :class="{active: tab==='llm'}" @click="tab='llm'"><span v-html="Icons.brain"></span> LLM</button>
+      <button class="set-tab" :class="{active: tab==='db'}" @click="tab='db'"><span v-html="Icons.connection"></span> 默认连接</button>
+      <button class="set-tab" :class="{active: tab==='other'}" @click="tab='other'"><span v-html="Icons.sliders"></span> 高级</button>
+    </div>
+    <div class="set-body">
+      <div v-if="loading" class="set-loading"><span class="spinner"></span></div>
+      <template v-else>
+        <div v-if="tab==='llm'">
+          <div class="set-card">
+            <div class="set-card-title"><span v-html="Icons.key"></span> API 连接</div>
+            <div class="set-grid cols-3">
+              <div class="set-field"><label>Provider</label><select v-model="cfg.llm_provider"><option value="openai">OpenAI / 兼容</option><option value="anthropic">Anthropic</option></select></div>
+              <div class="set-field"><label>Base URL</label><input v-model="cfg.openai_base_url" placeholder="https://api.openai.com/v1"></div>
+              <div class="set-field"><label>API Key</label><input v-model="cfg.openai_api_key" type="password" placeholder="sk-..."></div>
+            </div>
+            <button class="btn btn-ghost set-test-btn" @click="testLLM" :disabled="testing"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> 测试 LLM 连接</button>
+            <div v-if="llmMsg" class="set-msg" :class="llmMsg.includes('✅')?'ok':llmMsg.includes('⏳')?'warn':'err'">{{ llmMsg }}</div>
+          </div>
+          <div class="set-card">
+            <div class="set-card-title"><span v-html="Icons.model"></span> 模型选择</div>
+            <div class="set-grid">
+              <div class="set-field"><label>主模型（NL2SQL 生成）</label><input v-model="cfg.sql_gen_model" placeholder="如 gpt-4o / claude-sonnet-5"></div>
+              <div class="set-field"><label>轻量模型</label><input v-model="cfg.light_model" placeholder="用于轻量任务"></div>
+            </div>
+          </div>
+        </div>
+        <div v-else-if="tab==='db'">
+          <div class="set-notice">
+            <span v-html="Icons.connection"></span>
+            <div class="set-notice-text">默认连接是查询页「数据源」下拉选择<strong>默认数据库</strong>时的兜底。日常接入多个数据库，请使用<strong>数据源管理</strong>——可新建、切换、勾选参与问答的库。</div>
+            <button class="btn btn-sm btn-primary" @click="App.settingsOpen=false;App.datasourceOpen=true"><span v-html="Icons.database"></span> 打开数据源管理</button>
+          </div>
+          <div class="set-card">
+            <div class="set-card-title"><span v-html="Icons.key"></span> 默认连接信息</div>
+            <div class="set-grid cols-3">
+              <div class="set-field"><label>类型</label><select v-model="cfg.db.db_type"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="oracle">Oracle</option><option value="mssql">MSSQL（需装 pyodbc）</option></select></div>
+              <div class="set-field" v-if="!isSQLite()"><label>主机</label><input v-model="cfg.db.db_host" placeholder="localhost"></div>
+              <div class="set-field" v-if="!isSQLite()"><label>端口</label><input v-model="cfg.db.db_port" placeholder="3306"></div>
+              <div class="set-field" v-if="!isSQLite()"><label>用户名</label><input v-model="cfg.db.db_user"></div>
+              <div class="set-field" v-if="!isSQLite()"><label>密码</label><input v-model="cfg.db.db_pass" type="password"></div>
+              <div class="set-field"><label>{{ isSQLite()?'文件路径':'数据库名' }}</label><input v-model="cfg.db.db_name" :placeholder="isSQLite()?'/path/to/db.sqlite':'留空 = 整台服务器'"></div>
+            </div>
+            <div class="set-field" style="margin-top:12px"><label>连接串预览</label><input :value="dbPreview()" disabled></div>
+            <button class="btn btn-ghost set-test-btn" @click="testConnection" :disabled="testing"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> 测试连接</button>
+            <div v-if="testMsg" class="set-msg" :class="testMsg.includes('✅')?'ok':testMsg.includes('⏳')?'warn':'err'">{{ testMsg }}</div>
+          </div>
+        </div>
+        <div v-else-if="tab==='other'">
+          <div class="set-card">
+            <div class="set-card-title"><span v-html="Icons.vector"></span> Embedding</div>
+            <div class="set-grid">
+              <div class="set-field"><label>Provider</label><select v-model="cfg.embedding_provider"><option value="local">本地</option><option value="openai">OpenAI</option></select></div>
+              <div class="set-field"><label>Model <span class="set-badge-warn"><span v-html="Icons.warning"></span> 改后重启</span></label><input v-model="cfg.embedding_model"></div>
+            </div>
+          </div>
+          <div class="set-card">
+            <div class="set-card-title"><span v-html="Icons.zap"></span> 缓存与性能</div>
+            <div class="set-grid cols-4">
+              <div class="set-field"><label>语义缓存</label><select v-model="cfg.cache_enabled"><option value="true">启用</option><option value="false">禁用</option></select></div>
+              <div class="set-field"><label>相似度</label><input v-model="cfg.cache_similarity_threshold"></div>
+              <div class="set-field"><label>超时 (s)</label><input v-model="cfg.sql_timeout"></div>
+              <div class="set-field"><label>最大行数</label><input v-model="cfg.max_result_rows" type="number" min="1" max="500"></div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+    <div class="set-toolbar">
+      <button class="btn btn-sm btn-primary" @click="App.settingsOpen=false;App.datasourceOpen=true"><span v-html="Icons.database"></span> 数据源管理</button>
+      <span class="set-toolbar-sep"></span>
+      <button class="btn btn-sm btn-ghost" @click="App.maskConfigOpen=true"><span v-html="Icons.lock"></span> 脱敏</button>
+      <button class="btn btn-sm btn-ghost" @click="App.emailScheduleOpen=true"><span v-html="Icons.mail"></span> 推送</button>
+      <button class="btn btn-sm btn-ghost" @click="App.shareListOpen=true"><span v-html="Icons.share"></span> 分享</button>
+      <span class="set-toolbar-sep"></span>
+      <button class="btn btn-sm btn-ghost" @click="backupAll()"><span v-html="Icons.backup"></span> 备份</button>
+      <button class="btn btn-sm btn-ghost" @click="restoreAll()"><span v-html="Icons.restore"></span> 恢复</button>
+    </div>
+    <div class="set-footer">
+      <div class="set-msg" :class="msg&&msg.includes('✅')?'ok':msg&&msg.includes('❌')?'err':''">{{ msg }}</div>
+      <button class="btn btn-primary" @click="save" :disabled="loading"><span v-html="Icons.save"></span> 保存配置</button>
+    </div>
+  </div></div>`,
 });
 
 /* Profile Modal */
@@ -1802,7 +2366,7 @@ app.component('profile-modal', {
       this.loading=false;
     },
   },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:380px"><h2>👤 {{ App.username }} <button class="modal-close" @click="$emit(\'close\')">${Icons.close}</button></h2><div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">租户: {{ App.tenant_id }}</div><div style="display:flex;flex-direction:column;gap:8px"><input v-model="oldPw" type="password" placeholder="旧密码" autocomplete="off" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><input v-model="newPw" type="password" placeholder="新密码" autocomplete="new-password" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><button @click="changePw" :disabled="loading" class="btn btn-primary" style="width:100%">{{ loading?"⏳":"🔒" }} 修改密码</button><div v-if="msg" style="font-size:11px" :style="{color:msg.includes(\'✅\')?\'var(--success)\':\'var(--danger)\'}">{{ msg }}</div></div></div></div>',
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:380px"><h2><span class="h2-ico" v-html="Icons.user"></span> {{ App.username }} <button class="modal-close" @click="$emit(\'close\')">${Icons.close}</button></h2><div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">租户: {{ App.tenant_id }}</div><div style="display:flex;flex-direction:column;gap:8px"><input v-model="oldPw" type="password" placeholder="旧密码" autocomplete="off" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><input v-model="newPw" type="password" placeholder="新密码" autocomplete="new-password" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><button @click="changePw" :disabled="loading" class="btn btn-primary" style="width:100%"><span :class="loading?\'icon-spin\':\'\'" v-html="loading?Icons.loading:Icons.lock"></span> 修改密码</button><div v-if="msg" style="font-size:11px" :style="{color:msg.includes(\'✅\')?\'var(--success)\':\'var(--danger)\'}">{{ msg }}</div></div></div></div>',
 });
 
 /* Layout Config Modal */
@@ -1810,11 +2374,12 @@ app.component('layout-config-modal', {
   props: ['open'], emits: ['close'],
   setup() { const App = window.AppStore; const Q = window.QueryStore; return { App, Q, Icons }; },
   computed: { fmt() { return this.App.insightFormat; } },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:440px"><h2><span v-html="Icons.bulb" style="margin-right:6px"></span>布局配置 <button class="modal-close" @click="$emit(\'close\')"><span v-html="Icons.close"></span></button></h2><div style="display:flex;flex-direction:column;gap:20px"><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.edit" style="color:var(--primary)"></span> 洞察输出风格</div><div style="display:flex;gap:10px"><button @click="App.setInsightFormat(\'text\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'text\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'text\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'text\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.doc" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">文字段落</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">自然语言连续段落<br>适合阅读型报告</div></button><button @click="App.setInsightFormat(\'card\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'card\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'card\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'card\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.table" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">结构化卡片</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">按模板分块展示<br>适合仪表盘视图</div></button></div><div v-if="fmt===\'card\'" style="margin-top:10px;padding:10px 12px;background:var(--warning-light,#fefce8);border:1px solid var(--warning-border,#fde68a);border-radius:8px;font-size:11px;color:var(--warning-text,#92400e);line-height:1.5"><span v-html="Icons.bulb" style="width:14px;height:14px;margin-right:4px"></span> 卡片模式需配合 JSON 格式洞察模板使用，请在洞察模板编辑器中启用 JSON 输出格式</div></div><div style="border-top:1px solid var(--border)"></div><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.eye" style="color:var(--primary)"></span> SQL 解释</div><div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px"><div style="flex:1"><div style="font-size:12px;color:var(--text);font-weight:500;margin-bottom:4px">LLM 自然语言解释</div><div style="font-size:10px;color:var(--text-muted);line-height:1.4">在生成的 SQL 代码块上方显示中文解释，帮助理解查询逻辑</div></div><label class="toggle"><input type="checkbox" v-model="Q.opts.explain"><span class="slider"></span></label></div><div v-if="Q.opts.explain" style="margin-top:8px;padding:6px 8px;background:var(--bg);border-radius:6px;font-size:10px;color:var(--text-dim)"><span v-html="Icons.alert" style="width:12px;height:12px;margin-right:2px"></span> 会增加一次 LLM 调用，查询响应可能变慢</div></div></div></div></div>',
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:440px"><h2><span v-html="Icons.bulb"></span>布局配置 <button class="modal-close" @click="$emit(\'close\')"><span v-html="Icons.close"></span></button></h2><div style="display:flex;flex-direction:column;gap:20px"><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.edit" style="color:var(--primary)"></span> 洞察输出风格</div><div style="display:flex;gap:10px"><button @click="App.setInsightFormat(\'text\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'text\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'text\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'text\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.doc" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">文字段落</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">自然语言连续段落<br>适合阅读型报告</div></button><button @click="App.setInsightFormat(\'card\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'card\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'card\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'card\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.table" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">结构化卡片</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">按模板分块展示<br>适合仪表盘视图</div></button></div><div v-if="fmt===\'card\'" style="margin-top:10px;padding:10px 12px;background:var(--warning-light,#fefce8);border:1px solid var(--warning-border,#fde68a);border-radius:8px;font-size:11px;color:var(--warning-text,#92400e);line-height:1.5"><span v-html="Icons.bulb" style="width:14px;height:14px;margin-right:4px"></span> 卡片模式需配合 JSON 格式洞察模板使用，请在洞察模板编辑器中启用 JSON 输出格式</div></div><div style="border-top:1px solid var(--border)"></div><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.eye" style="color:var(--primary)"></span> SQL 解释</div><div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px"><div style="flex:1"><div style="font-size:12px;color:var(--text);font-weight:500;margin-bottom:4px">LLM 自然语言解释</div><div style="font-size:10px;color:var(--text-muted);line-height:1.4">在生成的 SQL 代码块上方显示中文解释，帮助理解查询逻辑</div></div><label class="toggle"><input type="checkbox" v-model="Q.opts.explain"><span class="slider"></span></label></div><div v-if="Q.opts.explain" style="margin-top:8px;padding:6px 8px;background:var(--bg);border-radius:6px;font-size:10px;color:var(--text-dim)"><span v-html="Icons.alert" style="width:12px;height:12px;margin-right:2px"></span> 会增加一次 LLM 调用，查询响应可能变慢</div></div></div></div></div>',
 });
 
 
-app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; } } });
+app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; }, Icons() { return Icons; } },
+  methods: { md(text) { return window.renderMarkdown(text); } } });
 
 /* ── 全局优雅确认框（替代浏览器 confirm） ── */
 window.showConfirm = function(msg, okText, cancelText) {

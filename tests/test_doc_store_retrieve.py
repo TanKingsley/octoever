@@ -175,3 +175,55 @@ async def test_exception_returns_error_item():
     store = _make_store(_candidates=boom)
     res = await store.test_retrieve("退款", top_k=3)
     assert res == [{"error": "chroma 不可用"}]
+
+
+class _FakeQueryCol:
+    """记录 chroma query 的 where 过滤条件，返回固定候选块。"""
+
+    def __init__(self):
+        self.where = None
+
+    def count(self):
+        return 1
+
+    def query(self, query_embeddings=None, n_results=None, include=None, where=None):
+        self.where = where
+        return {"documents": [["退款政策是七天无理由退换。"]],
+                "ids": [["d1_0"]], "distances": [[0.10]]}
+
+
+class _FakeProv:
+    async def embed_single(self, q):
+        return [0.1, 0.2]
+
+
+def _make_cands_store():
+    """构造只走 _candidates 的 DocStore（stub collection / provider / model 解析）。"""
+    s = object.__new__(DocStore)
+    s._tenant_id = "default"
+    col = _FakeQueryCol()
+    s._collection_for = lambda model: col
+    s._model_for = lambda kb_id: "m"
+    s.provider_for = lambda model: _FakeProv()
+    s._col = col
+    return s
+
+
+@pytest.mark.asyncio
+async def test_candidates_none_resolves_default_kb_where(monkeypatch):
+    """kb_id=None（默认知识库）：where 收敛到租户默认库 id，禁止全租户误检。"""
+    monkeypatch.setattr("octoever.kb.migrate.default_kb_id",
+                        lambda tid: "kb_default_0001")
+    store = _make_cands_store()
+    out = await store._candidates("退款政策", None, 5)
+    assert store._col.where == {"kb_id": "kb_default_0001"}, \
+        f"默认路径应按默认库过滤，实际 {store._col.where}"
+    assert len(out) == 1
+
+
+@pytest.mark.asyncio
+async def test_candidates_explicit_kb_keeps_its_where():
+    """显式 kb_id：where 按该库过滤，不受默认库收敛影响。"""
+    store = _make_cands_store()
+    await store._candidates("退款政策", "kb_abc_0001", 5)
+    assert store._col.where == {"kb_id": "kb_abc_0001"}

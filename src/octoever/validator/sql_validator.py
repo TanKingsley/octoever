@@ -42,6 +42,17 @@ class SQLValidator:
 
     # ---- 语法校验 ----
 
+    @staticmethod
+    def _full_table(t: exp.Table) -> str:
+        """表的完整限定名：`db.table`；无 schema 时返回裸名。
+
+        跨库 SQL 用 `db.table` 引用表，sqlglot 把 db 解析到 t.db；
+        单库裸名 t.db 为空 → 与既有裸名比较行为一致。
+        """
+        if getattr(t, "db", None):
+            return f"{t.db}.{t.name}"
+        return t.name
+
     def validate_syntax(self, sql: str) -> ValidationResult:
         """纯语法校验，不依赖 schema。"""
         errors: list[str] = []
@@ -79,7 +90,7 @@ class SQLValidator:
                 continue
             ctes = {c.alias_or_name.lower() for c in (getattr(stmt, "ctes", None) or ())}
             for t in stmt.find_all(exp.Table):
-                name = t.name
+                name = self._full_table(t)
                 if not name:
                     continue
                 lower = name.lower()
@@ -116,7 +127,7 @@ class SQLValidator:
                 continue
             ctes = {c.alias_or_name.lower() for c in (getattr(stmt, "ctes", None) or ())}
             for t in stmt.find_all(exp.Table):
-                n = t.name
+                n = self._full_table(t)
                 if n and n.lower() not in ctes and n.lower() not in known:
                     missing.add(n.lower())
         if not missing:
@@ -135,8 +146,16 @@ class SQLValidator:
                 if stmt is None:
                     continue
                 for t in stmt.find_all(exp.Table):
-                    if t.name and t.name.lower() in repairs:
-                        t.set("this", exp.to_identifier(repairs[t.name.lower()]))
+                    full = self._full_table(t)
+                    if full and full.lower() in repairs:
+                        rep = repairs[full.lower()]
+                        # 限定名修复 → 同时改写 db 与 this；裸名仅改 this
+                        if "." in rep:
+                            db, _, tbl = rep.rpartition(".")
+                            t.set("db", exp.to_identifier(db))
+                            t.set("this", exp.to_identifier(tbl))
+                        else:
+                            t.set("this", exp.to_identifier(rep))
                 rewritten.append(stmt.sql(dialect=self.dialect))
             return "\n".join(rewritten)
         except Exception as e:
@@ -287,10 +306,15 @@ class SQLValidator:
         elif isinstance(node, exp.Select):
             self._collect_select_sources(node, alias_map, derived_cols)
         elif isinstance(node, exp.Table):
-            real = node.name.lower()
+            # 限定表名：alias_map 同时登记 `db.table` 全名 + 裸表名 + 别名，
+            # 使跨库 SQL 中 `case_info.col`（裸 qualifier）也能解析到 `db.table` 的真实表。
+            real = self._full_table(node).lower()
             alias_map[real] = real
+            bare = (node.name or "").lower()
+            if bare and bare != real:
+                alias_map[bare] = real
             alias = str(node.alias_or_name).lower()
-            if alias and alias != real:
+            if alias and alias != real and alias != bare:
                 alias_map[alias] = real
 
     def _collect_select_sources(self, select: exp.Select | None,
@@ -298,7 +322,9 @@ class SQLValidator:
                                 derived_cols: dict[str, set[str]]) -> None:
         if select is None or not isinstance(select, exp.Select):
             return
-        from_node = select.args.get("from")
+        # sqlglot <26 用 "from" 键，>=26 改用 "from_"（Python 关键字规避）。
+        # 双键兼容：.venv 测试（25.x）与服务端（30.x）都能收集到 FROM 源表。
+        from_node = select.args.get("from") or select.args.get("from_")
         if from_node is not None:
             self._collect_source(from_node.this, alias_map, derived_cols)
         for join in (select.args.get("joins") or []):
@@ -370,12 +396,18 @@ class SQLValidator:
                 if not name or name == "*":
                     continue
                 qual = (col.table or "").strip().lower()
-                if qual:
-                    if qual in derived_cols:
-                        if name not in derived_cols[qual]:
-                            errors.append(self._col_error(name, qual, derived_cols[qual]))
+                # 跨库列 `db.table.col`：sqlglot 把 db 解析到 col.catalog；
+                # 拼出限定全名后优先按全名解析，失败再退回裸 table qualifier。
+                catalog = (col.catalog or "").strip().lower()
+                qual_full = f"{catalog}.{qual}" if catalog and qual else (catalog or qual)
+                if qual_full:
+                    if qual_full in derived_cols:
+                        if name not in derived_cols[qual_full]:
+                            errors.append(self._col_error(name, qual_full, derived_cols[qual_full]))
                         continue
-                    real = alias_map.get(qual)
+                    real = alias_map.get(qual_full)
+                    if real is None and qual and qual != qual_full:
+                        real = alias_map.get(qual)
                     if real is None:
                         continue  # 表不存在由表校验兜底，避免重复报
                     real_cols = schema_columns.get(real, set())
@@ -419,8 +451,9 @@ class SQLValidator:
             tables: list[str] = []
             for stmt in parsed:
                 for t in stmt.find_all(exp.Table):
-                    if t.name:
-                        tables.append(t.name)
+                    full = self._full_table(t)
+                    if full:
+                        tables.append(full)
             return list(dict.fromkeys(tables))  # 去重保序
         except Exception as e:
             logger.warning(f"SQL 表名提取失败: {e}")

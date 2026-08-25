@@ -54,12 +54,20 @@ class SemanticCache:
         persist_dir: str | None = None,
         masker: VariableMasker | None = None,
         tenant_id: str = "default",
+        datasource_id: str = "",
+        db_name: str = "",
+        db_names: list[str] | None = None,
     ):
         self._provider = provider
         self._threshold = threshold if threshold is not None else settings.cache_similarity_threshold
         self._masker = masker or VariableMasker()
         self._client = get_chroma_client(persist_dir)
-        self._collection_name = f"{tenant_id}_{self.COLLECTION_NAME}"
+        if db_names:
+            from ..db.tenant_connector import _multi_db_key
+            scope = f"_m{_multi_db_key(db_names)}"
+        else:
+            scope = f"_{db_name or 'default'}"
+        self._collection_name = f"{tenant_id}_{datasource_id or 'default'}{scope}_{self.COLLECTION_NAME}"
         self._collection = self._client.get_or_create_collection(
             name=self._collection_name,
             metadata={"hnsw:space": "cosine"},

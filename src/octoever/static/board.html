@@ -107,7 +107,7 @@
       <select v-model="currentBoardId" @change="switchBoard()"><option v-for="b in liveBoards" :value="b.id">{{ (b&&b.name)||'未命名' }} ({{ (b&&b.cards&&b.cards.length)||0 }})</option></select>
       <button class="btn-sm btn-dash" @click="addBoard()">+ 看板</button>
       <button v-if="boards.length>1" class="btn-sm btn-dash" @click="deleteBoard()" style="color:var(--danger);border-color:var(--danger)" title="删除当前看板"><span v-html="Icons.trash"></span></button>
-      <button v-if="(trashedCards.length+trashedBoards.length)" class="btn-sm btn-dash" @click="showTrash=!showTrash" :style="{color:showTrash?'var(--primary)':'',borderColor:showTrash?'var(--primary)':''}">🗑 回收站 ({{ trashedCards.length+trashedBoards.length }})</button>
+      <button v-if="(trashedCards.length+trashedBoards.length)" class="btn-sm btn-dash" @click="showTrash=!showTrash" :style="{color:showTrash?'var(--primary)':'',borderColor:showTrash?'var(--primary)':''}"><span v-html="Icons.trash"></span>回收站 ({{ trashedCards.length+trashedBoards.length }})</button>
       <button class="btn-sm btn-dash" @click="toggleSelect()" :style="{background:selectMode?'var(--primary-light)':'',color:selectMode?'var(--primary)':'',borderColor:selectMode?'var(--primary)':''}">☐ 选择</button>
       <button v-if="selectMode&&selectedCards.length" class="btn-sm" style="background:var(--primary);color:#fff;border:none;display:inline-flex;align-items:center;gap:4px" @click="generateMultiReport()"><span v-html="Icons.doc"></span>生成综合报告 ({{ selectedCards.length }})</button>
       <span style="flex:1"></span>
@@ -164,13 +164,13 @@
       <div v-else class="empty-state">
         <div class="icon"><span v-html="Icons.chart" style="font-size:72px;opacity:0.2"></span></div>
         <div class="title">业务看板为空</div>
-        <div class="hint">在工作台执行查询后，点击结果下方的 <code>📌</code> 按钮<br>即可将图表卡片固定到此处，随时刷新查看最新数据</div>
+        <div class="hint">在工作台执行查询后，点击结果下方的「固定」按钮<br>即可将图表卡片固定到此处，随时刷新查看最新数据</div>
       </div>
     </div>
     <!-- 回收站 -->
     <div v-if="showTrash&&(trashedCards.length||trashedBoards.length)" style="margin-top:12px;padding:12px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px">
       <div style="display:flex;align-items:center;margin-bottom:8px">
-        <span style="font-weight:600;font-size:13px">🗑 回收站 ({{ trashedCards.length+trashedBoards.length }})</span>
+        <span style="font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:4px"><span v-html="Icons.trash"></span>回收站 ({{ trashedCards.length+trashedBoards.length }})</span>
         <span style="font-size:10px;color:var(--text-dim);margin-left:8px">7天后自动清理</span>
         <span style="flex:1"></span>
         <button class="btn btn-ghost btn-sm" @click="emptyTrash()" style="font-size:10px;color:var(--danger)">清空</button>
@@ -237,7 +237,7 @@
               <span style="width:1px;background:var(--border);margin:2px 4px"></span>
               <button @click="insertMd('\n---\n','')" title="分割线" style="min-width:28px">—</button>
               <button @click="insertMd('\n| 列1 | 列2 |\n| --- | --- |\n| 值 | 值 |\n','')" title="插入表格模板" style="min-width:28px;font-size:10px">⊞</button>
-              <button @click="insertMd('[','](url)')" title="插入链接" style="min-width:28px">🔗</button>
+              <button @click="insertMd('[','](url)')" title="插入链接" style="min-width:28px;display:inline-flex;align-items:center;justify-content:center"><span v-html="Icons.link"></span></button>
               <button @click="insertMd('<br>','')" title="换行" style="min-width:28px">↵</button>
               <button @click="insertBrIndent()" title="缩进两个字符" style="min-width:28px">→</button>
               <span style="width:1px;background:var(--border);margin:2px 4px"></span>
@@ -262,7 +262,7 @@
         <!-- Footer -->
         <div style="display:flex;align-items:center;padding:10px 20px;border-top:1px solid var(--border);font-size:10px;color:var(--text-dim);flex-shrink:0;gap:8px;flex-wrap:wrap">
           <span v-if="state._reportCards&&state._reportCards.length" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-            <span style="white-space:nowrap">📊 插入图表：</span>
+            <span style="white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span v-html="Icons.chart"></span> 插入图表：</span>
             <button v-for="c in state._reportCards" :key="c.id" @click="insertChartToReport(c)" style="font-size:10px;padding:2px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);cursor:pointer;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="c.question">{{ c.question||'未命名' }}</button>
           </span>
           <span style="flex:1"></span>
@@ -412,7 +412,7 @@ var state = reactive({
               return '<img src="'+card._thumbUrl+'" style="max-width:100%;border-radius:8px;margin:8px 0;box-shadow:0 2px 8px rgba(0,0,0,0.08)" alt="'+(card.question||'')+'">';
             } catch(e) {}
           }
-          return '<div style="text-align:center;padding:10px;margin:8px 0;border:1px dashed var(--border);border-radius:6px;color:var(--text-dim);font-size:11px">📊 图表（下载时替换）</div>';
+          return '<div style="text-align:center;padding:10px;margin:8px 0;border:1px dashed var(--border);border-radius:6px;color:var(--text-dim);font-size:11px">'+Icons.chart+' 图表（下载时替换）</div>';
         });
         // Markdown → HTML
         return state.md2html(text);

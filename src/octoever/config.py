@@ -5,6 +5,7 @@
 from pathlib import Path
 from typing import Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,7 +26,9 @@ class Settings(BaseSettings):
     sql_gen_mode: Literal["direct", "agent"] = "direct"
     sql_gen_candidates: int = 3        # 多候选并行生成数（wall-clock 不变，提升选对概率）
     light_model: str = "deepseek-v4-flash"
-    llm_max_tokens: int = 2048         # 单次 LLM 输出上限（防啰嗦输出把生成耗时无限拉长）
+    llm_max_tokens: int = 8192         # 单次 LLM 输出上限。曾 2048：deepseek 思考(reasoning_content)会把预算全烧光，
+                                       # 出现「输出 0 字符、只思考不写 SQL」→ 候选全空 → 前端报『查询未返回有效 SQL』。
+                                       # 8192 给「思考 + 最终 SQL 答案」留足空间；输出超长场景由 prompt 约束而非硬截断。
     llm_max_retries: int = 2           # openai SDK 自动重试次数（0=关闭；重试会叠加服务端延迟）
     llm_reasoning_effort: str = "low"  # deepseek-v4-flash 思考档位：low/high/max=开启思考（供前端实时展示思考链），
                                        # none=关闭（最快）。注意 high 会对修复提示跑出 2 万+ token 的内部推理（实测 205s）
@@ -114,6 +117,15 @@ class Settings(BaseSettings):
     sql_fix_timeout: float = 45.0       # 单次 LLM 修复超时上限（s），超时放弃修复明确报错，避免"看似卡死"的静默等待
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
+    extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）
+
+    @field_validator("extraction_raw_response_limit", mode="before")
+    @classmethod
+    def _raw_limit_empty_means_unlimited(cls, v):
+        # 留空（EXTRACTION_RAW_RESPONSE_LIMIT=）视为不截断，0 同样不截断
+        if isinstance(v, str) and v.strip() == "":
+            return 0
+        return v
     stats_max_trend_days: int = 90      # 监控趋势最大天数
     stats_top_tables_limit: int = 50    # 热门表 Top N
     history_max_entries: int = 500      # 查询历史最大条数

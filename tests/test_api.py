@@ -92,21 +92,21 @@ def client(monkeypatch, mock_embedding_provider):
     _chroma_tmpdir = _tmp.mkdtemp(prefix="nl2sql_test_chroma_")
 
     _connector_cache = None
-    def _mock_connector():
+    def _mock_connector(tid="default", datasource_id=None, db_name=None):
         nonlocal _connector_cache
         if _connector_cache is None:
             _connector_cache = DatabaseConnector(db_url)
         return _connector_cache
 
     _executor_cache = None
-    def _mock_executor():
+    def _mock_executor(tid="default", datasource_id=None, db_name=None):
         nonlocal _executor_cache
         if _executor_cache is None:
             _executor_cache = SQLExecutor(_mock_connector().engine)
         return _executor_cache
 
     _schema_retriever_cache = None
-    def _mock_schema_retriever(tid="default"):
+    def _mock_schema_retriever(tid="default", datasource_id=None, db_name=None):
         nonlocal _schema_retriever_cache
         if _schema_retriever_cache is None:
             sr = SchemaRetriever(provider=mock_embedding_provider, tenant_id=tid,
@@ -139,22 +139,22 @@ def client(monkeypatch, mock_embedding_provider):
         return _fewshot_retriever_cache
 
     mock_engine = MockEngine()
-    monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default": mock_engine)
+    monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default", datasource_id=None, db_name=None: mock_engine)
     # routes_query / pipeline 通过 from .deps import get_engine 直接绑定了引用，
     # 单独 patch deps 不生效，需同时 patch 各模块中的本地引用
-    monkeypatch.setattr("octoever.api.routes_query.get_engine", lambda tid="default": mock_engine)
-    monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default": mock_engine)
+    monkeypatch.setattr("octoever.api.routes_query.get_engine", lambda tid="default", datasource_id=None, db_name=None: mock_engine)
+    monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default", datasource_id=None, db_name=None: mock_engine)
     monkeypatch.setattr("octoever.api.deps.get_connector", _mock_connector)
     monkeypatch.setattr("octoever.api.deps.get_executor", _mock_executor)
     monkeypatch.setattr("octoever.api.deps.get_schema_retriever", _mock_schema_retriever)
     monkeypatch.setattr("octoever.api.deps.get_fewshot_store", _mock_fewshot_store)
     monkeypatch.setattr("octoever.api.deps.get_fewshot_retriever", _mock_fewshot_retriever)
-    monkeypatch.setattr("octoever.api.deps.get_cache", lambda tid="default": None)
+    monkeypatch.setattr("octoever.api.deps.get_cache", lambda tid="default", datasource_id=None, db_name=None: None)
     monkeypatch.setattr("octoever.api.deps.get_conversation_store", lambda tid="default": None)
     monkeypatch.setattr("octoever.api.deps.get_prompt_store", lambda tid="default": None)
     monkeypatch.setattr("octoever.api.deps.get_annotation_store", lambda tid="default": None)
     monkeypatch.setattr("octoever.api.deps.get_stats_aggregator", lambda tid="default": None)
-    monkeypatch.setattr("octoever.api.deps._SCHEMA_INDEXED", {"default": False})
+    monkeypatch.setattr("octoever.api.deps._SCHEMA_INDEXED", {"default\0\0": False})
 
     # 表概览隔离：meta/SQL 测试不触发 db_profile 的 LLM 生成与 data/ 落盘
     # （get_db_profile 名字在 routes_query/pipeline import 时已绑定，需各模块分别 patch）
@@ -290,8 +290,8 @@ class TestQueryEndpoint:
                 from octoever.llm.base import GenerationResult
                 return GenerationResult(sql="SELECT bad_col FROM users", tokens_used=10, model="mock")
 
-        monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default": BadColumnEngine())
-        monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default": BadColumnEngine())
+        monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default", datasource_id=None, db_name=None: BadColumnEngine())
+        monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default", datasource_id=None, db_name=None: BadColumnEngine())
 
         sem_calls: list = []
         orig = scorer_mod.semantic_check
@@ -330,9 +330,9 @@ class TestQueryEndpoint:
 
         monkeypatch.setattr(MockEngine, "fix_sql", counting_fix)
         monkeypatch.setattr("octoever.api.deps.get_engine",
-                            lambda tid="default": HallucinatedTableEngine())
+                            lambda tid="default", datasource_id=None, db_name=None: HallucinatedTableEngine())
         monkeypatch.setattr("octoever.api.pipeline.get_engine",
-                            lambda tid="default": HallucinatedTableEngine())
+                            lambda tid="default", datasource_id=None, db_name=None: HallucinatedTableEngine())
 
         resp = client.post("/api/v1/query", json={
             "question": "查询所有用户",
@@ -366,9 +366,9 @@ class TestQueryEndpoint:
 
         monkeypatch.setattr(MockEngine, "fix_sql", counting_fix)
         monkeypatch.setattr("octoever.api.deps.get_engine",
-                            lambda tid="default": HallucinatedColEngine())
+                            lambda tid="default", datasource_id=None, db_name=None: HallucinatedColEngine())
         monkeypatch.setattr("octoever.api.pipeline.get_engine",
-                            lambda tid="default": HallucinatedColEngine())
+                            lambda tid="default", datasource_id=None, db_name=None: HallucinatedColEngine())
 
         resp = client.post("/api/v1/query", json={
             "question": "查询订单金额",
@@ -417,10 +417,10 @@ class TestQueryEndpoint:
             return await orig_fix(self, *args, **kwargs)
 
         monkeypatch.setattr(MockEngine, "fix_sql", counting_fix)
-        monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default": StaleCacheEngine())
-        monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default": StaleCacheEngine())
-        monkeypatch.setattr("octoever.api.deps.get_cache", lambda tid="default": StaleCache())
-        monkeypatch.setattr("octoever.api.pipeline.get_cache", lambda tid="default": StaleCache())
+        monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default", datasource_id=None, db_name=None: StaleCacheEngine())
+        monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default", datasource_id=None, db_name=None: StaleCacheEngine())
+        monkeypatch.setattr("octoever.api.deps.get_cache", lambda tid="default", datasource_id=None, db_name=None: StaleCache())
+        monkeypatch.setattr("octoever.api.pipeline.get_cache", lambda tid="default", datasource_id=None, db_name=None: StaleCache())
 
         resp = client.post("/api/v1/query", json={
             "question": "查询用户订单",
@@ -467,8 +467,8 @@ class TestQueryEndpoint:
                     tokens_used=10, model="mock",
                 )
 
-        monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default": BadSQLEngine())
-        monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default": BadSQLEngine())
+        monkeypatch.setattr("octoever.api.deps.get_engine", lambda tid="default", datasource_id=None, db_name=None: BadSQLEngine())
+        monkeypatch.setattr("octoever.api.pipeline.get_engine", lambda tid="default", datasource_id=None, db_name=None: BadSQLEngine())
         resp = client.post("/api/v1/query", json={
             "question": "查询所有用户",
             "execute": True,
@@ -776,6 +776,597 @@ class TestMetaShortCircuit:
         assert calls == [], "SSE 闲聊也不应触发 SQL 生成"
 
 
+class TestRagMode:
+    """RAG 问答模式：直接基于知识库文档回答，跳过意图分类与 SQL 管线。
+
+    核心断言：sql 恒为空、sources 正确、绝不触发 MockEngine.generate_sql。
+    """
+
+    HITS = [
+        {"text": "受害人账户按案发金额排序统计……", "score": 0.87, "source": "vector",
+         "doc_id": "doc_a", "doc_name": "反诈预警处置流程.md", "chunk_index": 3},
+        {"text": "涉案银行卡号归属规则……", "score": 0.74, "source": "hybrid",
+         "doc_id": "doc_b", "doc_name": "常见诈骗话术清单.xlsx", "chunk_index": 12},
+    ]
+
+    def _spy_engine(self, monkeypatch):
+        """给 MockEngine.generate_sql 加调用计数（RAG 短路时不应被调用）。"""
+        calls = []
+        orig_gen = MockEngine.generate_sql
+
+        async def _spy_gen(self, question, *a, **k):
+            calls.append(question)
+            return await orig_gen(self, question, *a, **k)
+
+        monkeypatch.setattr(MockEngine, "generate_sql", _spy_gen)
+        return calls
+
+    def _patch_rag_llm(self, monkeypatch, text, context_text=None, context_log=None):
+        """把 _get_light_llm 换成固定回复的 fake。
+
+        - role=rag / 其它 → 返回 text（RAG 生成答案 / 自检）；
+        - role=context（多轮改写）且给了 context_text → 返回该 JSON 文本；
+          context_log 非 None 时记录每次 context 调用的完整 prompt（供断言改写发生与否）。
+        """
+        from types import SimpleNamespace as _NS
+
+        class _FakeLLM:
+            def __init__(self, answer, log=None):
+                self._answer = answer
+                self._log = log
+                self.model_name = "fake-rag-model"
+                self.temperature = 0.3
+
+            async def ainvoke(self, messages):
+                if self._log is not None:
+                    prompt = (messages[-1].content
+                              if hasattr(messages[-1], "content") else str(messages[-1]))
+                    self._log.append(prompt)
+                return _NS(content=self._answer)
+
+            @property
+            def async_client(self):
+                # 支持 astream_completion（RAG SSE 流式生成答案）：create 一次性吐回整段 answer
+                answer = self._answer
+
+                class _Delta:
+                    content = answer
+                    reasoning_content = ""
+
+                class _Choice:
+                    def __init__(self):
+                        self.delta = _Delta()
+
+                class _Chunk:
+                    def __init__(self):
+                        self.choices = [_Choice()]
+                        self.usage = None
+
+                class _Client:
+                    async def create(self, **payload):
+                        async def _gen():
+                            yield _Chunk()
+                        return _gen()
+
+                return _Client()
+
+        def _factory(role="rag"):
+            if role == "context" and context_text is not None:
+                return _FakeLLM(context_text, context_log)
+            return _FakeLLM(text)
+
+        monkeypatch.setattr("octoever.interpreter._get_light_llm", _factory)
+
+    def _patch_doc_store(self, monkeypatch, hits):
+        """打桩 get_doc_store：test_retrieve 返回固定 hits；hits 为异常实例时抛出。"""
+        class _FakeDocStore:
+            def __init__(self, h):
+                self._h = h
+
+            async def test_retrieve(self, question, rerank=False, kb_id=None,
+                                    top_k=None, search_method=None):
+                if isinstance(self._h, Exception):
+                    raise self._h
+                return self._h
+
+        monkeypatch.setattr("octoever.utils.doc_store.get_doc_store",
+                            lambda tenant_id="default": _FakeDocStore(hits))
+
+    def _patch_doc_store_spy(self, monkeypatch):
+        """打桩 get_doc_store 并记录 test_retrieve 调用（验证检索开关）。"""
+        calls = []
+
+        class _FakeDocStore:
+            async def test_retrieve(self, *a, **k):
+                calls.append((a, k))
+                return []
+
+        monkeypatch.setattr("octoever.utils.doc_store.get_doc_store",
+                            lambda tenant_id="default": _FakeDocStore())
+        return calls
+
+    def test_rag_non_stream_hit_returns_sources(self, client, monkeypatch):
+        self._patch_rag_llm(monkeypatch, "知识库答案：受害人账户……")
+        self._patch_doc_store(monkeypatch, self.HITS)
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "受害人账户怎么统计？", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sql"] == ""
+        assert data["executed"] is False
+        assert data["explanation"] == "知识库答案：受害人账户……"
+        assert len(data["sources"]) == 2
+        assert data["sources"][0]["doc_name"] == "反诈预警处置流程.md"
+        assert data["sources"][0]["score"] == 0.87
+        assert data["sources"][1]["doc_name"] == "常见诈骗话术清单.xlsx"
+        assert calls == [], "RAG 不应触发 SQL 生成"
+
+    def test_rag_stream_hit_returns_sources_in_done(self, client, monkeypatch):
+        """SSE 端点：done 事件携带 sources，且先有 stage=rag 检索事件。"""
+        self._patch_rag_llm(monkeypatch, "流式知识库答案")
+        self._patch_doc_store(monkeypatch, self.HITS)
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query/stream", json={
+            "question": "受害人账户怎么统计？", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        import json as _json
+        events = [_json.loads(l[6:]) for l in resp.content.decode("utf-8").split("\n") if l.startswith("data: ")]
+        stages = [e.get("stage") for e in events]
+        assert "rag" in stages, "应先发 stage=rag 检索事件"
+        done = [e for e in events if e.get("stage") == "done"]
+        assert len(done) == 1
+        d = done[0]
+        assert d["sql"] == ""
+        assert d["executed"] is False
+        assert d["explanation"] == "流式知识库答案"
+        assert len(d["sources"]) == 2
+        assert calls == []
+
+    def test_rag_no_hit_still_generates(self, client, monkeypatch):
+        """未命中：仍走模型生成（LLM 被调用），绝不回退 SQL。"""
+        self._patch_rag_llm(monkeypatch, "知识库中未检索到相关文档，以下内容仅供参考。")
+        self._patch_doc_store(monkeypatch, [])
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "不存在的问题", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sql"] == ""
+        assert data["sources"] == []
+        assert "未检索到相关文档" in data["explanation"]
+        assert calls == []
+
+    def test_rag_hit_strips_model_disclaimer(self, client, monkeypatch):
+        """有命中片段：即使模型误加免责声明也剥除（弱关联片段不报「未检索到」）。"""
+        self._patch_rag_llm(monkeypatch,
+                            "知识库中未检索到相关文档，以下内容仅供参考。\n\n反诈预警流程第一步是…")
+        self._patch_doc_store(monkeypatch, self.HITS)
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "受害人账户怎么统计？", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "未检索到相关文档" not in data["explanation"]
+        assert data["explanation"].startswith("反诈预警流程第一步是…")
+        assert len(data["sources"]) == 2
+        assert calls == []
+
+    def test_rag_passes_kb_id_to_retrieve(self, client, monkeypatch):
+        """请求体 kb_id 应传给 test_retrieve（知识库下拉选择生效）。"""
+        seen = {}
+
+        class _SpyStore:
+            HITS = TestRagMode.HITS
+
+            async def test_retrieve(self, question, rerank=False, kb_id=None,
+                                    top_k=None, search_method=None):
+                seen['kb_id'] = kb_id
+                seen['top_k'] = top_k
+                return self.HITS
+
+        monkeypatch.setattr("octoever.utils.doc_store.get_doc_store",
+                            lambda tenant_id="default": _SpyStore())
+        self._patch_rag_llm(monkeypatch, "答案")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "测试", "qa_mode": "rag", "kb_id": "kb_x"})
+        assert resp.status_code == 200
+        assert seen.get("kb_id") == "kb_x"
+        assert seen.get("top_k") == 10  # RAG 召回固定 10 块（_RAG_TOP_K，显式覆盖知识库 top_k）
+        assert calls == []
+
+    def test_rag_folder_retrieves_all_kbs_in_folder(self, client, monkeypatch):
+        """folder_id → 解析为其下全部知识库 id 列表，跨库检索（kb_id 传列表）。"""
+        from datetime import datetime as _dt
+        from octoever.models.base import get_meta_session
+        from octoever.models.kb import DocFolder, KnowledgeBase
+
+        session = get_meta_session()
+        try:
+            session.add(DocFolder(id='fldtest0001', tenant_id='default', name='反诈资料'))
+            session.add(KnowledgeBase(id='kb_fld_a', tenant_id='default', name='库A',
+                                      folder_id='fldtest0001', created_at=_dt.utcnow()))
+            session.add(KnowledgeBase(id='kb_fld_b', tenant_id='default', name='库B',
+                                      folder_id='fldtest0001', created_at=_dt.utcnow()))
+            session.commit()
+        finally:
+            session.close()
+
+        seen = {}
+
+        class _SpyStore:
+            HITS = TestRagMode.HITS
+
+            async def test_retrieve(self, question, rerank=False, kb_id=None,
+                                    top_k=None, search_method=None):
+                seen['kb_id'] = kb_id
+                return self.HITS
+
+        monkeypatch.setattr("octoever.utils.doc_store.get_doc_store",
+                            lambda tenant_id="default": _SpyStore())
+        self._patch_rag_llm(monkeypatch, "跨库答案")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "测试", "qa_mode": "rag", "folder_id": "fldtest0001"})
+        assert resp.status_code == 200
+        assert seen.get("kb_id") == ["kb_fld_a", "kb_fld_b"], "文件夹应解析为 kb_id 列表跨库检索"
+        assert calls == []
+
+    def test_rag_empty_folder_no_retrieve(self, client, monkeypatch):
+        """文件夹下无知识库：跳过检索（store 不被调用），按未命中处理 + 免责声明。"""
+        from octoever.models.base import get_meta_session
+        from octoever.models.kb import DocFolder
+
+        session = get_meta_session()
+        try:
+            session.add(DocFolder(id='fldempty0001', tenant_id='default', name='空文件夹'))
+            session.commit()
+        finally:
+            session.close()
+
+        class _SpyStore:
+            HITS = TestRagMode.HITS
+
+            async def test_retrieve(self, question, rerank=False, kb_id=None,
+                                    top_k=None, search_method=None):
+                raise AssertionError("空文件夹不应触发检索")
+
+        monkeypatch.setattr("octoever.utils.doc_store.get_doc_store",
+                            lambda tenant_id="default": _SpyStore())
+        self._patch_rag_llm(monkeypatch, "按通用知识回答")
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "测试", "qa_mode": "rag", "folder_id": "fldempty0001"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sources"] == []
+        assert data["explanation"].startswith("知识库中未检索到相关文档，以下内容仅供参考。")
+        assert calls == []
+
+    def test_rag_rerank_info_header_filtered(self, client, monkeypatch):
+        """rerank 的 info 头部行应被过滤，视为未命中。"""
+        self._patch_rag_llm(monkeypatch, "未命中回答")
+        self._patch_doc_store(monkeypatch, [
+            {"text": "rerank 信息", "score": 1.0, "source": "info",
+             "doc_id": "", "doc_name": "?", "chunk_index": 0}])
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "测试", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sources"] == []
+        assert data["sql"] == ""
+        assert calls == []
+
+    def test_rag_default_mode_still_runs_sql_pipeline(self, client, monkeypatch):
+        """默认 qa_mode=sql：不传 qa_mode 时正常走 SQL 管线（回归）。"""
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "查询所有用户的姓名", "execute": False})
+        assert resp.status_code == 200
+        assert resp.json()["sql"] == "SELECT * FROM users"
+        assert len(calls) >= 1
+
+    def test_rag_respects_doc_retrieval_enabled_false(self, client, monkeypatch):
+        """doc_retrieval_enabled=False：跳过检索（store 不被调用），仍走模型生成。"""
+        from octoever.config import settings
+        monkeypatch.setattr(settings, "doc_retrieval_enabled", False)
+        self._patch_rag_llm(monkeypatch, "检索已关闭，基于通用知识回答")
+        spy = self._patch_doc_store_spy(monkeypatch)
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "测试", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sql"] == ""
+        assert data["sources"] == []
+        # 未命中（检索关闭）：后端强制前置免责声明，不依赖模型自觉
+        assert data["explanation"].startswith("知识库中未检索到相关文档，以下内容仅供参考。")
+        assert data["explanation"].endswith("检索已关闭，基于通用知识回答")
+        assert spy == [], "检索关闭时不应调用 test_retrieve"
+        assert calls == []
+
+    def test_rag_retrieve_and_llm_failure_falls_back(self, client, monkeypatch):
+        """检索异常 + LLM 失败：返回 200 + 兜底文案，不 500。"""
+        from types import SimpleNamespace as _NS
+
+        class _FailLLM:
+            async def ainvoke(self, messages):
+                raise RuntimeError("llm down")
+
+        monkeypatch.setattr("octoever.interpreter._get_light_llm",
+                            lambda role="rag": _FailLLM())
+        self._patch_doc_store(monkeypatch, RuntimeError("chroma down"))
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "测试", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sql"] == ""
+        assert data["sources"] == []
+        assert data["explanation"] == "抱歉，知识库中没有找到相关信息。"
+        assert calls == []
+
+    # ── 可靠性判定 + LLM 自检 ──
+
+    def test_rag_reliability_rerank_levels(self):
+        """可靠性判定档位：精排 ≥0.7 高 / ≥0.5 中 / <0.5 低；向量分量纲更低。"""
+        from octoever.api.routes_query import _rag_reliability
+        assert _rag_reliability([{"score": 0.83, "source": "rerank"}]) == {
+            "level": "high", "score": 0.83, "basis": "rerank",
+            "reason": "召回片段相关度高，回答有可靠依据"}
+        assert _rag_reliability([{"score": 0.61, "source": "rerank"}])["level"] == "medium"
+        assert _rag_reliability([{"score": 0.31, "source": "rerank"}])["level"] == "low"
+        none = _rag_reliability([])
+        assert none["level"] == "low" and none["basis"] == "none"
+        # bge-small-zh 余弦 top 相关片段量纲较低：0.60 已达高（≥0.55），0.45 为中
+        assert _rag_reliability([{"score": 0.60, "source": "vector"}])["level"] == "high"
+        assert _rag_reliability([{"score": 0.50, "source": "vector"}])["level"] == "medium"
+        assert _rag_reliability([{"score": 0.45, "source": "hybrid"}])["level"] == "medium"
+
+    def test_rag_http_reliability_badge(self, client, monkeypatch):
+        """HTTP 层透传 reliability：rerank 命中 top-1=0.82 → 徽标 high。"""
+        self._patch_rag_llm(monkeypatch, "答案")
+        self._patch_doc_store(monkeypatch, [
+            {"text": "受害账户统计……", "score": 0.82, "source": "rerank",
+             "doc_id": "doc_a", "doc_name": "处置流程.md", "chunk_index": 3}])
+        resp = client.post("/api/v1/query", json={
+            "question": "统计", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        rel = resp.json()["reliability"]
+        assert rel["level"] == "high" and rel["basis"] == "rerank" and rel["score"] == 0.82
+
+    def test_rag_self_check_parsed(self, client, monkeypatch):
+        """第二段自检返回 JSON → self_check 结构化解析（依据/置信度/引用片段/理由）。"""
+        from types import SimpleNamespace as _NS
+
+        class _DualLLM:
+            """第一段返回正文，第二段（自检）返回 JSON——共用实例模拟 llm 复用。"""
+            def __init__(self):
+                self.n = 0
+
+            async def ainvoke(self, messages):
+                self.n += 1
+                if self.n == 1:
+                    return _NS(content="受害人账户按案发金额排序统计。")
+                return _NS(content=(
+                    '{"grounded":"部分","confidence":0.78,"used":[1,2],'
+                    '"reason":"回答了排序逻辑但未引用话术清单"}'))
+
+        monkeypatch.setattr("octoever.interpreter._get_light_llm",
+                            lambda role="rag": _DualLLM())
+        self._patch_doc_store(monkeypatch, self.HITS)
+        resp = client.post("/api/v1/query", json={
+            "question": "受害人账户怎么统计？", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        sc = resp.json()["self_check"]
+        assert sc["grounded"] == "部分"
+        assert sc["confidence"] == 0.78
+        assert sc["used"] == [1, 2]  # 两条片段都在 HITS 内
+        assert "话术清单" in sc["reason"]
+
+    def test_rag_self_check_tolerates_code_fence(self, client, monkeypatch):
+        """自检输出带 ```json 围栏 + 杂文也能解析（_extract_json 容错）。"""
+        from types import SimpleNamespace as _NS
+
+        class _DualLLM:
+            def __init__(self):
+                self.n = 0
+
+            async def ainvoke(self, messages):
+                self.n += 1
+                if self.n == 1:
+                    return _NS(content="答案")
+                return _NS(content='结果如下：\n```json\n'
+                                    '{"grounded":"完全","confidence":0.9,"used":[1],"reason":"ok"}\n```')
+
+        monkeypatch.setattr("octoever.interpreter._get_light_llm",
+                            lambda role="rag": _DualLLM())
+        self._patch_doc_store(monkeypatch, self.HITS)
+        resp = client.post("/api/v1/query", json={"question": "q", "qa_mode": "rag"})
+        sc = resp.json()["self_check"]
+        assert sc["grounded"] == "完全" and sc["confidence"] == 0.9 and sc["used"] == [1]
+
+    def test_rag_self_check_bad_json_falls_back(self, client, monkeypatch):
+        """自检返回非 JSON → self_check=None，回答不受影响（降级）。"""
+        self._patch_rag_llm(monkeypatch, "正常回答")  # 正文 + 自检两段都返回该文本（非 JSON）
+        self._patch_doc_store(monkeypatch, self.HITS)
+        resp = client.post("/api/v1/query", json={"question": "q", "qa_mode": "rag"})
+        data = resp.json()
+        assert data["self_check"] is None
+        assert data["explanation"] == "正常回答"
+
+    def test_rag_no_hits_reliability_low(self, client, monkeypatch):
+        """未命中：reliability low(basis=none)，自检不执行（无片段可评估）。"""
+        self._patch_rag_llm(monkeypatch, "未命中回答")
+        self._patch_doc_store(monkeypatch, [])
+        resp = client.post("/api/v1/query", json={"question": "q", "qa_mode": "rag"})
+        data = resp.json()
+        assert data["reliability"]["level"] == "low"
+        assert data["reliability"]["basis"] == "none"
+        assert data["self_check"] is None
+        assert data["sources"] == []
+
+    # ── 多轮上下文 + 问题改写 ──
+
+    def test_rag_with_context_rewrites_and_retrieves_rewritten(self, client, monkeypatch):
+        """多轮上下文：前轮 SQL 查询 + 代词问题 → 改写后检索，响应带改写字段与会话 id。"""
+        from octoever.conversation.store import get_conversation_store
+        store = get_conversation_store("default")
+        conv = store.create("反诈处置流程")
+        store.add_turn(conv.id, "反诈预警处置流程是什么", sql="SELECT * FROM process", executed=True)
+
+        self._patch_rag_llm(
+            monkeypatch, "反诈预警的处置时限一般是 24 小时。",
+            context_text='{"intent":"query","relation":"follow_up",'
+                         '"rewritten_question":"反诈预警的处置时限是多少",'
+                         '"retrieval_query":"反诈预警 处置时限"}')
+        spy = self._patch_doc_store_spy(monkeypatch)
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "那它的处置时限呢？", "qa_mode": "rag",
+            "conversation_id": conv.id})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["effective_question"] == "反诈预警的处置时限是多少"
+        assert data["retrieval_query"] == "反诈预警 处置时限"
+        assert data["conversation_id"] == conv.id, "应续用同一对话"
+        assert spy and spy[0][0][0] == "反诈预警 处置时限", "检索应使用改写后的紧凑检索词"
+        assert calls == []
+
+    def test_rag_no_conv_id_persists_rag_turn(self, client, monkeypatch):
+        """无 conversation_id：自动建对话并持久化 RAG 轮次（analysis_type=rag）。"""
+        from octoever.conversation.store import get_conversation_store
+        self._patch_rag_llm(monkeypatch, "反诈预警处置流程第一步是…")
+        self._patch_doc_store(monkeypatch, self.HITS)
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "反诈预警处置流程是什么", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["conversation_id"], "应自动创建对话并返回 id"
+        store = get_conversation_store("default")
+        turns = store.get_turns(data["conversation_id"], limit=10)
+        assert len(turns) == 1
+        t = turns[0]
+        assert t.analysis_type == "rag"
+        assert t.question == "反诈预警处置流程是什么"
+        assert (t.sql or "") == ""
+        assert t.insight == "反诈预警处置流程第一步是…"
+        assert t.key_insight == "反诈预警处置流程第一步是…"[:150]
+        assert calls == []
+
+    def test_rag_writes_query_history(self, client, monkeypatch):
+        """RAG 回答写入查询历史（analysis_type=rag、无 SQL、insight=答案）。"""
+        from octoever.history.store import QueryHistoryStore
+        self._patch_rag_llm(monkeypatch, "知识库答案")
+        self._patch_doc_store(monkeypatch, self.HITS)
+        resp = client.post("/api/v1/query", json={
+            "question": "反诈预警处置流程是什么", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["history_id"], "RAG 应写入历史并返回 history_id"
+        entries = QueryHistoryStore(tenant_id="default").list_all(limit=10)
+        assert entries and entries[0].question == "反诈预警处置流程是什么"
+        assert entries[0].analysis_type == "rag"
+        assert (entries[0].sql or "") == ""
+        assert entries[0].insight == "知识库答案"
+
+    def test_rag_second_turn_reads_prior_rag_turn(self, client, monkeypatch):
+        """第二轮 RAG：改写 LLM 收到含上一轮 RAG 问题与答案的历史摘要。"""
+        from octoever.conversation.store import get_conversation_store
+        store = get_conversation_store("default")
+        conv = store.create("RAG 多轮")
+        store.add_turn(conv.id, "反诈预警处置流程是什么", sql="",
+                       key_insight="反诈预警处置流程第一步是立案",
+                       insight="反诈预警处置流程第一步是立案",
+                       analysis_type="rag", executed=False)
+
+        context_log = []
+        self._patch_rag_llm(
+            monkeypatch, "第二步是冻结涉案账户。",
+            context_text='{"intent":"query","relation":"follow_up",'
+                         '"rewritten_question":"反诈预警处置流程的第二步是什么",'
+                         '"retrieval_query":"反诈预警 处置流程 第二步"}',
+            context_log=context_log)
+        self._patch_doc_store(monkeypatch, self.HITS)
+        resp = client.post("/api/v1/query", json={
+            "question": "那第二步呢？", "qa_mode": "rag",
+            "conversation_id": conv.id})
+        assert resp.status_code == 200
+        assert len(context_log) == 1, "应恰好发起一次上下文改写 LLM 调用"
+        assert "Q1: 反诈预警处置流程是什么" in context_log[0]
+        assert "R1: 反诈预警处置流程第一步是立案" in context_log[0]
+        assert resp.json()["conversation_id"] == conv.id
+
+    def test_rag_context_disabled_no_rewrite_no_persist(self, client, monkeypatch):
+        """conversation_context_enabled=False：单轮行为，不改写、不持久化、检索用原始问题。"""
+        from octoever.config import settings
+        from octoever.conversation.store import get_conversation_store
+        store = get_conversation_store("default")
+        conv = store.create("单轮")
+        store.add_turn(conv.id, "反诈预警处置流程是什么", sql="SELECT 1", executed=True)
+
+        monkeypatch.setattr(settings, "conversation_context_enabled", False)
+        context_log = []
+        self._patch_rag_llm(
+            monkeypatch, "单轮回答",
+            context_text='{"relation":"follow_up","rewritten_question":"改写后",'
+                         '"retrieval_query":"改写后检索"}',
+            context_log=context_log)
+        spy = self._patch_doc_store_spy(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "那它的处置时限呢？", "qa_mode": "rag",
+            "conversation_id": conv.id})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["conversation_id"] == "", "关闭上下文时不应返回/持久化会话"
+        assert spy and spy[0][0][0] == "那它的处置时限呢？", "应使用原始问题检索"
+        assert context_log == [], "关闭上下文时不应调用改写 LLM"
+        assert len(store.get_turns(conv.id, limit=10)) == 1, "不应新增轮次"
+
+    def test_rag_long_question_no_pronoun_skips_rewrite(self, client, monkeypatch):
+        """长问题且无代词标记：规则短路 0-token，不改写，检索用原始问题。"""
+        from octoever.conversation.store import get_conversation_store
+        store = get_conversation_store("default")
+        conv = store.create("多轮")
+        store.add_turn(conv.id, "反诈预警处置流程是什么", sql="SELECT 1", executed=True)
+
+        context_log = []
+        self._patch_rag_llm(
+            monkeypatch, "长问题回答",
+            context_text='{"relation":"follow_up","rewritten_question":"X","retrieval_query":"Y"}',
+            context_log=context_log)
+        spy = self._patch_doc_store_spy(monkeypatch)
+        question = "请详细说明反诈预警平台中受害人账户资金在被冻结后的处置流程与逐级审批的时限要求明细"
+        resp = client.post("/api/v1/query", json={
+            "question": question, "qa_mode": "rag",
+            "conversation_id": conv.id})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["effective_question"] == question, "长问题应保持原样"
+        assert context_log == [], "规则短路不应调用改写 LLM"
+        assert spy and spy[0][0][0] == question
+
+    def test_get_query_turns_includes_rag_and_build_context_guards_sql_line(self):
+        """store: get_query_turns 纳入 RAG 轮（闲聊排除）；build_context_prompt 对 RAG 最新轮不渲染空 SQL 行。"""
+        from octoever.conversation.store import get_conversation_store
+        store = get_conversation_store("default")
+        conv = store.create("混合")
+        store.add_turn(conv.id, "闲聊", sql="", analysis_type="chat", executed=False)   # 闲聊 → 排除
+        store.add_turn(conv.id, "查询用户", sql="SELECT * FROM users", executed=True)   # SQL → 纳入
+        store.add_turn(conv.id, "反诈流程", sql="", key_insight="流程答案",
+                       insight="流程答案", analysis_type="rag", executed=False)          # RAG 最新 → 纳入
+        turns = store.get_query_turns(conv.id, limit=5)
+        assert [t.analysis_type for t in turns] == ["", "rag"], "闲聊排除、SQL+RAG 纳入"
+        assert turns[-1].analysis_type == "rag", "最新一轮 RAG 应被纳入"
+        ctx = store.build_context_prompt(conv.id)
+        assert "SQL: " not in ctx, "RAG 最新一轮不应渲染空 SQL 行"
+        assert "Q: 反诈流程" in ctx
+        assert "结果: 流程答案" in ctx
+
+
 class TestBuildFixSchema:
     """_build_fix_schema 精简修复 schema 的行为（P0：fix_sql 提示词瘦身）。"""
 
@@ -799,8 +1390,8 @@ class TestBuildFixSchema:
         return DatabaseConnector(f"sqlite:///{db_path}")
 
     def _patch_connector(self, monkeypatch, connector):
-        monkeypatch.setattr("octoever.api.deps.get_connector", lambda tid="default": connector)
-        monkeypatch.setattr("octoever.api.pipeline.get_connector", lambda tid="default": connector)
+        monkeypatch.setattr("octoever.api.deps.get_connector", lambda tid="default", datasource_id=None, db_name=None: connector)
+        monkeypatch.setattr("octoever.api.pipeline.get_connector", lambda tid="default", datasource_id=None, db_name=None: connector)
 
     def test_referenced_table_only(self, monkeypatch, tmp_path):
         """正常路径：只含 SQL 引用的真实表 + FK 邻居，不含 fallback 全量 schema。"""

@@ -106,14 +106,19 @@ def insight_to_text(insight: str) -> str:
 
 # ---- 全局单例获取 ----
 
-def get_connector(tenant_id: str = "default") -> DatabaseConnector:
-    """获取某租户的业务库连接（租户级单例，见 db.tenant_connector）。"""
-    return _tenant_connector.get_connector(tenant_id)
+def get_connector(tenant_id: str = "default", datasource_id: str | None = None, db_name: str | None = None,
+                  db_names: list[str] | None = None) -> DatabaseConnector:
+    """获取某空间/数据源/库名的业务库连接（空间级单例，见 db.tenant_connector）。
+
+    db_names ≥2 时进入多库模式：返回服务器级连接（无默认库），可跨库访问 `db.table`。
+    """
+    return _tenant_connector.get_connector(tenant_id, datasource_id, db_name, db_names)
 
 
-def get_executor(tenant_id: str = "default") -> SQLExecutor:
-    """获取某租户的业务库 SQL 执行器（租户级单例）。"""
-    return _tenant_connector.get_executor(tenant_id)
+def get_executor(tenant_id: str = "default", datasource_id: str | None = None, db_name: str | None = None,
+                 db_names: list[str] | None = None) -> SQLExecutor:
+    """获取某空间/数据源/库名的业务库 SQL 执行器（空间级单例）。"""
+    return _tenant_connector.get_executor(tenant_id, datasource_id, db_name, db_names)
 
 
 def get_validator(dialect: str | None = None) -> SQLValidator:
@@ -134,14 +139,23 @@ def get_validator(dialect: str | None = None) -> SQLValidator:
     return _validators_by_dialect[key]
 
 
-def get_engine(tenant_id: str = "default") -> LangChainSQLAgent:
-    """获取某租户的 LLM SQL 引擎（租户级单例，绑定该租户的业务库 URL）。"""
+def get_engine(tenant_id: str = "default", datasource_id: str | None = None, db_name: str | None = None,
+               db_names: list[str] | None = None) -> LangChainSQLAgent:
+    """获取某空间/数据源/库名的 LLM SQL 引擎（空间级单例，绑定其业务库 URL）。
+
+    多库时连接服务器级 URL（无默认库），键含多库集合哈希。
+    """
+    _db, _names = _tenant_connector.resolve_db_scope(db_name, db_names)
+    if _names:
+        key = f"{tenant_id}\0{datasource_id or ''}\0{_tenant_connector._multi_db_key(_names)}"
+    else:
+        key = f"{tenant_id}\0{datasource_id or ''}\0{db_name or ''}"
     with _engine_lock:
-        eng = _engine.get(tenant_id)
+        eng = _engine.get(key)
         if eng is None:
-            url = _tenant_connector.resolve_tenant_database_url(tenant_id)
+            url = _tenant_connector.resolve_datasource_url(tenant_id, datasource_id, _db)
             eng = LangChainSQLAgent(database_url=url, mode=settings.sql_gen_mode)
-            _engine[tenant_id] = eng
+            _engine[key] = eng
         return eng
 
 
@@ -161,12 +175,19 @@ _TENANT_CACHE_MAXSIZE = 64
 
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
-def _get_schema_retriever_cached(tid: str) -> SchemaRetriever:
-    return SchemaRetriever(provider=get_embedding_provider(), tenant_id=tid)
+def _get_schema_retriever_cached(tid: str, ds: str, db: str, dbsig: str, dbnames: tuple = ()) -> SchemaRetriever:
+    if dbsig:
+        return SchemaRetriever(provider=get_embedding_provider(), tenant_id=tid, datasource_id=ds,
+                               db_names=list(dbnames))
+    return SchemaRetriever(provider=get_embedding_provider(), tenant_id=tid, datasource_id=ds, db_name=db)
 
 
-def get_schema_retriever(tid: str = "default") -> SchemaRetriever:
-    return _get_schema_retriever_cached(tid)
+def get_schema_retriever(tid: str = "default", datasource_id: str | None = None, db_name: str | None = None,
+                         db_names: list[str] | None = None) -> SchemaRetriever:
+    _db, _names = _tenant_connector.resolve_db_scope(db_name, db_names)
+    if _names:
+        return _get_schema_retriever_cached(tid, datasource_id or "", "", _tenant_connector._multi_db_key(_names), tuple(_names))
+    return _get_schema_retriever_cached(tid, datasource_id or "", _db or "", "", ())
 
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
@@ -190,14 +211,22 @@ def get_fewshot_retriever(tid: str = "default") -> FewShotRetriever:
 
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
-def _get_cache_cached(tid: str) -> SemanticCache:
-    return SemanticCache(provider=get_schema_retriever(tid).provider, tenant_id=tid)
+def _get_cache_cached(tid: str, ds: str, db: str, dbsig: str, dbnames: tuple = ()) -> SemanticCache:
+    if dbsig:
+        ret = get_schema_retriever(tid, ds, None, list(dbnames))
+        return SemanticCache(provider=ret.provider, tenant_id=tid, datasource_id=ds, db_names=list(dbnames))
+    ret = get_schema_retriever(tid, ds, db)
+    return SemanticCache(provider=ret.provider, tenant_id=tid, datasource_id=ds, db_name=db)
 
 
-def get_cache(tid: str = "default") -> SemanticCache | None:
+def get_cache(tid: str = "default", datasource_id: str | None = None, db_name: str | None = None,
+              db_names: list[str] | None = None) -> SemanticCache | None:
     if not settings.cache_enabled:
         return None
-    return _get_cache_cached(tid)
+    _db, _names = _tenant_connector.resolve_db_scope(db_name, db_names)
+    if _names:
+        return _get_cache_cached(tid, datasource_id or "", "", _tenant_connector._multi_db_key(_names), tuple(_names))
+    return _get_cache_cached(tid, datasource_id or "", _db or "", "", ())
 
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
@@ -287,41 +316,109 @@ def _clear_tenant_caches() -> None:
 _SCHEMA_INDEXED: dict[str, bool] = {}
 
 
-def reset_schema_index(tid: str = "default") -> None:
-    """强制重建 Schema 索引（数据库结构变更后调用）。"""
-    _SCHEMA_INDEXED.pop(tid, None)
+def reset_schema_index(tid: str = "default", datasource_id: str | None = None, db_name: str | None = None,
+                       db_names: list[str] | None = None) -> None:
+    """强制重建 Schema 索引（数据库结构变更后调用）。多库时按 db 集合哈希清对应键。"""
+    _db, _names = _tenant_connector.resolve_db_scope(db_name, db_names)
+    key = f"{tid}\0{datasource_id or ''}\0{_tenant_connector._multi_db_key(_names) if _names else (_db or '')}"
+    _SCHEMA_INDEXED.pop(key, None)
 
 
-async def ensure_schema_indexed(tid: str = "default"):
+def reset_schema_index_for_datasource(tid: str = "default", datasource_id: str | None = None) -> None:
+    """清除某数据源所有库的 Schema 索引（数据源增删改后调用）。
+
+    实例级数据源可索引多个库，键为 f"{tid}\0{ds}\0{db}"，需按前缀整体清。
+    """
+    prefix = f"{tid}\0{datasource_id or ''}\0"
+    for k in [k for k in _SCHEMA_INDEXED if k.startswith(prefix)]:
+        _SCHEMA_INDEXED.pop(k, None)
+
+
+async def ensure_schema_indexed(tid: str = "default", datasource_id: str | None = None, db_name: str | None = None,
+                                db_names: list[str] | None = None):
     """确保 schema 已向量索引，且与当前库表集合一致，返回 SchemaRetriever。
 
-    一致性检查：每次调用对比「已索引表名集合」与「当前库表名集合」，
+    db_names ≥2 时走多库分支（跨库内省 + 限定名集合比对）。单库行为与现状一致：
+    一致性检查对比「已索引表名集合」与「当前库表名集合」，
     不一致（新增表 / 删除表 / 残留过期记录 / 索引为空）时自动清空重建。
     重建走 clear+index 而非 upsert，防止陈旧/演示表残留污染检索结果。
     """
-    retriever = get_schema_retriever(tid)
-    connector = get_connector(tid)
+    _db, _names = _tenant_connector.resolve_db_scope(db_name, db_names)
+    if _names:
+        return await _ensure_schema_indexed_multi(tid, datasource_id, _names)
+
+    ds_key = f"{tid}\0{datasource_id or ''}\0{db_name or ''}"
+    retriever = get_schema_retriever(tid, datasource_id, db_name)
+    connector = get_connector(tid, datasource_id, db_name)
     db_tables = connector.get_all_tables_info()
+    # 业务表白名单：数据源已配置范围时，只索引范围内表（未勾选表不进检索、不用于生成 SQL）
+    if datasource_id:
+        from ..utils.datasource_store import get_datasource_store
+        scope = get_datasource_store().get_table_scope(tid, datasource_id, db_name)
+        if scope is not None:
+            db_tables = [t for t in db_tables if t.name in scope]
     db_names = {t.name for t in db_tables}
 
     try:
         indexed = retriever.get_indexed_table_names()
     except Exception as e:
-        logger.warning(f"[{tid}] 读取已索引表清单失败，将重建: {e}")
+        logger.warning(f"[{ds_key}] 读取已索引表清单失败，将重建: {e}")
         indexed = None
 
     if not db_tables:
         # 库无表：清掉陈旧索引，避免污染（空库查询走 fallback DDL）
         if indexed:
-            logger.warning(f"[{tid}] 库无表但索引残留 {len(indexed)} 张，清空索引")
+            logger.warning(f"[{ds_key}] 库无表但索引残留 {len(indexed)} 张，清空索引")
             retriever.clear_index()
-        _SCHEMA_INDEXED[tid] = True
+        _SCHEMA_INDEXED[ds_key] = True
         return retriever
 
-    if not _SCHEMA_INDEXED.get(tid) or indexed != db_names:
-        logger.info(f"[{tid}] Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
+    if not _SCHEMA_INDEXED.get(ds_key) or indexed != db_names:
+        logger.info(f"[{ds_key}] Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
         await retriever.rebuild_index(db_tables)
-        _SCHEMA_INDEXED[tid] = True
+        _SCHEMA_INDEXED[ds_key] = True
+    return retriever
+
+
+async def _ensure_schema_indexed_multi(tid: str, datasource_id: str | None, names: list[str]):
+    """多库模式：跨库内省全部选中库的表，按每表 db_name 套业务表白名单后建索引。
+
+    索引表名用 `db.table` 限定名（Chroma 元数据 table_name 存限定名），
+    一致性比对对象为限定名集合；键含多库集合哈希 → 选择变更即新索引，无脏命中。
+    """
+    ds_key = f"{tid}\0{datasource_id or ''}\0{_tenant_connector._multi_db_key(names)}"
+    retriever = get_schema_retriever(tid, datasource_id, None, names)
+    connector = get_connector(tid, datasource_id, None, names)
+    db_tables = connector.get_multi_db_tables_info(names)
+    if datasource_id:
+        from ..utils.datasource_store import get_datasource_store
+        store = get_datasource_store()
+        filtered: list = []
+        for t in db_tables:
+            scope = store.get_table_scope(tid, datasource_id, t.db_name)
+            if scope is None or t.name in scope:
+                filtered.append(t)
+        db_tables = filtered
+    db_names = {t.qualified_name for t in db_tables}
+
+    try:
+        indexed = retriever.get_indexed_table_names()
+    except Exception as e:
+        logger.warning(f"[{ds_key}] 读取已索引表清单失败，将重建: {e}")
+        indexed = None
+
+    if not db_tables:
+        # 无表：清掉陈旧索引，避免污染
+        if indexed:
+            logger.warning(f"[{ds_key}] 多库无表但索引残留 {len(indexed)} 张，清空索引")
+            retriever.clear_index()
+        _SCHEMA_INDEXED[ds_key] = True
+        return retriever
+
+    if not _SCHEMA_INDEXED.get(ds_key) or indexed != db_names:
+        logger.info(f"[{ds_key}] 多库 Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
+        await retriever.rebuild_index(db_tables)
+        _SCHEMA_INDEXED[ds_key] = True
     return retriever
 
 

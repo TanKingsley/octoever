@@ -42,7 +42,7 @@ class TestSchemaRetriever:
             yield ret
             # 清理 ChromaDB 客户端
             try:
-                ret._client.delete_collection(ret.COLLECTION_NAME)
+                ret._client.delete_collection(ret._collection_name)
             except Exception:
                 pass
 
@@ -161,7 +161,7 @@ class TestSchemaRetriever:
 
         fake = _FakeConnector()
         monkeypatch.setattr("octoever.db.tenant_connector.get_connector",
-                            lambda tid="default": fake)
+                            lambda tid="default", datasource_id=None, db_name=None: fake)
         await retriever.index_tables(SAMPLE_TABLES)
 
         monkeypatch.setattr(_s, "schema_sample_rows", 0)
@@ -178,7 +178,7 @@ class TestSchemaRetriever:
     @pytest.mark.asyncio
     async def test_stale_handle_self_heal(self, retriever):
         """孤儿句柄自愈：集合被外部删库后，旧句柄 query 抛 NotFound，应自动刷新并重试而非抛错。"""
-        name = f"{retriever._tenant_id}_{retriever.COLLECTION_NAME}"
+        name = retriever._collection_name
         await retriever.index_tables(SAMPLE_TABLES)
         assert len(await retriever.retrieve("users", top_k=5, expand_fk=False)) > 0
 

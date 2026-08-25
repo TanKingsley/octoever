@@ -25,19 +25,43 @@ def _display_type(col_type: str) -> str:
     return t.strip()
 
 
+def split_qualified(name: str) -> tuple[str, str]:
+    """拆分 `db.table` 限定名为 (db, table)；无点号返回 ("", name)。"""
+    if "." in name:
+        db, _, tbl = name.rpartition(".")
+        return db, tbl
+    return "", name
+
+
 class TableInfo:
-    """单表元信息（送给 LLM 的结构化描述）。"""
+    """单表元信息（送给 LLM 的结构化描述）。
+
+    db_name 非空表示该表来自实例级数据源的某个库（跨库模式），此时
+    qualified_name 为 `db.table`。单库模式 db_name 为空，qualified_name 与
+    裸表名一致 → 既有行为零变化。
+    """
 
     def __init__(self, name: str, columns: list[dict[str, Any]], foreign_keys: list[dict[str, Any]],
-                 comment: str = ""):
+                 comment: str = "", db_name: str = ""):
         self.name = name
+        self.db_name = db_name or ""
         self.columns = columns  # [{name, type, nullable, primary_key, comment}]
         self.foreign_keys = foreign_keys  # [{column, referred_table, referred_column}]
         self.comment = comment  # 表级注释（如「涉案银行卡/支付账户表」）
 
+    @property
+    def qualified_name(self) -> str:
+        return f"{self.db_name}.{self.name}" if self.db_name else self.name
+
+    def _qualified_ref(self, ref: str) -> str:
+        """外键参照表限定名：单库保持裸名；跨库且 ref 未限定 → 补当前库前缀。"""
+        if "." in ref or not self.db_name:
+            return ref
+        return f"{self.db_name}.{ref}"
+
     def to_ddl(self) -> str:
         """生成简化的 CREATE TABLE 语句供 LLM 理解。"""
-        lines = [f"CREATE TABLE {self.name} ("]
+        lines = [f"CREATE TABLE {self.qualified_name} ("]
         for col in self.columns:
             line = f"  {col['name']} {col['type']}"
             if col.get("primary_key"):
@@ -47,7 +71,7 @@ class TableInfo:
             lines.append(line + ",")
         for fk in self.foreign_keys:
             lines.append(
-                f"  FOREIGN KEY ({fk['column']}) REFERENCES {fk['referred_table']}({fk['referred_column']}),"
+                f"  FOREIGN KEY ({fk['column']}) REFERENCES {self._qualified_ref(fk['referred_table'])}({fk['referred_column']}),"
             )
         lines.append(");")
         return "\n".join(lines)
@@ -58,7 +82,7 @@ class TableInfo:
         让 LLM「先懂表再写 SQL」：每列带中文注释（如 total_in_flow → 入账总流水），
         模型可直接把「流入/地区」映射到真实列，而不是凭空编造列名。
         """
-        lines = [f"[{self.name}]"]
+        lines = [f"[{self.qualified_name}]"]
         for c in self.columns:
             line = f"  {c['name']} {_display_type(c['type'])}" + (" PK" if c.get("primary_key") else "")
             if c.get("comment"):
@@ -67,7 +91,7 @@ class TableInfo:
         text = "\n".join(lines)
         if self.foreign_keys:
             fks = "; ".join(
-                f"{fk['column']} -> {fk['referred_table']}({fk['referred_column']})"
+                f"{fk['column']} -> {self._qualified_ref(fk['referred_table'])}({fk['referred_column']})"
                 for fk in self.foreign_keys
             )
             text += f"\n  FK: {fks}"
@@ -115,6 +139,10 @@ class DatabaseConnector:
         self._engine: Engine | None = None
         self._schema_cache: list[TableInfo] | None = None
         self._sample_cache: dict[str, tuple[float, list[list]]] = {}  # {table: (timestamp, rows)}
+        # 跨库内省缓存：{sorted(db_names): (timestamp, tables)}，TTL 覆盖一次查询/一次 schema 加载内的多次调用，
+        # 避免每次 get_schema/pipeline 都真连库内省并重复打日志
+        self._multi_db_cache: dict[tuple[str, ...], tuple[float, list[TableInfo]]] = {}
+        self._multi_db_cache_ttl: float = 30.0
 
     @property
     def engine(self) -> Engine:
@@ -257,9 +285,74 @@ class DatabaseConnector:
         logger.info(f"📋 Schema 内省完成: {len(tables)} 张表, 耗时 {time.perf_counter()-t0:.2f}s")
         return self._schema_cache
 
+    def get_multi_db_tables_info(self, db_names: list[str]) -> list[TableInfo]:
+        """跨库内省：在服务器级连接上按 schema 列出多库全部表。
+
+        用于实例级 MySQL 数据源的多库选择（跨库 NL2SQL）。每个 TableInfo 带
+        db_name，qualified_name 为 `db.table`。不存在的库/失败的表跳过。
+        """
+        import time
+        now = time.perf_counter()
+        key = tuple(sorted(n for n in db_names if n and str(n).strip()))
+        hit = self._multi_db_cache.get(key)
+        if hit and now - hit[0] < self._multi_db_cache_ttl:
+            return hit[1]
+
+        t0 = now
+        inspector = inspect(self.engine)
+        tables: list[TableInfo] = []
+        for db in db_names:
+            if not db or not str(db).strip():
+                continue
+            try:
+                names = inspector.get_table_names(schema=db)
+            except Exception as e:
+                logger.warning(f"⚠️ 列出库 {db} 的表失败，跳过: {e}")
+                continue
+            for t in names:
+                try:
+                    columns = []
+                    for col in inspector.get_columns(t, schema=db):
+                        columns.append({
+                            "name": col["name"],
+                            "type": str(col["type"]),
+                            "nullable": col.get("nullable", True),
+                            "primary_key": bool(col.get("primary_key", {})),
+                            "comment": col.get("comment"),
+                        })
+                    foreign_keys = []
+                    for fk in inspector.get_foreign_keys(t, schema=db):
+                        for local_col, ref_col in zip(fk["constrained_columns"], fk["referred_columns"]):
+                            foreign_keys.append({
+                                "column": local_col,
+                                "referred_table": fk["referred_table"],
+                                "referred_column": ref_col,
+                            })
+                    table_comment = ""
+                    try:
+                        _tc = inspector.get_table_comment(t, schema=db)
+                        if _tc and _tc.get("text"):
+                            table_comment = _tc["text"]
+                    except Exception:
+                        table_comment = ""
+                    tables.append(TableInfo(name=t, columns=columns, foreign_keys=foreign_keys,
+                                            comment=table_comment, db_name=db))
+                except Exception as e:
+                    logger.warning(f"⚠️ 表 {db}.{t} 内省失败，跳过: {e}")
+        self._multi_db_cache[key] = (time.perf_counter(), tables)
+        logger.info(f"📋 跨库 Schema 内省完成: {len(tables)} 张表 / {len(db_names)} 库, "
+                    f"耗时 {time.perf_counter()-t0:.2f}s")
+        return tables
+
+    def _quote_qualified(self, db_name: str, table_name: str) -> str:
+        """按方言逐段 quote `db`.`table`（服务器级连接上访问限定表）。"""
+        p = self.engine.dialect.identifier_preparer
+        return f"{p.quote(db_name)}.{p.quote(table_name)}"
+
     def invalidate_schema_cache(self) -> None:
         """清除 schema 缓存（表结构变更后调用）。"""
         self._schema_cache = None
+        self._multi_db_cache.clear()
         logger.info("🔄 Schema 缓存已失效")
 
     def get_schema_prompt(self, include_samples: bool = False) -> str:
@@ -309,6 +402,29 @@ class DatabaseConnector:
         except Exception as e:
             logger.warning(f"⚠️ 采样 {table_name} 失败: {e}")
             self._sample_cache[table_name] = (now, [])  # 缓存失败结果也保留 TTL
+            return None
+
+    def get_table_sample_qualified(self, db_name: str, table_name: str, limit: int = 3) -> list[list] | None:
+        """跨库模式的表采样：`db`.`table` 限定名，走服务器级连接。"""
+        import time as _time
+        now = _time.time()
+        key = f"{db_name}.{table_name}"
+        cached = self._sample_cache.get(key)
+        if cached and (now - cached[0]) < self._SAMPLE_TTL:
+            return cached[1]
+        try:
+            q = self._quote_qualified(db_name, table_name)
+            with self.engine.connect() as conn:
+                result = conn.execute(
+                    text(f"SELECT * FROM {q} LIMIT :lim").bindparams(lim=limit)
+                )
+                rows = [list(row) for row in result.fetchall()]
+                self._sample_cache[key] = (now, rows)
+                logger.debug(f"📋 采样 {key}: {len(rows)} rows")
+                return rows
+        except Exception as e:
+            logger.warning(f"⚠️ 采样 {key} 失败: {e}")
+            self._sample_cache[key] = (now, [])
             return None
 
     # ---- 连接测试 ----

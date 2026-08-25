@@ -32,6 +32,12 @@ from .engine_budget import (
 logger = logging.getLogger(__name__)
 
 
+def _clip_output(text: str) -> str:
+    """模型原始输出按 EXTRACTION_RAW_RESPONSE_LIMIT 截断；配置留空或 <=0 时不过截。"""
+    limit = settings.extraction_raw_response_limit
+    return text if limit <= 0 else text[:limit]
+
+
 async def _extract_one(
     store: ExtractionStore,
     emit_log: Callable[[str, str], None],
@@ -170,7 +176,7 @@ async def _extract_one(
 
             # 无字段定义 → 直接返回原始输出
             if not has_fields:
-                result["raw_response"] = raw[:2000]
+                result["raw_response"] = _clip_output(raw)
                 result["extracted"] = {"_raw_output": raw}
                 result["status"] = "success"
                 result["duration_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
@@ -184,7 +190,7 @@ async def _extract_one(
 
                 result["extracted"] = parsed
                 result["confidence"] = confidence
-                result["raw_response"] = raw[:2000]
+                result["raw_response"] = _clip_output(raw)
                 if has_blocking:
                     result["status"] = "failed"
                     result["error"] = "必填字段缺失: " + "; ".join(field_errors[:3])

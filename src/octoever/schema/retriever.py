@@ -21,7 +21,7 @@ import httpx
 
 from ..chroma import get_chroma_client
 from ..config import settings
-from ..db.connector import TableInfo
+from ..db.connector import TableInfo, split_qualified
 from ..embedding import EmbeddingProvider, create_embedding_provider
 
 if TYPE_CHECKING:
@@ -96,15 +96,27 @@ class SchemaRetriever:
         provider: EmbeddingProvider | None = None,
         persist_dir: str | None = None,
         tenant_id: str = "default",
+        datasource_id: str = "",
+        db_name: str = "",
+        db_names: list[str] | None = None,
         enable_rerank: bool = True,
     ):
         self._provider = provider or create_embedding_provider()
         self._client = get_chroma_client(persist_dir)
         self._tenant_id = tenant_id
+        self._datasource_id = datasource_id
+        self._db_name = db_name
+        self._db_names = db_names
         self._enable_rerank = enable_rerank
         self._reranker = RerankerClient() if enable_rerank else None
+        if db_names:
+            from ..db.tenant_connector import _multi_db_key
+            scope = f"_m{_multi_db_key(db_names)}"
+        else:
+            scope = f"_{db_name or 'default'}"
+        self._collection_name = f"{tenant_id}_{datasource_id or 'default'}{scope}_{self.COLLECTION_NAME}"
         self._collection = self._client.get_or_create_collection(
-            name=f"{tenant_id}_{self.COLLECTION_NAME}",
+            name=self._collection_name,
             metadata={"hnsw:space": "cosine"},
         )
 
@@ -134,7 +146,7 @@ class SchemaRetriever:
             return False
         try:
             self._collection = self._client.get_or_create_collection(
-                name=f"{self._tenant_id}_{self.COLLECTION_NAME}",
+                name=self._collection_name,
                 metadata={"hnsw:space": "cosine"},
             )
             return True
@@ -162,7 +174,9 @@ class SchemaRetriever:
         for table in tables:
             ids.append(self._table_hash(table))
             metadatas.append({
-                "table_name": table.name,
+                # 多库模式存 `db.table` 限定名（Chroma 元数据 + 一致性比对对象）；
+                # 单库 db_name 为空 → qualified_name 即裸表名，行为不变。
+                "table_name": table.qualified_name,
                 "column_count": len(table.columns),
                 "columns_json": json.dumps(table.columns),
                 "fks_json": json.dumps(table.foreign_keys),
@@ -177,7 +191,7 @@ class SchemaRetriever:
         except Exception as e:
             if self._is_rebuild_trigger(e):
                 logging.getLogger(__name__).warning(f"ChromaDB 集合失效/维度不匹配，自动重建: {e}")
-                name = f"{self._tenant_id}_{self.COLLECTION_NAME}"
+                name = self._collection_name
                 try:
                     self._client.delete_collection(name)
                 except Exception:
@@ -194,7 +208,7 @@ class SchemaRetriever:
 
     def clear_index(self) -> None:
         """清空索引。"""
-        name = f"{self._tenant_id}_{self.COLLECTION_NAME}"
+        name = self._collection_name
         self._client.delete_collection(name)
         self._collection = self._client.get_or_create_collection(
             name=name,
@@ -274,7 +288,9 @@ class SchemaRetriever:
 
                 columns = json.loads(meta.get("columns_json", "[]"))
                 foreign_keys = json.loads(meta.get("fks_json", "[]"))
-                tables.append(TableInfo(name=name, columns=columns, foreign_keys=foreign_keys))
+                # 限定名 `db.table` → 还原 db_name；单库裸名拆分后 db_name 为空，行为不变
+                _db, _tbl = split_qualified(name)
+                tables.append(TableInfo(name=_tbl, columns=columns, foreign_keys=foreign_keys, db_name=_db))
 
         # Cross-Encoder Rerank：向量粗排 → 精排服务重打分
         # 候选集较小（< rerank_min_count）时跳过 HTTP 精排，直接余弦排序（省 1~3s 延迟）
@@ -294,17 +310,25 @@ class SchemaRetriever:
         # 外键扩展：顺藤摸瓜补上关联表，让 LLM 知道 JOIN 关系
         if expand_fk and tables:
             from ..db.tenant_connector import get_connector
-            connector = get_connector(self._tenant_id)
-            all_tables = {t.name: t for t in connector.get_all_tables_info()}
+            if self._db_names:
+                # 跨库：连接服务器级，all_tables 按 `db.table` 限定名索引，
+                # 未限定的参照表补当前表所属库前缀后在选中集内解析。
+                connector = get_connector(self._tenant_id, self._datasource_id, None, self._db_names)
+                all_tables = {t.qualified_name: t for t in connector.get_multi_db_tables_info(self._db_names)}
+            else:
+                connector = get_connector(self._tenant_id, self._datasource_id, self._db_name)
+                all_tables = {t.name: t for t in connector.get_all_tables_info()}
             fk_tables: list[TableInfo] = []
             for t in tables:
                 for fk in t.foreign_keys:
                     ref = fk.get("referred_table", "")
+                    if ref and "." not in ref and t.db_name:
+                        ref = f"{t.db_name}.{ref}"
                     if ref and ref not in seen:
                         seen.add(ref)
                         if ref in all_tables:
                             fk_tables.append(all_tables[ref])
-                            logger.debug(f"🔗 FK 扩展: {t.name}.{fk['column']} → {ref}")
+                            logger.debug(f"🔗 FK 扩展: {t.qualified_name}.{fk['column']} → {ref}")
             if fk_tables:
                 tables.extend(fk_tables)
                 logger.info(f"Retrieve: FK 扩展 +{len(fk_tables)} 表 → 共 {len(tables)} 表")
@@ -317,11 +341,17 @@ class SchemaRetriever:
         """检索相关表并直接生成 prompt 文本（含样例数据）。"""
         tables = await self.retrieve(question, top_k=top_k)
         from ..db.tenant_connector import get_connector
-        connector = get_connector(self._tenant_id)
+        if self._db_names:
+            connector = get_connector(self._tenant_id, self._datasource_id, None, self._db_names)
+        else:
+            connector = get_connector(self._tenant_id, self._datasource_id, self._db_name)
         lines: list[str] = []
         for t in tables:
             sample = None
             if settings.schema_sample_rows > 0:
-                sample = connector.get_table_sample(t.name, limit=settings.schema_sample_rows)
+                if self._db_names:
+                    sample = connector.get_table_sample_qualified(t.db_name, t.name, limit=settings.schema_sample_rows)
+                else:
+                    sample = connector.get_table_sample(t.name, limit=settings.schema_sample_rows)
             lines.append(t.to_prompt_text(sample_rows=sample))
         return "\n".join(lines)

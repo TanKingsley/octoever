@@ -15,6 +15,7 @@ data/models/
 data/logs/
 data/huggingbe/
 data/backups/
+data/pg_test/
 anti_fraud_case_*.sql
 
 # Coverage

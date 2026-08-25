@@ -974,11 +974,16 @@ class DocStore:
 
         候选集规模 = 检索 Top-K（top_k），检索耗时与知识库总量解耦。
         按该知识库的向量模型解析 collection（默认模型 → base；显式非默认 → 后缀集合）。
+        kb_id 为空时收敛到租户默认知识库 id——配置（get_config）与检索范围必须一致，
+        否则默认路径会在共享 collection 里误检到其他知识库的文档。
         """
         model = self._model_for(kb_id)
         col = self._collection_for(model)
         if col is None or col.count() == 0:
             return []
+        if not kb_id:
+            from ..kb.migrate import default_kb_id
+            kb_id = default_kb_id(self._tenant_id)
         where = self._kb_where(kb_id)
         emb = await self.provider_for(model).embed_single(question)
         results = col.query(
@@ -1022,6 +1027,7 @@ class DocStore:
         hw = float(cfg.get("hybrid_weight") or _DEFAULT_HYBRID_WEIGHT)  # 混合检索向量权重
 
         cands = await self._candidates(question, kb_id, max(top_k, 5))
+        logger.info(f"检索 召回候选 {len(cands)} 块（method={method} top_k={top_k} min_score={min_score}）")
         empty_meta = {"cands": len(cands), "rerank_on": rerank_on,
                       "rerank_active": False, "rerank_model": None, "rerank_reason": None}
         if not cands:
@@ -1075,9 +1081,15 @@ class DocStore:
         if min_score > 0:
             items = [it for it in items if it["score"] >= min_score]
         if not items:
+            logger.info(f"检索 阈值过滤后为空（min_score={min_score}），无命中")
             return [], {}, empty_meta
 
         items.sort(key=lambda x: -x["score"])
+        _src: dict[str, int] = {}
+        for _it in items:
+            _src[_it["source"]] = _src.get(_it["source"], 0) + 1
+        logger.info(f"检索 阈值过滤后 {len(items)} 条"
+                    + (f"（{' / '.join(f'{k} {v}' for k, v in _src.items())}）" if _src else ""))
 
         meta = dict(empty_meta, rerank_active=False)
         final_n = top_k  # 最终返回条数：默认 = 检索 Top-K
@@ -1116,6 +1128,7 @@ class DocStore:
 
         # 跨文档分散：避免单个大文件（如数百块的行拆分表格）在 top-k 里霸榜
         items = _diversify(items, final_n)
+        logger.info(f"检索 跨文档分散后返回 {len(items)} 条")
         return items, names, meta
 
     async def retrieve(self, question: str, kb_id: str | list[str] | None = None,

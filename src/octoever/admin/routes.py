@@ -552,31 +552,61 @@ async def get_config(request: Request):
 
 @router.post("/test-db")
 async def test_db_connection(req: dict, request: Request):
-    """测试数据库连接。"""
-    _require_admin(request)
+    """测试数据库连接。
+
+    两种形态：
+    - 表单测试：db 传 db_type/db_host/db_port/db_user/db_pass/db_name
+    - 数据源重测：db 传 datasource_id（复用存储的凭据，数据源管理弹窗「测试」用）
+    """
+    _, tenant_id, _ = _require_admin(request)
     db = req.get("db", {})
-    if not db or not db.get("db_type"):
+    if not db:
         raise HTTPException(status_code=400, detail="Missing db config")
-    url = _compose_db_url(db)
+    list_mode = "tables"  # tables | databases（实例级数据源空库名时列库）
+    if db.get("datasource_id"):
+        # 数据源重测：用存储的完整凭据（含密码）拼 URL
+        from ..utils.datasource_store import compose_db_url, get_datasource_store
+        item = get_datasource_store().get(tenant_id, db["datasource_id"])
+        if not item:
+            raise HTTPException(status_code=404, detail="数据源不存在")
+        url = compose_db_url(item)
+        db_name = item.get("db_name") or ""
+        db_type = item.get("db_type") or ""
+    else:
+        if not db.get("db_type"):
+            raise HTTPException(status_code=400, detail="Missing db config")
+        url = _compose_db_url(db)
+        db_name = db.get("db_name") or ""
+        db_type = db.get("db_type") or ""
+    if not (db_name or "").strip() and db_type in ("mysql", "postgresql"):
+        # 空库名 = 实例级数据源：服务器级 URL，列库而非列表（表单测试与保存后重测统一）
+        list_mode = "databases"
     try:
         from sqlalchemy import create_engine, text
         engine = create_engine(url, connect_args={"connect_timeout": 5} if "mysql" in url else {})
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-            # 尝试取表名列表
+            # 尝试取表/库名列表
             try:
                 if "mysql" in url:
-                    rows = conn.execute(text("SHOW TABLES"))
+                    rows = conn.execute(text("SHOW DATABASES" if list_mode == "databases" else "SHOW TABLES"))
                 elif "postgresql" in url:
-                    rows = conn.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public'"))
+                    rows = conn.execute(text(
+                        "SELECT datname FROM pg_database" if list_mode == "databases"
+                        else "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public'"))
                 elif "sqlite" in url:
                     rows = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
                 else:
                     rows = conn.execute(text("SELECT 1"))
-                tables = [row[0] for row in rows.fetchmany(20)]
+                names = [row[0] for row in rows.fetchmany(20)]
             except Exception:
-                tables = []
-        return {"ok": True, "tables": tables, "url": _mask_url_password(url)}
+                names = []
+        resp = {"ok": True, "list_mode": list_mode, "url": _mask_url_password(url)}
+        if list_mode == "databases":
+            resp["databases"] = names
+        else:
+            resp["tables"] = names
+        return resp
     except Exception as e:
         return {"ok": False, "error": str(e)[:200], "url": _mask_url_password(url), "hint": "检查主机名、端口、用户名、密码是否正确，MySQL 服务是否在运行"}
 

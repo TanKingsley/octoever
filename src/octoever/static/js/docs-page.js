@@ -953,7 +953,7 @@ const DocsPage = {
             <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ k.name }}</div>
             <div style="font-size:11.5px;color:var(--text-muted);line-height:1.5;height:34px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:10px">{{ k.description || '未填写描述' }}</div>
             <div style="display:flex;align-items:center;gap:8px;font-size:11px;flex-wrap:wrap">
-              <span style="color:var(--text-muted)">📄 {{ k.doc_total }} 篇</span>
+              <span style="color:var(--text-muted);display:inline-flex;align-items:center;gap:3px"><span class="doc-ico" v-html="Icons.file"></span> {{ k.doc_total }} 篇</span>
               <span style="color:#10b981">● {{ k.doc_ready }} 就绪</span>
               <span v-if="k.doc_failed>0" style="color:#ef4444">● {{ k.doc_failed }} 失败</span>
               <span v-if="k.doc_total===0" style="color:var(--text-dim)">空知识库</span>
@@ -982,7 +982,7 @@ const DocsPage = {
             <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ k.name }}</div>
             <div style="font-size:11.5px;color:var(--text-muted);line-height:1.5;height:34px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:10px">{{ k.description || '未填写描述' }}</div>
             <div style="display:flex;align-items:center;gap:8px;font-size:11px;flex-wrap:wrap">
-              <span style="color:var(--text-muted)">📄 {{ k.doc_total }} 篇</span>
+              <span style="color:var(--text-muted);display:inline-flex;align-items:center;gap:3px"><span class="doc-ico" v-html="Icons.file"></span> {{ k.doc_total }} 篇</span>
               <span style="color:#10b981">● {{ k.doc_ready }} 就绪</span>
               <span v-if="k.doc_failed>0" style="color:#ef4444">● {{ k.doc_failed }} 失败</span>
               <span v-if="k.doc_total===0" style="color:var(--text-dim)">空知识库</span>
@@ -1019,7 +1019,7 @@ const DocsPage = {
                 <tbody>
                   <tr v-for="(d,i) in pagedDocs" :key="d.id" :style="{background:i%2===0?'var(--surface)':'var(--surface-alt,#fafbfc)'}">
                     <td style="padding:8px 12px;text-align:center"><input type="checkbox" v-model="d._sel"></td>
-                    <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s;text-align:left" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}<span v-if="d.override" title="该文档有独立解析参数覆盖" style="margin-left:6px;font-size:10px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px">⚙覆盖</span></td>
+                    <td class="clickable" @click="preview(d.id)" style="padding:8px 12px;font-weight:500;cursor:pointer;transition:color .12s;text-align:left" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">{{ iconForType(d.file_type) }} {{ d.filename }}<span v-if="d.override" title="该文档有独立解析参数覆盖" style="margin-left:6px;font-size:10px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:8px;display:inline-flex;align-items:center;gap:2px"><span class="doc-ico" v-html="Icons.settings"></span>覆盖</span></td>
                     <td style="padding:8px 12px;font-size:11px;text-align:center"><span :style="{display:'inline-block',padding:'2px 8px',borderRadius:'10px',fontSize:'10px',fontWeight:'600',textTransform:'uppercase',color:typeColorText(d.file_type),background:typeColor(d.file_type)}">{{ d.file_type }}</span></td>
                     <td style="padding:8px 12px;color:var(--text-muted);font-size:11px;text-align:center">{{ fmtSize(d.file_size) }}</td>
                     <td style="padding:8px 12px;font-size:11px;cursor:default;text-align:center" @mouseenter="showDocTooltip($event,d.stages||[],d.status,d.error)" @mouseleave="hideDocTooltip">
@@ -1029,7 +1029,7 @@ const DocsPage = {
                         <span v-else-if="d.status==='completed'" v-html="Icons.dot" style="color:#10b981"></span>
                         <span v-else-if="d.status==='failed'" v-html="Icons.dot" style="color:#ef4444"></span>
                         <span style="color:var(--text-muted)">{{ d.status==='processing'?'处理中':d.status==='pending'?'待确认':d.status==='completed'?'就绪':d.status==='failed'?'失败':'' }}</span>
-                        <span v-if="d.stages&&d.stages.some(function(s){return s.stage==='warn'})" style="color:#f59e0b;font-size:10px;cursor:default" title="处理中有警告">⚠️</span>
+                        <span v-if="d.stages&&d.stages.some(function(s){return s.stage==='warn'})" style="color:#f59e0b;font-size:10px;cursor:default;display:inline-flex;align-items:center" title="处理中有警告"><span class="doc-ico" v-html="Icons.warning"></span></span>
                       </span>
                     </td>
                     <td style="padding:8px 12px;font-size:11px;text-align:center">
@@ -1282,7 +1282,7 @@ const DocsPage = {
           </div>
           <!-- 知识库 / 文件夹选择 -->
           <div style="flex:0 0 260px">
-            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">{{ scope==='folder' ? '📁 检索文件夹（跨其下全部知识库）' : '📚 检索知识库' }}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500;display:flex;align-items:center;gap:4px"><span v-if="scope==='folder'" class="doc-ico" v-html="Icons.folderOpen"></span><span v-else class="doc-ico" v-html="Icons.database"></span><span>{{ scope==='folder' ? '检索文件夹（跨其下全部知识库）' : '检索知识库' }}</span></div>
             <select v-if="scope==='folder'" v-model="folderId" @change="selectFolder" class="config-select" style="width:100%;font-size:13px">
               <option v-for="f in folders" :key="f.id" :value="f.id">{{ f.name }}（{{ f.kb_count || 0 }} 个知识库）</option>
             </select>
@@ -1310,7 +1310,7 @@ const DocsPage = {
           </div>
           <!-- 检索参数回显 -->
           <div style="flex:1;min-width:260px">
-            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500">🔎 检索参数</div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:500;display:flex;align-items:center;gap:4px"><span class="doc-ico" v-html="Icons.search"></span><span>检索参数</span></div>
             <div v-if="scope==='folder'" style="display:flex;gap:8px;flex-wrap:wrap">
               <span style="font-size:11px;background:var(--primary-light);color:var(--primary);padding:4px 10px;border-radius:12px">跨 {{ folderKbCount }} 个知识库检索</span>
               <span style="font-size:11px;background:var(--bg);color:var(--text-muted);padding:4px 10px;border-radius:12px;border:1px solid var(--border)">{{ searchMethod==='hybrid' ? '混合检索' : '向量检索' }}</span>

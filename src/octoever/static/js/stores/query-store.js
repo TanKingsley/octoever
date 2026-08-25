@@ -1,6 +1,9 @@
 /* Query & conversation state */
 var reactive = Vue.reactive, ref = Vue.ref, computed = Vue.computed;
 
+/* 元数据库名：存放用户/会话/审批等内部数据，不作为 NL2SQL 问答目标库（勾选列表里置灰打叉） */
+var META_DB_NAME = 'octoever_meta';
+
 /* Pipeline 阶段标签（与后端 think/llm_delta 事件的 step 字段对应） */
 var _STAGE_LABELS = {
   '0':   'Step 0 · 语义解析',
@@ -32,6 +35,7 @@ var QueryStore = reactive({
   schemaLoading: false,
   schemaProfiles: {},
   _hoveredTable: null,  // schema hover tooltip
+  _schemaLoaded: false,  // schema 是否已成功加载过（区分"真实 0 表"与"尚未加载"）
 
   /* Hot queries */
   hotQueries: [],
@@ -107,8 +111,26 @@ var QueryStore = reactive({
   insightTemplates: [],
   insightTemplateId: '',
 
+  /* Knowledge Bases（RAG 问答选择用） */
+  kbs: [],
+  kbSelOpen: false,     // 知识库树形下拉展开态
+  kbExpanded: {},       // 文件夹展开态 { folder_id: true }
+
+  /* Datasources（空间级多库，切换 SQL 查询目标库） */
+  datasources: [],
+  datasourceLoading: false,
+  databases: [],   // 实例级数据源选中的库列表（「库」下拉）
+  dbLoading: false,
+  dbSelOpen: false,   // 库多选下拉展开态
+  dbSelUp: false,     // 空间不足时向上展开（工具栏在页面中部，靠近底部需翻转）
+  _dbSelDraft: [],    // 库多选未应用时的勾选草稿
+  _dbSelMenuMaxH: 320, // 下拉动态 max-height（按按钮到视口边缘的可用空间收紧）
+  dsSelOpen: false,   // 数据源自定义下拉展开态
+  dsSelUp: false,     // 同上：空间不足向上翻转
+  _dsSelMenuMaxH: 320,
+
   /* Options */
-  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false, masking: localStorage.getItem('nl2sql_mask')==='1' },
+  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false, masking: localStorage.getItem('nl2sql_mask')==='1', qaMode: localStorage.getItem('nl2sql_qamode')==='rag' ? 'rag' : 'sql', kbId: '', kbTarget: '' /* ''默认 | kb单库 | folder文件夹 */, datasourceId: '', dbName: '', dbNames: [] },
 
   /* Chat messages (for rendering) */
   messages: [],
@@ -127,6 +149,73 @@ var QueryStore = reactive({
     this.opts.masking = !this.opts.masking;
     localStorage.setItem('nl2sql_mask', this.opts.masking ? '1' : '0');
     this._refreshMasking();
+  },
+
+  setQAMode(mode) {
+    if (mode !== 'sql' && mode !== 'rag') return;
+    this.opts.qaMode = mode;
+    localStorage.setItem('nl2sql_qamode', mode);
+    if (mode === 'rag') this.loadKbs();  // 每次进入 RAG 刷新，新增知识库立即可见
+  },
+
+  async loadKbs() {
+    try {
+      const r = await fetch('/api/v1/kb/list');
+      const list = await r.json();
+      this.kbs = Array.isArray(list) ? list : [];
+      const { groups } = this.kbGroups();
+      // 保留当前选中（若仍存在），否则回退空（= 默认知识库）；文件夹目标需目录仍存在
+      if (this.opts.kbTarget === 'folder' && this.opts.kbId && !groups.some(g => g.id === this.opts.kbId)) {
+        this.opts.kbTarget = ''; this.opts.kbId = '';
+      } else if (this.opts.kbTarget === 'kb' && this.opts.kbId && !this.kbs.some(k => k.id === this.opts.kbId)) {
+        this.opts.kbTarget = ''; this.opts.kbId = '';
+      }
+      // 展开态清理：仅保留仍存在的文件夹；首次加载默认展开第一个文件夹
+      const folderIds = new Set(groups.map(g => g.id));
+      Object.keys(this.kbExpanded).forEach(id => { if (!folderIds.has(id)) delete this.kbExpanded[id]; });
+      if (groups.length && Object.keys(this.kbExpanded).length === 0) this.kbExpanded[groups[0].id] = true;
+    } catch(e) { console.error('加载知识库失败', e); }
+  },
+
+  /* ── 知识库树形下拉（文件夹 / 单库 双目标可选） ── */
+  kbGroups() {
+    // kbs（/kb/list 含 folder_id/folder_name）按 folder_id 聚合成目录组
+    const folders = new Map();
+    const root = [];
+    (this.kbs || []).forEach(k => {
+      if (k.folder_id) {
+        if (!folders.has(k.folder_id)) folders.set(k.folder_id, { id: k.folder_id, name: k.folder_name || k.folder_id, kbs: [] });
+        folders.get(k.folder_id).kbs.push(k);
+      } else {
+        root.push(k);
+      }
+    });
+    const groups = [...folders.values()];
+    const zhSort = (a, b) => (a.name || '').localeCompare(b.name || '', 'zh');
+    groups.forEach(g => g.kbs.sort(zhSort));
+    root.sort(zhSort);
+    return { groups, root };
+  },
+  kbFolderName(id) {
+    const f = this.kbGroups().groups.find(g => g.id === id);
+    return f ? f.name : (id || '');
+  },
+  kbName(id) {
+    const k = (this.kbs || []).find(k => k.id === id);
+    return k ? k.name : (id || '');
+  },
+  kbSelLabel() {
+    if (this.opts.kbTarget === 'folder') return this.kbFolderName(this.opts.kbId);
+    if (this.opts.kbTarget === 'kb') return this.kbName(this.opts.kbId);
+    return '默认';
+  },
+  kbPick(target, id) {
+    this.opts.kbTarget = target;
+    this.opts.kbId = id;
+    this.kbSelOpen = false;
+  },
+  kbToggleFolder(id) {
+    this.kbExpanded[id] = !this.kbExpanded[id];
   },
 
   initMaskDefault() {
@@ -286,6 +375,8 @@ var QueryStore = reactive({
   },
 
   onKey(e) {
+    // IME 组词中：键位属于输入法（拼音选字/翻页/回车确认），不触发 @ 菜单、历史回溯等快捷行为
+    if (e.isComposing || e.keyCode === 229) return;
     if (this.atMenu.show) {
       if (e.key === 'Escape') { this.atMenu.show = false; e.preventDefault(); return; }
       if (e.key === 'Enter') {
@@ -347,6 +438,14 @@ var QueryStore = reactive({
     if (e.key === 'Escape' && this._contextTable) {
       this._contextTable = ''; e.preventDefault();
     }
+  },
+
+  onEnter(e) {
+    // IME 组词中按回车 = 确认候选，不发送（isComposing，keyCode 229 兜底 Safari/旧浏览器）
+    if (e.isComposing || e.keyCode === 229) return;
+    if (this.atMenu.show) return;  // @ 菜单回车已由 onKey 处理（插入表名，不发送）
+    e.preventDefault();
+    this.doQuery();
   },
 
   startResizeY(e) {
@@ -505,7 +604,7 @@ var QueryStore = reactive({
     try {
       const resp = await fetch('/api/v1/execute', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ sql })
+        body: JSON.stringify({ sql, datasource_id: this.opts.datasourceId || undefined, ...this._dbBody() })
       });
       const data = await resp.json();
       if (resp.ok && data.columns) {
@@ -558,7 +657,7 @@ var QueryStore = reactive({
     this._replaceMode = false;
     this._replaceIdx = -1;
     // 校验 replaceIdx：必须指向已存在的 result 类型消息
-    if (replaceMode && (!this.messages[replaceIdx] || this.messages[replaceIdx].type !== 'result')) {
+    if (replaceMode && (!this.messages[replaceIdx] || !['result','rag'].includes(this.messages[replaceIdx].type))) {
       replaceMode = false;
     }
     // 如果有上下文表，自动拼到问题前
@@ -577,13 +676,19 @@ var QueryStore = reactive({
       this.addMessage({ type:'q', text:q, context:this._contextTable });
     }
     if (!presetQ) { this._clearInput(); this._contextTable = ''; }
-    const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询', insight:'AI 解读结果', confidence:'置信度评估' };
-    const msgIdx = this.addMessage({ type:'loading', stage:'schema', text:'正在检索相关表...' });
+    const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询', insight:'AI 解读结果', confidence:'置信度评估', rag:'检索业务文档' };
+    const isRag = this.opts.qaMode === 'rag';
+    const msgIdx = this.addMessage({ type:'loading', rag: isRag, stage: isRag ? 'rag' : 'schema', text: isRag ? '正在检索业务文档...' : '正在检索相关表...' });
 
     try {
       const body = {
         question: fullQ, dialect: this.opts.dialect, execute: this.opts.execute,
         include_explanation: this.opts.explain, enable_masking: false,
+        qa_mode: this.opts.qaMode || 'sql',
+        ...(this.opts.kbTarget === 'folder' && this.opts.kbId ? { folder_id: this.opts.kbId } : {}),
+        ...(this.opts.kbTarget === 'kb' && this.opts.kbId ? { kb_id: this.opts.kbId } : {}),
+        ...(this.opts.datasourceId ? { datasource_id: this.opts.datasourceId } : {}),
+        ...this._dbBody(),
         top_k_schema: 8, top_k_fewshot: 5,
         conversation_id: replaceMode ? null : this.currentConvId,
         prompt_template_id: this.selectedTplId || undefined,
@@ -608,6 +713,16 @@ var QueryStore = reactive({
         const data = await fallback.json();
         this._lastDurationMs = Date.now() - t0;
         this.messages.splice(msgIdx, 1);
+        // RAG 问答（无 SQL，有 explanation + sources）→ 知识库问答卡片，来源不落进闲聊卡
+        if (!data.sql && data.explanation && this.opts.qaMode === 'rag') {
+          this.addMessage({ type:'rag', text: data.explanation, sources: data.sources || [], snippets: data.snippets || [], reliability: data.reliability || null, selfCheck: data.self_check || null, totalElapsedMs: data.total_elapsed_ms || 0 });
+          // RAG 也纳入多轮对话：续用后端返回的会话 ID，下一轮携带以启用上下文改写
+          if (data.conversation_id && !this.currentConvId) this.currentConvId = data.conversation_id;
+          if (this.currentConvId) this.loadConversations();
+          await this.loadHistory();
+          this.executing = false;
+          return;
+        }
         // 闲聊回复（无 SQL，有 explanation）→ 卡片输出
         if (!data.sql && data.explanation) {
           this.addMessage({ type:'chat', text: data.explanation });
@@ -675,7 +790,7 @@ var QueryStore = reactive({
                 if (blk.text.length > 6000) blk.text = blk.text.slice(-6000);
                 if (blk.reasoning.length > 12000) blk.reasoning = blk.reasoning.slice(-12000);
                 m.phase = evt.phase;
-                m.text = ({generate:'AI 生成 SQL', fix:'修复 SQL', insight:'AI 解读结果'})[evt.phase] + '...';
+                m.text = ({generate:'AI 生成 SQL', fix:'修复 SQL', insight:'AI 解读结果', rag_gen:'AI 生成回答'})[evt.phase] + '...';
               }
               // 递增版本号，触发面板自动滚动到最新（仅当用户停在底部时）
               m.procVersion = (m.procVersion || 0) + 1;
@@ -692,6 +807,25 @@ var QueryStore = reactive({
       if (!finalData) {
         this.messages.push({ type:'error', text:'查询超时或连接中断，请重试' });
         this.executing = false; return;
+      }
+
+      // RAG 问答：直接渲染知识库问答卡片（含来源），不产生 SQL 轮次/历史。
+      // 必须在此处提前 return——绕开下方替换模式无条件 type='result' 覆盖与闲聊分支。
+      if (finalData && this.opts.qaMode === 'rag') {
+        const ragMsg = { type:'rag', text: finalData.explanation || '', sources: finalData.sources || [], snippets: finalData.snippets || [], reliability: finalData.reliability || null, selfCheck: finalData.self_check || null, totalElapsedMs: finalData.total_elapsed_ms || 0 };
+        if (replaceMode && replaceIdx >= 0 && this.messages[replaceIdx]) {
+          ragMsg.id = this.messages[replaceIdx].id;  // 保留 id，原地替换
+          this.messages[replaceIdx] = ragMsg;
+        } else {
+          this.addMessage(ragMsg);
+        }
+        // RAG 也纳入多轮对话：续用后端返回的会话 ID，下一轮携带以启用上下文改写
+        if (finalData.conversation_id && !this.currentConvId) this.currentConvId = finalData.conversation_id;
+        if (this.currentConvId) this.loadConversations();
+        this._lastDurationMs = finalData.total_elapsed_ms || 0;
+        await this.loadHistory();
+        this.executing = false;
+        return;
       }
 
       // 替换模式：覆盖旧结果
@@ -816,9 +950,231 @@ var QueryStore = reactive({
     try {
       this.conversations = await fetch('/api/v1/conversations').then(r => r.json());
     } catch(e) {}
+    this._persistConvId();
   },
 
   _convCache: {},  // conversation_id → messages[]，切换时保留内存
+
+  /* 记住当前会话，刷新后自动恢复；按租户隔离，避免换租户串台 */
+  _lastConvKey() { return 'nl2sql_last_conv_' + ((App && App.tenant_id) || 'default'); },
+  _lastConvId() { try { return localStorage.getItem(this._lastConvKey()) || ''; } catch(e) { return ''; } },
+  _persistConvId() {
+    try {
+      if (this.currentConvId) localStorage.setItem(this._lastConvKey(), this.currentConvId);
+    } catch(e) {}
+  },
+
+  /* 数据源：空间级多库，按租户记忆上次选择；切换 = 换库（清会话、schema 跟随）
+     库选择器：实例级数据源（db_name 留空）额外列库，选库后 schema/查询跟随该库 */
+  _datasourceKey() { return 'nl2sql_datasource_' + ((App && App.tenant_id) || 'default'); },
+  _dbKey() { return 'nl2sql_db_' + ((App && App.tenant_id) || 'default') + '_' + (this.opts.datasourceId || ''); },
+  _effectiveDatasource() { return this.datasources.find(d => d.id === this.opts.datasourceId) || null; },
+  async loadDatasources() {
+    this.datasourceLoading = true;
+    try {
+      const r = await fetch('/api/v1/admin/datasources');
+      const list = await r.json();
+      this.datasources = Array.isArray(list) ? list : [];
+      // 恢复上次选择：仍存在则沿用，否则回退默认库
+      const saved = localStorage.getItem(this._datasourceKey()) || '';
+      if (saved && this.datasources.some(d => d.id === saved)) {
+        this.opts.datasourceId = saved;
+      } else {
+        this.opts.datasourceId = '';
+        try { localStorage.removeItem(this._datasourceKey()); } catch(e) {}
+      }
+    } catch(e) { console.error('加载数据源失败', e); }
+    this.datasourceLoading = false;
+  },
+  async loadDatabases(dsId) {
+    const id = dsId || this.opts.datasourceId || '';
+    const ds = this.datasources.find(d => d.id === id) || null;
+    // 非实例级（带库名）或无数据源 → 无「库」下拉
+    if (!ds || (ds.db_name && ds.db_name.trim())) { this.databases = []; this.opts.dbName = ''; this.opts.dbNames = []; return; }
+    this.dbLoading = true;
+    try {
+      const r = await fetch('/api/v1/admin/datasources/' + encodeURIComponent(id) + '/databases');
+      const data = await r.json();
+      this.databases = Array.isArray(data.databases) ? data.databases : [];
+      // 数据源持久化的多库选择优先（过滤掉已删除的库）；1 个并入单库路径，
+      // ≥2 个进入多库路径；否则回退 localStorage 上次选的单库
+      const persisted = (Array.isArray(ds.db_selection) ? ds.db_selection : []).filter(n => this.databases.includes(n) && !this.dbSelDisabled(n));
+      if (persisted.length >= 2) {
+        this.opts.dbNames = [...persisted];
+        this.opts.dbName = '';
+        try { localStorage.removeItem(this._dbKey()); } catch(e) {}
+      } else if (persisted.length === 1) {
+        this.opts.dbName = persisted[0];
+        this.opts.dbNames = [];
+        try { localStorage.setItem(this._dbKey(), persisted[0]); } catch(e) {}
+      } else {
+        this.opts.dbNames = [];
+        const saved = localStorage.getItem(this._dbKey()) || '';
+        if (saved && this.databases.includes(saved)) {
+          this.opts.dbName = saved;
+        } else {
+          this.opts.dbName = '';
+          try { localStorage.removeItem(this._dbKey()); } catch(e) {}
+        }
+      }
+    } catch(e) { console.error('加载数据库列表失败', e); this.databases = []; this.opts.dbName = ''; this.opts.dbNames = []; }
+    this.dbLoading = false;
+  },
+  async switchDatasource(id) {
+    this.opts.datasourceId = id || '';
+    try { localStorage.setItem(this._datasourceKey(), this.opts.datasourceId); } catch(e) {}
+    // 切换数据源 = 换库：清空当前对话与结果，schema 跟随新库
+    this.messages = [];
+    this.currentResult = null;
+    this.currentConvId = null;
+    this._convCache = {};
+    this.schema = [];
+    this.opts.dbName = '';
+    this.opts.dbNames = [];
+    await this.loadDatabases(id);
+    await this.loadSchema(this.opts.datasourceId || undefined, this._activeDbName(), this._activeDbNames());
+    this.loadConversations();
+  },
+  async switchDb(dbName) {
+    this.opts.dbName = dbName || '';
+    this.opts.dbNames = [];
+    try { localStorage.setItem(this._dbKey(), this.opts.dbName); } catch(e) {}
+    // 换库 = 换库：清会话与 schema，重新加载该库 schema
+    this.messages = [];
+    this.currentResult = null;
+    this.currentConvId = null;
+    this._convCache = {};
+    this.schema = [];
+    await this.loadSchema(this.opts.datasourceId || undefined, this.opts.dbName || undefined);
+    this.loadConversations();
+  },
+
+  /* 库多选：活跃选择 / 请求体 / 勾选草稿 / 应用保存 */
+  _activeDbName() { return this.opts.dbName || undefined; },
+  _activeDbNames() { return (this.opts.dbNames && this.opts.dbNames.length >= 2) ? [...this.opts.dbNames] : undefined; },
+  /* 当前查询上下文关联的表数量：已加载过用 Q.schema（实例级多库=全部勾选库合计）；
+     加载中/未加载回退健康检查计数，避免首屏闪现 0 或误读真实 0 表 */
+  activeTableCount() {
+    if (this.schemaLoading || !this._schemaLoaded) return App.health.table_count || 0;
+    return (this.schema || []).length;
+  },
+  /* 当前数据源的方言标签：优先取选中数据源的 db_type，未选则回退健康检查 */
+  activeDbDialect() {
+    const ds = this._effectiveDatasource();
+    return (ds && ds.db_type) ? ds.db_type : (App.health.database_dialect || '数据库');
+  },
+  _dbBody() {
+    const names = this._activeDbNames();
+    if (names) return { db_names: names };
+    if (this.opts.dbName) return { db_name: this.opts.dbName };
+    return {};
+  },
+  toggleDbSel() {
+    if (this.dbSelOpen) { this.closeDbSel(); return; }
+    this.openDbSel();
+  },
+  openDbSel() {
+    // 草稿反映当前活跃选择：多库路径（dbNames）或单库路径（dbName）都计入勾选态
+    const active = this._activeDbNames() || (this.opts.dbName ? [this.opts.dbName] : []);
+    this._dbSelDraft = [...active];
+    this.dsSelOpen = false;   // 一次只展开一个下拉
+    document.dispatchEvent(new CustomEvent('app-select:open', {detail: null}));  // 收起 app-select 系列
+    this._positionDbSel();
+    this.dbSelOpen = true;
+  },
+  closeDbSel() { this.dbSelOpen = false; },
+  toggleDsSel() {
+    if (this.dsSelOpen) { this.closeDsSel(); return; }
+    this.dbSelOpen = false;   // 一次只展开一个下拉
+    document.dispatchEvent(new CustomEvent('app-select:open', {detail: null}));  // 收起 app-select 系列
+    this._positionDsSel();
+    this.dsSelOpen = true;
+  },
+  closeDsSel() { this.dsSelOpen = false; },
+  selectDs(id) { this.closeDsSel(); this.switchDatasource(id); },
+  dsSelLabel() {
+    const d = this._effectiveDatasource();
+    return this.datasourceLoading && !this.datasources.length ? '加载中…' : (d ? d.name : '默认数据库');
+  },
+  _positionMenu(btnSel) {
+    // 工具栏在页面中部：下拉默认向下开，但按钮靠近视口底部时向下会溢出视口，
+    // 此时翻转向上开，并把 max-height 收紧到按钮到视口边缘的实际可用空间。
+    const btn = document.querySelector(btnSel);
+    const vh = window.innerHeight || 600;
+    const natural = Math.min(320, vh * 0.55);
+    if (!btn) return { up:false, maxH:natural };
+    const r = btn.getBoundingClientRect();
+    const below = vh - r.bottom;   // 按钮下方剩余空间
+    const above = r.top;           // 按钮上方空间
+    if (below < natural + 8 && above >= below) {
+      return { up:true, maxH:Math.min(320, Math.max(60, above - 8)) };
+    }
+    return { up:false, maxH:Math.min(320, Math.max(60, below - 8)) };
+  },
+  _positionDbSel() { const p = this._positionMenu('.db-multi-btn:not(.ds-multi-btn)'); this.dbSelUp = p.up; this._dbSelMenuMaxH = p.maxH; },
+  _positionDsSel() { const p = this._positionMenu('.ds-multi-btn'); this.dsSelUp = p.up; this._dsSelMenuMaxH = p.maxH; },
+  dbSelDisabled(name) { return name === META_DB_NAME; },   // 元数据库不可作为问答目标库
+  toggleDb(name) {
+    if (this.dbSelDisabled(name)) return;   // 不可选项不响应点击
+    const i = this._dbSelDraft.indexOf(name);
+    if (i >= 0) this._dbSelDraft.splice(i, 1);
+    else this._dbSelDraft.push(name);
+  },
+  setDbSelAll() { this._dbSelDraft = [...this.databases].filter(n => !this.dbSelDisabled(n)); },
+  setDbSelNone() { this._dbSelDraft = []; },
+  dbSelLabel() {
+    if (this.opts.dbNames && this.opts.dbNames.length >= 2) return '已选 ' + this.opts.dbNames.length + ' 库';
+    if (this.opts.dbName) return this.opts.dbName;
+    return '选择数据库';
+  },
+  async saveDbSelection() {
+    const id = this.opts.datasourceId || '';
+    if (!id) { this.dbSelOpen = false; return; }
+    const sel = [...new Set(this._dbSelDraft)].filter(n => this.databases.includes(n) && !this.dbSelDisabled(n));
+    try {
+      const r = await fetch('/api/v1/admin/datasources/' + encodeURIComponent(id) + '/database-selection', {
+        method: 'PUT', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ db_selection: sel })
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        this.toast((d.detail && d.detail[0] && d.detail[0].msg) || (typeof d.detail === 'string' ? d.detail : null) || '保存库选择失败', 'error');
+        this.dbSelOpen = false;
+        return;
+      }
+      // 应用选中集：1 个并入单库路径，≥2 进入多库路径，空 = 清空选择
+      if (sel.length >= 2) { this.opts.dbNames = [...sel]; this.opts.dbName = ''; try { localStorage.removeItem(this._dbKey()); } catch(e) {} }
+      else if (sel.length === 1) { this.opts.dbName = sel[0]; this.opts.dbNames = []; try { localStorage.setItem(this._dbKey(), sel[0]); } catch(e) {} }
+      else { this.opts.dbName = ''; this.opts.dbNames = []; try { localStorage.removeItem(this._dbKey()); } catch(e) {} }
+      this.dbSelOpen = false;
+      // 换库组合 = 清会话与 schema，重新加载
+      this.messages = [];
+      this.currentResult = null;
+      this.currentConvId = null;
+      this._convCache = {};
+      this.schema = [];
+      await this.loadSchema(this.opts.datasourceId || undefined, this._activeDbName(), this._activeDbNames());
+      this.loadConversations();
+      this.toast(sel.length >= 2 ? ('已选择 ' + sel.length + ' 个数据库') : (sel.length === 1 ? '已选择数据库 ' + sel[0] : '库选择已清空'), 'success');
+    } catch(e) { this.toast('保存失败: ' + e.message, 'error'); this.dbSelOpen = false; }
+  },
+
+  /* 页面加载时恢复上次会话：优先 localStorage 记着的，失效则回退最新有内容对话 */
+  async resumeLastConversation() {
+    try {
+      if (!this.conversations.length) await this.loadConversations();
+      const list = this.conversations || [];
+      const lastId = this._lastConvId();
+      if (lastId && list.find(c => c.id === lastId)) {
+        await this.switchConversation(lastId);
+        return;
+      }
+      const candidates = list
+        .filter(c => (c.turn_count || 0) > 0)
+        .sort((a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0));
+      if (candidates.length) await this.switchConversation(candidates[0].id);
+    } catch(e) {}
+  },
 
   async newConversation() {
     try {
@@ -839,6 +1195,7 @@ var QueryStore = reactive({
     if (this.messages.length) this._convCache[prevId] = [...this.messages];
     // 恢复目标对话
     this.currentConvId = id;
+    this._persistConvId();
     this.currentResult = null;
     if (this._convCache[id]) {
       this.messages = [...this._convCache[id]];
@@ -848,16 +1205,21 @@ var QueryStore = reactive({
         const r = await fetch(`/api/v1/conversations/${id}`).then(r => r.json());
         (r.turns || []).forEach(t => {
           this.messages.push({ type:'q', text:t.question, id:Date.now()+Math.random(), time:t.created_at });
-          this.messages.push({ type:'result', data: {
-            sql: t.sql,
-            insight: t.insight || t.key_insight || '',
-            followup_questions: t.followup_questions || [],
-            analysis_type: t.analysis_type || '',
-            executed: t.executed || false,
-            columns: t.columns || [],
-            rows: t.rows || [], row_count: t.row_count || 0,
-            execution_error: t.execution_error || '',
-          }, id:Date.now()+Math.random() });
+          if (t.analysis_type === 'rag') {
+            // RAG 轮：重建知识库问答卡（未持久化 sources/reliability → 仅正文）
+            this.messages.push({ type:'rag', text:t.insight || t.key_insight || '', snippets: [], reliability: null, selfCheck: null, id:Date.now()+Math.random() });
+          } else {
+            this.messages.push({ type:'result', data: {
+              sql: t.sql,
+              insight: t.insight || t.key_insight || '',
+              followup_questions: t.followup_questions || [],
+              analysis_type: t.analysis_type || '',
+              executed: t.executed || false,
+              columns: t.columns || [],
+              rows: t.rows || [], row_count: t.row_count || 0,
+              execution_error: t.execution_error || '',
+            }, id:Date.now()+Math.random() });
+          }
         });
       } catch(e) {}
       // 首次从 API 加载后缓存
@@ -901,7 +1263,16 @@ var QueryStore = reactive({
   /* Prompt Templates */
   async loadTemplates() {
     try {
-      this.templates = await fetch('/api/v1/prompts').then(r => r.json());
+      const list = await fetch('/api/v1/prompts').then(r => r.json());
+      // 过滤系统辅助模板（chat/meta/rag_default_* 惰性种子化），避免出现在工具栏下拉；
+      // 管理后台模板弹窗独立加载 /api/v1/prompts，仍显示并允许编辑
+      this.templates = (Array.isArray(list) ? list : []).filter(
+        t => !/^(chat|meta|rag)_default_/.test(t.id || ''),
+      );
+      // 若当前选中项是被过滤掉的系统模板，回退空（= 默认模板）
+      if (this.selectedTplId && !this.templates.some(t => t.id === this.selectedTplId)) {
+        this.selectedTplId = '';
+      }
     } catch(e) {}
   },
 
@@ -1067,7 +1438,7 @@ var QueryStore = reactive({
     try {
       const r = await fetch('/api/v1/execute', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ sql: f.sql })
+        body: JSON.stringify({ sql: f.sql, datasource_id: this.opts.datasourceId || undefined, ...this._dbBody() })
       });
       const d = await r.json();
       this.messages.splice(msgIdx, 1);
@@ -1128,6 +1499,11 @@ var QueryStore = reactive({
     const a = document.createElement('a'); a.href = url; a.download = 'query_result.xlsx'; a.click();
     URL.revokeObjectURL(url);
   },
+});
+
+/* 全局 Esc：收起库/数据源自定义下拉 */
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') { QueryStore.dbSelOpen = false; QueryStore.dsSelOpen = false; }
 });
 
 console.log('[OctoEver] QueryStore loaded, messages:', QueryStore.messages.length);

@@ -23,6 +23,12 @@ class NLQueryRequest(BaseModel):
     prompt_template_id: str | None = Field(default=None, description="Prompt 模板 ID，为空则使用默认模板")
     insight_template_id: str | None = Field(default=None, description="洞察模板 ID，为空则使用默认模板")
     enable_masking: bool = Field(default=False, description="是否启用数据脱敏")
+    qa_mode: str = Field(default="sql", description="sql | rag：sql 走 NL2SQL 管线，rag 直接基于知识库回答")
+    kb_id: str | None = Field(default=None, description="RAG 问答使用的知识库 id；为空用租户默认知识库")
+    folder_id: str | None = Field(default=None, description="RAG 按文件夹检索：跨其下全部知识库召回；与 kb_id 互斥，同时传时 folder_id 优先")
+    datasource_id: str | None = Field(default=None, description="数据源 id；为空使用空间默认库")
+    db_name: str | None = Field(default=None, description="数据源下的库名；仅实例级数据源使用，为空使用该数据源自身库名")
+    db_names: list[str] | None = Field(default=None, description="实例级 MySQL 数据源多选库名；≥2 个触发跨库模式，与 db_name 互斥")
 
 
 class TrainExampleRequest(BaseModel):
@@ -41,6 +47,9 @@ class ExecuteSQLRequest(BaseModel):
     sql: str = Field(..., min_length=1, max_length=10000)
     limit: int | None = Field(default=None, ge=1, le=10000)
     board_name: str | None = Field(default=None, description="来源看板名称（看板卡片执行时传入，用于审计标注）")
+    datasource_id: str | None = Field(default=None, description="数据源 id；为空使用空间默认库")
+    db_name: str | None = Field(default=None, description="数据源下的库名；仅实例级数据源使用，为空使用该数据源自身库名")
+    db_names: list[str] | None = Field(default=None, description="实例级 MySQL 数据源多选库名；≥2 个触发跨库模式，与 db_name 互斥")
 
 
 class ExportRequest(BaseModel):
@@ -73,6 +82,10 @@ class SQLResult(BaseModel):
     total_elapsed_ms: int = 0
     history_id: str = ""
     confidence: dict[str, Any] | None = None  # 置信度评分 {score, level, details, warnings}
+    sources: list[dict[str, Any]] = Field(default_factory=list, description="RAG 引用来源卡片（doc_name/score/...）；非 RAG 为空")
+    snippets: list[dict[str, Any]] = Field(default_factory=list, description="RAG 召回的文档片段（doc_name/chunk_index/text/...），前端展开折叠；非 RAG 为空")
+    reliability: dict[str, Any] | None = Field(default=None, description="RAG 答案可靠性判定 {level: high|medium|low, score, reason, basis}；非 RAG 为空")
+    self_check: dict[str, Any] | None = Field(default=None, description="RAG LLM 自检 {grounded, confidence, used, reason}；生成失败/未开启时为空")
 
 
 class SchemaInfo(BaseModel):

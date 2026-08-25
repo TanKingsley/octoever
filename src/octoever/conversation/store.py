@@ -306,9 +306,10 @@ class ConversationStore:
 
         多轮上下文理解的锚点不该机械取上一轮——上一轮可能是 chat/meta 或生成失败。
         这里多取几轮再过滤，保证过滤后仍能凑满 limit 个查询轮。
+        RAG 轮次（analysis_type=="rag"）同样视为有效上下文轮次，纳入多轮理解。
         """
         raw = self.get_turns(conv_id, limit=max(limit * 3, 30))
-        return [t for t in raw if (t.sql or "").strip()][-limit:]
+        return [t for t in raw if (t.sql or "").strip() or t.analysis_type == "rag"][-limit:]
 
     def get_all_turns(self, conv_id: str) -> list[ConversationTurn]:
         from ..models.base import get_meta_session
@@ -362,7 +363,8 @@ class ConversationStore:
             if i == last_idx:
                 lines.append("-- 最近一轮（最重要，重点参考）:")
                 lines.append(f"Q: {t.question}")
-                lines.append(f"SQL: {t.sql}")
+                if t.sql:
+                    lines.append(f"SQL: {t.sql}")
                 lines.append(f"结果: {_result_line(t)}")
             else:
                 lines.append(f"-- 早前第 {i + 1} 轮:")

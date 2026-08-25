@@ -171,3 +171,66 @@ class TestInviteSecurity:
         })
         assert resp.status_code == 200
         assert resp.json()["status"] == "sent"
+
+
+class TestTestDbInstanceLevel:
+    """/test-db：空库名（实例级数据源）表单测试应切到列库模式，返回 databases 字段。"""
+
+    def _fake_engine_factory(self, rows, calls):
+        class FakeResult:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchmany(self, n):
+                return self._rows
+
+        class FakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql):
+                calls["sql"] = str(sql)
+                return FakeResult(rows)
+
+        class FakeEngine:
+            def connect(self):
+                return FakeConn()
+
+        return FakeEngine
+
+    def test_mysql_empty_db_name_lists_databases(self, monkeypatch, client):
+        """空库名 MySQL 表单测试 → list_mode=databases，返回 databases 而非 tables。"""
+        calls = {}
+        monkeypatch.setattr("sqlalchemy.create_engine",
+                            lambda *a, **k: self._fake_engine_factory([("anti_fraud_case",), ("crawler",)], calls)())
+        resp = client.post("/api/v1/admin/test-db", json={"db": {
+            "db_type": "mysql", "db_host": "127.0.0.1", "db_port": "3306",
+            "db_user": "root", "db_pass": "x", "db_name": "",
+        }})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["list_mode"] == "databases"
+        assert data["databases"] == ["anti_fraud_case", "crawler"]
+        assert "tables" not in data
+        assert "SHOW DATABASES" in calls["sql"].upper()
+
+    def test_mysql_with_db_name_lists_tables(self, monkeypatch, client):
+        """带库名 MySQL 表单测试 → list_mode=tables，返回 tables（不回归）。"""
+        calls = {}
+        monkeypatch.setattr("sqlalchemy.create_engine",
+                            lambda *a, **k: self._fake_engine_factory([("case_info",)], calls)())
+        resp = client.post("/api/v1/admin/test-db", json={"db": {
+            "db_type": "mysql", "db_host": "127.0.0.1", "db_port": "3306",
+            "db_user": "root", "db_pass": "x", "db_name": "anti_fraud_case",
+        }})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["list_mode"] == "tables"
+        assert data["tables"] == ["case_info"]
+        assert "databases" not in data
+        assert "SHOW TABLES" in calls["sql"].upper()

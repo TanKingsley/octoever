@@ -4,7 +4,9 @@
 
 from .routes import router as admin_router
 from .tenant_routes import router as tenant_router
+from .datasource_routes import router as datasource_router
 
 admin_router.include_router(tenant_router)
+admin_router.include_router(datasource_router)
 
 __all__ = ["admin_router"]

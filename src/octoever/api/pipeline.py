@@ -28,6 +28,15 @@ from .schemas import NLQueryRequest
 logger = logging.getLogger(__name__)
 
 
+def _scope_dep_args(tenant_id: str, datasource_id: str | None, db_name: str | None,
+                    db_names: list[str] | None) -> tuple:
+    """拼 deps 依赖调用参数：单库路径保持原有 ≤3 参调用（既有测试 mock 为 3 参 lambda，
+    逐字节兼容）；仅多库路径（db_names ≥2）追加第 4 参 db_names。"""
+    if db_names:
+        return tenant_id, datasource_id, db_name, db_names
+    return tenant_id, datasource_id, db_name
+
+
 # ---- Layer 3: LLM 变量填值 ----
 
 async def _llm_fill_variables(
@@ -72,7 +81,8 @@ Return ONLY the modified SQL, no explanation."""
     return None
 
 
-def _build_fix_schema(sql: str, tenant_id: str, fallback: str) -> str:
+def _build_fix_schema(sql: str, tenant_id: str, fallback: str, datasource_id: str | None = None,
+                      db_name: str | None = None, db_names: list[str] | None = None) -> str:
     """为 SQL 修复构建精简 schema：只含 SQL 引用的真实表 + FK 邻居（DDL，无样例行）。
 
     - 正常：只带相关表 DDL，省掉文档/语义/时间上下文与样例行 —— 修复 prompt 输入
@@ -82,8 +92,12 @@ def _build_fix_schema(sql: str, tenant_id: str, fallback: str) -> str:
     - 解析失败 / 无相关表：回退完整 schema_prompt，不劣化。
     """
     try:
-        connector = get_connector(tenant_id)
-        all_tables = connector.get_all_tables_info()
+        if db_names:
+            connector = get_connector(tenant_id, datasource_id, None, db_names)
+            all_tables = connector.get_multi_db_tables_info(db_names)
+        else:
+            connector = get_connector(tenant_id, datasource_id, db_name)
+            all_tables = connector.get_all_tables_info()
     except Exception:
         return fallback
     if not all_tables:
@@ -92,7 +106,10 @@ def _build_fix_schema(sql: str, tenant_id: str, fallback: str) -> str:
         refs = set(get_validator().get_referenced_tables(sql))
     except Exception:
         refs = set()
-    name_map = {t.name.lower(): t for t in all_tables}
+    # 多库用 `db.table` 限定名；同时登记裸表名兜底，SQL 用裸名引用时也能命中。
+    name_map = {t.qualified_name.lower(): t for t in all_tables}
+    for t in all_tables:
+        name_map.setdefault(t.name.lower(), t)
 
     relevant: list = []
     seen: set[str] = set()
@@ -136,6 +153,9 @@ async def _repair_and_fix(
     tenant_id: str,
     request_id: str = "",
     on_chunk=None,
+    datasource_id: str | None = None,
+    db_name: str | None = None,
+    db_names: list[str] | None = None,
 ):
     """SQL 校验失败的统一兜底：确定性表名修复 → 仍非法则 LLM 修复。
 
@@ -165,7 +185,7 @@ async def _repair_and_fix(
         fix_result = await engine.fix_sql(
             sql=gen_result.sql,
             error_message="; ".join(validation.errors),
-            schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt),
+            schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt, datasource_id, db_name, db_names),
             on_chunk=on_chunk,
         )
         if fix_result.sql and fix_result.sql != gen_result.sql:
@@ -245,6 +265,9 @@ async def run_pipeline(
     username: str = "",
     tenant_id: str = "default",
     intent_hint: str = "",
+    datasource_id: str | None = None,
+    db_name: str | None = None,
+    db_names: list[str] | None = None,
 ) -> dict:
     """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
 
@@ -253,6 +276,9 @@ async def run_pipeline(
         request_id: 日志追踪 ID
         on_event: 可选 SSE 事件回调
         username: 当前用户
+        datasource_id: 数据源 id；为空使用空间默认库
+        db_name: 数据源下的库名；为空使用该数据源自身库名
+        db_names: 实例级数据源多选库名；≥2 个触发跨库模式（与 db_name 互斥）
 
     Returns:
         dict 包含 SQLResult 所需的所有字段
@@ -260,6 +286,13 @@ async def run_pipeline(
     def _emit(data: dict) -> None:
         if on_event:
             on_event(data)
+
+    # 多库触发开关：≥2 个库折叠为多库模式（db_name 置空），1 个/0 个并入单库路径。
+    # 解析后 db_names 非空即为跨库查询，全链路限定名 `db.table`。
+    if db_names is None:
+        db_names = getattr(req, "db_names", None) or None
+    from ..db.tenant_connector import resolve_db_scope
+    db_name, db_names = resolve_db_scope(db_name, db_names)
 
     # ---- 实时"思考过程"展示辅助 ----
     # _think: 每个步骤发一条人类可读话术（程序化），前端按 step 分组滚动展示为步骤日志
@@ -364,14 +397,29 @@ async def run_pipeline(
     schema_prompt = ""
     schema_retriever = None
     try:
-        schema_retriever = await ensure_schema_indexed(tenant_id)
+        schema_retriever = await ensure_schema_indexed(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
         # 方案 b：检索用紧凑关键词（retrieval_query），更贴近表/列 DDL 的 embedding
         schema_prompt = await schema_retriever.retrieve_prompt(retrieval_query, top_k=req.top_k_schema)
     except Exception as e:
         logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
     if not schema_prompt:
         # 降级：直接取全表 DDL，但限制 15 张防止 token 爆炸
-        all_tables = get_connector(tenant_id).get_all_tables_info()
+        if db_names:
+            all_tables = get_connector(tenant_id, datasource_id, None, db_names).get_multi_db_tables_info(db_names)
+        else:
+            all_tables = get_connector(tenant_id, datasource_id, db_name).get_all_tables_info()
+        # 业务表白名单：降级路径同样只取范围内表，避免把未勾选表塞进 schema（按每表 db_name 套范围）
+        if datasource_id:
+            from ..utils.datasource_store import get_datasource_store
+            _store = get_datasource_store()
+            if db_names:
+                all_tables = [t for t in all_tables
+                              if _store.get_table_scope(tenant_id, datasource_id, t.db_name) is None
+                              or t.name in _store.get_table_scope(tenant_id, datasource_id, t.db_name)]
+            else:
+                _scope = _store.get_table_scope(tenant_id, datasource_id, db_name)
+                if _scope is not None:
+                    all_tables = [t for t in all_tables if t.name in _scope]
         capped = all_tables[:15]
         schema_prompt = "\n".join(t.to_prompt_text() for t in capped)
         if len(all_tables) > 15:
@@ -382,7 +430,8 @@ async def run_pipeline(
     if semantic_context:
         schema_prompt = semantic_context + "\n" + schema_prompt
     # 1.1 数据库表概览：全库中文理解（指纹缓存），前置给生成模型做业务背景
-    if settings.db_profile_enabled and settings.db_profile_in_sql_prompt and schema_prompt:
+    # 多库模式下跳过（db_profile 是 tenant 级单库指纹，对跨库无意义）
+    if settings.db_profile_enabled and settings.db_profile_in_sql_prompt and schema_prompt and not db_names:
         try:
             _profile = await get_db_profile(tenant_id)
             if _profile:
@@ -392,7 +441,7 @@ async def run_pipeline(
         except Exception as e:
             logger.warning(f"[{request_id}] Step 1/8 — 表概览注入失败（非致命）: {e}")
     import re as _re
-    _schema_tables = _re.findall(r"CREATE TABLE(?: IF NOT EXISTS)?\s+[`\"']?([A-Za-z_][\w]*)", schema_prompt, _re.I)
+    _schema_tables = _re.findall(r"CREATE TABLE(?: IF NOT EXISTS)?\s+[`\"']?([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)?)", schema_prompt, _re.I)
     if _schema_tables:
         _names = "、".join(_schema_tables[:6]) + ("…" if len(_schema_tables) > 6 else "")
         _think(f"Schema 检索：定位 {len(_schema_tables)} 张相关表（{_names}）", "1")
@@ -459,7 +508,7 @@ async def run_pipeline(
     _dml_keywords = ["修改", "删除", "插入", "更新", "添加", "新增", "改成", "改为", "改成", "删除掉",
                      "update", "delete", "insert", "drop", "alter", "replace"]
     _is_dml_question = any(kw in effective_question.lower() for kw in _dml_keywords)
-    cache = get_cache(tenant_id)
+    cache = get_cache(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
     if cache is not None and not _is_dml_question:
         t_cache = time.perf_counter()
         _think("查询语义缓存，尝试复用已有结果…", "3")
@@ -474,7 +523,7 @@ async def run_pipeline(
                 logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
             elif cache_result.source == "cache_llm_fill_needed":
                 fill_sql = await _llm_fill_variables(
-                    engine=get_engine(tenant_id), sql_template=cache_result.cached_sql_template or "",
+                    engine=get_engine(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names)), sql_template=cache_result.cached_sql_template or "",
                     cached_question=cache_result.cached_original_q or "",
                     new_question=effective_question, new_var_map=cache_result.var_map or {},
                 )
@@ -520,9 +569,13 @@ async def run_pipeline(
     if is_edit:
         conv_store = get_conversation_store(tenant_id)
         q_turns = conv_store.get_query_turns(req.conversation_id, limit=1)
-        if q_turns:
+        if q_turns and q_turns[0].sql:
             last_sql = q_turns[0].sql
             logger.info(f"[{request_id}] Step 4/8 — 迭代编辑模式: last_sql={last_sql[:80]}...")
+        else:
+            # 最近一轮为 RAG 或失败轮（无 SQL）→ 无编辑基础，按非编辑处理
+            is_edit = False
+            logger.info(f"[{request_id}] Step 4/8 — 最近一轮无 SQL，跳过编辑模式")
 
     sys_tpl, usr_tpl = None, None
     if req.prompt_template_id:
@@ -571,7 +624,7 @@ async def run_pipeline(
     # ============================================================
     #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
     # ============================================================
-    engine = get_engine(tenant_id)
+    engine = get_engine(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
     # 每次查询前更新成本追踪上下文
     try:
         if hasattr(engine._llm, "set_context"):
@@ -662,9 +715,12 @@ async def run_pipeline(
     schema_table_names: set[str] = set()
     schema_columns: dict[str, set[str]] = {}
     try:
-        for _t in get_connector(tenant_id).get_all_tables_info():
-            schema_table_names.add(_t.name)
-            schema_columns.setdefault(_t.name.lower(), set()).update(
+        _conn = get_connector(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
+        _infos = _conn.get_multi_db_tables_info(db_names) if db_names else _conn.get_all_tables_info()
+        for _t in _infos:
+            # 多库用 `db.table` 限定名（防跨库同名表撞 key）；单库 qualified_name 即裸名
+            schema_table_names.add(_t.qualified_name)
+            schema_columns.setdefault(_t.qualified_name.lower(), set()).update(
                 (c.get("name") or "").lower() for c in _t.columns
             )
     except Exception as e:
@@ -678,7 +734,7 @@ async def run_pipeline(
             fix_result = await engine.fix_sql(
                 sql=gen_result.sql,
                 error_message="; ".join(validation.errors),
-                schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt),
+                schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt, datasource_id, db_name, db_names),
                 on_chunk=_mk_llm_delta_cb("fix", "6", 0),
             )
             if fix_result.sql and fix_result.sql != gen_result.sql:
@@ -721,6 +777,9 @@ async def run_pipeline(
                 schema_table_names=schema_table_names, schema_columns=schema_columns,
                 schema_prompt=schema_prompt, tenant_id=tenant_id, request_id=request_id,
                 on_chunk=_mk_llm_delta_cb("fix", "6", 0),
+                datasource_id=datasource_id,
+                db_name=db_name,
+                db_names=db_names,
             )
         validation_errors = validation.errors if not validation.is_valid else []
     else:
@@ -754,12 +813,21 @@ async def run_pipeline(
                     schema_table_names=schema_table_names, schema_columns=schema_columns,
                     schema_prompt=schema_prompt, tenant_id=tenant_id, request_id=request_id,
                     on_chunk=_mk_llm_delta_cb("fix", "6", 0),
+                    datasource_id=datasource_id,
+                    db_name=db_name,
+                    db_names=db_names,
                 )
         validation_errors = validation.errors if not validation.is_valid else []
     if validation_errors:
         from ..utils.error_i18n import translate_validation_errors
         validation_errors = translate_validation_errors(validation_errors)
         logger.info(f"[{request_id}] Step 6/8 — 校验错误详情: {'; '.join(validation_errors)}")
+    # 防御：全部候选仍为空（模型思考烧光输出预算，visible content=0 从未作答）。
+    # 之前空 SQL 会通过校验 → 执行跳过 → done sql='' → 前端报笼统的『查询未返回有效 SQL』。
+    # 这里（translate 之后）直接标记失败并给可读原因；上方 generate_sql 已带关闭思考重试兜底。
+    if not gen_result.sql.strip() and not validation_errors:
+        validation_errors = ["模型未能生成 SQL：推理耗时过长，输出为空。请重试，或把问题问得更直白。"]
+        logger.error(f"[{request_id}] Step 6/8 — 候选 SQL 全部为空，标记为校验失败")
     _think("校验通过 ✓" if not validation_errors else f"校验发现 {len(validation_errors)} 处问题，尝试修复…", "6")
     _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
@@ -805,7 +873,7 @@ async def run_pipeline(
     # 7b. 执行 SQL
     if req.execute and gen_result.sql and not validation_errors and not is_dml:
         logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
-        exec_result = await get_executor(tenant_id).execute_async(gen_result.sql)
+        exec_result = await get_executor(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names)).execute_async(gen_result.sql)
         executed = True
         if exec_result.success:
             columns = exec_result.columns
@@ -1049,6 +1117,11 @@ async def run_pipeline(
 
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
+
+    # 空 SQL 兜底：前端在 !sql && explanation 时展示 chat 卡片（见 query-store L838），
+    # 借 explanation 把可读的失败原因透出去，替代笼统的『查询未返回有效 SQL』。
+    if not gen_result.sql.strip() and not explanation and validation_errors:
+        explanation = "；".join(validation_errors)
 
     from ..utils.audit_log import audit
     audit(username or "用户", "查询", f"查询: {req.question[:80]}", "")

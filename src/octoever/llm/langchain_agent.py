@@ -137,6 +137,7 @@ async def astream_completion(
     on_chunk: Callable[[str, str], None] | None = None,
     temperature: float = 0.0,
     timeout: float | None = None,
+    suppress_reasoning: bool = False,
 ) -> tuple[str, str, dict]:
     """Raw openai 流式调用，保留 deepseek 的 reasoning_content（langchain 流式会剥掉）。
 
@@ -170,7 +171,7 @@ async def astream_completion(
         "max_tokens": settings.llm_max_tokens,
         "stream_options": {"include_usage": True},  # 尾部块携带 token 用量
     }
-    if settings.llm_reasoning_effort:
+    if settings.llm_reasoning_effort and not suppress_reasoning:
         payload["reasoning_effort"] = settings.llm_reasoning_effort
 
     stream_ctl = llm.async_client  # langchain-openai 直接暴露 AsyncCompletions
@@ -373,6 +374,21 @@ class LangChainSQLAgent(LLMProvider):
                     temperature=temperature if temperature is not None else (self._llm.temperature or 0.0),
                 )
                 content = full_text
+                # deepseek 思考模式会把输出预算全烧在 reasoning_content 上，visible content 可能为 0 字符——
+                # 模型思考完了却没写出 SQL，抽取出来就是空候选，最后前端报「查询未返回有效 SQL」。
+                # 此时关掉思考重试一次，保证拿到可见答案。
+                if not content.strip():
+                    logger.warning(
+                        "SQL 生成可见输出为空（推理吃满输出预算）→ 关闭思考重试一次 "
+                        f"(question={question[:40]!r})"
+                    )
+                    full_text, _reasoning, usage = await astream_completion(
+                        self._llm, messages,
+                        on_chunk=on_chunk,
+                        temperature=temperature if temperature is not None else (self._llm.temperature or 0.0),
+                        suppress_reasoning=True,
+                    )
+                    content = full_text
                 sql = self._extract_sql(content)
                 tokens = _usage_val(usage, "prompt_tokens") + _usage_val(usage, "completion_tokens")
                 return GenerationResult(

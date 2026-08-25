@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio, hashlib, json, logging, re, time, uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Callable
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse, Response
@@ -16,6 +16,7 @@ from ..config import settings
 from ..cache import CacheResult, SemanticCache
 from ..db.db_profile import get_db_profile
 from ..db.executor import SQLExecutor
+from ..db.tenant_connector import resolve_db_scope
 from ..fewshot.retriever import FewShotRetriever
 from ..fewshot.store import FewShotExample, FewShotStore
 from ..llm.base import GenerationResult
@@ -51,6 +52,22 @@ from .schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _parse_db_names(raw: str | None) -> list[str] | None:
+    """解析 GET 端点的逗号分隔多库选择参数；空/无 → None。
+
+    与 POST 请求体（NLQueryRequest.db_names 为 list）语义一致，
+    供 /schema、/schema/profile、/schema/preview 等查询参数端点使用。
+    """
+    if not raw:
+        return None
+    out: list[str] = []
+    for n in str(raw).split(","):
+        s = (n or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out or None
 
 
 import platform as _platform
@@ -153,52 +170,140 @@ async def health_check(request: Request, response: Response):
 
 
 @router.get("/schema", response_model=SchemaInfo)
-async def get_schema(request: Request):
-    """获取数据库完整 schema 信息。"""
-    connector = get_connector(get_tenant(request))
+async def get_schema(request: Request, datasource_id: str | None = None, db_name: str | None = None,
+                     ignore_scope: bool = False, db_names: str | None = None):
+    """获取数据库完整 schema 信息。
+
+    ignore_scope=true 时不过滤业务表白名单（供「表范围」弹窗展示全部表，
+    否则已配置范围后只能看到范围内表，无法重新勾选被排除的表）。
+    db_names 逗号分隔多库选择；≥2 个触发跨库模式，返回的表带 `db.table` 限定名与 db_name 分组键。
+    """
+    tenant_id = get_tenant(request)
+    # 折叠：db_names 去重后 0/1 个并入单库路径（与流水线 resolve_db_scope 一致），≥2 才跨库
+    _db_name, _db_names = resolve_db_scope(db_name, _parse_db_names(db_names))
+    if _db_names:
+        # 多库：服务器级连接跨库内省，限定名返回；业务表白名单按每表 db_name 套范围
+        connector = get_connector(tenant_id, datasource_id, None, _db_names)
+        tables = connector.get_multi_db_tables_info(_db_names)
+        if datasource_id and not ignore_scope:
+            from ..utils.datasource_store import get_datasource_store
+            _store = get_datasource_store()
+            tables = [t for t in tables
+                      if _store.get_table_scope(tenant_id, datasource_id, t.db_name) is None
+                      or t.name in _store.get_table_scope(tenant_id, datasource_id, t.db_name)]
+        return SchemaInfo(
+            tables=[{
+                "name": t.qualified_name,
+                "db_name": t.db_name,
+                "columns": t.columns,
+                "foreign_keys": t.foreign_keys,
+            } for t in tables],
+            ddl="\n\n".join(t.to_ddl() for t in tables),
+        )
+    # 实例级数据源（自身 db_name 留空）未选中库 → 服务器级连接无默认库，连表都列不出来。
+    # 直接返回空 schema，避免 500；前端会引导先选库。
+    if datasource_id and not (_db_name or "").strip():
+        from ..utils.datasource_store import get_datasource_store
+        ds_item = get_datasource_store().get(tenant_id, datasource_id)
+        if ds_item is not None and not (ds_item.get("db_name") or "").strip():
+            return SchemaInfo(tables=[], ddl="")
+    connector = get_connector(tenant_id, datasource_id, _db_name)
     tables = connector.get_all_tables_info()
+    if datasource_id and not ignore_scope:
+        from ..utils.datasource_store import get_datasource_store
+        scope = get_datasource_store().get_table_scope(tenant_id, datasource_id, _db_name)
+        if scope is not None:
+            tables = [t for t in tables if t.name in scope]
     return SchemaInfo(
         tables=[{
             "name": t.name,
             "columns": t.columns,
             "foreign_keys": t.foreign_keys,
         } for t in tables],
-        ddl=connector.get_full_ddl(),
+        # DDL 必须基于过滤后的 tables 构建：get_full_ddl() 会重新拉全表，绕过业务表白名单
+        ddl="\n\n".join(t.to_ddl() for t in tables),
     )
 
 
 @router.post("/schema/index")
-async def index_schema(request: Request):
-    """手动重建 schema 向量索引。"""
-    connector = get_connector(get_tenant(request))
-    retriever = get_schema_retriever(get_tenant(request))
+async def index_schema(request: Request, datasource_id: str | None = None, db_name: str | None = None,
+                       db_names: str | None = None):
+    """手动重建 schema 向量索引。db_names 逗号分隔多库选择，≥2 触发跨库重建。"""
+    tenant_id = get_tenant(request)
+    _db_name, _db_names = resolve_db_scope(db_name, _parse_db_names(db_names))
+    if _db_names:
+        from ..db.tenant_connector import _multi_db_key
+        connector = get_connector(tenant_id, datasource_id, None, _db_names)
+        retriever = get_schema_retriever(tenant_id, datasource_id, None, _db_names)
+        tables = connector.get_multi_db_tables_info(_db_names)
+        if datasource_id:
+            from ..utils.datasource_store import get_datasource_store
+            _store = get_datasource_store()
+            tables = [t for t in tables
+                      if _store.get_table_scope(tenant_id, datasource_id, t.db_name) is None
+                      or t.name in _store.get_table_scope(tenant_id, datasource_id, t.db_name)]
+        retriever.clear_index()
+        await retriever.index_tables(tables)
+        from .deps import _SCHEMA_INDEXED
+        _SCHEMA_INDEXED[f"{tenant_id}\0{datasource_id or ''}\0{_multi_db_key(_db_names)}"] = True
+        logger.info(f"重建索引完成(多库): tables={len(tables)}")
+        return {"status": "ok", "indexed_tables": len(tables)}
+    # 实例级数据源未选中库 → 无默认库可连，直接返回空索引（与 /schema 一致）
+    if datasource_id and not (_db_name or "").strip():
+        from ..utils.datasource_store import get_datasource_store
+        ds_item = get_datasource_store().get(tenant_id, datasource_id)
+        if ds_item is not None and not (ds_item.get("db_name") or "").strip():
+            return {"status": "ok", "indexed_tables": 0, "skipped": "no-db-selected"}
+    connector = get_connector(tenant_id, datasource_id, _db_name)
+    retriever = get_schema_retriever(tenant_id, datasource_id, _db_name)
     tables = connector.get_all_tables_info()
+    if datasource_id:
+        from ..utils.datasource_store import get_datasource_store
+        scope = get_datasource_store().get_table_scope(tenant_id, datasource_id, _db_name)
+        if scope is not None:
+            tables = [t for t in tables if t.name in scope]
     retriever.clear_index()
     await retriever.index_tables(tables)
     from .deps import _SCHEMA_INDEXED
-    _SCHEMA_INDEXED[get_tenant(request)] = True
+    _SCHEMA_INDEXED[f"{tenant_id}\0{datasource_id or ''}\0{db_name or ''}"] = True
     logger.info(f"重建索引完成: tables={len(tables)}")
     return {"status": "ok", "indexed_tables": len(tables)}
 
 
 @router.get("/schema/profile")
-async def get_schema_profile(request: Request, table: str | None = None):
+async def get_schema_profile(request: Request, table: str | None = None, datasource_id: str | None = None,
+                             db_name: str | None = None, db_names: str | None = None):
     """获取表数据画像：行数、列 NULL 比例、去重值数。
 
     不传 table 返回空列表（快速），传 table 只查该表（按需加载）。
-    优化为单条聚合 SQL，避免 N+1 查询。
+    优化为单条聚合 SQL，避免 N+1 查询。多库时 table 传 `db.table` 限定名。
     """
     if not table:
         return {"tables": []}
 
-    connector = get_connector(get_tenant(request))
-    executor = get_executor(get_tenant(request))
+    tenant_id = get_tenant(request)
+    _db_name, _db_names = resolve_db_scope(db_name, _parse_db_names(db_names))
 
-    # 取该表的列信息
-    try:
-        table_info = connector.get_table_info(table)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Table {table} not found")
+    if _db_names:
+        # 多库：限定表名拆分 → 服务器级连接 + `db`.`table` 聚合 SQL
+        from ..db.connector import split_qualified
+        connector = get_connector(tenant_id, datasource_id, None, _db_names)
+        executor = get_executor(tenant_id, datasource_id, None, _db_names)
+        _qdb, _tbl = split_qualified(table)
+        infos = connector.get_multi_db_tables_info(_db_names)
+        table_info = next((t for t in infos if t.qualified_name.lower() == table.lower()), None)
+        if table_info is None:
+            raise HTTPException(status_code=404, detail=f"Table {table} not found")
+        quoted_table = connector._quote_qualified(_qdb or table_info.db_name, table_info.name)
+    else:
+        connector = get_connector(tenant_id, datasource_id, _db_name)
+        executor = get_executor(tenant_id, datasource_id, _db_name)
+        # 取该表的列信息
+        try:
+            table_info = connector.get_table_info(table)
+        except Exception:
+            raise HTTPException(status_code=404, detail=f"Table {table} not found")
+        quoted_table = quote_identifier(table)
 
     tp: dict = {"name": table, "row_count": 0, "columns": []}
 
@@ -206,7 +311,6 @@ async def get_schema_profile(request: Request, table: str | None = None):
         return {"tables": [tp]}
 
     # 构建单条聚合 SQL，一次性获取行数 + 每列的 NULL 数 + DISTINCT 数
-    quoted_table = quote_identifier(table)
     agg_parts = ["COUNT(*) AS __row_count__"]
     col_names = []
     for col in table_info.columns:
@@ -247,24 +351,42 @@ _CHAT_KEYWORDS = [
 
 
 @router.get("/schema/preview/{table_name}")
-async def preview_table(request: Request, table_name: str):
-    """预览单张表：列信息 + 样例数据（0 LLM 调用，复用采样缓存）。"""
-    connector = get_connector(get_tenant(request))
-    # 查找表
-    tables = connector.get_all_tables_info()
-    target = None
-    for t in tables:
-        if t.name.lower() == table_name.lower():
-            target = t
-            break
-    if not target:
-        raise HTTPException(status_code=404, detail=f"表 '{table_name}' 不存在")
+async def preview_table(request: Request, table_name: str, datasource_id: str | None = None, db_name: str | None = None,
+                        db_names: str | None = None):
+    """预览单张表：列信息 + 样例数据（0 LLM 调用，复用采样缓存）。
 
-    # 复用已有采样缓存（5 分钟 TTL）
-    sample_rows = connector.get_table_sample(target.name, limit=5) or []
+    多库时 table_name 传 `db.table` 限定名，返回 table_name 亦为限定名。
+    """
+    tenant_id = get_tenant(request)
+    _db_name, _db_names = resolve_db_scope(db_name, _parse_db_names(db_names))
+    if _db_names:
+        from ..db.connector import split_qualified
+        connector = get_connector(tenant_id, datasource_id, None, _db_names)
+        tables = connector.get_multi_db_tables_info(_db_names)
+        target = None
+        for t in tables:
+            if t.qualified_name.lower() == table_name.lower():
+                target = t
+                break
+        if not target:
+            raise HTTPException(status_code=404, detail=f"表 '{table_name}' 不存在")
+        _qdb, _tbl = split_qualified(target.qualified_name)
+        sample_rows = connector.get_table_sample_qualified(_qdb, _tbl, limit=5) or []
+    else:
+        connector = get_connector(tenant_id, datasource_id, _db_name)
+        tables = connector.get_all_tables_info()
+        target = None
+        for t in tables:
+            if t.name.lower() == table_name.lower():
+                target = t
+                break
+        if not target:
+            raise HTTPException(status_code=404, detail=f"表 '{table_name}' 不存在")
+        # 复用已有采样缓存（5 分钟 TTL）
+        sample_rows = connector.get_table_sample(target.name, limit=5) or []
 
     return {
-        "table_name": target.name,
+        "table_name": target.qualified_name,
         "columns": target.columns,
         "foreign_keys": target.foreign_keys,
         "sample_rows": sample_rows,
@@ -329,6 +451,412 @@ async def _build_chat_result(question: str, tenant_id: str) -> dict:
     }
 
 
+_RAG_ANSWER_CAP = 1500  # RAG 答案长度上限（知识库长答案，比闲聊的 sse_rows_cap 宽裕）
+_RAG_TOP_K = 10         # RAG 问答召回片段数（显式覆盖知识库 top_k，平衡上下文长度与召回覆盖）
+_RAG_DISCLAIMER = "知识库中未检索到相关文档，以下内容仅供参考"  # 未命中免责声明（后端判定，非模型自觉）
+# 可靠性判定阈值（基于 top-1 召回分）：精排（cross-encoder）与向量/混合分量纲不同，
+# 未开精排时用更低的判定档位（bge-small-zh 余弦 top 相关片段一般在 0.4~0.6）。
+_RAG_HIGH_SCORE = 0.70   # 精排 top-1 ≥ 此分 → 🟢 可靠
+_RAG_MID_SCORE = 0.50    # 精排 top-1 ≥ 此分 → 🟡 需核实；未达 → ⚪ 仅供参考
+_RAG_HIGH_SCORE_VEC = 0.55
+_RAG_MID_SCORE_VEC = 0.40
+
+
+def _rag_reliability(hits: list[dict]) -> dict:
+    """基于 top-1 召回分判定 RAG 答案可靠性。
+
+    返回 {level, score, reason, basis}。level: high(🟢)/medium(🟡)/low(⚪)。
+    依据分数量纲选择判定档位：命中项 source 含 "rerank" 视为精排分，否则向量/混合分。
+    """
+    if not hits:
+        return {"level": "low", "score": 0.0, "basis": "none",
+                "reason": "未检索到相关文档，回答基于通用知识"}
+    top = max(float(h.get("score") or 0.0) for h in hits)
+    rerank = any(h.get("source") == "rerank" for h in hits)
+    hi, mid = (_RAG_HIGH_SCORE, _RAG_MID_SCORE) if rerank else (_RAG_HIGH_SCORE_VEC, _RAG_MID_SCORE_VEC)
+    if top >= hi:
+        return {"level": "high", "score": round(top, 3), "basis": "rerank" if rerank else "vector",
+                "reason": "召回片段相关度高，回答有可靠依据"}
+    if top >= mid:
+        return {"level": "medium", "score": round(top, 3), "basis": "rerank" if rerank else "vector",
+                "reason": "召回片段相关度一般，建议核实关键信息"}
+    return {"level": "low", "score": round(top, 3), "basis": "rerank" if rerank else "vector",
+            "reason": "召回片段相关度低，回答可能基于通用知识"}
+
+
+def _extract_json(text: str) -> dict | None:
+    """从模型输出中提取第一个 JSON 对象（容忍 ```json 围栏与前后杂文）。"""
+    if not text:
+        return None
+    s = re.sub(r"```[a-zA-Z]*", "", text) if "```" in text else text
+    start, end = s.find("{"), s.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        obj = json.loads(s[start:end + 1])
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+async def _rag_self_check(question: str, answer: str, snippets: list[dict],
+                          llm, tag: str) -> dict | None:
+    """LLM 自检：评估回答是否忠实于召回片段（第二段轻量调用）。
+
+    返回 {grounded: 完全|部分|未|None, confidence: float|None, used: [片段序号],
+    reason: str}；调用失败 / 解析失败一律降级返回 None，绝不影响答案。
+    """
+    try:
+        from langchain_core.messages import HumanMessage, SystemMessage
+        lines = "\n".join(
+            f"{i + 1}. [{h.get('doc_name') or '未知文档'}] {(h.get('text') or '')[:400]}"
+            for i, h in enumerate(snippets))
+        prompt = (
+            "你是回答可靠性评估器。判断给出的【回答】是否忠实于【召回片段】，"
+            "以及置信度。\n\n"
+            f"【问题】\n{question}\n\n"
+            f"【回答】\n{answer}\n\n"
+            f"【召回片段】\n{lines}\n\n"
+            "只输出一个 JSON 对象，不要任何多余文字、不要代码围栏：\n"
+            '{"grounded": "完全|部分|未", "confidence": 0~1 小数, '
+            '"used": [回答实际依赖的片段序号数组，可为空数组], "reason": "一句话理由"}'
+        )
+        resp = await llm.ainvoke([
+            SystemMessage(content="可靠性评估：只输出 JSON。"),
+            HumanMessage(content=prompt),
+        ])
+        content = resp.content if hasattr(resp, "content") else str(resp)
+        obj = _extract_json(content) or {}
+        grounded = obj.get("grounded")
+        if grounded not in ("完全", "部分", "未"):
+            grounded = None
+        try:
+            confidence = float(obj.get("confidence"))
+        except (TypeError, ValueError):
+            confidence = None
+        if confidence is not None and not (0 <= confidence <= 1):
+            confidence = None
+        used_raw = obj.get("used")
+        used = []
+        if isinstance(used_raw, list):
+            for u in used_raw:
+                if isinstance(u, bool):
+                    continue
+                if isinstance(u, (int, float)):
+                    used.append(int(u))
+                elif isinstance(u, str) and u.strip().isdigit():
+                    used.append(int(u))
+        used = [u for u in used if 1 <= u <= len(snippets)]
+        # JSON 存在但解析不出任何有效字段 → 视为自检不可用，降级为 None
+        if grounded is None and confidence is None:
+            logger.info(f"{tag} 自检输出无有效字段（降级为不可用）: {content[:80]!r}")
+            return None
+        result = {
+            "grounded": grounded,
+            "confidence": confidence,
+            "used": used,
+            "reason": (obj.get("reason") or "")[:120],
+        }
+        logger.info(f"{tag} 自检 依据={grounded} 置信度={confidence} 引用片段={used} "
+                    f"理由={result['reason'][:40]!r}")
+        return result
+    except Exception as e:
+        logger.warning(f"{tag} 自检失败（降级，不影响回答）: {e}")
+        return None
+
+def _resolve_folder_kb_ids(tenant_id: str, folder_id: str) -> list[str]:
+    """文件夹 → 其下全部知识库 id 列表（跨库检索用）。"""
+    from ..models.base import get_meta_session
+    from ..models.kb import KnowledgeBase
+    session = get_meta_session()
+    try:
+        rows = session.query(KnowledgeBase.id).filter(
+            KnowledgeBase.tenant_id == tenant_id,
+            KnowledgeBase.folder_id == folder_id,
+        ).all()
+        return [r[0] for r in rows]
+    finally:
+        session.close()
+
+
+_RAG_SYS = """你是 OctoEver 反诈业务知识助手，请依据用户消息中的「相关资料」回答。
+
+要求：
+1. 用简洁、清晰、有条理的中文直接回答，给出结论与关键依据，不要罗列无关内容。
+2. 若「相关资料」包含实际文档片段，直接依据片段内容回答；即使片段与问题关联较弱、
+   未能完全覆盖问题，也禁止在回答中加入「未检索到相关文档」之类的表述。
+3. 若「相关资料」为「（未检索到相关文档）」占位，则基于你的通用业务知识尽力回答，
+   不要在回答中自行添加未命中说明（系统会自动标注）。
+4. 仅输出回答正文，不要生成任何 SQL，不要使用 ``` 代码块围栏。
+5. 若用户消息中包含「对话上下文」，请结合其中的历史问题与回答理解当前问题，
+   对代词/省略/延续的指代以历史内容为准澄清后再回答。"""
+
+
+async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = None,
+                            folder_id: str | None = None, request_id: str = "",
+                            conversation_id: str | None = None,
+                            created_by: str = "",
+                            on_event: Callable[[dict], None] | None = None) -> dict:
+    """RAG 问答：直接基于知识库业务文档回答，不生成/执行 SQL。
+
+    检索目标三选一（与 pipeline Step 1.5 一致）：kb_id 单库 / folder_id 文件夹
+    （跨其下全部知识库）/ 都为空用租户默认知识库；
+    未命中 / 检索关闭时仍走模型生成（给「未检索到相关文档」占位），
+    绝不回退 SQL 管线。答案放在 HumanMessage，system prompt 只放指令——
+    管理员编辑模板删掉占位符也不丢正文上下文。
+
+    多轮上下文（conversation_id 非空且 conversation_context_enabled）：
+    参考前几轮问题及回答，判断当前问题是否需要改写（contextualize），
+    检索与生成都用改写后的自包含问题，并把本轮 RAG 轮次持久化
+    （analysis_type="rag"，答案存 insight）。
+    """
+    tag = f"[{request_id}][rag]" if request_id else "[rag]"
+    t0 = time.perf_counter()
+    kb_label = f"folder:{folder_id}" if folder_id else (kb_id or "默认知识库")
+    logger.info(f"{tag} 开始 RAG 问答 question={question[:80]!r} kb={kb_label}")
+
+    # ---- 实时"思考过程"展示辅助（复用 pipeline 事件协议，供 SSE 流式前端过程卡渲染）----
+    # 非流式（/query 端点）on_event=None → 全部 no-op，行为与之前完全一致。
+    def _emit(data: dict) -> None:
+        if on_event:
+            on_event(data)
+
+    def _think(text: str, step: str = "") -> None:
+        _emit({"stage": "think", "text": text, "step": step})
+
+    def _mk_llm_delta_cb(phase: str, step: str):
+        """LLM 流式回调闭包：reasoning/content 约每 40 字符攒一批发 llm_delta 事件。"""
+        st = {"rbuf": "", "tbuf": "", "rl": 0, "tl": 0}
+
+        def _cb(reasoning: str, text: str) -> None:
+            if reasoning:
+                st["rbuf"] += reasoning
+            if text:
+                st["tbuf"] += text
+            if len(st["rbuf"]) - st["rl"] >= 40 or len(st["tbuf"]) - st["tl"] >= 40:
+                st["rl"], st["tl"] = len(st["rbuf"]), len(st["tbuf"])
+                _emit({"stage": "llm_delta", "phase": phase, "step": step, "cand": 0,
+                       "reasoning": st["rbuf"], "text": st["tbuf"]})
+                st["rbuf"], st["tbuf"] = "", ""
+
+        return _cb
+
+    # 多轮上下文：参考前几轮问题及回答，判断当前问题是否需要改写（镜像 pipeline Step 0.5）
+    effective_question = question
+    retrieval_query = question
+    history_digest = ""
+    conv_store = None
+    if settings.conversation_context_enabled and conversation_id:
+        try:
+            from ..conversation.contextualizer import build_history_digest, contextualize
+            from ..conversation.store import get_conversation_store
+            conv_store = get_conversation_store(tenant_id)
+            turns = conv_store.get_query_turns(
+                conversation_id, limit=settings.conversation_context_turns)
+            if turns:
+                _think("分析对话上下文，判断是否为追问…", "0.5")
+                ctx = await contextualize(question, turns)
+                effective_question = ctx.effective_question or question
+                retrieval_query = ctx.retrieval_query or effective_question
+                history_digest = build_history_digest(turns)
+                _think("上下文理解完成，改写=" + str(ctx.rewritten), "0.5")
+                logger.info(f"{tag} 多轮上下文 关联 {len(turns)} 轮，"
+                            f"改写={ctx.rewritten} 问题「{effective_question[:80]}」")
+        except Exception as e:
+            logger.warning(f"{tag} 多轮上下文理解失败（按独立问题继续）: {e}")
+
+    context = "（未检索到相关文档）"
+    sources: list[dict] = []
+    snippets: list[dict] = []
+    had_hits = False  # 命中与否由后端判定，免责声明据此决定，不交给模型自行判断
+    try:
+        from ..utils.doc_store import get_doc_store
+        if settings.doc_retrieval_enabled:
+            store = get_doc_store(tenant_id)
+            # 检索目标：folder_id（跨其下全部知识库）> kb_id > 租户默认
+            effective_kb = kb_id
+            skip_retrieve = False
+            if folder_id:
+                try:
+                    folder_ids = _resolve_folder_kb_ids(tenant_id, folder_id)
+                except Exception as e:
+                    logger.warning(f"{tag} 文件夹解析失败（按未命中继续）: {e}")
+                    folder_ids = []
+                if folder_ids:
+                    effective_kb = folder_ids  # 列表 → test_retrieve 跨库检索
+                    logger.info(f"{tag} 文件夹检索 folder={folder_id} 覆盖 {len(folder_ids)} 个知识库")
+                else:
+                    skip_retrieve = True
+                    logger.info(f"{tag} 文件夹 {folder_id} 下暂无知识库 → 按未命中继续")
+            # 阶段1 检索配置：method / min_score / rerank 开关（get_config 读取失败不阻断检索）
+            try:
+                _cfg = store.get_config(effective_kb)
+                logger.info(f"{tag} 检索配置 method={_cfg.get('search_method') or 'vector'} "
+                            f"top_k={_RAG_TOP_K} min_score={_cfg.get('min_score') or 0} "
+                            f"rerank_enabled={bool(_cfg.get('rerank_enabled'))} kb={kb_label}")
+            except Exception:
+                logger.info(f"{tag} 检索配置 读取失败（忽略，继续检索）")
+            t_retr = time.perf_counter()
+            if skip_retrieve:
+                res = []
+            else:
+                # 检索用改写后的自包含问题（无改写时等于原始问题）
+                _think("检索业务文档，匹配相关知识…", "1")
+                res = await store.test_retrieve(
+                    retrieval_query or effective_question,
+                    kb_id=effective_kb, top_k=_RAG_TOP_K)
+            raw_n = len(res)
+            errs = [h for h in res if "error" in h]
+            if errs:
+                logger.warning(f"{tag} 检索返回错误 {len(errs)} 条: {errs[0].get('error')}")
+            # 阶段2 info 说明行（重排开启时生成）：检索模式/召回块数/返回条数/精排模型 摘要
+            info_head = next((h.get("text") for h in res if h.get("source") == "info"), "")
+            if info_head:
+                logger.info(f"{tag} {info_head}")
+            elif not errs:
+                logger.info(f"{tag} 重排未开启 → 按召回分数排序返回（无精排阶段）")
+            # 过滤 rerank 插入的 info 头部行 与 异常项 {error}
+            hits = [h for h in res if h.get("source") != "info" and "error" not in h]
+            had_hits = bool(hits)
+            _think(f"召回 {len(hits)} 条相关文档" if hits else "未命中相关文档，改用模型回答", "1")
+            retr_ms = round((time.perf_counter() - t_retr) * 1000)
+            logger.info(f"{tag} 召回 原始 {raw_n} 条 → 过滤后 {len(hits)} 条，检索耗时 {retr_ms}ms")
+            for h in hits:
+                logger.info(f"{tag}   ├ 命中 score={h.get('score')} source={h.get('source')} "
+                            f"chunk={h.get('chunk_index')} doc={h.get('doc_name')!r}")
+            if hits:
+                context = "\n\n".join(f"[{h['doc_name']}] {h['text']}" for h in hits)
+                # 来源卡片：按 doc_name 去重（保留最高 score）、score 降序、≤5 条
+                best: dict[str, dict] = {}
+                for h in hits:
+                    name = h.get("doc_name") or "未知文档"
+                    if name not in best or (h.get("score") or 0) > (best[name].get("score") or 0):
+                        best[name] = {
+                            "doc_name": name,
+                            "score": round(float(h.get("score") or 0), 3),
+                            "doc_id": h.get("doc_id") or "",
+                            "chunk_index": h.get("chunk_index") or 0,
+                            "source": h.get("source") or "vector",
+                        }
+                sources = sorted(best.values(), key=lambda s: s["score"], reverse=True)[:5]
+                # 召回片段：全量分块（不按 doc 去重），供前端展开折叠查看
+                snippets = [
+                    {
+                        "doc_name": h.get("doc_name") or "未知文档",
+                        "doc_id": h.get("doc_id") or "",
+                        "chunk_index": h.get("chunk_index") or 0,
+                        "score": round(float(h.get("score") or 0), 3),
+                        "source": h.get("source") or "vector",
+                        "text": (h.get("text") or "")[:300],
+                    }
+                    for h in hits
+                ]
+                logger.info(f"{tag} 后加工 来源去重 {len(sources)} 条，召回片段 {len(snippets)} 条，上下文 {len(context)} 字符")
+            else:
+                logger.info(f"{tag} 召回为空 → 按未命中继续（占位上下文，仍走模型生成）")
+        else:
+            logger.info(f"{tag} doc_retrieval_enabled=False 跳过检索 → 按未命中继续")
+    except Exception as e:
+        logger.warning(f"{tag} 文档检索失败（非致命），按未命中继续: {e}")
+
+    llm = None
+    try:
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from ..interpreter import _get_light_llm
+        t_llm = time.perf_counter()
+        llm = _get_light_llm("rag")
+        sys_prompt = _get_aux_prompt(tenant_id, "rag_default", _RAG_SYS)
+        user_content = f"【相关资料】\n{context}\n\n【用户问题】\n{effective_question}"
+        if history_digest:
+            user_content = f"【对话上下文】\n{history_digest}\n\n{user_content}"
+        _think("AI 生成回答…", "5")
+        messages = [SystemMessage(content=sys_prompt), HumanMessage(content=user_content)]
+        if on_event is not None:
+            # SSE 流式：思考 + 回答逐段推给前端过程卡（阶段标题显示「AI 生成回答」）
+            from ..llm.langchain_agent import astream_completion
+            full_text, _reasoning, _usage = await astream_completion(
+                llm, messages,
+                on_chunk=_mk_llm_delta_cb("rag_gen", "5"),
+                temperature=getattr(llm, "temperature", None) or 0.0,
+            )
+            text = full_text.strip()
+        else:
+            resp = await llm.ainvoke(messages)
+            text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
+        llm_ms = round((time.perf_counter() - t_llm) * 1000)
+        logger.info(f"{tag} 模型生成 回答 {len(text)} 字符，耗时 {llm_ms}ms")
+    except Exception as e:
+        logger.warning(f"{tag} RAG 回答生成失败: {e}")
+        text = ""
+
+    # 自检（第二段轻量调用）：有命中且已生成回答时才评估，失败降级不影响答案
+    self_check = None
+    if llm is not None and had_hits and text:
+        _think("内容自检，核对回答与检索原文…", "6")
+        self_check = await _rag_self_check(effective_question, text, snippets, llm, tag)
+
+    # 可靠性判定（硬信号）：基于 top-1 召回分，与模型回答解耦
+    reliability = _rag_reliability(hits if had_hits else [])
+
+    # 免责声明以后端判定为准：有命中片段 → 剥除模型误加的声明（弱关联也禁报「未检索到」）；
+    # 无命中且模型有回答 → 强制前置声明；text 为空则走兜底文案。
+    if had_hits:
+        if text.startswith(_RAG_DISCLAIMER):
+            text = text[len(_RAG_DISCLAIMER):].lstrip("，。;；:：\n ")
+    elif text and not text.startswith(_RAG_DISCLAIMER):
+        text = f"{_RAG_DISCLAIMER}。\n\n{text}".strip()
+
+    # 多轮持久化：把本轮 RAG 轮次写入对话（无 conversation_id 则先建对话，镜像 pipeline Step 8）
+    conv_id_out = ""
+    if settings.conversation_context_enabled:
+        conv_id_out = conversation_id or ""
+        try:
+            if conv_store is None:
+                from ..conversation.store import get_conversation_store
+                conv_store = get_conversation_store(tenant_id)
+            if not conv_id_out:
+                conv_id_out = conv_store.create(title=question[:40]).id
+            conv_store.add_turn(
+                conv_id_out, question, sql="", row_count=0,
+                key_insight=text[:150], insight=text, executed=False,
+                analysis_type="rag")
+            logger.info(f"{tag} 多轮持久化 轮次已写入 conversation={conv_id_out}")
+        except Exception as e:
+            logger.warning(f"{tag} 多轮持久化失败（不影响回答）: {e}")
+
+    # 查询历史：RAG 问答也写入历史面板（analysis_type="rag"、无 SQL、insight=答案）
+    history_id = ""
+    if text.strip():
+        try:
+            entry = get_history_store(tenant_id).add(
+                question=question, sql="", insight=text[:_RAG_ANSWER_CAP],
+                analysis_type="rag", created_by=created_by,
+            )
+            history_id = entry.id
+            logger.info(f"{tag} 历史已记录 id={history_id}")
+        except Exception as e:
+            logger.warning(f"{tag} 历史记录失败（不影响回答）: {e}")
+
+    total_ms = round((time.perf_counter() - t0) * 1000)
+    logger.info(f"{tag} 完成 来源 {len(sources)} 条，片段 {len(snippets)} 条，"
+                f"可靠性={reliability['level']}，耗时 {total_ms}ms"
+                + ("" if text else "（无回答，走兜底文案）"))
+    return {
+        "sql": "",
+        "executed": False,
+        "explanation": (text[:_RAG_ANSWER_CAP]
+                        or "抱歉，知识库中没有找到相关信息。"),
+        "sources": sources,
+        "snippets": snippets,
+        "reliability": reliability,
+        "self_check": self_check,
+        "conversation_id": conv_id_out or "",
+        "effective_question": effective_question,
+        "retrieval_query": retrieval_query,
+        "history_id": history_id,
+    }
+
+
 _META_PROMPT = """你是 OctoEver 的数据库结构讲解助手。下面是当前数据库的「表概览」（已理解每张表的用途与字段含义）和原始表结构摘要。
 
 【数据库表概览】
@@ -345,31 +873,70 @@ _META_PROMPT = """你是 OctoEver 的数据库结构讲解助手。下面是当�
 若表概览为空，则以原始表结构摘要为准作答。"""
 
 
-async def _build_meta_result(question: str, tenant_id: str) -> dict:
+async def _build_meta_result(question: str, tenant_id: str, datasource_id: str | None = None, db_name: str | None = None,
+                             db_names: list[str] | None = None) -> dict:
     """元数据问题：实时内省数据库表结构，不调 SQL 生成。
 
     - 泛指"有哪些表" → 全表清单（表名/列数/说明）；
     - 指向具体表（"介绍下XX表"）→ 该表结构卡片（用途 + 全部字段/类型/说明）。
     表详情来自 live introspection（information_schema），无需额外维护表详情数据。
+    多库时表名用 `db.table` 限定名。
     """
-    connector = get_connector(tenant_id)
-    tables = connector.get_all_tables_info()
+    _db_name, _db_names = resolve_db_scope(db_name, db_names)
+    if _db_names:
+        connector = get_connector(tenant_id, datasource_id, None, _db_names)
+        tables = connector.get_multi_db_tables_info(_db_names)
+    else:
+        connector = get_connector(tenant_id, datasource_id, _db_name)
+        tables = connector.get_all_tables_info()
+
+    # 多库：按库分组计数（保持选中库顺序），供 schema 摘要与 explanation 使用
+    by_db: dict[str, list] = {}
+    if _db_names:
+        for _t in tables:
+            by_db.setdefault(_t.db_name or "", []).append(_t)
+
+    def _cols_line(t: TableInfo, max_cols: int) -> str:
+        cols = ", ".join(
+            f"{c['name']}({c['type']})"
+            + (f" — {c['comment']}" if c.get("comment") else "")
+            for c in t.columns[:max_cols]
+        )
+        # 外键关系（表间关联）：MySQL 驱动 referred_table 为同库裸名，
+        # 多库模式下补当前库前缀，方便 LLM 回答「表之间有什么关系」。
+        if t.foreign_keys:
+            links = []
+            for fk in t.foreign_keys:
+                ref = f"{fk['referred_table']}.{fk['referred_column']}"
+                if t.db_name and "." not in ref:
+                    ref = f"{t.db_name}.{ref}"
+                links.append(f"{fk['column']} → {ref}")
+            cols += f" 【外键】{', '.join(links)}"
+        return cols
 
     def _schema_summary(max_cols: int = 100) -> str:
         lines = []
-        for t in tables:
-            cols = ", ".join(
-                f"{c['name']}({c['type']})"
-                + (f" — {c['comment']}" if c.get("comment") else "")
-                for c in t.columns[:max_cols]
-            )
-            head = f"{t.name}" + (f" — {t.comment}" if getattr(t, "comment", "") else "")
-            lines.append(f"{head}: {cols}")
+        if _db_names:
+            # 多库：按库分组 + 显式 database 标注，让 LLM 清楚每张表归属哪个库、库间关系
+            for db in _db_names:
+                grp = by_db.get(db)
+                if not grp:
+                    continue
+                lines.append(f"### 数据库 {db}（{len(grp)} 张表）")
+                for t in grp:
+                    head = f"{t.qualified_name}" + (f" — {t.comment}" if getattr(t, "comment", "") else "")
+                    lines.append(f"- {head}: {_cols_line(t, max_cols)}")
+        else:
+            # 单库保持原格式（仅追加外键信息，不改表名/结构）
+            for t in tables:
+                head = f"{t.qualified_name}" + (f" — {t.comment}" if getattr(t, "comment", "") else "")
+                lines.append(f"{head}: {_cols_line(t, max_cols)}")
         return "\n".join(lines)
 
     # 全库表概览（指纹缓存，失败不致命）：让 LLM 不用每次从原始列堆重新推导表用途
+    # 多库时跳过（db_profile 为 tenant 级单库指纹，对跨库无意义）
     profile = ""
-    if settings.db_profile_enabled:
+    if settings.db_profile_enabled and not _db_names:
         try:
             profile = await get_db_profile(tenant_id)
         except Exception as e:
@@ -388,7 +955,7 @@ async def _build_meta_result(question: str, tenant_id: str) -> dict:
         text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
         # 具体表模式：`## TABLE <name>` 之前的文本 = 用途介绍
         m = re.search(r"^##\s*TABLE\s+(\S+)\s*$", text, re.M)
-        if m and any(t.name == m.group(1) for t in tables):
+        if m and any(t.qualified_name == m.group(1) for t in tables):
             single_table = m.group(1)
             before = text[:m.start()].strip()
             single_intro = " ".join(before.split())[:120]
@@ -403,12 +970,12 @@ async def _build_meta_result(question: str, tenant_id: str) -> dict:
 
     # —— 单表详情卡片 ——
     if single_table:
-        t = next(x for x in tables if x.name == single_table)
+        t = next(x for x in tables if x.qualified_name == single_table)
         rows = [[c["name"], c["type"], c.get("comment") or ""] for c in t.columns]
         return {
             "question": question,
-            "sql": f"-- 表结构介绍：{t.name}",
-            "explanation": single_intro or f"「{t.name}」表结构（{len(t.columns)} 个字段）：",
+            "sql": f"-- 表结构介绍：{t.qualified_name}",
+            "explanation": single_intro or f"「{t.qualified_name}」表结构（{len(t.columns)} 个字段）：",
             "columns": ["字段名", "类型", "说明"],
             "rows": rows, "row_count": len(rows),
             "executed": True, "from_cache": False,
@@ -417,16 +984,26 @@ async def _build_meta_result(question: str, tenant_id: str) -> dict:
     # —— 全表清单 ——
     rows: list[list] = []
     for t in tables:
-        desc = table_descriptions.get(t.name, "")
+        desc = table_descriptions.get(t.qualified_name, "")
         if not desc:
             desc = ", ".join(c["name"] for c in t.columns[:4])
             if len(t.columns) > 4:
                 desc += f" (+{len(t.columns) - 4})"
-        rows.append([t.name, len(t.columns), desc])
+            if t.foreign_keys:
+                fk_names = ", ".join(fk["referred_table"] for fk in t.foreign_keys)
+                desc += f"（关联: {fk_names}）"
+        rows.append([t.qualified_name, len(t.columns), desc])
+    if _db_names:
+        counts = {db: len(by_db.get(db, [])) for db in _db_names}
+        db_desc = "、".join(f"{db} {n} 张" for db, n in counts.items() if n)
+        explanation = f"共 {len(_db_names)} 个数据库、{len(tables)} 张表（{db_desc}）"
+    else:
+        # 单库保持原措辞（既有测试精确断言该字符串）
+        explanation = f"数据库共有 {len(tables)} 张表"
     return {
         "question": question,
         "sql": "-- 系统内省（元数据总结，~100 token）",
-        "explanation": f"数据库共有 {len(tables)} 张表",
+        "explanation": explanation,
         "columns": ["表名", "列数", "说明"], "rows": rows, "row_count": len(rows),
         "executed": True, "from_cache": False,
     }
@@ -440,6 +1017,12 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
     logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
     t0 = time.perf_counter()
     try:
+        # RAG 问答：直接基于知识库回答，跳过意图分类与 SQL 管线（模式为权威）
+        if req.qa_mode == "rag":
+            return SQLResult(**await _build_rag_answer(req.question, get_tenant(request), req.kb_id,
+                                                      folder_id=req.folder_id, request_id=request_id,
+                                                      conversation_id=req.conversation_id,
+                                                      created_by=username))
         # 意图分类：闲聊/元数据直接短路，不触发 SQL 流水线
         intent = await _classify_intent(req.question)
         if intent == "chat":
@@ -448,9 +1031,11 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
                 return SQLResult(**chat_result)
         # 元数据问题：直接返回内省结果，不调 SQL 生成
         if intent == "meta":
-            return SQLResult(**await _build_meta_result(req.question, get_tenant(request)))
+            return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names))
 
-        data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request), intent_hint=intent)
+        data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request),
+                                  intent_hint=intent, datasource_id=req.datasource_id, db_name=req.db_name,
+                                  db_names=req.db_names)
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
         return SQLResult(**data)
     except Exception as e:
@@ -482,6 +1067,17 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
         # 后台运行 pipeline，事件通过 queue 实时流出
         async def _run_pipeline():
             try:
+                # RAG 问答：直接短路，跳过意图分类与 SQL 管线
+                if req.qa_mode == "rag":
+                    await queue.put({"stage": "rag"})
+                    rag_result = await _build_rag_answer(req.question, get_tenant(request), req.kb_id,
+                                                         folder_id=req.folder_id, request_id=request_id,
+                                                         conversation_id=req.conversation_id,
+                                                         created_by=username,
+                                                         on_event=_collect)
+                    rag_result["total_elapsed_ms"] = round((time.perf_counter() - t0) * 1000)
+                    await queue.put({"stage": "done", **rag_result})
+                    return
                 intent = await _classify_intent(req.question)
                 # 闲聊 / 元数据短路：不触发 SQL 流水线（与 /query 端点一致）
                 if intent == "chat":
@@ -491,13 +1087,16 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                         await queue.put({"stage": "done", **chat_result})
                         return
                 if intent == "meta":
-                    meta_result = await _build_meta_result(req.question, get_tenant(request))
+                    meta_result = await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names)
                     await queue.put({
                         "stage": "done", **meta_result,
                         "total_elapsed_ms": round((time.perf_counter()-t0)*1000),
                     })
                     return
-                data = await run_pipeline(req, request_id, on_event=_collect, username=username, tenant_id=get_tenant(request), intent_hint=intent)
+                data = await run_pipeline(req, request_id, on_event=_collect, username=username,
+                                         tenant_id=get_tenant(request), intent_hint=intent,
+                                         datasource_id=req.datasource_id, db_name=req.db_name,
+                                         db_names=req.db_names)
                 total_ms = round((time.perf_counter()-t0)*1000)
                 await queue.put({
                     'stage': 'done', 'question': data['question'], 'sql': data['sql'],
@@ -631,7 +1230,7 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
     if not validation.is_valid:
         return SQLResult(sql=req.sql, validation_errors=validation.errors)
 
-    executor = get_executor(get_tenant(request))
+    executor = get_executor(get_tenant(request), req.datasource_id, req.db_name, req.db_names)
     result = await executor.execute_async(req.sql)
 
     clean_rows = []

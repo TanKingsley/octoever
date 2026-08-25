@@ -79,7 +79,7 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
       </div>
       <div class="sidebar-footer">
         <a href="/" class="btn-back">← 返回工作台</a>
-        <a href="/user" class="btn-back" style="margin-top:-4px">👤 用户管理</a>
+        <a href="/user" class="btn-back" style="margin-top:-4px"><span class="icon-12" v-html="Icons.user"></span> 用户管理</a>
       </div>
     </nav>
     <!-- Main -->
@@ -93,11 +93,11 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
         </div>
       </template>
       <template v-else>
-        <div class="page-title">🏢 空间管理</div>
+        <div class="page-title" style="display:flex;align-items:center;gap:6px"><span v-html="Icons.building"></span> 空间管理</div>
 
         <!-- 创建空间 -->
         <div class="card">
-          <h3>➕ 创建新空间</h3>
+          <h3 style="display:flex;align-items:center;gap:6px"><span v-html="Icons.plus"></span> 创建新空间</h3>
           <div class="form-row">
             <div class="form-group">
               <label>空间 ID *</label>
@@ -119,7 +119,7 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
         <!-- 空间列表 -->
         <div class="card">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-            <h3 style="margin:0">📋 空间列表 ({{ tenants.length }})</h3>
+            <h3 style="margin:0;display:flex;align-items:center;gap:6px"><span v-html="Icons.copy"></span> 空间列表 ({{ tenants.length }})</h3>
             <button class="btn btn-ghost btn-sm" @click="loadTenants" :disabled="loading">
               <span v-html="Icons.refresh"></span> 刷新
             </button>
@@ -174,8 +174,8 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
                     </span>
                   </template>
                   <template v-else>
-                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)" @click="startEdit(t)">✏️ 编辑</button>
-                    <button v-if="t.id !== 'default'" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;color:var(--danger);border-color:var(--danger)" @click="deletingId=t.id">🗑 删除</button>
+                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)" @click="startEdit(t)"><span v-html="Icons.edit"></span> 编辑</button>
+                    <button v-if="t.id !== 'default'" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;color:var(--danger);border-color:var(--danger)" @click="deletingId=t.id"><span v-html="Icons.trash"></span> 删除</button>
                   </template>
                 </td>
               </tr>

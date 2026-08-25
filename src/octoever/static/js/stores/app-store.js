@@ -55,7 +55,7 @@ var AppStore = reactive({
 
   /* UI State */
   sidebarOpen: true,
-  rightbarOpen: true,
+  rightbarOpen: false,
   rightTab: 'history', // 'history' | 'favorites' | 'annotations'
   tplModalOpen: false,
   paramModalOpen: false,
@@ -64,6 +64,7 @@ var AppStore = reactive({
   profileOpen: false,
   insightTplOpen: false,
   semanticOpen: false,
+  datasourceOpen: false,  // 数据源管理弹窗
   layoutConfigOpen: false, // 前端布局配置
   docsOpen: false,  // 业务文档面板
   insightFormat: localStorage.getItem('nl2sql_insight_format') || 'card', // 'text' | 'card'
