@@ -194,11 +194,12 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 
 .chat-q .bubble { background:var(--primary); color:#fff; padding:var(--sp-sm) var(--sp-lg); border-radius:var(--r-lg) var(--r-lg) var(--r-sm) var(--r-lg); max-width:80%; font-size:var(--text-md); line-height:1.5; box-shadow:0 2px 8px rgba(30,144,255,.2); }
 .msg-time { font-size:12px; color:var(--text); font-family:'KaiTi','STKaiti','楷体',serif; flex-shrink:0; }
-/* 用户消息 hover 操作条：绝对定位在气泡正下方右侧（与原来一致），不占位 → 无布局波动 */
-.msg-actions { position:absolute; right:0; top:calc(100% + 1px); display:flex; align-items:center; gap:6px; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-sm); padding:1px 8px; box-shadow:var(--shadow); z-index:5; font-size:11px; white-space:nowrap; animation:fadeIn .12s ease; }
+/* 用户消息 hover 操作条：无背景简洁浮层，绝对定位在气泡正下方右侧，不占位 → 无布局波动 */
+.msg-actions { position:absolute; right:0; top:calc(100% + 4px); display:flex; align-items:center; gap:10px; z-index:5; font-size:11px; white-space:nowrap; color:var(--text-muted); animation:fadeIn .12s ease; }
 .msg-act-btn { background:none; border:none; cursor:pointer; font-size:12px; color:var(--text-muted); padding:0; display:inline-flex; align-items:center; line-height:1; }
 .msg-act-btn:hover { color:var(--primary); }
 .msg-act-btn.fav { color:var(--warning); }
+.msg-fav-note { color:var(--success); font-size:11px; }
 
 /* AI response */
 .chat-a { background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md); padding:var(--sp-lg); box-shadow:var(--shadow-sm); position:relative; animation:fadeIn .2s ease; border-left:3px solid var(--primary); color:var(--text); }

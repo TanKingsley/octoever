@@ -448,7 +448,7 @@ app.component('welcome-view', {
 /* Messages */
 app.component('msg-question', {
   props: ['text', 'index', 'sql'],
-  data() { return { editing: false, editText: '', hover: false, _tick: Date.now() }; },
+  data() { return { editing: false, editText: '', hover: false, favNote: '', _tick: Date.now() }; },
   mounted() { this._timer = setInterval(() => this._tick = Date.now(), 30000); },
   beforeUnmount() { clearInterval(this._timer); },
   computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); }, relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return '刚刚'; if(d<3600) return Math.floor(d/60)+'分钟前'; if(d<86400) return Math.floor(d/3600)+'小时前'; return new Date(t).toLocaleDateString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
@@ -462,7 +462,9 @@ app.component('msg-question', {
       const data = (resultMsg && resultMsg.type === 'result') ? resultMsg.data : null;
       if (!data && !wasFav) {
         Q._pendingFav = this.text;
-        Q.toast('收藏已保存，查询完成后同步 ⭐', 'success');
+        this.favNote = '已登记，查询完成后自动收藏';
+        clearTimeout(this._favTimer);
+        this._favTimer = setTimeout(() => { this.favNote = ''; }, 2500);
         return;
       }
       if (!data && wasFav) return;
@@ -495,6 +497,7 @@ app.component('msg-question', {
       </div>
     </div>
         <div v-if="!editing && hover" class="msg-actions">
+      <span v-if="favNote" class="msg-fav-note">{{ favNote }}</span>
       <span v-if="relTime" class="msg-time">{{ relTime }}</span>
       <button @click="startEdit" title="编辑重问" class="msg-act-btn">✎</button>
       <button @click="saveFav" :title="favorited?'取消收藏':'收藏'" class="msg-act-btn" :class="{fav: favorited}">{{ favorited?'★':'☆' }}</button>
