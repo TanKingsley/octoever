@@ -139,7 +139,7 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .export-fmt { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:5px; background:var(--bg); font-size:10px; font-weight:700; color:var(--text-secondary); font-family:var(--mono); transition:all .12s ease; }
 .side-divider { height:4px; background:var(--border-light); cursor:row-resize; flex-shrink:0; transition:background .2s; }
 .side-divider:hover, .side-divider.active { background:var(--primary); }
-.h-divider { height:12px; background:transparent; cursor:row-resize; flex-shrink:0; display:flex; align-items:center; }
+.h-divider { height:8px; background:transparent; cursor:row-resize; flex-shrink:0; display:flex; align-items:center; }
 .h-divider::after { content:''; display:block; width:44px; height:3px; border-radius:var(--r-full); background:var(--border); margin:0 auto; transition:background .15s; }
 .h-divider:hover::after, .h-divider.active::after { background:var(--primary); }
 
