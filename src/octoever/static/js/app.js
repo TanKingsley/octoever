@@ -494,10 +494,10 @@ app.component('msg-question', {
         <button @click="cancelEdit" title="取消" class="edit-cancel-btn">${Icons.close}</button>
       </div>
     </div>
-        <div v-if="!editing && hover" style="display:flex;align-items:center;gap:8px;margin-top:2px">
+        <div v-if="!editing && hover" class="msg-actions">
       <span v-if="relTime" class="msg-time">{{ relTime }}</span>
-      <button @click="startEdit" title="编辑重问" style="background:none;border:none;cursor:pointer;font-size:13px;color:var(--text-muted);padding:0">✎</button>
-      <button @click="saveFav" :title="favorited?'取消收藏':'收藏'" :style="{background:'none',border:'none',cursor:'pointer',fontSize:'13px',color:favorited?'var(--warning)':'var(--text-muted)',padding:'0'}">{{ favorited?'★':'☆' }}</button>
+      <button @click="startEdit" title="编辑重问" class="msg-act-btn">✎</button>
+      <button @click="saveFav" :title="favorited?'取消收藏':'收藏'" class="msg-act-btn" :class="{fav: favorited}">{{ favorited?'★':'☆' }}</button>
     </div>
   </div>`,
 });
