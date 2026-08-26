@@ -451,7 +451,7 @@ app.component('msg-question', {
   data() { return { editing: false, editText: '', hover: false, favNote: '', _tick: Date.now() }; },
   mounted() { this._timer = setInterval(() => this._tick = Date.now(), 30000); },
   beforeUnmount() { clearInterval(this._timer); },
-  computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); }, relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return '刚刚'; if(d<3600) return Math.floor(d/60)+'分钟前'; if(d<86400) return Math.floor(d/3600)+'小时前'; return new Date(t).toLocaleDateString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
+  computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); }, relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return 'just now'; if(d<3600) return Math.floor(d/60)+'m ago'; if(d<86400) return Math.floor(d/3600)+'h ago'; return new Date(t).toLocaleDateString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
   methods: {
     startEdit() { this.editText = this.text; this.editing = true; this.$nextTick(() => { const el = this.$el.querySelector('.edit-input'); if (el) { el.focus(); el.select(); } }); },
     confirmEdit() { if (!this.editText.trim()) return; this.editing = false; Q._replaceMode = true; Q._replaceIdx = (this.index != null) ? this.index + 1 : Q.messages.findIndex(m => m.type==='result'); Q._fillInput(this.editText.trim()); Q.doQuery(); },
