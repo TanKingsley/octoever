@@ -175,7 +175,7 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .col-item .col-type { font-size:9px; color:var(--text-muted); margin-left:auto; font-family:var(--mono); }
 
 /* ===== Chat ===== */
-#chat { flex:1; overflow-y:auto; padding:var(--sp-2xl) var(--sp-2xl); display:flex; flex-direction:column; gap:var(--sp-lg); scroll-behavior:smooth; }
+#chat { flex:1; overflow-y:auto; padding:var(--sp-2xl) var(--sp-lg) var(--sp-lg); display:flex; flex-direction:column; gap:var(--sp-lg); scroll-behavior:smooth; }
 
 /* Scroll-to-bottom FAB */
 .scroll-bottom-fab { position:fixed; bottom:130px; left:50%; transform:translateX(-50%); z-index:30; background:none; border:none; cursor:pointer; padding:0; animation:fab-in .2s ease-out; }
