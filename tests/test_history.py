@@ -26,6 +26,21 @@ class TestQueryHistoryStore:
         assert entry.favorite is False
         assert entry.dialect == "SQLite"
 
+    def test_add_entry_with_rag_meta(self, store):
+        rag_meta = {
+            "snippets": [{"doc_name": "风控手册", "chunk_index": 3, "source": "vector", "score": 0.92, "text": "命中片段"}],
+            "sources": [{"source": "vector", "score": 0.92}],
+            "reliability": {"level": "high", "score": 0.9, "basis": "rerank", "reason": "命中强"},
+            "self_check": {"grounded": "命中片段", "confidence": 0.85, "used": ["片段1"], "reason": ""},
+        }
+        entry = store.add("华东区销售额", "", insight="答案", analysis_type="rag", rag_meta=rag_meta)
+        assert entry.rag_meta == rag_meta
+        # 从库重新读回
+        found = store.get(entry.id)
+        assert found.rag_meta == rag_meta
+        assert found.rag_meta["snippets"][0]["doc_name"] == "风控手册"
+        assert found.rag_meta["reliability"]["level"] == "high"
+
     def test_list_all(self, store):
         store.add("查询1", "SELECT 1")
         store.add("查询2", "SELECT 2")

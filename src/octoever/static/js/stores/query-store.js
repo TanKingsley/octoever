@@ -1158,8 +1158,9 @@ var QueryStore = reactive({
         (r.turns || []).forEach(t => {
           this.messages.push({ type:'q', text:t.question, id:Date.now()+Math.random(), time:t.created_at });
           if (t.analysis_type === 'rag') {
-            // RAG 轮：重建知识库问答卡（未持久化 sources/reliability → 仅正文）
-            this.messages.push({ type:'rag', text:t.insight || t.key_insight || '', snippets: [], reliability: null, selfCheck: null, id:Date.now()+Math.random() });
+            // RAG 轮：重建知识库问答卡（rag_meta 持久化召回证据/片段；旧数据无则仅正文）
+            const rm = t.rag_meta || {};
+            this.messages.push({ type:'rag', text:t.insight || t.key_insight || '', sources: rm.sources || [], snippets: rm.snippets || [], reliability: rm.reliability || null, selfCheck: rm.self_check || null, totalElapsedMs: 0, id:Date.now()+Math.random() });
           } else {
             this.messages.push({ type:'result', data: {
               sql: t.sql,

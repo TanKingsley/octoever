@@ -75,6 +75,21 @@ class TestConversationStore:
         assert turns[0].question == "q1"
         assert turns[1].question == "q2"
 
+    def test_add_turn_with_rag_meta(self, store):
+        conv = store.create()
+        rag_meta = {
+            "snippets": [{"doc_name": "反诈手册", "chunk_index": 1, "source": "rerank", "score": 0.95, "text": "命中片段"}],
+            "sources": [{"source": "rerank", "score": 0.95}],
+            "reliability": {"level": "high", "score": 0.95, "basis": "rerank", "reason": "命中强"},
+            "self_check": {"grounded": "命中片段", "confidence": 0.9, "used": ["片段1"], "reason": ""},
+        }
+        store.add_turn(conv.id, "RAG问题", "", insight="答案", analysis_type="rag", rag_meta=rag_meta)
+        turns = store.get_all_turns(conv.id)
+        assert len(turns) == 1
+        assert turns[0].rag_meta == rag_meta
+        assert turns[0].rag_meta["snippets"][0]["doc_name"] == "反诈手册"
+        assert turns[0].rag_meta["reliability"]["level"] == "high"
+
     def test_get_turns_respects_limit(self, store):
         conv = store.create()
         for i in range(MAX_CONTEXT_TURNS + 3):

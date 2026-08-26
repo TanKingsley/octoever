@@ -902,6 +902,37 @@ class TestRagMode:
         assert data["sources"][1]["doc_name"] == "常见诈骗话术清单.xlsx"
         assert calls == [], "RAG 不应触发 SQL 生成"
 
+    def test_rag_persists_evidence_to_db(self, client, monkeypatch):
+        """RAG 召回证据（snippets/sources/reliability/self_check）应随轮次落库，
+        重放会话时能完整还原知识库问答卡。"""
+        self._patch_rag_llm(monkeypatch, "知识库答案：受害人账户……")
+        self._patch_doc_store(monkeypatch, self.HITS)
+        resp = client.post("/api/v1/query", json={
+            "question": "受害人账户怎么统计？", "qa_mode": "rag"})
+        assert resp.status_code == 200
+
+        from octoever.api.deps import get_history_store
+        from octoever.conversation.store import get_conversation_store
+        # 历史走 deps（未 patch）；对话走 conversation.store 真实实现
+        # （client fixture 把 deps.get_conversation_store patch 成 None 以隔离上下文）
+        hist = get_history_store("default").list_all()
+        rag_entries = [e for e in hist if e.analysis_type == "rag"]
+        assert len(rag_entries) == 1, "RAG 回答应写入历史"
+        rm = rag_entries[0].rag_meta
+        assert rm.get("snippets"), "历史应落库召回片段"
+        assert rm["snippets"][0]["doc_name"] == "反诈预警处置流程.md"
+        assert rm["snippets"][0]["text"] == self.HITS[0]["text"]
+        assert rm.get("reliability"), "历史应落库可靠性/依据召回"
+        assert "self_check" in rm, "历史应落库自检键（值可为空——模型自检降级时为空 dict）"
+
+        turns = get_conversation_store("default").get_all_turns(
+            get_conversation_store("default").list_all()[0].id)
+        rag_turns = [t for t in turns if t.analysis_type == "rag"]
+        assert len(rag_turns) == 1, "RAG 轮次应写入对话"
+        t_rm = rag_turns[0].rag_meta
+        assert t_rm.get("snippets") and t_rm["snippets"][0]["doc_name"] == "反诈预警处置流程.md"
+        assert t_rm.get("reliability") and "self_check" in t_rm
+
     def test_rag_stream_hit_returns_sources_in_done(self, client, monkeypatch):
         """SSE 端点：done 事件携带 sources，且先有 stage=rag 检索事件。"""
         self._patch_rag_llm(monkeypatch, "流式知识库答案")

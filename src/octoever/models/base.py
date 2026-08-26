@@ -99,3 +99,9 @@ def init_meta_db() -> None:
         ensure_share_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ shares 表补列失败（不影响启动，后续操作可能缺列）: {e}")
+    # conversation_turns / query_history 补 rag_meta（RAG 召回证据 + 片段持久化）
+    try:
+        from .utilities import ensure_rag_meta_columns
+        ensure_rag_meta_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ rag_meta 补列失败（不影响启动，后续 RAG 证据不落库）: {e}")

@@ -247,3 +247,34 @@ def ensure_share_columns(engine) -> list[str]:
     if added:
         logger.info(f"📋 shares 表补列: {', '.join(added)}")
     return added
+
+
+# ── 幂等补列：对话轮次 / 查询历史加 rag_meta（RAG 召回证据 + 片段持久化） ──
+
+_RAG_META_TABLES = {
+    "conversation_turns": "rag_meta",
+    "query_history": "rag_meta",
+}
+
+
+def ensure_rag_meta_columns(engine) -> list[str]:
+    """给 conversation_turns / query_history 补 rag_meta JSON 列（幂等，跨 SQLite/MySQL）。
+
+    与 ensure_board_columns 同一模式：create_all 不碰已有表，这里先自省再 ALTER。
+    rag_meta 存 RAG 轮次的召回证据：snippets(召回片段) / sources / reliability /
+    self_check(依据召回+置信度+引用片段)，用于重放会话时完整还原知识库问答卡。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    added: list[str] = []
+    with engine.connect() as conn:
+        for table, col in _RAG_META_TABLES.items():
+            existing = {c["name"] for c in inspector.get_columns(table)}
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE {table} ADD COLUMN {col} JSON"))
+                added.append(f"{table}.{col}")
+        conn.commit()
+    if added:
+        logger.info(f"📋 rag_meta 补列: {', '.join(added)}")
+    return added

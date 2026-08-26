@@ -806,6 +806,15 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
     elif text and not text.startswith(_RAG_DISCLAIMER):
         text = f"{_RAG_DISCLAIMER}。\n\n{text}".strip()
 
+    # RAG 召回证据打包：snippets(召回片段) / sources / reliability / self_check 一起落库，
+    # 重放会话时完整还原知识库问答卡（此前只存答案文本，证据刷新即丢）。
+    rag_meta = {
+        "snippets": snippets or [],
+        "sources": sources or [],
+        "reliability": reliability or {},
+        "self_check": self_check or {},
+    }
+
     # 多轮持久化：把本轮 RAG 轮次写入对话（无 conversation_id 则先建对话，镜像 pipeline Step 8）
     conv_id_out = ""
     if settings.conversation_context_enabled:
@@ -819,7 +828,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
             conv_store.add_turn(
                 conv_id_out, question, sql="", row_count=0,
                 key_insight=text[:150], insight=text, executed=False,
-                analysis_type="rag")
+                analysis_type="rag", rag_meta=rag_meta)
             logger.info(f"{tag} 多轮持久化 轮次已写入 conversation={conv_id_out}")
         except Exception as e:
             logger.warning(f"{tag} 多轮持久化失败（不影响回答）: {e}")
@@ -830,7 +839,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
         try:
             entry = get_history_store(tenant_id).add(
                 question=question, sql="", insight=text[:_RAG_ANSWER_CAP],
-                analysis_type="rag", created_by=created_by,
+                analysis_type="rag", created_by=created_by, rag_meta=rag_meta,
             )
             history_id = entry.id
             logger.info(f"{tag} 历史已记录 id={history_id}")

@@ -120,6 +120,7 @@ class HistoryEntryOut(BaseModel):
     insight: str = ""
     followup_questions: list[str] = []
     analysis_type: str = ""
+    rag_meta: dict = {}
 
 
 class HistoryListOut(BaseModel):
@@ -206,6 +207,7 @@ class ConversationTurnOut(BaseModel):
     followup_questions: list[str] = []
     analysis_type: str = ""
     rows: list = []
+    rag_meta: dict = {}
 
 
 class ConversationDetailOut(BaseModel):

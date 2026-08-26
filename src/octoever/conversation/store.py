@@ -40,6 +40,7 @@ class ConversationTurn:
     followup_questions: list = field(default_factory=list)
     analysis_type: str = ""
     rows: list = field(default_factory=list)
+    rag_meta: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -55,6 +56,8 @@ class ConversationTurn:
         for f in ("insight", "analysis_type", "execution_error"):
             if not isinstance(getattr(turn, f), str):
                 setattr(turn, f, "")
+        if not isinstance(turn.rag_meta, dict):
+            turn.rag_meta = {}
         return turn
 
 
@@ -110,6 +113,7 @@ class ConversationStore:
             followup_questions=row.followup_questions if row.followup_questions else [],
             analysis_type=row.analysis_type or "",
             rows=row.rows if row.rows else [],
+            rag_meta=row.rag_meta if row.rag_meta else {},
         )
 
     # ---- Conversation CRUD ----
@@ -215,6 +219,7 @@ class ConversationStore:
         columns: list | None = None, executed: bool = False,
         execution_error: str = "",
         rows: list | None = None,
+        rag_meta: dict | None = None,
     ) -> ConversationTurn | None:
         from ..models.base import get_meta_session
         from ..models.nl2sql import Conversation as ConvModel
@@ -254,6 +259,7 @@ class ConversationStore:
                 key_insight=key_insight, insight=insight,
                 followup_questions=followup_questions or [],
                 analysis_type=analysis_type, rows=rows or [],
+                rag_meta=rag_meta or {},
             )
             session.add(turn_row)
             session.flush()
@@ -283,6 +289,7 @@ class ConversationStore:
             key_insight=key_insight, insight=insight,
             followup_questions=followup_questions or [],
             analysis_type=analysis_type, rows=rows or [],
+            rag_meta=rag_meta or {},
         )
 
     def get_turns(self, conv_id: str, limit: int = MAX_CONTEXT_TURNS) -> list[ConversationTurn]:

@@ -36,6 +36,7 @@ class HistoryEntry:
     insight: str = ""
     followup_questions: list[str] = field(default_factory=list)
     analysis_type: str = ""
+    rag_meta: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -50,6 +51,8 @@ class HistoryEntry:
             entry.insight = ""
         if not isinstance(entry.analysis_type, str):
             entry.analysis_type = ""
+        if not isinstance(entry.rag_meta, dict):
+            entry.rag_meta = {}
         return entry
 
 
@@ -74,12 +77,14 @@ class QueryHistoryStore:
             insight=row.insight or "",
             followup_questions=row.followup_questions if row.followup_questions else [],
             analysis_type=row.analysis_type or "",
+            rag_meta=row.rag_meta if row.rag_meta else {},
         )
 
     def add(self, question: str, sql: str, dialect: str = "SQL",
             row_count: int = 0, from_cache: bool = False,
             insight: str = "", followup_questions: list[str] | None = None,
-            analysis_type: str = "", created_by: str = "") -> HistoryEntry:
+            analysis_type: str = "", created_by: str = "",
+            rag_meta: dict | None = None) -> HistoryEntry:
         from ..models.base import get_meta_session
         from ..models.nl2sql import HistoryEntry as HistoryModel
 
@@ -101,6 +106,7 @@ class QueryHistoryStore:
                 insight=insight,
                 followup_questions=followup_questions or [],
                 analysis_type=analysis_type,
+                rag_meta=rag_meta or {},
             )
             session.add(row)
             session.flush()
@@ -119,6 +125,7 @@ class QueryHistoryStore:
                 from_cache=from_cache, insight=insight,
                 followup_questions=followup_questions or [],
                 analysis_type=analysis_type,
+                rag_meta=rag_meta or {},
             )
         except Exception:
             session.rollback()

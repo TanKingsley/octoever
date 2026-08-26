@@ -46,6 +46,7 @@ class ConversationTurn(Base):
     followup_questions: Mapped[list] = mapped_column(JSON, default=list)
     analysis_type: Mapped[str] = mapped_column(String(64), default="")
     rows: Mapped[list] = mapped_column(JSON, default=list)
+    rag_meta: Mapped[dict] = mapped_column(JSON, default=dict)
 
     conversation: Mapped["Conversation"] = relationship(back_populates="turns")
 
@@ -67,6 +68,7 @@ class HistoryEntry(Base):
     insight: Mapped[str] = mapped_column(Text, default="")
     followup_questions: Mapped[list] = mapped_column(JSON, default=list)
     analysis_type: Mapped[str] = mapped_column(String(64), default="")
+    rag_meta: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class FewShotExample(Base):
