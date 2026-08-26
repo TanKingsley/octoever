@@ -196,6 +196,10 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .msg-time { font-size:12px; color:var(--text); font-family:'KaiTi','STKaiti','楷体',serif; flex-shrink:0; }
 /* 用户消息 hover 操作条：无背景简洁浮层，绝对定位在气泡正下方右侧，不占位 → 无布局波动 */
 .msg-actions { position:absolute; right:0; top:calc(100% + 4px); display:flex; align-items:center; gap:10px; z-index:5; font-size:11px; white-space:nowrap; color:var(--text-muted); animation:fadeIn .12s ease; }
+/* 悬停桥：气泡→操作条之间留白是死区，鼠标一离开气泡就触发 mouseleave 导致操作条消失点不到；
+   用 ::before 向上延伸一条透明可命中区域（跨过空隙并向上叠 2px 保证无亚像素缝隙），
+   鼠标从气泡滑向按钮全程仍在 .chat-q 子孙上，mouseleave 不触发 */
+.msg-actions::before { content:''; position:absolute; left:0; right:0; bottom:100%; height:6px; }
 .msg-act-btn { background:none; border:none; cursor:pointer; font-size:12px; color:var(--text-muted); padding:0; display:inline-flex; align-items:center; line-height:1; }
 .msg-act-btn:hover { color:var(--primary); }
 .msg-act-btn.fav { color:var(--warning); }
