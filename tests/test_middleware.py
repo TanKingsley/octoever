@@ -252,6 +252,68 @@ class TestTenantMiddlewareSecurity:
         assert client.get("/foo/bar.html").status_code == 200
 
 
+class TestSharePublicRead:
+    """分享链接匿名可读（sid 即访问凭证，uuid hex 不可猜），列表与创建仍需登录。"""
+
+    def _build_app(self):
+        app = FastAPI()
+
+        @app.get("/api/v1/shares/list")
+        async def list_shares():
+            return {"items": []}
+
+        @app.post("/api/v1/shares")
+        async def create_share():
+            return {"id": "x"}
+
+        @app.get("/api/v1/shares/{sid}")
+        async def get_share(sid: str):
+            return {"id": sid}
+
+        app.add_middleware(TenantMiddleware)
+        return TestClient(app)
+
+    @pytest.fixture
+    def _sec(self, monkeypatch):
+        """关闭测试旁路，使用固定 JWT 密钥。"""
+        monkeypatch.setattr("octoever.config.settings.jwt_secret", "test-secret-mw")
+        monkeypatch.setattr("octoever.config.settings.test_auth_bypass", "")
+
+    def test_anon_get_share_public(self, _sec):
+        """匿名 GET /api/v1/shares/{sid} 放行（分享页无需登录取数）。"""
+        client = self._build_app()
+        assert client.get("/api/v1/shares/abc123").status_code == 200
+        assert client.get("/api/v1/shares/abc123").json()["id"] == "abc123"
+
+    def test_anon_share_page_public(self, _sec):
+        """匿名 GET /share/{sid} 页面放行（回归：页面路径此前 401，导致分享链接整体打不开）。"""
+        app = FastAPI()
+
+        @app.get("/share/{sid}")
+        async def share_page(sid: str):
+            return {"sid": sid}
+
+        @app.get("/api/v1/shares/{sid}")
+        async def get_share(sid: str):
+            return {"id": sid}
+
+        app.add_middleware(TenantMiddleware)
+        client = TestClient(app)
+        assert client.get("/share/abc123").status_code == 200
+        assert client.get("/share/abc123").json()["sid"] == "abc123"
+        assert client.get("/api/v1/shares/abc123").status_code == 200
+
+    def test_share_list_requires_auth(self, _sec):
+        """GET /api/v1/shares/list 仍需登录（不漏分享列表）。"""
+        client = self._build_app()
+        assert client.get("/api/v1/shares/list").status_code == 401
+
+    def test_create_share_requires_auth(self, _sec):
+        """POST /api/v1/shares 仍需登录（匿名不可创建分享）。"""
+        client = self._build_app()
+        assert client.post("/api/v1/shares").status_code == 401
+
+
 class TestCombinedMiddleware:
     """测试鉴权 + 限流组合。"""
 

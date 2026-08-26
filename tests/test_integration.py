@@ -383,5 +383,30 @@ class TestSSEStreaming:
             monkeypatch.undo()
 
 
+class TestTemplatePageCacheHeaders:
+    """模板页统一禁用浏览器缓存。
+
+    回归背景：/board 等模板页不以 .html 结尾，既走不到 NoCacheStaticMiddleware 的 html
+    分支，_PAGES 路由此前又只为部分页面显式设 Cache-Control，导致这些页面被浏览器启发式
+    缓存——前端改动后用户刷新仍看到旧页面（例如分享按钮一直不出现）。
+    """
+
+    def test_board_page_no_cache(self):
+        from octoever.main import app
+
+        client = TestClient(app)
+        r = client.get("/board")
+        assert r.status_code == 200
+        assert "no-cache, no-store, must-revalidate" in r.headers.get("cache-control", "")
+
+    def test_login_page_no_cache(self):
+        from octoever.main import app
+
+        client = TestClient(app)
+        r = client.get("/login")
+        assert r.status_code == 200
+        assert "no-cache, no-store, must-revalidate" in r.headers.get("cache-control", "")
+
+
 # Helper for test apps
 from fastapi import FastAPI

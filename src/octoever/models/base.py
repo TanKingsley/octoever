@@ -75,12 +75,27 @@ def init_meta_db() -> None:
     fresh dev database.
     """
     engine = get_meta_engine()
+    alembic_managed = False
     try:
         from sqlalchemy import inspect
         if "alembic_version" in inspect(engine).get_table_names():
+            alembic_managed = True
             logger.info("检测到 alembic_version 表，跳过 create_all（schema 由 Alembic 管理）")
-            return
     except Exception:
         # 无法自省（如空 URL / 未连接）时仍尝试 create_all，兼容旧行为
         pass
-    Base.metadata.create_all(bind=engine)
+    if not alembic_managed:
+        Base.metadata.create_all(bind=engine)
+    # create_all 不会给已存在的表加列；boards 补 owner/visibility 等策展字段（幂等，逐列检查后 ALTER）。
+    # 在 alembic 与 create_all 两种模式下都执行，防「重启新代码但迁移未升级」时看板接口缺列 502。
+    try:
+        from .utilities import ensure_board_columns
+        ensure_board_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ boards 表补列失败（不影响启动，后续操作可能缺列）: {e}")
+    # shares 补 kind/cards（单卡 / 整板合集分享）
+    try:
+        from .utilities import ensure_share_columns
+        ensure_share_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ shares 表补列失败（不影响启动，后续操作可能缺列）: {e}")

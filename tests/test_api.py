@@ -1495,3 +1495,66 @@ class TestExamplesEndpoint:
     def test_delete_not_found(self, client):
         resp = client.delete("/api/v1/examples/nonexistent")
         assert resp.status_code == 404
+
+
+class TestBoardShareRoute:
+    """整板合集分享路由（kind='board'）：创建 → 匿名读取 → 删除。"""
+
+    def test_board_share_roundtrip(self, client):
+        cards = []
+        for i in range(3):
+            cards.append({
+                "question": f"图表{i}",
+                "sql": f"SELECT {i}",
+                "insight": f"**洞察{i}**",
+                "columns": ["a", "b"],
+                "rows": [[f"r{i}", i]],
+                "chart_img": "data:image/png;base64,abc",
+            })
+        resp = client.post("/api/v1/shares", json={
+            "kind": "board", "question": "业务看板", "sql": "", "insight": "",
+            "columns": [], "rows": [], "chart_img": "", "cards": cards, "expire_days": 0,
+        })
+        assert resp.status_code == 200
+        d = resp.json()
+        assert d["url"].startswith("/share/")
+        sid = d["id"]
+
+        got = client.get(f"/api/v1/shares/{sid}")
+        assert got.status_code == 200
+        data = got.json()
+        assert data["kind"] == "board"
+        assert len(data["cards"]) == 3
+        assert data["cards"][0]["question"] == "图表0"
+        assert data["cards"][2]["rows"] == [["r2", 2]]
+
+        assert client.delete(f"/api/v1/shares/{sid}").json()["status"] == "ok"
+        assert client.get(f"/api/v1/shares/{sid}").status_code == 404
+
+    def test_board_share_caps_cards_and_rows(self, client):
+        cards = [{
+            "question": f"卡{i}",
+            "columns": ["a"],
+            "rows": [[j] for j in range(300)],
+        } for i in range(30)]  # 30 卡 × 300 行，触发路由裁剪
+        resp = client.post("/api/v1/shares", json={
+            "kind": "board", "question": "超大看板", "sql": "",
+            "cards": cards, "expire_days": 7,
+        })
+        assert resp.status_code == 200
+        sid = resp.json()["id"]
+        data = client.get(f"/api/v1/shares/{sid}").json()
+        assert len(data["cards"]) == 20  # 封顶 20 卡
+        assert len(data["cards"][0]["rows"]) == 100  # 每卡 100 行
+        assert client.delete(f"/api/v1/shares/{sid}").status_code == 200
+
+    def test_card_share_default_kind(self, client):
+        resp = client.post("/api/v1/shares", json={
+            "question": "单卡", "sql": "SELECT 1", "columns": ["a"], "rows": [[1]],
+        })
+        assert resp.status_code == 200
+        sid = resp.json()["id"]
+        data = client.get(f"/api/v1/shares/{sid}").json()
+        assert data["kind"] == "card"
+        assert data["cards"] == []
+        assert client.delete(f"/api/v1/shares/{sid}").status_code == 200

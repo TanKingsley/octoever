@@ -11,7 +11,7 @@
 | `index.html` | 主工作台，NL→SQL 查询 + 对话 + Schema 浏览 |
 | `login.html` | JWT 登录认证 |
 | `dashboard.html` | 监控大盘，查询量/缓存命中率/错误率/趋势图 |
-| `board.html` | 业务看板，卡片拖拽 + ECharts 图表 |
+| `board.html` | 业务看板(业务前门):策展内容(owner/可见范围/发布状态)+ 卡片拖拽 + ECharts;viewer 登录落地此页 |
 | `share.html` | 匿名查看分享的查询结果 |
 
 ---

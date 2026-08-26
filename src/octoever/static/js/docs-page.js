@@ -191,6 +191,7 @@ const DocsPage = {
       return { '--p': pct + '%', '--accent': color || 'var(--primary)' };
     },
     toast: function(msg, type, duration) {
+      return; // 右上角 toast 已按用户要求整体关闭，方法保留为空以便未来恢复
       var dur = duration || 2500;
       var container = document.querySelector('.docs-toast-container');
       if (!container) {

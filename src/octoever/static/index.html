@@ -97,6 +97,7 @@
   <profile-modal v-if="App.profileOpen" :open="App.profileOpen" @close="App.profileOpen=false"></profile-modal>
   <settings-modal v-if="App.settingsOpen" :open="App.settingsOpen" @close="App.settingsOpen=false"></settings-modal>
   <tpl-modal v-if="App.tplModalOpen" :open="App.tplModalOpen" @close="App.tplModalOpen=false"></tpl-modal>
+  <pin-board-modal v-if="Q.pinBoardOpen" :open="Q.pinBoardOpen" @close="Q.closePinPicker()"></pin-board-modal>
   <insight-tpl-modal v-if="App.insightTplOpen" :open="App.insightTplOpen" @close="App.insightTplOpen=false"></insight-tpl-modal>
   <semantic-modal v-if="App.semanticOpen" :open="App.semanticOpen" @close="App.semanticOpen=false"></semantic-modal>
   <datasource-modal v-if="App.datasourceOpen" :open="App.datasourceOpen" @close="App.datasourceOpen=false"></datasource-modal>

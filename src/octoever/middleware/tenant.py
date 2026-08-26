@@ -35,6 +35,7 @@ _PUBLIC_PREFIXES = (
     "/api/v1/health",
     "/docs", "/api/docs", "/openapi.json", "/redoc",
     "/static/", "/js/", "/css/", "/img/", "/extraction-dist/",
+    "/share/",  # 分享页面静态壳匿名可访问；数据由 /api/v1/shares/{sid} 匿名接口单独提供
     "/favicon.ico",
 )
 # 完整路径匹配（避免 "/" 误匹配所有路径）
@@ -78,6 +79,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
             return await self._dispatch_with_tenant(request, call_next)
 
         if request.method == "OPTIONS":
+            return await self._dispatch_with_tenant(request, call_next)
+
+        # 分享链接匿名可读：sid 即访问凭证（uuid hex，不可猜），分享列表与管理仍需登录
+        if request.method == "GET" and path.startswith("/api/v1/shares/") and not path.endswith("/list"):
             return await self._dispatch_with_tenant(request, call_next)
 
         # 扩展名豁免仅对非 API 路径生效。所有业务数据接口都在 /api/v1 前缀下，

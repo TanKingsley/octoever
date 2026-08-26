@@ -11,6 +11,7 @@
 * { margin:0; padding:0; box-sizing:border-box; }
 body { font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif; background:var(--bg); color:var(--text); height:calc(100vh - 20px); }
 .container { max-width:900px; margin:0 auto; padding:30px 20px; }
+.container-wide { max-width:none; }
 .card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.04); }
 .card h1 { font-size:18px; margin-bottom:12px; }
 .meta { font-size:11px; color:var(--text-dim); margin-bottom:16px; }
@@ -25,6 +26,17 @@ tr:hover td { background:var(--bg); }
 .error { text-align:center; padding:60px; color:var(--text-muted); }
 .spinner { width:24px; height:24px; border:2px solid var(--border); border-top-color:var(--primary); border-radius:50%; animation:spin .6s linear infinite; margin:60px auto; }
 @keyframes spin { to{transform:rotate(360deg)} }
+/* 整板合集分享：多图表网格 */
+.board-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,400px)); gap:16px; justify-content:center; }
+.board-card-title { font-size:14px; font-weight:600; margin-bottom:10px; color:var(--text); }
+.empty-chart { text-align:center; padding:20px; color:var(--text-dim); font-size:12px; background:var(--bg); border-radius:8px; }
+.detail-toggle { background:none; border:1px solid var(--border); color:var(--primary); font-size:11px; padding:3px 10px; border-radius:6px; cursor:pointer; }
+.detail-toggle:hover { border-color:var(--primary); }
+/* 明细表格横向滚动：列多时在卡片宽度内左右拖动查看，不覆盖其它卡片 */
+.detail-scroll { max-width:100%; overflow-x:auto; }
+.detail-scroll table { min-width:100%; }
+.detail-scroll th, .detail-scroll td { white-space:nowrap; }
+@media (max-width:700px){ .board-grid { grid-template-columns:1fr; } }
 [data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --border:#26364f; --text:#e2e8f0; --text-muted:#94a3b8; --text-dim:#64748b; --primary:#818cf8; --primary-light:#1e1b4b; }
 </style>
 <style></style>
@@ -33,6 +45,37 @@ tr:hover td { background:var(--bg); }
 <div id="app">
   <div v-if="loading" class="container"><div class="spinner"></div></div>
   <div v-else-if="error" class="container"><div class="card error"><h2 style="display:flex;align-items:center;gap:6px"><span v-html="Icons.link"></span> 分享不存在或已过期</h2><p style="margin-top:8px;font-size:13px">{{ error }}</p></div></div>
+  <!-- 整板合集分享：多图表网格 -->
+  <div v-else-if="isBoard" class="container container-wide">
+    <div class="card">
+      <h1 style="display:flex;align-items:center;gap:8px"><span v-html="Icons.share"></span> {{ data.question||'看板分享' }}</h1>
+      <div class="meta">{{ (data.cards||[]).length }} 张图表 | 生成时间: {{ data.created_at?.slice(0,16) }}</div>
+      <div class="insight" style="margin-bottom:0">{{ metaNote }}</div>
+    </div>
+    <div class="board-grid">
+      <div v-for="(c,idx) in (data.cards||[])" :key="idx" class="card" style="margin-bottom:0;display:flex;flex-direction:column">
+        <div class="board-card-title">{{ c.question||('图表 '+(idx+1)) }}</div>
+        <div v-if="c.chart_img" style="text-align:center;margin-bottom:10px;flex:1"><img :src="c.chart_img" style="max-width:100%;max-height:260px;border:1px solid var(--border);border-radius:8px" alt="图表"></div>
+        <div v-else class="empty-chart" style="margin-bottom:10px">（无图表数据）</div>
+        <div v-if="c.insight" class="insight" style="padding:10px 12px;margin-bottom:10px" v-html="cardHtml[idx]"></div>
+        <div style="margin-top:auto">
+          <button class="detail-toggle" @click="toggleDetail(idx)">{{ detailOpen[idx] ? '收起数据明细 ▲' : '查看数据明细 ▼' }}</button>
+          <div v-if="detailOpen[idx]" style="margin-top:10px">
+            <div v-if="c.sql" class="sql">{{ c.sql }}</div>
+            <div class="detail-scroll">
+              <table v-if="c.columns&&c.columns.length">
+                <thead><tr><th v-for="h in c.columns">{{ h }}</th></tr></thead>
+                <tbody><tr v-for="(r,ri) in (c.rows||[]).slice(0,100)" :key="ri"><td v-for="v in r">{{ v??'' }}</td></tr></tbody>
+              </table>
+              <div v-else class="meta">（该图表暂无明细数据）</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="footer">OctoEver · 看板分享链接</div>
+  </div>
+  <!-- 单卡分享 -->
   <div v-else class="container">
     <div class="card">
       <h1 style="display:flex;align-items:center;gap:8px"><span v-html="Icons.chart"></span> {{ data.question||'数据分享' }}</h1>
@@ -52,24 +95,52 @@ tr:hover td { background:var(--bg); }
 <script src="/js/icons.js?v={{CACHE_VER}}"></script>
 <script>
 const { createApp, reactive } = Vue;
+function mdHtml(text) {
+  let t = String(text||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  t = t.replace(/\n/g,'<br>'); t = t.replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
+  t = t.replace(/^- (.+)/gm,'<li>$1</li>');
+  return t;
+}
 const app = createApp({
   setup() {
-    const state = reactive({ loading:true, error:'', data:{}, renderedInsight:'' });
+    const state = reactive({ loading:true, error:'', data:{}, renderedInsight:'', cardHtml:{}, detailOpen:{} });
     const sid = location.pathname.split('/share/')[1]||'';
     (async () => {
       try {
         const r = await fetch('/api/v1/shares/'+sid);
         if (!r.ok) { state.error='分享不存在或已过期'; state.loading=false; return; }
         state.data = await r.json();
-        let t = (state.data.insight||'').replace(/&/g,'&amp;').replace(/</g,'<').replace(/>/g,'>');
-        t = t.replace(/\n/g,'<br>'); t = t.replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
-        t = t.replace(/^- (.+)/gm,'<li>$1</li>');
-        state.renderedInsight = t;
+        if (state.data.kind === 'board') {
+          const h = {};
+          (state.data.cards||[]).forEach(function(c,i){ h[i]=mdHtml(c.insight||''); });
+          state.cardHtml = h;
+        } else {
+          state.renderedInsight = mdHtml(state.data.insight||'');
+        }
       } catch(e) { state.error = '加载失败'; }
       state.loading = false;
     })();
-    return { state, get data() { return state.data; }, get loading() { return state.loading; },
-             get error() { return state.error; }, get renderedInsight() { return state.renderedInsight; } };
+    return {
+      state,
+      get data() { return state.data; },
+      get loading() { return state.loading; },
+      get error() { return state.error; },
+      get renderedInsight() { return state.renderedInsight; },
+      get cardHtml() { return state.cardHtml; },
+      get detailOpen() { return state.detailOpen; },
+      get isBoard() { return state.data && state.data.kind === 'board'; },
+      get metaNote() {
+        const cards = (state.data.cards||[]);
+        const n = cards.filter(function(c){ return c.chart_img; }).length;
+        return '这份看板合集包含 ' + cards.length + ' 张图表，其中 ' + n + ' 张已生成图表快照，点击「查看数据明细」可展开每张图表的 SQL 与数据。';
+      },
+      toggleDetail(idx) {
+        const open = state.detailOpen[idx] ? false : true;
+        Object.keys(state.detailOpen).forEach(function(k){ state.detailOpen[k] = false; });
+        state.detailOpen[idx] = open;
+      },
+      Icons,
+    };
   }
 });
 app.mount('#app');

@@ -298,14 +298,20 @@ if static_dir.exists():
             content = (static_dir / _file).read_text()
             content = content.replace(_CACHE_VER_PLACEHOLDER, _cache_version())
             content = content.replace("{{UPLOAD_MAX_BATCH}}", str(settings.upload_max_batch))
-            return Response(content=content, media_type="text/html", headers=_headers or {})
+            # 所有模板页统一禁用缓存：/board 等不以 .html 结尾，走不到下方中间件的 html 分支，
+            # 缺 Cache-Control 会被浏览器启发式缓存，前端改动后用户看不到新页面（分享按钮等）。
+            h = dict(_headers or {})
+            h.setdefault("Cache-Control", "no-cache, no-store, must-revalidate")
+            return Response(content=content, media_type="text/html", headers=h)
 
         app.get(_path, include_in_schema=False)(_page)
 
     @app.get("/share/{sid}", include_in_schema=False)
     async def share_page(sid: str):
-        """分享页面。"""
-        return FileResponse(str(static_dir / "share.html"))
+        """分享页面（与其它页面一致替换 CACHE_VER，避免图标资源缓存永不失效）。"""
+        content = (static_dir / "share.html").read_text()
+        content = content.replace(_CACHE_VER_PLACEHOLDER, _cache_version())
+        return Response(content=content, media_type="text/html")
 
 
 def _init_wizard():

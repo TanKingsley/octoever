@@ -66,6 +66,7 @@ const app = createApp({
         if (App.layoutConfigOpen) { App.layoutConfigOpen = false; return; }
         if (App.profileOpen) { App.profileOpen = false; return; }
         if (App.shortcutsOpen) { App.shortcutsOpen = false; return; }
+        if (Q.pinBoardOpen) { Q.closePinPicker(); return; }
         if (ERModal.open) { ERModal.open = false; return; }
         // 关侧边面板
         if (App.rightbarOpen) { App.rightbarOpen = false; return; }
@@ -877,7 +878,7 @@ app.component('insight-card', {
 
 app.component('result-card', {
   props: ['data','thinkStages'],
-  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false, pinned:false }; },
+  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false }; },
   computed: {
     cmTheme() { return App.theme; },
     sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
@@ -914,7 +915,15 @@ app.component('result-card', {
     _destroyEditCM() { if(this._editCM){ const cm=this._editCM; this._editCM=null; try { cm.toTextArea(); } catch(e) { /* DOM already removed */ } } },
     cancelEdit() { this._destroyEditCM(); this.editing=false; },
     async reRun() { if(this._editCM)this.editedSql=this._editCM.getValue(); if(!this.editedSql.trim())return; try{const r=await fetch('/api/v1/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql:this.editedSql.trim()})});const d=await r.json();Q.currentResult=d; const idx=Q.messages.findIndex(m=>m.type==='result'&&m.data===this.data); if(idx>=0)Q.messages[idx].data=d; this._destroyEditCM(); this.editing=false; Q.toast('SQL 已重新执行','success');}catch(e){this._destroyEditCM(); this.editing=false; Q.toast('执行失败: '+e.message,'error');} },
-    copyCurl(sql) { const s=sql.replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\n/g,' '); navigator.clipboard.writeText('curl -X POST '+location.origin+'/api/v1/execute -H "Content-Type: application/json" -d \'{"sql":"'+s+'"}\''); Q.toast('cURL 已复制','success'); },
+    flash(data, key) { try { data[key]=Date.now(); } catch(e){} setTimeout(()=>{ try { data[key]=null; } catch(e){} }, 2500); },
+    copySql(data) { navigator.clipboard.writeText(data.sql).catch(()=>{}); this.flash(data,'_copiedAt'); },
+    copyCurl(data) {
+      const s=(data.sql||'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\n/g,' ');
+      const token=localStorage.getItem('nl2sql_token')||'';
+      const auth=token?' -H "Authorization: Bearer '+token+'"':'';
+      navigator.clipboard.writeText('curl -X POST '+location.origin+'/api/v1/execute'+auth+' -H "Content-Type: application/json" -d \'{"sql":"'+s+'"}\'').catch(()=>{});
+      this.flash(data,'_curlAt');
+    },
     async formatAndUpdate(d) {
       const f = await Q.formatSql(d.sql);
       if (f !== d.sql) {
@@ -939,7 +948,7 @@ app.component('result-card', {
   template: `<div class="chat-a result-wrap" :class="{split:thinkOpen}">
     <div class="result-main">
     <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'"><span v-html="data.from_cache?Icons.zap:Icons.robot"></span> {{ data.from_cache?'缓存命中':'LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0"><span v-html="Icons.tool"></span> 修复 {{ data.retry_count }} 次</span><span :class="confidenceBadgeClass" v-if="data.confidence"><span class="conf-dot" v-html="Icons.dot"></span> 置信度 {{ data.confidence.score||0 }}</span><span class="badge time" v-if="data.total_elapsed_ms"><span v-html="Icons.clock"></span> {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span><button v-if="thinkStages && thinkStages.length" class="btn btn-sm btn-ghost think-toggle" @click="thinkOpen=!thinkOpen" title="查看思考过程"><span v-html="Icons.thinking"></span> 思考过程 {{ thinkOpen?'◂':'▸' }}</button></div>
-    <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="navigator.clipboard.writeText(data.sql);Q.toast('SQL 已复制','success')">${Icons.copy} 复制</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data.sql)">${Icons.terminal} cURL</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button class="btn btn-sm btn-ghost" @click="Q.pinToBoard(data); pinned=true" title="固定到看板"><span v-html="pinned?Icons.check:Icons.pin"></span>{{ pinned?' 已固定':'' }}</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">${Icons.download}</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接">${Icons.link}</button></div></div>
+    <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="copySql(data)" :style="{color:data._copiedAt?'var(--success)':''}"><span v-if="!data._copiedAt" v-html="Icons.copy"></span>{{ data._copiedAt?'已复制':'复制' }}</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data)" :style="{color:data._curlAt?'var(--success)':''}"><span v-if="!data._curlAt" v-html="Icons.terminal"></span>{{ data._curlAt?'已复制':'cURL' }}</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button v-if="App.can('board_create')" class="btn btn-sm btn-ghost" @click="Q.openPinPicker(data)" title="固定到看板" :style="{color:data._pinnedAt?'var(--success)':''}"><span v-if="!data._pinnedAt" v-html="Icons.pin"></span>{{ data._pinnedAt?'已固定':'固定' }}</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">${Icons.download} 下载</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接" :style="{color:data._sharedAt?'var(--success)':''}"><span v-if="!data._sharedAt" v-html="Icons.link"></span>{{ data._sharedAt?'已复制':'分享' }}</button></div></div>
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun"><span v-html="Icons.play"></span> 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong><span v-html="Icons.error"></span> 执行错误</strong><br>{{ data.execution_error }}</div>
     <div class="hint-warn" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong><span v-html="Icons.warning"></span> SQL 校验未通过</strong><div style="margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>
@@ -2139,23 +2148,45 @@ app.component('email-schedule-modal', {
 /* Share List Modal */
 app.component('share-list-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { shares:[], loading:true }; },
+  data() { return { shares:[], loading:true, delArmId:null, copiedId:null }; },
   methods: {
-    async load() { this.loading=true; try{this.shares=await fetch('/api/v1/shares/list').then(r=>r.json());}catch(e){} this.loading=false; },
-    async del(sid) { if(!confirm('删除此分享？链接将立即失效。'))return; await fetch('/api/v1/shares/'+sid,{method:'DELETE'}); await this.load(); },
-    copy(sid) { navigator.clipboard.writeText(location.origin+'/share/'+sid); Q.toast('已复制链接','success'); },
+    async load() { this.loading=true; try{this.shares=await fetch('/api/v1/shares/list').then(r=>r.json());}catch(e){this.shares=[];} this.loading=false; },
+    nowStr() { var d=new Date(); function p(n){return n<10?'0'+n:''+n;} return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds()); },
+    expiryText(s) { if(!s.expires_at) return '永久'; if(s.expires_at<this.nowStr()) return '已过期'; return s.expires_at.slice(0,10)+' 过期'; },
+    expiryStyle(s) { if(!s.expires_at) return {color:'var(--success)',fontWeight:600}; if(s.expires_at<this.nowStr()) return {color:'var(--danger)',fontWeight:600}; return {color:'var(--text-dim)'}; },
+    expiredCount() { var n=this.nowStr(); return this.shares.filter(s=>s.expires_at&&s.expires_at<n).length; },
+    delClick(s) {
+      if (this.delArmId===s.id) { this.delArmId=null; this.del(s.id); return; }
+      this.delArmId=s.id; var self=this;
+      setTimeout(function(){ if(self.delArmId===s.id) self.delArmId=null; }, 3000);
+    },
+    async del(sid) { try{ await fetch('/api/v1/shares/'+sid,{method:'DELETE'}); await this.load(); }catch(e){} },
+    async clearExpired() {
+      var n=this.nowStr();
+      var expired=this.shares.filter(s=>s.expires_at&&s.expires_at<n);
+      for (const s of expired) { try{ await fetch('/api/v1/shares/'+s.id,{method:'DELETE'}); }catch(e){} }
+      await this.load();
+    },
+    copy(sid) { navigator.clipboard.writeText(location.origin+'/share/'+sid); this.copiedId=sid; var self=this; setTimeout(function(){ if(self.copiedId===sid) self.copiedId=null; }, 2000); },
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:560px;max-height:70vh"><h2><span class="h2-ico" v-html="Icons.link"></span> 分享管理 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:620px;max-height:70vh"><h2><span class="h2-ico" v-html="Icons.share"></span> 分享管理 <span style="font-size:11px;font-weight:400;color:var(--text-dim)">{{ shares.length }} 条</span> <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+    <div style="padding:0 18px 10px;display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-dim)">
+      <span>链接无需登录即可访问，知道链接的人都能打开</span>
+      <span style="flex:1"></span>
+      <button v-if="expiredCount()" @click="clearExpired" style="font-size:10px;padding:3px 10px;border:1px solid var(--danger);color:var(--danger);background:none;border-radius:5px;cursor:pointer">清理 {{ expiredCount() }} 条已过期</button>
+    </div>
     <div v-if="loading" style="text-align:center;padding:30px"><span class="spinner"></span></div>
     <div v-else style="overflow-y:auto;flex:1">
-      <div v-if="!shares.length" style="text-align:center;padding:40px;color:var(--text-muted);font-size:13px">暂无分享记录，查询结果后可通过分享按钮创建</div>
-      <div v-for="s in shares" :key="s.id" style="display:flex;align-items:center;padding:8px 10px;border-bottom:1px solid var(--border);gap:8px;font-size:11px">
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ s.question||'未命名' }}</span>
+      <div v-if="!shares.length" style="text-align:center;padding:40px;color:var(--text-muted);font-size:13px">暂无分享记录，看板卡片或查询结果点击「分享」即可创建</div>
+      <div v-for="s in shares" :key="s.id" style="display:flex;align-items:center;padding:9px 10px;border-bottom:1px solid var(--border);gap:10px;font-size:11px">
+        <span v-if="s.kind" style="flex-shrink:0;font-size:9px;padding:1px 7px;border-radius:8px;font-weight:600" :style="s.kind==='board'?'color:var(--primary);background:var(--primary-light)':'color:#b45309;background:#fef3c7'">{{ s.kind==='board'?'整板':'卡片' }}</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="s.question">{{ s.question||(s.kind==='board'?'整板分享':'未命名卡片') }}</span>
         <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ s.created_at?.slice(0,10) }}</span>
-        <button @click="copy(s.id)" style="background:none;border:none;cursor:pointer;font-size:12px;padding:2px 4px;color:var(--primary);display:inline-flex"><span class="icon-12" v-html="Icons.copy"></span></button>
-        <button @click="del(s.id)" style="background:none;border:none;cursor:pointer;font-size:12px;padding:2px 4px;color:var(--danger)">${Icons.trash}</button>
+        <span style="font-size:10px;flex-shrink:0" :style="expiryStyle(s)">{{ expiryText(s) }}</span>
+        <button @click="copy(s.id)" title="复制链接" style="flex-shrink:0;font-size:10px;padding:3px 8px;border:1px solid;border-radius:5px;cursor:pointer" :style="{color:copiedId===s.id?'var(--success)':'var(--primary)',borderColor:copiedId===s.id?'var(--success)':'var(--primary)',background:'none'}">{{ copiedId===s.id?'已复制':'复制' }}</button>
+        <button @click="delClick(s)" :title="delArmId===s.id?'确认删除':'删除'" style="flex-shrink:0;font-size:10px;padding:3px 8px;border:1px solid;border-radius:5px;cursor:pointer;font-weight:600" :style="delArmId===s.id?{color:'#fff',background:'var(--danger)',borderColor:'var(--danger)'}:{color:'var(--danger)',borderColor:'var(--danger)',background:'none'}">{{ delArmId===s.id?'确认删除':'删除' }}</button>
       </div>
     </div>
   </div></div>`,
@@ -2425,6 +2456,32 @@ window.showConfirm3 = function(msg, primaryText, secondaryText, cancelText) {
     document.body.appendChild(overlay);
   });
 };
+
+/* 固定到看板：选板弹窗（列出当前用户可编辑的看板） */
+app.component('pin-board-modal', {
+  props: ['open'],
+  emits: ['close'],
+  methods: {
+    createNew() {
+      const n = prompt('新看板名称：', '我的看板');
+      if (n) Q.createBoardAndPin(n);
+    },
+  },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:460px;max-height:75vh"><h2><span class="h2-ico" v-html="Icons.pin"></span> 固定到看板 <button class="modal-close" @click="$emit('close')">✕</button></h2>
+    <div style="font-size:12px;color:var(--text-muted);padding:0 2px 10px">选择要把这张图表固定到哪块看板：</div>
+    <div style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;flex:1;padding:2px">
+      <div v-for="b in Q.pinBoards" :key="b.id" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;cursor:pointer;transition:border-color .15s,background .15s" :style="{borderColor:b.status==='draft'?'var(--text-dim)':''}" @click="Q.confirmPin(b.id)">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;color:var(--text)">{{ b.name || '未命名' }}<span v-if="b.status==='draft'" style="font-size:9px;color:var(--text-dim);border:1px solid var(--border);border-radius:8px;padding:0 6px;font-weight:400">草稿</span></div>
+          <div v-if="b.description" style="font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">{{ b.description }}</div>
+          <div style="font-size:10px;color:var(--text-dim);margin-top:2px">{{ (b.cards||[]).length }} 张卡片{{ b.updated_at ? ' · 更新于 ' + (b.updated_at||'').slice(0,10) : '' }}</div>
+        </div>
+        <span style="color:var(--primary);font-size:12px;flex-shrink:0">固定 →</span>
+      </div>
+      <div v-if="!Q.pinBoards.length" style="font-size:12px;color:var(--text-dim);text-align:center;padding:18px 0">没有可固定的看板</div>
+      <button class="btn btn-sm btn-ghost" style="border:1px dashed var(--border);color:var(--primary);justify-content:center" @click="createNew" :disabled="Q.pinning"><span v-html="Icons.plus"></span> 新建看板并固定</button>
+    </div></div></div>`,
+});
 
 app.mount('#app');
 

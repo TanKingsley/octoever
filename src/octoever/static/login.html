@@ -101,7 +101,8 @@ async function login() {
       localStorage.setItem('nl2sql_last_user', data.username);
       // 登录成功一律进主页（不再因默认口令强制跳 /user 改密）
       localStorage.removeItem('nl2sql_must_change_pw');
-      window.location.href = '/';
+      // 双受众前门：业务用户(viewer)落地看板首页，数据团队/admin 落地查询工作台
+      window.location.href = (data.role === 'viewer') ? '/board' : '/';
     } else {
       err.textContent = data.detail || '登录失败';
       // 账号被锁定 → 显示邮箱重置入口（错误信息含"锁定"字样）

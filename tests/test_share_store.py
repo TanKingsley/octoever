@@ -59,3 +59,45 @@ class TestShareStore:
 
     def test_singleton(self):
         assert get_share_store("default") is get_share_store("default")
+
+    # ── 整板合集分享（kind='board'）──
+
+    def test_board_share_create_get(self):
+        s = ShareStore(tenant_id="test-board-share")
+        cards = [
+            {"question": "销量趋势", "sql": "SELECT 1", "insight": "**上升**",
+             "columns": ["月份", "销量"], "rows": [["01", 10], ["02", 20]],
+             "chart_img": "data:image/png;base64,xxx"},
+            {"question": "渠道占比", "sql": "SELECT 2", "insight": "",
+             "columns": ["渠道", "占比"], "rows": [["直营", 0.6]]},
+        ]
+        sh = s.create("业务看板", "", kind="board", cards=cards, expire_days=30)
+        assert sh.kind == "board"
+        assert len(sh.cards) == 2
+
+        got = s.get(sh.id)
+        assert got is not None
+        assert got.kind == "board"
+        assert len(got.cards) == 2
+        assert got.cards[0]["question"] == "销量趋势"
+        assert got.cards[0]["rows"] == [["01", 10], ["02", 20]]
+        assert got.cards[0]["chart_img"] == "data:image/png;base64,xxx"
+        assert got.cards[1]["columns"] == ["渠道", "占比"]
+
+    def test_board_share_default_kind_is_card(self):
+        s = ShareStore(tenant_id="test-board-share")
+        sh = s.create("单卡", "SELECT 1", kind="card")
+        assert sh.kind == "card"
+        assert sh.cards == []
+        got = s.get(sh.id)
+        assert got.kind == "card"
+        assert got.cards == []
+
+    def test_board_share_to_dict_caps_card_rows(self):
+        s = ShareStore(tenant_id="test-board-share")
+        rows = [[i, i * 2] for i in range(600)]
+        sh = s.create("大看板", "", kind="board",
+                      cards=[{"question": "卡", "columns": ["a", "b"], "rows": rows}])
+        d = sh.to_dict()
+        assert d["kind"] == "board"
+        assert len(d["cards"][0]["rows"]) == 500  # 每张卡片行数封顶

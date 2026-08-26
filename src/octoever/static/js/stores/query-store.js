@@ -26,6 +26,9 @@ var QueryStore = reactive({
   executing: false,
   currentResult: null,
 
+  /* 固定到看板（选板弹窗） */
+  pinBoardOpen: false, pinBoards: [], pinData: null, pinning: false,
+
   /* Conversation */
   currentConvId: null,
   conversations: [],
@@ -1283,16 +1286,11 @@ var QueryStore = reactive({
     } catch(e) {}
   },
 
-  /* Toast notifications */
+  /* Toast notifications —— 右上角 toast 已按用户要求整体关闭，方法保留为空以便未来恢复 */
   toasts: [],
 
   toast(text, type='info', duration=3000) {
-    const id = Date.now() + Math.random();
-    this.toasts.push({ id, text, type });
-    setTimeout(() => {
-      const idx = this.toasts.findIndex(t => t.id === id);
-      if (idx >= 0) this.toasts.splice(idx, 1);
-    }, duration);
+    // no-op：不再弹出任何右上角提示
   },
 
   /* Parameter templates */
@@ -1367,19 +1365,21 @@ var QueryStore = reactive({
 
   async shareResult(data) {
     if (!data) data = this.currentResult;
-    if (!data || !data.sql) { this.toast('无数据可分享', 'error'); return; }
+    if (!data || !data.sql) return;
     let chartImg = '';
     try { const cs = document.querySelectorAll('canvas'); for (const c of cs) { if (c.width>100&&c.height>100&&c.style.width!=='0px') { chartImg=c.toDataURL('image/png'); break; } } } catch(e) {}
     try {
       const r = await fetch('/api/v1/shares', { method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ question: data.question||'', sql: data.sql, insight: data.insight||'',
           columns: data.columns||[], rows: this._originalRows||data.rows||[], chart_img: chartImg, expire_days: 7 }) });
-      if (!r.ok) { this.toast('分享失败: '+r.status, 'error'); return; }
+      if (!r.ok) return;
       const d = await r.json();
       const url = location.origin + d.url;
-      try { await navigator.clipboard.writeText(url); this.toast('🔗 链接已复制，7天后过期', 'success', 4000); }
-      catch(e) { this.toast('链接: ' + url, 'success', 6000); }
-    } catch(e) { this.toast('分享失败: ' + e.message, 'error'); }
+      try { await navigator.clipboard.writeText(url); } catch(e) {}
+      // 安静反馈：分享按钮短暂变「已复制」（非 toast）
+      try { data._sharedAt = Date.now(); } catch(e) {}
+      setTimeout(function(){ try { data._sharedAt = null; } catch(e){} }, 2500);
+    } catch(e) { /* 静默 */ }
   },
 
   async exportReport(data) {
@@ -1406,28 +1406,68 @@ var QueryStore = reactive({
     } catch(e) { this.toast('导出失败', 'error'); }
   },
 
-  async pinToBoard(data) {
-    if (!data || !data.sql) {
-      this.toast('没有可固定的图表数据', 'error'); return;
+  _boardLevel(r) { return {super_admin:200,admin:100,analyst:60,editor:40,viewer:20}[r]||0; },
+  _editableBoards(boards) {
+    // 看板已有 owner/可见性：只固定到「当前用户可编辑」的看板，避免对他人看板 403
+    const _me = localStorage.getItem('nl2sql_user') || '';
+    const _role = localStorage.getItem('nl2sql_role') || 'viewer';
+    const _level = this._boardLevel;
+    return (boards||[]).filter(function(b){
+      if (_role==='admin'||_role==='super_admin') return true;
+      if (b.owner && b.owner===_me) return true;
+      if (!b.owner) return _level(_role) >= 40;   // 历史无主看板：editor+ 可编辑
+      return false;
+    });
+  },
+  async openPinPicker(data) {
+    if (!data || !data.sql) return;
+    let boards = [];
+    try { boards = await fetch('/api/v1/boards').then(r=>r.json()); }
+    catch(e) { return; }
+    const mine = this._editableBoards(boards);
+    if (!mine.length) {
+      if (this._boardLevel(localStorage.getItem('nl2sql_role') || 'viewer') < 40) return;
+      // 无可编辑看板时自动创建默认看板（服务端写入 owner=当前用户）
+      try {
+        const b = await fetch('/api/v1/boards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name:'我的看板'}) }).then(r=>r.json());
+        mine.push(b);
+      } catch(e) { return; }
     }
+    // 只有一块可编辑看板 → 直接固定，不弹选择
+    if (mine.length === 1) { await this.confirmPin(mine[0].id, data); return; }
+    this.pinData = data;
+    this.pinBoards = mine;
+    this.pinBoardOpen = true;
+  },
+  async confirmPin(bid, data) {
+    const d = data || this.pinData;
+    if (!d || !d.sql || !bid) return;
+    this.pinning = true;
     try {
-      const boards = await fetch('/api/v1/boards').then(r=>r.json());
-      if (!boards || !boards.length) {
-        // 自动创建默认看板
-        try {
-          const b = await fetch('/api/v1/boards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name:'我的看板'}) }).then(r=>r.json());
-          boards.push(b);
-        } catch(e) { this.toast('创建看板失败，请先访问 /board', 'error'); return; }
-      }
-      const bid = boards[0].id;
       const r = await fetch('/api/v1/boards/'+bid+'/cards', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ question: data.question || '', sql: data.sql,
+        body: JSON.stringify({ question: d.question || '', sql: d.sql,
           chart_type: this.chartType || 'bar', x_col: this.xCol||0, y_col: this.yCol||1, width: 2 })
       });
-      if (r.ok) this.toast('📌 已固定到看板', 'success');
-      else this.toast('固定失败', 'error');
-    } catch(e) { this.toast('固定失败', 'error'); }
+      if (r.ok) {
+        // 安静反馈：结果卡「固定」按钮短暂变 ✓已固定（非 toast）
+        try { d._pinnedAt = Date.now(); } catch(e) {}
+        setTimeout(function(){ try { d._pinnedAt = null; } catch(e){} }, 2500);
+        this.closePinPicker();
+      }
+    } catch(e) { /* 失败保持弹窗打开，静默不打扰 */ }
+    finally { this.pinning = false; }
+  },
+  closePinPicker() { this.pinBoardOpen = false; this.pinData = null; this.pinBoards = []; },
+  async createBoardAndPin(name) {
+    const n = (name || '').trim() || '我的看板';
+    this.pinning = true;
+    try {
+      const b = await fetch('/api/v1/boards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name:n}) }).then(r=>r.json());
+      const d = this.pinData;
+      if (d && d.sql) { await this.confirmPin(b.id, d); }
+    } catch(e) { /* 静默 */ }
+    finally { this.pinning = false; }
   },
 
   async _executeSavedFav(f) {

@@ -42,16 +42,24 @@ class BoardCard:
 
 @dataclass
 class Board:
-    """一个看板。"""
+    """一个看板（策展内容：owner / 可见范围 / 发布状态）。"""
     id: str
     name: str
     cards: list[BoardCard] = None
     created_at: str = ""
     updated_at: str = ""
+    owner: str = ""                  # 创建人用户名；空 = 历史无主看板（全员可见）
+    visibility: str = "team"         # team | role | private
+    visible_roles: list = None       # visibility=role 时的角色白名单
+    status: str = "published"        # draft | published
+    description: str = ""            # 看板描述（画廊展示用）
+    sort_order: int = 0              # 画廊手动排序（越小越靠前；新建缺省自动 max+1）
 
     def __post_init__(self):
         if self.cards is None:
             self.cards = []
+        if self.visible_roles is None:
+            self.visible_roles = []
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -62,7 +70,49 @@ class Board:
     def from_dict(cls, d: dict) -> "Board":
         cards = [BoardCard.from_dict(c) for c in d.get("cards", [])]
         return cls(id=d.get("id", ""), name=d.get("name", ""), cards=cards,
-                   created_at=d.get("created_at", ""), updated_at=d.get("updated_at", ""))
+                   created_at=d.get("created_at", ""), updated_at=d.get("updated_at", ""),
+                   owner=d.get("owner", ""), visibility=d.get("visibility", "team"),
+                   visible_roles=d.get("visible_roles") or [], status=d.get("status", "published"),
+                   description=d.get("description", ""), sort_order=d.get("sort_order", 0))
+
+
+def board_can_see(board: Board, username: str, role: str) -> bool:
+    """当前用户是否能看到这个看板。
+
+    - admin/super_admin 或 owner 恒可见；
+    - 草稿仅数据团队（analyst/editor 及以上）+ owner 可见，业务(viewer)不可见；
+    - private 仅 owner；role 按角色白名单；team / 历史无主(owner 空) 全员可见。
+    """
+    if role in ("admin", "super_admin"):
+        return True
+    if board.owner and board.owner == username:
+        return True
+    if board.status == "draft" and role not in ("analyst", "editor"):
+        return False
+    if board.visibility == "private":
+        return bool(board.owner) and board.owner == username
+    if board.visibility == "role":
+        return role in (board.visible_roles or [])
+    return True  # team / 历史无主
+
+
+def board_can_edit(board: Board, username: str, role: str) -> bool:
+    """当前用户能否编辑（改名/改可见性/发布/增删卡片/删除）这个看板。
+
+    - admin/super_admin 恒可；
+    - owner 恒可；
+    - 历史无主(owner 空)看板：editor+（level>=40）可编辑，兼容现状；
+    - 否则不可。
+    """
+    if role in ("admin", "super_admin"):
+        return True
+    if board.owner and board.owner == username:
+        return True
+    if not board.owner:
+        from .permissions import get_role_level
+        if get_role_level(role) >= 40:
+            return True
+    return False
 
 
 
@@ -97,10 +147,20 @@ class BoardStore:
             name=row.name or "",
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
             updated_at=row.updated_at.strftime("%Y-%m-%d %H:%M:%S") if row.updated_at else "",
+            owner=row.owner or "",
+            visibility=row.visibility or "team",
+            visible_roles=list(row.visible_roles or []),
+            status=row.status or "published",
+            description=row.description or "",
+            sort_order=row.sort_order or 0,
             cards=[],  # populated separately
         )
 
-    def list_boards(self) -> list[Board]:
+    def list_boards(self, username: str | None = None, role: str | None = None) -> list[Board]:
+        """列出看板。
+
+        带 username/role 时按可见性过滤（业务前门用）；无参时返回租户全部看板（向后兼容）。
+        """
         from ..models.base import get_meta_session
         from ..models.utilities import Board as BoardModel, BoardCard as CardModel
 
@@ -108,10 +168,12 @@ class BoardStore:
         try:
             board_rows = session.query(BoardModel).filter(
                 BoardModel.tenant_id == self._tenant_id,
-            ).all()
+            ).order_by(BoardModel.sort_order, BoardModel.updated_at.desc()).all()
             result = []
             for br in board_rows:
                 board = self._orm_to_board(br)
+                if username is not None and role is not None and not board_can_see(board, username, role):
+                    continue
                 cards = session.query(CardModel).filter(
                     CardModel.board_id == br.id,
                 ).order_by(CardModel.position).all()
@@ -142,7 +204,11 @@ class BoardStore:
         finally:
             session.close()
 
-    def create_board(self, name: str) -> Board:
+    def create_board(self, name: str, owner: str = "",
+                     visibility: str = "team", visible_roles: list | None = None,
+                     status: str = "published",
+                     description: str = "", sort_order: int | None = None) -> Board:
+        from sqlalchemy import func
         from ..models.base import get_meta_session
         from ..models.utilities import Board as BoardModel
 
@@ -150,16 +216,28 @@ class BoardStore:
         now = datetime.now()
         session = get_meta_session()
         try:
+            # 缺省 sort_order 时自动取「当前租户 max+1」，保证唯一，画廊交换排序才有意义
+            if sort_order is None:
+                max_so = session.query(func.max(BoardModel.sort_order)).filter(
+                    BoardModel.tenant_id == self._tenant_id,
+                ).scalar()
+                sort_order = int(max_so or 0) + 1
             row = BoardModel(
                 id=bid,
                 tenant_id=self._tenant_id,
                 name=name,
                 created_at=now,
                 updated_at=now,
+                owner=owner or None,
+                visibility=visibility or "team",
+                visible_roles=visible_roles or [],
+                status=status or "published",
+                description=description or "",
+                sort_order=sort_order or 0,
             )
             session.add(row)
             session.commit()
-            logger.info(f"📋 看板创建: name={name}, id={bid}")
+            logger.info(f"📋 看板创建: name={name}, id={bid}, owner={owner or '-'}")
             return self._orm_to_board(row)
         except Exception:
             session.rollback()

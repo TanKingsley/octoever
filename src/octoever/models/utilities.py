@@ -2,12 +2,15 @@
 Utility tables — audit log, favorites, shares, boards, approvals, docs, annotations.
 """
 
+import logging
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
+
+logger = logging.getLogger(__name__)
 
 
 class AuditLogEntry(Base):
@@ -51,6 +54,8 @@ class Share(Base):
     columns: Mapped[list] = mapped_column(JSON, default=list)
     rows: Mapped[list] = mapped_column(JSON, default=list)
     chart_img: Mapped[str] = mapped_column(Text, default="")
+    kind: Mapped[str] = mapped_column(String(16), default="card")  # 'card' 单卡 | 'board' 整板合集
+    cards: Mapped[list] = mapped_column(JSON, default=list)        # board 合集：每张卡片的快照
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
@@ -64,6 +69,14 @@ class Board(Base):
     name: Mapped[str] = mapped_column(String(128), default="")
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    # 策展内容属性（owner/可见范围/发布状态）——历史看板 owner 为空 = 全员可见
+    owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    visibility: Mapped[str] = mapped_column(String(16), default="team")  # team | role | private
+    visible_roles: Mapped[list | None] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16), default="published")  # draft | published
+    # 画廊元数据：描述 + 手动排序（sort_order 越小越靠前；新建时缺省自动取 max+1 保证唯一）
+    description: Mapped[str] = mapped_column(Text, default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class BoardCard(Base):
@@ -168,3 +181,69 @@ class Annotation(Base):
     status: Mapped[str] = mapped_column(String(16), default="")
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+# ── 幂等补列：boards 表加策展字段（create_all 模式不碰已有表，需手动 ALTER） ──
+
+_BOARD_NEW_COLS = [
+    ("owner", "VARCHAR(64)"),
+    ("visibility", "VARCHAR(16) DEFAULT 'team'"),
+    ("visible_roles", "JSON"),
+    ("status", "VARCHAR(16) DEFAULT 'published'"),
+    ("description", "TEXT"),
+    ("sort_order", "INT DEFAULT 0"),
+]
+
+
+def ensure_board_columns(engine) -> list[str]:
+    """给已有 boards 表补 owner/visibility/visible_roles/status 列（幂等，跨 SQLite/MySQL）。
+
+    create_all 只建缺失的表，不会给已存在的表加列；本函数仿 kb/migrate._ensure_schema
+    （MySQL 无 ADD COLUMN IF NOT EXISTS，先自省已有列再 ALTER）。方言无关：用 SQLAlchemy
+    inspector.get_columns 拿现有列，SQLite / MySQL 都支持 ALTER TABLE ... ADD COLUMN。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    existing = {c["name"] for c in inspector.get_columns("boards")}
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in _BOARD_NEW_COLS:
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE boards ADD COLUMN {col} {ddl}"))
+                added.append(col)
+        conn.commit()
+    if added:
+        logger.info(f"📋 boards 表补列: {', '.join(added)}")
+    return added
+
+
+# ── 幂等补列：shares 表加分享类型（单卡 / 整板合集） ──
+
+_SHARE_NEW_COLS = [
+    ("kind", "VARCHAR(16) DEFAULT 'card'"),
+    ("cards", "JSON"),
+]
+
+
+def ensure_share_columns(engine) -> list[str]:
+    """给已有 shares 表补 kind/cards 列（幂等，跨 SQLite/MySQL）。
+
+    与 ensure_board_columns 同一模式：create_all 不碰已有表，这里先自省再 ALTER。
+    kind 区分单卡分享与整板合集分享；cards 存整板快照（每张卡片的 question/sql/
+    insight/columns/rows/chart_img）。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    existing = {c["name"] for c in inspector.get_columns("shares")}
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in _SHARE_NEW_COLS:
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE shares ADD COLUMN {col} {ddl}"))
+                added.append(col)
+        conn.commit()
+    if added:
+        logger.info(f"📋 shares 表补列: {', '.join(added)}")
+    return added

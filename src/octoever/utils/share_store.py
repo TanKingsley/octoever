@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Share:
-    """一条分享。"""
+    """一条分享。kind='card' 单卡；kind='board' 整板合集（cards 存每张卡片快照）。"""
     id: str
     question: str
     sql: str
@@ -27,21 +27,32 @@ class Share:
     columns: list = None
     rows: list = None
     chart_img: str = ""
+    kind: str = "card"
+    cards: list = None
     created_at: str = ""
     expires_at: str = ""
 
     def __post_init__(self):
         if self.columns is None: self.columns = []
         if self.rows is None: self.rows = []
+        if self.cards is None: self.cards = []
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        d["rows"] = d["rows"][:500]  # 最多展示500行
+        d["rows"] = d["rows"][:500]  # 单卡最多展示500行
+        if self.kind == "board" and isinstance(self.cards, list):
+            # 整板合集：每张卡片行数也封顶，避免分享页一次性拉爆
+            d["cards"] = [dict(c) if isinstance(c, dict) else {} for c in self.cards]
+            for c in d["cards"]:
+                rows = c.get("rows")
+                if isinstance(rows, list):
+                    c["rows"] = rows[:500]
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "Share":
-        return cls(**{k: d.get(k, "" if k not in ("columns", "rows") else []) for k in cls.__dataclass_fields__.keys()})
+        defaults = {"columns": [], "rows": [], "cards": []}
+        return cls(**{k: d.get(k, defaults.get(k, "")) for k in cls.__dataclass_fields__.keys()})
 
 
 
@@ -60,13 +71,16 @@ class ShareStore:
             columns=row.columns if row.columns else [],
             rows=row.rows if row.rows else [],
             chart_img=row.chart_img or "",
+            kind=(row.kind or "card") if hasattr(row, "kind") else "card",
+            cards=row.cards if hasattr(row, "cards") and row.cards else [],
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
             expires_at=row.expires_at.strftime("%Y-%m-%d %H:%M:%S") if row.expires_at else "",
         )
 
     def create(self, question: str, sql: str, insight: str = "",
                columns: list | None = None, rows: list | None = None,
-               chart_img: str = "", expire_days: int = 0) -> Share:
+               chart_img: str = "", expire_days: int = 0,
+               kind: str = "card", cards: list | None = None) -> Share:
         from ..models.base import get_meta_session
         from ..models.utilities import Share as ShareModel
 
@@ -87,6 +101,8 @@ class ShareStore:
                 columns=columns or [],
                 rows=(rows or [])[:500],
                 chart_img=chart_img,
+                kind=kind or "card",
+                cards=cards or [],
                 created_at=now,
                 expires_at=expires_at,
             )
