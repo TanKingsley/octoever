@@ -1271,17 +1271,67 @@ app.component('app-select', {
 
 /* QueryControls */
 app.component('query-controls', {
+  data() { return { settingsOpen: false }; },
   template: `<div class="controls">
     <svg class="ctrl-defs" aria-hidden="true"><defs>
       <linearGradient id="ctrl-rainbow" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="#ef4444"/><stop offset="16%" stop-color="#f97316"/><stop offset="33%" stop-color="#facc15"/><stop offset="50%" stop-color="#22c55e"/><stop offset="66%" stop-color="#06b6d4"/><stop offset="83%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#8b5cf6"/>
       </linearGradient>
     </defs></svg>
-    <div class="ctrl-group">
-      <label class="ctrl-toggle"><input type="checkbox" v-model="Q.opts.execute"><span class="mini-switch"></span><span class="toggle-label">执行SQL</span></label>
       <label class="ctrl-toggle"><input type="checkbox" :checked="Q.opts.masking" @change="Q.toggleMasking()"><span class="mini-switch"></span><span class="toggle-label">脱敏</span></label>
-    </div>
     <span class="ctrl-sep"></span>
+    <button class="ctrl-clear" @click="Q.messages=[];Q.currentResult=null" title="清屏">清屏</button>
+    <div class="qa-controls">
+      <div class="qa-switch">
+        <button :class="{active: Q.opts.qaMode==='sql'}" @click="Q.setQAMode('sql')" title="SQL 问答（NL2SQL 生成并执行）">SQL 问答</button>
+        <button :class="{active: Q.opts.qaMode==='rag'}" @click="Q.setQAMode('rag')" title="RAG 问答（基于知识库文档直接回答）">RAG 问答</button>
+      </div>
+      <div class="ctrl-group" title="RAG 问答使用的知识库：可选单个库，或整个文件夹（跨其下全部库检索）"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 2H6a2.5 2.5 0 0 1 2.5 2.5V14a2 2 0 0 0-2-2H1.5z"/><path d="M14.5 2H10a2.5 2.5 0 0 0-2.5 2.5V14a2 2 0 0 1 2-2h4.5z"/></svg><span class="ctrl-label">知识库</span>
+        <div class="kb-picker" :class="{disabled: Q.opts.qaMode!=='rag'}">
+          <button type="button" class="kb-picker-btn" :disabled="Q.opts.qaMode!=='rag'" @click="Q.kbSelOpen=!Q.kbSelOpen">
+            <span class="kb-picker-val" :title="Q.kbSelLabel()"><span v-if="Q.opts.kbTarget==='folder'" v-html="Icons.folderOpen"></span> {{ Q.kbSelLabel() }}</span>
+            <span class="kb-picker-caret">▾</span>
+          </button>
+          <div v-if="Q.kbSelOpen" class="kb-picker-veil" @click="Q.kbSelOpen=false"></div>
+          <div v-if="Q.kbSelOpen" class="kb-picker-menu">
+            <div class="kb-picker-head"><span>检索范围</span><span class="kb-picker-hint">点文件夹名 = 跨其下全部库检索</span></div>
+            <div class="kb-picker-body">
+              <div class="kb-picker-opt" :class="{active: Q.opts.kbTarget===''}" @click="Q.kbPick('','')">
+                <span class="kb-picker-ico kb-picker-ico-muted" v-html="Icons.database"></span>
+                <span class="kb-picker-text">默认（租户默认库）</span>
+              </div>
+              <template v-if="Q.kbGroups().groups.length">
+                <div class="kb-picker-sec">文件夹</div>
+                <template v-for="g in Q.kbGroups().groups" :key="g.id">
+                  <div class="kb-picker-folder" :class="{active: Q.opts.kbTarget==='folder' && Q.opts.kbId===g.id}">
+                    <span class="kb-picker-fcaret" @click="Q.kbToggleFolder(g.id)">{{ Q.kbExpanded[g.id] ? '▾' : '▸' }}</span>
+                    <span class="kb-picker-ico kb-picker-fico" v-html="Q.kbExpanded[g.id] ? Icons.folderOpen : Icons.folder"></span>
+                    <span class="kb-picker-fname" @click="Q.kbPick('folder', g.id)" :title="'跨库检索文件夹：'+g.name">{{ g.name }}</span>
+                    <span class="kb-picker-count">{{ g.kbs.length }}</span>
+                  </div>
+                  <template v-if="Q.kbExpanded[g.id]">
+                    <div v-for="k in g.kbs" :key="k.id" class="kb-picker-opt kb-picker-kb" :title="k.name" :class="{active: Q.opts.kbTarget==='kb' && Q.opts.kbId===k.id}" @click="Q.kbPick('kb', k.id)">
+                      <span class="kb-picker-ico" v-html="Icons.doc"></span>
+                      <span class="kb-picker-text">{{ k.name }}</span>
+                    </div>
+                  </template>
+                </template>
+              </template>
+              <template v-if="Q.kbGroups().root.length">
+                <div class="kb-picker-sec">根级知识库</div>
+                <div v-for="k in Q.kbGroups().root" :key="k.id" class="kb-picker-opt kb-picker-kb" :title="k.name" :class="{active: Q.opts.kbTarget==='kb' && Q.opts.kbId===k.id}" @click="Q.kbPick('kb', k.id)">
+                  <span class="kb-picker-ico" v-html="Icons.doc"></span>
+                  <span class="kb-picker-text">{{ k.name }}</span>
+                </div>
+              </template>
+              <div v-if="Q.kbGroups().groups.length===0 && Q.kbGroups().root.length===0" class="kb-picker-empty">暂无知识库</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button class="query-settings-btn" :class="{open: settingsOpen}" @click="settingsOpen=!settingsOpen" title="查询设置">${Icons.settings}</button>
+    <div class="query-settings" v-show="settingsOpen">
     <div class="ctrl-group">
       <span class="ctrl-item" title="目标 SQL 方言"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 1.8h7a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H8.3L6 13.8V9.8H4.5a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 4.5 1.8z"/><path d="M5.6 5.2h4.8"/><path d="M5.6 7.2h3.2"/></svg><span class="ctrl-label">方言</span> <app-select title="目标 SQL 方言" :model-value="Q.opts.dialect" :options="['SQL','MySQL','PostgreSQL','SQLite','Oracle']" @update:model-value="Q.opts.dialect=$event" width="130"></app-select></span>
       <span class="ctrl-item" title="查询目标数据源（空间级多库，切换后左侧 Schema 与查询目标跟随）"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4" rx="5.5" ry="2.2"/><path d="M2.5 4v4c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V4"/><path d="M2.5 8v4c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V8"/></svg><span class="ctrl-label">数据源</span>
@@ -1331,57 +1381,6 @@ app.component('query-controls', {
       <span class="ctrl-item" title="洞察分析提示词模板"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.9a4.5 4.5 0 1 0 0 9a4.5 4.5 0 0 0 0-9z"/><path d="M6 11.7h4"/><path d="M6.6 13.6h2.8"/></svg><span class="ctrl-label">洞察</span> <app-select title="洞察分析提示词模板" :model-value="Q.insightTemplateId" :options="[{value:'',label:'默认通用'}, ...(Q.insightTemplates||[]).map(t=>({value:t.id,label:t.name+(t.is_default?'⭐':'')}))]" @update:model-value="Q.insightTemplateId=$event" width="130"></app-select></span>
       <button class="ctrl-edit" @click="App.insightTplOpen=true" title="编辑洞察模板">✎</button>
     </div>
-    <span class="ctrl-sep"></span>
-    <button class="ctrl-clear" @click="Q.messages=[];Q.currentResult=null" title="清屏">清屏</button>
-    <span class="ctrl-sep"></span>
-    <div class="qa-controls">
-      <div class="qa-switch">
-        <button :class="{active: Q.opts.qaMode==='sql'}" @click="Q.setQAMode('sql')" title="SQL 问答（NL2SQL 生成并执行）">SQL 问答</button>
-        <button :class="{active: Q.opts.qaMode==='rag'}" @click="Q.setQAMode('rag')" title="RAG 问答（基于知识库文档直接回答）">RAG 问答</button>
-      </div>
-      <div class="ctrl-group" title="RAG 问答使用的知识库：可选单个库，或整个文件夹（跨其下全部库检索）"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 2H6a2.5 2.5 0 0 1 2.5 2.5V14a2 2 0 0 0-2-2H1.5z"/><path d="M14.5 2H10a2.5 2.5 0 0 0-2.5 2.5V14a2 2 0 0 1 2-2h4.5z"/></svg><span class="ctrl-label">知识库</span>
-        <div class="kb-picker" :class="{disabled: Q.opts.qaMode!=='rag'}">
-          <button type="button" class="kb-picker-btn" :disabled="Q.opts.qaMode!=='rag'" @click="Q.kbSelOpen=!Q.kbSelOpen">
-            <span class="kb-picker-val" :title="Q.kbSelLabel()"><span v-if="Q.opts.kbTarget==='folder'" v-html="Icons.folderOpen"></span> {{ Q.kbSelLabel() }}</span>
-            <span class="kb-picker-caret">▾</span>
-          </button>
-          <div v-if="Q.kbSelOpen" class="kb-picker-veil" @click="Q.kbSelOpen=false"></div>
-          <div v-if="Q.kbSelOpen" class="kb-picker-menu">
-            <div class="kb-picker-head"><span>检索范围</span><span class="kb-picker-hint">点文件夹名 = 跨其下全部库检索</span></div>
-            <div class="kb-picker-body">
-              <div class="kb-picker-opt" :class="{active: Q.opts.kbTarget===''}" @click="Q.kbPick('','')">
-                <span class="kb-picker-ico kb-picker-ico-muted" v-html="Icons.database"></span>
-                <span class="kb-picker-text">默认（租户默认库）</span>
-              </div>
-              <template v-if="Q.kbGroups().groups.length">
-                <div class="kb-picker-sec">文件夹</div>
-                <template v-for="g in Q.kbGroups().groups" :key="g.id">
-                  <div class="kb-picker-folder" :class="{active: Q.opts.kbTarget==='folder' && Q.opts.kbId===g.id}">
-                    <span class="kb-picker-fcaret" @click="Q.kbToggleFolder(g.id)">{{ Q.kbExpanded[g.id] ? '▾' : '▸' }}</span>
-                    <span class="kb-picker-ico kb-picker-fico" v-html="Q.kbExpanded[g.id] ? Icons.folderOpen : Icons.folder"></span>
-                    <span class="kb-picker-fname" @click="Q.kbPick('folder', g.id)" :title="'跨库检索文件夹：'+g.name">{{ g.name }}</span>
-                    <span class="kb-picker-count">{{ g.kbs.length }}</span>
-                  </div>
-                  <template v-if="Q.kbExpanded[g.id]">
-                    <div v-for="k in g.kbs" :key="k.id" class="kb-picker-opt kb-picker-kb" :title="k.name" :class="{active: Q.opts.kbTarget==='kb' && Q.opts.kbId===k.id}" @click="Q.kbPick('kb', k.id)">
-                      <span class="kb-picker-ico" v-html="Icons.doc"></span>
-                      <span class="kb-picker-text">{{ k.name }}</span>
-                    </div>
-                  </template>
-                </template>
-              </template>
-              <template v-if="Q.kbGroups().root.length">
-                <div class="kb-picker-sec">根级知识库</div>
-                <div v-for="k in Q.kbGroups().root" :key="k.id" class="kb-picker-opt kb-picker-kb" :title="k.name" :class="{active: Q.opts.kbTarget==='kb' && Q.opts.kbId===k.id}" @click="Q.kbPick('kb', k.id)">
-                  <span class="kb-picker-ico" v-html="Icons.doc"></span>
-                  <span class="kb-picker-text">{{ k.name }}</span>
-                </div>
-              </template>
-              <div v-if="Q.kbGroups().groups.length===0 && Q.kbGroups().root.length===0" class="kb-picker-empty">暂无知识库</div>
-            </div>
-          </div>
-        </div>
-      </div>
     </div>
   </div>`,
 });
