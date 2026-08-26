@@ -488,7 +488,7 @@ app.component('msg-question', {
   },
   template: `
   <div class="chat-q" @mouseenter="hover=true" @mouseleave="hover=false" style="display:flex;flex-direction:column;align-items:flex-end">
-    <div v-if="!editing" class="bubble" style="text-align:left">{{ text }}</div>
+    <div v-if="!editing" class="bubble" style="text-align:left" @dblclick="startEdit" title="双击编辑">{{ text }}</div>
     <div v-else style="display:flex;align-items:flex-end;gap:4px;max-width:90%">
       <textarea v-model="editText" @keydown.enter.prevent="confirmEdit" @keydown.escape="cancelEdit" rows="2" :cols="Math.max(30, (text||'').length)" style="padding:8px 14px;border:2px solid var(--primary);border-radius:16px 16px 4px 16px;font-size:13px;font-family:inherit;resize:none;outline:none;background:var(--bg);color:var(--text)"></textarea>
       <div style="display:flex;flex-direction:column;gap:2px">
