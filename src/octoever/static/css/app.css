@@ -382,7 +382,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 
 /* ===== Input Area ===== */
 /* Input area */
-#input-area { padding:var(--sp-lg) var(--sp-lg) var(--sp-lg); background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); box-shadow:var(--shadow-sm); margin:0 var(--sp-xl) var(--sp-xl); display:flex; flex-direction:column; gap:6px; }
+#input-area { padding:var(--sp-lg) var(--sp-lg) var(--sp-lg); background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); box-shadow:var(--shadow-sm); margin:0 var(--sp-xl) 10px; display:flex; flex-direction:column; gap:6px; }
 
 /* Context chip */
 .context-chip-row { display:flex; align-items:center; gap:6px; padding:0 4px; }
