@@ -65,9 +65,7 @@
         </template>
         <scroll-bottom-fab></scroll-bottom-fab>
       </div>
-      <div class="h-divider" @mousedown="Q.startResizeY0($event)"></div>
       <query-controls></query-controls>
-      <div class="h-divider" @mousedown="Q.startResizeY2($event)"></div>
       <div id="input-area">
         <div v-if="Q._contextTable" class="context-chip-row">
           <span class="context-chip-label" v-html="Icons.pin"></span>

@@ -139,9 +139,6 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .export-fmt { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:5px; background:var(--bg); font-size:10px; font-weight:700; color:var(--text-secondary); font-family:var(--mono); transition:all .12s ease; }
 .side-divider { height:4px; background:var(--border-light); cursor:row-resize; flex-shrink:0; transition:background .2s; }
 .side-divider:hover, .side-divider.active { background:var(--primary); }
-.h-divider { height:8px; background:transparent; cursor:row-resize; flex-shrink:0; display:flex; align-items:center; }
-.h-divider::after { content:''; display:block; width:44px; height:3px; border-radius:var(--r-full); background:var(--border); margin:0 auto; transition:background .15s; }
-.h-divider:hover::after, .h-divider.active::after { background:var(--primary); }
 
 /* ===== Conversation List ===== */
 .conv-list { flex:1; overflow-y:auto; padding:var(--sp-xs) var(--sp-sm); }
@@ -415,7 +412,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .at-menu-sub { color:var(--text-dim); font-size:10px; }
 
 /* ===== Controls ===== */
-.controls { display:flex; gap:4px var(--sp-sm); align-items:center; flex-wrap:wrap; padding:6px var(--sp-lg); background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); box-shadow:var(--shadow-sm); margin:0 var(--sp-xl); font-size:var(--text-sm); }
+.controls { display:flex; gap:4px var(--sp-sm); align-items:center; flex-wrap:wrap; padding:6px var(--sp-lg); background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); box-shadow:var(--shadow-sm); margin:8px var(--sp-xl); font-size:var(--text-sm); }
 .controls > * { min-width:0; }  /* 允许子项收缩（配合 flex-shrink:0 的组，超宽时换行而非压缩重叠） */
 .controls .ctrl-group, .controls .qa-controls { flex-shrink:0; }  /* 组内含固定 ✎/下拉等元素，禁止压缩：避免 ✎ 溢出到下一元素；超宽自动换行 */
 .controls label { color:var(--text-secondary); display:flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap; }
@@ -830,7 +827,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
   :root { --sidebar-w:240px; --rightbar-w:280px; }
   #chat { padding:var(--sp-md); gap:var(--sp-md); }
   #input-area { padding:var(--sp-md); margin:0 var(--sp-sm) var(--sp-sm); }
-  .controls { padding:var(--sp-xs) var(--sp-md); gap:var(--sp-sm); font-size:var(--text-xs); margin:0 var(--sp-sm); }
+  .controls { padding:var(--sp-xs) var(--sp-md); gap:var(--sp-sm); font-size:var(--text-xs); margin:6px var(--sp-sm); }
   .result-table-wrap { max-height:260px; }
   .result-table { font-size:var(--text-sm); }
   .chat-q .bubble { max-width:88%; }
@@ -849,7 +846,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
   .input-capsule { padding:2px 2px 2px 10px; }
   #question-input { font-size:12px; }
   .send-btn { width:32px; height:32px; font-size:15px; }
-  .controls { padding:4px var(--sp-sm); gap:4px; font-size:9px; margin:0 6px; }
+  .controls { padding:4px var(--sp-sm); gap:4px; font-size:9px; margin:6px 6px; }
   .btn { padding:6px var(--sp-md); font-size:var(--text-sm); }
   .welcome { padding:20px var(--sp-sm) 20px; }
   .welcome h1 { font-size:20px; }

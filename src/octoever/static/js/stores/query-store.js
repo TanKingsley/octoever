@@ -478,57 +478,6 @@ var QueryStore = reactive({
     document.addEventListener('mouseup', onUp);
   },
 
-  startResizeY0(e) {
-    const handle = e.target;
-    handle.classList.add('active');
-    const startY = e.clientY;
-    const chatEl = handle.previousElementSibling;
-    const controlsEl = handle.nextElementSibling;
-    const chatH = chatEl.offsetHeight;
-    const controlsH = controlsEl.offsetHeight;
-    const total = chatH + controlsH;
-
-    const onMove = (ev) => {
-      const delta = ev.clientY - startY;
-      const newChatH = Math.max(80, Math.min(total - 30, chatH + delta));
-      chatEl.style.height = newChatH + 'px';
-      chatEl.style.flex = 'none';
-      controlsEl.style.height = (total - newChatH) + 'px';
-    };
-    const onUp = () => {
-      handle.classList.remove('active');
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  },
-
-  startResizeY2(e) {
-    const handle = e.target;
-    handle.classList.add('active');
-    const startY = e.clientY;
-    const controlsEl = handle.previousElementSibling;
-    const inputEl = handle.nextElementSibling;
-    const controlsH = controlsEl.offsetHeight;
-    const inputH = inputEl.offsetHeight;
-    const total = controlsH + inputH;
-
-    const onMove = (ev) => {
-      const delta = ev.clientY - startY;
-      const newH = Math.max(30, Math.min(total - 40, controlsH + delta));
-      controlsEl.style.height = newH + 'px';
-      inputEl.style.height = (total - newH) + 'px';
-    };
-    const onUp = () => {
-      handle.classList.remove('active');
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  },
-
   startResize(e, side) {
     const handle = e.target;
     handle.classList.add('active');
