@@ -459,10 +459,9 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .ctrl-clear:hover { color:var(--danger); border-color:var(--danger); background:var(--bg); }
 /* 查询设置折叠按钮 + 设置行（低频全局配置收纳）
    默认带浅色高亮，展开时实心填充，一眼可辨 */
-.query-settings-btn { width:26px; height:26px; padding:0; border:1px solid transparent; border-radius:var(--r-sm); background:var(--primary-light); color:var(--primary); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; transition:all .15s; }
-.query-settings-btn svg { width:14px; height:14px; }
-.query-settings-btn:hover { color:var(--primary-dark); border-color:var(--primary); }
-.query-settings-btn.open { color:#fff; background:var(--primary); border-color:var(--primary-dark); }
+.query-settings-btn { width:26px; height:26px; padding:0; border:none; border-radius:var(--r-sm); background:transparent; color:#7cb4e8; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; transition:color .15s; }
+.query-settings-btn svg { width:14px; height:14px; stroke-width:1.8; }
+.query-settings-btn:hover { color:#3b9ae0; }
 .query-settings { flex-basis:100%; display:flex; gap:4px var(--sp-sm); align-items:center; flex-wrap:wrap; padding:8px 0 2px; margin-top:2px; border-top:1px dashed var(--border); }
 
 /* 模板弹窗里的标准开关（洞察 Prompt JSON 格式等） */
