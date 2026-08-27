@@ -65,7 +65,6 @@ const app = createApp({
         if (App.auditLogOpen) { App.auditLogOpen = false; return; }
         if (App.layoutConfigOpen) { App.layoutConfigOpen = false; return; }
         if (App.profileOpen) { App.profileOpen = false; return; }
-        if (App.shortcutsOpen) { App.shortcutsOpen = false; return; }
         if (Q.pinBoardOpen) { Q.closePinPicker(); return; }
         if (ERModal.open) { ERModal.open = false; return; }
         // 关侧边面板
@@ -88,7 +87,6 @@ app.component('left-nav-bar', {
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
-    <button @click="App.shortcutsOpen=true" title="快捷键">${Icons.keyboard}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
   </nav>`,
 });
@@ -1426,18 +1424,6 @@ app.component('param-templates', {
 });
 
 /* Shortcuts Modal */
-app.component('shortcuts-modal', {
-  props: ['open'],
-  emits: ['close'],
-  data() { return { shortcuts: [
-    {key:'Ctrl+Enter', desc:'发送查询'},{key:'Ctrl+K', desc:'切换暗色/亮色'},
-    {key:'Ctrl+B', desc:'切换Schema面板'},{key:'Ctrl+H', desc:'切换历史面板'},
-    {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
-    {key:'Enter', desc:'发送查询（输入框聚焦时）'},{key:'Shift+Enter', desc:'输入框换行'},
-  ]}; },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:500px"><h2><span class="h2-ico" v-html="Icons.keyboard"></span> 快捷键 <button class="modal-close" @click="$emit('close')">✕</button></h2><table style="width:100%;font-size:13px;border-collapse:collapse"><tr v-for="s in shortcuts" :key="s.key" style="border-bottom:1px solid var(--border)"><td style="padding:8px 12px;font-family:monospace;font-weight:600;color:var(--primary)">{{ s.key }}</td><td style="padding:8px 12px">{{ s.desc }}</td></tr></table></div></div>`,
-});
-
 /* TPL Modal */
 app.component('tpl-modal', {
   props: ['open'], emits: ['close'],
@@ -2279,7 +2265,12 @@ app.component('user-manage-modal', {
 /* Settings Modal */
 app.component('settings-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { cfg:{}, loading:false, msg:'', tab:'llm', testMsg:'', llmMsg:'', testing:false }; },
+  data() { return { cfg:{}, loading:false, msg:'', tab:'llm', testMsg:'', llmMsg:'', testing:false, shortcuts: [
+    {key:'Ctrl+Enter', desc:'发送查询'},{key:'Ctrl+K', desc:'切换暗色/亮色'},
+    {key:'Ctrl+B', desc:'切换Schema面板'},{key:'Ctrl+H', desc:'切换历史面板'},
+    {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
+    {key:'Enter', desc:'发送查询（输入框聚焦时）'},{key:'Shift+Enter', desc:'输入框换行'},
+  ] }; },
   async mounted() { await this.load(); },
   methods: {
     async load() { this.loading=true; try{const r=await fetch('/api/v1/admin/config');const d=await r.json();this.cfg=d.config||{};if(!this.cfg.db)this.cfg.db={db_type:'sqlite',db_host:'',db_port:'',db_user:'',db_pass:'',db_name:''};}catch(e){} this.loading=false; },
@@ -2309,6 +2300,7 @@ app.component('settings-modal', {
       <button class="set-tab" :class="{active: tab==='llm'}" @click="tab='llm'"><span v-html="Icons.brain"></span> LLM</button>
       <button class="set-tab" :class="{active: tab==='db'}" @click="tab='db'"><span v-html="Icons.connection"></span> 默认连接</button>
       <button class="set-tab" :class="{active: tab==='other'}" @click="tab='other'"><span v-html="Icons.sliders"></span> 高级</button>
+      <button class="set-tab" :class="{active: tab==='shortcuts'}" @click="tab='shortcuts'"><span v-html="Icons.keyboard"></span> 快捷键</button>
     </div>
     <div class="set-body">
       <div v-if="loading" class="set-loading"><span class="spinner"></span></div>
@@ -2369,6 +2361,17 @@ app.component('settings-modal', {
               <div class="set-field"><label>超时 (s)</label><input v-model="cfg.sql_timeout"></div>
               <div class="set-field"><label>最大行数</label><input v-model="cfg.max_result_rows" type="number" min="1" max="500"></div>
             </div>
+          </div>
+        </div>
+        <div v-else-if="tab==='shortcuts'">
+          <div class="set-card">
+            <div class="set-card-title"><span v-html="Icons.keyboard"></span> 快捷键一览</div>
+            <table style="width:100%;font-size:13px;border-collapse:collapse">
+              <tr v-for="s in shortcuts" :key="s.key" style="border-bottom:1px solid var(--border)">
+                <td style="padding:8px 12px;font-family:var(--mono);font-weight:600;color:var(--primary);white-space:nowrap">{{ s.key }}</td>
+                <td style="padding:8px 12px">{{ s.desc }}</td>
+              </tr>
+            </table>
           </div>
         </div>
       </template>

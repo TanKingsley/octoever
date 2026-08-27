@@ -59,7 +59,6 @@ var AppStore = reactive({
   rightTab: 'history', // 'history' | 'favorites' | 'annotations'
   tplModalOpen: false,
   paramModalOpen: false,
-  shortcutsOpen: false,
   settingsOpen: false,
   profileOpen: false,
   insightTplOpen: false,
