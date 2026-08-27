@@ -1336,7 +1336,7 @@ app.component('query-controls', {
         </div>
       </div>
     </div>
-    <button class="query-settings-btn" :class="{open: settingsOpen}" @click="settingsOpen=!settingsOpen" title="查询设置">${Icons.settings}</button>
+    <button class="query-settings-btn" :class="{open: settingsOpen}" @click="settingsOpen=!settingsOpen" title="查询设置">${Icons.gear}</button>
     <div class="query-settings" v-show="settingsOpen">
     <div class="ctrl-group">
       <span class="ctrl-item" title="目标 SQL 方言"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 1.8h7a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H8.3L6 13.8V9.8H4.5a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 4.5 1.8z"/><path d="M5.6 5.2h4.8"/><path d="M5.6 7.2h3.2"/></svg><span class="ctrl-label">方言</span> <app-select title="目标 SQL 方言" :model-value="Q.opts.dialect" :options="['SQL','MySQL','PostgreSQL','SQLite','Oracle']" @update:model-value="Q.opts.dialect=$event" width="130"></app-select></span>
