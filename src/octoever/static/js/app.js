@@ -63,7 +63,6 @@ const app = createApp({
         if (App.shareListOpen) { App.shareListOpen = false; return; }
         if (App.userManageOpen) { App.userManageOpen = false; return; }
         if (App.auditLogOpen) { App.auditLogOpen = false; return; }
-        if (App.layoutConfigOpen) { App.layoutConfigOpen = false; return; }
         if (App.profileOpen) { App.profileOpen = false; return; }
         if (Q.pinBoardOpen) { Q.closePinPicker(); return; }
         if (ERModal.open) { ERModal.open = false; return; }
@@ -1383,7 +1382,13 @@ app.component('query-controls', {
     <div class="ctrl-group">
       <span class="ctrl-item" title="洞察分析提示词模板"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.9a4.5 4.5 0 1 0 0 9a4.5 4.5 0 0 0 0-9z"/><path d="M6 11.7h4"/><path d="M6.6 13.6h2.8"/></svg><span class="ctrl-label">洞察</span> <app-select title="洞察分析提示词模板" :model-value="Q.insightTemplateId" :options="[{value:'',label:'默认通用'}, ...(Q.insightTemplates||[]).map(t=>({value:t.id,label:t.name+(t.is_default?'⭐':'')}))]" @update:model-value="Q.insightTemplateId=$event" width="130"></app-select></span>
       <button class="ctrl-edit" @click="App.insightTplOpen=true" title="编辑洞察模板">✎</button>
-      <button class="ctrl-action" @click="App.layoutConfigOpen=true" title="洞察/结果输出风格与 SQL 解释"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.3 9.7A3.3 3.3 0 1 0 6.7 5.3a3.3 3.3 0 0 0 2.7 4.3"/><path d="M6.7 11.3h2.7"/><path d="M6.7 14h2.7"/></svg> 输出配置</button>
+    </div>
+    <span class="ctrl-sep"></span>
+    <div class="ctrl-group" title="洞察输出风格：选择结果以文字段落还是结构化卡片展示">
+      <svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.3 9.7A3.3 3.3 0 1 0 6.7 5.3a3.3 3.3 0 0 0 2.7 4.3"/><path d="M6.7 11.3h2.7"/><path d="M6.7 14h2.7"/></svg>
+      <button class="ctrl-pill" :class="{active: App.insightFormat==='text'}" @click="App.setInsightFormat('text')" title="自然语言连续段落，适合阅读型报告">文字</button>
+      <button class="ctrl-pill" :class="{active: App.insightFormat==='card'}" @click="App.setInsightFormat('card')" title="按模板分块展示，适合仪表盘视图">卡片</button>
+      <label class="ctrl-toggle" title="在生成的 SQL 代码块上方显示中文解释（会增加一次 LLM 调用）"><input type="checkbox" :checked="Q.opts.explain" @change="Q.opts.explain=$event.target.checked"><span class="mini-switch"></span><span class="toggle-label">SQL 解释</span></label>
     </div>
     </div>
   </div>`,
@@ -2407,15 +2412,6 @@ app.component('profile-modal', {
   },
   template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:380px"><h2><span class="h2-ico" v-html="Icons.user"></span> {{ App.username }} <button class="modal-close" @click="$emit(\'close\')">${Icons.close}</button></h2><div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">租户: {{ App.tenant_id }}</div><div style="display:flex;flex-direction:column;gap:8px"><input v-model="oldPw" type="password" placeholder="旧密码" autocomplete="off" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><input v-model="newPw" type="password" placeholder="新密码" autocomplete="new-password" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px"><button @click="changePw" :disabled="loading" class="btn btn-primary" style="width:100%"><span :class="loading?\'icon-spin\':\'\'" v-html="loading?Icons.loading:Icons.lock"></span> 修改密码</button><div v-if="msg" style="font-size:11px" :style="{color:msg.includes(\'✅\')?\'var(--success)\':\'var(--danger)\'}">{{ msg }}</div></div></div></div>',
 });
-
-/* Layout Config Modal */
-app.component('layout-config-modal', {
-  props: ['open'], emits: ['close'],
-  setup() { const App = window.AppStore; const Q = window.QueryStore; return { App, Q, Icons }; },
-  computed: { fmt() { return this.App.insightFormat; } },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:440px"><h2><span v-html="Icons.bulb"></span>输出配置 <button class="modal-close" @click="$emit(\'close\')"><span v-html="Icons.close"></span></button></h2><div style="display:flex;flex-direction:column;gap:20px"><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.edit" style="color:var(--primary)"></span> 洞察输出风格</div><div style="display:flex;gap:10px"><button @click="App.setInsightFormat(\'text\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'text\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'text\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'text\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.doc" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">文字段落</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">自然语言连续段落<br>适合阅读型报告</div></button><button @click="App.setInsightFormat(\'card\')" :style="{flex:1,padding:\'16px 12px\',border:fmt===\'card\'?\'2px solid var(--primary)\':\'1px solid var(--border)\',borderRadius:\'10px\',background:fmt===\'card\'?\'var(--primary-light)\':\'var(--surface)\',cursor:\'pointer\',transition:\'all .2s\',boxShadow:fmt===\'card\'?\'0 0 0 3px rgba(99,102,241,.15)\':\'none\'}"><div style="margin-bottom:6px;color:var(--text)"><span v-html="Icons.table" style="width:22px;height:22px"></span></div><div style="font-weight:600;font-size:13px">结构化卡片</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;line-height:1.4">按模板分块展示<br>适合仪表盘视图</div></button></div><div v-if="fmt===\'card\'" style="margin-top:10px;padding:10px 12px;background:var(--warning-light,#fefce8);border:1px solid var(--warning-border,#fde68a);border-radius:8px;font-size:11px;color:var(--warning-text,#92400e);line-height:1.5"><span v-html="Icons.bulb" style="width:14px;height:14px;margin-right:4px"></span> 卡片模式需配合 JSON 格式洞察模板使用，请在洞察模板编辑器中启用 JSON 输出格式</div></div><div style="border-top:1px solid var(--border)"></div><div><div style="font-weight:600;font-size:13px;margin-bottom:10px;display:flex;align-items:center;gap:6px"><span v-html="Icons.eye" style="color:var(--primary)"></span> SQL 解释</div><div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px"><div style="flex:1"><div style="font-size:12px;color:var(--text);font-weight:500;margin-bottom:4px">LLM 自然语言解释</div><div style="font-size:10px;color:var(--text-muted);line-height:1.4">在生成的 SQL 代码块上方显示中文解释，帮助理解查询逻辑</div></div><label class="toggle"><input type="checkbox" v-model="Q.opts.explain"><span class="slider"></span></label></div><div v-if="Q.opts.explain" style="margin-top:8px;padding:6px 8px;background:var(--bg);border-radius:6px;font-size:10px;color:var(--text-dim)"><span v-html="Icons.alert" style="width:12px;height:12px;margin-right:2px"></span> 会增加一次 LLM 调用，查询响应可能变慢</div></div></div></div></div>',
-});
-
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; }, Icons() { return Icons; } },
   methods: { md(text) { return window.renderMarkdown(text); } } });

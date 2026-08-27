@@ -453,9 +453,9 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 /* 模板编辑按钮（✎）：紧凑方形图标按钮 */
 .ctrl-edit { width:22px; height:22px; padding:0; border:none; background:none; border-radius:var(--r-sm); color:var(--text-muted); font-size:12px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:all .15s; flex-shrink:0; }
 .ctrl-edit:hover { background:var(--primary-light); color:var(--primary); }
-.ctrl-action { padding:2px 8px; border:none; background:none; border-radius:var(--r-sm); color:var(--text-muted); font-size:11px; cursor:pointer; display:inline-flex; align-items:center; gap:4px; white-space:nowrap; transition:all .15s; flex-shrink:0; }
-.ctrl-action:hover { background:var(--primary-light); color:var(--primary); }
-.ctrl-action svg { width:14px !important; height:14px !important; }
+.ctrl-pill { padding:2px 12px; border-radius:999px; border:1px solid var(--border); background:var(--surface); color:var(--text-muted); font-size:11px; cursor:pointer; display:inline-flex; align-items:center; white-space:nowrap; transition:all .15s; flex-shrink:0; }
+.ctrl-pill:hover { border-color:var(--primary); color:var(--primary); background:var(--primary-light); }
+.ctrl-pill.active { background:var(--primary); color:#fff; border-color:var(--primary-dark); font-weight:500; }
 
 /* 清屏按钮 */
 .ctrl-clear { height:26px; padding:0 10px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--surface); color:var(--text-secondary); font-size:var(--text-sm); cursor:pointer; display:inline-flex; align-items:center; white-space:nowrap; transition:all .15s; }
