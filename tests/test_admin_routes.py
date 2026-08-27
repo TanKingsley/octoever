@@ -46,18 +46,22 @@ def sa_client(sa_token):
 
 @pytest.fixture
 def tmp_data_dir():
-    """临时数据目录。"""
+    """临时数据目录 + 临时 .env（隔离配置测试，绝不写真实仓库 .env）。
+    快照-恢复 settings 全量内存态：既把 _env_file_override 重定向到临时文件（写 .env 不落真实仓库），
+    又把热生效测试改过的 database_url / sql_gen_model 等还原，避免污染后续用例（schema_retriever 连错库）。"""
     import octoever.config as _config
-    old_root = _config.settings._project_root_override if hasattr(_config.settings, '_project_root_override') else None
+    settings = _config.settings
+    snapshot = dict(settings.__dict__)
     tmpdir = tempfile.mkdtemp()
     data_dir = Path(tmpdir) / "data" / "default"
     data_dir.mkdir(parents=True, exist_ok=True)
-    # Write a minimal .env
+    # 此前 _project_root_override 是死代码，config.project_root 不读它，
+    # 导致 PUT /admin/config 直接改写真实仓库 .env，把 gpt-4o-mini / 假 Key 写进去 → 服务重启后模型配置"失效"
     (Path(tmpdir) / ".env").write_text("JWT_SECRET=test-secret-for-admin-tests\n")
-    _config.settings._project_root_override = Path(tmpdir)
+    settings._env_file_override = Path(tmpdir) / ".env"
     yield tmpdir
-    if old_root:
-        _config.settings._project_root_override = old_root
+    settings.__dict__.clear()
+    settings.__dict__.update(snapshot)
 
 
 class TestConfigAPI:
@@ -320,3 +324,103 @@ class TestTenantAdminPrivilegeBoundary:
         details = [e["detail"] for e in resp.json()["entries"]]
         assert any("DEFAULT 审计" in d for d in details)
         assert any("TENANT_B 审计" in d for d in details)
+
+
+class TestConfigIsolationAndHotApply:
+    """配置「保存不生效 / 连接失效」根因修复回归：
+    - 测试写 .env 隔离（_env_file_override），杜绝污染真实仓库 .env
+    - 保存热生效：settings 内存同步 + 引擎/连接池缓存失效，免重启
+    - 测试连接脱敏密码兜底：db_pass=******** 时用存量密码，不再假失败
+    """
+
+    def test_config_write_isolated_to_override_env(self, sa_client, tmp_data_dir):
+        """PUT /config 只写 override .env，真实仓库 .env 不被污染。"""
+        import octoever.config as _config
+        from octoever.admin.routes import _env_path
+
+        env_path = _env_path()
+        assert str(env_path).startswith(str(tmp_data_dir)), "配置应写到 override .env"
+        assert env_path != _config.settings.project_root / ".env"
+
+        resp = sa_client.put("/api/v1/admin/config", json={"sql_gen_model": "gpt-4o-test"})
+        assert resp.status_code == 200
+        assert "SQL_GEN_MODEL=gpt-4o-test" in env_path.read_text()
+
+        real_env = _config.settings.project_root / ".env"
+        if real_env.exists():
+            assert "gpt-4o-test" not in real_env.read_text(), "真实 .env 不得被测试污染"
+
+    def test_hot_apply_updates_memory_settings(self, sa_client, tmp_data_dir):
+        """保存后 sql_gen_model 立即反映到内存 settings（免重启）。"""
+        import octoever.config as _config
+        resp = sa_client.put("/api/v1/admin/config", json={"sql_gen_model": "gpt-4o-hot"})
+        assert resp.status_code == 200
+        assert resp.json().get("hot_reloaded") is True
+        assert _config.settings.sql_gen_model == "gpt-4o-hot"
+
+    def test_hot_apply_db_url_updates_settings_and_clears_caches(self, sa_client, tmp_data_dir):
+        """数据库连接保存后：settings.database_url 立即更新 + 主引擎缓存清空 + 连接池失效。"""
+        import octoever.config as _config
+        from octoever.api import deps as _deps
+        from octoever.db import tenant_connector as _tc
+
+        # 先造一个已缓存的引擎，验证保存后被清掉
+        _deps._engine.clear()
+        _deps._engine["default\0\0"] = object()
+        assert len(_deps._engine) == 1
+
+        resp = sa_client.put("/api/v1/admin/config", json={"db": {
+            "db_type": "mysql", "db_host": "10.9.8.7", "db_port": "3306",
+            "db_user": "root", "db_pass": "realpass123", "db_name": "hot_db",
+        }})
+        assert resp.status_code == 200
+        assert "mysql+pymysql://root:realpass123@10.9.8.7:3306/hot_db" == _config.settings.database_url
+        assert _deps._engine == {}, "引擎缓存应被清空，下次查询按新模型/Key/库重建"
+        assert resp.json().get("needs_restart") is None, "数据库连接已热生效，不应再标记需重启"
+
+    def test_hot_apply_db_url_keeps_old_password_when_masked(self, sa_client, tmp_data_dir):
+        """数据库保存时 db_pass 回传脱敏 → 保留存量密码（不把 ****** 写进连接串）。"""
+        import octoever.config as _config
+        resp = sa_client.put("/api/v1/admin/config", json={"db": {
+            "db_type": "mysql", "db_host": "10.9.8.7", "db_port": "3306",
+            "db_user": "root", "db_pass": "********", "db_name": "hot_db",
+        }})
+        assert resp.status_code == 200
+        assert "********" not in _config.settings.database_url
+        assert "root:********" not in _config.settings.database_url
+
+    def test_test_db_masked_password_uses_env_password(self, monkeypatch, sa_client, tmp_data_dir):
+        """/test-db 表单测试：db_pass 回传脱敏值时用存量密码拼连接串，不再必失败。"""
+        from octoever.config import settings
+        # 存量连接串里的真实密码
+        settings.database_url = "mysql+pymysql://root:real-env-pass@127.0.0.1:3306/anti_fraud_case"
+        captured = {}
+
+        class FakeResult:
+            def fetchmany(self, n):
+                return [("case_info",)]
+
+        class FakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql):
+                return FakeResult()
+
+        class FakeEngine:
+            def connect(self):
+                return FakeConn()
+
+        monkeypatch.setattr("sqlalchemy.create_engine",
+                            lambda url, **k: captured.update(url=url) or FakeEngine())
+        resp = sa_client.post("/api/v1/admin/test-db", json={"db": {
+            "db_type": "mysql", "db_host": "127.0.0.1", "db_port": "3306",
+            "db_user": "root", "db_pass": "********", "db_name": "anti_fraud_case",
+        }})
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        assert "real-env-pass" in captured["url"], "脱敏密码应回退到存量密码"
+        assert "********" not in captured["url"]

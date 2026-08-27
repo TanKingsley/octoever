@@ -96,6 +96,11 @@ _SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key"}
 
 
 def _env_path() -> Path:
+    """系统 .env 文件路径。测试通过 settings._env_file_override 重定向到临时目录，
+    避免配置测试污染真实 .env（此前会把 gpt-4o-mini、假 API Key 写进仓库 .env）。"""
+    override = getattr(settings, "_env_file_override", None)
+    if override:
+        return Path(override)
     return settings.project_root / ".env"
 
 
@@ -585,6 +590,12 @@ async def test_db_connection(req: dict, request: Request):
             raise HTTPException(status_code=403, detail="仅超级管理员可测试任意数据库连接，租户管理员请重测已配置的数据源")
         if not db.get("db_type"):
             raise HTTPException(status_code=400, detail="Missing db config")
+        # 密码未填或回传的是脱敏值（GET 时 db_pass=********）→ 用存量密码兜底，
+        # 否则拼出 root:********@... 必然认证失败（表单测试误报「数据库连接失效」）
+        if not db.get("db_pass") or "***" in str(db.get("db_pass", "")):
+            old = _parse_db_url(settings.database_url)
+            db = dict(db)
+            db["db_pass"] = old.get("db_pass", "")
         url = _compose_db_url(db)
         db_name = db.get("db_name") or ""
         db_type = db.get("db_type") or ""
@@ -708,9 +719,31 @@ async def update_config(req: dict, request: Request):
             except (ValueError, TypeError):
                 pass
 
-    # 热更新：失效缓存的 LLM 实例，下次调用自动用新配置
+    # 热更新：同步内存 settings + 失效依赖旧配置的缓存组件（LLM 引擎 / 连接池），
+    # 下次查询按新配置重建。此前缺两块：database_url 从未写进内存（只进 .env）、
+    # 主生成引擎 _engine 缓存从未清空 → sql_gen_model / API Key 改了主生成仍走旧配置。
     _needs_restart: list[str] = []
     changed = {k.lower() for k in updates}
+
+    # 数据库连接串补进内存（db 块只写了 .env，走不到下方 req 循环）
+    if "database_url" in changed:
+        try:
+            setattr(settings, "database_url", str(updates["DATABASE_URL"]))
+        except Exception as e:
+            logger.warning(f"database_url 热更新失败: {e}")
+
+    # 主生成引擎缓存失效：模型/Key/代理/方言模式/库变更都会让已建引擎过期
+    _engine_changed = changed & {
+        "light_model", "openai_base_url", "openai_api_key", "anthropic_api_key",
+        "llm_provider", "sql_gen_model", "sql_gen_mode", "database_url",
+    }
+    if _engine_changed:
+        try:
+            from octoever.api import deps as _deps
+            _deps._engine.clear()
+            logger.info(f"🔧 主生成引擎缓存已失效（{sorted(_engine_changed)}），下次查询按新配置重建")
+        except Exception as e:
+            logger.warning(f"引擎缓存重置失败（非致命）: {e}")
     if changed & {"light_model", "openai_base_url", "openai_api_key", "llm_provider"}:
         try:
             from octoever.interpreter import reset_light_llm
@@ -718,10 +751,17 @@ async def update_config(req: dict, request: Request):
             logger.info("🔧 轻量 LLM 缓存已失效，下次调用将使用新配置")
         except Exception as e:
             logger.warning(f"LLM 缓存重置失败（非致命）: {e}")
-    if changed & {"database_url"}:
-        _needs_restart.append("数据库连接")
+    if "database_url" in changed:
+        try:
+            from octoever.db import tenant_connector as _tc
+            _tc.dispose_all()
+            logger.info("🔧 数据库连接池已失效，下次连接按新连接串重建")
+        except Exception as e:
+            logger.warning(f"连接池重置失败（非致命）: {e}")
     if changed & {"embedding_provider", "embedding_model"}:
         _needs_restart.append("嵌入模型")
+    if "rate_limit_per_minute" in changed:
+        _needs_restart.append("速率限制")
 
     logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
     from ..utils.audit_log import audit; audit(_get_auth(request)[0], "配置变更", f"更新配置: {list(updates.keys())}", request.client.host if request.client else "")
@@ -730,5 +770,5 @@ async def update_config(req: dict, request: Request):
         "updated": list(updates.keys()),
         "hot_reloaded": True,
         "needs_restart": _needs_restart or None,
-        "note": "LLM 模型/Key/代理配置立即生效" + (f"；{'、'.join(_needs_restart)}需重启" if _needs_restart else ""),
+        "note": "LLM 模型/Key/数据库连接配置立即生效" + (f"；{'、'.join(_needs_restart)}需重启" if _needs_restart else ""),
     }
