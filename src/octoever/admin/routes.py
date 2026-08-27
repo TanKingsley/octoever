@@ -86,13 +86,18 @@ _ALLOWED_FIELDS = {
     "cache_enabled", "cache_similarity_threshold",
     "sql_timeout", "max_result_rows", "allow_execution",
     "rate_limit_per_minute", "jwt_secret",
+    "llm_models", "llm_failover_cooldown",
 }
 
 # 敏感字段：返回时打码
 _SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret", "smtp_pass", "database_url"}
 
-# 超管专属字段：租户 admin 无权修改（全局密钥/凭据，改了影响全平台）
-_SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key"}
+# 超管专属字段：租户 admin 无权修改（全局密钥/凭据，改了影响全平台）。
+# llm_models 每项内嵌 api_key，同 openai_api_key 视为全局密钥 → 超管专属。
+_SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key", "llm_models"}
+
+# 模型池支持的 provider（与 config 的 Literal 对齐）
+_VALID_LLM_PROVIDERS = {"openai", "anthropic", "ollama"}
 
 
 def _env_path() -> Path:
@@ -133,7 +138,12 @@ def _write_env_file(updates: dict[str, str]) -> None:
 
     lines = []
     for k, v in sorted(current.items()):
-        if any(c in v for c in (" ", "#", "=")):
+        # 含 `"` 的值（JSON 如 LLM_MODELS）用单引号包裹：双引号包裹会留下未转义内部引号，
+        # 重启后 python-dotenv 解析失败 → 模型池静默消失（配置"失效"的又一根因）。
+        # _read_env_file 的 .strip('"').strip("'") 往返无损，单引号包裹安全。
+        if '"' in v:
+            lines.append(f"{k}='{v}'")
+        elif any(c in v for c in (" ", "#", "=")):
             lines.append(f'{k}="{v}"')
         else:
             lines.append(f"{k}={v}")
@@ -548,8 +558,11 @@ async def get_config(request: Request):
     if db_parts.get("db_pass"):
         db_parts["db_pass"] = "********"  # 密码脱敏，不返回明文
     result["db"] = db_parts
+    # 模型池：从内存热值解析为 list，api_key 打码；保留 key/name/provider/model/base_url/enabled/priority
+    from ..llm.model_pool import parse_model_entries
+    result["llm_models"] = [e.to_dict(mask_secret=True) for e in parse_model_entries(settings.llm_models)]
     for field in _ALLOWED_FIELDS:
-        if field == "database_url":
+        if field in ("database_url", "llm_models"):
             continue
         val = env.get(field.upper(), "")
         if not val:
@@ -632,27 +645,63 @@ async def test_db_connection(req: dict, request: Request):
         return {"ok": False, "error": str(e)[:200], "url": _mask_url_password(url), "hint": "检查主机名、端口、用户名、密码是否正确，MySQL 服务是否在运行"}
 
 
+def _resolve_pool_entry(entry: dict) -> dict:
+    """把前端回传的模型池条目解析为完整凭据（masked api_key 按 key 回填存量值）。"""
+    from ..llm.model_pool import parse_model_entries
+    persisted = {e.key: e for e in parse_model_entries(settings.llm_models)}
+    entry = dict(entry)
+    ak = str(entry.get("api_key", "") or "")
+    if not ak or "***" in ak:
+        existing = persisted.get(str(entry.get("key", "")))
+        if existing:
+            entry["api_key"] = existing.api_key
+    entry["provider"] = str(entry.get("provider") or settings.llm_provider).lower()
+    entry["model"] = str(entry.get("model") or "") or settings.sql_gen_model
+    entry.setdefault("base_url", "")
+    return entry
+
+
 @router.post("/test-llm")
 async def test_llm_connection(req: dict, request: Request):
-    """测试 LLM 连通性。"""
+    """测试 LLM 连通性。
+
+    支持两种形态：
+    - 默认单模型测试：openai_api_key / openai_base_url / sql_gen_model
+    - 模型池条目测试：entry 传 {key,provider,model,base_url,api_key}，
+      masked api_key 按 key 回填存量凭据（不要求调用方持有明文）。
+    """
     _require_admin(request)
-    api_key = req.get("openai_api_key", "") or settings.openai_api_key
-    base_url = req.get("openai_base_url", "") or settings.openai_base_url or ""
-    model = req.get("sql_gen_model", "") or settings.sql_gen_model
-    if not api_key or "***" in api_key:
-        api_key = settings.openai_api_key
+    entry = req.get("entry")
+    if entry:
+        e = _resolve_pool_entry(entry)
+        provider, api_key, base_url, model = e["provider"], e.get("api_key", ""), e.get("base_url", ""), e["model"]
+    else:
+        provider = settings.llm_provider
+        api_key = req.get("openai_api_key", "") or settings.openai_api_key
+        base_url = req.get("openai_base_url", "") or settings.openai_base_url or ""
+        model = req.get("sql_gen_model", "") or settings.sql_gen_model
+        if not api_key or "***" in api_key:
+            api_key = settings.openai_api_key
     if not api_key:
         return {"ok": False, "error": "API Key 未填写"}
     try:
         import httpx
-        from langchain_openai import ChatOpenAI
-        kwargs: dict = {"model": model, "temperature": 0, "api_key": api_key, "max_tokens": 50}
-        if base_url and base_url.strip():
-            kwargs["base_url"] = base_url.strip()
-        # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
-        kwargs["http_client"] = httpx.Client(trust_env=False, timeout=15.0)
+        if provider == "anthropic":
+            from langchain_anthropic import ChatAnthropic
+            llm = ChatAnthropic(model=model, temperature=0, api_key=api_key, max_tokens=50)
+        elif provider == "ollama":
+            from langchain_ollama import ChatOllama
+            llm = ChatOllama(model=model, temperature=0, base_url=base_url or settings.ollama_base_url)
+        else:
+            from langchain_openai import ChatOpenAI
+            kwargs: dict = {"model": model, "temperature": 0, "api_key": api_key, "max_tokens": 50}
+            if base_url and base_url.strip():
+                kwargs["base_url"] = base_url.strip()
+            # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
+            kwargs["http_client"] = httpx.Client(trust_env=False, timeout=15.0)
+            llm = ChatOpenAI(**kwargs)
         from ..cost.store import wrap_llm
-        llm = wrap_llm(ChatOpenAI(**kwargs), label="test-llm")
+        llm = wrap_llm(llm, label="test-llm")
         response = await llm.ainvoke("Reply with just: OK")
         text = response.content if hasattr(response, "content") else str(response)
         return {"ok": True, "response": text.strip(), "model": model}
@@ -660,9 +709,64 @@ async def test_llm_connection(req: dict, request: Request):
         return {"ok": False, "error": str(e)[:300]}
 
 
+def _normalize_pool(pool: Any) -> str:
+    """校验 + 规范化模型池条目列表，返回持久化 JSON 字符串（含未打码 api_key）。
+
+    规则：provider 合法、model 非空、masked api_key（***）须按 key 匹配存量条目、
+    新条目补 uuid key、key 全局唯一。异常抛 400 给前端。
+    """
+    from uuid import uuid4
+    from ..llm.model_pool import parse_model_entries
+    persisted = {e.key: e for e in parse_model_entries(settings.llm_models)}
+    if not isinstance(pool, list):
+        raise HTTPException(status_code=400, detail="llm_models 必须是数组")
+    keys: set[str] = set()
+    normalized: list[dict] = []
+    for i, item in enumerate(pool):
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail=f"模型池第 {i + 1} 项格式错误")
+        provider = str(item.get("provider", "") or "").strip().lower()
+        model = str(item.get("model", "") or "").strip()
+        if provider not in _VALID_LLM_PROVIDERS:
+            raise HTTPException(status_code=400, detail=f"模型池第 {i + 1} 项 provider 非法: {provider}")
+        if not model:
+            raise HTTPException(status_code=400, detail=f"模型池第 {i + 1} 项缺少 model")
+        key = str(item.get("key", "") or "").strip()
+        if not key:
+            key = uuid4().hex[:12]
+        if key in keys:
+            raise HTTPException(status_code=400, detail=f"模型池 key 重复: {key}")
+        keys.add(key)
+        api_key = str(item.get("api_key", "") or "")
+        if "***" in api_key:
+            existing = persisted.get(key)
+            if not existing:
+                raise HTTPException(status_code=400, detail=f"脱敏 api_key 无匹配存量条目（key={key}）")
+            api_key = existing.api_key
+        try:
+            enabled = bool(item.get("enabled", True))
+        except (ValueError, TypeError):
+            enabled = True
+        try:
+            priority = int(item.get("priority", 0) or 0)
+        except (ValueError, TypeError):
+            priority = 0
+        normalized.append({
+            "key": key,
+            "name": str(item.get("name", "") or ""),
+            "provider": provider,
+            "model": model,
+            "base_url": str(item.get("base_url", "") or "") or "",
+            "api_key": api_key,
+            "enabled": enabled,
+            "priority": priority,
+        })
+    return json.dumps(normalized, ensure_ascii=False)
+
+
 @router.put("/config")
 async def update_config(req: dict, request: Request):
-    """更新系统配置（写入 .env，需重启生效）。"""
+    """更新系统配置（写入 .env 并热生效）。"""
     _, _, is_sa = _require_admin(request)
     updates = {}
     # 处理数据库连接字段（全局连接串，仅超管可改）
@@ -675,8 +779,17 @@ async def update_config(req: dict, request: Request):
             old = _parse_db_url(settings.database_url)
             db["db_pass"] = old.get("db_pass", "")
         updates["DATABASE_URL"] = _compose_db_url(db)
+    # 模型池（JSON 数组）：通用循环的 str(v) 会把它破坏成 Python repr，必须特判。
+    # 与 openai_api_key 同语义：租户 admin 传真实 key → 403；全 masked → 静默跳过保留现值。
+    pool = req.get("llm_models")
+    if pool is not None:
+        if not is_sa:
+            if any(isinstance(e, dict) and str(e.get("api_key", "")) and "***" not in str(e.get("api_key", ""))
+                   for e in pool):
+                raise HTTPException(status_code=403, detail="仅超级管理员可修改模型池（含 API Key）")
+            pool = None  # 全 masked：租户 admin 无权改模型池，静默跳过
     for k, v in req.items():
-        if k == "db" or k not in _ALLOWED_FIELDS:
+        if k == "db" or k == "llm_models" or k not in _ALLOWED_FIELDS:
             continue
         if not is_sa and k in _SUPERADMIN_ONLY_FIELDS:
             # 租户管理员改敏感全局字段：明文尝试直接 403；脱敏占位（***）静默跳过保留现值
@@ -694,12 +807,15 @@ async def update_config(req: dict, request: Request):
                     val = str(getattr(settings, k, ""))
             updates[k.upper()] = val
 
+    if pool is not None:
+        updates["LLM_MODELS"] = _normalize_pool(pool)
+
     if not updates:
         raise HTTPException(status_code=400, detail="No valid config fields")
 
     _write_env_file(updates)
     for k, v in req.items():
-        if k == "db" or k not in _ALLOWED_FIELDS or v is None:
+        if k == "db" or k == "llm_models" or k not in _ALLOWED_FIELDS or v is None:
             continue
         # 打码值（***）不写入内存：否则会把密钥/API Key 热更新成字面量 "***"，
         # 导致运行中进程 JWT 验签失败（全员掉线）、LLM 调用报错，直到重启
@@ -732,10 +848,18 @@ async def update_config(req: dict, request: Request):
         except Exception as e:
             logger.warning(f"database_url 热更新失败: {e}")
 
-    # 主生成引擎缓存失效：模型/Key/代理/方言模式/库变更都会让已建引擎过期
+    # 模型池补进内存（pool 特判已写入 updates["LLM_MODELS"]，走不到 req 循环）
+    if "llm_models" in changed:
+        try:
+            setattr(settings, "llm_models", updates["LLM_MODELS"])
+        except Exception as e:
+            logger.warning(f"llm_models 热更新失败: {e}")
+
+    # 主生成引擎缓存失效：模型/Key/代理/方言模式/库/模型池变更都会让已建引擎过期
     _engine_changed = changed & {
         "light_model", "openai_base_url", "openai_api_key", "anthropic_api_key",
         "llm_provider", "sql_gen_model", "sql_gen_mode", "database_url",
+        "llm_models", "llm_failover_cooldown",
     }
     if _engine_changed:
         try:

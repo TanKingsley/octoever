@@ -1,5 +1,6 @@
 """管理 API 测试 —— 配置管理 + 用户管理 + 数据库 URL 拼接。"""
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -424,3 +425,114 @@ class TestConfigIsolationAndHotApply:
         assert resp.json()["ok"] is True
         assert "real-env-pass" in captured["url"], "脱敏密码应回退到存量密码"
         assert "********" not in captured["url"]
+
+
+class TestModelPoolConfig:
+    """多 LLM 模型池配置：GET 打码 / PUT 持久化 + 热生效 + 引号回归 / 超管专属。"""
+
+    def test_get_config_returns_masked_pool_list(self, sa_client, tmp_data_dir):
+        """GET /config 返回 llm_models 数组，api_key 打码、保留 key。"""
+        import octoever.config as _config
+        _config.settings.llm_models = json.dumps([
+            {"key": "k1", "name": "A", "provider": "openai", "model": "gpt-4o",
+             "api_key": "sk-secret", "enabled": True, "priority": 1}
+        ])
+        resp = sa_client.get("/api/v1/admin/config")
+        assert resp.status_code == 200
+        pool = resp.json()["config"]["llm_models"]
+        assert isinstance(pool, list)
+        assert pool[0]["key"] == "k1"
+        assert pool[0]["api_key"] == "***"
+        assert pool[0]["model"] == "gpt-4o"
+
+    def test_put_persists_hot_applies_and_roundtrips_env(self, sa_client, tmp_data_dir):
+        """PUT 模型池：内存热生效 + override .env 行可被 python-dotenv 解析（引号回归）。"""
+        import octoever.config as _config
+        from dotenv import dotenv_values
+        from octoever.admin.routes import _env_path
+
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"key": "", "name": "DeepSeek", "provider": "openai", "model": "deepseek-v4-flash",
+             "base_url": "https://api.deepseek.com", "api_key": "sk-new-123", "enabled": True, "priority": 0},
+            {"key": "", "name": "GPT", "provider": "openai", "model": "gpt-4o",
+             "api_key": "sk-new-456", "enabled": True, "priority": 1},
+        ]})
+        assert resp.status_code == 200
+        # 内存热生效：settings.llm_models 是合法 JSON
+        parsed = json.loads(_config.settings.llm_models)
+        assert len(parsed) == 2
+        assert parsed[0]["api_key"] == "sk-new-123"
+        assert parsed[0]["key"], "新条目应自动补 key"
+        assert parsed[1]["key"] != parsed[0]["key"], "key 应全局唯一"
+        # .env 行可被 python-dotenv 解析 + json.loads 成功（此前双引号包裹会写坏 JSON）
+        vals = dotenv_values(_env_path())
+        assert "LLM_MODELS" in vals
+        assert json.loads(vals["LLM_MODELS"]) == parsed
+
+    def test_put_masked_key_matches_existing_by_key(self, sa_client, tmp_data_dir):
+        """api_key 回传 *** 时按 key 匹配存量条目回填（编辑不改 Key 不丢密钥）。"""
+        import octoever.config as _config
+        _config.settings.llm_models = json.dumps([
+            {"key": "k-exist", "provider": "openai", "model": "gpt-4o", "api_key": "real-secret"}
+        ])
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"key": "k-exist", "provider": "openai", "model": "gpt-4o", "api_key": "***"}
+        ]})
+        assert resp.status_code == 200
+        parsed = json.loads(_config.settings.llm_models)
+        assert parsed[0]["api_key"] == "real-secret"
+
+    def test_put_masked_key_without_match_400(self, sa_client, tmp_data_dir):
+        """masked api_key 无匹配存量条目 → 400（防把 *** 当密钥写进去）。"""
+        import octoever.config as _config
+        _config.settings.llm_models = json.dumps([
+            {"key": "k-exist", "provider": "openai", "model": "gpt-4o", "api_key": "real-secret"}
+        ])
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"key": "k-other", "provider": "openai", "model": "gpt-4o", "api_key": "***"}
+        ]})
+        assert resp.status_code == 400
+
+    def test_put_invalid_provider_400(self, sa_client, tmp_data_dir):
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"provider": "google", "model": "gemini"}
+        ]})
+        assert resp.status_code == 400
+
+    def test_put_missing_model_400(self, sa_client, tmp_data_dir):
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"provider": "openai", "model": ""}
+        ]})
+        assert resp.status_code == 400
+
+    def test_non_sa_real_key_403(self, client, tmp_data_dir):
+        """租户 admin 传真实 api_key → 403（模型池含全局密钥，超管专属）。"""
+        resp = client.put("/api/v1/admin/config", json={"llm_models": [
+            {"provider": "openai", "model": "gpt-4o", "api_key": "sk-real"}
+        ]})
+        assert resp.status_code == 403
+
+    def test_non_sa_masked_key_silently_skipped(self, client, tmp_data_dir):
+        """租户 admin 全 masked → 静默跳过，存量池不被清空。"""
+        import octoever.config as _config
+        _config.settings.llm_models = json.dumps([
+            {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "secret"}
+        ])
+        # 只传 masked 池（且带一个非敏感字段保证有内容可保存）→ 池不被清空、不被 403
+        resp = client.put("/api/v1/admin/config", json={
+            "llm_models": [{"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "***"}],
+            "sql_gen_model": "gpt-4o-mini",
+        })
+        assert resp.status_code == 200
+        assert json.loads(_config.settings.llm_models)[0]["api_key"] == "secret"
+
+    def test_put_clears_engine_cache(self, sa_client, tmp_data_dir):
+        """PUT 模型池 → 主生成引擎缓存清空（下次按新池重建）。"""
+        from octoever.api import deps as _deps
+        _deps._engine.clear()
+        _deps._engine["default\0\0"] = object()
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"provider": "openai", "model": "gpt-4o", "api_key": "sk-x", "enabled": True, "priority": 0}
+        ]})
+        assert resp.status_code == 200
+        assert _deps._engine == {}, "模型池变更应清空引擎缓存"

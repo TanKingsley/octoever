@@ -639,9 +639,11 @@ async def run_pipeline(
     #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
     # ============================================================
     engine = get_engine(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
-    # 每次查询前更新成本追踪上下文
+    # 每次查询前更新成本追踪上下文（engine.set_context 透传到默认主模型 + 模型池内已建条目）
     try:
-        if hasattr(engine._llm, "set_context"):
+        if hasattr(engine, "set_context"):
+            engine.set_context(label="nl2sql", username=username)
+        elif hasattr(engine._llm, "set_context"):
             engine._llm.set_context(label="nl2sql", username=username)
         from ..interpreter import _get_light_llm as _light, _get_light_llm_creative as _creative
         for _fn in (_light, _creative):
@@ -669,7 +671,7 @@ async def run_pipeline(
             )]
             total_tokens = candidate_results[0].tokens_used or 0
             _emit({"stage": "llm", "status": "done",
-                   "tokens": total_tokens, "model": engine.model,
+                   "tokens": total_tokens, "model": candidate_results[0].model or engine.model,
                    "elapsed_ms": round((time.perf_counter()-t5)*1000),
                    "candidates": 1, "mode": "edit"})
             logger.info(f"[{request_id}] Step 5/8 — 编辑生成完成 ({time.perf_counter()-t5:.2f}s, tokens={total_tokens})")
@@ -688,7 +690,7 @@ async def run_pipeline(
             ])
             total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
             _emit({"stage": "llm", "status": "done",
-                   "tokens": total_tokens, "model": engine.model,
+                   "tokens": total_tokens, "model": candidate_results[0].model or engine.model,
                    "elapsed_ms": round((time.perf_counter()-t5)*1000),
                    "candidates": len(temps)})
             logger.info(f"[{request_id}] Step 5/8 — {len(temps)} 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")

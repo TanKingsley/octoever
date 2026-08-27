@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2           # openai SDK 自动重试次数（0=关闭；重试会叠加服务端延迟）
     llm_reasoning_effort: str = "low"  # deepseek-v4-flash 思考档位：low/high/max=开启思考（供前端实时展示思考链），
                                        # none=关闭（最快）。注意 high 会对修复提示跑出 2 万+ token 的内部推理（实测 205s）
+    # 多模型池（按优先级故障切换）：JSON 数组字符串，每项
+    # {"key","name","provider","model","base_url","api_key","enabled","priority"}。
+    # 池为空时行为与单模型（llm_provider/openai_api_key/sql_gen_model）完全一致。
+    llm_models: str = ""
+    # 失败模型冷却秒数：某模型生成失败后冷却期内跳过，冷却结束自动恢复进轮询
+    llm_failover_cooldown: int = 60
 
     # ---- 数据库 ----
     database_url: str = "sqlite:///./data/dev.db"

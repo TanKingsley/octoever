@@ -363,3 +363,197 @@ class TestSchemaGroundingFallback:
         sys2 = captured2["messages"][0].content
         assert sys2.count(schema) == 1, "已注入 schema 的模板不应重复追加"
         assert sys2.count(few) == 1
+
+
+class _FakeLLM:
+    """可控假 LLM：按名字决定抛异常或返回内容。"""
+
+    def __init__(self, name, temperature=0.0):
+        self.name = name
+        self.temperature = temperature
+        self.calls = 0
+
+    async def ainvoke(self, messages):
+        self.calls += 1
+        if self.name == "A" and self.calls == 1:
+            raise RuntimeError("model A down")
+        return SimpleNamespace(content="```sql\nSELECT 1\n```")
+
+
+def _pool_json():
+    import json
+    return json.dumps([
+        {"key": "a", "provider": "openai", "model": "A", "api_key": "sk-a"},
+        {"key": "b", "provider": "openai", "model": "B", "api_key": "sk-b"},
+    ])
+
+
+class TestModelPoolFailover:
+    """generate_sql / agent 模式的模型池故障切换。"""
+
+    @pytest.mark.asyncio
+    async def test_generate_sql_failover_switches_to_healthy(self, monkeypatch):
+        import json
+        import octoever.llm.langchain_agent as la
+        from octoever.config import settings
+
+        monkeypatch.setattr(settings, "llm_models", _pool_json())
+        built = {}
+
+        def builder(provider="openai", model=None, **kwargs):
+            llm = _FakeLLM(model)
+            built[model] = llm
+            return llm
+
+        monkeypatch.setattr(la, "_build_llm", builder)
+        agent = la.LangChainSQLAgent(provider="openai", model="default", mode="direct")
+
+        res = await agent.generate_sql(question="q", schema_prompt="s", fewshot_prompt="f")
+        assert res.sql == "SELECT 1"
+        assert res.model == "B"          # A 抛异常 → 切到 B
+        a = agent._pool._entries[0]
+        assert a.fail_until > 0          # A 已冷却
+
+        # 二次调用：A 冷却中跳过，B 命中
+        await agent.generate_sql(question="q2", schema_prompt="s", fewshot_prompt="f")
+        assert built["A"].calls == 1
+        assert built["B"].calls == 2
+
+    @pytest.mark.asyncio
+    async def test_generate_sql_empty_content_no_cooldown(self, monkeypatch):
+        import octoever.llm.langchain_agent as la
+        from octoever.config import settings
+
+        monkeypatch.setattr(settings, "llm_models", _pool_json())
+
+        class EmptyFirst(_FakeLLM):
+            async def ainvoke(self, messages):
+                self.calls += 1
+                if self.name == "A":
+                    return SimpleNamespace(content="")   # 空内容 → 非故障
+                return SimpleNamespace(content="```sql\nSELECT 2\n```")
+
+        built = {}
+
+        def builder(provider="openai", model=None, **kwargs):
+            llm = EmptyFirst(model)
+            built[model] = llm
+            return llm
+
+        monkeypatch.setattr(la, "_build_llm", builder)
+        agent = la.LangChainSQLAgent(provider="openai", model="default", mode="direct")
+        res = await agent.generate_sql(question="q", schema_prompt="s", fewshot_prompt="f")
+        assert res.sql == "SELECT 2"
+        assert res.model == "B"
+        a = agent._pool._entries[0]
+        assert a.fail_until == 0         # 空内容不记冷却
+
+    @pytest.mark.asyncio
+    async def test_astream_raise_on_failure(self):
+        import asyncio
+        from langchain_core.messages import HumanMessage
+        from octoever.llm.langchain_agent import astream_completion
+
+        class _FailCtl:
+            calls = 0
+
+            @staticmethod
+            async def create(**payload):
+                _FailCtl.calls += 1
+                raise ValueError("endpoint rejected")
+
+        class _FailLLM:
+            model = "m"
+            _label = "x"
+            async_client = _FailCtl()
+
+        # raise_on_failure=True：create 失败 + 降级重试仍失败 → 向上抛
+        with pytest.raises(ValueError):
+            await astream_completion(_FailLLM(), [HumanMessage(content="q")], raise_on_failure=True)
+        assert _FailCtl.calls == 2
+
+        # 默认 False（现有调用方回归）：静默返回 ("","",None)
+        _FailCtl.calls = 0
+        text, r, u = await astream_completion(_FailLLM(), [HumanMessage(content="q")])
+        assert (text, r, u) == ("", "", None)
+
+    @pytest.mark.asyncio
+    async def test_astream_partial_content_not_raised(self):
+        import asyncio
+        from types import SimpleNamespace as NS
+        from langchain_core.messages import HumanMessage
+        from octoever.llm.langchain_agent import astream_completion
+
+        class _Stream:
+            def __init__(self):
+                self.i = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                self.i += 1
+                if self.i == 1:
+                    return NS(choices=[NS(delta=NS(content="SELECT", reasoning_content=None))], usage=None)
+                raise ValueError("mid-stream break")
+
+        class _Ctl:
+            @staticmethod
+            async def create(**payload):
+                return _Stream()
+
+        class _LLM:
+            model = "m"
+            _label = "x"
+            async_client = _Ctl()
+
+        # 流中途断开但已有内容 → 不抛，返回部分内容（即使 raise_on_failure=True）
+        text, r, u = await astream_completion(_LLM(), [HumanMessage(content="q")], raise_on_failure=True)
+        assert text == "SELECT"
+
+    def test_agent_mode_pool_rebuild(self, monkeypatch):
+        """agent 模式：首个池条目 invoke 抛异常 → 重建下一 entry 的 agent 重试。"""
+        import json
+        import octoever.llm.langchain_agent as la
+        from octoever.config import settings
+
+        monkeypatch.setattr(settings, "llm_models", _pool_json())
+        built = {}
+
+        def builder(provider="openai", model=None, **kwargs):
+            llm = _FakeLLM(model)
+            built[model] = llm
+            return llm
+
+        monkeypatch.setattr(la, "_build_llm", builder)
+
+        class FakeAgent:
+            def __init__(self, llm):
+                self.llm = llm
+                self.invokes = 0
+
+            def invoke(self, payload):
+                self.invokes += 1
+                if self.llm.name == "A":
+                    raise RuntimeError("A agent down")
+                return {"output": "```sql\nSELECT 3\n```"}
+
+        def fake_create_sql_agent(llm, **kwargs):
+            return FakeAgent(llm)
+
+        monkeypatch.setattr(la, "create_sql_agent", fake_create_sql_agent)
+        monkeypatch.setattr(la.SQLDatabase, "from_uri",
+                            staticmethod(lambda url: SimpleNamespace(url=url)))
+
+        agent = la.LangChainSQLAgent(provider="openai", model="default", mode="agent")
+        res = agent._generate_via_agent("question")
+        assert res.sql == "SELECT 3"
+        assert res.model == "B"
+        a = agent._pool._entries[0]
+        assert a.fail_until > 0
+
+        # 二次调用：A 冷却跳过，B 的 agent 被缓存复用
+        res2 = agent._generate_via_agent("question2")
+        assert res2.model == "B"
+        assert agent._agents["b"].invokes == 2
+        assert "a" not in agent._agents or agent._agents["a"].invokes == 1

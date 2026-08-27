@@ -23,6 +23,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..config import settings
 from .base import GenerationResult, LLMProvider
+from .model_pool import ModelPool
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,7 @@ async def astream_completion(
     temperature: float = 0.0,
     timeout: float | None = None,
     suppress_reasoning: bool = False,
+    raise_on_failure: bool = False,
 ) -> tuple[str, str, dict]:
     """Raw openai 流式调用，保留 deepseek 的 reasoning_content（langchain 流式会剥掉）。
 
@@ -152,6 +154,9 @@ async def astream_completion(
         on_chunk: 每个 delta 回调 (reasoning_text, content_text)。
         temperature: 覆盖 LLM 温度（多候选并行用）。
         timeout: 整体流式超时（s），None=不限。
+        raise_on_failure: 仅「create 阶段失败 + 降级参数重试仍失败」时向上抛异常，
+            供模型池故障切换捕获。默认 False 保持现状（静默返回空串），对
+            insight / routes_query 等现有调用方零回归。流中途断开返回部分内容不抛。
 
     Returns:
         (full_text, full_reasoning, usage)
@@ -219,8 +224,12 @@ async def astream_completion(
                     await _run()
             except asyncio.TimeoutError:
                 logger.warning(f"[cost] LLM stream [{getattr(llm, '_label', '')}] 降级重试后超时")
+                if raise_on_failure:
+                    raise
             except Exception as e2:
                 logger.error(f"[cost] LLM stream 降级重试仍失败: {e2}")
+                if raise_on_failure:
+                    raise
         else:
             logger.warning(f"[cost] LLM stream 流中途中断，返回已收内容: {e}")
 
@@ -264,18 +273,32 @@ class LangChainSQLAgent(LLMProvider):
         self.mode = mode
         self._llm = _build_llm(provider, model, cost_label="nl2sql")
 
+        # 多模型池（按优先级故障切换）：llm_models 配置为空时 None → 所有路径行为与单模型一致
+        self._pool: ModelPool | None = None
+        try:
+            if settings.llm_models.strip():
+                self._pool = ModelPool(settings.llm_models)
+        except Exception as e:
+            logger.warning(f"[model_pool] 模型池初始化失败，回退单模型: {e}")
+        # agent 模式 failover 时按 entry.key 懒重建的 agent 缓存（不预建 N 条 DB 连接）
+        self._agents: dict[str, Any] = {}
+
         # Agent 模式下初始化 SQLDatabase
         self._sql_db: SQLDatabase | None = None
         self._agent: Any = None
         if mode == "agent":
             self._init_agent()
 
-    def _init_agent(self) -> None:
-        """初始化 LangChain SQL Agent。"""
+    def _build_agent(self, llm: Any) -> Any:
+        """用指定 LLM 构建 LangChain SQL Agent（agent 模式 failover 时按 entry 重建）。
+
+        SQLDatabase 只建一次并复用（首个 entry 构建时创建），避免 failover 时重复连库。
+        """
         try:
-            self._sql_db = SQLDatabase.from_uri(self.database_url)
-            self._agent = create_sql_agent(
-                llm=self._llm,
+            if self._sql_db is None:
+                self._sql_db = SQLDatabase.from_uri(self.database_url)
+            return create_sql_agent(
+                llm=llm,
                 db=self._sql_db,
                 agent_type="openai-tools",  # 使用 tool-calling 模式
                 verbose=False,
@@ -285,9 +308,24 @@ class LangChainSQLAgent(LLMProvider):
             )
         except Exception as e:
             logger.error(f"Failed to initialize LangChain SQL Agent: {e}")
-            self._agent = None
+            return None
+
+    def _init_agent(self) -> None:
+        """初始化默认主模型的 LangChain SQL Agent。"""
+        self._sql_db = None
+        self._agent = self._build_agent(self._llm)
 
     # ---- Direct 模式 ----
+
+    def _pool_candidates(self) -> list[tuple[Any, str, Any]]:
+        """返回 [(llm, 显示名, pool_entry 或 None)]：池内健康条目按优先级优先；
+        池为空或全部不可用时回退默认主模型 self._llm（None 标记 = 非池条目，不做冷却记账）。"""
+        if self._pool is None:
+            return [(self._llm, self.model, None)]
+        entries = self._pool.healthy_llms()
+        if entries:
+            return [(e.llm, e.name or e.model, e) for e in entries]
+        return [(self._llm, self.model, None)]
 
     async def generate_sql(
         self,
@@ -312,11 +350,73 @@ class LangChainSQLAgent(LLMProvider):
             last_sql: 上一轮 SQL（用于迭代编辑模式）。
             on_chunk: 非空时走 raw openai 实时流式，逐段回调 (reasoning, content)
                 供前端实时展示思考与输出；为空保持原 ainvoke 一次性返回。
-        """
-        if self.mode == "agent" and self._agent is not None:
-            return self._generate_via_agent(question)
 
-        # 构建模板变量
+        模型池模式：按优先级遍历健康条目，失败（抛异常）→ 冷却该模型切下一模型；
+        空内容不记冷却（非故障）同样切下一模型。池为空/全不可用时回退默认主模型。
+        """
+        if self.mode == "agent":
+            res = self._generate_via_agent(question)
+            if res is not None:
+                return res
+            # agent 不可用（未初始化/构建失败）→ 回退直接生成（与旧行为一致）
+
+        if self._pool is None:
+            # 单模型旧路径：外层兜底返回空，不向上抛
+            try:
+                return await self._generate_once(
+                    self._llm, self.model, question=question,
+                    schema_prompt=schema_prompt, fewshot_prompt=fewshot_prompt,
+                    dialect=dialect, conversation_history=conversation_history,
+                    system_prompt_template=system_prompt_template,
+                    user_prompt_template=user_prompt_template,
+                    temperature=temperature, last_sql=last_sql, on_chunk=on_chunk,
+                )
+            except Exception as e:
+                logger.error(f"SQL generation failed: {e}")
+                return GenerationResult(sql="", explanation=str(e))
+
+        last_err = ""
+        for llm, name, entry in self._pool_candidates():
+            try:
+                res = await self._generate_once(
+                    llm, name, question=question,
+                    schema_prompt=schema_prompt, fewshot_prompt=fewshot_prompt,
+                    dialect=dialect, conversation_history=conversation_history,
+                    system_prompt_template=system_prompt_template,
+                    user_prompt_template=user_prompt_template,
+                    temperature=temperature, last_sql=last_sql, on_chunk=on_chunk,
+                )
+                if res.sql.strip():
+                    if entry is not None:
+                        self._pool.mark_success(entry)
+                    return res
+                # 空内容不记冷却（可能只是模型输出空），切下一模型
+                logger.warning(f"[model_pool] 模型 {name} 输出为空 SQL，切换下一模型")
+                last_err = res.explanation or f"模型 {name} 未返回有效 SQL"
+                continue
+            except Exception as e:
+                if entry is not None:
+                    self._pool.mark_failure(entry)
+                    logger.warning(f"[model_pool] 模型 {name} 失败，冷却 {settings.llm_failover_cooldown}s 后自动恢复: {e}")
+                else:
+                    logger.error(f"SQL generation failed ({name}): {e}")
+                last_err = str(e)
+                continue
+        return GenerationResult(sql="", explanation=last_err or "所有模型均失败")
+
+    async def _generate_once(
+        self, llm: Any, model_name: str, *,
+        question: str, schema_prompt: str, fewshot_prompt: str,
+        dialect: str, conversation_history: str,
+        system_prompt_template: str | None, user_prompt_template: str | None,
+        temperature: float | None, last_sql: str,
+        on_chunk: Callable[[str, str], None] | None,
+    ) -> GenerationResult:
+        """单模型一次 SQL 生成（Direct 模式）。异常向上抛，由池循环捕获记冷却。
+
+        与旧 generate_sql 内体一致，仅 self._llm → 参数 llm、self.model → model_name、
+        astream_completion 加 raise_on_failure=True（create 阶段失败向上抛而非静默空串）。
+        """
         template_vars = {
             "schema_prompt": schema_prompt or "(Schema not provided)",
             "fewshot_prompt": fewshot_prompt or "(No reference examples)",
@@ -365,63 +465,76 @@ class LangChainSQLAgent(LLMProvider):
             HumanMessage(content=usr_prompt),
         ]
 
-        try:
-            if on_chunk is not None:
-                # 实时流式：思考 + 输出逐段回调（temperature 直接进 payload，无需改实例温度）
+        if on_chunk is not None:
+            # 实时流式：思考 + 输出逐段回调（temperature 直接进 payload，无需改实例温度）
+            full_text, _reasoning, usage = await astream_completion(
+                llm, messages,
+                on_chunk=on_chunk,
+                temperature=temperature if temperature is not None else (llm.temperature or 0.0),
+                raise_on_failure=True,
+            )
+            content = full_text
+            # deepseek 思考模式会把输出预算全烧在 reasoning_content 上，visible content 可能为 0 字符——
+            # 模型思考完了却没写出 SQL，抽取出来就是空候选，最后前端报「查询未返回有效 SQL」。
+            # 此时关掉思考重试一次，保证拿到可见答案。
+            if not content.strip():
+                logger.warning(
+                    "SQL 生成可见输出为空（推理吃满输出预算）→ 关闭思考重试一次 "
+                    f"(question={question[:40]!r})"
+                )
                 full_text, _reasoning, usage = await astream_completion(
-                    self._llm, messages,
+                    llm, messages,
                     on_chunk=on_chunk,
-                    temperature=temperature if temperature is not None else (self._llm.temperature or 0.0),
+                    temperature=temperature if temperature is not None else (llm.temperature or 0.0),
+                    suppress_reasoning=True,
+                    raise_on_failure=True,
                 )
                 content = full_text
-                # deepseek 思考模式会把输出预算全烧在 reasoning_content 上，visible content 可能为 0 字符——
-                # 模型思考完了却没写出 SQL，抽取出来就是空候选，最后前端报「查询未返回有效 SQL」。
-                # 此时关掉思考重试一次，保证拿到可见答案。
-                if not content.strip():
-                    logger.warning(
-                        "SQL 生成可见输出为空（推理吃满输出预算）→ 关闭思考重试一次 "
-                        f"(question={question[:40]!r})"
-                    )
-                    full_text, _reasoning, usage = await astream_completion(
-                        self._llm, messages,
-                        on_chunk=on_chunk,
-                        temperature=temperature if temperature is not None else (self._llm.temperature or 0.0),
-                        suppress_reasoning=True,
-                    )
-                    content = full_text
-                sql = self._extract_sql(content)
-                tokens = _usage_val(usage, "prompt_tokens") + _usage_val(usage, "completion_tokens")
-                return GenerationResult(
-                    sql=sql,
-                    explanation="",
-                    raw_response=content,
-                    tokens_used=tokens,
-                    model=self.model,
-                )
-            old_temp = self._llm.temperature
-            if temperature is not None:
-                self._llm.temperature = temperature
-            response = await self._llm.ainvoke(messages)
-            if temperature is not None:
-                self._llm.temperature = old_temp
-            content = response.content if hasattr(response, "content") else str(response)
             sql = self._extract_sql(content)
-
-            # Token 计数
-            tokens = 0
-            if hasattr(response, "response_metadata"):
-                tokens = response.response_metadata.get("token_usage", {}).get("total_tokens", 0)
-
+            tokens = _usage_val(usage, "prompt_tokens") + _usage_val(usage, "completion_tokens")
             return GenerationResult(
                 sql=sql,
                 explanation="",
                 raw_response=content,
                 tokens_used=tokens,
-                model=self.model,
+                model=model_name,
             )
-        except Exception as e:
-            logger.error(f"SQL generation failed: {e}")
-            return GenerationResult(sql="", explanation=str(e))
+        old_temp = llm.temperature
+        if temperature is not None:
+            llm.temperature = temperature
+        response = await llm.ainvoke(messages)
+        if temperature is not None:
+            llm.temperature = old_temp
+        content = response.content if hasattr(response, "content") else str(response)
+        sql = self._extract_sql(content)
+
+        # Token 计数
+        tokens = 0
+        if hasattr(response, "response_metadata"):
+            tokens = response.response_metadata.get("token_usage", {}).get("total_tokens", 0)
+
+        return GenerationResult(
+            sql=sql,
+            explanation="",
+            raw_response=content,
+            tokens_used=tokens,
+            model=model_name,
+        )
+
+    def set_context(self, label: str | None = None, username: str = "") -> None:
+        """透传成本追踪上下文到默认主模型 + 池内已构建条目（CostTrackingLLM.set_context）。
+
+        pipeline 每次查询前调用，保证池内条目的成本记录也带 username/label。
+        """
+        llms = [self._llm]
+        if self._pool is not None:
+            llms += [e.llm for e in self._pool._entries if e.llm is not None]
+        for llm in llms:
+            if hasattr(llm, "set_context"):
+                try:
+                    llm.set_context(label=label or "", username=username)
+                except Exception as e:
+                    logger.warning(f"set_context 失败: {e}")
 
     def close(self) -> None:
         """释放 httpx 连接池等底层资源。"""
@@ -431,26 +544,102 @@ class LangChainSQLAgent(LLMProvider):
                 client.close()
         except Exception:
             pass
+        if self._pool is not None:
+            self._pool.close()
 
-    def _generate_via_agent(self, question: str) -> GenerationResult:
-        """通过 LangChain SQL Agent 生成 SQL（工具调用模式）。"""
-        if self._agent is None:
-            return GenerationResult(sql="", explanation="Agent not initialized")
+    @staticmethod
+    def _invoke_agent(agent: Any, question: str, model_name: str = "") -> GenerationResult:
+        """invoke agent 一次；异常向上抛（供模型池循环 mark_failure）。"""
+        result = agent.invoke({"input": question})
+        output = result.get("output", "") if isinstance(result, dict) else str(result)
+        sql = LangChainSQLAgent._extract_sql(output)
+        return GenerationResult(sql=sql, raw_response=output, model=model_name)
 
-        try:
-            result = self._agent.invoke({"input": question})
-            output = result.get("output", "")
-            # Agent 输出可能包含中间步骤——提取最终的 SQL
-            sql = self._extract_sql(output)
-            return GenerationResult(sql=sql, raw_response=output, model=self.model)
-        except Exception as e:
-            logger.error(f"Agent generation failed: {e}")
-            return GenerationResult(sql="", explanation=str(e))
+    def _generate_via_agent(self, question: str) -> GenerationResult | None:
+        """通过 LangChain SQL Agent 生成 SQL（工具调用模式，支持模型池故障切换）。
+
+        池模式：按优先级遍历池内健康模型（agent 按 entry 懒构建并缓存，避免预建 N 条 DB 连接），
+        全挂回退默认主模型 agent。无任何可用 agent 时返回 None（调用方回退直接生成，与旧行为一致）。
+        """
+        if self._pool is None:
+            # 无池：默认主模型 agent（旧行为）
+            if self._agent is None:
+                return None
+            try:
+                return self._invoke_agent(self._agent, question, self.model)
+            except Exception as e:
+                logger.error(f"Agent generation failed: {e}")
+                return GenerationResult(sql="", explanation=str(e))
+
+        candidates = self._pool.healthy_llms()
+        if not candidates:
+            # 池内无健康条目 → 回退默认主模型 agent
+            if self._agent is None:
+                return None
+            try:
+                return self._invoke_agent(self._agent, question, self.model)
+            except Exception as e:
+                logger.error(f"Agent generation failed (default): {e}")
+                return GenerationResult(sql="", explanation=str(e))
+
+        last_err = ""
+        for e in candidates:
+            agent = self._agents.get(e.key)
+            if agent is None:
+                agent = self._build_agent(e.llm)
+                if agent is None:
+                    last_err = e.build_error or f"模型 {e.name or e.model} Agent 构建失败"
+                    continue
+                self._agents[e.key] = agent
+            try:
+                res = self._invoke_agent(agent, question, e.name or e.model)
+                if res.sql.strip():
+                    self._pool.mark_success(e)
+                    return res
+                last_err = res.explanation or f"模型 {e.name or e.model} 未返回有效 SQL"
+                continue
+            except Exception as ex:
+                self._pool.mark_failure(e)
+                logger.warning(f"[model_pool] Agent 模型 {e.name or e.model} 失败，冷却切换: {ex}")
+                last_err = str(ex)
+                continue
+        # 池内全部失败 → 回退默认主模型 agent
+        if self._agent is not None:
+            try:
+                return self._invoke_agent(self._agent, question, self.model)
+            except Exception as ex:
+                last_err = str(ex)
+        return GenerationResult(sql="", explanation=last_err or "所有模型均失败")
 
     # ---- 解释与修复 ----
 
     async def explain_sql(self, sql: str, schema_prompt: str) -> str:
-        """解释 SQL 的含义。"""
+        """解释 SQL 的含义（模型池：按优先级遍历，失败冷却切换）。"""
+        if self._pool is None:
+            try:
+                return await self._explain_once(self._llm, self.model, sql, schema_prompt)
+            except Exception as e:
+                return f"Explanation failed: {e}"
+        last_err = ""
+        for llm, name, entry in self._pool_candidates():
+            try:
+                text = await self._explain_once(llm, name, sql, schema_prompt)
+                if text and not text.startswith("Explanation failed:"):
+                    if entry is not None:
+                        self._pool.mark_success(entry)
+                    return text
+                last_err = text or f"模型 {name} 解释失败"
+                continue
+            except Exception as e:
+                if entry is not None:
+                    self._pool.mark_failure(entry)
+                    logger.warning(f"[model_pool] 模型 {name} 解释失败，冷却切换: {e}")
+                last_err = str(e)
+                continue
+        return f"Explanation failed: {last_err}"
+
+    async def _explain_once(self, llm: Any, model_name: str, sql: str, schema_prompt: str) -> str:
+        """单模型一次 SQL 解释。异常向上抛，由池循环捕获记冷却。"""
         messages = [
             SystemMessage(
                 content=f"You are an SQL expert. Explain the following SQL in plain "
@@ -458,11 +647,8 @@ class LangChainSQLAgent(LLMProvider):
             ),
             HumanMessage(content=f"Explain this SQL:\n```sql\n{sql}\n```"),
         ]
-        try:
-            response = await self._llm.ainvoke(messages)
-            return response.content if hasattr(response, "content") else str(response)
-        except Exception as e:
-            return f"Explanation failed: {e}"
+        response = await llm.ainvoke(messages)
+        return response.content if hasattr(response, "content") else str(response)
 
     async def interpret_results(
         self,
@@ -505,6 +691,45 @@ class LangChainSQLAgent(LLMProvider):
             f"[fix] 开始修复: schema={len(schema_prompt)}字符 sql={len(sql)}字符 "
             f"err={error_message[:100]} 超时={settings.sql_fix_timeout}s"
         )
+        if self._pool is None:
+            try:
+                return await self._fix_once(self._llm, self.model, sql, error_message, schema_prompt, on_chunk)
+            except asyncio.TimeoutError:
+                logger.warning(f"[fix] LLM 修复超时（>{settings.sql_fix_timeout}s），放弃修复")
+                return GenerationResult(sql="", explanation=f"LLM 修复超时（>{settings.sql_fix_timeout}s）")
+            except Exception as e:
+                return GenerationResult(sql="", explanation=str(e))
+
+        # 模型池：按优先级遍历，失败（含超时）冷却切换
+        last_err = ""
+        for llm, name, entry in self._pool_candidates():
+            try:
+                res = await self._fix_once(llm, name, sql, error_message, schema_prompt, on_chunk)
+                if res.sql.strip():
+                    if entry is not None:
+                        self._pool.mark_success(entry)
+                    return res
+                last_err = res.explanation or f"模型 {name} 未返回修复 SQL"
+                continue
+            except asyncio.TimeoutError:
+                if entry is not None:
+                    self._pool.mark_failure(entry)
+                last_err = f"LLM 修复超时（>{settings.sql_fix_timeout}s）"
+                logger.warning(f"[model_pool] 模型 {name} 修复超时，冷却切换")
+                continue
+            except Exception as e:
+                if entry is not None:
+                    self._pool.mark_failure(entry)
+                    logger.warning(f"[model_pool] 模型 {name} 修复失败，冷却切换: {e}")
+                last_err = str(e)
+                continue
+        return GenerationResult(sql="", explanation=last_err or "所有模型均失败")
+
+    async def _fix_once(
+        self, llm: Any, model_name: str, sql: str, error_message: str,
+        schema_prompt: str, on_chunk: Callable[[str, str], None] | None,
+    ) -> GenerationResult:
+        """单模型一次 SQL 修复。异常（含超时）向上抛，由池循环捕获记冷却。"""
         messages = [
             SystemMessage(
                 content=f"You are an SQL expert. Fix the broken SQL based on the error.\n\n"
@@ -516,27 +741,22 @@ class LangChainSQLAgent(LLMProvider):
                 f"Provide the fixed SQL in a code block."
             ),
         ]
-        try:
-            if on_chunk is not None:
-                full_text, _reasoning, usage = await astream_completion(
-                    self._llm, messages,
-                    on_chunk=on_chunk,
-                    temperature=self._llm.temperature or 0.0,
-                    timeout=settings.sql_fix_timeout,
-                )
-                fixed = self._extract_sql(full_text)
-                return GenerationResult(sql=fixed, raw_response=full_text, model=self.model)
-            response = await asyncio.wait_for(
-                self._llm.ainvoke(messages), timeout=settings.sql_fix_timeout
+        if on_chunk is not None:
+            full_text, _reasoning, _usage = await astream_completion(
+                llm, messages,
+                on_chunk=on_chunk,
+                temperature=llm.temperature or 0.0,
+                timeout=settings.sql_fix_timeout,
+                raise_on_failure=True,
             )
-            content = response.content if hasattr(response, "content") else str(response)
-            fixed = self._extract_sql(content)
-            return GenerationResult(sql=fixed, raw_response=content, model=self.model)
-        except asyncio.TimeoutError:
-            logger.warning(f"[fix] LLM 修复超时（>{settings.sql_fix_timeout}s），放弃修复")
-            return GenerationResult(sql="", explanation=f"LLM 修复超时（>{settings.sql_fix_timeout}s）")
-        except Exception as e:
-            return GenerationResult(sql="", explanation=str(e))
+            fixed = self._extract_sql(full_text)
+            return GenerationResult(sql=fixed, raw_response=full_text, model=model_name)
+        response = await asyncio.wait_for(
+            llm.ainvoke(messages), timeout=settings.sql_fix_timeout
+        )
+        content = response.content if hasattr(response, "content") else str(response)
+        fixed = self._extract_sql(content)
+        return GenerationResult(sql=fixed, raw_response=content, model=model_name)
 
     # ---- Helpers ----
 
