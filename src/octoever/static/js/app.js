@@ -1389,7 +1389,7 @@ app.component('query-controls', {
         <button class="seg-opt" :class="{active: App.insightFormat==='text'}" @click="App.setInsightFormat('text')" title="自然语言连续段落，适合阅读型报告">文字</button>
         <button class="seg-opt" :class="{active: App.insightFormat==='card'}" @click="App.setInsightFormat('card')" title="按模板分块展示，适合仪表盘视图">卡片</button>
       </div>
-      <label title="结果最多返回多少行"><span class="ctrl-label">行数</span> <input type="number" v-model.number="Q.opts.maxRows" min="1" max="500" @change="Q.opts.maxRows=Math.min($event.target.value,500)"></label>
+      <label title="结果最多返回多少行"><span class="ctrl-label">最大行数</span> <input type="number" v-model.number="Q.opts.maxRows" min="1" max="500" @change="Q.opts.maxRows=Math.min($event.target.value,500)"></label>
       <label class="ctrl-toggle" title="在生成的 SQL 代码块上方显示中文解释（会增加一次 LLM 调用）"><input type="checkbox" :checked="Q.opts.explain" @change="Q.opts.explain=$event.target.checked"><span class="toggle-label">SQL 解释</span><span class="mini-switch"></span></label>
     </div>
     </div>

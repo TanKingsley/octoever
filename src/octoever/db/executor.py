@@ -299,14 +299,17 @@ class SQLExecutor:
             return False, "不允许的 SET 语句"
         return True, None
 
-    def execute(self, sql: str, allow_dml: bool = False) -> ExecuteResult:
+    def execute(self, sql: str, allow_dml: bool = False, max_rows: int | None = None) -> ExecuteResult:
         """安全执行 SQL，返回结构化结果（方言级超时 + 只读控制）。
 
         Args:
             sql: 待执行的 SQL
             allow_dml: 是否放行 INSERT/UPDATE/DELETE（仅 admin 审批通过后）
+            max_rows: 本次查询返回行数上限；为空使用全局 settings.max_result_rows，
+                      超出全局上限时收敛到全局上限（双重保护）
         """
         import time as _time
+        limit = min(max(max_rows or 1, 1), settings.max_result_rows) if max_rows else settings.max_result_rows
         # 0. DML 检测：非 allow_dml 模式下检测到增删改 → 直接拒绝，提示走审批
         if not allow_dml and self.is_dml(sql):
             return ExecuteResult(
@@ -344,10 +347,10 @@ class SQLExecutor:
                         row_count=result.rowcount,
                     )
 
-                rows = result.fetchmany(settings.max_result_rows + 1)
-                truncated = len(rows) > settings.max_result_rows
+                rows = result.fetchmany(limit + 1)
+                truncated = len(rows) > limit
                 if truncated:
-                    rows = rows[: settings.max_result_rows]
+                    rows = rows[: limit]
 
                 elapsed = _time.perf_counter() - t0
                 logger.info(f"✅ SQL 执行成功: {len(rows)} 行, 截断={truncated}, 耗时 {elapsed:.3f}s")
@@ -363,13 +366,13 @@ class SQLExecutor:
             logger.warning(f"⚠️ SQL 执行失败: {str(e)[:200]}, 耗时 {_time.perf_counter()-t0:.3f}s")
             return ExecuteResult(success=False, sql=sql, error=str(e))
 
-    async def execute_async(self, sql: str) -> ExecuteResult:
+    async def execute_async(self, sql: str, max_rows: int | None = None) -> ExecuteResult:
         """异步安全执行 SQL —— 在独立线程中运行同步 execute()。
 
         调用此方法不会阻塞 FastAPI 事件循环。
         """
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self.execute, sql)
+        return await loop.run_in_executor(None, self.execute, sql, False, max_rows)
 
     # ---- 方言适配 ----
 

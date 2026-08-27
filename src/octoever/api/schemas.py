@@ -29,6 +29,7 @@ class NLQueryRequest(BaseModel):
     datasource_id: str | None = Field(default=None, description="数据源 id；为空使用空间默认库")
     db_name: str | None = Field(default=None, description="数据源下的库名；仅实例级数据源使用，为空使用该数据源自身库名")
     db_names: list[str] | None = Field(default=None, description="实例级 MySQL 数据源多选库名；≥2 个触发跨库模式，与 db_name 互斥")
+    max_rows: int | None = Field(default=None, ge=1, le=5000, description="本次查询返回行数上限；为空使用全局 max_result_rows")
 
 
 class TrainExampleRequest(BaseModel):

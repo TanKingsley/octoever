@@ -873,7 +873,9 @@ async def run_pipeline(
     # 7b. 执行 SQL
     if req.execute and gen_result.sql and not validation_errors and not is_dml:
         logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
-        exec_result = await get_executor(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names)).execute_async(gen_result.sql)
+        exec_result = await get_executor(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names)).execute_async(
+            gen_result.sql, max_rows=getattr(req, "max_rows", None)
+        )
         executed = True
         if exec_result.success:
             columns = exec_result.columns

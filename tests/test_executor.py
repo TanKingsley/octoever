@@ -122,6 +122,48 @@ class TestSQLExecutorExecution:
         assert result.row_count == 1
         monkeypatch.setattr(config.settings, "max_result_rows", 1000)
 
+    def test_execute_with_max_rows(self, executor):
+        """按次 max_rows 生效：超过上限即截断。"""
+        result = executor.execute("SELECT * FROM users", max_rows=2)
+        assert result.success
+        assert result.truncated
+        assert result.row_count == 2
+
+    def test_execute_max_rows_below_total(self, executor):
+        """max_rows 大于实际行数时不截断。"""
+        result = executor.execute("SELECT * FROM users", max_rows=5)
+        assert result.success
+        assert not result.truncated
+        assert result.row_count == 3
+
+    def test_execute_max_rows_clamped_to_global(self, executor, monkeypatch):
+        """max_rows 超出全局上限时收敛到全局上限（双重保护）。"""
+        from octoever import config
+        monkeypatch.setattr(config.settings, "max_result_rows", 2)
+        result = executor.execute("SELECT * FROM users", max_rows=10)
+        assert result.success
+        assert result.truncated
+        assert result.row_count == 2
+
+    async def test_execute_async_max_rows(self):
+        """异步执行同样支持按次 max_rows（跨线程共享内存库需 StaticPool）。"""
+        from sqlalchemy import text
+        from sqlalchemy.pool import StaticPool
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        with engine.connect() as conn:
+            conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"))
+            conn.execute(text("INSERT INTO users VALUES (1, 'a'), (2, 'b'), (3, 'c')"))
+            conn.commit()
+        ex = SQLExecutor(engine)
+        result = await ex.execute_async("SELECT * FROM users", max_rows=1)
+        assert result.success
+        assert result.truncated
+        assert result.row_count == 1
+
 
 class TestDialectDetection:
     """多方言识别测试。"""

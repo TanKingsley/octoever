@@ -616,6 +616,7 @@ var QueryStore = reactive({
       const body = {
         question: fullQ, dialect: this.opts.dialect, execute: this.opts.execute,
         include_explanation: this.opts.explain, enable_masking: false,
+        max_rows: this.opts.maxRows,
         qa_mode: this.opts.qaMode || 'sql',
         ...(this.opts.kbTarget === 'folder' && this.opts.kbId ? { folder_id: this.opts.kbId } : {}),
         ...(this.opts.kbTarget === 'kb' && this.opts.kbId ? { kb_id: this.opts.kbId } : {}),

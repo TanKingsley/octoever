@@ -456,6 +456,19 @@ class TestQueryEndpoint:
         assert data["executed"] is True
         assert data["row_count"] == 2  # Alice + Bob
 
+    def test_query_with_max_rows(self, client):
+        """max_rows 端到端生效：请求透传到执行器并限制返回行数。"""
+        resp = client.post("/api/v1/query", json={
+            "question": "查询所有用户",
+            "execute": True,
+            "max_rows": 1,
+        })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["executed"] is True
+        assert data["row_count"] == 1
+        assert data["truncated"] is True
+
     def test_validation_failure_blocks_execution(self, client, monkeypatch):
         """DELETE 等禁止语句应被 AST 校验拦截。"""
 
@@ -1589,3 +1602,29 @@ class TestBoardShareRoute:
         assert data["kind"] == "card"
         assert data["cards"] == []
         assert client.delete(f"/api/v1/shares/{sid}").status_code == 200
+
+
+class TestNLQueryRequestMaxRows:
+    """NLQueryRequest.max_rows 字段校验。"""
+
+    def test_max_rows_accepted(self):
+        from octoever.api.schemas import NLQueryRequest
+        req = NLQueryRequest(question="查询", max_rows=100)
+        assert req.max_rows == 100
+
+    def test_max_rows_optional_defaults_none(self):
+        from octoever.api.schemas import NLQueryRequest
+        req = NLQueryRequest(question="查询")
+        assert req.max_rows is None
+
+    def test_max_rows_below_one_rejected(self):
+        from pydantic import ValidationError
+        from octoever.api.schemas import NLQueryRequest
+        with pytest.raises(ValidationError):
+            NLQueryRequest(question="查询", max_rows=0)
+
+    def test_max_rows_above_cap_rejected(self):
+        from pydantic import ValidationError
+        from octoever.api.schemas import NLQueryRequest
+        with pytest.raises(ValidationError):
+            NLQueryRequest(question="查询", max_rows=5001)
