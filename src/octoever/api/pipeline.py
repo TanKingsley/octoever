@@ -451,15 +451,29 @@ async def run_pipeline(
         _think("Schema 检索：未检索到表结构，尝试降级…", "1")
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索完成 ({time.perf_counter()-t1:.2f}s, {len(schema_prompt)} chars)")
 
-    # 1.5. 业务文档检索
+    # 1.5. 业务文档检索 —— 仅当请求显式指定知识库（kb_id / folder_id）时才注入
+    # 不隐式使用租户默认知识库：默认库只服务 RAG 问答（_build_rag_answer），
+    # 不能拿它给 SQL 生成当背景，否则会把与表结构无关的文档口径混进 SQL。
     t15 = time.perf_counter()
-    _think("检索业务文档，补充查询上下文…", "1.5")
+    effective_kb: str | list[str] | None = None
+    if getattr(req, "folder_id", None):
+        from ..utils.doc_store import resolve_folder_kb_ids
+        try:
+            folder_ids = resolve_folder_kb_ids(tenant_id, req.folder_id)
+            if folder_ids:
+                effective_kb = folder_ids  # 列表 → retrieve 跨库检索
+                logger.info(f"[{request_id}] Step 1.5/8 — 文件夹检索 folder={req.folder_id} 覆盖 {len(folder_ids)} 个知识库")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 1.5/8 — 文件夹解析失败（按未指定知识库继续）: {e}")
+    elif getattr(req, "kb_id", None):
+        effective_kb = req.kb_id
+    _think("检索业务文档，补充查询上下文…" if effective_kb else "业务文档：未指定知识库，跳过", "1.5")
     doc_context = ""
-    if settings.doc_retrieval_enabled:
+    if settings.doc_retrieval_enabled and effective_kb:
         try:
             from ..utils.doc_store import DocStore
             doc_store = DocStore(provider=schema_retriever.provider if schema_retriever else None)
-            doc_context = await doc_store.retrieve(retrieval_query)
+            doc_context = await doc_store.retrieve(retrieval_query, kb_id=effective_kb)
             if doc_context:
                 # 文档上下文只作背景知识，绝不前置到 Schema 前（会误导模型把口语词当列名，
                 # 如「金额/转入/地区」→ 幻觉 region/inflow）。移到 Schema 之后，

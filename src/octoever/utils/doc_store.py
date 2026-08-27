@@ -1246,3 +1246,22 @@ def get_doc_store(tenant_id: str = "default") -> DocStore:
         if tenant_id not in _stores:
             _stores[tenant_id] = DocStore(tenant_id=tenant_id)
         return _stores[tenant_id]
+
+
+def resolve_folder_kb_ids(tenant_id: str, folder_id: str) -> list[str]:
+    """文件夹 → 其下全部知识库 id 列表（跨库检索用）。
+
+    NL2SQL 管线（pipeline Step 1.5）与 RAG 问答（routes_query）共用；
+    解析失败返回空列表，调用方按「未命中/跳过检索」处理。
+    """
+    from ..models.base import get_meta_session
+    from ..models.kb import KnowledgeBase
+    session = get_meta_session()
+    try:
+        rows = session.query(KnowledgeBase.id).filter(
+            KnowledgeBase.tenant_id == tenant_id,
+            KnowledgeBase.folder_id == folder_id,
+        ).all()
+        return [r[0] for r in rows]
+    finally:
+        session.close()

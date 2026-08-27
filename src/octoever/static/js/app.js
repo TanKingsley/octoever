@@ -1289,9 +1289,9 @@ app.component('query-controls', {
         <button :class="{active: Q.opts.qaMode==='sql'}" @click="Q.setQAMode('sql')" title="SQL 问答（NL2SQL 生成并执行）">SQL 问答</button>
         <button :class="{active: Q.opts.qaMode==='rag'}" @click="Q.setQAMode('rag')" title="RAG 问答（基于知识库文档直接回答）">RAG 问答</button>
       </div>
-      <div class="ctrl-group" title="RAG 问答使用的知识库：可选单个库，或整个文件夹（跨其下全部库检索）"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 2H6a2.5 2.5 0 0 1 2.5 2.5V14a2 2 0 0 0-2-2H1.5z"/><path d="M14.5 2H10a2.5 2.5 0 0 0-2.5 2.5V14a2 2 0 0 1 2-2h4.5z"/></svg><span class="ctrl-label">知识库</span>
-        <div class="kb-picker" :class="{disabled: Q.opts.qaMode!=='rag'}">
-          <button type="button" class="kb-picker-btn" :disabled="Q.opts.qaMode!=='rag'" @click="Q.kbSelOpen=!Q.kbSelOpen">
+      <div class="ctrl-group" :title="Q.opts.qaMode==='rag' ? 'RAG 问答使用的知识库：可选单个库，或整个文件夹（跨其下全部库检索）' : 'SQL 生成时使用的业务文档背景：选中才注入，不选则不注入'"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 2H6a2.5 2.5 0 0 1 2.5 2.5V14a2 2 0 0 0-2-2H1.5z"/><path d="M14.5 2H10a2.5 2.5 0 0 0-2.5 2.5V14a2 2 0 0 1 2-2h4.5z"/></svg><span class="ctrl-label">知识库</span>
+        <div class="kb-picker">
+          <button type="button" class="kb-picker-btn" @click="Q.kbSelOpen=!Q.kbSelOpen">
             <span class="kb-picker-val" :title="Q.kbSelLabel()"><span v-if="Q.opts.kbTarget==='folder'" v-html="Icons.folderOpen"></span> {{ Q.kbSelLabel() }}</span>
             <span class="kb-picker-caret">▾</span>
           </button>
@@ -1301,7 +1301,7 @@ app.component('query-controls', {
             <div class="kb-picker-body">
               <div class="kb-picker-opt" :class="{active: Q.opts.kbTarget===''}" @click="Q.kbPick('','')">
                 <span class="kb-picker-ico kb-picker-ico-muted" v-html="Icons.database"></span>
-                <span class="kb-picker-text">默认（租户默认库）</span>
+                <span class="kb-picker-text">{{ Q.opts.qaMode==='rag' ? '默认（租户默认库）' : '不使用知识库' }}</span>
               </div>
               <template v-if="Q.kbGroups().groups.length">
                 <div class="kb-picker-sec">文件夹</div>

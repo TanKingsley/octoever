@@ -564,21 +564,6 @@ async def _rag_self_check(question: str, answer: str, snippets: list[dict],
         logger.warning(f"{tag} 自检失败（降级，不影响回答）: {e}")
         return None
 
-def _resolve_folder_kb_ids(tenant_id: str, folder_id: str) -> list[str]:
-    """文件夹 → 其下全部知识库 id 列表（跨库检索用）。"""
-    from ..models.base import get_meta_session
-    from ..models.kb import KnowledgeBase
-    session = get_meta_session()
-    try:
-        rows = session.query(KnowledgeBase.id).filter(
-            KnowledgeBase.tenant_id == tenant_id,
-            KnowledgeBase.folder_id == folder_id,
-        ).all()
-        return [r[0] for r in rows]
-    finally:
-        session.close()
-
-
 _RAG_SYS = """你是 OctoEver 反诈业务知识助手，请依据用户消息中的「相关资料」回答。
 
 要求：
@@ -670,7 +655,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
     snippets: list[dict] = []
     had_hits = False  # 命中与否由后端判定，免责声明据此决定，不交给模型自行判断
     try:
-        from ..utils.doc_store import get_doc_store
+        from ..utils.doc_store import get_doc_store, resolve_folder_kb_ids
         if settings.doc_retrieval_enabled:
             store = get_doc_store(tenant_id)
             # 检索目标：folder_id（跨其下全部知识库）> kb_id > 租户默认
@@ -678,7 +663,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
             skip_retrieve = False
             if folder_id:
                 try:
-                    folder_ids = _resolve_folder_kb_ids(tenant_id, folder_id)
+                    folder_ids = resolve_folder_kb_ids(tenant_id, folder_id)
                 except Exception as e:
                     logger.warning(f"{tag} 文件夹解析失败（按未命中继续）: {e}")
                     folder_ids = []

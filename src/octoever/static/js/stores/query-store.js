@@ -158,7 +158,7 @@ var QueryStore = reactive({
     if (mode !== 'sql' && mode !== 'rag') return;
     this.opts.qaMode = mode;
     localStorage.setItem('nl2sql_qamode', mode);
-    if (mode === 'rag') this.loadKbs();  // 每次进入 RAG 刷新，新增知识库立即可见
+    this.loadKbs();  // 切换模式都刷新，新增知识库立即可见
   },
 
   async loadKbs() {
@@ -210,7 +210,8 @@ var QueryStore = reactive({
   kbSelLabel() {
     if (this.opts.kbTarget === 'folder') return this.kbFolderName(this.opts.kbId);
     if (this.opts.kbTarget === 'kb') return this.kbName(this.opts.kbId);
-    return '默认';
+    // 空选：RAG = 租户默认库；SQL = 不注入文档上下文
+    return this.opts.qaMode === 'rag' ? '默认' : '不使用';
   },
   kbPick(target, id) {
     this.opts.kbTarget = target;

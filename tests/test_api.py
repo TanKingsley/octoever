@@ -639,6 +639,125 @@ class TestQueryEndpoint:
         assert captured["question"] == "帮我查一下张某的涉案流水"
 
 
+class TestPipelineDocInjection:
+    """NL2SQL 管线业务文档注入：仅当请求显式指定 kb_id/folder_id 才注入，
+    绝不隐式使用租户默认知识库（默认库只服务 RAG 问答）。"""
+
+    def _patch_pipeline_store(self, monkeypatch):
+        """打桩 DocStore.retrieve：记录 kb_id 调用并返回固定文档。"""
+        class _Spy:
+            seen: list = []
+
+            def __init__(self, provider=None):
+                pass
+
+            async def retrieve(self, question, kb_id=None, top_k=None, search_method=None):
+                _Spy.seen.append(kb_id)
+                return "业务文档：受害人账户按 victim_account 字段统计，受理部门为经侦大队。"
+
+        _Spy.seen = []
+        monkeypatch.setattr("octoever.utils.doc_store.DocStore", _Spy)
+        return _Spy
+
+    def test_resolve_folder_kb_ids_unit(self):
+        """共享解析函数：文件夹 → 其下全部知识库 id 列表，跨租户隔离。"""
+        from datetime import datetime as _dt
+        from octoever.models.base import get_meta_session
+        from octoever.models.kb import DocFolder, KnowledgeBase
+
+        session = get_meta_session()
+        try:
+            session.add(DocFolder(id='fld_unit_1', tenant_id='default', name='单位夹'))
+            session.add(KnowledgeBase(id='kb_unit_a', tenant_id='default', name='库A',
+                                      folder_id='fld_unit_1', created_at=_dt.utcnow()))
+            session.add(KnowledgeBase(id='kb_unit_b', tenant_id='default', name='库B',
+                                      folder_id='fld_unit_1', created_at=_dt.utcnow()))
+            session.add(KnowledgeBase(id='kb_other', tenant_id='default', name='库C',
+                                      created_at=_dt.utcnow()))
+            session.commit()
+        finally:
+            session.close()
+
+        from octoever.utils.doc_store import resolve_folder_kb_ids
+        assert sorted(resolve_folder_kb_ids("default", "fld_unit_1")) == ["kb_unit_a", "kb_unit_b"]
+        assert resolve_folder_kb_ids("default", "fld_unit_ghost") == []
+
+    def test_explicit_kb_id_injects_doc(self, client, monkeypatch):
+        """显式 kb_id：retrieve 收到该 kb_id（SQL 生成注入业务背景）。"""
+        _Spy = self._patch_pipeline_store(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "查询所有用户", "execute": False,
+            "include_explanation": False, "kb_id": "kb_doc1"})
+        assert resp.status_code == 200
+        assert resp.json()["sql"] == MOCK_SQL
+        assert _Spy.seen == ["kb_doc1"], "显式 kb_id 应传给 DocStore.retrieve"
+
+    def test_folder_resolves_to_kb_list_in_pipeline(self, client, monkeypatch):
+        """显式 folder_id：解析为其下全部知识库 id 列表，跨库检索。"""
+        from datetime import datetime as _dt
+        from octoever.models.base import get_meta_session
+        from octoever.models.kb import DocFolder, KnowledgeBase
+
+        session = get_meta_session()
+        try:
+            session.add(DocFolder(id='fld_pipe_1', tenant_id='default', name='管线测试夹'))
+            session.add(KnowledgeBase(id='kb_pipe_a', tenant_id='default', name='库甲',
+                                      folder_id='fld_pipe_1', created_at=_dt.utcnow()))
+            session.add(KnowledgeBase(id='kb_pipe_b', tenant_id='default', name='库乙',
+                                      folder_id='fld_pipe_1', created_at=_dt.utcnow()))
+            session.commit()
+        finally:
+            session.close()
+
+        _Spy = self._patch_pipeline_store(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "查询所有用户", "execute": False, "folder_id": "fld_pipe_1"})
+        assert resp.status_code == 200
+        assert resp.json()["sql"] == MOCK_SQL
+        assert _Spy.seen == [["kb_pipe_a", "kb_pipe_b"]], "文件夹应解析为 kb_id 列表跨库检索"
+
+    def test_no_kb_selected_skips_retrieve(self, client, monkeypatch):
+        """未显式选择知识库：绝不用默认库检索（默认库只服务 RAG 问答）。"""
+        class _Never:
+            def __init__(self, provider=None):
+                pass
+
+            async def retrieve(self, question, kb_id=None, top_k=None, search_method=None):
+                raise AssertionError("未显式选择知识库时不应调用 retrieve（禁止隐式默认库）")
+
+        monkeypatch.setattr("octoever.utils.doc_store.DocStore", _Never)
+        resp = client.post("/api/v1/query", json={
+            "question": "查询所有用户", "execute": False,
+            "include_explanation": False})
+        assert resp.status_code == 200
+        assert resp.json()["sql"] == MOCK_SQL
+
+    def test_empty_folder_skips_retrieve(self, client, monkeypatch):
+        """显式 folder 但其下无知识库：跳过检索、不回退默认库。"""
+        from octoever.models.base import get_meta_session
+        from octoever.models.kb import DocFolder
+
+        session = get_meta_session()
+        try:
+            session.add(DocFolder(id='fld_pipe_empty', tenant_id='default', name='空夹'))
+            session.commit()
+        finally:
+            session.close()
+
+        class _Never:
+            def __init__(self, provider=None):
+                pass
+
+            async def retrieve(self, question, kb_id=None, top_k=None, search_method=None):
+                raise AssertionError("空文件夹不应触发检索")
+
+        monkeypatch.setattr("octoever.utils.doc_store.DocStore", _Never)
+        resp = client.post("/api/v1/query", json={
+            "question": "查询所有用户", "execute": False, "folder_id": "fld_pipe_empty"})
+        assert resp.status_code == 200
+        assert resp.json()["sql"] == MOCK_SQL
+
+
 class TestMetaShortCircuit:
     """元数据/闲聊问题在路由层短路：不触发 SQL 生成流水线（普通 + SSE 端点都要）。"""
 
