@@ -448,7 +448,7 @@ app.component('welcome-view', {
 /* Messages */
 app.component('msg-question', {
   props: ['text', 'index', 'sql'],
-  data() { return { editing: false, editText: '', hover: false, favNote: '', _tick: Date.now() }; },
+  data() { return { editing: false, editText: '', hover: false, _tick: Date.now() }; },
   mounted() { this._timer = setInterval(() => this._tick = Date.now(), 30000); },
   beforeUnmount() { clearInterval(this._timer); },
   computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); }, relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return 'just now'; if(d<3600) return Math.floor(d/60)+'m ago'; if(d<86400) return Math.floor(d/3600)+'h ago'; return new Date(t).toLocaleDateString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
@@ -457,31 +457,34 @@ app.component('msg-question', {
     confirmEdit() { if (!this.editText.trim()) return; this.editing = false; Q._replaceMode = true; Q._replaceIdx = (this.index != null) ? this.index + 1 : Q.messages.findIndex(m => m.type==='result'); Q._fillInput(this.editText.trim()); Q.doQuery(); },
     cancelEdit() { this.editing = false; },
     async saveFav() {
+      // 立即收藏：点击即同步右侧栏收藏 + 星星变黄（与历史面板状态一致）
       const wasFav = this.favorited;
       const resultMsg = (this.index != null) ? Q.messages[this.index + 1] : null;
+      // 相邻消息可能是 result(SQL) / rag(知识库) / chat(闲聊)；都视为可收藏内容
       const data = (resultMsg && resultMsg.type === 'result') ? resultMsg.data : null;
-      if (!data && !wasFav) {
-        Q._pendingFav = this.text;
-        this.favNote = '已登记，查询完成后自动收藏';
-        clearTimeout(this._favTimer);
-        this._favTimer = setTimeout(() => { this.favNote = ''; }, 2500);
-        return;
-      }
-      if (!data && wasFav) return;
+      const cardText = (resultMsg && (resultMsg.type === 'rag' || resultMsg.type === 'chat')) ? resultMsg.text : '';
       let historyId = data?.history_id || '';
-      // 对话回放时 result 无 history_id，从 Q.history 找
+      let insight = data?.insight || cardText || '';
+      let sql = data?.sql || '';
+      let analysisType = data?.analysis_type || (resultMsg && resultMsg.type === 'rag' ? 'rag' : '');
+      // 历史里按问题匹配补齐 history_id（覆盖对话回放 / RAG 回答等无相邻 result 的场景）
       if (!historyId) {
         const match = Q.history.find(e => e.question === this.text || e.question?.endsWith(this.text));
-        historyId = match?.id || '';
+        if (match) {
+          historyId = match.id || '';
+          if (!insight) insight = match.insight || '';
+          if (!analysisType) analysisType = match.analysis_type || '';
+          if (!sql) sql = match.sql || '';
+        }
       }
       const h = {
         question: this.text || '',
-        sql: data?.sql || '',
+        sql,
         favorite: wasFav,
         id: historyId,
-        insight: data?.insight || '',
+        insight,
         followup_questions: data?.followup_questions || [],
-        analysis_type: data?.analysis_type || '',
+        analysis_type: analysisType,
       };
       await Q.toggleFav(h);
     },
@@ -497,7 +500,6 @@ app.component('msg-question', {
       </div>
     </div>
         <div v-if="!editing && hover" class="msg-actions">
-      <span v-if="favNote" class="msg-fav-note">{{ favNote }}</span>
       <span v-if="relTime" class="msg-time">{{ relTime }}</span>
       <button @click="startEdit" title="编辑重问" class="msg-act-btn">✎</button>
       <button @click="saveFav" :title="favorited?'取消收藏':'收藏'" class="msg-act-btn" :class="{fav: favorited}">{{ favorited?'★':'☆' }}</button>
