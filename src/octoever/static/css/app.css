@@ -453,9 +453,10 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 /* 模板编辑按钮（✎）：紧凑方形图标按钮 */
 .ctrl-edit { width:22px; height:22px; padding:0; border:none; background:none; border-radius:var(--r-sm); color:var(--text-muted); font-size:12px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:all .15s; flex-shrink:0; }
 .ctrl-edit:hover { background:var(--primary-light); color:var(--primary); }
-.ctrl-pill { padding:3px 14px; min-width:48px; justify-content:center; border-radius:999px; border:1px solid var(--primary-light); background:var(--primary-light); color:var(--text); font-size:11px; font-weight:500; cursor:pointer; display:inline-flex; align-items:center; white-space:nowrap; transition:all .15s; flex-shrink:0; }  /* 输出格式胶囊按钮：浅蓝填充醒目成按钮，选中态实心主色 */
-.ctrl-pill:hover { border-color:var(--primary); color:var(--primary); background:var(--primary-light); }
-.ctrl-pill.active { background:var(--primary); color:#fff; border-color:var(--primary-dark); font-weight:600; box-shadow:0 1px 4px rgba(30,144,255,.4); }
+.seg { display:inline-flex; padding:2px; border-radius:999px; background:var(--bg); border:1px solid var(--border); flex-shrink:0; margin-right:6px; }  /* 输出格式分段胶囊：文字/卡片 同容器互斥单选；与右侧 SQL 解释开关留间距 */
+.seg-opt { padding:3px 14px; min-width:46px; justify-content:center; border:none; border-radius:999px; background:transparent; color:var(--text-secondary); font-size:11px; font-weight:500; cursor:pointer; display:inline-flex; align-items:center; white-space:nowrap; transition:all .15s; }
+.seg-opt:hover { color:var(--primary); }
+.seg-opt.active { background:var(--primary); color:#fff; font-weight:600; box-shadow:0 1px 4px rgba(30,144,255,.4); }
 
 /* 清屏按钮 */
 .ctrl-clear { height:26px; padding:0 10px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--surface); color:var(--text-secondary); font-size:var(--text-sm); cursor:pointer; display:inline-flex; align-items:center; white-space:nowrap; transition:all .15s; }

@@ -1386,8 +1386,10 @@ app.component('query-controls', {
     <span class="ctrl-sep"></span>
     <div class="ctrl-group" title="洞察输出风格：选择结果以文字段落还是结构化卡片展示">
       <svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.6c-1.9 0-3.4 1.5-3.4 3.4 0 1.3.7 1.9 1.1 2.8.3.6.4 1 .4 1.6h3.8c0-.6.1-1 .4-1.6.4-.9 1.1-1.5 1.1-2.8C11.4 3.1 9.9 1.6 8 1.6z"/><path d="M6.1 11.2h3.8"/><path d="M6.1 12.9h3.8"/></svg><span class="ctrl-label">输出格式</span>
-      <button class="ctrl-pill" :class="{active: App.insightFormat==='text'}" @click="App.setInsightFormat('text')" title="自然语言连续段落，适合阅读型报告">文字</button>
-      <button class="ctrl-pill" :class="{active: App.insightFormat==='card'}" @click="App.setInsightFormat('card')" title="按模板分块展示，适合仪表盘视图">卡片</button>
+      <div class="seg" title="洞察输出风格：选择结果以文字段落还是结构化卡片展示">
+        <button class="seg-opt" :class="{active: App.insightFormat==='text'}" @click="App.setInsightFormat('text')" title="自然语言连续段落，适合阅读型报告">文字</button>
+        <button class="seg-opt" :class="{active: App.insightFormat==='card'}" @click="App.setInsightFormat('card')" title="按模板分块展示，适合仪表盘视图">卡片</button>
+      </div>
       <label class="ctrl-toggle" title="在生成的 SQL 代码块上方显示中文解释（会增加一次 LLM 调用）"><input type="checkbox" :checked="Q.opts.explain" @change="Q.opts.explain=$event.target.checked"><span class="mini-switch"></span><span class="toggle-label">SQL 解释</span></label>
     </div>
     </div>
