@@ -561,7 +561,7 @@ var QueryStore = reactive({
       const data = await resp.json();
       if (resp.ok && data.columns) {
         this._setResult(data);
-        (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
+        this.addMessage({ type:'result', data });
       } else {
         this.toast(data.execution_error || data.detail || '执行失败', 'error');
       }
@@ -603,30 +603,10 @@ var QueryStore = reactive({
     this._inputHistory.push(q);
     if (this._inputHistory.length > 30) this._inputHistory.shift();
     this._historyIdx = null;
-    // 覆盖模式：编辑重查时替换原有问答，不新增消息
-    let replaceMode = this._replaceMode;
-    const replaceIdx = this._replaceIdx;
-    this._replaceMode = false;
-    this._replaceIdx = -1;
-    // 校验 replaceIdx：必须指向已存在的 result 类型消息
-    if (replaceMode && (!this.messages[replaceIdx] || !['result','rag'].includes(this.messages[replaceIdx].type))) {
-      replaceMode = false;
-    }
+    // 编辑重问：作为新消息发送，追加到对话末尾（替换模式已移除）
     // 如果有上下文表，自动拼到问题前
     const fullQ = this._contextTable ? `[表:${this._contextTable}] ${q}` : q;
-    if (replaceMode && replaceIdx > 0) {
-      // 覆盖原问题消息
-      const qIdx = replaceIdx - 1;
-      if (this.messages[qIdx] && this.messages[qIdx].type === 'q') {
-        this.messages[qIdx].text = q;
-      } else {
-        // 结果前没有对应的问题，降级为新增
-        replaceMode = false;
-        this.addMessage({ type:'q', text:q, context:this._contextTable });
-      }
-    } else if (!replaceMode) {
-      this.addMessage({ type:'q', text:q, context:this._contextTable });
-    }
+    this.addMessage({ type:'q', text:q, context:this._contextTable });
     if (!presetQ) { this._clearInput(); this._contextTable = ''; }
     const stageLabels = { schema:'检索Schema', fewshot:'检索示例', cache:'查询缓存', llm:'AI 生成SQL', validation:'校验SQL', execution:'执行查询', insight:'AI 解读结果', confidence:'置信度评估', rag:'检索业务文档' };
     const isRag = this.opts.qaMode === 'rag';
@@ -642,7 +622,7 @@ var QueryStore = reactive({
         ...(this.opts.datasourceId ? { datasource_id: this.opts.datasourceId } : {}),
         ...this._dbBody(),
         top_k_schema: 8, top_k_fewshot: 5,
-        conversation_id: replaceMode ? null : this.currentConvId,
+        conversation_id: this.currentConvId,
         prompt_template_id: this.selectedTplId || undefined,
         insight_template_id: this.insightTemplateId || undefined,
       };
@@ -683,7 +663,7 @@ var QueryStore = reactive({
         }
         if (data.sql) {
           this._setResult(data); this.currentPage = 1;
-          (replaceMode?this.addOrReplace:this.addMessage).call(this, { type:'result', data:finalData||data }, replaceIdx);
+          this.addMessage({ type:'result', data: finalData || data });
           await this.loadHistory();
         } else {
           this.addMessage({ type:'error', text: data.detail || '查询失败' });
@@ -757,15 +737,9 @@ var QueryStore = reactive({
       }
 
       // RAG 问答：直接渲染知识库问答卡片（含来源），不产生 SQL 轮次/历史。
-      // 必须在此处提前 return——绕开下方替换模式无条件 type='result' 覆盖与闲聊分支。
       if (finalData && this.opts.qaMode === 'rag') {
         const ragMsg = { type:'rag', text: finalData.explanation || '', sources: finalData.sources || [], snippets: finalData.snippets || [], reliability: finalData.reliability || null, selfCheck: finalData.self_check || null, totalElapsedMs: finalData.total_elapsed_ms || 0 };
-        if (replaceMode && replaceIdx >= 0 && this.messages[replaceIdx]) {
-          ragMsg.id = this.messages[replaceIdx].id;  // 保留 id，原地替换
-          this.messages[replaceIdx] = ragMsg;
-        } else {
-          this.addMessage(ragMsg);
-        }
+        this.addMessage(ragMsg);
         // RAG 也纳入多轮对话：续用后端返回的会话 ID，下一轮携带以启用上下文改写
         if (finalData.conversation_id && !this.currentConvId) this.currentConvId = finalData.conversation_id;
         if (this.currentConvId) this.loadConversations();
@@ -773,13 +747,6 @@ var QueryStore = reactive({
         await this.loadHistory();
         this.executing = false;
         return;
-      }
-
-      // 替换模式：覆盖旧结果
-      if (replaceMode && replaceIdx >= 0 && this.messages[replaceIdx]) {
-        this.messages[replaceIdx].type = 'result';
-        this.messages[replaceIdx].data = finalData;
-        if (thinkStages) this.messages[replaceIdx].thinkStages = thinkStages;
       }
 
       // 闲聊回复（无 SQL，有 explanation）→ 卡片输出，不走 SQL 结果卡
@@ -795,10 +762,6 @@ var QueryStore = reactive({
         if (finalData.conversation_id && !this.currentConvId) {
           this.currentConvId = finalData.conversation_id;
         }
-        // 替换模式：更新对话轮次而非新增
-        if (replaceMode && this.currentConvId) {
-          this._updateConvTurn(finalData.sql);
-        }
         this._lastDurationMs = finalData.total_elapsed_ms || 0;
         this._setResult(finalData);
         this.currentPage = 1;
@@ -808,14 +771,12 @@ var QueryStore = reactive({
           if (this.yCol < 0) this.yCol = 1;
           this.xCol = this.yCol === 0 ? 1 : 0;
         }
-        if (!replaceMode) {
-          const rm = { type:'result', data: finalData };
-          if (thinkStages) {
-            rm.thinkStages = thinkStages;
-            this._saveThinkLog({ question: fullQ, sql: finalData.sql, ts: Date.now(), stages: thinkStages });
-          }
-          this.addMessage(rm);
+        const rm = { type:'result', data: finalData };
+        if (thinkStages) {
+          rm.thinkStages = thinkStages;
+          this._saveThinkLog({ question: fullQ, sql: finalData.sql, ts: Date.now(), stages: thinkStages });
         }
+        this.addMessage(rm);
         if (this.currentConvId) this.loadConversations();
         await this.loadHistory();
       } else {
@@ -826,17 +787,6 @@ var QueryStore = reactive({
       this.addMessage({ type:'error', text: '网络错误: ' + e.message });
     }
     this.executing = false;
-  },
-
-  addOrReplace(msg, replaceIdx) {
-    msg.id = Date.now() + Math.random();
-    if (replaceIdx >= 0 && this.messages[replaceIdx]) {
-      this.messages[replaceIdx] = msg;
-    } else {
-      this.messages.push(msg);
-    }
-    setTimeout(() => { const el = document.getElementById('chat'); if (el) el.scrollTop = el.scrollHeight; }, 50);
-    return this.messages.length - 1;
   },
 
   addMessage(msg) {
@@ -1191,15 +1141,6 @@ var QueryStore = reactive({
       f.question.toLowerCase().includes(q) ||
       f.sql.toLowerCase().includes(q)
     );
-  },
-
-  // _updateConvTurn kept here (internal helper)
-
-  async _updateConvTurn(newSql) {
-    try {
-      const r = await fetch('/api/v1/conversations/' + this.currentConvId).then(r=>r.json());
-      const turns = r.turns || [];
-    } catch(e) {}
   },
 
   /* Prompt Templates */

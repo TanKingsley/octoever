@@ -454,7 +454,8 @@ app.component('msg-question', {
   computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); }, relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return 'just now'; if(d<3600) return Math.floor(d/60)+'m ago'; if(d<86400) return Math.floor(d/3600)+'h ago'; return new Date(t).toLocaleDateString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
   methods: {
     startEdit() { this.editText = this.text; this.editing = true; this.$nextTick(() => { const el = this.$el.querySelector('.edit-input'); if (el) { el.focus(); el.select(); } }); },
-    confirmEdit() { if (!this.editText.trim()) return; this.editing = false; Q._replaceMode = true; Q._replaceIdx = (this.index != null) ? this.index + 1 : Q.messages.findIndex(m => m.type==='result'); Q._fillInput(this.editText.trim()); Q.doQuery(); },
+    // 编辑重问：作为新消息发送（追加到对话末尾，回复在底部出现），不做原地替换
+    confirmEdit() { if (!this.editText.trim()) return; this.editing = false; Q._fillInput(this.editText.trim()); Q.doQuery(); },
     cancelEdit() { this.editing = false; },
     async saveFav() {
       // 立即收藏：点击即同步右侧栏收藏 + 星星变黄（与历史面板状态一致）
