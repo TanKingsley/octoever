@@ -458,7 +458,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .ctrl-clear { height:26px; padding:0 10px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--surface); color:var(--text-secondary); font-size:var(--text-sm); cursor:pointer; display:inline-flex; align-items:center; white-space:nowrap; transition:all .15s; }
 .ctrl-clear:hover { color:var(--danger); border-color:var(--danger); background:var(--bg); }
 /* 查询设置折叠按钮 + 设置行（低频全局配置收纳）
-   默认带浅色高亮，展开时实心填充，一眼可辨 */
+   无背景填充，仅浅蓝加粗线条，hover 略加深 */
 .query-settings-btn { width:26px; height:26px; padding:0; border:none; border-radius:var(--r-sm); background:transparent; color:#7cb4e8; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; transition:color .15s; }
 .query-settings-btn svg { width:14px; height:14px; stroke-width:1.8; }
 .query-settings-btn:hover { color:#3b9ae0; }
