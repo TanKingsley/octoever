@@ -46,7 +46,7 @@ class Share(Base):
     __tablename__ = "shares"
     __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
 
-    id: Mapped[str] = mapped_column(String(8), primary_key=True)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     question: Mapped[str] = mapped_column(Text, default="")
     sql: Mapped[str] = mapped_column(Text, default="")
@@ -227,22 +227,31 @@ _SHARE_NEW_COLS = [
 
 
 def ensure_share_columns(engine) -> list[str]:
-    """给已有 shares 表补 kind/cards 列（幂等，跨 SQLite/MySQL）。
+    """给已有 shares 表补 kind/cards 列，并扩宽 id 主键列（幂等，跨 SQLite/MySQL）。
 
     与 ensure_board_columns 同一模式：create_all 不碰已有表，这里先自省再 ALTER。
     kind 区分单卡分享与整板合集分享；cards 存整板快照（每张卡片的 question/sql/
     insight/columns/rows/chart_img）。
+    id 由 VARCHAR(8) 扩为 VARCHAR(32)，支撑 128bit 分享 sid 防匿名枚举爆破
+    （旧 8 位 hex 仅 32bit）。SQLite 不强制 VARCHAR 长度且不支持 MODIFY，跳过扩宽。
     """
     from sqlalchemy import inspect as sa_inspect, text as sa_text
 
     inspector = sa_inspect(engine)
-    existing = {c["name"] for c in inspector.get_columns("shares")}
+    columns = {c["name"]: c for c in inspector.get_columns("shares")}
+    existing = set(columns)
     added: list[str] = []
     with engine.connect() as conn:
         for col, ddl in _SHARE_NEW_COLS:
             if col not in existing:
                 conn.execute(sa_text(f"ALTER TABLE shares ADD COLUMN {col} {ddl}"))
                 added.append(col)
+        # 扩宽 id 主键列：仅非 SQLite 方言（MySQL MODIFY 保留主键约束；SQLite 长度不生效）
+        if engine.dialect.name != "sqlite":
+            id_len = getattr(columns.get("id", {}).get("type"), "length", None)
+            if id_len is None or id_len < 32:
+                conn.execute(sa_text("ALTER TABLE shares MODIFY COLUMN id VARCHAR(32) NOT NULL"))
+                added.append("id")
         conn.commit()
     if added:
         logger.info(f"📋 shares 表补列: {', '.join(added)}")

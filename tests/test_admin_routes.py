@@ -28,6 +28,23 @@ def client(admin_token):
 
 
 @pytest.fixture
+def sa_token():
+    """创建 super_admin 用户并签发 token。"""
+    import octoever.config as _config
+    _config.settings.jwt_secret = "test-secret-for-admin-tests"
+    from octoever.auth.user_store import UserStore
+    UserStore().create("sa", "SaAdmin@123", "default", role="super_admin")
+    from octoever.auth.jwt_handler import create_token
+    return create_token("sa", "default", "super_admin")
+
+
+@pytest.fixture
+def sa_client(sa_token):
+    """创建带 super_admin token 的 TestClient。"""
+    return TestClient(app, headers={"Authorization": f"Bearer {sa_token}"})
+
+
+@pytest.fixture
 def tmp_data_dir():
     """临时数据目录。"""
     import octoever.config as _config
@@ -201,12 +218,12 @@ class TestTestDbInstanceLevel:
 
         return FakeEngine
 
-    def test_mysql_empty_db_name_lists_databases(self, monkeypatch, client):
-        """空库名 MySQL 表单测试 → list_mode=databases，返回 databases 而非 tables。"""
+    def test_mysql_empty_db_name_lists_databases(self, monkeypatch, sa_client):
+        """空库名 MySQL 表单测试 → list_mode=databases，返回 databases 而非 tables（超管专属路径）。"""
         calls = {}
         monkeypatch.setattr("sqlalchemy.create_engine",
                             lambda *a, **k: self._fake_engine_factory([("anti_fraud_case",), ("crawler",)], calls)())
-        resp = client.post("/api/v1/admin/test-db", json={"db": {
+        resp = sa_client.post("/api/v1/admin/test-db", json={"db": {
             "db_type": "mysql", "db_host": "127.0.0.1", "db_port": "3306",
             "db_user": "root", "db_pass": "x", "db_name": "",
         }})
@@ -218,12 +235,12 @@ class TestTestDbInstanceLevel:
         assert "tables" not in data
         assert "SHOW DATABASES" in calls["sql"].upper()
 
-    def test_mysql_with_db_name_lists_tables(self, monkeypatch, client):
+    def test_mysql_with_db_name_lists_tables(self, monkeypatch, sa_client):
         """带库名 MySQL 表单测试 → list_mode=tables，返回 tables（不回归）。"""
         calls = {}
         monkeypatch.setattr("sqlalchemy.create_engine",
                             lambda *a, **k: self._fake_engine_factory([("case_info",)], calls)())
-        resp = client.post("/api/v1/admin/test-db", json={"db": {
+        resp = sa_client.post("/api/v1/admin/test-db", json={"db": {
             "db_type": "mysql", "db_host": "127.0.0.1", "db_port": "3306",
             "db_user": "root", "db_pass": "x", "db_name": "anti_fraud_case",
         }})
@@ -234,3 +251,72 @@ class TestTestDbInstanceLevel:
         assert data["tables"] == ["case_info"]
         assert "databases" not in data
         assert "SHOW TABLES" in calls["sql"].upper()
+
+
+class TestTenantAdminPrivilegeBoundary:
+    """P0 越权防护回归：租户 admin 不能做超管专属操作。
+
+    回归背景：此前租户 admin 可读全部租户审计、改全局 .env / jwt_secret / 数据库连接、
+    经 /test-db 表单测试探测任意内网主机（SSRF）。修复后按 super_admin 收口。
+    """
+
+    def test_tenant_admin_cannot_test_arbitrary_db(self, client):
+        """表单测任意 host/port 有 SSRF 风险，租户 admin 应被拒（403）。"""
+        resp = client.post("/api/v1/admin/test-db", json={"db": {
+            "db_type": "mysql", "db_host": "10.0.0.5", "db_port": "3306",
+            "db_user": "root", "db_pass": "x", "db_name": "",
+        }})
+        assert resp.status_code == 403
+
+    def test_tenant_admin_cannot_update_db_config(self, client):
+        """租户 admin 不能改全局数据库连接（超管专属）。"""
+        resp = client.put("/api/v1/admin/config", json={"db": {
+            "db_type": "mysql", "db_host": "10.0.0.5", "db_port": "3306",
+            "db_user": "root", "db_pass": "x", "db_name": "test",
+        }})
+        assert resp.status_code == 403
+
+    def test_tenant_admin_cannot_update_sensitive_config(self, client):
+        """租户 admin 明文改 openai_api_key 应被拒（全局密钥超管专属）。"""
+        resp = client.put("/api/v1/admin/config", json={"openai_api_key": "sk-fake-123"})
+        assert resp.status_code == 403
+
+    def test_tenant_admin_can_update_normal_config(self, client, tmp_data_dir):
+        """租户 admin 改非敏感字段不回归（仍可配置本空间通用项）。"""
+        resp = client.put("/api/v1/admin/config", json={"sql_gen_model": "gpt-4o-mini"})
+        assert resp.status_code == 200
+
+    def test_super_admin_can_update_sensitive_config(self, sa_client, tmp_data_dir):
+        """超管仍可改敏感字段（不回归超管能力）。"""
+        resp = sa_client.put("/api/v1/admin/config", json={"openai_api_key": "sk-real-123"})
+        assert resp.status_code == 200
+
+    def test_tenant_admin_audit_only_own_tenant(self, client):
+        """租户 admin 查审计只能看到本空间条目，读不到其他租户审计。"""
+        from octoever.utils.audit_log import audit, set_tenant_context
+        audit("alice", "test_auth", "DEFAULT 租户审计", "1.1.1.1")
+        set_tenant_context("tenant-b")
+        try:
+            audit("bob", "test_auth", "TENANT_B 审计", "2.2.2.2")
+        finally:
+            set_tenant_context(None)
+        resp = client.get("/api/v1/admin/audit")
+        assert resp.status_code == 200
+        details = [e["detail"] for e in resp.json()["entries"]]
+        assert any("DEFAULT 租户审计" in d for d in details)
+        assert not any("TENANT_B 审计" in d for d in details)
+
+    def test_super_admin_sees_all_tenants_audit(self, sa_client):
+        """超管可跨租户查审计（不回归超管能力）。"""
+        from octoever.utils.audit_log import audit, set_tenant_context
+        audit("alice", "test_auth", "DEFAULT 审计", "1.1.1.1")
+        set_tenant_context("tenant-b")
+        try:
+            audit("bob", "test_auth", "TENANT_B 审计", "2.2.2.2")
+        finally:
+            set_tenant_context(None)
+        resp = sa_client.get("/api/v1/admin/audit")
+        assert resp.status_code == 200
+        details = [e["detail"] for e in resp.json()["entries"]]
+        assert any("DEFAULT 审计" in d for d in details)
+        assert any("TENANT_B 审计" in d for d in details)

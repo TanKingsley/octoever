@@ -26,6 +26,7 @@ def _now() -> str:
 
 @router.get("/rules")
 async def list_rules(request: Request):
+    _require_role(request, "analyst")
     return {"rules": [
         {"id": r.id, "name": r.name, "enabled": r.enabled,
          "config_ids": r.config_ids, "audit_mode": r.audit_mode,
@@ -98,6 +99,7 @@ async def delete_rule(rule_id: str, request: Request):
 
 @router.get("/auditors")
 async def list_auditors(request: Request):
+    _require_role(request, "analyst")
     return {"auditors": [
         {"id": a.id, "username": a.username, "config_types": a.config_types,
          "daily_limit": a.daily_limit, "priority": a.priority, "status": a.status,

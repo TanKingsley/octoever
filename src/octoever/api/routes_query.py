@@ -1154,6 +1154,17 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
     )
 
 
+def _csv_cell_safe(value) -> str:
+    """Excel 公式注入防护：单元格以 =+-@ 或制表/回车开头时加单引号前缀。
+
+    查询结果字段可能以 "=cmd()" 等开头，直接导出 CSV 后 Excel 打开会执行公式。
+    """
+    s = "" if value is None else str(value)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 @router.post("/export")
 async def export_data(request: Request, req: ExportRequest):
     """导出查询结果为 XLSX 或 CSV 文件。"""
@@ -1163,7 +1174,7 @@ async def export_data(request: Request, req: ExportRequest):
         bom = "﻿"
         lines = [bom + ",".join(req.columns)]
         for row in req.rows:
-            lines.append(",".join(f'"{str(v).replace(chr(34), chr(34)+chr(34))}"' for v in row))
+            lines.append(",".join(f'"{str(_csv_cell_safe(v)).replace(chr(34), chr(34)+chr(34))}"' for v in row))
         csv_data = "\n".join(lines)
         return Response(
             content=csv_data.encode("utf-8-sig"),
@@ -1355,5 +1366,6 @@ async def analyze_data(req: dict, request: Request):
         return {"analysis": text}
     except Exception as e:
         logger.error(f"[analyze] 分析失败: {e}")
-        raise HTTPException(status_code=500, detail=f"分析失败: {str(e)[:200]}")
+        # 不把底层异常细节回给客户端（防配置/内部信息泄漏），完整信息留在服务端日志
+        raise HTTPException(status_code=500, detail="分析失败，请稍后重试或检查服务配置")
 

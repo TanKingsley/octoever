@@ -91,6 +91,9 @@ _ALLOWED_FIELDS = {
 # 敏感字段：返回时打码
 _SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret", "smtp_pass", "database_url"}
 
+# 超管专属字段：租户 admin 无权修改（全局密钥/凭据，改了影响全平台）
+_SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key"}
+
 
 def _env_path() -> Path:
     return settings.project_root / ".env"
@@ -409,9 +412,12 @@ async def query_audit(request: Request, type: str = "", category: str = "", tena
                        username: str = "", date_from: str = "", date_to: str = "",
                        limit: int = 50, offset: int = 0):
     """查询审计日志（支持筛选和分页）。"""
-    _require_admin(request)
+    _, tenant_id, is_sa = _require_admin(request)
     from ..utils.audit_log import list_audit_logs, category_for_action
     entries = list_audit_logs(all_tenants=True)
+    # 跨租户审计仅 super_admin 可见；租户管理员只能看本空间日志（防越权读他人审计）
+    if not is_sa:
+        entries = [e for e in entries if e.get("tenant_id", "default") == tenant_id]
     # 旧英文名 → 中文名兼容映射（反向）
     _legacy_reverse = {
         "login": "登录", "query": "查询", "config": "配置变更",
@@ -558,7 +564,7 @@ async def test_db_connection(req: dict, request: Request):
     - 表单测试：db 传 db_type/db_host/db_port/db_user/db_pass/db_name
     - 数据源重测：db 传 datasource_id（复用存储的凭据，数据源管理弹窗「测试」用）
     """
-    _, tenant_id, _ = _require_admin(request)
+    _, tenant_id, is_sa = _require_admin(request)
     db = req.get("db", {})
     if not db:
         raise HTTPException(status_code=400, detail="Missing db config")
@@ -573,6 +579,10 @@ async def test_db_connection(req: dict, request: Request):
         db_name = item.get("db_name") or ""
         db_type = item.get("db_type") or ""
     else:
+        # 表单测试：请求体任意 host/port 组连接串有 SSRF 探测内网风险，仅超管可用；
+        # 租户管理员请走上方 datasource_id 重测（凭据租户隔离，无法探测任意主机）。
+        if not is_sa:
+            raise HTTPException(status_code=403, detail="仅超级管理员可测试任意数据库连接，租户管理员请重测已配置的数据源")
         if not db.get("db_type"):
             raise HTTPException(status_code=400, detail="Missing db config")
         url = _compose_db_url(db)
@@ -642,11 +652,13 @@ async def test_llm_connection(req: dict, request: Request):
 @router.put("/config")
 async def update_config(req: dict, request: Request):
     """更新系统配置（写入 .env，需重启生效）。"""
-    _require_admin(request)
+    _, _, is_sa = _require_admin(request)
     updates = {}
-    # 处理数据库连接字段
+    # 处理数据库连接字段（全局连接串，仅超管可改）
     db = req.get("db", {})
     if db and db.get("db_type"):
+        if not is_sa:
+            raise HTTPException(status_code=403, detail="仅超级管理员可修改数据库连接")
         # 密码未填写或回传的是脱敏值 → 保留旧密码
         if not db.get("db_pass") or "***" in db.get("db_pass", ""):
             old = _parse_db_url(settings.database_url)
@@ -654,6 +666,11 @@ async def update_config(req: dict, request: Request):
         updates["DATABASE_URL"] = _compose_db_url(db)
     for k, v in req.items():
         if k == "db" or k not in _ALLOWED_FIELDS:
+            continue
+        if not is_sa and k in _SUPERADMIN_ONLY_FIELDS:
+            # 租户管理员改敏感全局字段：明文尝试直接 403；脱敏占位（***）静默跳过保留现值
+            if v is not None and "***" not in str(v):
+                raise HTTPException(status_code=403, detail=f"仅超级管理员可修改 {k}")
             continue
         if v is not None:
             val = str(v)

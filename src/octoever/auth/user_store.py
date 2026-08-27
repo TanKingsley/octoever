@@ -143,9 +143,9 @@ class UserStore:
                 return False, None, "用户不存在"
 
             user = self._orm_to_user(row)
-            is_admin = (user.role in ("admin", "super_admin"))
 
-            if not is_admin and user.locked_until:
+            # 登录锁定对 admin/super_admin 同样生效：杜绝暴力破解（回收路径=邮箱重置/管理员解锁）
+            if user.locked_until:
                 from datetime import datetime as _dt, timezone as _tz
                 try:
                     # Convert string to datetime for comparison
@@ -166,9 +166,6 @@ class UserStore:
                 user.failed_login_attempts = 0
                 user.locked_until = ""
                 return True, user, ""
-
-            if is_admin:
-                return False, user, "密码错误"
 
             row.failed_login_attempts = (row.failed_login_attempts or 0) + 1
             remaining = max_attempts - row.failed_login_attempts

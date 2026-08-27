@@ -84,7 +84,7 @@ class ShareStore:
         from ..models.base import get_meta_session
         from ..models.utilities import Share as ShareModel
 
-        sid = uuid.uuid4().hex[:8]
+        sid = uuid.uuid4().hex  # 128bit 熵，防匿名读取被枚举爆破（旧 8 位 hex 仅 32bit）
         now = datetime.now()
         expires_at = None
         if expire_days > 0:

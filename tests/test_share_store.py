@@ -19,6 +19,13 @@ class TestShareStore:
         s = ShareStore(tenant_id="test-share")
         assert s.get("nonexistent") is None
 
+    def test_sid_has_full_entropy(self):
+        """sid 应为 128bit（uuid4().hex 全 32 位），防匿名枚举爆破。"""
+        s = ShareStore(tenant_id="test-share")
+        sh = s.create("q", "SELECT 1")
+        assert len(sh.id) == 32
+        assert sh.id != "0" * 32
+
     def test_delete(self):
         s = ShareStore(tenant_id="test-share")
         sh = s.create("q", "SELECT 1")

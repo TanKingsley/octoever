@@ -84,6 +84,17 @@ def sse_response(event_stream: AsyncGenerator[str, None]) -> StreamingResponse:
 # 结果导出
 # ═══════════════════════════════════════════════════════════
 
+def _csv_cell_safe(value) -> str:
+    """Excel 公式注入防护：单元格以 =+-@ 或制表/回车开头时加单引号前缀。
+
+    恶意数据源字段可能以 "=cmd()" 等开头，直接导出 CSV 后 Excel 打开会执行公式。
+    """
+    s = "" if value is None else str(value)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 def export_results(
     store,
     task_id: str,
@@ -126,9 +137,9 @@ def export_results(
         writer.writerow(["index", "source_ref"] + keys + ["status", "error"])
         for r in results:
             extracted = r.get("extracted", {})
-            row = [r.get("index", ""), r.get("source_ref", "")]
-            row += [extracted.get(k, "") for k in keys]
-            row += [r.get("status", ""), r.get("error", "")]
+            row = [_csv_cell_safe(r.get("index", "")), _csv_cell_safe(r.get("source_ref", ""))]
+            row += [_csv_cell_safe(extracted.get(k, "")) for k in keys]
+            row += [_csv_cell_safe(r.get("status", "")), _csv_cell_safe(r.get("error", ""))]
             writer.writerow(row)
 
         return PlainTextResponse(

@@ -241,3 +241,32 @@ def test_new_config_defaults():
     assert s.invite_token_expire_hours == 24
     assert s.max_login_attempts == 10
     assert s.login_lockout_minutes == 15
+
+
+# ---- admin 登录锁定（P0） ----
+
+def test_admin_locked_after_failed_attempts(monkeypatch):
+    """admin/super_admin 同样受登录锁定保护（此前 admin 豁免，可无限暴力尝试）。"""
+    import octoever.config as _config
+    monkeypatch.setattr(_config.settings, "max_login_attempts", 3)
+
+    from octoever.auth.user_store import UserStore
+    store = UserStore()
+    store.create("admin", "Admin@12345", "default", role="admin")
+
+    for _ in range(3):
+        ok, _, _ = store.authenticate("admin", "wrong-password")
+        assert not ok
+
+    # 达到阈值后即使密码正确也被锁定拦截
+    ok, _, msg = store.authenticate("admin", "Admin@12345")
+    assert not ok
+    assert "锁定" in msg
+
+    # 解锁后恢复正常
+    admin = store.get("admin")
+    admin.failed_login_attempts = 0
+    admin.locked_until = ""
+    store._save(admin)
+    ok, _, _ = store.authenticate("admin", "Admin@12345")
+    assert ok is True
