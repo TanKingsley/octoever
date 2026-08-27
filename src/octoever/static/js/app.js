@@ -1383,7 +1383,7 @@ app.component('query-controls', {
     <div class="ctrl-group">
       <span class="ctrl-item" title="洞察分析提示词模板"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.9a4.5 4.5 0 1 0 0 9a4.5 4.5 0 0 0 0-9z"/><path d="M6 11.7h4"/><path d="M6.6 13.6h2.8"/></svg><span class="ctrl-label">洞察</span> <app-select title="洞察分析提示词模板" :model-value="Q.insightTemplateId" :options="[{value:'',label:'默认通用'}, ...(Q.insightTemplates||[]).map(t=>({value:t.id,label:t.name+(t.is_default?'⭐':'')}))]" @update:model-value="Q.insightTemplateId=$event" width="130"></app-select></span>
       <button class="ctrl-edit" @click="App.insightTplOpen=true" title="编辑洞察模板">✎</button>
-      <button class="ctrl-action" @click="App.layoutConfigOpen=true" title="洞察/结果输出风格与 SQL 解释"><span v-html="Icons.table"></span> 输出配置</button>
+      <button class="ctrl-action" @click="App.layoutConfigOpen=true" title="洞察/结果输出风格与 SQL 解释"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.3 9.7A3.3 3.3 0 1 0 6.7 5.3a3.3 3.3 0 0 0 2.7 4.3"/><path d="M6.7 11.3h2.7"/><path d="M6.7 14h2.7"/></svg> 输出配置</button>
     </div>
     </div>
   </div>`,
