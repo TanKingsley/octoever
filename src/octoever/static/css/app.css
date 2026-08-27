@@ -734,6 +734,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .set-field input, .set-field select { width:100%; padding:7px 10px; border:1px solid var(--border); border-radius:var(--r-sm); font-size:var(--text-base); background:var(--bg); color:var(--text); outline:none; transition:border-color var(--transition), box-shadow var(--transition); }
 .set-field input:focus, .set-field select:focus { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-light); }
 .set-field input[disabled] { opacity:.65; cursor:not-allowed; }
+.set-field select[disabled] { opacity:.65; cursor:not-allowed; }
 .set-test-btn { margin-top:var(--sp-md); }
 .set-msg { font-size:var(--text-sm); margin-top:var(--sp-sm); line-height:1.5; }
 .set-msg.ok { color:var(--success); } .set-msg.err { color:var(--danger); } .set-msg.warn { color:var(--text-muted); }

@@ -83,6 +83,7 @@ app.component('left-nav-bar', {
     <div style="flex:1"></div>
     <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
+    <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
@@ -1348,6 +1349,7 @@ app.component('query-controls', {
             <div class="db-multi-body">
               <div class="db-multi-section-title">默认连接</div>
               <div class="db-multi-opt" :class="{checked: !Q.opts.datasourceId}" @click="Q.selectDs('')"><span class="db-multi-check">{{ !Q.opts.datasourceId ? '✓' : '' }}</span><span class="db-multi-text">默认数据库</span></div>
+              <div v-if="App.can('system_config') && !Q.datasources.length" class="db-multi-opt" @click="Q.closeDsSel();App.datasourceOpen=true" title="连接本空间的数据源"><span class="db-multi-check"></span><span class="db-multi-text"><span style="color:var(--primary);font-weight:600">＋</span> 连接本空间数据源</span></div>
               <div v-if="Q.datasources.length" class="db-multi-section-title">数据源</div>
               <div v-for="d in Q.datasources" :key="d.id" class="db-multi-opt" :class="{checked: Q.opts.datasourceId===d.id}" @click="Q.selectDs(d.id)"><span class="db-multi-check">{{ Q.opts.datasourceId===d.id ? '✓' : '' }}</span><span class="db-multi-text">{{ d.name }}<span class="db-multi-sub">{{ d.db_type }}{{ d.host ? (' · '+d.host) : '' }}</span></span></div>
             </div>
@@ -2278,6 +2280,7 @@ app.component('settings-modal', {
     {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
     {key:'Enter', desc:'发送查询（输入框聚焦时）'},{key:'Shift+Enter', desc:'输入框换行'},
   ] }; },
+  computed: { isSA() { return App.role === 'super_admin'; } },
   async mounted() { await this.load(); },
   methods: {
     async load() { this.loading=true; try{const r=await fetch('/api/v1/admin/config');const d=await r.json();this.cfg=d.config||{};if(!this.cfg.db)this.cfg.db={db_type:'sqlite',db_host:'',db_port:'',db_user:'',db_pass:'',db_name:''};}catch(e){} this.loading=false; },
@@ -2287,7 +2290,7 @@ app.component('settings-modal', {
       if (!this.maskConfig[table]) this.maskConfig[table] = {};
       if (rule) this.maskConfig[table][col] = rule; else delete this.maskConfig[table][col];
     },
-    async save() { this.loading=true;this.msg=''; try{const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();this.msg=r.ok?'✅ 已保存，部分配置需重启生效':'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
+    async save() { this.loading=true;this.msg=''; try{var p=this.cfg;if(App.role!=='super_admin'){p=Object.assign({},this.cfg);delete p.db;}const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();this.msg=r.ok?'✅ 已保存，部分配置需重启生效':'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
     async backupAll() { try{const r=await fetch('/api/v1/admin/backup');const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
     restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(!confirm('恢复将覆盖当前全部配置数据，确定？'))return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败','error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
     async testLLM() { this.testing=true;this.llmMsg='⏳ 测试中...'; try{const r=await fetch('/api/v1/admin/test-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();if(!r.ok){this.llmMsg='❌ '+(d.detail||'失败');return;}this.llmMsg=d.ok?'✅ 成功! 响应: '+d.response:'❌ '+ (d.error||'失败');}catch(e){this.llmMsg='❌ 网络错误'} this.testing=false; },
@@ -2333,22 +2336,23 @@ app.component('settings-modal', {
         </div>
         <div v-else-if="tab==='db'">
           <div class="set-notice">
-            <span v-html="Icons.connection"></span>
-            <div class="set-notice-text">默认连接是查询页「数据源」下拉选择<strong>默认数据库</strong>时的兜底。日常接入多个数据库，请使用<strong>数据源管理</strong>——可新建、切换、勾选参与问答的库。</div>
-            <button class="btn btn-sm btn-primary" @click="App.settingsOpen=false;App.datasourceOpen=true"><span v-html="Icons.database"></span> 打开数据源管理</button>
+            <span v-html="isSA ? Icons.connection : Icons.lock"></span>
+            <div class="set-notice-text" v-if="isSA">默认连接是查询页「数据源」下拉选择<strong>默认数据库</strong>时的兜底。日常接入多个数据库，请使用<strong>数据源管理</strong>——可新建、切换、勾选参与问答的库。</div>
+            <div class="set-notice-text" v-else>默认连接是全局<strong>兜底数据库</strong>，由超级管理员统一维护，当前账号<strong>仅可查看、不可修改</strong>。本空间自己的数据源请通过<strong>数据源管理</strong>接入。</div>
+            <button v-if="App.can('system_config')" class="btn btn-sm btn-primary" @click="App.settingsOpen=false;App.datasourceOpen=true"><span v-html="Icons.database"></span> 打开数据源管理</button>
           </div>
           <div class="set-card">
-            <div class="set-card-title"><span v-html="Icons.key"></span> 默认连接信息</div>
+            <div class="set-card-title"><span v-html="Icons.key"></span> 默认连接信息 <span v-if="!isSA" class="set-badge-warn"><span v-html="Icons.lock"></span> 仅超级管理员可修改</span></div>
             <div class="set-grid cols-3">
-              <div class="set-field"><label>类型</label><select v-model="cfg.db.db_type"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="oracle">Oracle</option><option value="mssql">MSSQL（需装 pyodbc）</option></select></div>
-              <div class="set-field" v-if="!isSQLite()"><label>主机</label><input v-model="cfg.db.db_host" placeholder="localhost"></div>
-              <div class="set-field" v-if="!isSQLite()"><label>端口</label><input v-model="cfg.db.db_port" placeholder="3306"></div>
-              <div class="set-field" v-if="!isSQLite()"><label>用户名</label><input v-model="cfg.db.db_user"></div>
-              <div class="set-field" v-if="!isSQLite()"><label>密码</label><input v-model="cfg.db.db_pass" type="password"></div>
-              <div class="set-field"><label>{{ isSQLite()?'文件路径':'数据库名' }}</label><input v-model="cfg.db.db_name" :placeholder="isSQLite()?'/path/to/db.sqlite':'留空 = 整台服务器'"></div>
+              <div class="set-field"><label>类型</label><select v-model="cfg.db.db_type" :disabled="!isSA"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="oracle">Oracle</option><option value="mssql">MSSQL（需装 pyodbc）</option></select></div>
+              <div class="set-field" v-if="!isSQLite()"><label>主机</label><input v-model="cfg.db.db_host" placeholder="localhost" :disabled="!isSA"></div>
+              <div class="set-field" v-if="!isSQLite()"><label>端口</label><input v-model="cfg.db.db_port" placeholder="3306" :disabled="!isSA"></div>
+              <div class="set-field" v-if="!isSQLite()"><label>用户名</label><input v-model="cfg.db.db_user" :disabled="!isSA"></div>
+              <div class="set-field" v-if="!isSQLite()"><label>密码</label><input v-model="cfg.db.db_pass" type="password" :disabled="!isSA"></div>
+              <div class="set-field"><label>{{ isSQLite()?'文件路径':'数据库名' }}</label><input v-model="cfg.db.db_name" :placeholder="isSQLite()?'/path/to/db.sqlite':'留空 = 整台服务器'" :disabled="!isSA"></div>
             </div>
             <div class="set-field" style="margin-top:12px"><label>连接串预览</label><input :value="dbPreview()" disabled></div>
-            <button class="btn btn-ghost set-test-btn" @click="testConnection" :disabled="testing"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> 测试连接</button>
+            <button class="btn btn-ghost set-test-btn" @click="testConnection" :disabled="testing || !isSA"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> 测试连接</button>
             <div v-if="testMsg" class="set-msg" :class="testMsg.includes('✅')?'ok':testMsg.includes('⏳')?'warn':'err'">{{ testMsg }}</div>
           </div>
         </div>
