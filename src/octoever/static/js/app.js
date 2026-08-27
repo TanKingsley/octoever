@@ -1372,7 +1372,6 @@ app.component('query-controls', {
         </div>
       </span>
       <span class="ctrl-item" v-else-if="Q.opts.datasourceId && Q._effectiveDatasource() && !Q._effectiveDatasource().db_name" title="实例级数据源选中的库：选哪个库，左侧 Schema 与查询目标跟随哪个库"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="1.8" width="10.4" height="12.4" rx="1.5"/><path d="M2.8 6.2h10.4"/><path d="M2.8 10.6h10.4"/></svg><span class="ctrl-label">库</span> <select class="ctrl-narrow" v-model="Q.opts.dbName" @change="Q.switchDb($event.target.value)"><option value="">{{ Q.dbLoading ? '加载中…' : '请选择数据库' }}</option><option v-for="d in Q.databases" :value="d">{{ d }}</option></select></span>
-      <label title="结果最多返回多少行"><span class="ctrl-label">行数</span> <input type="number" v-model.number="Q.opts.maxRows" min="1" max="500" @change="Q.opts.maxRows=Math.min($event.target.value,500)"></label>
     </div>
     <span class="ctrl-sep"></span>
     <div class="ctrl-group">
@@ -1385,11 +1384,12 @@ app.component('query-controls', {
     </div>
     <span class="ctrl-sep"></span>
     <div class="ctrl-group" title="洞察输出风格：选择结果以文字段落还是结构化卡片展示">
-      <svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.6c-1.9 0-3.4 1.5-3.4 3.4 0 1.3.7 1.9 1.1 2.8.3.6.4 1 .4 1.6h3.8c0-.6.1-1 .4-1.6.4-.9 1.1-1.5 1.1-2.8C11.4 3.1 9.9 1.6 8 1.6z"/><path d="M6.1 11.2h3.8"/><path d="M6.1 12.9h3.8"/></svg><span class="ctrl-label">输出格式</span>
+      <svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.3" y="2" width="4.7" height="12" rx="0.8"/><rect x="8" y="4" width="6.7" height="4.6" rx="0.8"/><rect x="8" y="10.7" width="2.7" height="3.3" rx="0.8"/><rect x="12" y="10.7" width="2.7" height="3.3" rx="0.8"/></svg><span class="ctrl-label">输出格式</span>
       <div class="seg" title="洞察输出风格：选择结果以文字段落还是结构化卡片展示">
         <button class="seg-opt" :class="{active: App.insightFormat==='text'}" @click="App.setInsightFormat('text')" title="自然语言连续段落，适合阅读型报告">文字</button>
         <button class="seg-opt" :class="{active: App.insightFormat==='card'}" @click="App.setInsightFormat('card')" title="按模板分块展示，适合仪表盘视图">卡片</button>
       </div>
+      <label title="结果最多返回多少行"><span class="ctrl-label">行数</span> <input type="number" v-model.number="Q.opts.maxRows" min="1" max="500" @change="Q.opts.maxRows=Math.min($event.target.value,500)"></label>
       <label class="ctrl-toggle" title="在生成的 SQL 代码块上方显示中文解释（会增加一次 LLM 调用）"><input type="checkbox" :checked="Q.opts.explain" @change="Q.opts.explain=$event.target.checked"><span class="toggle-label">SQL 解释</span><span class="mini-switch"></span></label>
     </div>
     </div>
