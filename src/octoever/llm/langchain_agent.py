@@ -259,7 +259,7 @@ async def astream_completion(
                     async with asyncio.timeout(timeout):
                         await _run_openai()
                 except asyncio.TimeoutError:
-                    logger.warning(f"[cost] LLM stream [{getattr(llm, '_label', '')}] 降级重试后超时")
+                    logger.warning(f"[cost] LLM stream [{getattr(llm, '_label', '')}] [{_model or '-'}] 降级重试后超时")
                     if raise_on_failure:
                         raise
                 except Exception as e2:
@@ -275,7 +275,7 @@ async def astream_completion(
         in_t = _usage_val(usage, "prompt_tokens")
         out_t = _usage_val(usage, "completion_tokens")
         logger.info(
-            f"[cost] LLM stream [{getattr(llm, '_label', '')}] 耗时 {elapsed:.2f}s | "
+            f"[cost] LLM stream [{getattr(llm, '_label', '')}] [{_model or '-'}] 耗时 {elapsed:.2f}s | "
             f"input={in_t}tok output={out_t}tok | 输出 {len(full_text)} 字符 | 思考 {len(full_reasoning)} 字符"
         )
     return full_text, full_reasoning, usage
@@ -425,6 +425,7 @@ class LangChainSQLAgent(LLMProvider):
                 if res.sql.strip():
                     if entry is not None:
                         self._pool.mark_success(entry)
+                        logger.info(f"[model_pool] SQL 生成命中模型 {name}")
                     return res
                 # 空内容不记冷却（可能只是模型输出空），切下一模型
                 logger.warning(f"[model_pool] 模型 {name} 输出为空 SQL，切换下一模型")
@@ -631,6 +632,7 @@ class LangChainSQLAgent(LLMProvider):
                 res = self._invoke_agent(agent, question, e.name or e.model)
                 if res.sql.strip():
                     self._pool.mark_success(e)
+                    logger.info(f"[model_pool] Agent 命中模型 {e.name or e.model}")
                     return res
                 last_err = res.explanation or f"模型 {e.name or e.model} 未返回有效 SQL"
                 continue
@@ -663,6 +665,7 @@ class LangChainSQLAgent(LLMProvider):
                 if text and not text.startswith("Explanation failed:"):
                     if entry is not None:
                         self._pool.mark_success(entry)
+                        logger.info(f"[model_pool] SQL 解释命中模型 {name}")
                     return text
                 last_err = text or f"模型 {name} 解释失败"
                 continue
@@ -744,6 +747,7 @@ class LangChainSQLAgent(LLMProvider):
                 if res.sql.strip():
                     if entry is not None:
                         self._pool.mark_success(entry)
+                        logger.info(f"[model_pool] SQL 修复命中模型 {name}")
                     return res
                 last_err = res.explanation or f"模型 {name} 未返回修复 SQL"
                 continue

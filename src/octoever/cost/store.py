@@ -409,7 +409,9 @@ class CostTrackingLLM:
             except Exception:
                 in_t = out_t = 0
             logger.info(
-                f"[cost] LLM ainvoke [{self._label}] 耗时 {elapsed:.2f}s | "
+                f"[cost] LLM ainvoke [{self._label}] "
+                f"[{getattr(self._llm, 'model', None) or getattr(self._llm, 'model_name', None) or '-'}] "
+                f"耗时 {elapsed:.2f}s | "
                 f"input={in_t}tok output={out_t}tok | 输出 {out_len} 字符"
             )
         if self._use_main_store:

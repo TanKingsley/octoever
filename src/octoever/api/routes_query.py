@@ -788,6 +788,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
         if not candidates:
             from ..interpreter import _get_light_llm
             candidates = [(_get_light_llm("rag"), settings.light_model, None)]
+        win_model = ""
         for cand_llm, cand_name, entry in candidates:
             try:
                 if on_event is not None:
@@ -805,6 +806,8 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
                 if text:
                     if entry is not None:
                         pool.mark_success(entry)
+                        logger.info(f"{tag} 回答生成命中模型 {cand_name}")
+                    win_model = cand_name
                     llm = cand_llm
                     break
                 logger.info(f"{tag} 模型 {cand_name} 回答为空，切换下一候选")
@@ -815,7 +818,10 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
                 text = ""
                 continue
         llm_ms = round((time.perf_counter() - t_llm) * 1000)
-        logger.info(f"{tag} 模型生成 回答 {len(text)} 字符，耗时 {llm_ms}ms")
+        logger.info(
+            f"{tag} 模型生成 回答 {len(text)} 字符，耗时 {llm_ms}ms"
+            + (f"，命中模型 {win_model}" if win_model else "")
+        )
     except Exception as e:
         logger.warning(f"{tag} RAG 回答生成失败: {e}")
         text = ""
