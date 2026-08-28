@@ -576,6 +576,32 @@ _RAG_SYS = """你是 OctoEver 反诈业务知识助手，请依据用户消息�
 5. 若用户消息中包含「对话上下文」，请结合其中的历史问题与回答理解当前问题，
    对代词/省略/延续的指代以历史内容为准澄清后再回答。"""
 
+# RAG 回答生成的模型池（与 SQL 主链路池各自独立冷却）
+_rag_pool_cache: tuple[str, Any] | None = None  # (settings.llm_models 快照, ModelPool)
+
+
+def _get_rag_pool() -> Any | None:
+    """懒构建 RAG 回答生成的模型池，按 settings.llm_models 值缓存。
+
+    配置热更新（llm_models 变化）时自动重建；池为空/未配置 → None，
+    调用方回退 light_model 单模型（与改造前行为一致）。
+    """
+    global _rag_pool_cache
+    src = settings.llm_models
+    if _rag_pool_cache is not None and _rag_pool_cache[0] == src:
+        return _rag_pool_cache[1]
+    if not (src or "").strip():
+        _rag_pool_cache = (src, None)
+        return None
+    try:
+        from ..llm.model_pool import ModelPool
+        pool = ModelPool(src, cost_label="rag", temperature=0.3)
+    except Exception as e:
+        logger.warning(f"[rag] RAG 模型池初始化失败，回退单模型: {e}")
+        pool = None
+    _rag_pool_cache = (src, pool)
+    return pool
+
 
 async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = None,
                             folder_id: str | None = None, request_id: str = "",
@@ -745,29 +771,49 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
         logger.warning(f"{tag} 文档检索失败（非致命），按未命中继续: {e}")
 
     llm = None
+    text = ""
     try:
         from langchain_core.messages import HumanMessage, SystemMessage
-        from ..interpreter import _get_light_llm
+        from ..llm.langchain_agent import astream_completion
         t_llm = time.perf_counter()
-        llm = _get_light_llm("rag")
         sys_prompt = _get_aux_prompt(tenant_id, "rag_default", _RAG_SYS)
         user_content = f"【相关资料】\n{context}\n\n【用户问题】\n{effective_question}"
         if history_digest:
             user_content = f"【对话上下文】\n{history_digest}\n\n{user_content}"
         _think("AI 生成回答…", "5")
         messages = [SystemMessage(content=sys_prompt), HumanMessage(content=user_content)]
-        if on_event is not None:
-            # SSE 流式：思考 + 回答逐段推给前端过程卡（阶段标题显示「AI 生成回答」）
-            from ..llm.langchain_agent import astream_completion
-            full_text, _reasoning, _usage = await astream_completion(
-                llm, messages,
-                on_chunk=_mk_llm_delta_cb("rag_gen", "5"),
-                temperature=getattr(llm, "temperature", None) or 0.0,
-            )
-            text = full_text.strip()
-        else:
-            resp = await llm.ainvoke(messages)
-            text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
+        # 多模型池：按优先级取可用模型生成，失败冷却后切下一模型；池空回退 light_model（单模型）
+        pool = _get_rag_pool()
+        candidates = [(e.llm, e.name or e.model, e) for e in pool.healthy_llms()] if pool else []
+        if not candidates:
+            from ..interpreter import _get_light_llm
+            candidates = [(_get_light_llm("rag"), settings.light_model, None)]
+        for cand_llm, cand_name, entry in candidates:
+            try:
+                if on_event is not None:
+                    # SSE 流式：思考 + 回答逐段推给前端过程卡（阶段标题显示「AI 生成回答」）
+                    full_text, _reasoning, _usage = await astream_completion(
+                        cand_llm, messages,
+                        on_chunk=_mk_llm_delta_cb("rag_gen", "5"),
+                        temperature=getattr(cand_llm, "temperature", None) or 0.0,
+                        raise_on_failure=True,
+                    )
+                    text = full_text.strip()
+                else:
+                    resp = await cand_llm.ainvoke(messages)
+                    text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
+                if text:
+                    if entry is not None:
+                        pool.mark_success(entry)
+                    llm = cand_llm
+                    break
+                logger.info(f"{tag} 模型 {cand_name} 回答为空，切换下一候选")
+            except Exception as ex:
+                if entry is not None:
+                    pool.mark_failure(entry)
+                logger.warning(f"{tag} 模型 {cand_name} 生成失败，冷却并切换下一候选: {ex}")
+                text = ""
+                continue
         llm_ms = round((time.perf_counter() - t_llm) * 1000)
         logger.info(f"{tag} 模型生成 回答 {len(text)} 字符，耗时 {llm_ms}ms")
     except Exception as e:

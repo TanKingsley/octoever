@@ -121,12 +121,17 @@ class ModelPool:
         llm_builder: 构建函数，签名 (provider, model, **kwargs) -> llm。默认用 _build_llm
             （局部 import 防循环）。测试注入假构建器。
         cooldown: 默认冷却秒数；mark_failure 会优先读 settings.llm_failover_cooldown 动态值。
+        cost_label: 构建 LLM 时写入的成本标签（SQL 主链路 "nl2sql"，RAG 回答 "rag"）。
+        temperature: 构建 LLM 时写入的采样温度（SQL 主链路 0.0，RAG 回答 0.3 与 light_model 一致）。
     """
 
     def __init__(self, entries_json: str, llm_builder: Callable | None = None,
-                 cooldown: float = 60.0) -> None:
+                 cooldown: float = 60.0, cost_label: str = "nl2sql",
+                 temperature: float = 0.0) -> None:
         self._builder = llm_builder or _default_builder
         self._cooldown = cooldown
+        self._cost_label = cost_label
+        self._temperature = temperature
         self._lock = threading.Lock()
         # 按 (priority, 原配置序号) 稳定升序 → 高优先级模型排前，同优先级保持配置顺序
         parsed = parse_model_entries(entries_json)
@@ -147,7 +152,8 @@ class ModelPool:
                 e.llm = self._builder(
                     provider=e.provider,
                     model=e.model,
-                    cost_label="nl2sql",
+                    cost_label=self._cost_label,
+                    temperature=self._temperature,
                     base_url=e.base_url,
                     api_key=e.api_key,
                 )

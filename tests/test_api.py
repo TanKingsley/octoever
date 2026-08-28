@@ -179,6 +179,8 @@ def client(monkeypatch, mock_embedding_provider):
     monkeypatch.setattr(_s, "cache_enabled", False)
     monkeypatch.setattr(_s, "api_key", "")
     monkeypatch.setattr(_s, "rate_limit_per_minute", 0)
+    # 隔离真实 .env 的 LLM_MODELS：RAG 走池的测试在自己用例里显式覆盖（否则现有打桩 _get_light_llm 的用例会 build 真实池）
+    monkeypatch.setattr(_s, "llm_models", "")
     monkeypatch.setattr(_s, "openai_api_key", "")
     monkeypatch.setattr(_s, "anthropic_api_key", "")
     monkeypatch.setattr(_s, "jwt_secret", "test-bypass")
@@ -1270,6 +1272,63 @@ class TestRagMode:
         assert data["sources"] == []
         assert data["explanation"] == "抱歉，知识库中没有找到相关信息。"
         assert calls == []
+
+    def test_rag_pool_failover_to_second_model(self, client, monkeypatch):
+        """RAG 回答生成走模型池：模型1 生成失败 → 冷却并切到模型2。
+
+        池条目构建应带 cost_label=rag（区别于 SQL 主链路的 nl2sql）。
+        """
+        import json as _json
+        from types import SimpleNamespace as _NS
+        from octoever.config import settings as _s
+        monkeypatch.setattr("octoever.api.routes_query._rag_pool_cache", None)
+
+        class _FailLLM:
+            temperature = 0.3
+
+            async def ainvoke(self, messages):
+                raise RuntimeError("mock model1 down")
+
+        class _OkLLM:
+            temperature = 0.3
+
+            async def ainvoke(self, messages):
+                return _NS(content="模型2回答")
+
+        built = []
+
+        def _fake_build_llm(provider="openai", model=None, **kwargs):
+            built.append((kwargs.get("cost_label"), model))
+            return _FailLLM() if model == "m1" else _OkLLM()
+
+        monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", _fake_build_llm)
+        monkeypatch.setattr(_s, "llm_models", _json.dumps([
+            {"key": "k1", "name": "模型1", "model": "m1", "provider": "openai",
+             "api_key": "x", "priority": 1},
+            {"key": "k2", "name": "模型2", "model": "m2", "provider": "openai",
+             "api_key": "y", "priority": 2},
+        ]))
+        self._patch_doc_store(monkeypatch, self.HITS)
+        calls = self._spy_engine(monkeypatch)
+        resp = client.post("/api/v1/query", json={
+            "question": "受害人账户怎么统计？", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["explanation"] == "模型2回答"
+        assert calls == [], "RAG 不应触发 SQL 生成"
+        assert any(lbl == "rag" for lbl, _ in built), "RAG 池条目应以 cost_label=rag 构建"
+
+    def test_rag_pool_empty_falls_back_to_light_model(self, client, monkeypatch):
+        """池为空/未配置：RAG 回退 light_model 单模型（改造前行为不变）。"""
+        from octoever.config import settings as _s
+        monkeypatch.setattr("octoever.api.routes_query._rag_pool_cache", None)
+        monkeypatch.setattr(_s, "llm_models", "")
+        self._patch_rag_llm(monkeypatch, "知识库答案：受害人账户……")
+        self._patch_doc_store(monkeypatch, self.HITS)
+        resp = client.post("/api/v1/query", json={
+            "question": "受害人账户怎么统计？", "qa_mode": "rag"})
+        assert resp.status_code == 200
+        assert resp.json()["explanation"] == "知识库答案：受害人账户……"
 
     # ── 可靠性判定 + LLM 自检 ──
 

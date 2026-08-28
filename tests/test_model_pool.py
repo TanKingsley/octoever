@@ -118,6 +118,34 @@ class TestModelPool:
         pool.mark_success(entry)
         assert [e.model for e in pool.healthy_llms()] == ["A"]  # mark_success 立即恢复
 
+    def test_cost_label_and_temperature_passed_to_builder(self):
+        """cost_label / temperature 应透传给 LLM 构建器
+        （SQL 主链路 nl2sql + 0.0；RAG 回答 rag + 0.3 与 light_model 一致）。"""
+        seen: dict = {}
+
+        def _builder(provider="openai", model=None, **kwargs):
+            seen["label"] = kwargs.get("cost_label")
+            seen["temp"] = kwargs.get("temperature")
+            return SimpleNamespace(model=model, temperature=0.0)
+
+        pool = ModelPool(_j([{"model": "gpt-4o", "provider": "openai"}]), llm_builder=_builder)
+        pool.healthy_llms()  # 触发懒构建
+        assert seen["label"] == "nl2sql"  # 默认值
+        assert seen["temp"] == 0.0
+
+        seen2: dict = {}
+
+        def _builder2(provider="openai", model=None, **kwargs):
+            seen2["label"] = kwargs.get("cost_label")
+            seen2["temp"] = kwargs.get("temperature")
+            return SimpleNamespace(model=model, temperature=0.0)
+
+        pool2 = ModelPool(_j([{"model": "gpt-4o", "provider": "openai"}]),
+                          llm_builder=_builder2, cost_label="rag", temperature=0.3)
+        pool2.healthy_llms()
+        assert seen2["label"] == "rag"
+        assert seen2["temp"] == 0.3
+
     def test_mark_failure_respects_settings_cooldown(self, monkeypatch):
         """mark_failure 优先读 settings.llm_failover_cooldown 动态值（热配置可调）。"""
         import octoever.llm.model_pool as mp
