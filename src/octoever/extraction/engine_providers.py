@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json as _json
 import logging
+import re as _re
 import time as _t
 import uuid as _uuid
 from pathlib import Path
@@ -16,12 +17,35 @@ logger = logging.getLogger(__name__)
 
 
 class _PoolCompatibleMixin:
-    """补齐模型池调用面所需接口（astream / set_context / client / close）。
+    """补齐模型池调用面所需接口（astream / set_context / temperature / client / close）。
 
     适配器原只服务提取任务的 ainvoke 批处理；接入模型池后，SQL / 知识库 / 轻量任务
     会以 langchain LLM 的方式调用：``astream`` 单次 yield 结果、``set_context`` 透传
-    成本上下文、``client``/``close`` 兼容 ``ModelPool.close`` 的资源释放探测。
+    成本上下文、``temperature`` 供 langchain 侧临时改温（多候选/修复路径读 llm.temperature）、
+    ``client``/``close`` 兼容 ``ModelPool.close`` 的资源释放探测。
     """
+
+    @property
+    def temperature(self) -> float:
+        """公开温度属性：langchain 侧 ``llm.temperature`` 读写在多候选/修复路径是硬依赖，
+        缺了会 AttributeError 被误判为模型故障而冷却切换（曾致 poweragent-chat 进冷却）。"""
+        return getattr(self, "_temperature", 0.0)
+
+    @temperature.setter
+    def temperature(self, value: float) -> None:
+        self._temperature = value
+
+    @property
+    def model_name(self) -> str:
+        """真实模型名（langchain_agent astream 取 ``llm.model_name`` 用于 cost 日志，
+        缺失会显示 ``-`` 让人误以为用的是默认模型，实际是池条目）。
+
+        优先取池条目名（ModelConfig.name，如 poweragent-chat，辨识度最高）；
+        name 为空时回退 model_name（如 PA）——model_name 是池条目的 model 字段。"""
+        m = getattr(self, "_model", None)
+        if m is None:
+            return ""
+        return getattr(m, "name", "") or getattr(m, "model_name", "")
 
     @property
     def client(self):
@@ -235,6 +259,36 @@ class _FastGPTLLM(_PoolCompatibleMixin):
 
 # ── PowerAgent LLM 适配器 ──
 
+def _summarize_schema_text(text: str, max_tables: int = 8, max_cols: int = 12) -> str:
+    """从 system 消息提取表结构摘要（表名 + 字段列表），供日志一眼确认 schema 是否带入。
+
+    DDL 是 ``[表名]`` 表头 + ``  列名 类型`` 缩进行（db.connector.TableInfo.to_prompt_text 格式）；
+    字段名取自列行，忽略 FK / 样例 / 注释行。无表头标记时回退识别 ``CREATE TABLE xxx``。
+    """
+    if not text or not text.strip():
+        return "system≈空（无 system 消息内容）"
+    # 按 [表名] 表头切块：re.split 返回交错序列 [前文, 表名, 表体, 表名, 表体, ...]（恒为奇数项）
+    chunks = _re.split(r"^\[([^\]]+)\]\s*$", text, flags=_re.M)
+    blocks: list[str] = []
+    for i in range(1, len(chunks), 2):
+        name, body = chunks[i], chunks[i + 1] if i + 1 < len(chunks) else ""
+        cols = _re.findall(r"^ {2}(?!FK:)([\w]+)\s", body, _re.M)
+        shown = ", ".join(cols[:max_cols]) + ("…" if len(cols) > max_cols else "")
+        blocks.append(f"[{name}]({len(cols)}列: {shown})")
+        if len(blocks) >= max_tables:
+            break
+    if blocks:
+        total = (len(chunks) - 1) // 2
+        tail = "" if total <= max_tables else f"…共{total}张表仅展示前{max_tables}"
+        return f"system≈{len(text)}字符, {total}张表 " + " ".join(blocks) + tail
+    cts = _re.findall(
+        r"CREATE TABLE(?: IF NOT EXISTS)?\s+[`\"']?([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)?)",
+        text, _re.I)
+    if cts:
+        return f"system≈{len(text)}字符, CREATE TABLE 风格: " + ", ".join(cts[:max_tables])
+    return f"system≈{len(text)}字符（未识别到表结构，预览: {text[:60]!r}…）"
+
+
 class _PowerAgentLLM(_PoolCompatibleMixin):
     """PowerAgent 业务平台 LLM 适配器。
 
@@ -366,9 +420,12 @@ class _PowerAgentLLM(_PoolCompatibleMixin):
         cid = chat_id or str(_uuid.uuid4())
         ciid = chatitem_id or str(_uuid.uuid4())
         pa_messages = []
+        sys_contents: list[str] = []
         for m in (messages or []):
             role = "system" if m.__class__.__name__ == "SystemMessage" else "user"
             pa_messages.append({"content": m.content, "role": role})
+            if role == "system":
+                sys_contents.append(m.content or "")
         user_content = messages[-1].content if messages else ""
         body = {
             "chatId": cid, "chatItemId": ciid,
@@ -377,7 +434,11 @@ class _PowerAgentLLM(_PoolCompatibleMixin):
             "detail": False, "stream": False,
         }
         url = f"{self._model.base_url}/openapi/engine/chat/v1/completions"
-        self._plog("INFO", f"推理请求: agent={self._model.agent_id} prompt={user_content[:100]}...")
+        # 摘要同时打 user 与 system：system 里才是真正喂给模型的表结构 DDL，仅打 user 会让人误以为没带 schema
+        _sys_summary = _summarize_schema_text("\n".join(sys_contents))
+        self._plog("INFO",
+            f"推理请求: agent={self._model.agent_id} messages={len(messages or [])} "
+            f"prompt={user_content[:100]}... | {_sys_summary}")
         t0 = _t.time()
         try:
             resp = await self._get_client().post(url, json=body, headers={"Content-Type": "application/json", "token": token})
@@ -386,6 +447,10 @@ class _PowerAgentLLM(_PoolCompatibleMixin):
                 self._plog("WARN", "Token 失效，强制刷新")
                 _PowerAgentLLM._force_refresh_token()
             self._plog("INFO", f"推理响应: status={resp.status_code}")
+            if resp.status_code >= 400:
+                # 平台拒绝原因在响应正文里（如 418 业务拒绝），打出来便于定位
+                self._plog("WARN", f"推理请求被平台拒绝: {resp.status_code} "
+                                   f"| 正文: {resp.text[:300]} | 请求体约 {len(str(body))} 字符")
             resp.raise_for_status()
             data = resp.json()
             content = ""

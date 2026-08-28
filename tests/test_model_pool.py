@@ -81,6 +81,19 @@ class TestParseModelEntries:
         assert entries[2].last_test_msg == ""
         assert entries[3].last_test_ok is False         # 字符串 "false" 归一化
 
+    def test_as_main_parsed_and_default_true(self):
+        """as_main 默认 True（兼容存量配置）；显式 False 保留；to_dict 往返不打码。"""
+        entries = parse_model_entries(_j([
+            {"provider": "openai", "model": "A"},
+            {"provider": "openai", "model": "B", "as_main": False},
+            {"provider": "openai", "model": "C", "as_main": "false"},
+        ]))
+        assert entries[0].as_main is True
+        assert entries[1].as_main is False
+        assert entries[2].as_main is False
+        assert entries[0].to_dict()["as_main"] is True
+        assert entries[1].to_dict()["as_main"] is False
+
     def test_tags_parsed_and_deduplicated(self):
         """tags 支持数组 / 逗号字符串，统一小写、strip、去重；非法值忽略。"""
         entries = parse_model_entries(_j([
@@ -236,23 +249,29 @@ class TestModelPool:
         ]), llm_builder=_builder)
         assert [e.model for e in pool2.healthy_llms()] == ["A", "B"]
 
-    def test_main_light_switches_independent(self):
-        """主/轻两开关完全独立：主池（无 required_tag）只看 enabled；
-        轻量池（required_tag=light）只看 tag，不看 enabled——
-        「关主+开轻」的条目只服务轻量任务。"""
+    def test_three_switches_independent(self):
+        """模型开关/主模型/轻量模型三开关完全独立：
+        总开关关 → 主/轻都不参与；「关主+开轻」只服务轻量；「开主+关轻」只服务主链路。"""
         pool = ModelPool(_j([
-            {"provider": "openai", "model": "LightOnly", "tags": ["light"], "enabled": False, "priority": 0},
-            {"provider": "openai", "model": "MainOnly", "enabled": True, "priority": 1},
-            {"provider": "openai", "model": "Both", "tags": ["light"], "enabled": True, "priority": 2},
-            {"provider": "openai", "model": "None", "enabled": False, "priority": 3},
+            {"provider": "openai", "model": "LightOnly", "tags": ["light"], "as_main": False, "priority": 0},
+            {"provider": "openai", "model": "MainOnly", "as_main": True, "priority": 1},
+            {"provider": "openai", "model": "Both", "tags": ["light"], "as_main": True, "priority": 2},
+            {"provider": "openai", "model": "Disabled", "enabled": False, "as_main": True, "priority": 3},
         ]), llm_builder=_builder)
+        # 主池：总开关关的 Disabled 不进；主模型开关关的 LightOnly 不进
         assert [e.model for e in pool.healthy_llms()] == ["MainOnly", "Both"]
         light = ModelPool(_j([
-            {"provider": "openai", "model": "LightOnly", "tags": ["light"], "enabled": False, "priority": 0},
-            {"provider": "openai", "model": "Both", "tags": ["light"], "enabled": True, "priority": 1},
-            {"provider": "openai", "model": "None", "enabled": False, "priority": 2},
+            {"provider": "openai", "model": "LightOnly", "tags": ["light"], "as_main": False, "priority": 0},
+            {"provider": "openai", "model": "Both", "tags": ["light"], "as_main": True, "priority": 1},
+            {"provider": "openai", "model": "Disabled", "tags": ["light"], "enabled": False, "priority": 2},
         ]), llm_builder=_builder, required_tag="light")
+        # 轻量池：总开关关的 Disabled 不进；主模型开关不影响轻量参与
         assert [e.model for e in light.healthy_llms()] == ["LightOnly", "Both"]
+        # 反向：主池不带 light tag、主模型开关开的条目，轻量池不进
+        main_only = ModelPool(_j([
+            {"provider": "openai", "model": "MainOnly", "as_main": True, "priority": 0},
+        ]), llm_builder=_builder, required_tag="light")
+        assert [e.model for e in main_only.healthy_llms()] == []
 
     def test_has_entries_with_tag(self):
         """has_entries_with_tag 只看配置，与健康状态/启用无关。"""
@@ -390,6 +409,85 @@ class TestCustomProviders:
         assert len(healthy) == 1
         assert isinstance(healthy[0].llm, _PowerAgentLLM)
         assert healthy[0].llm._model.access_key == "AK"
+
+    def test_custom_provider_temperature_property(self):
+        """定制 provider 必须暴露可读写的 temperature：
+        langchain 修复路径无条件执行 old_temp=llm.temperature / llm.temperature=x，
+        缺失会 AttributeError 被误判为模型故障而冷却切换。"""
+        from octoever.extraction.engine_providers import _PowerAgentLLM, _DifyLLM, _FastGPTLLM
+        entries = parse_model_entries(_j([
+            {"key": "p1", "provider": "poweragent", "model": "PA", "base_url": "https://pa",
+             "access_key": "AK", "secret_key": "SK", "agent_id": "ag1"},
+            {"key": "d1", "provider": "dify", "model": "Dify", "base_url": "https://dify",
+             "authorization": "Bearer x", "dify_inputs": '{"q":"{{content}}"}'},
+            {"key": "f1", "provider": "fastgpt", "model": "Fast", "base_url": "https://fg",
+             "app_id": "a1", "authorization": "Bearer y"},
+        ]))
+        for llm in [_default_builder("poweragent", "PA", entry=entries[0]),
+                    _default_builder("dify", "Dify", entry=entries[1]),
+                    _default_builder("fastgpt", "Fast", entry=entries[2])]:
+            # 模拟 langchain 修复路径：先读后写再恢复
+            old = llm.temperature
+            llm.temperature = 0.9
+            assert llm.temperature == 0.9
+            llm.temperature = old
+            assert llm.temperature == old
+
+    def test_custom_provider_model_name_for_cost_log(self):
+        """定制 provider 的 model_name 用于 cost 日志标注真实模型：
+        langchain_agent astream 取 getattr(llm, 'model', None) or getattr(llm, 'model_name', None)，
+        缺失会显示 '-'，让人误以为池回退到了默认主模型。"""
+        from octoever.extraction.engine_providers import _PowerAgentLLM, _DifyLLM, _FastGPTLLM
+        entries = parse_model_entries(_j([
+            {"key": "p1", "provider": "poweragent", "model": "PA", "name": "poweragent-chat",
+             "base_url": "https://pa", "access_key": "AK", "secret_key": "SK", "agent_id": "ag1"},
+            {"key": "d1", "provider": "dify", "model": "Dify", "base_url": "https://dify",
+             "authorization": "Bearer x", "dify_inputs": '{"q":"{{content}}"}'},
+            {"key": "f1", "provider": "fastgpt", "model": "Fast", "base_url": "https://fg",
+             "app_id": "a1", "authorization": "Bearer y"},
+        ]))
+        llms = [_default_builder("poweragent", "PA", entry=entries[0]),
+                _default_builder("dify", "Dify", entry=entries[1]),
+                _default_builder("fastgpt", "Fast", entry=entries[2])]
+        for llm in llms:
+            # 复刻 langchain_agent.astream_completion L173 的取模型名逻辑
+            m = getattr(llm, "model", None) or getattr(llm, "model_name", None)
+            assert m, f"{type(llm).__name__} 的 model_name 不能为空，否则 cost 日志显示 '-'"
+        # poweragent 取到的是池条目名
+        assert llms[0].model_name == "poweragent-chat"
+
+    def test_summarize_schema_text_extracts_tables_and_columns(self):
+        """system 消息日志摘要：表头 + 字段提取，排除 FK/样例/注释行噪音。"""
+        from octoever.extraction.engine_providers import _summarize_schema_text
+        ddl = (
+            "## Database Schema\n"
+            "[case_suspect]\n"
+            "  suspect_id INTEGER PK  — 嫌疑人编号\n"
+            "  name VARCHAR  — 姓名\n"
+            "  birth VARCHAR  — 出生日期\n"
+            "  FK: case_id -> case_info(case_id)\n"
+            "  -- 样例:\n"
+            "  (suspect_id=1)\n"
+            "  -- 可用值:\n"
+            "  gender: '男', '女'\n"
+            "[case_info]\n"
+            "  case_id INTEGER PK  — 案件编号\n"
+            "  crime_type VARCHAR  — 罪名\n"
+        )
+        s = _summarize_schema_text(ddl)
+        assert "[case_suspect](3列" in s and "suspect_id" in s and "birth" in s
+        assert "case_id -> case_info" not in s  # FK 行不混入字段
+        assert "gender: '男'" not in s  # 低基数列提示行不混入
+        assert "[case_info](2列" in s
+        assert "2张表" in s
+
+    def test_summarize_schema_text_empty_and_fallback(self):
+        """空 system 与 CREATE TABLE 风格的兜底摘要。"""
+        from octoever.extraction.engine_providers import _summarize_schema_text
+        assert "无 system" in _summarize_schema_text("")
+        assert "无 system" in _summarize_schema_text("   ")
+        cts = _summarize_schema_text("CREATE TABLE users (id INT); CREATE TABLE orders (id INT)")
+        assert "users" in cts and "orders" in cts
 
 
 class TestModelEntryToDict:

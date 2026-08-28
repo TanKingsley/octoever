@@ -411,8 +411,9 @@ class LangChainSQLAgent(LLMProvider):
                 logger.error(f"SQL generation failed: {e}")
                 return GenerationResult(sql="", explanation=str(e))
 
+        candidates = self._pool_candidates()
         last_err = ""
-        for llm, name, entry in self._pool_candidates():
+        for llm, name, entry in candidates:
             try:
                 res = await self._generate_once(
                     llm, name, question=question,
@@ -439,6 +440,24 @@ class LangChainSQLAgent(LLMProvider):
                     logger.error(f"SQL generation failed ({name}): {e}")
                 last_err = str(e)
                 continue
+        # 池内全部条目失败/空输出 → 兜底默认主模型（self._llm）再试一次。
+        # 此前仅在「查询开始时 healthy_llms 为空」才回退默认主模型；若候选是中途才全失败的，
+        # 循环耗尽后直接返回空 SQL，单池条目（如 poweragent 418）会让当次查询白白失败。
+        # candidates 若已含默认主模型（entry 为 None，池空/无池场景），无需重复兜底。
+        if candidates and all(e is not None for _, _, e in candidates):
+            logger.warning(f"[model_pool] 池内 {len(candidates)} 个模型均未产出有效 SQL，兜底默认主模型 {self.model}")
+            try:
+                return await self._generate_once(
+                    self._llm, self.model, question=question,
+                    schema_prompt=schema_prompt, fewshot_prompt=fewshot_prompt,
+                    dialect=dialect, conversation_history=conversation_history,
+                    system_prompt_template=system_prompt_template,
+                    user_prompt_template=user_prompt_template,
+                    temperature=temperature, last_sql=last_sql, on_chunk=on_chunk,
+                )
+            except Exception as e:
+                logger.error(f"[model_pool] 兜底默认主模型 {self.model} 也失败: {e}")
+                return GenerationResult(sql="", explanation=str(e))
         return GenerationResult(sql="", explanation=last_err or "所有模型均失败")
 
     async def _generate_once(

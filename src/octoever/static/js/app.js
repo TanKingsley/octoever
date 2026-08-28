@@ -813,6 +813,8 @@ app.component('insight-card', {
       return t;
     },
     renderCardBody(body, dotColor) {
+      // 数组 body（模型把要点列表输出成数组）先归一为多行文本，避免 .trim() 抛错
+      if (Array.isArray(body)) body = body.map(x => ('' + x).trim()).filter(Boolean).join('\n');
       // 先给 • 染色（在 \n→<br> 之前，^ 才能匹配所有行头）
       let t = (body||'').trim();
       if (!t) return '';
@@ -2305,7 +2307,7 @@ app.component('settings-modal', {
     async loadUsers() { try{this.users=await fetch('/api/v1/admin/users').then(r=>r.json());}catch(e){} },
     async addUser() { const u=this.newUser; if(!u.username||!u.password)return; try{await fetch('/api/v1/admin/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(u)});this.newUser={username:'',password:'',tenant_id:'default',role:'user'};await this.loadUsers();Q.toast('用户已创建','success');}catch(e){Q.toast('创建失败','error');} },
     async delUser(uname) { if(!confirm('删除 '+uname+'?'))return; try{await fetch('/api/v1/admin/users/'+uname,{method:'DELETE'});await this.loadUsers();Q.toast('已删除','success');}catch(e){Q.toast('删除失败','error');} },
-    poolAdd() { this.poolDraft.push({ key:'', name:'', provider:'openai', model:'', base_url:'', api_key:'', enabled:true, priority:this.poolDraft.length, tags:[], agent_id:'', access_key:'', secret_key:'', sign_method:'HMAC-SHA256', callback_url:'', app_id:'', authorization:'', dify_inputs:'', last_test_ok:null, last_test_msg:'', last_test_at:'', _expanded:true, _status:'idle', _msg:'', _confirmDel:false }); },
+    poolAdd() { this.poolDraft.push({ key:'', name:'', provider:'openai', model:'', base_url:'', api_key:'', enabled:true, as_main:true, priority:this.poolDraft.length, tags:[], agent_id:'', access_key:'', secret_key:'', sign_method:'HMAC-SHA256', callback_url:'', app_id:'', authorization:'', dify_inputs:'', last_test_ok:null, last_test_msg:'', last_test_at:'', _expanded:true, _status:'idle', _msg:'', _confirmDel:false }); },
     toggleLightTag(e) { const tags = Array.isArray(e.tags) ? e.tags : (e.tags = []); const idx = tags.indexOf('light'); if (idx >= 0) tags.splice(idx, 1); else tags.push('light'); },
     async poolSync() {
       if (!this.poolDraft.length && !confirm('当前池子为空，确认从智能提取同步？')) return;
@@ -2427,7 +2429,7 @@ app.component('settings-modal', {
                 <button class="btn btn-sm pool-add-btn" @click="poolAdd"><span v-html="Icons.plusBold"></span> 添加模型</button>
               </span>
             </div>
-            <div style="font-size:11px;color:var(--text-dim);margin:-6px 0 10px">按优先级依次尝试，失败模型冷却后自动恢复；勾选「可用于轻量模型场景」则该模型也服务轻量任务；池空回退规则见下方「模型调用关系」</div>
+            <div style="font-size:11px;color:var(--text-dim);margin:-6px 0 10px">模型开关=整体启停，主/轻开关独立控制参与哪条链路；按优先级依次尝试，失败模型冷却后自动恢复；池空回退规则见下方「模型调用关系」</div>
             <div v-if="!poolDraft.length" class="empty-state" style="margin:0">暂无池内模型 —— 回退规则见下方「模型调用关系」</div>
             <div v-for="(e,i) in poolDraft" :key="e.key||i" class="pool-entry" :class="{open:e._expanded}">
               <div class="pool-row" @click="e._expanded=!e._expanded" :title="e._expanded?'收起编辑区':'展开编辑区'">
@@ -2436,11 +2438,11 @@ app.component('settings-modal', {
                 <span class="pool-model">{{ e.model }}</span>
                 <span class="pool-badge">{{ e.provider }}</span>
                 <span class="pool-toggles" @click.stop>
-                  <label class="pool-tg" :class="e.enabled?'on':'off'" title="启用开关：开=参与主链路（SQL/知识库）；关=整体停用，若已勾轻量则仅服务轻量任务">
+                  <label class="pool-tg" :class="e.enabled?'on':'off'" title="模型开关（总开关）：关=整体停用，主/轻链路都不参与；开=按下方主/轻开关参与对应链路">
                     <input type="checkbox" v-model="e.enabled"><span class="slider"></span>
                     <span class="pool-tg-label">{{ e.enabled?'启用':'停用' }}</span>
                   </label>
-                  <span class="pool-badge on" v-if="e.enabled" title="主模型：参与 SQL/知识库主链路故障切换">主</span>
+                  <span class="pool-badge on" v-if="e.as_main" title="主模型：参与 SQL/知识库主链路故障切换">主</span>
                   <span class="pool-badge lite" v-if="(e.tags||[]).includes('light')" title="轻量：参与轻量任务（洞察/追问/评分/自检）">轻</span>
                 </span>
                 <span class="pool-prio">#{{ i+1 }}</span>
@@ -2462,8 +2464,8 @@ app.component('settings-modal', {
                   <div style="display:flex;gap:14px;flex-wrap:wrap">
                     <div class="set-field" style="flex:1;min-width:116px"><label>主模型开关</label>
                       <div style="display:flex;align-items:center;gap:5px;white-space:nowrap">
-                        <label class="toggle" title="开=参与 SQL/知识库主链路故障切换；关=不参与主链路（若勾选轻量，仅服务轻量任务）"><input type="checkbox" v-model="e.enabled"><span class="slider"></span></label>
-                        <span style="font-size:11px;color:var(--text-muted)">{{ e.enabled?'参与主链路':'不参与主链路' }}</span>
+                        <label class="toggle" title="开=参与 SQL/知识库主链路故障切换；关=不参与主链路（若勾选轻量，仍服务轻量任务）"><input type="checkbox" v-model="e.as_main"><span class="slider"></span></label>
+                        <span style="font-size:11px;color:var(--text-muted)">{{ e.as_main?'参与主链路':'不参与主链路' }}</span>
                       </div>
                     </div>
                     <div class="set-field" style="flex:1;min-width:116px"><label>轻量模型开关</label>

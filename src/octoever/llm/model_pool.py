@@ -72,7 +72,8 @@ class ModelEntry:
     model: str = ""
     base_url: str | None = None
     api_key: str = ""
-    enabled: bool = True
+    enabled: bool = True        # 模型开关（总开关）：关 = 主/轻两池都不参与
+    as_main: bool = True        # 主模型开关：参与 SQL/知识库主链路（与模型开关独立）
     priority: int = 0
     tags: list[str] = field(default_factory=list)  # 用途标签，如 "light"=可用于轻量模型场景
     # 定制平台（poweragent/dify/fastgpt）接入参数，与 extraction.store.ModelConfig 对齐
@@ -103,6 +104,7 @@ class ModelEntry:
             "base_url": self.base_url or "",
             "api_key": "***" if mask_secret and self.api_key else self.api_key,
             "enabled": bool(self.enabled),
+            "as_main": bool(self.as_main),
             "priority": int(self.priority),
             "tags": list(self.tags),
             "agent_id": self.agent_id,
@@ -175,6 +177,16 @@ def parse_model_entries(json_str: str) -> list[ModelEntry]:
             enabled = bool(item.get("enabled", True))
         except (ValueError, TypeError):
             enabled = True
+        _asm = item.get("as_main", True)
+        if isinstance(_asm, bool):
+            as_main = _asm
+        elif isinstance(_asm, str):
+            as_main = _asm.strip().lower() in ("true", "1", "yes")
+        else:
+            try:
+                as_main = bool(_asm)
+            except (ValueError, TypeError):
+                as_main = True
         try:
             priority = int(item.get("priority", 0) or 0)
         except (ValueError, TypeError):
@@ -194,6 +206,7 @@ def parse_model_entries(json_str: str) -> list[ModelEntry]:
             base_url=str(item.get("base_url", "") or "") or None,
             api_key=str(item.get("api_key", "") or ""),
             enabled=enabled,
+            as_main=as_main,
             priority=priority,
             tags=_parse_tags(item.get("tags")),
             agent_id=str(item.get("agent_id", "") or ""),
@@ -270,21 +283,27 @@ class ModelPool:
     def healthy_llms(self) -> list[ModelEntry]:
         """返回按优先级排序、可用且未冷却的条目（懒构建失败的跳过）。
 
-        主/轻两开关完全独立，互不牵制：
-        - ``required_tag`` 为空（主池 / SQL / RAG）→ 只看 ``enabled``（主模型开关）；
-        - ``required_tag`` 非空（轻量池用 tag="light" 过滤）→ 只看是否带该 tag（轻量开关），
-          与 enabled 无关——主模型=关 + 轻量=开 的条目只服务轻量任务。
+        模型开关 / 主模型 / 轻量模型三开关完全独立，互不牵制：
+        - ``enabled``（模型开关，总开关）：关 = 主/轻两池都不参与；
+        - ``as_main``（主模型开关）：required_tag 为空（主池 / SQL / RAG）时参与；
+        - ``tags`` 含 ``required_tag``（轻量开关）：required_tag 非空（轻量池用 tag="light"
+          过滤）时参与。
+        因此「模型开关=开 + 主模型=关 + 轻量=开」的条目只服务轻量任务；
+        「模型开关=开 + 主模型=开 + 轻量=关」只服务主链路。
         连通性测试失败（last_test_ok=False）的条目沉底到末尾兜底，正常条目永远优先。"""
         now = time.monotonic()
         out = []
         for e in self._entries:
+            if not e.enabled:
+                # 模型开关（总开关）：关 = 主/轻都不参与
+                continue
             if self._required_tag:
-                # 轻量池：只认轻量开关（tags 含 required_tag），不 gate enabled
+                # 轻量池：轻量开关（tags 含 required_tag）
                 if self._required_tag not in e.tags:
                     continue
             else:
-                # 主池：只认主模型开关（enabled）
-                if not e.enabled:
+                # 主池：主模型开关（as_main）
+                if not e.as_main:
                     continue
             if not self._ensure_llm(e) or e.build_error:
                 continue

@@ -867,6 +867,7 @@ async def sync_extraction_models(request: Request):
             "base_url": m.base_url or "",
             "api_key": m.api_key or "",
             "enabled": True,
+            "as_main": True,
             "priority": 0,
             "tags": [],
             "agent_id": m.agent_id or "",
@@ -880,9 +881,10 @@ async def sync_extraction_models(request: Request):
         }
         old = by_key.get(key)
         if old is not None:
-            # 上次同步来的条目：刷新接入参数，保留用户调整的 priority/enabled/tags
+            # 上次同步来的条目：刷新接入参数，保留用户调整的 priority/enabled/as_main/tags
             entry["priority"] = old.priority
             entry["enabled"] = old.enabled
+            entry["as_main"] = old.as_main
             entry["tags"] = list(old.tags)
             synced_items.append({"name": entry["name"], "provider": provider, "updated": True})
         else:
@@ -974,6 +976,7 @@ def _normalize_pool(pool: Any) -> str:
             "model": model,
             "base_url": str(item.get("base_url", "") or "") or "",
             "enabled": enabled,
+            "as_main": True if item.get("as_main") is None else bool(item.get("as_main")),
             "priority": priority,
             "tags": _parse_tags(item.get("tags")),
             "agent_id": str(item.get("agent_id", "") or ""),

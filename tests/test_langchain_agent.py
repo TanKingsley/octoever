@@ -504,6 +504,41 @@ class TestModelPoolFailover:
         assert a.fail_until == 0         # 空内容不记冷却
 
     @pytest.mark.asyncio
+    async def test_generate_sql_all_pool_fail_falls_back_to_default(self, monkeypatch):
+        """池内全部候选失败/空输出 → 兜底默认主模型，当次查询不因单池条目故障而空返回。
+
+        回归场景：唯一启用的主模型（如 poweragent-chat 被 WAF 418）中途失败后，
+        _pool_candidates 列表耗尽即返回空 SQL；须在耗尽后再试默认主模型 self._llm。"""
+        import octoever.llm.langchain_agent as la
+        from octoever.config import settings
+
+        monkeypatch.setattr(settings, "llm_models", _pool_json())
+        built = {}
+
+        class BoomLLM(_FakeLLM):
+            async def ainvoke(self, messages):
+                self.calls += 1
+                raise RuntimeError(f"boom-{self.name}")
+
+        class OkDefault(_FakeLLM):
+            async def ainvoke(self, messages):
+                self.calls += 1
+                return SimpleNamespace(content="```sql\nSELECT 9\n```")
+
+        def builder(provider="openai", model=None, **kwargs):
+            llm = OkDefault(model) if model == "default" else BoomLLM(model)
+            built[model] = llm
+            return llm
+
+        monkeypatch.setattr(la, "_build_llm", builder)
+        agent = la.LangChainSQLAgent(provider="openai", model="default", mode="direct")
+        res = await agent.generate_sql(question="q", schema_prompt="s", fewshot_prompt="f")
+        assert res.sql == "SELECT 9"
+        assert res.model == "default"    # 兜底到默认主模型
+        for e in agent._pool._entries:
+            assert e.fail_until > 0      # A、B 都被尝试且已冷却
+
+    @pytest.mark.asyncio
     async def test_astream_raise_on_failure(self):
         import asyncio
         from langchain_core.messages import HumanMessage
