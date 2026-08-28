@@ -41,6 +41,7 @@ _PUBLIC_PREFIXES = (
 # 完整路径匹配（避免 "/" 误匹配所有路径）
 _PUBLIC_EXACT = {
     "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
+    "/crawl",  # 爬虫采集板块（与 /extraction 同级，页面壳整页导航不带 Authorization）
     "/login.html", "/dashboard.html", "/board.html", "/share.html",
     "/api/v1/auth/forgot-password",
 }
