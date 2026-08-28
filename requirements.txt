@@ -58,6 +58,7 @@ python-multipart==0.0.32
 openpyxl==3.1.5
 prometheus-fastapi-instrumentator==8.1.0
 httpx==0.28.1
+cssselect==1.5.0  # lxml.cssselect 的 CSS 选择器引擎（爬虫合规检查用）
 
 # ---- 文档解析（docs extras） ----
 pymupdf==1.28.2

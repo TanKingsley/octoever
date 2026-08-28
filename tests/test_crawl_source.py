@@ -1,0 +1,403 @@
+"""爬虫采集源测试 —— 状态机 + 自动合规检查器 + API 两级审批。"""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from octoever.crawl.compliance import run_auto_check
+from octoever.crawl.source_store import (
+    STATUS_APPROVED,
+    STATUS_AUTO_CHECK,
+    STATUS_DRAFT,
+    STATUS_PENDING_APPROVAL,
+    STATUS_REJECTED,
+    get_crawl_source_store,
+)
+from octoever.main import app
+
+STORE = "default"  # 测试租户
+
+
+@pytest.fixture(autouse=True)
+def _seed_tenant():
+    """conftest 每个测试先清空 meta 库（autouse），此处补回 default 租户行。"""
+    from octoever.models.base import get_meta_session
+    from octoever.models.core import Tenant
+    session = get_meta_session()
+    try:
+        session.add(Tenant(tenant_id=STORE, name=STORE, database_url=""))
+        session.commit()
+    finally:
+        session.close()
+
+
+def _sample_source(**over):
+    item = {
+        "name": "示例列表页",
+        "type": "list_page",
+        "seeds": ["https://example.com/items"],
+        "allowed_domains": ["example.com"],
+        "parse": {"selector": "li.item a", "content_selector": "", "pagination": ""},
+        "fields": ["title", "url"],
+        "to_rag": False,
+    }
+    item.update(over)
+    return item
+
+
+def _new_source(**over):
+    return get_crawl_source_store().create(STORE, _sample_source(**over), "creator")
+
+
+# ───────────────────────── 状态机（store 层） ─────────────────────────
+
+class TestStateMachine:
+    def test_create_defaults(self):
+        it = _new_source()
+        assert it["status"] == STATUS_DRAFT
+        assert it["enabled"] is False
+        assert it["type"] == "list_page"
+        assert it["last_check"] == {"status": "", "checked_at": "", "items": []}
+        assert it["respect_robots"] is True
+        assert it["raw_retention_days"] == 7
+
+    def test_submit_advances_to_auto_check(self):
+        it = _new_source()
+        s = get_crawl_source_store().submit(STORE, it["id"])
+        assert s["status"] == STATUS_AUTO_CHECK
+        assert s["reject_reason"] == ""
+
+    def test_finish_check_ok_to_pending_approval(self):
+        store = get_crawl_source_store()
+        it = _new_source()
+        store.submit(STORE, it["id"])
+        fin = store.finish_check(STORE, it["id"], {
+            "ok": True, "items": [{"name": "结构校验", "ok": True, "detail": "ok"}], "reject_reason": "",
+        })
+        assert fin["status"] == STATUS_PENDING_APPROVAL
+        assert fin["last_check"]["status"] == "ok"
+
+    def test_finish_check_fail_to_rejected(self):
+        store = get_crawl_source_store()
+        it = _new_source()
+        store.submit(STORE, it["id"])
+        fin = store.finish_check(STORE, it["id"], {
+            "ok": False,
+            "items": [{"name": "robots.txt", "ok": False, "detail": "Disallow"}],
+            "reject_reason": "robots.txt 禁止抓取",
+        })
+        assert fin["status"] == STATUS_REJECTED
+        assert fin["reject_reason"] == "robots.txt 禁止抓取"
+        assert fin["last_check"]["status"] == "fail"
+
+    def test_approve(self):
+        store = get_crawl_source_store()
+        it = _new_source()
+        store.submit(STORE, it["id"])
+        store.finish_check(STORE, it["id"], {"ok": True, "items": [], "reject_reason": ""})
+        ap = store.approve(STORE, it["id"], "sa")
+        assert ap["status"] == STATUS_APPROVED
+        assert ap["approved_by"] == "sa"
+        assert ap["approved_at"]
+
+    def test_reject_with_reason(self):
+        store = get_crawl_source_store()
+        it = _new_source()
+        store.submit(STORE, it["id"])
+        store.finish_check(STORE, it["id"], {"ok": True, "items": [], "reject_reason": ""})
+        rej = store.reject(STORE, it["id"], "sa", "来源不可信")
+        assert rej["status"] == STATUS_REJECTED
+        assert rej["reject_reason"] == "来源不可信"
+
+    def test_rejected_can_resubmit(self):
+        store = get_crawl_source_store()
+        it = _new_source()
+        store.submit(STORE, it["id"])
+        store.finish_check(STORE, it["id"], {"ok": False, "items": [], "reject_reason": "bad"})
+        assert store.get(STORE, it["id"])["status"] == STATUS_REJECTED
+        s = store.submit(STORE, it["id"])
+        assert s["status"] == STATUS_AUTO_CHECK
+
+    def test_invalid_transition_returns_none(self):
+        """draft 不能 approve；auto_check 不能重复 submit；rejected 不能再 submit 两次后仍走 finish。"""
+        store = get_crawl_source_store()
+        it = _new_source()
+        # draft → approve：非法
+        assert store.approve(STORE, it["id"], "sa") is None
+        # submit → 再 submit：非法
+        store.submit(STORE, it["id"])
+        assert store.submit(STORE, it["id"]) is None
+
+    def test_list_pending_only_pending(self):
+        store = get_crawl_source_store()
+        a = _new_source(name="A")
+        b = _new_source(name="B")
+        store.submit(STORE, a["id"])
+        store.finish_check(STORE, a["id"], {"ok": True, "items": [], "reject_reason": ""})
+        assert [x["id"] for x in store.list_pending(STORE)] == [a["id"]]
+        store.approve(STORE, a["id"], "sa")
+        store.submit(STORE, b["id"])
+        store.finish_check(STORE, b["id"], {"ok": True, "items": [], "reject_reason": ""})
+        assert [x["id"] for x in store.list_pending(STORE)] == [b["id"]]
+
+    def test_update_and_delete(self):
+        store = get_crawl_source_store()
+        it = _new_source()
+        upd = store.update(STORE, it["id"], {"name": "改名", "parse": {"selector": "a.link"}})
+        assert upd["name"] == "改名"
+        assert upd["parse"]["selector"] == "a.link"
+        assert store.delete(STORE, it["id"]) is True
+        assert store.get(STORE, it["id"]) is None
+
+
+# ───────────────────────── 自动合规检查器 ─────────────────────────
+
+class StubFetcher:
+    """按 URL 映射返回 (status, body) 的抓取器桩。"""
+
+    def __init__(self, mapping=None, fail=None):
+        self.mapping = mapping or {}
+        self.fail = fail or []  # 抛异常（模拟网络错误）的 URL
+        self.calls = []
+
+    async def __call__(self, url, *, timeout, user_agent):
+        self.calls.append(url)
+        if url in self.fail:
+            raise ConnectionError("conn refused")
+        return self.mapping.get(url, (404, ""))
+
+
+class TestCompliance:
+    def test_structural_seed_outside_domains(self):
+        src = _sample_source(seeds=["https://evil.com/x"])
+        res = _StubRun(src)
+        assert res["ok"] is False
+        assert "不在授权名单" in res["reject_reason"]
+
+    def test_structural_no_seeds(self):
+        src = _sample_source(seeds=[])
+        res = _StubRun(src)
+        assert res["ok"] is False
+        assert "种子" in res["reject_reason"]
+
+    def test_robots_403_rejects(self):
+        src = _sample_source()
+        fetcher = StubFetcher({"https://example.com/robots.txt": (403, "")})
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "403" in res["reject_reason"]
+
+    def test_robots_disallow_rejects(self):
+        src = _sample_source()  # seed https://example.com/items
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (200, "User-agent: *\nDisallow: /items"),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "robots" in res["reject_reason"]
+
+    def test_robots_404_no_restriction(self):
+        src = _sample_source()
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, '<html><body><ul><li class="item"><a href="/a">A</a></li></ul></body></html>'),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True  # 404 视为无 robots 限制，剩余检查通过
+
+    def test_reachability_500_fails(self):
+        src = _sample_source()
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (500, ""),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "可达性失败" in res["reject_reason"]
+
+    def test_network_error_fails(self):
+        src = _sample_source()
+        fetcher = StubFetcher(fail=["https://example.com/robots.txt"])
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "无法确认 robots" in res["reject_reason"]
+
+    def test_selector_miss_fails(self):
+        src = _sample_source(parse={"selector": "table.rows tr"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, "<html><body><p>无表格</p></body></html>"),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "选择器" in res["reject_reason"]
+
+    def test_selector_hit_passes(self):
+        src = _sample_source()
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, '<html><body><ul><li class="item"><a href="/a">A</a></li></ul></body></html>'),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        names = [i["name"] for i in res["items"]]
+        assert names == ["结构校验", "robots.txt", "种子可达性", "选择器命中"]
+        assert all(i["ok"] for i in res["items"])
+
+    def test_non_list_page_skips_selector(self):
+        src = _sample_source(type="api", parse={})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, "{}"),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        sel = next(i for i in res["items"] if i["name"] == "选择器命中")
+        assert sel["detail"].startswith("跳过")
+
+
+def _StubRun(src, fetcher=None):
+    import asyncio
+    return asyncio.run(run_auto_check(src, fetcher=fetcher))
+
+
+# ───────────────────────── API 两级审批 ─────────────────────────
+
+@pytest.fixture
+def _jwt_secret():
+    import octoever.config as _config
+    _config.settings.jwt_secret = "test-secret-for-admin-tests"
+
+
+@pytest.fixture
+def _users(_jwt_secret):
+    from octoever.auth.user_store import UserStore
+    UserStore().create("crawl_editor", "Editor@12345", "default", role="editor")
+    UserStore().create("crawl_viewer", "Viewer@12345", "default", role="viewer")
+    UserStore().create("crawl_sa", "SaAdmin@12345", "default", role="super_admin")
+
+
+_ROLE_OF_USER = {"crawl_editor": "editor", "crawl_viewer": "viewer", "crawl_sa": "super_admin"}
+
+
+def _tok(user: str):
+    from octoever.auth.jwt_handler import create_token
+    return create_token(user, "default", _ROLE_OF_USER[user])
+
+
+def _client(user: str):
+    return TestClient(app, headers={"Authorization": f"Bearer {_tok(user)}"})
+
+
+class TestCrawlAPI:
+    def test_create_as_editor(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source())
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_DRAFT
+        assert r.json()["name"] == "示例列表页"
+
+    def test_create_as_viewer_forbidden(self, _users):
+        c = _client("crawl_viewer")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source())
+        assert r.status_code == 403
+
+    def test_submit_to_pending(self, _users, monkeypatch):
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        _ok_check(monkeypatch)
+        r = c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == STATUS_PENDING_APPROVAL
+
+    def test_submit_auto_check_fail_rejects(self, _users, monkeypatch):
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+
+        async def fake_fail(source, fetcher=None):
+            return {"ok": False, "items": [{"name": "robots.txt", "ok": False, "detail": "x"}],
+                    "reject_reason": "robots.txt 禁止抓取"}
+
+        monkeypatch.setattr("octoever.crawl.routes.run_auto_check", fake_fail)
+        r = c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_REJECTED
+        assert r.json()["reject_reason"] == "robots.txt 禁止抓取"
+
+    def test_pending_queue_and_approve_super_only(self, _users, monkeypatch):
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        _ok_check(monkeypatch)
+        c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        # 非超管看不了审批队列
+        assert _client("crawl_editor").get("/api/v1/crawl/sources/pending").status_code == 403
+        # 非超管不能批准
+        assert _client("crawl_editor").post(f"/api/v1/crawl/sources/{src['id']}/approve").status_code == 403
+        # 超管看到队列
+        pend = _client("crawl_sa").get("/api/v1/crawl/sources/pending")
+        assert pend.status_code == 200
+        assert [s["id"] for s in pend.json()] == [src["id"]]
+        # 超管批准
+        ap = _client("crawl_sa").post(f"/api/v1/crawl/sources/{src['id']}/approve")
+        assert ap.status_code == 200
+        assert ap.json()["status"] == STATUS_APPROVED
+        got = _client("crawl_editor").get(f"/api/v1/crawl/sources/{src['id']}").json()
+        assert got["approved_by"] == "crawl_sa"
+
+    def test_approve_from_wrong_status_400(self, _users):
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        # draft 直接批准 → 400
+        r = _client("crawl_sa").post(f"/api/v1/crawl/sources/{src['id']}/approve")
+        assert r.status_code == 400
+
+    def test_super_reject_with_reason(self, _users, monkeypatch):
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        _ok_check(monkeypatch)
+        c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        r = _client("crawl_sa").post(f"/api/v1/crawl/sources/{src['id']}/reject", json={"reason": "重复来源"})
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_REJECTED
+        assert r.json()["reject_reason"] == "重复来源"
+
+    def test_edit_approved_requires_super(self, _users, monkeypatch):
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        _ok_check(monkeypatch)
+        c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        _client("crawl_sa").post(f"/api/v1/crawl/sources/{src['id']}/approve")
+        # 普通 editor 改已批准 → 403
+        patch = _sample_source(name="绕过审批")
+        r = _client("crawl_editor").put(f"/api/v1/crawl/sources/{src['id']}", json=patch)
+        assert r.status_code == 403
+        # 超管改 → 200
+        r2 = _client("crawl_sa").put(f"/api/v1/crawl/sources/{src['id']}", json=patch)
+        assert r2.status_code == 200
+        assert r2.json()["name"] == "绕过审批"
+
+    def test_delete_approved_requires_super(self, _users, monkeypatch):
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        _ok_check(monkeypatch)
+        c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        _client("crawl_sa").post(f"/api/v1/crawl/sources/{src['id']}/approve")
+        assert _client("crawl_editor").delete(f"/api/v1/crawl/sources/{src['id']}").status_code == 403
+        assert _client("crawl_sa").delete(f"/api/v1/crawl/sources/{src['id']}").status_code == 200
+
+    def test_validation_requires_seeds(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json={"name": "空种子", "type": "list_page"})
+        assert r.status_code == 400
+
+
+def _ok_check(monkeypatch):
+    async def fake_ok(source, fetcher=None):
+        return {"ok": True, "items": [{"name": "结构校验", "ok": True, "detail": "ok"},
+                                      {"name": "robots.txt", "ok": True, "detail": "ok"},
+                                      {"name": "种子可达性", "ok": True, "detail": "ok"},
+                                      {"name": "选择器命中", "ok": True, "detail": "ok"}],
+                "reject_reason": ""}
+    monkeypatch.setattr("octoever.crawl.routes.run_auto_check", fake_ok)

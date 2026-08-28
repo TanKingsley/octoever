@@ -1,0 +1,345 @@
+"""CrawlSource 采集源存储 —— 空间级采集源管理 + 两级审批状态机。
+
+与 DatasourceStore 并列，采集源列表存于 meta 库 tenants.config["crawl_sources"]（JSON），
+避免新增表 / 写 Alembic migration。多用户共享空间内全部采集源（同数据源语义）。
+
+生命周期：draft → auto_check → pending_approval → approved / rejected
+- 用户创建后为 draft，可编辑、可删除；
+- submit() 置为 auto_check，由路由层跑完合规检查后调 finish_check()：
+  通过 → pending_approval，未通过 → rejected（带 reject_reason + last_check 明细）；
+- 超级管理员 approve() → approved（记 approved_by/at，落审计）；reject() → rejected（记原因）；
+- approved 后可 enabled=True 参与采集；再次编辑需超管（防绕过审批）。
+
+采集源 item 结构见 _new_source() 的默认模板。
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import threading
+import uuid
+from datetime import datetime
+
+from ..models.base import get_meta_session
+from ..models.core import Tenant as TenantModel
+
+logger = logging.getLogger(__name__)
+
+_CONFIG_KEY = "crawl_sources"
+
+# 状态常量
+STATUS_DRAFT = "draft"
+STATUS_AUTO_CHECK = "auto_check"
+STATUS_PENDING_APPROVAL = "pending_approval"
+STATUS_APPROVED = "approved"
+STATUS_REJECTED = "rejected"
+
+# 可编辑状态：非 approved（已批准需超管改，防绕过审批）
+_EDITABLE_STATUSES = (STATUS_DRAFT, STATUS_PENDING_APPROVAL, STATUS_REJECTED)
+
+# 采集源类型
+SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api")
+
+# 创建后允许直接编辑的顶层字段
+_EDITABLE_KEYS = (
+    "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
+    "fetch", "parse", "fields", "extract_config_id", "schedule",
+    "incremental", "to_rag", "raw_retention_days", "enabled",
+)
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _str_list(v) -> list[str]:
+    if not isinstance(v, list):
+        return []
+    return [str(x).strip() for x in v if isinstance(x, str) and str(x).strip()]
+
+
+def _int(v, default: int) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _new_source(item: dict, created_by: str) -> dict:
+    """按默认模板构造新采集源（draft 状态）。"""
+    now = _now_iso()
+    fetch = item.get("fetch") if isinstance(item.get("fetch"), dict) else {}
+    parse = item.get("parse") if isinstance(item.get("parse"), dict) else {}
+    sched = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+    return {
+        "id": f"cs_{uuid.uuid4().hex[:12]}",
+        "name": (item.get("name") or "").strip()[:100],
+        "status": STATUS_DRAFT,
+        "reject_reason": "",
+        "approved_by": "",
+        "approved_at": "",
+        "enabled": False,  # 待批准后才允许启用采集
+        "type": (item.get("type") or "list_page").strip().lower(),
+        "seeds": _str_list(item.get("seeds")),
+        "allowed_domains": _str_list(item.get("allowed_domains")),
+        "respect_robots": bool(item.get("respect_robots", True)),
+        "user_agent": (item.get("user_agent") or "OctoEverDataBot/1.0").strip(),
+        "fetch": {
+            "rate_per_min": _int(fetch.get("rate_per_min"), 30),
+            "timeout": _int(fetch.get("timeout"), 15),
+            "proxy": (fetch.get("proxy") or "").strip(),
+            "retry": _int(fetch.get("retry"), 2),
+        },
+        "parse": {
+            "selector": (parse.get("selector") or "").strip(),
+            "content_selector": (parse.get("content_selector") or "").strip(),
+            "pagination": (parse.get("pagination") or "").strip(),
+        },
+        "fields": _str_list(item.get("fields")),
+        "extract_config_id": (item.get("extract_config_id") or "").strip(),
+        "schedule": {
+            "type": (sched.get("type") or "daily").strip().lower(),
+            "cron": (sched.get("cron") or "").strip(),
+            "hour": _int(sched.get("hour"), 8),
+        },
+        "incremental": bool(item.get("incremental", True)),
+        "to_rag": bool(item.get("to_rag", False)),
+        "raw_retention_days": _int(item.get("raw_retention_days"), 7),
+        "last_check": {"status": "", "checked_at": "", "items": []},
+        "created_at": now,
+        "created_by": created_by,
+        "updated_at": now,
+    }
+
+
+class CrawlSourceStore:
+    """按空间读写采集源列表（Tenant.config JSON）。线程安全。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    # ---- 私有（沿用 DatasourceStore 深拷贝语义，避免 SQLAlchemy 静默不落库） ----
+
+    def _get_config(self, session, tenant_id: str) -> dict:
+        row = session.query(TenantModel).filter(
+            TenantModel.tenant_id == tenant_id,
+        ).first()
+        if row is None:
+            return {}
+        cfg = row.config or {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        return copy.deepcopy(cfg)
+
+    def _save_config(self, session, row, cfg: dict) -> None:
+        row.config = dict(cfg)
+        row.updated_at = datetime.now()
+        session.commit()
+
+    def _items(self, cfg: dict) -> list[dict]:
+        lst = cfg.get(_CONFIG_KEY) or []
+        return [copy.deepcopy(it) for it in lst if isinstance(it, dict)]
+
+    def _items_ref(self, cfg: dict) -> list[dict]:
+        """返回原引用列表（内部增删改用，调用方须负责 _save_config）。"""
+        lst = cfg.get(_CONFIG_KEY) or []
+        return [it for it in lst if isinstance(it, dict)]
+
+    def _find(self, items, source_id: str) -> dict | None:
+        return next((it for it in items if it.get("id") == source_id), None)
+
+    # ---- CRUD ----
+
+    def list(self, tenant_id: str) -> list[dict]:
+        session = get_meta_session()
+        try:
+            return self._items(self._get_config(session, tenant_id))
+        finally:
+            session.close()
+
+    def get(self, tenant_id: str, source_id: str) -> dict | None:
+        for it in self.list(tenant_id):
+            if it.get("id") == source_id:
+                return it
+        return None
+
+    def create(self, tenant_id: str, item: dict, created_by: str) -> dict | None:
+        """新增采集源（draft）。返回完整 item；租户不存在返回 None。"""
+        new_item = _new_source(item, created_by)
+        if not new_item["name"]:
+            return None
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            items.append(new_item)
+            cfg[_CONFIG_KEY] = items
+            self._save_config(session, row, cfg)
+            logger.info(f"采集源已创建: tenant={tenant_id}, id={new_item['id']}, name={new_item['name']}")
+            return dict(new_item)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def update(self, tenant_id: str, source_id: str, patch: dict) -> dict | None:
+        """更新采集源可编辑字段。返回更新后的 item；不存在返回 None。
+
+        调用方须先校验状态（_EDITABLE_STATUSES / 超管）；本方法不强改状态，
+        但允许 patch 显式翻转 enabled（由路由层判定是否允许）。
+        """
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            target = self._find(items, source_id)
+            if target is None:
+                return None
+            for k in _EDITABLE_KEYS:
+                if k in patch and patch[k] is not None:
+                    if k == "seeds" or k == "allowed_domains" or k == "fields":
+                        target[k] = _str_list(patch[k])
+                    elif k in ("fetch", "parse", "schedule"):
+                        if isinstance(patch[k], dict):
+                            for kk, vv in patch[k].items():
+                                if vv is not None:
+                                    target[k][kk] = str(vv).strip() if isinstance(vv, str) else vv
+                    else:
+                        target[k] = patch[k]
+            target["updated_at"] = _now_iso()
+            cfg[_CONFIG_KEY] = items
+            self._save_config(session, row, cfg)
+            logger.info(f"采集源已更新: tenant={tenant_id}, id={source_id}")
+            return dict(target)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def delete(self, tenant_id: str, source_id: str) -> bool:
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return False
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            new_items = [it for it in items if it.get("id") != source_id]
+            if len(new_items) == len(items):
+                return False
+            cfg[_CONFIG_KEY] = new_items
+            self._save_config(session, row, cfg)
+            logger.info(f"采集源已删除: tenant={tenant_id}, id={source_id}")
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    # ---- 两级审批状态机 ----
+
+    def _transition(self, tenant_id: str, source_id: str, expected: tuple[str, ...], patch: dict) -> dict | None:
+        """状态机原子推进：status ∈ expected 时合并 patch 并返回更新后的 item。"""
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            target = self._find(items, source_id)
+            if target is None:
+                return None
+            if target.get("status") not in expected:
+                return None
+            target.update(patch)
+            target["updated_at"] = _now_iso()
+            cfg[_CONFIG_KEY] = items
+            self._save_config(session, row, cfg)
+            return dict(target)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def submit(self, tenant_id: str, source_id: str) -> dict | None:
+        """提交审核：draft/rejected → auto_check（合规检查由路由层执行后调 finish_check）。"""
+        return self._transition(
+            tenant_id, source_id,
+            (STATUS_DRAFT, STATUS_REJECTED),
+            {"status": STATUS_AUTO_CHECK, "reject_reason": ""},
+        )
+
+    def finish_check(self, tenant_id: str, source_id: str, result: dict) -> dict | None:
+        """合规检查收尾：auto_check → pending_approval（通过）或 rejected（未通过，记原因与明细）。"""
+        ok = bool(result.get("ok"))
+        patch = {
+            "last_check": {
+                "status": "ok" if ok else "fail",
+                "checked_at": _now_iso(),
+                "items": result.get("items") or [],
+            }
+        }
+        if ok:
+            patch["status"] = STATUS_PENDING_APPROVAL
+        else:
+            patch["status"] = STATUS_REJECTED
+            patch["reject_reason"] = (result.get("reject_reason") or "自动合规检查未通过")[:200]
+        return self._transition(tenant_id, source_id, (STATUS_AUTO_CHECK,), patch)
+
+    def approve(self, tenant_id: str, source_id: str, by: str) -> dict | None:
+        """超管批准：pending_approval → approved，记录审批人/时间。"""
+        return self._transition(
+            tenant_id, source_id,
+            (STATUS_PENDING_APPROVAL,),
+            {"status": STATUS_APPROVED, "approved_by": by, "approved_at": _now_iso()},
+        )
+
+    def reject(self, tenant_id: str, source_id: str, by: str, reason: str) -> dict | None:
+        """超管拒绝：pending_approval → rejected，记录审批人/时间/原因。"""
+        return self._transition(
+            tenant_id, source_id,
+            (STATUS_PENDING_APPROVAL,),
+            {
+                "status": STATUS_REJECTED,
+                "approved_by": by,
+                "approved_at": _now_iso(),
+                "reject_reason": (reason or "被管理员拒绝")[:200],
+            },
+        )
+
+    def list_pending(self, tenant_id: str) -> list[dict]:
+        """超管审批队列：pending_approval 的采集源（带检查明细供审阅）。"""
+        return [it for it in self.list(tenant_id) if it.get("status") == STATUS_PENDING_APPROVAL]
+
+
+_store: CrawlSourceStore | None = None
+_store_lock = threading.Lock()
+
+
+def get_crawl_source_store() -> CrawlSourceStore:
+    global _store
+    if _store is None:
+        with _store_lock:
+            if _store is None:
+                _store = CrawlSourceStore()
+    return _store
