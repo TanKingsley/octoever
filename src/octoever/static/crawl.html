@@ -43,9 +43,10 @@ main { width:100%; max-width:960px; margin:0 auto; padding:24px; display:flex; f
 
 <div id="app">
 <header>
-  <h1><span v-html="Icons.crawler"></span> 爬虫采集 <span class="status-pill">板块建设中</span></h1>
+  <h1><span v-html="Icons.crawler"></span> 爬虫采集 <span class="status-pill" style="border-color:var(--primary);color:var(--primary);">MVP 已就绪</span></h1>
   <nav>
     <button @click="toggleTheme" :title="theme==='light'?'暗色模式':'亮色模式'"><span v-html="theme==='light' ? Icons.moon : Icons.sun"></span></button>
+    <a href="/extraction" style="color:var(--primary);font-weight:600;" title="复用提取任务表单，源类型选「公网爬取」"><span v-html="Icons.sparkle"></span> 建抽取任务</a>
     <a href="/" class="back-link"><span v-html="Icons.chat"></span> 返回工作台</a>
   </nav>
 </header>
@@ -95,7 +96,8 @@ main { width:100%; max-width:960px; margin:0 auto; padding:24px; display:flex; f
   </div>
 
   <div class="alert-note">
-    <strong>⏳ 开发进行中</strong> —— 本板块处于初始搭建阶段，当前已完成导航入口与页面骨架。下一步将实现：采集源 CRUD 与状态机（draft → auto_check → pending_approval → approved / rejected）、自动合规检查器（robots / 可达 / 选择器命中）、超级管理员审批接口，随后接入抽取引擎的 crawl 源类型打通「抓取 → 落库 → 可查」。
+    <strong>✅ Phase 1 MVP 已打通</strong> —— 采集源 CRUD 与状态机（draft → auto_check → pending_approval → approved / rejected）、自动合规检查（robots / 可达 / 选择器命中）、超管审批、爬取引擎（域白名单 + robots + 限速 + 原始 HTML 留 7 天）均已上线。已批准启用的采集源可直接在「智能提取 → 新建任务 → 公网爬取」中选用，抓取 → LLM 抽取 → 落库 → NL2SQL 可查。
+    <br>📌 采集源管理接口见 <code>POST /api/v1/crawl/sources</code>（创建/提交/审批）——前端采集源管理页与 Phase 2（增量调度 / 敏感字段审核 / 指标面板）待续。
   </div>
 </main>
 </div>

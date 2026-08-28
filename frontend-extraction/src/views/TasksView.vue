@@ -28,7 +28,7 @@
     <div class="card" style="margin-bottom:8px;" v-if="store.hasData"><div class="card-toolbar">
       <select class="form-select" v-model="store.filter.status" @change="store.page=1;store.load()" style="width:120px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">处理中</option><option value="paused">已暂停</option><option value="partial">部分完成</option><option value="completed">完成</option><option value="failed">失败</option><option value="cancelled">已取消</option></select>
       <select class="form-select" v-model="store.filter.type" @change="store.page=1;store.load()" style="width:110px;"><option value="">全部类型</option><option value="once">一次性</option><option value="daily">每天</option><option value="hourly">每小时</option><option value="weekly">每周</option><option value="cron">Cron</option></select>
-      <select class="form-select" v-model="store.filter.source" @change="store.page=1;store.load()" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option></select>
+      <select class="form-select" v-model="store.filter.source" @change="store.page=1;store.load()" style="width:120px;"><option value="">全部数据源</option><option value="db_field">数据库字段</option><option value="file_upload">文件上传</option><option value="server_dir">服务器目录</option><option value="crawl">公网爬取</option></select>
       <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="store.filter.search" @input="onSearch" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="app.icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div v-if="store.filter.config_id" style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:var(--c-accent-light);border-radius:20px;font-size:11px;color:var(--c-accent);">📋 {{cfgName(store.filter.config_id)}}<span @click="store.filter.config_id='';store.page=1;store.load()" style="cursor:pointer;font-weight:700">&times;</span></div>
       <div style="flex:1;"></div>
@@ -132,6 +132,23 @@
               <div v-for="d in docList" :key="d.id" style="cursor:pointer;padding:6px 10px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--c-border-light);" :style="{background:pickFileIds.indexOf(d.id)>=0?'var(--c-accent-light)':''}" @click="togglePickFile(d.id)">
                 <input type="checkbox" :checked="pickFileIds.indexOf(d.id)>=0"><span>{{d.filename}}</span><span style="margin-left:auto;font-size:10px;color:var(--c-text-muted);">{{d.file_type}} · {{formatSize(d.file_size)}}</span>
               </div></div><div v-if="pickFileIds.length>0" style="font-size:11px;color:var(--c-success);margin-top:4px;">已选 {{pickFileIds.length}} 个文件</div></div>
+        </template>
+        <template v-if="newTask.source.type==='crawl'">
+          <div class="form-group"><label class="form-label">采集源 <span style="color:var(--c-danger);">*</span></label>
+            <div class="form-inline">
+              <select class="form-select" v-model="newTask.source.crawl_source_id" style="flex:1;" :class="wizShakeField==='crawl_source_id'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.crawl_source_id?'#ef4444':''}">
+                <option value="">选择已批准的采集源...</option>
+                <option v-for="s in approvedCrawlSources" :value="s.id">{{s.name}}（{{crawlTypeLabel(s.type)}} · {{(s.allowed_domains||[]).length}}域 · 限速{{(s.fetch&&s.fetch.rate_per_min)||30}}/min）</option>
+              </select>
+              <button class="btn btn-xs" @click="loadCrawlSources"><span v-html="app.icons.refresh" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>刷新</button>
+            </div>
+            <div v-if="crawlSourcesLoaded&&approvedCrawlSources.length===0" class="form-hint" style="color:#ef4444;">暂无已批准启用的采集源 —— 请先在「采集源」页创建并等待超管审批</div>
+            <div v-if="selectedCrawlSource" class="form-hint" style="margin-top:6px;">
+              ✅ {{crawlTypeLabel(selectedCrawlSource.type)}}抓取 · 种子 {{(selectedCrawlSource.seeds||[]).length}} 个 · {{selectedCrawlSource.respect_robots?'遵守 robots.txt':'忽略 robots'}}
+              <template v-if="selectedCrawlSource.parse&&selectedCrawlSource.parse.selector"> · 选择器 <code>{{selectedCrawlSource.parse.selector}}</code></template>
+            </div>
+          </div>
+          <div class="form-row"><div class="form-group"><label class="form-label">抓取上限</label><input class="form-input" type="number" v-model.number="newTask.source.fetch_limit" min="1" placeholder="最多抓取多少页/条（默认 200）"></div><div class="form-group"><label class="form-label">原始HTML留存</label><div style="font-size:11px;color:var(--c-text-muted);align-self:center;padding-top:16px;">留 7 天自动清理</div></div></div>
         </template>
       </div>
       <!-- Step 1: 配置 -->
@@ -433,11 +450,16 @@ const uploadFiles=ref([]);const dragOver=ref(false);const fileInput=ref(null);co
 const docList=ref([]);const pickFileIds=ref([])
 const schemaTables=ref([]);const schemaFields=ref([]);const tablePreview=ref(null);const previewLoading=ref(false)
 const dirValidate=ref(null)
-const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件上传'},{v:'server_dir',n:'服务器目录'},{v:'existing_files',n:'已有文件集'}]
+const crawlSources=ref([]);const crawlSourcesLoaded=ref(false)
+const approvedCrawlSources=computed(()=>crawlSources.value.filter(s=>s.status==='approved'&&s.enabled))
+const selectedCrawlSource=computed(()=>crawlSources.value.find(s=>s.id===newTask.source.crawl_source_id))
+function crawlTypeLabel(t){const m={single_page:'单页',list_page:'列表页',api:'API 接口',sitemap:'站点地图'};return m[t]||t||'多页'}
+async function loadCrawlSources(){crawlSourcesLoaded.value=false;try{const r=await app.api('/api/v1/crawl/sources');const d=await r.json();crawlSources.value=Array.isArray(d)?d:(d.sources||d.items||[])}catch(e){}crawlSourcesLoaded.value=true}
+const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件上传'},{v:'server_dir',n:'服务器目录'},{v:'existing_files',n:'已有文件集'},{v:'crawl',n:'公网爬取'}]
 const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}]
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 const selectedConfigFields=computed(()=>{if(!newTask.config_id)return[];const c=configs.value.find(x=>x.id===newTask.config_id);return c?.fields||[]})
-const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[]},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5}})
+const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',fetch_limit:200},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5}})
 
 // ── 结果预览 ──
 const previewItem=ref(null);const previewEdit=ref(false);const viewMode=ref('compare');const formattedJson=ref('');const hoverField=ref('');const expandedKeys=ref({})
@@ -522,6 +544,7 @@ const etaText=computed(()=>{if(!store.detail||!store.detail.pending_count||!stor
 onMounted(async()=>{store.detail=null;store.load();store.loadStats()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
+  loadCrawlSources()
   setInterval(()=>{if(app.activeTab==='tasks'&&!store.detail){const active=store.list.some(t=>t.status==='running'||t.status==='pending'||t.status==='paused');if(active||!store.list.length){console.log('[poll] triggered, active='+active+' len='+store.list.length);store.load();store.loadStats()}else{console.log('[poll] skip, no active tasks, list len='+store.list.length)}}},2200)})
 onUnmounted(()=>{if(_rowObserver){_rowObserver.disconnect();_rowObserver=null}})
 
@@ -564,7 +587,7 @@ function resetWizValidation(){wizValidating.value=false;wizShakeField.value='';w
 function shakeField(f){wizValidating.value=true;wizShakeField.value=f;setTimeout(()=>wizShakeField.value='',400)}
 function goWizardStep(n){if(n<=wizardStep.value){wizardStep.value=n;return}wizValidating.value=true;for(let s=0;s<n;s++){const err=validateWizardStep(s);if(err){shakeField(err.field);return}}wizardStep.value=n}
 function validateWizardStep(s){
-  if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return{field:'name'}}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return{field:'table_name'};if(!newTask.source.field_name)return{field:'field_name'}}if(newTask.source.type==='file_upload'){const done=uploadFiles.value.filter(x=>x.status==='done');if(done.length===0)return{field:'upload_files'}}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return{field:'dir_path'}}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return{field:'pick_files'}}}
+  if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return{field:'name'}}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return{field:'table_name'};if(!newTask.source.field_name)return{field:'field_name'}}if(newTask.source.type==='file_upload'){const done=uploadFiles.value.filter(x=>x.status==='done');if(done.length===0)return{field:'upload_files'}}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return{field:'dir_path'}}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return{field:'pick_files'}}if(newTask.source.type==='crawl'){if(!newTask.source.crawl_source_id)return{field:'crawl_source_id'}}}
   if(s===1){if(!newTask.config_id)return{field:'config_id'}}
   if(s===2){if(!newTask.model_id)return{field:'model_id'}}
   if(s===3){if(!newTask.exec_settings.call_mode)return{field:'call_mode'}}
