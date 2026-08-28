@@ -678,7 +678,7 @@ async def run_pipeline(
         else:
             temps = [0.0, 0.5, 0.8][:max(1, min(settings.sql_gen_candidates, 5))]
             _think(f"生成 SQL（{len(temps)} 路并行不同温度，取最优）…", "5")
-            logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 (model={settings.sql_gen_model}, {len(temps)}-way parallel)")
+            logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 ({len(temps)}-way parallel，实际模型见后续 [model_pool]/[cost] 命中日志)")
             candidate_results = await asyncio.gather(*[
                 engine.generate_sql(question=effective_question, schema_prompt=schema_prompt,
                     fewshot_prompt=fewshot_prompt, dialect=req.dialect,

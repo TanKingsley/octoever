@@ -93,6 +93,21 @@ def insight_to_text(insight: str) -> str:
         try:
             import json as _json
             obj = _json.loads(insight)
+            # 卡片结构 {"cards":[{"title","body"}]} → 拼成「**标题**\n正文」段落
+            cards = obj.get("cards") if isinstance(obj, dict) else None
+            if isinstance(cards, list):
+                parts = []
+                for c in cards:
+                    if not isinstance(c, dict):
+                        continue
+                    title = str(c.get("title") or "").strip()
+                    body = c.get("body") or ""
+                    if isinstance(body, list):
+                        body = "\n".join(str(x).strip() for x in body)
+                    body = str(body).strip()
+                    parts.append(f"**{title}**\n{body}" if title else body)
+                if parts:
+                    return "\n\n".join(p for p in parts if p)[:2000]
             parts = []
             for k, v in obj.items():
                 if isinstance(v, str) and v:
