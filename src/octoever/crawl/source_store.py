@@ -307,11 +307,17 @@ class CrawlSourceStore:
         return self._transition(tenant_id, source_id, (STATUS_AUTO_CHECK,), patch)
 
     def approve(self, tenant_id: str, source_id: str, by: str) -> dict | None:
-        """超管批准：pending_approval → approved，记录审批人/时间。"""
+        """超管批准并启用：pending_approval → approved，记录审批人/时间。
+
+        批准即启用（enabled=True，设计拍板「人工批准才可启用」）——
+        否则引擎（engine_sources 要求 approved+enabled）与抽取任务向导
+        （approved+enabled 过滤）都无法使用该源。
+        """
         return self._transition(
             tenant_id, source_id,
             (STATUS_PENDING_APPROVAL,),
-            {"status": STATUS_APPROVED, "approved_by": by, "approved_at": _now_iso()},
+            {"status": STATUS_APPROVED, "approved_by": by, "approved_at": _now_iso(),
+             "enabled": True},
         )
 
     def reject(self, tenant_id: str, source_id: str, by: str, reason: str) -> dict | None:

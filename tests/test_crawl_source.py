@@ -100,6 +100,8 @@ class TestStateMachine:
         assert ap["status"] == STATUS_APPROVED
         assert ap["approved_by"] == "sa"
         assert ap["approved_at"]
+        # 批准即启用：引擎（approved+enabled）与抽取任务向导（approved+enabled 过滤）都依赖它
+        assert ap["enabled"] is True
 
     def test_reject_with_reason(self):
         store = get_crawl_source_store()
@@ -345,6 +347,8 @@ class TestCrawlAPI:
         assert ap.json()["status"] == STATUS_APPROVED
         got = _client("crawl_editor").get(f"/api/v1/crawl/sources/{src['id']}").json()
         assert got["approved_by"] == "crawl_sa"
+        # 批准即启用：approved+enabled 才能被抽取任务向导选中、被引擎抓取
+        assert got["enabled"] is True
 
     def test_approve_from_wrong_status_400(self, _users):
         c = _client("crawl_editor")
