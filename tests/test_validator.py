@@ -39,6 +39,15 @@ class TestSQLValidator:
         result = self.validator.validate_syntax("not a sql statement at all !!!")
         assert not result.is_valid
 
+    def test_malformed_bracket_sql_no_crash(self):
+        """畸形方括号（`FROM []`）在不同 sqlglot 版本下可能抛 ParseError 或 AttributeError
+        （.venv 25.34.1 抛 AttributeError），两者都必须判定为语法不合法，绝不能冒泡崩掉查询流。"""
+        for sql in ("SELECT * FROM []", "SELECT * FROM [1,2,3]"):
+            result = self.validator.validate_syntax(sql)
+            assert not result.is_valid
+            assert len(result.errors) > 0
+            assert "SQL 语法错误" in result.errors[0]
+
     # ---- 表名校验 ----
 
     def test_table_reference_valid(self):

@@ -63,6 +63,11 @@ class SQLValidator:
         except sqlglot_errors.ParseError as e:
             errors.append(f"SQL 语法错误: {e}")
             return ValidationResult(is_valid=False, sql=sql, errors=errors)
+        except Exception as e:
+            # sqlglot 版本错位：.venv 25.34.1 对畸形方括号（如 `FROM []`）抛 AttributeError
+            # 而非 ParseError；其它边界异常同理。一律视为语法不合法，绝不让校验崩掉查询流。
+            errors.append(f"SQL 语法错误: {type(e).__name__}: {e}")
+            return ValidationResult(is_valid=False, sql=sql, errors=errors)
         return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
 
     def validate_tables(self, sql: str, table_names: set[str]) -> list[str]:
