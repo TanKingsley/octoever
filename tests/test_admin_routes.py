@@ -466,6 +466,30 @@ class TestModelPoolConfig:
         pool2 = sa_client.get("/api/v1/admin/config").json()["config"]["llm_models"]
         assert pool2[0]["tags"] == ["light", "fast"]
 
+    def test_as_main_roundtrip(self, sa_client, tmp_data_dir):
+        """as_main（主模型开关）端到端往返：GET 下发 → PUT 持久化（缺省默认 True）。"""
+        import octoever.config as _config
+        _config.settings.llm_models = json.dumps([
+            {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "sk",
+             "as_main": False}
+        ])
+        pool = sa_client.get("/api/v1/admin/config").json()["config"]["llm_models"]
+        assert pool[0]["as_main"] is False
+        # PUT：不传 as_main → 默认 True 保留主链路语义
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "***"},
+        ]})
+        assert resp.status_code == 200
+        parsed = json.loads(_config.settings.llm_models)
+        assert parsed[0]["as_main"] is True
+        # PUT：显式 False → 持久化
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "***",
+             "as_main": False},
+        ]})
+        assert resp.status_code == 200
+        assert json.loads(_config.settings.llm_models)[0]["as_main"] is False
+
     def test_put_persists_hot_applies_and_roundtrips_env(self, sa_client, tmp_data_dir):
         """PUT 模型池：内存热生效 + override .env 行可被 python-dotenv 解析（引号回归）。"""
         import octoever.config as _config
