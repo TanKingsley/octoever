@@ -141,20 +141,24 @@ async def astream_completion(
     suppress_reasoning: bool = False,
     raise_on_failure: bool = False,
 ) -> tuple[str, str, dict]:
-    """Raw openai 流式调用，保留 deepseek 的 reasoning_content（langchain 流式会剥掉）。
+    """LLM 流式调用，保留 deepseek 的 reasoning_content（langchain 流式会剥掉）。
 
-    langchain-openai 的流式路径（_convert_delta_to_message_chunk）只保留
-    content/tool_calls，丢弃 reasoning_content —— 因此这里绕开 langchain，
-    直接用底层 AsyncCompletions 客户端流式消费，把「思考 + 输出」逐段回调给
-    ``on_chunk(reasoning, content)``（如 pipeline 实时推给前端）。
+    双通道：
+    1. OpenAI 兼容（ChatOpenAI / deepseek 等，有 ``async_client``）：绕开 langchain，
+       直接用底层 AsyncCompletions 客户端流式消费，保留 reasoning_content，
+       把「思考 + 输出」逐段回调给 ``on_chunk(reasoning, content)``。
+    2. 非 OpenAI 兼容（本地 Ollama / Anthropic 等，无 ``async_client``）：走 langchain
+       原生 ``llm.astream(messages)`` 通用流式，reasoning_content 尽力取、usage 从
+       usage_metadata 折算 —— 模型池里混用 ollama + openai 均可故障切换。
 
     Args:
-        llm: CostTrackingLLM 包装或裸 ChatOpenAI（.model / .async_client 可访问）。
+        llm: CostTrackingLLM 包装或裸 ChatModel（.model / .model_name 可访问）。
         messages: langchain 消息列表。
         on_chunk: 每个 delta 回调 (reasoning_text, content_text)。
         temperature: 覆盖 LLM 温度（多候选并行用）。
         timeout: 整体流式超时（s），None=不限。
-        raise_on_failure: 仅「create 阶段失败 + 降级参数重试仍失败」时向上抛异常，
+        raise_on_failure: 仅「无任何输出且调用失败」时向上抛异常（OpenAI 兼容通道为
+            create 失败 + 降级参数重试仍失败；非 OpenAI 兼容通道为 astream 失败），
             供模型池故障切换捕获。默认 False 保持现状（静默返回空串），对
             insight / routes_query 等现有调用方零回归。流中途断开返回部分内容不抛。
 
@@ -179,7 +183,7 @@ async def astream_completion(
     if settings.llm_reasoning_effort and not suppress_reasoning:
         payload["reasoning_effort"] = settings.llm_reasoning_effort
 
-    stream_ctl = llm.async_client  # langchain-openai 直接暴露 AsyncCompletions
+    stream_ctl = getattr(llm, "async_client", None)  # langchain-openai 直接暴露 AsyncCompletions；ChatOllama 等无 async_client → None
     full_text = ""
     full_reasoning = ""
     usage: Any = None
@@ -200,10 +204,36 @@ async def astream_completion(
         if on_chunk and (c or r):
             on_chunk(r, c)
 
-    async def _run() -> None:
+    async def _run_openai() -> None:
         stream = await stream_ctl.create(**payload)
         async for chunk in stream:
             _consume(chunk)
+
+    async def _run_generic() -> None:
+        # 非 OpenAI 兼容模型（本地 Ollama / Anthropic 等）：没有 async_client，
+        # 走 langchain 原生流式接口 astream。reasoning_content 取 AIMessageChunk 属性
+        # （多数模型没有，取空即可）；usage_metadata 的 input/output_tokens 对齐
+        # _usage_val 的 prompt/completion_tokens 口径。
+        nonlocal full_text, full_reasoning, usage
+        async for chunk in llm.astream(messages):
+            raw_c = getattr(chunk, "content", None) or ""
+            c = raw_c if isinstance(raw_c, str) else "".join(str(x) for x in raw_c)
+            r = getattr(chunk, "reasoning_content", None) or ""
+            if c:
+                full_text += c
+            if r:
+                full_reasoning += r
+            if on_chunk and (c or r):
+                on_chunk(r, c)
+            um = getattr(chunk, "usage_metadata", None) or {}
+            if um:
+                usage = {
+                    "prompt_tokens": int(um.get("input_tokens", 0) or 0),
+                    "completion_tokens": int(um.get("output_tokens", 0) or 0),
+                    "total_tokens": int(um.get("total_tokens", 0) or 0),
+                }
+
+    _run = _run_openai if stream_ctl is not None else _run_generic
 
     try:
         async with asyncio.timeout(timeout):  # timeout=None 即不限制
@@ -215,21 +245,27 @@ async def astream_completion(
         # 仅当尚未收到任何内容（多为 create 阶段参数不被端点接受）才降级重试，
         # 避免流中途断开时重试导致已推内容重复；中途断开则保留已收内容返回
         if not full_text and not full_reasoning:
-            logger.warning(f"[cost] LLM stream 首次失败，尝试降级参数重试: {e}")
-            payload.pop("stream_options", None)
-            if "max_tokens" in payload:
-                payload["max_completion_tokens"] = payload.pop("max_tokens")
-            try:
-                async with asyncio.timeout(timeout):
-                    await _run()
-            except asyncio.TimeoutError:
-                logger.warning(f"[cost] LLM stream [{getattr(llm, '_label', '')}] 降级重试后超时")
+            if stream_ctl is None:
+                # 非 OpenAI 兼容模型没有可降级的 openai 参数，直接交给调用方决定是否抛
+                logger.warning(f"[cost] LLM stream 失败（非 OpenAI 兼容模型，无降级参数重试）: {e}")
                 if raise_on_failure:
                     raise
-            except Exception as e2:
-                logger.error(f"[cost] LLM stream 降级重试仍失败: {e2}")
-                if raise_on_failure:
-                    raise
+            else:
+                logger.warning(f"[cost] LLM stream 首次失败，尝试降级参数重试: {e}")
+                payload.pop("stream_options", None)
+                if "max_tokens" in payload:
+                    payload["max_completion_tokens"] = payload.pop("max_tokens")
+                try:
+                    async with asyncio.timeout(timeout):
+                        await _run_openai()
+                except asyncio.TimeoutError:
+                    logger.warning(f"[cost] LLM stream [{getattr(llm, '_label', '')}] 降级重试后超时")
+                    if raise_on_failure:
+                        raise
+                except Exception as e2:
+                    logger.error(f"[cost] LLM stream 降级重试仍失败: {e2}")
+                    if raise_on_failure:
+                        raise
         else:
             logger.warning(f"[cost] LLM stream 流中途中断，返回已收内容: {e}")
 

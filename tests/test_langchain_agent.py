@@ -311,6 +311,61 @@ class TestAstreamCompletion:
         assert full_text == "hi"
         assert payloads[-1]["model"] == "light-model-x"
 
+    @pytest.mark.asyncio
+    async def test_generic_astream_without_async_client(self):
+        """非 OpenAI 兼容模型（ChatOllama 等）无 async_client → 走 langchain 原生 astream。
+        回归：本地 Ollama 曾因 'ChatOllama' object has no attribute 'async_client' 生成失败被冷却。"""
+        from types import SimpleNamespace
+        from langchain_core.messages import HumanMessage
+        from octoever.llm.langchain_agent import _usage_val, astream_completion
+
+        class _GenLLM:
+            """只有 astream，没有 async_client / model —— 模拟 ChatOllama。"""
+            _label = "ollama"
+            model_name = "qwen2.5"
+
+            def __init__(self):
+                self.calls = 0
+
+            async def astream(self, messages):
+                self.calls += 1
+                assert len(messages) == 1
+                yield SimpleNamespace(content="SELECT", reasoning_content="思考", usage_metadata=None)
+                yield SimpleNamespace(content=" 1", reasoning_content="", usage_metadata={
+                    "input_tokens": 20, "output_tokens": 7, "total_tokens": 27})
+
+        llm = _GenLLM()
+        received = []
+        full_text, full_reasoning, usage = await astream_completion(
+            llm, [HumanMessage(content="q")], on_chunk=lambda r, c: received.append((r, c)),
+        )
+        assert llm.calls == 1
+        assert full_text == "SELECT 1"
+        assert full_reasoning == "思考"
+        assert received == [("思考", "SELECT"), ("", " 1")]
+        # usage_metadata 的 input/output_tokens 折算成 prompt/completion_tokens
+        assert _usage_val(usage, "prompt_tokens") == 20
+        assert _usage_val(usage, "completion_tokens") == 7
+
+    @pytest.mark.asyncio
+    async def test_generic_astream_failure_raise_on_failure(self):
+        """通用路径无输出且失败时：raise_on_failure=True 抛（供池切换）；默认 False 静默返回空。"""
+        from langchain_core.messages import HumanMessage
+        from octoever.llm.langchain_agent import astream_completion
+
+        class _GenLLM:
+            _label = "ollama"
+            model_name = "qwen2.5"
+
+            async def astream(self, messages):
+                raise ValueError("ollama down")
+                yield  # 有 yield 才是 async generator（否则调用返回 coroutine，非迭代器）
+
+        with pytest.raises(ValueError):
+            await astream_completion(_GenLLM(), [HumanMessage(content="q")], raise_on_failure=True)
+        text, r, u = await astream_completion(_GenLLM(), [HumanMessage(content="q")])
+        assert (text, r, u) == ("", "", None)
+
 
 class TestSchemaGroundingFallback:
     """generate_sql 兜底：模板未注入 schema/few-shot 时补齐，防占位符模板零 grounding 幻觉。"""
@@ -557,3 +612,49 @@ class TestModelPoolFailover:
         assert res2.model == "B"
         assert agent._agents["b"].invokes == 2
         assert "a" not in agent._agents or agent._agents["a"].invokes == 1
+
+    @pytest.mark.asyncio
+    async def test_generate_sql_stream_generic_ollama(self, monkeypatch):
+        """池条目是无 async_client 的非 OpenAI 模型（ChatOllama）时，on_chunk 流式也能用。
+        回归：曾因 'ChatOllama' object has no attribute 'async_client' 生成失败被冷却切下一候选。"""
+        import octoever.llm.langchain_agent as la
+        from octoever.config import settings
+
+        monkeypatch.setattr(settings, "llm_models", _pool_json())
+
+        class OllamaLike:
+            """模拟 ChatOllama：只有 astream，无 async_client / ainvoke。"""
+            temperature = 0.0   # _generate_once 温度改写/读取需要
+
+            def __init__(self, name):
+                self.name = name
+                self.calls = 0
+
+            async def astream(self, messages):
+                self.calls += 1
+                if self.name == "A":
+                    raise RuntimeError("ollama A down")
+                yield SimpleNamespace(content="```sql\nSELECT 9\n```", reasoning_content="",
+                                      usage_metadata={"input_tokens": 3, "output_tokens": 5, "total_tokens": 8})
+
+        built = {}
+
+        def builder(provider="openai", model=None, **kwargs):
+            llm = OllamaLike(model)
+            built[model] = llm
+            return llm
+
+        monkeypatch.setattr(la, "_build_llm", builder)
+        agent = la.LangChainSQLAgent(provider="openai", model="default", mode="direct")
+
+        chunks = []
+        res = await agent.generate_sql(
+            question="q", schema_prompt="s", fewshot_prompt="f",
+            on_chunk=lambda r, c: chunks.append(c),
+        )
+        assert res.sql == "SELECT 9"
+        assert res.model == "B"      # A（无 async_client 且抛异常）→ 切到 B
+        assert built["A"].calls == 1
+        a = agent._pool._entries[0]
+        assert a.fail_until > 0      # A 已冷却
+        assert "SELECT 9" in "".join(chunks)
