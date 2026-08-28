@@ -7,21 +7,27 @@ from __future__ import annotations
 import logging
 import re
 import time as _time
-from typing import Callable
+from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
 
 async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                               result_ids: list[str] | None = None, tenant_id: str = "default") -> int:
-    """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。"""
-    from ..db.tenant_connector import get_connector
+    """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。
+
+    exec_settings.datasource_id 非空 → 落到指定数据源（get_connector(tenant, datasource_id)），
+    否则落空间默认库。crawl 源落库后自动注册目标库为数据源 + 触发 schema 索引。
+    """
     import sqlalchemy as sa
 
-    connector = get_connector(tenant_id)
+    from ..db.tenant_connector import get_connector
+
+    exec_s = task.exec_settings or {}
+    datasource_id = (exec_s.get("datasource_id") or "").strip() or None
+    connector = get_connector(tenant_id, datasource_id)
     engine = connector.engine
     config = store.get_config(task.config_id) if task.config_id else None
-    exec_s = task.exec_settings or {}
     target_table = exec_s.get("target_table", "").strip()
     conflict_strategy = exec_s.get("conflict_strategy", "skip")
     source = task.source or {}
@@ -124,6 +130,10 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
 
         conn.commit()
 
+    # 爬虫落库后的可查性接线：目标库未注册为数据源则自动注册 + 新表立即入 schema
+    if source.get("type") == "crawl":
+        await _ensure_crawl_landing_queryable(tenant_id, datasource_id, target_table, emit_log)
+
     # 更新结果标记
     for r in results:
         store.update_result(task.id, r.get("id", ""), {"saved_to_db": True})
@@ -160,6 +170,49 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
             emit_log("WARN", f"关联回写失败: {e}")
 
     return saved
+
+
+async def _ensure_crawl_landing_queryable(tenant_id: str, datasource_id: str | None,
+                                          target_table: str, emit_log: Callable[[str, str], None]) -> None:
+    """爬虫落库可查性接线（设计 §2.2 接线 ③）。
+
+    - 指定了 datasource_id 但数据源已不存在 → 回退默认库并告警；
+    - 落默认库时若该库未注册为租户数据源 → 自动注册（数据源选择器可见）；
+    - 触发 ensure_schema_indexed：新表立即入 schema 索引，NL2SQL 无需等首次查询懒补齐。
+    """
+    try:
+        from ..api.deps import ensure_schema_indexed
+        from ..db.tenant_connector import resolve_tenant_database_url
+        from ..utils.datasource_store import get_datasource_store
+
+        ds = get_datasource_store()
+        if datasource_id and ds.get(tenant_id, datasource_id) is None:
+            emit_log("WARN", f"[crawl] 目标数据源 {datasource_id} 不存在，回退空间默认库")
+            datasource_id = None
+        if not datasource_id:
+            url = resolve_tenant_database_url(tenant_id)
+            if url:
+                from ..admin.routes import _parse_db_url
+                parts = _parse_db_url(url)
+                exists = any(
+                    it.get("db_type") == parts["db_type"] and it.get("db_name") == parts["db_name"]
+                    for it in ds.list(tenant_id)
+                )
+                if not exists:
+                    ds.create(tenant_id, {
+                        "name": "空间默认库（爬虫自动注册）",
+                        "db_type": parts["db_type"],
+                        "host": parts["db_host"],
+                        "port": parts["db_port"],
+                        "user": parts["db_user"],
+                        "pass": parts["db_pass"],
+                        "db_name": parts["db_name"],
+                    })
+                    emit_log("INFO", "[crawl] 空间默认库已自动注册为数据源（爬取结果可被选择）")
+        await ensure_schema_indexed(tenant_id, datasource_id)
+        emit_log("INFO", f"[crawl] 新表已入 schema: {target_table}")
+    except Exception as e:
+        emit_log("WARN", f"[crawl] 可查性接线失败（首次查询会自动补齐）: {e}")
 
 
 def _recalc_stats(task, store) -> None:
