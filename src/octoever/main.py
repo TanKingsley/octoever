@@ -287,6 +287,7 @@ if static_dir.exists():
         ("/dashboard",   "dashboard.html"),
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
+        ("/crawl",       "crawl.html"),
         ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]

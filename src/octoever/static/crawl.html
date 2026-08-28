@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<script>document.documentElement.setAttribute('data-theme', localStorage.getItem('nl2sql-theme')||'light')</script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OctoEver 爬虫采集</title>
+<link rel="icon" type="image/png" sizes="16x16" href="/img/octopus_logo_red_16.png?v={{CACHE_VER}}">
+<link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
+<link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
+<style>
+body { overflow-y:auto; }
+header { padding:10px 24px; display:flex; align-items:center; justify-content:space-between; background:var(--surface); border-bottom:1px solid var(--border); }
+header h1 { font-size:18px; color:var(--primary); display:flex; align-items:center; gap:8px; }
+header nav { display:flex; gap:16px; align-items:center; }
+header nav a { color:var(--text-muted); text-decoration:none; font-size:13px; }
+header nav a:hover, header nav a.active { color:var(--primary); font-weight:600; }
+header nav .back-link { color:var(--primary); display:inline-flex; align-items:center; gap:5px; font-weight:500; border:1px solid var(--primary); border-radius:999px; padding:0 12px; height:26px; box-sizing:border-box; }
+header nav .back-link:hover { color:var(--primary-dark); border-color:var(--primary-dark); }
+header nav button { background:none; border:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; color:var(--text-muted); width:26px; height:26px; padding:0; }
+header nav .back-link svg, header nav button svg { width:14px !important; height:14px !important; }
+main { width:100%; max-width:960px; margin:0 auto; padding:24px; display:flex; flex-direction:column; gap:16px; }
+.pipeline { display:flex; align-items:stretch; gap:10px; flex-wrap:wrap; }
+.pipe-step { flex:1; min-width:200px; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius,12px); padding:16px; box-shadow:var(--shadow); }
+.pipe-step .step-no { font-size:11px; color:var(--text-dim); letter-spacing:.4px; }
+.pipe-step h3 { font-size:14px; margin:6px 0 4px; display:flex; align-items:center; gap:6px; }
+.pipe-step p { font-size:12px; color:var(--text-muted); line-height:1.6; margin:0; }
+.pipe-step.new { border-color:var(--primary); background:var(--primary-light); }
+.pipe-step.new h3 { color:var(--primary); }
+.pipe-step.exist { opacity:.8; }
+.pipe-arrow { align-self:center; color:var(--text-dim); font-size:18px; flex-shrink:0; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }
+.card { background:var(--surface); border-radius:var(--radius,12px); padding:14px; box-shadow:var(--shadow); }
+.card .label { font-size:10px; color:var(--text-muted); text-transform:uppercase; letter-spacing:.4px; display:flex; align-items:center; gap:5px; }
+.card .value { font-size:15px; font-weight:600; margin-top:4px; color:var(--text); }
+.card .sub { font-size:11px; color:var(--text-dim); margin-top:2px; line-height:1.5; }
+.alert-note { border:1px solid #f59e0b; background:rgba(245,158,11,.07); border-radius:var(--radius,12px); padding:14px 16px; font-size:12px; color:var(--text-secondary); line-height:1.7; }
+.alert-note strong { color:#f59e0b; }
+.status-pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); color:var(--text-muted); }
+</style>
+</head>
+<body>
+
+<div id="app">
+<header>
+  <h1><span v-html="Icons.crawler"></span> 爬虫采集 <span class="status-pill">板块建设中</span></h1>
+  <nav>
+    <button @click="toggleTheme" :title="theme==='light'?'暗色模式':'亮色模式'"><span v-html="theme==='light' ? Icons.moon : Icons.sun"></span></button>
+    <a href="/" class="back-link"><span v-html="Icons.chat"></span> 返回工作台</a>
+  </nav>
+</header>
+
+<main>
+  <div class="pipeline">
+    <div class="pipe-step new">
+      <div class="step-no">STEP 1 · 本板块</div>
+      <h3><span v-html="Icons.crawler"></span> 爬虫采集</h3>
+      <p>按采集源配置从公网抓取数据，产出结构化内容供抽取引擎使用。新建采集源 → 自动合规审核 → 超管批准后定时采集。</p>
+    </div>
+    <div class="pipe-arrow">→</div>
+    <div class="pipe-step exist">
+      <div class="step-no">STEP 2 · 已有能力</div>
+      <h3><span v-html="Icons.sparkle"></span> 智能提取</h3>
+      <p>抽取引擎把爬取内容经 LLM 结构化，自动建表落库（含血缘 source_ref 列与增量覆盖）。</p>
+    </div>
+    <div class="pipe-arrow">→</div>
+    <div class="pipe-step exist">
+      <div class="step-no">STEP 3 · 已有能力</div>
+      <h3><span v-html="Icons.chat"></span> 问答解读</h3>
+      <p>落库成表后自动进入 NL2SQL 可查范围；需要文档问答时手动勾选推送 RAG。</p>
+    </div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="label"><span v-html="Icons.verified"></span> 合规红线</div>
+      <div class="value">两级审批</div>
+      <div class="sub">用户创建 → 自动检查（robots.txt / 可达性 / 选择器命中）→ 超级管理员人工批准才可启用。</div>
+    </div>
+    <div class="card">
+      <div class="label"><span v-html="Icons.shield"></span> 合规红线</div>
+      <div class="value">域白名单 + robots</div>
+      <div class="sub">只抓授权域名；robots.txt Disallow 路径运行时强制跳过；限速保护目标站。</div>
+    </div>
+    <div class="card">
+      <div class="label"><span v-html="Icons.history"></span> 数据留存</div>
+      <div class="value">原始 HTML 留 7 天</div>
+      <div class="sub">每次抓取的原始响应落盘供纠纷举证 / 重新解析，超期每日自动清理。</div>
+    </div>
+    <div class="card">
+      <div class="label"><span v-html="Icons.nodes"></span> 数据分流</div>
+      <div class="value">落库默认 · RAG 手动</div>
+      <div class="sub">结构化数据进 NL2SQL 为默认；文档问答按需勾选 to_rag 推送知识库。</div>
+    </div>
+  </div>
+
+  <div class="alert-note">
+    <strong>⏳ 开发进行中</strong> —— 本板块处于初始搭建阶段，当前已完成导航入口与页面骨架。下一步将实现：采集源 CRUD 与状态机（draft → auto_check → pending_approval → approved / rejected）、自动合规检查器（robots / 可达 / 选择器命中）、超级管理员审批接口，随后接入抽取引擎的 crawl 源类型打通「抓取 → 落库 → 可查」。
+  </div>
+</main>
+</div>
+
+<script src="/js/lib/vue/vue.global.prod.js?v=300"></script>
+<script src="/js/icons.js?v={{CACHE_VER}}"></script>
+<script>
+const { createApp } = Vue;
+createApp({
+  setup() {
+    const theme = Vue.ref(document.documentElement.getAttribute('data-theme') || 'light');
+    const toggleTheme = () => {
+      theme.value = theme.value === 'light' ? 'dark' : 'light';
+      localStorage.setItem('nl2sql-theme', theme.value);
+      document.documentElement.setAttribute('data-theme', theme.value);
+    };
+    return { Icons, theme, toggleTheme };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

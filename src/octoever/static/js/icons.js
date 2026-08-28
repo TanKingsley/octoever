@@ -100,6 +100,9 @@ const Icons = {
   usage:    I('<path d="M12 2a10 10 0 1 0 10 10H12V2z"/><circle cx="12" cy="12" r="3"/>'),
   activity: I('<polyline points="3 12 7 8 11 14 16 6 21 10"/><circle cx="7" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="11" cy="14" r="1.2" fill="currentColor" stroke="none"/><circle cx="16" cy="6" r="1.2" fill="currentColor" stroke="none"/>'),
 
+  // ── 爬虫 / 采集类 ──
+  crawler:  I('<path d="M12 2v3.5"/><circle cx="12" cy="8" r="3.5"/><path d="M8.5 9.5c-2 0-3.5 2-4.5 4.5"/><path d="M8.5 9.5c-1.5 1-2.5 3-3.5 6"/><path d="M8.5 9.5c-1 2-1.5 4.5-2 6.5"/><path d="M8.5 9.5c.5 2 1 4.5.5 6.5"/><path d="M15.5 9.5c2 0 3.5 2 4.5 4.5"/><path d="M15.5 9.5c1.5 1 2.5 3 3.5 6"/><path d="M15.5 9.5c1 2 1.5 4.5 2 6.5"/><path d="M15.5 9.5c-.5 2-1 4.5-.5 6.5"/><circle cx="10.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="13.5" cy="7" r="1" fill="currentColor" stroke="none"/>'),
+
   // ── 权限 / 安全 / 密钥类 ──
   shield:   I('<path d="M12 2L3 7v5c0 5 3.5 9.5 9 12 5.5-2.5 9-7 9-12V7l-9-5z"/><path d="M9 12l2 2 4-4"/>'),
   permission:I('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h10M7 14h4"/><circle cx="15" cy="14" r="2.5"/><path d="M15 12.5v3M13.5 14h3"/>'),
