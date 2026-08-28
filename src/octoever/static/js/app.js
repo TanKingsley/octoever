@@ -2275,7 +2275,7 @@ app.component('user-manage-modal', {
 app.component('settings-modal', {
   props: ['open'], emits: ['close'],
   data() { return { cfg:{}, loading:false, msg:'', tab:'llm', testMsg:'', llmMsg:'', testing:false,
-    poolDraft:[], poolTesting:{}, poolTestMsg:{}, shortcuts: [
+    poolDraft:[], poolTesting:{}, poolTestMsg:{}, relOpen:false, shortcuts: [
     {key:'Ctrl+Enter', desc:'发送查询'},{key:'Ctrl+K', desc:'切换暗色/亮色'},
     {key:'Ctrl+B', desc:'切换Schema面板'},{key:'Ctrl+H', desc:'切换历史面板'},
     {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
@@ -2358,9 +2358,9 @@ app.component('settings-modal', {
             </div>
           </div>
           <div class="set-card" v-if="isSA">
-            <div class="set-card-title"><span v-html="Icons.model"></span> 模型池（按优先级故障切换） <span style="font-weight:normal;font-size:11px;color:var(--text-dim)">主模型不可用时自动切下一个可用模型，失败模型冷却后自动恢复；池为空则只用上方「主模型」</span></div>
+            <div class="set-card-title"><span v-html="Icons.model"></span> 模型池（按优先级故障切换） <span style="font-weight:normal;font-size:11px;color:var(--text-dim)">按优先级依次尝试，失败模型冷却后自动恢复；池空回退规则见下方「模型调用关系」</span></div>
             <div style="padding:4px 0 10px"><button class="btn btn-sm btn-primary" @click="poolAdd"><span v-html="Icons.plus"></span> 添加模型</button></div>
-            <div v-if="!poolDraft.length" class="empty-state" style="margin:0">暂无池内模型 —— SQL 问答主链路使用上方「主模型」</div>
+            <div v-if="!poolDraft.length" class="empty-state" style="margin:0">暂无池内模型 —— 回退规则见下方「模型调用关系」</div>
             <div v-for="(e,i) in poolDraft" :key="i" style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px;background:var(--surface)">
               <div class="set-grid cols-3">
                 <div class="set-field"><label>名称</label><input v-model="e.name" placeholder="如：DeepSeek 备机"></div>
@@ -2378,6 +2378,34 @@ app.component('settings-modal', {
                 <span style="font-size:11px;color:var(--text-dim);margin-left:8px">优先级 #{{ i+1 }}</span>
               </div>
               <div v-if="poolTestMsg[i]" class="set-msg" :class="poolTestMsg[i].includes('✅')?'ok':poolTestMsg[i].includes('⏳')?'warn':'err'" style="margin:0">{{ poolTestMsg[i] }}</div>
+            </div>
+          </div>
+          <div class="set-card" style="margin-bottom:0">
+            <div class="set-card-title" @click="relOpen=!relOpen" style="cursor:pointer;margin-bottom:0" :title="relOpen?'收起':'展开模型调用关系'">
+              <span v-html="Icons.info"></span> 模型调用关系
+              <span v-html="relOpen?Icons.chevronDown:Icons.chevronRight" style="margin-left:auto;color:var(--text-dim)"></span>
+            </div>
+            <div v-if="relOpen" class="rel-flow" style="margin-top:var(--sp-md)">
+              <div class="rel-row">
+                <span class="rel-label">SQL 问答</span>
+                <span class="rel-arrow">生成/修复/解释 SQL →</span>
+                <span class="rel-pill pool">模型池 · 优先级 1→2→…</span>
+                <span class="rel-arrow">全部失败 / 池空 →</span>
+                <span class="rel-pill main">主模型（API 连接）</span>
+              </div>
+              <div class="rel-row">
+                <span class="rel-label">知识库问答</span>
+                <span class="rel-arrow">回答生成 →</span>
+                <span class="rel-pill pool">模型池 · 优先级 1→2→…</span>
+                <span class="rel-arrow">全部失败 / 池空 →</span>
+                <span class="rel-pill lite">轻量模型</span>
+              </div>
+              <div class="rel-row">
+                <span class="rel-label">轻量杂活</span>
+                <span class="rel-arrow">意图 / 追问 / 评分 / 自检… →</span>
+                <span class="rel-pill lite">轻量模型</span>
+                <span class="rel-arrow">（始终不进池）</span>
+              </div>
             </div>
           </div>
         </div>
