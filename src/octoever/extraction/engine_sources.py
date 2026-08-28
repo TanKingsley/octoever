@@ -122,6 +122,9 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None], tena
             return 0
         files = list(p.rglob(pattern)) if recursive else list(p.glob(pattern))
         return len([f for f in files if f.is_file()][:1000])
+    elif src_type == "crawl":
+        # 公网爬取：按 fetch_limit 估算（不实际抓取）
+        return int(source.get("fetch_limit") or 200)
     return 0
 
 
@@ -138,6 +141,8 @@ async def _read_source(source: dict, store, current_model: ModelConfig | None,
         return await _read_dir(source, emit_log)
     elif src_type == "existing_files":
         return await _read_existing_files(source, store, current_model, emit_log, tenant_id)
+    elif src_type == "crawl":
+        return await _read_crawl(source, emit_log, tenant_id)
     else:
         raise ValueError(f"不支持的数据源类型: {src_type}")
 
@@ -318,3 +323,27 @@ async def _read_existing_files(source: dict, store, current_model: ModelConfig |
     if not file_ids:
         return []
     return await _read_files({"file_ids": file_ids}, store, current_model, emit_log, tenant_id)
+
+
+async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
+    """从公网采集源读取。source = {"type": "crawl", "crawl_source_id": "cs_xxx", "fetch_limit": 500}。
+
+    加载已批准并启用的 CrawlSource 配置，走爬取引擎产出 `[{ref: "crawl:{url}", content}]`。
+    """
+    crawl_source_id = (source.get("crawl_source_id") or "").strip()
+    if not crawl_source_id:
+        raise ValueError("公网爬取数据源需指定 crawl_source_id")
+    from ..crawl.source_store import get_crawl_source_store
+    cfg = get_crawl_source_store().get(tenant_id, crawl_source_id)
+    if cfg is None:
+        raise ValueError(f"采集源不存在: {crawl_source_id}")
+    from ..crawl.engine import run_crawl
+    emit_log("INFO", f"[爬取] 采集源: {cfg.get('name')} id={crawl_source_id} type={cfg.get('type')}")
+    items = await run_crawl(
+        cfg,
+        emit_log=emit_log,
+        tenant_id=tenant_id,
+        fetch_limit=int(source.get("fetch_limit") or 200),
+    )
+    emit_log("INFO", f"[爬取] 产出 {len(items)} 条（去重后）")
+    return items

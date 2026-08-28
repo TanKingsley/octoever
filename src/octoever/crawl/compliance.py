@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 import urllib.parse
 
+from .robots import domain_of, origin_of, parse_robots, robots_allows
+
 logger = logging.getLogger(__name__)
 
 _MAX_PROBE = 5  # 可达性探测的种子数上限，控制单次提交的等待时间
@@ -33,45 +35,6 @@ async def _httpx_fetcher(url: str, *, timeout: float, user_agent: str) -> tuple[
         return resp.status_code, resp.text
 
 
-def _origin_of(url: str) -> str:
-    p = urllib.parse.urlparse(url)
-    return f"{p.scheme}://{p.netloc}"
-
-
-def _domain_of(url: str) -> str:
-    return urllib.parse.urlparse(url).netloc.lower().lstrip("www.")
-
-
-def _parse_robots(text: str) -> dict[str, list[tuple[str, str]]]:
-    """解析 robots.txt → {user_agent: [(allow|disallow, path), ...]}（按出现顺序）。"""
-    groups: dict[str, list[tuple[str, str]]] = {}
-    current: str | None = None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or ":" not in line:
-            continue
-        field, _, value = line.partition(":")
-        field = field.strip().lower()
-        value = value.strip()
-        if field == "user-agent":
-            current = value.lower()
-            groups.setdefault(current, [])
-        elif current is not None and field in ("allow", "disallow"):
-            groups[current].append((field, value))
-    return groups
-
-
-def _robots_allows(path: str, rules: list[tuple[str, str]]) -> bool:
-    """按 robots 协议匹配：取最长前缀命中的规则，Allow 覆盖同级 Disallow；无匹配 → 允许。"""
-    best: tuple[str, int] | None = None  # ("allow" | "disallow", prefix_len)
-    for field, p in rules:
-        if not path.startswith(p):
-            continue
-        if best is None or len(p) >= best[1]:
-            best = (field, len(p))
-    return best is None or best[0] == "allow"
-
-
 def _structural_check(source: dict) -> tuple[bool, str]:
     """结构校验（无网络）。返回 (ok, detail)。"""
     name = (source.get("name") or "").strip()
@@ -86,7 +49,7 @@ def _structural_check(source: dict) -> tuple[bool, str]:
     bad = [s for s in seeds if not s.startswith(("http://", "https://"))]
     if bad:
         return False, f"种子 URL 必须为 http(s): {', '.join(bad[:2])}"
-    outside = [s for s in seeds if _domain_of(s) not in allowed]
+    outside = [s for s in seeds if domain_of(s) not in allowed]
     if outside:
         return False, f"种子域名不在授权名单内: {', '.join(outside[:2])}"
     return True, "结构校验通过"
@@ -97,7 +60,7 @@ async def _robots_check(source: dict, fetcher, timeout: float, ua: str) -> tuple
     seeds = [s for s in source.get("seeds") or [] if s]
     origins: dict[str, dict[str, list[tuple[str, str]]]] = {}
     for seed in seeds:
-        origin = _origin_of(seed)
+        origin = origin_of(seed)
         if origin in origins:
             continue
         try:
@@ -112,13 +75,13 @@ async def _robots_check(source: dict, fetcher, timeout: float, ua: str) -> tuple
                 return False, f"{origin}/robots.txt 返回 {status}，站点可能禁止爬虫访问"
             origins[origin] = {}  # 404 视为无限制
         else:
-            origins[origin] = _parse_robots(body)
+            origins[origin] = parse_robots(body)
     for seed in seeds:
-        origin = _origin_of(seed)
+        origin = origin_of(seed)
         rules = origins.get(origin, {})
         # 取 "*" 组；无 "*" 组时若只定义了特定 UA 则视为未覆盖 → 允许
         agent_rules = rules.get("*", [])
-        if agent_rules and not _robots_allows(urllib.parse.urlparse(seed).path or "/", agent_rules):
+        if agent_rules and not robots_allows(urllib.parse.urlparse(seed).path or "/", agent_rules):
             return False, f"robots.txt 禁止抓取: {seed}"
     return True, "robots.txt 校验通过"
 

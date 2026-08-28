@@ -1,0 +1,169 @@
+"""HTML 解析 —— 文本提取 / CSS 选择器 / 编码修复 / 链接抽取。
+
+- `extract_text(body, content_selector="")`：按 content_selector 取元素文本，否则整页去标签
+- `extract_links(body, selector, base_url)`：cssselect 抽 <a href>，解析相对链接并去重
+- `extract_title(body)`：<title> 文本
+- `decode_html(raw)`：按 meta charset / 声明修复编码
+- `api_to_text(body, content_type)`：JSON/XML → 可读文本（API 数据源）
+- `parse_sitemap(body)`：<urlset><url><loc> → URL 列表（sitemap 数据源）
+
+文本化：保留链接为 markdown 风格 `[标题](url)`、段落/标题保留换行，剔除 script/style/nav。
+"""
+
+from __future__ import annotations
+
+import html as _htmlmod
+import json
+import logging
+import re
+import urllib.parse
+
+logger = logging.getLogger(__name__)
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript|iframe|svg)[^>]*>.*?</\1>", re.I | re.S)
+_WHITESPACE_RE = re.compile(r"[ \t\r\f\v]+")
+_MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+
+
+def decode_html(raw: bytes | str, *, declared: str = "") -> str:
+    """按声明（meta charset / Content-Type）修复编码；探测失败兜底 utf-8 + 替换符。"""
+    if isinstance(raw, str):
+        return raw
+    for enc in (declared, "utf-8", "gb18030", "latin-1"):
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -> str:
+    """HTML → 可读文本。content_selector 非空时只取该元素子树；否则整页去标签。"""
+    try:
+        from lxml import html as _html
+    except ImportError:  # 无 lxml 时退化为正则去标签（不抛错）
+        return _strip_tags_fallback(body, content_selector)
+    doc = _html.fromstring(body)
+    node = doc
+    if content_selector:
+        hits = doc.cssselect(content_selector)
+        if not hits:
+            return ""
+        node = hits[0]
+    return _node_to_text(node, base_url=base_url)
+
+
+def _node_to_text(node, *, base_url: str = "") -> str:
+    """把 lxml 元素转成可读文本：标题/段落换行、链接变 [文本](url)、剔除脚本/导航。"""
+    for tag in node.xpath("//script | //style | //noscript | //iframe | //svg"):
+        tag.getparent().remove(tag)
+
+    def _walk(el, out: list[str]) -> None:
+        # lxml 真实元素 tag 为 str；注释/处理指令是 callable → 跳过
+        if not isinstance(getattr(el, "tag", None), str):
+            return
+        if el.tag in ("br", "p", "h1", "h2", "h3", "h4", "li", "div", "tr", "table", "ul", "ol", "blockquote"):
+            out.append("\n")
+        text = (el.text or "").strip()
+        if text:
+            out.append(text)
+            out.append(" ")
+        for child in el:
+            _walk(child, out)
+        tail = (el.tail or "").strip()
+        if tail:
+            out.append(tail)
+            out.append(" ")
+        if el.tag in ("a", "p", "h1", "h2", "h3", "h4", "li", "tr", "blockquote"):
+            out.append("\n")
+
+    out: list[str] = []
+    _walk(node, out)
+    text = "".join(out)
+    text = _WHITESPACE_RE.sub(" ", text)
+    text = _MULTI_NEWLINE_RE.sub("\n\n", text)
+    return text.strip()
+
+
+def _strip_tags_fallback(body: str, content_selector: str = "") -> str:
+    """lxml 缺失时的正则兜底（不做选择器定位）。"""
+    if content_selector:
+        return ""
+    text = _SCRIPT_STYLE_RE.sub("", body)
+    text = _TAG_RE.sub("\n", text)
+    text = _htmlmod.unescape(text)
+    text = _WHITESPACE_RE.sub(" ", text)
+    return text.strip()
+
+
+def extract_links(body: str, selector: str, base_url: str) -> list[str]:
+    """cssselect 抽取 <a href>，解析相对链接，去重保留顺序。selector 空 → []。"""
+    if not selector or not selector.strip():
+        return []
+    try:
+        from lxml import html as _html
+    except ImportError:
+        return []
+    try:
+        doc = _html.fromstring(body)
+        hits = doc.cssselect(selector)
+    except Exception:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for el in hits:
+        href = el.get("href") or el.get("data-url") or ""
+        if not href.strip() or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        url = urllib.parse.urljoin(base_url, href.strip())
+        url = url.split("#")[0]
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+    return out
+
+
+def extract_title(body: str) -> str:
+    try:
+        from lxml import html as _html
+        doc = _html.fromstring(body)
+        t = doc.findtext(".//title")
+        return (t or "").strip()[:200]
+    except Exception:
+        return ""
+
+
+def api_to_text(body: str, content_type: str = "") -> str:
+    """API 数据源：JSON → 紧凑可读文本；XML → 取文本；其它原样。"""
+    if not body:
+        return ""
+    ctype = (content_type or "").lower()
+    text = body.strip()
+    if "json" in ctype or text.startswith(("{", "[")):
+        try:
+            data = json.loads(text)
+            return json.dumps(data, ensure_ascii=False, indent=2)
+        except json.JSONDecodeError:
+            return text
+    if text.lstrip().startswith("<"):
+        return _TAG_RE.sub("\n", text)
+    return text
+
+
+def parse_sitemap(body: str) -> list[str]:
+    """sitemap：<urlset><url><loc> 与 <sitemapindex><sitemap><loc> 均支持。"""
+    try:
+        from lxml import etree
+        root = etree.fromstring(body.encode("utf-8", errors="replace"))
+    except Exception:
+        return []
+    urls: list[str] = []
+    for loc in root.xpath("//*[local-name()='loc']"):
+        u = (loc.text or "").strip()
+        if u.startswith(("http://", "https://")):
+            urls.append(u)
+    return urls

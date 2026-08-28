@@ -1,0 +1,365 @@
+"""爬取引擎测试 —— robots/parser/fetcher/engine/_read_source 接线。"""
+
+import asyncio
+import time
+
+import pytest
+
+from octoever.crawl.engine import cleanup_expired_raw, run_crawl
+from octoever.crawl.parser import (
+    api_to_text,
+    decode_html,
+    extract_links,
+    extract_text,
+    extract_title,
+    parse_sitemap,
+)
+from octoever.crawl.robots import RobotsChecker, parse_robots, robots_allows
+
+# ───────────────────────── 工具 ─────────────────────────
+
+class StubFetcher:
+    """按 URL 返回 (status, body) 的抓取器桩；记录调用序列。"""
+
+    def __init__(self, mapping=None, fail=None):
+        self.mapping = mapping or {}
+        self.fail = set(fail or [])
+        self.calls = []
+
+    async def fetch(self, url):
+        self.calls.append(url)
+        if url in self.fail:
+            raise ConnectionError("conn refused")
+        return self.mapping.get(url, (404, ""))
+
+
+def _approved_source(**over):
+    src = {
+        "id": "cs_enginetest",
+        "name": "引擎测试源",
+        "status": "approved",
+        "enabled": True,
+        "type": "single_page",
+        "seeds": ["https://example.com/page"],
+        "allowed_domains": ["example.com"],
+        "respect_robots": True,
+        "user_agent": "OctoEverDataBot/1.0",
+        "fetch": {"rate_per_min": 0, "timeout": 5, "proxy": "", "retry": 1},
+        "parse": {"selector": "", "content_selector": "", "pagination": ""},
+        "raw_retention_days": 7,
+    }
+    src.update(over)
+    return src
+
+
+# ───────────────────────── robots.py ─────────────────────────
+
+class TestRobots:
+    def test_parse_robots_groups(self):
+        rules = parse_robots("User-agent: *\nDisallow: /a\nUser-agent: Bot\nAllow: /b\n# 注释\n\n")
+        assert rules["*"] == [("disallow", "/a")]
+        assert rules["bot"] == [("allow", "/b")]
+
+    def test_robots_allows_longest_prefix_allow_wins(self):
+        # 最长前缀优先，Allow 覆盖同级 Disallow
+        rules = [("disallow", "/"), ("allow", "/public")]
+        assert robots_allows("/", rules) is False
+        assert robots_allows("/public/x", rules) is True
+        # 无匹配 → 允许
+        assert robots_allows("/other", [("disallow", "/private")]) is True
+
+    async def _check(self, mapping, urls):
+        f = StubFetcher(mapping)
+        c = RobotsChecker(fetcher=f)
+        return [(u, await c.allow(u)) for u in urls]
+
+    def test_checker_disallow_and_allow(self):
+        res = asyncio.run(self._check(
+            {"https://example.com/robots.txt": (200, "User-agent: *\nDisallow: /secret")},
+            ["https://example.com/secret/x", "https://example.com/public"],
+        ))
+        assert res == [("https://example.com/secret/x", False), ("https://example.com/public", True)]
+
+    def test_checker_404_allows(self):
+        res = asyncio.run(self._check({"https://example.com/robots.txt": (404, "")},
+                                      ["https://example.com/anything"]))
+        assert res == [("https://example.com/anything", True)]
+
+    def test_checker_403_denies(self):
+        res = asyncio.run(self._check({"https://example.com/robots.txt": (403, "")},
+                                      ["https://example.com/x"]))
+        assert res == [("https://example.com/x", False)]
+
+
+# ───────────────────────── parser.py ─────────────────────────
+
+LIST_HTML = ('<html><head><title>列表页</title></head><body>'
+             '<nav><a href="/nav">导航</a></nav>'
+             '<ul><li class="item"><a href="/a">甲</a></li>'
+             '<li class="item"><a href="/b">乙</a></li></ul></body></html>')
+
+DETAIL_HTML = ('<html><head><title>甲详情</title></head><body>'
+               '<script>bad();</script><div class="detail"><h1>标题甲</h1>'
+               '<p>正文一。</p></div></body></html>')
+
+
+class TestParser:
+    def test_extract_links_with_selector(self):
+        urls = extract_links(LIST_HTML, "li.item a", "https://example.com/list")
+        assert urls == ["https://example.com/a", "https://example.com/b"]
+        # 相对链接解析 + 无 selector 返回空
+        assert extract_links(LIST_HTML, "", "https://example.com/") == []
+
+    def test_extract_text_content_selector(self):
+        text = extract_text(DETAIL_HTML, content_selector=".detail")
+        assert "标题甲" in text
+        assert "正文一" in text
+        assert "bad" not in text  # script 已剔除
+
+    def test_extract_text_whole_page(self):
+        text = extract_text(DETAIL_HTML)
+        assert "标题甲" in text and "正文一" in text
+
+    def test_extract_title(self):
+        assert extract_title(DETAIL_HTML) == "甲详情"
+
+    def test_api_to_text_json(self):
+        body = '{"items": [{"id": 1, "name": "x"}]}'
+        text = api_to_text(body, content_type="application/json")
+        assert '"name": "x"' in text
+        # 非 JSON 原样
+        assert api_to_text("hello", "text/plain") == "hello"
+
+    def test_parse_sitemap(self):
+        sm = ('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+              '<url><loc>https://example.com/a</loc></url>'
+              '<url><loc>https://example.com/b</loc></url></urlset>')
+        assert parse_sitemap(sm) == ["https://example.com/a", "https://example.com/b"]
+
+    def test_decode_html_gb18030(self):
+        raw = "<title>中文</title>".encode("gb18030")
+        assert "中文" in decode_html(raw)
+
+
+# ───────────────────────── engine.py ─────────────────────────
+
+class TestEngine:
+    def _run(self, source, fetcher, raw_root, **kw):
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root, **kw))
+
+    def test_single_page_produces_item(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/page": (200, DETAIL_HTML),
+        })
+        src = _approved_source(type="single_page", parse={"selector": "", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        assert items[0]["ref"] == "crawl:https://example.com/page"
+        assert items[0]["_url"] == "https://example.com/page"
+        assert items[0]["_title"] == "甲详情"
+        assert "正文一" in items[0]["content"]
+
+    def test_list_page_extracts_links_and_details(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><head><title>乙</title></head><body><div class="detail">正文乙</div></body></html>'),
+        })
+        src = _approved_source(type="list_page",
+                               seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        refs = {i["ref"] for i in items}
+        assert refs == {"crawl:https://example.com/a", "crawl:https://example.com/b"}
+        assert items[0]["_title"] == "甲详情"
+
+    def test_list_page_pagination(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/list?page=2": (200, '<html><body><ul><li class="item"><a href="/c">丙</a></li></ul></body></html>'),
+            "https://example.com/list?page=3": (200, "<html><body></body></html>"),  # 空页 → 停止分页
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+            "https://example.com/c": (200, '<html><body><div class="detail">丙</div></body></html>'),
+        })
+        # 种子即首页，分页模板 ?page={n} 后缀生成 ?page=2..5
+        src = _approved_source(type="list_page",
+                               seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": "?page={n}"})
+        items = self._run(src, f, tmp_path)
+        refs = {i["ref"] for i in items}
+        assert "crawl:https://example.com/c" in refs
+        assert "crawl:https://example.com/a" in refs
+
+    def test_api_type_content(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/api": (200, '{"rows":[{"id":1,"title":"x"}]}',),
+        })
+        src = _approved_source(type="api", seeds=["https://example.com/api"])
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        assert '"title": "x"' in items[0]["content"]
+
+    def test_sitemap_type(self, tmp_path):
+        sm = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+              '<url><loc>https://example.com/a</loc></url>'
+              '<url><loc>https://example.com/b</loc></url></urlset>')
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/sitemap.xml": (200, sm),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+        })
+        src = _approved_source(type="sitemap", seeds=["https://example.com/sitemap.xml"])
+        items = self._run(src, f, tmp_path)
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/a", "crawl:https://example.com/b"}
+
+    def test_allowed_domains_runtime_filter(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, '<html><body><a class="item" href="https://evil.com/x">恶</a></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "a.item", "content_selector": "", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert items == []  # 链接在授权域外 → 抓取阶段全被拦
+        assert "https://evil.com/x" not in f.calls
+
+    def test_robots_disallow_skips_detail(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (200, "User-agent: *\nDisallow: /a"),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/b"}
+        assert "https://example.com/a" not in f.calls  # robots 拦截后根本没抓
+
+    def test_respect_robots_false_skips_robots_fetch(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/page": (200, DETAIL_HTML),
+        })
+        src = _approved_source(respect_robots=False)
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        assert all("robots.txt" not in u for u in f.calls)
+
+    def test_fetch_limit_caps_details(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path, fetch_limit=1)
+        assert len(items) == 1
+        assert items[0]["ref"] == "crawl:https://example.com/a"
+
+    def test_content_dedup(self, tmp_path):
+        dup = '<html><body><div class="detail">同样内容</div></body></html>'
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/a": (200, dup),
+            "https://example.com/b": (200, dup),
+        })
+        src = _approved_source(type="single_page", seeds=["https://example.com/a", "https://example.com/b"])
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1  # 内容相同只留一条
+
+    def test_raw_html_saved_and_cleanup(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/page": (200, DETAIL_HTML),
+        })
+        src = _approved_source()
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        raw_dir = tmp_path / "cs_enginetest"
+        htmls = list(raw_dir.glob("*/*.html"))
+        assert len(htmls) == 1
+        assert "正文一" in htmls[0].read_text(encoding="utf-8")
+        # 清理：老目录（mtime 设为过去）被移除
+        old = tmp_path / "cs_enginetest" / "2000-01-01"
+        old.mkdir(parents=True)
+        os_utime_old(old)
+        asyncio.run(cleanup_expired_raw(raw_dir, retention_days=7))
+        assert not old.exists()
+        assert len(list(raw_dir.glob("*"))) >= 1  # 今天的目录仍在
+
+    def test_rejects_unapproved_or_disabled(self, tmp_path):
+        f = StubFetcher({"https://example.com/robots.txt": (404, ""),
+                         "https://example.com/page": (200, DETAIL_HTML)})
+        for patch in ({"status": "draft"}, {"enabled": False}):
+            with pytest.raises(ValueError):
+                self._run(_approved_source(**patch), f, tmp_path)
+
+    def test_unsupported_type_raises(self, tmp_path):
+        f = StubFetcher({"https://example.com/robots.txt": (404, "")})
+        with pytest.raises(ValueError):
+            self._run(_approved_source(type="weird"), f, tmp_path)
+
+
+def os_utime_old(path):
+    """把目录 mtime 改到 30 天前（触发清理）。"""
+    past = time.time() - 30 * 86400
+    import os
+    os.utime(path, (past, past))
+
+
+# ───────────────────────── engine_sources 接线 ─────────────────────────
+
+def test_count_source_crawl_returns_fetch_limit(monkeypatch):
+    from octoever.extraction.engine_sources import _count_source
+    count = asyncio.run(_count_source({"type": "crawl", "crawl_source_id": "cs_x", "fetch_limit": 123},
+                                      lambda l, m: None, tenant_id="default"))
+    assert count == 123
+
+
+def test_read_source_crawl_branch(tmp_path, monkeypatch):
+    """_read_crawl 加载 store 里的 approved 采集源 → 调 run_crawl（monkeypatch 掉网络）。"""
+    from octoever.models.base import get_meta_session
+    from octoever.models.core import Tenant
+    session = get_meta_session()
+    session.add(Tenant(tenant_id="default", name="default", database_url=""))
+    session.commit()
+    session.close()
+    from octoever.crawl.source_store import get_crawl_source_store
+    created = get_crawl_source_store().create("default", {
+        "name": "接线源", "type": "single_page",
+        "seeds": ["https://example.com/page"], "allowed_domains": ["example.com"],
+    }, "tester")
+
+    from octoever.extraction.engine_sources import _read_source
+
+    async def fake_run(source, *, fetcher=None, emit_log=None, tenant_id="default",
+                       raw_root=None, fetch_limit=None, rate_per_min=None):
+        assert source["id"] == created["id"]
+        assert source["name"] == "接线源"
+        assert fetch_limit == 500
+        return [{"ref": f"crawl:{created['id']}", "content": "内容"}]
+
+    monkeypatch.setattr("octoever.crawl.engine.run_crawl", fake_run)
+    items = asyncio.run(_read_source(
+        {"type": "crawl", "crawl_source_id": created["id"], "fetch_limit": 500},
+        store=None, current_model=None, emit_log=lambda l, m: None, tenant_id="default",
+    ))
+    assert items[0]["content"] == "内容"
+
+
+def test_read_source_crawl_missing_source_raises(monkeypatch):
+    from octoever.extraction.engine_sources import _read_source
+    with pytest.raises(ValueError):
+        asyncio.run(_read_source(
+            {"type": "crawl", "crawl_source_id": "cs_nonexist"},
+            store=None, current_model=None, emit_log=lambda l, m: None, tenant_id="default",
+        ))

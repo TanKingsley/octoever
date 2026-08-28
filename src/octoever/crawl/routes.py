@@ -57,7 +57,7 @@ def _validate_source(item: dict) -> None:
     if not seeds:
         raise HTTPException(status_code=400, detail="至少提供一个种子 URL（seeds）")
     for s in seeds:
-        if not (s.startswith("http://") or s.startswith("https://")):
+        if not s.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail=f"种子 URL 必须为 http(s): {s}")
     allowed = [d for d in (item.get("allowed_domains") or []) if isinstance(d, str) and d.strip()]
     if not allowed:
@@ -203,7 +203,7 @@ async def approve_source(source_id: str, request: Request):
         raise HTTPException(status_code=404, detail="采集源不存在")
     if source.get("status") != STATUS_PENDING_APPROVAL:
         raise HTTPException(status_code=400, detail=f"当前状态 {source.get('status')} 不可批准")
-    approved = _store().approve(tenant, source_id, username)
+    _store().approve(tenant, source_id, username)
     _log(request, "采集源审批通过", f"id={source_id} by={username}")
     return {"status": STATUS_APPROVED, "id": source_id, "approved_by": username}
 

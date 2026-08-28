@@ -1,0 +1,276 @@
+"""爬取引擎 —— 采集源配置 → [{ref, content, _crawled_at, ...}]。
+
+接入点：`run_crawl(source, ...)` 接收完整采集源配置（store 里的 item），
+按类型执行抓取/解析/去重，输出抽取引擎消费的 `[{ref, content}]` 列表：
+
+- `ref = crawl:{url}`：稳定键（不带时间戳），`conflict_strategy=overwrite` 按它增量覆盖
+- `_crawled_at` / `_url` / `_title` 透传元数据，抽取引擎忽略、落库时可用
+- 运行时合规红线强制生效：allowed_domains 硬校验 + robots.txt 尊重 + rate_per_min 限速
+- 原始 HTML 落 `{raw_root}/{source_id}/{yyyy-mm-dd}/{url_hash}.html`，默认留 7 天，每次运行后清理超期
+
+类型：
+- single_page / api：seeds 即目标页
+- list_page：抓列表页（含可选分页 `parse.pagination` 的 `{n}` 模板）→ selector 抽详情链接
+- sitemap：解析 `<loc>` 列表
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+
+from ..config import settings
+from .fetcher import CrawlFetcher
+from .parser import api_to_text, extract_links, extract_text, extract_title, parse_sitemap
+from .robots import RobotsChecker, domain_of
+
+logger = logging.getLogger(__name__)
+
+_UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
+_MAX_LIST_PAGES = 5      # 单种子分页抓取上限
+_MAX_DETAILS = 200       # 单次运行详情页抓取上限（fetch_limit 默认值）
+_RAW_MAX_BYTES = 2 * 1024 * 1024  # 原始 HTML 单文件上限 2MB
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _url_hash(url: str) -> str:
+    return hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+
+
+def _default_raw_root(tenant_id: str) -> Path:
+    """默认原始 HTML 根目录：data/{tenant}/crawl_raw。"""
+    return Path(settings.project_root) / "data" / tenant_id / "crawl_raw"
+
+
+async def cleanup_expired_raw(raw_dir: Path, retention_days: int = 7) -> int:
+    """删除早于 retention 天的日期子目录（raw_dir 应为某 source 的目录）。返回清理数。"""
+    if not raw_dir.exists():
+        return 0
+    cutoff = time.time() - max(1, int(retention_days)) * 86400
+    removed = 0
+    for day in raw_dir.iterdir():
+        if not day.is_dir():
+            continue
+        try:
+            if day.stat().st_mtime < cutoff:
+                shutil.rmtree(day, ignore_errors=True)
+                removed += 1
+        except Exception:
+            continue
+    return removed
+
+
+class _RateLimit:
+    """每源全局限速：两次 fetch 间隔 ≥ 60/rate_per_min 秒。rate<=0 时不限速。"""
+
+    def __init__(self, per_min: float):
+        self._interval = (60.0 / per_min) if per_min and per_min > 0 else 0.0
+        self._last: float | None = None
+        self._lock = asyncio.Lock()
+
+    async def wait(self) -> None:
+        if not self._interval:
+            return
+        async with self._lock:
+            now = time.monotonic()
+            if self._last is None:
+                self._last = now
+                return
+            gap = self._interval - (now - self._last)
+            if gap > 0:
+                await asyncio.sleep(gap)
+                now = time.monotonic()
+            self._last = now
+
+
+async def run_crawl(
+    source: dict,
+    *,
+    fetcher=None,
+    emit_log=None,
+    tenant_id: str = "default",
+    raw_root: Path | str | None = None,
+    fetch_limit: int | None = None,
+    rate_per_min: float | None = None,
+) -> list[dict]:
+    """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
+
+    - `fetcher`：注入抓取器（`fetch(url) -> (status, body)`），测试用桩；默认 httpx。
+    - `raw_root`：原始 HTML 根目录；默认 `data/{tenant}/crawl_raw`（测试注入临时目录）。
+    - `fetch_limit`：详情页抓取上限；`rate_per_min`：覆盖源的限速（测试设 0 免等）。
+    """
+    emit_log = emit_log or (lambda level, msg: None)
+
+    status = source.get("status")
+    if status != "approved" or not source.get("enabled"):
+        raise ValueError(f"采集源未启用或未批准（status={status}, enabled={source.get('enabled')}）")
+
+    fetch_cfg = source.get("fetch") or {}
+    ua = (source.get("user_agent") or _UA_DEFAULT).strip()
+    timeout = float(fetch_cfg.get("timeout", 15) or 15)
+    retry = int(fetch_cfg.get("retry", 2) or 2)
+    proxy = (fetch_cfg.get("proxy") or "").strip()
+    rate = rate_per_min if rate_per_min is not None else float(fetch_cfg.get("rate_per_min", 30) or 30)
+    limit = max(1, int(fetch_limit or _MAX_DETAILS))
+    allowed = {str(d).lower().lstrip("www.") for d in source.get("allowed_domains") or [] if d}
+
+    fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy)
+    checker = None
+    if source.get("respect_robots", True):
+        checker = RobotsChecker(fetcher=fetcher, user_agent=ua, timeout=timeout)
+    raw_dir = Path(raw_root or _default_raw_root(tenant_id)) / (source.get("id") or "cs_unknown")
+    rate_limiter = _RateLimit(rate)
+
+    async def _get(url: str) -> tuple[int, str]:
+        await rate_limiter.wait()
+        return await fetcher.fetch(url)
+
+    def _save_raw(url: str, body: str) -> None:
+        try:
+            day = raw_dir / datetime.now().strftime("%Y-%m-%d")
+            day.mkdir(parents=True, exist_ok=True)
+            (day / f"{_url_hash(url)}.html").write_text(body[:_RAW_MAX_BYTES], encoding="utf-8")
+        except Exception as e:
+            emit_log("WARN", f"原始 HTML 保存失败 {url}: {e}")
+
+    def _allowed(url: str) -> bool:
+        return not allowed or domain_of(url) in allowed
+
+    async def _may_fetch(url: str) -> bool:
+        if not _allowed(url):
+            emit_log("WARN", f"跳过：不在授权域名内 {url}")
+            return False
+        if checker is not None and not await checker.allow(url):
+            emit_log("WARN", f"跳过：robots.txt 禁止 {url}")
+            return False
+        return True
+
+    items: list[dict] = []
+    seen_urls: set[str] = set()
+    seen_content: set[str] = set()
+
+    def _emit(url: str, text: str, title: str = "") -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        h = hashlib.sha1(text.encode("utf-8")).hexdigest()
+        if h in seen_content:
+            emit_log("INFO", f"内容去重跳过 {url}")
+            return
+        seen_content.add(h)
+        items.append({
+            "ref": f"crawl:{url}",
+            "content": text,
+            "_crawled_at": _now_iso(),
+            "_url": url,
+            "_title": title,
+        })
+
+    # ── 1. 收集详情页 URL ──
+    src_type = source.get("type")
+    parse_cfg = source.get("parse") or {}
+    detail_urls: list[str] = []
+
+    if src_type in ("single_page", "api"):
+        detail_urls = [s for s in source.get("seeds") or [] if s]
+
+    elif src_type == "list_page":
+        selector = (parse_cfg.get("selector") or "").strip()
+        pagination = (parse_cfg.get("pagination") or "").strip()
+        seeds = [s for s in source.get("seeds") or [] if s]
+        list_pages: list[str] = list(seeds)
+        if pagination and "{n}" in pagination:
+            for s in seeds:
+                for n in range(2, _MAX_LIST_PAGES + 1):
+                    if pagination.startswith(("http://", "https://")):
+                        list_pages.append(pagination.replace("{n}", str(n)))
+                    else:
+                        list_pages.append(s.rstrip("/") + pagination.replace("{n}", str(n)))
+
+        collected: list[str] = []
+        seen: set[str] = set()
+        for lp in list_pages:
+            if len(collected) >= limit:
+                break
+            if not await _may_fetch(lp):
+                continue
+            status, body = await _get(lp)
+            if status >= 400:
+                emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
+                continue
+            _save_raw(lp, body)
+            urls = extract_links(body, selector, lp)
+            added = 0
+            for u in urls:
+                if u in seen:
+                    continue
+                seen.add(u)
+                if len(collected) >= limit:
+                    break
+                collected.append(u)
+                added += 1
+            emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
+            if added == 0:
+                break  # 无新链接 → 分页到底
+        detail_urls = collected
+
+    elif src_type == "sitemap":
+        for s in source.get("seeds") or []:
+            if not await _may_fetch(s):
+                continue
+            status, body = await _get(s)
+            if status >= 400:
+                emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
+                continue
+            _save_raw(s, body)
+            detail_urls = [u for u in parse_sitemap(body)]
+            break  # 只解析第一个 sitemap 种子
+
+    else:
+        raise ValueError(f"不支持的采集源类型: {src_type}")
+
+    # ── 2. 抓取详情页 → 提取文本 ──
+    content_selector = (parse_cfg.get("content_selector") or "").strip()
+    processed = 0
+    for u in detail_urls:
+        if processed >= limit:
+            break
+        if u in seen_urls:
+            continue
+        seen_urls.add(u)
+        if not await _may_fetch(u):
+            continue
+        try:
+            status, body = await _get(u)
+        except Exception as e:
+            emit_log("WARN", f"详情页抓取失败 {u}: {type(e).__name__}")
+            continue
+        if status >= 400:
+            emit_log("WARN", f"详情页 {u}: HTTP {status}")
+            continue
+        _save_raw(u, body)
+        if src_type == "api":
+            text = api_to_text(body)
+        else:
+            text = extract_text(body, content_selector=content_selector)
+        title = extract_title(body)
+        _emit(u, text, title)
+        processed += 1
+        emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
+
+    emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
+    try:
+        removed = await cleanup_expired_raw(raw_dir, retention_days=int(source.get("raw_retention_days") or 7))
+        if removed:
+            emit_log("INFO", f"原始 HTML 清理: 移除 {removed} 个超期日期目录")
+    except Exception as e:
+        emit_log("WARN", f"原始 HTML 清理失败: {e}")
+    return items
