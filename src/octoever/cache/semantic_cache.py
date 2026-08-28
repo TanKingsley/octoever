@@ -78,20 +78,39 @@ class SemanticCache:
         return self._masker
 
     def _refresh_collection_if_stale(self, exc: Exception) -> bool:
-        """孤儿句柄自愈：集合被外部删库重建后，旧句柄查询/写入抛 NotFound。
-
-        重新获取同名集合并替换句柄，返回 True 表示已刷新（调用方应重试一次）。
+        """孤儿句柄自愈 + 维度错位自愈：
+        - 集合被外部删库重建 → 旧句柄查询/写入抛 NotFound → 重新获取同名集合。
+        - embedding 模型维度变更（如 64→512）→ ChromaDB 锁定集合创建时的维度，
+          查询/写入抛「expecting dimension of X, got Y」→ 删除重建空集合。
+        返回 True 表示已修复（调用方应重试一次）。
         """
-        if "does not exist" not in str(exc).lower():
-            return False
+        msg = str(exc).lower()
         try:
-            self._collection = self._client.get_or_create_collection(
-                name=self._collection_name,
-                metadata={"hnsw:space": "cosine"},
-            )
-            return True
+            if "does not exist" in msg:
+                self._collection = self._client.get_or_create_collection(
+                    name=self._collection_name,
+                    metadata={"hnsw:space": "cosine"},
+                )
+                return True
+            if "dimension" in msg:
+                # 维度错位：集合以旧模型维度创建，当前模型维度不同 → 缓存数据本就不可用，
+                # 删库重建（清空缓存可接受），让下次读写按当前维度重新积累。
+                logger.warning(
+                    f"缓存集合维度与当前 embedding 模型不一致，重建集合 {self._collection_name}: "
+                    f"{str(exc)[:120]}"
+                )
+                try:
+                    self._client.delete_collection(self._collection_name)
+                except Exception:
+                    pass
+                self._collection = self._client.get_or_create_collection(
+                    name=self._collection_name,
+                    metadata={"hnsw:space": "cosine"},
+                )
+                return True
         except Exception:
             return False
+        return False
 
     # ── 查询 ──
 

@@ -79,6 +79,49 @@ class TestSemanticCache:
         result = await cache.lookup("统计订单总额")  # 完全不同
         assert result.source == "miss"
 
+    @pytest.mark.asyncio
+    async def test_dimension_mismatch_self_heal(self):
+        """维度错位自愈：集合以旧模型(64维)创建，当前模型(512维)读写抛维度错误，
+        lookup/store 应删除重建集合而非一直报错（缓存静默失效）。"""
+        from octoever.cache import SemanticCache
+        from tests.conftest import MockEmbeddingProvider
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 阶段 1：64 维模型写入缓存
+            c64 = SemanticCache(
+                provider=MockEmbeddingProvider(dimension=64),
+                persist_dir=tmpdir,
+                threshold=0.5,
+            )
+            await c64.store("统计每个部门的员工人数", "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;")
+            assert c64.stats()["total_entries"] == 1
+
+            # 阶段 2：换 512 维模型，同一 persist_dir → 旧集合维度不匹配
+            c512 = SemanticCache(
+                provider=MockEmbeddingProvider(dimension=512),
+                persist_dir=tmpdir,
+                threshold=0.5,
+            )
+            # 直接 query 应抛维度错误（证明确实不匹配）
+            with pytest.raises(Exception) as exc_info:
+                c512._collection.query(
+                    query_embeddings=[await MockEmbeddingProvider(dimension=512).embed_single("查询")],
+                    n_results=1,
+                    include=["metadatas"],
+                )
+            assert "dimension" in str(exc_info.value).lower()
+
+            # lookup 应自愈：重建集合 → 空 → miss（不抛错）
+            result = await c512.lookup("统计每个部门的员工人数")
+            assert result.source == "miss"
+            assert result.from_cache is False
+            # store 应自愈：重建后写入成功，且按 512 维可重新命中
+            await c512.store("统计每个部门的员工人数", "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;")
+            assert c512.stats()["total_entries"] == 1
+            hit = await c512.lookup("统计每个部门的员工人数")
+            assert hit.source == "cache_direct"
+            assert "COUNT" in hit.sql
+
     def test_stats(self, cache):
         stats = cache.stats()
         assert "total_entries" in stats
