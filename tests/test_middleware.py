@@ -4,6 +4,7 @@
 
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from octoever.middleware.auth import APIKeyMiddleware
@@ -250,6 +251,106 @@ class TestTenantMiddlewareSecurity:
         """非 API 路径的扩展名豁免保持原行为（不影响既有静态资源兜底）。"""
         client = self._build_app()
         assert client.get("/foo/bar.html").status_code == 200
+
+
+class TestSlidingTokenRefresh:
+    """滑动续期：token 接近过期时，中间件随响应头 X-Refresh-Token 签发新 token，前端静默替换。
+
+    回归背景：token 固定 24h 无续期，活跃使用中一旦跨过 exp 那一刻，下一次 /api 请求 401，
+    前端全局 fetch 拦截 `localStorage.clear() + 跳 /login` → 表现为「运行中闪退登出」。"""
+
+    def _build_app(self):
+        app = FastAPI()
+
+        @app.get("/api/v1/protected")
+        async def protected():
+            return {"ok": True}
+
+        app.add_middleware(TenantMiddleware)
+        return TestClient(app)
+
+    @pytest.fixture
+    def _sec(self, monkeypatch):
+        """关闭测试旁路，使用固定 JWT 密钥 + 阈值 6h；创建可鉴权用户。"""
+        monkeypatch.setattr("octoever.config.settings.jwt_secret", "test-secret-mw")
+        monkeypatch.setattr("octoever.config.settings.test_auth_bypass", "")
+        monkeypatch.setattr("octoever.config.settings.jwt_refresh_hours", 6)
+        from octoever.auth.user_store import UserStore
+        UserStore().create("alice", "Passw0rd!", "default", role="analyst")
+
+    def _make_token(self, exp_offset_hours: float) -> str:
+        """手工编码一个 exp 距今 offset 小时的 JWT（绕过 create_token 固定 24h）。"""
+        import time
+
+        import jwt as pyjwt
+
+        from octoever.config import settings
+        now = int(time.time())
+        return pyjwt.encode(
+            {"sub": "alice", "tenant": "default", "role": "analyst", "tv": 1,
+             "iat": now - 3600, "exp": now + int(exp_offset_hours * 3600)},
+            settings.jwt_secret, algorithm="HS256")
+
+    def test_fresh_token_no_refresh(self, _sec):
+        """token 剩余 12h（> 阈值 6h）→ 不签发新 token，响应头无 X-Refresh-Token。"""
+        client = self._build_app()
+        resp = client.get("/api/v1/protected",
+                          headers={"Authorization": f"Bearer {self._make_token(12)}"})
+        assert resp.status_code == 200
+        assert "x-refresh-token" not in {k.lower() for k in resp.headers.keys()}
+
+    def test_near_expiry_token_gets_refreshed(self, _sec):
+        """token 剩余 1h（< 阈值 6h）→ 响应头带回新 token，claims 一致且 exp 续到 ~24h 后。"""
+        import time
+
+        import jwt as pyjwt
+
+        from octoever.config import settings
+        client = self._build_app()
+        resp = client.get("/api/v1/protected",
+                          headers={"Authorization": f"Bearer {self._make_token(1)}"})
+        assert resp.status_code == 200
+        new_token = resp.headers.get("X-Refresh-Token")
+        assert new_token, "接近过期时应签发新 token"
+        payload = pyjwt.decode(new_token, settings.jwt_secret, algorithms=["HS256"])
+        assert payload["sub"] == "alice"
+        assert payload["tenant"] == "default"
+        assert payload["role"] == "analyst"
+        assert payload["tv"] == 1
+        # 新 token 续到默认 24h，剩余应远大于原 1h
+        assert payload["exp"] - int(time.time()) > 20 * 3600
+
+    def test_refresh_also_on_streaming_response(self, _sec):
+        """流式响应（SSE 长连接）同样携带 X-Refresh-Token，续期不因流式丢失。"""
+        app = FastAPI()
+
+        @app.get("/api/v1/stream")
+        async def stream():
+            async def gen():
+                yield b"data: hi\n\n"
+            return StreamingResponse(gen(), media_type="text/event-stream")
+
+        app.add_middleware(TenantMiddleware)
+        client = TestClient(app)
+        resp = client.get("/api/v1/stream",
+                          headers={"Authorization": f"Bearer {self._make_token(1)}"})
+        assert resp.status_code == 200
+        assert resp.headers.get("X-Refresh-Token")
+
+    def test_maybe_reissue_token_unit(self, _sec):
+        """maybe_reissue_token：近过期返回新 token；远过期 / 无 exp 返回 None。"""
+        import time
+
+        from octoever.auth.jwt_handler import TokenPayload, maybe_reissue_token
+        now = int(time.time())
+        near = maybe_reissue_token(
+            TokenPayload("alice", "default", "analyst", 1, exp=now + 3600))
+        assert near, "剩余 1h < 阈值 6h → 应签发新 token"
+        far = maybe_reissue_token(
+            TokenPayload("alice", "default", "analyst", 1, exp=now + 12 * 3600))
+        assert far is None, "剩余 12h > 阈值 6h → 不应续期"
+        noexp = maybe_reissue_token(TokenPayload("alice", "default", "analyst", 1))
+        assert noexp is None, "无 exp → 不应续期"
 
 
 class TestSharePublicRead:

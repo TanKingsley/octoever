@@ -12,7 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from ..auth.jwt_handler import verify_token
+from ..auth.jwt_handler import maybe_reissue_token, verify_token
 from ..auth.user_store import UserStore
 from ..utils.audit_log import set_tenant_context
 
@@ -127,4 +127,11 @@ class TenantMiddleware(BaseHTTPMiddleware):
         request.scope["tenant_id"] = payload.tenant_id
         request.scope["username"] = payload.username
         request.scope["role"] = payload.role
-        return await self._dispatch_with_tenant(request, call_next)
+
+        # 滑动续期：剩余有效期低于阈值时签发新 token，随响应头带回，前端 fetch 拦截静默更新。
+        # 活跃会话永不过期（每个接近到期的请求都会续期）；仅在成功鉴权路径触发。
+        new_token = maybe_reissue_token(payload)
+        response = await self._dispatch_with_tenant(request, call_next)
+        if new_token:
+            response.headers["X-Refresh-Token"] = new_token
+        return response

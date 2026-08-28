@@ -194,12 +194,12 @@ async def dag_summarize(request: Request):
 直接输出，禁止「好的」、「以下是分析」等开头语："""
 
     try:
-        from ..llm.langchain_agent import _build_llm
+        from ..interpreter import _get_light_llm
         from langchain_core.messages import HumanMessage
 
         from ..config import settings
         logger.info(f"DAG总结请求: nodes={len(nodes)} edges={len(edges)} prompt_len={len(prompt)} model={settings.light_model}")
-        llm = _build_llm(model=settings.light_model, temperature=0.3, cost_label="dag-summary")
+        llm = _get_light_llm("dag-summary")
         t0 = _time.perf_counter()
         response = await asyncio.wait_for(llm.ainvoke([HumanMessage(content=prompt)]), timeout=90)
         elapsed = round((_time.perf_counter() - t0) * 1000, 1)

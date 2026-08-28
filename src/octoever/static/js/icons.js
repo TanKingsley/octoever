@@ -36,6 +36,7 @@ const Icons = {
   logout:   I('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>'),
   close:    I('<path d="M18 6L6 18M6 6l12 12"/>'),
   plus:     I('<path d="M12 5v14M5 12h14"/>'),
+  plusBold: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" style="width:18px;height:18px;vertical-align:middle;flex-shrink:0"><path d="M10.75 3h2.5v7.75h7.75v2.5h-7.75v7.75h-2.5v-7.75H3v-2.5h7.75z"/></svg>',
   robot:    I('<rect x="3" y="7" width="18" height="12" rx="3"/><circle cx="8.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M8 19h8"/>'),
   folder:   I('<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/>'),
   copy:     I('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>'),
@@ -62,6 +63,8 @@ const Icons = {
   dot:      '<svg viewBox="0 0 14 14" width="14" height="14" style="flex-shrink:0;vertical-align:middle"><circle cx="7" cy="7" r="5.5" fill="currentColor"/></svg>',
   chevronDown: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="3 5 7 9 11 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chevronRight:'<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="5 3 9 7 5 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chevUp:    '<svg viewBox="0 0 14 14" width="12" height="12" style="flex-shrink:0"><polyline points="3 9 7 5 11 9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chevDown:  '<svg viewBox="0 0 14 14" width="12" height="12" style="flex-shrink:0"><polyline points="3 5 7 9 11 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   dotOutline:'<svg viewBox="0 0 14 14" width="14" height="14" style="flex-shrink:0;vertical-align:middle"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
 
   // ── AI / 智能平台类 ──
@@ -173,6 +176,8 @@ const Icons = {
   restart:  I('<circle cx="12" cy="12" r="9"/><path d="M12 4v4M16 6a7 7 0 1 1-4-2"/><polyline points="13 2 16 6 20 4"/>'),
   sync:     I('<path d="M21 2v6h-6M3 22v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L21 8M20.5 15a9 9 0 0 1-14.8 3.4L3 16"/>'),
   block:    I('<circle cx="12" cy="12" r="9"/><line x1="5" y1="5" x2="19" y2="19"/>'),
+  test:     I('<path d="M12 2l7 3v6c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V5l7-3z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.6"/>'),
+  radar:    '<svg viewBox="0 0 24 24" fill="none" style="width:15px;height:15px;vertical-align:middle;flex-shrink:0" class="pool-spin"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="2" opacity=".14"/><path d="M20 12a8 8 0 0 0-8-8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
 
   // ── 八爪鱼 IP 系列 (24x24 线条) ──
   octopus:    I('<circle cx="12" cy="8" r="4"/><path d="M8 12c-2 2-2 6 0 8"/><path d="M10 12c-1 3-1 5 0 7"/><path d="M12 12v8"/><path d="M14 12c1 3 1 5 0 7"/><path d="M16 12c2 2 2 6 0 8"/><circle cx="10.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="13.5" cy="7" r="1" fill="currentColor" stroke="none"/>'),

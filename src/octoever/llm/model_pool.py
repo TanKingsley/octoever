@@ -23,11 +23,42 @@ from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
-# 支持的提供者（与 _build_llm / config 的 Literal 一致）
-_VALID_PROVIDERS = {"openai", "anthropic", "ollama"}
+# 支持的提供者（openai/anthropic/ollama 走 _build_llm；poweragent/dify/fastgpt 为
+# 智能提取定制业务平台，走 extraction.engine_providers 适配器，字段见 ModelEntry）
+_VALID_PROVIDERS = {"openai", "anthropic", "ollama", "poweragent", "dify", "fastgpt"}
+_CUSTOM_PROVIDERS = {"poweragent", "dify", "fastgpt"}
 
-# 默认构建器：局部 import 防循环依赖（model_pool.py ↔ langchain_agent.py）
+
 def _default_builder(provider: str, model: str, **kwargs: Any) -> Any:
+    """模型池默认构建器：定制平台 → extraction 适配器；其余 → _build_llm。
+
+    定制平台适配器（_PowerAgentLLM/_DifyLLM/_FastGPTLLM）只认 ModelConfig + temperature，
+    api_key 由各平台的专属字段（access_key/secret_key/authorization）代替。
+    """
+    if provider in _CUSTOM_PROVIDERS:
+        from ..extraction.store import ModelConfig
+        from ..extraction.engine_providers import _PowerAgentLLM, _DifyLLM, _FastGPTLLM
+        e = kwargs.pop("entry", None)
+        m = ModelConfig(
+            name=(e.name if e is not None else "") or model or provider,
+            mode=provider,
+            base_url=kwargs.get("base_url") or (e.base_url if e is not None else "") or "",
+            api_key=kwargs.get("api_key") or (e.api_key if e is not None else ""),
+            model_name=model,
+            temperature=float(kwargs.get("temperature", 0.1) or 0.1),
+            agent_id=e.agent_id if e is not None else "",
+            access_key=e.access_key if e is not None else "",
+            secret_key=e.secret_key if e is not None else "",
+            sign_method=e.sign_method if e is not None else "HMAC-SHA256",
+            callback_url=e.callback_url if e is not None else "",
+            app_id=e.app_id if e is not None else "",
+            authorization=e.authorization if e is not None else "",
+            dify_inputs=e.dify_inputs if e is not None else "",
+            timeout=60,
+        )
+        _cls = {"poweragent": _PowerAgentLLM, "dify": _DifyLLM, "fastgpt": _FastGPTLLM}[provider]
+        return _cls(m, m.temperature)
+    kwargs.pop("entry", None)
     from .langchain_agent import _build_llm
     return _build_llm(provider=provider, model=model, **kwargs)
 
@@ -43,6 +74,20 @@ class ModelEntry:
     api_key: str = ""
     enabled: bool = True
     priority: int = 0
+    tags: list[str] = field(default_factory=list)  # 用途标签，如 "light"=可用于轻量模型场景
+    # 定制平台（poweragent/dify/fastgpt）接入参数，与 extraction.store.ModelConfig 对齐
+    agent_id: str = ""          # poweragent
+    access_key: str = ""        # poweragent
+    secret_key: str = ""        # poweragent
+    sign_method: str = "HMAC-SHA256"  # poweragent
+    callback_url: str = ""      # poweragent
+    app_id: str = ""            # fastgpt
+    authorization: str = ""     # dify / fastgpt
+    dify_inputs: str = ""       # dify（{{content}} 占位符模板）
+    # 连通性测试结果（持久化）：测试失败模型在 healthy_llms 中沉底兜底
+    last_test_ok: bool | None = None  # None=未测试；True=最近一次测试通过；False=失败
+    last_test_msg: str = ""           # 最近一次测试摘要（响应/错误，截断 200）
+    last_test_at: str = ""            # 最近一次测试时间（ISO 字符串）
     # 运行时状态（不持久化）
     llm: Any = None
     build_error: str = ""        # 懒构建失败原因（非空=该模型不可用）
@@ -59,8 +104,37 @@ class ModelEntry:
             "api_key": "***" if mask_secret and self.api_key else self.api_key,
             "enabled": bool(self.enabled),
             "priority": int(self.priority),
+            "tags": list(self.tags),
+            "agent_id": self.agent_id,
+            "access_key": "***" if mask_secret and self.access_key else self.access_key,
+            "secret_key": "***" if mask_secret and self.secret_key else self.secret_key,
+            "sign_method": self.sign_method,
+            "callback_url": self.callback_url,
+            "app_id": self.app_id,
+            "authorization": "***" if mask_secret and self.authorization else self.authorization,
+            "dify_inputs": self.dify_inputs,
+            "last_test_ok": self.last_test_ok,
+            "last_test_msg": self.last_test_msg,
+            "last_test_at": self.last_test_at,
         }
         return d
+
+
+def _parse_tags(raw: Any) -> list[str]:
+    """规范化 tags：兼容 JSON 数组 ['light'] 或逗号分隔字符串 "light,heavy"，
+    统一小写、strip、去重（保持配置顺序）。"""
+    if isinstance(raw, str):
+        parts = raw.replace("，", ",").split(",")
+    elif isinstance(raw, (list, tuple)):
+        parts = raw
+    else:
+        return []
+    tags: list[str] = []
+    for p in parts:
+        t = str(p).strip().lower()
+        if t and t not in tags:
+            tags.append(t)
+    return tags
 
 
 def parse_model_entries(json_str: str) -> list[ModelEntry]:
@@ -90,8 +164,13 @@ def parse_model_entries(json_str: str) -> list[ModelEntry]:
             logger.warning(f"[model_pool] 跳过模型条目（provider 非法）: {provider!r}")
             continue
         if not model:
-            logger.warning("[model_pool] 跳过模型条目（缺 model）")
-            continue
+            # 定制平台（poweragent/dify/fastgpt）的 model 只是标签，适配器不用它发请求，
+            # 为空时用 name / provider 兜底；OpenAI 兼容系必须有真实模型名。
+            if provider in _CUSTOM_PROVIDERS:
+                model = str(item.get("name", "") or "").strip() or provider
+            else:
+                logger.warning("[model_pool] 跳过模型条目（缺 model）")
+                continue
         try:
             enabled = bool(item.get("enabled", True))
         except (ValueError, TypeError):
@@ -100,6 +179,13 @@ def parse_model_entries(json_str: str) -> list[ModelEntry]:
             priority = int(item.get("priority", 0) or 0)
         except (ValueError, TypeError):
             priority = 0
+        _lto = item.get("last_test_ok")
+        if _lto is None:
+            last_test_ok = None
+        elif isinstance(_lto, bool):
+            last_test_ok = _lto
+        else:
+            last_test_ok = str(_lto).strip().lower() in ("true", "1", "yes")
         entries.append(ModelEntry(
             key=str(item.get("key", "") or "") or f"m{i}",
             name=str(item.get("name", "") or ""),
@@ -109,6 +195,18 @@ def parse_model_entries(json_str: str) -> list[ModelEntry]:
             api_key=str(item.get("api_key", "") or ""),
             enabled=enabled,
             priority=priority,
+            tags=_parse_tags(item.get("tags")),
+            agent_id=str(item.get("agent_id", "") or ""),
+            access_key=str(item.get("access_key", "") or ""),
+            secret_key=str(item.get("secret_key", "") or ""),
+            sign_method=str(item.get("sign_method", "") or "HMAC-SHA256"),
+            callback_url=str(item.get("callback_url", "") or ""),
+            app_id=str(item.get("app_id", "") or ""),
+            authorization=str(item.get("authorization", "") or ""),
+            dify_inputs=str(item.get("dify_inputs", "") or ""),
+            last_test_ok=last_test_ok,
+            last_test_msg=str(item.get("last_test_msg", "") or "")[:200],
+            last_test_at=str(item.get("last_test_at", "") or ""),
         ))
     return entries
 
@@ -127,11 +225,12 @@ class ModelPool:
 
     def __init__(self, entries_json: str, llm_builder: Callable | None = None,
                  cooldown: float = 60.0, cost_label: str = "nl2sql",
-                 temperature: float = 0.0) -> None:
+                 temperature: float = 0.0, required_tag: str | None = None) -> None:
         self._builder = llm_builder or _default_builder
         self._cooldown = cooldown
         self._cost_label = cost_label
         self._temperature = temperature
+        self._required_tag = required_tag  # 非空时 healthy_llms 只返回带该 tag 的条目
         self._lock = threading.Lock()
         # 按 (priority, 原配置序号) 稳定升序 → 高优先级模型排前，同优先级保持配置顺序
         parsed = parse_model_entries(entries_json)
@@ -140,6 +239,10 @@ class ModelPool:
     @property
     def size(self) -> int:
         return len(self._entries)
+
+    def has_entries_with_tag(self, tag: str) -> bool:
+        """池内是否配置了带指定 tag 的条目（与健康状态/是否启用无关）。"""
+        return any(tag in e.tags for e in self._entries)
 
     def _ensure_llm(self, e: ModelEntry) -> Any:
         """懒构建 entry 的 LLM；构建失败只记 build_error，不抛（不崩池）。"""
@@ -156,6 +259,7 @@ class ModelPool:
                     temperature=self._temperature,
                     base_url=e.base_url,
                     api_key=e.api_key,
+                    entry=e,
                 )
                 e.build_error = ""
             except Exception as ex:
@@ -164,17 +268,32 @@ class ModelPool:
         return e.llm
 
     def healthy_llms(self) -> list[ModelEntry]:
-        """返回按优先级排序、可用且未冷却的条目（懒构建失败的跳过）。"""
+        """返回按优先级排序、可用且未冷却的条目（懒构建失败的跳过）。
+
+        主/轻两开关完全独立，互不牵制：
+        - ``required_tag`` 为空（主池 / SQL / RAG）→ 只看 ``enabled``（主模型开关）；
+        - ``required_tag`` 非空（轻量池用 tag="light" 过滤）→ 只看是否带该 tag（轻量开关），
+          与 enabled 无关——主模型=关 + 轻量=开 的条目只服务轻量任务。
+        连通性测试失败（last_test_ok=False）的条目沉底到末尾兜底，正常条目永远优先。"""
         now = time.monotonic()
         out = []
         for e in self._entries:
-            if not e.enabled:
-                continue
+            if self._required_tag:
+                # 轻量池：只认轻量开关（tags 含 required_tag），不 gate enabled
+                if self._required_tag not in e.tags:
+                    continue
+            else:
+                # 主池：只认主模型开关（enabled）
+                if not e.enabled:
+                    continue
             if not self._ensure_llm(e) or e.build_error:
                 continue
             if now < e.fail_until:
                 continue
             out.append(e)
+        # 测试失败的模型沉底兜底：正常模型永远优先尝试，全部失败后才轮到它。
+        # 稳定排序保证两组内部仍按 priority 升序（同组相对顺序不变）。
+        out.sort(key=lambda e: e.last_test_ok is False)
         return out
 
     def mark_failure(self, e: ModelEntry, cooldown: float | None = None) -> None:
@@ -208,3 +327,97 @@ class ModelPool:
                     pass
             e.llm = None
             e.build_error = ""
+
+
+class FailoverLLM:
+    """透明故障切换包装：把模型池伪装成单个 LLM，ainvoke/astream 按优先级切换。
+
+    轻量场景（洞察解读/追问/评分/自检等）经 ``_get_light_llm`` 拿到本包装后，现有调用方
+    （``.ainvoke()`` / 传给 ``astream_completion`` 走通用 astream）零改动获得模型池故障切换：
+    池内健康条目按优先级尝试，失败 ``pool.mark_failure`` 冷却切下一条目，成功 ``mark_success``；
+    池空或全部失败回退 ``fallback_builder()`` 构建的单模型（保留角色专属 temperature / cost_label）。
+
+    依赖注入 ``candidates_fn`` / ``fallback_builder``，避免 model_pool ↔ interpreter 循环导入。
+    刻意不暴露 ``async_client``：使 ``astream_completion`` 走通用 astream 通道，切换由本类接管。
+    """
+
+    def __init__(self, candidates_fn: Callable[[], list[tuple[Any, str, ModelEntry, "ModelPool"]]],
+                 fallback_builder: Callable[[], Any],
+                 temperature: float = 0.3, model_name: str = "") -> None:
+        self._candidates_fn = candidates_fn  # () -> [(llm, 显示名, entry, pool)]
+        self._fallback_builder = fallback_builder
+        self._fallback: Any = None
+        self.temperature = temperature
+        self.model_name = model_name or ""
+        self.model = self.model_name
+
+    def _fallback_llm(self) -> Any:
+        if self._fallback is None:
+            self._fallback = self._fallback_builder()
+        return self._fallback
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> Any:
+        last_err = ""
+        for llm, name, entry, pool in self._candidates_fn():
+            try:
+                res = await llm.ainvoke(messages, **kwargs)
+                pool.mark_success(entry)
+                logger.info(f"[model_pool] 轻量调用命中模型 {name}")
+                return res
+            except Exception as e:
+                pool.mark_failure(entry)
+                logger.warning(f"[model_pool] 轻量模型 {name} 失败，冷却切换: {e}")
+                last_err = str(e)
+        if last_err:
+            logger.warning(f"[model_pool] 轻量池全部失败，回退单模型: {last_err}")
+        return await self._fallback_llm().ainvoke(messages, **kwargs)
+
+    async def astream(self, messages: Any, **kwargs: Any) -> Any:
+        yielded = False
+        for llm, name, entry, pool in self._candidates_fn():
+            try:
+                async for chunk in llm.astream(messages, **kwargs):
+                    yielded = True
+                    yield chunk
+                pool.mark_success(entry)
+                logger.info(f"[model_pool] 轻量流式命中模型 {name}")
+                return
+            except Exception as e:
+                pool.mark_failure(entry)
+                logger.warning(f"[model_pool] 轻量模型 {name} 流式失败，冷却切换: {e}")
+                if yielded:
+                    raise  # 已产出部分内容，交上层 astream_completion 保留部分返回
+        async for chunk in self._fallback_llm().astream(messages, **kwargs):
+            yield chunk
+
+    def set_context(self, label: str = "", username: str = "") -> None:
+        """透传成本追踪上下文到已构建候选 + 回退单模型。"""
+        for llm, _name, _entry, _pool in self._candidates_fn():
+            if hasattr(llm, "set_context"):
+                try:
+                    llm.set_context(label=label, username=username)
+                except Exception as e:
+                    logger.warning(f"set_context 失败: {e}")
+        if self._fallback is not None and hasattr(self._fallback, "set_context"):
+            try:
+                self._fallback.set_context(label=label, username=username)
+            except Exception as e:
+                logger.warning(f"set_context 失败: {e}")
+
+    def close(self) -> None:
+        seen: set[int] = set()
+        for _llm, _name, _entry, pool in self._candidates_fn():
+            if id(pool) not in seen:
+                seen.add(id(pool))
+                try:
+                    pool.close()
+                except Exception:
+                    pass
+        if self._fallback is not None:
+            client = getattr(self._fallback, "client", None)
+            if client and hasattr(client, "close"):
+                try:
+                    client.close()
+                except Exception:
+                    pass
+            self._fallback = None

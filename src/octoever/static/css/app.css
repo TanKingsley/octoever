@@ -709,7 +709,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .modal-close:hover { background:var(--bg); color:var(--text); }
 
 /* ===== Settings Modal（系统设置） ===== */
-.settings-box { max-width:880px; width:94%; padding:0; overflow:hidden; }
+.settings-box { max-width:960px; width:94%; padding:0; overflow:hidden; }
 .modal-head { display:flex; align-items:center; justify-content:space-between; padding:var(--sp-lg) var(--sp-xl); border-bottom:1px solid var(--border); }
 .modal-head h2 { margin:0; }
 .modal-head .modal-close { margin:0; }
@@ -731,8 +731,9 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .set-grid.cols-4 { grid-template-columns:repeat(4,1fr); }
 .set-field { display:flex; flex-direction:column; gap:5px; min-width:0; }
 .set-field > label { font-size:var(--text-xs); color:var(--text-muted); font-weight:500; display:flex; align-items:center; gap:5px; }
-.set-field input, .set-field select { width:100%; padding:7px 10px; border:1px solid var(--border); border-radius:var(--r-sm); font-size:var(--text-base); background:var(--bg); color:var(--text); outline:none; transition:border-color var(--transition), box-shadow var(--transition); }
-.set-field input:focus, .set-field select:focus { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-light); }
+.set-field input, .set-field select, .set-field textarea { width:100%; padding:7px 10px; border:1px solid var(--border); border-radius:var(--r-sm); font-size:var(--text-base); background:var(--bg); color:var(--text); outline:none; transition:border-color var(--transition), box-shadow var(--transition); }
+.set-field input:focus, .set-field select:focus, .set-field textarea:focus { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-light); }
+.set-field textarea { resize:vertical; line-height:1.5; }
 .set-field input[disabled] { opacity:.65; cursor:not-allowed; }
 .set-field select[disabled] { opacity:.65; cursor:not-allowed; }
 .set-test-btn { margin-top:var(--sp-md); }
@@ -754,6 +755,59 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .rel-pill.main { background:var(--surface); color:var(--text); border:1px solid var(--border); }
 .rel-pill.lite { background:var(--bg); color:var(--text-muted); border:1px dashed var(--border); }
 @media (max-width:720px) { .rel-label { min-width:0; width:100%; } }
+
+/* ===== 模型池条目（LLM 设置 tab）===== */
+.pool-entry { border:1px solid var(--border); border-radius:var(--r-sm); margin-bottom:6px; background:var(--surface); overflow:hidden; transition:border-color .15s, box-shadow .15s; }
+.pool-entry.open { border-color:rgba(30,144,255,.5); box-shadow:0 1px 4px rgba(30,144,255,.14); }
+.pool-row { display:flex; align-items:center; gap:8px; padding:5px 10px; cursor:pointer; user-select:none; }
+.pool-row:hover { background:var(--surface-alt); }
+.pool-entry.open .pool-row { background:var(--primary-light); }
+.pool-entry.open .pool-name { color:var(--primary); }
+.pool-status { width:9px; height:9px; border-radius:50%; background:var(--text-muted); opacity:.45; flex:none; }
+.pool-status.testing { background:var(--warning); opacity:1; animation:breathe 1.1s ease-in-out infinite; }
+.pool-status.ok { background:var(--success); opacity:1; }
+.pool-status.err { background:var(--danger); opacity:1; }
+@keyframes breathe { 0%,100% { opacity:.25; box-shadow:0 0 0 0 rgba(245,158,11,.55); } 50% { opacity:1; box-shadow:0 0 0 6px rgba(245,158,11,0); } }
+/* 测试中的旋转加载图标（radar 图标内容已替换为 arc 转圈） */
+.pool-spin { animation:spin 1s linear infinite; }
+/* 添加模型按钮图标稍放大：实心加号 15px 保证一眼可见（覆盖 .btn svg 的 14px） */
+.pool-add-btn svg { width:15px !important; height:15px !important; }
+.pool-test { color:var(--primary); border:1px solid rgba(30,144,255,.35); background:var(--primary-light); }
+.pool-test:hover:not(:disabled) { background:var(--primary); color:#fff; }
+.pool-test:disabled { opacity:.65; cursor:wait; }
+.pool-arr { padding:4px 7px; color:var(--text-muted); background:var(--surface); border:1px solid var(--border); }
+.pool-arr:hover:not(:disabled) { color:var(--primary); border-color:var(--primary); background:var(--primary-light); }
+.pool-arr:disabled { opacity:.3; cursor:not-allowed; }
+.pool-del { color:var(--text-muted); border:1px solid var(--border); background:var(--surface); }
+.pool-del:hover { color:var(--danger); border-color:var(--danger); background:rgba(239,68,68,.07); }
+.pool-del.armed { color:#fff; border-color:var(--danger); background:var(--danger); }
+.pool-del.armed:hover { filter:brightness(1.1); }
+.pool-name { font-weight:600; font-size:12.5px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:180px; }
+.pool-model { font-size:11.5px; color:var(--text-secondary); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:200px; }
+.pool-badge { font-size:10px; padding:1px 6px; border-radius:8px; background:var(--bg); color:var(--text-muted); border:1px solid var(--border); white-space:nowrap; }
+.pool-badge.on { background:rgba(16,185,129,.12); color:var(--success); border-color:rgba(16,185,129,.3); }
+.pool-badge.lite { background:var(--primary-light); color:var(--primary); border-color:rgba(30,144,255,.3); }
+/* 模型池行内 启用开关（紧凑版）+ 主/轻 徽标；两开关（主/轻）在展开表单里
+   主=参与 SQL/知识库主链路（enabled），轻=参与轻量任务（tags 含 light），完全独立
+   @click.stop 挡展开：点开关不展开编辑区 */
+.pool-toggles { display:inline-flex; align-items:center; gap:7px; flex-shrink:0; }
+.pool-tg { display:inline-flex; align-items:center; gap:3px; cursor:pointer; position:relative; user-select:none; }
+.pool-tg input { opacity:0; width:0; height:0; }
+.pool-tg .slider { position:relative; width:26px; height:15px; background:var(--border); border-radius:var(--r-full); transition:.2s; flex-shrink:0; }
+.pool-tg .slider::before { content:""; position:absolute; height:10px; width:10px; left:2.5px; top:2.5px; background:#fff; transition:.2s; border-radius:50%; box-shadow:0 1px 3px rgba(0,0,0,.15); }
+.pool-tg input:checked+.slider { background:var(--primary); }
+.pool-tg input:checked+.slider::before { transform:translateX(11px); }
+.pool-tg-label { font-size:10px; color:var(--text-muted); font-weight:500; line-height:1; }
+.pool-tg.on .pool-tg-label { color:var(--success); font-weight:600; }
+.pool-prio { font-size:11px; color:var(--text-muted); white-space:nowrap; }
+.pool-actions { display:flex; gap:4px; margin-left:auto; flex-shrink:0; }
+.pool-chev { color:var(--text-muted); font-size:11px; flex-shrink:0; }
+.pool-detail { background:var(--surface-alt); border-top:1px solid rgba(30,144,255,.35); padding:10px 10px 8px; }
+.pool-custom-fields { margin-top:2px; padding-top:10px; border-top:1px dashed var(--border); }
+.pool-custom-fields .set-field textarea { font-family:var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:12px; }
+.pool-summary { font-weight:normal; font-size:11px; color:var(--text-muted); display:inline-flex; align-items:center; gap:5px; }
+.pool-num.ok { color:var(--success); } .pool-num.err { color:var(--danger); }
+@media (max-width:720px) { .pool-name { max-width:100px; } .pool-model { max-width:90px; } }
 
 .set-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-sm); padding:var(--sp-md) var(--sp-xl); background:var(--surface); border-top:1px solid var(--border); }
 .set-toolbar-sep { width:1px; height:18px; background:var(--border); margin:0 var(--sp-xs); flex-shrink:0; }

@@ -111,7 +111,7 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
               <label>描述</label>
               <input class="form-input" v-model="createForm.description" placeholder="可选描述" style="width:100%">
             </div>
-            <button class="btn btn-primary" @click="doCreate" :disabled="creating">{{ creating ? '⏳ 创建中...' : '创建空间' }}</button>
+            <button class="btn btn-primary" @click="doCreate" :disabled="creating"><span v-if="creating" v-html="Icons.radar"></span>{{ creating ? '创建中...' : '创建空间' }}</button>
           </div>
           <div v-if="createMsg" class="msg" :class="createMsg.includes('✅')?'msg-ok':'msg-err'">{{ createMsg }}</div>
         </div>

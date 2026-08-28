@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
@@ -96,8 +98,53 @@ _SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret", "smtp_pass", 
 # llm_models 每项内嵌 api_key，同 openai_api_key 视为全局密钥 → 超管专属。
 _SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key", "llm_models"}
 
-# 模型池支持的 provider（与 config 的 Literal 对齐）
-_VALID_LLM_PROVIDERS = {"openai", "anthropic", "ollama"}
+# 模型池支持的 provider（openai/anthropic/ollama 走 _build_llm；poweragent/dify/fastgpt
+# 为智能提取定制业务平台，走 extraction.engine_providers 适配器，密钥字段见下）
+_VALID_LLM_PROVIDERS = {"openai", "anthropic", "ollama", "poweragent", "dify", "fastgpt"}
+_CUSTOM_LLM_PROVIDERS = {"poweragent", "dify", "fastgpt"}
+
+# 模型池条目内会打码回填的密钥字段（含 *** → 按 key 取存量明文）
+_POOL_SECRET_FIELDS = ("api_key", "access_key", "secret_key", "authorization")
+
+# 串行化模型池持久化写（连通性测试并发时多次 read-modify-write .env）
+_POOL_PERSIST_LOCK = threading.Lock()
+
+
+def _persist_pool_test_result(key: str, ok: bool, msg: str) -> str | None:
+    """把单条连通性测试结果写回模型池（.env + 内存 + 热更新）。
+
+    这样测试失败会立即影响轮询顺序（healthy_llms 沉底），不依赖用户点保存；
+    也保证「测试全部」并发写 .env 时串行、不互相覆盖。
+    """
+    from ..llm.model_pool import parse_model_entries
+    if not key:
+        return None
+    with _POOL_PERSIST_LOCK:
+        entries = parse_model_entries(settings.llm_models)
+        target = next((e for e in entries if e.key == key), None)
+        if target is None:
+            return None
+        target.last_test_ok = bool(ok)
+        target.last_test_msg = (msg or "")[:200]
+        target.last_test_at = datetime.now().isoformat(timespec="seconds")
+        new_json = json.dumps([e.to_dict(mask_secret=False) for e in entries], ensure_ascii=False)
+        _write_env_file({"LLM_MODELS": new_json})
+        try:
+            setattr(settings, "llm_models", new_json)
+        except Exception as e:
+            logger.warning(f"llm_models 测试结果热更新失败: {e}")
+        # 热更新：清引擎 + 轻量池，下次轮询按新 last_test_ok 沉底
+        try:
+            from octoever.api import deps as _deps
+            _deps._engine.clear()
+        except Exception as e:
+            logger.warning(f"引擎缓存重置失败（非致命）: {e}")
+        try:
+            from octoever.interpreter import reset_light_llm
+            reset_light_llm()
+        except Exception as e:
+            logger.warning(f"LLM 缓存重置失败（非致命）: {e}")
+        return target.last_test_at
 
 
 def _env_path() -> Path:
@@ -140,9 +187,12 @@ def _write_env_file(updates: dict[str, str]) -> None:
     for k, v in sorted(current.items()):
         # 含 `"` 的值（JSON 如 LLM_MODELS）用单引号包裹：双引号包裹会留下未转义内部引号，
         # 重启后 python-dotenv 解析失败 → 模型池静默消失（配置"失效"的又一根因）。
-        # _read_env_file 的 .strip('"').strip("'") 往返无损，单引号包裹安全。
+        # 值内裸单引号会把 python-dotenv 的单引号值提前闭合（如 last_test_msg 里的 {'task_id': ...}），
+        # 同样解析失败 → 模型池空。转义为 JSON 合法转义 '：dotenv 单引号内容不解析、原样透传，
+        # json.loads 消费时还原回 `'`；_read_env_file 朴素 strip 也原样往返，无损。
         if '"' in v:
-            lines.append(f"{k}='{v}'")
+            escaped = v.replace(chr(39), chr(92) + "u0027")
+            lines.append(f"{k}='{escaped}'")
         elif any(c in v for c in (" ", "#", "=")):
             lines.append(f'{k}="{v}"')
         else:
@@ -646,19 +696,76 @@ async def test_db_connection(req: dict, request: Request):
 
 
 def _resolve_pool_entry(entry: dict) -> dict:
-    """把前端回传的模型池条目解析为完整凭据（masked api_key 按 key 回填存量值）。"""
+    """把前端回传的模型池条目解析为完整凭据（masked 密钥按 key 回填存量值）。
+
+    api_key 之外，poweragent/dify/fastgpt 定制平台的 access_key / secret_key /
+    authorization 同样会打码回传，统一按 key 回填明文供连通性测试。"""
     from ..llm.model_pool import parse_model_entries
     persisted = {e.key: e for e in parse_model_entries(settings.llm_models)}
     entry = dict(entry)
-    ak = str(entry.get("api_key", "") or "")
-    if not ak or "***" in ak:
-        existing = persisted.get(str(entry.get("key", "")))
-        if existing:
-            entry["api_key"] = existing.api_key
+    existing = persisted.get(str(entry.get("key", "")))
+    for _f in _POOL_SECRET_FIELDS:
+        _v = str(entry.get(_f, "") or "")
+        if not _v or "***" in _v:
+            if existing:
+                entry[_f] = getattr(existing, _f, "") or ""
     entry["provider"] = str(entry.get("provider") or settings.llm_provider).lower()
     entry["model"] = str(entry.get("model") or "") or settings.sql_gen_model
     entry.setdefault("base_url", "")
     return entry
+
+
+async def _test_custom_provider(e: dict, provider: str, model: str) -> dict:
+    """测试定制平台 provider（poweragent/dify/fastgpt）连通性——走 extraction 适配器。"""
+    from ..extraction.store import ModelConfig
+    from ..extraction.engine_providers import _PowerAgentLLM, _DifyLLM, _FastGPTLLM
+    from langchain_core.messages import HumanMessage
+    m = ModelConfig(
+        name=e.get("name", "") or model or provider,
+        mode=provider,
+        base_url=e.get("base_url", "") or "",
+        api_key=e.get("api_key", "") or "",
+        model_name=model,
+        agent_id=e.get("agent_id", "") or "",
+        access_key=e.get("access_key", "") or "",
+        secret_key=e.get("secret_key", "") or "",
+        sign_method=e.get("sign_method", "") or "HMAC-SHA256",
+        app_id=e.get("app_id", "") or "",
+        authorization=e.get("authorization", "") or "",
+        dify_inputs=e.get("dify_inputs", "") or "",
+        timeout=15,
+    )
+    _cls = {"poweragent": _PowerAgentLLM, "dify": _DifyLLM, "fastgpt": _FastGPTLLM}[provider]
+    llm = _cls(m, 0.1)
+    resp = await llm.ainvoke([HumanMessage(content="Reply with just: OK")])
+    text = resp.content if hasattr(resp, "content") else str(resp)
+    return {"ok": True, "response": (text or "").strip()[:300], "model": model}
+
+
+async def _test_standard_llm(provider: str, api_key: str, base_url: str, model: str) -> dict:
+    """标准 LLM（openai/anthropic/ollama 兼容系）连通性测试。"""
+    if not api_key:
+        return {"ok": False, "error": "API Key 未填写"}
+    import httpx
+    if provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+        llm = ChatAnthropic(model=model, temperature=0, api_key=api_key, max_tokens=50)
+    elif provider == "ollama":
+        from langchain_ollama import ChatOllama
+        llm = ChatOllama(model=model, temperature=0, base_url=base_url or settings.ollama_base_url)
+    else:
+        from langchain_openai import ChatOpenAI
+        kwargs: dict = {"model": model, "temperature": 0, "api_key": api_key, "max_tokens": 50}
+        if base_url and base_url.strip():
+            kwargs["base_url"] = base_url.strip()
+        # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
+        kwargs["http_client"] = httpx.Client(trust_env=False, timeout=15.0)
+        llm = ChatOpenAI(**kwargs)
+    from ..cost.store import wrap_llm
+    llm = wrap_llm(llm, label="test-llm")
+    response = await llm.ainvoke("Reply with just: OK")
+    text = response.content if hasattr(response, "content") else str(response)
+    return {"ok": True, "response": text.strip(), "model": model}
 
 
 @router.post("/test-llm")
@@ -667,56 +774,155 @@ async def test_llm_connection(req: dict, request: Request):
 
     支持两种形态：
     - 默认单模型测试：openai_api_key / openai_base_url / sql_gen_model
-    - 模型池条目测试：entry 传 {key,provider,model,base_url,api_key}，
-      masked api_key 按 key 回填存量凭据（不要求调用方持有明文）。
+    - 模型池条目测试：entry 传 {key,provider,model,base_url,api_key,...}，
+      masked 密钥按 key 回填存量凭据（不要求调用方持有明文）。
+    定制平台（poweragent/dify/fastgpt）走 extraction 适配器，凭据字段为
+    access_key/secret_key/authorization 等，不受 api_key 空检查约束。
+    条目测试结束后立即把结果持久化回模型池（last_test_ok/msg/at），
+    供重开/保存后展示，并让轮询按结果沉底。
     """
     _require_admin(request)
     entry = req.get("entry")
-    if entry:
-        e = _resolve_pool_entry(entry)
-        provider, api_key, base_url, model = e["provider"], e.get("api_key", ""), e.get("base_url", ""), e["model"]
-    else:
-        provider = settings.llm_provider
-        api_key = req.get("openai_api_key", "") or settings.openai_api_key
-        base_url = req.get("openai_base_url", "") or settings.openai_base_url or ""
-        model = req.get("sql_gen_model", "") or settings.sql_gen_model
-        if not api_key or "***" in api_key:
-            api_key = settings.openai_api_key
-    if not api_key:
-        return {"ok": False, "error": "API Key 未填写"}
+    e = None
     try:
-        import httpx
-        if provider == "anthropic":
-            from langchain_anthropic import ChatAnthropic
-            llm = ChatAnthropic(model=model, temperature=0, api_key=api_key, max_tokens=50)
-        elif provider == "ollama":
-            from langchain_ollama import ChatOllama
-            llm = ChatOllama(model=model, temperature=0, base_url=base_url or settings.ollama_base_url)
+        if entry:
+            e = _resolve_pool_entry(entry)
+            provider, api_key, base_url, model = e["provider"], e.get("api_key", ""), e.get("base_url", ""), e["model"]
+            if provider in ("poweragent", "dify", "fastgpt"):
+                result = await _test_custom_provider(e, provider, model)
+            else:
+                result = await _test_standard_llm(provider, api_key, base_url, model)
         else:
-            from langchain_openai import ChatOpenAI
-            kwargs: dict = {"model": model, "temperature": 0, "api_key": api_key, "max_tokens": 50}
-            if base_url and base_url.strip():
-                kwargs["base_url"] = base_url.strip()
-            # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
-            kwargs["http_client"] = httpx.Client(trust_env=False, timeout=15.0)
-            llm = ChatOpenAI(**kwargs)
-        from ..cost.store import wrap_llm
-        llm = wrap_llm(llm, label="test-llm")
-        response = await llm.ainvoke("Reply with just: OK")
-        text = response.content if hasattr(response, "content") else str(response)
-        return {"ok": True, "response": text.strip(), "model": model}
+            provider = settings.llm_provider
+            api_key = req.get("openai_api_key", "") or settings.openai_api_key
+            base_url = req.get("openai_base_url", "") or settings.openai_base_url or ""
+            model = req.get("sql_gen_model", "") or settings.sql_gen_model
+            if not api_key or "***" in api_key:
+                api_key = settings.openai_api_key
+            result = await _test_standard_llm(provider, api_key, base_url, model)
+    except Exception as ex:
+        result = {"ok": False, "error": str(ex)[:300]}
+    if entry and e is not None:
+        at = _persist_pool_test_result(str(e.get("key", "")), bool(result.get("ok")),
+                                       result.get("response") or result.get("error") or "")
+        result = dict(result)
+        result["msg"] = (result.get("response") or result.get("error") or "").strip()[:200]
+        result["at"] = at
+    return result
+
+
+@router.post("/sync-extraction-models")
+async def sync_extraction_models(request: Request):
+    """把「智能提取-模型配置」的模型一键同步进模型池。
+
+    全部 5 种模式均支持：public/anthropic → openai/anthropic（OpenAI 兼容，走 _build_llm）；
+    poweragent/dify/fastgpt → 定制平台 provider（走 extraction.engine_providers 适配器，
+    接入参数 agent_id/access_key/secret_key/app_id/authorization/dify_inputs 原样带入）。
+
+    合并策略（只追加不覆盖）：key = ext-{模型id} 稳定标识——上次同步来的条目就地刷新
+    （接入参数更新，用户后续调的 priority/enabled/tags 保留），手动添加的同名条目永不
+    覆盖；纯新增追加到末尾（priority 顺延）。已删除的提取模型残留条目保留（快照语义）。
+    """
+    _, _, is_sa = _require_admin(request)
+    if not is_sa:
+        raise HTTPException(status_code=403, detail="仅超级管理员可同步提取模型到模型池")
+
+    from ..api.routes_extraction_utils import get_tenant
+    from ..extraction.store import get_extraction_store
+    from ..llm.model_pool import parse_model_entries
+
+    _MODE_PROVIDER = {
+        "public": "openai",
+        "anthropic": "anthropic",
+        "poweragent": "poweragent",
+        "dify": "dify",
+        "fastgpt": "fastgpt",
+    }
+
+    models = get_extraction_store(get_tenant(request)).list_models()
+    existing = parse_model_entries(settings.llm_models)
+
+    # 以现有池为基础重建：手动条目原样保留，上次同步来的 ext-* 条目丢弃待按最新配置重建
+    new_list: list[dict] = []
+    for e in existing:
+        if e.key.startswith("ext-"):
+            continue
+        new_list.append(e.to_dict(mask_secret=False))
+    by_key = {e.key: e for e in existing}
+    max_prio = max([e.priority for e in existing] or [0])
+
+    synced_items: list[dict] = []
+    added = 0
+    for m in models:
+        provider = _MODE_PROVIDER.get(m.mode or "public")
+        if provider is None:
+            continue  # 理论不可达：5 种模式全覆盖
+        model = (m.model_name or "").strip() or (m.name or "").strip() or provider
+        key = f"ext-{m.id}"
+        entry = {
+            "key": key,
+            "name": m.name or m.model_name or key,
+            "provider": provider,
+            "model": model,
+            "base_url": m.base_url or "",
+            "api_key": m.api_key or "",
+            "enabled": True,
+            "priority": 0,
+            "tags": [],
+            "agent_id": m.agent_id or "",
+            "access_key": m.access_key or "",
+            "secret_key": m.secret_key or "",
+            "sign_method": m.sign_method or "HMAC-SHA256",
+            "callback_url": m.callback_url or "",
+            "app_id": m.app_id or "",
+            "authorization": m.authorization or "",
+            "dify_inputs": m.dify_inputs or "",
+        }
+        old = by_key.get(key)
+        if old is not None:
+            # 上次同步来的条目：刷新接入参数，保留用户调整的 priority/enabled/tags
+            entry["priority"] = old.priority
+            entry["enabled"] = old.enabled
+            entry["tags"] = list(old.tags)
+            synced_items.append({"name": entry["name"], "provider": provider, "updated": True})
+        else:
+            added += 1
+            max_prio += 1
+            entry["priority"] = max_prio
+            synced_items.append({"name": entry["name"], "provider": provider, "updated": False})
+        new_list.append(entry)
+
+    new_json = _normalize_pool(new_list)
+    _write_env_file({"LLM_MODELS": new_json})
+    try:
+        setattr(settings, "llm_models", new_json)
     except Exception as e:
-        return {"ok": False, "error": str(e)[:300]}
+        logger.warning(f"llm_models 热更新失败: {e}")
+    # 热生效：主生成引擎 + 轻量模型池缓存失效，下次调用按新池重建
+    try:
+        from octoever.api import deps as _deps
+        _deps._engine.clear()
+    except Exception as e:
+        logger.warning(f"引擎缓存重置失败（非致命）: {e}")
+    try:
+        from octoever.interpreter import reset_light_llm
+        reset_light_llm()
+    except Exception as e:
+        logger.warning(f"LLM 缓存重置失败（非致命）: {e}")
+
+    logger.info(f"模型池同步提取模型: {len(synced_items)} 条（新增 {added}）")
+    return {"status": "ok", "synced": len(synced_items), "added": added, "items": synced_items}
 
 
 def _normalize_pool(pool: Any) -> str:
-    """校验 + 规范化模型池条目列表，返回持久化 JSON 字符串（含未打码 api_key）。
+    """校验 + 规范化模型池条目列表，返回持久化 JSON 字符串（含未打码密钥）。
 
-    规则：provider 合法、model 非空、masked api_key（***）须按 key 匹配存量条目、
+    规则：provider 合法、model 非空（定制 provider 允许空 → name 兜底）、masked 密钥
+    （api_key/access_key/secret_key/authorization 含 ***）须按 key 匹配存量条目、
     新条目补 uuid key、key 全局唯一。异常抛 400 给前端。
     """
     from uuid import uuid4
-    from ..llm.model_pool import parse_model_entries
+    from ..llm.model_pool import parse_model_entries, _parse_tags
     persisted = {e.key: e for e in parse_model_entries(settings.llm_models)}
     if not isinstance(pool, list):
         raise HTTPException(status_code=400, detail="llm_models 必须是数组")
@@ -730,19 +936,29 @@ def _normalize_pool(pool: Any) -> str:
         if provider not in _VALID_LLM_PROVIDERS:
             raise HTTPException(status_code=400, detail=f"模型池第 {i + 1} 项 provider 非法: {provider}")
         if not model:
-            raise HTTPException(status_code=400, detail=f"模型池第 {i + 1} 项缺少 model")
+            # 定制平台（poweragent/dify/fastgpt）的 model 只是标签，允许空 → 用 name 兜底；
+            # OpenAI 兼容系必须有真实模型名。
+            if provider in _CUSTOM_LLM_PROVIDERS:
+                model = str(item.get("name", "") or "").strip() or provider
+            else:
+                raise HTTPException(status_code=400, detail=f"模型池第 {i + 1} 项缺少 model")
         key = str(item.get("key", "") or "").strip()
         if not key:
             key = uuid4().hex[:12]
         if key in keys:
             raise HTTPException(status_code=400, detail=f"模型池 key 重复: {key}")
         keys.add(key)
-        api_key = str(item.get("api_key", "") or "")
-        if "***" in api_key:
-            existing = persisted.get(key)
-            if not existing:
-                raise HTTPException(status_code=400, detail=f"脱敏 api_key 无匹配存量条目（key={key}）")
-            api_key = existing.api_key
+        # 全部密钥字段统一打码回填（api_key + poweragent/dify/fastgpt 专属密钥）
+        secrets: dict[str, str] = {}
+        for _f in _POOL_SECRET_FIELDS:
+            _v = str(item.get(_f, "") or "")
+            if "***" in _v:
+                existing = persisted.get(key)
+                if not existing:
+                    raise HTTPException(status_code=400, detail=f"脱敏 {_f} 无匹配存量条目（key={key}）")
+                secrets[_f] = getattr(existing, _f, "") or ""
+            else:
+                secrets[_f] = _v
         try:
             enabled = bool(item.get("enabled", True))
         except (ValueError, TypeError):
@@ -757,9 +973,19 @@ def _normalize_pool(pool: Any) -> str:
             "provider": provider,
             "model": model,
             "base_url": str(item.get("base_url", "") or "") or "",
-            "api_key": api_key,
             "enabled": enabled,
             "priority": priority,
+            "tags": _parse_tags(item.get("tags")),
+            "agent_id": str(item.get("agent_id", "") or ""),
+            "sign_method": str(item.get("sign_method", "") or "HMAC-SHA256"),
+            "callback_url": str(item.get("callback_url", "") or ""),
+            "app_id": str(item.get("app_id", "") or ""),
+            "dify_inputs": str(item.get("dify_inputs", "") or ""),
+            # 连通性测试结果（非密钥，保存时保留，供重开展示 + 轮询沉底）
+            "last_test_ok": None if item.get("last_test_ok") is None else bool(item.get("last_test_ok")),
+            "last_test_msg": str(item.get("last_test_msg", "") or "")[:200],
+            "last_test_at": str(item.get("last_test_at", "") or ""),
+            **secrets,
         })
     return json.dumps(normalized, ensure_ascii=False)
 
@@ -868,11 +1094,12 @@ async def update_config(req: dict, request: Request):
             logger.info(f"🔧 主生成引擎缓存已失效（{sorted(_engine_changed)}），下次查询按新配置重建")
         except Exception as e:
             logger.warning(f"引擎缓存重置失败（非致命）: {e}")
-    if changed & {"light_model", "openai_base_url", "openai_api_key", "llm_provider"}:
+    if changed & {"light_model", "openai_base_url", "openai_api_key", "llm_provider",
+                  "llm_models", "llm_failover_cooldown"}:
         try:
             from octoever.interpreter import reset_light_llm
             reset_light_llm()
-            logger.info("🔧 轻量 LLM 缓存已失效，下次调用将使用新配置")
+            logger.info("🔧 轻量 LLM 缓存（含轻量模型池）已失效，下次调用将使用新配置")
         except Exception as e:
             logger.warning(f"LLM 缓存重置失败（非致命）: {e}")
     if "database_url" in changed:

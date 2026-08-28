@@ -445,6 +445,27 @@ class TestModelPoolConfig:
         assert pool[0]["api_key"] == "***"
         assert pool[0]["model"] == "gpt-4o"
 
+    def test_pool_tags_roundtrip(self, sa_client, tmp_data_dir):
+        """tags 端到端往返：GET 下发 → PUT 规范化持久化（数组/逗号字符串/去重）。"""
+        import octoever.config as _config
+        _config.settings.llm_models = json.dumps([
+            {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "sk",
+             "tags": ["light"]}
+        ])
+        pool = sa_client.get("/api/v1/admin/config").json()["config"]["llm_models"]
+        assert pool[0]["tags"] == ["light"]
+        # PUT：逗号字符串 + 重复/大写 应被规范化去重
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "***",
+             "tags": "light,Light, fast "},
+        ]})
+        assert resp.status_code == 200
+        parsed = json.loads(_config.settings.llm_models)
+        assert parsed[0]["tags"] == ["light", "fast"]
+        # GET 再下发一致
+        pool2 = sa_client.get("/api/v1/admin/config").json()["config"]["llm_models"]
+        assert pool2[0]["tags"] == ["light", "fast"]
+
     def test_put_persists_hot_applies_and_roundtrips_env(self, sa_client, tmp_data_dir):
         """PUT 模型池：内存热生效 + override .env 行可被 python-dotenv 解析（引号回归）。"""
         import octoever.config as _config
@@ -536,3 +557,229 @@ class TestModelPoolConfig:
         ]})
         assert resp.status_code == 200
         assert _deps._engine == {}, "模型池变更应清空引擎缓存"
+
+
+class TestSyncExtractionModels:
+    """智能提取模型 → 模型池同步：全部模式映射、key 去重不重复追加、手动条目保留、超管专属。"""
+
+    def _seed(self, *modes):
+        """向 default 租户的提取模型 store 播种指定 mode 的模型。
+
+        直接注入 store 内存缓存（get_extraction_store 是租户单例，list_models 走 _loaded 缓存）——
+        避免走 DB create_model（其 created_at/updated_at 为字符串，SQLite DateTime 列拒绝写入，
+        是既有测试基础设施缺口，与同步逻辑无关）。
+        """
+        from octoever.extraction.store import ModelConfig, get_extraction_store
+        store = get_extraction_store("default")
+        models = []
+        for i, mode in enumerate(modes):
+            if mode == "poweragent":
+                models.append(ModelConfig(
+                    id=f"pa{i}", name="PA模型", mode="poweragent", base_url="https://pa.example",
+                    access_key="AK-1", secret_key="SK-1", agent_id="ag-1", model_name=""))
+            elif mode == "dify":
+                models.append(ModelConfig(
+                    id=f"df{i}", name="Dify模型", mode="dify", base_url="https://dify.example",
+                    authorization="Bearer x", dify_inputs='{"q":"{{content}}"}', model_name=""))
+            else:
+                models.append(ModelConfig(
+                    id=f"op{i}", name="OpenAI模型", mode="public", base_url="https://api.openai.com/v1",
+                    api_key="sk-openai", model_name="gpt-4o"))
+        store._models = {m.id: m for m in models}
+        store._loaded = True
+        return store
+
+    def _reset(self):
+        """清空提取 store 单例缓存 + 池配置，保证用例间独立（store 单例跨测试存活）。"""
+        import octoever.config as _config
+        from octoever.extraction import store as _estore
+        _estore._stores.clear()
+        _config.settings.llm_models = ""
+
+    def test_sync_appends_and_maps_all_modes(self, sa_client, tmp_data_dir):
+        """三种模式全映射进池：poweragent 定制字段原样、public 走 openai。"""
+        import octoever.config as _config
+        self._reset()
+        self._seed("poweragent", "public")
+        resp = sa_client.post("/api/v1/admin/sync-extraction-models")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "ok"
+        assert data["added"] == 2
+        parsed = json.loads(_config.settings.llm_models)
+        assert len(parsed) == 2
+        by_provider = {p["provider"]: p for p in parsed}
+        pa = by_provider["poweragent"]
+        assert pa["access_key"] == "AK-1"
+        assert pa["secret_key"] == "SK-1"
+        assert pa["agent_id"] == "ag-1"
+        assert pa["model"] == "PA模型"  # 空 model_name → name 兜底
+        assert by_provider["openai"]["api_key"] == "sk-openai"
+        assert by_provider["openai"]["model"] == "gpt-4o"
+        assert all(p["key"].startswith("ext-") for p in parsed)
+
+    def test_sync_dify_carries_custom_fields(self, sa_client, tmp_data_dir):
+        import octoever.config as _config
+        self._reset()
+        self._seed("dify")
+        resp = sa_client.post("/api/v1/admin/sync-extraction-models")
+        assert resp.status_code == 200
+        parsed = json.loads(_config.settings.llm_models)
+        assert len(parsed) == 1
+        assert parsed[0]["provider"] == "dify"
+        assert parsed[0]["authorization"] == "Bearer x"
+        assert parsed[0]["dify_inputs"] == '{"q":"{{content}}"}'
+
+    def test_sync_twice_no_duplicates(self, sa_client, tmp_data_dir):
+        """重复同步按 key=ext-{id} 刷新，不无限堆重复。"""
+        import octoever.config as _config
+        self._reset()
+        self._seed("public")
+        sa_client.post("/api/v1/admin/sync-extraction-models")
+        resp = sa_client.post("/api/v1/admin/sync-extraction-models")
+        assert resp.json()["added"] == 0
+        parsed = json.loads(_config.settings.llm_models)
+        assert len(parsed) == 1
+
+    def test_sync_preserves_manual_entries(self, sa_client, tmp_data_dir):
+        """手动添加的池条目在同步后原样保留（只追加不覆盖）。"""
+        import octoever.config as _config
+        self._reset()
+        _config.settings.llm_models = json.dumps([
+            {"key": "manual-1", "name": "手动模型", "provider": "openai", "model": "gpt-4o",
+             "api_key": "sk-manual", "priority": 0}
+        ])
+        self._seed("public")
+        resp = sa_client.post("/api/v1/admin/sync-extraction-models")
+        assert resp.status_code == 200
+        parsed = json.loads(_config.settings.llm_models)
+        assert len(parsed) == 2
+        manual = [p for p in parsed if p["key"] == "manual-1"][0]
+        assert manual["api_key"] == "sk-manual"
+        assert manual["model"] == "gpt-4o"
+
+    def test_sync_empty_extraction_noop(self, sa_client, tmp_data_dir):
+        import octoever.config as _config
+        self._reset()
+        resp = sa_client.post("/api/v1/admin/sync-extraction-models")
+        assert resp.status_code == 200
+        assert resp.json()["added"] == 0
+        assert json.loads(_config.settings.llm_models or "[]") == []
+
+    def test_sync_requires_super_admin(self, client, tmp_data_dir):
+        """租户 admin 调同步端点 → 403（模型池是全局超管配置）。"""
+        resp = client.post("/api/v1/admin/sync-extraction-models")
+        assert resp.status_code == 403
+
+
+class TestPoolTestStatusPersist:
+    """测试结果持久化：连通性测试写回模型池（.env + 内存），_normalize_pool 保存不丢。"""
+
+    def _seed_pool(self):
+        """在 settings.llm_models 播种一条 poweragent 池条目（含专属密钥字段）。"""
+        import octoever.config as _config
+        _config.settings.llm_models = json.dumps([
+            {"key": "k1", "name": "PA", "provider": "poweragent", "model": "PA",
+             "base_url": "https://pa.example", "access_key": "AK-1", "secret_key": "SK-1",
+             "agent_id": "ag-1", "priority": 0}
+        ])
+        return _config
+
+    def test_persist_pool_test_result_updates_pool(self, tmp_data_dir):
+        """直接调用持久化辅助：.env + 内存里的 llm_models 都带上测试结果。"""
+        from octoever.admin.routes import _persist_pool_test_result
+        _config = self._seed_pool()
+        at = _persist_pool_test_result("k1", True, "OK hi")
+        assert at  # 返回时间戳
+        parsed = json.loads(_config.settings.llm_models)
+        assert len(parsed) == 1
+        assert parsed[0]["last_test_ok"] is True
+        assert parsed[0]["last_test_msg"] == "OK hi"
+        assert parsed[0]["last_test_at"] == at
+        # 密钥不受影响（未打码往返）
+        assert parsed[0]["access_key"] == "AK-1"
+
+    def test_persist_pool_test_result_unknown_key_noop(self, tmp_data_dir):
+        """key 不存在 → 不改动池配置。"""
+        from octoever.admin.routes import _persist_pool_test_result
+        _config = self._seed_pool()
+        _persist_pool_test_result("nope", False, "x")
+        parsed = json.loads(_config.settings.llm_models)
+        assert parsed[0].get("last_test_ok") is None
+
+    def test_normalize_pool_preserves_last_test_fields(self, tmp_data_dir):
+        """保存配置时白名单保留 last_test_*，状态不再被保存动作丢弃。"""
+        import octoever.config as _config
+        from octoever.admin.routes import _normalize_pool
+        self._seed_pool()
+        out = json.loads(_normalize_pool([
+            {"key": "k1", "name": "PA", "provider": "poweragent", "model": "PA",
+             "base_url": "https://pa.example", "access_key": "***", "secret_key": "***",
+             "agent_id": "ag-1", "last_test_ok": False, "last_test_msg": "boom",
+             "last_test_at": "2026-08-28T10:00:00"}
+        ]))
+        assert out[0]["last_test_ok"] is False
+        assert out[0]["last_test_msg"] == "boom"
+        assert out[0]["last_test_at"] == "2026-08-28T10:00:00"
+        # 密钥回填不受影响
+        assert out[0]["access_key"] == "AK-1"
+
+    def _post_test_llm(self, sa_client, tmp_data_dir, monkeypatch, entry, fake_result):
+        """POST /test-llm 带 entry；monkeypatch 定制 provider 免真实网络。"""
+        import octoever.admin.routes as _routes
+
+        async def fake_custom_provider(e, provider, model):
+            if isinstance(fake_result, Exception):
+                raise fake_result
+            return dict(fake_result)
+
+        monkeypatch.setattr(_routes, "_test_custom_provider", fake_custom_provider)
+        resp = sa_client.post("/api/v1/admin/test-llm", json={"entry": entry})
+        assert resp.status_code == 200
+        return resp.json()
+
+    def test_llm_connection_persists_on_success(self, sa_client, tmp_data_dir, monkeypatch):
+        _config = self._seed_pool()
+        entry = {"key": "k1", "provider": "poweragent", "model": "PA", "base_url": "https://pa.example",
+                 "access_key": "AK-1", "secret_key": "SK-1", "agent_id": "ag-1"}
+        d = self._post_test_llm(sa_client, tmp_data_dir, monkeypatch, entry,
+                                {"ok": True, "response": "OK", "model": "PA"})
+        assert d["ok"] is True
+        assert d["msg"] == "OK"
+        assert d["at"]
+        parsed = json.loads(_config.settings.llm_models)
+        assert parsed[0]["last_test_ok"] is True
+        assert parsed[0]["last_test_msg"] == "OK"
+
+    def test_llm_connection_persists_on_failure(self, sa_client, tmp_data_dir, monkeypatch):
+        _config = self._seed_pool()
+        entry = {"key": "k1", "provider": "poweragent", "model": "PA", "base_url": "https://pa.example",
+                 "access_key": "AK-1", "secret_key": "SK-1", "agent_id": "ag-1"}
+        d = self._post_test_llm(sa_client, tmp_data_dir, monkeypatch, entry,
+                                RuntimeError("conn refused"))
+        assert d["ok"] is False
+        assert "conn refused" in d["error"]
+        parsed = json.loads(_config.settings.llm_models)
+        assert parsed[0]["last_test_ok"] is False   # 失败也持久化，供轮询沉底
+        assert "conn refused" in parsed[0]["last_test_msg"]
+
+    def test_single_quote_in_msg_survives_env_roundtrip(self, tmp_data_dir):
+        """last_test_msg 含裸单引号（如 {'task_id': '...'}）→ .env 行仍可被 python-dotenv 解析，值不丢。
+
+        回归：此前 _write_env_file 单引号包裹不转义值内裸引号，dotenv 提前闭合 → LLM_MODELS 解析失败 →
+        模型池静默消失（启动时全空）。修复为转义 `'` → `\\u0027`（JSON 合法转义，json.loads 时还原）。
+        """
+        from dotenv import dotenv_values
+        from octoever.admin.routes import _env_path, _persist_pool_test_result
+        _config = self._seed_pool()
+        msg = "Error: {'type': 'forbidden', 'message': 'Request not allowed'}"
+        _persist_pool_test_result("k1", False, msg)
+        # .env 行可被 python-dotenv 解析（此前在此抛 could not parse → LLM_MODELS 缺失）
+        vals = dotenv_values(_env_path())
+        assert "LLM_MODELS" in vals, "单引号未转义导致 dotenv 无法解析 LLM_MODELS"
+        parsed = json.loads(vals["LLM_MODELS"])
+        assert parsed[0]["last_test_msg"] == msg
+        assert parsed[0]["last_test_ok"] is False
+        # 内存态同样还原
+        mem = json.loads(_config.settings.llm_models)
+        assert mem[0]["last_test_msg"] == msg

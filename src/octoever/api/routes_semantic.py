@@ -68,7 +68,7 @@ async def get_semantic(request: Request):
 @router.post("/semantic/suggest/{ftype}")
 async def suggest_semantic(request: Request, ftype: str, req: dict):
     """AI 智能生成术语/指标建议（基于分组和已有数据）。"""
-    from ..llm.langchain_agent import _build_llm
+    from ..interpreter import _get_light_llm
     from langchain_core.messages import SystemMessage, HumanMessage
     category = req.get("category", "")
     existing = req.get("existing", [])
@@ -76,7 +76,7 @@ async def suggest_semantic(request: Request, ftype: str, req: dict):
     cat_text = f"在「{category}」分组下" if category else ""
     prompt_type = "术语" if ftype == "term" else "业务指标"
     example = "名称,别名,一句话定义" if ftype == "term" else "名称,别名,SQL表达式"
-    llm = _build_llm(model=settings.light_model, temperature=0.5, cost_label="semantic")
+    llm = _get_light_llm("semantic")
     messages = [
         SystemMessage(content=f"你是{prompt_type}专家。基于已有{prompt_type}，{cat_text}生成5条可能的{prompt_type}建议。只返回JSON数组：[\"{example}\"]，不要其他文字。"),
         HumanMessage(content=f"已有{prompt_type}：\n{existing_text}\n\n请生成5条新{prompt_type}建议："),

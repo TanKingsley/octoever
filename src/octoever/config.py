@@ -33,7 +33,13 @@ class Settings(BaseSettings):
     llm_reasoning_effort: str = "low"  # deepseek-v4-flash 思考档位：low/high/max=开启思考（供前端实时展示思考链），
                                        # none=关闭（最快）。注意 high 会对修复提示跑出 2 万+ token 的内部推理（实测 205s）
     # 多模型池（按优先级故障切换）：JSON 数组字符串，每项
-    # {"key","name","provider","model","base_url","api_key","enabled","priority"}。
+    # {"key","name","provider","model","base_url","api_key","enabled","priority","tags"}。
+    # provider 除 openai/anthropic/ollama（走 _build_llm）外，还支持 poweragent/dify/fastgpt——
+    # 即「智能提取-模型配置」同步进来的定制业务平台（走 extraction.engine_providers 适配器），
+    # 条目可带 agent_id/access_key/secret_key/sign_method/callback_url（poweragent）、
+    # app_id/authorization（fastgpt）、authorization/dify_inputs（dify）等专属字段。
+    # tags: 用途标签数组，含 "light" 表示该模型可用于轻量模型场景（洞察解读/追问/评分/自检等），
+    # 轻量任务按池内 light 条目故障切换，池内无 light 条目或全部失败时回退 light_model 单模型。
     # 池为空时行为与单模型（llm_provider/openai_api_key/sql_gen_model）完全一致。
     llm_models: str = ""
     # 失败模型冷却秒数：某模型生成失败后冷却期内跳过，冷却结束自动恢复进轮询
@@ -151,6 +157,7 @@ class Settings(BaseSettings):
 
     # ---- 多租户 ----
     jwt_secret: str = "octoever-dev-secret-change-in-production"
+    jwt_refresh_hours: int = 6  # 滑动续期阈值：token 剩余 <6h 时随响应头 X-Refresh-Token 签发新 token，活跃会话不掉线
     # 测试认证旁路：仅测试环境显式设为 "1" 时生效（配合 jwt_secret="test-bypass"）
     test_auth_bypass: str = ""
     # 租户配置: {"tenant_a": {"database_url": "postgresql://..."}}

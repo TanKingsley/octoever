@@ -18,10 +18,14 @@ const UPLOAD_EXTS = ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jp
   if (!token) { window.location.href = '/login'; }
   const orig = window.fetch;
   window.fetch = function(url, opts={}) {
-    if (typeof url === 'string' && url.startsWith('/api/')) {
-      opts.headers = { ...(opts.headers||{}), 'Authorization': 'Bearer ' + token };
+    // 每次读 localStorage：滑动续期后新 token 立即生效
+    const t = localStorage.getItem('nl2sql_token');
+    if (typeof url === 'string' && url.startsWith('/api/') && t) {
+      opts.headers = { ...(opts.headers||{}), 'Authorization': 'Bearer ' + t };
     }
     return orig(url, opts).then(r => {
+      const refreshed = r && r.headers && r.headers.get('X-Refresh-Token');
+      if (refreshed) localStorage.setItem('nl2sql_token', refreshed);
       if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; }
       return r;
     });

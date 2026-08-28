@@ -1,9 +1,10 @@
-"""ModelPool / parse_model_entries 单元测试 —— 多模型池解析、优先级、冷却。"""
+"""ModelPool / parse_model_entries 单元测试 —— 多模型池解析、优先级、冷却、tag、故障切换。"""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
-from octoever.llm.model_pool import ModelEntry, ModelPool, parse_model_entries
+from octoever.llm.model_pool import FailoverLLM, ModelEntry, ModelPool, _default_builder, parse_model_entries
 
 
 def _j(entries):
@@ -61,6 +62,38 @@ class TestParseModelEntries:
     def test_base_url_empty_becomes_none(self):
         entries = parse_model_entries(_j([{"provider": "openai", "model": "gpt-4o", "base_url": ""}]))
         assert entries[0].base_url is None
+
+    def test_last_test_fields_parsed(self):
+        """连通性测试结果字段：bool/None 保留、msg 截断 200、字符串 "false" 归一为 False。"""
+        entries = parse_model_entries(_j([
+            {"provider": "openai", "model": "A", "last_test_ok": False, "last_test_msg": "x" * 300,
+             "last_test_at": "2026-08-28T10:00:00"},
+            {"provider": "openai", "model": "B", "last_test_ok": True, "last_test_msg": "ok"},
+            {"provider": "openai", "model": "C"},
+            {"provider": "openai", "model": "D", "last_test_ok": "false"},
+        ]))
+        assert entries[0].last_test_ok is False
+        assert len(entries[0].last_test_msg) <= 200  # 超长摘要截断
+        assert entries[0].last_test_at == "2026-08-28T10:00:00"
+        assert entries[1].last_test_ok is True
+        assert entries[1].last_test_msg == "ok"
+        assert entries[2].last_test_ok is None          # 未测试
+        assert entries[2].last_test_msg == ""
+        assert entries[3].last_test_ok is False         # 字符串 "false" 归一化
+
+    def test_tags_parsed_and_deduplicated(self):
+        """tags 支持数组 / 逗号字符串，统一小写、strip、去重；非法值忽略。"""
+        entries = parse_model_entries(_j([
+            {"provider": "openai", "model": "A", "tags": ["light", "Light", " fast "]},
+            {"provider": "openai", "model": "B", "tags": "light,heavy"},
+            {"provider": "openai", "model": "C"},
+            {"provider": "openai", "model": "D", "tags": 123},
+        ]))
+        assert entries[0].tags == ["light", "fast"]
+        assert entries[1].tags == ["light", "heavy"]
+        assert entries[2].tags == []
+        assert entries[3].tags == []
+        assert entries[0].to_dict()["tags"] == ["light", "fast"]
 
 
 class TestModelPool:
@@ -163,12 +196,219 @@ class TestModelPool:
         t[0] += 2
         assert [e.model for e in pool.healthy_llms()] == ["A"]
 
+    def test_failed_test_models_sink_to_bottom(self):
+        """测试失败的模型沉底兜底：正常模型永远优先，失败模型排最末（不剔除）。"""
+        pool = ModelPool(_j([
+            {"key": "a", "provider": "openai", "model": "A", "priority": 0, "last_test_ok": False},
+            {"key": "b", "provider": "openai", "model": "B", "priority": 1, "last_test_ok": True},
+            {"key": "c", "provider": "openai", "model": "C", "priority": 2},
+        ]), llm_builder=_builder)
+        assert [e.model for e in pool.healthy_llms()] == ["B", "C", "A"]
+
+    def test_sunk_group_keeps_priority_order(self):
+        """沉底组内仍按 priority 升序（稳定排序），不破坏原有相对顺序。"""
+        pool = ModelPool(_j([
+            {"key": "a", "provider": "openai", "model": "A", "priority": 0, "last_test_ok": False},
+            {"key": "b", "provider": "openai", "model": "B", "priority": 1, "last_test_ok": False},
+            {"key": "c", "provider": "openai", "model": "C", "priority": 2, "last_test_ok": True},
+        ]), llm_builder=_builder)
+        assert [e.model for e in pool.healthy_llms()] == ["C", "A", "B"]
+
+    def test_failed_test_model_still_fallback(self):
+        """沉底 ≠ 剔除：全池测试失败时仍作为最后兜底，池不因测试结果变空。"""
+        pool = ModelPool(_j([
+            {"key": "a", "provider": "openai", "model": "A", "last_test_ok": False},
+        ]), llm_builder=_builder)
+        assert [e.model for e in pool.healthy_llms()] == ["A"]
+
+    def test_required_tag_filters_healthy(self):
+        """required_tag 只返回带该 tag 的条目（轻量池用 tag=light 过滤）；未设置全返回。"""
+        pool = ModelPool(_j([
+            {"provider": "openai", "model": "A", "priority": 0, "tags": ["light"]},
+            {"provider": "openai", "model": "B", "priority": 1, "tags": ["heavy"]},
+            {"provider": "openai", "model": "C", "priority": 2, "tags": ["light", "heavy"]},
+        ]), llm_builder=_builder, required_tag="light")
+        assert [e.model for e in pool.healthy_llms()] == ["A", "C"]
+        # 无 required_tag（SQL/RAG 池）：全返回
+        pool2 = ModelPool(_j([
+            {"provider": "openai", "model": "A", "tags": ["light"]},
+            {"provider": "openai", "model": "B", "tags": ["heavy"]},
+        ]), llm_builder=_builder)
+        assert [e.model for e in pool2.healthy_llms()] == ["A", "B"]
+
+    def test_main_light_switches_independent(self):
+        """主/轻两开关完全独立：主池（无 required_tag）只看 enabled；
+        轻量池（required_tag=light）只看 tag，不看 enabled——
+        「关主+开轻」的条目只服务轻量任务。"""
+        pool = ModelPool(_j([
+            {"provider": "openai", "model": "LightOnly", "tags": ["light"], "enabled": False, "priority": 0},
+            {"provider": "openai", "model": "MainOnly", "enabled": True, "priority": 1},
+            {"provider": "openai", "model": "Both", "tags": ["light"], "enabled": True, "priority": 2},
+            {"provider": "openai", "model": "None", "enabled": False, "priority": 3},
+        ]), llm_builder=_builder)
+        assert [e.model for e in pool.healthy_llms()] == ["MainOnly", "Both"]
+        light = ModelPool(_j([
+            {"provider": "openai", "model": "LightOnly", "tags": ["light"], "enabled": False, "priority": 0},
+            {"provider": "openai", "model": "Both", "tags": ["light"], "enabled": True, "priority": 1},
+            {"provider": "openai", "model": "None", "enabled": False, "priority": 2},
+        ]), llm_builder=_builder, required_tag="light")
+        assert [e.model for e in light.healthy_llms()] == ["LightOnly", "Both"]
+
+    def test_has_entries_with_tag(self):
+        """has_entries_with_tag 只看配置，与健康状态/启用无关。"""
+        pool = ModelPool(_j([
+            {"provider": "openai", "model": "A", "tags": ["light"], "enabled": False},
+            {"provider": "openai", "model": "B"},
+        ]), llm_builder=_builder)
+        assert pool.has_entries_with_tag("light") is True
+        assert pool.has_entries_with_tag("nope") is False
+
+
+class TestFailoverLLM:
+    """FailoverLLM 透明故障切换：首候选失败冷却切第二、池空/全失败回退单模型。"""
+
+    class _FakePool:
+        def __init__(self):
+            self.failures = []
+            self.successes = []
+
+        def mark_failure(self, e, cooldown=None):
+            self.failures.append(e.model)
+
+        def mark_success(self, e):
+            self.successes.append(e.model)
+
+        def close(self):
+            pass
+
+    class _FakeLLM:
+        def __init__(self, model, fail=False):
+            self.model = model
+            self.fail = fail
+
+        async def ainvoke(self, messages, **kwargs):
+            if self.fail:
+                raise RuntimeError(f"boom-{self.model}")
+            return SimpleNamespace(content=f"ok-{self.model}")
+
+    def _cand(self, model, fail=False):
+        pool = self._FakePool()
+        entry = ModelEntry(key=model, model=model)
+        return (self._FakeLLM(model, fail), model, entry, pool), pool
+
+    def test_switches_to_next_candidate_on_failure(self):
+        (c1, p1) = self._cand("A", fail=True)
+        (c2, p2) = self._cand("B")
+        flm = FailoverLLM(candidates_fn=lambda: [c1, c2],
+                          fallback_builder=lambda: self._FakeLLM("fb"))
+        res = asyncio.run(flm.ainvoke(["hi"]))
+        assert res.content == "ok-B"
+        assert p1.failures == ["A"]       # 首候选失败已冷却
+        assert p2.successes == ["B"]      # 第二候选成功
+
+    def test_falls_back_when_candidates_empty(self):
+        flm = FailoverLLM(candidates_fn=lambda: [],
+                          fallback_builder=lambda: self._FakeLLM("fb"))
+        res = asyncio.run(flm.ainvoke(["hi"]))
+        assert res.content == "ok-fb"
+
+    def test_falls_back_when_all_candidates_fail(self):
+        (c1, p1) = self._cand("A", fail=True)
+        flm = FailoverLLM(candidates_fn=lambda: [c1],
+                          fallback_builder=lambda: self._FakeLLM("fb"))
+        res = asyncio.run(flm.ainvoke(["hi"]))
+        assert res.content == "ok-fb"
+        assert p1.failures == ["A"]
+
+
+class TestCustomProviders:
+    """poweragent/dify/fastgpt 定制平台（智能提取同步进池）：解析、打码、空 model 兜底、builder 分派。"""
+
+    def test_parse_custom_provider_and_fields(self):
+        entries = parse_model_entries(_j([
+            {"key": "p1", "provider": "poweragent", "model": "", "name": "PA",
+             "base_url": "https://pa", "access_key": "AK", "secret_key": "SK", "agent_id": "ag1"},
+            {"key": "d1", "provider": "dify", "model": "", "name": "Dify",
+             "base_url": "https://dify", "authorization": "Bearer x", "dify_inputs": '{"q":"{{content}}"}'},
+            {"key": "f1", "provider": "fastgpt", "model": "", "name": "Fast",
+             "base_url": "https://fg", "app_id": "a1", "authorization": "Bearer y"},
+        ]))
+        assert len(entries) == 3
+        assert entries[0].access_key == "AK"
+        assert entries[0].secret_key == "SK"
+        assert entries[0].agent_id == "ag1"
+        # 定制 provider 空 model → name 兜底（非 OpenAI 兼容系仍要求 model 非空）
+        assert entries[0].model == "PA"
+        assert entries[1].model == "Dify"
+        assert entries[1].dify_inputs == '{"q":"{{content}}"}'
+        assert entries[2].app_id == "a1"
+        assert entries[2].authorization == "Bearer y"
+
+    def test_openai_still_requires_model(self):
+        """非定制 provider 空 model 依旧跳过（语义不变）。"""
+        entries = parse_model_entries(_j([
+            {"provider": "openai", "model": ""},
+            {"provider": "openai", "model": "gpt-4o"},
+        ]))
+        assert len(entries) == 1
+        assert entries[0].model == "gpt-4o"
+
+    def test_custom_provider_secrets_masked_in_to_dict(self):
+        e = parse_model_entries(_j([
+            {"key": "p1", "provider": "poweragent", "model": "PA",
+             "access_key": "AK", "secret_key": "SK", "authorization": "Bearer x"}
+        ]))[0]
+        d = e.to_dict()
+        assert d["access_key"] == "***"
+        assert d["secret_key"] == "***"
+        assert d["authorization"] == "***"
+        assert d["agent_id"] == ""
+        assert e.to_dict(mask_secret=False)["access_key"] == "AK"
+
+    def test_default_builder_dispatches_custom_providers(self):
+        from octoever.extraction.engine_providers import _PowerAgentLLM, _DifyLLM, _FastGPTLLM
+        entries = parse_model_entries(_j([
+            {"key": "p1", "provider": "poweragent", "model": "PA", "base_url": "https://pa",
+             "access_key": "AK", "secret_key": "SK", "agent_id": "ag1"},
+            {"key": "d1", "provider": "dify", "model": "Dify", "base_url": "https://dify",
+             "authorization": "Bearer x", "dify_inputs": '{"q":"{{content}}"}'},
+            {"key": "f1", "provider": "fastgpt", "model": "Fast", "base_url": "https://fg",
+             "app_id": "a1", "authorization": "Bearer y"},
+        ]))
+        assert isinstance(_default_builder("poweragent", "PA", entry=entries[0]), _PowerAgentLLM)
+        assert isinstance(_default_builder("dify", "Dify", entry=entries[1]), _DifyLLM)
+        assert isinstance(_default_builder("fastgpt", "Fast", entry=entries[2]), _FastGPTLLM)
+
+    def test_model_pool_builds_custom_provider_via_entry(self):
+        """ModelPool.healthy_llms 懒构建定制 provider 条目（构造不联网）。"""
+        from octoever.extraction.engine_providers import _PowerAgentLLM
+        pool = ModelPool(_j([
+            {"key": "p1", "provider": "poweragent", "model": "PA", "base_url": "https://pa",
+             "access_key": "AK", "secret_key": "SK", "agent_id": "ag1"},
+        ]))
+        healthy = pool.healthy_llms()
+        assert len(healthy) == 1
+        assert isinstance(healthy[0].llm, _PowerAgentLLM)
+        assert healthy[0].llm._model.access_key == "AK"
+
 
 class TestModelEntryToDict:
     def test_mask_and_unmask(self):
-        e = ModelEntry(key="k1", model="gpt-4o", api_key="sk-secret", priority=1, enabled=False)
+        e = ModelEntry(key="k1", model="gpt-4o", api_key="sk-secret", priority=1, enabled=False,
+                       tags=["light"])
         masked = e.to_dict(mask_secret=True)
         assert masked["api_key"] == "***"
         assert masked["priority"] == 1
         assert masked["enabled"] is False
+        assert masked["tags"] == ["light"]
         assert e.to_dict(mask_secret=False)["api_key"] == "sk-secret"
+
+    def test_last_test_fields_in_to_dict_not_masked(self):
+        """测试结果字段非密钥：原样输出（持久化往返不丢）。"""
+        e = ModelEntry(key="k1", model="gpt-4o", last_test_ok=False, last_test_msg="boom",
+                       last_test_at="2026-08-28T10:00:00")
+        for mask in (True, False):
+            d = e.to_dict(mask_secret=mask)
+            assert d["last_test_ok"] is False
+            assert d["last_test_msg"] == "boom"
+            assert d["last_test_at"] == "2026-08-28T10:00:00"

@@ -1329,9 +1329,9 @@ async def polish_text(request: Request, req: dict):
     text = req.get("text", "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="文本不能为空")
-    from ..llm.langchain_agent import _build_llm
+    from ..interpreter import _get_light_llm
     from langchain_core.messages import SystemMessage, HumanMessage
-    llm = _build_llm(model=settings.light_model, temperature=0.3, cost_label="explain")
+    llm = _get_light_llm("explain")
     messages = [
         SystemMessage(content="你是文本润色助手。优化输入文本为更专业、更清晰的业务语言。直接输出优化后的文本，不要解释，不要加引号。"),
         HumanMessage(content=text),
@@ -1363,9 +1363,9 @@ async def generate_report(req: dict, request: Request):
         summary_lines.append("")
     data_text = "\n".join(summary_lines)
     # 调用轻量模型生成报告
-    from ..llm.langchain_agent import _build_llm
+    from ..interpreter import _get_light_llm
     from langchain_core.messages import SystemMessage, HumanMessage
-    llm = _build_llm(model=settings.light_model, temperature=0.3, cost_label="explain")
+    llm = _get_light_llm("explain")
     messages = [
         SystemMessage(content="你是数据分析报告撰写专家。根据看板数据生成一份简洁的周报/月报摘要。用中文输出，包含：总体概览、关键指标、趋势分析、需要关注的问题。使用 markdown 格式。"),
         HumanMessage(content=data_text + "\n\n请生成数据报告摘要："),
@@ -1384,13 +1384,13 @@ async def generate_report(req: dict, request: Request):
 @router.post("/analyze")
 async def analyze_data(req: dict, request: Request):
     """直接调 LLM 分析数据，不触发 SQL 管线。"""
-    from ..llm.langchain_agent import _build_llm
+    from ..interpreter import _get_light_llm
     from langchain_core.messages import HumanMessage
     prompt = req.get("prompt", "")
     if not prompt:
         raise HTTPException(status_code=400, detail="Missing prompt")
     try:
-        llm = _build_llm(model=settings.light_model, temperature=0.3, cost_label="analyze")
+        llm = _get_light_llm("analyze")
         logger.info(f"[analyze] 请求分析，prompt 长度={len(prompt)}")
         logger.debug(f"[analyze] prompt:\n{prompt}")
         response = await llm.ainvoke([HumanMessage(content=prompt)])

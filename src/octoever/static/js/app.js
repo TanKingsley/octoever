@@ -1946,7 +1946,7 @@ app.component('datasource-modal', {
         </div>
         <div class="set-toolbar" style="border-top:none;padding:0;margin-top:12px">
           <button class="btn btn-sm btn-primary" @click="save"><span v-html="Icons.save"></span> 保存</button>
-          <button class="btn btn-sm" @click="testConn()" :disabled="testing"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> {{ testing ? '测试中...' : '测试连接' }}</button>
+          <button class="btn btn-sm" @click="testConn()" :disabled="testing"><span v-html="testing?Icons.radar:Icons.test"></span> {{ testing ? '测试中...' : '测试连接' }}</button>
           <button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button>
           <span v-if="testResult && testResult.ok" class="set-msg ok" style="margin:0">✅ 连接成功，发现 {{ (testResult.list_mode==='databases' ? (testResult.databases||[]).length : (testResult.tables||[]).length) }} {{ testResult.list_mode==='databases' ? '个数据库' : '张表' }}{{ testResult.list_mode==='databases' && (testResult.databases||[]).length ? '：' + (testResult.databases||[]).join('、') : '' }}</span>
           <span v-else-if="testResult && testResult.error" class="set-msg err" style="margin:0">❌ {{ testResult.error }}</span>
@@ -2275,16 +2275,20 @@ app.component('user-manage-modal', {
 app.component('settings-modal', {
   props: ['open'], emits: ['close'],
   data() { return { cfg:{}, loading:false, msg:'', tab:'llm', testMsg:'', llmMsg:'', testing:false,
-    poolDraft:[], poolTesting:{}, poolTestMsg:{}, relOpen:false, shortcuts: [
+    poolDraft:[], poolTestBusy:false, poolSyncBusy:false, relOpen:false, shortcuts: [
     {key:'Ctrl+Enter', desc:'发送查询'},{key:'Ctrl+K', desc:'切换暗色/亮色'},
     {key:'Ctrl+B', desc:'切换Schema面板'},{key:'Ctrl+H', desc:'切换历史面板'},
     {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
     {key:'Enter', desc:'发送查询（输入框聚焦时）'},{key:'Shift+Enter', desc:'输入框换行'},
   ] }; },
-  computed: { isSA() { return App.role === 'super_admin'; } },
+  computed: {
+    isSA() { return App.role === 'super_admin'; },
+    poolOkCount() { return this.poolDraft.filter(e => e._status === 'ok').length; },
+    poolErrCount() { return this.poolDraft.filter(e => e._status === 'err').length; },
+  },
   async mounted() { await this.load(); },
   methods: {
-    async load() { this.loading=true; try{const r=await fetch('/api/v1/admin/config');const d=await r.json();this.cfg=d.config||{};if(!this.cfg.db)this.cfg.db={db_type:'sqlite',db_host:'',db_port:'',db_user:'',db_pass:'',db_name:''};this.poolDraft=JSON.parse(JSON.stringify(this.cfg.llm_models||[]));this.poolTesting={};this.poolTestMsg={};}catch(e){} this.loading=false; },
+    async load() { this.loading=true; try{const r=await fetch('/api/v1/admin/config');const d=await r.json();this.cfg=d.config||{};if(!this.cfg.db)this.cfg.db={db_type:'sqlite',db_host:'',db_port:'',db_user:'',db_pass:'',db_name:''};this.poolDraft=JSON.parse(JSON.stringify(this.cfg.llm_models||[]));this.poolDraft.forEach(e=>{e._expanded=false;if(e.last_test_ok===true){e._status='ok';e._msg='✅ 上次测试成功'+(e.last_test_msg?(': '+e.last_test_msg):'');}else if(e.last_test_ok===false){e._status='err';e._msg='❌ 上次测试失败'+(e.last_test_msg?(': '+e.last_test_msg):'');}else{e._status='idle';e._msg='';}});}catch(e){} this.loading=false; },
     async loadMasking() { this.maskLoading=true; try{const r=await fetch('/api/v1/masking/config'); this.maskConfig=await r.json(); const s=await fetch('/api/v1/schema').then(r=>r.json()); this.maskSchema=s.tables||[]; }catch(e){} this.maskLoading=false; },
     async setMaskRule(table, col, rule) {
       await fetch('/api/v1/masking/config', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({table,column:col,rule}) });
@@ -2294,36 +2298,89 @@ app.component('settings-modal', {
     async save() { this.loading=true;this.msg=''; try{var p=this.cfg;if(App.role!=='super_admin'){p=Object.assign({},this.cfg);delete p.db;delete p.llm_models;}else{p.llm_models=this.poolDraft;}const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();this.msg=r.ok?('✅ '+(d.note||'已保存，模型/数据库配置立即生效')):'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
     async backupAll() { try{const r=await fetch('/api/v1/admin/backup');const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
     restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(!confirm('恢复将覆盖当前全部配置数据，确定？'))return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败','error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
-    async testLLM() { this.testing=true;this.llmMsg='⏳ 测试中...'; try{const r=await fetch('/api/v1/admin/test-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();if(!r.ok){this.llmMsg='❌ '+(d.detail||'失败');return;}this.llmMsg=d.ok?'✅ 成功! 响应: '+d.response:'❌ '+ (d.error||'失败');}catch(e){this.llmMsg='❌ 网络错误'} this.testing=false; },
-    async testConnection() { this.testing=true;this.testMsg='⏳'; try{const r=await fetch('/api/v1/admin/test-db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({db:this.cfg.db})});const d=await r.json();if(!r.ok){this.testMsg='❌ '+(d.detail||'失败');return;}const cnt=d.list_mode==='databases'?(d.databases||[]).length:(d.tables||[]).length;this.testMsg=d.ok?('✅ 连接成功! '+cnt+(d.list_mode==='databases'?' 个库':' 表')):'❌ '+(d.error||'失败')+(d.url?' ['+d.url+']':'');}catch(e){this.testMsg='❌ 网络错误'} this.testing=false; },
+    async testLLM() { this.testing=true;this.llmMsg='测试中...'; try{const r=await fetch('/api/v1/admin/test-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();if(!r.ok){this.llmMsg='❌ '+(d.detail||'失败');return;}this.llmMsg=d.ok?'✅ 成功! 响应: '+d.response:'❌ '+ (d.error||'失败');}catch(e){this.llmMsg='❌ 网络错误'} this.testing=false; },
+    async testConnection() { this.testing=true;this.testMsg='测试中...'; try{const r=await fetch('/api/v1/admin/test-db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({db:this.cfg.db})});const d=await r.json();if(!r.ok){this.testMsg='❌ '+(d.detail||'失败');return;}const cnt=d.list_mode==='databases'?(d.databases||[]).length:(d.tables||[]).length;this.testMsg=d.ok?('✅ 连接成功! '+cnt+(d.list_mode==='databases'?' 个库':' 表')):'❌ '+(d.error||'失败')+(d.url?' ['+d.url+']':'');}catch(e){this.testMsg='❌ 网络错误'} this.testing=false; },
     isSQLite() { return (this.cfg.db||{}).db_type==='sqlite'; },
     dbPreview() { const d=this.cfg.db||{}; if(!d.db_type)return ''; if(d.db_type==='sqlite')return d.db_name?'sqlite:///'+d.db_name:''; const dr={mysql:'pymysql',postgresql:'psycopg2',oracle:'oracledb',mssql:'pyodbc'}[d.db_type]||''; const p=dr?d.db_type+'+'+dr:d.db_type; var parts=[]; if(d.db_user)parts.push(d.db_user+(d.db_pass?':***':'')+'@'); if(d.db_host)parts.push(d.db_host); if(d.db_port)parts.push(':'+d.db_port); if(d.db_name)parts.push('/'+d.db_name); return parts.length>0?p+'://'+parts.join(''):p+'://'; },
     async loadUsers() { try{this.users=await fetch('/api/v1/admin/users').then(r=>r.json());}catch(e){} },
     async addUser() { const u=this.newUser; if(!u.username||!u.password)return; try{await fetch('/api/v1/admin/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(u)});this.newUser={username:'',password:'',tenant_id:'default',role:'user'};await this.loadUsers();Q.toast('用户已创建','success');}catch(e){Q.toast('创建失败','error');} },
     async delUser(uname) { if(!confirm('删除 '+uname+'?'))return; try{await fetch('/api/v1/admin/users/'+uname,{method:'DELETE'});await this.loadUsers();Q.toast('已删除','success');}catch(e){Q.toast('删除失败','error');} },
-    poolAdd() { this.poolDraft.push({ key:'', name:'', provider:'openai', model:'', base_url:'', api_key:'', enabled:true, priority:this.poolDraft.length }); },
-    poolRemove(i) { this.poolDraft.splice(i,1); this.poolRenumber(); delete this.poolTestMsg[i]; },
+    poolAdd() { this.poolDraft.push({ key:'', name:'', provider:'openai', model:'', base_url:'', api_key:'', enabled:true, priority:this.poolDraft.length, tags:[], agent_id:'', access_key:'', secret_key:'', sign_method:'HMAC-SHA256', callback_url:'', app_id:'', authorization:'', dify_inputs:'', last_test_ok:null, last_test_msg:'', last_test_at:'', _expanded:true, _status:'idle', _msg:'', _confirmDel:false }); },
+    toggleLightTag(e) { const tags = Array.isArray(e.tags) ? e.tags : (e.tags = []); const idx = tags.indexOf('light'); if (idx >= 0) tags.splice(idx, 1); else tags.push('light'); },
+    async poolSync() {
+      if (!this.poolDraft.length && !confirm('当前池子为空，确认从智能提取同步？')) return;
+      this.poolSyncBusy = true;
+      try {
+        const r = await fetch('/api/v1/admin/sync-extraction-models', { method:'POST' });
+        const d = await r.json();
+        if (!r.ok) { Q.toast('❌ '+(d.detail||'同步失败'), 'error'); return; }
+        await this.load();
+        Q.toast(`✅ 已同步 ${d.synced} 个模型（新增 ${d.added}）`, 'success');
+      } catch(e) { Q.toast('❌ 网络错误', 'error'); }
+      this.poolSyncBusy = false;
+    },
+    poolRemove(i) {
+      // 两段式删除：首次点击进入 armed（高亮 + 确认提示），再次点击才真正删除
+      const e = this.poolDraft[i];
+      if (!e) return;
+      if (e._confirmDel) {
+        if (e._delTimer) { clearTimeout(e._delTimer); e._delTimer = null; }
+        this.poolDraft.splice(i, 1);
+        this.poolRenumber();
+        return;
+      }
+      e._confirmDel = true;
+      if (e._delTimer) clearTimeout(e._delTimer);
+      e._delTimer = setTimeout(() => { e._confirmDel = false; e._delTimer = null; }, 3000);
+    },
+    poolDisarmDel(e) { if (!e) return; e._confirmDel = false; if (e._delTimer) { clearTimeout(e._delTimer); e._delTimer = null; } },
     poolRenumber() { this.poolDraft.forEach(function(e,i){ e.priority=i; }); },
     poolMove(i, dir) {
       const j = i + dir;
       if (j<0 || j>=this.poolDraft.length) return;
       const arr = this.poolDraft;
+      this.poolDisarmDel(arr[i]); this.poolDisarmDel(arr[j]);
       const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
       this.poolRenumber();
     },
-    async poolTest(i) {
-      const e = this.poolDraft[i];
-      if (!e || !(e.model||'').trim()) return Q.toast('请先填写模型名', 'error');
-      this.poolTesting[i]=true; this.poolTestMsg[i]='⏳ 测试中...';
+    async _poolTestEntry(e) {
+      // 接收条目对象而非下标：并发测试全部时删除/移动行也不会错位。
+      if (!e || !(e.model||'').trim()) return false;
+      this.poolDisarmDel(e);
+      e._status='testing'; e._msg='测试中...';
+      let at = '';
       try {
         const r = await fetch('/api/v1/admin/test-llm', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ entry: e }) });
         const d = await r.json();
-        if (!r.ok) { this.poolTestMsg[i]='❌ '+(d.detail||'失败'); }
-        else if (d.ok) { this.poolTestMsg[i]='✅ 成功! 响应: '+((d.response||'').trim().slice(0,40)||'(空)'); }
-        else { this.poolTestMsg[i]='❌ '+(d.error||'失败'); }
-      } catch(err) { this.poolTestMsg[i]='❌ 网络错误'; }
-      this.poolTesting[i]=false;
+        if (!r.ok) { e._status='err'; e._msg='❌ '+(d.detail||'失败'); }
+        else if (d.ok) { e._status='ok'; e._msg='✅ 成功! 响应: '+((d.response||'').trim().slice(0,40)||'(空)'); }
+        else { e._status='err'; e._msg='❌ '+(d.error||'失败'); }
+        if (d.at) at = d.at;
+      } catch(err) { e._status='err'; e._msg='❌ 网络错误'; }
+      // 后端已持久化 last_test_*，这里同步到草稿，保存时双路径兜底；
+      // 时间戳优先取后端 ISO（与持久化一致），无则本地时间
+      e.last_test_ok = e._status === 'ok';
+      e.last_test_msg = (e._msg||'').replace(/^[✅❌]\s*/, '').slice(0,200);
+      e.last_test_at = at || new Date().toLocaleString();
+      return e._status === 'ok';
     },
+    poolTest(i) { return this._poolTestEntry(this.poolDraft[i]); },
+    async poolTestAll() {
+      if (!this.poolDraft.length) return Q.toast('暂无池内模型', 'error');
+      this.poolTestBusy = true;
+      const list = this.poolDraft.filter(e => e && (e.model||'').trim());
+      const CONCURRENCY = 3;  // 每批 3 个并行，批间串行；比全量并发稳，比逐个快
+      let ok = 0, err = 0;
+      for (let s = 0; s < list.length; s += CONCURRENCY) {
+        const batch = list.slice(s, s + CONCURRENCY);
+        const rs = await Promise.all(batch.map(e => this._poolTestEntry(e)));
+        rs.forEach(v => { if (v) ok++; else err++; });
+      }
+      this.poolTestBusy = false;
+      Q.toast(`✅ ${ok} 通过 · ${err} 失败`, err ? 'error' : 'success');
+    },
+    poolStatusCls(e) { return e._status === 'testing' ? 'testing' : (e._status === 'ok' ? 'ok' : (e._status === 'err' ? 'err' : 'idle')); },
+    poolStatusTitle(e) { return e._status === 'testing' ? '测试中…' : (e._status === 'ok' ? ('最近测试成功'+(e.last_test_at?(' @ '+e.last_test_at):'')) : (e._status === 'err' ? ('最近测试失败'+(e.last_test_at?(' @ '+e.last_test_at):'')) : '未测试')); },
   },
   template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box settings-box">
     <div class="modal-head">
@@ -2347,37 +2404,91 @@ app.component('settings-modal', {
               <div class="set-field"><label>Base URL</label><input v-model="cfg.openai_base_url" placeholder="https://api.openai.com/v1"></div>
               <div class="set-field"><label>API Key</label><input v-model="cfg.openai_api_key" type="password" placeholder="sk-..."></div>
             </div>
-            <button class="btn btn-ghost set-test-btn" @click="testLLM" :disabled="testing"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> 测试 LLM 连接</button>
-            <div v-if="llmMsg" class="set-msg" :class="llmMsg.includes('✅')?'ok':llmMsg.includes('⏳')?'warn':'err'">{{ llmMsg }}</div>
+            <button class="btn btn-ghost set-test-btn" @click="testLLM" :disabled="testing"><span v-html="testing?Icons.radar:Icons.test"></span> 测试 LLM 连接</button>
+            <div v-if="llmMsg" class="set-msg" :class="llmMsg.includes('✅')?'ok':llmMsg.includes('测试中')?'warn':'err'">{{ llmMsg }}</div>
           </div>
           <div class="set-card">
             <div class="set-card-title"><span v-html="Icons.model"></span> 模型选择</div>
             <div class="set-grid">
               <div class="set-field"><label>主模型（NL2SQL 生成）</label><input v-model="cfg.sql_gen_model" placeholder="如 gpt-4o / claude-sonnet-5"></div>
-              <div class="set-field"><label>轻量模型</label><input v-model="cfg.light_model" placeholder="用于轻量任务"></div>
+              <div class="set-field"><label>轻量模型 <span style="font-size:10px;color:var(--text-dim)">（池内无 tag=light 时兜底）</span></label><input v-model="cfg.light_model" placeholder="用于轻量任务"></div>
             </div>
           </div>
           <div class="set-card" v-if="isSA">
-            <div class="set-card-title"><span v-html="Icons.model"></span> 模型池（按优先级故障切换） <span style="font-weight:normal;font-size:11px;color:var(--text-dim)">按优先级依次尝试，失败模型冷却后自动恢复；池空回退规则见下方「模型调用关系」</span></div>
-            <div style="padding:4px 0 10px"><button class="btn btn-sm btn-primary" @click="poolAdd"><span v-html="Icons.plus"></span> 添加模型</button></div>
+            <div class="set-card-title">
+              <span v-html="Icons.model"></span> 模型池（按优先级故障切换）
+              <span v-if="poolDraft.length" class="pool-summary">
+                <span>{{ poolDraft.length }} 个模型</span>
+                <span v-if="poolOkCount||poolErrCount"><span class="pool-num ok">{{ poolOkCount }} 通过</span><span style="opacity:.5"> · </span><span class="pool-num err">{{ poolErrCount }} 失败</span></span>
+              </span>
+              <span style="margin-left:auto;display:inline-flex;gap:6px">
+                <button class="btn btn-sm" @click="poolSync" :disabled="poolSyncBusy" title="把智能提取-模型配置中的模型合并进池子（只追加不覆盖，同名手动条目保留）"><span v-html="poolSyncBusy?Icons.radar:Icons.sync"></span> {{ poolSyncBusy?'同步中…':'从智能提取同步' }}</button>
+                <button class="btn btn-sm" @click="poolTestAll" :disabled="poolTestBusy||!poolDraft.length"><span v-html="poolTestBusy?Icons.radar:Icons.test"></span> {{ poolTestBusy?'测试中…':'测试全部' }}</button>
+                <button class="btn btn-sm pool-add-btn" @click="poolAdd"><span v-html="Icons.plusBold"></span> 添加模型</button>
+              </span>
+            </div>
+            <div style="font-size:11px;color:var(--text-dim);margin:-6px 0 10px">按优先级依次尝试，失败模型冷却后自动恢复；勾选「可用于轻量模型场景」则该模型也服务轻量任务；池空回退规则见下方「模型调用关系」</div>
             <div v-if="!poolDraft.length" class="empty-state" style="margin:0">暂无池内模型 —— 回退规则见下方「模型调用关系」</div>
-            <div v-for="(e,i) in poolDraft" :key="i" style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px;background:var(--surface)">
-              <div class="set-grid cols-3">
-                <div class="set-field"><label>名称</label><input v-model="e.name" placeholder="如：DeepSeek 备机"></div>
-                <div class="set-field"><label>Provider</label><select v-model="e.provider"><option value="openai">OpenAI / 兼容</option><option value="anthropic">Anthropic</option><option value="ollama">Ollama</option></select></div>
-                <div class="set-field"><label>模型名</label><input v-model="e.model" placeholder="如 deepseek-v4-flash"></div>
-                <div class="set-field"><label>Base URL</label><input v-model="e.base_url" placeholder="留空 = 上方 API 连接"></div>
-                <div class="set-field"><label>API Key</label><input v-model="e.api_key" type="password" placeholder="存量显示 ***，留空保留原 Key"></div>
-                <div class="set-field"><label>启用</label><select v-model="e.enabled"><option :value="true">启用</option><option :value="false">停用</option></select></div>
+            <div v-for="(e,i) in poolDraft" :key="e.key||i" class="pool-entry" :class="{open:e._expanded}">
+              <div class="pool-row" @click="e._expanded=!e._expanded" :title="e._expanded?'收起编辑区':'展开编辑区'">
+                <span class="pool-status" :class="poolStatusCls(e)" :title="poolStatusTitle(e)"></span>
+                <span class="pool-name">{{ e.name||'(未命名)' }}</span>
+                <span class="pool-model">{{ e.model }}</span>
+                <span class="pool-badge">{{ e.provider }}</span>
+                <span class="pool-toggles" @click.stop>
+                  <label class="pool-tg" :class="e.enabled?'on':'off'" title="启用开关：开=参与主链路（SQL/知识库）；关=整体停用，若已勾轻量则仅服务轻量任务">
+                    <input type="checkbox" v-model="e.enabled"><span class="slider"></span>
+                    <span class="pool-tg-label">{{ e.enabled?'启用':'停用' }}</span>
+                  </label>
+                  <span class="pool-badge on" v-if="e.enabled" title="主模型：参与 SQL/知识库主链路故障切换">主</span>
+                  <span class="pool-badge lite" v-if="(e.tags||[]).includes('light')" title="轻量：参与轻量任务（洞察/追问/评分/自检）">轻</span>
+                </span>
+                <span class="pool-prio">#{{ i+1 }}</span>
+                <span class="pool-actions" @click.stop>
+                  <button class="btn btn-sm pool-arr" @click="poolMove(i,-1)" :disabled="i===0" title="提升优先级"><span v-html="Icons.chevUp"></span></button>
+                  <button class="btn btn-sm pool-arr" @click="poolMove(i,1)" :disabled="i===poolDraft.length-1" title="降低优先级"><span v-html="Icons.chevDown"></span></button>
+                  <button class="btn btn-sm pool-test" @click="poolTest(i)" :disabled="e._status==='testing'"><span v-html="e._status==='testing'?Icons.radar:Icons.test"></span> {{ e._status==='testing'?'测试中…':'测试' }}</button>
+                  <button class="btn btn-sm pool-del" :class="{armed:e._confirmDel}" @click="poolRemove(i)" :title="e._confirmDel?'再次点击确认删除':'删除模型'"><span v-html="e._confirmDel?Icons.alert:Icons.trash"></span> {{ e._confirmDel?'确认删除?':'删除' }}</button>
+                </span>
+                <span class="pool-chev" v-html="e._expanded?Icons.chevronDown:Icons.chevronRight"></span>
               </div>
-              <div class="set-toolbar" style="border-top:none;padding:0;margin-top:8px">
-                <button class="btn btn-sm" @click="poolMove(i,-1)" :disabled="i===0" title="提升优先级">↑</button>
-                <button class="btn btn-sm" @click="poolMove(i,1)" :disabled="i===poolDraft.length-1" title="降低优先级">↓</button>
-                <button class="btn btn-sm" @click="poolTest(i)" :disabled="poolTesting[i]"><span :class="poolTesting[i]?'icon-spin':''" v-html="poolTesting[i]?Icons.loading:Icons.connection"></span> {{ poolTesting[i]?'测试中...':'测试' }}</button>
-                <button class="btn btn-sm" style="color:#dc2626;border-color:#dc2626" @click="poolRemove(i)">删除</button>
-                <span style="font-size:11px;color:var(--text-dim);margin-left:8px">优先级 #{{ i+1 }}</span>
+              <div v-if="e._expanded" class="pool-detail">
+                <div class="set-grid cols-3">
+                  <div class="set-field"><label>名称</label><input v-model="e.name" placeholder="如：DeepSeek 备机"></div>
+                  <div class="set-field"><label>Provider</label><select v-model="e.provider"><option value="openai">OpenAI / 兼容</option><option value="anthropic">Anthropic</option><option value="ollama">Ollama</option><option value="poweragent">PowerAgent</option><option value="dify">Dify</option><option value="fastgpt">FastGPT</option></select></div>
+                  <div class="set-field"><label>模型名</label><input v-model="e.model" placeholder="如 deepseek-v4-flash"></div>
+                  <div class="set-field"><label>Base URL</label><input v-model="e.base_url" placeholder="留空 = 上方 API 连接"></div>
+                  <div class="set-field"><label>API Key</label><input v-model="e.api_key" type="password" placeholder="存量显示 ***，留空保留原 Key"></div>
+                  <div style="display:flex;gap:14px;flex-wrap:wrap">
+                    <div class="set-field" style="flex:1;min-width:116px"><label>主模型开关</label>
+                      <div style="display:flex;align-items:center;gap:5px;white-space:nowrap">
+                        <label class="toggle" title="开=参与 SQL/知识库主链路故障切换；关=不参与主链路（若勾选轻量，仅服务轻量任务）"><input type="checkbox" v-model="e.enabled"><span class="slider"></span></label>
+                        <span style="font-size:11px;color:var(--text-muted)">{{ e.enabled?'参与主链路':'不参与主链路' }}</span>
+                      </div>
+                    </div>
+                    <div class="set-field" style="flex:1;min-width:116px"><label>轻量模型开关</label>
+                      <div style="display:flex;align-items:center;gap:5px;white-space:nowrap">
+                        <label class="toggle" title="开=参与轻量任务（洞察解读/追问/评分/自检）；关=不参与轻量任务"><input type="checkbox" :checked="(e.tags||[]).includes('light')" @change="toggleLightTag(e)"><span class="slider"></span></label>
+                        <span style="font-size:11px;color:var(--text-muted)">{{ (e.tags||[]).includes('light')?'参与轻量':'不参与轻量' }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="e.provider==='poweragent'" class="set-grid cols-3 pool-custom-fields">
+                  <div class="set-field"><label>Agent ID</label><input v-model="e.agent_id" placeholder="PowerAgent agentId"></div>
+                  <div class="set-field"><label>Access Key</label><input v-model="e.access_key" type="password" placeholder="存量显示 ***"></div>
+                  <div class="set-field"><label>Secret Key</label><input v-model="e.secret_key" type="password" placeholder="存量显示 ***"></div>
+                </div>
+                <div v-else-if="e.provider==='fastgpt'" class="set-grid cols-3 pool-custom-fields">
+                  <div class="set-field"><label>App ID</label><input v-model="e.app_id" placeholder="FastGPT appId"></div>
+                  <div class="set-field"><label>Authorization</label><input v-model="e.authorization" type="password" placeholder="存量显示 ***"></div>
+                </div>
+                <div v-else-if="e.provider==='dify'" class="set-grid cols-3 pool-custom-fields">
+                  <div class="set-field"><label>Authorization</label><input v-model="e.authorization" type="password" placeholder="存量显示 ***"></div>
+                  <div class="set-field" style="grid-column:span 2"><label>Dify Inputs 模板（<code>&#123;&#123;content&#125;&#125;</code> 占位）</label><textarea v-model="e.dify_inputs" rows="3" placeholder="如 {&quot;question&quot;:&quot;&#123;&#123;content&#125;&#125;&quot;} 或 [{&quot;key&quot;:&quot;question&quot;,&quot;val&quot;:&quot;&#123;&#123;content&#125;&#125;&quot;}]"></textarea></div>
+                </div>
+                <div v-if="e._msg" class="set-msg" :class="e._msg.includes('✅')?'ok':e._msg.includes('测试中')?'warn':'err'" style="margin-top:8px">{{ e._msg }}</div>
               </div>
-              <div v-if="poolTestMsg[i]" class="set-msg" :class="poolTestMsg[i].includes('✅')?'ok':poolTestMsg[i].includes('⏳')?'warn':'err'" style="margin:0">{{ poolTestMsg[i] }}</div>
             </div>
           </div>
           <div class="set-card" style="margin-bottom:0">
@@ -2401,10 +2512,11 @@ app.component('settings-modal', {
                 <span class="rel-pill lite">轻量模型</span>
               </div>
               <div class="rel-row">
-                <span class="rel-label">轻量杂活</span>
-                <span class="rel-arrow">意图 / 追问 / 评分 / 自检… →</span>
+                <span class="rel-label">轻量任务</span>
+                <span class="rel-arrow">洞察 / 追问 / 评分 / 自检… →</span>
+                <span class="rel-pill pool">模型池 · 仅 tag=light</span>
+                <span class="rel-arrow">全部失败 / 池空 →</span>
                 <span class="rel-pill lite">轻量模型</span>
-                <span class="rel-arrow">（始终不进池）</span>
               </div>
             </div>
           </div>
@@ -2427,8 +2539,8 @@ app.component('settings-modal', {
               <div class="set-field"><label>{{ isSQLite()?'文件路径':'数据库名' }}</label><input v-model="cfg.db.db_name" :placeholder="isSQLite()?'/path/to/db.sqlite':'留空 = 整台服务器'" :disabled="!isSA"></div>
             </div>
             <div class="set-field" style="margin-top:12px"><label>连接串预览</label><input :value="dbPreview()" disabled></div>
-            <button class="btn btn-ghost set-test-btn" @click="testConnection" :disabled="testing || !isSA"><span :class="testing?'icon-spin':''" v-html="testing?Icons.loading:Icons.connection"></span> 测试连接</button>
-            <div v-if="testMsg" class="set-msg" :class="testMsg.includes('✅')?'ok':testMsg.includes('⏳')?'warn':'err'">{{ testMsg }}</div>
+            <button class="btn btn-ghost set-test-btn" @click="testConnection" :disabled="testing || !isSA"><span v-html="testing?Icons.radar:Icons.test"></span> 测试连接</button>
+            <div v-if="testMsg" class="set-msg" :class="testMsg.includes('✅')?'ok':testMsg.includes('测试中')?'warn':'err'">{{ testMsg }}</div>
           </div>
         </div>
         <div v-else-if="tab==='other'">

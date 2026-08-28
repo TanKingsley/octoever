@@ -7,11 +7,41 @@ import logging
 import time as _t
 import uuid as _uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .store import ModelConfig
 
 logger = logging.getLogger(__name__)
+
+
+class _PoolCompatibleMixin:
+    """补齐模型池调用面所需接口（astream / set_context / client / close）。
+
+    适配器原只服务提取任务的 ainvoke 批处理；接入模型池后，SQL / 知识库 / 轻量任务
+    会以 langchain LLM 的方式调用：``astream`` 单次 yield 结果、``set_context`` 透传
+    成本上下文、``client``/``close`` 兼容 ``ModelPool.close`` 的资源释放探测。
+    """
+
+    @property
+    def client(self):
+        """兼容 ModelPool.close 的 getattr(llm, "client") 探测（返回 httpx AsyncClient）。"""
+        return getattr(self, "_client", None)
+
+    def close(self):
+        """同步置空底连接引用（httpx AsyncClient 的同步 close 由 ModelPool.close 负责）。"""
+        self._client = None
+
+    def set_context(self, label: str = "", username: str = ""):
+        try:
+            self.set_task_context(username=username)
+        except Exception:
+            pass
+
+    async def astream(self, messages, **kwargs):
+        """非流式平台统一走 ainvoke，单次 yield 全量结果（astream_completion 通用通道）。"""
+        res = await self.ainvoke(messages, **kwargs)
+        yield SimpleNamespace(content=res.content, reasoning_content=None, usage_metadata=None)
 
 
 def _parse_dify_inputs(raw: str) -> dict:
@@ -44,7 +74,7 @@ def _parse_dify_inputs(raw: str) -> dict:
 
 # ── Dify LLM 适配器 ──
 
-class _DifyLLM:
+class _DifyLLM(_PoolCompatibleMixin):
     """Dify 业务平台 LLM 适配器。
 
     仅支持本地文件解析，内容通过 dify_inputs 的 {{content}} 占位符传入。
@@ -122,7 +152,7 @@ class _DifyLLM:
 
 # ── FastGPT LLM 适配器 ──
 
-class _FastGPTLLM:
+class _FastGPTLLM(_PoolCompatibleMixin):
     """FastGPT 业务平台 LLM 适配器。
 
     仅支持本地文件解析（内容直接拼入 messages），不支持云端文件上传。
@@ -205,7 +235,7 @@ class _FastGPTLLM:
 
 # ── PowerAgent LLM 适配器 ──
 
-class _PowerAgentLLM:
+class _PowerAgentLLM(_PoolCompatibleMixin):
     """PowerAgent 业务平台 LLM 适配器。
 
     流程：AK/SK → /openapi/auth/v1/api-key/token 换 token → /openapi/engine/chat/v1/completions 推理。

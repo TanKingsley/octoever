@@ -9,7 +9,8 @@ var reactive = Vue.reactive, ref = Vue.ref, computed = Vue.computed;
       return;
     }
   }
-  // 全局 fetch 拦截：自动附加 Bearer Token
+  // 全局 fetch 拦截：自动附加 Bearer Token + 滑动续期（后端在 token 接近过期时
+  // 随响应头 X-Refresh-Token 返回新 token，静默替换，避免 401 闪退登出）
   const orig = window.fetch;
   window.fetch = function(url, opts = {}) {
     const token = localStorage.getItem('nl2sql_token');
@@ -17,6 +18,8 @@ var reactive = Vue.reactive, ref = Vue.ref, computed = Vue.computed;
       opts.headers = { ...(opts.headers || {}), 'Authorization': 'Bearer ' + token };
     }
     return orig(url, opts).then(r => {
+      const refreshed = r && r.headers && r.headers.get('X-Refresh-Token');
+      if (refreshed) localStorage.setItem('nl2sql_token', refreshed);
       if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; }
       return r;
     });
