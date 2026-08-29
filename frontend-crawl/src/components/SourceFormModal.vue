@@ -60,9 +60,13 @@
                 <label class="form-label"><span>种子 URL <span class="req">*</span>（每行一个，http/https）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
                 <textarea class="form-textarea" :class="{ 'req-invalid': missing.seeds }" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
               </div>
-              <div class="form-group full" data-req="domains">
-                <label class="form-label"><span>授权域名 <span class="req">*</span>（每行一个，仅爬取这些域名）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-                <textarea class="form-textarea" :class="{ 'req-invalid': missing.domains }" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
+              <div class="form-group full">
+                <label class="form-label"><span>授权域名（可留空=不限域名；每行一个）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <textarea class="form-textarea" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn（留空则不限）" />
+                <div v-if="!lst(form.allowed_domains).length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
+                  <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
+                  未设授权域名：爬取不限制域名。整站递归（whole_site）会跟随外链爬出主站，建议填写主域名。
+                </div>
                 <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
                   命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}<template v-if="blacklistHits.length>3"> 等 {{ blacklistHits.length }} 项</template>——无法创建/抓取。
@@ -522,12 +526,11 @@ watch(() => form.schedule.cron, () => {
 function close() { emit('close') }
 
 /* 必填字段：红星 → 未填时输入框标红 + 滚动定位到第一处 */
-const missing = ref({ name: false, seeds: false, domains: false })
+const missing = ref({ name: false, seeds: false })
 function markRequired() {
   missing.value.name = !form.name.trim()
   missing.value.seeds = !lst(form.seeds).length
-  missing.value.domains = !lst(form.allowed_domains).length
-  const keys = ['name', 'seeds', 'domains'].filter(k => missing.value[k])
+  const keys = ['name', 'seeds'].filter(k => missing.value[k])
   if (!keys.length) return true
   const el = document.querySelector(`[data-req="${keys[0]}"]`)
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -536,7 +539,6 @@ function markRequired() {
 /* 填上即消除对应高亮 */
 watch(() => form.name, v => { if (v.trim()) missing.value.name = false })
 watch(() => form.seeds, v => { if (lst(v).length) missing.value.seeds = false })
-watch(() => form.allowed_domains, v => { if (lst(v).length) missing.value.domains = false })
 
 /* 校验 + 组装 payload（保存 / 试抓预览共用）；失败返回 null（已 toast 原因） */
 function buildPayload() {

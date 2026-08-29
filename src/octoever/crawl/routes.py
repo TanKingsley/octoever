@@ -80,9 +80,7 @@ def _validate_source(item: dict) -> None:
     for s in seeds:
         if not s.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail=f"种子 URL 必须为 http(s): {s}")
-    allowed = [d for d in (item.get("allowed_domains") or []) if isinstance(d, str) and d.strip()]
-    if not allowed:
-        raise HTTPException(status_code=400, detail="至少填写一个授权域名（allowed_domains）")
+    # 授权域名可留空 = 不限制域名（引擎 _allowed 空数组全放行）；非空时引擎逐 URL 校验
 
 
 # 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 —— 直接决定「爬什么、写哪」）

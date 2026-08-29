@@ -122,6 +122,21 @@ class TestWholeSiteEngine:
         assert "crawl:https://evil.com/x" not in refs
         assert "crawl:https://example.com/ok" in refs
 
+    def test_empty_allowed_domains_unrestricted(self, tmp_path):
+        """授权域名留空 = 不限域名：BFS 会跟随外站链接（引擎 _allowed 空数组全放行）。"""
+        f = StubFetcher({
+            ROBOTS: (404, ""),
+            "https://evil.com/robots.txt": (404, ""),
+            "https://example.com/": (200, _page("/a", "https://evil.com/x", title="首页")),
+            "https://example.com/a": (200, _page(title="甲")),
+            "https://evil.com/x": (200, _page(title="外站")),
+        })
+        src = _ws_source(allowed_domains=[])  # 空授权 = 不限制
+        items = _run(src, f, tmp_path)
+        assert "https://evil.com/x" in f.calls  # 外站被跟随
+        refs = {i["ref"] for i in items}
+        assert "crawl:https://evil.com/x" in refs
+
     def test_asset_links_skipped(self, tmp_path):
         f = StubFetcher({
             ROBOTS: (404, ""),

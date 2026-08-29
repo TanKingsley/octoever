@@ -1,7 +1,7 @@
 """采集源自动合规检查器 —— 提交审核时同步运行（带超时）。
 
 检查项（任一失败 → rejected，带原因与明细供超管审阅）：
-1. 结构校验（无网络）：seeds / allowed_domains 非空、seeds 域名 ⊆ allowed_domains、URL 为 http(s)
+1. 结构校验（无网络）：seeds 非空且 http(s)；allowed_domains 可留空（=不限域名），非空时 seeds 域名 ⊆ allowed_domains
 2. robots.txt：GET {origin}/robots.txt，解析 User-agent 组的 Disallow，按路径前缀匹配检查每个 seed
 3. 可达性：GET 每个 seed（前 _MAX_PROBE 个），期望 2xx / 3xx
 4. 选择器命中（type=list_page 且 parse.selector 非空）：抓样本页，lxml.cssselect 命中 ≥1
@@ -60,15 +60,14 @@ def _structural_check(source: dict) -> tuple[bool, str]:
     allowed = [d for d in source.get("allowed_domains") or [] if str(d).strip()]
     if not seeds:
         return False, "未提供种子 URL（seeds）"
-    if not allowed:
-        return False, "未填写授权域名（allowed_domains）"
     bad = [s for s in seeds if not s.startswith(("http://", "https://"))]
     if bad:
         return False, f"种子 URL 必须为 http(s): {', '.join(bad[:2])}"
-    # 种子域名 ⊆ 授权域名：子域同判（news.baidu.com ⊂ baidu.com）+ 授权项支持填完整 URL（归一化裸域名）
-    outside = [s for s in seeds if not host_in_allowed(domain_of(s), allowed)]
-    if outside:
-        return False, f"种子域名不在授权名单内: {', '.join(outside[:2])}"
+    # 授权域名留空 = 不限制域名；非空时种子域名 ⊆ 授权域名（子域同判 + 支持填完整 URL 归一化裸域名）
+    if allowed:
+        outside = [s for s in seeds if not host_in_allowed(domain_of(s), allowed)]
+        if outside:
+            return False, f"种子域名不在授权名单内: {', '.join(outside[:2])}"
     return True, "结构校验通过"
 
 

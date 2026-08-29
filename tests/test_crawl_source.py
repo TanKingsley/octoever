@@ -432,6 +432,13 @@ class TestCrawlAPI:
         r = c.post("/api/v1/crawl/sources", json={"name": "空种子", "type": "list_page"})
         assert r.status_code == 400
 
+    def test_validation_allows_empty_allowed_domains(self, _users):
+        """授权域名可留空（=不限域名）：不带 allowed_domains 也能创建（引擎 _allowed 空数组=全放行）。"""
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source(allowed_domains=[]))
+        assert r.status_code == 200
+        assert r.json()["allowed_domains"] == []
+
     # ── SSRF 防护（新建/修改拦截内网目标，对齐 PRD） ──
 
     def test_create_blocks_internal_ip(self, _users):
