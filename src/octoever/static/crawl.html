@@ -219,6 +219,34 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
       </table>
     </div>
   </section>
+
+  <!-- ══ 观测指标（超管专属，读 /metrics） ══ -->
+  <section class="sec" v-if="isSuper">
+    <div class="sec-head">
+      <span>📈 观测指标</span>
+      <button class="btn btn-sm" @click="loadMetrics" :disabled="state.metricsLoading">{{state.metricsLoading?'刷新中...':'🔄 刷新'}}</button>
+    </div>
+    <div v-if="state.metricsLoading" class="empty">⏳ 读取中...</div>
+    <div v-else-if="!state.metricRows.length" class="empty">暂无观测数据 —— 跑一次公网爬取（新建任务 → 公网爬取）后，这里会按采集源展示抓取成功率 / 解析失败 / 去重 / 新鲜度</div>
+    <div v-else class="table-wrap">
+      <table>
+        <thead><tr><th>采集源</th><th>抓取成功</th><th>抓取失败</th><th>成功率</th><th>解析失败</th><th>去重跳过</th><th>产出</th><th>新鲜度</th></tr></thead>
+        <tbody>
+          <tr v-for="row in state.metricRows" :key="row.source_id">
+            <td><div style="font-weight:600;">{{row.name}}</div><div class="dim">{{row.source_id}}</div></td>
+            <td>{{row.ok}}</td>
+            <td class="dim">{{row.fail}}</td>
+            <td><span class="pill" :class="row.rate>=90?'approved':(row.rate>=60?'pending_approval':'rejected')">{{row.rate.toFixed(1)}}%</span></td>
+            <td>{{row.parse_fail||'-'}}</td>
+            <td>{{row.dedup||'-'}}</td>
+            <td>{{row.items||'-'}}</td>
+            <td class="dim">{{row.freshness}}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="dim" style="padding:6px 16px;border-top:1px solid var(--border-light);">指标来自 Prometheus <code>/metrics</code>：抓取成功率 = 成功 / 尝试；新鲜度 = 距最近一次成功产出数据的时间。计数为进程内累计，后端重启后清零。</div>
+  </section>
 </main>
 
 <!-- ══ 新建 / 编辑采集源 ══ -->
@@ -333,7 +361,7 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
   const orig = window.fetch;
   window.fetch = function(url, opts={}) {
     const t = localStorage.getItem('nl2sql_token');
-    if (typeof url === 'string' && url.startsWith('/api/') && t) {
+    if (typeof url === 'string' && (url.startsWith('/api/') || url === '/metrics') && t) {
       opts.headers = { ...(opts.headers||{}), 'Authorization': 'Bearer ' + t };
     }
     return orig(url, opts).then(r => {
@@ -352,6 +380,7 @@ var state = reactive({
   sources: [], pending: [], loading: false, toast: '',
   showForm: false, editingId: '', editingStatus: '', saving: false, errs: {},
   checkDetail: null, rejectFor: null, rejectReason: '', rejecting: false,
+  metricsLoading: false, metricRows: [],
 });
 
 const app = createApp({
@@ -540,12 +569,68 @@ const app = createApp({
 
     function showCheck(s){ state.checkDetail = s; }
 
+    // ── 观测指标（解析 /metrics 文本，按采集源聚合） ──
+    function parseMetrics(text){
+      const out = {};  // source_id -> { crawl_fetches_total:{ok:..,http_4xx:..}, ... }
+      for (const line of (text||'').split('\n')) {
+        const m = line.match(/^(crawl_[a-z_]+)\{([^}]*)\}\s+([\d.e+-]+)\s*$/);
+        if (!m) continue;
+        const name = m[1], val = Number(m[3]);
+        const lab = {};
+        for (const kv of m[2].split(',')) {
+          const eq = kv.indexOf('=');
+          if (eq < 0) continue;
+          lab[kv.slice(0,eq)] = kv.slice(eq+1).replace(/^"(.*)"$/, '$1');
+        }
+        if (!lab.source_id) continue;
+        const g = (out[lab.source_id] = out[lab.source_id]||{});
+        g[name] = g[name]||{};
+        const key = name === 'crawl_last_success_unixtime_seconds' ? 'value' : (lab.outcome||lab.stage||lab.kind||'value');
+        g[name][key] = (g[name][key]||0) + val;
+      }
+      return out;
+    }
+
+    async function loadMetrics(){
+      state.metricsLoading = true;
+      try {
+        const r = await fetch('/metrics');
+        const text = await r.text();
+        const bySrc = parseMetrics(text);
+        const srcName = {};
+        for (const s of state.sources) srcName[s.id] = s.name;
+        const rows = [];
+        for (const sid of Object.keys(bySrc).sort()) {
+          const g = bySrc[sid];
+          const f = g.crawl_fetches_total||{};
+          const ok = f.ok||0, fail = (f.http_4xx||0)+(f.http_5xx||0)+(f.error||0), total = ok+fail;
+          const parseFail = Object.values(g.crawl_parse_fail_total||{}).reduce((a,b)=>a+b,0);
+          const dedup = Object.values(g.crawl_dedup_skipped_total||{}).reduce((a,b)=>a+b,0);
+          const items = (g.crawl_items_produced_total||{}).value||0;
+          const ls = (g.crawl_last_success_unixtime_seconds||{}).value;
+          let freshness = '—';
+          if (ls) {
+            const sec = Math.max(0, Math.floor(Date.now()/1000 - ls));
+            freshness = sec < 90 ? sec+' 秒前' : (sec < 5400 ? Math.floor(sec/60)+' 分钟前'
+                       : (sec < 129600 ? Math.floor(sec/3600)+' 小时前' : Math.floor(sec/86400)+' 天前'));
+          }
+          rows.push({ source_id: sid, name: srcName[sid]||sid, ok, fail,
+                      rate: total ? ok/total*100 : 0, parse_fail: parseFail||0,
+                      dedup: dedup||0, items: items||0, freshness });
+        }
+        state.metricRows = rows;
+      } catch(e) { console.error(e); state.metricRows = []; }
+      state.metricsLoading = false;
+    }
+
     load();
+    if (isSuper) loadMetrics();
 
     return { Icons: IconsRef, theme, toggleTheme, isSuper, canEdit,
              state, form,
              typeLabel, statusLabel, fmtTime,
-             openCreate, openEdit, saveForm, submitReview, approve, openReject, doReject, del, showCheck };
+             openCreate, openEdit, saveForm, submitReview, approve, openReject, doReject, del, showCheck,
+             loadMetrics };
   }
 }).mount('#app');
 </script>

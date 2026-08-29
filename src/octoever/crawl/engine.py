@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..config import settings
+from . import metrics
 from .fetcher import CrawlFetcher
 from .parser import api_to_text, extract_links, extract_text, extract_title, parse_sitemap
 from .robots import RobotsChecker, domain_of
@@ -119,6 +120,8 @@ async def run_crawl(
     if status != "approved" or not source.get("enabled"):
         raise ValueError(f"采集源未启用或未批准（status={status}, enabled={source.get('enabled')}）")
 
+    source_id = source.get("id") or "cs_unknown"
+
     fetch_cfg = source.get("fetch") or {}
     ua = (source.get("user_agent") or _UA_DEFAULT).strip()
     timeout = float(fetch_cfg.get("timeout", 15) or 15)
@@ -132,12 +135,19 @@ async def run_crawl(
     checker = None
     if source.get("respect_robots", True):
         checker = RobotsChecker(fetcher=fetcher, user_agent=ua, timeout=timeout)
-    raw_dir = Path(raw_root or _default_raw_root(tenant_id)) / (source.get("id") or "cs_unknown")
+    raw_dir = Path(raw_root or _default_raw_root(tenant_id)) / source_id
     rate_limiter = _RateLimit(rate)
 
     async def _get(url: str) -> tuple[int, str]:
         await rate_limiter.wait()
-        return await fetcher.fetch(url)
+        try:
+            status, body = await fetcher.fetch(url)
+        except Exception:
+            metrics.fetch(source_id, tenant_id, "error")
+            raise
+        outcome = "ok" if status < 400 else ("http_4xx" if status < 500 else "http_5xx")
+        metrics.fetch(source_id, tenant_id, outcome)
+        return status, body
 
     def _save_raw(url: str, body: str) -> None:
         try:
@@ -169,6 +179,7 @@ async def run_crawl(
             return
         h = hashlib.sha1(text.encode("utf-8")).hexdigest()
         if h in seen_content:
+            metrics.dedup_skip(source_id, tenant_id, "content")
             emit_log("INFO", f"内容去重跳过 {url}")
             return
         seen_content.add(h)
@@ -179,6 +190,7 @@ async def run_crawl(
             "_url": url,
             "_title": title,
         })
+        metrics.item_produced(source_id, tenant_id)
 
     # ── 1. 收集详情页 URL ──
     src_type = source.get("type")
@@ -203,6 +215,7 @@ async def run_crawl(
 
         collected: list[str] = []
         seen: set[str] = set()
+        first_list_parsed = False  # 只计首个成功抓取页：首屏选择器全不中=改版强信号（分页末尾空页是正常终止）
         for lp in list_pages:
             if len(collected) >= limit:
                 break
@@ -214,6 +227,10 @@ async def run_crawl(
                 continue
             _save_raw(lp, body)
             urls = extract_links(body, selector, lp)
+            if not first_list_parsed:
+                first_list_parsed = True
+                if selector and not urls:
+                    metrics.parse_fail(source_id, tenant_id, "list")
             if stats is not None:
                 stats["list_total"] += 1
                 if urls:
@@ -242,6 +259,8 @@ async def run_crawl(
                 continue
             _save_raw(s, body)
             detail_urls = [u for u in parse_sitemap(body)]
+            if not detail_urls:
+                metrics.parse_fail(source_id, tenant_id, "sitemap")
             if stats is not None:
                 stats["list_total"] += 1
                 if detail_urls:
@@ -261,6 +280,7 @@ async def run_crawl(
         if processed >= limit:
             break
         if u in seen_urls:
+            metrics.dedup_skip(source_id, tenant_id, "url")
             continue
         seen_urls.add(u)
         if not await _may_fetch(u):
@@ -278,6 +298,8 @@ async def run_crawl(
             text = api_to_text(body)
         else:
             text = extract_text(body, content_selector=content_selector)
+        if count_content and not (text or "").strip():
+            metrics.parse_fail(source_id, tenant_id, "detail")
         if stats is not None and count_content:
             stats["detail_total"] += 1
             if (text or "").strip():
@@ -288,6 +310,8 @@ async def run_crawl(
         emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
 
     emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
+    if items:
+        metrics.mark_success(source_id, tenant_id)  # 数据新鲜度：只有产出才刷新时间戳
     try:
         removed = await cleanup_expired_raw(raw_dir, retention_days=int(source.get("raw_retention_days") or 7))
         if removed:
