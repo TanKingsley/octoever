@@ -23,12 +23,13 @@ async def run_crawl_batch(
     *,
     concurrency: int = 1,
     emit_log: Callable[[str, str], None] | None = None,
-    tenant_id: str = "default",
+    tenant_id: str,
     fetch_limit: int | None = None,
     fetcher=None,
 ) -> list[dict]:
     """并发跑多个采集源，返回跨源去重后的 `[{ref, content, ...}]`。
 
+    - `tenant_id`：**必填**（无默认），透传给每个源的 run_crawl/record_run。
     - `concurrency`：并发上限，自动钳制到 [1, 20]（与 ResizableSemaphore 一致）。
     - `fetch_limit`：**每源**详情页抓取上限（不是总额）。
     - `fetcher`：注入抓取器（各源共用），测试用桩；默认各源自建。

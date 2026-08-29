@@ -70,6 +70,20 @@ def _int(v, default: int) -> int:
         return default
 
 
+def _normalize_drift(value) -> dict:
+    """漂移告警配置规范化：enabled 布尔、threshold 钳制 0-100、consecutive 至少 1、channels 字符串列表。
+
+    create 与 update 共用同一来源，避免两路径行为不一致。
+    """
+    drift = value if isinstance(value, dict) else {}
+    return {
+        "enabled": bool(drift.get("enabled", False)),
+        "threshold": min(100, max(0, _int(drift.get("threshold"), 50))),
+        "consecutive": max(1, _int(drift.get("consecutive"), 3)),
+        "channels": _str_list(drift.get("channels")),
+    }
+
+
 def _new_source(item: dict, created_by: str) -> dict:
     """按默认模板构造新采集源（draft 状态）。"""
     now = _now_iso()
@@ -115,12 +129,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "incremental": bool(item.get("incremental", True)),
         "to_rag": bool(item.get("to_rag", False)),
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
-        "drift": {
-            "enabled": bool(drift.get("enabled", False)),
-            "threshold": min(100, max(0, _int(drift.get("threshold"), 50))),
-            "consecutive": max(1, _int(drift.get("consecutive"), 3)),
-            "channels": _str_list(drift.get("channels")),
-        },
+        "drift": _normalize_drift(drift),
         "drift_state": {"consecutive_low": 0, "last_rate": 100.0, "last_checked_at": "", "triggered": False},
         "last_check": {"status": "", "checked_at": "", "items": []},
         "created_at": now,
@@ -236,6 +245,8 @@ class CrawlSourceStore:
                             for kk, vv in patch[k].items():
                                 if vv is not None:
                                     base[kk] = str(vv).strip() if isinstance(vv, str) else vv
+                            if k == "drift":  # 与 create 同源钳制，杜绝 PUT 写入越界值
+                                target[k] = _normalize_drift(base)
                     else:
                         target[k] = patch[k]
             target["updated_at"] = _now_iso()

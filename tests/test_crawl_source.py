@@ -447,6 +447,15 @@ class TestDriftStore:
         assert updated["drift"]["threshold"] == 30
         assert updated["drift"]["enabled"] is True  # 未传字段保留
 
+    def test_update_clamps_drift_values(self):
+        """PUT 越界 drift → update 路径与 create 同源钳制（防直接写库越界值）。"""
+        src = _new_source(drift={"enabled": True, "threshold": 50, "consecutive": 3})
+        updated = get_crawl_source_store().update(STORE, src["id"],
+                                                  {"drift": {"threshold": 130, "consecutive": 0}})
+        assert updated["drift"]["threshold"] == 100  # 夹取到 100
+        assert updated["drift"]["consecutive"] == 1  # 夹取到 ≥1
+        assert updated["drift"]["enabled"] is True   # 部分合并保留 base
+
     def test_update_old_source_without_drift_key_ok(self):
         """旧源无 drift 键 → update 补 dict 不崩。"""
         src = _new_source()

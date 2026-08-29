@@ -132,8 +132,8 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None], tena
 
 
 async def _read_source(source: dict, store, current_model: ModelConfig | None,
-                       emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
-    """读取数据源，返回 [{ref, content}, ...]。"""
+                       emit_log: Callable[[str, str], None], tenant_id: str) -> list[dict]:
+    """读取数据源，返回 [{ref, content}, ...]。`tenant_id` 必填（无默认）。"""
     src_type = source.get("type", "")
 
     if src_type == "db_field":
@@ -150,8 +150,8 @@ async def _read_source(source: dict, store, current_model: ModelConfig | None,
         raise ValueError(f"不支持的数据源类型: {src_type}")
 
 
-async def _read_db(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
-    """从数据库字段读取数据。"""
+async def _read_db(source: dict, emit_log: Callable[[str, str], None], tenant_id: str) -> list[dict]:
+    """从数据库字段读取数据。`tenant_id` 必填（无默认）。"""
     table = source.get("table_name", "")
     field = source.get("field_name", "")
     where = source.get("where_clause", "")
@@ -196,7 +196,7 @@ async def _read_db(source: dict, emit_log: Callable[[str, str], None], tenant_id
 
 
 async def _read_files(source: dict, store, current_model: ModelConfig | None,
-                      emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
+                      emit_log: Callable[[str, str], None], tenant_id: str) -> list[dict]:
     """从文件上传数据源读取（复用 DocStore）。
 
     Excel/CSV：按行分条，每行一条提取任务。
@@ -320,17 +320,18 @@ async def _read_dir(source: dict, emit_log: Callable[[str, str], None]) -> list[
 
 
 async def _read_existing_files(source: dict, store, current_model: ModelConfig | None,
-                               emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
-    """从已有文件集读取（知识库已上传文件）。"""
+                               emit_log: Callable[[str, str], None], tenant_id: str) -> list[dict]:
+    """从已有文件集读取（知识库已上传文件）。`tenant_id` 必填（无默认）。"""
     file_ids = source.get("file_ids", [])
     if not file_ids:
         return []
     return await _read_files({"file_ids": file_ids}, store, current_model, emit_log, tenant_id)
 
 
-async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
+async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant_id: str) -> list[dict]:
     """从公网采集源读取。source 支持两种形态：
 
+    - `tenant_id` **必填**（无默认），决定采集源配置加载与 run_crawl 落盘/指标归属。
     - 单源：`{"type": "crawl", "crawl_source_id": "cs_xxx", "fetch_limit": 500}`
     - 多源：`{"type": "crawl", "crawl_source_ids": ["cs_a", "cs_b"], "concurrency": 2, "fetch_limit": 500}`
 

@@ -15,7 +15,8 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
-from ..api.routes_extraction_utils import _log, _require_role, get_tenant
+from ..api.deps import get_tenant
+from ..api.routes_extraction_utils import _log, _require_role
 from .compliance import run_auto_check
 from .source_store import (
     SOURCE_TYPES,

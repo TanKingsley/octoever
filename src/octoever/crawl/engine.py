@@ -97,7 +97,7 @@ async def run_crawl(
     *,
     fetcher=None,
     emit_log=None,
-    tenant_id: str = "default",
+    tenant_id: str,
     raw_root: Path | str | None = None,
     fetch_limit: int | None = None,
     rate_per_min: float | None = None,
@@ -105,6 +105,7 @@ async def run_crawl(
 ) -> list[dict]:
     """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
 
+    - `tenant_id`：**必填**（无默认），决定原始 HTML 落盘目录与指标标签；调用方必须显式传入。
     - `fetcher`：注入抓取器（`fetch(url) -> (status, body)`），测试用桩；默认 httpx。
     - `raw_root`：原始 HTML 根目录；默认 `data/{tenant}/crawl_raw`（测试注入临时目录）。
     - `fetch_limit`：详情页抓取上限；`rate_per_min`：覆盖源的限速（测试设 0 免等）。

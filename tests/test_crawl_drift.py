@@ -101,14 +101,14 @@ class TestRunCrawlStats:
                          "https://example.com/a": (200, DETAIL_OK),
                          "https://example.com/b": (200, DETAIL_OK)})
         stats = {}
-        asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats))
+        asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats, tenant_id="default"))
         assert stats["list_total"] == 1 and stats["list_hit"] == 1
         assert stats["detail_total"] == 2 and stats["content_hit"] == 2
 
     def test_list_selector_miss(self, tmp_path):
         f = StubFetcher({**ROBOTS, "https://example.com/list": (200, LIST_NONE)})
         stats = {}
-        asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats))
+        asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats, tenant_id="default"))
         assert stats["list_total"] == 1 and stats["list_hit"] == 0
         assert stats["detail_total"] == 0 and stats["content_hit"] == 0  # 无链接 → 详情阶段不跑
 
@@ -117,7 +117,7 @@ class TestRunCrawlStats:
                          "https://example.com/list": (200, LIST_ONE),
                          "https://example.com/a": (200, DETAIL_NODETAIL)})
         stats = {}
-        asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats))
+        asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats, tenant_id="default"))
         assert stats["list_total"] == 1 and stats["list_hit"] == 1
         assert stats["detail_total"] == 1 and stats["content_hit"] == 0
 
@@ -128,7 +128,7 @@ class TestRunCrawlStats:
                          "https://example.com/a": (200, DETAIL_OK)})
         src = _src(parse={"selector": "li.item a", "content_selector": "", "pagination": ""})
         stats = {}
-        asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats))
+        asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, fetch_limit=10, stats=stats, tenant_id="default"))
         assert stats["list_total"] == 1 and stats["list_hit"] == 1
         assert stats["detail_total"] == 0 and stats["content_hit"] == 0
 
@@ -136,7 +136,7 @@ class TestRunCrawlStats:
         f = StubFetcher({**ROBOTS,
                          "https://example.com/list": (200, LIST_ONE),
                          "https://example.com/a": (200, DETAIL_OK)})
-        items = asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10))
+        items = asyncio.run(run_crawl(_src(), fetcher=f, raw_root=tmp_path, fetch_limit=10, tenant_id="default"))
         assert isinstance(items, list)
 
 
@@ -171,6 +171,16 @@ class TestRecordRun:
         assert hist[0].rule_id == "drift"
         assert hist[0].task_id == sid
         assert hist[0].rule_name == "采集源漂移告警"
+
+    def test_custom_threshold_honored(self):
+        """按源配置生效（非硬编码 50/3）：threshold=80 + consecutive=1 → 一次低命中即触发。"""
+        src = self._new(drift={"enabled": True, "threshold": 80, "consecutive": 1,
+                               "channels": ["webhook"]})
+        sid = src["id"]
+        asyncio.run(record_run(src, self._low(), tenant_id=TENANT))
+        src = get_crawl_source_store().get(TENANT, sid)
+        assert src["drift_state"]["consecutive_low"] == 1
+        assert src["drift_state"]["triggered"] is True
 
     def test_latch_prevents_refire(self):
         src = self._new()

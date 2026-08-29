@@ -24,8 +24,10 @@ def _crawl_row_domain(row: dict) -> str:
 
 
 async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
-                              result_ids: list[str] | None = None, tenant_id: str = "default") -> int:
+                              *, result_ids: list[str] | None = None, tenant_id: str) -> int:
     """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。
+
+    `tenant_id` 必填（无默认），决定目标连接与数据源归属。
 
     exec_settings.datasource_id 非空 → 落到指定数据源（get_connector(tenant, datasource_id)），
     否则落空间默认库。crawl 源落库后自动注册目标库为数据源 + 触发 schema 索引。

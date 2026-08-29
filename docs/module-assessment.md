@@ -137,7 +137,7 @@
 1. 多 KB RAG 接入线上管线：`pipeline.py` 的 `retrieve()` 传 `kb_id`（能力已就绪，只差接线）。
 2. embedding 模型一致性：给 cache/schema 集合补 `embed_model` 标记 + 维度检测重建；换模型后缓存自愈。
 3. 迁移补全：`knowledge_bases` / `doc_folders` 进 alembic；`docs.kb_id/override/text_chars` 补迁移或幂等 ALTER——否则生产 `alembic upgrade head` 后文档功能列缺失。
-4. 租户化收口：脱敏、NL2SQL 成本、邮件调度、`text_chars` 回填、semantic 命中统计从 default 租户解绑。
+4. 租户化收口：~~爬虫模块已收口~~（2026-08-29：`engine.run_crawl`/`drift.record_run`/`orchestrator.run_crawl_batch`/`engine_sources._read_crawl` 的 `tenant_id="default"` 改为必填，`crawl/routes.py` 的 `get_tenant` 统一到 `api/deps`）；剩余：脱敏、NL2SQL 成本、邮件调度、`text_chars` 回填、semantic 命中统计从 default 租户解绑。
 5. doc 处理状态机：`_process` 加执行中守卫 + 持有 task 句柄 + 重启恢复 "processing"。
 6. CI 真实化：去掉 `|| true`；0% 覆盖文件补冒烟测试；修 docs 版本口径。
 7. 死代码清理/接线：`sql_fix_max_retries`、`prune_invalid`（接线）、`boost_priority`（实现或删除）、`_record_task_cost`（删）、DAG export 分支（接线或删）。

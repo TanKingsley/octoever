@@ -133,7 +133,7 @@ class TestProxyPool:
             "parse": {"selector": "", "content_selector": "", "pagination": ""},
             "raw_retention_days": 7,
         }
-        items = asyncio.run(run_crawl(src, raw_root=str(tmp_path), rate_per_min=0))
+        items = asyncio.run(run_crawl(src, raw_root=str(tmp_path), rate_per_min=0, tenant_id="default"))
         assert len(items) == 1
         kw = RecFetcher.last_kw
         assert kw["proxies"] == ["http://p1", "http://p2"]
@@ -166,7 +166,7 @@ class TestProxyPool:
             "fetch": {"rate_per_min": 0, "proxy": "http://legacy:1"},
             "parse": {}, "raw_retention_days": 7,
         }
-        asyncio.run(run_crawl(src, raw_root=str(tmp_path), rate_per_min=0))
+        asyncio.run(run_crawl(src, raw_root=str(tmp_path), rate_per_min=0, tenant_id="default"))
         assert RecFetcher.last_kw["proxies"] == ["http://legacy:1"]
 
 

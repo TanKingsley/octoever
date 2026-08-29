@@ -37,10 +37,14 @@ def _default_state() -> dict:
 async def record_run(
     source: dict,
     stats: dict | None,
+    *,
     emit_log=None,
-    tenant_id: str = "default",
+    tenant_id: str,
 ) -> dict | None:
-    """评估一次爬取的命中率并更新漂移状态。永不抛异常；返回新 drift_state 或 None。"""
+    """评估一次爬取的命中率并更新漂移状态。永不抛异常；返回新 drift_state 或 None。
+
+    `tenant_id` **必填**（无默认）：漂移状态写回该租户的采集源配置、告警历史进该租户的告警 store。
+    """
     emit_log = emit_log or (lambda level, msg: None)
     try:
         cfg = source.get("drift") or {}

@@ -5,7 +5,6 @@
   - 登录态：`cookies={name:value}` 静态注入 Cookie 头；`login={url, form}` 首次 fetch 前 POST 表单登录，
     捕获 Set-Cookie 拼进 Cookie 头（跨代理共享会话），失败 WARN 不阻断；
   - JS 渲染：`render="playwright"` 走懒加载 `PlaywrightRenderer`，未安装 → WARN 降级 httpx（默认关闭）。
-- `_httpx_probe(url, *, timeout, user_agent) -> (status, body)`：一次性探测（历史保留，未接线）。
 """
 
 from __future__ import annotations
@@ -163,14 +162,3 @@ class CrawlFetcher:
                 await self._renderer.close()
             except Exception:
                 pass
-
-
-async def _httpx_probe(url: str, *, timeout: float, user_agent: str) -> tuple[int, str]:
-    """一次性探测（合规检查/可达性用），用完即关。"""
-    import httpx
-    async with httpx.AsyncClient(
-        follow_redirects=True, timeout=timeout,
-        headers={"User-Agent": user_agent, "Accept-Language": "zh-CN,zh;q=0.9"},
-    ) as client:
-        resp = await client.get(url)
-        return resp.status_code, resp.text

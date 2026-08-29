@@ -145,7 +145,7 @@ class TestParser:
 
 class TestEngine:
     def _run(self, source, fetcher, raw_root, **kw):
-        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root, **kw))
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root, tenant_id="default", **kw))
 
     def test_single_page_produces_item(self, tmp_path):
         f = StubFetcher({

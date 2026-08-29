@@ -72,7 +72,7 @@ class TestOrchestrator:
         items = asyncio.run(run_crawl_batch(
             [_src("cs_a", ["https://example.com/one"], ["example.com"]),
              _src("cs_b", ["https://example.com/one", "https://example.com/two"], ["example.com"])],
-            concurrency=2, emit_log=lambda l, m: logs.append((l, m)), fetcher=f))
+            concurrency=2, emit_log=lambda l, m: logs.append((l, m)), tenant_id="default", fetcher=f))
         # 跨源按 ref 去重：example.com/one 两源命中只留一次
         assert len(items) == 2
         assert {it["ref"] for it in items} == {
@@ -85,7 +85,7 @@ class TestOrchestrator:
         items = asyncio.run(run_crawl_batch(
             [_src("cs_a", ["https://example.com/one"], ["example.com"]),
              _src("cs_b", ["https://example.com/two"], ["example.com"], status="pending_approval")],
-            concurrency=2, emit_log=lambda l, m: logs.append((l, m)), fetcher=f))
+            concurrency=2, emit_log=lambda l, m: logs.append((l, m)), tenant_id="default", fetcher=f))
         assert len(items) == 1
         assert items[0]["ref"] == "crawl:https://example.com/one"
         assert any("采集源失败（跳过）" in m for _, m in logs)
@@ -95,7 +95,7 @@ class TestOrchestrator:
         asyncio.run(run_crawl_batch(
             [_src("cs_a", ["https://example.com/one"], ["example.com"]),
              _src("cs_b", ["https://example.com/one"], ["example.com"])],
-            concurrency=2, fetcher=f))
+            concurrency=2, tenant_id="default", fetcher=f))
         assert f.max_in_flight >= 2
 
     def test_concurrency_1_is_sequential(self):
@@ -103,7 +103,7 @@ class TestOrchestrator:
         asyncio.run(run_crawl_batch(
             [_src("cs_a", ["https://example.com/one"], ["example.com"]),
              _src("cs_b", ["https://example.com/one"], ["example.com"])],
-            concurrency=1, fetcher=f))
+            concurrency=1, tenant_id="default", fetcher=f))
         assert f.max_in_flight == 1
 
     def test_drift_recorded_per_source(self, monkeypatch):
@@ -118,7 +118,7 @@ class TestOrchestrator:
         asyncio.run(run_crawl_batch(
             [_src("cs_a", ["https://example.com/one"], ["example.com"]),
              _src("cs_b", ["https://example.com/one"], ["example.com"])],
-            concurrency=2, fetcher=f))
+            concurrency=2, tenant_id="default", fetcher=f))
         assert called == ["cs_a", "cs_b"]
 
 
