@@ -24,12 +24,12 @@
           <div class="form-card-head"><span class="num">①</span><b>基础</b></div>
           <div class="form-card-body">
             <div class="form-grid">
-              <div class="form-group full">
-                <label class="form-label">采集源名称 *</label>
-                <input class="form-input" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
+              <div class="form-group full" data-req="name" :class="{ 'req-group': missing.name }">
+                <label class="form-label">采集源名称 <span class="req">*</span></label>
+                <input class="form-input" :class="{ 'req-invalid': missing.name }" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
               </div>
               <div class="form-group">
-                <label class="form-label">采集源类型 *<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <label class="form-label">采集源类型 <span class="req">*</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
                 <select class="form-select" v-model="form.type">
                   <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
                 </select>
@@ -38,13 +38,13 @@
                 <label class="form-label">User-Agent</label>
                 <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
               </div>
-              <div class="form-group full">
-                <label class="form-label">种子 URL *（每行一个，http/https）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-                <textarea class="form-textarea" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
+              <div class="form-group full" data-req="seeds" :class="{ 'req-group': missing.seeds }">
+                <label class="form-label">种子 URL <span class="req">*</span>（每行一个，http/https）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <textarea class="form-textarea" :class="{ 'req-invalid': missing.seeds }" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
               </div>
-              <div class="form-group full">
-                <label class="form-label">授权域名 *（每行一个，仅爬取这些域名）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-                <textarea class="form-textarea" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
+              <div class="form-group full" data-req="domains" :class="{ 'req-group': missing.domains }">
+                <label class="form-label">授权域名 <span class="req">*</span>（每行一个，仅爬取这些域名）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <textarea class="form-textarea" :class="{ 'req-invalid': missing.domains }" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
                 <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
                   命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}<template v-if="blacklistHits.length>3"> 等 {{ blacklistHits.length }} 项</template>——无法创建/抓取。
@@ -500,11 +500,28 @@ watch(() => form.schedule.cron, () => {
 
 function close() { emit('close') }
 
+/* 必填字段：红星 → 未填时红色呼吸高亮 + 滚动定位到第一处 */
+const REQ_LABEL = { name: '采集源名称', seeds: '种子 URL', domains: '授权域名' }
+const missing = ref({ name: false, seeds: false, domains: false })
+function markRequired() {
+  missing.value.name = !form.name.trim()
+  missing.value.seeds = !lst(form.seeds).length
+  missing.value.domains = !lst(form.allowed_domains).length
+  const keys = ['name', 'seeds', 'domains'].filter(k => missing.value[k])
+  if (!keys.length) return true
+  const el = document.querySelector(`[data-req="${keys[0]}"]`)
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  app.t('请填写必填项：' + keys.map(k => REQ_LABEL[k]).join('、'), 'error')
+  return false
+}
+/* 填上即消除对应高亮 */
+watch(() => form.name, v => { if (v.trim()) missing.value.name = false })
+watch(() => form.seeds, v => { if (lst(v).length) missing.value.seeds = false })
+watch(() => form.allowed_domains, v => { if (lst(v).length) missing.value.domains = false })
+
 /* 校验 + 组装 payload（保存 / 试抓预览共用）；失败返回 null（已 toast 原因） */
 function buildPayload() {
-  if (!form.name.trim()) { app.t('请填写采集源名称', 'error'); return null }
-  if (!lst(form.seeds).length) { app.t('至少提供一个种子 URL', 'error'); return null }
-  if (!lst(form.allowed_domains).length) { app.t('至少填写一个授权域名', 'error'); return null }
+  if (!markRequired()) return null
 
   /* SSRF 前端拦截：新建全量校验；编辑仅校验确实改动的字段（既存内网测试源改普通字段不受影响） */
   if (!props.source || sensitiveChanged.value.seeds) {
