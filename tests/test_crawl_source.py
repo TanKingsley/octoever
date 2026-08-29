@@ -5,6 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from octoever.config import settings
 from octoever.crawl.compliance import run_auto_check
 from octoever.crawl.source_store import (
     STATUS_APPROVED,
@@ -120,6 +121,20 @@ class TestStateMachine:
         assert store.get(STORE, it["id"])["status"] == STATUS_REJECTED
         s = store.submit(STORE, it["id"])
         assert s["status"] == STATUS_AUTO_CHECK
+
+    def test_submit_reapproval_clears_approval(self):
+        """敏感字段编辑 → 已批准源回到 auto_check：停用 + 清空审批痕迹，审批不可绕过。"""
+        store = get_crawl_source_store()
+        it = _new_source()
+        store.submit(STORE, it["id"])
+        store.finish_check(STORE, it["id"], {"ok": True, "items": [], "reject_reason": ""})
+        store.approve(STORE, it["id"], "sa")
+        re = store.submit_reapproval(STORE, it["id"])
+        assert re["status"] == STATUS_AUTO_CHECK
+        assert re["enabled"] is False
+        assert re["approved_by"] == ""
+        assert re["approved_at"] == ""
+        assert re["reject_reason"] == ""
 
     def test_invalid_transition_returns_none(self):
         """draft 不能 approve；auto_check 不能重复 submit；rejected 不能再 submit 两次后仍走 finish。"""
@@ -395,6 +410,129 @@ class TestCrawlAPI:
         c = _client("crawl_editor")
         r = c.post("/api/v1/crawl/sources", json={"name": "空种子", "type": "list_page"})
         assert r.status_code == 400
+
+    # ── SSRF 防护（新建/修改拦截内网目标，对齐 PRD） ──
+
+    def test_create_blocks_internal_ip(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source(
+            seeds=["https://127.0.0.1:8765/items"], allowed_domains=["127.0.0.1:8765"]))
+        assert r.status_code == 400
+        assert "内网" in r.json()["detail"]
+
+    def test_create_blocks_private_segment(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source(
+            seeds=["http://192.168.1.10:8080/a"], allowed_domains=["192.168.1.10"]))
+        assert r.status_code == 400
+        assert "内网" in r.json()["detail"]
+
+    def test_create_blocks_internal_hostname(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source(
+            seeds=["https://svc.internal/a"], allowed_domains=["svc.internal"]))
+        assert r.status_code == 400
+        assert "内网" in r.json()["detail"]
+
+    def test_create_public_ok(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source())
+        assert r.status_code == 200
+
+    def test_create_internal_allowed_when_flag_off(self, _users, monkeypatch):
+        """CRAWL_ALLOW_INTERNAL_TARGETS=True（自托管合法内网采集）→ 放行。"""
+        monkeypatch.setattr(settings, "crawl_allow_internal_targets", True)
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/sources", json=_sample_source(
+            seeds=["https://127.0.0.1:8765/items"], allowed_domains=["127.0.0.1:8765"]))
+        assert r.status_code == 200
+
+    def _approved_internal_source(self):
+        """绕过路由守卫经 store 建一个已批准+启用的内网源（模拟既存内网测试数据）。"""
+        store = get_crawl_source_store()
+        src = store.create(STORE, _sample_source(
+            name="内网测试源", seeds=["https://127.0.0.1:8765/items"],
+            allowed_domains=["127.0.0.1:8765"]), "creator")
+        store.submit(STORE, src["id"])
+        store.finish_check(STORE, src["id"], {"ok": True, "items": [], "reject_reason": ""})
+        store.approve(STORE, src["id"], "crawl_sa")
+        return src["id"]
+
+    def test_update_internal_existing_ordinary_only_ok(self, _users):
+        """既存内网测试源改普通字段（seeds/domains 未变）→ 直接生效且保持 approved，不误伤。"""
+        c = _client("crawl_sa")
+        sid = self._approved_internal_source()
+        patch = _sample_source(name="内网测试源-改限速", seeds=["https://127.0.0.1:8765/items"],
+                               allowed_domains=["127.0.0.1:8765"], fetch={"rate_per_min": 5})
+        r = c.put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_APPROVED
+        assert r.json()["enabled"] is True
+
+    def test_update_internal_blocks_new_target(self, _users):
+        """既存内网源改 seeds 指向另一内网地址 → 400。"""
+        c = _client("crawl_sa")
+        sid = self._approved_internal_source()
+        patch = _sample_source(name="换内网", seeds=["https://10.0.0.5/x"],
+                               allowed_domains=["127.0.0.1:8765"])
+        r = c.put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 400
+        assert "内网" in r.json()["detail"]
+
+    # ── 敏感字段编辑 → 重新审批（已批准源不可绕过审批） ──
+
+    def _approved_public_source(self, monkeypatch):
+        _ok_check(monkeypatch)
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        _client("crawl_sa").post(f"/api/v1/crawl/sources/{src['id']}/approve")
+        return src["id"]
+
+    def test_sensitive_edit_goes_to_reapproval(self, _users, monkeypatch):
+        """已批准源改种子 URL → 200 但状态回到 pending_approval、停用并清空审批痕迹。"""
+        c = _client("crawl_sa")
+        sid = self._approved_public_source(monkeypatch)
+        patch = _sample_source(name="换种子", seeds=["https://example.org/items"],
+                               allowed_domains=["example.org"])
+        r = c.put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == STATUS_PENDING_APPROVAL
+        assert body["seeds"] == ["https://example.org/items"]
+        got = _client("crawl_editor").get(f"/api/v1/crawl/sources/{sid}").json()
+        assert got["enabled"] is False
+        assert got["approved_by"] == ""
+        assert got["approved_at"] == ""
+
+    def test_ordinary_edit_keeps_approved(self, _users, monkeypatch):
+        """已批准源只改普通字段（名称）→ 直接生效，保持 approved+enabled。"""
+        c = _client("crawl_sa")
+        sid = self._approved_public_source(monkeypatch)
+        patch = _sample_source(name="只改名")
+        r = c.put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == STATUS_APPROVED
+        assert body["enabled"] is True
+        assert body["name"] == "只改名"
+
+    def test_edit_legacy_source_without_output_not_sensitive(self, _users, monkeypatch):
+        """旧版源无 output 键：前端补默认 output 块 → 不应误判为敏感字段变化而触发重新审批。"""
+        store = get_crawl_source_store()
+        src = store.create(STORE, _sample_source(name="旧源"), "creator")
+        store.submit(STORE, src["id"])
+        store.finish_check(STORE, src["id"], {"ok": True, "items": [], "reject_reason": ""})
+        store.approve(STORE, src["id"], "crawl_sa")
+        _strip_key(STORE, src["id"], "output")
+        patch = _sample_source(name="旧源改限速", fetch={"rate_per_min": 5})
+        patch["output"] = {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"}
+        r = _client("crawl_sa").put(f"/api/v1/crawl/sources/{src['id']}", json=patch)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == STATUS_APPROVED
+        assert body["enabled"] is True
+        assert body["name"] == "旧源改限速"
 
 
 def _ok_check(monkeypatch):

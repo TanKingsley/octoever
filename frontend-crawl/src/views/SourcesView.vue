@@ -12,12 +12,6 @@
           <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
         </select>
         <div class="spacer"></div>
-        <template v-if="sel.length">
-          <span class="hint">已选 {{ sel.length }} 项</span>
-          <button v-if="store.isSuper" class="btn btn-ghost btn-sm" @click="batchToggle(true)">批量启用</button>
-          <button v-if="store.isSuper" class="btn btn-ghost btn-sm" @click="batchToggle(false)">批量停用</button>
-          <button class="btn btn-danger btn-sm" @click="batchRemove">批量删除</button>
-        </template>
         <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="store.loadAll()">
           <span v-if="store.loading" class="spinner"></span>
           <span v-else v-html="app.icons.refresh"></span>
@@ -74,10 +68,15 @@
                 </td>
                 <td class="muted">{{ s.created_by || '—' }}</td>
                 <td class="muted">
-                  <span v-if="s.run_state && s.run_state.running" class="run-tag"><span class="spinner"></span> 抓取中 {{ s.run_state.fetched || 0 }}</span>
-                  <span v-else-if="s.run_state && s.run_state.error" class="run-tag err" :title="s.run_state.error">失败</span>
-                  <span v-else-if="s.run_state && s.run_state.finished_at">{{ fmt(s.run_state.finished_at) }}</span>
-                  <span v-else>—</span>
+                  <template v-if="s.run_state && s.run_state.running">
+                    <span class="run-tag"><span class="spinner"></span> 抓取中 {{ s.run_state.fetched || 0 }}</span>
+                  </template>
+                  <template v-else>
+                    <span v-if="runState(s).running" class="run-tag"><span class="spinner"></span> 抓取中</span>
+                    <span v-else-if="runState(s).failed" class="run-tag err" :title="runState(s).error">失败</span>
+                    <span v-else-if="runState(s).finished_at" class="run-tag" :title="runTip(s)">{{ fmt(runState(s).finished_at) }}</span>
+                    <span v-else>—</span>
+                  </template>
                 </td>
                 <td @click.stop>
                   <div class="btn-group">
@@ -99,6 +98,14 @@
         </div>
       </div>
     </section>
+
+    <div v-if="sel.length" class="batch-bar" :class="{ disabled: store.loading }">
+      <span class="hint">已选 {{ sel.length }} 项</span>
+      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" @click="batchToggle(true)">批量启用</button>
+      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" @click="batchToggle(false)">批量停用</button>
+      <button class="btn btn-danger btn-sm" @click="batchRemove">批量删除</button>
+      <button class="btn btn-ghost btn-sm" @click="sel = []">取消</button>
+    </div>
   </div>
 </template>
 
@@ -135,6 +142,30 @@ function toggleAll(e) {
 function canRun(s) { return s.status === 'approved' && s.enabled && store.canEdit && !(s.run_state && s.run_state.running) }
 function firstDomain(s) { return (s.allowed_domains || [])[0] || '—' }
 function fmt(s) { return s ? String(s).slice(5, 16) : '—' }
+
+/* 最近运行：优先 live run_state（进程内最实时）；否则取 crawl_runs 持久化任务的最近一条。
+   任务行按 started_at 倒序，首个命中即该源最近一次运行。 */
+const runBySource = computed(() => {
+  const m = {}
+  for (const r of store.runs) if (!m[r.source_id]) m[r.source_id] = r
+  return m
+})
+function runState(s) {
+  const r = runBySource.value[s.id]
+  return {
+    running: !!(r && r.status === 'running'),
+    failed: !!(r && r.status === 'error'),
+    error: (r && r.error) || '',
+    finished_at: (r && r.finished_at) || '',
+    trigger: (r && r.trigger) || '',
+    fetched: (r && r.fetched) || 0,
+    produced: (r && r.produced) || 0,
+  }
+}
+function runTip(s) {
+  const r = runState(s)
+  return `trigger=${r.trigger} 抓取 ${r.fetched} 产出 ${r.produced}`
+}
 
 const pill = status => {
   const map = {

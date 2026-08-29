@@ -373,6 +373,15 @@ class CrawlSourceStore:
             {"status": STATUS_AUTO_CHECK, "reject_reason": ""},
         )
 
+    def submit_reapproval(self, tenant_id: str, source_id: str) -> dict | None:
+        """已批准源被敏感字段编辑 → 回到 auto_check 重新审批：停用并清空审批痕迹。"""
+        return self._transition(
+            tenant_id, source_id,
+            (STATUS_APPROVED,),
+            {"status": STATUS_AUTO_CHECK, "enabled": False, "approved_by": "",
+             "approved_at": "", "reject_reason": ""},
+        )
+
     def finish_check(self, tenant_id: str, source_id: str, result: dict) -> dict | None:
         """合规检查收尾：auto_check → pending_approval（通过）或 rejected（未通过，记原因与明细）。"""
         ok = bool(result.get("ok"))

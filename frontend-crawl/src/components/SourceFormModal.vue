@@ -6,6 +6,10 @@
         <button class="btn btn-ghost btn-icon" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body modal-scroll">
+        <div v-if="sourceApproved" class="reapprove-banner">
+          <span v-html="app.icons.alert"></span>
+          <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型）修改将重新走审批并自动停用。</span>
+        </div>
         <div class="form-grid">
 
           <!-- 基础 -->
@@ -14,7 +18,7 @@
             <input class="form-input" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
           </div>
           <div class="form-group">
-            <label class="form-label">采集源类型 *</label>
+            <label class="form-label">采集源类型 *<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
             <select class="form-select" v-model="form.type">
               <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
             </select>
@@ -24,11 +28,11 @@
             <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
           </div>
           <div class="form-group full">
-            <label class="form-label">种子 URL *（每行一个，http/https）</label>
+            <label class="form-label">种子 URL *（每行一个，http/https）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
             <textarea class="form-textarea" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
           </div>
           <div class="form-group full">
-            <label class="form-label">授权域名 *（每行一个，仅爬取这些域名）</label>
+            <label class="form-label">授权域名 *（每行一个，仅爬取这些域名）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
             <textarea class="form-textarea" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
           </div>
           <div class="form-group">
@@ -130,7 +134,7 @@
 
           <!-- 输出配置：立即抓取落库目标 -->
           <div class="form-group full" style="margin-top:6px">
-            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">输出配置（落库目标）</h3></div>
+            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">输出配置（落库目标）<span v-if="sourceApproved" class="sens-tag">敏感</span></h3></div>
           </div>
           <div class="form-group">
             <label class="form-label">目标表</label>
@@ -196,7 +200,7 @@
 </template>
 
 <script setup>
-import { reactive, ref, onMounted } from 'vue'
+import { reactive, ref, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
 
@@ -207,6 +211,67 @@ const app = useAppStore()
 const store = useSourceStore()
 const saving = ref(false)
 const isEdit = !!props.source
+
+/* 已启用（approved）采集源编辑：普通字段直接生效，敏感字段触发重新审批（与后端一致） */
+const sourceApproved = computed(() => !!props.source && props.source.status === 'approved')
+
+const _listEq = (a, b) => {
+  const A = (a || []).map(x => String(x).trim().toLowerCase()).filter(Boolean).sort()
+  const B = (b || []).map(x => String(x).trim().toLowerCase()).filter(Boolean).sort()
+  return A.length === B.length && A.every((x, i) => x === B[i])
+}
+const sensitiveChanged = computed(() => {
+  if (!props.source) return { seeds: false, domains: false, type: false, output: false, any: false }
+  const s = props.source
+  const oa = s.output || {}
+  const seeds = !_listEq(s.seeds, lst(form.seeds))
+  const domains = !_listEq(s.allowed_domains, lst(form.allowed_domains))
+  const type = (s.type || '') !== (form.type || '')
+  const output = (oa.target_table || '') !== (form.output.target_table || '').trim()
+    || (oa.datasource_id || '') !== (form.output.datasource_id || '').trim()
+    || (oa.conflict_strategy || 'skip') !== (form.output.conflict_strategy || 'skip')
+  return { seeds, domains, type, output, any: seeds || domains || type || output }
+})
+
+/* SSRF 前端拦截（与后端 crawl/security.py 对齐）：内网 IP / 私有网段 / 内网惯用主机名 */
+const INTERNAL_SUFFIXES = ['.local', '.localhost', '.internal', '.intranet', '.lan', '.corp', '.home', '.localdomain']
+function _extractHost(v) {
+  const s = String(v || '').trim()
+  if (!s) return null
+  const m = s.match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^/@\s]+@)?(\[[^\]]*\]|[^/:?#\s]+)/i)
+  const host = (m ? m[1] : s.split(':')[0].trim()).replace(/^\[|\]$/g, '').toLowerCase()
+  return host || null
+}
+function _ipInternal(host) {
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const p = host.split('.').map(Number)
+    if (p.length !== 4 || p.some(x => x < 0 || x > 255)) return false
+    const [a, b] = p
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    if (a >= 224) return true  // 组播 / 保留 / 广播
+    return false
+  }
+  if (host.includes(':')) {  // IPv6：环回 / 链路本地 / ULA / 组播 / 未指定
+    if (host === '::' || host === '::1') return true
+    if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')
+      || /^ff0[0-9a-f]:/.test(host)) return true
+    return false
+  }
+  return false
+}
+function _isInternalTarget(v) {
+  const host = _extractHost(v)
+  if (!host) return false
+  if (host.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return _ipInternal(host)
+  return host === 'localhost' || INTERNAL_SUFFIXES.some(sfx => host.endsWith(sfx))
+}
+function _internalBad(values) {
+  return values.filter(_isInternalTarget)
+}
 
 /* 目标数据源下拉：仅管理员可访问 GET /datasources；403 回退文本输入（留空=空间默认库） */
 const dss = ref([])
@@ -284,6 +349,26 @@ async function submit() {
   if (!lst(form.seeds).length) { app.t('至少提供一个种子 URL', 'error'); return }
   if (!lst(form.allowed_domains).length) { app.t('至少填写一个授权域名', 'error'); return }
 
+  /* SSRF 前端拦截：新建全量校验；编辑仅校验确实改动的字段（既存内网测试源改普通字段不受影响） */
+  if (!props.source || sensitiveChanged.value.seeds) {
+    const bad = _internalBad(lst(form.seeds))
+    if (bad.length) { app.t('种子 URL 指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return }
+  }
+  if (!props.source || sensitiveChanged.value.domains) {
+    const bad = _internalBad(lst(form.allowed_domains))
+    if (bad.length) { app.t('授权域名指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return }
+  }
+
+  /* 已启用采集源改敏感字段 → 先说明后果再保存（保存后后端会重新走审批并停用） */
+  const sc = sensitiveChanged.value
+  if (sourceApproved.value && sc.any) {
+    const changed = [
+      sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
+      sc.type ? '类型' : '', sc.output ? '输出目标' : '',
+    ].filter(Boolean).join('、')
+    if (!confirm(`修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`)) return
+  }
+
   const cookies = form.fetch.cookies.trim() ? safeJson(form.fetch.cookies, 'Cookies') : {}
   if (cookies === null) return
   const loginForm = form.fetch.login_form.trim() ? safeJson(form.fetch.login_form, '登录表单') : {}
@@ -327,8 +412,14 @@ async function submit() {
 
   saving.value = true
   try {
-    await store.saveSource(payload, props.source ? props.source.id : '')
-    app.t(props.source ? '采集源已更新' : '采集源已创建（草稿）')
+    const res = await store.saveSource(payload, props.source ? props.source.id : '')
+    if (sourceApproved.value && sensitiveChanged.value.any) {
+      if (res && res.status === 'pending_approval') app.t('已保存：敏感字段已更新，采集源已提交重新审批（当前停用）')
+      else if (res && res.status === 'rejected') app.t('已保存：敏感字段已更新，但自动检查未通过：' + (res.reject_reason || ''), 'error')
+      else app.t('已保存：敏感字段已更新，等待重新审批')
+    } else {
+      app.t(props.source ? '采集源已更新' : '采集源已创建（草稿）')
+    }
     emit('saved')
   } finally { saving.value = false }
 }

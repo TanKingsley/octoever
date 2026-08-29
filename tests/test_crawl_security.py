@@ -1,0 +1,80 @@
+"""采集源 SSRF 防护单元测试 —— crawl/security.py 纯函数。
+
+覆盖 URL/裸域名/host:port 的主机抽取与内网判定（IPv4 私有/环回/链路本地/保留、
+IPv6 环回/ULA/链路本地、内网惯用主机名后缀），以及 find_internal_targets 聚合。
+"""
+
+import pytest
+
+from octoever.crawl.security import extract_host, find_internal_targets, is_internal_host
+
+
+class TestExtractHost:
+    def test_url(self):
+        assert extract_host("https://example.gov.cn/list") == "example.gov.cn"
+
+    def test_url_with_port(self):
+        assert extract_host("http://192.168.1.10:8080/a") == "192.168.1.10"
+
+    def test_bare_domain(self):
+        assert extract_host("example.gov.cn") == "example.gov.cn"
+
+    def test_host_port(self):
+        assert extract_host("127.0.0.1:8765") == "127.0.0.1"
+
+    def test_userinfo_stripped(self):
+        assert extract_host("http://user:pass@example.com/x") == "example.com"
+
+    def test_ipv6_brackets(self):
+        assert extract_host("http://[::1]:8765/x") == "::1"
+
+    def test_blank(self):
+        assert extract_host("") is None
+
+
+class TestIsInternalHost:
+    @pytest.mark.parametrize("host", [
+        "127.0.0.1", "10.0.0.5", "172.16.3.4", "192.168.1.1",
+        "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255",
+        "::1", "fe80::1", "fc00::1", "fd12:3456::1",
+    ])
+    def test_private(self, host):
+        assert is_internal_host(host), f"应判定为内网: {host}"
+
+    @pytest.mark.parametrize("host", [
+        "8.8.8.8", "114.114.114.114", "1.1.1.1", "2001:4860:4860::8888",
+    ])
+    def test_public_ip(self, host):
+        assert not is_internal_host(host), f"不应判定为内网: {host}"
+
+    @pytest.mark.parametrize("host", [
+        "localhost", "a.local", "svc.internal", "intra.intranet", "nas.lan",
+        "printer.corp", "router.home", "db.localdomain",
+    ])
+    def test_internal_hostnames(self, host):
+        assert is_internal_host(host), f"主机名应判定为内网: {host}"
+
+    @pytest.mark.parametrize("host", [
+        "example.com", "www.gov.cn", "news.example.org", "api.example.net",
+    ])
+    def test_public_hostnames(self, host):
+        assert not is_internal_host(host), f"主机名不应判定为内网: {host}"
+
+    def test_roundtrip_via_extract(self):
+        assert is_internal_host(extract_host("https://127.0.0.1:8765/list"))
+        assert not is_internal_host(extract_host("https://example.gov.cn/list"))
+
+
+class TestFindInternalTargets:
+    def test_mixed_list(self):
+        out = find_internal_targets([
+            "https://example.gov.cn/a", "https://10.0.0.2/b", "svc.internal",
+        ])
+        assert out == ["https://10.0.0.2/b", "svc.internal"]
+
+    def test_empty(self):
+        assert find_internal_targets(["https://a.com/x", "b.com"]) == []
+
+    def test_none_safe(self):
+        assert find_internal_targets(None) == []
+        assert find_internal_targets([1, None, "https://localhost/x"]) == ["https://localhost/x"]

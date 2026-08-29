@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     sql_timeout: int = 30
     max_result_rows: int = 1000
 
+    # 采集源 SSRF 防护：True=放行指向内网/环回/保留网段的采集目标（自托管合法内网采集等场景）。
+    # 默认 False=拦截（crawl/security.py，routes 新建/修改目标时校验）。已有内网测试源不受影响。
+    crawl_allow_internal_targets: bool = False
+
     # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
     server_dir_root: str = ""
 

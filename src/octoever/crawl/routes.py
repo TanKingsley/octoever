@@ -17,9 +17,11 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
+from ..config import settings
 from .compliance import run_auto_check
 from .runner import get_run_state, launch_run
 from .runs_store import get_run as _get_run, list_runs as _list_runs
+from .security import find_internal_targets
 from .source_store import (
     SOURCE_TYPES,
     STATUS_APPROVED,
@@ -77,6 +79,65 @@ def _validate_source(item: dict) -> None:
         raise HTTPException(status_code=400, detail="至少填写一个授权域名（allowed_domains）")
 
 
+# 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 —— 直接决定「爬什么、写哪」）
+_SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type")
+_OUTPUT_SENSITIVE_KEYS = ("target_table", "datasource_id", "conflict_strategy")
+
+
+def _sensitive_changed(old: dict, req: dict) -> bool:
+    """旧源 vs 新 payload 的敏感字段是否发生变化（列表按集合语义比较，顺序无关）。"""
+    for k in _SENSITIVE_FIELDS:
+        if k not in req:
+            continue
+        if k == "output":
+            # 旧版源可能无 output 键 → 按默认值归一化再比（前端表单恒发默认 output 块，
+            # 否则改个限速也会被误判为敏感字段变化而触发重新审批）
+            def _norm(o: dict) -> dict:
+                return {
+                    "target_table": (o.get("target_table") or "").strip(),
+                    "datasource_id": (o.get("datasource_id") or "").strip(),
+                    "conflict_strategy": (o.get("conflict_strategy") or "skip").strip(),
+                }
+            if _norm(old.get("output") or {}) != _norm(req.get("output") or {}):
+                return True
+        elif k == "type":
+            if (old.get(k) or "") != (req.get(k) or ""):
+                return True
+        else:  # seeds / allowed_domains
+            if sorted(str(x).lower() for x in (old.get(k) or [])) != sorted(str(x).lower() for x in (req.get(k) or [])):
+                return True
+    return False
+
+
+def _internal_target_block(req: dict, existing: dict | None) -> None:
+    """SSRF 防护：新建 / 修改采集目标指向内网、环回、保留网段 → 400。
+
+    existing 为 None=新建（seeds 与 allowed_domains 全量校验）；为 dict=修改，
+    仅校验「确实改动的字段」，让已存在的内网测试源改限速/超时等普通字段不受影响。
+    CRAWL_ALLOW_INTERNAL_TARGETS=True 时跳过（自托管合法内网采集）。
+    """
+    if settings.crawl_allow_internal_targets:
+        return
+    if existing is None:
+        targets = find_internal_targets(req.get("seeds")) + find_internal_targets(req.get("allowed_domains"))
+        if targets:
+            raise HTTPException(status_code=400,
+                                detail="采集目标指向内网/私有网段（SSRF 防护已启用）：" + "、".join(targets[:3]))
+        return
+    for field in ("seeds", "allowed_domains"):
+        if field not in req:
+            continue
+        old = sorted(str(x).lower() for x in (existing.get(field) or []))
+        new = sorted(str(x).lower() for x in (req.get(field) or []))
+        if old == new:
+            continue
+        bad = find_internal_targets(req.get(field))
+        if bad:
+            raise HTTPException(status_code=400,
+                                detail=f"采集目标指向内网/私有网段（SSRF 防护已启用）：{field} "
+                                       + "、".join(bad[:3]))
+
+
 # ── 采集源 CRUD（editor 及以上） ──
 
 @router.get("/sources")
@@ -114,6 +175,7 @@ async def create_source(req: dict, request: Request):
     """新建采集源（draft 状态，可编辑；提交后才进入审批）。"""
     _require_role(request, "editor")
     _validate_source(req)
+    _internal_target_block(req, None)
     tenant = get_tenant(request)
     username = request.scope.get("username", "")
     source = _store().create(tenant, req, username)
@@ -146,14 +208,33 @@ async def update_source(source_id: str, req: dict, request: Request):
         raise HTTPException(status_code=400, detail="采集源批准后方可启用")
     # 运行开关（启停）：仅翻转 enabled 的调用，跳过全量表单校验，并允许显式停用
     toggle_only = set(req.keys()) == {"enabled"}
+    sensitive_edit = False
     if not toggle_only:
-        # 已批准被修改 → 自动回到 draft，需重新走审批（合规不可绕过）；开关类调用除外
+        # 已批准源被超管编辑：普通字段直接生效（保持 approved+enabled）；
+        # 敏感字段（seeds/allowed_domains/output/type）→ 重新走审批，合规不可绕过
         if status == STATUS_APPROVED and _is_super_admin(request):
-            req["enabled"] = True
+            sensitive_edit = _sensitive_changed(source, req)
+            if not sensitive_edit:
+                req["enabled"] = True
         _validate_source(req)
+        _internal_target_block(req, source)
     updated = store.update(tenant, source_id, req)
     if updated is None:
         raise HTTPException(status_code=404, detail="采集源不存在")
+    if sensitive_edit:
+        # 保存成功 → 回到 auto_check 重新审批（禁用并清空审批痕迹）→ 同步自动合规检查
+        store.submit_reapproval(tenant, source_id)
+        fresh = store.get(tenant, source_id)
+        try:
+            result = await run_auto_check(fresh)
+        except Exception as e:  # 检查器自身异常 → 按未通过处理，不让请求悬挂
+            logger.exception(f"采集源重新合规检查异常: id={source_id}")
+            result = {"ok": False, "items": [{"name": "检查器异常", "ok": False, "detail": type(e).__name__}],
+                      "reject_reason": f"自动检查异常: {type(e).__name__}"}
+        updated = store.finish_check(tenant, source_id, result)
+        _log(request, "采集源敏感字段编辑→重新审批",
+             f"id={source_id} → {updated['status']}（{'通过自动检查' if result['ok'] else '自动检查未通过'}）")
+        return updated
     _log(request, "采集源更新", f"id={source_id} status={status}")
     return updated
 
