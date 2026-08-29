@@ -1,0 +1,84 @@
+<template>
+  <div class="modal-overlay" @click.self="$emit('close')">
+    <div class="modal-box wide">
+      <div class="modal-header">
+        <span class="modal-title">版本快照 #{{ version.id }} · {{ version.source_name }}</span>
+        <button class="btn btn-ghost btn-icon" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid" v-if="detail">
+          <div class="form-group">
+            <label class="form-label">目标表</label>
+            <div style="font-size:12.5px;font-family:var(--font-mono);color:var(--c-text-secondary)">{{ detail.target_table }}</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">快照时间</label>
+            <div style="font-size:12.5px;color:var(--c-text-secondary)">{{ fmt(detail.snapshot_at) }}</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">行数</label>
+            <div style="font-size:12.5px;color:var(--c-text-secondary)">{{ detail.row_count }}</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">数据源</label>
+            <div style="font-size:12.5px;color:var(--c-text-secondary)">{{ detail.datasource_id || '—' }}</div>
+          </div>
+        </div>
+
+        <div class="table-wrap" v-if="detail && cols.length" style="border:1px solid var(--c-border);border-radius:8px">
+          <table>
+            <thead><tr><th style="min-width:40px">#</th><th v-for="c in cols" :key="c">{{ c }}</th></tr></thead>
+            <tbody>
+              <tr v-for="(row,i) in detail.data" :key="i">
+                <td style="color:var(--c-text-muted)">{{ i + 1 }}</td>
+                <td v-for="c in cols" :key="c">{{ fmtCell(row[c]) }}</td>
+              </tr>
+              <tr v-if="!detail.data || !detail.data.length">
+                <td :colspan="cols.length + 1" class="empty-state" style="padding:32px">快照暂无数据</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else-if="loading" style="text-align:center;padding:40px"><span class="spinner" style="width:18px;height:18px"></span></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" @click="$emit('close')">关闭</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import { useSourceStore } from '../stores/sources.js'
+
+const props = defineProps({ version: { type: Object, required: true } })
+defineEmits(['close'])
+const store = useSourceStore()
+
+const detail = ref(null)
+const loading = ref(false)
+
+const cols = computed(() => {
+  const seen = []
+  for (const row of (detail.value && detail.value.data) || []) {
+    for (const k of Object.keys(row)) {
+      if (k === 'id' || k.startsWith('_')) continue
+      if (!seen.includes(k)) seen.push(k)
+    }
+  }
+  return seen
+})
+
+function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
+function fmtCell(v) {
+  if (v === null || v === undefined) return '—'
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+onMounted(async () => {
+  loading.value = true
+  try { detail.value = await store.getVersionDetail(props.version.id) } finally { loading.value = false }
+})
+</script>

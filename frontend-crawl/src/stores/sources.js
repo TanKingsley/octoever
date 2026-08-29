@@ -1,0 +1,206 @@
+/* 采集源 store —— 采集源/审批/版本/运行指标全部 API + KPI 计算 + /metrics 解析。 */
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+import { useAppStore } from './app.js'
+
+export const STATUS_LABEL = {
+  draft: '草稿',
+  auto_check: '自动检查中',
+  pending_approval: '待审批',
+  approved: '已启用',
+  rejected: '已拒绝',
+}
+
+export const TYPE_LABEL = {
+  list_page: '列表页',
+  single_page: '单页',
+  sitemap: '站点地图',
+  api: 'API',
+}
+
+function outcomeKey(o) { return o === 'ok' ? 'ok' : o === 'http_4xx' ? 'e4xx' : o === 'http_5xx' ? 'e5xx' : 'err' }
+
+/* 解析 Prometheus 文本格式的 crawl_* 系列，按 source_id 聚合。 */
+export function parseMetrics(text) {
+  const agg = {}
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('crawl_')) continue
+    const m = line.match(/^crawl_([a-zA-Z_]+)\{([^}]*)\}\s+([0-9.eE+-]+)/)
+    if (!m) continue
+    // 去掉 _total / _seconds 后缀（Prometheus 命名），_created 时间戳系列不匹配任何分支自动忽略
+    const name = m[1].replace(/_total$/, '').replace(/_seconds$/, '')
+    const labels = {}
+    for (const kv of m[2].split(',')) {
+      const i = kv.indexOf('=')
+      if (i > 0) labels[kv.slice(0, i)] = kv.slice(i + 1).replace(/"/g, '')
+    }
+    const sid = labels.source_id
+    if (!sid) continue
+    const val = parseFloat(m[3]) || 0
+    const src = agg[sid] || (agg[sid] = { ok: 0, e4xx: 0, e5xx: 0, err: 0, parse_fail: 0, dedup: 0, items: 0, last_success: 0 })
+    if (name === 'fetches') src[outcomeKey(labels.outcome)] += val
+    else if (name === 'parse_fail') src.parse_fail += val
+    else if (name === 'dedup_skipped') src.dedup += val
+    else if (name === 'items_produced') src.items += val
+    else if (name === 'last_success_unixtime') src.last_success = Math.max(src.last_success, val)
+  }
+  const now = Date.now() / 1000
+  for (const s of Object.values(agg)) {
+    const total = s.ok + s.e4xx + s.e5xx + s.err
+    s.rate = total ? Math.round((s.ok / total) * 100) : null
+    s.freshness = s.last_success ? Math.max(0, Math.round((now - s.last_success) / 60)) : null
+  }
+  return agg
+}
+
+export const useSourceStore = defineStore('sources', () => {
+  const app = useAppStore()
+  const sources = ref([])
+  const pending = ref([])
+  const versions = ref([])
+  const metricsBySource = ref({})
+  const loading = ref(false)
+
+  const role = localStorage.getItem('nl2sql_role') || 'viewer'
+  const isSuper = computed(() => role === 'super_admin')
+  const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
+  const canEdit = computed(() => ['editor', 'analyst', 'admin', 'super_admin'].includes(role))
+
+  const kpis = computed(() => {
+    const total = sources.value.length
+    const pendingCount = sources.value.filter(s => s.status === 'pending_approval').length
+    const enabled = sources.value.filter(s => s.enabled).length
+    let items = 0, ok = 0, fetches = 0, freshnessSum = 0, freshnessN = 0
+    for (const s of sources.value) {
+      const m = metricsBySource.value[s.id]
+      if (!m) continue
+      items += m.items || 0
+      ok += m.ok || 0
+      fetches += (m.ok || 0) + (m.e4xx || 0) + (m.e5xx || 0) + (m.err || 0)
+      if (m.freshness !== null) { freshnessSum += m.freshness; freshnessN++ }
+    }
+    const rate = fetches ? Math.round((ok / fetches) * 100) : null
+    const freshness = freshnessN ? Math.round(freshnessSum / freshnessN) : null
+    return { total, pendingCount, enabled, items, rate, freshness }
+  })
+
+  async function loadAll() {
+    loading.value = true
+    try {
+      await Promise.all([loadSources(), loadPending(), loadVersions(), loadMetrics()])
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function loadSources() {
+    const r = await app.api('/api/v1/crawl/sources')
+    sources.value = await r.json()
+  }
+
+  async function loadPending() {
+    if (!isSuper.value) { pending.value = []; return }
+    const r = await app.api('/api/v1/crawl/sources/pending')
+    pending.value = await r.json()
+  }
+
+  async function loadVersions() {
+    const r = await app.api('/api/v1/crawl/versions?limit=100')
+    versions.value = await r.json()
+  }
+
+  async function loadMetrics() {
+    try {
+      const r = await app.api('/metrics', { _silent: true })
+      metricsBySource.value = parseMetrics(await r.text())
+    } catch (e) {
+      metricsBySource.value = {}
+    }
+  }
+
+  /* ── 采集源操作 ── */
+
+  async function saveSource(payload, id = '') {
+    const r = id
+      ? await app.api('/api/v1/crawl/sources/' + id, { method: 'PUT', body: payload })
+      : await app.api('/api/v1/crawl/sources', { method: 'POST', body: payload })
+    await loadAll()
+    return r.json()
+  }
+
+  async function removeSource(id) {
+    await app.api('/api/v1/crawl/sources/' + id, { method: 'DELETE' })
+    app.t('采集源已删除')
+    await loadAll()
+  }
+
+  async function submitSource(id) {
+    const r = await app.api('/api/v1/crawl/sources/' + id + '/submit', { method: 'POST' })
+    const j = await r.json()
+    if (j.status === 'pending_approval') app.t('已提交审核，自动检查通过，等待超管审批')
+    else if (j.status === 'rejected') app.t('自动检查未通过：' + (j.reject_reason || ''), 'error')
+    else app.t('已提交审核：' + (j.status || ''))
+    await loadAll()
+    return j
+  }
+
+  async function approveSource(id) {
+    await app.api('/api/v1/crawl/sources/' + id + '/approve', { method: 'POST' })
+    app.t('采集源已批准启用')
+    await loadAll()
+  }
+
+  async function rejectSource(id, reason) {
+    await app.api('/api/v1/crawl/sources/' + id + '/reject', { method: 'POST', body: { reason } })
+    app.t('已拒绝：' + (reason || '未填原因'), 'warning')
+    await loadAll()
+  }
+
+  async function runSource(id) {
+    try {
+      await app.api('/api/v1/crawl/sources/' + id + '/run?fetch_limit=200', { method: 'POST' })
+      app.t('已触发抓取，稍后刷新查看结果')
+    } catch (e) {
+      app.t(e.message, 'error')
+    }
+    await loadAll()
+  }
+
+  async function toggleEnabled(src) {
+    try {
+      await app.api('/api/v1/crawl/sources/' + src.id, { method: 'PUT', body: { enabled: !src.enabled } })
+      app.t(src.enabled ? '已停用采集源' : '已启用采集源')
+    } catch (e) {
+      app.t(e.message, 'error')
+    }
+    await loadAll()
+  }
+
+  /* ── 版本操作 ── */
+
+  async function restoreVersion(id) {
+    const r = await app.api('/api/v1/crawl/versions/' + id + '/restore', { method: 'POST' })
+    const j = await r.json()
+    app.t(`已恢复到 ${j.target_table}（${j.rows} 行）`)
+    return j
+  }
+
+  async function removeVersion(id) {
+    await app.api('/api/v1/crawl/versions/' + id, { method: 'DELETE' })
+    app.t('版本快照已删除')
+    await loadVersions()
+  }
+
+  async function getVersionDetail(id) {
+    const r = await app.api('/api/v1/crawl/versions/' + id)
+    return r.json()
+  }
+
+  return {
+    sources, pending, versions, metricsBySource, loading,
+    isSuper, isAdmin, canEdit, kpis,
+    loadAll, loadSources, loadMetrics,
+    saveSource, removeSource, submitSource, approveSource, rejectSource,
+    runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
+  }
+})

@@ -1,0 +1,30 @@
+/* ===== 爬虫采集页图标 —— 细线风格 18px（抽自 frontend-extraction icons.js 的所需子集） ===== */
+const I = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;vertical-align:middle;flex-shrink:0">${d}</svg>`
+
+export const Icons = {
+  sun:      I('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+  moon:     I('<path d="M20 12.8A8 8 0 1 1 11.2 4a6 6 0 0 0 8.8 8.8z"/>'),
+  plus:     I('<path d="M12 5v14M5 12h14"/>'),
+  edit:     I('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M16 2.5a1.5 1.5 0 0 1 2.1 2.1L11 16l-3 .7.7-3 7.3-7.2z"/>'),
+  trash:    I('<path d="M4 7h16M6 7v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'),
+  search:   I('<circle cx="10.5" cy="10.5" r="7"/><line x1="21" y1="21" x2="15.8" y2="15.8"/>'),
+  check:    I('<polyline points="20 6 9 17 4 12"/>'),
+  close:    I('<path d="M18 6L6 18M6 6l12 12"/>'),
+  play:     I('<polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none" opacity=".8"/>'),
+  refresh:  I('<path d="M21 2v6h-6M3 22v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L21 8M20.5 15a9 9 0 0 1-14.8 3.4L3 16"/>'),
+  clock:    I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
+  history:  I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
+  database: I('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>'),
+  eye:      I('<circle cx="12" cy="12" r="3"/><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/>'),
+  download: I('<path d="M6 21h12a2 2 0 0 0 2-2v-2M12 3v12M8 11l4 4 4-4"/>'),
+  filter:   I('<polygon points="22 3 2 3 10 12.5V19l4 3v-9.5z"/>'),
+  settings: I('<circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v2M12 20.5v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1.5 12h2M20.5 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>'),
+  link:     I('<path d="M10 13a4 4 0 0 0 6 .5l2.5-2.5a4 4 0 0 0-5.6-5.6L11.5 7M14 11a4 4 0 0 0-6-.5L5.5 13a4 4 0 0 0 5.6 5.6L12.5 17"/>'),
+  user:     I('<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>'),
+  dashboard:I('<rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="11" width="7" height="10" rx="1"/>'),
+  metrics:  I('<rect x="2" y="4" width="8" height="7" rx="1.5"/><rect x="14" y="7" width="8" height="10" rx="1.5"/><path d="M6 11v3M18 10v4"/><circle cx="6" cy="14" r=".7" fill="currentColor" stroke="none"/><circle cx="18" cy="14" r=".7" fill="currentColor" stroke="none"/>'),
+  zap:      I('<polygon points="12.5 2 4 13 11 13 10 22 20 10 13 10"/>'),
+  alert:    I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="16" r=".5" fill="currentColor" stroke="none"/>'),
+  octopus:  I('<circle cx="12" cy="8" r="4"/><path d="M8 12c-2 2-2 6 0 8"/><path d="M10 12c-1 3-1 5 0 7"/><path d="M12 12v8"/><path d="M14 12c1 3 1 5 0 7"/><path d="M16 12c2 2 2 6 0 8"/><circle cx="10.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="13.5" cy="7" r="1" fill="currentColor" stroke="none"/>'),
+  chevronDown: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="3 5 7 9 11 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+}
