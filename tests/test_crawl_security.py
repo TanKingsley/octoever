@@ -6,7 +6,13 @@ IPv6 环回/ULA/链路本地、内网惯用主机名后缀），以及 find_inte
 
 import pytest
 
-from octoever.crawl.security import extract_host, find_internal_targets, is_internal_host
+from octoever.crawl.security import (
+    bare_domain,
+    extract_host,
+    find_internal_targets,
+    host_in_allowed,
+    is_internal_host,
+)
 
 
 class TestExtractHost:
@@ -78,3 +84,43 @@ class TestFindInternalTargets:
     def test_none_safe(self):
         assert find_internal_targets(None) == []
         assert find_internal_targets([1, None, "https://localhost/x"]) == ["https://localhost/x"]
+
+
+class TestBareDomain:
+    def test_full_url(self):
+        assert bare_domain("https://news.baidu.com/") == "news.baidu.com"
+        assert bare_domain("https://www.baidu.com/x?y=1#f") == "baidu.com"
+
+    def test_bare_keeps_port(self):
+        assert bare_domain("127.0.0.1:8765") == "127.0.0.1:8765"
+
+    def test_credentials_and_case(self):
+        assert bare_domain("HTTP://User:PASS@Sub.Example.com:8080/p") == "sub.example.com:8080"
+
+    def test_blank(self):
+        assert bare_domain("") == ""
+        assert bare_domain("   ") == ""
+
+
+class TestHostInAllowed:
+    def test_exact(self):
+        assert host_in_allowed("news.baidu.com", ["news.baidu.com"])
+        assert host_in_allowed("baidu.com", ["baidu.com"])
+
+    def test_subdomain_covered_by_parent(self):
+        # 子域同判：baidu.com 授权 → news.baidu.com 放行（与黑名单语义一致）
+        assert host_in_allowed("news.baidu.com", ["baidu.com"])
+        assert host_in_allowed("www.baidu.com", ["baidu.com"])
+
+    def test_full_url_entry_normalized(self):
+        # 授权项填了完整 URL 也等价裸域名（本次修复的根因场景）
+        assert host_in_allowed("news.baidu.com", ["https://news.baidu.com/"])
+
+    def test_outside_domain_rejected(self):
+        assert not host_in_allowed("evil.com", ["baidu.com"])
+        assert not host_in_allowed("evil-baidu.com", ["baidu.com"])  # 连字符不误判为子域
+
+    def test_blank_safe(self):
+        assert not host_in_allowed("", ["baidu.com"])
+        assert not host_in_allowed(None, ["baidu.com"])
+        assert not host_in_allowed("news.baidu.com", [])

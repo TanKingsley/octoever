@@ -16,7 +16,7 @@ import logging
 import urllib.parse
 
 from .robots import domain_of, origin_of, parse_robots, robots_allows
-from .security import find_blacklisted
+from .security import find_blacklisted, host_in_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ def _structural_check(source: dict) -> tuple[bool, str]:
     if not name:
         return False, "名称不能为空"
     seeds = [s for s in source.get("seeds") or [] if s]
-    allowed = [str(d).lower().lstrip("www.") for d in source.get("allowed_domains") or [] if d]
+    allowed = [d for d in source.get("allowed_domains") or [] if str(d).strip()]
     if not seeds:
         return False, "未提供种子 URL（seeds）"
     if not allowed:
@@ -65,7 +65,8 @@ def _structural_check(source: dict) -> tuple[bool, str]:
     bad = [s for s in seeds if not s.startswith(("http://", "https://"))]
     if bad:
         return False, f"种子 URL 必须为 http(s): {', '.join(bad[:2])}"
-    outside = [s for s in seeds if domain_of(s) not in allowed]
+    # 种子域名 ⊆ 授权域名：子域同判（news.baidu.com ⊂ baidu.com）+ 授权项支持填完整 URL（归一化裸域名）
+    outside = [s for s in seeds if not host_in_allowed(domain_of(s), allowed)]
     if outside:
         return False, f"种子域名不在授权名单内: {', '.join(outside[:2])}"
     return True, "结构校验通过"

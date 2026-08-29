@@ -29,7 +29,7 @@ from . import metrics
 from .fetcher import CrawlFetcher
 from .parser import api_to_text, extract_links, extract_text, extract_title, parse_sitemap
 from .robots import RobotsChecker, domain_of
-from .security import extract_host, is_blacklisted_host, load_domain_blacklist
+from .security import extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +154,7 @@ async def run_crawl(
     proxy = (fetch_cfg.get("proxy") or "").strip()
     rate = rate_per_min if rate_per_min is not None else float(fetch_cfg.get("rate_per_min", 30) or 30)
     limit = max(1, int(fetch_limit or _MAX_DETAILS))
-    allowed = {str(d).lower().lstrip("www.") for d in source.get("allowed_domains") or [] if d}
+    allowed = [d for d in source.get("allowed_domains") or [] if d]
     blacklist = load_domain_blacklist()  # 全局域名黑名单：任何源、任何 URL 都不可越界
     # 每日抓取配额预算：None=不限；>0=当日剩余可抓页数（_get 每次扣减，跑满优雅停止）
     budget = fetch_budget if fetch_budget is None else max(0, int(fetch_budget))
@@ -223,7 +223,7 @@ async def run_crawl(
             emit_log("WARN", f"原始 HTML 保存失败 {url}: {e}")
 
     def _allowed(url: str) -> bool:
-        return not allowed or domain_of(url) in allowed
+        return not allowed or host_in_allowed(domain_of(url), allowed)
 
     async def _may_fetch(url: str) -> bool:
         if not _allowed(url):

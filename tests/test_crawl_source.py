@@ -192,6 +192,27 @@ class TestCompliance:
         assert res["ok"] is False
         assert "不在授权名单" in res["reject_reason"]
 
+    def test_structural_subdomain_covered_by_parent(self):
+        # 子域同判：授权 example.com → 种子 news.example.com 放行
+        src = _sample_source(seeds=["https://news.example.com/items"])
+        fetcher = StubFetcher({
+            "https://news.example.com/robots.txt": (404, ""),
+            "https://news.example.com/items": (200, '<html><body><ul><li class="item"><a href="/a">A</a></li></ul></body></html>'),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+
+    def test_structural_allowed_field_accepts_full_url(self):
+        # 授权域名填了完整 URL 也通过（归一化裸域名比对）
+        src = _sample_source(seeds=["https://news.example.com/items"],
+                             allowed_domains=["https://news.example.com/"])
+        fetcher = StubFetcher({
+            "https://news.example.com/robots.txt": (404, ""),
+            "https://news.example.com/items": (200, '<html><body><ul><li class="item"><a href="/a">A</a></li></ul></body></html>'),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+
     def test_structural_no_seeds(self):
         src = _sample_source(seeds=[])
         res = _StubRun(src)

@@ -118,3 +118,40 @@ def find_blacklisted(values, blacklist: list[str] | None = None) -> list[str]:
         if isinstance(v, str) and is_blacklisted_host(extract_host(v), bl):
             out.append(v)
     return out
+
+
+def bare_domain(value: str) -> str:
+    """把「授权域名」输入归一化成裸域名（netloc，含端口）：去掉 scheme://、userinfo@、
+    路径/查询/片段，再去掉 www. 前缀。
+
+    `https://news.baidu.com/` → `news.baidu.com`；`https://www.baidu.com/x?y` → `baidu.com`；
+    `127.0.0.1:8765` 原样保留（本地冒烟源含端口）。授权域名只填域名也可直接通过。
+    """
+    v = (value or "").strip()
+    if not v:
+        return ""
+    if "://" in v:
+        v = v.split("://", 1)[1]
+    if "@" in v:
+        v = v.rsplit("@", 1)[1]
+    v = v.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    return v.lower().removeprefix("www.")
+
+
+def host_in_allowed(host: str | None, allowed) -> bool:
+    """host 是否落在授权域名内：等于某条目或是其子域（`baidu.com` 授权 → `news.baidu.com` 放行）。
+
+    与 is_blacklisted_host 的「子域同判」语义一致；条目经 bare_domain 归一化，
+    因此把完整 URL（如 `https://news.baidu.com/`）填进授权域名也等价于裸域名，不会误拒。
+    host 应来自 domain_of（已小写 + 去 www.）。
+    """
+    h = (host or "").strip().lower()
+    if not h:
+        return False
+    for d in allowed or []:
+        d = bare_domain(d)
+        if not d:
+            continue
+        if h == d or h.endswith("." + d):
+            return True
+    return False
