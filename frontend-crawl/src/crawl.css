@@ -2,6 +2,11 @@
    复用 static/css/extraction.css 的 --c-* 设计令牌与组件类（.card/.btn/.form-* 等）。
    以下为驾驶舱专属布局 + extraction.css 缺失的少量类（仅作用于本页）。 */
 
+/* 本页是独立驾驶舱（顶栏+滚动主区），覆盖 extraction.css 的侧边栏-flex 全局假设。
+   crawl.css 仅随本页 bundle 加载，不影响 /extraction 等其他页面。 */
+body{display:block;height:auto;overflow:auto}
+#app{display:block;width:100%;height:auto;overflow:visible}
+
 /* 启停开关：隐藏原生 checkbox（extraction.css 的 .toggle 未隐藏 input） */
 .toggle input { position:absolute; opacity:0; pointer-events:none }
 .toggle.disabled{opacity:.45;pointer-events:none}
