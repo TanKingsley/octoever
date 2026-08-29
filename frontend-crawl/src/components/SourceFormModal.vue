@@ -195,11 +195,49 @@
         </div>
       </div>
       <div class="modal-footer">
+        <button class="btn" :disabled="previewing" @click="preview" title="按当前表单小样本抓取，校验选择器是否命中">
+          <span v-if="previewing" class="spinner"></span>
+          <span v-else v-html="app.icons.eye" style="opacity:.8"></span>
+          {{ previewing ? '抓取中…' : '试抓预览' }}
+        </button>
+        <div class="spacer"></div>
         <button class="btn" @click="close">取消</button>
         <button class="btn btn-primary" :disabled="saving" @click="submit">
           <span v-if="saving" class="spinner"></span>
           {{ isEdit ? '保存修改' : '创建草稿' }}
         </button>
+      </div>
+    </div>
+
+    <!-- 试抓预览结果 -->
+    <div v-if="previewResult" class="modal-overlay" @click.self="previewResult = null">
+      <div class="modal-box compact">
+        <div class="modal-header">
+          <span class="modal-title">试抓预览</span>
+          <button class="btn btn-ghost btn-icon" @click="previewResult = null"><span v-html="app.icons.close"></span></button>
+        </div>
+        <div class="modal-body modal-scroll">
+          <div class="preview-summary">
+            抓取 <b>{{ previewResult.fetched }}</b> 次 · 产出 <b>{{ previewResult.count }}</b> 条
+            <span v-if="previewResult.ok && previewResult.count === 0" class="preview-tip warn">
+              <span v-html="app.icons.alert" style="margin-right:5px"></span>选择器未命中 —— 检查 CSS 选择器 / 授权域名 / robots.txt
+            </span>
+            <span v-else-if="!previewResult.ok" class="preview-tip err">
+              <span v-html="app.icons.alert" style="margin-right:5px"></span>预览失败：{{ previewResult.message }}
+            </span>
+          </div>
+          <div v-if="previewResult.items && previewResult.items.length" class="preview-list">
+            <div v-for="(it, i) in previewResult.items" :key="i" class="preview-item">
+              <div class="preview-title">{{ it.title || it.url }}</div>
+              <div class="preview-url mono">{{ it.url }}</div>
+              <div class="preview-content">{{ it.content }}</div>
+            </div>
+          </div>
+          <div v-if="previewResult.logs && previewResult.logs.length" class="preview-logs">
+            <div class="drawer-sec" style="margin-top:12px">过程日志</div>
+            <div v-for="(l, i) in previewResult.logs" :key="i" class="log-line" :class="{ warn: l.startsWith('WARN') }">{{ l }}</div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -216,6 +254,8 @@ const emit = defineEmits(['close', 'saved'])
 const app = useAppStore()
 const store = useSourceStore()
 const saving = ref(false)
+const previewing = ref(false)
+const previewResult = ref(null)
 const isEdit = !!props.source
 
 /* 已启用（approved）采集源编辑：普通字段直接生效，敏感字段触发重新审批（与后端一致） */
@@ -350,37 +390,28 @@ if (isEdit) {
 
 function close() { emit('close') }
 
-async function submit() {
-  if (!form.name.trim()) { app.t('请填写采集源名称', 'error'); return }
-  if (!lst(form.seeds).length) { app.t('至少提供一个种子 URL', 'error'); return }
-  if (!lst(form.allowed_domains).length) { app.t('至少填写一个授权域名', 'error'); return }
+/* 校验 + 组装 payload（保存 / 试抓预览共用）；失败返回 null（已 toast 原因） */
+function buildPayload() {
+  if (!form.name.trim()) { app.t('请填写采集源名称', 'error'); return null }
+  if (!lst(form.seeds).length) { app.t('至少提供一个种子 URL', 'error'); return null }
+  if (!lst(form.allowed_domains).length) { app.t('至少填写一个授权域名', 'error'); return null }
 
   /* SSRF 前端拦截：新建全量校验；编辑仅校验确实改动的字段（既存内网测试源改普通字段不受影响） */
   if (!props.source || sensitiveChanged.value.seeds) {
     const bad = _internalBad(lst(form.seeds))
-    if (bad.length) { app.t('种子 URL 指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return }
+    if (bad.length) { app.t('种子 URL 指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return null }
   }
   if (!props.source || sensitiveChanged.value.domains) {
     const bad = _internalBad(lst(form.allowed_domains))
-    if (bad.length) { app.t('授权域名指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return }
-  }
-
-  /* 已启用采集源改敏感字段 → 先说明后果再保存（保存后后端会重新走审批并停用） */
-  const sc = sensitiveChanged.value
-  if (sourceApproved.value && sc.any) {
-    const changed = [
-      sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
-      sc.type ? '类型' : '', sc.output ? '输出目标' : '',
-    ].filter(Boolean).join('、')
-    if (!confirm(`修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`)) return
+    if (bad.length) { app.t('授权域名指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return null }
   }
 
   const cookies = form.fetch.cookies.trim() ? safeJson(form.fetch.cookies, 'Cookies') : {}
-  if (cookies === null) return
+  if (cookies === null) return null
   const loginForm = form.fetch.login_form.trim() ? safeJson(form.fetch.login_form, '登录表单') : {}
-  if (loginForm === null) return
+  if (loginForm === null) return null
 
-  const payload = {
+  return {
     name: form.name.trim(),
     type: form.type,
     seeds: lst(form.seeds),
@@ -415,6 +446,21 @@ async function submit() {
     raw_retention_days: Number(form.raw_retention_days) || 7,
     drift: form.drift,
   }
+}
+
+async function submit() {
+  const payload = buildPayload()
+  if (!payload) return
+
+  /* 已启用采集源改敏感字段 → 先说明后果再保存（保存后后端会重新走审批并停用） */
+  const sc = sensitiveChanged.value
+  if (sourceApproved.value && sc.any) {
+    const changed = [
+      sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
+      sc.type ? '类型' : '', sc.output ? '输出目标' : '',
+    ].filter(Boolean).join('、')
+    if (!confirm(`修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`)) return
+  }
 
   saving.value = true
   try {
@@ -428,5 +474,18 @@ async function submit() {
     }
     emit('saved')
   } finally { saving.value = false }
+}
+
+/* 试抓预览：小样本跑一次抓取（不落库），看选择器是否命中、授权域名/robots 是否放行 */
+async function preview() {
+  const payload = buildPayload()
+  if (!payload) return
+  previewing.value = true
+  try {
+    const r = await app.api('/api/v1/crawl/preview?fetch_limit=5', { method: 'POST', body: payload })
+    previewResult.value = await r.json()
+  } catch (e) {
+    app.t(e.message, 'error')
+  } finally { previewing.value = false }
 }
 </script>

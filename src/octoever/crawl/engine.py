@@ -102,6 +102,7 @@ async def run_crawl(
     fetch_limit: int | None = None,
     rate_per_min: float | None = None,
     stats: dict | None = None,
+    preview: bool = False,
 ) -> list[dict]:
     """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
 
@@ -111,6 +112,7 @@ async def run_crawl(
     - `fetch_limit`：详情页抓取上限；`rate_per_min`：覆盖源的限速（测试设 0 免等）。
     - `stats`：可选 dict，就地填充命中统计 `{list_total, list_hit, detail_total, content_hit}`，
       供漂移检测（drift.record_run）消费；不传则跳过统计。
+    - `preview`：试抓预览 —— 跳过「已批准且启用」门槛、不写原始 HTML，其余抓取/解析逻辑完全一致。
     """
     emit_log = emit_log or (lambda level, msg: None)
     if stats is not None:
@@ -118,7 +120,7 @@ async def run_crawl(
             stats.setdefault(_k, 0)
 
     status = source.get("status")
-    if status != "approved" or not source.get("enabled"):
+    if not preview and (status != "approved" or not source.get("enabled")):
         raise ValueError(f"采集源未启用或未批准（status={status}, enabled={source.get('enabled')}）")
 
     source_id = source.get("id") or "cs_unknown"
@@ -165,6 +167,8 @@ async def run_crawl(
         return status, body
 
     def _save_raw(url: str, body: str) -> None:
+        if preview:
+            return  # 试抓预览不写原始 HTML
         try:
             day = raw_dir / datetime.now().strftime("%Y-%m-%d")
             day.mkdir(parents=True, exist_ok=True)

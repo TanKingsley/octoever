@@ -19,6 +19,7 @@ from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .compliance import run_auto_check
+from .engine import run_crawl
 from .runner import get_run_state, launch_run
 from .runs_store import get_run as _get_run, list_runs as _list_runs
 from .security import find_internal_targets
@@ -347,6 +348,43 @@ async def reject_source(source_id: str, req: dict, request: Request):
     rejected = _store().reject(tenant, source_id, username, reason)
     _log(request, "采集源审批拒绝", f"id={source_id} reason={reason[:60]}")
     return {"status": STATUS_REJECTED, "id": source_id, "reject_reason": rejected.get("reject_reason", "")}
+
+
+@router.post("/preview")
+async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
+    """试抓预览：按当前表单配置小样本抓取，返回样例条目 + 过程日志，供校验选择器。
+
+    - 不落库、不写快照、不写原始 HTML、不触发漂移、不限速（小样本显式操作）；
+    - 抓取/解析逻辑与正式采集完全一致（run_crawl preview=True）；
+    - SSRF 防护同新建：目标指向内网/私有网段直接 400。
+    """
+    _require_role(request, "editor")
+    _validate_source(req)
+    _internal_target_block(req, None)
+    tenant = get_tenant(request)
+    source = {"id": "preview", "status": "approved", "enabled": True, **req}
+    logs: list[str] = []
+
+    def emit(level: str, msg: str) -> None:
+        logs.append(f"{level} {msg}")
+
+    stats: dict = {"fetched": 0}
+    try:
+        items = await run_crawl(source, emit_log=emit, tenant_id=tenant,
+                                fetch_limit=max(1, min(fetch_limit, 10)),
+                                rate_per_min=0, stats=stats, preview=True)
+    except Exception as e:
+        logger.warning(f"试抓预览异常: {type(e).__name__}: {e}")
+        return {"ok": False, "message": str(e), "fetched": stats.get("fetched", 0),
+                "count": 0, "items": [], "logs": logs[-50:]}
+    return {
+        "ok": True,
+        "fetched": stats.get("fetched", 0),
+        "count": len(items),
+        "items": [{"url": it.get("_url", ""), "title": it.get("_title", ""),
+                   "content": (it.get("content") or "")[:300]} for it in items],
+        "logs": logs[-50:],
+    }
 
 
 # ── 版本快照（P2-①：历史回溯 + 超管恢复） ──

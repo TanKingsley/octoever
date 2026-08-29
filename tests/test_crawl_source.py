@@ -447,6 +447,50 @@ class TestCrawlAPI:
             seeds=["https://127.0.0.1:8765/items"], allowed_domains=["127.0.0.1:8765"]))
         assert r.status_code == 200
 
+    # ── 试抓预览：POST /crawl/preview ──
+
+    def test_preview_editor_ok(self, _users, monkeypatch):
+        async def fake_run(*a, **kw):
+            return [{"_url": "https://example.com/a", "_title": "标题A", "content": "内容A"}]
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", fake_run)
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/preview?fetch_limit=5", json=_sample_source())
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["count"] == 1
+        assert body["fetched"] == 0
+        assert body["items"][0]["title"] == "标题A"
+        assert body["items"][0]["url"] == "https://example.com/a"
+
+    def test_preview_viewer_forbidden(self, _users):
+        c = _client("crawl_viewer")
+        r = c.post("/api/v1/crawl/preview", json=_sample_source())
+        assert r.status_code == 403
+
+    def test_preview_blocks_internal_target(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/preview", json=_sample_source(
+            seeds=["https://127.0.0.1:8765/x"], allowed_domains=["127.0.0.1:8765"]))
+        assert r.status_code == 400
+        assert "内网" in r.json()["detail"]
+
+    def test_preview_missing_name_400(self, _users):
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/preview", json=_sample_source(name=""))
+        assert r.status_code == 400
+
+    def test_preview_exception_returns_ok_false(self, _users, monkeypatch):
+        async def boom(*a, **kw):
+            raise RuntimeError("fetch exploded")
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", boom)
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/preview", json=_sample_source())
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False
+        assert "fetch exploded" in body["message"]
+
     def _approved_internal_source(self):
         """绕过路由守卫经 store 建一个已批准+启用的内网源（模拟既存内网测试数据）。"""
         store = get_crawl_source_store()

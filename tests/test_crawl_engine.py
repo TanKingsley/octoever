@@ -368,3 +368,36 @@ def test_read_source_crawl_missing_source_raises(monkeypatch):
             {"type": "crawl", "crawl_source_id": "cs_nonexist"},
             store=None, current_model=None, emit_log=lambda l, m: None, tenant_id="default",
         ))
+
+# ───────────────────────── 试抓预览（preview=True） ─────────────────────────
+
+class TestPreview:
+    """preview=True：跳过「已批准且启用」门槛、不写原始 HTML，抓取/解析照常。"""
+
+    def test_preview_skips_approval_gate(self):
+        # draft + 停用 的草稿源也能预览（正式采集会被拒）
+        src = _approved_source(status="draft", enabled=False,
+                               seeds=["https://example.com/page"])
+        f = StubFetcher({
+            "https://example.com/page": (200, "<html><body><h1>标题A</h1><p>正文内容甲</p></body></html>"),
+        })
+        items = asyncio.run(run_crawl(src, fetcher=f, tenant_id="default",
+                                      fetch_limit=1, rate_per_min=0, preview=True))
+        assert len(items) == 1
+        assert "正文内容甲" in items[0]["content"]
+        assert items[0]["_url"] == "https://example.com/page"
+
+    def test_preview_skips_raw_save(self, tmp_path):
+        src = _approved_source(status="draft", enabled=False,
+                               seeds=["https://example.com/page"])
+        f = StubFetcher({
+            "https://example.com/page": (200, "<html><body><p>正文</p></body></html>"),
+        })
+        asyncio.run(run_crawl(src, fetcher=f, tenant_id="default", fetch_limit=1,
+                              rate_per_min=0, raw_root=tmp_path, preview=True))
+        assert not list(tmp_path.rglob("*.html")), "预览不应写原始 HTML"
+
+    def test_non_preview_requires_approved(self):
+        src = _approved_source(status="draft", enabled=False)
+        with pytest.raises(ValueError):
+            asyncio.run(run_crawl(src, tenant_id="default", rate_per_min=0))
