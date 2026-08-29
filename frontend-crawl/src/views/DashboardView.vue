@@ -15,6 +15,24 @@
       <template v-else>剩余 {{ store.quota.remaining }} 页</template>
     </div>
 
+    <!-- ① 闭环联动（爬虫→抽取引擎）：超管可运行时切换，持久化 meta 库，重启不丢 -->
+    <div class="quota-hint link-bar" :class="{ 'link-on': store.crawlConfig.extraction_link }">
+      <span v-html="app.icons.link"></span>
+      闭环联动：
+      <b>{{ store.crawlConfig.extraction_link ? '已开启' : '已关闭' }}</b>
+      <span class="link-desc">
+        {{ store.crawlConfig.extraction_link
+          ? '落库表自动注册数据源 + 入 schema，NL2SQL 可立即查询'
+          : '仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}
+      </span>
+      <label v-if="store.isSuper" class="toggle link-toggle"
+             :title="store.crawlConfig.extraction_link ? '切换为关闭（独立模式）' : '切换为开启（接入闭环）'">
+        <input type="checkbox" :checked="!!store.crawlConfig.extraction_link"
+               @change="store.setExtractionLink($event.target.checked)" />
+        <span class="slider"></span>
+      </label>
+    </div>
+
     <!-- ② 管线 -->
     <PipelineStrip />
 

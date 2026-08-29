@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from ..config import settings
+from .settings import effective_extraction_link
 
 logger = logging.getLogger(__name__)
 
@@ -126,10 +126,10 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
         except Exception as e:
             emit("WARN", f"版本快照失败: {e}")
 
-        # NL2SQL 可查性接线（爬虫→抽取引擎闭环联动）：由 crawl_extraction_link 控制，
-        # 默认关=爬虫板块独立自洽，落库仅写目标库，不自动注册数据源 / 不触发 schema 索引；
+        # NL2SQL 可查性接线（爬虫→抽取引擎闭环联动）：由 crawl_extraction_link 有效值控制
+        # （env 默认 + meta 库持久化覆盖），默认关=爬虫板块独立自洽，落库仅写目标库；
         # 开启后无效数据源回退默认库 + 默认库自动注册为数据源 + ensure_schema_indexed。
-        if settings.crawl_extraction_link:
+        if effective_extraction_link():
             from ..extraction.engine_persist import _ensure_crawl_landing_queryable
             await _ensure_crawl_landing_queryable(tenant_id, datasource_id, target_table, emit)
             emit("INFO", f"落库完成（闭环联动）: table={target_table} saved={saved}/{len(rows)} strategy={strategy}")

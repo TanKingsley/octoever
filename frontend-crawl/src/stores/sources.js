@@ -144,6 +144,19 @@ export const useSourceStore = defineStore('sources', () => {
     } catch { crawlConfig.value = {} }
   }
 
+  async function setExtractionLink(enabled) {
+    try {
+      const r = await app.api('/api/v1/crawl/config/extraction_link',
+                              { method: 'PUT', body: { enabled } })
+      const j = await r.json()
+      app.t(enabled ? '已开启闭环联动：落库表将自动注册数据源 + 入 schema' : '已关闭闭环联动：爬虫仅落库，独立运行')
+      crawlConfig.value = { ...(crawlConfig.value || {}), extraction_link: j.extraction_link }
+    } catch (e) {
+      app.t(e.message, 'error')
+      throw e
+    }
+  }
+
   async function loadQuota() {
     try {
       const r = await app.api('/api/v1/crawl/quota')
@@ -282,7 +295,7 @@ export const useSourceStore = defineStore('sources', () => {
     isSuper, isAdmin, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask, setExtractionLink,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }

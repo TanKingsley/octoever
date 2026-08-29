@@ -42,3 +42,19 @@ class Tenant(Base):
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class PlatformSetting(Base):
+    """平台级键值设置（meta 库）—— 运行时可通过 API 覆盖/持久化的开关等。
+
+    与 env 配置的关系：`get_override(key)` 返回 None 表示未覆盖 → 调用方回退 env 默认值；
+    写入后即为持久化覆盖，重启不丢（区别于 .env 需重启生效）。
+    列名用 setting_key 避免 MySQL 保留字 `key`。
+    """
+
+    __tablename__ = "platform_settings"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    setting_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

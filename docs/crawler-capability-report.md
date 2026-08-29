@@ -56,7 +56,7 @@
 
 | 能力 | 模块 | 说明 |
 |---|---|---|
-| 立即抓取落库 | `persist.py` | 输出配置 `datasource_id / target_table / conflict_strategy`（skip 幂等 / overwrite 覆盖 / append 追加）；建表/补列幂等；落库即产出（独立模式）。闭环联动（`CRAWL_EXTRACTION_LINK=True` 时自动注册数据源 + schema 索引 → NL2SQL 立即可查）按开关接线 |
+| 立即抓取落库 | `persist.py` | 输出配置 `datasource_id / target_table / conflict_strategy`（skip 幂等 / overwrite 覆盖 / append 追加）；建表/补列幂等；落库即产出（独立模式）。闭环联动（自动注册数据源 + schema 索引 → NL2SQL 立即可查）按开关接线：env `CRAWL_EXTRACTION_LINK` **或** 运行时 UI 开关（超管 `PUT /crawl/config/extraction_link` → meta 库 `platform_settings` 持久化，覆盖 > env，重启不丢，立即生效） |
 | 版本快照 | `versioning.py` | `crawl_versions` 每次落库记录不可变快照（含脱敏后源配置）；列表/详情/超管恢复（upsert 回落库表）；快照 TTL 每日清理 |
 | as-of 时间回溯 | `asof.py` | NL2SQL 问数选版本快照 → pipeline Step 7b 局部 `exec_sql` 改写指影子表 `__asof_{ver}`；`gen_result.sql` 一字不动；影子表零残留 |
 | 结果导出 | `export.py` | 任务落库表 → CSV（UTF-8 BOM + Excel 公式注入防护 + max_rows） |
@@ -133,9 +133,11 @@
 | `CRAWL_SNAPSHOT_TTL_DAYS` | int | `30` | 版本快照保留天数（每日清理，0/负=永久） |
 | `CRAWL_DOMAIN_BLACKLIST` | str | `""` | 全局域名黑名单（逗号分隔，子域同判） |
 | `CRAWL_QUOTA_DAILY_PAGES` | int | `0` | 租户每日抓取配额（0=不限） |
-| `CRAWL_EXTRACTION_LINK` | bool | `False` | 爬虫→抽取引擎联动：True=落库后自动注册数据源+入 schema（闭环接线，NL2SQL 立即可查）；**默认 False=爬虫板块独立自洽**，仅落库到目标库，数据源注册/索引留待闭环接线或手动配置 |
+| `CRAWL_EXTRACTION_LINK` | bool | `False` | 爬虫→抽取引擎联动：True=落库后自动注册数据源+入 schema（闭环接线，NL2SQL 立即可查）；**默认 False=爬虫板块独立自洽**，仅落库到目标库，数据源注册/索引留待闭环接线或手动配置。**运行时可用 UI 开关覆盖**（超管，`PUT /crawl/config/extraction_link`，持久化到 meta 库 `platform_settings`，优先级高于 env，重启不丢） |
 
 采集源级配置（限速/反爬/解析/调度/输出/漂移）存租户 `Tenant.config` JSON，非环境变量。
+
+运行时平台级开关存 meta 库 `platform_settings` 表（`setting_key`/`value`/`updated_at`），非环境变量：`get_override(key)` 返回 None=未覆盖 → 回退 env 默认；`set_override(key, value)` upsert 持久化，重启不丢。有效值解析见 `crawl/settings.py::effective_extraction_link`（覆盖 > env）。
 
 ---
 
@@ -168,6 +170,8 @@
 爬虫是**干净的分层 + 受控的耦合**：供给层 → 治理层 → 消费层单向依赖。crawl 自身自包含（独立路由 `/api/v1/crawl/*`、独立前端工程、独立配置面），对既有板块的接入点全部是**「复用既有能力」而非「侵入式改动」**。当前全量回归 1342 通过即证明既有模块行为未改变。
 
 **2026-08-29 拆分决策**：爬虫与抽取引擎**默认解耦**（`CRAWL_EXTRACTION_LINK=False`，独立模式）。爬虫板块先独立成型：落库只写目标库，不做数据源自动注册 / schema 索引 / NL2SQL 接线；闭环（爬虫落库 → 自动可查）是终极目标，后续把该开关打开即可恢复，无需改代码。cron 匹配逻辑收口到共享 `utils/cron.py`，crawl 不再 import extraction（仅当开关打开时懒加载 `_ensure_crawl_landing_queryable` 一处接线）。反向（extraction 可选消费 crawl 源的「公网爬取」任务）保留，与独立模式正交。
+
+**运行时 UI 开关（2026-08-29 追加）**：闭环联动不再只靠 env。新增 meta 库 `platform_settings` 持久化表 + `PUT /crawl/config/extraction_link`（超管）——驾驶舱配额提示行旁有滑动开关，点按即写持久化覆盖、立即生效（`crawl/settings.py::effective_extraction_link`：覆盖 > env，重启不丢）。非超管只读展示联动状态，无开关；PUT 返回 403。闭环开启的语义与 env 完全一致（落库自动注册数据源 + 入 schema），只是触发点从「改 env 重启」变成了「点开关即生效」。
 
 ### 8.2 逐板块影响明细
 

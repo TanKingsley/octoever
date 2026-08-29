@@ -27,6 +27,7 @@ from .templates import TEMPLATES, get_template
 from .usage import compute_usage
 from .runs_store import get_run as _get_run, list_runs as _list_runs
 from .security import find_blacklisted, find_internal_targets, load_domain_blacklist
+from .settings import effective_extraction_link, set_extraction_link
 from .source_store import (
     SOURCE_TYPES,
     STATUS_APPROVED,
@@ -175,14 +176,23 @@ def _blacklist_block(req: dict, existing: dict | None) -> None:
 
 @router.get("/config")
 async def get_crawl_config(request: Request):
-    """爬虫运行配置（供前端提示）：快照 TTL、SSRF 开关、全局域名黑名单等。"""
+    """爬虫运行配置（供前端提示）：快照 TTL、SSRF 开关、全局域名黑名单、闭环联动有效值等。"""
     _require_role(request, "viewer")
     return {
         "snapshot_ttl_days": settings.crawl_snapshot_ttl_days,
         "allow_internal_targets": settings.crawl_allow_internal_targets,
         "domain_blacklist": load_domain_blacklist(),
-        "extraction_link": settings.crawl_extraction_link,
+        "extraction_link": effective_extraction_link(),
     }
+
+
+@router.put("/config/extraction_link")
+async def set_crawl_extraction_link(req: dict, request: Request):
+    """超管运行时切换闭环联动（持久化到 meta 库，重启不丢、即时生效）。"""
+    _require_role(request, "viewer")       # 403 兜底（JWT 必需）
+    _require_super_admin(request)          # 仅超管可切换
+    enabled = bool(req.get("enabled"))
+    return {"extraction_link": set_extraction_link(enabled)}
 
 
 @router.get("/quota")

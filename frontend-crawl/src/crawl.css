@@ -80,6 +80,13 @@
 .quota-bar i{display:block;height:100%;background:var(--c-accent,#3b82f6);border-radius:3px;transition:width .3s}
 .quota-hint.quota-exhausted{color:#e0533d}
 .quota-hint.quota-exhausted .quota-bar i{background:#e0533d}
+/* 闭环联动配置栏：随状态着色 + 超管切换开关 */
+.link-bar{flex-wrap:wrap}
+.link-bar b{color:var(--c-text)}
+.link-bar .link-desc{opacity:.85}
+.link-bar.link-on b{color:var(--c-accent,#3b82f6)}
+.link-bar.link-on svg{color:var(--c-accent,#3b82f6)}
+.link-toggle{margin-left:8px;vertical-align:-5px}
 
 /* ── 管线高亮 ── */
 .pipeline{display:flex;align-items:stretch;margin-bottom:26px}
