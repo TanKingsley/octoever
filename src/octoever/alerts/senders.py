@@ -159,7 +159,13 @@ async def _send_email(channel: AlertChannel, message: str, timeout: float = 15.0
     username = cfg.get("username", "")
     password = cfg.get("password", "")
     from_addr = cfg.get("from_addr", username)
-    to_addrs = cfg.get("to_addrs", [username]) if isinstance(cfg.get("to_addrs"), list) else [username]
+    raw_to = cfg.get("to_addrs")
+    if isinstance(raw_to, str):
+        to_addrs = [x.strip() for x in raw_to.split(",") if x.strip()] or [username]
+    elif isinstance(raw_to, list):
+        to_addrs = [str(x).strip() for x in raw_to if str(x).strip()] or [username]
+    else:
+        to_addrs = [username]
 
     if not username or not password:
         return {"success": False, "error": "SMTP 用户名或密码未配置"}
@@ -237,7 +243,7 @@ async def _send_sms(channel: AlertChannel, message: str, timeout: float = 15.0) 
     import hashlib
     import hmac
     import uuid
-    from urllib.parse import urlencode
+    from urllib.parse import quote, urlencode
 
     cfg = channel.config
     access_key = cfg.get("access_key", "")
@@ -271,8 +277,7 @@ async def _send_sms(channel: AlertChannel, message: str, timeout: float = 15.0) 
         }
         sorted_keys = sorted(params.keys())
         query = urlencode({k: params[k] for k in sorted_keys})
-        sign_str = "POST&%2F&"+requests.utils.quote(query, safe="")
-        import requests as _requests
+        sign_str = "POST&%2F&"+quote(query, safe="")
         signature = hmac.new((secret_key+"&").encode("utf-8"), sign_str.encode("utf-8"), hashlib.sha1).digest()
         import base64
         params["Signature"] = base64.b64encode(signature).decode("utf-8")

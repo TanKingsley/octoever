@@ -37,6 +37,14 @@ export const useAppStore = defineStore('app', () => {
   const sysTab = ref('alerts')
   const sysActive = ref('alerts')
   const sysTabVersion = ref(0)
+  // 深链支持：/extraction?sys=alerts → 直达「系统设置-告警通知」（爬虫页等跳转入口用）
+  try {
+    const _s = new URLSearchParams(window.location.search).get('sys')
+    if (_s && ['alerts', 'cost', 'review', 'schedule', 'perm'].includes(_s)) {
+      activeTab.value = 'sys'
+      sysTab.value = _s
+    }
+  } catch (e) {}
   const toasts = ref([])
   const busy = ref(0)
   const icons = typeof window !== 'undefined' ? (window.Icons || {}) : {}

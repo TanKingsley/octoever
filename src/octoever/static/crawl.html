@@ -114,6 +114,7 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
   <nav>
     <button @click="toggleTheme" :title="theme==='light'?'暗色模式':'亮色模式'"><span v-html="theme==='light' ? Icons.moon : Icons.sun"></span></button>
     <a href="/extraction" style="color:var(--primary);font-weight:600;" title="复用提取任务表单，源类型选「公网爬取」"><span v-html="Icons.sparkle"></span> 建抽取任务</a>
+    <a v-if="isAdmin" href="/extraction?sys=alerts" title="配置告警通知渠道（企业微信/飞书/邮件/Webhook/短信）"><span v-html="Icons.notification"></span> 告警渠道</a>
     <a href="/" class="back-link"><span v-html="Icons.chat"></span> 返回工作台</a>
   </nav>
 </header>
@@ -493,6 +494,7 @@ const app = createApp({
     const isSuper = MY_ROLE === 'super_admin';
     const ROLE_LEVEL = { super_admin:200, admin:100, analyst:60, editor:40, viewer:20 };
     const canEdit = (ROLE_LEVEL[MY_ROLE]||0) >= 40;
+    const isAdmin = (ROLE_LEVEL[MY_ROLE]||0) >= 100;   // 告警渠道配置入口（PUT/test 需 admin）
 
     const TYPE_MAP = { list_page:'列表页', single_page:'单页', sitemap:'站点地图', api:'API 接口' };
     const STATUS_MAP = { draft:'草稿', auto_check:'自动检查中', pending_approval:'待审批', approved:'已批准', rejected:'已拒绝' };
@@ -794,7 +796,7 @@ const app = createApp({
     if (isSuper) loadMetrics();
     loadVersions();
 
-    return { Icons: IconsRef, theme, toggleTheme, isSuper, canEdit,
+    return { Icons: IconsRef, theme, toggleTheme, isSuper, canEdit, isAdmin,
              state, form,
              typeLabel, statusLabel, fmtTime,
              openCreate, openEdit, saveForm, submitReview, approve, openReject, doReject, del, showCheck,
