@@ -29,6 +29,7 @@ from . import metrics
 from .fetcher import CrawlFetcher
 from .parser import api_to_text, extract_links, extract_text, extract_title, parse_sitemap
 from .robots import RobotsChecker, domain_of
+from .security import extract_host, is_blacklisted_host, load_domain_blacklist
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,7 @@ async def run_crawl(
     rate = rate_per_min if rate_per_min is not None else float(fetch_cfg.get("rate_per_min", 30) or 30)
     limit = max(1, int(fetch_limit or _MAX_DETAILS))
     allowed = {str(d).lower().lstrip("www.") for d in source.get("allowed_domains") or [] if d}
+    blacklist = load_domain_blacklist()  # 全局域名黑名单：任何源、任何 URL 都不可越界
 
     # P2-② 反爬（全部可配置、默认关闭）：代理池 / 静态 Cookie / 表单自动登录 / 可选 JS 渲染
     proxies = [p for p in (fetch_cfg.get("proxies") or []) if isinstance(p, str) and p.strip()]
@@ -206,6 +208,12 @@ async def run_crawl(
     async def _may_fetch(url: str) -> bool:
         if not _allowed(url):
             emit_log("WARN", f"跳过：不在授权域名内 {url}")
+            return False
+        if blacklist and is_blacklisted_host(extract_host(url), blacklist):
+            emit_log("WARN", f"跳过：目标域命中全局域名黑名单 {url}")
+            if stats is not None:
+                stats["blocked"] = stats.get("blocked", 0) + 1
+                _record_fail(url, "全局域名黑名单")
             return False
         if checker is not None and not await checker.allow(url):
             emit_log("WARN", f"跳过：robots.txt 禁止 {url}")

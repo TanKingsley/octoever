@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     # 版本快照 TTL（天）：超期快照由爬虫调度器每日自动清理。0=关闭清理（永久保留）。
     crawl_snapshot_ttl_days: int = 30
 
+    # 全局域名黑名单（逗号分隔）：这些域名的采集目标在任何源里都会被拒绝——
+    # 新建/修改源 400，合规检查拒绝，运行期动态发现的 URL 也被引擎跳过（防列表页外链到黑名单域）。
+    # 空=不启用。条目支持 *.xxx 前缀 / www. / 大小写归一化，子域同判（example.com 封 example.com 与 sub.example.com）。
+    crawl_domain_blacklist: str = ""
+
     # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
     server_dir_root: str = ""
 

@@ -16,6 +16,7 @@ import logging
 import urllib.parse
 
 from .robots import domain_of, origin_of, parse_robots, robots_allows
+from .security import find_blacklisted
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,12 @@ async def run_auto_check(source: dict, fetcher=None) -> dict:
     fetch_cfg = source.get("fetch") or {}
     timeout = float(fetch_cfg.get("timeout", 15) or 15)
     ua = (source.get("user_agent") or _UA_DEFAULT).strip()
+    # 全局域名黑名单：目标命中黑名单 → 直接拒绝（探测都不发，避免对黑名单域产生任何请求）
+    bad = find_blacklisted(source.get("seeds")) + find_blacklisted(source.get("allowed_domains"))
+    if bad:
+        reason = "采集目标命中全局域名黑名单：" + "、".join(bad[:3])
+        return {"ok": False, "items": [{"name": "全局域名黑名单", "ok": False, "detail": reason}],
+                "reject_reason": reason}
     # P2-② 反爬 + 1.1 请求头：探测与运行时同通道（代理池首项 + 静态 Cookie + 自定义头）；render 源探测仍 http 级
     probe_proxies = [p for p in (fetch_cfg.get("proxies") or []) if isinstance(p, str) and p.strip()]
     probe_proxy = (fetch_cfg.get("proxy") or "").strip() or (probe_proxies[0] if probe_proxies else "")

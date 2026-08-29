@@ -23,7 +23,7 @@ from .compliance import run_auto_check
 from .engine import run_crawl
 from .runner import get_cancel_event, get_run_state, launch_run
 from .runs_store import get_run as _get_run, list_runs as _list_runs
-from .security import find_internal_targets
+from .security import find_blacklisted, find_internal_targets, load_domain_blacklist
 from .source_store import (
     SOURCE_TYPES,
     STATUS_APPROVED,
@@ -140,15 +140,44 @@ def _internal_target_block(req: dict, existing: dict | None) -> None:
                                        + "、".join(bad[:3]))
 
 
+def _blacklist_block(req: dict, existing: dict | None) -> None:
+    """全局域名黑名单：新建 / 修改采集目标命中黑名单域 → 400。
+
+    与 SSRF 校验同构：existing 为 None=新建（seeds 与 allowed_domains 全量校验）；
+    为 dict=修改，仅校验「确实改动的字段」。黑名单为空 → 直接放行。
+    """
+    bl = load_domain_blacklist()
+    if not bl:
+        return
+    if existing is None:
+        bad = find_blacklisted(req.get("seeds")) + find_blacklisted(req.get("allowed_domains"))
+        if bad:
+            raise HTTPException(status_code=400,
+                                detail="采集目标命中全局域名黑名单：" + "、".join(bad[:3]))
+        return
+    for field in ("seeds", "allowed_domains"):
+        if field not in req:
+            continue
+        old = sorted(str(x).lower() for x in (existing.get(field) or []))
+        new = sorted(str(x).lower() for x in (req.get(field) or []))
+        if old == new:
+            continue
+        bad = find_blacklisted(req.get(field))
+        if bad:
+            raise HTTPException(status_code=400,
+                                detail=f"采集目标命中全局域名黑名单：{field} " + "、".join(bad[:3]))
+
+
 # ── 爬虫配置（viewer 可读） ──
 
 @router.get("/config")
 async def get_crawl_config(request: Request):
-    """爬虫运行配置（供前端提示）：快照 TTL、SSRF 开关等。"""
+    """爬虫运行配置（供前端提示）：快照 TTL、SSRF 开关、全局域名黑名单等。"""
     _require_role(request, "viewer")
     return {
         "snapshot_ttl_days": settings.crawl_snapshot_ttl_days,
         "allow_internal_targets": settings.crawl_allow_internal_targets,
+        "domain_blacklist": load_domain_blacklist(),
     }
 
 
@@ -199,6 +228,7 @@ async def create_source(req: dict, request: Request):
     _require_role(request, "editor")
     _validate_source(req)
     _internal_target_block(req, None)
+    _blacklist_block(req, None)
     tenant = get_tenant(request)
     username = request.scope.get("username", "")
     source = _store().create(tenant, req, username)
@@ -241,6 +271,7 @@ async def update_source(source_id: str, req: dict, request: Request):
                 req["enabled"] = True
         _validate_source(req)
         _internal_target_block(req, source)
+        _blacklist_block(req, source)
     updated = store.update(tenant, source_id, req)
     if updated is None:
         raise HTTPException(status_code=404, detail="采集源不存在")
@@ -378,11 +409,12 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
 
     - 不落库、不写快照、不写原始 HTML、不触发漂移、不限速（小样本显式操作）；
     - 抓取/解析逻辑与正式采集完全一致（run_crawl preview=True）；
-    - SSRF 防护同新建：目标指向内网/私有网段直接 400。
+    - SSRF 防护同新建：目标指向内网/私有网段直接 400；全局域名黑名单同拦截。
     """
     _require_role(request, "editor")
     _validate_source(req)
     _internal_target_block(req, None)
+    _blacklist_block(req, None)
     tenant = get_tenant(request)
     source = {"id": "preview", "status": "approved", "enabled": True, **req}
     logs: list[str] = []

@@ -62,3 +62,59 @@ def find_internal_targets(values) -> list[str]:
         if isinstance(v, str) and is_internal_host(extract_host(v)):
             out.append(v)
     return out
+
+
+# ───────────────────────── 全局域名黑名单 ─────────────────────────
+
+def _normalize_domain(d: str) -> str:
+    """域名条目归一化：小写、去 `*.` 前缀 / 开头点 / `www.` / 空白。"""
+    d = (d or "").strip().lower()
+    d = d.lstrip("*.").lstrip(".")
+    if d.startswith("www."):
+        d = d[4:]
+    return d
+
+
+def normalize_blacklist(entries) -> list[str]:
+    """黑名单条目列表 → 归一化去重（去空项、非法项）。"""
+    out: list[str] = []
+    for e in entries or []:
+        if not isinstance(e, str):
+            continue
+        n = _normalize_domain(e)
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
+def load_domain_blacklist() -> list[str]:
+    """从配置读取全局域名黑名单（CRAWL_DOMAIN_BLACKLIST，逗号分隔；容忍中文逗号）。"""
+    from ..config import settings
+
+    raw = (settings.crawl_domain_blacklist or "").replace("，", ",")
+    return normalize_blacklist(raw.split(","))
+
+
+def is_blacklisted_host(host: str | None, blacklist: list[str] | None = None) -> bool:
+    """host 是否命中黑名单：等于某条目或是其子域（example.com 封 sub.example.com）。
+    黑名单为空 → False；host 缺失/非法 → False。host 应来自 extract_host（已小写）。"""
+    if not host:
+        return False
+    host = host.strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    bl = blacklist if blacklist is not None else load_domain_blacklist()
+    for entry in bl:
+        if host == entry or host.endswith("." + entry):
+            return True
+    return False
+
+
+def find_blacklisted(values, blacklist: list[str] | None = None) -> list[str]:
+    """从一组 URL / 域名中挑出命中黑名单的项（原样返回，供报错展示）。"""
+    bl = blacklist if blacklist is not None else load_domain_blacklist()
+    out: list[str] = []
+    for v in values or []:
+        if isinstance(v, str) and is_blacklisted_host(extract_host(v), bl):
+            out.append(v)
+    return out

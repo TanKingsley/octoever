@@ -34,6 +34,13 @@
           <div class="form-group full">
             <label class="form-label">授权域名 *（每行一个，仅爬取这些域名）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
             <textarea class="form-textarea" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
+            <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
+              <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
+              命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}<template v-if="blacklistHits.length>3"> 等 {{ blacklistHits.length }} 项</template>——无法创建/抓取。
+            </div>
+            <div v-else-if="blacklistOn" class="field-note" style="color:#889;font-size:12px;margin-top:6px">
+              全局域名黑名单已启用（{{ _bl().length }} 个域），命中域将被拒绝。
+            </div>
           </div>
           <div class="form-group">
             <label class="form-label chk-row" style="justify-content:flex-start;margin:0">
@@ -331,10 +338,25 @@ function _internalBad(values) {
   return values.filter(_isInternalTarget)
 }
 
+/* 全局域名黑名单：条目归一化（小写、去 www. / *. 前缀），host 等于或属于其子域即命中（与后端 security 同语义） */
+function _bl() { return store.crawlConfig.domain_blacklist || [] }
+function _isBlacklisted(v) {
+  const host = _extractHost(v)
+  if (!host) return false
+  const h = host.toLowerCase().replace(/^www\./, '')
+  return _bl().some(e => h === e || h.endsWith('.' + e))
+}
+function _blacklistedBad(values) {
+  return values.filter(_isBlacklisted)
+}
+const blacklistHits = computed(() => _blacklistedBad([...lst(form.seeds), ...lst(form.allowed_domains)]))
+const blacklistOn = computed(() => _bl().length > 0)
+
 /* 目标数据源下拉：仅管理员可访问 GET /datasources；403 回退文本输入（留空=空间默认库） */
 const dss = ref([])
 const dsOk = ref(false)
 onMounted(async () => {
+  store.loadCrawlConfig()  // 全局域名黑名单等运行配置（表单实时警告）
   try {
     const r = await app.api('/api/v1/datasources', { _silent: true })
     const arr = await r.json()
@@ -434,6 +456,10 @@ function buildPayload() {
     const bad = _internalBad(lst(form.allowed_domains))
     if (bad.length) { app.t('授权域名指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return null }
   }
+
+  /* 全局域名黑名单前端拦截（与后端 security 同语义）：命中即拒绝 */
+  const badBl = _blacklistedBad([...lst(form.seeds), ...lst(form.allowed_domains)])
+  if (badBl.length) { app.t('采集目标命中全局域名黑名单：' + badBl.slice(0, 3).join('、'), 'error'); return null }
 
   const cookies = form.fetch.cookies.trim() ? safeJson(form.fetch.cookies, 'Cookies') : {}
   if (cookies === null) return null
