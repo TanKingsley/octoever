@@ -1271,6 +1271,15 @@ var QueryStore = reactive({
     this.doQuery();
   },
 
+  /* 深链：外部页面（如爬虫任务历史 / 版本快照）以指定表为目标跳入工作台。
+     「[表:xxx]」上下文表 + 预设问题，与输入框手选表 + 提问语义一致。 */
+  deeplinkTable(table) {
+    const q = '查询 ' + table + ' 表的数据';
+    this._contextTable = table;
+    this._fillInput(q);
+    this.doQuery(q);
+  },
+
   async shareResult(data) {
     if (!data) data = this.currentResult;
     if (!data || !data.sql) return;

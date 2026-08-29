@@ -2,14 +2,30 @@
   <div>
     <section class="sec">
       <div class="sec-head">
-        <h3>抓取任务 <span class="count">{{ filteredRuns.length }}<template v-if="store.runsFilter"> / {{ store.runs.length }}</template></span></h3>
+        <h3>抓取任务 <span class="count">{{ filteredRuns.length }}<template v-if="isFiltered"> / {{ store.runs.length }}</template></span></h3>
         <span class="hint">crawl_runs 持久化任务记录（立即抓取 / 定时调度）</span>
-        <span v-if="filterSource" class="filter-chip" :title="'仅看采集源：' + filterSource.name">
+        <span v-if="filterSource" class="filter-chip" :title="'仅看采集源：' + filterSource">
           <span v-html="app.icons.history" style="opacity:.8"></span>
-          仅看：{{ filterSource.name }}
-          <button class="chip-x" @click="store.runsFilter = ''" title="清除过滤">×</button>
+          仅看：{{ filterSource }}
+          <button class="chip-x" @click="clearSrc" title="清除过滤">×</button>
         </span>
         <div class="spacer"></div>
+        <select class="mini-select" v-model="srcFilter" title="按采集源筛选">
+          <option value="">全部采集源</option>
+          <option v-for="s in sourceOptions" :key="s.id" :value="s.id">{{ s.name }}</option>
+        </select>
+        <select class="mini-select" v-model="stFilter" title="按状态筛选">
+          <option value="">全部状态</option>
+          <option value="running">运行中</option>
+          <option value="success">完成</option>
+          <option value="error">失败</option>
+        </select>
+        <select class="mini-select" v-model="timeFilter" title="按开始时间筛选">
+          <option value="">全部时间</option>
+          <option value="1h">最近 1 小时</option>
+          <option value="24h">最近 24 小时</option>
+          <option value="7d">最近 7 天</option>
+        </select>
         <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="loadAll">
           <span v-if="store.loading" class="spinner"></span>
           <span v-else v-html="app.icons.refresh"></span>
@@ -31,6 +47,7 @@
                 <th>产出</th>
                 <th>落库表</th>
                 <th>错误信息</th>
+                <th style="text-align:right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -47,15 +64,30 @@
                 <td class="muted">{{ fmt(t.started_at) }}</td>
                 <td class="muted">{{ fmt(t.finished_at) }}</td>
                 <td style="font-variant-numeric:tabular-nums">{{ t.fetched }}</td>
-                <td style="font-variant-numeric:tabular-nums">{{ t.produced }}</td>
-                <td class="muted mono" :title="'数据源: ' + (t.datasource_id || '空间默认库')">{{ t.target_table || '—' }}</td>
-                <td class="muted err" :title="t.error">{{ t.error || '—' }}</td>
+                <td style="font-variant-numeric:tabular-nums">
+                  <span :class="{ zero: t.produced === 0 && t.status !== 'running' }">{{ t.produced }}</span>
+                </td>
+                <td>
+                  <button v-if="t.target_table" class="table-link mono" :title="'在 NL2SQL 中查询 ' + t.target_table + '（数据源: ' + (t.datasource_id || '空间默认库') + '）'"
+                          @click.stop="openInNl2sql(t.target_table)">
+                    <span v-html="app.icons.link" style="opacity:.65"></span>{{ t.target_table }}
+                  </button>
+                  <span v-else class="muted mono">—</span>
+                </td>
+                <td class="muted err" :title="errText(t)">{{ errText(t) }}</td>
+                <td class="ops" @click.stop>
+                  <button class="icon-btn" title="查看任务详情" @click="drawer = t"><span v-html="app.icons.eye"></span></button>
+                  <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
+                          class="icon-btn" title="重新抓取该源" @click="retry(t)">
+                    <span v-html="app.icons.refresh"></span>
+                  </button>
+                </td>
               </tr>
               <tr v-if="!filteredRuns.length">
-                <td colspan="9" class="empty-state" style="padding:40px">
+                <td colspan="10" class="empty-state" style="padding:40px">
                   <div class="icon" v-html="app.icons.history"></div>
-                  <h3>{{ store.runsFilter ? '该采集源暂无任务记录' : '尚无抓取任务' }}</h3>
-                  <p v-if="store.runsFilter">试试清除上方过滤，或在该源卡片点「立即抓取」。<button class="btn btn-ghost btn-sm" style="margin-left:8px" @click="store.runsFilter = ''">清除过滤</button></p>
+                  <h3>{{ noDataTitle }}</h3>
+                  <p v-if="isFiltered">试试调整上方筛选，或清除过滤查看全部任务。<button class="btn btn-ghost btn-sm" style="margin-left:8px" @click="clearAll">清除筛选</button></p>
                   <p v-else>在「采集源管理」或「驾驶舱」中对已启用采集源触发「立即抓取」后，运行记录会持久化到这里。</p>
                 </td>
               </tr>
@@ -64,11 +96,69 @@
         </div>
       </div>
     </section>
+
+    <!-- 任务详情抽屉 -->
+    <div v-if="drawer" class="drawer-mask" @click.self="drawer = null">
+      <aside class="drawer right">
+        <div class="drawer-head">
+          <b>任务详情 #{{ drawer.id }}</b>
+          <button class="btn btn-ghost btn-icon" @click="drawer = null" title="关闭"><span v-html="app.icons.close"></span></button>
+        </div>
+        <div class="drawer-body">
+          <div class="drawer-sec">任务</div>
+          <div class="kv"><span class="kv-k">采集源</span><span class="kv-v">{{ drawer.source_name }}</span></div>
+          <div class="kv"><span class="kv-k">触发方式</span><span class="kv-v">{{ drawer.trigger === 'schedule' ? '定时调度' : '手动触发' }}</span></div>
+          <div class="kv">
+            <span class="kv-k">状态</span>
+            <span class="kv-v">
+              <span class="task-status" :class="'ts-' + drawer.status">
+                <span v-if="drawer.status==='running'" class="spinner"></span>
+                {{ drawer.status === 'running' ? '运行中' : (drawer.status === 'error' ? '失败' : '完成') }}
+              </span>
+            </span>
+          </div>
+          <div class="kv"><span class="kv-k">开始时间</span><span class="kv-v">{{ fmt(drawer.started_at) }}</span></div>
+          <div class="kv"><span class="kv-k">结束时间</span><span class="kv-v">{{ fmt(drawer.finished_at) }}</span></div>
+          <div class="kv"><span class="kv-k">耗时</span><span class="kv-v">{{ duration(drawer) }}</span></div>
+
+          <div class="drawer-sec">抓取统计</div>
+          <div class="kv"><span class="kv-k">抓取</span><span class="kv-v" style="font-variant-numeric:tabular-nums">{{ drawer.fetched }}</span></div>
+          <div class="kv"><span class="kv-k">产出</span><span class="kv-v" style="font-variant-numeric:tabular-nums">{{ drawer.produced }}</span></div>
+          <div v-if="drawer.status !== 'running'" class="kv">
+            <span class="kv-k">结果</span>
+            <span class="kv-v" :class="{ err: errText(drawer) !== '—' && !drawer.error }">{{ drawer.error || (drawer.produced === 0 ? '未提取到有效数据' : '正常完成') }}</span>
+          </div>
+
+          <div class="drawer-sec">输出目标</div>
+          <div class="kv">
+            <span class="kv-k">落库表</span>
+            <span class="kv-v mono">
+              <button v-if="drawer.target_table" class="table-link mono" @click="openInNl2sql(drawer.target_table)">
+                <span v-html="app.icons.link" style="opacity:.65"></span>{{ drawer.target_table }}
+              </button>
+              <span v-else>—</span>
+            </span>
+          </div>
+          <div class="kv"><span class="kv-k">数据源</span><span class="kv-v">{{ drawer.datasource_id || '空间默认库' }}</span></div>
+
+          <div v-if="drawer.error" class="drawer-sec">错误摘要</div>
+          <div v-if="drawer.error" class="err-box">{{ drawer.error }}</div>
+
+          <div class="drawer-foot">
+            <button v-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
+                    class="btn btn-primary btn-sm" @click="retry(drawer)">
+              <span v-html="app.icons.refresh"></span> 重新抓取该源
+            </button>
+            <button v-else class="btn btn-ghost btn-sm" @click="drawer = null">关闭</button>
+          </div>
+        </div>
+      </aside>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 import { go } from '../router.js'
@@ -76,11 +166,79 @@ import { go } from '../router.js'
 const app = useAppStore()
 const store = useSourceStore()
 
-/* 卡片「运行记录」→ 驾驶舱置 runsFilter，本页按源过滤显示 */
-const filterSource = computed(() =>
-  store.runsFilter ? store.sources.find(s => s.id === store.runsFilter) || null : null)
-const filteredRuns = computed(() =>
-  store.runsFilter ? store.runs.filter(r => r.source_id === store.runsFilter) : store.runs)
+/* ── 筛选器：采集源 / 状态 / 时间范围（客户端过滤，rows 已含全部字段） ── */
+const srcFilter = ref(store.runsFilter || '')
+const stFilter = ref('')
+const timeFilter = ref('')
+const drawer = ref(null)
+
+/* 卡片「运行记录」→ 驾驶舱置 runsFilter 时，同步进本页采集源下拉 */
+watch(() => store.runsFilter, v => { if (v) srcFilter.value = v })
+
+const sourceOptions = computed(() => {
+  const m = {}
+  for (const r of store.runs) if (!m[r.source_id]) m[r.source_id] = r.source_name || r.source_id
+  return Object.entries(m).map(([id, name]) => ({ id, name }))
+})
+const filterSource = computed(() => {
+  if (!srcFilter.value) return ''
+  const r = sourceOptions.value.find(s => s.id === srcFilter.value)
+  if (r) return r.name
+  const s = store.sources.find(s => s.id === srcFilter.value)
+  return s ? s.name : srcFilter.value
+})
+const isFiltered = computed(() => !!(srcFilter.value || stFilter.value || timeFilter.value))
+const noDataTitle = computed(() => isFiltered.value ? '无符合条件的任务' : '尚无抓取任务')
+
+const filteredRuns = computed(() => {
+  let arr = store.runs
+  if (srcFilter.value) arr = arr.filter(r => r.source_id === srcFilter.value)
+  if (stFilter.value) arr = arr.filter(r => r.status === stFilter.value)
+  if (timeFilter.value) {
+    const cutoff = Date.now() - (timeFilter.value === '1h' ? 3600e3 : timeFilter.value === '24h' ? 86400e3 : 7 * 86400e3)
+    arr = arr.filter(r => {
+      const t = new Date(String(r.started_at).replace(' ', 'T'))
+      return !isNaN(t) && t.getTime() >= cutoff
+    })
+  }
+  return arr
+})
+
+function clearSrc() { srcFilter.value = ''; store.runsFilter = '' }
+function clearAll() { srcFilter.value = ''; stFilter.value = ''; timeFilter.value = ''; store.runsFilter = '' }
+
+/* ── 错误信息：产出 0 也绝不空白 ── */
+function errText(t) {
+  if (t.status === 'running') return '—'
+  if (t.error) return t.error
+  if (t.produced === 0) return '未提取到有效数据'
+  return '—'
+}
+
+/* ── 重试：失败 / 产出 0 的任务重新触发一次抓取（二次确认） ── */
+async function retry(t) {
+  const name = t.source_name || t.source_id
+  if (!confirm(`重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）`)) return
+  drawer.value = null
+  await store.runSource(t.source_id)
+}
+
+/* ── 落库表 → NL2SQL 工作台深链（与版本快照「在 NL2SQL 查询」同机制） ── */
+function openInNl2sql(table) {
+  if (!table) return
+  localStorage.setItem('nl2sql_preset_table', table)
+  window.location.href = '/'
+}
+
+function duration(t) {
+  if (!t.finished_at || !t.started_at) return '—'
+  const a = new Date(String(t.started_at).replace(' ', 'T')).getTime()
+  const b = new Date(String(t.finished_at).replace(' ', 'T')).getTime()
+  if (isNaN(a) || isNaN(b) || b < a) return '—'
+  const s = Math.round((b - a) / 1000)
+  if (s < 60) return s + ' 秒'
+  return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'
+}
 
 async function loadAll() {
   await Promise.all([store.loadRuns(), store.loadSources()])

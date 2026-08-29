@@ -127,6 +127,12 @@
             <label class="form-label">cron 表达式</label>
             <input class="form-input" v-model="form.schedule.cron" placeholder="0 8 * * *" />
           </div>
+          <div class="form-group full" style="margin-top:-2px">
+            <div class="field-note" style="color:#889;font-size:12px">
+              <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
+              定时调度已启用：后端每分钟检查，daily / cron 命中即自动触发抓取并落库（任务记录在「抓取任务」可查）。
+            </div>
+          </div>
           <div class="form-group">
             <label class="form-label">原始数据保留（天）</label>
             <input class="form-input" type="number" v-model.number="form.raw_retention_days" min="1" />

@@ -42,7 +42,14 @@ const app = createApp({
   setup() { return { App, Q }; },
   mounted() {
     const el = document.getElementById('app-loading'); if (el) { el.style.opacity = '0'; setTimeout(() => { if (el) el.style.display = 'none'; }, 300); }
-    App.checkHealth(); App.loadRole(); Q.loadDatasources().then(()=>Q.loadDatabases(Q.opts.datasourceId).then(()=>Q.loadSchema(Q.opts.datasourceId||undefined, Q.opts.dbName||undefined))); Q.loadConversations(); Q.loadHistory(); Q.loadTemplates(); Q.loadInsightTemplates(); Q.initMaskDefault(); Q.loadHotQueries(); Q.loadKbs(); Q.resumeLastConversation();
+    App.checkHealth(); App.loadRole();
+    const schemaReady = Q.loadDatasources().then(()=>Q.loadDatabases(Q.opts.datasourceId).then(()=>Q.loadSchema(Q.opts.datasourceId||undefined, Q.opts.dbName||undefined)));
+    // 深链：爬虫任务历史「落库表」/ 版本快照 跳入工作台，以指定表为上下文直接查询
+    schemaReady.then(() => {
+      const presetTable = localStorage.getItem('nl2sql_preset_table');
+      if (presetTable) { localStorage.removeItem('nl2sql_preset_table'); Q.deeplinkTable(presetTable); }
+    });
+    Q.loadConversations(); Q.loadHistory(); Q.loadTemplates(); Q.loadInsightTemplates(); Q.initMaskDefault(); Q.loadHotQueries(); Q.loadKbs(); Q.resumeLastConversation();
     setInterval(() => App.checkHealth(), 30000);
     document.addEventListener('keydown', e => {
       const mod = e.ctrlKey || e.metaKey;
