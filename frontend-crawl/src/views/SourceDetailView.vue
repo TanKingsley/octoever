@@ -141,6 +141,50 @@
         </div>
       </div>
     </section>
+
+    <!-- 本源任务历史 -->
+    <section class="sec" style="margin-top:6px">
+      <div class="sec-head">
+        <h3>任务历史 <span class="count">{{ sourceRuns.length }}</span></h3>
+        <span class="hint">该采集源的抓取任务记录（crawl_runs 持久化）</span>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-sm" @click="loadRuns"><span v-html="app.icons.refresh"></span> 刷新</button>
+        <button class="btn btn-ghost btn-sm" @click="goTasks" title="在任务历史页查看该源全部记录（可筛选/重试）">
+          在任务历史查看全部 <span v-html="app.icons.link" style="opacity:.6"></span>
+        </button>
+      </div>
+      <div class="card" style="margin-bottom:0">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>触发</th><th>状态</th><th>开始时间</th><th>抓取</th><th>产出</th><th>落库表</th><th>错误信息</th></tr></thead>
+            <tbody>
+              <tr v-for="r in sourceRuns" :key="r.id" style="cursor:pointer" @click="goTasks">
+                <td class="muted">{{ r.trigger === 'schedule' ? '定时' : '手动' }}</td>
+                <td>
+                  <span class="task-status" :class="'ts-' + r.status">
+                    <span v-if="r.status==='running'" class="spinner"></span>
+                    {{ r.status === 'running' ? '运行中' : (r.status === 'error' ? '失败' : '完成') }}
+                  </span>
+                </td>
+                <td class="muted">{{ fmt(r.started_at) }}</td>
+                <td style="font-variant-numeric:tabular-nums">{{ r.fetched }}</td>
+                <td style="font-variant-numeric:tabular-nums">{{ r.produced }}</td>
+                <td>
+                  <button v-if="r.target_table" class="table-link mono" :title="'在 NL2SQL 中查询 ' + r.target_table" @click.stop="openInNl2sql(r.target_table)">
+                    <span v-html="app.icons.link" style="opacity:.65"></span>{{ r.target_table }}
+                  </button>
+                  <span v-else class="muted mono">—</span>
+                </td>
+                <td class="muted err" :title="errText(r)">{{ errText(r) }}</td>
+              </tr>
+              <tr v-if="!sourceRuns.length">
+                <td colspan="7" class="empty-state" style="padding:40px">暂无任务记录 —— 触发「立即抓取」或定时任务后持久化到这里</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div v-else class="empty-state" style="padding:60px">
@@ -212,5 +256,34 @@ async function restore(v) {
 async function removeVer(v) {
   if (!confirm(`确定删除版本快照 #${v.id}？`)) return
   await store.removeVersion(v.id)
+}
+
+/* 本源任务历史（crawl_runs 持久化，客户端按 source_id 过滤） */
+const sourceRuns = computed(() => store.runs.filter(r => r.source_id === props.id))
+async function loadRuns() {
+  if (!props.id) return
+  await store.loadRuns()
+}
+watch(() => props.id, loadRuns, { immediate: true })
+
+/* 错误信息：产出 0 也绝不空白（与任务历史页同文案） */
+function errText(t) {
+  if (t.status === 'running') return '—'
+  if (t.error) return t.error
+  if (t.produced === 0) return '未提取到有效数据'
+  return '—'
+}
+
+/* 跳任务历史页并带上本源筛选（驾驶舱「运行记录」同机制） */
+function goTasks() {
+  store.runsFilter = props.id
+  go('/tasks')
+}
+
+/* 落库表 → NL2SQL 工作台深链（与任务历史页/版本快照同机制） */
+function openInNl2sql(table) {
+  if (!table) return
+  localStorage.setItem('nl2sql_preset_table', table)
+  window.location.href = '/'
 }
 </script>
