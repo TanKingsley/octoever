@@ -73,6 +73,11 @@
             <label class="form-label">静态 Cookies（JSON 对象）</label>
             <textarea class="form-textarea" v-model="form.fetch.cookies" rows="2" placeholder='{"sessionid":"abc123"}' />
           </div>
+          <div class="form-group full">
+            <label class="form-label">自定义请求头（JSON 对象）</label>
+            <textarea class="form-textarea" v-model="form.fetch.headers" rows="2" placeholder='{"X-Api-Token":"abc123"}' />
+            <div class="field-note" style="color:#889;font-size:11.5px">Authorization / Cookie / API Key 等凭据头不会写入配置快照</div>
+          </div>
           <div class="form-group">
             <label class="form-label">登录地址 URL</label>
             <input class="form-input" v-model="form.fetch.login_url" placeholder="https://…/login" />
@@ -88,11 +93,13 @@
           </div>
           <div class="form-group">
             <label class="form-label">条目选择器</label>
-            <input class="form-input" v-model="form.parse.selector" placeholder="如 ul.list li.item" />
+            <input class="form-input" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
+            <div class="field-note" style="color:#889;font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
           </div>
           <div class="form-group">
             <label class="form-label">内容选择器</label>
-            <input class="form-input" v-model="form.parse.content_selector" placeholder="如 article.main" />
+            <input class="form-input" v-model="form.parse.content_selector" placeholder="CSS 或 XPath（// 开头）" />
+            <div class="field-note" style="color:#889;font-size:11.5px">如 article.main · 或 //article[@class='main']</div>
           </div>
           <div class="form-group full">
             <label class="form-label">分页选择器</label>
@@ -126,6 +133,11 @@
           <div class="form-group" v-else-if="form.schedule.type === 'cron'">
             <label class="form-label">cron 表达式</label>
             <input class="form-input" v-model="form.schedule.cron" placeholder="0 8 * * *" />
+            <div class="cron-preview" v-if="cronPreview" :class="{ bad: !cronPreview.ok }">
+              <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
+              {{ cronPreview.description }}
+              <template v-if="cronPreview.ok && cronPreview.next.length"> · 下次 {{ cronPreview.next.join('，') }}</template>
+            </div>
           </div>
           <div class="form-group full" style="margin-top:-2px">
             <div class="field-note" style="color:#889;font-size:12px">
@@ -244,7 +256,7 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed, onMounted } from 'vue'
+import { reactive, ref, computed, watch, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
 
@@ -348,7 +360,7 @@ function blank() {
   return {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
-    fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', render: '', login_url: '', login_form: '' },
+    fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '' },
     fields: '', extract_config_id: '',
     schedule: { type: 'daily', cron: '', hour: 8 },
@@ -372,6 +384,7 @@ if (isEdit) {
     rate_per_min: f.rate_per_min ?? 30, timeout: f.timeout ?? 15, retry: f.retry ?? 2,
     proxy: f.proxy || '', proxies: txt(f.proxies),
     cookies: f.cookies && Object.keys(f.cookies).length ? JSON.stringify(f.cookies, null, 2) : '',
+    headers: f.headers && Object.keys(f.headers).length ? JSON.stringify(f.headers, null, 2) : '',
     render: f.render || '',
     login_url: (f.login && f.login.url) || '',
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
@@ -387,6 +400,22 @@ if (isEdit) {
   form.raw_retention_days = s.raw_retention_days ?? 7
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
 }
+
+/* cron 表达式实时预览（与后端调度同语义：GET /crawl/cron/describe，防抖 300ms） */
+const cronPreview = ref(null)   // {ok, description, next:[]}
+let cronTimer = null
+async function fetchCronPreview() {
+  const expr = (form.schedule.cron || '').trim()
+  if (!expr) { cronPreview.value = null; return }
+  try {
+    const r = await app.api('/api/v1/crawl/cron/describe?expr=' + encodeURIComponent(expr))
+    cronPreview.value = await r.json()
+  } catch { cronPreview.value = null }
+}
+watch(() => form.schedule.cron, () => {
+  clearTimeout(cronTimer)
+  cronTimer = setTimeout(fetchCronPreview, 300)
+}, { immediate: false })
 
 function close() { emit('close') }
 
@@ -408,6 +437,8 @@ function buildPayload() {
 
   const cookies = form.fetch.cookies.trim() ? safeJson(form.fetch.cookies, 'Cookies') : {}
   if (cookies === null) return null
+  const headers = form.fetch.headers.trim() ? safeJson(form.fetch.headers, '请求头') : {}
+  if (headers === null) return null
   const loginForm = form.fetch.login_form.trim() ? safeJson(form.fetch.login_form, '登录表单') : {}
   if (loginForm === null) return null
 
@@ -425,6 +456,7 @@ function buildPayload() {
       proxy: form.fetch.proxy.trim(),
       proxies: lst(form.fetch.proxies),
       cookies,
+      headers,
       render: form.fetch.render.trim(),
       login: form.fetch.login_url.trim() ? { url: form.fetch.login_url.trim(), form: loginForm } : {},
     },

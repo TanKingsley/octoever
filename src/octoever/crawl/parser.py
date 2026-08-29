@@ -40,8 +40,40 @@ def decode_html(raw: bytes | str, *, declared: str = "") -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _is_xpath(sel: str) -> bool:
+    """选择器是否 XPath：`xpath:` 前缀或 `//`、`(//`、`./` 开头（CSS 无此形态）。"""
+    s = sel.strip()
+    return s.startswith(("xpath:", "//", "(//", "./"))
+
+
+def _strip_selector_prefix(sel: str) -> str:
+    """去 `xpath:` 前缀（其余原样）。"""
+    s = sel.strip()
+    return s[6:].strip() if s.startswith("xpath:") else s
+
+
+def _select(doc, sel: str):
+    """按选择器取元素：XPath（// 等开头）走 `xpath()`，否则 CSS `cssselect()`。
+
+    两种选择器在 extract_links/extract_text 中统一返回 lxml 元素列表，
+    供后续共享的 href 抽取 / 文本化逻辑复用。无效/解析失败 → []。
+    """
+    s = _strip_selector_prefix(sel or "")
+    if not s:
+        return []
+    try:
+        if _is_xpath(s):
+            return doc.xpath(s)
+        return doc.cssselect(s)
+    except Exception:
+        return []
+
+
 def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -> str:
-    """HTML → 可读文本。content_selector 非空时只取该元素子树；否则整页去标签。"""
+    """HTML → 可读文本。content_selector 非空时只取该元素子树；否则整页去标签。
+
+    选择器支持 CSS 或 XPath（`//` 开头自动识别）。
+    """
     try:
         from lxml import html as _html
     except ImportError:  # 无 lxml 时退化为正则去标签（不抛错）
@@ -49,7 +81,7 @@ def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -
     doc = _html.fromstring(body)
     node = doc
     if content_selector:
-        hits = doc.cssselect(content_selector)
+        hits = _select(doc, content_selector)
         if not hits:
             return ""
         node = hits[0]
@@ -100,7 +132,11 @@ def _strip_tags_fallback(body: str, content_selector: str = "") -> str:
 
 
 def extract_links(body: str, selector: str, base_url: str) -> list[str]:
-    """cssselect 抽取 <a href>，解析相对链接，去重保留顺序。selector 空 → []。"""
+    """抽取详情链接（CSS 或 XPath 选择器），解析相对链接，去重保留顺序。selector 空 → []。
+
+    XPath 例：`//a[contains(@class,'item')]` / `xpath://h2/a` —— `_is_xpath` 自动识别，
+    与 CSS 一样返回元素后读取 href。
+    """
     if not selector or not selector.strip():
         return []
     try:
@@ -109,12 +145,14 @@ def extract_links(body: str, selector: str, base_url: str) -> list[str]:
         return []
     try:
         doc = _html.fromstring(body)
-        hits = doc.cssselect(selector)
+        hits = _select(doc, selector)
     except Exception:
         return []
     out: list[str] = []
     seen: set[str] = set()
     for el in hits:
+        if not callable(getattr(el, "get", None)):
+            continue  # xpath 可能返回字符串/属性等非元素节点 → 跳过
         href = el.get("href") or el.get("data-url") or ""
         if not href.strip() or href.startswith(("#", "javascript:", "mailto:")):
             continue

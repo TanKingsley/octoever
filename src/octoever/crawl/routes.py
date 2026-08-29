@@ -152,6 +152,15 @@ async def get_crawl_config(request: Request):
     }
 
 
+@router.get("/cron/describe")
+async def describe_cron_expr(request: Request, expr: str = ""):
+    """cron 表达式可视化：人话描述 + 未来 3 次执行时间（与调度器同语义）。"""
+    from .cronviz import preview_cron
+
+    _require_role(request, "viewer")
+    return preview_cron(expr)
+
+
 # ── 采集源 CRUD（editor 及以上） ──
 
 @router.get("/sources")

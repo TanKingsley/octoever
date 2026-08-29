@@ -132,6 +132,7 @@ def _new_source(item: dict, created_by: str) -> dict:
             "cookies": fetch.get("cookies") if isinstance(fetch.get("cookies"), dict) else {},  # 静态 Cookie 注入
             "login": fetch.get("login") if isinstance(fetch.get("login"), dict) else {},  # 表单自动登录
             "render": (fetch.get("render") or "").strip(),  # 可选 JS 渲染后端（playwright，默认关）
+            "headers": fetch.get("headers") if isinstance(fetch.get("headers"), dict) else {},  # 自定义请求头
         },
         "parse": {
             "selector": (parse.get("selector") or "").strip(),

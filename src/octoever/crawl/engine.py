@@ -161,12 +161,14 @@ async def run_crawl(
     cookies = fetch_cfg.get("cookies") if isinstance(fetch_cfg.get("cookies"), dict) else None
     login = fetch_cfg.get("login") if isinstance(fetch_cfg.get("login"), dict) else None
     render = (fetch_cfg.get("render") or "").strip()
+    headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
     if login:
         emit_log("WARN", "登录态启用：登录凭据以明文存于采集源配置（meta 库），请知悉合规风险")
 
     own_fetcher = fetcher is None
     fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy,
-                                      proxies=proxies, cookies=cookies, login=login, render=render)
+                                      proxies=proxies, cookies=cookies, login=login, render=render,
+                                      headers=headers)
     checker = None
     if source.get("respect_robots", True):
         checker = RobotsChecker(fetcher=fetcher, user_agent=ua, timeout=timeout)

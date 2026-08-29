@@ -24,11 +24,13 @@ _UA_DEFAULT = "OctoEverDataBot/1.0"
 
 
 async def _httpx_fetcher(url: str, *, timeout: float, user_agent: str,
-                         proxy: str = "", cookies: dict | None = None) -> tuple[int, str]:
+                         proxy: str = "", cookies: dict | None = None,
+                         headers: dict | None = None) -> tuple[int, str]:
     """默认抓取器：httpx 跟随重定向，返回 (status, body)。
 
-    proxy/cookies 从采集源 fetch 配置透传（P2-② 反爬）：需代理/Cookie 才可达的源，
-    自动合规检查与运行时抓取走同一通道，避免「检查拒掉但运行能通」的自相矛盾。
+    proxy/cookies/headers 从采集源 fetch 配置透传（P2-② 反爬 + 1.1 请求头）：
+    需代理/Cookie/自定义头才可达的源，自动合规检查与运行时抓取走同一通道，
+    避免「检查拒掉但运行能通」的自相矛盾。
     """
     import httpx
 
@@ -41,6 +43,9 @@ async def _httpx_fetcher(url: str, *, timeout: float, user_agent: str,
         cookie = "; ".join(f"{k}={v}" for k, v in (cookies or {}).items() if v is not None)
         if cookie:
             req_headers["Cookie"] = cookie
+        for k, v in (headers or {}).items():
+            if v is not None:
+                req_headers[k] = str(v)
         resp = await client.get(url, headers=req_headers)
         return resp.status_code, resp.text
 
@@ -148,13 +153,15 @@ async def run_auto_check(source: dict, fetcher=None) -> dict:
     fetch_cfg = source.get("fetch") or {}
     timeout = float(fetch_cfg.get("timeout", 15) or 15)
     ua = (source.get("user_agent") or _UA_DEFAULT).strip()
-    # P2-② 反爬：探测与运行时同通道（代理池首项 + 静态 Cookie）；render 源探测仍 http 级
+    # P2-② 反爬 + 1.1 请求头：探测与运行时同通道（代理池首项 + 静态 Cookie + 自定义头）；render 源探测仍 http 级
     probe_proxies = [p for p in (fetch_cfg.get("proxies") or []) if isinstance(p, str) and p.strip()]
     probe_proxy = (fetch_cfg.get("proxy") or "").strip() or (probe_proxies[0] if probe_proxies else "")
     probe_cookies = fetch_cfg.get("cookies") if isinstance(fetch_cfg.get("cookies"), dict) else None
+    probe_headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
     if fetcher is None:
         fetcher = lambda url, *, timeout, user_agent: _httpx_fetcher(  # noqa: E731
-            url, timeout=timeout, user_agent=user_agent, proxy=probe_proxy, cookies=probe_cookies)
+            url, timeout=timeout, user_agent=user_agent, proxy=probe_proxy,
+            cookies=probe_cookies, headers=probe_headers)
 
     items: list[dict] = []
 

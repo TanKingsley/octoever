@@ -61,6 +61,15 @@ def _sanitize_config(source: dict) -> dict:
         fetch.pop("login", None)
         fetch["cookies"] = {}
         fetch["login"] = {}
+        # 自定义请求头：剥离疑似凭据的键（Authorization/Cookie/API Key 等），保留普通头
+        hdrs = fetch.get("headers")
+        if isinstance(hdrs, dict):
+            _SENSITIVE_HEADER_KEYS = {
+                "authorization", "cookie", "set-cookie", "proxy-authorization",
+                "x-api-key", "api-key", "x-auth-token", "x-access-token",
+            }
+            fetch["headers"] = {k: v for k, v in hdrs.items()
+                                if str(k).strip().lower() not in _SENSITIVE_HEADER_KEYS}
         conf["fetch"] = fetch
     return conf
 
