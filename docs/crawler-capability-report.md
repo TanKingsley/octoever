@@ -1,7 +1,7 @@
 # 爬虫板块能力报告与跨板块影响评估
 
 > 状态：验收基线 ｜ 日期：2026-08-29 ｜ 覆盖范围：`src/octoever/crawl/*`（后端）+ `frontend-crawl/*`（前端独立 Vite 工程）
-> 关联文档：[crawler-design.md](crawler-design.md)（设计草案）、[module-assessment.md](module-assessment.md)（全模块盘点）、[data-storage-landscape.md](data-storage-landscape.md)（存储全景）
+> 关联文档：[crawler-design.md](crawler-design.md)（设计草案）、[crawler-code-map.md](crawler-code-map.md)（后端代码导航图）、[module-assessment.md](module-assessment.md)（全模块盘点）、[data-storage-landscape.md](data-storage-landscape.md)（存储全景）
 
 ---
 
