@@ -11,7 +11,9 @@ pending_approval（通过）或 rejected（未通过，带原因 + last_check �
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -41,6 +43,48 @@ router = APIRouter(prefix="/crawl", tags=["crawl"])
 
 def _store():
     return get_crawl_source_store()
+
+
+# 「立即抓取」运行状态（进程内）：source_id -> {running, started_at, finished_at, fetched, produced, error}
+_run_state: dict[str, dict] = {}
+_run_state_lock = asyncio.Lock()
+
+
+async def _run_source_now(source: dict, tenant_id: str, fetch_limit: int) -> None:
+    """后台执行单源抓取 + 漂移评估，结果写回 _run_state（不阻塞请求）。"""
+    from .engine import run_crawl
+    from .drift import record_run
+
+    sid = source["id"]
+    emit = lambda level, msg: logger.info("[立即抓取][%s] %s: %s", sid, level, msg)
+    try:
+        stats: dict = {}
+        items = await run_crawl(
+            source,
+            emit_log=emit,
+            tenant_id=tenant_id,
+            fetch_limit=fetch_limit,
+            stats=stats,
+        )
+        try:
+            await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)
+        except Exception as e:
+            logger.warning("[立即抓取][%s] 漂移评估失败: %s", sid, type(e).__name__)
+        _run_state[sid].update({
+            "running": False,
+            "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "fetched": int(stats.get("fetched") or 0),
+            "produced": len(items),
+            "error": "",
+        })
+        logger.info("[立即抓取][%s] 完成: 产出 %d 条", sid, len(items))
+    except Exception as e:
+        _run_state[sid].update({
+            "running": False,
+            "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "error": f"{type(e).__name__}: {e}",
+        })
+        logger.error("[立即抓取][%s] 失败: %s", sid, type(e).__name__)
 
 
 def _is_super_admin(request: Request) -> bool:
@@ -75,10 +119,13 @@ def _validate_source(item: dict) -> None:
 
 @router.get("/sources")
 async def list_sources(request: Request):
-    """列出当前空间的采集源（含状态，供审批/进度展示）。"""
+    """列出当前空间的采集源（含状态，供审批/进度展示；附 run_state 运行状态）。"""
     _require_role(request, "viewer")
     tenant = get_tenant(request)
-    return _store().list(tenant)
+    items = _store().list(tenant)
+    for it in items:
+        it["run_state"] = _run_state.get(it["id"], {})
+    return items
 
 
 @router.get("/sources/pending")
@@ -96,6 +143,7 @@ async def get_source(source_id: str, request: Request):
     source = _store().get(tenant, source_id)
     if source is None:
         raise HTTPException(status_code=404, detail="采集源不存在")
+    source["run_state"] = _run_state.get(source_id, {})
     return source
 
 
@@ -134,15 +182,50 @@ async def update_source(source_id: str, req: dict, request: Request):
         raise HTTPException(status_code=403, detail="已批准采集源需超级管理员修改（修改后将需重新审批）")
     if bool(req.get("enabled")) and status != STATUS_APPROVED and not _is_super_admin(request):
         raise HTTPException(status_code=400, detail="采集源批准后方可启用")
-    # 已批准被修改 → 自动回到 draft，需重新走审批（合规不可绕过）
-    if status == STATUS_APPROVED and _is_super_admin(request):
-        req["enabled"] = True
-    _validate_source(req)
+    # 运行开关（启停）：仅翻转 enabled 的调用，跳过全量表单校验，并允许显式停用
+    toggle_only = set(req.keys()) == {"enabled"}
+    if not toggle_only:
+        # 已批准被修改 → 自动回到 draft，需重新走审批（合规不可绕过）；开关类调用除外
+        if status == STATUS_APPROVED and _is_super_admin(request):
+            req["enabled"] = True
+        _validate_source(req)
     updated = store.update(tenant, source_id, req)
     if updated is None:
         raise HTTPException(status_code=404, detail="采集源不存在")
     _log(request, "采集源更新", f"id={source_id} status={status}")
     return updated
+
+
+@router.post("/sources/{source_id}/run")
+async def run_source_now(source_id: str, request: Request, fetch_limit: int = 200):
+    """立即抓取：已批准且启用的采集源后台跑一次 run_crawl + 漂移评估（不阻塞请求）。
+
+    同源并发守卫（_run_state.running → 409）；结果通过 GET /sources 的 run_state 查看。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    store = _store()
+    source = store.get(tenant, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="采集源不存在")
+    if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
+        raise HTTPException(status_code=400, detail="仅已批准且启用的采集源可立即抓取")
+    async with _run_state_lock:
+        cur = _run_state.get(source_id)
+        if cur and cur.get("running"):
+            raise HTTPException(status_code=409, detail="该采集源正在抓取中，请稍候")
+        _run_state[source_id] = {
+            "running": True,
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "finished_at": "",
+            "fetched": 0,
+            "produced": 0,
+            "error": "",
+        }
+    limit = max(1, min(1000, int(fetch_limit or 200)))
+    asyncio.create_task(_run_source_now(source, tenant, limit))
+    _log(request, "采集源立即抓取", f"id={source_id} fetch_limit={limit}")
+    return {"status": "started", "id": source_id, "fetch_limit": limit}
 
 
 @router.delete("/sources/{source_id}")

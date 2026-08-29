@@ -279,6 +279,10 @@ if static_dir.exists():
     if extraction_dist.exists():
         app.mount("/extraction-dist", StaticFiles(directory=str(extraction_dist)), name="extraction_dist")
 
+    crawl_dist = static_dir / "crawl-dist"
+    if crawl_dist.exists():
+        app.mount("/crawl-dist", StaticFiles(directory=str(crawl_dist)), name="crawl_dist")
+
     # 页面路由注册：路径 → 文件名 → 可选 headers
     _PAGES = [
         ("/login",       "login.html"),
@@ -287,7 +291,7 @@ if static_dir.exists():
         ("/dashboard",   "dashboard.html"),
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
-        ("/crawl",       "crawl.html"),
+        ("/crawl",       "crawl-dist/index.html"),
         ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]

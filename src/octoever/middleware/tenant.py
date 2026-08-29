@@ -34,7 +34,7 @@ _PUBLIC_PREFIXES = (
     "/api/v1/auth/login",
     "/api/v1/health",
     "/docs", "/api/docs", "/openapi.json", "/redoc",
-    "/static/", "/js/", "/css/", "/img/", "/extraction-dist/",
+    "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/",
     "/share/",  # 分享页面静态壳匿名可访问；数据由 /api/v1/shares/{sid} 匿名接口单独提供
     "/favicon.ico",
 )
