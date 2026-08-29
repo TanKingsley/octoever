@@ -117,6 +117,50 @@ class TestRunsStore:
         assert get_run("default", rid2)["failed_urls"] == []
 
 
+# ───────────────────────── 导出：run_rows_csv（PRD 3.4） ─────────────────────────
+
+class TestExport:
+    def _engine(self, tmp_path):
+        eng = create_engine(f"sqlite:///{tmp_path}/export.db")
+        with eng.begin() as conn:
+            conn.execute(sa.text(
+                "CREATE TABLE t_export (source_ref TEXT, title TEXT, content TEXT)"
+            ))
+            conn.execute(sa.text(
+                "INSERT INTO t_export VALUES "
+                "('crawl:https://a/b', '标题甲', '内容甲'), "
+                "('crawl:https://a/c', '=cmd()危险', '=2+3')"
+            ))
+        return eng
+
+    def test_csv_headers_and_cells(self, tmp_path):
+        from octoever.crawl.export import run_rows_csv
+        eng = self._engine(tmp_path)
+        csv_text = run_rows_csv(eng, "t_export")
+        lines = csv_text.split("\n")
+        assert lines[0] == '"source_ref","title","content"'
+        assert len(lines) == 3  # 表头 + 2 行
+        # Excel 公式注入防护：= 开头单元格加单引号（SQLite 行序不保证，对整个文本断言）
+        assert "'=cmd()危险" in csv_text
+        assert "'=2+3" in csv_text
+        assert '"内容甲"' in csv_text
+
+    def test_csv_missing_table_returns_none(self, tmp_path):
+        from octoever.crawl.export import run_rows_csv
+        eng = self._engine(tmp_path)
+        assert run_rows_csv(eng, "nope") is None
+
+    def test_csv_max_rows_cap(self, tmp_path):
+        from octoever.crawl.export import run_rows_csv
+        eng = create_engine(f"sqlite:///{tmp_path}/cap.db")
+        with eng.begin() as conn:
+            conn.execute(sa.text("CREATE TABLE cap (v TEXT)"))
+            for i in range(50):
+                conn.execute(sa.text("INSERT INTO cap VALUES (:v)"), {"v": f"row{i}"})
+        csv_text = run_rows_csv(eng, "cap", max_rows=10)
+        assert len(csv_text.split("\n")) == 11  # 表头 + 10 行
+
+
 # ───────────────────────── 落库：persist_crawl_results 三策略 + 快照 ─────────────────────────
 
 class TestPersist:
@@ -344,3 +388,41 @@ class TestRoutes:
         assert run is not None and run["status"] == "cancelled"
         assert run["error"] == "已手动终止"
         assert run["fetched"] == 1  # 已抓取部分保留
+
+    def test_export_csv_endpoint(self, _jwt_secret, tmp_path, monkeypatch):
+        """任务结果导出：200 + CSV（BOM/公式注入防护）+ Content-Disposition。"""
+        self._users()
+        engine = create_engine(f"sqlite:///{tmp_path}/export.db")
+        with engine.begin() as conn:
+            conn.execute(sa.text("CREATE TABLE t_exp (source_ref TEXT, title TEXT)"))
+            conn.execute(sa.text(
+                "INSERT INTO t_exp VALUES ('crawl:https://a/b', '标题甲'), ('crawl:https://a/c', '=cmd()')"
+            ))
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+
+        rid = start_run("default", "cs_e", "导出源", "manual")
+        finish_run(rid, status="success", fetched=2, produced=2,
+                   target_table="t_exp", datasource_id="ds_x")
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        r = c.get(f"/api/v1/crawl/tasks/{rid}/export", headers=h)
+        assert r.status_code == 200
+        assert "attachment" in r.headers["content-disposition"]
+        body = r.text
+        assert body.startswith("﻿") or "﻿" in body or body.lstrip("﻿").startswith('"source_ref"')
+        assert "'=cmd()" in body  # 公式注入防护
+        assert "标题甲" in body
+
+    def test_export_guards(self, _jwt_secret):
+        """未落库 → 400；运行中 → 409；未知任务 → 404；未登录 → 401。"""
+        self._users()
+        rid = start_run("default", "cs_g", "守卫源", "manual")
+        finish_run(rid, status="success", fetched=1, produced=1)  # 无 target_table
+        rid2 = start_run("default", "cs_g", "守卫源", "manual")   # 保持 running（不 finish）
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        assert c.get(f"/api/v1/crawl/tasks/{rid}/export", headers=h).status_code == 400
+        assert c.get(f"/api/v1/crawl/tasks/{rid2}/export", headers=h).status_code == 409
+        assert c.get("/api/v1/crawl/tasks/999999/export", headers=h).status_code == 404
+        assert c.get(f"/api/v1/crawl/tasks/{rid}/export").status_code == 401

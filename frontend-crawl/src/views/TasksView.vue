@@ -81,6 +81,9 @@
                   <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" @click="stopTask(t)">
                     <span v-html="app.icons.stop"></span>
                   </button>
+                  <button v-if="t.target_table && t.status !== 'running'" class="icon-btn" title="导出结果 CSV" @click="downloadCsv(t)">
+                    <span v-html="app.icons.download"></span>
+                  </button>
                   <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
                           class="icon-btn" title="重新抓取该源" @click="retry(t)">
                     <span v-html="app.icons.refresh"></span>
@@ -162,7 +165,10 @@
             <button v-if="drawer.status === 'running'" class="btn btn-danger btn-sm" @click="stopTask(drawer)">
               <span v-html="app.icons.stop"></span> 终止任务
             </button>
-            <button v-else-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
+            <button v-else-if="drawer.target_table" class="btn btn-ghost btn-sm" @click="downloadCsv(drawer)">
+              <span v-html="app.icons.download"></span> 导出 CSV
+            </button>
+            <button v-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
                     class="btn btn-primary btn-sm" @click="retry(drawer)">
               <span v-html="app.icons.refresh"></span> 重新抓取该源
             </button>
@@ -266,6 +272,25 @@ async function stopTask(t) {
     await store.loadRuns()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
+  }
+}
+
+/* ── 导出结果 CSV：fetch → blob → 触发浏览器下载（Bearer 鉴权，不能裸 <a href>） ── */
+async function downloadCsv(t) {
+  try {
+    const r = await app.api('/api/v1/crawl/tasks/' + t.id + '/export', { _silent: true })
+    const blob = await r.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'task_' + t.id + '_' + (t.target_table || 'results') + '.csv'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    app.t('已导出 CSV', 'success')
+  } catch (e) {
+    app.t(e.message || '导出失败', 'error')
   }
 }
 

@@ -180,6 +180,9 @@
                   <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" @click="stopTask(r)">
                     <span v-html="app.icons.stop"></span>
                   </button>
+                  <button v-if="r.target_table && r.status !== 'running'" class="icon-btn" title="导出结果 CSV" @click="downloadCsv(r)">
+                    <span v-html="app.icons.download"></span>
+                  </button>
                 </td>
               </tr>
               <tr v-if="!sourceRuns.length">
@@ -294,6 +297,25 @@ async function stopTask(r) {
     await store.loadRuns()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
+  }
+}
+
+/* 导出结果 CSV（Bearer 鉴权，fetch → blob → 触发下载） */
+async function downloadCsv(r) {
+  try {
+    const res = await app.api('/api/v1/crawl/tasks/' + r.id + '/export', { _silent: true })
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'task_' + r.id + '_' + (r.target_table || 'results') + '.csv'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    app.t('已导出 CSV', 'success')
+  } catch (e) {
+    app.t(e.message || '导出失败', 'error')
   }
 }
 

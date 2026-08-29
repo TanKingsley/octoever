@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
@@ -455,6 +456,38 @@ async def get_crawl_task(run_id: int, request: Request):
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     return run
+
+
+@router.get("/tasks/{run_id}/export")
+async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000):
+    """任务结果导出：把该任务落库表（crawl_runs.target_table）内容流式导出 CSV。
+
+    PRD 3.4 —— 失败/未落库任务 → 400；落库表不存在 → 404；CSV 带 BOM + Excel 公式注入防护。
+    """
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    run = _get_run(tenant, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if run.get("status") == "running":
+        raise HTTPException(status_code=409, detail="任务仍在运行中，结束后再导出")
+    if not run.get("target_table"):
+        raise HTTPException(status_code=400, detail="该任务未落库，无可导出的数据")
+
+    from ..db.tenant_connector import get_connector
+    from .export import run_rows_csv
+
+    engine = get_connector(tenant, run.get("datasource_id") or None).engine
+    csv_text = run_rows_csv(engine, run["target_table"], max_rows=max_rows)
+    if csv_text is None:
+        raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
+    fname = f"task_{run_id}_{run['target_table']}.csv"
+    _log(request, "导出任务结果", f"run_id={run_id} table={run['target_table']} rows={csv_text.count(chr(10))}")
+    return Response(
+        content=csv_text.encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename={fname}"},
+    )
 
 
 @router.post("/tasks/{run_id}/stop")
