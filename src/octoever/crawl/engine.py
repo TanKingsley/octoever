@@ -32,6 +32,14 @@ from .robots import RobotsChecker, domain_of
 
 logger = logging.getLogger(__name__)
 
+
+class CrawlCancelled(Exception):
+    """手动终止任务：stop 端点置位 cancel_event，run_crawl 在抓取边界检查并抛出。
+
+    与普通抓取失败区分 —— runner 捕获后按 status=cancelled 回写，而非 error。
+    """
+
+
 _UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
 _MAX_LIST_PAGES = 5      # 单种子分页抓取上限
 _MAX_DETAILS = 200       # 单次运行详情页抓取上限（fetch_limit 默认值）
@@ -103,6 +111,7 @@ async def run_crawl(
     rate_per_min: float | None = None,
     stats: dict | None = None,
     preview: bool = False,
+    cancel_event: asyncio.Event | None = None,
 ) -> list[dict]:
     """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
 
@@ -113,11 +122,22 @@ async def run_crawl(
     - `stats`：可选 dict，就地填充命中统计 `{list_total, list_hit, detail_total, content_hit}`，
       供漂移检测（drift.record_run）消费；不传则跳过统计。
     - `preview`：试抓预览 —— 跳过「已批准且启用」门槛、不写原始 HTML，其余抓取/解析逻辑完全一致。
+    - `cancel_event`：可选终止信号（手动终止任务）。置位后 run_crawl 在抓取边界抛出
+      `CrawlCancelled`，runner 捕获后按 status=cancelled 回写。
     """
     emit_log = emit_log or (lambda level, msg: None)
     if stats is not None:
         for _k in ("list_total", "list_hit", "detail_total", "content_hit"):
             stats.setdefault(_k, 0)
+        stats.setdefault("failed_urls", [])  # [{url, reason}] 失败 URL 样本（≤20 条）
+
+    def _record_fail(url: str, reason: str) -> None:
+        """失败 URL 样本收集：仅统计抓取层面的失败（连接错误/HTTP 错误），跳过类不算。"""
+        if stats is None:
+            return
+        arr = stats["failed_urls"]
+        if len(arr) < 20:
+            arr.append({"url": url, "reason": reason})
 
     status = source.get("status")
     if not preview and (status != "approved" or not source.get("enabled")):
@@ -155,6 +175,8 @@ async def run_crawl(
 
     async def _get(url: str) -> tuple[int, str]:
         await rate_limiter.wait()
+        if cancel_event is not None and cancel_event.is_set():
+            raise CrawlCancelled()
         try:
             status, body = await fetcher.fetch(url)
         except Exception:
@@ -238,11 +260,14 @@ async def run_crawl(
         for lp in list_pages:
             if len(collected) >= limit:
                 break
+            if cancel_event is not None and cancel_event.is_set():
+                raise CrawlCancelled()
             if not await _may_fetch(lp):
                 continue
             status, body = await _get(lp)
             if status >= 400:
                 emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
+                _record_fail(lp, f"HTTP {status}")
                 continue
             _save_raw(lp, body)
             urls = extract_links(body, selector, lp)
@@ -275,6 +300,7 @@ async def run_crawl(
             status, body = await _get(s)
             if status >= 400:
                 emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
+                _record_fail(s, f"HTTP {status}")
                 continue
             _save_raw(s, body)
             detail_urls = [u for u in parse_sitemap(body)]
@@ -298,6 +324,8 @@ async def run_crawl(
     for u in detail_urls:
         if processed >= limit:
             break
+        if cancel_event is not None and cancel_event.is_set():
+            raise CrawlCancelled()
         if u in seen_urls:
             metrics.dedup_skip(source_id, tenant_id, "url")
             continue
@@ -306,11 +334,15 @@ async def run_crawl(
             continue
         try:
             status, body = await _get(u)
+        except CrawlCancelled:
+            raise
         except Exception as e:
             emit_log("WARN", f"详情页抓取失败 {u}: {type(e).__name__}")
+            _record_fail(u, f"连接失败: {type(e).__name__}")
             continue
         if status >= 400:
             emit_log("WARN", f"详情页 {u}: HTTP {status}")
+            _record_fail(u, f"HTTP {status}")
             continue
         _save_raw(u, body)
         if src_type == "api":

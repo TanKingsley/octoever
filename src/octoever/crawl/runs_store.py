@@ -7,6 +7,7 @@ start_run 写 running 行，任务执行完 finish_run 回写状态/抓取数/�
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 
@@ -14,6 +15,18 @@ from ..models.base import get_meta_session
 from ..models.crawl import CrawlRun
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_failed(raw: str) -> list:
+    """失败 URL 样本：Text 列存 JSON 字符串，读回解析为 [{url, reason}]（容错空/损坏）。"""
+    if not raw:
+        return []
+    try:
+        arr = json.loads(raw)
+        return arr if isinstance(arr, list) else []
+    except Exception:
+        logger.warning("crawl_runs.failed_urls JSON 解析失败，已忽略")
+        return []
 
 
 def _row_to_dict(r: CrawlRun) -> dict:
@@ -31,6 +44,7 @@ def _row_to_dict(r: CrawlRun) -> dict:
         "error": r.error or "",
         "target_table": r.target_table or "",
         "datasource_id": r.datasource_id or "",
+        "failed_urls": _parse_failed(r.failed_urls or ""),
     }
 
 
@@ -64,8 +78,12 @@ def start_run(tenant_id: str, source_id: str, source_name: str, trigger: str) ->
 
 
 def finish_run(run_id: int, *, status: str, fetched: int, produced: int,
-               error: str = "", target_table: str = "", datasource_id: str = "") -> None:
-    """任务执行完毕回写：状态/抓取/产出/错误/落库目标 + finished_at。"""
+               error: str = "", target_table: str = "", datasource_id: str = "",
+               failed_urls: list | None = None) -> None:
+    """任务执行完毕回写：状态/抓取/产出/错误/落库目标 + finished_at。
+
+    `failed_urls`：失败 URL 样本 `[{url, reason}]`，JSON 序列化存 Text 列。
+    """
     session = get_meta_session()
     try:
         row = session.query(CrawlRun).filter(CrawlRun.id == run_id).first()
@@ -78,6 +96,7 @@ def finish_run(run_id: int, *, status: str, fetched: int, produced: int,
         row.error = (error or "")[:2000]
         row.target_table = (target_table or "")[:128]
         row.datasource_id = (datasource_id or "")[:64]
+        row.failed_urls = json.dumps(failed_urls or [], ensure_ascii=False)[:8000]
         session.commit()
     except Exception:
         session.rollback()

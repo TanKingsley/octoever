@@ -401,3 +401,53 @@ class TestPreview:
         src = _approved_source(status="draft", enabled=False)
         with pytest.raises(ValueError):
             asyncio.run(run_crawl(src, tenant_id="default", rate_per_min=0))
+
+
+class TestCancelAndFailures:
+    """手动终止（cancel_event → CrawlCancelled）+ 失败 URL 样本收集。"""
+
+    def test_cancel_event_set_raises_crawl_cancelled(self):
+        """cancel_event 置位 → run_crawl 抛 CrawlCancelled（区别于普通抓取失败）。"""
+        from octoever.crawl.engine import CrawlCancelled
+        src = _approved_source(seeds=["https://example.com/page"])
+        f = StubFetcher({"https://example.com/page": (200, "<html>正文</html>")})
+        evt = asyncio.Event()
+        evt.set()
+        with pytest.raises(CrawlCancelled):
+            asyncio.run(run_crawl(src, fetcher=f, tenant_id="default",
+                                  rate_per_min=0, cancel_event=evt))
+
+    def test_cancel_event_unset_runs_normally(self):
+        src = _approved_source(seeds=["https://example.com/page"])
+        f = StubFetcher({"https://example.com/page": (200, "<html><body><p>正文甲</p></body></html>")})
+        evt = asyncio.Event()
+        items = asyncio.run(run_crawl(src, fetcher=f, tenant_id="default",
+                                      rate_per_min=0, cancel_event=evt))
+        assert len(items) == 1
+
+    def test_failed_urls_collected(self):
+        """连接错误 + HTTP 4xx/5xx → 进 stats.failed_urls；成功 URL 不进。"""
+        src = _approved_source(
+            type="single_page",
+            seeds=["https://example.com/bad", "https://example.com/http404",
+                   "https://example.com/http500", "https://example.com/good"],
+            allowed_domains=["example.com"],
+            respect_robots=False,
+        )
+        f = StubFetcher(
+            {"https://example.com/good": (200, "<html>好内容</html>"),
+             "https://example.com/http500": (500, "")},
+            fail=["https://example.com/bad"],
+        )
+        stats: dict = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, tenant_id="default",
+                                      rate_per_min=0, stats=stats))
+        assert len(items) == 1
+        fails = {x["url"]: x["reason"] for x in stats["failed_urls"]}
+        assert "https://example.com/bad" in fails
+        assert "ConnectionError" in fails["https://example.com/bad"]
+        assert fails["https://example.com/http404"] == "HTTP 404"
+        assert fails["https://example.com/http500"] == "HTTP 500"
+        assert "https://example.com/good" not in fails
+        # 上限 ≤20 条
+        assert len(stats["failed_urls"]) <= 20

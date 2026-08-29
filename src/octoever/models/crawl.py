@@ -44,7 +44,7 @@ class CrawlRun(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     source_id: Mapped[str] = mapped_column(String(32), index=True)
     source_name: Mapped[str] = mapped_column(String(128), default="")  # 冗余源名，删源后仍可读
-    status: Mapped[str] = mapped_column(String(20), default="running")  # running | success | error
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | success | error | cancelled
     trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual | schedule
     started_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
@@ -53,3 +53,4 @@ class CrawlRun(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     target_table: Mapped[str] = mapped_column(String(128), default="")
     datasource_id: Mapped[str] = mapped_column(String(64), default="")  # 空 = 空间默认库
+    failed_urls: Mapped[str] = mapped_column(Text, default="")  # JSON: [{url, reason}] 失败 URL 样本

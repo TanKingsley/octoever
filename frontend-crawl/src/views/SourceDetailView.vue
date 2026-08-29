@@ -156,14 +156,14 @@
       <div class="card" style="margin-bottom:0">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>触发</th><th>状态</th><th>开始时间</th><th>抓取</th><th>产出</th><th>落库表</th><th>错误信息</th></tr></thead>
+            <thead><tr><th>触发</th><th>状态</th><th>开始时间</th><th>抓取</th><th>产出</th><th>落库表</th><th>错误信息</th><th style="text-align:right">操作</th></tr></thead>
             <tbody>
               <tr v-for="r in sourceRuns" :key="r.id" style="cursor:pointer" @click="goTasks">
                 <td class="muted">{{ r.trigger === 'schedule' ? '定时' : '手动' }}</td>
                 <td>
                   <span class="task-status" :class="'ts-' + r.status">
                     <span v-if="r.status==='running'" class="spinner"></span>
-                    {{ r.status === 'running' ? '运行中' : (r.status === 'error' ? '失败' : '完成') }}
+                    {{ statusText(r.status) }}
                   </span>
                 </td>
                 <td class="muted">{{ fmt(r.started_at) }}</td>
@@ -176,9 +176,14 @@
                   <span v-else class="muted mono">—</span>
                 </td>
                 <td class="muted err" :title="errText(r)">{{ errText(r) }}</td>
+                <td class="ops" @click.stop>
+                  <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" @click="stopTask(r)">
+                    <span v-html="app.icons.stop"></span>
+                  </button>
+                </td>
               </tr>
               <tr v-if="!sourceRuns.length">
-                <td colspan="7" class="empty-state" style="padding:40px">暂无任务记录 —— 触发「立即抓取」或定时任务后持久化到这里</td>
+                <td colspan="8" class="empty-state" style="padding:40px">暂无任务记录 —— 触发「立即抓取」或定时任务后持久化到这里</td>
               </tr>
             </tbody>
           </table>
@@ -266,12 +271,30 @@ async function loadRuns() {
 }
 watch(() => props.id, loadRuns, { immediate: true })
 
+/* 状态文案：running/error/cancelled 归一（与任务历史页一致） */
+function statusText(st) {
+  return st === 'running' ? '运行中' : st === 'error' ? '失败' : st === 'cancelled' ? '已终止' : '完成'
+}
+
 /* 错误信息：产出 0 也绝不空白（与任务历史页同文案） */
 function errText(t) {
   if (t.status === 'running') return '—'
+  if (t.status === 'cancelled') return '已手动终止'
   if (t.error) return t.error
   if (t.produced === 0) return '未提取到有效数据'
   return '—'
+}
+
+/* 手动终止运行中任务（二次确认，已抓取部分保留） */
+async function stopTask(r) {
+  if (!confirm(`终止任务 #${r.id}？（已抓取 ${r.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`)) return
+  try {
+    await store.stopTask(r.id)
+    app.t('已发送终止指令', 'success')
+    await store.loadRuns()
+  } catch (e) {
+    app.t(e.message || '终止失败', 'error')
+  }
 }
 
 /* 跳任务历史页并带上本源筛选（驾驶舱「运行记录」同机制） */

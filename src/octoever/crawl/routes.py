@@ -20,7 +20,7 @@ from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .compliance import run_auto_check
 from .engine import run_crawl
-from .runner import get_run_state, launch_run
+from .runner import get_cancel_event, get_run_state, launch_run
 from .runs_store import get_run as _get_run, list_runs as _list_runs
 from .security import find_internal_targets
 from .source_store import (
@@ -448,10 +448,27 @@ async def list_crawl_tasks(request: Request, source_id: str = "", limit: int = 1
 
 @router.get("/tasks/{run_id}")
 async def get_crawl_task(run_id: int, request: Request):
-    """任务详情。"""
+    """任务详情（含 failed_urls 失败 URL 样本）。"""
     _require_role(request, "viewer")
     tenant = get_tenant(request)
     run = _get_run(tenant, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     return run
+
+
+@router.post("/tasks/{run_id}/stop")
+async def stop_crawl_task(run_id: int, request: Request):
+    """手动终止运行中的任务：置位 cancel_event → run_crawl 边界抛 CrawlCancelled →
+    runner 按 status=cancelled 回写（已抓取部分保留，不再继续）。"""
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    evt = get_cancel_event(run_id)
+    if evt is None:
+        run = _get_run(tenant, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        raise HTTPException(status_code=409, detail="任务未在运行中")
+    evt.set()
+    _log(request, "手动终止抓取任务", f"run_id={run_id}")
+    return {"status": "stopping", "run_id": run_id}

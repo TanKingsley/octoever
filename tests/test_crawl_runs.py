@@ -97,6 +97,25 @@ class TestRunsStore:
     def test_finish_unknown_id_noop(self):
         finish_run(999999, status="success", fetched=0, produced=0)  # 不抛
 
+    def test_failed_urls_persist_roundtrip(self):
+        """失败 URL 样本 JSON 持久化 → get_run/list_runs 读回列表；缺省为 []。"""
+        rid = start_run("default", "cs_fail", "失败源", "manual")
+        finish_run(rid, status="error", fetched=3, produced=0, error="X",
+                   failed_urls=[{"url": "https://example.com/a", "reason": "HTTP 500"},
+                                {"url": "https://example.com/b", "reason": "连接失败: TimeoutError"}])
+        run = get_run("default", rid)
+        assert run["failed_urls"] == [
+            {"url": "https://example.com/a", "reason": "HTTP 500"},
+            {"url": "https://example.com/b", "reason": "连接失败: TimeoutError"},
+        ]
+        # 列表端点也带出（详情用）
+        lst = list_runs("default", limit=10)
+        assert any(r["id"] == rid and r["failed_urls"] for r in lst)
+        # 缺省空列表
+        rid2 = start_run("default", "cs_ok", "OK源", "manual")
+        finish_run(rid2, status="success", fetched=1, produced=1)
+        assert get_run("default", rid2)["failed_urls"] == []
+
 
 # ───────────────────────── 落库：persist_crawl_results 三策略 + 快照 ─────────────────────────
 
@@ -265,3 +284,63 @@ class TestRoutes:
                           headers=h).status_code == 409
         finally:
             runner._run_state.pop(src["id"], None)
+
+    def test_stop_running_task_sets_cancel_event(self, _jwt_secret):
+        """editor 手动终止运行中任务 → 200 stopping + cancel_event 置位。"""
+        self._users()
+        from octoever.crawl import runner
+        evt = asyncio.Event()
+        runner._cancel_by_run_id[42] = evt
+        try:
+            c = self._client()
+            h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+            r = c.post("/api/v1/crawl/tasks/42/stop", headers=h)
+            assert r.status_code == 200
+            assert r.json()["status"] == "stopping" and r.json()["run_id"] == 42
+            assert evt.is_set()
+        finally:
+            runner._cancel_by_run_id.pop(42, None)
+
+    def test_stop_not_running_or_unknown(self, _jwt_secret):
+        """已结束任务 → 409；未知任务 → 404；viewer → 403；未登录 → 401。"""
+        self._users()
+        rid = start_run("default", "cs_a", "源A", "manual")
+        finish_run(rid, status="success", fetched=1, produced=1)
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        assert c.post(f"/api/v1/crawl/tasks/{rid}/stop", headers=h).status_code == 409
+        assert c.post("/api/v1/crawl/tasks/999999/stop", headers=h).status_code == 404
+        hv = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        assert c.post(f"/api/v1/crawl/tasks/{rid}/stop", headers=hv).status_code == 403
+        assert c.post("/api/v1/crawl/tasks/1/stop").status_code == 401
+
+    def test_cancelled_run_writes_cancelled_status(self, _jwt_secret, tmp_path, monkeypatch):
+        """run_crawl 抛 CrawlCancelled → 任务行 status=cancelled + error=已手动终止（已抓取保留）。"""
+        self._users()
+        engine = create_engine(f"sqlite:///{tmp_path}/cancel.db")
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+
+        async def _fake_run_crawl(source, **kw):
+            from octoever.crawl.engine import CrawlCancelled
+            stats = kw.get("stats")
+            stats["fetched"] = 1
+            raise CrawlCancelled()
+
+        from octoever.crawl import engine as crawl_engine
+        monkeypatch.setattr(crawl_engine, "run_crawl", _fake_run_crawl)
+
+        src = _approved_source()
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        body = c.post(f"/api/v1/crawl/sources/{src['id']}/run", headers=h).json()
+        assert body["status"] == "started"
+        run = None
+        for _ in range(60):
+            run = get_run("default", body["run_id"])
+            if run and run["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert run is not None and run["status"] == "cancelled"
+        assert run["error"] == "已手动终止"
+        assert run["fetched"] == 1  # 已抓取部分保留

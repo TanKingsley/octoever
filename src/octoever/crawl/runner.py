@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 _run_state: dict[str, dict] = {}
 _run_state_lock = asyncio.Lock()
 
+# 手动终止信号：run_id -> asyncio.Event（POST /crawl/tasks/{run_id}/stop 置位，
+# run_crawl 边界检查后抛出 CrawlCancelled → 任务按 status=cancelled 回写）
+_cancel_by_run_id: dict[int, asyncio.Event] = {}
+_cancel_lock = asyncio.Lock()
+
 
 def get_run_state(source_id: str) -> dict:
     """供路由 enrich GET /sources 的 run_state 字段（不在运行时则空 dict）。"""
@@ -30,6 +35,11 @@ def is_running(source_id: str) -> bool:
     return bool(cur and cur.get("running"))
 
 
+def get_cancel_event(run_id: int) -> asyncio.Event | None:
+    """返回 run_id 对应的终止信号（任务不在运行中/未知 → None）。stop 端点调用。"""
+    return _cancel_by_run_id.get(run_id)
+
+
 async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit: int = 200) -> dict:
     """创建任务行 + 置运行态 + 后台执行。已在运行 → 抛 RuntimeError（路由转 409）。
 
@@ -38,6 +48,7 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
     from .runs_store import start_run
 
     sid = source["id"]
+    cancel_event = asyncio.Event()
     async with _run_state_lock:
         cur = _run_state.get(sid)
         if cur and cur.get("running"):
@@ -52,14 +63,21 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
             "error": "",
             "run_id": run_id,
         }
+        async with _cancel_lock:
+            _cancel_by_run_id[run_id] = cancel_event
     limit = max(1, min(1000, int(fetch_limit or 200)))
-    asyncio.create_task(_execute_run(source, tenant_id, run_id, limit))
+    asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event))
     return {"run_id": run_id, "trigger": trigger, "fetch_limit": limit}
 
 
-async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: int) -> None:
-    """后台执行：run_crawl → 漂移评估 → 落库/快照 → 任务行完成回写。异常写 error 不悬挂。"""
-    from .engine import run_crawl
+async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: int,
+                       cancel_event: asyncio.Event | None = None) -> None:
+    """后台执行：run_crawl → 漂移评估 → 落库/快照 → 任务行完成回写。异常写 error 不悬挂。
+
+    手动终止（stop 端点置位 cancel_event → run_crawl 抛 CrawlCancelled）按
+    status=cancelled 回写，与普通失败区分。
+    """
+    from .engine import CrawlCancelled, run_crawl
     from .drift import record_run
     from .persist import persist_crawl_results
     from .runs_store import finish_run
@@ -71,10 +89,13 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     persist: dict = {}
     fetched = 0
     produced = 0
+    failed_urls: list = []
     try:
         stats: dict = {}
         items = await run_crawl(source, emit_log=emit, tenant_id=tenant_id,
-                                fetch_limit=fetch_limit, stats=stats)
+                                fetch_limit=fetch_limit, stats=stats,
+                                cancel_event=cancel_event)
+        failed_urls = stats.get("failed_urls", [])
         try:
             await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)
         except Exception as e:
@@ -86,6 +107,13 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             error = persist["error"]
         logger.info("[爬取运行][%s] 完成: 产出 %d 条, 落库 %d/%d",
                     sid, produced, persist.get("saved", 0), produced)
+    except CrawlCancelled:
+        status = "cancelled"
+        error = "已手动终止"
+        # run_crawl 抛异常 → 上方「fetched = stats[...]」未执行；终止时补抓已抓取部分
+        fetched = int(stats.get("fetched") or 0)
+        failed_urls = stats.get("failed_urls", [])
+        logger.info("[爬取运行][%s] 已手动终止 (run_id=%s, fetched=%s)", sid, run_id, fetched)
     except Exception as e:
         status = "error"
         error = f"{type(e).__name__}: {e}"
@@ -94,9 +122,12 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
         try:
             finish_run(run_id, status=status, fetched=fetched, produced=produced, error=error,
                        target_table=persist.get("target_table", ""),
-                       datasource_id=persist.get("datasource_id", ""))
+                       datasource_id=persist.get("datasource_id", ""),
+                       failed_urls=failed_urls)
         except Exception as e:
             logger.error("[爬取运行][%s] 任务行回写失败: %s", sid, type(e).__name__)
+        async with _cancel_lock:
+            _cancel_by_run_id.pop(run_id, None)
         _run_state[sid].update({
             "running": False,
             "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),

@@ -19,6 +19,7 @@
           <option value="running">运行中</option>
           <option value="success">完成</option>
           <option value="error">失败</option>
+          <option value="cancelled">已终止</option>
         </select>
         <select class="mini-select" v-model="timeFilter" title="按开始时间筛选">
           <option value="">全部时间</option>
@@ -58,7 +59,7 @@
                 <td>
                   <span class="task-status" :class="'ts-' + t.status">
                     <span v-if="t.status==='running'" class="spinner"></span>
-                    {{ t.status === 'running' ? '运行中' : (t.status === 'error' ? '失败' : '完成') }}
+                    {{ statusText(t.status) }}
                   </span>
                 </td>
                 <td class="muted">{{ fmt(t.started_at) }}</td>
@@ -76,7 +77,10 @@
                 </td>
                 <td class="muted err" :title="errText(t)">{{ errText(t) }}</td>
                 <td class="ops" @click.stop>
-                  <button class="icon-btn" title="查看任务详情" @click="drawer = t"><span v-html="app.icons.eye"></span></button>
+                  <button class="icon-btn" title="查看任务详情" @click="openDrawer(t)"><span v-html="app.icons.eye"></span></button>
+                  <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" @click="stopTask(t)">
+                    <span v-html="app.icons.stop"></span>
+                  </button>
                   <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
                           class="icon-btn" title="重新抓取该源" @click="retry(t)">
                     <span v-html="app.icons.refresh"></span>
@@ -113,7 +117,7 @@
             <span class="kv-v">
               <span class="task-status" :class="'ts-' + drawer.status">
                 <span v-if="drawer.status==='running'" class="spinner"></span>
-                {{ drawer.status === 'running' ? '运行中' : (drawer.status === 'error' ? '失败' : '完成') }}
+                {{ statusText(drawer.status) }}
               </span>
             </span>
           </div>
@@ -144,8 +148,21 @@
           <div v-if="drawer.error" class="drawer-sec">错误摘要</div>
           <div v-if="drawer.error" class="err-box">{{ drawer.error }}</div>
 
+          <template v-if="drawer.failed_urls && drawer.failed_urls.length">
+            <div class="drawer-sec">失败 URL 样本 <span class="count">{{ drawer.failed_urls.length }}</span></div>
+            <div class="fail-list">
+              <div v-for="(f, i) in drawer.failed_urls" :key="i" class="fail-item">
+                <span class="fail-reason">{{ f.reason }}</span>
+                <span class="mono fail-url" :title="f.url">{{ f.url }}</span>
+              </div>
+            </div>
+          </template>
+
           <div class="drawer-foot">
-            <button v-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
+            <button v-if="drawer.status === 'running'" class="btn btn-danger btn-sm" @click="stopTask(drawer)">
+              <span v-html="app.icons.stop"></span> 终止任务
+            </button>
+            <button v-else-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
                     class="btn btn-primary btn-sm" @click="retry(drawer)">
               <span v-html="app.icons.refresh"></span> 重新抓取该源
             </button>
@@ -207,9 +224,15 @@ const filteredRuns = computed(() => {
 function clearSrc() { srcFilter.value = ''; store.runsFilter = '' }
 function clearAll() { srcFilter.value = ''; stFilter.value = ''; timeFilter.value = ''; store.runsFilter = '' }
 
+/* ── 状态文案：running/error/cancelled 归一 ── */
+function statusText(st) {
+  return st === 'running' ? '运行中' : st === 'error' ? '失败' : st === 'cancelled' ? '已终止' : '完成'
+}
+
 /* ── 错误信息：产出 0 也绝不空白 ── */
 function errText(t) {
   if (t.status === 'running') return '—'
+  if (t.status === 'cancelled') return '已手动终止'
   if (t.error) return t.error
   if (t.produced === 0) return '未提取到有效数据'
   return '—'
@@ -221,6 +244,29 @@ async function retry(t) {
   if (!confirm(`重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）`)) return
   drawer.value = null
   await store.runSource(t.source_id)
+}
+
+/* ── 详情抽屉：列表行不携带 failed_urls，打开时拉详情补全 ── */
+async function openDrawer(t) {
+  drawer.value = t
+  try {
+    const d = await store.loadRun(t.id)
+    if (d && d.id) drawer.value = d
+  } catch (e) { /* 列表数据够用，静默降级 */ }
+}
+
+/* ── 手动终止：运行中任务置位取消信号（二次确认），已抓取部分保留 ── */
+async function stopTask(t) {
+  const name = t.source_name || t.source_id
+  if (!confirm(`终止任务 #${t.id}？\n采集源：${name}（已抓取 ${t.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`)) return
+  try {
+    await store.stopTask(t.id)
+    app.t('已发送终止指令', 'success')
+    drawer.value = null
+    await store.loadRuns()
+  } catch (e) {
+    app.t(e.message || '终止失败', 'error')
+  }
 }
 
 /* ── 落库表 → NL2SQL 工作台深链（与版本快照「在 NL2SQL 查询」同机制） ── */

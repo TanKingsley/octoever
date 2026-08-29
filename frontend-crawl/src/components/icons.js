@@ -11,6 +11,7 @@ export const Icons = {
   check:    I('<polyline points="20 6 9 17 4 12"/>'),
   close:    I('<path d="M18 6L6 18M6 6l12 12"/>'),
   play:     I('<polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none" opacity=".8"/>'),
+  stop:     I('<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none" opacity=".9"/>'),
   refresh:  I('<path d="M21 2v6h-6M3 22v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L21 8M20.5 15a9 9 0 0 1-14.8 3.4L3 16"/>'),
   clock:    I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
   history:  I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),

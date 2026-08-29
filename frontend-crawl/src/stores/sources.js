@@ -147,6 +147,16 @@ export const useSourceStore = defineStore('sources', () => {
     return r.json()
   }
 
+  async function loadRun(runId) {
+    const r = await app.api('/api/v1/crawl/tasks/' + runId)
+    return r.json()
+  }
+
+  async function stopTask(runId) {
+    const r = await app.api('/api/v1/crawl/tasks/' + runId + '/stop', { method: 'POST' })
+    return r.json()
+  }
+
   async function loadMetrics() {
     try {
       const r = await app.api('/metrics', { _silent: true })
@@ -239,7 +249,7 @@ export const useSourceStore = defineStore('sources', () => {
     isSuper, isAdmin, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadSources, loadMetrics, loadVersions, loadSource, loadRuns,
+    loadAll, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }
