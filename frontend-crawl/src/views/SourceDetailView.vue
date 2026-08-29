@@ -69,6 +69,9 @@
         <div class="kv"><span class="kv-k">调度方式</span><span class="kv-v">{{ SCHED_LABEL[src.schedule.type] || src.schedule.type }}</span></div>
         <div class="kv"><span class="kv-k">cron</span><span class="kv-v mono">{{ src.schedule.cron || '—' }}</span></div>
         <div class="kv"><span class="kv-k">执行时刻</span><span class="kv-v">{{ src.schedule.hour }} 时</span></div>
+        <div class="kv"><span class="kv-k">落库目标表</span><span class="kv-v mono">{{ output.target_table || '（自动：源 ID）' }}</span></div>
+        <div class="kv"><span class="kv-k">冲突策略</span><span class="kv-v">{{ output.conflict_strategy }}</span></div>
+        <div class="kv"><span class="kv-k">目标数据源</span><span class="kv-v mono">{{ output.datasource_id || '空间默认库' }}</span></div>
         <div class="kv"><span class="kv-k">增量采集</span><span class="kv-v">{{ yesNo(src.incremental) }}</span></div>
         <div class="kv"><span class="kv-k">喂给知识库</span><span class="kv-v">{{ yesNo(src.to_rag) }}</span></div>
         <div class="kv"><span class="kv-k">原文保留</span><span class="kv-v">{{ src.raw_retention_days }} 天</span></div>
@@ -159,12 +162,13 @@ defineEmits(['edit', 'snapshot'])
 const app = useAppStore()
 const store = useSourceStore()
 
-const SCHED_LABEL = { daily: '每日', hourly: '每小时', weekly: '每周', custom: '自定义' }
+const SCHED_LABEL = { daily: '每日定时', cron: 'cron 表达式', manual: '仅手动抓取' }
 
 const src = computed(() => store.sources.find(s => s.id === props.id) || null)
 const rs = computed(() => (src.value && src.value.run_state) || {})
 const fetch = computed(() => (src.value && src.value.fetch) || {})
 const ds = computed(() => (src.value && src.value.drift_state) || {})
+const output = computed(() => (src.value && src.value.output) || {})
 const seeds = computed(() => (src.value && src.value.seeds || []).join('\n'))
 const canRun = computed(() => src.value && src.value.status === 'approved' && src.value.enabled && store.canEdit && !rs.value.running)
 

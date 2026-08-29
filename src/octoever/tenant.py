@@ -35,6 +35,10 @@ class TenantRegistry:
                 sched = get_extraction_scheduler(tenant_id)
                 await sched.start()
 
+                # ── 1b. 爬虫定时调度器（消费采集源 schedule） ──
+                from octoever.crawl.scheduler import get_crawl_scheduler
+                await get_crawl_scheduler(tenant_id).start()
+
                 # ── 2. 任务调度引擎 + 提取引擎 ──
                 from octoever.schedule.engine import get_schedule_engine
                 from octoever.extraction.engine import get_extraction_engine
@@ -67,6 +71,11 @@ class TenantRegistry:
                 engine.stop()
             except Exception as e:
                 logger.warning(f"停止租户 [{tenant_id}] 调度引擎失败: {e}")
+            try:
+                from octoever.crawl.scheduler import get_crawl_scheduler
+                await get_crawl_scheduler(tenant_id).stop()
+            except Exception as e:
+                logger.warning(f"停止租户 [{tenant_id}] 爬虫调度器失败: {e}")
         self._active.clear()
         logger.info("🐙 所有租户后台任务已停止")
 

@@ -127,6 +127,34 @@
             <label class="form-label">原始数据保留（天）</label>
             <input class="form-input" type="number" v-model.number="form.raw_retention_days" min="1" />
           </div>
+
+          <!-- 输出配置：立即抓取落库目标 -->
+          <div class="form-group full" style="margin-top:6px">
+            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">输出配置（落库目标）</h3></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">目标表</label>
+            <input class="form-input" v-model="form.output.target_table" placeholder="留空 = 采集源ID 自动建表" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">冲突策略</label>
+            <select class="form-select" v-model="form.output.conflict_strategy">
+              <option value="skip">跳过重复（幂等）</option>
+              <option value="overwrite">覆盖已有</option>
+              <option value="append">追加（保留重复）</option>
+            </select>
+          </div>
+          <div class="form-group" v-if="dsOk">
+            <label class="form-label">目标数据源</label>
+            <select class="form-select" v-model="form.output.datasource_id">
+              <option value="">空间默认库</option>
+              <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
+            </select>
+          </div>
+          <div class="form-group" v-else>
+            <label class="form-label">目标数据源 ID</label>
+            <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
+          </div>
           <div class="form-group full">
             <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.incremental" /> 增量抓取（去重已见 URL）</label>
             <label class="form-label chk-row" style="justify-content:flex-start;margin-top:2px"><input type="checkbox" v-model="form.to_rag" /> 同步入知识库（RAG）</label>
@@ -168,7 +196,7 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { reactive, ref, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
 
@@ -179,6 +207,17 @@ const app = useAppStore()
 const store = useSourceStore()
 const saving = ref(false)
 const isEdit = !!props.source
+
+/* 目标数据源下拉：仅管理员可访问 GET /datasources；403 回退文本输入（留空=空间默认库） */
+const dss = ref([])
+const dsOk = ref(false)
+onMounted(async () => {
+  try {
+    const r = await app.api('/api/v1/datasources', { _silent: true })
+    const arr = await r.json()
+    if (Array.isArray(arr)) { dss.value = arr; dsOk.value = true }
+  } catch (e) { dsOk.value = false }
+})
 
 const CHANNELS = [
   { k: 'email', l: '邮件' }, { k: 'webhook', l: 'Webhook' },
@@ -202,6 +241,7 @@ function blank() {
     parse: { selector: '', content_selector: '', pagination: '' },
     fields: '', extract_config_id: '',
     schedule: { type: 'daily', cron: '', hour: 8 },
+    output: { datasource_id: '', target_table: '', conflict_strategy: 'skip' },
     incremental: true, to_rag: false, raw_retention_days: 7,
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
   }
@@ -229,6 +269,8 @@ if (isEdit) {
   form.fields = txt(s.fields)
   form.extract_config_id = s.extract_config_id || ''
   form.schedule = { type: sc.type || 'daily', cron: sc.cron || '', hour: sc.hour ?? 8 }
+  const out = s.output || {}
+  form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip' }
   form.incremental = s.incremental !== false
   form.to_rag = !!s.to_rag
   form.raw_retention_days = s.raw_retention_days ?? 7
@@ -272,6 +314,11 @@ async function submit() {
     fields: lst(form.fields),
     extract_config_id: form.extract_config_id.trim(),
     schedule: { type: form.schedule.type, cron: form.schedule.cron.trim(), hour: Number(form.schedule.hour) || 8 },
+    output: {
+      datasource_id: (form.output.datasource_id || '').trim(),
+      target_table: (form.output.target_table || '').trim(),
+      conflict_strategy: form.output.conflict_strategy || 'skip',
+    },
     incremental: form.incremental,
     to_rag: form.to_rag,
     raw_retention_days: Number(form.raw_retention_days) || 7,

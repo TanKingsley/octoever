@@ -7,7 +7,7 @@ append-only 无界历史**，塞 config 会无限膨胀 → 独立建表。每�
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, JSON, String
+from sqlalchemy import DateTime, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -27,3 +27,29 @@ class CrawlVersion(Base):
     snapshot_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     row_count: Mapped[int] = mapped_column(Integer, default=0)
     data: Mapped[list] = mapped_column(JSON, default=list)  # 本次写入的行（flattened row_data）
+
+
+class CrawlRun(Base):
+    """爬虫运行记录（任务历史）：一次「立即抓取」/定时调度 = 一条持久化任务行。
+
+    append-only 运行历史（同 crawl_versions 理由：无界，不适合塞 Tenant.config JSON），
+    独立建表。trigger 区分 manual（立即抓取）与 schedule（定时调度），
+    task_id 即本表 id —— 与 crawl_versions.task_id 对齐，血缘可追踪。
+    """
+
+    __tablename__ = "crawl_runs"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    source_id: Mapped[str] = mapped_column(String(32), index=True)
+    source_name: Mapped[str] = mapped_column(String(128), default="")  # 冗余源名，删源后仍可读
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | success | error
+    trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual | schedule
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    fetched: Mapped[int] = mapped_column(Integer, default=0)
+    produced: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    target_table: Mapped[str] = mapped_column(String(128), default="")
+    datasource_id: Mapped[str] = mapped_column(String(64), default="")  # 空 = 空间默认库

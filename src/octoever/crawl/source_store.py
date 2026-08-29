@@ -44,7 +44,7 @@ SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api")
 # 创建后允许直接编辑的顶层字段
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
-    "fetch", "parse", "fields", "extract_config_id", "schedule",
+    "fetch", "parse", "fields", "extract_config_id", "schedule", "output",
     "incremental", "to_rag", "raw_retention_days", "enabled",
     "drift",
 )
@@ -84,6 +84,24 @@ def _normalize_drift(value) -> dict:
     }
 
 
+# 落库冲突策略：skip=source_ref 已存在则跳过（幂等）/ overwrite=按 source_ref 覆盖 / append=全量追加
+_OUTPUT_CONFLICT_STRATEGIES = ("skip", "overwrite", "append")
+
+
+def _normalize_output(value) -> dict:
+    """落库输出配置规范化：datasource_id / target_table 字符串、conflict_strategy 白名单钳制。
+
+    create 与 update 共用同一来源，避免两路径行为不一致。
+    """
+    out = value if isinstance(value, dict) else {}
+    strategy = (out.get("conflict_strategy") or "skip").strip().lower()
+    return {
+        "datasource_id": (out.get("datasource_id") or "").strip(),
+        "target_table": (out.get("target_table") or "").strip(),
+        "conflict_strategy": strategy if strategy in _OUTPUT_CONFLICT_STRATEGIES else "skip",
+    }
+
+
 def _new_source(item: dict, created_by: str) -> dict:
     """按默认模板构造新采集源（draft 状态）。"""
     now = _now_iso()
@@ -91,6 +109,7 @@ def _new_source(item: dict, created_by: str) -> dict:
     parse = item.get("parse") if isinstance(item.get("parse"), dict) else {}
     sched = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
     drift = item.get("drift") if isinstance(item.get("drift"), dict) else {}
+    output = item.get("output") if isinstance(item.get("output"), dict) else {}
     return {
         "id": f"cs_{uuid.uuid4().hex[:12]}",
         "name": (item.get("name") or "").strip()[:100],
@@ -126,6 +145,7 @@ def _new_source(item: dict, created_by: str) -> dict:
             "cron": (sched.get("cron") or "").strip(),
             "hour": _int(sched.get("hour"), 8),
         },
+        "output": _normalize_output(output),  # 立即抓取落库目标：datasource_id/target_table/conflict_strategy
         "incremental": bool(item.get("incremental", True)),
         "to_rag": bool(item.get("to_rag", False)),
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
@@ -236,7 +256,7 @@ class CrawlSourceStore:
                 if k in patch and patch[k] is not None:
                     if k == "seeds" or k == "allowed_domains" or k == "fields":
                         target[k] = _str_list(patch[k])
-                    elif k in ("fetch", "parse", "schedule", "drift"):
+                    elif k in ("fetch", "parse", "schedule", "drift", "output"):
                         if isinstance(patch[k], dict):
                             base = target.get(k)
                             if not isinstance(base, dict):  # 旧源缺该键 → 补齐再合并
@@ -247,6 +267,8 @@ class CrawlSourceStore:
                                     base[kk] = str(vv).strip() if isinstance(vv, str) else vv
                             if k == "drift":  # 与 create 同源钳制，杜绝 PUT 写入越界值
                                 target[k] = _normalize_drift(base)
+                            if k == "output":  # 同源钳制：conflict_strategy 白名单
+                                target[k] = _normalize_output(base)
                     else:
                         target[k] = patch[k]
             target["updated_at"] = _now_iso()

@@ -160,6 +160,8 @@ async def run_crawl(
             raise
         outcome = "ok" if status < 400 else ("http_4xx" if status < 500 else "http_5xx")
         metrics.fetch(source_id, tenant_id, outcome)
+        if stats is not None:
+            stats["fetched"] = stats.get("fetched", 0) + 1  # 抓取计数（含列表页与详情页）
         return status, body
 
     def _save_raw(url: str, body: str) -> None:

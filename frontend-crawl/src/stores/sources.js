@@ -58,6 +58,7 @@ export const useSourceStore = defineStore('sources', () => {
   const sources = ref([])
   const pending = ref([])
   const versions = ref([])
+  const runs = ref([])  // 任务历史（crawl_runs 持久化）
   const metricsBySource = ref({})
   const loading = ref(false)
 
@@ -70,28 +71,6 @@ export const useSourceStore = defineStore('sources', () => {
   /* 审批页「我的提交」：我创建的采集源 */
   const mySubmissions = computed(() =>
     sources.value.filter(s => (s.created_by || '') === username))
-
-  /* 任务历史（会话内）：聚合每个源的 run_state 为任务行。
-     后端任务表（crawl_runs）持久化尚未接入 —— run_state 为进程内存态。 */
-  const runStates = computed(() => {
-    const rows = []
-    for (const s of sources.value) {
-      const rs = s.run_state || {}
-      if (!rs.started_at && !rs.finished_at) continue
-      rows.push({
-        source_id: s.id,
-        source_name: s.name,
-        status: rs.running ? 'running' : (rs.error ? 'error' : 'done'),
-        started_at: rs.started_at || '',
-        finished_at: rs.finished_at || '',
-        fetched: rs.fetched || 0,
-        produced: rs.produced || 0,
-        error: rs.error || '',
-      })
-    }
-    rows.sort((a, b) => (b.started_at || '').localeCompare(a.started_at || ''))
-    return rows
-  })
 
   const kpis = computed(() => {
     const total = sources.value.length
@@ -137,6 +116,11 @@ export const useSourceStore = defineStore('sources', () => {
     const arr = await r.json()
     versions.value = arr
     return arr
+  }
+
+  async function loadRuns() {
+    const r = await app.api('/api/v1/crawl/tasks?limit=200')
+    runs.value = await r.json()
   }
 
   async function loadSource(id) {
@@ -232,10 +216,10 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, metricsBySource, loading,
+    sources, pending, versions, runs, metricsBySource, loading,
     isSuper, isAdmin, canEdit, kpis, username,
-    mySubmissions, runStates,
-    loadAll, loadSources, loadMetrics, loadVersions, loadSource,
+    mySubmissions,
+    loadAll, loadSources, loadMetrics, loadVersions, loadSource, loadRuns,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }

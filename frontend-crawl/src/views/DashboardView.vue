@@ -6,6 +6,18 @@
     <!-- ② 管线高亮 -->
     <PipelineStrip />
 
+    <!-- ②½ 配额占位（后端未接入，见 PRD ④） -->
+    <section class="sec">
+      <div class="card" style="padding:14px 18px;display:flex;align-items:center;gap:12px;margin-bottom:0">
+        <span v-html="app.icons.zap" style="color:var(--c-warning)"></span>
+        <div style="flex:1">
+          <b>配额：未启用</b>
+          <span class="muted" style="margin-left:10px">每日抓取量无限（默认）。租户级配额能力待后端接入后，在此展示今日用量与剩余。</span>
+        </div>
+        <span class="tag" style="background:var(--c-surface-alt);color:var(--c-text-muted)">占位</span>
+      </div>
+    </section>
+
     <!-- ③ 采集源卡片墙 -->
     <section class="sec">
       <div class="sec-head">
