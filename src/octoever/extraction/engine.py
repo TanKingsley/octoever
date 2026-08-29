@@ -24,7 +24,7 @@ from .store import (
     _now,
 )
 from ..chain.store import get_chain_store
-from .engine_review import _trigger_review
+from .engine_review import _trigger_review, _apply_sampling_gate
 from .engine_extract import _extract_one as _extract_one_impl
 from .engine_sources import (
     _count_source as _count_source_impl,
@@ -578,7 +578,16 @@ class ExtractionEngine:
         coros = [_process(i, items[i]) for i in range(start_idx, total)]
         await asyncio.gather(*coros, return_exceptions=True)
 
-        # 5. 完成
+        # 5. 抽样人工确认闸门（无条件执行，与落库独立——被抽中的结果不随任务完成落库，
+        #    审批通过后由 routes_review 重存目标库）
+        try:
+            _sampled = await _apply_sampling_gate(task, self._active_store, self._emit_log)
+            if _sampled:
+                self._emit_log("INFO", f"抽样人工确认: {_sampled} 条进入审核，待人工核对后落库")
+        except Exception as e:
+            self._emit_log("WARN", f"抽样闸门执行失败: {e}")
+
+        # 6. 完成
         total_duration = round((_time.perf_counter() - t0) * 1000, 1)
         final_status = "completed"
         if control.cancelled:
@@ -590,7 +599,7 @@ class ExtractionEngine:
 
         self._emit_log("INFO", f"执行完成: status={final_status} success={success}/{total} failed={failed} duration={total_duration}ms")
 
-        # 6. 数据落库
+        # 7. 数据落库
         if exec_s.get("save_to_db") and success > 0:
             self._emit(on_event, "saving", "正在落库...")
             try:

@@ -1,10 +1,67 @@
-"""提取任务审核触发 —— 条件匹配 + 审核记录创建。"""
+"""提取任务审核触发 —— 条件匹配 + 审核记录创建 + 抽样人工确认闸门。"""
 
 from __future__ import annotations
 
 import logging
+import random
 
 logger = logging.getLogger(__name__)
+
+
+def _confidence_avg(result: dict) -> float:
+    """计算结果置信度均值（与 engine_persist 同公式：非空数值取平均）。"""
+    confidence = result.get("confidence", {}) or {}
+    vals = [v for v in confidence.values() if isinstance(v, (int, float))]
+    return round(sum(vals) / len(vals), 2) if vals else 0.0
+
+
+async def _apply_sampling_gate(task, store, emit_log=None) -> int:
+    """抽样人工确认闸门：任务完成后把部分/全部成功结果置为 pending_review，待人工核对。
+
+    配置在 exec_settings.sampling = {mode:"off"|"sample"|"all", sample_size, confidence_max}。
+    - off：不采样，原样落库。
+    - sample：抽 sample_size 条；confidence_max>0 时优先抽低置信度结果，不足再随机补足。
+    - all：全部成功结果进入人工确认。
+
+    必须在引擎 gather 之后、数据落库之前**无条件**调用——被抽中的结果 status 不再为 success，
+    任务完成时不会落库，审批通过后由 routes_review 重存目标库。返回本次被抽中的条数。
+    """
+    exec_s = task.exec_settings or {}
+    sampling = exec_s.get("sampling") or {}
+    mode = sampling.get("mode", "off")
+    if mode == "off":
+        return 0
+    results = store.get_results(task.id, status="success", limit=99999)
+    if not results:
+        return 0
+    if mode == "all":
+        picked = list(results)
+    else:
+        sample_size = int(sampling.get("sample_size", 10) or 0)
+        if sample_size <= 0:
+            return 0
+        confidence_max = float(sampling.get("confidence_max", 0) or 0)
+        if confidence_max > 0:
+            low = [r for r in results if _confidence_avg(r) < confidence_max]
+            picked = low[:sample_size]
+            if len(picked) < sample_size:
+                # 低置信度不足 → 从剩余结果随机补足
+                picked_ids = {r.get("id") for r in picked}
+                rest = [r for r in results if r.get("id") not in picked_ids]
+                picked += random.sample(rest, min(sample_size - len(picked), len(rest)))
+        else:
+            picked = random.sample(results, min(sample_size, len(results)))
+    total = len(picked)
+    reason = "抽样人工确认" if mode == "sample" else "全量人工确认"
+    for i, r in enumerate(picked, 1):
+        store.update_result(task.id, r.get("id", ""), {
+            "status": "pending_review",
+            "review_reason": reason,
+            "error": f"{reason}：请核对后通过（第{i}/{total}条）",
+        })
+    if emit_log:
+        emit_log("INFO", f"抽样人工确认: {total} 条进入审核 (mode={mode})")
+    return total
 
 
 async def _trigger_review(task, tenant_id: str = "default") -> None:
@@ -12,7 +69,9 @@ async def _trigger_review(task, tenant_id: str = "default") -> None:
 
     1. PIPL 敏感字段命中（引擎标 pending_review + review_reason）→ 无条件建审核记录，
        无需配置规则——命中即须人工确认后才允许落库。
-    2. 配置了审核规则 → 按规则条件匹配建审核记录（原有逻辑）。
+    2. 抽样人工确认（抽样闸门标 pending_review + "抽样人工确认"/"全量人工确认"）→ 建 rule_id=sample
+       审核记录，去重逻辑与敏感分支同款。
+    3. 配置了审核规则 → 按规则条件匹配建审核记录（原有逻辑）。
     """
     try:
         from ..review.store import get_review_store, ReviewRecord
@@ -45,7 +104,29 @@ async def _trigger_review(task, tenant_id: str = "default") -> None:
                 ))
                 logger.info(f"[审核] PIPL 敏感字段命中 → 审核记录: task={task.id} result={rid} auditor={auditor}")
 
-        # ② 规则条件匹配（原有）
+        # ② 抽样人工确认命中 → 建 rule_id=sample 审核记录（去重：同任务同结果已有则不重复建）
+        sample_results = [
+            r for r in results
+            if r.get("status") == "pending_review"
+            and (r.get("review_reason", "").startswith("抽样人工确认")
+                 or r.get("review_reason", "").startswith("全量人工确认"))
+        ]
+        if sample_results:
+            auditor = _pick_auditor(review_store)
+            existing = {r.result_id for r in review_store.list_records(days=3650, limit=99999)
+                        if r.task_id == task.id and r.rule_id == "sample"}
+            for r in sample_results:
+                rid = r.get("id", "")
+                if rid in existing:
+                    continue
+                review_store.add_record(ReviewRecord(
+                    task_id=task.id, result_id=rid,
+                    rule_id="sample", auditor_username=auditor,
+                    status="pending",
+                ))
+                logger.info(f"[审核] 抽样人工确认 → 审核记录: task={task.id} result={rid} auditor={auditor}")
+
+        # ③ 规则条件匹配（原有）
         if not rules:
             return
         for rule in rules:

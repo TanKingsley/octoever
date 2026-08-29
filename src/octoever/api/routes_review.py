@@ -294,6 +294,8 @@ async def update_record(record_id: str, request: Request):
         record.reject_reason = body.get("reject_reason", "")
     elif action == "transfer":
         new_auditor = body.get("to_auditor", "")
+        if not new_auditor:
+            raise HTTPException(status_code=400, detail="转派必须指定审核员 to_auditor")
         record.original_auditor = record.auditor_username
         record.auditor_username = new_auditor
         record.status = "pending"
@@ -306,8 +308,9 @@ async def update_record(record_id: str, request: Request):
         raise HTTPException(status_code=400, detail="无效操作: " + (action or "空"))
     record.locked_by = ""; record.locked_at = ""  # 操作完成自动解锁
     record.completed_at = _now()
-    # PIPL 敏感字段闸门放行：通过/修正后，把被拦截的 pending_review 结果翻回 success，
+    # PIPL 敏感字段/抽样人工确认放行：通过/修正后，把被拦截的 pending_review 结果翻回 success，
     # 使其可正常落库（save_results_to_db 只放行 success）。
+    saved = False
     if action in ("approve", "correct"):
         try:
             from ..extraction.store import get_extraction_store
@@ -318,8 +321,22 @@ async def update_record(record_id: str, request: Request):
                 ext_store.update_result(record.task_id, record.result_id,
                                         {"status": "success", "review_reason": ""})
                 logger.info(f"审核通过联动放行结果: task={record.task_id} result={record.result_id}")
+            # 审批通过重存目标库：引擎只在任务完成时落 success，审批放行后补一次落库
+            # （动态 import 便于测试 monkeypatch 模块属性）。失败只 WARN，不影响审核结果。
+            from ..extraction.engine_persist import _save_results_to_db
+            task = ext_store.get_task(record.task_id)
+            if task and (task.exec_settings or {}).get("save_to_db"):
+                if res and res.get("saved_to_db"):
+                    saved = True  # 结果已落过库 → 幂等短路（防 append 重试插两行）
+                else:
+                    n = await _save_results_to_db(
+                        task, ext_store, lambda *a, **k: None,
+                        result_ids=[record.result_id], tenant_id=get_tenant(request))
+                    saved = n > 0
+                logger.info(f"审核通过重存目标库: task={record.task_id} result={record.result_id} saved={saved}")
         except Exception as e:
             logger.warning(f"审核通过联动结果失败: {e}")
+            saved = False
     if "audit_duration_sec" not in body:
         try:
             created = _time.mktime(_time.strptime(record.created_at, "%Y-%m-%d %H:%M:%S"))
@@ -330,7 +347,7 @@ async def update_record(record_id: str, request: Request):
         request.scope.get("username", "unknown"), action,
         f"任务{record.task_id}", f"审核结果: {record.status}")
     logger.info(f"审核记录操作: record_id={record_id} task_id={record.task_id} action={action} status={record.status} operator={username}")
-    return {"status": "ok", "record_status": record.status}
+    return {"status": "ok", "record_status": record.status, "saved": saved}
 
 
 @router.get("/logs")

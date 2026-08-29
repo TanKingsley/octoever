@@ -91,7 +91,17 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
 .err { font-size:11px; color:#ef4444; margin-top:2px; }
 .tip { background:var(--primary-light); border:1px solid var(--primary); color:var(--primary); border-radius:8px; padding:8px 12px; font-size:11px; line-height:1.6; }
 .danger-text { color:#b91c1c; font-size:11px; line-height:1.6; margin-top:2px; }
-.toast { position:fixed; top:18px; right:18px; z-index:200; background:var(--surface); border:1px solid var(--border); border-left:3px solid var(--primary); border-radius:9px; padding:9px 14px; font-size:12px; box-shadow:0 8px 26px rgba(0,0,0,.14); max-width:320px; }
+.toast { position:fixed; top:18px; right:18px; z-index:200; background:var(--surface); border:1px solid var(--border); border-left:3px solid var(--primary); border-radius:9px; padding:9px 14px; font-size:12px; box-shadow:0 8px 26px rgba(0,0,0,.14); max-width:320px; animation:toastIn .2s ease; }
+.toast.ok { border-left-color:#10b981; }
+.toast.err { border-left-color:#ef4444; }
+.toast.warn { border-left-color:#f59e0b; }
+@keyframes toastIn { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }
+.check-chip { transition:all .15s; }
+.check-chip:hover { transform:translateY(-1px); box-shadow:0 2px 6px rgba(0,0,0,.08); border-color:var(--border); }
+.pend-item { transition:background .15s; }
+.pend-item:hover { background:var(--bg); }
+.pend-actions .btn-primary { box-shadow:0 2px 8px rgba(79,70,229,.25); }
+.pend-actions .btn-primary:hover { box-shadow:0 4px 14px rgba(79,70,229,.35); transform:translateY(-1px); }
 </style>
 </head>
 <body>
@@ -130,7 +140,8 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
   <!-- ══ 审批队列（超管专属） ══ -->
   <section class="sec" v-if="isSuper">
     <div class="sec-head"><span>🛡️ 审批队列</span><span class="count">{{state.pending.length}} 待审</span></div>
-    <div v-if="!state.pending.length" class="empty">暂无待审批的采集源 —— 用户提交自动合规检查通过后才会出现在这里</div>
+    <div v-if="state.loading" class="empty">⏳ 加载中...</div>
+    <div v-else-if="!state.pending.length" class="empty">🕊️ 暂无待审批的采集源 —— 用户提交自动合规检查通过后才会出现在这里</div>
     <div v-else>
       <div class="pend-item" v-for="s in state.pending" :key="s.id">
         <div class="pend-top">
@@ -159,7 +170,8 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
       <span>📚 全部采集源</span>
       <button class="btn btn-primary" v-if="canEdit" @click="openCreate">+ 新建采集源</button>
     </div>
-    <div v-if="!state.sources.length" class="empty">还没有采集源，点击右上角「新建采集源」开始（需编辑者及以上）</div>
+    <div v-if="state.loading" class="empty">⏳ 加载中...</div>
+    <div v-else-if="!state.sources.length" class="empty">📭 还没有采集源，点击右上角「新建采集源」开始（需编辑者及以上）</div>
     <div v-else class="table-wrap">
       <table>
         <thead><tr><th>名称</th><th>状态</th><th>类型</th><th>授权域名</th><th>种子</th><th>限速/超时</th><th>创建人</th><th>创建时间</th><th style="min-width:170px;">操作</th></tr></thead>
@@ -290,7 +302,7 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
   </div>
 </div>
 
-<div v-if="state.toast" class="toast">{{state.toast}}</div>
+<div v-if="state.toast" class="toast" :class="state.toast.type">{{state.toast.msg}}</div>
 </div>
 
 <script src="/js/lib/vue/vue.global.prod.js?v=296"></script>
@@ -354,7 +366,7 @@ const app = createApp({
     const form = reactive(emptyForm());
 
     function toast(msg, type){
-      state.toast = msg;
+      state.toast = { msg: msg, type: type||'ok' };
       setTimeout(()=>{ state.toast=''; }, 3000);
     }
 

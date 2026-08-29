@@ -7,6 +7,9 @@
         <div style="display:flex;gap:0;padding:4px 8px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
           <div v-for="f in [{v:'',l:'全部'},{v:'pending',l:'待审核'},{v:'approved',l:'已通过'},{v:'rejected',l:'已驳回'}]" :key="f.v" @click="statusFilter=f.v;page=1" style="flex:1;text-align:center;padding:4px 0;font-size:11px;cursor:pointer;border-radius:4px;transition:all .15s;" :style="{background:statusFilter===f.v?'var(--c-accent-light)':'',color:statusFilter===f.v?'var(--c-accent)':'var(--c-text-muted)',fontWeight:statusFilter===f.v?600:400}">{{f.l}}</div>
         </div>
+        <div style="display:flex;gap:0;padding:2px 8px 4px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
+          <div v-for="f in [{v:'',l:'全部'},{v:'sensitive',l:'🛡 敏感'},{v:'sample',l:'🔍 抽样'},{v:'rule',l:'📋 规则'}]" :key="'r'+f.v" @click="ruleFilter=f.v;page=1" style="flex:1;text-align:center;padding:3px 0;font-size:10.5px;cursor:pointer;border-radius:4px;transition:all .15s;" :style="{background:ruleFilter===f.v?'rgba(139,92,246,.1)':'',color:ruleFilter===f.v?'#7c3aed':'var(--c-text-muted)',fontWeight:ruleFilter===f.v?600:400}">{{f.l}}</div>
+        </div>
         <div style="display:flex;gap:4px;padding:6px 8px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
           <div style="position:relative;flex:1;"><input class="form-input" v-model="search" @input="page=1" placeholder="搜索任务/文档..." style="width:100%;padding:5px 8px 5px 24px;font-size:11px;border-radius:6px;"><span v-html="app.icons.search" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-text-muted);"></span></div>
           <button class="btn btn-xs" @click="expandAll" style="font-size:10px;border-color:#10b981;color:#10b981;">展开</button>
@@ -28,6 +31,7 @@
                   <input type="checkbox" :checked="selectedIds.indexOf(c.id)>=0" :disabled="isLockedByOther(c)" @click.stop="toggleChild(c.id)" style="width:13px;height:13px;flex-shrink:0;">
                   <span v-html="app.icons.file||'📄'" style="width:12px;height:12px;display:inline-flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);"></span>
                   <span style="font-weight:400;font-size:11.5px;color:#333;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" :title="docName(c)">{{docName(c)}}</span>
+                  <span v-if="c.rule_id" :style="{fontSize:'9px',padding:'1px 5px',borderRadius:'8px',fontWeight:500,flexShrink:0,background:badgeInfo(c.rule_id).bg,color:badgeInfo(c.rule_id).fg,border:'1px solid '+badgeInfo(c.rule_id).border}">{{badgeInfo(c.rule_id).label}}</span>
                   <span v-if="c.status!=='pending'" :style="{fontSize:'9px',padding:'1px 5px',borderRadius:'8px',fontWeight:500,flexShrink:0,background:stBg(c.status),color:stFg(c.status)}">{{stLabel(c.status)}}</span>
                   <span style="font-size:9px;color:#666;flex-shrink:0;">{{relTime(c.created_at)}}</span>
                 </div>
@@ -35,7 +39,7 @@
               </div>
             </template>
           </template>
-          <div v-if="pagedTree.length===0" style="text-align:center;padding:40px 16px;color:var(--c-text-muted);font-size:13px;">{{search?'无匹配':'暂无待审 🎉'}}</div>
+          <div v-if="pagedTree.length===0" style="text-align:center;padding:40px 16px;color:var(--c-text-muted);font-size:13px;">{{loading?'加载中...':(search?'无匹配':((ruleFilter||statusFilter!=='pending')?'该筛选下暂无记录':'暂无待审 🎉'))}}</div>
         </div>
         <div v-if="selectedIds.length>0" style="display:flex;gap:6px;padding:6px 8px;border-top:1px solid var(--c-border-light);background:var(--c-accent-light);flex-shrink:0;">
           <span style="font-size:11px;font-weight:600;color:var(--c-accent);flex:1;">已选 {{selectedIds.length}}</span>
@@ -54,8 +58,15 @@
       <template v-if="selected&&previewResult">
         <div style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;position:relative;">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:0 0 6px;flex-shrink:0;">
-            <span style="font-weight:600;font-size:13px;">{{taskName(selected.task_id)}}</span>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <span style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{taskName(selected.task_id)}}</span>
+              <span v-if="selected.rule_id" :style="{fontSize:'9px',padding:'1px 6px',borderRadius:'8px',fontWeight:600,flexShrink:0,background:badgeInfo(selected.rule_id).bg,color:badgeInfo(selected.rule_id).fg,border:'1px solid '+badgeInfo(selected.rule_id).border}">{{badgeInfo(selected.rule_id).label}}</span>
+            </div>
             <span style="font-size:10px;color:var(--c-text-muted);">{{docName(selected)}}</span>
+          </div>
+          <div v-if="interceptBanner" style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;margin-bottom:6px;flex-shrink:0;font-size:12px;" :style="{background:interceptBanner.type==='sensitive'?'#fef2f2':'#f5f3ff',border:'1px solid '+(interceptBanner.type==='sensitive'?'#fecaca':'#ddd6fe'),color:interceptBanner.type==='sensitive'?'#b91c1c':'#6d28d9'}">
+            <span style="font-weight:700;flex-shrink:0;">{{interceptBanner.type==='sensitive'?'🛡':'🔍'}} {{interceptBanner.title}}</span>
+            <span style="flex:1;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="interceptBanner.text">{{interceptBanner.text}}</span>
           </div>
           <div class="result-three" style="flex:1;min-height:0;">
             <div class="col-original"><div class="col-header"><span class="col-title"><span v-html="app.icons.database" style="width:13px;height:13px;display:inline-flex;"></span> 原文</span></div><div class="col-scroll" style="font-size:13px;line-height:1.8;color:#333;white-space:pre-wrap;word-break:break-word;padding:10px"><span v-html="sourceHighlight||showHighlightedSource"></span></div></div>
@@ -140,7 +151,7 @@ import { useAppStore } from '../stores/app.js'
 import { marked } from 'marked'
 
 const app=useAppStore()
-const records=ref([]);const selected=ref(null);const search=ref('');const statusFilter=ref('pending')
+const records=ref([]);const selected=ref(null);const search=ref('');const statusFilter=ref('pending');const ruleFilter=ref('');const loading=ref(false)
 const page=ref(1);const pageSize=10;const expanded=reactive({});const taskNames=ref({})
 const previewResult=ref(null);const rejectShow=ref(false);const rejectReason=ref('');const batchRejectOpen=ref(false)
 const myOnly=ref(false);const selectedIds=ref([]);const transferShow=ref(false);const transferSearch=ref('');const transferIds=ref([])
@@ -163,6 +174,7 @@ const tree=computed(()=>{
 })
 const filteredRecords=computed(()=>{
   let l=records.value;if(statusFilter.value)l=l.filter(r=>r.status===statusFilter.value)
+  if(ruleFilter.value)l=l.filter(r=>ruleFilter.value==='rule'?!(r.rule_id&&['sensitive','sample'].includes(r.rule_id)):r.rule_id===ruleFilter.value)
   if(search.value){const q=search.value.toLowerCase();l=l.filter(r=>(r.source_ref||'').toLowerCase().includes(q))};return l
 })
 const pagedTree=computed(()=>{const s=(page.value-1)*pageSize;return tree.value.slice(s,s+pageSize)})
@@ -197,10 +209,12 @@ const highlightedSource=computed(()=>{
 const showHighlightedSource=computed(()=>highlightedSource.value||(previewResult.value?previewResult.value.source_content||'':''))
 
 async function load(){
+  loading.value=true
   try{const r=await app.api('/api/v1/review/records?limit=9999');records.value=((await r.json()).records||[]).map(r=>({...r,locked_by:''}))}catch(e){}
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{const ar=await app.api('/api/v1/review/auditors');reviewAuditors.value=(await ar.json()).auditors||[]}catch(e){}
   checkOrphans()
+  loading.value=false
 }
 async function checkOrphans(){const ids=[...new Set(records.value.map(r=>r.task_id).filter(Boolean))];for(const tid of ids){const cur=taskNames.value[tid];if(cur&&cur!==tid.slice(0,8)&&cur!=='[已删除]')continue;try{const t=await(await app.api('/api/v1/extraction/tasks/'+tid,{_silent:true})).json();taskNames.value[tid]=t.name||tid.slice(0,8)}catch(e){taskNames.value[tid]='[已删除]'}}}
 
@@ -212,8 +226,8 @@ function isLockedByOther(r){return r.locked_by&&r.locked_by!==deskMyName}
 
 async function approve(){if(!selected.value)return;await app.api('/api/v1/review/records/'+selected.value.id,{method:'PUT',body:{action:'approve'}});next()}
 function rejectOpen(){rejectReason.value='';rejectShow.value=true;setTimeout(()=>{const ta=document.getElementById('rejectTextarea')||document.querySelector('.modal-box textarea');if(ta)ta.focus()},100)}
-async function rejectConfirm(){const r=rejectReason.value;if(selected.value)await app.api('/api/v1/review/records/'+selected.value.id,{method:'PUT',body:{action:'reject',reject_reason:r}});rejectShow.value=false;next()}
-async function batchRejectConfirm(){const r=rejectReason.value;for(const id of selectedIds.value){try{await app.api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'reject',reject_reason:r}})}catch(e){}};selectedIds.value=[];batchRejectOpen.value=false;load()}
+async function rejectConfirm(){const r=(rejectReason.value||'').trim();if(!r){app.t('请填写驳回原因，便于复核溯源','warning');return}if(selected.value)await app.api('/api/v1/review/records/'+selected.value.id,{method:'PUT',body:{action:'reject',reject_reason:r}});rejectShow.value=false;rejectReason.value='';next()}
+async function batchRejectConfirm(){const r=(rejectReason.value||'').trim();if(!r){app.t('请填写批量驳回原因','warning');return}for(const id of selectedIds.value){try{await app.api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'reject',reject_reason:r}})}catch(e){}};selectedIds.value=[];rejectReason.value='';batchRejectOpen.value=false;load()}
 async function batchApprove(){for(const id of selectedIds.value){try{await app.api('/api/v1/review/records/'+id,{method:'PUT',body:{action:'approve'}})}catch(e){}};selectedIds.value=[];load()}
 async function undo(){if(!selected.value||selected.value.status==='pending')return;try{await app.api('/api/v1/review/records/'+selected.value.id,{method:'PUT',body:{action:'undo'}});selected.value.status='pending';load()}catch(e){}}
 function skip(){selected.value=null;load()}
@@ -229,6 +243,15 @@ function cfgName(tid){const c=configs.value.find(x=>x.id===tid);return c?c.name:
 function stLabel(st){const m={pending:'待审核',approved:'已通过',rejected:'已驳回',corrected:'已修正',auto_passed:'自动通过'};return m[st]||st}
 function stBg(st){const m={pending:'#f3f4f6',approved:'#ecfdf5',rejected:'#fef2f2',corrected:'#ecfdf5'};return m[st]||'#f3f4f6'}
 function stFg(st){const m={pending:'#374151',approved:'#059669',rejected:'#dc2626',corrected:'#059669'};return m[st]||'#374151'}
+function badgeInfo(ruleId){const r=ruleId||'';if(r==='sensitive')return{label:'PIPL敏感',bg:'#fef2f2',fg:'#dc2626',border:'#fecaca'};if(r==='sample')return{label:'抽样',bg:'#f5f3ff',fg:'#7c3aed',border:'#ddd6fe'};return{label:'规则',bg:'#eff6ff',fg:'#2563eb',border:'#bfdbfe'}}
+const interceptBanner=computed(()=>{
+  if(!previewResult.value)return null
+  const reason=previewResult.value.review_reason||''
+  const err=previewResult.value.error||''
+  if(reason.includes('敏感'))return{type:'sensitive',title:'PIPL 敏感字段拦截',text:reason||err}
+  if(reason.startsWith('抽样人工确认')||reason.startsWith('全量人工确认'))return{type:'sample',title:reason,text:err}
+  return null
+})
 function relTime(ts){if(!ts)return'';const d=new Date(ts);if(isNaN(d.getTime()))return ts?.slice(0,10);const diff=Date.now()-d,m=Math.floor(diff/60000);if(m<60)return m<=1?'刚刚':m+'分钟前';if(m<1440)return Math.floor(m/60)+'小时前';return Math.floor(m/1440)+'天前'}
 function toggleExpand(tid){expanded[tid]=!expanded[tid]}
 function expandAll(){tree.value.forEach(g=>expanded[g.task.id]=true)}
@@ -241,9 +264,9 @@ function ctxClose(){ctx.show=false}
 function ctxRename(){const g=ctx.taskGroup;const nm=prompt('重命名任务:',g.task.name);if(nm&&nm.trim()){app.api('/api/v1/extraction/tasks/'+g.task.id,{method:'PUT',body:{name:nm.trim()}});ctxClose();load()}}
 async function ctxExport(){const g=ctx.taskGroup;try{const r=await app.api('/api/v1/extraction/tasks/'+g.task.id+'/export',{method:'POST',body:{format:'csv'}});const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=g.task.id+'.csv';a.click()}catch(e){};ctxClose()}
 
-// Transfer
-function transferToggle(u){const i=transferIds.value.indexOf(u);if(i>=0)transferIds.value.splice(i,1);else transferIds.value.push(u)}
-async function transferConfirm(){for(const id of transferIds.value){try{await app.api('/api/v1/review/records/'+selected.value.id+'/transfer',{method:'POST',body:{to:transferIds.value}})}catch(e){}}transferShow.value=false;transferIds.value=[];load()}
+// Transfer（后端是 PUT action=transfer + to_auditor 单审核人，前端改单选）
+function transferToggle(u){transferIds.value=[u]}
+async function transferConfirm(){const to=transferIds.value[0];if(!to||!selected.value){app.t('请选择审核员','warning');return}try{await app.api('/api/v1/review/records/'+selected.value.id,{method:'PUT',body:{action:'transfer',to_auditor:to}});app.t('已转派给 '+to,'success')}catch(e){app.t('转派失败: '+(e.message||''),'error')}transferShow.value=false;transferIds.value=[];load()}
 
 // Preview editing
 function formatJsonOutput(r){const raw=(r&&r.raw_response)||(previewResult.value&&previewResult.value.raw_response)||'';try{const obj=JSON.parse(raw);formattedJson.value=syntaxHighlight(JSON.stringify(obj,null,2))}catch(e){formattedJson.value=escHtml(raw)||'<span style="color:#676e95">// 无模型输出</span>'}}

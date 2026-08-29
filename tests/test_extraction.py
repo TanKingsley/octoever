@@ -269,6 +269,143 @@ class TestSensitiveReviewTrigger:
 
 
 # ---------------------------------------------------------------------------
+# _apply_sampling_gate：抽样人工确认闸门（off/sample/all + 置信度优先 + 溢出全抽）
+# ---------------------------------------------------------------------------
+
+class TestSamplingGate:
+    def _mk_task(self, sampling):
+        from octoever.extraction.store import ExtractionTask
+        return ExtractionTask(id="t_sample_01", name="抽样任务", config_id="",
+                              status="finished",
+                              exec_settings={"save_to_db": True, "sampling": sampling})
+
+    def _save_results(self, task_id: str, results: list[dict]):
+        from octoever.extraction.store import get_extraction_store
+        store = get_extraction_store("default")
+        store.save_results(task_id, [
+            {"id": r["id"], "index": i, "status": "success", "review_reason": "",
+             "confidence": r.get("confidence", {"f": 0.5}),
+             "extracted": {"name": r["id"]},
+             "created_at": datetime(2026, 8, 29, 10, 0, i)}
+            for i, r in enumerate(results)
+        ])
+        return store
+
+    @pytest.mark.asyncio
+    async def test_sampling_off_no_change(self):
+        from octoever.extraction.engine_review import _apply_sampling_gate
+        task = self._mk_task({"mode": "off"})
+        store = self._save_results("t_sample_01", [{"id": "r0"}, {"id": "r1"}])
+        n = await _apply_sampling_gate(task, store)
+        assert n == 0
+        results = store.get_results("t_sample_01", limit=99999)
+        assert all(r["status"] == "success" for r in results)
+
+    @pytest.mark.asyncio
+    async def test_sampling_picks_n_and_marks_pending(self):
+        from octoever.extraction.engine_review import _apply_sampling_gate
+        task = self._mk_task({"mode": "sample", "sample_size": 2})
+        store = self._save_results("t_sample_01", [{"id": f"r{i}"} for i in range(4)])
+        n = await _apply_sampling_gate(task, store)
+        assert n == 2
+        results = store.get_results("t_sample_01", limit=99999)
+        pending = [r for r in results if r["status"] == "pending_review"]
+        success = [r for r in results if r["status"] == "success"]
+        assert len(pending) == 2 and len(success) == 2
+        assert all(r["review_reason"] == "抽样人工确认" for r in pending)
+
+    @pytest.mark.asyncio
+    async def test_sampling_all_marks_all(self):
+        from octoever.extraction.engine_review import _apply_sampling_gate
+        task = self._mk_task({"mode": "all"})
+        store = self._save_results("t_sample_01", [{"id": f"r{i}"} for i in range(3)])
+        n = await _apply_sampling_gate(task, store)
+        assert n == 3
+        results = store.get_results("t_sample_01", limit=99999)
+        assert all(r["status"] == "pending_review" and r["review_reason"] == "全量人工确认"
+                   for r in results)
+
+    @pytest.mark.asyncio
+    async def test_sampling_size_overflow(self):
+        from octoever.extraction.engine_review import _apply_sampling_gate
+        task = self._mk_task({"mode": "sample", "sample_size": 10})
+        store = self._save_results("t_sample_01", [{"id": f"r{i}"} for i in range(3)])
+        n = await _apply_sampling_gate(task, store)
+        assert n == 3  # sample_size 大于结果数 → 全抽，不崩
+        results = store.get_results("t_sample_01", limit=99999)
+        assert all(r["status"] == "pending_review" for r in results)
+
+    @pytest.mark.asyncio
+    async def test_sampling_confidence_max_prefers_low(self):
+        from octoever.extraction.engine_review import _apply_sampling_gate
+        task = self._mk_task({"mode": "sample", "sample_size": 2, "confidence_max": 0.6})
+        store = self._save_results("t_sample_01", [
+            {"id": "low1", "confidence": {"f": 0.2}},
+            {"id": "low2", "confidence": {"f": 0.3}},
+            {"id": "hi1", "confidence": {"f": 0.9}},
+            {"id": "hi2", "confidence": {"f": 0.95}},
+        ])
+        n = await _apply_sampling_gate(task, store)
+        assert n == 2
+        results = store.get_results("t_sample_01", limit=99999)
+        pending_ids = {r["id"] for r in results if r["status"] == "pending_review"}
+        assert pending_ids == {"low1", "low2"}  # 确定性：只抽低置信度
+
+
+# ---------------------------------------------------------------------------
+# _trigger_review：抽样人工确认命中 → 自动建审核记录（rule_id="sample"）+ 去重
+# ---------------------------------------------------------------------------
+
+class TestSampleReviewTrigger:
+    def _mk_task(self):
+        from octoever.extraction.store import ExtractionTask
+        return ExtractionTask(id="t_sample_02", name="抽样任务", config_id="", status="finished")
+
+    def _save_sample_results(self, task_id: str):
+        from octoever.extraction.store import get_extraction_store
+        store = get_extraction_store("default")
+        store.save_results(task_id, [
+            {"id": "s1", "index": 0, "status": "pending_review",
+             "review_reason": "抽样人工确认", "extracted": {"name": "a"},
+             "created_at": datetime(2026, 8, 29, 10, 0, 0)},
+            {"id": "s2", "index": 1, "status": "pending_review",
+             "review_reason": "全量人工确认", "extracted": {"name": "b"},
+             "created_at": datetime(2026, 8, 29, 10, 0, 1)},
+            {"id": "s3", "index": 2, "status": "success", "review_reason": "",
+             "extracted": {"name": "c"},
+             "created_at": datetime(2026, 8, 29, 10, 0, 2)},
+        ])
+        return store
+
+    @pytest.mark.asyncio
+    async def test_trigger_review_creates_sample_records(self):
+        from octoever.extraction.engine_review import _trigger_review
+        from octoever.review.store import get_review_store
+        task = self._mk_task()
+        self._save_sample_results("t_sample_02")
+        await _trigger_review(task, "default")
+        records = get_review_store("default").list_records(limit=99999)
+        sample = [r for r in records if r.rule_id == "sample"]
+        assert len(sample) == 2  # 抽样 + 全量各建一条
+        assert {r.result_id for r in sample} == {"s1", "s2"}
+        assert all(r.status == "pending" for r in sample)
+        # 普通 success 结果不建抽样审核记录
+        assert {r.result_id for r in records} == {"s1", "s2"}
+
+    @pytest.mark.asyncio
+    async def test_trigger_review_dedupes_sample_records(self):
+        from octoever.extraction.engine_review import _trigger_review
+        from octoever.review.store import get_review_store
+        task = self._mk_task()
+        self._save_sample_results("t_sample_02")
+        await _trigger_review(task, "default")
+        await _trigger_review(task, "default")
+        records = get_review_store("default").list_records(limit=99999)
+        sample = [r for r in records if r.rule_id == "sample"]
+        assert len(sample) == 2  # 重复触发不重复建
+
+
+# ---------------------------------------------------------------------------
 # _extract_token_count
 # ---------------------------------------------------------------------------
 

@@ -177,6 +177,25 @@
             <div v-for="f in selectedConfigFields" :key="f.name" style="color:var(--c-text-secondary);font-size:10px;">{{f.name}} → {{f.name.replace(/[^a-zA-Z0-9_]/g,'_').toLowerCase()}}</div>
           </div>
         </div>
+        <div style="border:1px solid var(--c-border);border-left:3px solid #8b5cf6;border-radius:10px;padding:14px 16px;background:#fff;">
+          <div style="font-size:12px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="app.icons.approval" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>抽样人工确认</div>
+          <div class="form-row" style="margin-bottom:10px;">
+            <div class="form-group"><label class="form-label" style="font-size:11px;">模式</label>
+              <select class="form-select" v-model="newTask.exec_settings.sampling.mode" style="font-size:12px;">
+                <option value="off">关闭（抽取后自动落库）</option>
+                <option value="sample">抽样 N 条人工确认</option>
+                <option value="all">全量人工确认</option>
+              </select>
+            </div>
+            <div class="form-group" v-if="newTask.exec_settings.sampling.mode==='sample'"><label class="form-label" style="font-size:11px;">抽样条数</label>
+              <input class="form-input" type="number" v-model.number="newTask.exec_settings.sampling.sample_size" min="1" :class="wizShakeField==='sample_size'?'input-invalid':''" :style="{borderColor:wizValidating&&(!newTask.exec_settings.sampling.sample_size||newTask.exec_settings.sampling.sample_size<1)?'#ef4444':''}" style="font-size:13px;" placeholder="每批抽 N 条">
+            </div>
+            <div class="form-group" v-if="newTask.exec_settings.sampling.mode==='sample'"><label class="form-label" style="font-size:11px;">置信度阈值</label>
+              <input class="form-input" type="number" v-model.number="newTask.exec_settings.sampling.confidence_max" min="0" max="1" step="0.05" :class="wizShakeField==='confidence_max'?'input-invalid':''" :style="{borderColor:wizValidating&&newTask.exec_settings.sampling.confidence_max>1?'#ef4444':''}" style="font-size:13px;" placeholder="0=随机抽样">
+            </div>
+          </div>
+          <div class="form-hint" style="margin-bottom:0;">抽样/全量结果会进入「数据审校」，人工确认通过后才落目标库；置信度阈值 &gt;0 时优先抽低置信度结果，0=随机。</div>
+        </div>
         <div style="border:1px solid var(--c-border);border-left:3px solid #6b7280;border-radius:10px;padding:14px 16px;background:#fff;">
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="app.icons.clock" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>定时执行</div>
           <div class="form-group" style="margin-bottom:8px;"><select class="form-select" v-model="newTask.exec_settings.schedule_type" style="font-size:12px;"><option v-for="st in scheduleTypes" :value="st.v">{{st.n}}</option></select></div>
@@ -459,7 +478,7 @@ const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件
 const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}]
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 const selectedConfigFields=computed(()=>{if(!newTask.config_id)return[];const c=configs.value.find(x=>x.id===newTask.config_id);return c?.fields||[]})
-const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',fetch_limit:200},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5}})
+const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',fetch_limit:200},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,sampling:{mode:'off',sample_size:10,confidence_max:0}}})
 
 // ── 结果预览 ──
 const previewItem=ref(null);const previewEdit=ref(false);const viewMode=ref('compare');const formattedJson=ref('');const hoverField=ref('');const expandedKeys=ref({})
@@ -590,7 +609,7 @@ function validateWizardStep(s){
   if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return{field:'name'}}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return{field:'table_name'};if(!newTask.source.field_name)return{field:'field_name'}}if(newTask.source.type==='file_upload'){const done=uploadFiles.value.filter(x=>x.status==='done');if(done.length===0)return{field:'upload_files'}}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return{field:'dir_path'}}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return{field:'pick_files'}}if(newTask.source.type==='crawl'){if(!newTask.source.crawl_source_id)return{field:'crawl_source_id'}}}
   if(s===1){if(!newTask.config_id)return{field:'config_id'}}
   if(s===2){if(!newTask.model_id)return{field:'model_id'}}
-  if(s===3){if(!newTask.exec_settings.call_mode)return{field:'call_mode'}}
+  if(s===3){if(!newTask.exec_settings.call_mode)return{field:'call_mode'};if(newTask.exec_settings.sampling.mode==='sample'&&(!newTask.exec_settings.sampling.sample_size||newTask.exec_settings.sampling.sample_size<1))return{field:'sample_size'};if(newTask.exec_settings.sampling.mode==='sample'&&newTask.exec_settings.sampling.confidence_max>1)return{field:'confidence_max'}}
   return null
 }
 async function doCreateTask(){
