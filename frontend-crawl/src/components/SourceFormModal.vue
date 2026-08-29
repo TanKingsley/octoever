@@ -3,9 +3,17 @@
     <div class="modal-box wide">
       <div class="modal-header">
         <span class="modal-title">{{ isEdit ? '编辑采集源' : '新建采集源' }}</span>
+        <span v-if="fromTemplate" class="tag" style="margin-left:8px;background:#e8f4fd;color:#0a7cc4;border-color:transparent">模板：{{ props.template.name }}</span>
         <button class="btn btn-ghost btn-icon" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body modal-scroll">
+        <div v-if="fromTemplate" class="template-banner">
+          <span v-html="app.icons.settings" style="opacity:.75;margin-right:8px"></span>
+          <div>
+            <div><b>已载入模板：{{ props.template.name }}</b> —— 填入种子 URL 与授权域名后即可保存（结构与选择器已预填，可按需修改）。</div>
+            <div class="template-hint" v-if="props.template.hint">{{ props.template.hint }}</div>
+          </div>
+        </div>
         <div v-if="sourceApproved" class="reapprove-banner">
           <span v-html="app.icons.alert"></span>
           <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型）修改将重新走审批并自动停用。</span>
@@ -267,7 +275,7 @@ import { reactive, ref, computed, watch, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
 
-const props = defineProps({ source: { type: Object, default: null } })
+const props = defineProps({ source: { type: Object, default: null }, template: { type: Object, default: null } })
 const emit = defineEmits(['close', 'saved'])
 
 const app = useAppStore()
@@ -392,7 +400,34 @@ function blank() {
   }
 }
 
+/* 从模板载入：合并模板结构预设到表单（种子/域名留空待用户填入真实目标） */
+function applyTemplate(t) {
+  const s = t.source || {}
+  const b = blank()
+  form.name = t.name || ''
+  form.type = s.type || b.type
+  form.respect_robots = s.respect_robots ?? b.respect_robots
+  form.user_agent = s.user_agent || b.user_agent
+  form.fetch = { ...b.fetch, ...(s.fetch || {}) }
+  form.parse = { ...b.parse, ...(s.parse || {}) }
+  form.schedule = { ...b.schedule, ...(s.schedule || {}) }
+  form.output = { ...b.output, ...(s.output || {}) }
+  form.fields = txt(s.fields)
+  form.extract_config_id = s.extract_config_id || ''
+  form.incremental = s.incremental ?? b.incremental
+  form.to_rag = s.to_rag ?? b.to_rag
+  form.raw_retention_days = s.raw_retention_days ?? b.raw_retention_days
+  form.drift = { ...b.drift, ...(s.drift || {}) }
+  form.seeds = ''        // 模板不含真实 URL：由用户填入目标站点
+  form.allowed_domains = ''
+}
+
+const fromTemplate = computed(() => !!props.template && !isEdit)
+
 const form = reactive(blank())
+if (fromTemplate.value) {
+  applyTemplate(props.template)
+}
 if (isEdit) {
   const s = props.source
   const f = s.fetch || {}, p = s.parse || {}, sc = s.schedule || {}, d = s.drift || {}

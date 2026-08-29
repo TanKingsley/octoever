@@ -1,0 +1,110 @@
+"""爬虫资源大盘 —— crawl_runs / crawl_versions / 原始 HTML 磁盘占用的只读聚合。
+
+供「资源大盘」页展示：近 14 天每日抓取/产出序列 + 按源排行 + 存储/快照占用。
+全部只读，不改写任何表。日期聚合用 func.date()，SQLite 返回字符串、MySQL 返回
+date 对象，统一 str() 归一为 "YYYY-MM-DD"。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import func
+
+from ..config import settings
+from ..models.base import get_meta_session
+from ..models.crawl import CrawlRun, CrawlVersion
+
+_DAILY_WINDOW = 14  # 近 14 天每日序列
+
+
+def _raw_root(tenant_id: str) -> Path:
+    """原始 HTML 根目录（与 engine._default_raw_root 同口径）：data/{tenant}/crawl_raw。"""
+    return Path(settings.project_root) / "data" / tenant_id / "crawl_raw"
+
+
+def _raw_bytes(tenant_id: str) -> int:
+    """crawl_raw 目录下所有原始 HTML 文件字节数之和（含日期子目录）。"""
+    root = _raw_root(tenant_id)
+    if not root.exists():
+        return 0
+    total = 0
+    for p in root.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def compute_usage(tenant_id: str) -> dict:
+    """聚合资源大盘：{totals, daily, by_source}。"""
+    session = get_meta_session()
+    try:
+        # ── 近 N 天每日序列（含今天，空天补 0）──
+        today = datetime.now().date()
+        start = today - timedelta(days=_DAILY_WINDOW - 1)
+        day_map: dict[str, dict] = {}
+        for i in range(_DAILY_WINDOW):
+            d = (start + timedelta(days=i)).isoformat()
+            day_map[d] = {"date": d, "runs": 0, "fetched": 0, "produced": 0}
+
+        day_rows = session.query(
+            func.date(CrawlRun.started_at).label("d"),
+            func.count(CrawlRun.id).label("runs"),
+            func.coalesce(func.sum(CrawlRun.fetched), 0).label("fetched"),
+            func.coalesce(func.sum(CrawlRun.produced), 0).label("produced"),
+        ).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.started_at >= datetime.combine(start, datetime.min.time()),
+        ).group_by("d").all()
+        for r in day_rows:
+            key = str(r.d)
+            if key in day_map:
+                day_map[key] = {
+                    "date": key,
+                    "runs": int(r.runs or 0),
+                    "fetched": int(r.fetched or 0),
+                    "produced": int(r.produced or 0),
+                }
+
+        # ── 按源排行（运行/抓取/产出/最近一次，fetched 降序）──
+        src_rows = session.query(
+            CrawlRun.source_id.label("sid"),
+            CrawlRun.source_name.label("sname"),
+            func.count(CrawlRun.id).label("runs"),
+            func.coalesce(func.sum(CrawlRun.fetched), 0).label("fetched"),
+            func.coalesce(func.sum(CrawlRun.produced), 0).label("produced"),
+            func.max(CrawlRun.finished_at).label("last"),
+        ).filter(CrawlRun.tenant_id == tenant_id).group_by(CrawlRun.source_id, CrawlRun.source_name).all()
+        by_source = [{
+            "source_id": r.sid or "",
+            "source_name": (r.sname or r.sid or ""),
+            "runs": int(r.runs or 0),
+            "fetched": int(r.fetched or 0),
+            "produced": int(r.produced or 0),
+            "last_run_at": str(r.last) if r.last else "",
+        } for r in src_rows]
+        by_source.sort(key=lambda x: x["fetched"], reverse=True)
+
+        snapshots = session.query(func.count(CrawlVersion.id)).filter(
+            CrawlVersion.tenant_id == tenant_id).scalar() or 0
+        total_runs = sum(s["runs"] for s in by_source)
+        total_fetched = sum(s["fetched"] for s in by_source)
+        total_produced = sum(s["produced"] for s in by_source)
+    finally:
+        session.close()
+
+    return {
+        "totals": {
+            "runs": int(total_runs or 0),
+            "fetched": int(total_fetched or 0),
+            "produced": int(total_produced or 0),
+            "snapshots": int(snapshots or 0),
+            "raw_bytes": _raw_bytes(tenant_id),
+        },
+        "daily": sorted(day_map.values(), key=lambda x: x["date"]),
+        "by_source": by_source[:50],
+    }

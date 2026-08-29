@@ -4,11 +4,12 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 export const useUiStore = defineStore('ui', () => {
-  const modal = ref(null)          // form | check | reject | snapshot
+  const modal = ref(null)          // form | templates | check | reject | snapshot
   const editing = ref(null)
   const modalSource = ref(null)
   const snapshotVersion = ref(null)
   const snapshotView = ref('data') // data | config（快照弹窗初始页签）
+  const formTemplate = ref(null)   // 「从模板创建」选中模板（回填表单）
 
   function open(kind, payload = {}) {
     modal.value = kind
@@ -16,6 +17,7 @@ export const useUiStore = defineStore('ui', () => {
     modalSource.value = payload.source ?? null
     snapshotVersion.value = payload.version ?? null
     snapshotView.value = payload.view ?? 'data'
+    formTemplate.value = payload.template ?? null
   }
 
   function close() {
@@ -24,7 +26,8 @@ export const useUiStore = defineStore('ui', () => {
     modalSource.value = null
     snapshotVersion.value = null
     snapshotView.value = 'data'
+    formTemplate.value = null
   }
 
-  return { modal, editing, modalSource, snapshotVersion, snapshotView, open, close }
+  return { modal, editing, modalSource, snapshotVersion, snapshotView, formTemplate, open, close }
 })

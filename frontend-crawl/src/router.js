@@ -3,13 +3,14 @@
    深链：/crawl#/sources/cs_xxx 可直接进入某采集源详情。 */
 import { ref } from 'vue'
 
-export const ROUTE = ref('dashboard')     // dashboard | sources | source-detail | tasks | approval
+export const ROUTE = ref('dashboard')     // dashboard | sources | source-detail | tasks | usage | approval
 export const PARAMS = ref({})             // source-detail 时 { id }
 
 const MAP = {
   '/dashboard': 'dashboard',
   '/sources': 'sources',
   '/tasks': 'tasks',
+  '/usage': 'usage',
   '/approval': 'approval',
 }
 

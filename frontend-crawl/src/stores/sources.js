@@ -63,6 +63,8 @@ export const useSourceStore = defineStore('sources', () => {
   const metricsBySource = ref({})
   const crawlConfig = ref({})  // 爬虫运行配置（快照 TTL 等）
   const quota = ref({ daily_pages: 0, used_today: 0, remaining: null, enabled: false })  // 每日配额用量
+  const templates = ref([])  // 预置采集源模板市场（只读目录）
+  const usage = ref(null)  // 资源大盘聚合 {totals, daily, by_source}
   const loading = ref(false)
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
@@ -114,10 +116,25 @@ export const useSourceStore = defineStore('sources', () => {
   async function loadAll() {
     loading.value = true
     try {
-      await Promise.all([loadSources(), loadPending(), loadVersions(), loadRuns(), loadMetrics(), loadQuota()])
+      await Promise.all([loadSources(), loadPending(), loadVersions(), loadRuns(), loadMetrics(),
+                         loadQuota(), loadTemplates(), loadUsage()])
     } finally {
       loading.value = false
     }
+  }
+
+  async function loadTemplates() {
+    try {
+      const r = await app.api('/api/v1/crawl/templates')
+      templates.value = await r.json()
+    } catch { templates.value = [] }
+  }
+
+  async function loadUsage() {
+    try {
+      const r = await app.api('/api/v1/crawl/usage')
+      usage.value = await r.json()
+    } catch { usage.value = null }
   }
 
   async function loadCrawlConfig() {
@@ -261,11 +278,11 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, runsFilter, metricsBySource, crawlConfig, quota, loading,
+    sources, pending, versions, runs, runsFilter, metricsBySource, crawlConfig, quota, templates, usage, loading,
     isSuper, isAdmin, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadQuota, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }

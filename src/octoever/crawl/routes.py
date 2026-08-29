@@ -23,6 +23,8 @@ from .compliance import run_auto_check
 from .engine import run_crawl
 from .quota import QuotaExceeded, budget, daily_pages, used_today
 from .runner import get_cancel_event, get_run_state, launch_run
+from .templates import TEMPLATES, get_template
+from .usage import compute_usage
 from .runs_store import get_run as _get_run, list_runs as _list_runs
 from .security import find_blacklisted, find_internal_targets, load_domain_blacklist
 from .source_store import (
@@ -195,6 +197,31 @@ async def get_crawl_quota(request: Request):
         "remaining": None if cap <= 0 else max(0, cap - used),
         "enabled": cap > 0,
     }
+
+
+@router.get("/usage")
+async def get_crawl_usage(request: Request):
+    """爬虫资源大盘（只读聚合）：近 14 天每日抓取/产出 + 按源排行 + 快照/原始 HTML 存储占用。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    return compute_usage(tenant)
+
+
+@router.get("/templates")
+async def list_crawl_templates(request: Request):
+    """预置采集源模板市场（只读目录）。前端「从模板创建」选中后回填表单，填入种子/域名即可保存。"""
+    _require_role(request, "viewer")
+    return TEMPLATES
+
+
+@router.get("/templates/{template_id}")
+async def get_crawl_template(template_id: str, request: Request):
+    """单个模板详情（含 source 结构预设）。"""
+    _require_role(request, "viewer")
+    t = get_template(template_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="模板不存在")
+    return t
 
 
 @router.get("/cron/describe")

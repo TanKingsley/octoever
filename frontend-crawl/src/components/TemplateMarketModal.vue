@@ -1,0 +1,87 @@
+<template>
+  <div class="modal-overlay" @click.self="close">
+    <div class="modal-box wide">
+      <div class="modal-header">
+        <span class="modal-title">模板市场</span>
+        <span class="muted" style="font-size:12px;margin-left:6px">预置采集源结构预设 —— 选中后回填表单，填入目标站点即可保存</span>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-icon" @click="close"><span v-html="app.icons.close"></span></button>
+      </div>
+      <div class="modal-body modal-scroll">
+        <div v-if="!store.templates.length" class="empty-state" style="padding:30px 0">
+          <div class="icon" v-html="app.icons.database"></div>
+          <h3>模板目录加载失败或为空</h3>
+        </div>
+
+        <div v-for="cat in categories" :key="cat" class="tpl-cat">
+          <div class="tpl-cat-title">{{ cat }}</div>
+          <div class="tpl-grid">
+            <div v-for="t in byCategory(cat)" :key="t.id" class="tpl-card" @click="useTemplate(t)">
+              <div class="tpl-head">
+                <b>{{ t.name }}</b>
+                <span class="tag" :style="typePill(t.source.type)">{{ TYPE_LABEL[t.source.type] || t.source.type }}</span>
+              </div>
+              <p class="tpl-desc">{{ t.description }}</p>
+              <div class="tpl-meta mono" v-if="t.source.parse && t.source.parse.selector">
+                条目 <code>{{ t.source.parse.selector }}</code>
+              </div>
+              <div class="tpl-meta mono" v-if="t.source.parse && t.source.parse.content_selector">
+                正文 <code>{{ t.source.parse.content_selector }}</code>
+              </div>
+              <div class="tpl-hint" v-if="t.hint">
+                <span v-html="app.icons.alert" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>{{ t.hint }}
+              </div>
+              <div class="tpl-foot">
+                <button class="btn btn-primary btn-sm" @click.stop="useTemplate(t)">
+                  <span v-html="app.icons.plus"></span> 使用此模板
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="spacer"></div>
+        <button class="btn" @click="close">取消</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed } from 'vue'
+import { useAppStore } from '../stores/app.js'
+import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
+import { useUiStore } from '../stores/ui.js'
+
+const emit = defineEmits(['close'])
+const app = useAppStore()
+const store = useSourceStore()
+const ui = useUiStore()
+
+const categories = computed(() => {
+  const seen = []
+  for (const t of store.templates) {
+    if (!seen.includes(t.category)) seen.push(t.category)
+  }
+  return seen
+})
+function byCategory(cat) { return store.templates.filter(t => t.category === cat) }
+
+function typePill(type) {
+  const colors = {
+    list_page: ['#e8f4fd', '#0a7cc4'], single_page: ['#f2e8fd', '#7a3bd4'],
+    sitemap: ['#e6f7ec', '#18905a'], api: ['#fdf0e6', '#c46a0a'],
+  }
+  const [bg, fg] = colors[type] || ['#eee', '#555']
+  return { background: bg, color: fg, borderColor: 'transparent' }
+}
+
+/* 使用模板：关掉模板市场 → 打开新建表单（template 回填结构，种子/域名留空待填） */
+function useTemplate(t) {
+  ui.close()
+  ui.open('form', { template: t })
+}
+
+function close() { emit('close') }
+</script>

@@ -44,6 +44,9 @@
           <p>{{ page.sub }}</p>
         </div>
         <div class="header-actions">
+          <button v-if="page.secondary" class="btn btn-sm" @click="page.secondary.on">
+            <span v-html="app.icons.settings" style="opacity:.75"></span> {{ page.secondary.label }}
+          </button>
           <button v-if="page.primary" class="btn btn-primary btn-sm" @click="page.primary.on">
             <span v-html="app.icons.plus"></span> {{ page.primary.label }}
           </button>
@@ -64,6 +67,7 @@
           @edit="s => ui.open('form', { editing: s })" @snapshot="v => ui.open('snapshot', { version: v })"
           @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
         <TasksView v-else-if="ROUTE==='tasks'" />
+        <UsageView v-else-if="ROUTE==='usage'" />
         <ApprovalView v-else-if="ROUTE==='approval'"
           @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
           @snapshot="v => ui.open('snapshot', { version: v })" @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
@@ -71,7 +75,8 @@
     </main>
 
     <!-- 弹窗 -->
-    <SourceFormModal v-if="ui.modal==='form'" :source="ui.editing" @close="ui.close()" @saved="ui.close()" />
+    <SourceFormModal v-if="ui.modal==='form'" :source="ui.editing" :template="ui.formTemplate" @close="ui.close()" @saved="ui.close()" />
+    <TemplateMarketModal v-if="ui.modal==='templates'" @close="ui.close()" />
     <CheckDetailModal v-if="ui.modal==='check'" :source="ui.modalSource" @close="ui.close()" />
     <RejectModal v-if="ui.modal==='reject'" :source="ui.modalSource" @close="ui.close()" @rejected="ui.close()" />
     <SnapshotModal v-if="ui.modal==='snapshot'" :version="ui.snapshotVersion" :view="ui.snapshotView" @close="ui.close()" />
@@ -95,7 +100,9 @@ import SourcesView from './views/SourcesView.vue'
 import SourceDetailView from './views/SourceDetailView.vue'
 import TasksView from './views/TasksView.vue'
 import ApprovalView from './views/ApprovalView.vue'
+import UsageView from './views/UsageView.vue'
 import SourceFormModal from './components/SourceFormModal.vue'
+import TemplateMarketModal from './components/TemplateMarketModal.vue'
 import CheckDetailModal from './components/CheckDetailModal.vue'
 import RejectModal from './components/RejectModal.vue'
 import SnapshotModal from './components/SnapshotModal.vue'
@@ -146,6 +153,7 @@ const navs = computed(() => {
     { route: 'dashboard', path: '/dashboard', label: '驾驶舱', icon: app.icons.dashboard, badge: '' },
     { route: 'sources', path: '/sources', label: '采集源管理', icon: app.icons.database, badge: String(store.sources.length) },
     { route: 'tasks', path: '/tasks', label: '任务历史', icon: app.icons.history, badge: '' },
+    { route: 'usage', path: '/usage', label: '资源大盘', icon: app.icons.metrics, badge: '' },
     { route: 'approval', path: '/approval', label: '审批管理', icon: app.icons.user,
       badge: store.isSuper && store.kpis.pendingCount ? String(store.kpis.pendingCount) : '' },
   ]
@@ -158,15 +166,19 @@ const page = computed(() => {
     sources: ['采集源管理', '新建 · 编辑 · 审批 · 启停 · 立即抓取'],
     'source-detail': ['采集源详情', '全配置回显 + 版本快照'],
     tasks: ['任务历史', '抓取任务运行记录'],
+    usage: ['资源大盘', '抓取/产出趋势 · 按源排行 · 存储占用'],
     approval: ['审批管理', store.isSuper ? '超管审批队列 · 我的提交' : '我的提交 · 审批状态'],
   }
   const [title, sub] = titles[ROUTE.value] || titles.dashboard
   let primary = null
-  if ((ROUTE.value === 'dashboard' || ROUTE.value === 'sources') && store.canEdit)
+  let secondary = null
+  if ((ROUTE.value === 'dashboard' || ROUTE.value === 'sources') && store.canEdit) {
     primary = { label: '新建采集源', on: () => ui.open('form') }
+    secondary = { label: '从模板创建', on: () => ui.open('templates') }
+  }
   if (ROUTE.value === 'source-detail' && store.canEdit)
     primary = { label: '编辑', on: () => ui.open('form', { editing: currentSource.value }) }
-  return { title, sub, primary }
+  return { title, sub, primary, secondary }
 })
 
 /* 详情页「编辑」按钮需要当前源对象 */
