@@ -500,8 +500,7 @@ watch(() => form.schedule.cron, () => {
 
 function close() { emit('close') }
 
-/* 必填字段：红星 → 未填时红色呼吸高亮 + 滚动定位到第一处 */
-const REQ_LABEL = { name: '采集源名称', seeds: '种子 URL', domains: '授权域名' }
+/* 必填字段：红星 → 未填时输入框标红 + 滚动定位到第一处 */
 const missing = ref({ name: false, seeds: false, domains: false })
 function markRequired() {
   missing.value.name = !form.name.trim()
@@ -511,7 +510,6 @@ function markRequired() {
   if (!keys.length) return true
   const el = document.querySelector(`[data-req="${keys[0]}"]`)
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  app.t('请填写必填项：' + keys.map(k => REQ_LABEL[k]).join('、'), 'error')
   return false
 }
 /* 填上即消除对应高亮 */
