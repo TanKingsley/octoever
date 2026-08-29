@@ -23,6 +23,12 @@
       <div class="sc-stat"><b>{{ stat.fresh }}</b><span>新鲜度</span></div>
     </div>
 
+    <div class="reject-line" v-if="source.status === 'rejected' && source.reject_reason"
+         :title="source.reject_reason">
+      <span v-html="app.icons.alert" style="opacity:.85"></span>
+      <span class="reject-msg">拒绝原因：{{ source.reject_reason }}</span>
+    </div>
+
     <div class="run-line" v-if="runState.running">
       <span class="spinner"></span>
       <span>抓取中… 已抓 {{ runState.fetched || 0 }} 条</span>
@@ -36,8 +42,8 @@
     </div>
 
     <div class="sc-actions">
-      <button v-if="hasCheck" class="btn btn-ghost btn-sm" title="自动检查明细" @click="$emit('view', source)">
-        <span v-html="app.icons.eye"></span> 检查
+      <button class="btn btn-ghost btn-sm" title="该采集源的抓取运行记录（任务历史，按此源过滤）" @click="$emit('runs', source)">
+        <span v-html="app.icons.history"></span> 运行记录
       </button>
       <button v-if="canEditSource" class="btn btn-ghost btn-sm" title="编辑采集源" @click="$emit('edit', source)">
         <span v-html="app.icons.edit"></span> 编辑
@@ -67,7 +73,7 @@ import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
-defineEmits(['view', 'edit', 'remove', 'run', 'toggle'])
+defineEmits(['runs', 'edit', 'remove', 'run', 'toggle'])
 
 const app = useAppStore()
 const store = useSourceStore()
@@ -84,7 +90,6 @@ const pill = computed(() => {
 })
 
 const domains = computed(() => props.source.allowed_domains || [])
-const hasCheck = computed(() => (props.source.last_check && props.source.last_check.items && props.source.last_check.items.length) || props.source.status === 'auto_check')
 const canEditSource = computed(() => store.canEdit && (props.source.status !== 'approved' || store.isSuper))
 const canRun = computed(() => props.source.status === 'approved' && props.source.enabled && store.canEdit && !runState.value.running)
 const driftTriggered = computed(() => props.source.drift_state && props.source.drift_state.triggered)

@@ -1,6 +1,7 @@
 <template>
-  <div class="pipeline">
-    <div v-for="(s, i) in steps" :key="s.name" class="pipe-step" :class="{ active: i === activeIdx }">
+  <!-- 四阶段均为实时采集管线（全空间汇总），非某单个采集源 → 底部有口径说明 -->
+  <div class="pipeline" title="实时采集管线 · 当前为全部采集源汇总">
+    <div v-for="s in steps" :key="s.name" class="pipe-step active">
       <div class="pipe-ic">
         <span class="pipe-dot"></span>
         <span v-html="s.icon" style="opacity:.85"></span>
@@ -19,12 +20,10 @@ import { useSourceStore } from '../stores/sources.js'
 const app = useAppStore()
 const store = useSourceStore()
 
-const activeIdx = 0 // 「采集」当前高亮——本页即采集驾驶舱
-
 const steps = computed(() => [
   { icon: app.icons.database, name: '采集 Crawl', desc: `${store.kpis.total} 个采集源 · ${store.kpis.enabled} 个启用` },
-  { icon: app.icons.filter, name: '解析 Parse', desc: '选择器抽取字段，可 JS 渲染' },
-  { icon: app.icons.settings, name: '结构化 Structure', desc: '字段规范化 + 跨源去重' },
-  { icon: app.icons.download, name: '入库 Store', desc: `累计产出 ${store.kpis.items} 条 · 版本快照` },
+  { icon: app.icons.filter, name: '解析 Parse', desc: `累计产出 ${store.runItems} 条（去重后）` },
+  { icon: app.icons.settings, name: '结构化 Structure', desc: `跨源去重 ${store.dedupTotal} 条` },
+  { icon: app.icons.download, name: '入库 Store', desc: `快照 ${store.versionStats.count} 个 · 落库 ${store.versionStats.rows} 行` },
 ])
 </script>

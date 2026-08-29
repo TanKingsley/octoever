@@ -59,6 +59,7 @@ export const useSourceStore = defineStore('sources', () => {
   const pending = ref([])
   const versions = ref([])
   const runs = ref([])  // 任务历史（crawl_runs 持久化）
+  const runsFilter = ref('')  // 卡片「运行记录」→ 任务历史页按源过滤
   const metricsBySource = ref({})
   const loading = ref(false)
 
@@ -72,15 +73,33 @@ export const useSourceStore = defineStore('sources', () => {
   const mySubmissions = computed(() =>
     sources.value.filter(s => (s.created_by || '') === username))
 
+  /* 累计产出（口径：任务记录 crawl_runs.produced 之和，持久化）。
+     ⚠️ 不要用 /metrics 的 crawl_items_produced_total：那是进程生命周期计数，
+     服务重启即归零，而 crawl_runs/版本快照是持久化的 → 会出现「累计产出=0 但快照 9 条」。
+     produced 是引擎去重后的产出条数（snapshot row_count 含 overwrite 改写，口径不同）。 */
+  const runItems = computed(() =>
+    runs.value.reduce((a, r) => a + (Number(r.produced) || 0), 0))
+
+  /* 版本快照口径：个数 + 落库行数之和（row_count 快照期写入行数）。 */
+  const versionStats = computed(() => {
+    const count = versions.value.length
+    const rows = versions.value.reduce((a, v) => a + (Number(v.row_count) || 0), 0)
+    return { count, rows }
+  })
+
+  /* 跨源去重条数（进程内 Prometheus 计数，仅作管线统计展示）。 */
+  const dedupTotal = computed(() =>
+    Object.values(metricsBySource.value).reduce((a, m) => a + (m.dedup || 0), 0))
+
   const kpis = computed(() => {
     const total = sources.value.length
     const pendingCount = sources.value.filter(s => s.status === 'pending_approval').length
     const enabled = sources.value.filter(s => s.enabled).length
-    let items = 0, ok = 0, fetches = 0, freshnessSum = 0, freshnessN = 0
+    const items = runItems.value
+    let ok = 0, fetches = 0, freshnessSum = 0, freshnessN = 0
     for (const s of sources.value) {
       const m = metricsBySource.value[s.id]
       if (!m) continue
-      items += m.items || 0
       ok += m.ok || 0
       fetches += (m.ok || 0) + (m.e4xx || 0) + (m.e5xx || 0) + (m.err || 0)
       if (m.freshness !== null) { freshnessSum += m.freshness; freshnessN++ }
@@ -93,7 +112,7 @@ export const useSourceStore = defineStore('sources', () => {
   async function loadAll() {
     loading.value = true
     try {
-      await Promise.all([loadSources(), loadPending(), loadVersions(), loadMetrics()])
+      await Promise.all([loadSources(), loadPending(), loadVersions(), loadRuns(), loadMetrics()])
     } finally {
       loading.value = false
     }
@@ -216,8 +235,9 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, metricsBySource, loading,
+    sources, pending, versions, runs, runsFilter, metricsBySource, loading,
     isSuper, isAdmin, canEdit, kpis, username,
+    runItems, versionStats, dedupTotal,
     mySubmissions,
     loadAll, loadSources, loadMetrics, loadVersions, loadSource, loadRuns,
     saveSource, removeSource, submitSource, approveSource, rejectSource,

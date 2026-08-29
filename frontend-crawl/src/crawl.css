@@ -70,6 +70,11 @@
 .kpi-card .kpi-val{font-size:24px;font-weight:700;letter-spacing:-0.8px;line-height:1;font-variant-numeric:tabular-nums}
 .kpi-card .kpi-lbl{font-size:12px;color:var(--c-text-muted);margin-top:6px;font-weight:500}
 .kpi-card .kpi-sub{font-size:10.5px;color:var(--c-text-muted);margin-top:3px}
+.kpi-card .kpi-val.none{font-size:15px;font-weight:500;letter-spacing:0;color:var(--c-text-muted)}
+
+/* ── 配额一行提示（V2 待接入，不占独立区块） ── */
+.quota-hint{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--c-text-muted);margin:-14px 0 16px}
+.quota-hint svg{opacity:.7}
 
 /* ── 管线高亮 ── */
 .pipeline{display:flex;align-items:stretch;margin-bottom:26px}
@@ -115,6 +120,11 @@
 .run-line{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--c-text-muted);padding:0 16px 4px;flex-wrap:wrap}
 .run-line .run-err{color:var(--c-danger)}
 
+/* ── 已拒绝卡片：拒绝原因行（原需去审批管理才可见） ── */
+.reject-line{display:flex;align-items:flex-start;gap:6px;font-size:11.5px;color:var(--c-danger);background:var(--c-danger-light);border:1px solid color-mix(in srgb,var(--c-danger) 35%,transparent);border-radius:8px;padding:7px 10px;margin:10px 16px 0}
+.reject-line svg{flex:none;margin-top:1px}
+.reject-msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 /* ── 审批队列 ── */
 .approval-card{display:flex;gap:16px;align-items:flex-start;padding:14px 16px;border:1px solid var(--c-border);border-radius:12px;background:var(--c-surface);margin-bottom:10px;transition:all .18s}
 .approval-card:hover{border-color:var(--c-warning);box-shadow:var(--shadow-md)}
@@ -154,6 +164,15 @@
 
 /* KPI 卡可点击 */
 .kpi-card.clickable{cursor:pointer}
+
+/* ── 任务历史：来源过滤 chip ── */
+.filter-chip{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--c-info);background:var(--c-info-light);border:1px solid color-mix(in srgb,var(--c-info) 40%,transparent);border-radius:999px;padding:3px 10px;max-width:280px}
+.filter-chip svg{flex:none}
+.filter-chip .chip-x{background:none;border:none;color:var(--c-info);cursor:pointer;font-size:14px;line-height:1;padding:0 2px;border-radius:50%}
+.filter-chip .chip-x:hover{background:color-mix(in srgb,var(--c-info) 20%,transparent)}
+
+/* ── 版本快照：查看全部 ── */
+.view-all-bar{text-align:center;padding:10px 0 2px;border-top:1px dashed var(--c-border);margin-top:2px}
 
 /* ── 采集源管理表格 ── */
 .src-table .src-name{display:flex;align-items:center;gap:8px;min-width:0}

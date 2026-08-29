@@ -3,20 +3,11 @@
     <!-- ① KPI 一排 -->
     <KpiRow @go="go" />
 
-    <!-- ② 管线高亮 -->
-    <PipelineStrip />
+    <!-- ①½ 配额：V2 待接入，仅一行提示，不占独立区块 -->
+    <div class="quota-hint"><span v-html="app.icons.zap"></span> 配额：未启用 · 每日抓取量无限（默认）。租户级配额能力待后端接入后在此展示用量。</div>
 
-    <!-- ②½ 配额占位（后端未接入，见 PRD ④） -->
-    <section class="sec">
-      <div class="card" style="padding:14px 18px;display:flex;align-items:center;gap:12px;margin-bottom:0">
-        <span v-html="app.icons.zap" style="color:var(--c-warning)"></span>
-        <div style="flex:1">
-          <b>配额：未启用</b>
-          <span class="muted" style="margin-left:10px">每日抓取量无限（默认）。租户级配额能力待后端接入后，在此展示今日用量与剩余。</span>
-        </div>
-        <span class="tag" style="background:var(--c-surface-alt);color:var(--c-text-muted)">占位</span>
-      </div>
-    </section>
+    <!-- ② 管线 -->
+    <PipelineStrip />
 
     <!-- ③ 采集源卡片墙 -->
     <section class="sec">
@@ -41,7 +32,7 @@
 
       <div class="source-wall" v-if="filtered.length">
         <SourceCard v-for="s in filtered" :key="s.id" :source="s"
-          @view="e => $emit('check', e)" @edit="e => $emit('edit', e)" @remove="onRemove"
+          @runs="e => $emit('runs', e)" @edit="e => $emit('edit', e)" @remove="onRemove"
           @run="onRun" @toggle="onToggle" />
       </div>
       <div class="empty-state" v-else>
@@ -73,7 +64,7 @@ import SourceCard from '../components/SourceCard.vue'
 import VersionTable from '../components/VersionTable.vue'
 import MetricTable from '../components/MetricTable.vue'
 
-defineEmits(['new', 'edit', 'check', 'reject', 'snapshot'])
+defineEmits(['new', 'edit', 'check', 'reject', 'snapshot', 'runs'])
 const app = useAppStore()
 const store = useSourceStore()
 

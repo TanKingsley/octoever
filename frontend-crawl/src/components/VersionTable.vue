@@ -19,7 +19,7 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="v in filteredVersions" :key="v.id">
+            <tr v-for="v in shownVersions" :key="v.id">
               <td style="font-family:var(--font-mono);color:var(--c-text-secondary)">#{{ v.id }}</td>
               <td>{{ v.source_name || '—' }}</td>
               <td style="font-family:var(--font-mono)">{{ v.target_table }}</td>
@@ -40,6 +40,12 @@
             </tr>
           </tbody>
         </table>
+        <!-- 查看全部（PRD：驾驶舱默认仅展示最近 10 条） -->
+        <div v-if="filteredVersions.length > MAX_SHOWN" class="view-all-bar">
+          <button class="btn btn-ghost btn-sm" @click="expanded = !expanded">
+            {{ expanded ? '收起' : `查看全部 ${filteredVersions.length} 条 →` }}
+          </button>
+        </div>
       </div>
     </div>
   </section>
@@ -55,8 +61,14 @@ const app = useAppStore()
 const store = useSourceStore()
 const fSource = ref('')
 
+const MAX_SHOWN = 10 // PRD：驾驶舱仅展示最近 10 条
+const expanded = ref(false)
+
 const filteredVersions = computed(() =>
   fSource.value ? store.versions.filter(v => v.source_id === fSource.value) : store.versions
+)
+const shownVersions = computed(() =>
+  expanded.value ? filteredVersions.value : filteredVersions.value.slice(0, MAX_SHOWN)
 )
 
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }

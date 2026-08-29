@@ -54,7 +54,8 @@
         <DashboardView v-if="ROUTE==='dashboard'"
           @new="ui.open('form')" @edit="s => ui.open('form', { editing: s })"
           @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
-          @snapshot="v => ui.open('snapshot', { version: v })" />
+          @snapshot="v => ui.open('snapshot', { version: v })"
+          @runs="s => { store.runsFilter = s.id; go('/tasks') }" />
         <SourcesView v-else-if="ROUTE==='sources'"
           @new="ui.open('form')" @edit="s => ui.open('form', { editing: s })"
           @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
