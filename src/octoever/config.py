@@ -125,7 +125,6 @@ class Settings(BaseSettings):
     max_concurrent_tasks_per_user: int = 0  # 单用户最大并发任务数（0=不限）
 
     # ---- 限制与阈值 ----
-    sql_fix_max_retries: int = 2        # SQL 修复最大重试次数
     sql_fix_timeout: float = 45.0       # 单次 LLM 修复超时上限（s），超时放弃修复明确报错，避免"看似卡死"的静默等待
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断

@@ -401,14 +401,6 @@ class ScheduleEngine:
             "estimated_wait_sec": est_wait,
         }
 
-    def boost_priority(self, task_id: str, new_priority: int) -> bool:
-        """手动调整优先级。"""
-        # 检查是否在队列中 — 简单实现：重新入队
-        # 完整实现需要可修改 PriorityQueue 内部元素
-        logger.info(f"[调度] 手动调整优先级: task={task_id} priority={new_priority}")
-        return True
-
-
 # ── 全局单例 ──
 
 _engines: dict[str, ScheduleEngine] = {}

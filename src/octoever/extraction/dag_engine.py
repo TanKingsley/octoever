@@ -8,6 +8,7 @@ import logging
 import time as _time
 from dataclasses import dataclass, field
 
+from ..config import settings
 from .store import get_extraction_store
 
 logger = logging.getLogger(__name__)
@@ -456,6 +457,87 @@ class DAGExecutor:
             })
         return items
 
+    # ── End 输出：文件导出 / HTTP 回调 ──
+
+    def _cell_safe(self, v):
+        """导出单元格安全化：dict/list 转 JSON 字符串，None 转空串。"""
+        if v is None:
+            return ""
+        if isinstance(v, (dict, list)):
+            return json.dumps(v, ensure_ascii=False)
+        return v
+
+    async def _export_file(self, task, all_results: list[dict], node: dict) -> str:
+        """DAG 端节点文件导出：按 filename_template 写盘 data/{tenant}/exports/。"""
+        import csv as _csv
+        import os
+        from datetime import datetime as _dt
+        from pathlib import Path
+
+        fmt = (node.get("export_format") or "csv").lower()
+        tmpl = node.get("filename_template") or "result_{{task_id}}"
+        fname = (tmpl.replace("{{date}}", _dt.now().strftime("%Y-%m-%d"))
+                     .replace("{{task_id}}", task.id))
+        fname = os.path.basename(fname) or f"result_{task.id}"  # 防路径穿越
+        tenant_dir = Path(settings.project_root) / "data" / self._engine._tenant_id / "exports"
+        tenant_dir.mkdir(parents=True, exist_ok=True)
+        path = tenant_dir / f"{task.id}_{fname}.{fmt}"
+
+        extracted_keys: list[str] = []
+        for r in all_results:
+            for k in (r.get("extracted") or {}).keys():
+                if k not in extracted_keys:
+                    extracted_keys.append(k)
+
+        if fmt == "json":
+            path.write_text(
+                json.dumps({"task_id": task.id, "count": len(all_results), "results": all_results},
+                           ensure_ascii=False),
+                encoding="utf-8")
+        elif fmt == "xlsx":
+            import openpyxl
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "DAG结果"
+            ws.append(["序号", "数据源"] + extracted_keys + ["状态", "错误信息"])
+            for r in all_results:
+                extracted = r.get("extracted") or {}
+                ws.append([r.get("index", ""), r.get("source_ref", "")]
+                          + [extracted.get(k, "") for k in extracted_keys]
+                          + [r.get("status", ""), r.get("error", "")])
+            wb.save(str(path))
+        else:  # csv（默认，utf-8-sig 便于 Excel 直开）
+            rows = [["序号", "数据源"] + extracted_keys + ["状态", "错误信息"]]
+            for r in all_results:
+                extracted = r.get("extracted") or {}
+                rows.append([self._cell_safe(r.get("index", "")), self._cell_safe(r.get("source_ref", ""))]
+                            + [self._cell_safe(extracted.get(k, "")) for k in extracted_keys]
+                            + [self._cell_safe(r.get("status", "")), self._cell_safe(r.get("error", ""))])
+            with path.open("w", newline="", encoding="utf-8-sig") as f:
+                _csv.writer(f).writerows(rows)
+        return str(path)
+
+    async def _http_callback(self, task, all_results: list[dict], node: dict) -> None:
+        """DAG 端节点 HTTP 回调：把结果摘要 POST/GET 到回调地址。"""
+        import httpx
+        url = (node.get("callback_url") or "").strip()
+        if not url:
+            raise ValueError("回调地址未配置")
+        method = (node.get("callback_method") or "POST").upper()
+        payload = {
+            "task_id": task.id,
+            "task_name": getattr(task, "name", ""),
+            "status": "success" if task.success_count else "failed",
+            "count": len(all_results),
+            "results": all_results[:50],  # 截断防超大
+        }
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as client:
+            if method == "GET":
+                resp = await client.get(url, params={"task_id": task.id, "count": len(all_results)})
+            else:
+                resp = await client.post(url, json=payload)
+            resp.raise_for_status()
+
     # ── End：落库 ──
 
     async def _exec_end(self, node: dict, outputs: dict[str, list[ChainItem]],
@@ -498,8 +580,18 @@ class DAGExecutor:
             except Exception as e:
                 logger.error(f"[DAG-End] 落库失败: {e}")
         elif output_mode == "export_file":
-            logger.info(f"[DAG-End] 文件导出: 格式={node.get('export_format','csv')}, 文件名={node.get('filename_template','')}")
+            try:
+                path = await self._export_file(task, all_results, node)
+                self._engine._emit_log("SUCCESS", f"[DAG-End] 文件导出完成: {path}")
+            except Exception as e:
+                logger.error(f"[DAG-End] 文件导出失败: {e}")
+                self._engine._emit_log("ERROR", f"[DAG-End] 文件导出失败: {str(e)[:120]}")
         elif output_mode == "http_callback":
-            logger.info(f"[DAG-End] HTTP回调: {node.get('callback_url','')}")
+            try:
+                await self._http_callback(task, all_results, node)
+                self._engine._emit_log("SUCCESS", f"[DAG-End] HTTP回调完成: {node.get('callback_url','')}")
+            except Exception as e:
+                logger.error(f"[DAG-End] HTTP回调失败: {e}")
+                self._engine._emit_log("ERROR", f"[DAG-End] HTTP回调失败: {str(e)[:120]}")
 
         return items

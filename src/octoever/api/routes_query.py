@@ -225,6 +225,29 @@ async def get_schema(request: Request, datasource_id: str | None = None, db_name
     )
 
 
+def _prune_stale_cache(tables, tenant_id: str, datasource_id: str | None,
+                       db_name: str | None, db_names: list[str] | None) -> int:
+    """schema 重建后清理 SQL 语义缓存中引用失效表/列的脏条目（prune_invalid 接线）。
+
+    表/字段白名单与管线校验同源（同 get_validator + get_all_tables_info），
+    格式对齐 scripts/clean_sql_cache.py。失败仅 log，不阻塞索引重建。
+    """
+    try:
+        cache = get_cache(tenant_id, datasource_id, db_name, db_names)
+        if cache is None:
+            return 0
+        table_names = {t.name for t in tables}
+        schema_columns: dict[str, set[str]] = {}
+        for t in tables:
+            schema_columns.setdefault(t.name.lower(), set()).update(
+                (c.get("name") or "").lower() for c in t.columns
+            )
+        return cache.prune_invalid(get_validator(), table_names, schema_columns)
+    except Exception as e:
+        logger.warning(f"schema 重建后缓存清理失败: {e}")
+        return 0
+
+
 @router.post("/schema/index")
 async def index_schema(request: Request, datasource_id: str | None = None, db_name: str | None = None,
                        db_names: str | None = None):
@@ -246,8 +269,9 @@ async def index_schema(request: Request, datasource_id: str | None = None, db_na
         await retriever.index_tables(tables)
         from .deps import _SCHEMA_INDEXED
         _SCHEMA_INDEXED[f"{tenant_id}\0{datasource_id or ''}\0{_multi_db_key(_db_names)}"] = True
-        logger.info(f"重建索引完成(多库): tables={len(tables)}")
-        return {"status": "ok", "indexed_tables": len(tables)}
+        pruned = _prune_stale_cache(tables, tenant_id, datasource_id, None, _db_names)
+        logger.info(f"重建索引完成(多库): tables={len(tables)} 缓存清理={pruned}")
+        return {"status": "ok", "indexed_tables": len(tables), "pruned": pruned}
     # 实例级数据源未选中库 → 无默认库可连，直接返回空索引（与 /schema 一致）
     if datasource_id and not (_db_name or "").strip():
         from ..utils.datasource_store import get_datasource_store
@@ -266,8 +290,9 @@ async def index_schema(request: Request, datasource_id: str | None = None, db_na
     await retriever.index_tables(tables)
     from .deps import _SCHEMA_INDEXED
     _SCHEMA_INDEXED[f"{tenant_id}\0{datasource_id or ''}\0{db_name or ''}"] = True
-    logger.info(f"重建索引完成: tables={len(tables)}")
-    return {"status": "ok", "indexed_tables": len(tables)}
+    pruned = _prune_stale_cache(tables, tenant_id, datasource_id, _db_name, None)
+    logger.info(f"重建索引完成: tables={len(tables)} 缓存清理={pruned}")
+    return {"status": "ok", "indexed_tables": len(tables), "pruned": pruned}
 
 
 @router.get("/schema/profile")
