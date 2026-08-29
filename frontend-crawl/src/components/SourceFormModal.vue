@@ -1,12 +1,14 @@
 <template>
-  <div class="modal-overlay" @click.self="close">
-    <div class="modal-box wide">
-      <div class="modal-header">
-        <span class="modal-title">{{ isEdit ? '编辑采集源' : '新建采集源' }}</span>
-        <span v-if="fromTemplate" class="tag" style="margin-left:8px;background:#e8f4fd;color:#0a7cc4;border-color:transparent">模板：{{ props.template.name }}</span>
+  <div class="drawer-mask" @click.self="close">
+    <div class="drawer drawer-form">
+      <div class="drawer-head">
+        <div class="drawer-head-l">
+          <span class="modal-title">{{ isEdit ? '编辑采集源' : '新建采集源' }}</span>
+          <span v-if="fromTemplate" class="tag" style="margin-left:8px;background:#e8f4fd;color:#0a7cc4;border-color:transparent">模板：{{ props.template.name }}</span>
+        </div>
         <button class="btn btn-ghost btn-icon" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
-      <div class="modal-body modal-scroll">
+      <div class="drawer-body">
         <div v-if="fromTemplate" class="template-banner">
           <span v-html="app.icons.settings" style="opacity:.75;margin-right:8px"></span>
           <div>
@@ -18,210 +20,232 @@
           <span v-html="app.icons.alert"></span>
           <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型）修改将重新走审批并自动停用。</span>
         </div>
-        <div class="form-grid">
-
-          <!-- 基础 -->
-          <div class="form-group full">
-            <label class="form-label">采集源名称 *</label>
-            <input class="form-input" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">采集源类型 *<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-            <select class="form-select" v-model="form.type">
-              <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">User-Agent</label>
-            <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
-          </div>
-          <div class="form-group full">
-            <label class="form-label">种子 URL *（每行一个，http/https）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-            <textarea class="form-textarea" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
-          </div>
-          <div class="form-group full">
-            <label class="form-label">授权域名 *（每行一个，仅爬取这些域名）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-            <textarea class="form-textarea" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
-            <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
-              <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
-              命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}<template v-if="blacklistHits.length>3"> 等 {{ blacklistHits.length }} 项</template>——无法创建/抓取。
-            </div>
-            <div v-else-if="blacklistOn" class="field-note" style="color:#889;font-size:12px;margin-top:6px">
-              全局域名黑名单已启用（{{ _bl().length }} 个域），命中域将被拒绝。
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label chk-row" style="justify-content:flex-start;margin:0">
-              <input type="checkbox" v-model="form.respect_robots" /> 遵守 robots.txt
-            </label>
-          </div>
-
-          <!-- 抓取反爬 -->
-          <div class="form-group full" style="margin-top:6px">
-            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">抓取 &amp; 反爬</h3></div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">限速 rate/min</label>
-            <input class="form-input" type="number" v-model.number="form.fetch.rate_per_min" min="1" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">超时（秒）</label>
-            <input class="form-input" type="number" v-model.number="form.fetch.timeout" min="1" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">重试次数</label>
-            <input class="form-input" type="number" v-model.number="form.fetch.retry" min="0" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">代理地址</label>
-            <input class="form-input" v-model="form.fetch.proxy" placeholder="http://host:port（留空=直连）" />
-          </div>
-          <div class="form-group full">
-            <label class="form-label">代理池（每行一个）</label>
-            <textarea class="form-textarea" v-model="form.fetch.proxies" rows="1" placeholder="http://p1:port&#10;http://p2:port" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">JS 渲染</label>
-            <input class="form-input" v-model="form.fetch.render" placeholder="playwright（留空=不渲染）" />
-          </div>
-          <div class="form-group full">
-            <label class="form-label">静态 Cookies（JSON 对象）</label>
-            <textarea class="form-textarea" v-model="form.fetch.cookies" rows="2" placeholder='{"sessionid":"abc123"}' />
-          </div>
-          <div class="form-group full">
-            <label class="form-label">自定义请求头（JSON 对象）</label>
-            <textarea class="form-textarea" v-model="form.fetch.headers" rows="2" placeholder='{"X-Api-Token":"abc123"}' />
-            <div class="field-note" style="color:#889;font-size:11.5px">Authorization / Cookie / API Key 等凭据头不会写入配置快照</div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">登录地址 URL</label>
-            <input class="form-input" v-model="form.fetch.login_url" placeholder="https://…/login" />
-          </div>
-          <div class="form-group full">
-            <label class="form-label">登录表单字段（JSON 对象）</label>
-            <textarea class="form-textarea" v-model="form.fetch.login_form" rows="2" placeholder='{"username":"u","password":"p"}' />
-          </div>
-
-          <!-- 解析 -->
-          <div class="form-group full" style="margin-top:6px">
-            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">解析</h3></div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">条目选择器</label>
-            <input class="form-input" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
-            <div class="field-note" style="color:#889;font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">内容选择器</label>
-            <input class="form-input" v-model="form.parse.content_selector" placeholder="CSS 或 XPath（// 开头）" />
-            <div class="field-note" style="color:#889;font-size:11.5px">如 article.main · 或 //article[@class='main']</div>
-          </div>
-          <div class="form-group full">
-            <label class="form-label">分页选择器</label>
-            <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next（留空=单页）" />
-          </div>
-          <div class="form-group full">
-            <label class="form-label">字段（每行一个，如 title / url / pub_time）</label>
-            <textarea class="form-textarea" v-model="form.fields" rows="2" placeholder="title&#10;url&#10;published_at" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">关联提取配置 ID（可选）</label>
-            <input class="form-input" v-model="form.extract_config_id" placeholder="ec_…（留空=按字段抽取）" />
-          </div>
-
-          <!-- 调度与入库 -->
-          <div class="form-group full" style="margin-top:6px">
-            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">调度 &amp; 入库</h3></div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">调度类型</label>
-            <select class="form-select" v-model="form.schedule.type">
-              <option value="daily">每天定时</option>
-              <option value="cron">cron 表达式</option>
-              <option value="manual">仅手动抓取</option>
-            </select>
-          </div>
-          <div class="form-group" v-if="form.schedule.type === 'daily'">
-            <label class="form-label">每天时刻（时）</label>
-            <input class="form-input" type="number" v-model.number="form.schedule.hour" min="0" max="23" />
-          </div>
-          <div class="form-group" v-else-if="form.schedule.type === 'cron'">
-            <label class="form-label">cron 表达式</label>
-            <input class="form-input" v-model="form.schedule.cron" placeholder="0 8 * * *" />
-            <div class="cron-preview" v-if="cronPreview" :class="{ bad: !cronPreview.ok }">
-              <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
-              {{ cronPreview.description }}
-              <template v-if="cronPreview.ok && cronPreview.next.length"> · 下次 {{ cronPreview.next.join('，') }}</template>
+        <div class="form-card">
+          <div class="form-card-head"><span class="num">①</span><b>基础</b></div>
+          <div class="form-card-body">
+            <div class="form-grid">
+              <div class="form-group full">
+                <label class="form-label">采集源名称 *</label>
+                <input class="form-input" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">采集源类型 *<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <select class="form-select" v-model="form.type">
+                  <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">User-Agent</label>
+                <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">种子 URL *（每行一个，http/https）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <textarea class="form-textarea" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">授权域名 *（每行一个，仅爬取这些域名）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <textarea class="form-textarea" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
+                <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
+                  <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
+                  命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}<template v-if="blacklistHits.length>3"> 等 {{ blacklistHits.length }} 项</template>——无法创建/抓取。
+                </div>
+                <div v-else-if="blacklistOn" class="field-note" style="color:#889;font-size:12px;margin-top:6px">
+                  全局域名黑名单已启用（{{ _bl().length }} 个域），命中域将被拒绝。
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label chk-row" style="justify-content:flex-start;margin:0">
+                  <input type="checkbox" v-model="form.respect_robots" /> 遵守 robots.txt
+                </label>
+              </div>
             </div>
           </div>
-          <div class="form-group full" style="margin-top:-2px">
-            <div class="field-note" style="color:#889;font-size:12px">
-              <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
-              定时调度已启用：后端每分钟检查，daily / cron 命中即自动触发抓取并落库（任务记录在「抓取任务」可查）。
+        </div>
+
+        <div class="form-card">
+          <div class="form-card-head"><span class="num">②</span><b>抓取 &amp; 反爬</b></div>
+          <div class="form-card-body">
+            <div class="form-grid">
+
+              <div class="form-group">
+                <label class="form-label">限速 rate/min</label>
+                <input class="form-input" type="number" v-model.number="form.fetch.rate_per_min" min="1" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">超时（秒）</label>
+                <input class="form-input" type="number" v-model.number="form.fetch.timeout" min="1" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">重试次数</label>
+                <input class="form-input" type="number" v-model.number="form.fetch.retry" min="0" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">代理地址</label>
+                <input class="form-input" v-model="form.fetch.proxy" placeholder="http://host:port（留空=直连）" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">代理池（每行一个）</label>
+                <textarea class="form-textarea" v-model="form.fetch.proxies" rows="1" placeholder="http://p1:port&#10;http://p2:port" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">JS 渲染</label>
+                <input class="form-input" v-model="form.fetch.render" placeholder="playwright（留空=不渲染）" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">静态 Cookies（JSON 对象）</label>
+                <textarea class="form-textarea" v-model="form.fetch.cookies" rows="2" placeholder='{"sessionid":"abc123"}' />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">自定义请求头（JSON 对象）</label>
+                <textarea class="form-textarea" v-model="form.fetch.headers" rows="2" placeholder='{"X-Api-Token":"abc123"}' />
+                <div class="field-note" style="color:#889;font-size:11.5px">Authorization / Cookie / API Key 等凭据头不会写入配置快照</div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">登录地址 URL</label>
+                <input class="form-input" v-model="form.fetch.login_url" placeholder="https://…/login" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">登录表单字段（JSON 对象）</label>
+                <textarea class="form-textarea" v-model="form.fetch.login_form" rows="2" placeholder='{"username":"u","password":"p"}' />
+              </div>
             </div>
           </div>
-          <div class="form-group">
-            <label class="form-label">原始数据保留（天）</label>
-            <input class="form-input" type="number" v-model.number="form.raw_retention_days" min="1" />
-          </div>
+        </div>
 
-          <!-- 输出配置：立即抓取落库目标 -->
-          <div class="form-group full" style="margin-top:6px">
-            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">输出配置（落库目标）<span v-if="sourceApproved" class="sens-tag">敏感</span></h3></div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">目标表</label>
-            <input class="form-input" v-model="form.output.target_table" placeholder="留空 = 采集源ID 自动建表" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">冲突策略</label>
-            <select class="form-select" v-model="form.output.conflict_strategy">
-              <option value="skip">跳过重复（幂等）</option>
-              <option value="overwrite">覆盖已有</option>
-              <option value="append">追加（保留重复）</option>
-            </select>
-          </div>
-          <div class="form-group" v-if="dsOk">
-            <label class="form-label">目标数据源</label>
-            <select class="form-select" v-model="form.output.datasource_id">
-              <option value="">空间默认库</option>
-              <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
-            </select>
-          </div>
-          <div class="form-group" v-else>
-            <label class="form-label">目标数据源 ID</label>
-            <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
-          </div>
-          <div class="form-group full">
-            <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.incremental" /> 增量抓取（去重已见 URL）</label>
-            <label class="form-label chk-row" style="justify-content:flex-start;margin-top:2px"><input type="checkbox" v-model="form.to_rag" /> 同步入知识库（RAG）</label>
-          </div>
+        <div class="form-card">
+          <div class="form-card-head"><span class="num">③</span><b>解析</b></div>
+          <div class="form-card-body">
+            <div class="form-grid">
 
-          <!-- 漂移告警 -->
-          <div class="form-group full" style="margin-top:6px">
-            <div class="sec-head" style="margin-bottom:10px"><h3 style="font-size:13px">漂移告警</h3></div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">告警渠道</label>
-            <div style="display:flex;flex-wrap:wrap;gap:4px">
-              <label v-for="c in CHANNELS" :key="c.k" class="chk-row"><input type="checkbox" :value="c.k" v-model="form.drift.channels" /> {{ c.l }}</label>
+              <div class="form-group">
+                <label class="form-label">条目选择器</label>
+                <input class="form-input" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
+                <div class="field-note" style="color:#889;font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">内容选择器</label>
+                <input class="form-input" v-model="form.parse.content_selector" placeholder="CSS 或 XPath（// 开头）" />
+                <div class="field-note" style="color:#889;font-size:11.5px">如 article.main · 或 //article[@class='main']</div>
+              </div>
+              <div class="form-group full">
+                <label class="form-label">分页选择器</label>
+                <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next（留空=单页）" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">字段（每行一个，如 title / url / pub_time）</label>
+                <textarea class="form-textarea" v-model="form.fields" rows="2" placeholder="title&#10;url&#10;published_at" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">关联提取配置 ID（可选）</label>
+                <input class="form-input" v-model="form.extract_config_id" placeholder="ec_…（留空=按字段抽取）" />
+              </div>
             </div>
           </div>
-          <div class="form-group">
-            <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.drift.enabled" /> 开启漂移监控</label>
-          </div>
-          <div class="form-group" v-if="form.drift.enabled">
-            <label class="form-label">触发阈值（成功率 &lt; %）</label>
-            <input class="form-input" type="number" v-model.number="form.drift.threshold" min="0" max="100" />
-          </div>
-          <div class="form-group" v-if="form.drift.enabled">
-            <label class="form-label">连续次数</label>
-            <input class="form-input" type="number" v-model.number="form.drift.consecutive" min="1" />
-          </div>
+        </div>
 
+        <div class="form-card">
+          <div class="form-card-head"><span class="num">④</span><b>调度 &amp; 入库</b></div>
+          <div class="form-card-body">
+            <div class="form-grid">
+
+              <div class="form-group">
+                <label class="form-label">调度类型</label>
+                <select class="form-select" v-model="form.schedule.type">
+                  <option value="daily">每天定时</option>
+                  <option value="cron">cron 表达式</option>
+                  <option value="manual">仅手动抓取</option>
+                </select>
+              </div>
+              <div class="form-group" v-if="form.schedule.type === 'daily'">
+                <label class="form-label">每天时刻（时）</label>
+                <input class="form-input" type="number" v-model.number="form.schedule.hour" min="0" max="23" />
+              </div>
+              <div class="form-group" v-else-if="form.schedule.type === 'cron'">
+                <label class="form-label">cron 表达式</label>
+                <input class="form-input" v-model="form.schedule.cron" placeholder="0 8 * * *" />
+                <div class="cron-preview" v-if="cronPreview" :class="{ bad: !cronPreview.ok }">
+                  <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
+                  {{ cronPreview.description }}
+                  <template v-if="cronPreview.ok && cronPreview.next.length"> · 下次 {{ cronPreview.next.join('，') }}</template>
+                </div>
+              </div>
+              <div class="form-group full" style="margin-top:-2px">
+                <div class="field-note" style="color:#889;font-size:12px">
+                  <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
+                  定时调度已启用：后端每分钟检查，daily / cron 命中即自动触发抓取并落库（任务记录在「抓取任务」可查）。
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">原始数据保留（天）</label>
+                <input class="form-input" type="number" v-model.number="form.raw_retention_days" min="1" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-card">
+          <div class="form-card-head"><span class="num">⑤</span><b>输出配置（落库目标）<span v-if="sourceApproved" class="sens-tag">敏感</span></b></div>
+          <div class="form-card-body">
+            <div class="form-grid">
+
+              <div class="form-group">
+                <label class="form-label">目标表</label>
+                <input class="form-input" v-model="form.output.target_table" placeholder="留空 = 采集源ID 自动建表" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">冲突策略</label>
+                <select class="form-select" v-model="form.output.conflict_strategy">
+                  <option value="skip">跳过重复（幂等）</option>
+                  <option value="overwrite">覆盖已有</option>
+                  <option value="append">追加（保留重复）</option>
+                </select>
+              </div>
+              <div class="form-group" v-if="dsOk">
+                <label class="form-label">目标数据源</label>
+                <select class="form-select" v-model="form.output.datasource_id">
+                  <option value="">空间默认库</option>
+                  <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
+                </select>
+              </div>
+              <div class="form-group" v-else>
+                <label class="form-label">目标数据源 ID</label>
+                <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.incremental" /> 增量抓取（去重已见 URL）</label>
+                <label class="form-label chk-row" style="justify-content:flex-start;margin-top:2px"><input type="checkbox" v-model="form.to_rag" /> 同步入知识库（RAG）</label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-card">
+          <div class="form-card-head"><span class="num">⑥</span><b>漂移告警</b></div>
+          <div class="form-card-body">
+            <div class="form-grid">
+
+              <div class="form-group">
+                <label class="form-label">告警渠道</label>
+                <div style="display:flex;flex-wrap:wrap;gap:4px">
+                  <label v-for="c in CHANNELS" :key="c.k" class="chk-row"><input type="checkbox" :value="c.k" v-model="form.drift.channels" /> {{ c.l }}</label>
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.drift.enabled" /> 开启漂移监控</label>
+              </div>
+              <div class="form-group" v-if="form.drift.enabled">
+                <label class="form-label">触发阈值（成功率 &lt; %）</label>
+                <input class="form-input" type="number" v-model.number="form.drift.threshold" min="0" max="100" />
+              </div>
+              <div class="form-group" v-if="form.drift.enabled">
+                <label class="form-label">连续次数</label>
+                <input class="form-input" type="number" v-model.number="form.drift.consecutive" min="1" />
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="modal-footer">
+      <div class="drawer-foot">
         <button class="btn" :disabled="previewing" @click="preview" title="按当前表单小样本抓取，校验选择器是否命中">
           <span v-if="previewing" class="spinner"></span>
           <span v-else v-html="app.icons.eye" style="opacity:.8"></span>
