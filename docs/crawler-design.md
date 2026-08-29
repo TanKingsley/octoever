@@ -78,6 +78,8 @@ crawl/
 }
 ```
 
+**授权域名（`allowed_domains`）**：可留空 = **不限域名**（引擎 `_allowed` 空数组全放行）；非空时逐 URL 校验（子域同判 + 支持填完整 URL）。留空对 whole_site 意味着 BFS 会跟随外链爬出主站，表单有醒目风险提示。
+
 **整站递归（`whole_site`）**：从种子 URL 出发，BFS 跟随站内链接递归抓取，产出=内容达阈值的页面（薄页面不产出但仍跟随其链接）。
 
 - 配置块 `"crawl": {"max_depth": 4, "max_pages": 500, "min_content_len": 300}` —— 安全上限，前端表单可逐源覆盖，引擎侧钳制到硬顶（depth≤8、pages≤2000、content_len≥1），env 缺省兜底 `CRAWL_WHOLE_SITE_MAX_DEPTH/PAGES/MIN_CONTENT_LEN`
