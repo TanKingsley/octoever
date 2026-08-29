@@ -61,7 +61,7 @@ crawl/
   "status": "approved",                    // draft → auto_check → pending_approval → approved / rejected
   "approved_by": "", "approved_at": "",    // 超管审核人/时间
   "enabled": true,
-  "type": "list_page",               // list_page | single_page | sitemap | api
+  "type": "list_page",               // list_page | single_page | sitemap | api | whole_site
   "seeds": ["https://example.gov/cases"],
   "allowed_domains": ["example.gov"],   // 合规红线：只抓授权域
   "respect_robots": true,
@@ -77,6 +77,13 @@ crawl/
   "created_at": "", "created_by": ""
 }
 ```
+
+**整站递归（`whole_site`）**：从种子 URL 出发，BFS 跟随站内链接递归抓取，产出=内容达阈值的页面（薄页面不产出但仍跟随其链接）。
+
+- 配置块 `"crawl": {"max_depth": 4, "max_pages": 500, "min_content_len": 300}` —— 安全上限，前端表单可逐源覆盖，引擎侧钳制到硬顶（depth≤8、pages≤2000、content_len≥1），env 缺省兜底 `CRAWL_WHOLE_SITE_MAX_DEPTH/PAGES/MIN_CONTENT_LEN`
+- 跟随过滤：静态资源扩展名（jpg/css/pdf/js/zip 等，`_is_asset_url`）、越出授权域名（子域同判）、全局黑名单、robots.txt 均不跟随
+- 循环边界：`max_pages` 抓取预算 + `fetch_limit` 产出上限 + 每日配额 + cancel 信号，任一触发即优雅停止
+- 与其它类型共用 `_get`/`_emit` 全链路（限速/配额/统计/去重/原始 HTML 落盘），第二段详情循环对空 `detail_urls` 自然跳过
 
 ### 3.2 融入现有 `ExtractionTask`
 
