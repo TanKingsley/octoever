@@ -16,6 +16,7 @@ export const TYPE_LABEL = {
   single_page: '单页',
   sitemap: '站点地图',
   api: 'API',
+  whole_site: '整站递归',
 }
 
 /* 采集源类型实时注释（表单「采集源类型」下拉下方展示） */
@@ -24,6 +25,7 @@ export const TYPE_DESC = {
   single_page: '单页：种子 URL 即目标页，整页正文直接产出 1 条，无需条目选择器',
   sitemap: '站点地图：从 sitemap.xml 展开全部 URL，逐个抓取产出',
   api: 'API：调用 JSON 接口，按返回字段映射产出条目',
+  whole_site: '整站递归：从种子 URL 出发，BFS 跟随站内链接递归抓取，受最大深度/最大页数/最小正文长度限制（产出=内容达阈值的页面）',
 }
 
 function outcomeKey(o) { return o === 'ok' ? 'ok' : o === 'http_4xx' ? 'e4xx' : o === 'http_5xx' ? 'e5xx' : 'err' }

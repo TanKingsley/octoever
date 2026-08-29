@@ -106,6 +106,12 @@ class Settings(BaseSettings):
     # 0=每日无限（默认，行为零变化）。
     crawl_quota_daily_pages: int = 0
 
+    # 整站递归（whole_site）安全上限默认值：源级 crawl 配置缺省时的兜底。
+    # 前端表单开关可逐源覆盖，引擎侧仍钳制到硬顶（max_depth≤8、max_pages≤2000、min_content_len≥1）。
+    crawl_whole_site_max_pages: int = 500
+    crawl_whole_site_max_depth: int = 4
+    crawl_whole_site_min_content_len: int = 300
+
     # 爬虫 → 抽取引擎联动开关：True=落库后自动注册数据源 + 触发 schema 索引
     # （闭环接线，爬虫落库表可被 NL2SQL 立即查询）；
     # False=爬虫板块完全独立自洽（默认），落库仅写目标库，不自动注册/索引——

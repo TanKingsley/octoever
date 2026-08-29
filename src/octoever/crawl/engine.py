@@ -21,6 +21,7 @@ import hashlib
 import logging
 import shutil
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -46,9 +47,43 @@ _MAX_LIST_PAGES = 5      # 单种子分页抓取上限
 _MAX_DETAILS = 200       # 单次运行详情页抓取上限（fetch_limit 默认值）
 _RAW_MAX_BYTES = 2 * 1024 * 1024  # 原始 HTML 单文件上限 2MB
 
+# 整站递归（whole_site）硬顶：源配置 / env 默认值都先钳到这两档，杜绝配置越界打爆站点
+_WS_MAX_DEPTH_CEIL = 8
+_WS_MAX_PAGES_CEIL = 2000
+
+# 整站递归跳过静态资源链接（跟随这类 URL 纯属浪费配额，且大概率 403/重复 404）
+_WS_ASSET_EXTENSIONS = frozenset((
+    "jpg", "jpeg", "png", "gif", "webp", "svg", "ico", "bmp", "avif",
+    "css", "js", "mjs", "map", "json",
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "zip", "rar", "7z", "gz", "tar",
+    "mp3", "mp4", "avi", "mov", "mkv", "webm", "wav", "ogg", "flv", "woff", "woff2", "ttf", "otf",
+    "exe", "apk", "dmg", "iso",
+))
+
+
+def _is_asset_url(url: str) -> bool:
+    """命中静态资源扩展名（含查询串）。非 http(s) 协议、无扩展名路径一律 False（交给其它过滤）。"""
+    if not url.startswith(("http://", "https://")):
+        return False
+    path = url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    if not path:
+        return False
+    dot = path.rfind(".")
+    if dot < 0 or "/" in path[dot:]:
+        return False  # 无扩展名，或点在路径段里（如 /a.b/c）
+    return path[dot + 1:].lower() in _WS_ASSET_EXTENSIONS
+
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _int(v, default: int) -> int:
+    """宽松整型解析：None/非法输入回退默认值。whole_site 上限钳制共用。"""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
 
 
 def _url_hash(url: str) -> str:
@@ -343,6 +378,72 @@ async def run_crawl(
                 if detail_urls:
                     stats["list_hit"] += 1
             break  # 只解析第一个 sitemap 种子
+
+    elif src_type == "whole_site":
+        # 整站递归：从种子主域 BFS 跟随站内链接，受 max_depth / max_pages / min_content_len 三重上限约束。
+        # 产出=内容达阈值的页面；薄页面不产出但仍跟随其链接。
+        crawl_cfg = source.get("crawl") if isinstance(source.get("crawl"), dict) else {}
+        max_depth = min(_WS_MAX_DEPTH_CEIL,
+                        max(1, _int(crawl_cfg.get("max_depth"), settings.crawl_whole_site_max_depth)))
+        max_pages = min(_WS_MAX_PAGES_CEIL,
+                        max(1, _int(crawl_cfg.get("max_pages"), settings.crawl_whole_site_max_pages)))
+        min_content_len = max(1, _int(crawl_cfg.get("min_content_len"), settings.crawl_whole_site_min_content_len))
+        queue: deque[tuple[str, int]] = deque()
+        for s in source.get("seeds") or []:
+            s = (s or "").strip()
+            if s and s not in seen_urls:
+                seen_urls.add(s)  # 入队即标记去重，杜绝同一 URL 重复排队
+                queue.append((s, 0))
+        pages = 0  # 已抓页数（max_pages 预算，含全部种子与子页）
+        emit_log("INFO", f"整站递归启动: 种子 {len(queue)} 个, 深度≤{max_depth}, 页数≤{max_pages}, 最小正文 {min_content_len}")
+        while queue:
+            if len(items) >= limit:
+                emit_log("INFO", f"整站递归到达产出上限 {limit}，停止扩展")
+                break
+            if cancel_event is not None and cancel_event.is_set():
+                raise CrawlCancelled()
+            if _quota_stopped():
+                break  # 配额跑满：停止本轮抓取，已抓部分照常产出
+            if pages >= max_pages:
+                emit_log("INFO", f"整站递归到达最大页数上限 {max_pages}，停止扩展")
+                break
+            url, depth = queue.popleft()
+            if not await _may_fetch(url):
+                continue
+            status, body = await _get(url)
+            pages += 1
+            if status >= 400:
+                emit_log("WARN", f"整站抓取失败 {url}: HTTP {status}")
+                _record_fail(url, f"HTTP {status}")
+                continue
+            _save_raw(url, body)
+            text = extract_text(body, content_selector="")  # 整站模式取整页正文
+            title = extract_title(body)
+            if stats is not None:
+                stats["list_total"] += 1
+                if (text or "").strip() and len((text or "").strip()) >= min_content_len:
+                    stats["content_hit"] = stats.get("content_hit", 0) + 1
+            if (text or "").strip() and len((text or "").strip()) >= min_content_len:
+                _emit(url, text, title)
+            if depth >= max_depth:
+                emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)}")
+                continue
+            discovered = 0
+            for link in extract_links(body, "a[href]", url):
+                if _is_asset_url(link):
+                    continue  # 静态资源链接（jpg/css/pdf…）不跟随
+                if not _allowed(link):
+                    continue  # 不越出授权域名（子域同判）
+                if blacklist and is_blacklisted_host(extract_host(link), blacklist):
+                    continue  # 全局黑名单不跟随
+                if link in seen_urls:
+                    continue
+                seen_urls.add(link)
+                queue.append((link, depth + 1))
+                discovered += 1
+            if stats is not None:
+                stats["list_hit"] += 1 if discovered else 0
+            emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)} 发现链接 {discovered}")
 
     else:
         raise ValueError(f"不支持的采集源类型: {src_type}")

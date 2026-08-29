@@ -39,14 +39,14 @@ STATUS_REJECTED = "rejected"
 _EDITABLE_STATUSES = (STATUS_DRAFT, STATUS_PENDING_APPROVAL, STATUS_REJECTED)
 
 # 采集源类型
-SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api")
+SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 
 # 创建后允许直接编辑的顶层字段
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
     "fetch", "parse", "fields", "extract_config_id", "schedule", "output",
     "incremental", "to_rag", "raw_retention_days", "enabled",
-    "drift",
+    "drift", "crawl",
 )
 
 # 运行时内部字段（漂移检测等引擎写、用户不可编辑；经 update_runtime 持久化）
@@ -84,6 +84,24 @@ def _normalize_drift(value) -> dict:
     }
 
 
+# 整站递归硬顶（引擎侧同源钳制，杜绝配置越界打爆站点/配额）
+_WS_MAX_DEPTH_CEIL = 8
+_WS_MAX_PAGES_CEIL = 2000
+
+
+def _normalize_crawl(value) -> dict:
+    """整站递归配置规范化：max_depth 1..8、max_pages 1..2000、min_content_len ≥1。
+
+    create 与 update 共用同一来源，避免两路径行为不一致。
+    """
+    crawl = value if isinstance(value, dict) else {}
+    return {
+        "max_depth": min(_WS_MAX_DEPTH_CEIL, max(1, _int(crawl.get("max_depth"), 4))),
+        "max_pages": min(_WS_MAX_PAGES_CEIL, max(1, _int(crawl.get("max_pages"), 500))),
+        "min_content_len": max(1, _int(crawl.get("min_content_len"), 300)),
+    }
+
+
 # 落库冲突策略：skip=source_ref 已存在则跳过（幂等）/ overwrite=按 source_ref 覆盖 / append=全量追加
 _OUTPUT_CONFLICT_STRATEGIES = ("skip", "overwrite", "append")
 
@@ -110,6 +128,7 @@ def _new_source(item: dict, created_by: str) -> dict:
     sched = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
     drift = item.get("drift") if isinstance(item.get("drift"), dict) else {}
     output = item.get("output") if isinstance(item.get("output"), dict) else {}
+    crawl = item.get("crawl") if isinstance(item.get("crawl"), dict) else {}
     return {
         "id": f"cs_{uuid.uuid4().hex[:12]}",
         "name": (item.get("name") or "").strip()[:100],
@@ -151,6 +170,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "to_rag": bool(item.get("to_rag", False)),
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
         "drift": _normalize_drift(drift),
+        "crawl": _normalize_crawl(crawl),  # 整站递归安全上限（max_depth/max_pages/min_content_len）
         "drift_state": {"consecutive_low": 0, "last_rate": 100.0, "last_checked_at": "", "triggered": False},
         "last_check": {"status": "", "checked_at": "", "items": []},
         "created_at": now,
@@ -257,7 +277,7 @@ class CrawlSourceStore:
                 if k in patch and patch[k] is not None:
                     if k == "seeds" or k == "allowed_domains" or k == "fields":
                         target[k] = _str_list(patch[k])
-                    elif k in ("fetch", "parse", "schedule", "drift", "output"):
+                    elif k in ("fetch", "parse", "schedule", "drift", "output", "crawl"):
                         if isinstance(patch[k], dict):
                             base = target.get(k)
                             if not isinstance(base, dict):  # 旧源缺该键 → 补齐再合并
@@ -270,6 +290,8 @@ class CrawlSourceStore:
                                 target[k] = _normalize_drift(base)
                             if k == "output":  # 同源钳制：conflict_strategy 白名单
                                 target[k] = _normalize_output(base)
+                            if k == "crawl":  # 同源钳制：整站递归上限 1..8 / 1..2000 / ≥1
+                                target[k] = _normalize_crawl(base)
                     else:
                         target[k] = patch[k]
             target["updated_at"] = _now_iso()

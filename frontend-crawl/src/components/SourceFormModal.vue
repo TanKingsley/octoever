@@ -35,6 +35,23 @@
                 </select>
                 <div class="type-desc">{{ TYPE_DESC[form.type] }}</div>
               </div>
+              <template v-if="form.type === 'whole_site'">
+                <div class="form-group">
+                  <label class="form-label">最大递归深度 <span style="color:#889;font-weight:400">1-8</span></label>
+                  <input class="form-input" type="number" v-model.number="form.crawl.max_depth" min="1" max="8" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">最大抓取页数 <span style="color:#889;font-weight:400">1-2000</span></label>
+                  <input class="form-input" type="number" v-model.number="form.crawl.max_pages" min="1" max="2000" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">最小正文长度（字符）</label>
+                  <input class="form-input" type="number" v-model.number="form.crawl.min_content_len" min="1" />
+                </div>
+                <div class="form-group full">
+                  <div class="field-note" style="color:#889;font-size:11.5px">整站递归安全上限：深度=BFS 层级；页数=本轮抓取预算；正文低于阈值的页面不产出但仍跟随其链接</div>
+                </div>
+              </template>
               <div class="form-group">
                 <label class="form-label">User-Agent</label>
                 <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
@@ -422,6 +439,7 @@ function blank() {
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip' },
     incremental: true, to_rag: false, raw_retention_days: 7,
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
+    crawl: { max_depth: 4, max_pages: 500, min_content_len: 300 },
   }
 }
 
@@ -443,6 +461,7 @@ function applyTemplate(t) {
   form.to_rag = s.to_rag ?? b.to_rag
   form.raw_retention_days = s.raw_retention_days ?? b.raw_retention_days
   form.drift = { ...b.drift, ...(s.drift || {}) }
+  form.crawl = { ...b.crawl, ...(s.crawl || {}) }
   form.seeds = ''        // 模板不含真实 URL：由用户填入目标站点
   form.allowed_domains = ''
 }
@@ -455,7 +474,7 @@ if (fromTemplate.value) {
 }
 if (isEdit) {
   const s = props.source
-  const f = s.fetch || {}, p = s.parse || {}, sc = s.schedule || {}, d = s.drift || {}
+  const f = s.fetch || {}, p = s.parse || {}, sc = s.schedule || {}, d = s.drift || {}, c = s.crawl || {}
   form.name = s.name || ''
   form.type = s.type || 'list_page'
   form.seeds = txt(s.seeds)
@@ -481,6 +500,7 @@ if (isEdit) {
   form.to_rag = !!s.to_rag
   form.raw_retention_days = s.raw_retention_days ?? 7
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
+  form.crawl = { max_depth: c.max_depth ?? 4, max_pages: c.max_pages ?? 500, min_content_len: c.min_content_len ?? 300 }
 }
 
 /* cron 表达式实时预览（与后端调度同语义：GET /crawl/cron/describe，防抖 300ms） */
@@ -578,6 +598,11 @@ function buildPayload() {
     to_rag: form.to_rag,
     raw_retention_days: Number(form.raw_retention_days) || 7,
     drift: form.drift,
+    crawl: {
+      max_depth: Math.min(8, Math.max(1, Number(form.crawl.max_depth) || 4)),
+      max_pages: Math.min(2000, Math.max(1, Number(form.crawl.max_pages) || 500)),
+      min_content_len: Math.max(1, Number(form.crawl.min_content_len) || 300),
+    },
   }
 }
 
