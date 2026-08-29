@@ -3,9 +3,21 @@
     <div class="modal-box wide">
       <div class="modal-header">
         <span class="modal-title">版本快照 #{{ version.id }} · {{ version.source_name }}</span>
+        <div class="tabs" style="margin-left:18px">
+          <button :class="['tab', view === 'data' && 'active']" @click="view = 'data'">快照数据</button>
+          <button :class="['tab', view === 'config' && 'active']" @click="view = 'config'">源配置</button>
+        </div>
+        <div class="spacer"></div>
         <button class="btn btn-ghost btn-icon" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body">
+        <div v-if="view === 'config'">
+          <div class="hint" style="margin-bottom:10px">脱敏后的采集源配置快照（凭据如 cookies / login 已剥离）</div>
+          <pre class="config-json" v-if="detail && detail.config && Object.keys(detail.config).length">{{ formatConfig(detail.config) }}</pre>
+          <div v-else-if="loading" style="text-align:center;padding:40px"><span class="spinner" style="width:18px;height:18px"></span></div>
+          <div v-else class="empty-state" style="padding:32px;text-align:center">该版本未留存源配置</div>
+        </div>
+        <template v-else>
         <div class="form-grid" v-if="detail">
           <div class="form-group">
             <label class="form-label">目标表</label>
@@ -40,6 +52,7 @@
           </table>
         </div>
         <div v-else-if="loading" style="text-align:center;padding:40px"><span class="spinner" style="width:18px;height:18px"></span></div>
+        </template>
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" @click="$emit('close')">关闭</button>
@@ -50,11 +63,19 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 
-const props = defineProps({ version: { type: Object, required: true } })
+const props = defineProps({
+  version: { type: Object, required: true },
+  view: { type: String, default: 'data' },
+})
 defineEmits(['close'])
+const app = useAppStore()
 const store = useSourceStore()
+
+// 页签可切换：props.view 为初始值，本地 ref 覆盖
+const view = ref(props.view)
 
 const detail = ref(null)
 const loading = ref(false)
@@ -75,6 +96,9 @@ function fmtCell(v) {
   if (v === null || v === undefined) return '—'
   if (typeof v === 'object') return JSON.stringify(v)
   return String(v)
+}
+function formatConfig(cfg) {
+  try { return JSON.stringify(cfg, null, 2) } catch { return String(cfg) }
 }
 
 onMounted(async () => {

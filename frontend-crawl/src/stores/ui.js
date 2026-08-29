@@ -8,12 +8,14 @@ export const useUiStore = defineStore('ui', () => {
   const editing = ref(null)
   const modalSource = ref(null)
   const snapshotVersion = ref(null)
+  const snapshotView = ref('data') // data | config（快照弹窗初始页签）
 
   function open(kind, payload = {}) {
     modal.value = kind
     editing.value = payload.editing ?? null
     modalSource.value = payload.source ?? null
     snapshotVersion.value = payload.version ?? null
+    snapshotView.value = payload.view ?? 'data'
   }
 
   function close() {
@@ -21,7 +23,8 @@ export const useUiStore = defineStore('ui', () => {
     editing.value = null
     modalSource.value = null
     snapshotVersion.value = null
+    snapshotView.value = 'data'
   }
 
-  return { modal, editing, modalSource, snapshotVersion, open, close }
+  return { modal, editing, modalSource, snapshotVersion, snapshotView, open, close }
 })

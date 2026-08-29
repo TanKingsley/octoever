@@ -18,9 +18,11 @@ import logging
 import threading
 import time
 
+from ..config import settings
 from ..extraction.scheduler import _cron_match  # 复用标准 5 字段 cron 匹配
 from .runner import is_running, launch_run
 from .source_store import STATUS_APPROVED, get_crawl_source_store
+from .versioning import cleanup_expired_versions
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ class CrawlScheduler:
         self._running = False
         self._task: asyncio.Task | None = None
         self._last_triggered: dict[str, str] = {}  # source_id -> "YYYY-MM-DD HH:MM"（同分钟防双跑）
+        self._last_cleanup_day = ""  # "YYYY-MM-DD"，每日最多跑一次 TTL 清理
 
     async def start(self) -> None:
         if self._running:
@@ -62,6 +65,7 @@ class CrawlScheduler:
     async def _tick(self) -> None:
         now = time.localtime()
         minute_key = time.strftime("%Y-%m-%d %H:%M", now)
+        self._maybe_cleanup(now)
         for source in get_crawl_source_store().list(self._tenant_id):
             if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
                 continue
@@ -91,6 +95,22 @@ class CrawlScheduler:
             cron = (sched.get("cron") or "").strip()
             return bool(cron) and _cron_match(cron, now)
         return False  # manual / off / 未知
+
+    def _maybe_cleanup(self, now: time.struct_time) -> None:
+        """每日一次：按 crawl_snapshot_ttl_days 清理超期版本快照（0=关闭）。"""
+        day = time.strftime("%Y-%m-%d", now)
+        if day == self._last_cleanup_day:
+            return
+        self._last_cleanup_day = day
+        ttl = settings.crawl_snapshot_ttl_days
+        if not ttl or ttl <= 0:
+            return
+        try:
+            n = cleanup_expired_versions(self._tenant_id, ttl)
+            if n:
+                logger.info("⏰ 快照 TTL 清理: tenant=%s, days=%s, deleted=%s", self._tenant_id, ttl, n)
+        except Exception as e:
+            logger.warning("⏰ 快照 TTL 清理失败: %s", e)
 
 
 # ── 全局单例 ──

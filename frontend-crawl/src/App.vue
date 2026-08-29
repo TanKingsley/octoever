@@ -54,18 +54,19 @@
         <DashboardView v-if="ROUTE==='dashboard'"
           @new="ui.open('form')" @edit="s => ui.open('form', { editing: s })"
           @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
-          @snapshot="v => ui.open('snapshot', { version: v })"
+          @snapshot="v => ui.open('snapshot', { version: v })" @config="v => ui.open('snapshot', { version: v, view: 'config' })"
           @runs="s => { store.runsFilter = s.id; go('/tasks') }" />
         <SourcesView v-else-if="ROUTE==='sources'"
           @new="ui.open('form')" @edit="s => ui.open('form', { editing: s })"
           @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
-          @snapshot="v => ui.open('snapshot', { version: v })" />
+          @snapshot="v => ui.open('snapshot', { version: v })" @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
         <SourceDetailView v-else-if="ROUTE==='source-detail'" :id="PARAMS.id"
-          @edit="s => ui.open('form', { editing: s })" @snapshot="v => ui.open('snapshot', { version: v })" />
+          @edit="s => ui.open('form', { editing: s })" @snapshot="v => ui.open('snapshot', { version: v })"
+          @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
         <TasksView v-else-if="ROUTE==='tasks'" />
         <ApprovalView v-else-if="ROUTE==='approval'"
           @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
-          @snapshot="v => ui.open('snapshot', { version: v })" />
+          @snapshot="v => ui.open('snapshot', { version: v })" @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
       </div>
     </main>
 
@@ -73,7 +74,7 @@
     <SourceFormModal v-if="ui.modal==='form'" :source="ui.editing" @close="ui.close()" @saved="ui.close()" />
     <CheckDetailModal v-if="ui.modal==='check'" :source="ui.modalSource" @close="ui.close()" />
     <RejectModal v-if="ui.modal==='reject'" :source="ui.modalSource" @close="ui.close()" @rejected="ui.close()" />
-    <SnapshotModal v-if="ui.modal==='snapshot'" :version="ui.snapshotVersion" @close="ui.close()" />
+    <SnapshotModal v-if="ui.modal==='snapshot'" :version="ui.snapshotVersion" :view="ui.snapshotView" @close="ui.close()" />
 
     <!-- busy 条 + toast -->
     <div v-if="app.busy>0" style="position:fixed;top:0;left:0;right:0;z-index:150;height:2px;background:var(--c-accent);opacity:.85"></div>

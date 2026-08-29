@@ -27,6 +27,7 @@ class CrawlVersion(Base):
     snapshot_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     row_count: Mapped[int] = mapped_column(Integer, default=0)
     data: Mapped[list] = mapped_column(JSON, default=list)  # 本次写入的行（flattened row_data）
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # 脱敏后的源配置快照（含 fetch/parse/schedule/output）
 
 
 class CrawlRun(Base):

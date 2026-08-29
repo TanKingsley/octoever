@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     # 默认 False=拦截（crawl/security.py，routes 新建/修改目标时校验）。已有内网测试源不受影响。
     crawl_allow_internal_targets: bool = False
 
+    # 版本快照 TTL（天）：超期快照由爬虫调度器每日自动清理。0=关闭清理（永久保留）。
+    crawl_snapshot_ttl_days: int = 30
+
     # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
     server_dir_root: str = ""
 

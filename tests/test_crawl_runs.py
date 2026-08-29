@@ -16,6 +16,7 @@ from sqlalchemy import create_engine
 from octoever.crawl.persist import persist_crawl_results
 from octoever.crawl.runs_store import finish_run, get_run, list_runs, start_run
 from octoever.crawl.source_store import get_crawl_source_store
+from octoever.crawl.versioning import cleanup_expired_versions, get_version, record_snapshot
 
 
 @pytest.fixture(autouse=True)
@@ -216,10 +217,115 @@ class TestPersist:
             sa.text("SELECT name FROM sqlite_master WHERE type='table'")).scalars().all()
         assert src["id"] in tables
 
+    def test_snapshot_carries_sanitized_config(self, tmp_path, monkeypatch):
+        """版本快照落库时携带脱敏后的源配置（cookies/login 剥离，白名单外运行时键剔除）。"""
+        src = _approved_source(
+            output={"target_table": "crawl_landing"},
+            fetch={"cookies": {"session": "SECRET"}, "login": {"username": "u", "password": "pw"},
+                   "rate_per_min": 30, "timeout": 10},
+        )
+        result, _ = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
+        assert result["snapshot_id"] is not None
+        ver = get_version("default", result["snapshot_id"])
+        conf = ver["config"]
+        assert conf["fetch"]["cookies"] == {} and conf["fetch"]["login"] == {}
+        assert conf["fetch"]["rate_per_min"] == 30  # 非凭据字段保留
+        assert conf["name"] == "测试源" and conf["parse"]["selector"] == ""
+        # 运行时状态键不入快照
+        for k in ("status", "enabled", "approved_by", "drift_state", "last_check",
+                  "created_at", "updated_at", "id"):
+            assert k not in conf
+
 
 def _landing_rows(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path}/landing.db")
     return engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
+
+
+# ───────────────────────── 配置快照 + TTL（PRD 1.3） ─────────────────────────
+
+class TestConfigSnapshot:
+    def test_record_snapshot_stores_sanitized_config(self):
+        """record_snapshot 落库 config 前剥离 fetch.cookies/login，保留非凭据字段。"""
+        cfg = {
+            "name": "源X", "type": "list_page", "seeds": ["https://example.gov.cn/list"],
+            "fetch": {"cookies": {"session": "SECRET"}, "login": {"username": "u", "password": "pw"},
+                      "rate_per_min": 30},
+            "parse": {"selector": ".item"},
+            "schedule": {"type": "manual"},
+            "status": "approved", "enabled": True, "drift_state": {"consecutive_low": 1},
+            "created_at": "2026-08-29T10:00:00", "id": "cs_cfg",
+        }
+        vid = record_snapshot("default", "cs_cfg", "源X", "t_cfg", "", "42",
+                              [{"source_ref": "a", "content": "x"}], config=cfg)
+        assert vid is not None
+        ver = get_version("default", vid)
+        assert ver["config"]["fetch"]["cookies"] == {}
+        assert ver["config"]["fetch"]["login"] == {}
+        assert ver["config"]["fetch"]["rate_per_min"] == 30
+        assert ver["config"]["parse"]["selector"] == ".item"
+        for k in ("status", "enabled", "drift_state", "created_at", "id"):
+            assert k not in ver["config"]
+
+    def test_record_snapshot_default_empty_config(self):
+        """不传 config → 空 dict（向后兼容旧调用）。"""
+        vid = record_snapshot("default", "cs_x", "源X", "t_x", "", "43",
+                              [{"source_ref": "a"}])
+        assert get_version("default", vid)["config"] == {}
+
+    def test_cleanup_expired_versions(self):
+        """TTL：超期快照被删、新快照保留、别家租户不受影响；0/负值=关闭。"""
+        from datetime import datetime, timedelta
+
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlVersion
+
+        now = datetime.now()
+        session = get_meta_session()
+        rows = [
+            CrawlVersion(tenant_id="default", source_id="cs_a", source_name="旧源",
+                         snapshot_at=now - timedelta(days=60), row_count=1,
+                         data=[{"source_ref": "a"}]),
+            CrawlVersion(tenant_id="default", source_id="cs_a", source_name="新源",
+                         snapshot_at=now, row_count=1, data=[{"source_ref": "b"}]),
+            CrawlVersion(tenant_id="other", source_id="cs_o", source_name="别家",
+                         snapshot_at=now - timedelta(days=60), row_count=1,
+                         data=[{"source_ref": "c"}]),
+        ]
+        session.add_all(rows)
+        session.commit()
+        ids = {r.tenant_id: r.id for r in rows}
+        session.close()
+
+        n = cleanup_expired_versions("default", max_age_days=30)
+        assert n == 1
+        assert get_version("default", ids["default"]) is not None  # 新源保留
+        assert get_version("other", ids["other"]) is not None  # 别家不受影响
+        # 0/负值 = 关闭清理，不删
+        assert cleanup_expired_versions("default", 0) == 0
+        assert cleanup_expired_versions("default", -1) == 0
+
+    def test_cleanup_respects_source_boundary(self):
+        """同租户不同 source 的旧快照均纳入清理（按 snapshot_at，不按 source）。"""
+        from datetime import datetime, timedelta
+
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlVersion
+
+        now = datetime.now()
+        session = get_meta_session()
+        rows = [
+            CrawlVersion(tenant_id="default", source_id="cs_a", source_name="A",
+                         snapshot_at=now - timedelta(days=99), row_count=1,
+                         data=[{"source_ref": "a"}]),
+            CrawlVersion(tenant_id="default", source_id="cs_b", source_name="B",
+                         snapshot_at=now - timedelta(days=99), row_count=1,
+                         data=[{"source_ref": "b"}]),
+        ]
+        session.add_all(rows)
+        session.commit()
+        session.close()
+        assert cleanup_expired_versions("default", max_age_days=30) == 2
 
 
 # ───────────────────────── 路由：/crawl/tasks + run 端点 ─────────────────────────
@@ -257,6 +363,16 @@ class TestRoutes:
         assert det.status_code == 200 and det.json()["target_table"] == "t1"
         assert c.get("/api/v1/crawl/tasks/999999", headers=h).status_code == 404
         assert c.get("/api/v1/crawl/tasks").status_code == 401
+
+    def test_crawl_config_route(self, _jwt_secret):
+        """GET /crawl/config 暴露快照 TTL 等运行配置（viewer 可读，未带 token 401）。"""
+        self._users()
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        j = c.get("/api/v1/crawl/config", headers=h).json()
+        assert j["snapshot_ttl_days"] == 30  # 默认
+        assert "allow_internal_targets" in j
+        assert c.get("/api/v1/crawl/config").status_code == 401
 
     def test_run_endpoint_persists_task_row(self, _jwt_secret, tmp_path, monkeypatch):
         """立即抓取 → 后台任务写 crawl_runs 行（trigger=manual）+ 落库表 + 版本快照。"""

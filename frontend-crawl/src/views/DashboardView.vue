@@ -46,7 +46,7 @@
     </section>
 
     <!-- ④ 最近版本快照 -->
-    <VersionTable @snapshot="v => $emit('snapshot', v)" />
+    <VersionTable @snapshot="v => $emit('snapshot', v)" @config="v => $emit('config', v)" />
 
     <!-- ⑤ 运行指标（超管） -->
     <MetricTable v-if="store.isSuper" />

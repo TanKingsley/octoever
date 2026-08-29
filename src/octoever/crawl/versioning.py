@@ -35,7 +35,34 @@ def _row_to_dict(row: CrawlVersion, *, with_data: bool) -> dict:
     }
     if with_data:
         d["data"] = row.data or []
+        d["config"] = row.config or {}
     return d
+
+
+# 配置快照白名单：只保留「配置性」键，剥离运行时状态（status/批准/漂移状态/检查结果/时间戳）。
+_CONFIG_KEYS = (
+    "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
+    "fetch", "parse", "fields", "extract_config_id", "schedule", "output",
+    "incremental", "to_rag", "raw_retention_days", "drift",
+)
+
+
+def _sanitize_config(source: dict) -> dict:
+    """源配置 → 脱敏快照：白名单选键 + 剥离 fetch 内的明文凭据。
+
+    compliance 已提示「登录凭据以明文存于采集源配置（meta 库）」，快照不应再放大该面：
+    `fetch.cookies`（静态 Cookie）与 `fetch.login`（表单登录）置空占位，其余保留。
+    """
+    conf = {k: source.get(k) for k in _CONFIG_KEYS if k in source}
+    fetch = conf.get("fetch")
+    if isinstance(fetch, dict):
+        fetch = dict(fetch)
+        fetch.pop("cookies", None)
+        fetch.pop("login", None)
+        fetch["cookies"] = {}
+        fetch["login"] = {}
+        conf["fetch"] = fetch
+    return conf
 
 
 def snapshot_columns(rows: list[dict]) -> list[str]:
@@ -77,8 +104,11 @@ def build_typed_table(table_name: str, cols: list[str]):
 
 def record_snapshot(tenant_id: str, source_id: str, source_name: str,
                     target_table: str, datasource_id: str, task_id: str,
-                    rows: list[dict]) -> int | None:
-    """写一条版本快照。异常降级 WARN 不冒泡（版本失败不应阻断爬取落库）。"""
+                    rows: list[dict], config: dict | None = None) -> int | None:
+    """写一条版本快照。异常降级 WARN 不冒泡（版本失败不应阻断爬取落库）。
+
+    `config` 为当时的源配置（可选），落库前经 `_sanitize_config` 脱敏（剥离 cookies/login）。
+    """
     if not source_id or not rows:
         return None
     session = get_meta_session()
@@ -93,6 +123,7 @@ def record_snapshot(tenant_id: str, source_id: str, source_name: str,
             snapshot_at=datetime.now(),
             row_count=len(rows),
             data=rows,
+            config=_sanitize_config(config or {}),
         )
         session.add(ver)
         session.commit()
@@ -243,3 +274,35 @@ def restore_version(tenant_id: str, version_id: int,
         "snapshot_at": ver["snapshot_at"],
         "version_id": version_id,
     }
+
+
+def cleanup_expired_versions(tenant_id: str, max_age_days: int) -> int:
+    """按 TTL 清理超期版本快照（`snapshot_at` 早于 now-max_age_days）。返回删除条数。
+
+    供定时调度器每日调用（crawl_snapshot_ttl_days）。0/负值 = 关闭清理。
+    """
+    if not max_age_days or max_age_days <= 0:
+        return 0
+    from datetime import timedelta
+
+    cutoff = datetime.now() - timedelta(days=max_age_days)
+    session = get_meta_session()
+    try:
+        rows = session.query(CrawlVersion).filter(
+            CrawlVersion.tenant_id == tenant_id,
+            CrawlVersion.snapshot_at < cutoff,
+        ).all()
+        n = len(rows)
+        if n:
+            for r in rows:
+                session.delete(r)
+            session.commit()
+            logger.info(f"[crawl] TTL 清理超期快照: tenant={tenant_id}, "
+                        f"max_age_days={max_age_days}, deleted={n}")
+        return n
+    except Exception:
+        session.rollback()
+        logger.warning(f"[crawl] TTL 快照清理失败: tenant={tenant_id}", exc_info=True)
+        return 0
+    finally:
+        session.close()

@@ -140,6 +140,18 @@ def _internal_target_block(req: dict, existing: dict | None) -> None:
                                        + "、".join(bad[:3]))
 
 
+# ── 爬虫配置（viewer 可读） ──
+
+@router.get("/config")
+async def get_crawl_config(request: Request):
+    """爬虫运行配置（供前端提示）：快照 TTL、SSRF 开关等。"""
+    _require_role(request, "viewer")
+    return {
+        "snapshot_ttl_days": settings.crawl_snapshot_ttl_days,
+        "allow_internal_targets": settings.crawl_allow_internal_targets,
+    }
+
+
 # ── 采集源 CRUD（editor 及以上） ──
 
 @router.get("/sources")

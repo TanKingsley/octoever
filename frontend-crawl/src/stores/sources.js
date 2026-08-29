@@ -61,6 +61,7 @@ export const useSourceStore = defineStore('sources', () => {
   const runs = ref([])  // 任务历史（crawl_runs 持久化）
   const runsFilter = ref('')  // 卡片「运行记录」→ 任务历史页按源过滤
   const metricsBySource = ref({})
+  const crawlConfig = ref({})  // 爬虫运行配置（快照 TTL 等）
   const loading = ref(false)
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
@@ -116,6 +117,13 @@ export const useSourceStore = defineStore('sources', () => {
     } finally {
       loading.value = false
     }
+  }
+
+  async function loadCrawlConfig() {
+    try {
+      const r = await app.api('/api/v1/crawl/config')
+      crawlConfig.value = await r.json()
+    } catch { crawlConfig.value = {} }
   }
 
   async function loadSources() {
@@ -245,11 +253,11 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, runsFilter, metricsBySource, loading,
+    sources, pending, versions, runs, runsFilter, metricsBySource, crawlConfig, loading,
     isSuper, isAdmin, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
+    loadAll, loadCrawlConfig, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }

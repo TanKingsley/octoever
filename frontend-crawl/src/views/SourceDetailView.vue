@@ -111,7 +111,7 @@
     <section class="sec" style="margin-top:6px">
       <div class="sec-head">
         <h3>版本快照 <span class="count">{{ versions.length }}</span></h3>
-        <span class="hint">该采集源的入库快照，可查看 / 恢复（超管）/ 删除（超管）</span>
+        <span class="hint">入库快照，可查看数据 / 源配置 / 恢复（超管）/ 删除（超管）。{{ ttlHint }}</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-sm" @click="loadVersions"><span v-html="app.icons.refresh"></span> 刷新</button>
       </div>
@@ -128,6 +128,7 @@
                 <td>
                   <div class="btn-group">
                     <button class="btn btn-ghost btn-sm" title="查看快照数据" @click="$emit('snapshot', v)"><span v-html="app.icons.eye"></span> 查看</button>
+                    <button class="btn btn-ghost btn-sm" title="查看当时的源配置" @click="$emit('config', v)"><span v-html="app.icons.settings"></span> 配置</button>
                     <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green" title="恢复到目标表" @click="restore(v)"><span v-html="app.icons.refresh"></span> 恢复</button>
                     <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" @click="removeVer(v)"><span v-html="app.icons.trash"></span></button>
                   </div>
@@ -210,11 +211,17 @@ import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { go } from '../router.js'
 
 const props = defineProps({ id: { type: String, required: true } })
-defineEmits(['edit', 'snapshot'])
+defineEmits(['edit', 'snapshot', 'config'])
 const app = useAppStore()
 const store = useSourceStore()
 
 const SCHED_LABEL = { daily: '每日定时', cron: 'cron 表达式', manual: '仅手动抓取' }
+
+/* 快照 TTL 提示（超期自动清理；0=永久保留） */
+const ttlHint = computed(() => {
+  const ttl = Number(store.crawlConfig.snapshot_ttl_days) || 0
+  return ttl > 0 ? `快照保留 ${ttl} 天，超期每日自动清理` : '快照永久保留'
+})
 
 const src = computed(() => store.sources.find(s => s.id === props.id) || null)
 const rs = computed(() => (src.value && src.value.run_state) || {})
@@ -256,6 +263,7 @@ async function loadVersions() {
   versions.value = await store.loadVersions(props.id)
 }
 watch(() => props.id, loadVersions, { immediate: true })
+store.loadCrawlConfig()  // 一次性拉取爬虫运行配置（快照 TTL 提示）
 
 async function restore(v) {
   if (!confirm(`将版本 #${v.id}（${v.row_count} 行）恢复到表 ${v.target_table}？当前表数据将被覆盖。`)) return

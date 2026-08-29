@@ -28,6 +28,7 @@
               <td>
                 <div class="btn-group">
                   <button class="btn btn-ghost btn-sm" title="查看快照数据" @click="$emit('snapshot', v)"><span v-html="app.icons.eye"></span> 查看</button>
+                  <button class="btn btn-ghost btn-sm" title="查看当时的源配置" @click="$emit('config', v)"><span v-html="app.icons.settings"></span> 配置</button>
                   <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green" title="恢复到目标表" @click="restore(v)"><span v-html="app.icons.refresh"></span> 恢复</button>
                   <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" @click="remove(v)"><span v-html="app.icons.trash"></span></button>
                 </div>
@@ -56,7 +57,7 @@ import { computed, ref } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 
-defineEmits(['snapshot'])
+defineEmits(['snapshot', 'config'])
 const app = useAppStore()
 const store = useSourceStore()
 const fSource = ref('')

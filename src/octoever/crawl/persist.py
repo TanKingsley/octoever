@@ -114,11 +114,12 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
             conn.commit()
         result["saved"] = saved
 
-        # 版本快照（meta 库，本次实际写入的行；失败仅 WARN）
+        # 版本快照（meta 库，本次实际写入的行 + 脱敏源配置；失败仅 WARN）
         try:
             result["snapshot_id"] = record_snapshot(
                 tenant_id, sid, source.get("name", ""),
                 target_table, datasource_id or "", task_id, rows,
+                config=source,
             )
         except Exception as e:
             emit("WARN", f"版本快照失败: {e}")
