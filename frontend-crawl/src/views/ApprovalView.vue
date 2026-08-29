@@ -1,0 +1,84 @@
+<template>
+  <div>
+    <!-- ① 超管审批队列 -->
+    <ApprovalQueue v-if="store.isSuper" @view="s => $emit('check', s)" @reject="s => $emit('reject', s)" />
+
+    <!-- ② 我的提交 -->
+    <section class="sec">
+      <div class="sec-head">
+        <h3>我的提交 <span class="count">{{ store.mySubmissions.length }}</span></h3>
+        <span class="hint">我创建的采集源及审批状态</span>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="store.loadSources()">
+          <span v-if="store.loading" class="spinner"></span>
+          <span v-else v-html="app.icons.refresh"></span>
+          刷新
+        </button>
+      </div>
+
+      <div class="card" style="margin-bottom:0">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>采集源</th><th>状态</th><th>类型</th><th>创建时间</th><th>批准人</th><th>拒绝原因</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in store.mySubmissions" :key="s.id" style="cursor:pointer" @click="go('/sources/' + s.id)">
+                <td><b>{{ s.name }}</b></td>
+                <td>
+                  <span class="tag" :style="pill(s.status)" style="padding:1px 9px;font-size:10.5px">{{ STATUS_LABEL[s.status] }}</span>
+                </td>
+                <td class="muted">{{ TYPE_LABEL[s.type] || s.type }}</td>
+                <td class="muted">{{ fmt(s.created_at) }}</td>
+                <td class="muted">{{ s.approved_by || '—' }}</td>
+                <td class="muted" style="max-width:220px" :title="s.reject_reason">
+                  <span v-if="s.reject_reason" class="err">{{ s.reject_reason }}</span>
+                  <span v-else>—</span>
+                </td>
+                <td @click.stop>
+                  <div class="btn-group">
+                    <button class="btn btn-ghost btn-sm" title="详情" @click="go('/sources/' + s.id)"><span v-html="app.icons.eye"></span> 详情</button>
+                    <button v-if="s.status === 'draft' && store.canEdit" class="btn btn-ghost btn-sm" title="提交审核" @click="store.submitSource(s.id)"><span v-html="app.icons.check"></span> 提交审核</button>
+                    <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" title="编辑" @click="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="!store.mySubmissions.length">
+                <td colspan="7" class="empty-state" style="padding:40px">
+                  <div class="icon" v-html="app.icons.user"></div>
+                  <h3>还没有我的提交</h3>
+                  <p>新建采集源并提交审核后，审批状态会显示在这里。</p>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>
+
+<script setup>
+import { useAppStore } from '../stores/app.js'
+import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { go } from '../router.js'
+import ApprovalQueue from '../components/ApprovalQueue.vue'
+
+defineEmits(['check', 'reject', 'edit'])
+const app = useAppStore()
+const store = useSourceStore()
+
+function fmt(s) { return s ? String(s).slice(0, 16).replace('T', ' ') : '—' }
+const pill = status => {
+  const map = {
+    draft: { background: 'var(--c-surface-alt)', color: 'var(--c-text-muted)' },
+    auto_check: { background: 'var(--c-info-light)', color: 'var(--c-info)' },
+    pending_approval: { background: 'var(--c-warning-light)', color: '#d97706' },
+    approved: { background: 'var(--c-success-light)', color: 'var(--c-success)' },
+    rejected: { background: 'var(--c-danger-light)', color: 'var(--c-danger)' },
+  }
+  return map[status] || map.draft
+}
+</script>

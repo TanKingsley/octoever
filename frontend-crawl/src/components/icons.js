@@ -17,7 +17,7 @@ export const Icons = {
   database: I('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>'),
   eye:      I('<circle cx="12" cy="12" r="3"/><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/>'),
   download: I('<path d="M6 21h12a2 2 0 0 0 2-2v-2M12 3v12M8 11l4 4 4-4"/>'),
-  filter:   I('<polygon points="22 3 2 3 10 12.5V19l4 3v-9.5z"/>'),
+  filter:   I('<polygon points="22 3 2 3 10 12.5 10 19 14 22 14 12.5 22 3"/>'),
   settings: I('<circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v2M12 20.5v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1.5 12h2M20.5 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>'),
   link:     I('<path d="M10 13a4 4 0 0 0 6 .5l2.5-2.5a4 4 0 0 0-5.6-5.6L11.5 7M14 11a4 4 0 0 0-6-.5L5.5 13a4 4 0 0 0 5.6 5.6L12.5 17"/>'),
   user:     I('<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>'),

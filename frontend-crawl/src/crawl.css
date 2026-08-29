@@ -1,11 +1,19 @@
-/* ===== 爬虫采集「驾驶舱」局部样式 =====
-   复用 static/css/extraction.css 的 --c-* 设计令牌与组件类（.card/.btn/.form-* 等）。
-   以下为驾驶舱专属布局 + extraction.css 缺失的少量类（仅作用于本页）。 */
-
-/* 本页是独立驾驶舱（顶栏+滚动主区），覆盖 extraction.css 的侧边栏-flex 全局假设。
+/* ===== 爬虫采集「侧边栏 + 四视图」局部样式 =====
+   复用 static/css/extraction.css 的 --c-* 设计令牌与组件类（.sidebar/.card/.btn/.form-* 等）。
+   本页为侧边栏布局（extraction 同款），#app 由 extraction.css 设为 flex-row；
+   这里加 .app 外层包裹（block）接管 flex 行布局，子页内容在 .main-body 内滚动。
    crawl.css 仅随本页 bundle 加载，不影响 /extraction 等其他页面。 */
-body{display:block;height:auto;overflow:auto}
-#app{display:block;width:100%;height:auto;overflow:visible}
+#app{display:block;width:100%;height:100vh;overflow:hidden}
+.app{display:flex;flex-direction:row;width:100%;height:100vh;overflow:hidden}
+.crawl-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+
+/* 通用工具类（extraction.css 缺失） */
+.spacer{flex:1}
+.muted{color:var(--c-text-muted)}
+.mono{font-family:var(--font-mono)}
+.err{color:var(--c-danger)}
+.btn.hover-red:hover{color:#ef4444!important}
+.btn.hover-green:hover{color:#10b981!important}
 
 /* 启停开关：隐藏原生 checkbox（extraction.css 的 .toggle 未隐藏 input） */
 .toggle input { position:absolute; opacity:0; pointer-events:none }
@@ -135,3 +143,55 @@ body{display:block;height:auto;overflow:auto}
 .tag-clickable{cursor:pointer;transition:all .12s}
 .tag-clickable:hover{border-color:var(--c-accent)}
 .field-tag{font-size:10.5px;background:var(--c-surface-alt);border:1px solid var(--c-border);color:var(--c-text-secondary);padding:2px 8px;border-radius:10px}
+
+/* ── 侧边栏底部（返回工作台 + 主题） ── */
+.sidebar-foot{padding:10px;border-top:1px solid var(--c-border-light);display:flex;flex-direction:column;gap:4px}
+.foot-link,.foot-btn{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;font-size:13px;color:var(--c-text-secondary);text-decoration:none;cursor:pointer;transition:all .15s;white-space:nowrap;border:none;background:none;width:100%;text-align:left}
+.foot-link span,.foot-btn span{display:inline-flex;flex-shrink:0}
+.foot-link:hover{background:var(--c-accent-light);color:var(--c-accent)}
+.foot-btn:hover{background:var(--c-surface-alt);color:var(--c-text)}
+.sidebar.collapsed .foot-link,.sidebar.collapsed .foot-btn{justify-content:center;padding:8px 6px;font-size:0;gap:0}
+
+/* KPI 卡可点击 */
+.kpi-card.clickable{cursor:pointer}
+
+/* ── 采集源管理表格 ── */
+.src-table .src-name{display:flex;align-items:center;gap:8px;min-width:0}
+.src-table .src-name .nm{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.src-table td.dom{max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.src-table tbody tr.running{background:var(--c-accent-light)}
+.td-status{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+.td-status .dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.dot.d-draft{background:#94a3b8}.dot.d-auto_check{background:var(--c-info)}
+.dot.d-pending_approval{background:var(--c-warning)}.dot.d-approved{background:var(--c-success)}
+.dot.d-rejected{background:var(--c-danger)}
+.run-tag{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--c-text-secondary)}
+.run-tag.err{color:var(--c-danger)}
+
+/* ── 采集源详情 ── */
+.detail-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.dh-left h3{font-size:20px;font-weight:700;letter-spacing:-0.5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dh-pills{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+.dh-pills .field-tag.ok{background:var(--c-success-light);color:var(--c-success);border-color:transparent}
+.dh-pills .field-tag.off{background:var(--c-surface-alt);color:var(--c-text-muted)}
+.dh-meta{font-size:12px;color:var(--c-text-muted)}
+.run-card{display:flex;align-items:center;gap:10px;padding:14px 16px;border:1px solid var(--c-border);border-radius:12px;background:var(--c-surface);margin-bottom:16px}
+.run-card-txt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.run-card-txt b{font-size:13px}
+.detail-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-bottom:22px}
+@media(max-width:980px){.detail-grid{grid-template-columns:1fr}}
+.detail-sec{padding:16px 18px;margin:0}
+.ds-title{font-size:12.5px;font-weight:700;color:var(--c-text-secondary);margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px}
+.kv{display:flex;gap:12px;padding:7px 0;font-size:12.5px;border-bottom:1px dashed var(--c-border-light)}
+.kv:last-child{border-bottom:none}
+.kv-k{width:92px;flex-shrink:0;color:var(--c-text-muted);font-size:12px;padding-top:1px}
+.kv-v{flex:1;min-width:0;color:var(--c-text);word-break:break-word;white-space:pre-wrap;display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+
+/* ── 任务历史 ── */
+.notice{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--c-warning);background:var(--c-warning-light);border-radius:10px;font-size:12.5px;color:var(--c-text-secondary);margin-bottom:14px;line-height:1.6}
+.notice strong{color:var(--c-text)}
+.notice code{font-family:var(--font-mono);background:rgba(0,0,0,.08);padding:1px 5px;border-radius:5px}
+.task-status{display:inline-flex;align-items:center;gap:7px;font-size:12px;padding:2px 10px;border-radius:10px;font-weight:600}
+.ts-running{background:var(--c-info-light);color:var(--c-info)}
+.ts-error{background:var(--c-danger-light);color:var(--c-danger)}
+.ts-done{background:var(--c-success-light);color:var(--c-success)}

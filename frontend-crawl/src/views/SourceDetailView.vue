@@ -1,0 +1,212 @@
+<template>
+  <div v-if="src">
+    <button class="btn btn-ghost btn-sm" style="margin-bottom:14px" @click="go('/sources')">
+      <span v-html="app.icons.chevronDown" style="transform:rotate(90deg);display:inline-block"></span> 返回采集源管理
+    </button>
+
+    <!-- 头部 -->
+    <div class="detail-head">
+      <div class="dh-left">
+        <h3>{{ src.name }}</h3>
+        <div class="dh-pills">
+          <span class="tag" :style="pill" style="padding:2px 9px">{{ STATUS_LABEL[src.status] }}</span>
+          <span class="field-tag">{{ TYPE_LABEL[src.type] || src.type }}</span>
+          <span v-if="src.status === 'approved'" class="field-tag" :class="src.enabled ? 'ok' : 'off'">{{ src.enabled ? '已启用' : '已停用' }}</span>
+        </div>
+      </div>
+      <div class="dh-meta">创建 {{ fmt(src.created_at) }} · {{ src.created_by || '—' }}<template v-if="src.approved_by"> · 批准 {{ src.approved_by }} {{ fmt(src.approved_at) }}</template></div>
+    </div>
+
+    <!-- 运行状态 -->
+    <div class="run-card" v-if="rs.running || rs.error || rs.finished_at">
+      <span v-if="rs.running" class="spinner"></span>
+      <span v-else v-html="app.icons.check" style="opacity:.8"></span>
+      <div class="run-card-txt">
+        <b>{{ rs.running ? '抓取进行中' : (rs.error ? '上次抓取失败' : '上次抓取完成') }}</b>
+        <span class="muted">
+          <template v-if="rs.running">已抓 {{ rs.fetched || 0 }} 条 · 开始于 {{ fmt(rs.started_at) }}</template>
+          <template v-else-if="rs.error">{{ rs.error }}</template>
+          <template v-else>产出 {{ rs.produced || 0 }} 条 · 抓取 {{ rs.fetched || 0 }} 条 · {{ fmt(rs.finished_at) }}</template>
+        </span>
+      </div>
+      <div class="spacer"></div>
+      <button v-if="canRun" class="btn btn-primary btn-sm" @click="store.runSource(src.id)"><span v-html="app.icons.play"></span> 立即抓取</button>
+    </div>
+
+    <!-- 配置回显 -->
+    <div class="detail-grid">
+      <div class="card detail-sec">
+        <div class="ds-title">基础信息</div>
+        <div class="kv"><span class="kv-k">采集类型</span><span class="kv-v">{{ TYPE_LABEL[src.type] || src.type }}</span></div>
+        <div class="kv"><span class="kv-k">种子 URL</span><span class="kv-v mono">{{ seeds }}</span></div>
+        <div class="kv"><span class="kv-k">允许域名</span><span class="kv-v">{{ arr(src.allowed_domains) }}</span></div>
+        <div class="kv"><span class="kv-k">遵守 robots</span><span class="kv-v">{{ yesNo(src.respect_robots) }}</span></div>
+        <div class="kv"><span class="kv-k">User-Agent</span><span class="kv-v mono">{{ src.user_agent }}</span></div>
+      </div>
+
+      <div class="card detail-sec">
+        <div class="ds-title">抓取与反爬</div>
+        <div class="kv"><span class="kv-k">限速</span><span class="kv-v">{{ fetch.rate_per_min }} 次/分</span></div>
+        <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ fetch.timeout }} 秒</span></div>
+        <div class="kv"><span class="kv-k">重试</span><span class="kv-v">{{ fetch.retry }} 次</span></div>
+        <div class="kv"><span class="kv-k">代理池</span><span class="kv-v">{{ arr(fetch.proxies) || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">静态代理</span><span class="kv-v mono">{{ fetch.proxy || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ fetch.render || '关' }}</span></div>
+        <div class="kv"><span class="kv-k">Cookie 注入</span><span class="kv-v">{{ cookieKeys }}</span></div>
+        <div class="kv"><span class="kv-k">表单登录</span><span class="kv-v">{{ loginInfo }}</span></div>
+      </div>
+
+      <div class="card detail-sec">
+        <div class="ds-title">解析</div>
+        <div class="kv"><span class="kv-k">列表选择器</span><span class="kv-v mono">{{ src.parse.selector || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">内容选择器</span><span class="kv-v mono">{{ src.parse.content_selector || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">翻页规则</span><span class="kv-v mono">{{ src.parse.pagination || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">字段映射</span><span class="kv-v">{{ arr(src.fields) }}</span></div>
+      </div>
+
+      <div class="card detail-sec">
+        <div class="ds-title">调度与入库</div>
+        <div class="kv"><span class="kv-k">调度方式</span><span class="kv-v">{{ SCHED_LABEL[src.schedule.type] || src.schedule.type }}</span></div>
+        <div class="kv"><span class="kv-k">cron</span><span class="kv-v mono">{{ src.schedule.cron || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">执行时刻</span><span class="kv-v">{{ src.schedule.hour }} 时</span></div>
+        <div class="kv"><span class="kv-k">增量采集</span><span class="kv-v">{{ yesNo(src.incremental) }}</span></div>
+        <div class="kv"><span class="kv-k">喂给知识库</span><span class="kv-v">{{ yesNo(src.to_rag) }}</span></div>
+        <div class="kv"><span class="kv-k">原文保留</span><span class="kv-v">{{ src.raw_retention_days }} 天</span></div>
+        <div class="kv"><span class="kv-k">提取配置</span><span class="kv-v mono">{{ src.extract_config_id || '—' }}</span></div>
+      </div>
+
+      <div class="card detail-sec">
+        <div class="ds-title">漂移告警</div>
+        <div class="kv"><span class="kv-k">启用</span><span class="kv-v">{{ yesNo(src.drift.enabled) }}</span></div>
+        <div class="kv"><span class="kv-k">产出阈值</span><span class="kv-v">{{ src.drift.threshold }}%</span></div>
+        <div class="kv"><span class="kv-k">连续触发</span><span class="kv-v">{{ src.drift.consecutive }} 次</span></div>
+        <div class="kv"><span class="kv-k">通知渠道</span><span class="kv-v">{{ arr(src.drift.channels) }}</span></div>
+        <div class="kv"><span class="kv-k">当前状态</span>
+          <span class="kv-v">
+            <span class="drift-badge" :class="ds.triggered ? 'drift-alert' : 'drift-ok'">{{ ds.triggered ? '已触发' : '正常' }}</span>
+            <span class="muted" style="margin-left:8px">近次 {{ ds.last_rate }}% · 连续低 {{ ds.consecutive_low }}</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="card detail-sec">
+        <div class="ds-title">合规与审批</div>
+        <div class="kv"><span class="kv-k">自动检查</span>
+          <span class="kv-v">
+            <span v-if="!hasCheckItems" class="check-chip ok">✓ 自动检查通过</span>
+            <template v-else>
+              <span v-for="it in (src.last_check.items || [])" :key="it.name" class="check-chip" :class="it.ok?'ok':'fail'" :title="it.detail||''">{{ it.ok?'✓':'✗' }} {{ it.name }}</span>
+            </template>
+          </span>
+        </div>
+        <div class="kv" v-if="src.reject_reason"><span class="kv-k">拒绝原因</span><span class="kv-v" style="color:var(--c-danger)">{{ src.reject_reason }}</span></div>
+        <div class="kv" v-if="src.approved_by"><span class="kv-k">批准人</span><span class="kv-v">{{ src.approved_by }} · {{ fmt(src.approved_at) }}</span></div>
+      </div>
+    </div>
+
+    <!-- 本源版本快照 -->
+    <section class="sec" style="margin-top:6px">
+      <div class="sec-head">
+        <h3>版本快照 <span class="count">{{ versions.length }}</span></h3>
+        <span class="hint">该采集源的入库快照，可查看 / 恢复（超管）/ 删除（超管）</span>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-sm" @click="loadVersions"><span v-html="app.icons.refresh"></span> 刷新</button>
+      </div>
+      <div class="card" style="margin-bottom:0">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>版本 ID</th><th>目标表</th><th>行数</th><th>快照时间</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="v in versions" :key="v.id">
+                <td style="font-family:var(--font-mono);color:var(--c-text-secondary)">#{{ v.id }}</td>
+                <td style="font-family:var(--font-mono)">{{ v.target_table }}</td>
+                <td style="font-variant-numeric:tabular-nums">{{ v.row_count }}</td>
+                <td style="color:var(--c-text-secondary)">{{ fmt(v.snapshot_at) }}</td>
+                <td>
+                  <div class="btn-group">
+                    <button class="btn btn-ghost btn-sm" title="查看快照数据" @click="$emit('snapshot', v)"><span v-html="app.icons.eye"></span> 查看</button>
+                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green" title="恢复到目标表" @click="restore(v)"><span v-html="app.icons.refresh"></span> 恢复</button>
+                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" @click="removeVer(v)"><span v-html="app.icons.trash"></span></button>
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="!versions.length">
+                <td colspan="5" class="empty-state" style="padding:40px">暂无版本快照 —— 触发「立即抓取」或定时任务后自动生成</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div v-else class="empty-state" style="padding:60px">
+    <div class="icon" v-html="app.icons.database"></div>
+    <h3>采集源不存在</h3>
+    <p>该采集源可能已被删除，或链接有误。</p>
+    <button class="btn btn-primary" @click="go('/sources')">返回采集源管理</button>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, watch } from 'vue'
+import { useAppStore } from '../stores/app.js'
+import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { go } from '../router.js'
+
+const props = defineProps({ id: { type: String, required: true } })
+defineEmits(['edit', 'snapshot'])
+const app = useAppStore()
+const store = useSourceStore()
+
+const SCHED_LABEL = { daily: '每日', hourly: '每小时', weekly: '每周', custom: '自定义' }
+
+const src = computed(() => store.sources.find(s => s.id === props.id) || null)
+const rs = computed(() => (src.value && src.value.run_state) || {})
+const fetch = computed(() => (src.value && src.value.fetch) || {})
+const ds = computed(() => (src.value && src.value.drift_state) || {})
+const seeds = computed(() => (src.value && src.value.seeds || []).join('\n'))
+const canRun = computed(() => src.value && src.value.status === 'approved' && src.value.enabled && store.canEdit && !rs.value.running)
+
+const hasCheckItems = computed(() => src.value && src.value.last_check && src.value.last_check.items && src.value.last_check.items.length)
+const cookieKeys = computed(() => {
+  const c = fetch.value.cookies || {}
+  const k = Object.keys(c)
+  return k.length ? k.join('，') : '—'
+})
+const loginInfo = computed(() => {
+  const l = fetch.value.login || {}
+  return l.username ? `用户名 ${l.username}（${l.method || 'form'}）` : '—'
+})
+
+function yesNo(v) { return v ? '是' : '否' }
+function arr(a) { return (a || []).length ? (a || []).join('，') : '—' }
+function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
+const pill = computed(() => {
+  const map = {
+    draft: { background: 'var(--c-surface-alt)', color: 'var(--c-text-muted)' },
+    auto_check: { background: 'var(--c-info-light)', color: 'var(--c-info)' },
+    pending_approval: { background: 'var(--c-warning-light)', color: '#d97706' },
+    approved: { background: 'var(--c-success-light)', color: 'var(--c-success)' },
+    rejected: { background: 'var(--c-danger-light)', color: 'var(--c-danger)' },
+  }
+  return map[src.value.status] || map.draft
+})
+
+/* 本源版本列表 */
+const versions = ref([])
+async function loadVersions() {
+  if (!props.id) return
+  versions.value = await store.loadVersions(props.id)
+}
+watch(() => props.id, loadVersions, { immediate: true })
+
+async function restore(v) {
+  if (!confirm(`将版本 #${v.id}（${v.row_count} 行）恢复到表 ${v.target_table}？当前表数据将被覆盖。`)) return
+  await store.restoreVersion(v.id)
+}
+async function removeVer(v) {
+  if (!confirm(`确定删除版本快照 #${v.id}？`)) return
+  await store.removeVersion(v.id)
+}
+</script>

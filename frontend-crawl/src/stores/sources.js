@@ -62,9 +62,36 @@ export const useSourceStore = defineStore('sources', () => {
   const loading = ref(false)
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
+  const username = localStorage.getItem('nl2sql_user') || ''
   const isSuper = computed(() => role === 'super_admin')
   const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
   const canEdit = computed(() => ['editor', 'analyst', 'admin', 'super_admin'].includes(role))
+
+  /* 审批页「我的提交」：我创建的采集源 */
+  const mySubmissions = computed(() =>
+    sources.value.filter(s => (s.created_by || '') === username))
+
+  /* 任务历史（会话内）：聚合每个源的 run_state 为任务行。
+     后端任务表（crawl_runs）持久化尚未接入 —— run_state 为进程内存态。 */
+  const runStates = computed(() => {
+    const rows = []
+    for (const s of sources.value) {
+      const rs = s.run_state || {}
+      if (!rs.started_at && !rs.finished_at) continue
+      rows.push({
+        source_id: s.id,
+        source_name: s.name,
+        status: rs.running ? 'running' : (rs.error ? 'error' : 'done'),
+        started_at: rs.started_at || '',
+        finished_at: rs.finished_at || '',
+        fetched: rs.fetched || 0,
+        produced: rs.produced || 0,
+        error: rs.error || '',
+      })
+    }
+    rows.sort((a, b) => (b.started_at || '').localeCompare(a.started_at || ''))
+    return rows
+  })
 
   const kpis = computed(() => {
     const total = sources.value.length
@@ -104,9 +131,17 @@ export const useSourceStore = defineStore('sources', () => {
     pending.value = await r.json()
   }
 
-  async function loadVersions() {
-    const r = await app.api('/api/v1/crawl/versions?limit=100')
-    versions.value = await r.json()
+  async function loadVersions(sourceId = '') {
+    const q = sourceId ? '?source_id=' + encodeURIComponent(sourceId) + '&limit=200' : '?limit=100'
+    const r = await app.api('/api/v1/crawl/versions' + q)
+    const arr = await r.json()
+    versions.value = arr
+    return arr
+  }
+
+  async function loadSource(id) {
+    const r = await app.api('/api/v1/crawl/sources/' + id)
+    return r.json()
   }
 
   async function loadMetrics() {
@@ -198,8 +233,9 @@ export const useSourceStore = defineStore('sources', () => {
 
   return {
     sources, pending, versions, metricsBySource, loading,
-    isSuper, isAdmin, canEdit, kpis,
-    loadAll, loadSources, loadMetrics,
+    isSuper, isAdmin, canEdit, kpis, username,
+    mySubmissions, runStates,
+    loadAll, loadSources, loadMetrics, loadVersions, loadSource,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }
