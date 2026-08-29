@@ -125,7 +125,7 @@ async def _extract_one(
             if hasattr(llm, "set_task_context"):
                 llm.set_task_context(task_id=_task.id, task_name=_task.name, username=uname, tenant_id=tenant_id)
             elif hasattr(llm, "set_context"):
-                llm.set_context(label="extraction", username=uname)
+                llm.set_context(label="extraction", username=uname, tenant_id=tenant_id)
             from langchain_core.messages import SystemMessage, HumanMessage
 
             # 云端模式：上传文件到 PA 平台

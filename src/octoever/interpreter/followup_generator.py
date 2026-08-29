@@ -25,8 +25,9 @@ class FollowupResult:
 class FollowupGenerator:
     """使用轻量模型生成推荐追问。"""
 
-    def __init__(self):
+    def __init__(self, tenant_id: str = "default"):
         from . import _get_light_llm_creative
+        self._tenant_id = tenant_id
         self._llm = _get_light_llm_creative()
 
     async def generate(
@@ -64,7 +65,7 @@ class FollowupGenerator:
         followup_prompt = FOLLOWUP_SYSTEM_PROMPT
         if template_id:
             from .template_store import get_insight_template_store
-            tpl = get_insight_template_store().get(template_id)
+            tpl = get_insight_template_store(self._tenant_id).get(template_id)
             if tpl and tpl.followup_system_prompt:
                 followup_prompt = tpl.followup_system_prompt
 

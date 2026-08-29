@@ -577,10 +577,10 @@ class LangChainSQLAgent(LLMProvider):
             model=model_name,
         )
 
-    def set_context(self, label: str | None = None, username: str = "") -> None:
+    def set_context(self, label: str | None = None, username: str = "", tenant_id: str | None = None) -> None:
         """透传成本追踪上下文到默认主模型 + 池内已构建条目（CostTrackingLLM.set_context）。
 
-        pipeline 每次查询前调用，保证池内条目的成本记录也带 username/label。
+        pipeline 每次查询前调用，保证池内条目的成本记录也带 username/label/tenant。
         """
         llms = [self._llm]
         if self._pool is not None:
@@ -588,7 +588,7 @@ class LangChainSQLAgent(LLMProvider):
         for llm in llms:
             if hasattr(llm, "set_context"):
                 try:
-                    llm.set_context(label=label or "", username=username)
+                    llm.set_context(label=label or "", username=username, tenant_id=tenant_id)
                 except Exception as e:
                     logger.warning(f"set_context 失败: {e}")
 
@@ -716,6 +716,7 @@ class LangChainSQLAgent(LLMProvider):
         rows: list[list],
         row_count: int,
         schema_prompt: str = "",
+        tenant_id: str = "default",
     ) -> str:
         """将 SQL 执行结果解读为自然语言业务洞察。
 
@@ -723,7 +724,7 @@ class LangChainSQLAgent(LLMProvider):
         """
         from ..interpreter.insight_analyzer import InsightAnalyzer
 
-        analyzer = InsightAnalyzer()
+        analyzer = InsightAnalyzer(tenant_id=tenant_id)
         result = await analyzer.analyze(
             question=question,
             sql=sql,

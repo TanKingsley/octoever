@@ -32,7 +32,7 @@
 ### 1. 核心 NL2SQL 生成管线 — 9 / 8 / 9
 能力：多模型接入 → few-shot 示例召回 → 语义解析上下文 → 生成 → AST 校验 → 执行 → 修复 → 洞察，全程降级式错误处理（[pipeline.py](src/octoever/api/pipeline.py)）。
 - 亮点：分层安全完整；异常路径都有兜底，任何环节失败不会白屏。
-- 短板：`settings.sql_fix_max_retries`（[config.py](src/octoever/config.py)）是死配置——`retry_count` 恒为 1；`/analyze` 把 `str(e)[:200]` 原样回给客户端（信息泄漏）；缓存 L3 `_llm_fill_variables` 与 `create_sql_agent` agent 模式均为零测试盲区；死代码 `_CHAT_KEYWORDS`、重复 `import platform`。
+- 短板：`/analyze` 把 `str(e)[:200]` 原样回给客户端（信息泄漏）；缓存 L3 `_llm_fill_variables` 与 `create_sql_agent` agent 模式均为零测试盲区；死代码 `_CHAT_KEYWORDS`、重复 `import platform`。（`sql_fix_max_retries` 死配置已于 2026-08-29 删除，真实重试走 `fix_sql` 内部模型池故障切换）
 - 建议：接上修复重试配置并补 L3/agent 模式测试；`/analyze` 错误改走 `error_i18n`。
 
 ### 2. 数据源 / 多库接入 — 8 / 7 / 8
@@ -55,7 +55,7 @@
 ### 5. RAG 知识库 — 8 / 6 / 7
 能力：文件 + MySQL + Chroma 三层存储，五级检索流水线（向量→精确→BM25→阈值→HTTP 重排→跨文档去重→邻块上下文），多 embedding 模型按库选择。
 - 亮点：混合检索产品化程度高；模型无关删除（按 kb 遍历后缀集合）姿势正确。
-- 短板（"最强接线缺口"）：线上查询管线只查默认知识库——[pipeline.py:461](src/octoever/api/pipeline.py#L461) 每请求新建 `DocStore` 且 `retrieve()` 不带 `kb_id`，多库/文件夹检索能力只在 `/test-retrieve` 可用；`_process` 无并发守卫 + 未持有 `asyncio.create_task` 句柄（GC 可中途回收、重启后永久卡 "processing"）；重排同步 `httpx.Client` 阻塞事件循环；文件先落盘后 DB 提交，失败留孤儿文件。
+- 短板：多 KB 检索已接线上管线（2026-08-29：`NLQueryRequest.kb_id/folder_id` 直达 `retrieve(kb_id=...)`，见 P1-1）；剩余：`_process` 无并发守卫 + 未持有 `asyncio.create_task` 句柄（GC 可中途回收、重启后永久卡 "processing"）；重排同步 `httpx.Client` 阻塞事件循环；文件先落盘后 DB 提交，失败留孤儿文件。
 - 建议：把多 KB `$in` 过滤接进线上管线（最高价值待接线项）；`_process` 加执行中守卫与重启恢复；重排改 `run_in_executor`。
 
 ### 6. AI 洞察 — 7 / 7 / 6
@@ -66,7 +66,7 @@
 ### 7. 语义缓存 — 9 / 8 / 9
 能力：三层命中（正则 → 掩码结构等价替换（0 token）→ LLM 填值）+ 变量兼容校验 + 脏缓存命中即删自愈 + 孤儿句柄刷新重试。
 - 亮点：全仓设计最精细的模块，"掩码结构等价才替换"的 `is_compatible` 思路正确。
-- 短板：缓存集合无 `embed_model` 标记且无维度兜底（换模型后命中直接抛错走异常路径，不自愈）；`_evict_oldest` 每写一次全量 get 所有 ID 再排序，O(N)；两个同类型占位符顺序颠倒会错位替换出语义相反的 SQL；`prune_invalid` 已实现未接线。
+- 短板：缓存集合无 `embed_model` 标记且无维度兜底（换模型后命中直接抛错走异常路径，不自愈）；`_evict_oldest` 每写一次全量 get 所有 ID 再排序，O(N)；两个同类型占位符顺序颠倒会错位替换出语义相反的 SQL；`prune_invalid` 已接线到 `POST /schema/index`（重建后清脏缓存，2026-08-29）。
 - 建议：集合补模型标记 + 维度检测重建；占位符按语义位置匹配；把 `prune_invalid` 接进定时/管理接口。
 
 ### 8. 多轮对话 / 历史 — 8 / 7 / 7
@@ -76,8 +76,8 @@
 ### 9. 抽取引擎 ETL — 8 / 6 / 6
 能力：cron 调度 + 任务执行 + 三类 LLM 提供商（Dify/FastGPT/PowerAgent）+ 预算分档 + DAG 拓扑编排 + 结果逐条落库。
 - 亮点：单进程内 `_try_claim` 去重 + Semaphore 并发 + 断点续跑，正确性设计完整；单条失败不回滚整批。
-- 短板：多 worker 下无跨进程去重（同一任务双份执行/双倍成本）；`_build_model_llm` 在并发下改写全局 `settings.openai_*`，多平台并发互相污染；DAG `_exec_end` 的 export/http_callback 只打日志不真正执行；`_record_task_cost` 是死代码。
-- 建议：加 DB 级任务乐观锁；全局配置改动改 thread-local 或实例级；接线或删除 export 分支。
+- 短板：多 worker 下无跨进程去重（同一任务双份执行/双倍成本）；`_build_model_llm` 在并发下改写全局 `settings.openai_*`，多平台并发互相污染。（`_record_task_cost` 已删除、DAG `_exec_end` 的 export/http_callback 已接线——写盘 `data/{tenant}/exports/` + httpx 回调，2026-08-29）
+- 建议：加 DB 级任务乐观锁；全局配置改动改 thread-local 或实例级。
 
 ### 10. 成本计量 / 预算 — 7 / 6 / 6
 能力：LLM token/费用记录、5 档成本模型、预算超限阻塞 + 触底自动恢复（[background.py:160-249](src/octoever/background.py)）。
@@ -134,13 +134,13 @@
 5. admin 账号纳入登录锁定（当前可无限暴力尝试）。
 
 ### 🟡 P1 — 一致性 / 工程债
-1. 多 KB RAG 接入线上管线：`pipeline.py` 的 `retrieve()` 传 `kb_id`（能力已就绪，只差接线）。
+1. ✅ 多 KB RAG 接入线上管线（2026-08-29：`NLQueryRequest.kb_id/folder_id` → pipeline Step 1.5 + `_build_rag_answer` 传 `doc_store.retrieve(kb_id=...)`，前端 KB 选择器已接线）。
 2. embedding 模型一致性：给 cache/schema 集合补 `embed_model` 标记 + 维度检测重建；换模型后缓存自愈。
 3. 迁移补全：`knowledge_bases` / `doc_folders` 进 alembic；`docs.kb_id/override/text_chars` 补迁移或幂等 ALTER——否则生产 `alembic upgrade head` 后文档功能列缺失。
-4. 租户化收口：~~爬虫模块已收口~~（2026-08-29：`engine.run_crawl`/`drift.record_run`/`orchestrator.run_crawl_batch`/`engine_sources._read_crawl` 的 `tenant_id="default"` 改为必填，`crawl/routes.py` 的 `get_tenant` 统一到 `api/deps`）；剩余：脱敏、NL2SQL 成本、邮件调度、`text_chars` 回填、semantic 命中统计从 default 租户解绑。
+4. ✅ 租户化收口（2026-08-29 爬虫模块收口；同日剩余 5+1 处全部解绑：脱敏 `get_masker(tenant_id)` 按租户落盘、NL2SQL/洞察成本 `CostTrackingLLM`/`_get_nl2sql_store` 透传 tenant、邮件调度 `get_email_scheduler(tenant_id)` per-tenant + 后台遍历活跃租户、`text_chars` 回填遍历活跃租户、semantic 命中统计按租户路径、洞察模板 `InsightAnalyzer`/`FollowupGenerator` 加 tenant 透传）。
 5. doc 处理状态机：`_process` 加执行中守卫 + 持有 task 句柄 + 重启恢复 "processing"。
 6. CI 真实化：去掉 `|| true`；0% 覆盖文件补冒烟测试；修 docs 版本口径。
-7. 死代码清理/接线：`sql_fix_max_retries`、`prune_invalid`（接线）、`boost_priority`（实现或删除）、`_record_task_cost`（删）、DAG export 分支（接线或删）。
+7. ✅ 死代码清理/接线（2026-08-29：删 `sql_fix_max_retries` / `boost_priority` / `_record_task_cost`；`prune_invalid` 接线到 `POST /schema/index`（重建后清脏缓存，返回 `pruned`）；DAG `_exec_end` 的 `export_file`/`http_callback` 真实现——写盘 `data/{tenant}/exports/` + httpx 回调）。
 
 ### 🟢 P2 — 产品化打磨
 1. 可观测性：在已有 Prometheus /metrics 基础上补业务指标（缓存命中率、修复率、假阳率）。

@@ -24,8 +24,9 @@ class ResolveResult:
 class SemanticResolver:
     """从自然语言问题中解析语义定义。"""
 
-    def __init__(self, store: SemanticStore | None = None):
-        self._store = store or get_semantic_store()
+    def __init__(self, store: SemanticStore | None = None, tenant_id: str = "default"):
+        self._tenant_id = tenant_id
+        self._store = store or get_semantic_store(tenant_id)
 
     def resolve(self, question: str) -> ResolveResult:
         """解析问题，返回匹配的术语/指标/关联。
@@ -73,7 +74,7 @@ class SemanticResolver:
         try:
             import json, threading
             from ..config import settings
-            path = settings.project_root / "data" / "default" / "semantic_stats.json"
+            path = settings.project_root / "data" / self._tenant_id / "semantic_stats.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             stats = {}
             if path.exists():

@@ -375,7 +375,7 @@ async def run_pipeline(
     semantic_context = ""
     try:
         from ..semantic.resolver import SemanticResolver
-        resolver = SemanticResolver()
+        resolver = SemanticResolver(tenant_id=tenant_id)
         resolve_result = resolver.resolve(effective_question)
         if resolve_result.prompt_snippet:
             semantic_context = resolve_result.prompt_snippet
@@ -642,15 +642,15 @@ async def run_pipeline(
     # 每次查询前更新成本追踪上下文（engine.set_context 透传到默认主模型 + 模型池内已建条目）
     try:
         if hasattr(engine, "set_context"):
-            engine.set_context(label="nl2sql", username=username)
+            engine.set_context(label="nl2sql", username=username, tenant_id=tenant_id)
         elif hasattr(engine._llm, "set_context"):
-            engine._llm.set_context(label="nl2sql", username=username)
+            engine._llm.set_context(label="nl2sql", username=username, tenant_id=tenant_id)
         from ..interpreter import _get_light_llm as _light, _get_light_llm_creative as _creative
         for _fn in (_light, _creative):
             try:
                 _llm = _fn()
                 if hasattr(_llm, "set_context"):
-                    _llm.set_context(username=username)
+                    _llm.set_context(username=username, tenant_id=tenant_id)
             except Exception:
                 pass
     except Exception:
@@ -935,7 +935,7 @@ async def run_pipeline(
             if req.enable_masking and rows_data:
                 try:
                     from ..utils.data_masking import get_masker
-                    rows_data = get_masker().apply(columns, rows_data)
+                    rows_data = get_masker(tenant_id).apply(columns, rows_data)
                     logger.info(f"[{request_id}] Step 7/8 — 数据脱敏已应用")
                 except Exception as e:
                     logger.warning(f"[{request_id}] Step 7/8 — 脱敏失败: {e}")
@@ -1019,8 +1019,8 @@ async def run_pipeline(
             from ..interpreter.insight_analyzer import InsightAnalyzer
             from ..interpreter.followup_generator import FollowupGenerator
 
-            analyzer = InsightAnalyzer()
-            generator = FollowupGenerator()
+            analyzer = InsightAnalyzer(tenant_id=tenant_id)
+            generator = FollowupGenerator(tenant_id=tenant_id)
 
             logger.info(f"[{request_id}] Step 7/8 — 洞察: template_id={req.insight_template_id or '(默认)'}")
             insight_task = analyzer.analyze(

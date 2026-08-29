@@ -409,17 +409,17 @@ class FailoverLLM:
         async for chunk in self._fallback_llm().astream(messages, **kwargs):
             yield chunk
 
-    def set_context(self, label: str = "", username: str = "") -> None:
+    def set_context(self, label: str = "", username: str = "", tenant_id: str | None = None) -> None:
         """透传成本追踪上下文到已构建候选 + 回退单模型。"""
         for llm, _name, _entry, _pool in self._candidates_fn():
             if hasattr(llm, "set_context"):
                 try:
-                    llm.set_context(label=label, username=username)
+                    llm.set_context(label=label, username=username, tenant_id=tenant_id)
                 except Exception as e:
                     logger.warning(f"set_context 失败: {e}")
         if self._fallback is not None and hasattr(self._fallback, "set_context"):
             try:
-                self._fallback.set_context(label=label, username=username)
+                self._fallback.set_context(label=label, username=username, tenant_id=tenant_id)
             except Exception as e:
                 logger.warning(f"set_context 失败: {e}")
 

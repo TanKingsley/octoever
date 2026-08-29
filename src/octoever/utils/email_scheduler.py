@@ -165,10 +165,10 @@ class EmailScheduler:
             try:
                 from ..utils.board_store import get_board_store
                 from ..db.tenant_connector import get_executor
-                store = get_board_store()
+                store = get_board_store(self._tenant_id)
                 board = store.get_board(bid)
                 if board and board.cards:
-                    executor = get_executor("default")
+                    executor = get_executor(self._tenant_id)
                     cards_html = '<h2>📊 看板数据</h2>'
                     for card in board.cards[:8]:
                         try:
@@ -217,15 +217,13 @@ class EmailScheduler:
             return f"发送失败: {e}"
 
 
-# 全局单例
-_scheduler: EmailScheduler | None = None
-_lock = threading.Lock()
+# 全局单例（per-tenant：邮件配置按租户落盘 data/{tenant_id}/email_schedule.json）
+_schedulers: dict[str, EmailScheduler] = {}
+_schedulers_lock = threading.Lock()
 
 
-def get_email_scheduler() -> EmailScheduler:
-    global _scheduler
-    if _scheduler is None:
-        with _lock:
-            if _scheduler is None:
-                _scheduler = EmailScheduler()
-    return _scheduler
+def get_email_scheduler(tenant_id: str = "default") -> EmailScheduler:
+    with _schedulers_lock:
+        if tenant_id not in _schedulers:
+            _schedulers[tenant_id] = EmailScheduler(tenant_id=tenant_id)
+        return _schedulers[tenant_id]

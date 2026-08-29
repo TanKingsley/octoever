@@ -32,8 +32,9 @@ class InsightResult:
 class InsightAnalyzer:
     """使用轻量模型将 SQL 查询结果解读为业务洞察。"""
 
-    def __init__(self):
+    def __init__(self, tenant_id: str = "default"):
         from . import _get_light_llm
+        self._tenant_id = tenant_id
         self._llm = _get_light_llm()
 
     async def analyze(
@@ -76,9 +77,9 @@ class InsightAnalyzer:
         system_prompt = INTERPRET_SYSTEM_PROMPT
         _json_format = False
         if template_id:
-            tpl = get_insight_template_store().get(template_id)
+            tpl = get_insight_template_store(self._tenant_id).get(template_id)
         else:
-            tpl = get_insight_template_store().get_default()
+            tpl = get_insight_template_store(self._tenant_id).get_default()
         if tpl and tpl.insight_system_prompt:
             system_prompt = tpl.insight_system_prompt
             _json_format = getattr(tpl, 'json_format', False)

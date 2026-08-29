@@ -96,7 +96,7 @@ async def test_semantic(request: Request, req: dict):
     question = req.get("question", "")
     if not question:
         return {"terms": [], "metrics": []}
-    resolver = SemanticResolver()
+    resolver = SemanticResolver(tenant_id=get_tenant(request))
     result = resolver.resolve(question)
     return {
         "terms": [{"name": t.name, "id": t.id, "category": t.category} for t in result.matched_terms],
@@ -106,10 +106,10 @@ async def test_semantic(request: Request, req: dict):
 
 @router.get("/semantic/stats")
 async def semantic_stats(request: Request):
-    """获取语义命中统计。"""
+    """获取语义命中统计（按租户）。"""
     from ..config import settings
     import json as _json
-    path = settings.project_root / "data" / "default" / "semantic_stats.json"
+    path = settings.project_root / "data" / get_tenant(request) / "semantic_stats.json"
     if path.exists():
         return _json.loads(path.read_text())
     return {}

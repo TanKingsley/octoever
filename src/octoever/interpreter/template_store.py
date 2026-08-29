@@ -102,7 +102,7 @@ class InsightTemplateStore:
     内置模板（builtin_*）始终在内存中提供，不持久化到 DB。
     """
 
-    def __init__(self, tenant_id: str = "default"):
+    def __init__(self, tenant_id: str):
         self._tenant_id = tenant_id
         self._lock = threading.Lock()
         self._templates: dict[str, InsightTemplate] = {}
@@ -323,7 +323,7 @@ _stores: dict[str, InsightTemplateStore] = {}
 _lock = threading.Lock()
 
 
-def get_insight_template_store(tenant_id: str = "default") -> InsightTemplateStore:
+def get_insight_template_store(tenant_id: str) -> InsightTemplateStore:
     with _lock:
         if tenant_id not in _stores:
             _stores[tenant_id] = InsightTemplateStore(tenant_id=tenant_id)

@@ -50,7 +50,7 @@ async def stats_top_tables(request: Request, limit: int = 10):
 async def get_email_schedule(request: Request):
     _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
-    return get_email_scheduler().get_config()
+    return get_email_scheduler(get_tenant(request)).get_config()
 
 
 @router.put("/email-schedule")
@@ -60,14 +60,14 @@ async def set_email_schedule(req: dict, request: Request):
     from ..utils.audit_log import audit
     u = request.scope.get("username", "") if request else ""
     audit(u or "匿名", "邮件配置", "更新邮件推送配置", request.client.host if request.client else "")
-    return get_email_scheduler().set_config(**req)
+    return get_email_scheduler(get_tenant(request)).set_config(**req)
 
 
 @router.post("/email-schedule/test")
 async def test_email(request: Request):
     _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
-    return {"result": get_email_scheduler().send_test()}
+    return {"result": get_email_scheduler(get_tenant(request)).send_test()}
 
 
 # ══ Audit log ══

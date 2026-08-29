@@ -159,15 +159,13 @@ class DataMasker:
             self._save()
 
 
-# 全局单例
-_masker: DataMasker | None = None
-_lock = threading.Lock()
+# 全局单例（per-tenant：脱敏规则按租户落盘 data/{tenant_id}/masking.json）
+_maskers: dict[str, DataMasker] = {}
+_maskers_lock = threading.Lock()
 
 
-def get_masker() -> DataMasker:
-    global _masker
-    if _masker is None:
-        with _lock:
-            if _masker is None:
-                _masker = DataMasker()
-    return _masker
+def get_masker(tenant_id: str = "default") -> DataMasker:
+    with _maskers_lock:
+        if tenant_id not in _maskers:
+            _maskers[tenant_id] = DataMasker(tenant_id=tenant_id)
+        return _maskers[tenant_id]

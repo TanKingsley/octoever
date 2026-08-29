@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..utils.data_masking import get_masker
 from ..utils.permissions import require_permission
-from .deps import audit_action
+from .deps import audit_action, get_tenant
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/masking", tags=["masking"])
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/masking", tags=["masking"])
 async def get_masking_config(request: Request):
     """获取手动脱敏配置 {table: {column: rule_name}}。"""
     require_permission(request, "masking_config")
-    masker = get_masker()
+    masker = get_masker(get_tenant(request))
     return masker.get_config()
 
 
@@ -37,7 +37,7 @@ async def set_masking_rule(request: Request):
     if not table or not column:
         raise HTTPException(status_code=400, detail="table 和 column 不能为空")
 
-    masker = get_masker()
+    masker = get_masker(get_tenant(request))
     masker.set_config(table, column, rule)
     audit_action(request, "config", f"脱敏规则: {table}.{column} -> {rule or '取消'}")
     logger.info(f"脱敏规则: {table}.{column} rule={rule or '取消'}")

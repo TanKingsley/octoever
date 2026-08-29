@@ -75,7 +75,7 @@ def test_text_mode_unaffected(monkeypatch):
         followup_system_prompt="", json_format=False, json_template="",
     )
     from octoever.interpreter.template_store import get_insight_template_store
-    monkeypatch.setattr(get_insight_template_store(), "get_default", lambda: fake_tpl)
+    monkeypatch.setattr(get_insight_template_store("default"), "get_default", lambda: fake_tpl)
 
     an = InsightAnalyzer()
     fake = _RecordingLLM()

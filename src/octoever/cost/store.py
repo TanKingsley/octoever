@@ -358,18 +358,22 @@ class CostTrackingLLM:
     无需改动任何调用点，所有通过此实例的 ainvoke 调用自动记账。
     """
 
-    def __init__(self, llm, label: str = "", username: str = "", use_main_store: bool = False):
+    def __init__(self, llm, label: str = "", username: str = "",
+                 use_main_store: bool = False, tenant_id: str = "default"):
         object.__setattr__(self, "_llm", llm)
         object.__setattr__(self, "_label", label)
         object.__setattr__(self, "_username", username)
         object.__setattr__(self, "_use_main_store", use_main_store)
+        object.__setattr__(self, "_tenant_id", tenant_id)
 
-    def set_context(self, label: str = "", username: str = ""):
+    def set_context(self, label: str = "", username: str = "", tenant_id: str | None = None):
         """更新调用上下文（每次请求前调用）。"""
         if label:
             object.__setattr__(self, "_label", label)
         if username:
             object.__setattr__(self, "_username", username)
+        if tenant_id:
+            object.__setattr__(self, "_tenant_id", tenant_id)
 
     def __getattr__(self, name):
         return getattr(self._llm, name)
@@ -415,9 +419,10 @@ class CostTrackingLLM:
                 f"input={in_t}tok output={out_t}tok | 输出 {out_len} 字符"
             )
         if self._use_main_store:
-            asyncio.ensure_future(record_extraction_cost(response, self._label, self._username))
+            asyncio.ensure_future(
+                record_extraction_cost(response, self._label, self._username, tenant_id=self._tenant_id))
         else:
-            asyncio.ensure_future(_do_record(response, self._label, self._username))
+            asyncio.ensure_future(_do_record(response, self._label, self._username, tenant_id=self._tenant_id))
         return response
 
 
@@ -486,12 +491,12 @@ async def record_extraction_cost(response, label: str = "extraction", username: 
         pass
 
 
-async def _do_record(response, label: str, username: str = ""):
-    """内部：写入 NL2SQL/洞察成本记录（独立文件，不和提取混在一起）。"""
+async def _do_record(response, label: str, username: str = "", tenant_id: str = "default"):
+    """内部：写入 NL2SQL/洞察成本记录（独立文件，不和提取混在一起，按租户落盘）。"""
     import logging
     logger = logging.getLogger(__name__)
     try:
-        models = _get_models_cached()
+        models = _get_models_cached(tenant_id)
         enabled_models = {k: v for k, v in models.items() if v.enabled}
         if not enabled_models:
             logger.debug(f"[成本] {label}: 无启用的成本模型，跳过")
@@ -510,7 +515,7 @@ async def _do_record(response, label: str, username: str = ""):
             logger.debug(f"[成本] {label}: token 为 0 (keys={list(usage.keys())})，跳过")
             return
 
-        nl2sql_store = _get_nl2sql_store()
+        nl2sql_store = _get_nl2sql_store(tenant_id)
         # 优先匹配 response 中的 model_name，避免向所有模型重复记账
         resp_model = (meta.get("model_name", "") or "").strip().lower()
         recorded = 0
@@ -548,9 +553,10 @@ async def _do_record(response, label: str, username: str = ""):
         logger.warning(f"[成本] {label}: 记录异常 {e}")
 
 
-def wrap_llm(llm, label: str = "", username: str = "", use_main_store: bool = False):
+def wrap_llm(llm, label: str = "", username: str = "", use_main_store: bool = False,
+             tenant_id: str = "default"):
     """给 LLM 实例包一层成本追踪代理。"""
-    return CostTrackingLLM(llm, label, username, use_main_store) if llm else llm
+    return CostTrackingLLM(llm, label, username, use_main_store, tenant_id) if llm else llm
 
 
 # ── NL2SQL 独立成本记录 ──
@@ -626,17 +632,15 @@ class _Nl2sqlCostStore:
         return result[offset:offset + limit]
 
 
-_nl2sql_store: _Nl2sqlCostStore | None = None
+_nl2sql_stores: dict[str, _Nl2sqlCostStore] = {}
 _nl2sql_store_lock = threading.Lock()
 
 
-def _get_nl2sql_store():
-    global _nl2sql_store
-    if _nl2sql_store is None:
-        with _nl2sql_store_lock:
-            if _nl2sql_store is None:
-                _nl2sql_store = _Nl2sqlCostStore()
-    return _nl2sql_store
+def _get_nl2sql_store(tenant_id: str = "default") -> _Nl2sqlCostStore:
+    with _nl2sql_store_lock:
+        if tenant_id not in _nl2sql_stores:
+            _nl2sql_stores[tenant_id] = _Nl2sqlCostStore(tenant_id=tenant_id)
+        return _nl2sql_stores[tenant_id]
 
 
 # ── 单例 ──

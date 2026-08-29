@@ -49,43 +49,48 @@ async def run_email_scheduler(stop: asyncio.Event) -> None:
         if stop.is_set():
             break
         try:
+            from octoever.tenant import get_tenant_registry
             from octoever.utils.email_scheduler import get_email_scheduler
-            sched = get_email_scheduler()
-            cfg = sched.get_config()
-            if not cfg.get("enabled"):
-                continue
-            if not cfg.get("to") or "@" not in str(cfg.get("to", "")):
-                logger.warning(f"📧 邮件调度: 收件人未配置或格式无效 (to={cfg.get('to', '')})")
-                continue
-            now = _time.localtime()
-            if not (now.tm_hour == cfg.get("hour", 9) and now.tm_min == cfg.get("minute", 0)):
-                continue
-            period = cfg.get("period", "daily")
-            should_send = False
-            if period == "daily":
-                should_send = True
-            elif period == "weekly":
-                should_send = now.tm_wday in cfg.get("weekdays", [0, 1, 2, 3, 4])
-            elif period == "monthly":
-                should_send = now.tm_mday == cfg.get("monthday", 1)
-            if not should_send:
-                continue
-            logger.info(f"📧 邮件触发: {now.tm_hour:02d}:{now.tm_min:02d} 周期={period}")
-            last_key = f"{now.tm_yday}_{now.tm_hour}"
-            last_path = settings.project_root / "data" / "default" / ".last_email"
-            try:
-                last = _json.loads(last_path.read_text()) if last_path.exists() else {}
-            except Exception:
-                last = {}
-            if last.get("key") == last_key:
-                continue
-            last["key"] = last_key
-            last_path.parent.mkdir(parents=True, exist_ok=True)
-            last_path.write_text(_json.dumps(last))
-            logger.info(f"📧 定时推送触发: {cfg.get('subject')}")
-            sched.send_daily_report()
+            for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+                try:
+                    sched = get_email_scheduler(tenant_id)
+                    cfg = sched.get_config()
+                    if not cfg.get("enabled"):
+                        continue
+                    if not cfg.get("to") or "@" not in str(cfg.get("to", "")):
+                        logger.warning(f"📧 邮件调度 [{tenant_id}]: 收件人未配置或格式无效 (to={cfg.get('to', '')})")
+                        continue
+                    now = _time.localtime()
+                    if not (now.tm_hour == cfg.get("hour", 9) and now.tm_min == cfg.get("minute", 0)):
+                        continue
+                    period = cfg.get("period", "daily")
+                    should_send = False
+                    if period == "daily":
+                        should_send = True
+                    elif period == "weekly":
+                        should_send = now.tm_wday in cfg.get("weekdays", [0, 1, 2, 3, 4])
+                    elif period == "monthly":
+                        should_send = now.tm_mday == cfg.get("monthday", 1)
+                    if not should_send:
+                        continue
+                    logger.info(f"📧 邮件触发 [{tenant_id}]: {now.tm_hour:02d}:{now.tm_min:02d} 周期={period}")
+                    last_key = f"{now.tm_yday}_{now.tm_hour}"
+                    last_path = settings.project_root / "data" / tenant_id / ".last_email"
+                    try:
+                        last = _json.loads(last_path.read_text()) if last_path.exists() else {}
+                    except Exception:
+                        last = {}
+                    if last.get("key") == last_key:
+                        continue
+                    last["key"] = last_key
+                    last_path.parent.mkdir(parents=True, exist_ok=True)
+                    last_path.write_text(_json.dumps(last))
+                    logger.info(f"📧 定时推送触发 [{tenant_id}]: {cfg.get('subject')}")
+                    sched.send_daily_report()
+                except Exception as e:
+                    logger.warning(f"邮件调度异常 [{tenant_id}]: {e}")
         except Exception as e:
-            logger.warning(f"邮件调度异常: {e}")
+            logger.warning(f"邮件调度循环异常: {e}")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -249,7 +254,7 @@ async def run_cost_flush(stop: asyncio.Event) -> None:
             from octoever.tenant import get_tenant_registry
             for tenant_id in get_tenant_registry().iter_active() or ["default"]:
                 get_cost_store(tenant_id).flush_records()
-            _get_nl2sql_store().flush()  # NL2SQL store: not yet tenant-aware
+                _get_nl2sql_store(tenant_id).flush()  # NL2SQL store 按租户落盘
         except Exception:
             pass
         await asyncio.sleep(30)
@@ -271,11 +276,7 @@ async def run_text_chars_backfill() -> None:
     from octoever.tenant import get_tenant_registry
     from octoever.utils.doc_store import get_doc_store
 
-    try:
-        await get_tenant_registry().ensure_active("default")
-    except Exception:
-        pass
-    tenants = ["default"]
+    tenants = list(get_tenant_registry().iter_active()) or ["default"]
     for tenant_id in tenants:
         session = get_meta_session()
         try:
