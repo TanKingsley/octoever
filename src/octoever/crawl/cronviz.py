@@ -1,14 +1,14 @@
 """cron 表达式可视化 —— 人话描述 + 未来 N 次执行时间（供前端表单实时预览）。
 
-复用 extraction.scheduler._cron_match 的匹配语义（5 字段: min hour dom month dow），
-保证「前端预览」与「后端调度实际触发」同构，不引入 JS/Python 双实现漂移。
+复用 utils.cron.cron_match 的匹配语义（5 字段: min hour dom month dow），
+保证「前端预览」与「后端调度实际触发」（爬虫/抽取共用）同构，不引入双实现漂移。
 """
 
 from __future__ import annotations
 
 import time as _time
 
-from ..extraction.scheduler import _cron_match
+from ..utils.cron import cron_match as _cron_match
 
 _WEEKDAY_CN = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
 

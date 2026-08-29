@@ -2,7 +2,7 @@
 
 消费采集源的 `schedule` 字段（前端形态：daily 每天定时 / cron 表达式 / manual 仅手动）：
 - 仅 `status==approved` 且 `enabled` 的源参与调度；
-- daily → 每天 `schedule.hour:00` 触发；cron → 标准 5 字段 cron（复用 extraction 的 _cron_match）；
+- daily → 每天 `schedule.hour:00` 触发；cron → 标准 5 字段 cron（共享 utils.cron.cron_match，与抽取调度同实现）；
 - manual / 其他 → 永不触发（等同仅手动抓取）；
 - 重叠保护：同源仍在 running（_run_state）跳过本次；
 - 同分钟防双跑：_last_triggered 内存去重（重启/抖动不会同分钟重复触发）。
@@ -19,7 +19,7 @@ import threading
 import time
 
 from ..config import settings
-from ..extraction.scheduler import _cron_match  # 复用标准 5 字段 cron 匹配
+from ..utils.cron import cron_match as _cron_match  # 共享标准 5 字段 cron 匹配（与 extraction 同实现，无漂移）
 from .runner import is_running, launch_run
 from .source_store import STATUS_APPROVED, get_crawl_source_store
 from .versioning import cleanup_expired_versions

@@ -72,6 +72,13 @@
         <div class="kv"><span class="kv-k">落库目标表</span><span class="kv-v mono">{{ output.target_table || '（自动：源 ID）' }}</span></div>
         <div class="kv"><span class="kv-k">冲突策略</span><span class="kv-v">{{ output.conflict_strategy }}</span></div>
         <div class="kv"><span class="kv-k">目标数据源</span><span class="kv-v mono">{{ output.datasource_id || '空间默认库' }}</span></div>
+        <div class="kv"><span class="kv-k">闭环联动</span>
+          <span class="kv-v" style="font-size:11.5px;color:var(--c-text-muted)">
+            {{ store.crawlConfig.extraction_link
+              ? '已开启 · 落库表自动注册数据源 + 入 schema，NL2SQL 可立即查询'
+              : '已关闭 · 仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}
+          </span>
+        </div>
         <div class="kv"><span class="kv-k">增量采集</span><span class="kv-v">{{ yesNo(src.incremental) }}</span></div>
         <div class="kv"><span class="kv-k">喂给知识库</span><span class="kv-v">{{ yesNo(src.to_rag) }}</span></div>
         <div class="kv"><span class="kv-k">原文保留</span><span class="kv-v">{{ src.raw_retention_days }} 天</span></div>

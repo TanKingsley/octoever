@@ -181,6 +181,7 @@ async def get_crawl_config(request: Request):
         "snapshot_ttl_days": settings.crawl_snapshot_ttl_days,
         "allow_internal_targets": settings.crawl_allow_internal_targets,
         "domain_blacklist": load_domain_blacklist(),
+        "extraction_link": settings.crawl_extraction_link,
     }
 
 

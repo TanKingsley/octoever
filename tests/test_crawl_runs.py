@@ -237,6 +237,56 @@ class TestPersist:
             assert k not in conf
 
 
+# ───────────────────────── 爬虫→抽取引擎 联动开关（拆分） ─────────────────────────
+
+class TestExtractionLinkToggle:
+    """crawl_extraction_link 控制落库后的闭环接线（自动注册数据源 + schema 索引）。
+    默认关=爬虫板块独立自洽，落库仅写目标库；开=接线到 extraction 的 _ensure_crawl_landing_queryable。
+    """
+
+    def _run(self, tmp_path, monkeypatch):
+        src = _approved_source(output={"target_table": "crawl_landing"})
+        engine = create_engine(f"sqlite:///{tmp_path}/link.db")
+        _patch_connector(monkeypatch, engine)
+        # 不调 _patch_landing：persist 内部懒导入会拿到 monkeypatch 后的模块属性，从而捕获真实调用
+        result = asyncio.run(persist_crawl_results("default", src, _FAKE_ITEMS, task_id="42"))
+        return result, engine
+
+    def test_link_off_skips_queryable(self, tmp_path, monkeypatch):
+        """默认 False → 落库成功但不触发 _ensure_crawl_landing_queryable（独立模式）。"""
+        from octoever.config import settings
+        from octoever.extraction import engine_persist
+        calls = []
+
+        async def recorder(*a, **k):
+            calls.append(a)
+
+        monkeypatch.setattr(engine_persist, "_ensure_crawl_landing_queryable", recorder)
+        monkeypatch.setattr(settings, "crawl_extraction_link", False)
+        result, engine = self._run(tmp_path, monkeypatch)
+        assert result["saved"] == 2 and result["snapshot_id"] is not None
+        assert calls == []  # 不接线：数据仍落库、快照照写
+        n = engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
+        assert n == 2
+
+    def test_link_on_calls_queryable(self, tmp_path, monkeypatch):
+        """True → 落库后触发接线（自动注册数据源 + schema 索引）。"""
+        from octoever.config import settings
+        from octoever.extraction import engine_persist
+        calls = []
+
+        async def recorder(tid, datasource_id, target_table, emit_log):
+            calls.append((tid, datasource_id, target_table))
+
+        monkeypatch.setattr(engine_persist, "_ensure_crawl_landing_queryable", recorder)
+        monkeypatch.setattr(settings, "crawl_extraction_link", True)
+        result, engine = self._run(tmp_path, monkeypatch)
+        assert result["saved"] == 2
+        assert calls == [("default", None, "crawl_landing")]  # 接线被调用（空 datasource → None 走默认库）
+        n = engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
+        assert n == 2
+
+
 def _landing_rows(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path}/landing.db")
     return engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
@@ -372,6 +422,7 @@ class TestRoutes:
         j = c.get("/api/v1/crawl/config", headers=h).json()
         assert j["snapshot_ttl_days"] == 30  # 默认
         assert "allow_internal_targets" in j
+        assert j["extraction_link"] is False  # 默认独立模式（拆分后）
         assert c.get("/api/v1/crawl/config").status_code == 401
 
     def test_run_endpoint_persists_task_row(self, _jwt_secret, tmp_path, monkeypatch):

@@ -106,6 +106,12 @@ class Settings(BaseSettings):
     # 0=每日无限（默认，行为零变化）。
     crawl_quota_daily_pages: int = 0
 
+    # 爬虫 → 抽取引擎联动开关：True=落库后自动注册数据源 + 触发 schema 索引
+    # （闭环接线，爬虫落库表可被 NL2SQL 立即查询）；
+    # False=爬虫板块完全独立自洽（默认），落库仅写目标库，不自动注册/索引——
+    # 需查询时手动把目标库配为数据源或由后续闭环接线补齐。
+    crawl_extraction_link: bool = False
+
     # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
     server_dir_root: str = ""
 

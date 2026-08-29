@@ -1,0 +1,202 @@
+# 爬虫板块能力报告与跨板块影响评估
+
+> 状态：验收基线 ｜ 日期：2026-08-29 ｜ 覆盖范围：`src/octoever/crawl/*`（后端）+ `frontend-crawl/*`（前端独立 Vite 工程）
+> 关联文档：[crawler-design.md](crawler-design.md)（设计草案）、[module-assessment.md](module-assessment.md)（全模块盘点）、[data-storage-landscape.md](data-storage-landscape.md)（存储全景）
+
+---
+
+## 1. 概述：定位与闭环
+
+爬虫板块是平台的**数据供给层**，不是孤立系统。它复用既有「治理层（抽取引擎）+ 消费层（NL2SQL / RAG 问答）」闭环，补上「公网数据从哪来」这一段：
+
+```
+公网 → 爬虫(供给) ──①──→ 抽取引擎(治理) ──→ 落库成表 ──②──→ 租户数据源 ──→ NL2SQL/RAG 问答(消费)
+        抓取/解析                   结构化/审核               注册可查                解读数据
+```
+
+- **① 供给**：爬虫把公网页面/API 变成抽取引擎的输入 `[{ref: "crawl:{url}", content}]`（`engine_sources._read_source` 新增 `crawl` 源类型，单源 + 多源并发批量）。
+- **② 可查**：爬虫落库表自动注册为数据源 + 进 schema 索引（`engine_persist._ensure_crawl_landing_queryable`）→ NL2SQL 立即能问；另提供版本快照 as-of 时间回溯。
+
+**代码规模**：后端 `src/octoever/crawl/` 24 个模块 ~2500 行；前端 `frontend-crawl/` 6 视图 + 10 组件 + 3 stores；爬虫专项测试 17 个文件 **312 用例**；全量测试 **1342 passed / 2 skipped**。
+
+---
+
+## 2. 后端能力清单（24 模块）
+
+### 2.1 采集源生命周期与治理
+
+| 能力 | 模块 | 说明 |
+|---|---|---|
+| 采集源状态机 | `source_store.py` | 采集源存 Tenant.config JSON（不建表）；状态机 `draft → auto_check → pending_approval → approved/rejected`；CRUD / 提交 / 审批 / 启停 / 敏感字段编辑重新审批 |
+| 自动合规检查 | `compliance.py` | 4 项检查：结构 / robots.txt / 可达性 / 选择器命中；`find_blacklisted` 命中黑名单**探测前拒绝**；检查与运行同通道（代理/Cookie/请求头） |
+| 超管审批 | `routes.py` | approve/reject 仅 super_admin；approved 源再编辑/删除/启停限超管；提交人「我的提交」视图 |
+| 运行时合规红线 | `engine.py` | `allowed_domains` 硬校验 + robots.txt 尊重 + `rate_per_min` 限速强制生效 |
+
+### 2.2 爬取引擎与反爬
+
+| 能力 | 模块 | 说明 |
+|---|---|---|
+| 引擎 `run_crawl` | `engine.py` | 4 类型：`single_page` / `api` / `list_page`（分页模板 `{n}`）/ `sitemap`；URL + 内容双去重；`fetch_limit`；`stats` 命中统计；原始 HTML 落盘 + 7 天 TTL 清理（可配置） |
+| 抓取器 | `fetcher.py` | httpx 重试退避 / 代理 / UA / 自定义请求头；`stats["fetched"]` 真实计数 |
+| 反爬 | `fetcher.py` / `renderer.py` | **代理池**（多代理轮询 + 连接失败故障切换）/ **静态 Cookie 注入** / **表单自动登录** / **懒加载 JS 渲染**（playwright，未装自动降级），全部可配置默认关 |
+| 解析器 | `parser.py` | CSS + **XPath 自动识别**（`//`/`xpath:` 前缀）；HTML→文本 / 链接抽取 / sitemap / API JSON 展开；编码修复 |
+| robots | `robots.py` | 解析 / 最长前缀匹配 / 运行时缓存；compliance 复用同一套 |
+
+### 2.3 任务编排 / 调度 / 并发
+
+| 能力 | 模块 | 说明 |
+|---|---|---|
+| 统一运行启动器 | `runner.py` | 手动 + 定时共用 `launch_run`；一次运行 = `crawl_runs` 任务行 + run_crawl + 漂移评估 + 落库/快照 + 完成回写，`task_id = crawl_runs.id` 串血缘；同源并发守卫 409 |
+| 任务表持久化 | `runs_store.py` | start / finish / list / get；trigger 区分 manual/schedule；失败 URL 样本 JSON 列 |
+| 定时调度 | `scheduler.py` | 60s tick；daily / cron / manual 匹配；`*/1` cron 自动触发验证过；每日快照 TTL 清理；镜像 extraction.scheduler 形态 |
+| 多源并发批量 | `orchestrator.py` | 单任务并发跑多源（1~20，复用 ResizableSemaphore）；单源异常隔离不拖垮整批；跨源按 `ref` 去重 |
+| 手动终止 | `engine.py` / `runner.py` / `routes.py` | `cancel_event` 置位 → 抓取边界抛 `CrawlCancelled` → 按 `cancelled` 回写（已抓部分保留） |
+
+### 2.4 落库 / 快照 / 可查性
+
+| 能力 | 模块 | 说明 |
+|---|---|---|
+| 立即抓取落库 | `persist.py` | 输出配置 `datasource_id / target_table / conflict_strategy`（skip 幂等 / overwrite 覆盖 / append 追加）；建表/补列幂等；落库即产出（独立模式）。闭环联动（`CRAWL_EXTRACTION_LINK=True` 时自动注册数据源 + schema 索引 → NL2SQL 立即可查）按开关接线 |
+| 版本快照 | `versioning.py` | `crawl_versions` 每次落库记录不可变快照（含脱敏后源配置）；列表/详情/超管恢复（upsert 回落库表）；快照 TTL 每日清理 |
+| as-of 时间回溯 | `asof.py` | NL2SQL 问数选版本快照 → pipeline Step 7b 局部 `exec_sql` 改写指影子表 `__asof_{ver}`；`gen_result.sql` 一字不动；影子表零残留 |
+| 结果导出 | `export.py` | 任务落库表 → CSV（UTF-8 BOM + Excel 公式注入防护 + max_rows） |
+
+### 2.5 治理 / 观测 / 安全 / 工具
+
+| 能力 | 模块 | 说明 |
+|---|---|---|
+| 漂移告警 | `drift.py` | 选择器命中率监控 → alerts 通道通知 + AlertHistory；触发闩锁（持续偏低只告警一次） |
+| 观测指标 | `metrics.py` | 项目首批业务级 Prometheus 埋点：抓取结果 / 解析失败 / 去重 / 产出 / 数据新鲜度，全带 tenant+source 标签 |
+| 抽样人工确认 | `routes.py` 联动 extraction | crawl 源走抽取任务的 sampling/敏感字段审核闸门（review desk 有来源徽章区分） |
+| SSRF 防护 | `security.py` | 内网/环回/保留网段拦截（新建/修改/预览三重校验 + 前端镜像）；`CRAWL_ALLOW_INTERNAL_TARGETS` 开关 |
+| 全局域名黑名单 | `security.py` | 逗号分隔 + 子域同判；新建/修改/预览 400 + compliance 探测前拒绝 + 引擎运行时跳过 + 前端红色警告，四点防御 |
+| 每日抓取配额 | `quota.py` | 租户级自然日 `crawl_runs.fetched` 累计；启动前预算拒接 → 429；运行中 `fetch_budget` 循环顶优雅截断（已抓部分照常产出） |
+| cron 可视化 | `cronviz.py` | `describe_cron` 人话描述 + 未来 3 次执行时间；共享 `utils/cron.cron_match` 与抽取调度同实现 |
+| 试抓预览 | `routes.py` | 草稿也能验选择器；不落库/不写快照/不写原始 HTML；小样本 + 过程日志 |
+| 模板市场 | `templates.py` | 6 类预置源模板（政务公告/新闻/博客/API/sitemap/单页），`source` 与表单同构可直接回填 |
+| 资源大盘 | `usage.py` | 只读聚合：近 14 天每日抓取/产出 + 按源排行 + 快照数 + crawl_raw 磁盘占用 |
+
+---
+
+## 3. 前端能力清单（`frontend-crawl/` 独立 Vite 工程）
+
+产物 hash 入 `src/octoever/static/crawl-dist/`，由主应用挂载 `/crawl-dist` + `/crawl` 壳，部署零构建。复用平台设计令牌（`--c-*` 明暗双主题），不依赖主前端工程。
+
+| 视图 | 路由 | 能力 |
+|---|---|---|
+| 驾驶舱 | `#/dashboard` | KPI 六卡（总数/待审批/启用/累计产出/成功率/新鲜度）+ 配额卡（真实用量进度条/用尽态）+ 管线四阶段带统计 + 采集源卡片墙 + 最近版本 + 超管指标表 |
+| 采集源管理 | `#/sources` | 表格 + 搜索/状态/类型三筛选 + 多选批量启停/删除（滑出底栏）+ 启停开关 + 立即抓取 + 敏感字段编辑重新审批横幅 |
+| 采集源详情 | `#/sources/:id` | 全配置 6 分区回显 + 本源版本快照 + 本源任务历史 + 编辑 |
+| 任务历史 | `#/tasks` | 采集源/状态/时间三筛选器 + 详情抽屉（含失败 URL 样本）+ 手动终止 + 重试 + 结果导出 CSV + 落库表深链 NL2SQL |
+| 资源大盘 | `#/usage` | KPI 五卡 + 近 14 天抓取/产出双柱图（手写 CSS 无图表库）+ 按源占比排行 |
+| 审批管理 | `#/approval` | 超管队列（4 项合规明细 chip）+ 「我的提交」按创建人过滤 |
+
+- **新建/编辑表单**：抓取反爬/解析（CSS+XPath）/调度+cron 可视化预览/输出配置（数据源下拉+冲突策略）/漂移告警，全量前端镜像后端校验（SSRF / 黑名单 / JSON 解析）。
+- **「从模板创建」**：模板市场弹窗 → 选中回填表单结构/选择器 + 提示横幅，填种子/域名即走正常链路。
+- **试抓预览**：表单页脚一键小样本抓取，结果弹窗（条目 + 过程日志 + 选择器排查指引）。
+- **跨页联动**：驾驶舱「运行记录」→ 任务页筛选 chip；落库表/快照 → NL2SQL 工作台深链（`nl2sql_preset_table` localStorage + `Q.deeplinkTable`）。
+- **零依赖 hash 路由**（无 vue-router）+ 弹窗状态抽 `stores/ui.js` 跨视图共享 + 运行中 3s 轮询 run_state。
+
+---
+
+## 4. API 端点清单（25 个，前缀 `/api/v1/crawl`）
+
+| 方法 | 路径 | 权限 | 用途 |
+|---|---|---|---|
+| GET | `/config` | viewer | 快照 TTL / SSRF 开关 / 域名黑名单 |
+| GET | `/quota` | viewer | 每日配额用量 |
+| GET | `/usage` | viewer | 资源大盘聚合 |
+| GET | `/templates` · `/templates/{id}` | viewer | 预置模板目录 |
+| GET | `/cron/describe?expr=` | viewer | cron 表达式可视化 |
+| GET | `/sources` · `/sources/pending` · `/sources/{id}` | viewer / super | 源列表（含 run_state）/ 审批队列 / 详情 |
+| POST | `/sources` | editor | 新建草稿 |
+| PUT | `/sources/{id}` | editor / super | 更新（含 toggle-only 启停） |
+| POST | `/sources/{id}/run` | editor | 立即抓取（429 配额 / 409 并发） |
+| POST | `/sources/{id}/submit` · `/approve` · `/reject` | editor / super | 提交审核 / 批准 / 拒绝 |
+| POST | `/preview` | editor | 试抓预览 |
+| GET | `/versions` · `/versions/{id}` | viewer | 版本列表 / 快照详情 |
+| POST | `/versions/{id}/restore` | super | 超管恢复快照落库表 |
+| DELETE | `/sources/{id}` · `/versions/{id}` | editor / super | 删除源 / 删除版本 |
+| GET | `/tasks` · `/tasks/{id}` | viewer | 任务列表 / 详情 |
+| GET | `/tasks/{id}/export` | viewer | 任务结果 CSV 导出 |
+| POST | `/tasks/{id}/stop` | editor | 手动终止运行中任务 |
+
+权限模型复用既有 JWT + RBAC：**viewer 只读 / editor 创建·触发 / super_admin 审批·恢复·删 approved·启停**，无新权限体系。
+
+---
+
+## 5. 配置项（`config.py`，全部有安全默认值）
+
+| 环境变量 | 类型 | 默认 | 用途 |
+|---|---|---|---|
+| `CRAWL_ALLOW_INTERNAL_TARGETS` | bool | `False` | SSRF 防护开关（True=自托管内网采集放行） |
+| `CRAWL_SNAPSHOT_TTL_DAYS` | int | `30` | 版本快照保留天数（每日清理，0/负=永久） |
+| `CRAWL_DOMAIN_BLACKLIST` | str | `""` | 全局域名黑名单（逗号分隔，子域同判） |
+| `CRAWL_QUOTA_DAILY_PAGES` | int | `0` | 租户每日抓取配额（0=不限） |
+| `CRAWL_EXTRACTION_LINK` | bool | `False` | 爬虫→抽取引擎联动：True=落库后自动注册数据源+入 schema（闭环接线，NL2SQL 立即可查）；**默认 False=爬虫板块独立自洽**，仅落库到目标库，数据源注册/索引留待闭环接线或手动配置 |
+
+采集源级配置（限速/反爬/解析/调度/输出/漂移）存租户 `Tenant.config` JSON，非环境变量。
+
+---
+
+## 6. 数据模型与存储
+
+| 存储 | 位置 | 说明 |
+|---|---|---|
+| `crawl_sources` | meta 库 `Tenant.config` JSON | 采集源配置本体（定长，不建表） |
+| `crawl_versions` | meta 库表 | 不可变快照：id/tenant/source/target_table/datasource_id/task_id/snapshot_at/row_count/data(JSON)/config(脱敏后配置) |
+| `crawl_runs` | meta 库表 | 任务行：id/tenant/source/status/trigger/started_at/finished_at/fetched/produced/error/target_table/datasource_id/failed_urls(JSON) |
+| 原始 HTML | 磁盘 `data/{tenant}/crawl_raw/{source}/{日期}/{url_hash}.html` | 单文件 ≤2MB，默认留 7 天自动清理 |
+| 落库表 | 租户分析库 | 按 `output.target_table` 建表，`source_ref` 第一列（血缘一等公民） |
+
+**迁移**：4 个 Alembic（`e2f3a4b5c6d7` 快照表 / `f1d2e3f4a5b6` 任务表 / `a2b3c4d5e6f7` failed_urls 列 / `a3b4c5d6e7f8` config 列）。当前基线：crawl_runs 12 行、crawl_versions 13 行（验收冒烟残留）。
+
+---
+
+## 7. 质量与测试
+
+- **专项测试**：17 个 `tests/test_crawl_*.py` **312 用例**（状态机/合规/引擎/反爬/落库/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/资源大盘）。
+- **全量回归**：**1342 passed / 2 skipped**（非爬虫模块全部不受影响）。
+- **端到端验收链**：新建→审批→手动抓取→任务行→版本→落库→NL2SQL COUNT 命中 ✅；as-of 回溯 ✅；调度自动触发 ✅；模板建源→审批→抓取 ✅；配额 429 ✅；黑名单/SSRF 拦截 ✅。
+
+---
+
+## 8. 对既有板块的影响评估
+
+### 8.1 结论先行
+
+爬虫是**干净的分层 + 受控的耦合**：供给层 → 治理层 → 消费层单向依赖。crawl 自身自包含（独立路由 `/api/v1/crawl/*`、独立前端工程、独立配置面），对既有板块的接入点全部是**「复用既有能力」而非「侵入式改动」**。当前全量回归 1342 通过即证明既有模块行为未改变。
+
+**2026-08-29 拆分决策**：爬虫与抽取引擎**默认解耦**（`CRAWL_EXTRACTION_LINK=False`，独立模式）。爬虫板块先独立成型：落库只写目标库，不做数据源自动注册 / schema 索引 / NL2SQL 接线；闭环（爬虫落库 → 自动可查）是终极目标，后续把该开关打开即可恢复，无需改代码。cron 匹配逻辑收口到共享 `utils/cron.py`，crawl 不再 import extraction（仅当开关打开时懒加载 `_ensure_crawl_landing_queryable` 一处接线）。反向（extraction 可选消费 crawl 源的「公网爬取」任务）保留，与独立模式正交。
+
+### 8.2 逐板块影响明细
+
+| 板块 | 影响性质 | 具体接线 / 风险 |
+|---|---|---|
+| **抽取引擎（治理层）** | 🟢 新增分支 | `engine_sources._read_source` 加 `crawl` 源类型（单源 + 多源并发）；`engine_persist` 加 crawl 落库分支 + 快照按源域名归属。**既有 DB/文件/上传路径零改动**。crawl 数据同样走抽样/敏感审核闸门（正向）。 |
+| **NL2SQL / RAG（消费层）** | 🟢 默认解耦（可开关） | 默认独立模式：落库表**不**自动注册数据源/入 schema（`CRAWL_EXTRACTION_LINK=False`），NL2SQL 需手动配数据源或等闭环接线；开关打开后恢复自动 `ensure_schema_indexed` + 自动注册 → 立即可问。as-of 只改 Step 7b 局部 `exec_sql`，`gen_result.sql`/缓存/历史不动。**风险（仅联动开启时）**：connector 表清单缓存（`get_all_tables_info(use_cache=True)`）——新落库表有时需重启后端或等缓存刷新才可问。 |
+| **调度系统** | 🟢 同构独立 | `crawl/scheduler.py` 镜像 extraction scheduler，**两套独立 tick**，不共享状态；cron 匹配收口共享 `utils/cron.cron_match`，双方同实现（无双实现漂移），crawl 不再 import extraction。 |
+| **租户生命周期** | 🟢 并列挂载 | `tenant.ensure_active/shutdown` 在 extraction scheduler 旁并列 start/stop crawl scheduler；懒启动语义不变。 |
+| **告警** | 🟡 共用命名空间 | crawl 漂移复用 `alerts.send_alert_to_channels` + `AlertHistory(rule_id="drift")`。**观察**：若未来 extraction 也出漂移告警且同用 `rule_id="drift"` 会混流，需加来源字段区分（当前仅 crawl 使用，无冲突）。 |
+| **观测指标** | 🟢 前缀隔离 | crawl 5 个指标系列 `crawl_*` 全带 tenant+source 标签进共享 Prometheus 注册表；`/metrics` 仍走 JWT。无标签冲突。 |
+| **meta 库 schema** | 🟡 部署依赖 | `models/__init__` 注册 crawl → 新增 2 表 + 2 列。**部署链要求**：`alembic upgrade head` 需对齐；旧环境 head 滞后时先 `alembic stamp` 对齐（已有踩坑记录）。 |
+| **认证 / RBAC** | 🟢 复用不新增 | 全部走既有 JWT + `_require_role`（viewer/editor/super），无新权限模型，不透支 auth。 |
+| **前端主平台** | 🟢 独立 + 少量分支 | `/crawl` + `/crawl-dist` 挂载；统一 SPA 壳导航含 crawl 入口；`frontend-extraction` TasksView 向导加「公网爬取」源类型分支 + 落库表/快照深链。**crawl 前端是独立 Vite 工程，主前端代码零改动**；唯一耦合是 `nl2sql_*` localStorage 键约定。 |
+| **存储 / 资源** | 🟡 资源叠加 | crawl_raw 磁盘（有 TTL）+ 任务/快照表增长（有 TTL）+ 定时任务 + 并发（独立于 extraction 并发池）。**观察**：与 extraction 同时高峰会叠加资源消耗；配额只限 crawl 自身。 |
+| **安全面** | 🟢 正向加固 | SSRF / 全局黑名单 / 配额 / 审批 / 配置快照脱敏（剥离 cookies/login/凭据头）把新引入的公网抓取能力**门控起来**；黑名单在 compliance 与 engine 双保险，对 extraction 跑 crawl 源同样生效（正确的隔离）。 |
+
+### 8.3 需要关注的风险清单（按优先级）
+
+1. **🟡 meta 库迁移对齐**（部署）：crawl 依赖 4 个 Alembic 迁移，升级部署必须 `alembic upgrade head`；多环境 head 漂移是既存工程债（全模块评估 P1 迁移补全）。
+2. **🟡 NL2SQL 可查性缓存**（体验，仅联动开启时）：新落库表依赖 schema 索引缓存一致性；极新表可能需重启后端才可问（已记录 `get_all_tables_info` 缓存坑）。默认独立模式下不触发，此风险暂不暴露。
+3. **🟡 资源叠加**（运维）：磁盘 + 并发 + 定时任务叠加；已由 TTL/配额治理，但无全局资源预算，需观察峰值。
+4. **🟢 低危观察**：crawl 漂移 `rule_id="drift"` 告警命名空间；crawl 前端独立工程需随主版本同步构建部署（产物已入库，实为一次性）。
+
+---
+
+## 9. 已知边界 / 待办（非影响面，供排期）
+
+- 黑名单**重定向链未拦截**（httpx 302 到黑名单域暂不拦，V2 可加 event_hook）。
+- `to_rag` 仍是死配置（知识库嵌入链路 = 全模块 P1 待办 embed 模型标记，本次不接线）。
+- 任务历史无分页/失败明细全表（当前按 source_id + limit）。
+- 模板市场为内置只读目录，无用户投稿/审核（PRD 默认内置预置）。
