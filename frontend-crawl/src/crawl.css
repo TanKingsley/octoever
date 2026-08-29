@@ -266,6 +266,9 @@ td .zero{color:var(--c-warning);font-weight:600}
 .form-card-head .sens-tag{margin-left:6px}
 .form-card-body{padding:14px 14px 2px}
 
+/* ── 采集源类型实时注释 ── */
+.type-desc{margin-top:5px;font-size:11.5px;line-height:1.6;color:#64748b;background:var(--c-surface-alt);border:1px dashed var(--c-border);border-radius:7px;padding:6px 9px}
+
 /* ── 必填校验：红星 + 未填输入框标红 ── */
 .form-label .req{color:#e0533d;font-weight:700}
 .req-invalid{border-color:#e0533d!important;background:rgba(224,83,61,.05)!important}

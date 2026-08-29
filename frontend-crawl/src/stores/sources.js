@@ -18,6 +18,14 @@ export const TYPE_LABEL = {
   api: 'API',
 }
 
+/* 采集源类型实时注释（表单「采集源类型」下拉下方展示） */
+export const TYPE_DESC = {
+  list_page: '列表页：从种子 URL 抓列表页 → 按「条目选择器」抽出详情链接 → 逐条进详情页产出 1 条；列表页本身不产出',
+  single_page: '单页：种子 URL 即目标页，整页正文直接产出 1 条，无需条目选择器',
+  sitemap: '站点地图：从 sitemap.xml 展开全部 URL，逐个抓取产出',
+  api: 'API：调用 JSON 接口，按返回字段映射产出条目',
+}
+
 function outcomeKey(o) { return o === 'ok' ? 'ok' : o === 'http_4xx' ? 'e4xx' : o === 'http_5xx' ? 'e5xx' : 'err' }
 
 /* 解析 Prometheus 文本格式的 crawl_* 系列，按 source_id 聚合。 */

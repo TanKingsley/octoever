@@ -33,6 +33,7 @@
                 <select class="form-select" v-model="form.type">
                   <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
                 </select>
+                <div class="type-desc">{{ TYPE_DESC[form.type] }}</div>
               </div>
               <div class="form-group">
                 <label class="form-label">User-Agent</label>
@@ -297,7 +298,7 @@
 <script setup>
 import { reactive, ref, computed, watch, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
+import { useSourceStore, TYPE_LABEL, TYPE_DESC } from '../stores/sources.js'
 
 const props = defineProps({ source: { type: Object, default: null }, template: { type: Object, default: null } })
 const emit = defineEmits(['close', 'saved'])
