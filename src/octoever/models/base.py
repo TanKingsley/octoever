@@ -105,3 +105,9 @@ def init_meta_db() -> None:
         ensure_rag_meta_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ rag_meta 补列失败（不影响启动，后续 RAG 证据不落库）: {e}")
+    # extraction_results 补 review_reason（PIPL 敏感字段闸门标记）
+    try:
+        from .utilities import ensure_extraction_review_columns
+        ensure_extraction_review_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ extraction_results 补列失败（不影响启动，后续敏感字段命中标记不落库）: {e}")

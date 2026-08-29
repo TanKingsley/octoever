@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
+import pytest
+
 from octoever.extraction.engine_extract import (
     _calc_confidence,
     _extract_by_regex,
     _extract_token_count,
     _parse_json_response,
+    _sensitive_hits,
     _validate_fields,
 )
 
@@ -143,6 +148,124 @@ class TestValidateFields:
 
         errors, _ = _validate_fields({"id_card": "12345"}, config)
         assert len(errors) == 1
+
+
+# ---------------------------------------------------------------------------
+# PIPL 敏感字段闸门（_sensitive_hits + 正则路径 pending_review）
+# ---------------------------------------------------------------------------
+
+class TestSensitiveGate:
+    def _config(self, **over):
+        fields = [{"name": "id_card", "label": "身份证号", "sensitive": True},
+                  {"name": "name", "label": "姓名"}]
+        return _mk_config(fields=fields, **over)
+
+    def test_hits_sensitive_value(self):
+        assert _sensitive_hits({"id_card": "330483199001011234"}, self._config()) == ["身份证号"]
+
+    def test_empty_value_no_hit(self):
+        assert _sensitive_hits({"id_card": ""}, self._config()) == []
+
+    def test_non_sensitive_field_ignored(self):
+        assert _sensitive_hits({"name": "张三"}, self._config()) == []
+
+    def test_regex_sensitive_hit_pending_review(self):
+        config = _mk_config(fields=[
+            {"name": "id_card", "label": "身份证号", "sensitive": True,
+             "validation": r"(\d{17}[\dXx])"},
+            {"name": "name", "label": "姓名", "validation": r"([一-龥]{2,4})"},
+        ])
+        result = _extract_by_regex(
+            "嫌疑人张三身份证330483199001011234", "src_s_01", 0, config, None
+        )
+        # 敏感字段命中 → pending_review + review_reason + error 说明
+        assert result["status"] == "pending_review"
+        assert result["review_reason"] == "敏感字段命中（需人工确认）"
+        assert "身份证号" in result["error"]
+        assert result["extracted"]["id_card"] == "330483199001011234"
+
+    def test_regex_sensitive_no_value_success(self):
+        config = _mk_config(fields=[
+            {"name": "id_card", "label": "身份证号", "sensitive": True,
+             "validation": r"(\d{17}[\dXx])"},
+        ])
+        result = _extract_by_regex("文本里没有身份证", "src_s_02", 0, config, None)
+        # 敏感字段声明但未抽出值 → 不误伤，仍为 success
+        assert result["status"] == "success"
+        assert result["review_reason"] == ""
+
+    def test_regex_sensitive_plus_blocking_failed(self):
+        config = _mk_config(
+            block_on_required=True,
+            fields=[{"name": "id_card", "label": "身份证号", "sensitive": True,
+                     "validation": r"(\d{17}[\dXx])", "required": True}],
+        )
+        result = _extract_by_regex("无身份证", "src_s_03", 0, config, None)
+        # 阻断性必填缺失优先 → failed（敏感命中不覆盖 failed）
+        assert result["status"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# _trigger_review：PIPL 敏感字段命中 → 自动建审核记录（rule_id="sensitive"）+ 去重
+# ---------------------------------------------------------------------------
+
+class TestSensitiveReviewTrigger:
+    def _mk_task(self):
+        from octoever.extraction.store import ExtractionTask
+        return ExtractionTask(id="t_sens_01", name="敏感任务", config_id="", status="finished")
+
+    def _save_sensitive_results(self, task_id: str):
+        from octoever.extraction.store import get_extraction_store
+        store = get_extraction_store("default")
+        # 不建任务行：_trigger_review 只需 task.id + 结果行（无外键依赖）
+        store.save_results(task_id, [
+            {"id": "r1", "index": 0, "status": "pending_review",
+             "review_reason": "敏感字段命中（需人工确认）",
+             "extracted": {"id_card": "330483199001011234"},
+             "created_at": datetime(2026, 8, 29, 10, 0, 0)},
+            {"id": "r2", "index": 1, "status": "success", "review_reason": "",
+             "extracted": {"name": "张三"},
+             "created_at": datetime(2026, 8, 29, 10, 0, 1)},
+        ])
+        return store
+
+    @pytest.mark.asyncio
+    async def test_trigger_review_creates_sensitive_record(self):
+        from octoever.extraction.engine_review import _trigger_review
+        from octoever.review.store import get_review_store
+        task = self._mk_task()
+        self._save_sensitive_results("t_sens_01")
+        await _trigger_review(task, "default")
+        records = get_review_store("default").list_records(limit=99999)
+        sens = [r for r in records if r.rule_id == "sensitive"]
+        assert len(sens) == 1
+        assert sens[0].task_id == "t_sens_01"
+        assert sens[0].result_id == "r1"
+        assert sens[0].status == "pending"
+        # 普通 success 结果不建敏感审核记录
+        assert len(records) == 1
+
+    @pytest.mark.asyncio
+    async def test_trigger_review_dedupes_sensitive_records(self):
+        from octoever.extraction.engine_review import _trigger_review
+        from octoever.review.store import get_review_store
+        task = self._mk_task()
+        self._save_sensitive_results("t_sens_01")
+        await _trigger_review(task, "default")
+        await _trigger_review(task, "default")
+        records = get_review_store("default").list_records(limit=99999)
+        sens = [r for r in records if r.rule_id == "sensitive"]
+        assert len(sens) == 1  # 重复触发不重复建
+
+    @pytest.mark.asyncio
+    async def test_trigger_review_sensitive_survives_persist(self):
+        """review_reason 标记经 save_results 落库后仍可读回（此前被丢弃导致闸门失效）。"""
+        from octoever.extraction.store import get_extraction_store
+        store = self._save_sensitive_results("t_sens_01")
+        results = store.get_results("t_sens_01", limit=99999)
+        r1 = next(r for r in results if r["id"] == "r1")
+        assert r1["status"] == "pending_review"
+        assert r1["review_reason"] == "敏感字段命中（需人工确认）"
 
 
 # ---------------------------------------------------------------------------

@@ -287,3 +287,24 @@ def ensure_rag_meta_columns(engine) -> list[str]:
     if added:
         logger.info(f"📋 rag_meta 补列: {', '.join(added)}")
     return added
+
+
+def ensure_extraction_review_columns(engine) -> list[str]:
+    """给 extraction_results 补 review_reason TEXT 列（幂等，跨 SQLite/MySQL）。
+
+    PIPL 敏感字段闸门：引擎把命中敏感字段的结果标 pending_review 并写 review_reason，
+    审核模块（_trigger_review）据此建审核记录。create_all 不碰已有表，这里先自省再 ALTER。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    added: list[str] = []
+    with engine.connect() as conn:
+        existing = {c["name"] for c in inspector.get_columns("extraction_results")}
+        if "review_reason" not in existing:
+            conn.execute(sa_text("ALTER TABLE extraction_results ADD COLUMN review_reason TEXT"))
+            added.append("extraction_results.review_reason")
+        conn.commit()
+    if added:
+        logger.info(f"📋 extraction_results 补列: {', '.join(added)}")
+    return added

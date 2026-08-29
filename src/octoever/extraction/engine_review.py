@@ -8,17 +8,45 @@ logger = logging.getLogger(__name__)
 
 
 async def _trigger_review(task, tenant_id: str = "default") -> None:
-    """任务完成后检查审核规则，匹配则创建审核记录（异步）。"""
+    """任务完成后触发审核：
+
+    1. PIPL 敏感字段命中（引擎标 pending_review + review_reason）→ 无条件建审核记录，
+       无需配置规则——命中即须人工确认后才允许落库。
+    2. 配置了审核规则 → 按规则条件匹配建审核记录（原有逻辑）。
+    """
     try:
         from ..review.store import get_review_store, ReviewRecord
         from ..extraction.store import get_extraction_store
         review_store = get_review_store(tenant_id)
         ext_store = get_extraction_store(tenant_id)
-        rules = review_store.list_rules()
-        if not rules:
-            return
         results = ext_store.get_results(task.id, limit=99999)
         if not results:
+            return
+        rules = review_store.list_rules()
+
+        # ① PIPL 敏感字段命中 → 无条件建审核记录（去重：同任务同结果已有则不重复建）
+        sensitive_results = [
+            r for r in results
+            if r.get("status") == "pending_review"
+            and r.get("review_reason") == "敏感字段命中（需人工确认）"
+        ]
+        if sensitive_results:
+            auditor = _pick_auditor(review_store)
+            existing = {r.result_id for r in review_store.list_records(days=3650, limit=99999)
+                        if r.task_id == task.id and r.rule_id == "sensitive"}
+            for r in sensitive_results:
+                rid = r.get("id", "")
+                if rid in existing:
+                    continue
+                review_store.add_record(ReviewRecord(
+                    task_id=task.id, result_id=rid,
+                    rule_id="sensitive", auditor_username=auditor,
+                    status="pending",
+                ))
+                logger.info(f"[审核] PIPL 敏感字段命中 → 审核记录: task={task.id} result={rid} auditor={auditor}")
+
+        # ② 规则条件匹配（原有）
+        if not rules:
             return
         for rule in rules:
             if not rule.enabled:
@@ -41,6 +69,20 @@ async def _trigger_review(task, tenant_id: str = "default") -> None:
                     logger.info(f"[审核] 已创建审核记录: task={task.id} result={result.get('id','')} auditor={rule.primary_auditor}")
     except Exception as e:
         logger.warning(f"[审核] 创建审核记录失败: {e}")
+
+
+def _pick_auditor(review_store) -> str:
+    """敏感字段审核记录优先派给在线审核员，其次任一审核员；都无则留空（审核台可处理）。"""
+    try:
+        auditors = review_store.list_auditors()
+        for a in auditors:
+            if getattr(a, "status", "") == "online":
+                return a.username or ""
+        if auditors:
+            return auditors[0].username or ""
+    except Exception:
+        pass
+    return ""
 
 
 def _match_review_conditions(rule, result: dict) -> bool:

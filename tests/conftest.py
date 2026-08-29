@@ -12,6 +12,39 @@ from sqlalchemy.engine import Engine
 
 from octoever.embedding import EmbeddingProvider
 
+
+# ---- SQLite DateTime 宽松处理器 ----
+# 生产代码大量用 'YYYY-MM-DD HH:MM:SS' 字符串写 DateTime 列（review_records / review_logs
+# / audit_log 等，MySQL 会隐式转换）。SQLite 的 DATETIME bind 处理器严格拒绝字符串 →
+# 这些路径在测试环境无法插库。这里给测试库的 SQLite DATETIME 打宽松补丁，贴近生产行为。
+
+def _install_sqlite_datetime_coercion() -> None:
+    import datetime as _dt
+    import sqlalchemy.dialects.sqlite.base as _sqb
+
+    if getattr(_sqb.DATETIME, "_lenient_patched", False):
+        return
+    _orig_bind = _sqb.DATETIME.bind_processor
+
+    def _lenient_bind(self, dialect):
+        strict = _orig_bind(self, dialect)
+
+        def _process(value):
+            if value is None or isinstance(value, _dt.datetime):
+                return strict(value) if strict else value
+            if isinstance(value, _dt.date) and not isinstance(value, _dt.datetime):
+                return strict(value) if strict else value
+            try:
+                parsed = _dt.datetime.strptime(str(value)[:19], "%Y-%m-%d %H:%M:%S")
+                return strict(parsed) if strict else parsed
+            except (ValueError, TypeError):
+                return value  # 无法解析则原样兜底（正常路径不会触发）
+
+        return _process
+
+    _sqb.DATETIME.bind_processor = _lenient_bind
+    _sqb.DATETIME._lenient_patched = True
+
 # ---- Mock Embedding Provider ----
 
 class MockEmbeddingProvider(EmbeddingProvider):
@@ -52,6 +85,7 @@ def _meta_db_session(tmp_path_factory):
     from octoever.config import settings
 
     global _ORIG_META_DATABASE_URL
+    _install_sqlite_datetime_coercion()  # 测试库允许字符串写 DateTime（贴近 MySQL 隐式转换）
     _ORIG_META_DATABASE_URL = settings.meta_database_url
     db_path = tmp_path_factory.mktemp("meta") / "meta_test.db"
     settings.meta_database_url = f"sqlite:///{db_path}"

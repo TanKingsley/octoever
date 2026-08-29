@@ -306,6 +306,20 @@ async def update_record(record_id: str, request: Request):
         raise HTTPException(status_code=400, detail="无效操作: " + (action or "空"))
     record.locked_by = ""; record.locked_at = ""  # 操作完成自动解锁
     record.completed_at = _now()
+    # PIPL 敏感字段闸门放行：通过/修正后，把被拦截的 pending_review 结果翻回 success，
+    # 使其可正常落库（save_results_to_db 只放行 success）。
+    if action in ("approve", "correct"):
+        try:
+            from ..extraction.store import get_extraction_store
+            ext_store = get_extraction_store(get_tenant(request))
+            results = ext_store.get_results(record.task_id, limit=99999)
+            res = next((r for r in results if r.get("id") == record.result_id), None)
+            if res and res.get("status") == "pending_review":
+                ext_store.update_result(record.task_id, record.result_id,
+                                        {"status": "success", "review_reason": ""})
+                logger.info(f"审核通过联动放行结果: task={record.task_id} result={record.result_id}")
+        except Exception as e:
+            logger.warning(f"审核通过联动结果失败: {e}")
     if "audit_duration_sec" not in body:
         try:
             created = _time.mktime(_time.strptime(record.created_at, "%Y-%m-%d %H:%M:%S"))

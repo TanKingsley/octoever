@@ -186,18 +186,27 @@ async def _extract_one(
             parsed = _parse_json_response(raw)
             if parsed and isinstance(parsed, dict):
                 field_errors, has_blocking = _validate_fields(parsed, config)
+                sensitive_hits = _sensitive_hits(parsed, config)
                 confidence = _calc_confidence(parsed, config, raw)
 
                 result["extracted"] = parsed
                 result["confidence"] = confidence
                 result["raw_response"] = _clip_output(raw)
+                result["review_reason"] = ""
                 if has_blocking:
                     result["status"] = "failed"
                     result["error"] = "必填字段缺失: " + "; ".join(field_errors[:3])
+                elif field_errors or sensitive_hits:
+                    # PIPL 敏感字段命中 → pending_review，人工确认后才允许落库
+                    # （save_results_to_db 会拦下 pending_review 条目）
+                    result["status"] = "pending_review"
+                    reasons = list(field_errors[:3])
+                    if sensitive_hits:
+                        result["review_reason"] = "敏感字段命中（需人工确认）"
+                        reasons.append(f"敏感字段命中（需人工确认）: {', '.join(sensitive_hits)}")
+                    result["error"] = "; ".join(reasons)
                 else:
-                    result["status"] = "pending_review" if field_errors else "success"
-                    if field_errors:
-                        result["error"] = "; ".join(field_errors[:3])
+                    result["status"] = "success"
                 input_t, output_t, total_t = _extract_token_count(response)
                 result["token_usage"] = total_t
                 result["input_tokens"] = input_t
@@ -280,9 +289,20 @@ def _extract_by_regex(content: str, source_ref: str, index: int,
 
     result["extracted"] = extracted
     result["confidence"] = confidence
-    result["status"] = "failed" if has_blocking else ("pending_review" if errors else "success")
-    if errors:
-        result["error"] = "; ".join(errors[:3])
+    result["review_reason"] = ""
+    sensitive_hits = _sensitive_hits(extracted, config)
+    if has_blocking:
+        result["status"] = "failed"
+    elif errors or sensitive_hits:
+        # PIPL 敏感字段命中 → pending_review，人工确认后才允许落库
+        result["status"] = "pending_review"
+        reasons = list(errors[:3])
+        if sensitive_hits:
+            result["review_reason"] = "敏感字段命中（需人工确认）"
+            reasons.append(f"敏感字段命中（需人工确认）: {', '.join(sensitive_hits)}")
+        result["error"] = "; ".join(reasons)
+    else:
+        result["status"] = "success"
     result["duration_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
     return result
 
@@ -438,6 +458,22 @@ def _validate_fields(data: dict, config: ExtractionConfig | None) -> tuple[list[
                 if allowed and str(value) not in allowed:
                     errors.append(f"枚举越界: {f.get('label', name)}")
     return errors, has_blocking
+
+
+def _sensitive_hits(data: dict, config: ExtractionConfig | None) -> list[str]:
+    """PIPL 敏感字段闸门：返回命中的敏感字段标签（fields 声明 sensitive 且抽出值非空）。
+
+    命中即由调用方把结果置为 pending_review，人工确认后才允许落库。
+    """
+    hits = []
+    if not config or not config.fields:
+        return hits
+    for f in config.fields:
+        if f.get("sensitive"):
+            name = f.get("name", "")
+            if data.get(name) not in (None, ""):
+                hits.append(f.get("label") or name)
+    return hits
 
 
 def _calc_confidence(data: dict, config: ExtractionConfig | None, raw: str) -> dict:

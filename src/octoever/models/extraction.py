@@ -110,6 +110,7 @@ class ExtractionResult(Base):
     raw_response: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(24), default="success")
     error: Mapped[str] = mapped_column(Text, default="")
+    review_reason: Mapped[str] = mapped_column(Text, default="")  # PIPL 敏感字段命中标记（pending_review 的补充说明）
     duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
     model_name: Mapped[str] = mapped_column(String(128), default="")
     token_usage: Mapped[int] = mapped_column(Integer, default=0)
