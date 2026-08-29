@@ -234,11 +234,12 @@ async def reject_source(source_id: str, req: dict, request: Request):
 # ── 版本快照（P2-①：历史回溯 + 超管恢复） ──
 
 @router.get("/versions")
-async def list_source_versions(request: Request, source_id: str = "", limit: int = 50):
-    """版本列表（snapshot_at 倒序，不含 data）。按 source_id 过滤（空 = 全部）。"""
+async def list_source_versions(request: Request, source_id: str = "", table: str = "", limit: int = 50):
+    """版本列表（snapshot_at 倒序，不含 data）。按 source_id / target_table 过滤（空 = 全部）。"""
     _require_role(request, "viewer")
     tenant = get_tenant(request)
-    return _list_versions(tenant, source_id.strip() or None, limit=limit)
+    return _list_versions(tenant, source_id.strip() or None,
+                          target_table=table.strip() or None, limit=limit)
 
 
 @router.get("/versions/{version_id}")

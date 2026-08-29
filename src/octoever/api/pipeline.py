@@ -887,10 +887,30 @@ async def run_pipeline(
         logger.info(f"[{request_id}] Step 7/8 — DML 跳过自动执行，等待确认/审批")
 
     # 7b. 执行 SQL
+    asof_note = ""
+    _asof_shadows: list[str] = []
     if req.execute and gen_result.sql and not validation_errors and not is_dml:
         logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
-        exec_result = await get_executor(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names)).execute_async(
-            gen_result.sql, max_rows=getattr(req, "max_rows", None)
+        executor = get_executor(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
+        exec_sql = gen_result.sql
+        # as-of 时间回溯：改写 SQL 指向版本快照影子表，不动现网表。
+        # 用局部 exec_sql 承接改写，gen_result.sql 一字不动——缓存/历史/训练库仍存原始 SQL。
+        if getattr(req, "as_of", None):
+            try:
+                from ..crawl.asof import apply_asof
+                exec_sql, _asof_shadows, _asof_warns = apply_asof(
+                    exec_sql, as_of=req.as_of, engine=executor.engine,
+                    tenant_id=tenant_id, dialect=req.dialect,
+                )
+                if _asof_shadows:
+                    asof_note = f"按版本快照回溯执行（影子表 {', '.join(_asof_shadows)}）"
+                elif _asof_warns:
+                    asof_note = "；".join(_asof_warns[:2])
+            except Exception as _e:
+                asof_note = f"as-of 回溯失败，按现网库执行: {type(_e).__name__}"
+                logger.warning(f"[{request_id}] Step 7/8 — as-of 回溯失败: {_e}")
+        exec_result = await executor.execute_async(
+            exec_sql, max_rows=getattr(req, "max_rows", None)
         )
         executed = True
         if exec_result.success:
@@ -920,7 +940,9 @@ async def run_pipeline(
                 except Exception as e:
                     logger.warning(f"[{request_id}] Step 7/8 — 脱敏失败: {e}")
             _think(f"查询执行成功，返回 {row_count} 行 × {len(columns)} 列", "7")
-            _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated, "elapsed_ms": round((time.perf_counter()-t7)*1000)})
+            _emit({"stage": "execution", "status": "done", "row_count": row_count, "truncated": truncated,
+                   "elapsed_ms": round((time.perf_counter()-t7)*1000),
+                   **({"as_of": True, "note": asof_note} if _asof_shadows else {})})
             logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
         else:
             # DML 需确认/审批 → 不是错误，标记跳过
@@ -934,6 +956,13 @@ async def run_pipeline(
                 exec_err = translate(exec_result.error, context="db")
                 _emit({"stage": "execution", "status": "error", "error": exec_err})
                 logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
+        # as-of 影子表清理：执行完即删，不留痕迹（失败不阻断）
+        if _asof_shadows:
+            try:
+                from ..crawl.asof import drop_shadow_tables
+                drop_shadow_tables(executor.engine, _asof_shadows)
+            except Exception as _e:
+                logger.warning(f"[{request_id}] Step 7/8 — as-of 影子表清理失败: {_e}")
     elif not req.execute:
         _emit({"stage": "execution", "status": "skipped"})
         logger.info(f"[{request_id}] Step 7/8 — 执行跳过 (execute=false)")
@@ -1157,4 +1186,5 @@ async def run_pipeline(
         confidence={"score": confidence.score, "level": confidence.level,
                     "details": confidence.details, "warnings": confidence.warnings,
                     "semantic_check": confidence.semantic_check} if confidence else None,
+        as_of_note=asof_note,
     )

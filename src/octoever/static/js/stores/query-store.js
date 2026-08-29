@@ -133,7 +133,12 @@ var QueryStore = reactive({
   _dsSelMenuMaxH: 320,
 
   /* Options */
-  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false, masking: localStorage.getItem('nl2sql_mask')==='1', qaMode: localStorage.getItem('nl2sql_qamode')==='rag' ? 'rag' : 'sql', kbId: '', kbTarget: '' /* ''默认 | kb单库 | folder文件夹 */, datasourceId: '', dbName: '', dbNames: [] },
+  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false, masking: localStorage.getItem('nl2sql_mask')==='1', qaMode: localStorage.getItem('nl2sql_qamode')==='rag' ? 'rag' : 'sql', kbId: '', kbTarget: '' /* ''默认 | kb单库 | folder文件夹 */, datasourceId: '', dbName: '', dbNames: [], asOf: '' },
+
+  /* as-of 时间回溯（crawl 版本快照） */
+  versions: [],          // 回溯候选版本列表 [{id, label}]
+  asofOpen: false,       // 回溯下拉展开态
+  _versionsLoaded: false,
 
   /* Chat messages (for rendering) */
   messages: [],
@@ -623,6 +628,7 @@ var QueryStore = reactive({
         ...(this.opts.kbTarget === 'kb' && this.opts.kbId ? { kb_id: this.opts.kbId } : {}),
         ...(this.opts.datasourceId ? { datasource_id: this.opts.datasourceId } : {}),
         ...this._dbBody(),
+        ...(this.opts.asOf ? { as_of: this.opts.asOf } : {}),
         top_k_schema: 8, top_k_fewshot: 5,
         conversation_id: this.currentConvId,
         prompt_template_id: this.selectedTplId || undefined,
@@ -862,6 +868,26 @@ var QueryStore = reactive({
   _datasourceKey() { return 'nl2sql_datasource_' + ((App && App.tenant_id) || 'default'); },
   _dbKey() { return 'nl2sql_db_' + ((App && App.tenant_id) || 'default') + '_' + (this.opts.datasourceId || ''); },
   _effectiveDatasource() { return this.datasources.find(d => d.id === this.opts.datasourceId) || null; },
+  // 时间回溯候选：爬虫版本快照列表（懒加载，首次展开才 fetch）
+  async loadVersions() {
+    if (this._versionsLoaded) return;
+    try {
+      const r = await fetch('/api/v1/crawl/versions?limit=50');
+      const list = await r.json();
+      const arr = Array.isArray(list) ? list : [];
+      this.versions = arr.map(v => ({
+        id: String(v.id),
+        label: `${v.target_table || '?'} · ${v.snapshot_at || ''} · ${v.row_count != null ? v.row_count + '行' : ''}`
+      }));
+      this._versionsLoaded = true;
+    } catch(e) { console.error('加载回溯版本失败', e); this.versions = []; }
+  },
+  toggleAsof() {
+    this.asofOpen = !this.asofOpen;
+    if (this.asofOpen) this.loadVersions();
+  },
+  clearAsof() { this.opts.asOf = ''; },
+
   async loadDatasources() {
     this.datasourceLoading = true;
     try {

@@ -1159,6 +1159,7 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                     'history_id': data.get('history_id', ''),
                     'confidence': data.get('confidence'),
                     'is_dml': data.get('is_dml', False),
+                    'as_of_note': data.get('as_of_note', ''),
                 })
             except Exception as e:
                 logger.exception(f"[{request_id}] SSE 查询失败")

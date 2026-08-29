@@ -38,6 +38,43 @@ def _row_to_dict(row: CrawlVersion, *, with_data: bool) -> dict:
     return d
 
 
+def snapshot_columns(rows: list[dict]) -> list[str]:
+    """快照行的列集 = 所有行键的并集，跳过 `_` 前缀内部键（如 _crawled_at）与 id。
+
+    恢复建表 / as-of 影子表物化共用，保证与快照行逐列对应。
+    """
+    cols: list[str] = []
+    for row in rows:
+        for k in row.keys():
+            if k == "id" or k.startswith("_"):
+                continue
+            if k not in cols:
+                cols.append(k)
+    return cols
+
+
+def build_typed_table(table_name: str, cols: list[str]):
+    """按快照列集构建带类型的表对象（id 自增主键 + 元数据列类型）。
+
+    duration_ms/confidence_avg → Float，source_ref → String(500)，task_id → String(32)，其余 Text。
+    与 engine_persist 落库建表类型一致，保证同构可查。
+    """
+    import sqlalchemy as sa
+
+    columns = [sa.Column("id", sa.Integer, primary_key=True, autoincrement=True)]
+    for cn in cols:
+        if cn in ("duration_ms", "confidence_avg"):
+            coltype = sa.Float
+        elif cn == "source_ref":
+            coltype = sa.String(500)
+        elif cn == "task_id":
+            coltype = sa.String(32)
+        else:
+            coltype = sa.Text
+        columns.append(sa.Column(cn, coltype))
+    return sa.Table(table_name, sa.MetaData(), *columns)
+
+
 def record_snapshot(tenant_id: str, source_id: str, source_name: str,
                     target_table: str, datasource_id: str, task_id: str,
                     rows: list[dict]) -> int | None:
@@ -72,17 +109,40 @@ def record_snapshot(tenant_id: str, source_id: str, source_name: str,
         session.close()
 
 
-def list_versions(tenant_id: str, source_id: str | None = None, limit: int = 50) -> list[dict]:
-    """版本列表，snapshot_at 倒序，**不含 data**（列表轻量）。"""
+def list_versions(tenant_id: str, source_id: str | None = None,
+                  target_table: str | None = None, limit: int = 50) -> list[dict]:
+    """版本列表，snapshot_at 倒序，**不含 data**（列表轻量）。
+
+    可按 source_id 或 target_table 过滤（空 = 不过滤，向后兼容）。
+    """
     session = get_meta_session()
     try:
         q = session.query(CrawlVersion).filter(CrawlVersion.tenant_id == tenant_id)
         if source_id:
             q = q.filter(CrawlVersion.source_id == source_id)
+        if target_table:
+            q = q.filter(CrawlVersion.target_table == target_table)
         rows = q.order_by(CrawlVersion.snapshot_at.desc(), CrawlVersion.id.desc()).limit(
             max(1, min(int(limit), 500))
         ).all()
         return [_row_to_dict(r, with_data=False) for r in rows]
+    finally:
+        session.close()
+
+
+def latest_snapshot_before(tenant_id: str, target_table: str, dt: datetime) -> dict | None:
+    """目标表在 dt 时刻（含）之前最近的一条版本快照，含 data。
+
+    as-of 时间回溯：`snapshot_at <= dt` 取最新；无则 None。
+    """
+    session = get_meta_session()
+    try:
+        row = session.query(CrawlVersion).filter(
+            CrawlVersion.tenant_id == tenant_id,
+            CrawlVersion.target_table == target_table,
+            CrawlVersion.snapshot_at <= dt,
+        ).order_by(CrawlVersion.snapshot_at.desc(), CrawlVersion.id.desc()).first()
+        return _row_to_dict(row, with_data=True) if row else None
     finally:
         session.close()
 
@@ -143,30 +203,13 @@ def restore_version(tenant_id: str, version_id: int,
     engine = get_connector(tenant_id, ver.get("datasource_id") or None).engine
 
     # 列集 = 所有行键的并集，跳过 `_` 前缀内部键（如 _crawled_at）与 id
-    cols: list[str] = []
-    for row in rows:
-        for k in row.keys():
-            if k == "id" or k.startswith("_"):
-                continue
-            if k not in cols:
-                cols.append(k)
+    cols = snapshot_columns(rows)
 
     inspector = sa.inspect(engine)
     table_exists = target_table in inspector.get_table_names()
     with engine.connect() as conn:
         if not table_exists:
-            columns = [sa.Column("id", sa.Integer, primary_key=True, autoincrement=True)]
-            for cn in cols:
-                if cn in ("duration_ms", "confidence_avg"):
-                    coltype = sa.Float
-                elif cn == "source_ref":
-                    coltype = sa.String(500)
-                elif cn == "task_id":
-                    coltype = sa.String(32)
-                else:
-                    coltype = sa.Text
-                columns.append(sa.Column(cn, coltype))
-            tb = sa.Table(target_table, sa.MetaData(), *columns)
+            tb = build_typed_table(target_table, cols)
             tb.create(engine)
             _log("INFO", f"[crawl] 恢复建表: {target_table} ({len(cols)} 列)")
         else:
