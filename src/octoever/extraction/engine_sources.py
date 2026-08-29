@@ -123,8 +123,11 @@ async def _count_source(source: dict, emit_log: Callable[[str, str], None], tena
         files = list(p.rglob(pattern)) if recursive else list(p.glob(pattern))
         return len([f for f in files if f.is_file()][:1000])
     elif src_type == "crawl":
-        # 公网爬取：按 fetch_limit 估算（不实际抓取）
-        return int(source.get("fetch_limit") or 200)
+        # 公网爬取：按 fetch_limit × 源数估算上限（不实际抓取）；兼容单源 crawl_source_id
+        ids = [s for s in (source.get("crawl_source_ids") or []) if s]
+        if not ids and (source.get("crawl_source_id") or "").strip():
+            ids = [source.get("crawl_source_id")]
+        return len(ids) * int(source.get("fetch_limit") or 200)
     return 0
 
 
@@ -326,32 +329,55 @@ async def _read_existing_files(source: dict, store, current_model: ModelConfig |
 
 
 async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> list[dict]:
-    """从公网采集源读取。source = {"type": "crawl", "crawl_source_id": "cs_xxx", "fetch_limit": 500}。
+    """从公网采集源读取。source 支持两种形态：
 
-    加载已批准并启用的 CrawlSource 配置，走爬取引擎产出 `[{ref: "crawl:{url}", content}]`。
+    - 单源：`{"type": "crawl", "crawl_source_id": "cs_xxx", "fetch_limit": 500}`
+    - 多源：`{"type": "crawl", "crawl_source_ids": ["cs_a", "cs_b"], "concurrency": 2, "fetch_limit": 500}`
+
+    加载已批准并启用的 CrawlSource 配置，走爬取引擎产出 `[{ref: "crawl:{url}", content}]`；
+    多源在并发上限内同时跑（各源仍守自己的限速/robots/反爬），跨源按 ref 去重合并。
     """
-    crawl_source_id = (source.get("crawl_source_id") or "").strip()
-    if not crawl_source_id:
-        raise ValueError("公网爬取数据源需指定 crawl_source_id")
+    ids = [s for s in (source.get("crawl_source_ids") or []) if s]
+    if not ids and (source.get("crawl_source_id") or "").strip():
+        ids = [source.get("crawl_source_id").strip()]
+    if not ids:
+        raise ValueError("公网爬取数据源需指定 crawl_source_id 或 crawl_source_ids")
     from ..crawl.source_store import get_crawl_source_store
-    cfg = get_crawl_source_store().get(tenant_id, crawl_source_id)
-    if cfg is None:
-        raise ValueError(f"采集源不存在: {crawl_source_id}")
-    from ..crawl.engine import run_crawl
-    emit_log("INFO", f"[爬取] 采集源: {cfg.get('name')} id={crawl_source_id} type={cfg.get('type')}")
-    stats: dict = {}
-    items = await run_crawl(
-        cfg,
+    store = get_crawl_source_store()
+    cfgs = []
+    for sid in ids:
+        cfg = store.get(tenant_id, sid)
+        if cfg is None:
+            raise ValueError(f"采集源不存在: {sid}")
+        cfgs.append(cfg)
+    fetch_limit = int(source.get("fetch_limit") or 200)
+    if len(cfgs) == 1:
+        # 单源：走原路径（日志/漂移/去重语义一字不改）
+        from ..crawl.engine import run_crawl
+        cfg = cfgs[0]
+        emit_log("INFO", f"[爬取] 采集源: {cfg.get('name')} id={cfg.get('id')} type={cfg.get('type')}")
+        stats: dict = {}
+        items = await run_crawl(
+            cfg,
+            emit_log=emit_log,
+            tenant_id=tenant_id,
+            fetch_limit=fetch_limit,
+            stats=stats,
+        )
+        # 漂移告警：选择器命中率连续低 → 触发 alerts（record_run 自身吞异常，这里兜底）
+        try:
+            from ..crawl.drift import record_run
+            await record_run(cfg, stats, emit_log=emit_log, tenant_id=tenant_id)
+        except Exception as e:
+            emit_log("WARN", f"漂移告警评估失败: {type(e).__name__}")
+        emit_log("INFO", f"[爬取] 产出 {len(items)} 条（去重后）")
+        return items
+    # 多源并发批量编排
+    from ..crawl.orchestrator import run_crawl_batch
+    return await run_crawl_batch(
+        cfgs,
+        concurrency=int(source.get("concurrency") or 1),
         emit_log=emit_log,
         tenant_id=tenant_id,
-        fetch_limit=int(source.get("fetch_limit") or 200),
-        stats=stats,
+        fetch_limit=fetch_limit,
     )
-    # 漂移告警：选择器命中率连续低 → 触发 alerts（record_run 自身吞异常，这里兜底）
-    try:
-        from ..crawl.drift import record_run
-        await record_run(cfg, stats, emit_log=emit_log, tenant_id=tenant_id)
-    except Exception as e:
-        emit_log("WARN", f"漂移告警评估失败: {type(e).__name__}")
-    emit_log("INFO", f"[爬取] 产出 {len(items)} 条（去重后）")
-    return items

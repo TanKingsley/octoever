@@ -74,7 +74,9 @@ code { background:var(--bg); border:1px solid var(--border-light); border-radius
 .pend-actions { margin-top:8px; display:flex; gap:6px; }
 
 /* 表单 */
-.modal-overlay { position:fixed; inset:0; background:rgba(15,23,42,.45); display:flex; align-items:center; justify-content:center; z-index:100; padding:20px; }
+/* 注意：crawl.html 引用 app.css，其 .modal-overlay 默认 opacity:0/visibility:hidden（靠 .open 显示）。
+   本页弹窗走 v-if 控制、无 .open class，必须显式覆盖三个属性，否则弹窗渲染进 DOM 却不可见。 */
+.modal-overlay { position:fixed; inset:0; background:rgba(15,23,42,.45); display:flex; align-items:center; justify-content:center; z-index:100; padding:20px; opacity:1; visibility:visible; pointer-events:auto; }
 .modal-box { background:var(--surface); border-radius:14px; width:100%; max-width:680px; max-height:88vh; display:flex; flex-direction:column; box-shadow:0 20px 60px rgba(0,0,0,.18); }
 .modal-header { display:flex; align-items:center; justify-content:space-between; padding:14px 18px; border-bottom:1px solid var(--border); font-size:15px; font-weight:700; }
 .modal-body { padding:16px 18px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; }

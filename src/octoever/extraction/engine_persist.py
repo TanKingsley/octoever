@@ -12,6 +12,17 @@ from collections.abc import Callable
 logger = logging.getLogger(__name__)
 
 
+def _crawl_row_domain(row: dict) -> str:
+    """快照行的归属域名：source_ref 形如 `crawl:{url}`，取 URL 的注册域（去 www）。"""
+    ref = row.get("source_ref", "") or ""
+    url = ref[len("crawl:"):] if ref.startswith("crawl:") else ref
+    try:
+        from ..crawl.robots import domain_of
+        return domain_of(url)
+    except Exception:
+        return ""
+
+
 async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                               result_ids: list[str] | None = None, tenant_id: str = "default") -> int:
     """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。
@@ -142,16 +153,36 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
         await _ensure_crawl_landing_queryable(tenant_id, datasource_id, target_table, emit_log)
 
     # 爬虫版本快照（P2-①）：本次实际写入的行落一条不可变快照，支持时间回溯查看/恢复
+    # 多源批量：逐源记录快照，行按域名归属到该源 allowed_domains（restore 只还原该源数据）
     if source.get("type") == "crawl" and saved_rows:
         try:
             from ..crawl.source_store import get_crawl_source_store
             from ..crawl.versioning import record_snapshot
 
-            cs_id = (source.get("crawl_source_id") or "").strip()
-            if cs_id:
-                src = get_crawl_source_store().get(tenant_id, cs_id) or {}
-                record_snapshot(tenant_id, cs_id, src.get("name", ""),
-                                target_table, datasource_id or "", task.id, saved_rows)
+            ids = [s for s in (source.get("crawl_source_ids") or []) if s]
+            if not ids and (source.get("crawl_source_id") or "").strip():
+                ids = [source.get("crawl_source_id").strip()]
+            if ids:
+                src_store = get_crawl_source_store()
+                if len(ids) == 1:
+                    cs_id = ids[0]
+                    src = src_store.get(tenant_id, cs_id) or {}
+                    record_snapshot(tenant_id, cs_id, src.get("name", ""),
+                                    target_table, datasource_id or "", task.id, saved_rows)
+                else:
+                    unclaimed = list(saved_rows)
+                    for cs_id in ids:
+                        src = src_store.get(tenant_id, cs_id) or {}
+                        domains = {str(d).lower().lstrip("www.") for d in (src.get("allowed_domains") or []) if d}
+                        if not domains:
+                            continue
+                        rows = [r for r in saved_rows if _crawl_row_domain(r) in domains]
+                        if rows:
+                            record_snapshot(tenant_id, cs_id, src.get("name", ""),
+                                            target_table, datasource_id or "", task.id, rows)
+                            unclaimed = [r for r in unclaimed if r not in rows]
+                    if unclaimed:
+                        emit_log("WARN", f"[crawl] {len(unclaimed)} 行未归属到具体采集源（源未配置 allowed_domains），不入版本快照")
         except Exception as e:
             emit_log("WARN", f"[crawl] 版本快照记录失败（不影响落库）: {e}")
 

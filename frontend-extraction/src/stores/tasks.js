@@ -40,7 +40,11 @@ export const useTaskStore = defineStore('tasks', () => {
     if (s.type === 'db_field') return `库: ${s.table_name}.${s.field_name}`
     if (s.type === 'file_upload') return `${(s.file_ids || []).length}个文件`
     if (s.type === 'server_dir') return `目录: ${s.dir_path}`
-    if (s.type === 'crawl') return `爬取: ${(s.crawl_source_id || '').slice(0, 8)}`
+    if (s.type === 'crawl') {
+      const ids = (s.crawl_source_ids && s.crawl_source_ids.length) ? s.crawl_source_ids
+        : (s.crawl_source_id ? [s.crawl_source_id] : [])
+      return `爬取: ${ids.length}源`
+    }
     return s.type
   }
 

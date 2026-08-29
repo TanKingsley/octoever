@@ -136,19 +136,18 @@
         <template v-if="newTask.source.type==='crawl'">
           <div class="form-group"><label class="form-label">采集源 <span style="color:var(--c-danger);">*</span></label>
             <div class="form-inline">
-              <select class="form-select" v-model="newTask.source.crawl_source_id" style="flex:1;" :class="wizShakeField==='crawl_source_id'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.crawl_source_id?'#ef4444':''}">
-                <option value="">选择已批准的采集源...</option>
-                <option v-for="s in approvedCrawlSources" :value="s.id">{{s.name}}（{{crawlTypeLabel(s.type)}} · {{(s.allowed_domains||[]).length}}域 · 限速{{(s.fetch&&s.fetch.rate_per_min)||30}}/min）</option>
-              </select>
               <button class="btn btn-xs" @click="loadCrawlSources"><span v-html="app.icons.refresh" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>刷新</button>
+              <span style="font-size:11px;color:var(--c-text-muted);">可多选，并发上限内同时抓取</span>
+            </div>
+            <div v-if="approvedCrawlSources.length>0" style="max-height:200px;overflow-y:auto;border:1px solid var(--c-border);border-radius:8px;margin-top:8px;" :style="{borderColor:wizValidating&&(newTask.source.crawl_source_ids||[]).length===0?'#ef4444':''}">
+              <div v-for="s in approvedCrawlSources" :key="s.id" style="cursor:pointer;padding:6px 10px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--c-border-light);" :style="{background:(newTask.source.crawl_source_ids||[]).indexOf(s.id)>=0?'var(--c-accent-light)':''}" @click="toggleCrawlSource(s.id)">
+                <input type="checkbox" :checked="(newTask.source.crawl_source_ids||[]).indexOf(s.id)>=0"><span>{{s.name}}</span><span style="margin-left:auto;font-size:10px;color:var(--c-text-muted);">{{crawlTypeLabel(s.type)}} · {{(s.allowed_domains||[]).length}}域 · 限速{{(s.fetch&&s.fetch.rate_per_min)||30}}/min</span>
+              </div>
             </div>
             <div v-if="crawlSourcesLoaded&&approvedCrawlSources.length===0" class="form-hint" style="color:#ef4444;">暂无已批准启用的采集源 —— 请先在「采集源」页创建并等待超管审批</div>
-            <div v-if="selectedCrawlSource" class="form-hint" style="margin-top:6px;">
-              ✅ {{crawlTypeLabel(selectedCrawlSource.type)}}抓取 · 种子 {{(selectedCrawlSource.seeds||[]).length}} 个 · {{selectedCrawlSource.respect_robots?'遵守 robots.txt':'忽略 robots'}}
-              <template v-if="selectedCrawlSource.parse&&selectedCrawlSource.parse.selector"> · 选择器 <code>{{selectedCrawlSource.parse.selector}}</code></template>
-            </div>
+            <div v-if="(newTask.source.crawl_source_ids||[]).length>0" class="form-hint" style="margin-top:6px;">✅ 已选 {{newTask.source.crawl_source_ids.length}} 个采集源 · 并发 {{newTask.source.concurrency||1}}</div>
           </div>
-          <div class="form-row"><div class="form-group"><label class="form-label">抓取上限</label><input class="form-input" type="number" v-model.number="newTask.source.fetch_limit" min="1" placeholder="最多抓取多少页/条（默认 200）"></div><div class="form-group"><label class="form-label">原始HTML留存</label><div style="font-size:11px;color:var(--c-text-muted);align-self:center;padding-top:16px;">留 7 天自动清理</div></div></div>
+          <div class="form-row"><div class="form-group"><label class="form-label">每源抓取上限</label><input class="form-input" type="number" v-model.number="newTask.source.fetch_limit" min="1" placeholder="每源最多抓取多少页/条（默认 200）"></div><div class="form-group"><label class="form-label">并发上限</label><input class="form-input" type="number" v-model.number="newTask.source.concurrency" min="1" max="20" placeholder="并发抓取源数（默认 1）"><div class="form-hint">多源在并发上限内同时抓取，各源仍守自己的限速/robots</div></div></div>
         </template>
       </div>
       <!-- Step 1: 配置 -->
@@ -471,14 +470,18 @@ const schemaTables=ref([]);const schemaFields=ref([]);const tablePreview=ref(nul
 const dirValidate=ref(null)
 const crawlSources=ref([]);const crawlSourcesLoaded=ref(false)
 const approvedCrawlSources=computed(()=>crawlSources.value.filter(s=>s.status==='approved'&&s.enabled))
-const selectedCrawlSource=computed(()=>crawlSources.value.find(s=>s.id===newTask.source.crawl_source_id))
+function toggleCrawlSource(id){
+  if(!Array.isArray(newTask.source.crawl_source_ids))newTask.source.crawl_source_ids=[]
+  const i=newTask.source.crawl_source_ids.indexOf(id)
+  if(i>=0)newTask.source.crawl_source_ids.splice(i,1);else newTask.source.crawl_source_ids.push(id)
+}
 function crawlTypeLabel(t){const m={single_page:'单页',list_page:'列表页',api:'API 接口',sitemap:'站点地图'};return m[t]||t||'多页'}
 async function loadCrawlSources(){crawlSourcesLoaded.value=false;try{const r=await app.api('/api/v1/crawl/sources');const d=await r.json();crawlSources.value=Array.isArray(d)?d:(d.sources||d.items||[])}catch(e){}crawlSourcesLoaded.value=true}
 const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件上传'},{v:'server_dir',n:'服务器目录'},{v:'existing_files',n:'已有文件集'},{v:'crawl',n:'公网爬取'}]
 const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}]
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 const selectedConfigFields=computed(()=>{if(!newTask.config_id)return[];const c=configs.value.find(x=>x.id===newTask.config_id);return c?.fields||[]})
-const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',fetch_limit:200},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,sampling:{mode:'off',sample_size:10,confidence_max:0}}})
+const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',crawl_source_ids:[],concurrency:1,fetch_limit:200},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,sampling:{mode:'off',sample_size:10,confidence_max:0}}})
 
 // ── 结果预览 ──
 const previewItem=ref(null);const previewEdit=ref(false);const viewMode=ref('compare');const formattedJson=ref('');const hoverField=ref('');const expandedKeys=ref({})
@@ -588,7 +591,14 @@ async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=tr
 async function batchExport(){for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'xlsx'}});const b=await r.blob();downloadBlob(b,id+'.xlsx')}catch(e){}}}
 function cloneTask(t){
   newTask.name=(t.name||'')+' (副本)';newTask.config_id=t.config_id;newTask.model_id=t.model_id
-  newTask.source=JSON.parse(JSON.stringify(t.source||{}));wizardStep.value=0;showCreateTask.value=true
+  newTask.source=JSON.parse(JSON.stringify(t.source||{}))
+  // 旧单源任务（crawl_source_id）迁移为数组形态，多选勾选不丢
+  if(newTask.source.type==='crawl'){
+    if(!Array.isArray(newTask.source.crawl_source_ids)&&(newTask.source.crawl_source_id||'').trim())newTask.source.crawl_source_ids=[newTask.source.crawl_source_id]
+    if(!Array.isArray(newTask.source.crawl_source_ids))newTask.source.crawl_source_ids=[]
+    if(!newTask.source.concurrency)newTask.source.concurrency=1
+  }
+  wizardStep.value=0;showCreateTask.value=true
 }
 function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
 function openCreateWizard(type){showCreateTask.value=true;wizardStep.value=0;resetWizValidation();newTask.source.type=type;loadSchema()}
@@ -606,7 +616,7 @@ function resetWizValidation(){wizValidating.value=false;wizShakeField.value='';w
 function shakeField(f){wizValidating.value=true;wizShakeField.value=f;setTimeout(()=>wizShakeField.value='',400)}
 function goWizardStep(n){if(n<=wizardStep.value){wizardStep.value=n;return}wizValidating.value=true;for(let s=0;s<n;s++){const err=validateWizardStep(s);if(err){shakeField(err.field);return}}wizardStep.value=n}
 function validateWizardStep(s){
-  if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return{field:'name'}}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return{field:'table_name'};if(!newTask.source.field_name)return{field:'field_name'}}if(newTask.source.type==='file_upload'){const done=uploadFiles.value.filter(x=>x.status==='done');if(done.length===0)return{field:'upload_files'}}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return{field:'dir_path'}}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return{field:'pick_files'}}if(newTask.source.type==='crawl'){if(!newTask.source.crawl_source_id)return{field:'crawl_source_id'}}}
+  if(s===0){if(!(newTask.name||'').trim()){wizNameError.value='请输入任务名称';return{field:'name'}}if(newTask.source.type==='db_field'){if(!newTask.source.table_name)return{field:'table_name'};if(!newTask.source.field_name)return{field:'field_name'}}if(newTask.source.type==='file_upload'){const done=uploadFiles.value.filter(x=>x.status==='done');if(done.length===0)return{field:'upload_files'}}if(newTask.source.type==='server_dir'){if(!newTask.source.dir_path)return{field:'dir_path'}}if(newTask.source.type==='existing_files'){if(pickFileIds.value.length===0)return{field:'pick_files'}}if(newTask.source.type==='crawl'){if(!(newTask.source.crawl_source_ids||[]).length)return{field:'crawl_source_ids'}}}
   if(s===1){if(!newTask.config_id)return{field:'config_id'}}
   if(s===2){if(!newTask.model_id)return{field:'model_id'}}
   if(s===3){if(!newTask.exec_settings.call_mode)return{field:'call_mode'};if(newTask.exec_settings.sampling.mode==='sample'&&(!newTask.exec_settings.sampling.sample_size||newTask.exec_settings.sampling.sample_size<1))return{field:'sample_size'};if(newTask.exec_settings.sampling.mode==='sample'&&newTask.exec_settings.sampling.confidence_max>1)return{field:'confidence_max'}}
