@@ -174,7 +174,7 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
     <div v-else-if="!state.sources.length" class="empty">📭 还没有采集源，点击右上角「新建采集源」开始（需编辑者及以上）</div>
     <div v-else class="table-wrap">
       <table>
-        <thead><tr><th>名称</th><th>状态</th><th>类型</th><th>授权域名</th><th>种子</th><th>限速/超时</th><th>创建人</th><th>创建时间</th><th style="min-width:170px;">操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>状态</th><th>类型</th><th>授权域名</th><th>种子</th><th>限速/超时</th><th>创建人</th><th>创建时间</th><th>漂移</th><th style="min-width:170px;">操作</th></tr></thead>
         <tbody>
           <tr v-for="s in state.sources" :key="s.id">
             <td>
@@ -189,6 +189,13 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
             <td class="dim">{{(s.fetch&&s.fetch.rate_per_min)||30}}/min · {{(s.fetch&&s.fetch.timeout)||15}}s</td>
             <td class="dim">{{s.created_by||'-'}}</td>
             <td class="dim">{{fmtTime(s.created_at)}}</td>
+            <td>
+              <div v-if="s.drift&&s.drift.enabled" class="drift-cell">
+                <span class="pill" :class="(s.drift_state&&s.drift_state.triggered)?'rejected':'approved'">{{(s.drift_state&&s.drift_state.triggered)?'⚠ 告警中':'正常'}}</span>
+                <div class="dim" style="font-size:12px;">命中 {{(s.drift_state&&s.drift_state.last_rate)!=null?(s.drift_state.last_rate).toFixed(1):'100.0'}}% · 连续 {{(s.drift_state&&s.drift_state.consecutive_low)||0}} 次</div>
+              </div>
+              <div v-else class="dim">—</div>
+            </td>
             <td><div class="row-actions">
               <button class="btn btn-sm" @click="showCheck(s)" title="查看自动检查明细">📋 检查</button>
               <template v-if="s.status==='draft'||s.status==='rejected'">
@@ -262,6 +269,17 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
         <div class="fg"><label>原始 HTML 留存（天）</label><input type="number" v-model.number="form.raw_retention_days" min="0"></div>
       </div>
       <div class="fg"><label>User-Agent</label><input type="text" v-model.trim="form.user_agent"></div>
+      <div class="f-row" style="margin-top:4px;">
+        <div class="fg" style="flex:0 0 120px;"><label>漂移告警</label>
+          <select v-model="form.drift.enabled"><option :value="false">关闭</option><option :value="true">开启</option></select>
+        </div>
+        <div class="fg"><label>命中率阈值 %</label><input type="number" v-model.number="form.drift.threshold" min="0" max="100" :disabled="!form.drift.enabled" placeholder="50"></div>
+        <div class="fg"><label>连续低次数</label><input type="number" v-model.number="form.drift.consecutive" min="1" :disabled="!form.drift.enabled" placeholder="3"></div>
+      </div>
+      <div class="fg"><label>告警渠道（逗号分隔：wecom / feishu / email / webhook / sms）</label>
+        <input type="text" v-model.trim="form.drift.channels" :disabled="!form.drift.enabled" placeholder="例：webhook,email（留空=仅记录不推送）">
+        <div class="hint">连续 N 次抓取选择器命中率低于阈值时告警（站点改版信号）。单页/列表页需配置正文选择器才有命中信号；渠道留空则仅记录、不推送。</div>
+      </div>
     </div>
     <div class="modal-foot">
       <button class="btn" @click="state.showForm=false">取消</button>
@@ -362,6 +380,7 @@ const app = createApp({
       seedsText: '', domainsText: '', raw_retention_days: 7,
       fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '' },
       parse: { selector: '', content_selector: '', pagination: '' },
+      drift: { enabled: false, threshold: 50, consecutive: 3, channels: '' },
     });
     const form = reactive(emptyForm());
 
@@ -407,6 +426,10 @@ const app = createApp({
                      retry: (s.fetch&&s.fetch.retry)||2, proxy: (s.fetch&&s.fetch.proxy)||'' };
       form.parse = { selector: (s.parse&&s.parse.selector)||'', content_selector: (s.parse&&s.parse.content_selector)||'',
                      pagination: (s.parse&&s.parse.pagination)||'' };
+      form.drift = { enabled: !!((s.drift&&s.drift.enabled)),
+                     threshold: (s.drift&&s.drift.threshold)||50,
+                     consecutive: (s.drift&&s.drift.consecutive)||3,
+                     channels: ((s.drift&&s.drift.channels)||[]).join(',') };
       state.showForm = true;
     }
 
@@ -441,6 +464,10 @@ const app = createApp({
         parse: { selector: (form.parse.selector||'').trim(), content_selector: (form.parse.content_selector||'').trim(),
                  pagination: (form.parse.pagination||'').trim() },
         raw_retention_days: Number(form.raw_retention_days)||7,
+        drift: { enabled: !!form.drift.enabled,
+                 threshold: Math.min(100, Math.max(0, Number(form.drift.threshold)||50)),
+                 consecutive: Math.max(1, Number(form.drift.consecutive)||3),
+                 channels: (form.drift.channels||'').split(',').map(x=>x.trim()).filter(Boolean) },
       };
     }
 

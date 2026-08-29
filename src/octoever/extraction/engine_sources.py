@@ -339,11 +339,19 @@ async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant
         raise ValueError(f"采集源不存在: {crawl_source_id}")
     from ..crawl.engine import run_crawl
     emit_log("INFO", f"[爬取] 采集源: {cfg.get('name')} id={crawl_source_id} type={cfg.get('type')}")
+    stats: dict = {}
     items = await run_crawl(
         cfg,
         emit_log=emit_log,
         tenant_id=tenant_id,
         fetch_limit=int(source.get("fetch_limit") or 200),
+        stats=stats,
     )
+    # 漂移告警：选择器命中率连续低 → 触发 alerts（record_run 自身吞异常，这里兜底）
+    try:
+        from ..crawl.drift import record_run
+        await record_run(cfg, stats, emit_log=emit_log, tenant_id=tenant_id)
+    except Exception as e:
+        emit_log("WARN", f"漂移告警评估失败: {type(e).__name__}")
     emit_log("INFO", f"[爬取] 产出 {len(items)} 条（去重后）")
     return items

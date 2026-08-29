@@ -342,10 +342,15 @@ def test_read_source_crawl_branch(tmp_path, monkeypatch):
     from octoever.extraction.engine_sources import _read_source
 
     async def fake_run(source, *, fetcher=None, emit_log=None, tenant_id="default",
-                       raw_root=None, fetch_limit=None, rate_per_min=None):
+                       raw_root=None, fetch_limit=None, rate_per_min=None, stats=None):
         assert source["id"] == created["id"]
         assert source["name"] == "接线源"
         assert fetch_limit == 500
+        if stats is not None:
+            stats.setdefault("list_total", 0)
+            stats.setdefault("list_hit", 0)
+            stats.setdefault("detail_total", 0)
+            stats.setdefault("content_hit", 0)
         return [{"ref": f"crawl:{created['id']}", "content": "内容"}]
 
     monkeypatch.setattr("octoever.crawl.engine.run_crawl", fake_run)

@@ -100,14 +100,20 @@ async def run_crawl(
     raw_root: Path | str | None = None,
     fetch_limit: int | None = None,
     rate_per_min: float | None = None,
+    stats: dict | None = None,
 ) -> list[dict]:
     """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
 
     - `fetcher`：注入抓取器（`fetch(url) -> (status, body)`），测试用桩；默认 httpx。
     - `raw_root`：原始 HTML 根目录；默认 `data/{tenant}/crawl_raw`（测试注入临时目录）。
     - `fetch_limit`：详情页抓取上限；`rate_per_min`：覆盖源的限速（测试设 0 免等）。
+    - `stats`：可选 dict，就地填充命中统计 `{list_total, list_hit, detail_total, content_hit}`，
+      供漂移检测（drift.record_run）消费；不传则跳过统计。
     """
     emit_log = emit_log or (lambda level, msg: None)
+    if stats is not None:
+        for _k in ("list_total", "list_hit", "detail_total", "content_hit"):
+            stats.setdefault(_k, 0)
 
     status = source.get("status")
     if status != "approved" or not source.get("enabled"):
@@ -208,6 +214,10 @@ async def run_crawl(
                 continue
             _save_raw(lp, body)
             urls = extract_links(body, selector, lp)
+            if stats is not None:
+                stats["list_total"] += 1
+                if urls:
+                    stats["list_hit"] += 1
             added = 0
             for u in urls:
                 if u in seen:
@@ -232,6 +242,10 @@ async def run_crawl(
                 continue
             _save_raw(s, body)
             detail_urls = [u for u in parse_sitemap(body)]
+            if stats is not None:
+                stats["list_total"] += 1
+                if detail_urls:
+                    stats["list_hit"] += 1
             break  # 只解析第一个 sitemap 种子
 
     else:
@@ -239,6 +253,9 @@ async def run_crawl(
 
     # ── 2. 抓取详情页 → 提取文本 ──
     content_selector = (parse_cfg.get("content_selector") or "").strip()
+    # 详情阶段是否计入命中统计：仅当有真实选择器信号（content_selector 或 api）。
+    # 空 content_selector 的 list_page/single_page 整页兜底恒非空 → 不计，否则会掩蔽列表选择器漂移。
+    count_content = bool(content_selector) or src_type == "api"
     processed = 0
     for u in detail_urls:
         if processed >= limit:
@@ -261,6 +278,10 @@ async def run_crawl(
             text = api_to_text(body)
         else:
             text = extract_text(body, content_selector=content_selector)
+        if stats is not None and count_content:
+            stats["detail_total"] += 1
+            if (text or "").strip():
+                stats["content_hit"] += 1
         title = extract_title(body)
         _emit(u, text, title)
         processed += 1

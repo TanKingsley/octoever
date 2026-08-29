@@ -46,7 +46,11 @@ _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
     "fetch", "parse", "fields", "extract_config_id", "schedule",
     "incremental", "to_rag", "raw_retention_days", "enabled",
+    "drift",
 )
+
+# 运行时内部字段（漂移检测等引擎写、用户不可编辑；经 update_runtime 持久化）
+_RUNTIME_KEYS = ("drift_state",)
 
 
 def _now_iso() -> str:
@@ -72,6 +76,7 @@ def _new_source(item: dict, created_by: str) -> dict:
     fetch = item.get("fetch") if isinstance(item.get("fetch"), dict) else {}
     parse = item.get("parse") if isinstance(item.get("parse"), dict) else {}
     sched = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+    drift = item.get("drift") if isinstance(item.get("drift"), dict) else {}
     return {
         "id": f"cs_{uuid.uuid4().hex[:12]}",
         "name": (item.get("name") or "").strip()[:100],
@@ -106,6 +111,13 @@ def _new_source(item: dict, created_by: str) -> dict:
         "incremental": bool(item.get("incremental", True)),
         "to_rag": bool(item.get("to_rag", False)),
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
+        "drift": {
+            "enabled": bool(drift.get("enabled", False)),
+            "threshold": min(100, max(0, _int(drift.get("threshold"), 50))),
+            "consecutive": max(1, _int(drift.get("consecutive"), 3)),
+            "channels": _str_list(drift.get("channels")),
+        },
+        "drift_state": {"consecutive_low": 0, "last_rate": 100.0, "last_checked_at": "", "triggered": False},
         "last_check": {"status": "", "checked_at": "", "items": []},
         "created_at": now,
         "created_by": created_by,
@@ -211,17 +223,52 @@ class CrawlSourceStore:
                 if k in patch and patch[k] is not None:
                     if k == "seeds" or k == "allowed_domains" or k == "fields":
                         target[k] = _str_list(patch[k])
-                    elif k in ("fetch", "parse", "schedule"):
+                    elif k in ("fetch", "parse", "schedule", "drift"):
                         if isinstance(patch[k], dict):
+                            base = target.get(k)
+                            if not isinstance(base, dict):  # 旧源缺该键 → 补齐再合并
+                                base = {}
+                                target[k] = base
                             for kk, vv in patch[k].items():
                                 if vv is not None:
-                                    target[k][kk] = str(vv).strip() if isinstance(vv, str) else vv
+                                    base[kk] = str(vv).strip() if isinstance(vv, str) else vv
                     else:
                         target[k] = patch[k]
             target["updated_at"] = _now_iso()
             cfg[_CONFIG_KEY] = items
             self._save_config(session, row, cfg)
             logger.info(f"采集源已更新: tenant={tenant_id}, id={source_id}")
+            return dict(target)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def update_runtime(self, tenant_id: str, source_id: str, patch: dict) -> dict | None:
+        """写运行时内部字段（drift_state 等），不暴露给用户编辑。
+
+        供漂移检测等引擎侧持久化运行状态用；源不存在返回 None。
+        """
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            target = self._find(items, source_id)
+            if target is None:
+                return None
+            for k in _RUNTIME_KEYS:
+                if k in patch and patch[k] is not None:
+                    target[k] = copy.deepcopy(patch[k])
+            target["updated_at"] = _now_iso()
+            cfg[_CONFIG_KEY] = items
+            self._save_config(session, row, cfg)
+            logger.info(f"采集源运行状态已更新: tenant={tenant_id}, id={source_id}, keys={list(patch.keys())}")
             return dict(target)
         except Exception:
             session.rollback()

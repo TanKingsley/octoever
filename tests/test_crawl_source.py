@@ -405,3 +405,65 @@ def _ok_check(monkeypatch):
                                       {"name": "选择器命中", "ok": True, "detail": "ok"}],
                 "reject_reason": ""}
     monkeypatch.setattr("octoever.crawl.routes.run_auto_check", fake_ok)
+
+
+# ───────────────────────── 漂移配置 / 运行态持久化 ─────────────────────────
+
+def _strip_key(tenant_id, source_id, key):
+    """直接把采集源某项从 Tenant.config 里抠掉，模拟旧版无该键的源。"""
+    from octoever.models.base import get_meta_session
+    from octoever.models.core import Tenant
+    session = get_meta_session()
+    try:
+        row = session.query(Tenant).filter(Tenant.tenant_id == tenant_id).first()
+        cfg = row.config
+        for it in cfg.get("crawl_sources") or []:
+            if it.get("id") == source_id:
+                it.pop(key, None)
+                break
+        row.config = cfg
+        session.commit()
+    finally:
+        session.close()
+
+
+class TestDriftStore:
+    def test_create_defaults_drift(self):
+        src = _new_source()
+        assert src["drift"] == {"enabled": False, "threshold": 50, "consecutive": 3, "channels": []}
+        assert src["drift_state"] == {"consecutive_low": 0, "last_rate": 100.0,
+                                      "last_checked_at": "", "triggered": False}
+
+    def test_create_normalizes_drift(self):
+        src = _new_source(drift={"enabled": True, "threshold": 130, "consecutive": 0,
+                                 "channels": ["webhook", "  ", "email"]})
+        assert src["drift"]["threshold"] == 100  # 夹取到 100
+        assert src["drift"]["consecutive"] == 1  # 夹取到 ≥1
+        assert src["drift"]["channels"] == ["webhook", "email"]  # 去空白
+
+    def test_update_edits_drift_merges(self):
+        src = _new_source(drift={"enabled": True})
+        updated = get_crawl_source_store().update(STORE, src["id"], {"drift": {"threshold": 30}})
+        assert updated["drift"]["threshold"] == 30
+        assert updated["drift"]["enabled"] is True  # 未传字段保留
+
+    def test_update_old_source_without_drift_key_ok(self):
+        """旧源无 drift 键 → update 补 dict 不崩。"""
+        src = _new_source()
+        _strip_key(STORE, src["id"], "drift")
+        updated = get_crawl_source_store().update(STORE, src["id"], {"drift": {"threshold": 30}})
+        assert updated["drift"]["threshold"] == 30
+
+    def test_update_runtime_writes_internal_only(self):
+        src = _new_source()
+        state = {"consecutive_low": 2, "last_rate": 10.0, "last_checked_at": "2026-01-01T00:00:00",
+                 "triggered": True}
+        updated = get_crawl_source_store().update_runtime(STORE, src["id"], {"drift_state": state})
+        assert updated["drift_state"] == state
+        # 用户 update() 不触碰 drift_state
+        renamed = get_crawl_source_store().update(STORE, src["id"], {"name": "改名"})
+        assert renamed["drift_state"] == state
+        assert renamed["drift_state"]["triggered"] is True
+
+    def test_update_runtime_missing_source_returns_none(self):
+        assert get_crawl_source_store().update_runtime(STORE, "cs_no_such", {"drift_state": {}}) is None
