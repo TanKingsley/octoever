@@ -95,6 +95,10 @@ def _new_source(item: dict, created_by: str) -> dict:
             "timeout": _int(fetch.get("timeout"), 15),
             "proxy": (fetch.get("proxy") or "").strip(),
             "retry": _int(fetch.get("retry"), 2),
+            "proxies": _str_list(fetch.get("proxies")),  # P2-② 反爬：代理池
+            "cookies": fetch.get("cookies") if isinstance(fetch.get("cookies"), dict) else {},  # 静态 Cookie 注入
+            "login": fetch.get("login") if isinstance(fetch.get("login"), dict) else {},  # 表单自动登录
+            "render": (fetch.get("render") or "").strip(),  # 可选 JS 渲染后端（playwright，默认关）
         },
         "parse": {
             "selector": (parse.get("selector") or "").strip(),

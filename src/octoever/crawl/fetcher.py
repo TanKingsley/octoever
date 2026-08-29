@@ -1,8 +1,11 @@
-"""抓取器 —— httpx 异步 + 重试退避 + 超时 + 代理/UA。
+"""抓取器 —— httpx 异步 + 重试退避 + 超时 + 代理池/UA + 登录态 + 可选 JS 渲染（P2-② 反爬）。
 
-- `CrawlFetcher`：持有一个 httpx.AsyncClient，`fetch(url) -> (status, body)`；
-  重试 `retries` 次，指数退避；跟随重定向；返回最终状态码与文本（编码按响应声明解码）。
-- `_httpx_probe(url, *, timeout, user_agent) -> (status, body)`：一次性探测（合规检查复用）。
+- `CrawlFetcher`：`fetch(url) -> (status, body)`；
+  - 代理池：`proxies=[...]` 每代理一个 AsyncClient，轮询 + 连接失败故障切换；旧 `proxy` 单值兼容（=单元素池）；
+  - 登录态：`cookies={name:value}` 静态注入 Cookie 头；`login={url, form}` 首次 fetch 前 POST 表单登录，
+    捕获 Set-Cookie 拼进 Cookie 头（跨代理共享会话），失败 WARN 不阻断；
+  - JS 渲染：`render="playwright"` 走懒加载 `PlaywrightRenderer`，未安装 → WARN 降级 httpx（默认关闭）。
+- `_httpx_probe(url, *, timeout, user_agent) -> (status, body)`：一次性探测（历史保留，未接线）。
 """
 
 from __future__ import annotations
@@ -33,35 +36,133 @@ def _decode_response(resp) -> str:
 
 
 class CrawlFetcher:
-    """httpx 抓取器。fetch() 返回 (status, body)；失败重试后抛最后异常。"""
+    """httpx 抓取器。fetch() 返回 (status, body)；失败重试后抛最后异常。
+
+    - `proxies`：代理池（每项一个 httpx.AsyncClient）；`proxy` 单值兼容（有值时并入池）。
+    - `cookies`：静态注入的 Cookie（{name: value}），以 Cookie 头发送（不依赖 httpx cookie jar，
+      保证代理池轮换时会话不丢）。
+    - `login`：自动表单登录 `{url, form}`——首次 fetch 前 POST，把 Set-Cookie 拼进 Cookie 头。
+    - `render`：可选 JS 渲染后端（"playwright"），懒加载；未安装 playwright 自动降级 httpx。
+    """
 
     def __init__(self, *, user_agent: str = _UA_DEFAULT, timeout: float = 15.0,
-                 retries: int = 2, proxy: str = "", headers: dict | None = None):
+                 retries: int = 2, proxy: str = "", headers: dict | None = None,
+                 proxies: list[str] | None = None, cookies: dict | None = None,
+                 login: dict | None = None, render: str = ""):
         import httpx
-        self._client = httpx.AsyncClient(
-            follow_redirects=True,
-            timeout=httpx.Timeout(timeout),
-            headers={"User-Agent": user_agent, "Accept-Language": "zh-CN,zh;q=0.9",
-                     **(headers or {})},
-            proxy=proxy or None,
-        )
+        hdrs = dict(headers or {})
+        # 静态 Cookie → 单独存 Cookie 头，避免与 httpx jar 语义纠缠（跨代理可共享）
+        static_cookie = hdrs.pop("Cookie", "") or ""
+        if cookies:
+            pairs = [f"{k}={v}" for k, v in cookies.items() if v is not None]
+            static_cookie = "; ".join(x for x in (static_cookie, "; ".join(pairs)) if x)
+        self._cookie_header = static_cookie
+        self._session_cookie = ""
+
+        if proxy:
+            proxies = list(proxies or []) + [proxy]
+        self._proxies = [p for p in (proxies or []) if isinstance(p, str) and p.strip()]
+        base = {"User-Agent": user_agent, "Accept-Language": "zh-CN,zh;q=0.9", **hdrs}
+        if self._proxies:
+            self._clients = [
+                httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(timeout),
+                                  headers=base, proxy=p)
+                for p in self._proxies
+            ]
+        else:
+            self._clients = [
+                httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(timeout), headers=base)
+            ]
+        self._cursor = 0
         self._retries = max(0, int(retries))
         self._timeout = timeout
+        self._ua = user_agent
+        self._login = login if isinstance(login, dict) else None
+        self._logged_in = False
+        self._render = (render or "").strip()
+        self._renderer = None
 
     async def fetch(self, url: str) -> tuple[int, str]:
+        if self._render:
+            return await self._render_fetch(url)
+        return await self._http_fetch(url)
+
+    # ── 代理池：轮询 + 故障切换 ──
+
+    async def _http_fetch(self, url: str) -> tuple[int, str]:
+        if self._login and not self._logged_in:
+            await self._do_login()
         last_exc: Exception | None = None
+        n = len(self._clients)
         for attempt in range(self._retries + 1):
+            client = self._clients[self._cursor]
             try:
-                resp = await self._client.get(url)
+                resp = await client.get(url, headers=self._request_headers())
+                self._cursor = (self._cursor + 1) % n  # 成功 → 下一请求轮询换代理
                 return resp.status_code, _decode_response(resp)
             except Exception as e:
                 last_exc = e
+                self._cursor = (self._cursor + 1) % n   # 失败 → 故障切换到下一代理
                 if attempt < self._retries:
                     await asyncio.sleep(0.5 * (2 ** attempt))  # 指数退避
         raise last_exc  # type: ignore[misc]
 
+    def _request_headers(self) -> dict[str, str]:
+        cookie = "; ".join(x for x in (self._cookie_header, self._session_cookie) if x)
+        return {"Cookie": cookie} if cookie else {}
+
+    # ── 登录态：表单登录一次，捕获会话 Cookie ──
+
+    async def _do_login(self) -> None:
+        self._logged_in = True  # 只试一次，失败不重试
+        url = (self._login or {}).get("url") or ""
+        form = (self._login or {}).get("form")
+        if not url or not isinstance(form, dict):
+            return
+        import httpx
+        try:
+            async with httpx.AsyncClient(
+                follow_redirects=True, timeout=self._timeout,
+                headers={"User-Agent": self._ua or _UA_DEFAULT,
+                         "Accept-Language": "zh-CN,zh;q=0.9"},
+            ) as c:
+                resp = await c.post(url, data=form)
+            if resp.status_code >= 400:
+                logger.warning(f"登录请求返回 HTTP {resp.status_code}（{url}）——后续抓取可能不带会话")
+            else:
+                pairs = [f"{k}={v}" for k, v in resp.cookies.items()]
+                if pairs:
+                    self._session_cookie = "; ".join(pairs)
+                    logger.info(f"登录成功：捕获 {len(pairs)} 个会话 Cookie（{url}）")
+        except Exception as e:
+            logger.warning(f"登录请求失败 {url}: {type(e).__name__}——继续抓取（可能无会话）")
+
+    # ── JS 渲染：懒加载 playwright，未装降级 ──
+
+    async def _render_fetch(self, url: str) -> tuple[int, str]:
+        if self._renderer is None:
+            from .renderer import PlaywrightRenderer
+            self._renderer = PlaywrightRenderer()
+        try:
+            return await self._renderer.fetch(url, timeout=self._timeout)
+        except ImportError:
+            # playwright 未安装 → 本次及后续降级 httpx，不打断采集
+            logger.warning("playwright 未安装（需 `pip install playwright && playwright install chromium` 启用 JS 渲染）——降级为 httpx 抓取")
+            self._render = ""
+            self._renderer = None
+            return await self._http_fetch(url)
+
     async def close(self) -> None:
-        await self._client.aclose()
+        for client in self._clients:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+        if self._renderer is not None:
+            try:
+                await self._renderer.close()
+            except Exception:
+                pass
 
 
 async def _httpx_probe(url: str, *, timeout: float, user_agent: str) -> tuple[int, str]:

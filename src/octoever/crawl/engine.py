@@ -131,7 +131,19 @@ async def run_crawl(
     limit = max(1, int(fetch_limit or _MAX_DETAILS))
     allowed = {str(d).lower().lstrip("www.") for d in source.get("allowed_domains") or [] if d}
 
-    fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy)
+    # P2-② 反爬（全部可配置、默认关闭）：代理池 / 静态 Cookie / 表单自动登录 / 可选 JS 渲染
+    proxies = [p for p in (fetch_cfg.get("proxies") or []) if isinstance(p, str) and p.strip()]
+    if not proxies and proxy:
+        proxies = [proxy]
+    cookies = fetch_cfg.get("cookies") if isinstance(fetch_cfg.get("cookies"), dict) else None
+    login = fetch_cfg.get("login") if isinstance(fetch_cfg.get("login"), dict) else None
+    render = (fetch_cfg.get("render") or "").strip()
+    if login:
+        emit_log("WARN", "登录态启用：登录凭据以明文存于采集源配置（meta 库），请知悉合规风险")
+
+    own_fetcher = fetcher is None
+    fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy,
+                                      proxies=proxies, cookies=cookies, login=login, render=render)
     checker = None
     if source.get("respect_robots", True):
         checker = RobotsChecker(fetcher=fetcher, user_agent=ua, timeout=timeout)
@@ -318,4 +330,11 @@ async def run_crawl(
             emit_log("INFO", f"原始 HTML 清理: 移除 {removed} 个超期日期目录")
     except Exception as e:
         emit_log("WARN", f"原始 HTML 清理失败: {e}")
+    if own_fetcher:
+        close = getattr(fetcher, "close", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception as e:
+                emit_log("WARN", f"抓取器关闭失败: {type(e).__name__}")
     return items

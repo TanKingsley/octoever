@@ -186,7 +186,15 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
             <td>{{typeLabel(s.type)}}</td>
             <td style="max-width:150px;"><div class="dim" style="word-break:break-all;">{{(s.allowed_domains||[]).join(', ')}}</div></td>
             <td style="text-align:center;">{{(s.seeds||[]).length}}</td>
-            <td class="dim">{{(s.fetch&&s.fetch.rate_per_min)||30}}/min · {{(s.fetch&&s.fetch.timeout)||15}}s</td>
+            <td class="dim">
+              {{(s.fetch&&s.fetch.rate_per_min)||30}}/min · {{(s.fetch&&s.fetch.timeout)||15}}s
+              <div v-if="s.fetch&&((s.fetch.proxies&&s.fetch.proxies.length)||(s.fetch.login&&s.fetch.login.url)||s.fetch.render||s.fetch.proxy)" style="font-size:11px;margin-top:2px;">
+                <span class="pill approved" v-if="s.fetch.proxies&&s.fetch.proxies.length">代理池</span>
+                <span class="pill approved" v-if="s.fetch.login&&s.fetch.login.url">登录</span>
+                <span class="pill approved" v-if="s.fetch.render">渲染</span>
+                <span class="pill approved" v-if="s.fetch.proxy&&!((s.fetch.proxies&&s.fetch.proxies.length))">代理</span>
+              </div>
+            </td>
             <td class="dim">{{s.created_by||'-'}}</td>
             <td class="dim">{{fmtTime(s.created_at)}}</td>
             <td>
@@ -332,6 +340,29 @@ textarea { resize:vertical; min-height:58px; font-family:SF Mono,Menlo,monospace
         <div class="fg"><label>代理（可选）</label><input type="text" v-model.trim="form.fetch.proxy" placeholder="http://127.0.0.1:7890"></div>
         <div class="fg"><label>原始 HTML 留存（天）</label><input type="number" v-model.number="form.raw_retention_days" min="0"></div>
       </div>
+      <div class="fg" style="margin-top:6px;"><label>反爬设置 <span class="dim" style="font-weight:400;">（默认关闭，需经审批启用）</span></label></div>
+      <div class="f-row">
+        <div class="fg" style="flex:0 0 220px;"><label>渲染后端</label>
+          <select v-model="form.fetch.render">
+            <option value="">默认（httpx）</option>
+            <option value="playwright">Playwright（JS 渲染）</option>
+          </select>
+          <div class="hint">JS 渲染需服务端已装 playwright + chromium；未装自动降级 httpx。</div>
+        </div>
+        <div class="fg"><label>代理池（每行一个，轮询+故障切换）</label>
+          <textarea v-model.trim="form.fetch.proxiesText" rows="2" placeholder="http://127.0.0.1:7890&#10;http://127.0.0.1:7891"></textarea>
+        </div>
+      </div>
+      <div class="f-row">
+        <div class="fg"><label>Cookie 注入（每行 name=value，粘贴已登录会话 Cookie）</label>
+          <textarea v-model.trim="form.fetch.cookiesText" rows="2" placeholder="sessionid=abc123&#10;token=xyz"></textarea>
+        </div>
+        <div class="fg"><label>表单登录（URL 留空则不登录）</label>
+          <input type="text" v-model.trim="form.fetch.loginUrl" placeholder="https://site/login">
+          <textarea v-model.trim="form.fetch.loginFormText" rows="2" style="margin-top:4px;" placeholder="登录字段，每行 name=value：&#10;username=xxx&#10;password=yyy"></textarea>
+          <div class="hint">POST 登录页→Set-Cookie 进会话，随后续抓取携带。凭据明文存采集源配置，请知悉合规风险。</div>
+        </div>
+      </div>
       <div class="fg"><label>User-Agent</label><input type="text" v-model.trim="form.user_agent"></div>
       <div class="f-row" style="margin-top:4px;">
         <div class="fg" style="flex:0 0 120px;"><label>漂移告警</label>
@@ -470,7 +501,8 @@ const app = createApp({
     const emptyForm = () => ({
       name: '', type: 'list_page', respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
       seedsText: '', domainsText: '', raw_retention_days: 7,
-      fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '' },
+      fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxiesText: '',
+               cookiesText: '', loginUrl: '', loginFormText: '', render: '' },
       parse: { selector: '', content_selector: '', pagination: '' },
       drift: { enabled: false, threshold: 50, consecutive: 3, channels: '' },
     });
@@ -514,8 +546,13 @@ const app = createApp({
       form.seedsText = (s.seeds||[]).join('\n');
       form.domainsText = (s.allowed_domains||[]).join('\n');
       form.raw_retention_days = s.raw_retention_days ?? 7;
-      form.fetch = { rate_per_min: (s.fetch&&s.fetch.rate_per_min)||30, timeout: (s.fetch&&s.fetch.timeout)||15,
-                     retry: (s.fetch&&s.fetch.retry)||2, proxy: (s.fetch&&s.fetch.proxy)||'' };
+      const fetchCfg = (s.fetch||{}), loginCfg = fetchCfg.login||{};
+      form.fetch = { rate_per_min: fetchCfg.rate_per_min||30, timeout: fetchCfg.timeout||15,
+                     retry: fetchCfg.retry||2, proxy: fetchCfg.proxy||'',
+                     proxiesText: (fetchCfg.proxies||[]).join('\n'),
+                     cookiesText: kvText(fetchCfg.cookies),
+                     loginUrl: loginCfg.url||'', loginFormText: kvText(loginCfg.form),
+                     render: fetchCfg.render||'' };
       form.parse = { selector: (s.parse&&s.parse.selector)||'', content_selector: (s.parse&&s.parse.content_selector)||'',
                      pagination: (s.parse&&s.parse.pagination)||'' };
       form.drift = { enabled: !!((s.drift&&s.drift.enabled)),
@@ -526,6 +563,12 @@ const app = createApp({
     }
 
     function splitLines(text){ return (text||'').split('\n').map(x=>x.trim()).filter(Boolean); }
+    function kvText(obj){ return Object.entries(obj||{}).map(([k,v])=>k+'='+v).join('\n'); }
+    function kvObject(text){
+      const o = {};
+      splitLines(text).forEach(line => { const i = line.indexOf('='); if (i>0) o[line.slice(0,i).trim()] = line.slice(i+1).trim(); });
+      return o;
+    }
 
     function validateForm(){
       const errs = {};
@@ -552,7 +595,11 @@ const app = createApp({
         respect_robots: !!form.respect_robots,
         user_agent: form.user_agent || 'OctoEverDataBot/1.0',
         fetch: { rate_per_min: Number(form.fetch.rate_per_min)||30, timeout: Number(form.fetch.timeout)||15,
-                 retry: Number(form.fetch.retry)||2, proxy: form.fetch.proxy||'' },
+                 retry: Number(form.fetch.retry)||2, proxy: form.fetch.proxy||'',
+                 proxies: splitLines(form.fetch.proxiesText),
+                 cookies: kvObject(form.fetch.cookiesText),
+                 login: (form.fetch.loginUrl||'').trim() ? { url: (form.fetch.loginUrl||'').trim(), form: kvObject(form.fetch.loginFormText) } : {},
+                 render: form.fetch.render||'' },
         parse: { selector: (form.parse.selector||'').trim(), content_selector: (form.parse.content_selector||'').trim(),
                  pagination: (form.parse.pagination||'').trim() },
         raw_retention_days: Number(form.raw_retention_days)||7,
