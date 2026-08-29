@@ -24,12 +24,12 @@
           <div class="form-card-head"><span class="num">①</span><b>基础</b></div>
           <div class="form-card-body">
             <div class="form-grid">
-              <div class="form-group full" data-req="name" :class="{ 'req-group': missing.name }">
-                <label class="form-label">采集源名称 <span class="req">*</span></label>
+              <div class="form-group full" data-req="name">
+                <label class="form-label"><span>采集源名称 <span class="req">*</span></span></label>
                 <input class="form-input" :class="{ 'req-invalid': missing.name }" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
               </div>
               <div class="form-group">
-                <label class="form-label">采集源类型 <span class="req">*</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                <label class="form-label"><span>采集源类型 <span class="req">*</span></span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
                 <select class="form-select" v-model="form.type">
                   <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
                 </select>
@@ -38,12 +38,12 @@
                 <label class="form-label">User-Agent</label>
                 <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
               </div>
-              <div class="form-group full" data-req="seeds" :class="{ 'req-group': missing.seeds }">
-                <label class="form-label">种子 URL <span class="req">*</span>（每行一个，http/https）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+              <div class="form-group full" data-req="seeds">
+                <label class="form-label"><span>种子 URL <span class="req">*</span>（每行一个，http/https）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
                 <textarea class="form-textarea" :class="{ 'req-invalid': missing.seeds }" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
               </div>
-              <div class="form-group full" data-req="domains" :class="{ 'req-group': missing.domains }">
-                <label class="form-label">授权域名 <span class="req">*</span>（每行一个，仅爬取这些域名）<span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+              <div class="form-group full" data-req="domains">
+                <label class="form-label"><span>授权域名 <span class="req">*</span>（每行一个，仅爬取这些域名）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
                 <textarea class="form-textarea" :class="{ 'req-invalid': missing.domains }" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn" />
                 <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
