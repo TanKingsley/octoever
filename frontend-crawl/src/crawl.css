@@ -75,6 +75,11 @@
 /* ── 配额一行提示（V2 待接入，不占独立区块） ── */
 .quota-hint{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--c-text-muted);margin:-14px 0 16px}
 .quota-hint svg{opacity:.7}
+.quota-hint code{font-family:var(--font-mono);font-size:10.5px;background:var(--c-bg-soft);padding:1px 5px;border-radius:4px}
+.quota-bar{flex:none;width:120px;height:6px;border-radius:3px;background:var(--c-bg-soft);overflow:hidden}
+.quota-bar i{display:block;height:100%;background:var(--c-accent,#3b82f6);border-radius:3px;transition:width .3s}
+.quota-hint.quota-exhausted{color:#e0533d}
+.quota-hint.quota-exhausted .quota-bar i{background:#e0533d}
 
 /* ── 管线高亮 ── */
 .pipeline{display:flex;align-items:stretch;margin-bottom:26px}

@@ -113,6 +113,7 @@ async def run_crawl(
     stats: dict | None = None,
     preview: bool = False,
     cancel_event: asyncio.Event | None = None,
+    fetch_budget: int | None = None,
 ) -> list[dict]:
     """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
 
@@ -155,6 +156,8 @@ async def run_crawl(
     limit = max(1, int(fetch_limit or _MAX_DETAILS))
     allowed = {str(d).lower().lstrip("www.") for d in source.get("allowed_domains") or [] if d}
     blacklist = load_domain_blacklist()  # 全局域名黑名单：任何源、任何 URL 都不可越界
+    # 每日抓取配额预算：None=不限；>0=当日剩余可抓页数（_get 每次扣减，跑满优雅停止）
+    budget = fetch_budget if fetch_budget is None else max(0, int(fetch_budget))
 
     # P2-② 反爬（全部可配置、默认关闭）：代理池 / 静态 Cookie / 表单自动登录 / 可选 JS 渲染
     proxies = [p for p in (fetch_cfg.get("proxies") or []) if isinstance(p, str) and p.strip()]
@@ -177,10 +180,27 @@ async def run_crawl(
     raw_dir = Path(raw_root or _default_raw_root(tenant_id)) / source_id
     rate_limiter = _RateLimit(rate)
 
+    def _budget_exhausted() -> bool:
+        return budget is not None and budget <= 0
+
+    def _quota_stopped() -> bool:
+        """配额跑满：置 quota_hit 标记并指示调用方停止本轮抓取（已抓部分照常产出）。"""
+        if not _budget_exhausted():
+            return False
+        if stats is not None:
+            stats["quota_hit"] = True
+        return True
+
     async def _get(url: str) -> tuple[int, str]:
         await rate_limiter.wait()
         if cancel_event is not None and cancel_event.is_set():
             raise CrawlCancelled()
+        if _quota_stopped():
+            # 配额跑满：不再发起请求（防御：正常路径循环顶已 break），返回空体
+            return 0, ""
+        nonlocal budget
+        if budget is not None:
+            budget -= 1
         try:
             status, body = await fetcher.fetch(url)
         except Exception:
@@ -272,6 +292,8 @@ async def run_crawl(
                 break
             if cancel_event is not None and cancel_event.is_set():
                 raise CrawlCancelled()
+            if _quota_stopped():
+                break  # 配额跑满：停止本轮抓取，已抓部分照常产出
             if not await _may_fetch(lp):
                 continue
             status, body = await _get(lp)
@@ -336,6 +358,8 @@ async def run_crawl(
             break
         if cancel_event is not None and cancel_event.is_set():
             raise CrawlCancelled()
+        if _quota_stopped():
+            break  # 配额跑满：停止抓取，已抓部分照常产出
         if u in seen_urls:
             metrics.dedup_skip(source_id, tenant_id, "url")
             continue
@@ -371,6 +395,8 @@ async def run_crawl(
         emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
 
     emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
+    if stats is not None and stats.get("quota_hit"):
+        emit_log("WARN", "每日抓取配额已用尽，本轮在配额边界提前停止")
     if items:
         metrics.mark_success(source_id, tenant_id)  # 数据新鲜度：只有产出才刷新时间戳
     try:

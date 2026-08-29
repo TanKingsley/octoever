@@ -44,8 +44,15 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
     """创建任务行 + 置运行态 + 后台执行。已在运行 → 抛 RuntimeError（路由转 409）。
 
     手动端点与调度器共用；source 必须是 approved + enabled（调用方负责校验）。
+    当日配额已用尽 → 抛 QuotaExceeded（RuntimeError 子类）：手动端点转 429，调度器跳过。
     """
+    from .quota import QuotaExceeded, budget
     from .runs_store import start_run
+
+    # 配额预算先于建任务行：剩余 ≤ 0 → 拒绝启动（不产生任务行，避免「占坑 0 抓取」）
+    budget_remaining = budget(tenant_id)
+    if budget_remaining is not None and budget_remaining <= 0:
+        raise QuotaExceeded(f"每日抓取配额已用尽（{budget(tenant_id)} 页剩余），请明日再试或调整配额")
 
     sid = source["id"]
     cancel_event = asyncio.Event()
@@ -66,16 +73,17 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
         async with _cancel_lock:
             _cancel_by_run_id[run_id] = cancel_event
     limit = max(1, min(1000, int(fetch_limit or 200)))
-    asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event))
+    asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event, budget_remaining))
     return {"run_id": run_id, "trigger": trigger, "fetch_limit": limit}
 
 
 async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: int,
-                       cancel_event: asyncio.Event | None = None) -> None:
+                       cancel_event: asyncio.Event | None = None,
+                       fetch_budget: int | None = None) -> None:
     """后台执行：run_crawl → 漂移评估 → 落库/快照 → 任务行完成回写。异常写 error 不悬挂。
 
     手动终止（stop 端点置位 cancel_event → run_crawl 抛 CrawlCancelled）按
-    status=cancelled 回写，与普通失败区分。
+    status=cancelled 回写，与普通失败区分。fetch_budget=当日剩余配额预算（None=不限）。
     """
     from .engine import CrawlCancelled, run_crawl
     from .drift import record_run
@@ -94,7 +102,7 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
         stats: dict = {}
         items = await run_crawl(source, emit_log=emit, tenant_id=tenant_id,
                                 fetch_limit=fetch_limit, stats=stats,
-                                cancel_event=cancel_event)
+                                cancel_event=cancel_event, fetch_budget=fetch_budget)
         failed_urls = stats.get("failed_urls", [])
         try:
             await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)

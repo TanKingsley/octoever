@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, time as dtime
 
 from ..models.base import get_meta_session
 from ..models.crawl import CrawlRun
@@ -101,6 +101,21 @@ def finish_run(run_id: int, *, status: str, fetched: int, produced: int,
     except Exception:
         session.rollback()
         raise
+    finally:
+        session.close()
+
+
+def _sum_fetched_today(tenant_id: str) -> int:
+    """今天（本地自然日 00:00 起）该租户 crawl_runs.fetched 之和（配额用量口径）。"""
+    from sqlalchemy import func
+    start = datetime.combine(datetime.now().date(), dtime.min)
+    session = get_meta_session()
+    try:
+        total = session.query(func.coalesce(func.sum(CrawlRun.fetched), 0)).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.started_at >= start,
+        ).scalar()
+        return int(total or 0)
     finally:
         session.close()
 

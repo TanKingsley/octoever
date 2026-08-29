@@ -21,6 +21,7 @@ from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .compliance import run_auto_check
 from .engine import run_crawl
+from .quota import QuotaExceeded, budget, daily_pages, used_today
 from .runner import get_cancel_event, get_run_state, launch_run
 from .runs_store import get_run as _get_run, list_runs as _list_runs
 from .security import find_blacklisted, find_internal_targets, load_domain_blacklist
@@ -181,6 +182,21 @@ async def get_crawl_config(request: Request):
     }
 
 
+@router.get("/quota")
+async def get_crawl_quota(request: Request):
+    """租户级每日抓取配额用量：{daily_pages, used_today, remaining}。remaining=None=每日无限。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    cap = daily_pages()
+    used = used_today(tenant)
+    return {
+        "daily_pages": cap,
+        "used_today": used,
+        "remaining": None if cap <= 0 else max(0, cap - used),
+        "enabled": cap > 0,
+    }
+
+
 @router.get("/cron/describe")
 async def describe_cron_expr(request: Request, expr: str = ""):
     """cron 表达式可视化：人话描述 + 未来 3 次执行时间（与调度器同语义）。"""
@@ -310,6 +326,8 @@ async def run_source_now(source_id: str, request: Request, fetch_limit: int = 20
         raise HTTPException(status_code=400, detail="仅已批准且启用的采集源可立即抓取")
     try:
         result = await launch_run(source, tenant, trigger="manual", fetch_limit=fetch_limit)
+    except QuotaExceeded as e:
+        raise HTTPException(status_code=429, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     _log(request, "采集源立即抓取", f"id={source_id} fetch_limit={result['fetch_limit']} run_id={result['run_id']}")

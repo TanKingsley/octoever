@@ -62,6 +62,7 @@ export const useSourceStore = defineStore('sources', () => {
   const runsFilter = ref('')  // 卡片「运行记录」→ 任务历史页按源过滤
   const metricsBySource = ref({})
   const crawlConfig = ref({})  // 爬虫运行配置（快照 TTL 等）
+  const quota = ref({ daily_pages: 0, used_today: 0, remaining: null, enabled: false })  // 每日配额用量
   const loading = ref(false)
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
@@ -113,7 +114,7 @@ export const useSourceStore = defineStore('sources', () => {
   async function loadAll() {
     loading.value = true
     try {
-      await Promise.all([loadSources(), loadPending(), loadVersions(), loadRuns(), loadMetrics()])
+      await Promise.all([loadSources(), loadPending(), loadVersions(), loadRuns(), loadMetrics(), loadQuota()])
     } finally {
       loading.value = false
     }
@@ -124,6 +125,13 @@ export const useSourceStore = defineStore('sources', () => {
       const r = await app.api('/api/v1/crawl/config')
       crawlConfig.value = await r.json()
     } catch { crawlConfig.value = {} }
+  }
+
+  async function loadQuota() {
+    try {
+      const r = await app.api('/api/v1/crawl/quota')
+      quota.value = await r.json()
+    } catch { /* 保留旧值 */ }
   }
 
   async function loadSources() {
@@ -253,11 +261,11 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, runsFilter, metricsBySource, crawlConfig, loading,
+    sources, pending, versions, runs, runsFilter, metricsBySource, crawlConfig, quota, loading,
     isSuper, isAdmin, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
+    loadAll, loadCrawlConfig, loadQuota, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }

@@ -3,8 +3,17 @@
     <!-- ① KPI 一排 -->
     <KpiRow @go="go" />
 
-    <!-- ①½ 配额：V2 待接入，仅一行提示，不占独立区块 -->
-    <div class="quota-hint"><span v-html="app.icons.zap"></span> 配额：未启用 · 每日抓取量无限（默认）。租户级配额能力待后端接入后在此展示用量。</div>
+    <!-- ①½ 配额：后端计数/拦截已接入（CRAWL_QUOTA_DAILY_PAGES），未启用时保持轻量提示 -->
+    <div v-if="!store.quota.enabled" class="quota-hint">
+      <span v-html="app.icons.zap"></span> 配额：未启用 · 每日抓取量无限（默认）。设置 <code>CRAWL_QUOTA_DAILY_PAGES</code> 启用租户级每日配额。
+    </div>
+    <div v-else class="quota-hint" :class="{ 'quota-exhausted': store.quota.remaining <= 0 }">
+      <span v-html="app.icons.zap"></span>
+      每日配额：<b>{{ store.quota.used_today }}</b> / {{ store.quota.daily_pages }} 页
+      <span class="quota-bar"><i :style="{ width: quotaPct + '%' }"></i></span>
+      <template v-if="store.quota.remaining <= 0">今日配额已用尽 —— 新抓取将被拒绝（429），明日 0:00 重置</template>
+      <template v-else>剩余 {{ store.quota.remaining }} 页</template>
+    </div>
 
     <!-- ② 管线 -->
     <PipelineStrip />
@@ -71,6 +80,11 @@ const store = useSourceStore()
 const q = ref('')
 const st = ref('')
 const ty = ref('')
+const quotaPct = computed(() => {
+  const cap = Number(store.quota.daily_pages) || 0
+  if (!cap) return 0
+  return Math.min(100, Math.round((Number(store.quota.used_today) || 0) / cap * 100))
+})
 const filtered = computed(() => store.sources.filter(s => {
   if (st.value && s.status !== st.value) return false
   if (ty.value && s.type !== ty.value) return false

@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     # 空=不启用。条目支持 *.xxx 前缀 / www. / 大小写归一化，子域同判（example.com 封 example.com 与 sub.example.com）。
     crawl_domain_blacklist: str = ""
 
+    # 租户级每日抓取配额（页数）：当天（本地自然日）crawl_runs.fetched 之和达到该值后，
+    # 新运行被拒绝（手动 429 / 调度跳过）、进行中的运行在预算内优雅停止。
+    # 0=每日无限（默认，行为零变化）。
+    crawl_quota_daily_pages: int = 0
+
     # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
     server_dir_root: str = ""
 
