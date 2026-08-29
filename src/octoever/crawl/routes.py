@@ -26,6 +26,12 @@ from .source_store import (
     STATUS_REJECTED,
     get_crawl_source_store,
 )
+from .versioning import (
+    delete_version as _delete_version,
+    get_version as _get_version,
+    list_versions as _list_versions,
+    restore_version as _restore_version,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -223,3 +229,51 @@ async def reject_source(source_id: str, req: dict, request: Request):
     rejected = _store().reject(tenant, source_id, username, reason)
     _log(request, "采集源审批拒绝", f"id={source_id} reason={reason[:60]}")
     return {"status": STATUS_REJECTED, "id": source_id, "reject_reason": rejected.get("reject_reason", "")}
+
+
+# ── 版本快照（P2-①：历史回溯 + 超管恢复） ──
+
+@router.get("/versions")
+async def list_source_versions(request: Request, source_id: str = "", limit: int = 50):
+    """版本列表（snapshot_at 倒序，不含 data）。按 source_id 过滤（空 = 全部）。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    return _list_versions(tenant, source_id.strip() or None, limit=limit)
+
+
+@router.get("/versions/{version_id}")
+async def get_source_version(version_id: int, request: Request):
+    """版本详情（含 data 快照行，供查看「某时刻数据」）。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    ver = _get_version(tenant, version_id)
+    if ver is None:
+        raise HTTPException(status_code=404, detail="版本不存在")
+    return ver
+
+
+@router.post("/versions/{version_id}/restore")
+async def restore_source_version(version_id: int, request: Request):
+    """超管恢复：把历史快照 upsert 回落库表，之后问答即可针对「该时刻数据」提问。"""
+    _require_super_admin(request)
+    tenant = get_tenant(request)
+    username = request.scope.get("username", "")
+    try:
+        result = _restore_version(tenant, version_id)
+    except ValueError as e:
+        if "不存在" in str(e):
+            raise HTTPException(status_code=404, detail="版本不存在")
+        raise HTTPException(status_code=400, detail=str(e))
+    _log(request, "采集版本恢复", f"ver_id={version_id} table={result['target_table']} rows={result['rows']} by={username}")
+    return result
+
+
+@router.delete("/versions/{version_id}")
+async def delete_source_version(version_id: int, request: Request):
+    """超管删除版本记录（清理历史快照）。"""
+    _require_super_admin(request)
+    tenant = get_tenant(request)
+    if not _delete_version(tenant, version_id):
+        raise HTTPException(status_code=404, detail="版本不存在")
+    _log(request, "采集版本删除", f"ver_id={version_id}")
+    return {"status": "deleted", "version_id": version_id}

@@ -18,3 +18,4 @@ from . import alerts      # noqa: F401
 from . import schedule    # noqa: F401
 from . import utilities   # noqa: F401
 from . import kb          # noqa: F401
+from . import crawl       # noqa: F401

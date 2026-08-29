@@ -81,6 +81,7 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
         table = sa.Table(target_table, meta, autoload_with=engine)
 
         saved = 0
+        saved_rows: list[dict] = []  # 本次实际写入的行（供 crawl 版本快照）
         for r in results:
             extracted = r.get("extracted", {})
             confidence = r.get("confidence", {})
@@ -102,6 +103,9 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                 col_name = re.sub(r'[^a-zA-Z0-9_]', '_', fn).lower()
                 row_data[col_name] = str(extracted.get(fn, "")) if extracted.get(fn) is not None else ""
 
+            # 快照行：落库行 + 爬取时刻（_ 前缀内部键，仅供版本展示，不物化为落库列）
+            snap_row = {**row_data, "_crawled_at": r.get("_crawled_at", "")}
+
             try:
                 if conflict_strategy == "overwrite":
                     # 按 source_ref 覆盖
@@ -115,9 +119,11 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                     else:
                         conn.execute(table.insert().values(**row_data))
                     saved += 1
+                    saved_rows.append(dict(snap_row))
                 elif conflict_strategy == "append":
                     conn.execute(table.insert().values(**row_data))
                     saved += 1
+                    saved_rows.append(dict(snap_row))
                 else:  # skip
                     existing = conn.execute(
                         table.select().where(table.c.source_ref == row_data["source_ref"])
@@ -125,6 +131,7 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                     if not existing:
                         conn.execute(table.insert().values(**row_data))
                         saved += 1
+                        saved_rows.append(dict(snap_row))
             except Exception as e:
                 emit_log("WARN", f"落库失败 [{r.get('source_ref','')}]: {e}")
 
@@ -133,6 +140,20 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
     # 爬虫落库后的可查性接线：目标库未注册为数据源则自动注册 + 新表立即入 schema
     if source.get("type") == "crawl":
         await _ensure_crawl_landing_queryable(tenant_id, datasource_id, target_table, emit_log)
+
+    # 爬虫版本快照（P2-①）：本次实际写入的行落一条不可变快照，支持时间回溯查看/恢复
+    if source.get("type") == "crawl" and saved_rows:
+        try:
+            from ..crawl.source_store import get_crawl_source_store
+            from ..crawl.versioning import record_snapshot
+
+            cs_id = (source.get("crawl_source_id") or "").strip()
+            if cs_id:
+                src = get_crawl_source_store().get(tenant_id, cs_id) or {}
+                record_snapshot(tenant_id, cs_id, src.get("name", ""),
+                                target_table, datasource_id or "", task.id, saved_rows)
+        except Exception as e:
+            emit_log("WARN", f"[crawl] 版本快照记录失败（不影响落库）: {e}")
 
     # 更新结果标记
     for r in results:
