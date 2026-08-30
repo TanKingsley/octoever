@@ -50,6 +50,8 @@ class Metric:
     format: str = ""         # number / percentage / currency
     target: str = ""         # 目标值
     category: str = ""       # 分组/文件夹
+    definition: str = ""     # 指标字典：人工可读定义
+    published: bool = True   # 指标字典：发布开关（True 才进业务字典）
     created_at: str = ""
 
     def to_dict(self) -> dict:
@@ -57,7 +59,8 @@ class Metric:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Metric":
-        return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
+        # published 缺省保持 True（历史 JSON/导入数据视为已发布），其余缺省空串
+        return cls(**{k: d.get(k, True if k == "published" else "") for k in cls.__dataclass_fields__.keys()})
 
 
 @dataclass
@@ -143,6 +146,8 @@ class SemanticStore:
                 expr=r.expr or "", default_table=r.default_table or "",
                 default_filter=r.default_filter or "", format=r.format or "",
                 target=r.target or "", category=r.category or "",
+                definition=r.definition or "",
+                published=bool(r.published) if r.published is not None else True,
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             ) for r in metric_rows]
 
@@ -386,6 +391,8 @@ class SemanticStore:
                     format=kwargs.get("format", ""),
                     target=kwargs.get("target", ""),
                     category=kwargs.get("category", ""),
+                    definition=kwargs.get("definition", ""),
+                    published=kwargs.get("published", True),
                     created_at=now,
                 )
                 session.add(row)

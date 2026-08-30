@@ -123,6 +123,27 @@
 .empty-state .hint { font-size:12px; text-align:center; line-height:1.8; }
 .empty-state .hint code { background:var(--primary-light); padding:2px 6px; border-radius:4px; font-size:11px; color:var(--primary); }
 @media (max-width:768px) { .board-grid { grid-template-columns:1fr; } .board-page { padding:10px 12px; } .board-top { gap:8px; } }
+/* ── 指标字典：分类 tab / 指标卡片 ── */
+.dict-loading { display:flex; align-items:center; justify-content:center; gap:8px; padding:80px 0; color:var(--text-dim); font-size:13px; }
+.dict-tabs { display:flex; gap:6px; flex-wrap:wrap; padding:4px 0 12px; }
+.dict-tab { display:inline-flex; align-items:center; gap:5px; font-size:12px; padding:5px 12px; border:1px solid var(--border); border-radius:16px; background:var(--surface); color:var(--text-muted); cursor:pointer; transition:all .12s; }
+.dict-tab:hover { border-color:var(--primary); color:var(--primary); }
+.dict-tab.on { background:var(--primary-light); color:var(--primary); border-color:var(--primary); font-weight:600; }
+.dict-tab-count { font-size:10px; opacity:.7; }
+.dict-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
+.dict-card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px; display:flex; flex-direction:column; gap:7px; transition:border-color .12s,box-shadow .12s; }
+.dict-card:hover { border-color:var(--primary); box-shadow:0 2px 10px rgba(0,0,0,.05); }
+.dict-head { display:flex; align-items:center; gap:8px; }
+.dict-name { font-size:14px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dict-format { font-size:10px; padding:1px 8px; border-radius:10px; background:var(--primary-light); color:var(--primary); white-space:nowrap; flex-shrink:0; }
+.dict-aliases { font-size:11px; color:var(--text-dim); }
+.dict-def { font-size:12px; color:var(--text); line-height:1.6; }
+.dict-expr { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:6px 9px; display:flex; flex-direction:column; gap:3px; }
+.dict-label { font-size:10px; color:var(--text-dim); }
+.dict-expr code, .dict-meta code { font-family:var(--mono); font-size:11px; color:var(--primary); word-break:break-all; white-space:pre-wrap; }
+.dict-meta { display:flex; flex-wrap:wrap; gap:8px 14px; margin-top:auto; padding-top:4px; }
+.dict-meta-item { font-size:11px; color:var(--text-muted); display:inline-flex; align-items:center; gap:4px; }
+.dict-meta-item code { color:var(--text); background:var(--bg); padding:1px 5px; border-radius:4px; }
 /* ── 策展内容控件：可见性 / 角色芯片 / 发布状态 ── */
 .board-top .role-chip { font-size:10px; padding:2px 9px; border-radius:10px; border:1px solid var(--border); color:var(--text-muted); cursor:pointer; user-select:none; }
 .board-top .role-chip.on { background:var(--primary-light); color:var(--primary); border-color:var(--primary); }
@@ -235,6 +256,7 @@
         <input v-model="state.gallerySearch" placeholder="搜索看板…">
       </div>
       <span style="flex:1"></span>
+      <button class="btn-sm" @click="openDict()" title="浏览数据团队发布的指标定义"><span v-html="Icons.table"></span>指标字典</button>
       <a href="/" class="btn-sm cta-btn" title="去提问"><span v-html="Icons.search"></span>去提问</a>
       <button v-if="canCreate" class="btn-sm btn-solid" @click="openCreateBoard()"><span v-html="Icons.plus"></span>新建看板</button>
     </div>
@@ -274,6 +296,53 @@
         <button v-if="!isBusiness" class="btn-sm" style="border:1px solid var(--primary);background:var(--primary);color:#fff;display:inline-flex;align-items:center;gap:4px;padding:7px 18px" @click="openCreateBoard()">+ 新建看板</button>
       </div>
     </div>
+  </div>
+
+  <!-- ═══ 指标字典(业务侧浏览)：数据团队发布(已发布)的指标定义 ── -->
+  <div v-else-if="state.view==='dict'" class="board-page">
+    <div class="board-top">
+      <a href="javascript:void(0)" class="back" @click="backToGallery()">← 业务看板</a>
+      <span class="title">指标字典<span class="board-count">{{ state.dictTotal }}</span></span>
+      <div class="gallery-search">
+        <span class="g-search-ico"><span v-html="Icons.search"></span></span>
+        <input v-model="state.dictSearch" placeholder="搜索指标 / 别名 / 定义…">
+      </div>
+      <span style="flex:1"></span>
+      <a href="/" class="btn-sm cta-btn" title="去提问"><span v-html="Icons.search"></span>去提问</a>
+    </div>
+    <div v-if="state.dictLoading" class="dict-loading"><span class="spinner"></span> 加载中…</div>
+    <template v-else>
+      <div v-if="state.dictMetrics.length" class="dict-tabs">
+        <button v-for="t in state.dictTabs" :key="t.key" class="dict-tab" :class="{on:state.dictCat===t.key}" @click="state.dictCat=t.key">{{ t.label }}<span class="dict-tab-count">{{ t.count }}</span></button>
+      </div>
+      <div v-if="!state.dictMetrics.length" class="empty-state">
+        <div class="icon"><span v-html="Icons.table" style="font-size:72px;opacity:0.2"></span></div>
+        <div class="title">还没有已发布的指标</div>
+        <div class="hint">数据团队在「语义层配置」给指标补定义并勾选发布<br>发布后即可在这里直接查看指标口径</div>
+        <a href="/" class="btn-sm" style="border:1px solid var(--primary);background:var(--primary);color:#fff;text-decoration:none;display:inline-flex;align-items:center;gap:4px;padding:7px 18px">🔍 去提问</a>
+      </div>
+      <div v-else-if="!state.dictFiltered.length" class="empty-state">
+        <div class="title">没有匹配的指标</div>
+        <div class="hint">换个关键词试试</div>
+      </div>
+      <div v-else class="dict-grid">
+        <div v-for="m in state.dictFiltered" :key="m.id" class="dict-card">
+          <div class="dict-head">
+            <span class="dict-name">{{ m.name }}</span>
+            <span v-if="m.format" class="dict-format">{{ dictFormatLabel(m.format) }}</span>
+          </div>
+          <div v-if="m.aliases" class="dict-aliases">别名：{{ m.aliases }}</div>
+          <div v-if="m.definition" class="dict-def">{{ m.definition }}</div>
+          <div v-if="m.expr" class="dict-expr" :title="m.expr"><span class="dict-label">计算公式</span><code>{{ m.expr }}</code></div>
+          <div class="dict-meta">
+            <span v-if="m.default_table" class="dict-meta-item"><span class="dict-label">来源表</span><code>{{ m.default_table }}</code></span>
+            <span v-if="m.default_filter" class="dict-meta-item"><span class="dict-label">口径过滤</span><code>{{ m.default_filter }}</code></span>
+            <span v-if="m.target" class="dict-meta-item"><span class="dict-label">目标值</span>{{ m.target }}</span>
+            <span v-if="!m.category" class="dict-meta-item"><span class="dict-label">分组</span>未分组</span>
+          </div>
+        </div>
+      </div>
+    </template>
   </div>
 
   <!-- ═══ 详情(单块看板)：卡片网格 ── -->
@@ -694,6 +763,7 @@ const app = createApp({
       return false;
     }
     function chartNameFn(t) { return {bar:'柱状',hbar:'条形',line:'折线',area:'面积',combo:'组合',pie:'饼图',scatter:'散点',funnel:'漏斗',stackBar:'堆叠',radar:'雷达',heatmap:'热力',treemap:'矩形树',sunburst:'旭日','metric-gauge':'仪表',bar3D:'3D柱',scatter3D:'3D散点',wordcloud:'词云'}[t]||t; }
+    function dictFormatLabel(f) { return {number:'数值', percentage:'百分比', percent:'百分比', currency:'金额', money:'金额'}[f]||f; }
 var types = ['bar','hbar','line','area','combo','pie','scatter','funnel','stackBar','radar','heatmap','treemap','sunburst','metric-gauge','bar3D','scatter3D','wordcloud'];
 var allChartTypes = types.map(function(k){ return {key:k,label:chartNameFn(k)}; });
 // 角色系统（与 permissions.py 一致），用于「指定角色」可见性下拉
@@ -737,7 +807,8 @@ function _writeCardCache(obj) {
 var state = reactive({
       boards: [], currentBoardId: '', board: { cards: [] },
       editingName: false, renameText: '', dragCard: null, refreshInterval: 0, _refreshTimer: null,
-      view: 'gallery',              // 'gallery'（画廊，落地页）| 'detail'（单块看板）
+      view: 'gallery',              // 'gallery'（画廊，落地页）| 'detail'（单块看板）| 'dict'（指标字典）
+      dictMetrics: [], dictCategories: [], dictSearch: '', dictCat: 'all', dictTotal: 0, dictLoading: false, dictLoaded: false,  // 指标字典
       gallerySearch: '', showSettings: false, settingsBoard: null, showMoreMenu: false, delArmId: null, delCardArmId: null, settingsRoleOpen: false, settingsCreate: false,
       shareOpen: false, shareDays: 7, shareUrl: '', shareBusy: false, shareCopied: null,   // 整板分享弹窗：打开 / 有效期 / 链接 / 生成中 / 已复制
       reportText:'', showReport:false, reportLoading:false, reportFormat:'markdown', showTitle: true, showFooter: true, showDate: true, _undoStack: [], _redoStack: [],
@@ -770,6 +841,31 @@ var state = reactive({
         });
       },
       get galleryEmpty() { return state.galleryBoards.length === 0; },
+      // 指标字典：分类 tab（全部 + 非空分类 + 未分组），各带计数
+      get dictTabs() {
+        var tabs = [{key:'all', label:'全部', count:state.dictMetrics.length}];
+        (state.dictCategories||[]).forEach(function(c){
+          tabs.push({key:c, label:c, count:state.dictMetrics.filter(function(m){return (m.category||'').trim()===c;}).length});
+        });
+        var none = state.dictMetrics.filter(function(m){return !(m.category||'').trim();}).length;
+        if (none) tabs.push({key:'none', label:'未分组', count:none});
+        return tabs;
+      },
+      // 指标字典：搜索(名称/别名/定义) + 分类过滤
+      get dictFiltered() {
+        var q = (state.dictSearch||'').trim().toLowerCase();
+        var items = state.dictMetrics.filter(function(m){
+          if (state.dictCat==='all') return true;
+          var cat = (m.category||'').trim();
+          return state.dictCat==='none' ? !cat : cat===state.dictCat;
+        });
+        if (q) items = items.filter(function(m){
+          return (m.name||'').toLowerCase().indexOf(q)>-1
+            || (m.aliases||'').toLowerCase().indexOf(q)>-1
+            || (m.definition||'').toLowerCase().indexOf(q)>-1;
+        });
+        return items;
+      },
       get selectedRoleLabels() {
         var sb = state.settingsBoard; if (!sb) return [];
         var sel = sb.visible_roles || [];
@@ -811,7 +907,8 @@ var state = reactive({
           try { var b = await fetch('/api/v1/boards', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:'我的看板'}) }).then(r=>r.json());
             state.boards = [b]; } catch(e) {}
         }
-        // 深链直达：#b/{bid}；无效则落回画廊
+        // 深链直达：#dict 指标字典 / #b/{bid} 看板；无效则落回画廊
+        if ((location.hash||'') === '#dict') { await state.openDict(); state.loading = false; return; }
         var m = (location.hash||'').match(/^#b\/(.+)/);
         var target = m ? m[1] : null;
         if (target && state.boards.some(function(x){ return x.id===target; })) {
@@ -872,6 +969,24 @@ var state = reactive({
         (state.board.cards||[]).forEach(function(c){ c._selected = false; });
         if (location.hash) location.hash = '';
         if (state._refreshTimer) { clearInterval(state._refreshTimer); state._refreshTimer = null; }
+      },
+      // ── 指标字典视图（数据团队已发布指标的只读浏览）──
+      async openDict() {
+        state.view = 'dict';
+        state.dictSearch = ''; state.dictCat = 'all';
+        if (!state.dictLoaded) {
+          state.dictLoading = true;
+          try {
+            var d = await fetch('/api/v1/semantic/dictionary').then(function(r){ return r.json(); });
+            state.dictMetrics = d.metrics || [];
+            state.dictCategories = d.categories || [];
+            state.dictTotal = d.total || state.dictMetrics.length;
+            state.dictLoaded = true;
+          } catch(e) { state.dictMetrics = []; state.dictCategories = []; state.dictTotal = 0; }
+          state.dictLoading = false;
+        }
+        if (state._refreshTimer) { clearInterval(state._refreshTimer); state._refreshTimer = null; }
+        if (location.hash !== '#dict') location.hash = '#dict';
       },
       // 轻量重入：命中会话缓存渲染，零网络请求（重进同一块看板）
       async _loadChartsOnly() {
@@ -1499,6 +1614,7 @@ var state = reactive({
       get settingsRoleOpen(){return state.settingsRoleOpen;}, set settingsRoleOpen(v){state.settingsRoleOpen=v;}, get settingRoles(){return SETTING_ROLES;}, get selectedRoleLabels(){return state.selectedRoleLabels;},
       get settingsCreate(){return state.settingsCreate;}, set settingsCreate(v){state.settingsCreate=v;},
       openBoard:function(id){return state.openBoard(id);}, backToGallery:function(){return state.backToGallery();}, canEditBoard:function(b){return state.canEditBoard(b);},
+      openDict:function(){return state.openDict();}, dictFormatLabel:dictFormatLabel,
       openSettings:function(id){return state.openSettings(id);}, closeSettings:function(){return state.closeSettings();}, saveSettings:function(){return state.saveSettings();}, toggleSettingRole:function(r){return state.toggleSettingRole(r);}, toggleRoleOpen:function(){return state.toggleRoleOpen();},
       openShareModal:function(){return state.openShareModal();}, closeShareModal:function(){return state.closeShareModal();}, generateShare:function(){return state.generateShare();}, copyShareUrl:function(){return state.copyShareUrl();}, get shareDayOptions(){return SHARE_DAYS;}, get shareCardCount(){return state.shareCardCount;},
       togglePublishFor:function(b){return state.togglePublishFor(b);}, moveBoard:function(id,dir){return state.moveBoard(id,dir);}, deleteBoardTile:function(id){return state.deleteBoardTile(id);}, delClick:function(b){return state.delClick(b);},

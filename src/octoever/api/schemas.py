@@ -333,6 +333,8 @@ class SemanticMetricCreate(BaseModel):
     format: str = ""
     target: str = ""
     category: str = ""
+    definition: str = ""   # 指标字典：人工可读定义
+    published: bool = True  # 指标字典：发布开关（False=草稿，不进业务字典）
 
 
 class SemanticMetricUpdate(BaseModel):
@@ -344,6 +346,8 @@ class SemanticMetricUpdate(BaseModel):
     format: str | None = None
     target: str | None = None
     category: str | None = None
+    definition: str | None = None
+    published: bool | None = None
 
 
 class SemanticRelationCreate(BaseModel):

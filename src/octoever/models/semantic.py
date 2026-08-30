@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -37,6 +37,8 @@ class SemanticMetric(Base):
     format: Mapped[str] = mapped_column(String(32), default="number")
     target: Mapped[str] = mapped_column(String(64), default="")
     category: Mapped[str] = mapped_column(String(64), default="")
+    definition: Mapped[str] = mapped_column(Text, default="")     # 指标字典：人工可读定义
+    published: Mapped[bool] = mapped_column(Boolean, default=True)  # 指标字典：发布开关（True 才进业务字典）
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 

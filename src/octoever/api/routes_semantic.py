@@ -65,6 +65,32 @@ async def get_semantic(request: Request):
         "metric_folders": store.metric_folders,
     }
 
+@router.get("/semantic/dictionary")
+async def metric_dictionary(request: Request):
+    """指标字典（业务侧浏览）：只返回已发布指标，按分类分组。
+
+    与 GET /semantic 的区别：/semantic 是数据团队全量配置（含草稿指标），
+    dictionary 是业务(viewer)前门，无 require_permission，仅已发布、仅字典字段。
+    """
+    from ..semantic.store import get_semantic_store
+    store = get_semantic_store(get_tenant(request))
+    metrics = [m for m in store.metrics if m.published]
+    fields = ("id", "name", "aliases", "definition", "expr", "default_table",
+              "default_filter", "format", "target", "category")
+    items = [{k: getattr(m, k) for k in fields} for m in metrics]
+    # 分类列表：非空分类按首次出现排序，空分类归「未分组」放最后
+    categories = []
+    for m in metrics:
+        cat = (m.category or "").strip()
+        if cat and cat not in categories:
+            categories.append(cat)
+    return {
+        "categories": categories,
+        "metrics": items,
+        "total": len(items),
+        "published_only": True,
+    }
+
 @router.post("/semantic/suggest/{ftype}")
 async def suggest_semantic(request: Request, ftype: str, req: dict):
     """AI 智能生成术语/指标建议（基于分组和已有数据）。"""
@@ -132,10 +158,10 @@ async def export_semantic(request: Request):
     ws1 = wb.active; ws1.title = "术语"
     ws1.append(["名称", "别名", "定义", "SQL片段", "分组", "标签"])
     for t in store.terms: ws1.append([t.name, t.aliases, t.definition, t.sql_fragment, t.category, t.tags])
-    # Metrics sheet
+    # Metrics sheet（定义/发布 = 指标字典字段，导入同列位回读）
     ws2 = wb.create_sheet("指标")
-    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组"])
-    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category])
+    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组", "定义", "发布"])
+    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category, m.definition, "是" if m.published else "否"])
     output = _io.BytesIO(); wb.save(output); output.seek(0)
     return Response(content=output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": "attachment; filename=semantic_export.xlsx"})
@@ -161,9 +187,13 @@ async def import_semantic(request: Request, file: UploadFile = File(...)):
         ws = wb["指标"]
         for row in ws.iter_rows(min_row=2, values_only=True):
             if row[0]:
+                # 第 9/10 列 = 指标字典字段（定义 / 发布）；旧文件缺列 → 定义空、发布默认是
+                published = str(row[9] or "").strip() in ("是", "true", "True", "1") if len(row) > 9 else True
                 store.add_metric(str(row[0]), aliases=str(row[1] or ""), expr=str(row[2] or ""),
                                  default_table=str(row[3] or ""), default_filter=str(row[4] or ""),
-                                 format=str(row[5] or ""), target=str(row[6] or ""), category=str(row[7] or ""))
+                                 format=str(row[5] or ""), target=str(row[6] or ""), category=str(row[7] or ""),
+                                 definition=str(row[8] or "") if len(row) > 8 else "",
+                                 published=published)
                 imported["metrics"] += 1
     return {"status": "ok", "imported": imported}
 

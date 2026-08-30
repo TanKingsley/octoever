@@ -1493,7 +1493,7 @@ app.component('semantic-modal', {
     selectedItems:[], batchMode:false, showBatchMove:false, testQuery:'', testResult:null,
     suggestions:[], showSuggest:false, suggestLoading:false,
     editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',
-      expr:'',default_table:'',default_filter:'',format:'',target:'',
+      expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,
       from_col:'',to_col:'',join_type:'LEFT JOIN',description:''} }; },
   computed: {
     folders() {
@@ -1515,7 +1515,7 @@ app.component('semantic-modal', {
   methods: {
     async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
     toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
@@ -1538,7 +1538,7 @@ app.component('semantic-modal', {
       if (isNew) {
         // 持续新增：清空表单但保留分组
         this.editing = null;
-        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
+        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
       } else {
         this.resetForm();
       }
@@ -1745,7 +1745,7 @@ app.component('semantic-modal', {
               <div @click="tab==='terms'?editTerm(item):editMetric(item)" style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
               <span class="icon-14" style="flex-shrink:0"><span v-html="tab==='terms'?Icons.prompt:Icons.barChart"></span></span>
               <div style="flex:1;min-width:0">
-                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'" v-html="heat(item.id)"></span>
+                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="tab==='metrics'" :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',marginLeft:'4px',background:item.published?'var(--success)':'var(--border)',color:item.published?'#fff':'var(--text-dim)'}">{{ item.published?'已发布':'草稿' }}</span><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'" v-html="heat(item.id)"></span>
                 <div v-if="item.aliases" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.aliases }}</div>
                 <div v-if="item.definition" style="font-size:9px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px">{{ item.definition }}</div>
               </div>
@@ -1823,6 +1823,16 @@ app.component('semantic-modal', {
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认表</label><input v-model="form.default_table" placeholder="orders o" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认过滤</label><input v-model="form.default_filter" placeholder="status='completed'" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+              </div>
+              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">指标定义（业务字典展示）</label>
+              <div style="position:relative">
+                <textarea v-model="form.definition" rows="2" placeholder="如: 毛利占营业收入的比例，反映业务盈利能力" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
+                <button @click="aiPolish('definition')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted);cursor:pointer"><input type="checkbox" v-model="form.published" style="accent-color:var(--primary)"> 发布到业务指标字典</label>
+                <span v-if="!form.published" style="font-size:10px;color:var(--text-dim)">草稿：业务侧字典不可见</span>
+                <span v-else style="font-size:10px;color:var(--success)">已发布：业务侧字典可见</span>
               </div>
             </template>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
