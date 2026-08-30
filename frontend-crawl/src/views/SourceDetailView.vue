@@ -219,6 +219,7 @@ import { ref, reactive, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
+import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 
@@ -227,6 +228,7 @@ defineEmits(['edit', 'snapshot', 'config'])
 const app = useAppStore()
 const store = useSourceStore()
 const ui = useUiStore()
+const confirm = useConfirmStore()
 
 const SCHED_LABEL = { daily: '每日定时', cron: 'cron 表达式', manual: '仅手动抓取' }
 
@@ -265,7 +267,7 @@ const isPaused = computed(() => {
   return !!(until && !isNaN(until.getTime()) && until.getTime() > Date.now())
 })
 async function resume() {
-  if (!confirm(`确定立即恢复采集源「${src.value.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`)) return
+  if (!(await confirm.ask({ title: '恢复采集', message: `确定立即恢复采集源「${src.value.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`, confirmText: '恢复采集' }))) return
   busyResume.value = true
   try {
     await store.resumeSource(src.value.id)
@@ -308,7 +310,7 @@ watch(() => props.id, loadVersions, { immediate: true })
 store.loadCrawlConfig()  // 一次性拉取爬虫运行配置（快照 TTL 提示）
 
 async function restore(v) {
-  if (!confirm(`将版本 #${v.id}（${v.row_count} 行）恢复到表 ${v.target_table}？当前表数据将被覆盖。`)) return
+  if (!(await confirm.ask({ title: `恢复版本 #${v.id}`, message: `版本 #${v.id}（${v.row_count} 行）恢复到表 ${v.target_table}？当前表数据将被覆盖。`, danger: true, confirmText: '恢复覆盖' }))) return
   busyRestore.add(v.id)
   try {
     await store.restoreVersion(v.id)
@@ -319,7 +321,7 @@ async function restore(v) {
   }
 }
 async function removeVer(v) {
-  if (!confirm(`确定删除版本快照 #${v.id}？`)) return
+  if (!(await confirm.ask({ title: `删除版本快照 #${v.id}`, message: `确定删除版本快照 #${v.id}？`, danger: true, confirmText: '删除' }))) return
   busyVerDel.add(v.id)
   try {
     await store.removeVersion(v.id)
@@ -356,7 +358,7 @@ function errText(t) {
 
 /* 手动终止运行中任务（二次确认，已抓取部分保留） */
 async function stopTask(r) {
-  if (!confirm(`终止任务 #${r.id}？（已抓取 ${r.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`)) return
+  if (!(await confirm.ask({ title: `终止任务 #${r.id}`, message: `已抓取 ${r.fetched || 0} 条\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
   busyStop.add(r.id)
   try {
     await store.stopTask(r.id)

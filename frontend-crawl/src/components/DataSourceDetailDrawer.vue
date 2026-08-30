@@ -214,6 +214,7 @@ import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
 import { useUiStore } from '../stores/ui.js'
+import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
 
 const props = defineProps({ id: { type: String, default: '' }, initialTab: { type: String, default: 'info' } })
@@ -222,6 +223,7 @@ const app = useAppStore()
 const dsStore = useDataSourceStore()
 const srcStore = useSourceStore()
 const ui = useUiStore()
+const confirm = useConfirmStore()
 
 const tab = ref('info')
 const dsDetail = ref(null)   // 跨视图打开时按 id 拉的副本（不污染 dsStore.dataSources）
@@ -281,7 +283,7 @@ async function saveUrl() {
   finally { urlBusy.value = false }
 }
 async function removeUrl(u) {
-  if (!confirm(`删除入口链接？\n${u.url}\n（已被采集源引用时后端将拒绝）`)) return
+  if (!(await confirm.ask({ title: '删除入口链接', message: `${u.url}\n（已被采集源引用时后端将拒绝）`, danger: true, confirmText: '删除' }))) return
   busyUrlDel.add(u.id)
   try {
     await dsStore.removeUrl(props.id, u)

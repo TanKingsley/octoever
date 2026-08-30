@@ -372,6 +372,7 @@ import { reactive, ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL, TYPE_DESC } from '../stores/sources.js'
 import { useDataSourceStore } from '../stores/dataSources.js'
+import { useConfirmStore } from '../stores/confirm.js'
 
 const props = defineProps({ source: { type: Object, default: null }, template: { type: Object, default: null } })
 const emit = defineEmits(['close', 'saved'])
@@ -379,6 +380,7 @@ const emit = defineEmits(['close', 'saved'])
 const app = useAppStore()
 const store = useSourceStore()
 const dsStore = useDataSourceStore()
+const confirm = useConfirmStore()
 const saving = ref(false)
 const previewing = ref(false)
 const previewResult = ref(null)
@@ -742,7 +744,7 @@ async function submit() {
       sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
       sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属数据源' : '',
     ].filter(Boolean).join('、')
-    if (!confirm(`修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`)) return
+    if (!(await confirm.ask({ title: '修改敏感字段', message: `修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`, confirmText: '确认保存' }))) return
   }
 
   saving.value = true

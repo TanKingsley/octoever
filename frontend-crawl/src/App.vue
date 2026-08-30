@@ -78,6 +78,7 @@
     <DataSourceFormModal v-if="ui.modal==='datasource'" :ds="ui.editing" @close="ui.close()" @saved="ui.close()" />
     <DataSourceImportModal v-if="ui.modal==='ds-import'" @close="ui.close()" />
     <DataSourceDetailDrawer v-if="ui.dsDetailId" :id="ui.dsDetailId" :initial-tab="ui.dsDetailTab" @close="ui.closeDsDetail()" />
+    <ConfirmModal />
 
     <!-- busy 条 + toast -->
     <div v-if="app.busy>0" style="position:fixed;top:0;left:0;right:0;z-index:150;height:2px;background:var(--c-accent);opacity:.85"></div>
@@ -109,6 +110,7 @@ import SnapshotModal from './components/SnapshotModal.vue'
 import DataSourceFormModal from './components/DataSourceFormModal.vue'
 import DataSourceImportModal from './components/DataSourceImportModal.vue'
 import DataSourceDetailDrawer from './components/DataSourceDetailDrawer.vue'
+import ConfirmModal from './components/ConfirmModal.vue'
 
 const app = useAppStore()
 const store = useSourceStore()

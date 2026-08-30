@@ -136,6 +136,7 @@ import { ref, reactive, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
+import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 
@@ -143,6 +144,7 @@ defineEmits(['edit'])
 const app = useAppStore()
 const store = useSourceStore()
 const ui = useUiStore()
+const confirm = useConfirmStore()
 
 function openDs(s) { if (s.data_source_id) ui.openDsDetail(s.data_source_id, 'info') }  // 采集源 → 归属数据源台账
 
@@ -240,13 +242,13 @@ function runTip(s) {
 }
 
 async function remove(s) {
-  if (!confirm(`确定删除采集源「${s.name}」？此操作不可恢复。`)) return
+  if (!(await confirm.ask({ title: '删除采集源', message: `确定删除采集源「${s.name}」？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
   await store.removeSource(s.id)
 }
 
 /* A1 超管手动恢复反爬暂停源（清暂停态 + 冷却期立即解除，仅暂停且超管可见） */
 async function resume(s) {
-  if (!confirm(`确定立即恢复采集源「${s.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`)) return
+  if (!(await confirm.ask({ title: '恢复采集', message: `确定立即恢复采集源「${s.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`, confirmText: '恢复采集' }))) return
   try {
     await store.resumeSource(s.id)
   } catch (e) {
@@ -267,7 +269,7 @@ async function batchToggle(on) {
     return
   }
   const extra = skipped ? `（${skipped} 个非已批准/状态一致将跳过）` : ''
-  if (!confirm(`${on ? '启用' : '停用'}已选 ${actionable.length} 个采集源？${extra}`)) return
+  if (!(await confirm.ask({ title: on ? '批量启用' : '批量停用', message: `${on ? '启用' : '停用'}已选 ${actionable.length} 个采集源？${extra}`, confirmText: on ? '启用' : '停用' }))) return
   batchBusy.value = true
   try {
     for (const id of actionable) {
@@ -292,7 +294,7 @@ async function batchRemove() {
     return
   }
   const extra = skipped ? `（${skipped} 个已批准的将跳过，仅超管可删）` : ''
-  if (!confirm(`确定删除已选 ${deletable.length} 个采集源？此操作不可恢复。${extra}`)) return
+  if (!(await confirm.ask({ title: '批量删除采集源', message: `确定删除已选 ${deletable.length} 个采集源？此操作不可恢复。${extra}`, danger: true, confirmText: '删除' }))) return
   batchBusy.value = true
   try {
     for (const id of deletable) {

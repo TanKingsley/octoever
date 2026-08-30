@@ -208,10 +208,12 @@
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
+import { useConfirmStore } from '../stores/confirm.js'
 import { go } from '../router.js'
 
 const app = useAppStore()
 const store = useSourceStore()
+const confirm = useConfirmStore()
 
 /* ── 筛选器：采集源 / 状态 / 时间范围（客户端过滤，rows 已含全部字段） ── */
 const srcFilter = ref(store.runsFilter || '')
@@ -296,7 +298,7 @@ const busyCsv = reactive(new Set())
 /* ── 重试：失败 / 产出 0 的任务重新触发一次抓取（二次确认） ── */
 async function retry(t) {
   const name = t.source_name || t.source_id
-  if (!confirm(`重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）`)) return
+  if (!(await confirm.ask({ title: '重新抓取', message: `重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）`, confirmText: '重新抓取' }))) return
   drawer.value = null
   busyRetry.add(t.id)
   try { await store.runSource(t.source_id) }
@@ -315,7 +317,7 @@ async function openDrawer(t) {
 /* ── 手动终止：运行中任务置位取消信号（二次确认），已抓取部分保留 ── */
 async function stopTask(t) {
   const name = t.source_name || t.source_id
-  if (!confirm(`终止任务 #${t.id}？\n采集源：${name}（已抓取 ${t.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`)) return
+  if (!(await confirm.ask({ title: `终止任务 #${t.id}`, message: `采集源：${name}（已抓取 ${t.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
   busyStop.add(t.id)
   try {
     await store.stopTask(t.id)

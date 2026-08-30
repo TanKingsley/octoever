@@ -58,6 +58,10 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .spinner{width:13px;height:13px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite;display:inline-block;flex-shrink:0}
 @keyframes spin{to{transform:rotate(360deg)}}
 .modal-title{font-size:15px;font-weight:700;letter-spacing:-0.3px}
+.modal-title.danger{color:var(--c-danger)}
+.modal-box.confirm{width:min(440px,92vw);height:auto;max-height:88vh}
+.modal-box.confirm .modal-body{padding:18px 24px}
+.confirm-msg{white-space:pre-line;line-height:1.65;color:var(--c-text);margin:0;font-size:13.5px}
 .modal-box.compact{width:min(820px,94vw);height:auto;max-height:88vh}
 .modal-box.wide{width:min(1160px,94vw);height:auto;max-height:88vh}
 .modal-box.compact .modal-body,.modal-box.wide .modal-body{padding:20px 24px}

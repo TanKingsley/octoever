@@ -111,11 +111,13 @@ import { ref, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useDataSourceStore, CATEGORIES } from '../stores/dataSources.js'
 import { useUiStore } from '../stores/ui.js'
+import { useConfirmStore } from '../stores/confirm.js'
 
 defineEmits(['new', 'import', 'edit'])
 const app = useAppStore()
 const dsStore = useDataSourceStore()
 const ui = useUiStore()
+const confirm = useConfirmStore()
 
 const q = ref('')
 const cat = ref('')
@@ -151,7 +153,7 @@ function toggleAll(e) {
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
 async function remove(d) {
-  if (!confirm(`确定删除数据源「${d.name}」？此操作不可恢复。`)) return
+  if (!(await confirm.ask({ title: '删除数据源', message: `确定删除数据源「${d.name}」？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
   await dsStore.removeDataSource(d.id, d.name)
 }
 
@@ -161,7 +163,7 @@ const batchBusy = ref(false)
 /* 批量启停：只翻转 enabled !== 目标的行（后端守卫文案浮出时用 toast 承接） */
 async function batchToggle(on) {
   const targets = sel.value.slice()
-  if (!confirm(`${on ? '启用' : '停用'}已选 ${targets.length} 个数据源？`)) return
+  if (!(await confirm.ask({ title: on ? '批量启用' : '批量停用', message: `${on ? '启用' : '停用'}已选 ${targets.length} 个数据源？`, confirmText: on ? '启用' : '停用' }))) return
   batchBusy.value = true
   try {
     for (const id of targets) {
@@ -175,7 +177,7 @@ async function batchToggle(on) {
 }
 async function batchRemove() {
   const targets = sel.value.slice()
-  if (!confirm(`确定删除已选 ${targets.length} 个数据源？此操作不可恢复。`)) return
+  if (!(await confirm.ask({ title: '批量删除数据源', message: `确定删除已选 ${targets.length} 个数据源？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
   batchBusy.value = true
   try {
     for (const id of targets) await dsStore.removeDataSource(id)
