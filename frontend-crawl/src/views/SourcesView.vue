@@ -12,8 +12,8 @@
           <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
         </select>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="store.loadAll()">
-          <span v-if="store.loading" class="spinner"></span>
+        <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="refreshSources">
+          <span v-if="refreshing" class="spinner"></span>
           <span v-else v-html="app.icons.refresh"></span>
           刷新
         </button>
@@ -95,8 +95,8 @@
                   <div class="btn-group">
                     <button class="btn btn-ghost btn-sm" title="详情" @click="go('/sources/' + s.id)"><span v-html="app.icons.eye"></span></button>
                     <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" title="编辑" @click="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
-                    <button v-if="s.status === 'draft' && store.canEdit" class="btn btn-ghost btn-sm" title="提交审核" @click="store.submitSource(s.id)"><span v-html="app.icons.check"></span></button>
-                    <button v-if="canRun(s)" class="btn btn-primary btn-sm" title="立即抓取" @click="store.runSource(s.id)"><span v-html="app.icons.play"></span></button>
+                    <button v-if="s.status === 'draft' && store.canEdit" class="btn btn-ghost btn-sm" title="提交审核" :disabled="busySubmit.has(s.id)" @click="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.check"></span></button>
+                    <button v-if="canRun(s)" class="btn btn-primary btn-sm" title="立即抓取" :disabled="busyRun.has(s.id)" @click="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
                     <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm hover-red" title="删除" @click="remove(s)"><span v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
@@ -123,16 +123,16 @@
 
     <div v-if="sel.length" class="batch-bar" :class="{ disabled: store.loading }">
       <span class="hint">已选 {{ sel.length }} 项</span>
-      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" @click="batchToggle(true)">批量启用</button>
-      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" @click="batchToggle(false)">批量停用</button>
-      <button class="btn btn-danger btn-sm" @click="batchRemove">批量删除</button>
-      <button class="btn btn-ghost btn-sm" @click="sel = []">取消</button>
+      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
+      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
+      <button class="btn btn-danger btn-sm" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span>批量删除</button>
+      <button class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="sel = []">取消</button>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
@@ -150,6 +150,26 @@ const q = ref('')
 const st = ref('')
 const ty = ref('')
 const sel = ref([])
+
+/* A5 防双击：每行 in-flight guard（reactive Set 驱动按钮 disabled+spinner，防双 POST） */
+const busyRun = reactive(new Set())
+const busySubmit = reactive(new Set())
+const batchBusy = ref(false)
+async function runSource(s) {
+  busyRun.add(s.id)
+  try { await store.runSource(s.id) } finally { busyRun.delete(s.id) }
+}
+async function submitSource(id) {
+  busySubmit.add(id)
+  try { await store.submitSource(id) } finally { busySubmit.delete(id) }
+}
+
+/* G2.3 刷新反馈：loadSources 不置 store.loading（那是 loadAll 全量口径），本地 refreshing 驱动 spinner+禁用 */
+const refreshing = ref(false)
+async function refreshSources() {
+  refreshing.value = true
+  try { await store.loadSources() } finally { refreshing.value = false }
+}
 
 const filtered = computed(() => store.sources.filter(s => {
   if (st.value && s.status !== st.value) return false
@@ -248,9 +268,14 @@ async function batchToggle(on) {
   }
   const extra = skipped ? `（${skipped} 个非已批准/状态一致将跳过）` : ''
   if (!confirm(`${on ? '启用' : '停用'}已选 ${actionable.length} 个采集源？${extra}`)) return
-  for (const id of actionable) {
-    const s = store.sources.find(x => x.id === id)
-    if (s) await store.toggleEnabled(s)
+  batchBusy.value = true
+  try {
+    for (const id of actionable) {
+      const s = store.sources.find(x => x.id === id)
+      if (s) await store.toggleEnabled(s)
+    }
+  } finally {
+    batchBusy.value = false
   }
   sel.value = []
 }
@@ -268,12 +293,17 @@ async function batchRemove() {
   }
   const extra = skipped ? `（${skipped} 个已批准的将跳过，仅超管可删）` : ''
   if (!confirm(`确定删除已选 ${deletable.length} 个采集源？此操作不可恢复。${extra}`)) return
-  for (const id of deletable) {
-    try {
-      await store.removeSource(id)
-    } catch (e) {
-      app.t(e.message, 'error')
+  batchBusy.value = true
+  try {
+    for (const id of deletable) {
+      try {
+        await store.removeSource(id)
+      } catch (e) {
+        app.t(e.message, 'error')
+      }
     }
+  } finally {
+    batchBusy.value = false
   }
   sel.value = []
 }

@@ -31,9 +31,9 @@
       </div>
       <div class="spacer"></div>
       <!-- A1 超管手动恢复反爬暂停源（仅 paused 且超管可见；后端 POST /sources/{id}/resume 清暂停态） -->
-      <button v-if="isPaused && store.isSuper" class="btn btn-ghost btn-sm" style="margin-right:8px"
-              title="清反爬暂停、冷却期立即解除" @click="resume"><span v-html="app.icons.play"></span> 恢复采集</button>
-      <button v-if="canRun" class="btn btn-primary btn-sm" @click="store.runSource(src.id)"><span v-html="app.icons.play"></span> 立即抓取</button>
+      <button v-if="isPaused && store.isSuper" class="btn btn-ghost btn-sm" style="margin-right:8px" :disabled="busyResume"
+              title="清反爬暂停、冷却期立即解除" @click="resume"><span v-if="busyResume" class="spinner"></span><span v-else v-html="app.icons.play"></span> 恢复采集</button>
+      <button v-if="canRun" class="btn btn-primary btn-sm" :disabled="busyRun" @click="runNow"><span v-if="busyRun" class="spinner"></span><span v-else v-html="app.icons.play"></span> 立即抓取</button>
     </div>
 
     <!-- 配置回显 -->
@@ -123,7 +123,7 @@
         <h3>版本快照 <span class="count">{{ versions.length }}</span></h3>
         <span class="hint">入库快照，可查看数据 / 源配置 / 恢复（超管）/ 删除（超管）。{{ ttlHint }}</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-sm" @click="loadVersions"><span v-html="app.icons.refresh"></span> 刷新</button>
+        <button class="btn btn-ghost btn-sm" :disabled="busyVersions" @click="loadVersions"><span v-if="busyVersions" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 刷新</button>
       </div>
       <div class="card">
         <div class="table-wrap">
@@ -139,8 +139,8 @@
                   <div class="btn-group">
                     <button class="btn btn-ghost btn-sm" title="查看快照数据" @click="$emit('snapshot', v)"><span v-html="app.icons.eye"></span> 查看</button>
                     <button class="btn btn-ghost btn-sm" title="查看当时的源配置" @click="$emit('config', v)"><span v-html="app.icons.settings"></span> 配置</button>
-                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green" title="恢复到目标表" @click="restore(v)"><span v-html="app.icons.refresh"></span> 恢复</button>
-                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" @click="removeVer(v)"><span v-html="app.icons.trash"></span></button>
+                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green" title="恢复到目标表" :disabled="busyRestore.has(v.id)" @click="restore(v)"><span v-if="busyRestore.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 恢复</button>
+                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" :disabled="busyVerDel.has(v.id)" @click="removeVer(v)"><span v-if="busyVerDel.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
               </tr>
@@ -159,7 +159,7 @@
         <h3>任务历史 <span class="count">{{ sourceRuns.length }}</span></h3>
         <span class="hint">该采集源的抓取任务记录（crawl_runs 持久化）</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-sm" @click="loadRuns"><span v-html="app.icons.refresh"></span> 刷新</button>
+        <button class="btn btn-ghost btn-sm" :disabled="busyRuns" @click="loadRuns"><span v-if="busyRuns" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 刷新</button>
         <button class="btn btn-ghost btn-sm" @click="goTasks" title="在任务历史页查看该源全部记录（可筛选/重试）">
           在任务历史查看全部 <span v-html="app.icons.link" style="opacity:.6"></span>
         </button>
@@ -188,11 +188,11 @@
                 </td>
                 <td class="muted err" :title="errText(r)">{{ errText(r) }}</td>
                 <td class="ops" @click.stop>
-                  <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" @click="stopTask(r)">
-                    <span v-html="app.icons.stop"></span>
+                  <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" :disabled="busyStop.has(r.id)" @click="stopTask(r)">
+                    <span v-if="busyStop.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
                   </button>
-                  <button v-if="r.target_table && r.status !== 'running'" class="icon-btn" title="导出结果 CSV" @click="downloadCsv(r)">
-                    <span v-html="app.icons.download"></span>
+                  <button v-if="r.target_table && r.status !== 'running'" class="icon-btn" title="导出结果 CSV" :disabled="busyCsv.has(r.id)" @click="downloadCsv(r)">
+                    <span v-if="busyCsv.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                   </button>
                 </td>
               </tr>
@@ -215,7 +215,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
@@ -229,6 +229,18 @@ const store = useSourceStore()
 const ui = useUiStore()
 
 const SCHED_LABEL = { daily: '每日定时', cron: 'cron 表达式', manual: '仅手动抓取' }
+
+/* A5 防双击：in-flight guard（立即抓取/恢复采集/版本恢复删除/终止/导出，防双 POST/双导出） */
+const busyRun = ref(false)
+const busyResume = ref(false)
+const busyRestore = reactive(new Set())
+const busyVerDel = reactive(new Set())
+const busyStop = reactive(new Set())
+const busyCsv = reactive(new Set())
+async function runNow() {
+  busyRun.value = true
+  try { await store.runSource(src.value.id) } finally { busyRun.value = false }
+}
 
 /* 快照 TTL 提示（超期自动清理；0=永久保留） */
 const ttlHint = computed(() => {
@@ -254,10 +266,13 @@ const isPaused = computed(() => {
 })
 async function resume() {
   if (!confirm(`确定立即恢复采集源「${src.value.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`)) return
+  busyResume.value = true
   try {
     await store.resumeSource(src.value.id)
   } catch (e) {
     app.t(e.message, 'error')
+  } finally {
+    busyResume.value = false
   }
 }
 
@@ -277,29 +292,51 @@ function arr(a) { return (a || []).length ? (a || []).join('，') : '—' }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 const pill = computed(() => statusPill(src.value.status))
 
+/* A5 防双击：版本 / 任务历史两处刷新按钮各自 in-flight busy */
+const busyVersions = ref(false)
+const busyRuns = ref(false)
+
 /* 本源版本列表 */
 const versions = ref([])
 async function loadVersions() {
   if (!props.id) return
-  versions.value = await store.loadVersions(props.id)
+  busyVersions.value = true
+  try { versions.value = await store.loadVersions(props.id) }
+  finally { busyVersions.value = false }
 }
 watch(() => props.id, loadVersions, { immediate: true })
 store.loadCrawlConfig()  // 一次性拉取爬虫运行配置（快照 TTL 提示）
 
 async function restore(v) {
   if (!confirm(`将版本 #${v.id}（${v.row_count} 行）恢复到表 ${v.target_table}？当前表数据将被覆盖。`)) return
-  await store.restoreVersion(v.id)
+  busyRestore.add(v.id)
+  try {
+    await store.restoreVersion(v.id)
+  } catch (e) {
+    app.t(e.message, 'error')
+  } finally {
+    busyRestore.delete(v.id)
+  }
 }
 async function removeVer(v) {
   if (!confirm(`确定删除版本快照 #${v.id}？`)) return
-  await store.removeVersion(v.id)
+  busyVerDel.add(v.id)
+  try {
+    await store.removeVersion(v.id)
+  } catch (e) {
+    app.t(e.message, 'error')
+  } finally {
+    busyVerDel.delete(v.id)
+  }
 }
 
 /* 本源任务历史（crawl_runs 持久化，客户端按 source_id 过滤） */
 const sourceRuns = computed(() => store.runs.filter(r => r.source_id === props.id))
 async function loadRuns() {
   if (!props.id) return
-  await store.loadRuns()
+  busyRuns.value = true
+  try { await store.loadRuns() }
+  finally { busyRuns.value = false }
 }
 watch(() => props.id, loadRuns, { immediate: true })
 
@@ -320,17 +357,21 @@ function errText(t) {
 /* 手动终止运行中任务（二次确认，已抓取部分保留） */
 async function stopTask(r) {
   if (!confirm(`终止任务 #${r.id}？（已抓取 ${r.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`)) return
+  busyStop.add(r.id)
   try {
     await store.stopTask(r.id)
     app.t('已发送终止指令', 'success')
     await store.loadRuns()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
+  } finally {
+    busyStop.delete(r.id)
   }
 }
 
 /* 导出结果 CSV（Bearer 鉴权，fetch → blob → 触发下载） */
 async function downloadCsv(r) {
+  busyCsv.add(r.id)
   try {
     const res = await app.api('/api/v1/crawl/tasks/' + r.id + '/export', { _silent: true })
     const blob = await res.blob()
@@ -345,6 +386,8 @@ async function downloadCsv(r) {
     app.t('已导出 CSV', 'success')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
+  } finally {
+    busyCsv.delete(r.id)
   }
 }
 

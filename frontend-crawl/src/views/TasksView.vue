@@ -83,15 +83,15 @@
                 <td class="muted err" :title="errText(t)">{{ errText(t) }}</td>
                 <td class="ops" @click.stop>
                   <button class="icon-btn" title="查看任务详情" @click="openDrawer(t)"><span v-html="app.icons.eye"></span></button>
-                  <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" @click="stopTask(t)">
-                    <span v-html="app.icons.stop"></span>
+                  <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" :disabled="busyStop.has(t.id)" @click="stopTask(t)">
+                    <span v-if="busyStop.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
                   </button>
-                  <button v-if="t.target_table && t.status !== 'running'" class="icon-btn" title="导出结果 CSV" @click="downloadCsv(t)">
-                    <span v-html="app.icons.download"></span>
+                  <button v-if="t.target_table && t.status !== 'running'" class="icon-btn" title="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
+                    <span v-if="busyCsv.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                   </button>
                   <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
-                          class="icon-btn" title="重新抓取该源" @click="retry(t)">
-                    <span v-html="app.icons.refresh"></span>
+                          class="icon-btn" title="重新抓取该源" :disabled="busyRetry.has(t.id)" @click="retry(t)">
+                    <span v-if="busyRetry.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span>
                   </button>
                 </td>
               </tr>
@@ -186,15 +186,15 @@
           </template>
 
           <div class="drawer-foot">
-            <button v-if="drawer.status === 'running'" class="btn btn-danger btn-sm" @click="stopTask(drawer)">
-              <span v-html="app.icons.stop"></span> 终止任务
+            <button v-if="drawer.status === 'running'" class="btn btn-danger btn-sm" :disabled="busyStop.has(drawer.id)" @click="stopTask(drawer)">
+              <span v-if="busyStop.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span> 终止任务
             </button>
-            <button v-else-if="drawer.target_table" class="btn btn-ghost btn-sm" @click="downloadCsv(drawer)">
-              <span v-html="app.icons.download"></span> 导出 CSV
+            <button v-else-if="drawer.target_table" class="btn btn-ghost btn-sm" :disabled="busyCsv.has(drawer.id)" @click="downloadCsv(drawer)">
+              <span v-if="busyCsv.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span> 导出 CSV
             </button>
             <button v-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
-                    class="btn btn-primary btn-sm" @click="retry(drawer)">
-              <span v-html="app.icons.refresh"></span> 重新抓取该源
+                    class="btn btn-primary btn-sm" :disabled="busyRetry.has(drawer.id)" @click="retry(drawer)">
+              <span v-if="busyRetry.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 重新抓取该源
             </button>
             <button v-else class="btn btn-ghost btn-sm" @click="drawer = null">关闭</button>
           </div>
@@ -205,7 +205,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 import { go } from '../router.js'
@@ -288,12 +288,19 @@ function errText(t) {
   return '—'
 }
 
+/* A5 防双击：重试 / 终止 / 导出按任务行独立 in-flight guard（行按钮与抽屉共用，抽屉对象带 id） */
+const busyRetry = reactive(new Set())
+const busyStop = reactive(new Set())
+const busyCsv = reactive(new Set())
+
 /* ── 重试：失败 / 产出 0 的任务重新触发一次抓取（二次确认） ── */
 async function retry(t) {
   const name = t.source_name || t.source_id
   if (!confirm(`重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）`)) return
   drawer.value = null
-  await store.runSource(t.source_id)
+  busyRetry.add(t.id)
+  try { await store.runSource(t.source_id) }
+  finally { busyRetry.delete(t.id) }
 }
 
 /* ── 详情抽屉：列表行不携带 failed_urls，打开时拉详情补全 ── */
@@ -309,6 +316,7 @@ async function openDrawer(t) {
 async function stopTask(t) {
   const name = t.source_name || t.source_id
   if (!confirm(`终止任务 #${t.id}？\n采集源：${name}（已抓取 ${t.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`)) return
+  busyStop.add(t.id)
   try {
     await store.stopTask(t.id)
     app.t('已发送终止指令', 'success')
@@ -317,10 +325,12 @@ async function stopTask(t) {
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
   }
+  finally { busyStop.delete(t.id) }
 }
 
 /* ── 导出结果 CSV：fetch → blob → 触发浏览器下载（Bearer 鉴权，不能裸 <a href>） ── */
 async function downloadCsv(t) {
+  busyCsv.add(t.id)
   try {
     const r = await app.api('/api/v1/crawl/tasks/' + t.id + '/export', { _silent: true })
     const blob = await r.blob()
@@ -336,6 +346,7 @@ async function downloadCsv(t) {
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   }
+  finally { busyCsv.delete(t.id) }
 }
 
 /* ── 落库表 → NL2SQL 工作台深链（与版本快照「在 NL2SQL 查询」同机制） ── */

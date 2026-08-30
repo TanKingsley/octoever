@@ -98,9 +98,9 @@
 
     <div v-if="sel.length" class="batch-bar" :class="{ disabled: dsStore.loading }">
       <span class="hint">已选 {{ sel.length }} 项</span>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" @click="batchToggle(true)">批量启用</button>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" @click="batchToggle(false)">批量停用</button>
-      <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" @click="batchRemove">批量删除</button>
+      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
+      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
+      <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span>批量删除</button>
       <button class="btn btn-ghost btn-sm" @click="sel = []">取消</button>
     </div>
   </div>
@@ -155,20 +155,33 @@ async function remove(d) {
   await dsStore.removeDataSource(d.id, d.name)
 }
 
+/* A5 防双击：批量启停 / 删除共用 in-flight guard（批量循环多个请求，双击即双跑） */
+const batchBusy = ref(false)
+
 /* 批量启停：只翻转 enabled !== 目标的行（后端守卫文案浮出时用 toast 承接） */
 async function batchToggle(on) {
   const targets = sel.value.slice()
   if (!confirm(`${on ? '启用' : '停用'}已选 ${targets.length} 个数据源？`)) return
-  for (const id of targets) {
-    const d = dsStore.dataSources.find(x => x.id === id)
-    if (d && d.enabled !== on) await dsStore.toggleDataSource(d)
+  batchBusy.value = true
+  try {
+    for (const id of targets) {
+      const d = dsStore.dataSources.find(x => x.id === id)
+      if (d && d.enabled !== on) await dsStore.toggleDataSource(d)
+    }
+  } finally {
+    sel.value = []
+    batchBusy.value = false
   }
-  sel.value = []
 }
 async function batchRemove() {
   const targets = sel.value.slice()
   if (!confirm(`确定删除已选 ${targets.length} 个数据源？此操作不可恢复。`)) return
-  for (const id of targets) await dsStore.removeDataSource(id)
-  sel.value = []
+  batchBusy.value = true
+  try {
+    for (const id of targets) await dsStore.removeDataSource(id)
+  } finally {
+    sel.value = []
+    batchBusy.value = false
+  }
 }
 </script>

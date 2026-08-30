@@ -19,12 +19,15 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
   const canWrite = computed(() => isAdmin.value)
 
-  /* 数据源列表（静默加载：首次无数据不打扰；驾驶舱菜单 badge 同步） */
+  /* 数据源列表（静默加载：首次无数据不打扰；驾驶舱菜单 badge 同步）。
+     loading 置位让列表页刷新按钮 spinner/禁用、批量栏 .disabled 生效（A2 修复）。 */
   async function loadDataSources() {
+    loading.value = true
     try {
       const r = await app.api('/api/v1/crawl/data-sources', { _silent: true })
       dataSources.value = await r.json()
     } catch { /* 静默 */ }
+    finally { loading.value = false }
   }
 
   async function loadDataSource(id) {

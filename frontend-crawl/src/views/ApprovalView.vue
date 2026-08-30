@@ -9,8 +9,9 @@
         <h3>我的提交 <span class="count">{{ store.mySubmissions.length }}</span></h3>
         <span class="hint">我创建的采集源及审批状态</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="store.loadSources()">
-          <span v-if="store.loading" class="spinner"></span>
+        <!-- 局部 refreshing：store.loadSources() 不置 store.loading（那是 loadAll 的口径），本地兜反馈 -->
+        <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="refresh">
+          <span v-if="refreshing" class="spinner"></span>
           <span v-else v-html="app.icons.refresh"></span>
           刷新
         </button>
@@ -40,7 +41,7 @@
                 <td @click.stop>
                   <div class="btn-group">
                     <button class="btn btn-ghost btn-sm" title="详情" @click="go('/sources/' + s.id)"><span v-html="app.icons.eye"></span> 详情</button>
-                    <button v-if="s.status === 'draft' && store.canEdit" class="btn btn-ghost btn-sm" title="提交审核" @click="store.submitSource(s.id)"><span v-html="app.icons.check"></span> 提交审核</button>
+                    <button v-if="s.status === 'draft' && store.canEdit" class="btn btn-ghost btn-sm" title="提交审核" :disabled="busySubmit.has(s.id)" @click="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.check"></span> 提交审核</button>
                     <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" title="编辑" @click="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
                   </div>
                 </td>
@@ -61,6 +62,7 @@
 </template>
 
 <script setup>
+import { ref, reactive } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { statusPill } from '../utils/style.js'
@@ -70,6 +72,19 @@ import ApprovalQueue from '../components/ApprovalQueue.vue'
 defineEmits(['check', 'reject', 'edit'])
 const app = useAppStore()
 const store = useSourceStore()
+
+/* G2.3 刷新反馈：loadSources 不置 store.loading，本地 refreshing 驱动 spinner+禁用 */
+const refreshing = ref(false)
+async function refresh() {
+  refreshing.value = true
+  try { await store.loadSources() } finally { refreshing.value = false }
+}
+/* A5 防双击：提交审核 in-flight guard（后端同步自动检查可耗数秒，防双提交） */
+const busySubmit = reactive(new Set())
+async function submitSource(id) {
+  busySubmit.add(id)
+  try { await store.submitSource(id) } finally { busySubmit.delete(id) }
+}
 
 function fmt(s) { return s ? String(s).slice(0, 16).replace('T', ' ') : '—' }
 </script>

@@ -71,8 +71,10 @@
       </div>
       <div class="modal-footer">
         <div class="spacer"></div>
-        <button class="btn" @click="close">取消</button>
-        <button class="btn btn-primary" @click="submit">{{ isEdit ? '保存' : '创建' }}</button>
+        <button class="btn" :disabled="saving" @click="close">取消</button>
+        <button class="btn btn-primary" :disabled="saving" @click="submit">
+          <span v-if="saving" class="spinner"></span>{{ isEdit ? '保存' : '创建' }}
+        </button>
       </div>
     </div>
   </div>
@@ -92,6 +94,7 @@ const isEdit = computed(() => !!(props.ds && props.ds.id))
 const linkedCount = computed(() => (props.ds && props.ds.linked_source_count) || 0)
 const form = ref(blank())
 const tagsText = ref('')
+const saving = ref(false)  // A5 防双击：保存中禁用提交按钮，防重复创建
 
 function blank() {
   return { name: '', domain: '', category: '其他', tags: [], description: '', site_remark: '', enabled: true }
@@ -123,9 +126,11 @@ function close() { emit('close') }
 async function submit() {
   if (!form.value.name.trim()) { app.t('数据源名称不能为空', 'error'); return }
   if (!form.value.domain.trim()) { app.t('主域名不能为空', 'error'); return }
+  saving.value = true
   try {
     await dsStore.saveDataSource({ ...form.value }, isEdit.value ? props.ds.id : '')
     emit('saved')
   } catch (e) { app.t(e.message, 'error') }
+  finally { saving.value = false }
 }
 </script>

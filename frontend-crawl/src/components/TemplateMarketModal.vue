@@ -8,9 +8,17 @@
         <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body modal-scroll">
-        <div v-if="!store.templates.length" class="empty-state" style="padding:30px 0">
+        <!-- G2.4 错误态与空态区分：加载失败 → 错误信息 + 重试；确实空目录才是「暂无模板」 -->
+        <div v-if="store.templatesErr" class="empty-state" style="padding:30px 0">
+          <div class="icon" v-html="app.icons.alert"></div>
+          <h3>模板目录加载失败</h3>
+          <p>{{ store.templatesErr }}</p>
+          <button class="btn btn-ghost btn-sm" @click="store.loadTemplates()"><span v-html="app.icons.refresh"></span> 重试</button>
+        </div>
+        <div v-else-if="!store.templates.length" class="empty-state" style="padding:30px 0">
           <div class="icon" v-html="app.icons.database"></div>
-          <h3>模板目录加载失败或为空</h3>
+          <h3>暂无模板</h3>
+          <p>模板市场目录为空，可直接手动新建采集源。</p>
         </div>
 
         <div v-for="cat in categories" :key="cat" class="tpl-cat">

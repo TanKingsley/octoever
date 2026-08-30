@@ -4,7 +4,7 @@
     <KpiRow :cards="kpiCards" />
 
     <!-- ①.5 配额 / 磁盘预警（#9）：每日配额已用 % + 分区磁盘使用率，越过预警阈值变色提示 -->
-    <section class="sec" v-if="quotaEnabled || diskOk">
+    <section class="sec" v-if="quotaEnabled || diskOk || diskError">
       <div class="sec-head">
         <h3>配额 / 磁盘预警</h3>
         <span class="hint">越过阈值（配额 {{ quotaWarnPct }}% / 磁盘 {{ diskWarnPct }}%）超管会收到平台巡检告警</span>
@@ -23,17 +23,26 @@
             </div>
             <div class="patrol-note" :class="'note-' + pctLevel(quotaPct, quotaWarnPct)">{{ quotaNote }}</div>
           </div>
-          <div class="patrol-cell" v-if="diskOk">
-            <div class="patrol-head">
-              <b>磁盘使用率</b>
-              <span class="mono" :class="pctCls(diskPct, diskWarnPct)">{{ diskPct }}%</span>
-            </div>
-            <div class="usage-bar big" :class="'bar-' + pctLevel(diskPct, diskWarnPct)">
-              <i :style="{ width: diskPct + '%' }"></i>
-            </div>
-            <div class="patrol-note" :class="'note-' + pctLevel(diskPct, diskWarnPct)">
-              {{ diskNote }}（{{ fmtBytes(disk.used) }} / {{ fmtBytes(disk.total) }}）
-            </div>
+          <div class="patrol-cell" v-if="diskOk || diskError">
+            <template v-if="diskError">
+              <div class="patrol-head">
+                <b>磁盘使用率</b>
+                <span class="mono err">{{ diskError }}</span>
+              </div>
+              <div class="patrol-note note-err">磁盘读取失败，无法展示使用率（抓取不受影响）</div>
+            </template>
+            <template v-else>
+              <div class="patrol-head">
+                <b>磁盘使用率</b>
+                <span class="mono" :class="pctCls(diskPct, diskWarnPct)">{{ diskPct }}%</span>
+              </div>
+              <div class="usage-bar big" :class="'bar-' + pctLevel(diskPct, diskWarnPct)">
+                <i :style="{ width: diskPct + '%' }"></i>
+              </div>
+              <div class="patrol-note" :class="'note-' + pctLevel(diskPct, diskWarnPct)">
+                {{ diskNote }}（{{ fmtBytes(disk.used) }} / {{ fmtBytes(disk.total) }}）
+              </div>
+            </template>
           </div>
         </div>
       </div>
@@ -138,6 +147,8 @@ const quotaPct = computed(() => {
 const quotaWarnPct = computed(() => Number(patrol.value.quota_warn_pct) || 80)
 const disk = computed(() => patrol.value.disk || {})
 const diskOk = computed(() => !!(disk.value && Number(disk.value.total) > 0))
+/* G2.4 磁盘读取失败时透出错误：disk.error 存在即不隐藏整格（此前 total=0 直接被 v-if 吞掉） */
+const diskError = computed(() => (disk.value && disk.value.error) ? String(disk.value.error) : '')
 const diskPct = computed(() => diskOk.value ? Math.min(100, Math.round(Number(disk.value.pct) || 0)) : 0)
 const diskWarnPct = computed(() => Number(patrol.value.disk_warn_pct) || 85)
 const quotaNote = computed(() => {

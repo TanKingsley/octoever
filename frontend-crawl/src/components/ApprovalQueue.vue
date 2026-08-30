@@ -36,8 +36,8 @@
         <button class="btn btn-danger btn-sm" @click="$emit('reject', s)">
           <span v-html="app.icons.close"></span> 拒绝
         </button>
-        <button class="btn btn-success btn-sm" :disabled="approving" @click="approve(s)">
-          <span v-html="app.icons.check"></span> 批准
+        <button class="btn btn-success btn-sm" :disabled="busyApprove.has(s.id)" @click="approve(s)">
+          <span v-if="busyApprove.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.check"></span> 批准
         </button>
       </div>
     </div>
@@ -45,17 +45,18 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { reactive } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
 
 const app = useAppStore()
 const store = useSourceStore()
-const approving = ref(false)
+// A5 防双击：批准按卡片独立 in-flight guard（点击的卡显示 spinner+禁用，其余卡不受影响）
+const busyApprove = reactive(new Set())
 
 function fmtDate(s) { return s ? String(s).slice(0, 16).replace('T', ' ') : '—' }
 async function approve(s) {
-  approving.value = true
-  try { await store.approveSource(s.id) } finally { approving.value = false }
+  busyApprove.add(s.id)
+  try { await store.approveSource(s.id) } finally { busyApprove.delete(s.id) }
 }
 </script>

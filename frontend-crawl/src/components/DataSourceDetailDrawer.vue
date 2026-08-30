@@ -24,7 +24,16 @@
       <div class="drawer-body">
         <!-- ── Tab1 基础信息 ── -->
         <template v-if="tab === 'info'">
-          <div v-if="!ds" class="empty-state" style="padding:30px 0">加载中…</div>
+          <div v-if="!ds">
+            <!-- G2.5 加载失败 → 错误态 + 重试（不再死挂「加载中…」） -->
+            <div v-if="loadError" class="empty-state" style="padding:30px 0">
+              <div class="icon" v-html="app.icons.alert"></div>
+              <h3>台账加载失败</h3>
+              <p>{{ loadError }}</p>
+              <button class="btn btn-ghost btn-sm" @click="load"><span v-html="app.icons.refresh"></span> 重试</button>
+            </div>
+            <div v-else class="empty-state" style="padding:30px 0">加载中…</div>
+          </div>
           <template v-else>
             <div class="drawer-sec">台账</div>
             <div class="kv"><span class="kv-k">名称</span><span class="kv-v"><b>{{ ds.name }}</b></span></div>
@@ -81,7 +90,7 @@
                 <span class="muted" v-else>—</span>
                 <div class="spacer"></div>
                 <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" @click="editUrl(u)"><span v-html="app.icons.edit"></span></button>
-                <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" @click="removeUrl(u)"><span v-html="app.icons.trash"></span></button>
+                <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" :disabled="busyUrlDel.has(u.id)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
               </div>
             </div>
           </div>
@@ -90,7 +99,14 @@
         <!-- ── Tab3 关联采集源 ── -->
         <template v-else>
           <div class="drawer-ops"><span class="hint">共 {{ linked.length }} 个采集源归属该数据源</span></div>
-          <div v-if="!linked.length" class="empty-state" style="padding:26px 0">
+          <!-- G2.5 关联源加载失败 → 错误态 + 重试（不显示「暂无关联」假空态） -->
+          <div v-if="linkedError" class="empty-state" style="padding:26px 0">
+            <div class="icon" v-html="app.icons.alert"></div>
+            <h3>关联采集源加载失败</h3>
+            <p>{{ linkedError }}</p>
+            <button class="btn btn-ghost btn-sm" @click="load"><span v-html="app.icons.refresh"></span> 重试</button>
+          </div>
+          <div v-else-if="!linked.length" class="empty-state" style="padding:26px 0">
             <div class="icon" v-html="app.icons.database"></div>
             <h3>暂无关联采集源</h3>
             <p>新建/编辑采集源时选择「归属数据源」即可建立关联。</p>
@@ -151,8 +167,10 @@
           </div>
         </div>
         <div class="modal-footer">
-          <button class="btn" @click="urlModal = false">取消</button>
-          <button class="btn btn-primary" @click="saveUrl">保存</button>
+          <button class="btn" :disabled="urlBusy" @click="urlModal = false">取消</button>
+          <button class="btn btn-primary" :disabled="urlBusy" @click="saveUrl">
+            <span v-if="urlBusy" class="spinner"></span>保存
+          </button>
         </div>
       </div>
     </div>
@@ -191,7 +209,7 @@ https://example.gov.cn/list/1, 列表第1页"></textarea>
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
@@ -214,6 +232,10 @@ const importOpen = ref(false)
 const importText = ref('')
 const importResult = ref(null)
 const importBusy = ref(false)
+const urlBusy = ref(false)          // A5 入口链接保存 busy
+const busyUrlDel = reactive(new Set())  // A5 入口链接删除 busy（按行）
+const loadError = ref('')           // G2.5 台账加载失败信息（空=正常）
+const linkedError = ref('')         // G2.5 关联源加载失败信息
 
 const ds = computed(() => dsStore.dataSources.find(d => d.id === props.id) || dsDetail.value || null)
 const urls = computed(() => (ds.value && ds.value.urls) || [])
@@ -221,11 +243,15 @@ const urls = computed(() => (ds.value && ds.value.urls) || [])
 watch(() => props.initialTab, v => { if (v) tab.value = v }, { immediate: true })
 
 async function load() {
-  if (!ds.value) {  // 跨视图打开：列表可能无此 DS → 按 id 拉
-    try { dsDetail.value = await dsStore.loadDataSource(props.id) } catch (e) { dsDetail.value = null }
+  loadError.value = ''
+  linkedError.value = ''
+  if (!ds.value) {  // 跨视图打开：列表可能无此 DS → 按 id 拉；失败进错误态（不假「加载中」）
+    try { dsDetail.value = await dsStore.loadDataSource(props.id) }
+    catch (e) { dsDetail.value = null; loadError.value = e.message || '数据源加载失败' }
   }
   if (tab.value === 'sources') {
-    try { linked.value = await dsStore.loadLinkedSources(props.id) } catch (e) { linked.value = [] }
+    try { linked.value = await dsStore.loadLinkedSources(props.id) }
+    catch (e) { linked.value = []; linkedError.value = e.message || '关联采集源加载失败' }
   }
 }
 watch(tab, load)
@@ -247,14 +273,20 @@ async function saveUrl() {
   const u = urlForm.value.url.trim()
   if (!u) { app.t('URL 不能为空', 'error'); return }
   if (!/^https?:\/\//i.test(u)) { app.t('入口链接必须为 http(s)', 'error'); return }
+  urlBusy.value = true
   try {
     await dsStore.saveUrl(props.id, { ...urlForm.value }, urlModal.value.id || '')
     urlModal.value = false
   } catch (e) { app.t(e.message, 'error') }
+  finally { urlBusy.value = false }
 }
 async function removeUrl(u) {
   if (!confirm(`删除入口链接？\n${u.url}\n（已被采集源引用时后端将拒绝）`)) return
-  await dsStore.removeUrl(props.id, u)
+  busyUrlDel.add(u.id)
+  try {
+    await dsStore.removeUrl(props.id, u)
+  } catch (e) { app.t(e.message, 'error') }
+  finally { busyUrlDel.delete(u.id) }
 }
 function openImport() {
   importText.value = ''
