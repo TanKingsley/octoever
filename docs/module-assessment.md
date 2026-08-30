@@ -55,8 +55,8 @@
 ### 5. RAG 知识库 — 8 / 6 / 7
 能力：文件 + MySQL + Chroma 三层存储，五级检索流水线（向量→精确→BM25→阈值→HTTP 重排→跨文档去重→邻块上下文），多 embedding 模型按库选择。
 - 亮点：混合检索产品化程度高；模型无关删除（按 kb 遍历后缀集合）姿势正确。
-- 短板：多 KB 检索已接线上管线（2026-08-29：`NLQueryRequest.kb_id/folder_id` 直达 `retrieve(kb_id=...)`，见 P1-1）；剩余：`_process` 无并发守卫 + 未持有 `asyncio.create_task` 句柄（GC 可中途回收、重启后永久卡 "processing"）；重排同步 `httpx.Client` 阻塞事件循环；文件先落盘后 DB 提交，失败留孤儿文件。
-- 建议：把多 KB `$in` 过滤接进线上管线（最高价值待接线项）；`_process` 加执行中守卫与重启恢复；重排改 `run_in_executor`。
+- 短板：多 KB 检索已接线上管线（2026-08-29：`NLQueryRequest.kb_id/folder_id` 直达 `retrieve(kb_id=...)`，见 P1-1）；「处理卡死/阻塞/孤儿文件」四项 2026-08-30 全清：`_process` 并发守卫 + `_PROCESS_TASKS` 模块级句柄 + `recover_interrupted_docs` 重启恢复（见 P1-5）；**重排异步化**——`RerankerClient.aretank` 走 `httpx.AsyncClient`，`SchemaRetriever.retrieve`/`DocStore.retrieve` 两处调用点 `await`，30s 同步 IO 不再阻塞事件循环（同步 `rerank` 保留供线程池上下文，如 routes_kb 的 `models()` 已用 `to_thread`）；**孤儿文件清理**——`DocStore.add` DB 提交失败 `unlink(missing_ok=True)` 删掉先落盘的原始文件（幂等、不掩盖原始异常）。
+- 建议：多 KB `$in` 过滤（2026-08-29 P1-1 已接）；重排异步化按 `aretank` 落地（`run_in_executor` 不适用——共享 `httpx.Client` 线程不安全，async client 才是正确解）。
 
 ### 6. AI 洞察 — 7 / 7 / 6
 能力：流式自然语言分析（趋势/排行/对比/摘要）、模板管理、追问生成。

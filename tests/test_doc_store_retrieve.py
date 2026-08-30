@@ -99,7 +99,7 @@ class _FakeReranker:
     def __init__(self):
         self.calls = []
 
-    def rerank(self, question, docs, model=None):
+    async def aretank(self, question, docs, model=None):
         self.calls.append((question, list(docs)))
         return [0.99, 0.50, 0.95]
 

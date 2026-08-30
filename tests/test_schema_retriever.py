@@ -115,12 +115,12 @@ class TestSchemaRetriever:
         """候选集 < rerank_min_count（默认 6）时跳过 HTTP 精排，直接余弦排序。"""
         from octoever.schema.retriever import RerankerClient
         calls: list[int] = []
-        monkeypatch.setattr(
-            RerankerClient, "rerank",
-            lambda self, question, docs, model=None: (
-                calls.append(len(docs)), [1.0 / (i + 1) for i in range(len(docs))]
-            )[1],
-        )
+
+        async def _fake_aretank(self, question, docs, model=None):
+            calls.append(len(docs))
+            return [1.0 / (i + 1) for i in range(len(docs))]
+
+        monkeypatch.setattr(RerankerClient, "aretank", _fake_aretank)
         five = [_make_table(f"t{i}", ["id", "name"]) for i in range(5)]
         await retriever.index_tables(five)
         tables = await retriever.retrieve("query about t", top_k=5, expand_fk=False)
@@ -132,12 +132,12 @@ class TestSchemaRetriever:
         """候选数 ≥ rerank_min_count 时启用 HTTP 精排。"""
         from octoever.schema.retriever import RerankerClient
         calls: list[int] = []
-        monkeypatch.setattr(
-            RerankerClient, "rerank",
-            lambda self, question, docs, model=None: (
-                calls.append(len(docs)), [1.0 / (i + 1) for i in range(len(docs))]
-            )[1],
-        )
+
+        async def _fake_aretank(self, question, docs, model=None):
+            calls.append(len(docs))
+            return [1.0 / (i + 1) for i in range(len(docs))]
+
+        monkeypatch.setattr(RerankerClient, "aretank", _fake_aretank)
         six = [_make_table(f"t{i}", ["id", "name"]) for i in range(6)]
         await retriever.index_tables(six)
         tables = await retriever.retrieve("query about t", top_k=6, expand_fk=False)

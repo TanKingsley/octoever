@@ -42,12 +42,26 @@ class RerankerClient:
     def __init__(self, base_url: str | None = None):
         self._base_url = (base_url or settings.reranker_service_url).rstrip("/")
         self._client: httpx.Client | None = None
+        self._aclient: httpx.AsyncClient | None = None
 
     @property
     def _http(self) -> httpx.Client:
         if self._client is None:
             self._client = httpx.Client(timeout=httpx.Timeout(30))
         return self._client
+
+    @property
+    def _ahttp(self) -> httpx.AsyncClient:
+        # AsyncClient 绑定事件循环：检索都发生在主循环（请求处理器），实例级懒加载复用即可。
+        if self._aclient is None or self._aclient.is_closed:
+            self._aclient = httpx.AsyncClient(timeout=httpx.Timeout(30))
+        return self._aclient
+
+    def _rerank_payload(self, question: str, docs: list[str], model: str | None) -> dict:
+        payload: dict = {"pairs": [(question, doc) for doc in docs]}
+        if model:
+            payload["model"] = model
+        return payload
 
     def models(self) -> dict:
         """查询 reranker 服务已部署的模型列表（{deployed: [...], default: "..."}）。
@@ -66,15 +80,29 @@ class RerankerClient:
         """对 (question, doc) 对打分，返回 sigmoid 归一化分数（0~1，高分 = 更相关）。
 
         model 可选：指定重排模型名（未部署/加载失败时服务端回退默认模型）。
+        同步版本：仅供线程池（asyncio.to_thread）等非事件循环上下文使用。
         """
         try:
-            pairs = [(question, doc) for doc in docs]
-            payload: dict = {"pairs": pairs}
-            if model:
-                payload["model"] = model
             resp = self._http.post(
                 f"{self._base_url}/rerank",
-                json=payload,
+                json=self._rerank_payload(question, docs, model),
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"Reranker 返回 {resp.status_code}: {resp.text[:200]}")
+            return resp.json()["scores"]
+        except Exception:
+            raise  # 交给调用方处理
+
+    async def aretank(self, question: str, docs: list[str], model: str | None = None) -> list[float]:
+        """异步精排：await 版本，事件循环内直接调用，不再被 30s 同步 IO 阻塞。
+
+        与 rerank 同语义（失败 raise，由调用方回退余弦排序）。用 httpx.AsyncClient 走真正的
+        async IO——共享客户端实例在线程池里跑同步版会因 httpx 线程不安全而竞争。
+        """
+        try:
+            resp = await self._ahttp.post(
+                f"{self._base_url}/rerank",
+                json=self._rerank_payload(question, docs, model),
             )
             if resp.status_code != 200:
                 raise RuntimeError(f"Reranker 返回 {resp.status_code}: {resp.text[:200]}")
@@ -312,7 +340,8 @@ class SchemaRetriever:
             try:
                 t_rerank = time.perf_counter()
                 docs = [t.to_ddl() for t in tables]
-                scores = self._reranker.rerank(question, docs)
+                # 异步精排：同步 httpx 版本曾阻塞事件循环（30s 超时窗口内所有查询排队）
+                scores = await self._reranker.aretank(question, docs)
                 tables = [t for _, t in sorted(zip(scores, tables), key=lambda x: -x[0])]
                 # 只保留高分表（至少保留 3 张，最多保留 top_k）
                 keep = max(3, top_k * 2 // 3)

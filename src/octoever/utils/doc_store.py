@@ -417,6 +417,12 @@ class DocStore:
             session.commit()
         except Exception:
             session.rollback()
+            # 清理孤儿文件：文件已落盘但 DB 提交失败，行不存在、文件留着只会占磁盘；
+            # missing_ok=True 幂等（若文件同时被删/已被并发处理过也不炸）
+            try:
+                file_path.unlink(missing_ok=True)
+            except Exception:
+                pass  # 文件清理失败不掩盖原始 DB 异常
             raise
         finally:
             session.close()
@@ -1145,7 +1151,8 @@ class DocStore:
                 else:
                     try:
                         docs = [it["text"] for it in items[:_RERANK_MAX]]
-                        scores = rr.rerank(question, docs, model=cfg.get("rerank_model") or None)
+                        # 异步精排：同步 httpx 版本曾阻塞事件循环（30s 超时窗口内所有查询排队）
+                        scores = await rr.aretank(question, docs, model=cfg.get("rerank_model") or None)
                         for it, s in zip(items[:_RERANK_MAX], scores):
                             it["score"] = round(float(s), 3)
                             it["source"] = "rerank"
