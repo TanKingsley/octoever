@@ -75,7 +75,10 @@ export const useSourceStore = defineStore('sources', () => {
   const sources = ref([])
   const pending = ref([])
   const versions = ref([])
-  const runs = ref([])  // 任务历史（crawl_runs 持久化）
+  const runs = ref([])  // 任务历史（crawl_runs 持久化，loadRuns 全量近 200 条缓存）
+  const tasks = ref([])  // G3 任务历史服务端分页：当前页 items（TasksView 专用）
+  const tasksTotal = ref(0)  // G3 当前筛选条件下的总任务数
+  const tasksAllTotal = ref(0)  // G3 无筛选时的总任务数（header「x / 全部」用）
   const runsFilter = ref('')  // 卡片「运行记录」→ 任务历史页按源过滤
   const metricsBySource = ref({})
   const crawlConfig = ref({})  // 爬虫运行配置（快照 TTL 等）
@@ -204,8 +207,26 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   async function loadRuns() {
-    const r = await app.api('/api/v1/crawl/tasks?limit=200')
-    runs.value = await r.json()
+    const r = await app.api('/api/v1/crawl/tasks?page_size=200')
+    const j = await r.json()
+    runs.value = j.items || []
+  }
+
+  /* G3 任务历史服务端分页：TasksView 专用，按 page/source_id/status/time 拉当前页。
+     ⚠️ 与 loadRuns（全量近 200 条缓存，供各视图「最近运行」）互不干扰。 */
+  async function loadTasks(opts = {}) {
+    const p = new URLSearchParams()
+    if (opts.page) p.set('page', opts.page)
+    if (opts.pageSize) p.set('page_size', opts.pageSize)
+    if (opts.sourceId) p.set('source_id', opts.sourceId)
+    if (opts.status) p.set('status', opts.status)
+    if (opts.time) p.set('time', opts.time)
+    const qs = p.toString()
+    const r = await app.api('/api/v1/crawl/tasks' + (qs ? '?' + qs : ''))
+    const j = await r.json()
+    tasks.value = j.items || []
+    tasksTotal.value = j.total || 0
+    if (!opts.sourceId && !opts.status && !opts.time) tasksAllTotal.value = j.total || 0
   }
 
   async function loadRun(runId) {
@@ -313,11 +334,11 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, runsFilter, metricsBySource, crawlConfig, quota, templates, templatesErr, usage, loading,
+    sources, pending, versions, runs, tasks, tasksTotal, tasksAllTotal, runsFilter, metricsBySource, crawlConfig, quota, templates, templatesErr, usage, loading,
     isSuper, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRun, stopTask, setExtractionLink,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadTasks, loadRun, stopTask, setExtractionLink,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, resumeSource, restoreVersion, removeVersion, getVersionDetail,
   }

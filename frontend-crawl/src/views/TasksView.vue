@@ -2,7 +2,7 @@
   <div>
     <section class="sec">
       <div class="sec-head">
-        <h3>抓取任务 <span class="count">{{ filteredRuns.length }}<template v-if="isFiltered"> / {{ store.runs.length }}</template></span></h3>
+        <h3>抓取任务 <span class="count">{{ store.tasksTotal }}<template v-if="isFiltered"> / {{ store.tasksAllTotal }}</template></span></h3>
         <span class="hint">crawl_runs 持久化任务记录（立即抓取 / 定时调度）</span>
         <span v-if="filterSource" class="filter-chip" :title="'仅看采集源：' + filterSource">
           <span v-html="app.icons.history" style="opacity:.8"></span>
@@ -52,7 +52,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="t in pagedRuns" :key="t.id" class="row-link"
+              <tr v-for="t in store.tasks" :key="t.id" class="row-link"
                   @click="go('/sources/' + t.source_id)">
                 <td><b>{{ t.source_name }}</b></td>
                 <td class="muted">{{ t.trigger === 'schedule' ? '定时' : '手动' }}</td>
@@ -95,7 +95,7 @@
                   </button>
                 </td>
               </tr>
-              <tr v-if="!filteredRuns.length">
+              <tr v-if="!store.tasks.length">
                 <td colspan="10" class="empty-state empty-cell">
                   <div class="icon" v-html="app.icons.history"></div>
                   <h3>{{ noDataTitle }}</h3>
@@ -106,11 +106,11 @@
             </tbody>
           </table>
         </div>
-        <div v-if="filteredRuns.length > pageSize" class="page-nav">
-          <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filteredRuns.length }} 条</span>
+        <div v-if="store.tasksTotal > pageSize" class="page-nav">
+          <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ store.tasksTotal }} 条</span>
           <div class="btn-group">
-            <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="page--">上一页</button>
-            <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="page++">下一页</button>
+            <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="gotoPage(page - 1)">上一页</button>
+            <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="gotoPage(page + 1)">下一页</button>
           </div>
         </div>
       </div>
@@ -215,17 +215,20 @@ const app = useAppStore()
 const store = useSourceStore()
 const confirm = useConfirmStore()
 
-/* ── 筛选器：采集源 / 状态 / 时间范围（客户端过滤，rows 已含全部字段） ── */
+/* ── 筛选器：采集源 / 状态 / 时间范围（G3 服务端过滤 + 分页，TasksView 专用 loadTasks） ── */
 const srcFilter = ref(store.runsFilter || '')
 const stFilter = ref('')
 const timeFilter = ref('')
 const drawer = ref(null)
 
-/* 卡片「运行记录」→ 驾驶舱置 runsFilter 时，同步进本页采集源下拉 */
+/* 卡片「运行记录」→ 驾驶舱置 runsFilter 时，同步进本页采集源下拉（srcFilter watch 会触发重查） */
 watch(() => store.runsFilter, v => { if (v) srcFilter.value = v })
 
+/* 采集源下拉：以 store.sources 为准（服务端分页后不再持有全量 runs），
+   再合并 runs 缓存里已删除源的名字兜底 */
 const sourceOptions = computed(() => {
   const m = {}
+  for (const s of store.sources) if (!m[s.id]) m[s.id] = s.name || s.id
   for (const r of store.runs) if (!m[r.source_id]) m[r.source_id] = r.source_name || r.source_id
   return Object.entries(m).map(([id, name]) => ({ id, name }))
 })
@@ -239,27 +242,22 @@ const filterSource = computed(() => {
 const isFiltered = computed(() => !!(srcFilter.value || stFilter.value || timeFilter.value))
 const noDataTitle = computed(() => isFiltered.value ? '无符合条件的任务' : '尚无抓取任务')
 
-const filteredRuns = computed(() => {
-  let arr = store.runs
-  if (srcFilter.value) arr = arr.filter(r => r.source_id === srcFilter.value)
-  if (stFilter.value) arr = arr.filter(r => r.status === stFilter.value)
-  if (timeFilter.value) {
-    const cutoff = Date.now() - (timeFilter.value === '1h' ? 3600e3 : timeFilter.value === '24h' ? 86400e3 : 7 * 86400e3)
-    arr = arr.filter(r => {
-      const t = new Date(String(r.started_at).replace(' ', 'T'))
-      return !isNaN(t) && t.getTime() >= cutoff
-    })
-  }
-  return arr
-})
-
-/* ── 客户端分页（镜像 DataSourcesView/SourcesView 模式）：筛选变化回第 1 页 ── */
+/* ── 服务端分页：当前页=store.tasks，总数=store.tasksTotal ── */
 const page = ref(1)
 const pageSize = 10
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredRuns.value.length / pageSize)))
-const pagedRuns = computed(() => filteredRuns.value.slice((page.value - 1) * pageSize, page.value * pageSize))
-watch([srcFilter, stFilter, timeFilter], () => { page.value = 1 })
-watch(() => store.runs.length, () => { if (page.value > totalPages.value) page.value = totalPages.value })
+const totalPages = computed(() => Math.max(1, Math.ceil(store.tasksTotal / pageSize)))
+async function reload() {
+  await store.loadTasks({
+    page: page.value, pageSize,
+    sourceId: srcFilter.value, status: stFilter.value, time: timeFilter.value,
+  })
+}
+watch([srcFilter, stFilter, timeFilter], () => { page.value = 1; reload() })
+async function gotoPage(p) {
+  if (p < 1 || p > totalPages.value || p === page.value) return
+  page.value = p
+  await reload()
+}
 
 function clearSrc() { srcFilter.value = ''; store.runsFilter = '' }
 function clearAll() { srcFilter.value = ''; stFilter.value = ''; timeFilter.value = ''; store.runsFilter = '' }
@@ -301,7 +299,10 @@ async function retry(t) {
   if (!(await confirm.ask({ title: '重新抓取', message: `重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）`, confirmText: '重新抓取' }))) return
   drawer.value = null
   busyRetry.add(t.id)
-  try { await store.runSource(t.source_id) }
+  try {
+    await store.runSource(t.source_id)
+    await reload()
+  }
   finally { busyRetry.delete(t.id) }
 }
 
@@ -323,7 +324,7 @@ async function stopTask(t) {
     await store.stopTask(t.id)
     app.t('已发送终止指令', 'success')
     drawer.value = null
-    await store.loadRuns()
+    await reload()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
   }
@@ -369,15 +370,15 @@ function duration(t) {
 }
 
 async function loadAll() {
-  await Promise.all([store.loadRuns(), store.loadSources()])
+  await Promise.all([reload(), store.loadSources()])
 }
 
 let timer = null
 function startPoll() {
   stopPoll()
   timer = setInterval(async () => {
-    await store.loadRuns()
-    if (!store.runs.some(r => r.status === 'running')) stopPoll()
+    await reload()
+    if (!store.tasks.some(r => r.status === 'running')) stopPoll()
   }, 3000)
 }
 function stopPoll() {
@@ -386,7 +387,7 @@ function stopPoll() {
 
 onMounted(async () => {
   await loadAll()
-  if (store.runs.some(r => r.status === 'running')) startPoll()
+  if (store.tasks.some(r => r.status === 'running')) startPoll()
 })
 onUnmounted(stopPoll)
 

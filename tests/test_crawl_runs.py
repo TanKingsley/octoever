@@ -89,9 +89,10 @@ class TestRunsStore:
         r1 = start_run("default", "cs_a", "源A", "manual")
         r2 = start_run("default", "cs_b", "源B", "schedule")
         finish_run(r1, status="success", fetched=1, produced=1)
-        all_r = list_runs("default")
+        all_r, total = list_runs("default")
+        assert total == 2
         assert [x["id"] for x in all_r] == [r2, r1]  # started_at 倒序（同秒按 id 倒序）
-        assert [x["id"] for x in list_runs("default", source_id="cs_a")] == [r1]
+        assert [x["id"] for x in list_runs("default", source_id="cs_a")[0]] == [r1]
         assert get_run("default", 999999) is None
         assert get_run("other", r1) is None
 
@@ -110,7 +111,7 @@ class TestRunsStore:
             {"url": "https://example.com/b", "reason": "连接失败: TimeoutError"},
         ]
         # 列表端点也带出（详情用）
-        lst = list_runs("default", limit=10)
+        lst, _ = list_runs("default")
         assert any(r["id"] == rid and r["failed_urls"] for r in lst)
         # 缺省空列表
         rid2 = start_run("default", "cs_ok", "OK源", "manual")
@@ -408,11 +409,60 @@ class TestRoutes:
         c = self._client()
         h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
         lst = c.get("/api/v1/crawl/tasks", headers=h).json()
-        assert len(lst) == 1 and lst[0]["id"] == rid and lst[0]["status"] == "success"
+        assert lst["total"] == 1 and len(lst["items"]) == 1
+        assert lst["items"][0]["id"] == rid and lst["items"][0]["status"] == "success"
         det = c.get(f"/api/v1/crawl/tasks/{rid}", headers=h)
         assert det.status_code == 200 and det.json()["target_table"] == "t1"
         assert c.get("/api/v1/crawl/tasks/999999", headers=h).status_code == 404
         assert c.get("/api/v1/crawl/tasks").status_code == 401
+
+    def test_tasks_server_side_pagination_and_filters(self, _jwt_secret):
+        """G3 服务端分页 + 过滤：{items,total} 信封、page/page_size、status/source_id/time。"""
+        from datetime import datetime, timedelta
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlRun
+
+        self._users()
+        rid_a_ok = start_run("default", "cs_a", "源A", "manual")
+        finish_run(rid_a_ok, status="success", fetched=1, produced=1, target_table="t1")
+        rid_a_err = start_run("default", "cs_a", "源A", "manual")
+        finish_run(rid_a_err, status="error", fetched=2, produced=0, error="超时")
+        rid_b_ok = start_run("default", "cs_b", "源B", "schedule")
+        finish_run(rid_b_ok, status="success", fetched=3, produced=3, target_table="t2")
+
+        # 把源A成功的任务回拨 2 天前，验证 time 过滤（1h/24h 应排除）
+        session = get_meta_session()
+        session.query(CrawlRun).filter(CrawlRun.id == rid_a_ok).update(
+            {"started_at": datetime.now() - timedelta(days=2)})
+        session.commit()
+        session.close()
+
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+
+        # 分页：每页 2 条，3 条任务 → 第 1 页 2 条 + 第 2 页 1 条，total=3
+        p1 = c.get("/api/v1/crawl/tasks?page=1&page_size=2", headers=h).json()
+        assert p1["total"] == 3 and len(p1["items"]) == 2 and p1["page"] == 1
+        p2 = c.get("/api/v1/crawl/tasks?page=2&page_size=2", headers=h).json()
+        assert p2["total"] == 3 and len(p2["items"]) == 1 and p2["page"] == 2
+        # 倒序：最新在前（rid_b_ok 是最后创建的）
+        assert p1["items"][0]["id"] == rid_b_ok
+
+        # 状态过滤
+        err = c.get("/api/v1/crawl/tasks?status=error", headers=h).json()
+        assert err["total"] == 1 and err["items"][0]["id"] == rid_a_err
+
+        # 采集源过滤
+        cs_a = c.get("/api/v1/crawl/tasks?source_id=cs_a", headers=h).json()
+        assert cs_a["total"] == 2 and {r["id"] for r in cs_a["items"]} == {rid_a_ok, rid_a_err}
+
+        # 时间过滤：回拨 2 天的任务，1h/24h 排除、7d 包含 → 验证截止点落在 24h~7d 之间
+        t1h = c.get("/api/v1/crawl/tasks?time=1h", headers=h).json()
+        assert t1h["total"] == 2 and {r["id"] for r in t1h["items"]} == {rid_a_err, rid_b_ok}
+        t24h = c.get("/api/v1/crawl/tasks?time=24h", headers=h).json()
+        assert t24h["total"] == 2
+        t7d = c.get("/api/v1/crawl/tasks?time=7d", headers=h).json()
+        assert t7d["total"] == 3
 
     def test_crawl_config_route(self, _jwt_secret):
         """GET /crawl/config 暴露快照 TTL 等运行配置（viewer 可读，未带 token 401）。"""

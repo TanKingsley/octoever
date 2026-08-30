@@ -618,11 +618,21 @@ async def delete_source_version(version_id: int, request: Request):
 # ── 任务历史（crawl_runs 持久化） ──
 
 @router.get("/tasks")
-async def list_crawl_tasks(request: Request, source_id: str = "", limit: int = 100):
-    """任务历史列表（started_at 倒序）。按 source_id 过滤（空 = 全部）。"""
+async def list_crawl_tasks(request: Request, page: int = 1, page_size: int = 20,
+                           source_id: str = "", status: str = "", time: str = ""):
+    """任务历史列表（started_at 倒序），服务端分页 + 过滤。
+
+    - page / page_size：分页（page_size 上限 500），返回 {items, total} 信封
+    - source_id：按采集源过滤（空 = 全部）
+    - status：running / success / error / cancelled（空 = 全部）
+    - time：1h / 24h / 7d（按 started_at 最近 N 小时，空 = 全部）
+    """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
-    return _list_runs(tenant, source_id.strip() or None, limit=limit)
+    items, total = _list_runs(tenant, source_id.strip() or None, page=page, page_size=page_size,
+                              status=status.strip(), time_range=time.strip())
+    return {"items": items, "total": total, "page": max(1, int(page)),
+            "page_size": max(1, min(int(page_size), 500))}
 
 
 @router.get("/tasks/{run_id}")

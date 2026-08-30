@@ -290,17 +290,32 @@ def mark_stale_runs(tenant_id: str, stale_hours: int, exclude_run_ids: set[int] 
         session.close()
 
 
-def list_runs(tenant_id: str, source_id: str | None = None, limit: int = 100) -> list[dict]:
-    """任务列表，started_at 倒序。可按 source_id 过滤（空 = 全部）。"""
+def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
+              page_size: int = 20, status: str = "", time_range: str = "") -> tuple[list[dict], int]:
+    """任务列表（started_at 倒序），支持分页 + 状态/时间过滤。返回 (items, total)。
+
+    - page / page_size：分页（page_size 上限 500，服务端翻页，前端不再全量拉取）
+    - status：running / success / error / cancelled（空 = 全部）
+    - time_range：1h / 24h / 7d（按 started_at 最近 N 小时，空 = 全部）
+    """
     session = get_meta_session()
     try:
         q = session.query(CrawlRun).filter(CrawlRun.tenant_id == tenant_id)
         if source_id:
             q = q.filter(CrawlRun.source_id == source_id)
-        rows = q.order_by(CrawlRun.started_at.desc(), CrawlRun.id.desc()).limit(
-            max(1, min(int(limit), 500))
-        ).all()
-        return [_row_to_dict(r) for r in rows]
+        if status:
+            q = q.filter(CrawlRun.status == status)
+        if time_range:
+            hours = {"1h": 1, "24h": 24, "7d": 7 * 24}.get(time_range)
+            if hours:
+                q = q.filter(CrawlRun.started_at >= datetime.now() - timedelta(hours=hours))
+        total = q.count()
+        page = max(1, int(page))
+        page_size = max(1, min(int(page_size), 500))
+        rows = q.order_by(CrawlRun.started_at.desc(), CrawlRun.id.desc()).offset(
+            (page - 1) * page_size
+        ).limit(page_size).all()
+        return [_row_to_dict(r) for r in rows], total
     finally:
         session.close()
 
