@@ -37,6 +37,8 @@ class User:
     must_change_password: bool = False
     failed_login_attempts: int = 0
     locked_until: str = ""
+    external_id: str = ""          # SSO：IdP 的 sub（open_id）
+    identity_provider: str = ""    # SSO：身份源（"oidc"）
 
 
 _MIN_PASSWORD_LENGTH = 8
@@ -78,6 +80,8 @@ class UserStore:
             must_change_password=bool(row.must_change_password),
             failed_login_attempts=row.failed_login_attempts or 0,
             locked_until=row.locked_until.strftime("%Y-%m-%d %H:%M:%S") if row.locked_until else "",
+            external_id=getattr(row, "external_id", "") or "",
+            identity_provider=getattr(row, "identity_provider", "") or "",
         )
 
     def _ensure_default_users(self, session):
@@ -348,6 +352,115 @@ class UserStore:
         finally:
             session.close()
 
+    # ---- SSO / OIDC 身份 ----
+
+    def get_by_identity(self, provider: str, external_id: str) -> User | None:
+        """按身份源 + 外部 sub 找 SSO 账号（authoritative 命中）。"""
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+
+        if not provider or not external_id:
+            return None
+        session = get_meta_session()
+        try:
+            row = session.query(UserModel).filter(
+                UserModel.identity_provider == provider,
+                UserModel.external_id == external_id,
+            ).first()
+            return self._orm_to_user(row) if row else None
+        finally:
+            session.close()
+
+    def link_identity(self, username: str, provider: str, external_id: str) -> bool:
+        """把已存在的本地账号绑定到 SSO 身份（保留其角色/租户/密码）。"""
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(UserModel).filter(UserModel.username == username).first()
+            if not row:
+                return False
+            row.identity_provider = provider
+            row.external_id = external_id
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def create_sso_user(self, *, username: str, email: str, nickname: str,
+                        provider: str, external_id: str, role: str,
+                        tenant_id: str) -> User:
+        """SSO 自动建号：随机不可用密码 hash（authenticate 返回「密码错误」而非崩溃）、
+        免改密、锁定/失败计数清零，身份绑定 (provider, sub)。"""
+        import secrets as _secrets
+        from datetime import datetime as _dt
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+
+        tenant_id = self._resolve_sso_tenant(tenant_id)
+        now = _dt.now()
+        random_pw = bcrypt.hashpw(_secrets.token_urlsafe(32).encode(), bcrypt.gensalt()).decode()
+        session = get_meta_session()
+        try:
+            row = UserModel(
+                username=username,
+                password_hash=random_pw,
+                tenant_id=tenant_id,
+                tenant_ids=[tenant_id],
+                role=role,
+                nickname=nickname or username,
+                email=email,
+                identity_provider=provider,
+                external_id=external_id,
+                token_version=1,
+                must_change_password=False,
+                failed_login_attempts=0,
+                locked_until=None,
+                created_at=now,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+        return User(
+            username=username, password_hash=random_pw, tenant_id=tenant_id,
+            tenant_ids=[tenant_id], role=role, nickname=nickname or username,
+            email=email, created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+            token_version=1, external_id=external_id, identity_provider=provider,
+        )
+
+    def _resolve_sso_tenant(self, tenant_id: str) -> str:
+        """SSO 建号租户不存在时回退 default（default 也不在则直接用请求值兜底）。"""
+        try:
+            from ..models.base import get_meta_session
+            from ..models.core import Tenant as TenantModel
+            session = get_meta_session()
+            try:
+                exists = session.query(TenantModel).filter(
+                    TenantModel.tenant_id == tenant_id).first() is not None
+            finally:
+                session.close()
+            if exists:
+                return tenant_id
+            if tenant_id == "default":
+                return "default"
+            session = get_meta_session()
+            try:
+                default_exists = session.query(TenantModel).filter(
+                    TenantModel.tenant_id == "default").first() is not None
+            finally:
+                session.close()
+            return "default" if default_exists else tenant_id
+        except Exception:
+            return tenant_id
+
     def delete(self, username: str) -> bool:
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
@@ -401,6 +514,8 @@ class UserStore:
                 row.must_change_password = user.must_change_password
                 row.failed_login_attempts = user.failed_login_attempts
                 row.locked_until = user.locked_until if user.locked_until else None
+                row.external_id = user.external_id or None
+                row.identity_provider = user.identity_provider or None
                 session.commit()
         except Exception:
             session.rollback()

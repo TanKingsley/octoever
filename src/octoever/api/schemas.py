@@ -270,6 +270,10 @@ class ForgotPasswordRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=100)
 
 
+class SSOExchangeRequest(BaseModel):
+    ticket: str = Field(..., min_length=1, max_length=128)
+
+
 # ---- SQL ----
 
 class FormatSQLRequest(BaseModel):

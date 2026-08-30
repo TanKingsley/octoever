@@ -33,6 +33,11 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
 .pw-toggle:focus,.pw-toggle:active { outline:none; background:none; }
 .pw-toggle:hover { color:var(--text); }
 .pw-toggle svg { width:18px; height:18px; }
+.sso-area { margin-top:16px; }
+.sso-divider { display:flex; align-items:center; gap:10px; color:var(--text-muted); font-size:12px; margin-bottom:12px; }
+.sso-divider::before,.sso-divider::after { content:''; flex:1; height:1px; background:var(--border); }
+.sso-area button { background:transparent; color:var(--primary); border:1.5px solid var(--primary); border-radius:9px; }
+.sso-area button:hover:not(:disabled) { background:rgba(30,144,255,.06); }
 </style>
 <style></style>
 </head>
@@ -53,6 +58,10 @@ body { display:flex; align-items:center; justify-content:center; height:calc(100
     <button type="submit" id="login-btn">登 录</button>
   </form>
   <div class="error" id="error"></div>
+  <div class="sso-area" id="sso-area" style="display:none">
+    <div class="sso-divider"><span>或</span></div>
+    <button type="button" id="sso-btn">企业 SSO 登录</button>
+  </div>
   <div class="reset-area" id="reset-area" style="display:none">
     <button type="button" id="reset-btn" onclick="forgotPassword()">通过绑定邮箱重置密码</button>
     <div class="reset-msg" id="reset-msg" style="display:none"></div>
@@ -78,6 +87,21 @@ document.getElementById('username').value = localStorage.getItem('nl2sql_last_us
   pw.oninput = function(){ btn.style.display = pw.value ? '' : 'none'; };
 })();
 
+// 登录成功统一落地：7 项 localStorage 写入 + 按角色跳转（密码登录 / SSO exchange 共用）
+function applyLogin(data) {
+  localStorage.setItem('nl2sql_token', data.token);
+  localStorage.setItem('nl2sql_tenant', data.tenant_id);
+  localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(data.tenant_ids || [data.tenant_id]));
+  localStorage.setItem('nl2sql_tenant_info', JSON.stringify(data.tenant_info || []));
+  localStorage.setItem('nl2sql_user', data.username);
+  localStorage.setItem('nl2sql_role', data.role || 'viewer');
+  localStorage.setItem('nl2sql_last_user', data.username);
+  // 登录成功一律进主页（不再因默认口令强制跳 /user 改密）
+  localStorage.removeItem('nl2sql_must_change_pw');
+  // 双受众前门：业务用户(viewer)落地看板首页，数据团队/admin 落地查询工作台
+  window.location.href = (data.role === 'viewer') ? '/board' : '/';
+}
+
 async function login() {
   const u = document.getElementById('username').value.trim();
   const p = document.getElementById('password').value;
@@ -93,17 +117,7 @@ async function login() {
     });
     const data = await resp.json();
     if (resp.ok && data.token) {
-      localStorage.setItem('nl2sql_token', data.token);
-      localStorage.setItem('nl2sql_tenant', data.tenant_id);
-      localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(data.tenant_ids || [data.tenant_id]));
-      localStorage.setItem('nl2sql_tenant_info', JSON.stringify(data.tenant_info || []));
-      localStorage.setItem('nl2sql_user', data.username);
-      localStorage.setItem('nl2sql_role', data.role || 'viewer');
-      localStorage.setItem('nl2sql_last_user', data.username);
-      // 登录成功一律进主页（不再因默认口令强制跳 /user 改密）
-      localStorage.removeItem('nl2sql_must_change_pw');
-      // 双受众前门：业务用户(viewer)落地看板首页，数据团队/admin 落地查询工作台
-      window.location.href = (data.role === 'viewer') ? '/board' : '/';
+      applyLogin(data);
     } else {
       err.textContent = data.detail || '登录失败';
       // 账号被锁定 → 显示邮箱重置入口（错误信息含"锁定"字样）
@@ -152,6 +166,64 @@ async function forgotPassword() {
     btn.disabled = false; btn.textContent = '通过绑定邮箱重置密码';
   }
 }
+
+// ── SSO/OIDC 单点登录 ──
+// 流程：点击 → GET /auth/sso（302 到 IdP）→ 回跳 /login?exchange=<ticket> → 本页换正式 JWT。
+// JWT 不进 URL（ticket 一次性），成功后 history.replaceState 清掉 URL 里的 ticket。
+async function initSso() {
+  const params = new URLSearchParams(window.location.search);
+  const exchange = params.get('exchange');
+  const ssoError = params.get('sso_error');
+  const err = document.getElementById('error');
+  const area = document.getElementById('sso-area');
+  const btn = document.getElementById('sso-btn');
+
+  if (exchange) {
+    try {
+      const resp = await fetch('/api/v1/auth/sso/exchange', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ticket: exchange})
+      });
+      const data = await resp.json();
+      history.replaceState({}, '', '/login');
+      if (resp.ok && data.token) { applyLogin(data); return; }
+      err.textContent = data.detail || 'SSO 登录失败，请重试';
+    } catch(e) {
+      history.replaceState({}, '', '/login');
+      err.textContent = 'SSO 登录失败，请重试';
+    }
+  } else if (ssoError) {
+    const msg = {
+      sso_denied: '已取消 SSO 授权',
+      sso_state_invalid: '登录已过期，请重新发起 SSO 登录',
+      sso_state_used: '登录凭证已被使用，请重新发起',
+      sso_bad_callback: 'SSO 回调参数缺失',
+      sso_internal: 'SSO 登录异常，请稍后重试',
+      email_domain_denied: '邮箱不在允许域内，请联系管理员',
+      not_provisioned: '账号未开通，请联系管理员',
+      identity_conflict: '邮箱已绑定其他身份，请联系管理员',
+    };
+    err.textContent = msg[ssoError] || 'SSO 登录失败';
+    history.replaceState({}, '', '/login');
+  }
+
+  // 探测 SSO 是否完整配置（enabled 才显示按钮）
+  try {
+    const resp = await fetch('/api/v1/auth/sso/status');
+    const data = await resp.json();
+    if (resp.ok && data.enabled) {
+      btn.textContent = (data.label || '企业 SSO') + ' 登录';
+      area.style.display = '';
+    }
+  } catch(e) { /* 网络异常不显示 SSO 按钮 */ }
+}
+
+document.getElementById('sso-btn').onclick = function(){
+  this.disabled = true;
+  window.location.href = '/api/v1/auth/sso';
+};
+
+initSso();
 </script>
 <div class="site-footer" style="position:fixed;bottom:0;left:0;right:0;text-align:center;font-size:11px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);z-index:100;display:flex;align-items:center;justify-content:center;gap:8px;"><span>
 © 2026 OctoEver</span><a href="https://beian.miit.gov.cn" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none;">浙ICP备2026053808号</a></div>

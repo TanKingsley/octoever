@@ -384,3 +384,33 @@ def ensure_favorite_published_column(engine) -> list[str]:
     if added:
         logger.info(f"📋 favorites 表补列: {', '.join(added)}")
     return added
+
+
+# ── 幂等补列：users 加 SSO 身份列（SSO/OIDC 单点登录） ──
+
+_USER_SSO_COLS = [
+    ("external_id", "VARCHAR(128)"),
+    ("identity_provider", "VARCHAR(32)"),
+]
+
+
+def ensure_user_sso_columns(engine) -> list[str]:
+    """给已有 users 表补 external_id / identity_provider 列（幂等，跨 SQLite/MySQL）。
+
+    与 ensure_board_columns 同一模式：create_all 不碰已有表，先自省再 ALTER。
+    防「重启新代码但迁移未 upgrade」时 SSO 登录/绑定接口缺列报错。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    existing = {c["name"] for c in inspector.get_columns("users")}
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in _USER_SSO_COLS:
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE users ADD COLUMN {col} {ddl}"))
+                added.append(col)
+        conn.commit()
+    if added:
+        logger.info(f"📋 users 表补列: {', '.join(added)}")
+    return added

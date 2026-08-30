@@ -32,6 +32,7 @@ def _get_cached_user_store() -> UserStore:
 _PUBLIC_PREFIXES = (
     "/auth/",
     "/api/v1/auth/login",
+    "/api/v1/auth/sso",  # SSO/OIDC 单点登录（state/callback/exchange/status 均匿名）
     "/api/v1/health",
     "/docs", "/api/docs", "/openapi.json", "/redoc",
     "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/",

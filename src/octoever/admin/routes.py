@@ -89,14 +89,20 @@ _ALLOWED_FIELDS = {
     "sql_timeout", "max_result_rows", "allow_execution",
     "rate_limit_per_minute", "jwt_secret",
     "llm_models", "llm_failover_cooldown",
+    # SSO/OIDC 单点登录（login.html 按钮由 /auth/sso/status 探测，无需前端设置卡）
+    "sso_enabled", "sso_provider", "sso_oidc_issuer", "sso_client_id",
+    "sso_client_secret", "sso_redirect_uri", "sso_scope", "sso_auto_create_user",
+    "sso_default_role", "sso_default_tenant", "sso_email_domain", "sso_label",
 }
 
 # 敏感字段：返回时打码
-_SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret", "smtp_pass", "database_url"}
+_SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret", "smtp_pass", "database_url",
+              "sso_client_secret"}
 
 # 超管专属字段：租户 admin 无权修改（全局密钥/凭据，改了影响全平台）。
 # llm_models 每项内嵌 api_key，同 openai_api_key 视为全局密钥 → 超管专属。
-_SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key", "llm_models"}
+_SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key", "llm_models",
+                           "sso_client_secret", "sso_oidc_issuer", "sso_client_id"}
 
 # 模型池支持的 provider（openai/anthropic/ollama 走 _build_llm；poweragent/dify/fastgpt
 # 为智能提取定制业务平台，走 extraction.engine_providers 适配器，密钥字段见下）

@@ -254,6 +254,21 @@ class Settings(BaseSettings):
     # 为空则所有用户共享默认数据库
     tenants: str = ""
 
+    # ---- SSO / OIDC 单点登录 ----
+    # provider: generic=标准 OIDC(discovery+id_token 验签)；feishu/lark=飞书式(显式端点+userinfo 拉身份，无 discovery)
+    sso_enabled: bool = False
+    sso_provider: str = "generic"
+    sso_oidc_issuer: str = ""           # generic 模式必填；feishu/lark 无需
+    sso_client_id: str = ""
+    sso_client_secret: str = ""
+    sso_redirect_uri: str = ""          # 空 → 按 request.base_url 自动推导
+    sso_scope: str = "openid profile email"
+    sso_auto_create_user: bool = True   # SSO 首登且账号不存在时自动建号（业务侧免等待）
+    sso_default_role: str = "viewer"    # 自动建号的默认角色
+    sso_default_tenant: str = "default" # 自动建号的默认租户
+    sso_email_domain: str = ""          # 可选白名单（如 "@company.com"），不匹配拒绝自动建号
+    sso_label: str = "企业 SSO"         # 登录页按钮文案
+
     @property
     def project_root(self) -> Path:
         return Path(__file__).resolve().parent.parent.parent

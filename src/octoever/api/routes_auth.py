@@ -3,16 +3,20 @@
 """
 from __future__ import annotations
 
-import asyncio, json, logging, re, time, uuid
+import asyncio, json, logging, re, secrets, time, uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, AsyncGenerator
+from urllib.parse import quote as _urlquote
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse, Response
+from fastapi.responses import RedirectResponse, StreamingResponse, Response
 import openpyxl
 
 from ..config import settings
+from ..auth import oidc
+from ..auth.oidc import SSOConfig
+from ..auth.sso_flows import SsoFlowStore
 from ..cache import CacheResult, SemanticCache
 from ..db.connector import DatabaseConnector
 from ..db.executor import SQLExecutor
@@ -39,6 +43,7 @@ from .schemas import (
     InsightTemplateCreate, InsightTemplateUpdate,
     NLQueryRequest, ExecuteSQLRequest, PaginationParams,
     ProfileUpdateRequest, TOTPVerifyRequest, TOTPDisableRequest,
+    SSOExchangeRequest,
     PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut,
     SemanticTermCreate, SemanticTermUpdate,
     SemanticMetricCreate, SemanticMetricUpdate,
@@ -61,6 +66,18 @@ _reset_cooldowns: dict[str, float] = {}
 
 # ---- Auth 端点 (无需鉴权) ----
 
+def _login_response(user, token: str) -> dict:
+    """登录成功响应体（密码登录 / SSO exchange 共用同一形状，前端一次写入）。"""
+    from ..utils.tenant_store import tenant_ids_with_names
+    return {
+        "token": token, "tenant_id": user.tenant_id, "tenant_ids": user.tenant_ids,
+        "tenant_info": tenant_ids_with_names(user.tenant_ids),
+        "username": user.username,
+        "role": user.role, "nickname": user.nickname or user.username,
+        "must_change_password": user.must_change_password,
+    }
+
+
 @router.post("/auth/login")
 async def auth_login(req: AuthLoginRequest, request: Request):
     """登录 → 返回 JWT Token。"""
@@ -71,14 +88,184 @@ async def auth_login(req: AuthLoginRequest, request: Request):
     token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
     logger.info(f"用户登录: username={user.username} role={user.role}")
     from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
-    from ..utils.tenant_store import tenant_ids_with_names
-    return {
-        "token": token, "tenant_id": user.tenant_id, "tenant_ids": user.tenant_ids,
-        "tenant_info": tenant_ids_with_names(user.tenant_ids),
-        "username": user.username,
-        "role": user.role, "nickname": user.nickname or user.username,
-        "must_change_password": user.must_change_password,
-    }
+    return _login_response(user, token)
+
+
+# ── SSO / OIDC 单点登录 ──
+# 流程：GET /auth/sso 302 到 IdP → IdP 回跳 /auth/sso/callback（校验 state/验签/供给）
+# → 签一次性 ticket → 302 /login?exchange=<ticket> → 前端 POST /auth/sso/exchange
+# 换正式 JWT（JWT 不进 URL，防浏览器历史/代理日志/Referer 泄漏）。全匿名可达。
+
+def _sso_config() -> SSOConfig | None:
+    """完整配置才算启用：enabled + client_id + (generic 需 issuer / feishu 预设即可)。"""
+    cfg = oidc.sso_config_from_settings()
+    if not cfg.enabled or not cfg.client_id:
+        return None
+    if cfg.provider not in ("feishu", "lark") and not cfg.issuer:
+        return None
+    return cfg
+
+
+def _sso_cfg_or_404() -> SSOConfig:
+    cfg = _sso_config()
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="SSO 未启用")
+    return cfg
+
+
+def _resolve_sso_user(store, identity: oidc.Identity, cfg: SSOConfig):
+    """按供给规则解析/创建本地账号（canonical，见方案）。
+
+    1. (provider, sub) authoritative 命中 → 直接用
+    2. email 关联：未绑定 identity 的本地账号 → 绑定（保留角色/租户/密码）；已被别的 sub 占用 → 拒绝
+    3. sso_auto_create_user → 自动建号（username 冲突加确定性后缀）；否则拒绝
+    """
+    from ..auth.oidc import SSOError
+    user = store.get_by_identity(identity.provider, identity.sub)
+    if user:
+        return user
+    if identity.email and identity.email_verified is not False:
+        local = store.get_by_email(identity.email)
+        if local:
+            if local.external_id:
+                raise SSOError("该邮箱已绑定其他身份，请联系管理员", code="identity_conflict")
+            if not store.link_identity(local.username, identity.provider, identity.sub):
+                raise SSOError("身份绑定失败", code="sso_link_failed")
+            return store.get(local.username)
+    if cfg.auto_create_user:
+        domain = (cfg.email_domain or "").strip().lstrip("@")
+        if domain and (not identity.email or not identity.email.lower().endswith(f"@{domain.lower()}")):
+            raise SSOError("邮箱域不在允许白名单内", code="email_domain_denied")
+        username = _unique_username(store, identity.username, identity.sub)
+        return store.create_sso_user(
+            username=username, email=identity.email, nickname=identity.nickname,
+            provider=identity.provider, external_id=identity.sub,
+            role=cfg.default_role, tenant_id=cfg.default_tenant,
+        )
+    raise SSOError("账号未开通，请联系管理员", code="not_provisioned")
+
+
+def _unique_username(store, base: str, sub: str) -> str:
+    """用户名冲突时加确定性后缀（sub 哈希前 4/8/12 位），保幂等。"""
+    import hashlib as _hashlib
+    base = (base or "sso").strip()
+    if not base:
+        base = "sso"
+    if store.get(base) is None:
+        return base
+    digest = _hashlib.sha256(sub.encode()).hexdigest()
+    for length in (4, 8, 12):
+        cand = f"{base}_{digest[:length]}"
+        if store.get(cand) is None:
+            return cand
+    for _ in range(5):
+        cand = f"{base}_{secrets.token_hex(3)}"
+        if store.get(cand) is None:
+            return cand
+    from ..auth.oidc import SSOError
+    raise SSOError("用户名冲突", code="username_conflict")
+
+
+@router.get("/auth/sso")
+async def sso_start(request: Request):
+    """SSO 登录入口：生成 state/nonce 落库 → 302 到 IdP authorize。"""
+    from ..auth.oidc import SSOError
+    cfg = _sso_cfg_or_404()
+    store = SsoFlowStore()
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(24)
+    redirect_uri = cfg.redirect_uri or (
+        str(request.base_url).rstrip("/") + "/api/v1/auth/sso/callback"
+    )
+    cfg.redirect_uri = redirect_uri  # 两跳必须一致：落库 + token 请求共用
+    try:
+        endpoints = oidc.resolve_endpoints(cfg)
+        if not endpoints.get("authorize"):
+            raise SSOError("SSO 端点解析为空", code="sso_misconfig")
+        auth_url = oidc.build_auth_url(cfg, endpoints, state, nonce)
+        if not store.create(state, nonce, cfg.provider, redirect_uri):
+            raise SSOError("SSO 流程落库失败", code="sso_state_conflict")
+    except SSOError as e:
+        raise HTTPException(status_code=502, detail=e.message)
+    logger.info(f"SSO 流程启动: provider={cfg.provider} state={state[:8]}")
+    return RedirectResponse(auth_url, status_code=302)
+
+
+@router.get("/auth/sso/callback")
+async def sso_callback(request: Request, state: str = "", code: str = "",
+                       error: str = ""):
+    """IdP 回跳：校验 state（存在/未占票/未过期）→ 换码 → 验签/拉身份 → 供给 → 发 ticket。"""
+    from ..auth.oidc import SSOError
+
+    def _fail(reason: str):
+        return RedirectResponse(f"/login?sso_error={_urlquote(reason)}", status_code=302)
+
+    if error:
+        logger.warning(f"SSO 授权被拒: error={error}")
+        return _fail("sso_denied")
+    if not state or not code:
+        return _fail("sso_bad_callback")
+    store = SsoFlowStore()
+    flow = store.get_by_state(state)
+    if not flow or flow["used"] or store.is_expired(flow["created_at"]):
+        return _fail("sso_state_invalid")
+    if flow.get("ticket"):
+        return _fail("sso_state_used")
+    cfg = _sso_cfg_or_404()
+    cfg.redirect_uri = flow["redirect_uri"]  # 两跳一致（代理下 scheme/host 可能变）
+    try:
+        endpoints = oidc.resolve_endpoints(cfg)
+        tokens = oidc.exchange_code(cfg, endpoints, code)
+        claims = None
+        if tokens.get("id_token"):
+            jwks = oidc.fetch_jwks(endpoints.get("jwks_uri") or "")
+            claims = oidc.verify_id_token(tokens["id_token"], jwks, cfg,
+                                          flow.get("nonce"), endpoints.get("issuer"))
+        userinfo = oidc.fetch_userinfo(endpoints, tokens.get("access_token") or "")
+        identity = oidc.extract_identity(cfg, claims, userinfo)
+        user = _resolve_sso_user(get_user_store(), identity, cfg)
+    except SSOError as e:
+        logger.warning(f"SSO callback 失败: {e.message} (code={e.code})")
+        return _fail(e.code)
+    except Exception as e:
+        logger.warning(f"SSO callback 异常: {e}")
+        return _fail("sso_internal")
+    ticket = secrets.token_urlsafe(32)
+    if not store.claim_ticket(state, ticket, user.username):
+        return _fail("sso_state_used")
+    logger.info(f"SSO 登录成功: user={user.username} provider={identity.provider} "
+                f"role={user.role} tenant={user.tenant_id}")
+    return RedirectResponse(f"/login?exchange={_urlquote(ticket)}", status_code=302)
+
+
+@router.post("/auth/sso/exchange")
+async def sso_exchange(req: SSOExchangeRequest, request: Request):
+    """用一次性 ticket 换正式 JWT（原子占票：仅未被用过的 ticket 能抢到）。"""
+    store = SsoFlowStore()
+    flow = store.redeem_ticket(req.ticket)
+    if not flow:
+        raise HTTPException(status_code=400, detail="兑换凭证无效或已过期，请重新登录")
+    if store.is_expired(flow["created_at"]):
+        raise HTTPException(status_code=400, detail="兑换凭证已过期，请重新登录")
+    username = flow.get("username")
+    if not username:
+        raise HTTPException(status_code=400, detail="兑换凭证未关联用户")
+    user = get_user_store().get(username)
+    if not user:
+        raise HTTPException(status_code=400, detail="账号不存在或已被删除")
+    token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    get_user_store().record_login(user.username)
+    from ..utils.audit_log import audit
+    audit(user.username, "登录", f"用户 {user.username} SSO 登录", request.client.host if request.client else "")
+    logger.info(f"SSO 兑换成功: user={user.username} role={user.role}")
+    return _login_response(user, token)
+
+
+@router.get("/auth/sso/status")
+async def sso_status():
+    """登录页探测：SSO 是否完整配置（前端据此显示「企业 SSO」按钮）。"""
+    cfg = _sso_config()
+    return {"enabled": cfg is not None, "label": cfg.label if cfg else ""}
 
 
 @router.post("/auth/forgot-password")

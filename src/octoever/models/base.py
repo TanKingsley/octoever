@@ -135,3 +135,9 @@ def init_meta_db() -> None:
         ensure_crawl_run_quality_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ crawl_runs 补 quality_flags 失败（不影响启动，后续质量护栏标注不可用）: {e}")
+    # users 补 external_id / identity_provider（SSO/OIDC 单点登录，防「重启新代码但迁移未升级」时 SSO 接口缺列）
+    try:
+        from .utilities import ensure_user_sso_columns
+        ensure_user_sso_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ users 表补列失败（不影响启动，后续 SSO 登录不可用）: {e}")

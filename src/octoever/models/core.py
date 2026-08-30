@@ -29,6 +29,8 @@ class User(Base):
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)      # SSO：IdP 的 sub（open_id）
+    identity_provider: Mapped[str | None] = mapped_column(String(32), nullable=True) # SSO：身份源（"oidc"）
 
 
 class Tenant(Base):
@@ -42,6 +44,26 @@ class Tenant(Base):
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class SsoFlow(Base):
+    """SSO 授权流程状态（无租户列，全局）——state 防 CSRF + 一次性 ticket 换 JWT。
+
+    生命周期：start 插 (state, nonce, redirect_uri) → callback claim (ticket, username)
+    → exchange redeem（原子置 used）。state 重放 / ticket 重用都拒绝。TTL 600s 懒清理。
+    """
+
+    __tablename__ = "sso_flows"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    state: Mapped[str] = mapped_column(String(64), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(64), default="")
+    provider: Mapped[str] = mapped_column(String(32), default="oidc")
+    ticket: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, unique=True)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    redirect_uri: Mapped[str] = mapped_column(String(512), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class PlatformSetting(Base):
