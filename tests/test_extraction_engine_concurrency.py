@@ -74,6 +74,9 @@ def _arm_in_memory_store(monkeypatch, store):
     monkeypatch.setattr(store, "update_task", _update_task)
     monkeypatch.setattr(store, "append_result", lambda task_id, result: None)
     monkeypatch.setattr(store, "save_results", lambda task_id, results: None)
+    # ④-4 DB 乐观锁：进程内去重测试聚焦 in-process 语义，认领桩恒成功
+    #（跨进程锁在 test_db_optimistic_lock_* 用真实 DB 路径单独验证）
+    monkeypatch.setattr(store, "claim_task", lambda task_id, started_at="": True)
 
     def _inject(task):
         store._tasks[task.id] = task

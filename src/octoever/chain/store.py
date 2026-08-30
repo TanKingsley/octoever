@@ -306,6 +306,38 @@ class ChainStore:
                 return t
         return None
 
+    def claim_task(self, task_id: str, started_at: str = "") -> bool:
+        """原子认领链任务执行权（跨进程乐观锁，同 ExtractionStore.claim_task）。"""
+        from ..models.base import get_meta_session
+        from ..models.chain import ChainTask as CT
+
+        self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            n = session.query(CT).filter(
+                CT.id == task_id,
+                CT.tenant_id == self._tenant_id,
+                CT.status.in_(("pending", "paused", "failed", "partial")),
+            ).update(
+                {"status": "running", "started_at": started_at or None},
+                synchronize_session=False,
+            )
+            session.commit()
+            if n:
+                # bulk update 不碰 ORM 对象 → 手动同步内存缓存，保证 get_task 一致
+                with self._lock:
+                    t = self._tasks.get(task_id)
+                    if t:
+                        t.status = "running"
+                        if started_at:
+                            t.started_at = started_at
+            return n > 0
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     def delete_task(self, task_id: str) -> bool:
         from ..models.base import get_meta_session
         from ..models.chain import ChainTask as CT

@@ -706,6 +706,44 @@ class ExtractionStore:
                 return t
         return None
 
+    def claim_task(self, task_id: str, started_at: str = "") -> bool:
+        """原子认领任务执行权（跨进程乐观锁，防多 worker 重复执行/双倍成本）。
+
+        乐观锁核心：单条 UPDATE 把任务从「可执行态」(pending/paused/failed/partial)
+        一步置为 running，MySQL 单语句原子执行，rowcount>0 才代表抢到——多 worker
+        并发认领同一任务，只有一个成功。与引擎的进程内 _RUNNING_TASKS 叠加：
+        进程内先拦同进程重复，DB 再拦跨进程重复。
+        """
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionTask as ET
+
+        self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            n = session.query(ET).filter(
+                ET.id == task_id,
+                ET.tenant_id == self._tenant_id,
+                ET.status.in_(("pending", "paused", "failed", "partial")),
+            ).update(
+                {"status": "running", "started_at": started_at or None},
+                synchronize_session=False,
+            )
+            session.commit()
+            if n:
+                # bulk update 不碰 ORM 对象 → 手动同步内存缓存，保证 get_task 一致
+                with self._lock:
+                    t = self._tasks.get(task_id)
+                    if t:
+                        t.status = "running"
+                        if started_at:
+                            t.started_at = started_at
+            return n > 0
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     def delete_task(self, task_id: str) -> bool:
         from ..models.base import get_meta_session
         from ..models.extraction import ExtractionTask as ET, ExtractionResult as ER

@@ -107,6 +107,20 @@ class ExtractionEngine:
         _RUNNING_TASKS.setdefault(self._tenant_id, {})[task_id] = control
         return control
 
+    def _claim_db(self, task_id: str) -> bool:
+        """跨进程原子认领：DB 乐观锁（UPDATE ... WHERE status IN 可执行态）。
+
+        与 _try_claim（进程内）叠加：进程内先拦同进程重复，DB 再拦跨进程重复
+        （多 worker 部署下同一 pending 任务双份执行/双倍成本的根因）。
+        返回 False = 另一 worker 已把任务置为 running，调用方让出并释放进程内登记。
+        DB 异常时回退返回 True（退化为纯进程内去重，不阻断单机执行）。
+        """
+        try:
+            return self._active_store.claim_task(task_id)
+        except Exception as e:
+            logger.warning(f"[提取] DB 认领失败（回退纯进程内去重）: {e}")
+            return True
+
     # ── 公开 API ──
 
     async def run_task(
@@ -218,6 +232,16 @@ class ExtractionEngine:
                             except Exception:
                                 pass
                         return
+                    # 跨进程乐观锁：DB 已被人认领（其他 worker 正在跑）→ 释放进程内登记并让出
+                    if not self._claim_db(task_id):
+                        _RUNNING_TASKS.get(self._tenant_id, {}).pop(task_id, None)
+                        self._emit(on_event, "warn", "任务已在其他 worker 运行")
+                        try:
+                            if sched:
+                                sched.task_done(task_id)
+                        except Exception:
+                            pass
+                        return
                     self._current_task = task
                     self._update_status(task, "running", started_at=_now())
                     pname = _policy.name if hasattr(_policy, "name") else _policy.get("name", "")
@@ -262,6 +286,18 @@ class ExtractionEngine:
                         sched.task_done(task_id)
                 except Exception:
                     pass
+            return
+
+        # 跨进程乐观锁：DB 已被人认领（其他 worker 正在跑）→ 释放进程内登记并让出。
+        # 本 worker 的 enqueue 登记了自有调度槽，pop 后归还 task_done 不会误弹胜者。
+        if not self._claim_db(task_id):
+            _RUNNING_TASKS.get(self._tenant_id, {}).pop(task_id, None)
+            self._emit(on_event, "warn", "任务已在其他 worker 运行")
+            try:
+                if sched:
+                    sched.task_done(task_id)
+            except Exception:
+                pass
             return
 
         try:

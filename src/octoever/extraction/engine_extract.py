@@ -322,20 +322,20 @@ def _build_model_llm(model: ModelConfig | None, emit_log: Callable[[str, str], N
         # Dify 模式：通过 dify_inputs 变量映射，内容直传
         return _DifyLLM(model, temperature, log_cb=emit_log)
     elif model and model.base_url:
-        # 自定义 OpenAI 兼容 API
-        import os
-        orig_base = settings.openai_base_url
-        orig_key = settings.openai_api_key
-        try:
-            settings.openai_base_url = model.base_url
-            if model.api_key:
-                settings.openai_api_key = model.api_key
-            llm = _build_llm(model=model_name, temperature=temperature)
-            from ..cost.store import wrap_llm
-            return wrap_llm(llm, label="extraction", use_main_store=True)
-        finally:
-            settings.openai_base_url = orig_base
-            settings.openai_api_key = orig_key
+        # 自定义 OpenAI 兼容 API：显式传 provider/base_url/api_key 构建，
+        # 不再临时改写 settings.openai_*——并发下多模型互改全局造成互相污染
+        # （A 设 base_url=X 未 restore，B 设 base_url=Y，A 构建出连 Y 的实例）。
+        # 本分支按定义就是 OpenAI 兼容端点，强制 provider="openai" 语义正确，
+        # 原实现依赖 settings.llm_provider 为 openai，非 openai 时 base_url 被静默忽略。
+        llm = _build_llm(
+            provider="openai",
+            model=model_name,
+            temperature=temperature,
+            base_url=model.base_url,
+            api_key=model.api_key if model.api_key else settings.openai_api_key,
+        )
+        from ..cost.store import wrap_llm
+        return wrap_llm(llm, label="extraction", use_main_store=True)
     else:
         # 默认全局配置
         llm = _build_llm(model=model_name, temperature=temperature)
