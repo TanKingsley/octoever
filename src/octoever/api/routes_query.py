@@ -39,7 +39,7 @@ from .schemas import (
     DashboardOut, ExportRequest, FormatSQLRequest,
     HealthResponse, HistoryEntryOut, HistoryListOut, HistoryStatsOut,
     InsightTemplateCreate, InsightTemplateUpdate,
-    NLQueryRequest, ExecuteSQLRequest, PaginationParams,
+    NLQueryRequest, ExecuteSQLRequest, ExecuteCuratedRequest, PaginationParams,
     ProfileUpdateRequest, TOTPVerifyRequest, TOTPDisableRequest,
     PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut,
     SemanticTermCreate, SemanticTermUpdate,
@@ -1301,6 +1301,31 @@ async def format_sql(request: Request, req: FormatSQLRequest):
     return {"original": req.sql, "formatted": formatted}
 
 
+def _clean_execute_rows(result) -> list[list[Any]]:
+    """把执行结果的行值清洗成可 JSON 序列化（bytes→utf-8、datetime/date→iso、Decimal→float）。
+
+    /execute 与 /execute-curated 共用：SQLite/MySQL 驱动返回的原始值
+    （bytes、datetime、Decimal 等）在响应序列化时会报错，这里统一清洗。
+    """
+    clean_rows = []
+    if result.success:
+        for r in result.rows:
+            clean_row = []
+            for v in r:
+                if isinstance(v, (bytes, bytearray)):
+                    clean_row.append(v.decode('utf-8', errors='replace'))
+                elif isinstance(v, (datetime, date)):
+                    clean_row.append(v.isoformat())
+                elif isinstance(v, Decimal):
+                    clean_row.append(float(v))
+                elif v is None:
+                    clean_row.append(None)
+                else:
+                    clean_row.append(v)
+            clean_rows.append(clean_row)
+    return clean_rows
+
+
 @router.post("/execute", response_model=SQLResult)
 async def execute_sql(req: ExecuteSQLRequest, request: Request):
     """直接执行 SQL（安全模式：只读 + 超时 + 行数限制）。"""
@@ -1318,22 +1343,7 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
     executor = get_executor(get_tenant(request), req.datasource_id, req.db_name, req.db_names)
     result = await executor.execute_async(req.sql)
 
-    clean_rows = []
-    if result.success:
-        for r in result.rows:
-            clean_row = []
-            for v in r:
-                if isinstance(v, (bytes, bytearray)):
-                    clean_row.append(v.decode('utf-8', errors='replace'))
-                elif isinstance(v, (datetime, date)):
-                    clean_row.append(v.isoformat())
-                elif isinstance(v, Decimal):
-                    clean_row.append(float(v))
-                elif v is None:
-                    clean_row.append(None)
-                else:
-                    clean_row.append(v)
-            clean_rows.append(clean_row)
+    clean_rows = _clean_execute_rows(result)
 
     from ..utils.audit_log import audit
     detail = f"直接执行 SQL: {req.sql[:120]}"
@@ -1342,6 +1352,78 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
     audit(username, "SQL执行", detail, request.client.host if request.client else "")
     return SQLResult(
         sql=req.sql,
+        executed=True,
+        columns=result.columns if result.success else [],
+        rows=clean_rows,
+        row_count=result.row_count if result.success else 0,
+        truncated=result.truncated if result.success else False,
+        execution_error=result.error if not result.success else None,
+    )
+
+
+@router.post("/execute-curated", response_model=SQLResult)
+async def execute_curated(req: ExecuteCuratedRequest, request: Request):
+    """点选即查：按已发布策展来源执行 SQL（viewer 可调）。
+
+    业务侧（viewer）点问题库已发布问题 / 可见看板卡片时，前端**不传任意 SQL**，
+    只传来源 id；SQL 由服务端从「已发布收藏 / board_can_see 通过的看板卡片」
+    解析后走与 /execute 相同的只读执行链路。比放开 /execute 多一层来源校验，
+    viewer 拿不到任意直查能力；/execute 仍保持 analyst+。
+    """
+    from ..utils.permissions import require_permission
+    username = require_permission(request, "query")  # viewer+
+    role = request.scope.get("role", "")
+    tenant = get_tenant(request)
+    source_label = ""
+    question = ""
+
+    if req.source_type == "favorite":
+        if not req.favorite_id:
+            raise HTTPException(status_code=400, detail="source_type=favorite 须提供 favorite_id")
+        from ..utils.favorites_store import get_favorites_store
+        fav = get_favorites_store(tenant).get(req.favorite_id)
+        if not fav or not fav.published:
+            raise HTTPException(status_code=404, detail="问题库收藏不存在或未发布")
+        sql = fav.sql
+        question = fav.question or fav.name or ""
+        source_label = f"问题库收藏 id={req.favorite_id}"
+    elif req.source_type == "card":
+        if not req.board_id or not req.card_id:
+            raise HTTPException(status_code=400, detail="source_type=card 须提供 board_id 与 card_id")
+        from ..utils.board_store import board_can_see, get_board_store
+        board = get_board_store(tenant).get_board(req.board_id)
+        if not board:
+            raise HTTPException(status_code=404, detail="看板不存在")
+        if not board_can_see(board, username, role):
+            raise HTTPException(status_code=403, detail="无权查看该看板")
+        card = next((c for c in board.cards if str(c.id) == str(req.card_id)), None)
+        if not card:
+            raise HTTPException(status_code=404, detail="看板卡片不存在")
+        sql = card.sql
+        question = card.question or ""
+        source_label = f"看板卡片 id={req.card_id}（board={req.board_id}）"
+    else:
+        raise HTTPException(status_code=400, detail="source_type 须为 favorite 或 card")
+
+    if not sql or not sql.strip():
+        raise HTTPException(status_code=400, detail="该来源无可用 SQL")
+
+    logger.info(f"点选即查: user={username} source={source_label} sql={sql[:200]}")
+    validator = get_validator()
+    validation = validator.validate_syntax(sql)
+    if not validation.is_valid:
+        return SQLResult(question=question, sql=sql, validation_errors=validation.errors)
+
+    executor = get_executor(tenant)
+    result = await executor.execute_async(sql)
+    clean_rows = _clean_execute_rows(result)
+
+    from ..utils.audit_log import audit
+    audit(username, "SQL执行", f"点选即查: {source_label}（{question[:50]}）",
+          request.client.host if request.client else "")
+    return SQLResult(
+        question=question,
+        sql=sql,
         executed=True,
         columns=result.columns if result.success else [],
         rows=clean_rows,

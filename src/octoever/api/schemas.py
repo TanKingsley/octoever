@@ -54,6 +54,18 @@ class ExecuteSQLRequest(BaseModel):
     db_names: list[str] | None = Field(default=None, description="实例级 MySQL 数据源多选库名；≥2 个触发跨库模式，与 db_name 互斥")
 
 
+class ExecuteCuratedRequest(BaseModel):
+    """点选即查：按已发布策展来源执行 SQL（viewer 可调，不接前端任意 SQL）。
+
+    前端只传来源 id，SQL 由服务端从「已发布问题库收藏 / 当前用户可见看板卡片」
+    解析后执行——比 /execute 多一层来源校验，viewer 拿不到任意直查能力。
+    """
+    source_type: str = Field(..., description="favorite | card")
+    favorite_id: str | None = Field(default=None, description="问题库收藏 id（source_type=favorite 必填）")
+    board_id: str | None = Field(default=None, description="看板 id（source_type=card 必填）")
+    card_id: str | None = Field(default=None, description="看板卡片 id（source_type=card 必填）")
+
+
 class ExportRequest(BaseModel):
     columns: list[str] = Field(..., min_length=1)
     rows: list[list[Any]] = Field(default_factory=list)

@@ -160,6 +160,21 @@
 .lib-group { font-size:10px; padding:1px 8px; border-radius:10px; background:var(--primary-light); color:var(--primary); white-space:nowrap; }
 .lib-date { font-size:10px; color:var(--text-dim); }
 .lib-go { font-size:11px; color:var(--primary); font-weight:600; margin-left:auto; white-space:nowrap; }
+.lib-card.active { border-color:var(--primary); box-shadow:0 0 0 1px var(--primary); }
+/* ── 点选即查结果面板：图表 / 洞察 / 数据表 ── */
+.lib-result { margin-top:14px; border:1px solid var(--border); border-radius:10px; background:var(--surface); padding:14px 16px; }
+.lib-result-hd { display:flex; align-items:center; gap:10px; padding-bottom:10px; border-bottom:1px solid var(--border); margin-bottom:10px; }
+.lib-result-q { font-size:13px; font-weight:600; color:var(--text); line-height:1.5; }
+.lib-result-close { border:none; background:none; color:var(--text-dim); cursor:pointer; font-size:14px; line-height:1; padding:4px 6px; border-radius:6px; }
+.lib-result-close:hover { color:var(--danger); background:var(--bg); }
+.lib-chart { width:100%; height:320px; }
+.lib-err { font-size:12px; color:var(--danger); padding:10px 0; line-height:1.6; }
+.lib-insight-panel { font-size:12px; color:var(--text-muted); line-height:1.7; padding:10px 12px; margin-top:10px; background:var(--bg); border-radius:8px; }
+.lib-tbl-wrap { margin-top:10px; overflow:auto; max-height:360px; border:1px solid var(--border); border-radius:8px; }
+.lib-tbl { width:100%; border-collapse:collapse; font-size:12px; }
+.lib-tbl th, .lib-tbl td { padding:6px 10px; border-bottom:1px solid var(--border); text-align:left; white-space:nowrap; }
+.lib-tbl th { background:var(--bg); color:var(--text-muted); font-weight:600; position:sticky; top:0; }
+.lib-tbl tbody tr:hover { background:var(--bg); }
 /* ── 策展内容控件：可见性 / 角色芯片 / 发布状态 ── */
 .board-top .role-chip { font-size:10px; padding:2px 9px; border-radius:10px; border:1px solid var(--border); color:var(--text-muted); cursor:pointer; user-select:none; }
 .board-top .role-chip.on { background:var(--primary-light); color:var(--primary); border-color:var(--primary); }
@@ -390,14 +405,31 @@
         <div class="hint">换个关键词试试</div>
       </div>
       <div v-else class="lib-grid">
-        <div v-for="f in state.libFiltered" :key="f.id" class="lib-card" @click="askFromLibrary(f)" :title="'点击跳工作台查询：'+f.question">
+        <div v-for="f in state.libFiltered" :key="f.id" class="lib-card" :class="{active: state.libActive==='lib-'+f.id}" @click="runCurated(f)" :title="'点选即查：'+f.question">
           <div class="lib-q">{{ f.name || f.question }}</div>
           <div v-if="f.insight" class="lib-insight">{{ f.insight }}</div>
           <div class="lib-meta">
             <span class="lib-group">{{ f.group }}</span>
             <span v-if="f.created_at" class="lib-date">{{ (f.created_at||'').slice(0,10) }}</span>
-            <span class="lib-go">去查询 →</span>
+            <span class="lib-go" @click.stop="askFromLibrary(f)" :title="'到工作台深查：'+f.question">工作台打开 →</span>
           </div>
+        </div>
+      </div>
+      <!-- 点选即查结果面板：内联执行已发布问题，图表 + 洞察 + 表格 -->
+      <div v-if="state.libActive" class="lib-result">
+        <div class="lib-result-hd">
+          <span class="lib-result-q">{{ (state.libActiveResult && state.libActiveResult.question) || '查询中…' }}</span>
+          <span style="flex:1"></span>
+          <button class="lib-result-close" @click="closeCurated()" title="关闭">✕</button>
+        </div>
+        <div v-if="state.libActiveLoading" class="lib-loading"><span class="spinner"></span> 查询中…</div>
+        <div v-if="state.libActive" class="lib-chart" :id="'chart-'+state.libActive"></div>
+        <div v-if="state.libActiveResult && state.libActiveResult.insight" class="lib-insight-panel">{{ state.libActiveResult.insight }}</div>
+        <div v-if="state.libActiveResult && state.libActiveResult.columns && state.libActiveResult.rows && state.libActiveResult.rows.length" class="lib-tbl-wrap">
+          <table class="lib-tbl">
+            <thead><tr><th v-for="(c,i) in state.libActiveResult.columns" :key="i">{{ c }}</th></tr></thead>
+            <tbody><tr v-for="(row,ri) in state.libActiveResult.rows" :key="ri"><td v-for="(cell,ci) in row" :key="ci">{{ cell }}</td></tr></tbody>
+          </table>
         </div>
       </div>
     </template>
@@ -868,6 +900,7 @@ var state = reactive({
       view: 'gallery',              // 'gallery'（画廊，落地页）| 'detail'（单块看板）| 'dict'（指标字典）| 'library'（问题库）
       dictMetrics: [], dictCategories: [], dictSearch: '', dictCat: 'all', dictTotal: 0, dictLoading: false, dictLoaded: false,  // 指标字典
       libItems: [], libGroups: [], libSearch: '', libCat: 'all', libTotal: 0, libLoading: false, libLoaded: false,  // 问题库
+      libActive: '', libActiveLoading: false, libActiveResult: null, libChart: null,  // 点选即查：当前运行的收藏(fake card id 'lib-*')/加载中/结果{question,columns,rows,insight,error}/echarts 实例
       gallerySearch: '', showSettings: false, settingsBoard: null, showMoreMenu: false, delArmId: null, delCardArmId: null, settingsRoleOpen: false, settingsCreate: false,
       shareOpen: false, shareDays: 7, shareUrl: '', shareBusy: false, shareCopied: null,   // 整板分享弹窗：打开 / 有效期 / 链接 / 生成中 / 已复制
       reportText:'', showReport:false, reportLoading:false, reportFormat:'markdown', showTitle: true, showFooter: true, showDate: true, _undoStack: [], _redoStack: [],
@@ -1094,6 +1127,59 @@ var state = reactive({
         try { localStorage.setItem('nl2sql_preset_favorite', JSON.stringify({ question: f.question||'', sql: f.sql||'', insight: f.insight||'', analysis_type: f.analysis_type||'' })); } catch(e) {}
         location.href = '/';
       },
+      // ── 点选即查：问题库内联执行（viewer 也可运行，复用 renderChart 的 echarts 渲染）──
+      async runCurated(f) {
+        if (!f || !f.id) return;
+        if (state.libChart) { try { state.libChart.dispose(); } catch(e) {} state.libChart = null; }
+        state.libActive = 'lib-'+f.id;
+        state.libActiveLoading = true;
+        state.libActiveResult = null;
+        await nextTick();
+        var card = { id: state.libActive, question: f.question || f.name || '', sql: f.sql || '',
+                     chart_type: state.inferChartType(f, null, null), x_col: 0, y_col: 1,
+                     _cols: [], _rows: null, _chart: null, _error: null };
+        try {
+          await state.renderChart(card, true, { source_type: 'favorite', favorite_id: f.id });
+          state.libChart = card._chart || null;
+          state.libActiveResult = {
+            question: card.question,
+            columns: card._cols || [],
+            rows: card._rows || [],
+            insight: f.insight || '',
+            error: card._error || null,
+          };
+        } catch(e) {
+          state.libActiveResult = { question: card.question, columns: [], rows: [], insight: f.insight || '',
+                                    error: (e && e.message) || e || '查询失败' };
+        } finally {
+          state.libActiveLoading = false;
+        }
+      },
+      closeCurated() {
+        if (state.libChart) { try { state.libChart.dispose(); } catch(e) {} state.libChart = null; }
+        state.libActive = ''; state.libActiveResult = null; state.libActiveLoading = false;
+      },
+      // 问题库收藏无图表配置 → 按 analysis_type + 数据形状轻量推断（看板卡片仍用人工 chart_type）
+      inferChartType(f, columns, rows) {
+        var at = (f && f.analysis_type) || '';
+        if (at === 'trend') return 'line';
+        if (at === 'ranking') return 'hbar';
+        if (at === 'comparison') return 'bar';
+        if (columns && rows && columns.length && rows.length) {
+          var first = String((rows[0] || [])[0] || '');
+          if (/^\d{4}[-\/]/.test(first)) return 'line';
+        }
+        return 'bar';
+      },
+      _firstNumIdx(columns, rows) {
+        if (!columns || !columns.length || !rows || !rows.length) return -1;
+        for (var i = 0; i < columns.length; i++) {
+          var v = rows[0][i];
+          if (typeof v === 'number') return i;
+          if (typeof v === 'string' && v !== '' && !isNaN(Number(v))) return i;
+        }
+        return -1;
+      },
       // 轻量重入：命中会话缓存渲染，零网络请求（重进同一块看板）
       async _loadChartsOnly() {
         var b = state.board; if (!b || !b.id) return;
@@ -1238,15 +1324,19 @@ var state = reactive({
                                    visible_roles:b.visible_roles||[], status:b.status||'published' })});
         } catch(e) {}
       },
-      async renderChart(card, force) {
+      async renderChart(card, force, src) {
         await nextTick();
         var el = document.getElementById('chart-'+card.id);
         if (!el) return;
         card._loading = true;
+        card._error = null;
         if (card._chart) card._chart.dispose();
         try {
-          // 分层取数：会话缓存 → localStorage → 后端批量缓存 → 直查 SQL
+          // 分层取数：会话缓存 → localStorage → 后端批量缓存 → 兜底 execute-curated
           // force=true（刷新按钮 / 手动刷新）时跳过所有缓存
+          // src：可选来源引用（问题库点选即查 {source_type:'favorite', favorite_id}）；
+          //      为空默认当前看板卡片 {source_type:'card', board_id, card_id}。
+          //      viewer 无 /execute 权限，统一走按来源服务端解析 SQL 的策展端点。
           var d = null;
           if (!force) {
             // 1) 会话缓存：本会话已加载过（切看板 / 改列 / 换图不重查）
@@ -1260,21 +1350,34 @@ var state = reactive({
             }
           }
           if (!d) {
-            var r = await fetch('/api/v1/execute', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sql:card.sql, board_name: (state.board && state.board.name) || ''}) });
+            var body = src ? { source_type: src.source_type, favorite_id: src.favorite_id, board_id: src.board_id, card_id: src.card_id }
+                           : { source_type: 'card', board_id: state.currentBoardId, card_id: card.id };
+            var r = await fetch('/api/v1/execute-curated', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
             d = await r.json();
             if (d.columns && d.rows) {
               card._cols = d.columns; card._rows = d.rows;
-              state._writeLocalCache(card.id, card.sql, d.columns, d.rows);
-              // fire-and-forget 写后端缓存（失败不影响本次渲染；无结果表时静默回退为直查）
-              fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+card.id+'/result', {
-                method:'PUT', headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({columns:d.columns, rows:d.rows})
-              }).catch(function(){});
+              if (src) {
+                // 问题库收藏无图表配置：按首数值列选 Y 轴（非看板卡片来源不写卡片缓存/结果）
+                var yIdx = state._firstNumIdx(d.columns, d.rows);
+                if (yIdx >= 0) card.y_col = yIdx;
+              } else {
+                state._writeLocalCache(card.id, card.sql, d.columns, d.rows);
+                // fire-and-forget 写后端缓存（失败不影响本次渲染；无结果表时静默回退为直查）
+                fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+card.id+'/result', {
+                  method:'PUT', headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({columns:d.columns, rows:d.rows})
+                }).catch(function(){});
+              }
             }
           } else {
             card._cols = d.columns; card._rows = d.rows; card._fromCache = true;
           }
-          if (!d.columns || !d.rows) { el.innerHTML='<div class="chart-loading">暂无数据</div>'; return; }
+          if (!d.columns || !d.rows) {
+            card._error = d.execution_error || (Array.isArray(d.validation_errors) && d.validation_errors[0]) || (d.detail || '暂无数据');
+            el.innerHTML='<div class="chart-loading">暂无数据</div>';
+            if (card._error) el.innerHTML='<div class="chart-loading" style="font-size:11px;color:var(--danger)">'+card._error+'</div>';
+            return;
+          }
           el.style.width='100%'; el.style.height='100%';
           var chart = echarts.init(el); card._chart = chart;
           var xD = d.rows.map(function(r){return r[card.x_col||0];});
