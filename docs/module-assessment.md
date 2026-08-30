@@ -139,7 +139,7 @@
 3. ✅ 迁移补全（2026-08-30：`knowledge_bases`/`doc_folders` 进 alembic + `docs.kb_id/override/text_chars` 补列，迁移 c5d6e7f8a9b0 带存在性守卫，兼容运行期 create_all/ALTER 存量库；运行期 kb/migrate 幂等 ALTER 已并存）。
 4. ✅ 租户化收口（2026-08-29 爬虫模块收口；同日剩余 5+1 处全部解绑：脱敏 `get_masker(tenant_id)` 按租户落盘、NL2SQL/洞察成本 `CostTrackingLLM`/`_get_nl2sql_store` 透传 tenant、邮件调度 `get_email_scheduler(tenant_id)` per-tenant + 后台遍历活跃租户、`text_chars` 回填遍历活跃租户、semantic 命中统计按租户路径、洞察模板 `InsightAnalyzer`/`FollowupGenerator` 加 tenant 透传）。
 5. ✅ doc 处理状态机（2026-08-30：`_launch_process` 登记 + `_PROCESS_TASKS` 模块级句柄跨实例共享（done 回调自动清理）、`add`/`process` 执行中守卫拒绝重复、`recover_interrupted_docs` 重启把残留 processing 标 failed、`drain_doc_processes` 停机排干超时取消，main.py 启动/关闭接线）。
-6. CI 真实化：去掉 `|| true`；0% 覆盖文件补冒烟测试；修 docs 版本口径。
+6. ✅ CI 真实化（2026-08-30：去 `|| true` → `scripts/lint-diff.sh` 增量闸（ruff+mypy 只拦改动新增错误，存量债务不阻塞），ci.yml 接 `fetch-depth: 0` 跑 diff；5 个 0% 模块补冒烟 `tests/test_smoke_zero_coverage.py`（reranker 61% / dag_engine 21% / favorites 70% / insight_feedback 93% / background 11%）；修 `test_crawl_batch.py` 两处存量 `fetch_budget` 缺失失败；docs 版本口径 v0.11.4→v0.24.10、chromadb 0.5.23→1.5.9、docs-panel→docs、断点 480→720）。
 7. ✅ 死代码清理/接线（2026-08-29：删 `sql_fix_max_retries` / `boost_priority` / `_record_task_cost`；`prune_invalid` 接线到 `POST /schema/index`（重建后清脏缓存，返回 `pruned`）；DAG `_exec_end` 的 `export_file`/`http_callback` 真实现——写盘 `data/{tenant}/exports/` + httpx 回调）。
 
 ### 🟢 P2 — 产品化打磨
