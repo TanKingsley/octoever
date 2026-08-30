@@ -1500,9 +1500,10 @@ app.component('semantic-modal', {
     selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
     selectedItems:[], batchMode:false, showBatchMove:false, testQuery:'', testResult:null,
     suggestions:[], showSuggest:false, suggestLoading:false,
+    aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
     editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',
       expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,
-      from_col:'',to_col:'',join_type:'LEFT JOIN',description:''} }; },
+      visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''} }; },
   computed: {
     folders() {
       // 保持存储顺序 + 追加数据中出现的未存储分组
@@ -1523,7 +1524,7 @@ app.component('semantic-modal', {
   methods: {
     async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
     toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
@@ -1534,6 +1535,7 @@ app.component('semantic-modal', {
     editMetric(m) { this.resetForm(); this.editing={type:'metric',id:m.id}; Object.assign(this.form,m); this.showForm=true; },
     editRelation(r) { this.resetForm(); this.editing={type:'relation',id:r.id}; Object.assign(this.form,r); this.showForm=true; },
     newItem() { this.resetForm(); this.form.category=this.selectedFolder; this.showForm=true; },
+    toggleAclRole(key) { const i=this.form.visible_roles.indexOf(key); if(i>=0) this.form.visible_roles.splice(i,1); else this.form.visible_roles.push(key); },
     async save() {
       if (!this.form.name && !this.form.from_col) return;
       if (this.selectedFolder && !this.form.category) this.form.category = this.selectedFolder;
@@ -1546,7 +1548,7 @@ app.component('semantic-modal', {
       if (isNew) {
         // 持续新增：清空表单但保留分组
         this.editing = null;
-        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
+        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
       } else {
         this.resetForm();
       }
@@ -1753,7 +1755,7 @@ app.component('semantic-modal', {
               <div @click="tab==='terms'?editTerm(item):editMetric(item)" style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
               <span class="icon-14" style="flex-shrink:0"><span v-html="tab==='terms'?Icons.prompt:Icons.barChart"></span></span>
               <div style="flex:1;min-width:0">
-                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="tab==='metrics'" :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',marginLeft:'4px',background:item.published?'var(--success)':'var(--border)',color:item.published?'#fff':'var(--text-dim)'}">{{ item.published?'已发布':'草稿' }}</span><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'" v-html="heat(item.id)"></span>
+                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="tab==='metrics'" :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',marginLeft:'4px',background:item.published?'var(--success)':'var(--border)',color:item.published?'#fff':'var(--text-dim)'}">{{ item.published?'已发布':'草稿' }}</span><span v-if="tab==='metrics' && (item.visible_roles||[]).length" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;margin-left:4px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e)" :title="'仅 '+item.visible_roles.join('、')+' 可见'">受限</span><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'" v-html="heat(item.id)"></span>
                 <div v-if="item.aliases" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.aliases }}</div>
                 <div v-if="item.definition" style="font-size:9px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px">{{ item.definition }}</div>
               </div>
@@ -1841,6 +1843,15 @@ app.component('semantic-modal', {
                 <label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted);cursor:pointer"><input type="checkbox" v-model="form.published" style="accent-color:var(--primary)"> 发布到业务指标字典</label>
                 <span v-if="!form.published" style="font-size:10px;color:var(--text-dim)">草稿：业务侧字典不可见</span>
                 <span v-else style="font-size:10px;color:var(--success)">已发布：业务侧字典可见</span>
+              </div>
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+                <div style="font-size:10px;color:var(--text-muted);margin-bottom:4px">可见角色（指标级 ACL）：<span style="color:var(--text-dim)">不勾选 = 发布后全员可见</span></div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:!form.visible_roles.length?'var(--primary-light)':'transparent'}"><input type="checkbox" :checked="!form.visible_roles.length" @change="form.visible_roles=[]" style="accent-color:var(--primary)"> 全员</label>
+                  <label v-for="r in aclRoles" :key="r.key" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:form.visible_roles.indexOf(r.key)>-1?'var(--primary-light)':'transparent'}"><input type="checkbox" :checked="form.visible_roles.indexOf(r.key)>-1" @change="toggleAclRole(r.key)" style="accent-color:var(--primary)"> {{ r.label }}</label>
+                </div>
+                <span v-if="form.visible_roles.length" style="font-size:10px;color:var(--danger);display:block;margin-top:4px">受限：仅 {{ form.visible_roles.join('、') }} 可见，其余角色在业务字典与自然语言查询中不可用</span>
+                <span v-else style="font-size:10px;color:var(--text-dim);display:block;margin-top:4px">不限角色：发布后所有角色可见可用</span>
               </div>
             </template>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">

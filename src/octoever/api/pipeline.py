@@ -272,6 +272,7 @@ async def run_pipeline(
     on_event: Callable[[dict], None] | None = None,
     username: str = "",
     tenant_id: str = "default",
+    role: str = "viewer",
     intent_hint: str = "",
     datasource_id: str | None = None,
     db_name: str | None = None,
@@ -383,7 +384,7 @@ async def run_pipeline(
     semantic_context = ""
     try:
         from ..semantic.resolver import SemanticResolver
-        resolver = SemanticResolver(tenant_id=tenant_id)
+        resolver = SemanticResolver(tenant_id=tenant_id, role=role)
         resolve_result = resolver.resolve(effective_question)
         if resolve_result.prompt_snippet:
             semantic_context = resolve_result.prompt_snippet

@@ -24,9 +24,11 @@ class ResolveResult:
 class SemanticResolver:
     """从自然语言问题中解析语义定义。"""
 
-    def __init__(self, store: SemanticStore | None = None, tenant_id: str = "default"):
+    def __init__(self, store: SemanticStore | None = None, tenant_id: str = "default",
+                 role: str = "viewer"):
         self._tenant_id = tenant_id
         self._store = store or get_semantic_store(tenant_id)
+        self._role = role  # 指标级 ACL：按角色过滤可见指标
 
     def resolve(self, question: str) -> ResolveResult:
         """解析问题，返回匹配的术语/指标/关联。
@@ -51,8 +53,11 @@ class SemanticResolver:
                 if term not in result.matched_terms:
                     result.matched_terms.append(term)
 
-        # 匹配指标
+        # 匹配指标（指标级 ACL：仅当前角色可见的指标参与匹配——
+        # 草稿指标/受限指标不注入 viewer 等业务侧的 LLM prompt）
         for metric in self._store.metrics:
+            if not metric.visible_to(self._role):
+                continue
             keywords = self._get_keywords(metric.name, metric.aliases)
             if self._match_any(q, q_tokens, keywords):
                 if metric not in result.matched_metrics:

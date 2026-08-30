@@ -1105,6 +1105,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
             return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names))
 
         data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request),
+                                  role=request.scope.get("role", "viewer"),
                                   intent_hint=intent, datasource_id=req.datasource_id, db_name=req.db_name,
                                   db_names=req.db_names)
         logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
@@ -1165,7 +1166,8 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                     })
                     return
                 data = await run_pipeline(req, request_id, on_event=_collect, username=username,
-                                         tenant_id=get_tenant(request), intent_hint=intent,
+                                         tenant_id=get_tenant(request), role=request.scope.get("role", "viewer"),
+                                         intent_hint=intent,
                                          datasource_id=req.datasource_id, db_name=req.db_name,
                                          db_names=req.db_names)
                 total_ms = round((time.perf_counter()-t0)*1000)

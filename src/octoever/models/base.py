@@ -117,6 +117,12 @@ def init_meta_db() -> None:
         ensure_favorite_published_column(engine)
     except Exception as e:
         logger.warning(f"⚠️ favorites 表补列失败（不影响启动，后续问题库发布不可用）: {e}")
+    # semantic_metrics 补 visible_roles（指标级 ACL，防「重启新代码但迁移未升级」时指标表单/字典缺列）
+    try:
+        from .semantic import ensure_semantic_metric_acl_column
+        ensure_semantic_metric_acl_column(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ semantic_metrics 表补列失败（不影响启动，后续指标 ACL 不可用）: {e}")
     # crawl_runs 补 retry_count / next_retry_at（调度失败自动重试 + 终局告警）
     try:
         from .utilities import ensure_crawl_run_retry_columns

@@ -74,7 +74,9 @@ async def metric_dictionary(request: Request):
     """
     from ..semantic.store import get_semantic_store
     store = get_semantic_store(get_tenant(request))
-    metrics = [m for m in store.metrics if m.published]
+    role = request.scope.get("role", "viewer")
+    # 指标级 ACL：published 且对当前角色可见（visible_roles 白名单 + 草稿拦截）
+    metrics = [m for m in store.metrics if m.published and m.visible_to(role)]
     fields = ("id", "name", "aliases", "definition", "expr", "default_table",
               "default_filter", "format", "target", "category")
     items = [{k: getattr(m, k) for k in fields} for m in metrics]
@@ -158,10 +160,10 @@ async def export_semantic(request: Request):
     ws1 = wb.active; ws1.title = "术语"
     ws1.append(["名称", "别名", "定义", "SQL片段", "分组", "标签"])
     for t in store.terms: ws1.append([t.name, t.aliases, t.definition, t.sql_fragment, t.category, t.tags])
-    # Metrics sheet（定义/发布 = 指标字典字段，导入同列位回读）
+    # Metrics sheet（定义/发布 = 指标字典字段，可见角色 = 指标级 ACL；导入同列位回读）
     ws2 = wb.create_sheet("指标")
-    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组", "定义", "发布"])
-    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category, m.definition, "是" if m.published else "否"])
+    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组", "定义", "发布", "可见角色"])
+    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category, m.definition, "是" if m.published else "否", ",".join(m.visible_roles) if m.visible_roles else ""])
     output = _io.BytesIO(); wb.save(output); output.seek(0)
     return Response(content=output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": "attachment; filename=semantic_export.xlsx"})
@@ -187,13 +189,15 @@ async def import_semantic(request: Request, file: UploadFile = File(...)):
         ws = wb["指标"]
         for row in ws.iter_rows(min_row=2, values_only=True):
             if row[0]:
-                # 第 9/10 列 = 指标字典字段（定义 / 发布）；旧文件缺列 → 定义空、发布默认是
+                # 第 9/10 列 = 指标字典字段（定义 / 发布），第 11 列 = 指标级 ACL（可见角色，逗号分隔）
+                # 旧文件缺列 → 定义空、发布默认是、可见角色空（全员可见）
                 published = str(row[9] or "").strip() in ("是", "true", "True", "1") if len(row) > 9 else True
+                visible_roles = [r.strip() for r in str(row[10] or "").split(",") if r.strip()] if len(row) > 10 else []
                 store.add_metric(str(row[0]), aliases=str(row[1] or ""), expr=str(row[2] or ""),
                                  default_table=str(row[3] or ""), default_filter=str(row[4] or ""),
                                  format=str(row[5] or ""), target=str(row[6] or ""), category=str(row[7] or ""),
                                  definition=str(row[8] or "") if len(row) > 8 else "",
-                                 published=published)
+                                 published=published, visible_roles=visible_roles)
                 imported["metrics"] += 1
     return {"status": "ok", "imported": imported}
 

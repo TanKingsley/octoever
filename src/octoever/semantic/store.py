@@ -52,6 +52,7 @@ class Metric:
     category: str = ""       # 分组/文件夹
     definition: str = ""     # 指标字典：人工可读定义
     published: bool = True   # 指标字典：发布开关（True 才进业务字典）
+    visible_roles: list[str] = field(default_factory=list)  # 指标级 ACL：角色白名单（空=全角色可见）
     created_at: str = ""
 
     def to_dict(self) -> dict:
@@ -60,7 +61,26 @@ class Metric:
     @classmethod
     def from_dict(cls, d: dict) -> "Metric":
         # published 缺省保持 True（历史 JSON/导入数据视为已发布），其余缺省空串
-        return cls(**{k: d.get(k, True if k == "published" else "") for k in cls.__dataclass_fields__.keys()})
+        return cls(**{k: d.get(k, True if k == "published" else ([] if k == "visible_roles" else ""))
+                      for k in cls.__dataclass_fields__.keys()})
+
+    def visible_to(self, role: str) -> bool:
+        """指标级 ACL：发布 + 角色白名单 双层过滤。
+
+        规则：
+        - 管理侧（admin/super_admin）永远可见
+        - visible_roles 非空且角色不在其中 → 不可见（角色白名单拦截）
+        - 未发布（草稿）→ 仅数据团队（editor+，level>=40）可见
+        - 其余（已发布）→ 全员可见
+        """
+        from ..utils.permissions import get_role_level
+        if role in ("super_admin", "admin") or get_role_level(role) >= 100:
+            return True
+        if self.visible_roles and role not in self.visible_roles:
+            return False
+        if not self.published:
+            return get_role_level(role) >= 40
+        return True
 
 
 @dataclass
@@ -148,6 +168,7 @@ class SemanticStore:
                 target=r.target or "", category=r.category or "",
                 definition=r.definition or "",
                 published=bool(r.published) if r.published is not None else True,
+                visible_roles=list(r.visible_roles) if getattr(r, "visible_roles", None) else [],
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             ) for r in metric_rows]
 
@@ -393,6 +414,7 @@ class SemanticStore:
                     category=kwargs.get("category", ""),
                     definition=kwargs.get("definition", ""),
                     published=kwargs.get("published", True),
+                    visible_roles=kwargs.get("visible_roles") or [],
                     created_at=now,
                 )
                 session.add(row)
