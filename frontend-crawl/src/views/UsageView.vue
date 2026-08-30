@@ -1,14 +1,7 @@
 <template>
   <div>
-    <!-- ① KPI 五卡：任务 / 抓取 / 产出 / 快照 / 存储 -->
-    <div class="kpi-grid">
-      <div v-for="c in kpiCards" :key="c.lbl" class="kpi-card" :title="c.tip">
-        <span class="kpi-icon" :class="c.cls" v-html="c.icon"></span>
-        <div class="kpi-val">{{ c.val }}</div>
-        <div class="kpi-lbl">{{ c.lbl }}</div>
-        <div class="kpi-sub">{{ c.sub }}</div>
-      </div>
-    </div>
+    <!-- ① KPI 五卡：任务 / 抓取 / 产出 / 快照 / 存储（复用 KpiRow，auto-fit 网格无空位） -->
+    <KpiRow :cards="kpiCards" />
 
     <!-- ② 近 14 天抓取 / 产出 双柱图 -->
     <section class="sec">
@@ -20,7 +13,7 @@
           <span class="lg"><i class="swatch produced"></i> 产出条</span>
         </div>
       </div>
-      <div class="card" style="margin-bottom:0">
+      <div class="card">
         <div class="bar-chart" v-if="days.length">
           <div v-for="d in days" :key="d.date" class="bar-col"
                :title="`${d.date}\n抓取 ${d.fetched} · 产出 ${d.produced} · 运行 ${d.runs} 次`">
@@ -44,7 +37,7 @@
       <div class="sec-head">
         <h3>按采集源资源排行 <span class="count">{{ sources.length }} 源</span></h3>
       </div>
-      <div class="card" style="margin-bottom:0">
+      <div class="card">
         <div class="table-wrap">
           <table>
             <thead>
@@ -58,16 +51,16 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in sources" :key="s.source_id" @click="go('/sources/' + s.source_id)" style="cursor:pointer">
+              <tr v-for="s in sources" :key="s.source_id" class="row-link" @click="go('/sources/' + s.source_id)">
                 <td>
                   <div class="src-name">
                     <span class="nm" :title="s.source_name">{{ s.source_name }}</span>
                     <span class="mono muted" style="font-size:10.5px">{{ s.source_id }}</span>
                   </div>
                 </td>
-                <td>{{ s.runs }}</td>
-                <td>{{ s.fetched }}</td>
-                <td>{{ s.produced }}</td>
+                <td class="mono-num">{{ s.runs }}</td>
+                <td class="mono-num">{{ s.fetched }}</td>
+                <td class="mono-num">{{ s.produced }}</td>
                 <td>
                   <div class="usage-bar" :title="`${s.fetched} / ${maxSourceFetched} 页`">
                     <i :style="{ width: sharePct(s.fetched) + '%' }"></i>
@@ -91,6 +84,7 @@ import { computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 import { go } from '../router.js'
+import KpiRow from '../components/KpiRow.vue'
 
 const app = useAppStore()
 const store = useSourceStore()

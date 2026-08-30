@@ -34,7 +34,7 @@
         </button>
       </div>
 
-      <div class="card" style="margin-bottom:0">
+      <div class="card">
         <div class="table-wrap">
           <table>
             <thead>
@@ -52,7 +52,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="t in filteredRuns" :key="t.id" style="cursor:pointer"
+              <tr v-for="t in filteredRuns" :key="t.id" class="row-link"
                   @click="go('/sources/' + t.source_id)">
                 <td><b>{{ t.source_name }}</b></td>
                 <td class="muted">{{ t.trigger === 'schedule' ? '定时' : '手动' }}</td>
@@ -64,8 +64,8 @@
                 </td>
                 <td class="muted">{{ fmt(t.started_at) }}</td>
                 <td class="muted">{{ fmt(t.finished_at) }}</td>
-                <td style="font-variant-numeric:tabular-nums">{{ t.fetched }}</td>
-                <td style="font-variant-numeric:tabular-nums">
+                <td class="mono-num">{{ t.fetched }}</td>
+                <td class="mono-num">
                   <span :class="{ zero: t.produced === 0 && t.status !== 'running' }">{{ t.produced }}</span>
                 </td>
                 <td>
@@ -91,7 +91,7 @@
                 </td>
               </tr>
               <tr v-if="!filteredRuns.length">
-                <td colspan="10" class="empty-state" style="padding:40px">
+                <td colspan="10" class="empty-state empty-cell">
                   <div class="icon" v-html="app.icons.history"></div>
                   <h3>{{ noDataTitle }}</h3>
                   <p v-if="isFiltered">试试调整上方筛选，或清除过滤查看全部任务。<button class="btn btn-ghost btn-sm" style="margin-left:8px" @click="clearAll">清除筛选</button></p>
@@ -129,8 +129,8 @@
           <div class="kv"><span class="kv-k">耗时</span><span class="kv-v">{{ duration(drawer) }}</span></div>
 
           <div class="drawer-sec">抓取统计</div>
-          <div class="kv"><span class="kv-k">抓取</span><span class="kv-v" style="font-variant-numeric:tabular-nums">{{ drawer.fetched }}</span></div>
-          <div class="kv"><span class="kv-k">产出</span><span class="kv-v" style="font-variant-numeric:tabular-nums">{{ drawer.produced }}</span></div>
+          <div class="kv"><span class="kv-k">抓取</span><span class="kv-v mono-num">{{ drawer.fetched }}</span></div>
+          <div class="kv"><span class="kv-k">产出</span><span class="kv-v mono-num">{{ drawer.produced }}</span></div>
           <div v-if="drawer.status !== 'running'" class="kv">
             <span class="kv-k">结果</span>
             <span class="kv-v" :class="{ err: errText(drawer) !== '—' && !drawer.error }">{{ drawer.error || (drawer.produced === 0 ? '未提取到有效数据' : '正常完成') }}</span>

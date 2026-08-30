@@ -10,7 +10,7 @@
       <button class="btn btn-ghost btn-sm" @click="store.loadVersions()"><span v-html="app.icons.refresh"></span> 刷新</button>
     </div>
 
-    <div class="card" style="margin-bottom:0">
+    <div class="card">
       <div class="table-wrap">
         <table>
           <thead>
@@ -20,10 +20,10 @@
           </thead>
           <tbody>
             <tr v-for="v in shownVersions" :key="v.id">
-              <td style="font-family:var(--font-mono);color:var(--c-text-secondary)">#{{ v.id }}</td>
+              <td class="mono" style="color:var(--c-text-secondary)">#{{ v.id }}</td>
               <td>{{ v.source_name || '—' }}</td>
-              <td style="font-family:var(--font-mono)">{{ v.target_table }}</td>
-              <td style="font-variant-numeric:tabular-nums">{{ v.row_count }}</td>
+              <td class="mono">{{ v.target_table }}</td>
+              <td class="mono-num">{{ v.row_count }}</td>
               <td style="color:var(--c-text-secondary)">{{ fmt(v.snapshot_at) }}</td>
               <td>
                 <div class="btn-group">
@@ -35,7 +35,7 @@
               </td>
             </tr>
             <tr v-if="!filteredVersions.length">
-              <td colspan="6" class="empty-state" style="padding:40px">
+              <td colspan="6" class="empty-state empty-cell">
                 暂无版本快照 —— 触发「立即抓取」或定时任务后自动生成
               </td>
             </tr>

@@ -43,7 +43,7 @@ SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 
 # 创建后允许直接编辑的顶层字段
 _EDITABLE_KEYS = (
-    "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
+    "name", "type", "seeds", "allowed_domains", "data_source_id", "respect_robots", "user_agent",
     "fetch", "parse", "fields", "extract_config_id", "schedule", "output",
     "incremental", "to_rag", "raw_retention_days", "enabled",
     "drift", "crawl",
@@ -140,6 +140,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "type": (item.get("type") or "list_page").strip().lower(),
         "seeds": _str_list(item.get("seeds")),
         "allowed_domains": _str_list(item.get("allowed_domains")),
+        "data_source_id": (item.get("data_source_id") or "").strip(),  # 归属数据源（站点台账）sds_*
         "respect_robots": bool(item.get("respect_robots", True)),
         "user_agent": (item.get("user_agent") or "OctoEverDataBot/1.0").strip(),
         "fetch": {
@@ -292,6 +293,8 @@ class CrawlSourceStore:
                                 target[k] = _normalize_output(base)
                             if k == "crawl":  # 同源钳制：整站递归上限 1..8 / 1..2000 / ≥1
                                 target[k] = _normalize_crawl(base)
+                    elif k == "data_source_id":
+                        target[k] = str(patch[k] or "").strip()
                     else:
                         target[k] = patch[k]
             target["updated_at"] = _now_iso()

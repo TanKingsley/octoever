@@ -16,7 +16,7 @@
         </button>
       </div>
 
-      <div class="card" style="margin-bottom:0">
+      <div class="card">
         <div class="table-wrap">
           <table>
             <thead>
@@ -25,10 +25,10 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in store.mySubmissions" :key="s.id" style="cursor:pointer" @click="go('/sources/' + s.id)">
+              <tr v-for="s in store.mySubmissions" :key="s.id" class="row-link" @click="go('/sources/' + s.id)">
                 <td><b>{{ s.name }}</b></td>
                 <td>
-                  <span class="tag" :style="pill(s.status)" style="padding:1px 9px;font-size:10.5px">{{ STATUS_LABEL[s.status] }}</span>
+                  <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
                 </td>
                 <td class="muted">{{ TYPE_LABEL[s.type] || s.type }}</td>
                 <td class="muted">{{ fmt(s.created_at) }}</td>
@@ -46,7 +46,7 @@
                 </td>
               </tr>
               <tr v-if="!store.mySubmissions.length">
-                <td colspan="7" class="empty-state" style="padding:40px">
+                <td colspan="7" class="empty-state empty-cell">
                   <div class="icon" v-html="app.icons.user"></div>
                   <h3>还没有我的提交</h3>
                   <p>新建采集源并提交审核后，审批状态会显示在这里。</p>
@@ -63,6 +63,7 @@
 <script setup>
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 import ApprovalQueue from '../components/ApprovalQueue.vue'
 
@@ -71,14 +72,4 @@ const app = useAppStore()
 const store = useSourceStore()
 
 function fmt(s) { return s ? String(s).slice(0, 16).replace('T', ' ') : '—' }
-const pill = status => {
-  const map = {
-    draft: { background: 'var(--c-surface-alt)', color: 'var(--c-text-muted)' },
-    auto_check: { background: 'var(--c-info-light)', color: 'var(--c-info)' },
-    pending_approval: { background: 'var(--c-warning-light)', color: '#d97706' },
-    approved: { background: 'var(--c-success-light)', color: 'var(--c-success)' },
-    rejected: { background: 'var(--c-danger-light)', color: 'var(--c-danger)' },
-  }
-  return map[status] || map.draft
-}
 </script>

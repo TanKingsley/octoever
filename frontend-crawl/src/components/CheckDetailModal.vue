@@ -9,7 +9,7 @@
         <div class="form-grid">
           <div class="form-group">
             <label class="form-label">状态</label>
-            <span class="tag" :style="pill" style="padding:3px 10px">{{ STATUS_LABEL[source.status] }}</span>
+            <span class="tag status-pill" :style="pill">{{ STATUS_LABEL[source.status] }}</span>
           </div>
           <div class="form-group">
             <label class="form-label">创建时间</label>
@@ -61,6 +61,7 @@
 import { computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { statusPill } from '../utils/style.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
 defineEmits(['close'])
@@ -68,15 +69,6 @@ const app = useAppStore()
 
 const lastCheck = computed(() => props.source.last_check || {})
 const checks = computed(() => (props.source.last_check && props.source.last_check.items) || [])
-const pill = computed(() => {
-  const map = {
-    draft: { background: 'var(--c-surface-alt)', color: 'var(--c-text-muted)' },
-    auto_check: { background: 'var(--c-info-light)', color: 'var(--c-info)' },
-    pending_approval: { background: 'var(--c-warning-light)', color: '#d97706' },
-    approved: { background: 'var(--c-success-light)', color: 'var(--c-success)' },
-    rejected: { background: 'var(--c-danger-light)', color: 'var(--c-danger)' },
-  }
-  return map[props.source.status] || map.draft
-})
+const pill = computed(() => statusPill(props.source.status))
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 </script>

@@ -70,10 +70,12 @@ function byCategory(cat) { return store.templates.filter(t => t.category === cat
 
 function typePill(type) {
   const colors = {
-    list_page: ['#e8f4fd', '#0a7cc4'], single_page: ['#f2e8fd', '#7a3bd4'],
-    sitemap: ['#e6f7ec', '#18905a'], api: ['#fdf0e6', '#c46a0a'],
+    list_page: ['var(--c-accent-soft)', 'var(--c-accent)'],
+    single_page: ['var(--c-info-light)', 'var(--c-info)'],
+    sitemap: ['var(--c-success-light)', 'var(--c-success)'],
+    api: ['var(--c-warning-light)', 'var(--c-warning-strong)'],
   }
-  const [bg, fg] = colors[type] || ['#eee', '#555']
+  const [bg, fg] = colors[type] || ['var(--c-surface-alt)', 'var(--c-text-secondary)']
   return { background: bg, color: fg, borderColor: 'transparent' }
 }
 

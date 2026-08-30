@@ -19,7 +19,7 @@
         </button>
       </div>
 
-      <div class="card" style="margin-bottom:0">
+      <div class="card">
         <div class="table-wrap">
           <table class="src-table">
             <thead>
@@ -29,21 +29,22 @@
                 <th>状态</th>
                 <th>类型</th>
                 <th>域名</th>
+                <th>所属数据源</th>
                 <th>限速</th>
                 <th>启用</th>
                 <th>创建人</th>
                 <th>最近运行</th>
-                <th style="width:150px">操作</th>
+                <th style="width:220px">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="s in filtered" :key="s.id" :class="{ running: s.run_state && s.run_state.running }"
-                  @click="go('/sources/' + s.id)" style="cursor:pointer">
+                  class="row-link" @click="go('/sources/' + s.id)">
                 <td @click.stop><input type="checkbox" :value="s.id" v-model="sel" /></td>
                 <td>
                   <div class="src-name">
                     <span class="nm" :title="s.name">{{ s.name }}</span>
-                    <span class="tag" :style="pill(s.status)" style="padding:1px 8px;font-size:10.5px">{{ STATUS_LABEL[s.status] }}</span>
+                    <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
                   </div>
                 </td>
                 <td>
@@ -55,6 +56,10 @@
                 <td class="muted dom" :title="(s.allowed_domains || []).join('，')">
                   {{ firstDomain(s) }}
                   <template v-if="(s.allowed_domains || []).length > 1"> +{{ s.allowed_domains.length - 1 }}</template>
+                </td>
+                <td>
+                  <a v-if="s.data_source_name" class="ds-count-link" :title="'查看归属数据源台账'" @click.stop="openDs(s)">{{ s.data_source_name }}</a>
+                  <span v-else class="muted">—</span>
                 </td>
                 <td class="muted">{{ (s.fetch && s.fetch.rate_per_min) || 0 }}/分</td>
                 <td>
@@ -89,7 +94,7 @@
                 </td>
               </tr>
               <tr v-if="!filtered.length">
-                <td colspan="10" class="empty-state" style="padding:40px">
+                <td colspan="11" class="empty-state empty-cell">
                   {{ store.sources.length ? '没有匹配的采集源，调整筛选试试。' : '还没有采集源 —— 点击右上角「新建采集源」开始。' }}
                 </td>
               </tr>
@@ -113,11 +118,16 @@
 import { ref, computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { useUiStore } from '../stores/ui.js'
+import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 
 defineEmits(['new', 'edit', 'check', 'reject', 'snapshot'])
 const app = useAppStore()
 const store = useSourceStore()
+const ui = useUiStore()
+
+function openDs(s) { if (s.data_source_id) ui.openDsDetail(s.data_source_id, 'info') }  // 采集源 → 归属数据源台账
 
 const q = ref('')
 const st = ref('')
@@ -165,17 +175,6 @@ function runState(s) {
 function runTip(s) {
   const r = runState(s)
   return `trigger=${r.trigger} 抓取 ${r.fetched} 产出 ${r.produced}`
-}
-
-const pill = status => {
-  const map = {
-    draft: { background: 'var(--c-surface-alt)', color: 'var(--c-text-muted)' },
-    auto_check: { background: 'var(--c-info-light)', color: 'var(--c-info)' },
-    pending_approval: { background: 'var(--c-warning-light)', color: '#d97706' },
-    approved: { background: 'var(--c-success-light)', color: 'var(--c-success)' },
-    rejected: { background: 'var(--c-danger-light)', color: 'var(--c-danger)' },
-  }
-  return map[status] || map.draft
 }
 
 async function remove(s) {

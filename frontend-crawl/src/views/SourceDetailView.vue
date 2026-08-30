@@ -1,6 +1,6 @@
 <template>
   <div v-if="src">
-    <button class="btn btn-ghost btn-sm" style="margin-bottom:14px" @click="go('/sources')">
+    <button class="btn btn-ghost btn-sm mb-14" @click="go('/sources')">
       <span v-html="app.icons.chevronDown" style="transform:rotate(90deg);display:inline-block"></span> 返回采集源管理
     </button>
 
@@ -9,7 +9,7 @@
       <div class="dh-left">
         <h3>{{ src.name }}</h3>
         <div class="dh-pills">
-          <span class="tag" :style="pill" style="padding:2px 9px">{{ STATUS_LABEL[src.status] }}</span>
+          <span class="tag status-pill" :style="pill">{{ STATUS_LABEL[src.status] }}</span>
           <span class="field-tag">{{ TYPE_LABEL[src.type] || src.type }}</span>
           <span v-if="src.status === 'approved'" class="field-tag" :class="src.enabled ? 'ok' : 'off'">{{ src.enabled ? '已启用' : '已停用' }}</span>
         </div>
@@ -40,6 +40,9 @@
         <div class="kv"><span class="kv-k">采集类型</span><span class="kv-v">{{ TYPE_LABEL[src.type] || src.type }}</span></div>
         <div class="kv"><span class="kv-k">种子 URL</span><span class="kv-v mono">{{ seeds }}</span></div>
         <div class="kv"><span class="kv-k">允许域名</span><span class="kv-v">{{ arr(src.allowed_domains) }}</span></div>
+        <div class="kv"><span class="kv-k">归属数据源</span>
+          <span class="kv-v"><a v-if="src.data_source_id" class="ds-count-link" @click="openDs">{{ src.data_source_name || '台账' }}</a><span v-else>—</span></span>
+        </div>
         <div class="kv"><span class="kv-k">遵守 robots</span><span class="kv-v">{{ yesNo(src.respect_robots) }}</span></div>
         <div class="kv"><span class="kv-k">User-Agent</span><span class="kv-v mono">{{ src.user_agent }}</span></div>
       </div>
@@ -71,7 +74,7 @@
         <div class="kv"><span class="kv-k">执行时刻</span><span class="kv-v">{{ src.schedule.hour }} 时</span></div>
         <div class="kv"><span class="kv-k">落库目标表</span><span class="kv-v mono">{{ output.target_table || '（自动：源 ID）' }}</span></div>
         <div class="kv"><span class="kv-k">冲突策略</span><span class="kv-v">{{ output.conflict_strategy }}</span></div>
-        <div class="kv"><span class="kv-k">目标数据源</span><span class="kv-v mono">{{ output.datasource_id || '空间默认库' }}</span></div>
+        <div class="kv"><span class="kv-k">落库数据库</span><span class="kv-v mono">{{ output.datasource_id || '空间默认库' }}</span></div>
         <div class="kv"><span class="kv-k">闭环联动</span>
           <span class="kv-v" style="font-size:11.5px;color:var(--c-text-muted)">
             {{ store.crawlConfig.extraction_link
@@ -115,22 +118,22 @@
     </div>
 
     <!-- 本源版本快照 -->
-    <section class="sec" style="margin-top:6px">
+    <section class="sec mt-6">
       <div class="sec-head">
         <h3>版本快照 <span class="count">{{ versions.length }}</span></h3>
         <span class="hint">入库快照，可查看数据 / 源配置 / 恢复（超管）/ 删除（超管）。{{ ttlHint }}</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-sm" @click="loadVersions"><span v-html="app.icons.refresh"></span> 刷新</button>
       </div>
-      <div class="card" style="margin-bottom:0">
+      <div class="card">
         <div class="table-wrap">
           <table>
             <thead><tr><th>版本 ID</th><th>目标表</th><th>行数</th><th>快照时间</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="v in versions" :key="v.id">
-                <td style="font-family:var(--font-mono);color:var(--c-text-secondary)">#{{ v.id }}</td>
-                <td style="font-family:var(--font-mono)">{{ v.target_table }}</td>
-                <td style="font-variant-numeric:tabular-nums">{{ v.row_count }}</td>
+                <td class="mono" style="color:var(--c-text-secondary)">#{{ v.id }}</td>
+                <td class="mono">{{ v.target_table }}</td>
+                <td class="mono-num">{{ v.row_count }}</td>
                 <td style="color:var(--c-text-secondary)">{{ fmt(v.snapshot_at) }}</td>
                 <td>
                   <div class="btn-group">
@@ -142,7 +145,7 @@
                 </td>
               </tr>
               <tr v-if="!versions.length">
-                <td colspan="5" class="empty-state" style="padding:40px">暂无版本快照 —— 触发「立即抓取」或定时任务后自动生成</td>
+                <td colspan="5" class="empty-state empty-cell">暂无版本快照 —— 触发「立即抓取」或定时任务后自动生成</td>
               </tr>
             </tbody>
           </table>
@@ -151,7 +154,7 @@
     </section>
 
     <!-- 本源任务历史 -->
-    <section class="sec" style="margin-top:6px">
+    <section class="sec mt-6">
       <div class="sec-head">
         <h3>任务历史 <span class="count">{{ sourceRuns.length }}</span></h3>
         <span class="hint">该采集源的抓取任务记录（crawl_runs 持久化）</span>
@@ -161,12 +164,12 @@
           在任务历史查看全部 <span v-html="app.icons.link" style="opacity:.6"></span>
         </button>
       </div>
-      <div class="card" style="margin-bottom:0">
+      <div class="card">
         <div class="table-wrap">
           <table>
             <thead><tr><th>触发</th><th>状态</th><th>开始时间</th><th>抓取</th><th>产出</th><th>落库表</th><th>错误信息</th><th style="text-align:right">操作</th></tr></thead>
             <tbody>
-              <tr v-for="r in sourceRuns" :key="r.id" style="cursor:pointer" @click="goTasks">
+              <tr v-for="r in sourceRuns" :key="r.id" class="row-link" @click="goTasks">
                 <td class="muted">{{ r.trigger === 'schedule' ? '定时' : '手动' }}</td>
                 <td>
                   <span class="task-status" :class="'ts-' + r.status">
@@ -175,8 +178,8 @@
                   </span>
                 </td>
                 <td class="muted">{{ fmt(r.started_at) }}</td>
-                <td style="font-variant-numeric:tabular-nums">{{ r.fetched }}</td>
-                <td style="font-variant-numeric:tabular-nums">{{ r.produced }}</td>
+                <td class="mono-num">{{ r.fetched }}</td>
+                <td class="mono-num">{{ r.produced }}</td>
                 <td>
                   <button v-if="r.target_table" class="table-link mono" :title="'在 NL2SQL 中查询 ' + r.target_table" @click.stop="openInNl2sql(r.target_table)">
                     <span v-html="app.icons.link" style="opacity:.65"></span>{{ r.target_table }}
@@ -194,7 +197,7 @@
                 </td>
               </tr>
               <tr v-if="!sourceRuns.length">
-                <td colspan="8" class="empty-state" style="padding:40px">暂无任务记录 —— 触发「立即抓取」或定时任务后持久化到这里</td>
+                <td colspan="8" class="empty-state empty-cell">暂无任务记录 —— 触发「立即抓取」或定时任务后持久化到这里</td>
               </tr>
             </tbody>
           </table>
@@ -215,12 +218,15 @@
 import { ref, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { useUiStore } from '../stores/ui.js'
+import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 
 const props = defineProps({ id: { type: String, required: true } })
 defineEmits(['edit', 'snapshot', 'config'])
 const app = useAppStore()
 const store = useSourceStore()
+const ui = useUiStore()
 
 const SCHED_LABEL = { daily: '每日定时', cron: 'cron 表达式', manual: '仅手动抓取' }
 
@@ -232,6 +238,7 @@ const ttlHint = computed(() => {
 
 const src = computed(() => store.sources.find(s => s.id === props.id) || null)
 const rs = computed(() => (src.value && src.value.run_state) || {})
+function openDs() { if (src.value && src.value.data_source_id) ui.openDsDetail(src.value.data_source_id, 'info') }
 const fetch = computed(() => (src.value && src.value.fetch) || {})
 const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
@@ -252,16 +259,7 @@ const loginInfo = computed(() => {
 function yesNo(v) { return v ? '是' : '否' }
 function arr(a) { return (a || []).length ? (a || []).join('，') : '—' }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
-const pill = computed(() => {
-  const map = {
-    draft: { background: 'var(--c-surface-alt)', color: 'var(--c-text-muted)' },
-    auto_check: { background: 'var(--c-info-light)', color: 'var(--c-info)' },
-    pending_approval: { background: 'var(--c-warning-light)', color: '#d97706' },
-    approved: { background: 'var(--c-success-light)', color: 'var(--c-success)' },
-    rejected: { background: 'var(--c-danger-light)', color: 'var(--c-danger)' },
-  }
-  return map[src.value.status] || map.draft
-})
+const pill = computed(() => statusPill(src.value.status))
 
 /* 本源版本列表 */
 const versions = ref([])

@@ -1,0 +1,136 @@
+/* 数据源 store —— 站点资产台账（数据源管理模块）。
+   此处「数据源」= 站点台账（sds_*，主域名/分类/标签/入口链接），
+   与既有 NL2SQL 落库数据源（/admin/datasources，ds_*，output.datasource_id）语义不同。
+   写操作全部 catch + toast 浮出后端守卫文案（400 业务失败：删除保护/主域名重复/被引用等）。 */
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+import { useAppStore } from './app.js'
+
+export const CATEGORIES = ['新闻', '媒体', '农业', '经济', '金融', '政务', '科技', '教育', '医疗', '行业论坛', '电商', '其他']
+
+export const URL_TYPE_LABEL = { home: '首页', list: '列表页', detail: '详情页', topic: '专题页', api: 'API' }
+
+export const useDataSourceStore = defineStore('dataSources', () => {
+  const app = useAppStore()
+  const dataSources = ref([])
+  const linkedSources = ref([])  // 当前查看数据源的关联采集源（抽屉 Tab3）
+  const loading = ref(false)
+
+  const role = localStorage.getItem('nl2sql_role') || 'viewer'
+  const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
+  const canWrite = computed(() => isAdmin.value)
+
+  /* 数据源列表（静默加载：首次无数据不打扰；驾驶舱菜单 badge 同步） */
+  async function loadDataSources() {
+    try {
+      const r = await app.api('/api/v1/crawl/data-sources', { _silent: true })
+      dataSources.value = await r.json()
+    } catch { /* 静默 */ }
+  }
+
+  async function loadDataSource(id) {
+    const r = await app.api('/api/v1/crawl/data-sources/' + id)
+    return r.json()
+  }
+
+  async function loadLinkedSources(id) {
+    const r = await app.api('/api/v1/crawl/data-sources/' + id + '/sources')
+    linkedSources.value = await r.json()
+    return linkedSources.value
+  }
+
+  async function saveDataSource(payload, id = '') {
+    const r = id
+      ? await app.api('/api/v1/crawl/data-sources/' + id, { method: 'PUT', body: payload })
+      : await app.api('/api/v1/crawl/data-sources', { method: 'POST', body: payload })
+    const j = await r.json()
+    app.t(id ? '数据源已保存' : '数据源已创建')
+    await loadDataSources()
+    return j
+  }
+
+  async function removeDataSource(id, name = '') {
+    try {
+      await app.api('/api/v1/crawl/data-sources/' + id, { method: 'DELETE' })
+      app.t('数据源已删除' + (name ? '：' + name : ''))
+      await loadDataSources()
+      return true
+    } catch (e) {
+      app.t(e.message, 'error')
+      return false
+    }
+  }
+
+  async function toggleDataSource(ds) {
+    try {
+      await app.api('/api/v1/crawl/data-sources/' + ds.id, { method: 'PUT', body: { enabled: !ds.enabled } })
+      app.t(ds.enabled ? '已停用数据源' : '已启用数据源')
+      await loadDataSources()
+    } catch (e) {
+      app.t(e.message, 'error')
+    }
+  }
+
+  /* 批量导入数据源：返回 {added, skipped, errors} 供弹窗展示失败行 */
+  async function batchImportSources(text) {
+    const r = await app.api('/api/v1/crawl/data-sources/batch-import', { method: 'POST', body: { text } })
+    const j = await r.json()
+    app.t(`批量导入完成：新增 ${j.added}，跳过 ${j.skipped}，失败 ${j.errors.length}`,
+          j.errors.length ? 'warning' : 'success')
+    await loadDataSources()
+    return j
+  }
+
+  /* ── 入口链接 ── */
+
+  async function saveUrl(dsId, payload, urlId = '') {
+    const r = urlId
+      ? await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${urlId}`, { method: 'PUT', body: payload })
+      : await app.api(`/api/v1/crawl/data-sources/${dsId}/urls`, { method: 'POST', body: payload })
+    const j = await r.json()
+    app.t(urlId ? '入口链接已保存' : '入口链接已添加')
+    await loadDataSources()
+    return j
+  }
+
+  async function removeUrl(dsId, url) {
+    try {
+      await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${url.id}`, { method: 'DELETE' })
+      app.t('入口链接已删除')
+      await loadDataSources()
+      return true
+    } catch (e) {
+      app.t(e.message, 'error')
+      return false
+    }
+  }
+
+  async function toggleUrl(dsId, url) {
+    try {
+      await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${url.id}`, { method: 'PUT', body: { enabled: !url.enabled } })
+      app.t(url.enabled ? '已停用入口链接' : '已启用入口链接')
+      await loadDataSources()
+    } catch (e) {
+      app.t(e.message, 'error')
+    }
+  }
+
+  /* 批量导入入口链接：返回 {added, skipped, errors} 供弹窗展示失败行 */
+  async function batchImportUrls(dsId, { text, url_type, enabled }) {
+    const r = await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/batch`,
+                            { method: 'POST', body: { text, url_type, enabled } })
+    const j = await r.json()
+    app.t(`链接导入完成：新增 ${j.added}，跳过 ${j.skipped}，失败 ${j.errors.length}`,
+          j.errors.length ? 'warning' : 'success')
+    await loadDataSources()
+    return j
+  }
+
+  return {
+    dataSources, linkedSources, loading,
+    isAdmin, canWrite,
+    loadDataSources, loadDataSource, loadLinkedSources,
+    saveDataSource, removeDataSource, toggleDataSource, batchImportSources,
+    saveUrl, removeUrl, toggleUrl, batchImportUrls,
+  }
+})

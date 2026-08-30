@@ -18,6 +18,7 @@ from .routes_docs import router as docs_router
 from .routes_kb import router as kb_router
 from .routes_extraction import router as extraction_router
 from ..crawl.routes import router as crawl_router
+from ..crawl.data_source_routes import router as crawl_data_source_router
 from .routes_chains import router as chain_router
 from .routes_alerts import router as alerts_router
 from .routes_cost import router as cost_router
@@ -39,6 +40,7 @@ router.include_router(docs_router)
 router.include_router(kb_router)
 router.include_router(extraction_router)
 router.include_router(crawl_router)
+router.include_router(crawl_data_source_router)
 
 # 保留 shutdown_resources 导出
 from .deps import shutdown_resources

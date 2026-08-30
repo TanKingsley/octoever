@@ -18,6 +18,9 @@ import { useSourceStore } from '../stores/sources.js'
 const app = useAppStore()
 const store = useSourceStore()
 
+const props = defineProps({ cards: { type: Array, default: null } })
+defineEmits(['go'])
+
 function fmtFresh(m) {
   if (m === null || m === undefined) return '—'
   if (m < 1) return '刚刚'
@@ -26,9 +29,7 @@ function fmtFresh(m) {
   return Math.floor(m / 1440) + ' 天前'
 }
 
-defineEmits(['go'])
-
-const cards = computed(() => [
+const defaultCards = computed(() => [
   { icon: app.icons.database, cls: 'kpi-accent', val: String(store.kpis.total), lbl: '采集源总数', sub: '含全部状态', to: '/sources' },
   { icon: app.icons.clock, cls: 'kpi-warning', val: String(store.kpis.pendingCount), lbl: '待审批', sub: '审批管理', to: '/approval' },
   { icon: app.icons.check, cls: 'kpi-success', val: String(store.kpis.enabled), lbl: '已启用', sub: '可执行抓取', to: '/sources' },
@@ -39,4 +40,7 @@ const cards = computed(() => [
   { icon: app.icons.refresh, cls: 'kpi-slate', none: store.kpis.freshness === null, val: store.kpis.freshness === null ? '暂无数据' : fmtFresh(store.kpis.freshness),
     lbl: '数据新鲜度', sub: '平均最近成功抓取', to: '/tasks' },
 ])
+
+// 调用方（如资源大盘）可传入自定义 cards，缺省走驾驶舱口径
+const cards = computed(() => props.cards || defaultCards.value)
 </script>

@@ -3,7 +3,7 @@
     <div class="sc-head">
       <div class="sc-name">
         <span class="nm" :title="source.name">{{ source.name }}</span>
-        <span class="tag" :style="pill" style="padding:2px 9px">{{ STATUS_LABEL[source.status] }}</span>
+        <span class="tag status-pill" :style="pill">{{ STATUS_LABEL[source.status] }}</span>
         <span class="field-tag">{{ TYPE_LABEL[source.type] || source.type }}</span>
       </div>
     </div>
@@ -71,6 +71,7 @@
 import { computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { statusPill } from '../utils/style.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
 defineEmits(['runs', 'edit', 'remove', 'run', 'toggle'])
@@ -78,16 +79,7 @@ defineEmits(['runs', 'edit', 'remove', 'run', 'toggle'])
 const app = useAppStore()
 const store = useSourceStore()
 
-const pill = computed(() => {
-  const map = {
-    draft: { background: 'var(--c-surface-alt)', color: 'var(--c-text-muted)' },
-    auto_check: { background: 'var(--c-info-light)', color: 'var(--c-info)' },
-    pending_approval: { background: 'var(--c-warning-light)', color: '#d97706' },
-    approved: { background: 'var(--c-success-light)', color: 'var(--c-success)' },
-    rejected: { background: 'var(--c-danger-light)', color: 'var(--c-danger)' },
-  }
-  return map[props.source.status] || map.draft
-})
+const pill = computed(() => statusPill(props.source.status))
 
 const domains = computed(() => props.source.allowed_domains || [])
 const canEditSource = computed(() => store.canEdit && (props.source.status !== 'approved' || store.isSuper))

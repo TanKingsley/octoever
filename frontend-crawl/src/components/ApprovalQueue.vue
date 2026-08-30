@@ -13,7 +13,7 @@
       <div class="ac-body">
         <div class="ac-name">
           {{ s.name }}
-          <span class="tag" style="background:var(--c-warning-light);color:#d97706;padding:2px 9px">{{ TYPE_LABEL[s.type] || s.type }}</span>
+          <span class="tag status-pill" style="background:var(--c-warning-light);color:var(--c-warning-strong)">{{ TYPE_LABEL[s.type] || s.type }}</span>
           <span class="field-tag">seeds × {{ (s.seeds || []).length }}</span>
         </div>
         <div class="ac-sub">

@@ -4,11 +4,16 @@
       <div class="drawer-head">
         <div class="drawer-head-l">
           <span class="modal-title">{{ isEdit ? '编辑采集源' : '新建采集源' }}</span>
-          <span v-if="fromTemplate" class="tag" style="margin-left:8px;background:#e8f4fd;color:#0a7cc4;border-color:transparent">模板：{{ props.template.name }}</span>
+          <span v-if="fromTemplate" class="tag status-pill" style="margin-left:8px;background:var(--c-accent-soft);color:var(--c-accent);border-color:transparent">模板：{{ props.template.name }}</span>
         </div>
         <button class="btn btn-ghost btn-icon" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
-      <div class="drawer-body">
+      <div class="step-nav">
+        <button v-for="(s, i) in STEPS" :key="i" class="step" :class="{ active: activeStep === i }" @click="jumpTo(i)">
+          <span class="step-num">{{ s.num }}</span><span class="step-name">{{ s.name }}</span>
+        </button>
+      </div>
+      <div class="drawer-body" ref="bodyRef">
         <div v-if="fromTemplate" class="template-banner">
           <span v-html="app.icons.settings" style="opacity:.75;margin-right:8px"></span>
           <div>
@@ -18,9 +23,9 @@
         </div>
         <div v-if="sourceApproved" class="reapprove-banner">
           <span v-html="app.icons.alert"></span>
-          <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型）修改将重新走审批并自动停用。</span>
+          <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型 / 归属数据源）修改将重新走审批并自动停用。</span>
         </div>
-        <div class="form-card">
+        <div class="form-card wizard-page" v-show="activeStep === 0">
           <div class="form-card-head"><span class="num">①</span><b>基础</b></div>
           <div class="form-card-body">
             <div class="form-grid">
@@ -56,18 +61,52 @@
                 <label class="form-label">User-Agent</label>
                 <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
               </div>
+              <div class="form-group full ds-link-block">
+                <label class="form-label">
+                  <span>归属数据源 <span class="muted" style="font-weight:400">（站点台账）</span></span>
+                  <span v-if="sourceApproved" class="sens-tag">敏感</span>
+                </label>
+                <div class="radio-row">
+                  <label class="chk-row"><input type="radio" value="" v-model="form.link_mode" /> 不归属（独立站点，自填域名）</label>
+                  <label class="chk-row"><input type="radio" value="linked" v-model="form.link_mode" /> 归属已有数据源</label>
+                </div>
+                <template v-if="form.link_mode === 'linked'">
+                  <select class="form-select" v-model="form.data_source_id" style="margin-top:8px">
+                    <option value="">选择数据源…</option>
+                    <option v-for="d in linkedOptions" :key="d.id" :value="d.id">{{ d.name }}（{{ d.domain }}）</option>
+                  </select>
+                  <div v-if="selectedDs" class="lock-hint">
+                    <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
+                    主域名由数据源决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改（服务端强制）；种子 URL 须在该主域名内。
+                  </div>
+                  <div v-if="selectedDs && seedLinks.length" class="ds-seed-links">
+                    <label v-for="u in seedLinks" :key="u.id" class="chk-row seed-link">
+                      <input type="checkbox" :value="u.url" v-model="seedChecks" @change="onSeedCheck" />
+                      <span class="mono" :title="u.url" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ u.url }}</span>
+                      <span v-if="u.url_desc" class="muted" style="flex:none">（{{ u.url_desc }}）</span>
+                    </label>
+                  </div>
+                  <div v-else-if="selectedDs" class="field-note" style="color:#889;font-size:12px;margin-top:6px">
+                    该数据源暂无启用的入口链接 —— 请先到「数据源管理 → 入口链接」添加，或手动填写种子 URL。
+                  </div>
+                </template>
+              </div>
               <div class="form-group full" data-req="seeds">
                 <label class="form-label"><span>种子 URL <span class="req">*</span>（每行一个，http/https）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
                 <textarea class="form-textarea" :class="{ 'req-invalid': missing.seeds }" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
               </div>
               <div class="form-group full">
                 <label class="form-label"><span>授权域名（可留空=不限域名；每行一个）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-                <textarea class="form-textarea" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn（留空则不限）" />
-                <div v-if="!lst(form.allowed_domains).length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
+                <textarea class="form-textarea" :disabled="linkLocked" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn（留空则不限）" />
+                <div v-if="linkLocked" class="lock-hint" style="margin-top:6px">
+                  <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
+                  主域名由归属数据源决定，归属后不可修改（服务端强制）。
+                </div>
+                <div v-else-if="!lst(form.allowed_domains).length" class="field-note" style="color:var(--c-required);font-size:12px;margin-top:6px">
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
                   未设授权域名：爬取不限制域名。整站递归（whole_site）会跟随外链爬出主站，建议填写主域名。
                 </div>
-                <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:#e0533d;font-size:12px;margin-top:6px">
+                <div v-if="blacklistOn && blacklistHits.length" class="field-note" style="color:var(--c-required);font-size:12px;margin-top:6px">
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
                   命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}<template v-if="blacklistHits.length>3"> 等 {{ blacklistHits.length }} 项</template>——无法创建/抓取。
                 </div>
@@ -84,7 +123,7 @@
           </div>
         </div>
 
-        <div class="form-card">
+        <div class="form-card wizard-page" v-show="activeStep === 1">
           <div class="form-card-head"><span class="num">②</span><b>抓取 &amp; 反爬</b></div>
           <div class="form-card-body">
             <div class="form-grid">
@@ -134,7 +173,7 @@
           </div>
         </div>
 
-        <div class="form-card">
+        <div class="form-card wizard-page" v-show="activeStep === 2">
           <div class="form-card-head"><span class="num">③</span><b>解析</b></div>
           <div class="form-card-body">
             <div class="form-grid">
@@ -165,7 +204,7 @@
           </div>
         </div>
 
-        <div class="form-card">
+        <div class="form-card wizard-page" v-show="activeStep === 3">
           <div class="form-card-head"><span class="num">④</span><b>调度 &amp; 入库</b></div>
           <div class="form-card-body">
             <div class="form-grid">
@@ -205,7 +244,7 @@
           </div>
         </div>
 
-        <div class="form-card">
+        <div class="form-card wizard-page" v-show="activeStep === 4">
           <div class="form-card-head"><span class="num">⑤</span><b>输出配置（落库目标）<span v-if="sourceApproved" class="sens-tag">敏感</span></b></div>
           <div class="form-card-body">
             <div class="form-grid">
@@ -223,14 +262,14 @@
                 </select>
               </div>
               <div class="form-group" v-if="dsOk">
-                <label class="form-label">目标数据源</label>
+                <label class="form-label">落库数据库（NL2SQL）</label>
                 <select class="form-select" v-model="form.output.datasource_id">
                   <option value="">空间默认库</option>
                   <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
                 </select>
               </div>
               <div class="form-group" v-else>
-                <label class="form-label">目标数据源 ID</label>
+                <label class="form-label">落库数据库 ID（NL2SQL）</label>
                 <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
               </div>
               <div class="form-group full">
@@ -241,7 +280,7 @@
           </div>
         </div>
 
-        <div class="form-card">
+        <div class="form-card wizard-page" v-show="activeStep === 5">
           <div class="form-card-head"><span class="num">⑥</span><b>漂移告警</b></div>
           <div class="form-card-body">
             <div class="form-grid">
@@ -268,17 +307,22 @@
         </div>
       </div>
       <div class="drawer-foot">
-        <button class="btn" :disabled="previewing" @click="preview" title="按当前表单小样本抓取，校验选择器是否命中">
-          <span v-if="previewing" class="spinner"></span>
-          <span v-else v-html="app.icons.eye" style="opacity:.8"></span>
-          {{ previewing ? '抓取中…' : '试抓预览' }}
-        </button>
-        <div class="spacer"></div>
-        <button class="btn" @click="close">取消</button>
-        <button class="btn btn-primary" :disabled="saving" @click="submit">
-          <span v-if="saving" class="spinner"></span>
-          {{ isEdit ? '保存修改' : '创建草稿' }}
-        </button>
+        <div class="drawer-foot-nav">
+          <button class="btn" :disabled="activeStep === 0" @click="prevStep">← 上一步</button>
+          <button v-if="activeStep < STEPS.length - 1" class="btn btn-primary" @click="nextStep">下一步 →</button>
+          <button v-else class="btn btn-primary" :disabled="saving" @click="submit">
+            <span v-if="saving" class="spinner"></span>
+            {{ isEdit ? '保存修改' : '创建草稿' }}
+          </button>
+        </div>
+        <div class="drawer-foot-ops">
+          <button class="btn" :disabled="previewing" @click="preview" title="按当前表单小样本抓取，校验选择器是否命中">
+            <span v-if="previewing" class="spinner"></span>
+            <span v-else v-html="app.icons.eye" style="opacity:.8"></span>
+            {{ previewing ? '抓取中…' : '试抓预览' }}
+          </button>
+          <button class="btn" @click="close">取消</button>
+        </div>
       </div>
     </div>
 
@@ -317,15 +361,17 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed, watch, onMounted } from 'vue'
+import { reactive, ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL, TYPE_DESC } from '../stores/sources.js'
+import { useDataSourceStore } from '../stores/dataSources.js'
 
 const props = defineProps({ source: { type: Object, default: null }, template: { type: Object, default: null } })
 const emit = defineEmits(['close', 'saved'])
 
 const app = useAppStore()
 const store = useSourceStore()
+const dsStore = useDataSourceStore()
 const saving = ref(false)
 const previewing = ref(false)
 const previewResult = ref(null)
@@ -340,7 +386,7 @@ const _listEq = (a, b) => {
   return A.length === B.length && A.every((x, i) => x === B[i])
 }
 const sensitiveChanged = computed(() => {
-  if (!props.source) return { seeds: false, domains: false, type: false, output: false, any: false }
+  if (!props.source) return { seeds: false, domains: false, type: false, output: false, link: false, any: false }
   const s = props.source
   const oa = s.output || {}
   const seeds = !_listEq(s.seeds, lst(form.seeds))
@@ -349,7 +395,8 @@ const sensitiveChanged = computed(() => {
   const output = (oa.target_table || '') !== (form.output.target_table || '').trim()
     || (oa.datasource_id || '') !== (form.output.datasource_id || '').trim()
     || (oa.conflict_strategy || 'skip') !== (form.output.conflict_strategy || 'skip')
-  return { seeds, domains, type, output, any: seeds || domains || type || output }
+  const link = (s.data_source_id || '') !== (form.data_source_id || '').trim()
+  return { seeds, domains, type, output, link, any: seeds || domains || type || output || link }
 })
 
 /* SSRF 前端拦截（与后端 crawl/security.py 对齐）：内网 IP / 私有网段 / 内网惯用主机名 */
@@ -411,6 +458,7 @@ const dss = ref([])
 const dsOk = ref(false)
 onMounted(async () => {
   store.loadCrawlConfig()  // 全局域名黑名单等运行配置（表单实时警告）
+  dsStore.loadDataSources()  // 归属数据源下拉候选（静默）
   try {
     const r = await app.api('/api/v1/datasources', { _silent: true })
     const arr = await r.json()
@@ -435,6 +483,7 @@ function safeJson(s, label) {
 function blank() {
   return {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
+    data_source_id: '', link_mode: '',  // 归属数据源（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '' },
@@ -473,6 +522,7 @@ function applyTemplate(t) {
 const fromTemplate = computed(() => !!props.template && !isEdit)
 
 const form = reactive(blank())
+const seedChecks = ref([])  // 勾选中的入口链接 URL（↔ form.seeds 双向）；须在 isEdit 预填调用 syncChecks 前声明
 if (fromTemplate.value) {
   applyTemplate(props.template)
 }
@@ -505,7 +555,45 @@ if (isEdit) {
   form.raw_retention_days = s.raw_retention_days ?? 7
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
   form.crawl = { max_depth: c.max_depth ?? 4, max_pages: c.max_pages ?? 500, min_content_len: c.min_content_len ?? 300 }
+  form.data_source_id = (s.data_source_id || '').trim()  // 编辑预填归属数据源
+  form.link_mode = form.data_source_id ? 'linked' : ''
+  syncChecks()  // 只读对齐勾选（不覆盖既有 seeds，lastSeedSource 防重填）
 }
+
+/* ── 归属数据源联动：下拉选项 / 勾选入口链接 ↔ 种子 URL 双向同步 ──
+   - 归属某数据源 → 服务端强制 allowed_domains = 该源主域名（前端只读提示 + 兜底）；
+   - 勾选列表 = 该数据源启用的入口链接，勾选即并入 seeds；手改种子时反同步勾选。 */
+const linkedOptions = computed(() =>
+  dsStore.dataSources.filter(d => d.enabled || d.id === form.data_source_id))  // 启用 + 当前归属（已停用也可见）
+const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
+const seedLinks = computed(() => (selectedDs.value ? (selectedDs.value.urls || []).filter(u => u.enabled) : []))
+const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs)
+
+/* 反同步：手改种子（或链接列表变化）→ 对齐勾选状态（只读不改 seeds） */
+function syncChecks() {
+  const seeds = new Set(lst(form.seeds))
+  seedChecks.value = seedLinks.value.map(u => u.url).filter(u => seeds.has(u))
+}
+watch(() => form.seeds, syncChecks)
+watch(seedLinks, syncChecks)
+
+/* 勾选入口链接 → 并入种子：保留手填的非链接种子，勾选链接按原顺序追加 */
+function onSeedCheck() {
+  const linkUrls = new Set(seedLinks.value.map(u => u.url))
+  const base = lst(form.seeds).filter(s => !linkUrls.has(s))
+  const checked = new Set(seedChecks.value)
+  const links = seedLinks.value.map(u => u.url).filter(u => checked.has(u))
+  form.seeds = txt([...base, ...links])
+}
+
+/* 切归属模式 / 换数据源 → 强制主域名 = 该源域名，并对齐勾选 */
+watch([() => form.link_mode, () => form.data_source_id], ([mode, id]) => {
+  if (mode !== 'linked') { form.data_source_id = ''; return }
+  const ds = dsStore.dataSources.find(d => d.id === id)
+  if (!ds) return
+  form.allowed_domains = ds.domain  // 与后端 _resolve_data_source_link 同语义（服务端再次兜底）
+  syncChecks()
+})
 
 /* cron 表达式实时预览（与后端调度同语义：GET /crawl/cron/describe，防抖 300ms） */
 const cronPreview = ref(null)   // {ok, description, next:[]}
@@ -525,7 +613,33 @@ watch(() => form.schedule.cron, () => {
 
 function close() { emit('close') }
 
-/* 必填字段：红星 → 未填时输入框标红 + 滚动定位到第一处 */
+/* 真向导：一页一步 —— 顶部步骤条导航 + 上一步/下一步，仅当前步骤可见 */
+const STEPS = [
+  { num: '①', name: '采集基本信息' },
+  { num: '②', name: '抓取&反爬' },
+  { num: '③', name: '解析' },
+  { num: '④', name: '调度&入库' },
+  { num: '⑤', name: '输出配置' },
+  { num: '⑥', name: '漂移告警' },
+]
+const bodyRef = ref(null)
+const activeStep = ref(0)
+
+function jumpTo(i) {
+  activeStep.value = Math.min(STEPS.length - 1, Math.max(0, i))
+}
+function nextStep() {
+  if (activeStep.value < STEPS.length - 1) activeStep.value++
+}
+function prevStep() {
+  if (activeStep.value > 0) activeStep.value--
+}
+/* 切步重置滚动位置，避免上一页滚动残留影响当前页 */
+watch(activeStep, () => {
+  if (bodyRef.value) bodyRef.value.scrollTop = 0
+})
+
+/* 必填字段：红星 → 未填时输入框标红 + 跳到所在步骤并滚动定位 */
 const missing = ref({ name: false, seeds: false })
 function markRequired() {
   missing.value.name = !form.name.trim()
@@ -533,7 +647,14 @@ function markRequired() {
   const keys = ['name', 'seeds'].filter(k => missing.value[k])
   if (!keys.length) return true
   const el = document.querySelector(`[data-req="${keys[0]}"]`)
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  if (el) {
+    const page = el.closest('.wizard-page')
+    if (page && bodyRef.value) {
+      const idx = Array.from(bodyRef.value.querySelectorAll('.wizard-page')).indexOf(page)
+      if (idx >= 0) activeStep.value = idx  // 必填字段所在的向导步骤
+    }
+    nextTick(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+  }
   return false
 }
 /* 填上即消除对应高亮 */
@@ -570,6 +691,7 @@ function buildPayload() {
     type: form.type,
     seeds: lst(form.seeds),
     allowed_domains: lst(form.allowed_domains),
+    data_source_id: (form.data_source_id || '').trim(),  // 归属数据源（站点台账，sds_*；后端强约束）
     respect_robots: form.respect_robots,
     user_agent: form.user_agent.trim() || 'OctoEverDataBot/1.0',
     fetch: {
@@ -617,7 +739,7 @@ async function submit() {
   if (sourceApproved.value && sc.any) {
     const changed = [
       sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
-      sc.type ? '类型' : '', sc.output ? '输出目标' : '',
+      sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属数据源' : '',
     ].filter(Boolean).join('、')
     if (!confirm(`修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`)) return
   }

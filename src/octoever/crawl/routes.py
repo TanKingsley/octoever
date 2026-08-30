@@ -26,8 +26,15 @@ from .runner import get_cancel_event, get_run_state, launch_run
 from .templates import TEMPLATES, get_template
 from .usage import compute_usage
 from .runs_store import get_run as _get_run, list_runs as _list_runs
-from .security import find_blacklisted, find_internal_targets, load_domain_blacklist
+from .security import (
+    extract_host,
+    find_blacklisted,
+    find_internal_targets,
+    host_in_allowed,
+    load_domain_blacklist,
+)
 from .settings import effective_extraction_link, set_extraction_link
+from .data_source_store import get_data_source_store
 from .source_store import (
     SOURCE_TYPES,
     STATUS_APPROVED,
@@ -83,8 +90,35 @@ def _validate_source(item: dict) -> None:
     # 授权域名可留空 = 不限制域名（引擎 _allowed 空数组全放行）；非空时引擎逐 URL 校验
 
 
-# 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 —— 直接决定「爬什么、写哪」）
-_SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type")
+def _resolve_data_source_link(tenant: str, req: dict, existing: dict | None) -> None:
+    """归属数据源联动：采集源归属某数据源时，服务端强制授权域名 = 该源主域名、校验种子在其域内。
+
+    - 未归属（req 无 data_source_id 或为空串）→ 原样返回，允许自由填域名；
+    - 归属已停用数据源 → 新建拒绝 / 改同源（现停用）放行（PRD：已有采集源可继续执行）；
+    - 必须跑在 _sensitive_changed 之前：强制后的 allowed_domains / 归一化的 data_source_id
+      才能被敏感字段比较；老源缺 data_source_id 字段与 "" 等值，不误触发重新审批。
+    """
+    if "data_source_id" in req:
+        ds_id = (req.get("data_source_id") or "").strip()
+        req["data_source_id"] = ds_id
+    else:
+        ds_id = (existing or {}).get("data_source_id") or ""
+    if not ds_id:
+        return
+    ds = get_data_source_store().get(tenant, ds_id)
+    if ds is None:
+        raise HTTPException(status_code=400, detail="归属数据源不存在")
+    if not ds.get("enabled") and (existing is None or (existing.get("data_source_id") or "") != ds_id):
+        raise HTTPException(status_code=400, detail="该数据源已停用，不能归属新建采集源")
+    req["allowed_domains"] = [ds["domain"]]  # 服务端强制只读主域名（前端只读提示，此处兜底）
+    for s in (req.get("seeds") or []):  # 与 compliance._structural_check 同语义
+        if not host_in_allowed(extract_host(s), [ds["domain"]]):
+            raise HTTPException(status_code=400,
+                                detail=f"种子 URL 不在归属数据源主域名内（{ds['domain']}）：{s}")
+
+
+# 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 / 归属数据源 —— 直接决定「爬什么、写哪」）
+_SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type", "data_source_id")
 _OUTPUT_SENSITIVE_KEYS = ("target_table", "datasource_id", "conflict_strategy")
 
 
@@ -104,7 +138,8 @@ def _sensitive_changed(old: dict, req: dict) -> bool:
                 }
             if _norm(old.get("output") or {}) != _norm(req.get("output") or {}):
                 return True
-        elif k == "type":
+        elif k in ("type", "data_source_id"):
+            # 字符串等值比较——不能落进下方列表分支，否则字符串会被逐字符拆
             if (old.get(k) or "") != (req.get(k) or ""):
                 return True
         else:  # seeds / allowed_domains
@@ -250,8 +285,10 @@ async def list_sources(request: Request):
     _require_role(request, "viewer")
     tenant = get_tenant(request)
     items = _store().list(tenant)
+    ds_map = {d["id"]: d["name"] for d in get_data_source_store().list(tenant)}
     for it in items:
         it["run_state"] = get_run_state(it["id"])
+        it["data_source_name"] = ds_map.get(it.get("data_source_id") or "", "")
     return items
 
 
@@ -271,6 +308,8 @@ async def get_source(source_id: str, request: Request):
     if source is None:
         raise HTTPException(status_code=404, detail="采集源不存在")
     source["run_state"] = get_run_state(source_id)
+    ds_map = {d["id"]: d["name"] for d in get_data_source_store().list(tenant)}
+    source["data_source_name"] = ds_map.get(source.get("data_source_id") or "", "")
     return source
 
 
@@ -278,10 +317,11 @@ async def get_source(source_id: str, request: Request):
 async def create_source(req: dict, request: Request):
     """新建采集源（draft 状态，可编辑；提交后才进入审批）。"""
     _require_role(request, "editor")
+    tenant = get_tenant(request)
     _validate_source(req)
+    _resolve_data_source_link(tenant, req, None)
     _internal_target_block(req, None)
     _blacklist_block(req, None)
-    tenant = get_tenant(request)
     username = request.scope.get("username", "")
     source = _store().create(tenant, req, username)
     if source is None:
@@ -315,8 +355,10 @@ async def update_source(source_id: str, req: dict, request: Request):
     toggle_only = set(req.keys()) == {"enabled"}
     sensitive_edit = False
     if not toggle_only:
+        # 归属联动先行：强制授权域名 = 归属数据源主域名，再参与敏感比较/SSRF/黑名单
+        _resolve_data_source_link(tenant, req, source)
         # 已批准源被超管编辑：普通字段直接生效（保持 approved+enabled）；
-        # 敏感字段（seeds/allowed_domains/output/type）→ 重新走审批，合规不可绕过
+        # 敏感字段（seeds/allowed_domains/output/type/data_source_id）→ 重新走审批，合规不可绕过
         if status == STATUS_APPROVED and _is_super_admin(request):
             sensitive_edit = _sensitive_changed(source, req)
             if not sensitive_edit:
