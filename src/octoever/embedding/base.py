@@ -39,3 +39,11 @@ class EmbeddingProvider(ABC):
     def dimension(self) -> int:
         """返回 embedding 向量维度。"""
         ...
+
+    @property
+    @abstractmethod
+    def model_name(self) -> str:
+        """返回当前 embedding 模型名。
+
+        用于给 Chroma 集合打 embed_model 标记（换模型后检测不一致自动重建缓存）。
+        """

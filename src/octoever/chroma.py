@@ -28,6 +28,9 @@ class _StubCollection:
     def get(self, **kwargs): return {"ids": [], "metadatas": []}
     def update(self, **kwargs): pass
     def delete(self, **kwargs): pass
+    @property
+    def metadata(self): return {}  # 桩无元数据 → embed_model 标记跳过
+    def modify(self, **kwargs): pass
 
 
 class _StubClient:

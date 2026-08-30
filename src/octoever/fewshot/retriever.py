@@ -4,12 +4,14 @@ Few-shot 检索器 —— 向量化问答对，按语义相似度检索最相关
 
 from __future__ import annotations
 
-import chromadb
+import logging
 
 from ..chroma import get_chroma_client
-from ..config import settings
 from ..embedding import EmbeddingProvider, create_embedding_provider
+from ..embedding.marker import collection_model_mismatch, stamp_collection
 from .store import FewShotExample, FewShotStore
+
+logger = logging.getLogger(__name__)
 
 
 class FewShotRetriever:
@@ -38,10 +40,32 @@ class FewShotRetriever:
                 self._provider = create_embedding_provider()
             if self._client is None:
                 self._client = get_chroma_client(self._persist_dir)
+            self._open_collection()
+
+    def _open_collection(self) -> None:
+        """打开 few-shot 集合并打 embed_model 标记（换模型时删旧重建自愈）。
+
+        schema/cache 同款语义：已存标记与当前模型不一致 → 旧向量不可用，删库重建
+        （下次 build_index 按新模型重新入库）；无标记的旧集合不主动删。
+        """
+        self._collection = self._client.get_or_create_collection(
+            name=f"{self._tenant_id}_{self.COLLECTION_NAME}",
+            metadata={"hnsw:space": "cosine"},
+        )
+        if collection_model_mismatch(self._collection, self._provider):
+            logger.warning(
+                "Few-shot 集合 embedding 模型已变更（现 %s / %d 维），删除重建待重新 build_index",
+                self._provider.model_name, self._provider.dimension,
+            )
+            try:
+                self._client.delete_collection(f"{self._tenant_id}_{self.COLLECTION_NAME}")
+            except Exception:  # noqa: BLE001,S110  集合可能已被外部删除
+                pass
             self._collection = self._client.get_or_create_collection(
                 name=f"{self._tenant_id}_{self.COLLECTION_NAME}",
                 metadata={"hnsw:space": "cosine"},
             )
+        stamp_collection(self._collection, self._provider)
 
     @property
     def provider(self) -> EmbeddingProvider:
@@ -55,10 +79,7 @@ class FewShotRetriever:
         if "does not exist" not in str(exc).lower():
             return False
         try:
-            self._collection = self._client.get_or_create_collection(
-                name=f"{self._tenant_id}_{self.COLLECTION_NAME}",
-                metadata={"hnsw:space": "cosine"},
-            )
+            self._open_collection()
             return True
         except Exception:
             return False

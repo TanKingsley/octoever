@@ -23,6 +23,7 @@ from ..chroma import get_chroma_client
 from ..config import settings
 from ..db.connector import TableInfo, split_qualified
 from ..embedding import EmbeddingProvider, create_embedding_provider
+from ..embedding.marker import collection_model_mismatch, stamp_collection
 
 if TYPE_CHECKING:
     pass
@@ -115,10 +116,8 @@ class SchemaRetriever:
         else:
             scope = f"_{db_name or 'default'}"
         self._collection_name = f"{tenant_id}_{datasource_id or 'default'}{scope}_{self.COLLECTION_NAME}"
-        self._collection = self._client.get_or_create_collection(
-            name=self._collection_name,
-            metadata={"hnsw:space": "cosine"},
-        )
+        self._collection = None
+        self._open_collection()  # 打开（模型变更时自动重建）并打 embed_model 标记
 
     @property
     def provider(self) -> EmbeddingProvider:
@@ -136,6 +135,35 @@ class SchemaRetriever:
         err = str(e).lower()
         return "dimension" in err or "expecting" in err or "does not exist" in err
 
+    def _open_collection(self) -> None:
+        """打开 schema 集合，确保与当前 embedding 模型一致（缓存自愈）。
+
+        - 已存 embed_model/embed_dim 标记与当前模型不一致（换模型/维度变化）→
+          旧向量数据不可用，删除重建空集合，由 ensure_schema_indexed 的一致性
+          比对触发重新索引。
+        - 无标记（旧集合）不主动删：维度错位由运行时被动自愈兜底。
+        打开后统一打上当前 embed_model/embed_dim 标记。
+        """
+        self._collection = self._client.get_or_create_collection(
+            name=self._collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+        if collection_model_mismatch(self._collection, self._provider):
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                "Schema 集合 embedding 模型已变更（现 %s / %d 维），删除重建待重新索引: %s",
+                self._provider.model_name, self._provider.dimension, self._collection_name,
+            )
+            try:
+                self._client.delete_collection(self._collection_name)
+            except Exception:  # noqa: BLE001,S110  集合可能已被外部删除
+                pass
+            self._collection = self._client.get_or_create_collection(
+                name=self._collection_name,
+                metadata={"hnsw:space": "cosine"},
+            )
+        stamp_collection(self._collection, self._provider)
+
     def _refresh_collection_if_stale(self, exc: Exception) -> bool:
         """孤儿句柄自愈：旧 Collection 句柄指向已删除的集合（外部删库重建后）。
 
@@ -145,10 +173,7 @@ class SchemaRetriever:
         if "does not exist" not in str(exc).lower():
             return False
         try:
-            self._collection = self._client.get_or_create_collection(
-                name=self._collection_name,
-                metadata={"hnsw:space": "cosine"},
-            )
+            self._open_collection()
             return True
         except Exception:
             return False
@@ -191,14 +216,7 @@ class SchemaRetriever:
         except Exception as e:
             if self._is_rebuild_trigger(e):
                 logging.getLogger(__name__).warning(f"ChromaDB 集合失效/维度不匹配，自动重建: {e}")
-                name = self._collection_name
-                try:
-                    self._client.delete_collection(name)
-                except Exception:
-                    pass  # 集合可能已被外部删除，无需再删
-                self._collection = self._client.get_or_create_collection(
-                    name=name, metadata={"hnsw:space": "cosine"}
-                )
+                self._open_collection()  # 删旧重建（含 embed_model 标记）
                 self._collection.upsert(
                     ids=ids, embeddings=embeddings,
                     documents=docs, metadatas=metadatas,
@@ -208,12 +226,8 @@ class SchemaRetriever:
 
     def clear_index(self) -> None:
         """清空索引。"""
-        name = self._collection_name
-        self._client.delete_collection(name)
-        self._collection = self._client.get_or_create_collection(
-            name=name,
-            metadata={"hnsw:space": "cosine"},
-        )
+        self._client.delete_collection(self._collection_name)
+        self._open_collection()  # 重建 + 打 embed_model 标记
 
     async def rebuild_index(self, tables: list[TableInfo]) -> None:
         """清空并重建索引。

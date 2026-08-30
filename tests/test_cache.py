@@ -81,8 +81,8 @@ class TestSemanticCache:
 
     @pytest.mark.asyncio
     async def test_dimension_mismatch_self_heal(self):
-        """维度错位自愈：集合以旧模型(64维)创建，当前模型(512维)读写抛维度错误，
-        lookup/store 应删除重建集合而非一直报错（缓存静默失效）。"""
+        """换模型维度自愈：集合以旧模型(64维)创建，换 512 维模型重开时
+        应主动检测 embed_dim 标记不一致 → 删库重建空集合（不再等运行时维度报错）。"""
         from octoever.cache import SemanticCache
         from tests.conftest import MockEmbeddingProvider
 
@@ -95,27 +95,23 @@ class TestSemanticCache:
             )
             await c64.store("统计每个部门的员工人数", "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;")
             assert c64.stats()["total_entries"] == 1
+            assert c64._collection.metadata["embed_dim"] == 64  # 打上了 embed_model 标记
 
-            # 阶段 2：换 512 维模型，同一 persist_dir → 旧集合维度不匹配
+            # 阶段 2：换 512 维模型，同一 persist_dir → 构造时主动检测标记不一致，
+            # 删旧重建空集合（缓存自愈前置到打开时，query 不再抛维度错）
             c512 = SemanticCache(
                 provider=MockEmbeddingProvider(dimension=512),
                 persist_dir=tmpdir,
                 threshold=0.5,
             )
-            # 直接 query 应抛维度错误（证明确实不匹配）
-            with pytest.raises(Exception) as exc_info:
-                c512._collection.query(
-                    query_embeddings=[await MockEmbeddingProvider(dimension=512).embed_single("查询")],
-                    n_results=1,
-                    include=["metadatas"],
-                )
-            assert "dimension" in str(exc_info.value).lower()
+            assert c512._collection.metadata["embed_dim"] == 512  # 标记已更新
+            assert c512._collection.count() == 0                  # 旧缓存已清空
 
-            # lookup 应自愈：重建集合 → 空 → miss（不抛错）
+            # lookup → 空集合 miss（不抛错）
             result = await c512.lookup("统计每个部门的员工人数")
             assert result.source == "miss"
             assert result.from_cache is False
-            # store 应自愈：重建后写入成功，且按 512 维可重新命中
+            # store 按 512 维写入成功，且可重新命中
             await c512.store("统计每个部门的员工人数", "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id;")
             assert c512.stats()["total_entries"] == 1
             hit = await c512.lookup("统计每个部门的员工人数")

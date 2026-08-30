@@ -69,8 +69,9 @@ class MockEmbeddingProvider(EmbeddingProvider):
     def dimension(self) -> int:
         return self._dimension
 
-
-# ---- Meta 数据库隔离 ----
+    @property
+    def model_name(self) -> str:
+        return "mock-embedding-test"
 # 所有 store 现在走 get_meta_session()（SQLAlchemy 单例引擎，绑定 settings.meta_database_url）。
 # 测试必须重定向到临时 SQLite，绝不读写真实 MySQL（octoever_meta），并在每个测试前清空。
 

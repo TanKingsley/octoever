@@ -75,3 +75,7 @@ class SentenceTransformerProvider(EmbeddingProvider):
     def dimension(self) -> int:
         # sentence-transformers 3.x 移除了 get_embedding_dimension()，改用 get_sentence_embedding_dimension()
         return self._get_model().get_sentence_embedding_dimension()
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name

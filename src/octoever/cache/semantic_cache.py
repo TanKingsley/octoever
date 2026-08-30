@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from ..chroma import get_chroma_client
 from ..config import settings
 from ..embedding import EmbeddingProvider
+from ..embedding.marker import collection_model_mismatch, stamp_collection
 from .variable_masker import VariableMasker
 
 logger = logging.getLogger(__name__)
@@ -68,14 +69,39 @@ class SemanticCache:
         else:
             scope = f"_{db_name or 'default'}"
         self._collection_name = f"{tenant_id}_{datasource_id or 'default'}{scope}_{self.COLLECTION_NAME}"
-        self._collection = self._client.get_or_create_collection(
-            name=self._collection_name,
-            metadata={"hnsw:space": "cosine"},
-        )
+        self._collection = None
+        self._open_collection()  # 打开（换模型时自动清空重建）并打 embed_model 标记
 
     @property
     def masker(self) -> VariableMasker:
         return self._masker
+
+    def _open_collection(self) -> None:
+        """打开缓存集合，确保与当前 embedding 模型一致（缓存自愈）。
+
+        - 已存 embed_model/embed_dim 标记与当前模型不一致（换模型/维度变化）→
+          旧缓存向量不可用，删库重建空集合（清空缓存可接受，会按当前模型重新积累）。
+        - 无标记（旧集合）不主动删：维度错位由运行时被动自愈兜底。
+        打开后统一打上当前 embed_model/embed_dim 标记。
+        """
+        self._collection = self._client.get_or_create_collection(
+            name=self._collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+        if collection_model_mismatch(self._collection, self._provider):
+            logger.warning(
+                "缓存集合 embedding 模型已变更（现 %s / %d 维），清空缓存重建: %s",
+                self._provider.model_name, self._provider.dimension, self._collection_name,
+            )
+            try:
+                self._client.delete_collection(self._collection_name)
+            except Exception:  # noqa: BLE001,S110  集合可能已被外部删除
+                pass
+            self._collection = self._client.get_or_create_collection(
+                name=self._collection_name,
+                metadata={"hnsw:space": "cosine"},
+            )
+        stamp_collection(self._collection, self._provider)
 
     def _refresh_collection_if_stale(self, exc: Exception) -> bool:
         """孤儿句柄自愈 + 维度错位自愈：
@@ -87,10 +113,8 @@ class SemanticCache:
         msg = str(exc).lower()
         try:
             if "does not exist" in msg:
-                self._collection = self._client.get_or_create_collection(
-                    name=self._collection_name,
-                    metadata={"hnsw:space": "cosine"},
-                )
+                # 集合被外部删库重建 → 重取同名集合（含 embed_model 标记）
+                self._open_collection()
                 return True
             if "dimension" in msg:
                 # 维度错位：集合以旧模型维度创建，当前模型维度不同 → 缓存数据本就不可用，
@@ -103,10 +127,7 @@ class SemanticCache:
                     self._client.delete_collection(self._collection_name)
                 except Exception:
                     pass
-                self._collection = self._client.get_or_create_collection(
-                    name=self._collection_name,
-                    metadata={"hnsw:space": "cosine"},
-                )
+                self._open_collection()
                 return True
         except Exception:
             return False
@@ -360,10 +381,7 @@ class SemanticCache:
         try:
             count = self._collection.count()
             self._client.delete_collection(self._collection_name)
-            self._collection = self._client.get_or_create_collection(
-                name=self._collection_name,
-                metadata={"hnsw:space": "cosine"},
-            )
+            self._open_collection()  # 重建 + 打 embed_model 标记
             return count
         except Exception as e:
             logger.warning(f"清空缓存失败: {e}")
