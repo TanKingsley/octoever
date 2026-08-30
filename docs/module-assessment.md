@@ -143,7 +143,7 @@
 7. ✅ 死代码清理/接线（2026-08-29：删 `sql_fix_max_retries` / `boost_priority` / `_record_task_cost`；`prune_invalid` 接线到 `POST /schema/index`（重建后清脏缓存，返回 `pruned`）；DAG `_exec_end` 的 `export_file`/`http_callback` 真实现——写盘 `data/{tenant}/exports/` + httpx 回调）。
 
 ### 🟢 P2 — 产品化打磨
-1. 可观测性：在已有 Prometheus /metrics 基础上补业务指标（缓存命中率、修复率、假阳率）。
+1. ✅ 可观测性（2026-08-30：新增 `metrics_business.py` 随 pipeline 注册——四计数器 `nl2sql_cache_lookups/validation/sql_repairs/executions_total`（均带 tenant_id，复用 crawl/metrics.py 降级模式）+ 自定义 Collector 每次 scrape 按滑窗实时算三个派生比率 Gauge `nl2sql_cache_hit_rate / repair_rate / false_positive_rate`；BUSINESS_METRICS_ENABLED 逃生口 + RATE_WINDOW 配置；坑=prometheus_client 0.26 的 `Collector` 在 `prometheus_client.registry`、counter family 暴露基础名不带 `_total`、新租户首帧须零基线否则第一个窗口被跳过）。
 2. 前端：修 toast 空操作、暗色闪白、补关键交互 DOM 冒烟测试、i18n 抽象。
 3. 成本：切 MySQL 后端、脏 JSON 按行跳过、30s 刷盘窗口收窄。
 4. 抽取引擎：DB 级任务乐观锁（多 worker）、`_build_model_llm` 全局配置改实例级。

@@ -1,0 +1,193 @@
+"""
+业务观测指标 —— NL2SQL 管线质量信号 → Prometheus /metrics。
+
+跟随 crawl/metrics.py 同款模式：模块导入即注册、依赖缺失降级 no-op、进程内计数。
+采集端每次抓取 /metrics 时由自定义 Collector 实时算比率（不落库、不依赖后台任务）。
+
+四组计数器（标签均含 tenant_id，多租户隔离）：
+- nl2sql_cache_lookups_total{source}   语义缓存查询按来源分桶
+  source ∈ {hit_direct, hit_substituted, hit_llm_fill, miss}
+- nl2sql_validation_total{outcome}     Step 6 生成 SQL 校验结果（修复率分母）
+  outcome ∈ {pass, fail}
+- nl2sql_sql_repairs_total{method}     校验失败后的修复次数
+  method ∈ {rule, llm}
+- nl2sql_executions_total{outcome}     Step 7 执行结果
+  outcome ∈ {ok, error}；error 即「校验通过但执行失败」= 验证器假阳
+
+三个派生比率 Gauge（BUSINESS_METRICS_RATE_WINDOW_SECONDS 秒滑窗，scrape 时实时算）：
+- nl2sql_cache_hit_rate{tenant_id}      = 命中 / 全部缓存查询
+- nl2sql_repair_rate{tenant_id}         = 修复 / 全部校验
+- nl2sql_false_positive_rate{tenant_id} = 执行失败 / 全部执行（校验通过仍报错的假阳）
+"""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+
+try:
+    from prometheus_client import REGISTRY, Counter
+    from prometheus_client.metrics_core import Metric
+    from prometheus_client.registry import Collector
+
+    _PROM = True
+except Exception:  # noqa: BLE001  依赖缺失降级，与 crawl/metrics.py 同款
+    Counter = REGISTRY = Metric = Collector = None
+    _PROM = False
+
+# 总开关：BUSINESS_METRICS_ENABLED=False 时全部指标降级为 None（逃生口）。
+try:
+    from ..config import settings as _settings
+
+    _ENABLED = _PROM and bool(getattr(_settings, "business_metrics_enabled", True))
+    _WINDOW_SECONDS = float(getattr(_settings, "business_metrics_rate_window_seconds", 600))
+except Exception:  # noqa: BLE001  config 异常不影响管线
+    _ENABLED = _PROM
+    _WINDOW_SECONDS = 600.0
+
+
+def _metric(name: str, doc: str, labelnames: tuple[str, ...], typ) -> object | None:
+    if not _PROM or not _ENABLED:
+        return None
+    return typ(name, doc, labelnames)
+
+
+# ── 计数器 ────────────────────────────────────────────────────────────────
+
+_CACHE_LOOKUPS = _metric(
+    "nl2sql_cache_lookups_total",
+    "语义缓存查询次数（按来源：hit_direct / hit_substituted / hit_llm_fill / miss）",
+    ("tenant_id", "source"),
+    Counter,
+)
+_VALIDATIONS = _metric(
+    "nl2sql_validation_total",
+    "生成 SQL 校验结果（pass / fail；修复率分母）",
+    ("tenant_id", "outcome"),
+    Counter,
+)
+_REPAIRS = _metric(
+    "nl2sql_sql_repairs_total",
+    "SQL 修复次数（rule=确定性表名修复，llm=LLM 修复）",
+    ("tenant_id", "method"),
+    Counter,
+)
+_EXECUTIONS = _metric(
+    "nl2sql_executions_total",
+    "SQL 执行结果（ok / error；error=校验通过但执行失败，即验证器假阳）",
+    ("tenant_id", "outcome"),
+    Counter,
+)
+
+_SEEN_TENANTS: set[str] = set()  # 出现过的租户（Collector 据此枚举 per-tenant 比率）
+
+
+def _child_value(counter, *label_vals: str) -> float:
+    """读取计数器某组标签的当前累计值（封装 _value.get，避免散落私有 API）。"""
+    try:
+        return counter.labels(*label_vals)._value.get()
+    except Exception:  # noqa: BLE001  标签组合未创建 / 类型异常 → 视为 0
+        return 0.0
+
+
+def cache_lookup(tenant_id: str, source: str) -> None:
+    """记录一次语义缓存查询。source ∈ {hit_direct, hit_substituted, hit_llm_fill, miss}。"""
+    if _CACHE_LOOKUPS is not None:
+        _SEEN_TENANTS.add(tenant_id)
+        _CACHE_LOOKUPS.labels(tenant_id, source).inc()
+
+
+def validation(tenant_id: str, outcome: str) -> None:
+    """记录一次生成 SQL 校验结论。outcome ∈ {pass, fail}。"""
+    if _VALIDATIONS is not None:
+        _SEEN_TENANTS.add(tenant_id)
+        _VALIDATIONS.labels(tenant_id, outcome).inc()
+
+
+def repair(tenant_id: str, method: str) -> None:
+    """记录一次修复动作。method ∈ {rule, llm}。"""
+    if _REPAIRS is not None:
+        _SEEN_TENANTS.add(tenant_id)
+        _REPAIRS.labels(tenant_id, method).inc()
+
+
+def execution(tenant_id: str, outcome: str) -> None:
+    """记录一次实际执行结果。outcome ∈ {ok, error}。"""
+    if _EXECUTIONS is not None:
+        _SEEN_TENANTS.add(tenant_id)
+        _EXECUTIONS.labels(tenant_id, outcome).inc()
+
+
+# ── 派生比率 Collector（scrape 时按滑窗实时算）──────────────────────────
+
+_CACHE_SOURCES = ("hit_direct", "hit_substituted", "hit_llm_fill", "miss")
+
+
+class _BusinessRateCollector(Collector):
+    """每次 /metrics 抓取时，从计数器累计值按滑窗算三个业务比率 Gauge。"""
+
+    def __init__(self, window_seconds: float = _WINDOW_SECONDS):
+        self._window = window_seconds
+        self._samples: deque[tuple[float, dict[str, dict[str, float]]]] = deque()
+
+    # ---- 快照：每个租户的原始累计值 ----
+
+    def _snapshot(self) -> dict[str, dict[str, float]]:
+        snap: dict[str, dict[str, float]] = {}
+        for t in _SEEN_TENANTS:
+            cache_total = sum(_child_value(_CACHE_LOOKUPS, t, s) for s in _CACHE_SOURCES)
+            cache_hit = cache_total - _child_value(_CACHE_LOOKUPS, t, "miss")
+            val_total = _child_value(_VALIDATIONS, t, "pass") + _child_value(_VALIDATIONS, t, "fail")
+            repairs = _child_value(_REPAIRS, t, "rule") + _child_value(_REPAIRS, t, "llm")
+            exec_total = _child_value(_EXECUTIONS, t, "ok") + _child_value(_EXECUTIONS, t, "error")
+            exec_err = _child_value(_EXECUTIONS, t, "error")
+            snap[t] = {
+                "cache_hit": cache_hit, "cache_total": cache_total,
+                "repairs": repairs, "val_total": val_total,
+                "exec_err": exec_err, "exec_total": exec_total,
+            }
+        return snap
+
+    def collect(self):
+        if not _PROM or not _ENABLED or _CACHE_LOOKUPS is None:
+            return
+
+        now = time.time()
+        self._samples.append((now, self._snapshot()))
+        while len(self._samples) > 1 and now - self._samples[0][0] > self._window:
+            self._samples.popleft()
+
+        old_ts, old = self._samples[0]
+        elapsed = now - old_ts
+        if elapsed <= 0:
+            return  # 只有一帧，无窗口可比
+        _, cur = self._samples[-1]
+
+        cache_m = Metric("nl2sql_cache_hit_rate", "缓存命中率（滑窗，命中/全部缓存查询）", "gauge")
+        repair_m = Metric("nl2sql_repair_rate", "SQL 修复率（滑窗，修复/全部校验）", "gauge")
+        fp_m = Metric("nl2sql_false_positive_rate", "假阳率（滑窗，校验通过但执行失败/全部执行）", "gauge")
+
+        for t, cur_v in cur.items():
+            # 新租户首个窗口内无旧帧 → 以零为基线（增量=自出现以来的全部值）
+            old_v = old.get(t) or {k: 0.0 for k in cur_v}
+            d = {k: cur_v[k] - old_v[k] for k in cur_v}
+            if d["cache_total"] > 0:
+                cache_m.add_sample("nl2sql_cache_hit_rate", {"tenant_id": t},
+                                   d["cache_hit"] / d["cache_total"])
+            if d["val_total"] > 0:
+                repair_m.add_sample("nl2sql_repair_rate", {"tenant_id": t},
+                                    d["repairs"] / d["val_total"])
+            if d["exec_total"] > 0:
+                fp_m.add_sample("nl2sql_false_positive_rate", {"tenant_id": t},
+                                d["exec_err"] / d["exec_total"])
+
+        for m in (cache_m, repair_m, fp_m):
+            if m.samples:
+                yield m
+
+
+if _ENABLED:
+    try:
+        REGISTRY.register(_BusinessRateCollector())
+    except Exception:  # noqa: S110, BLE001  重复注册/注册异常不阻断管线
+        pass

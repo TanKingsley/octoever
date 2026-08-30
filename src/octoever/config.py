@@ -135,6 +135,11 @@ class Settings(BaseSettings):
     # 爬虫观测指标总开关（P1 可观测性）：False=全部指标降级 no-op（逃生口），默认开。
     crawl_metrics_enabled: bool = True
 
+    # 业务观测指标（P2 可观测性）：NL2SQL 管线质量信号（缓存命中率/修复率/假阳率）。
+    # False=全部指标降级 no-op（逃生口）；rate_window 控制派生比率 Gauge 的滑窗秒数。
+    business_metrics_enabled: bool = True
+    business_metrics_rate_window_seconds: int = 600
+
     # 反爬自适应（P1 #6）：连续 403/429 超阈值 → 源自动暂停 + 冷却自动恢复 + 超管手动恢复。
     # 默认关（零行为变化）；开启后引擎 `_get` 对 403/429 退避，连续 pause_threshold 次终止本轮并
     # 落暂停态（anti_crawl runtime），定时/手动/提取全路径被拦，暂停期结束自动放行。

@@ -17,6 +17,12 @@ from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..db.db_profile import get_db_profile
 from ..db.executor import SQLExecutor
+from ..metrics_business import (
+    cache_lookup as _bm_cache,
+    execution as _bm_execution,
+    repair as _bm_repair,
+    validation as _bm_validation,
+)
 from .deps import (
     get_connector, get_executor, get_validator, get_engine,
     get_schema_retriever, get_fewshot_retriever, get_fewshot_store,
@@ -171,6 +177,7 @@ async def _repair_and_fix(
     # 字段仍幻觉（如 region 不存在于 case_fund_flow）时不能放行，交给 LLM 修字段。
     repaired = validator.repair_tables(gen_result.sql, schema_table_names) if schema_table_names else None
     if repaired is not None and repaired != gen_result.sql:
+        _bm_repair(tenant_id, "rule")  # 确定性表名修复（无论是否最终放行都计数）
         repaired_validation = validator.validate(repaired, schema_table_names, schema_columns)
         if repaired_validation.is_valid:
             gen_result = GenerationResult(sql=repaired, tokens_used=0, model="rule-repair")
@@ -189,6 +196,7 @@ async def _repair_and_fix(
             on_chunk=on_chunk,
         )
         if fix_result.sql and fix_result.sql != gen_result.sql:
+            _bm_repair(tenant_id, "llm")  # LLM 修复产出有效 SQL
             gen_result = fix_result
             validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
     return gen_result, validation, retry_count
@@ -531,6 +539,7 @@ async def run_pipeline(
             cache_result = await cache.lookup(effective_question)
             if cache_result.source in ("cache_direct", "cache_substituted"):
                 from_cache = True
+                _bm_cache(tenant_id, "hit_direct" if cache_result.source == "cache_direct" else "hit_substituted")
                 gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
                 _think(f"缓存命中 ✓ 复用 SQL：{(cache_result.sql or '').replace(chr(10), ' ').strip()[:120]}", "3")
                 _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
@@ -543,6 +552,7 @@ async def run_pipeline(
                 )
                 if fill_sql:
                     from_cache = True
+                    _bm_cache(tenant_id, "hit_llm_fill")
                     gen_result = GenerationResult(sql=fill_sql, tokens_used=0, model="cache+llm_fill")
                     _think(f"缓存模板命中，变量填充后复用：{fill_sql.replace(chr(10), ' ').strip()[:120]}", "3")
                     _emit({"stage": "cache", "status": "fill", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
@@ -550,10 +560,12 @@ async def run_pipeline(
                 else:
                     _think("缓存填充失败，继续生成…", "3")
                     _emit({"stage": "cache", "status": "fill_failed", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                    _bm_cache(tenant_id, "miss")
                     logger.info(f"[{request_id}] Step 3/8 — 缓存 L3 填充失败")
             else:
                 _think("缓存未命中，继续生成…", "3")
                 _emit({"stage": "cache", "status": "miss", "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
+                _bm_cache(tenant_id, "miss")
                 logger.info(f"[{request_id}] Step 3/8 — 缓存未命中 ({time.perf_counter()-t_cache:.2f}s)")
         except Exception as e:
             logger.warning(f"[{request_id}] Step 3/8 — 缓存查询失败，跳过: {e}")
@@ -846,6 +858,7 @@ async def run_pipeline(
         logger.error(f"[{request_id}] Step 6/8 — 候选 SQL 全部为空，标记为校验失败")
     _think("校验通过 ✓" if not validation_errors else f"校验发现 {len(validation_errors)} 处问题，尝试修复…", "6")
     _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
+    _bm_validation(tenant_id, "pass" if not validation_errors else "fail")
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
     # Cache write
@@ -917,6 +930,7 @@ async def run_pipeline(
         )
         executed = True
         if exec_result.success:
+            _bm_execution(tenant_id, "ok")
             columns = exec_result.columns
             rows_data = []
             for r in exec_result.rows:
@@ -957,6 +971,7 @@ async def run_pipeline(
             else:
                 from ..utils.error_i18n import translate
                 exec_err = translate(exec_result.error, context="db")
+                _bm_execution(tenant_id, "error")  # 校验通过但执行失败 = 验证器假阳
                 _emit({"stage": "execution", "status": "error", "error": exec_err})
                 logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
         # as-of 影子表清理：执行完即删，不留痕迹（失败不阻断）
