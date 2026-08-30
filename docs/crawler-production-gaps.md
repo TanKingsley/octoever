@@ -38,7 +38,7 @@
 
 验证：`tests/test_crawl_metrics.py`/`test_crawl_anticrawl.py`/`test_crawl_quality.py`/`test_crawl_usage_patrol.py`/`test_crawl_data_source.py` 全过（含 **engine 详情页 `except Exception` 不吞 `AntiCrawlBlocked`**、`x or 60` 吞 0、`launch_run` 对 paused 源抛 SourcePaused、extraction 兜底、磁盘去重 key 平台级）；crawl 全量回归 + `/tmp/ws_site/smoke_p0.py` 39 项 + `smoke_dash.py`/`smoke_ds.py` 全过；live `/crawl/usage` 已见 `patrol.disk.pct=85.7` 越过 85% 预警线 → 前端 UsageView 磁盘条琥珀色。
 
-### P2 — 增强（本轮 2026-08-30 四组全做，改动未提交）
+### P2 — 增强（2026-08-30 四组全做，commit f9ef640；②a 任务历史分页 commit a53aef9；②b 零停机发布编排演练见 docs/zero-downtime-deploy.md）
 
 | 组 | 落地 |
 |---|---|
@@ -48,13 +48,14 @@
 | D 生产交付 | 快照脱敏补齐 proxy/proxies userinfo（`urlparse` 剥 `user:pass@` 保留 host[:port]，D1）；优雅关闭 `drain_inflight_runs(30)` + `_execute_run` CancelledError 按 cancelled 回写（D2）；根路径 `/healthz` 存活探针（不查 DB，编排 liveness 用，D3）；secrets 明文折衷文档（D4） |
 
 - **secrets 明文是设计折衷，非待办**：源配置 `fetch.headers/proxy/cookies/login` 需引擎运行时真值，明文存 meta 库，生产依赖库文件权限；快照与 API 返回均已脱敏（cookies/login 置空占位、敏感头键剥离、proxy userinfo 剥除）。
-- 剩余待办：任务历史分页（见 crawler-optimization.md）；零停机部署（多 worker + 分布式锁已备，仍缺发布编排演练）。
+- **零停机发布编排已演练（②b）**：`scripts/rollout_rehearse.py` 双 worker（8111/8112）并发触发同一源 → 恰好 1×200 + 1×409（跨进程单飞守卫 = `distributed_lock` + `find_active_run`）；SIGINT 持有在跑任务的 worker → 任务排干为 success、另一实例 /healthz 仍 200。运维手册见 docs/zero-downtime-deploy.md。
+- 剩余待办：任务历史分页已做（②a，commit a53aef9）；零停机**编排演练已做**（②b）。
 
 ### 已达标（不用重做）
 
 - 安全基线：SSRF/域名黑名单/表名注入白名单/越权守卫 已扎实（含 007936b 授权域名、本轮 safe_table_name + B2 裸 IPv6/尾点域名）
 - 数据生命周期：原始 HTML 7 天 TTL、快照 TTL、asof 影子表清理 均有
-- 交付可用：`/healthz` 存活探针 + 优雅关闭排干在跑任务（D2/D3，compose readiness 仍接 `/api/v1/health`）
+- 交付可用：`/healthz` 存活探针 + 优雅关闭排干在跑任务（D2/D3，compose readiness 仍接 `/api/v1/health`）；零停机演练 ②b 通过（单飞守卫跨进程 + SIGINT 排干）
 - Alembic 迁移在；CI（ruff + mypy + pytest + docker build + **frontend-crawl 前端闸**）齐
 - 18 个 `test_crawl_*` 覆盖核心引擎（persist/security/quota/drift/batch/whole_site/templates…）+ 本轮 5 个新测试文件
 
@@ -88,4 +89,4 @@
 ## 建议下一步（优先级）
 
 1. **A+B 简单模式 + 模板优先**（直接回答「使用很难」，复用现有模板/校验基建，前端向导 + 一个自动识别端点）
-2. **P2 剩余项**：任务历史分页（见 crawler-optimization.md）、零停机发布编排演练（多 worker + 分布式锁已备，缺演练）
+2. **P2 收尾**：任务历史分页（②a，commit a53aef9）与零停机发布编排演练（②b，scripts/rollout_rehearse.py 双 worker 并发单飞 + SIGINT 排干全过）均已完成 —— 见 docs/zero-downtime-deploy.md
