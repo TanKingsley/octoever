@@ -282,12 +282,84 @@ async def run_cost_flush(stop: asyncio.Event) -> None:
 # ⑨ text_chars 回填（老文档 NULL → 重解析原文件补字符数）
 # ═══════════════════════════════════════════════════════════
 
+_BACKFILL_ATTEMPTS = 3
+_BACKFILL_RETRY_DELAYS = (1, 2)  # 第 N 次失败后等待秒数（瞬时 DB/OCR/解析错误带退避重试）
+
+
+async def _backfill_one_with_retries(store, doc_id: str) -> tuple[bool, str]:
+    """单文档 text_chars 回填，最多 _BACKFILL_ATTEMPTS 次退避重试。
+
+    返回 (是否成功, 错误摘要)。瞬时故障（DB 锁、OCR 超时、解析抖动）自愈；
+    重试仍失败由调用方写入死信台账。原始文件缺失属永久失败，由调用方先判。
+    """
+    from octoever.models.base import get_meta_session
+    from octoever.models.utilities import DocEntry
+
+    last_err = ""
+    for attempt in range(1, _BACKFILL_ATTEMPTS + 1):
+        try:
+            text = store.get_content(doc_id)
+            session = get_meta_session()
+            try:
+                row = session.query(DocEntry).filter(DocEntry.id == doc_id).first()
+                if row and row.text_chars is None:
+                    row.text_chars = len(text)
+                    session.commit()
+            finally:
+                session.close()
+            return True, ""
+        except Exception as e:
+            last_err = str(e)[:200]
+            if attempt < _BACKFILL_ATTEMPTS:
+                await asyncio.sleep(_BACKFILL_RETRY_DELAYS[attempt - 1])
+    return False, last_err
+
+
+def _backfill_failed_path(tenant_id: str) -> Path:
+    return Path(settings.project_root) / "data" / tenant_id / "backfill_failed.json"
+
+
+def _load_backfill_failed(tenant_id: str) -> dict[str, dict]:
+    """读死信台账 {doc_id: {error, attempts, last_at}}；不存在/损坏 → 空（不阻断回填）。"""
+    path = _backfill_failed_path(tenant_id)
+    if not path.exists():
+        return {}
+    try:
+        data = _json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        logger.warning(f"回填死信台账读取失败（{path.name}）: {e}")
+        return {}
+
+
+def _save_backfill_failed(tenant_id: str, ledger: dict[str, dict]) -> None:
+    from .utils.atomic_write import atomic_write_json
+
+    try:
+        atomic_write_json(_backfill_failed_path(tenant_id), ledger)
+    except Exception as e:
+        logger.warning(f"回填死信台账写入失败（{tenant_id}）: {e}")
+
+
+def _dead_letter_entry(doc_id: str, error: str, prev: dict) -> dict:
+    return {
+        "error": error,
+        "attempts": int(prev.get("attempts", 0)) + 1,
+        "last_at": _time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _raw_file_missing(store, doc_id: str) -> bool:
+    """原始文件缺失 → 永久失败：保持 NULL（前端显示「—」），不误回填 0，也不进死信。"""
+    return not list(store._files_dir.glob(f"{doc_id}.*"))
+
+
 async def run_text_chars_backfill() -> None:
     """后台回填 docs.text_chars（0.13 新列，存量 NULL 行）。
 
-    用 store.get_content 按文档存储时的解析方式重解析原文件（文本提取快，
-    扫描件会走 OCR），只处理 text_chars IS NULL 的行，幂等。启动后异步执行，
-    不阻塞启动（OCR 可能较慢）。
+    幂等（只处理 text_chars IS NULL）。每文档带退避重试（OCR/解析瞬时故障自愈）；
+    重试仍失败写入死信台账 `data/{tenant}/backfill_failed.json`，下次启动先重试死信
+    （跨重启不丢），成功后从台账移除。原始文件缺失的行保持 NULL 且不进死信。
     """
     from octoever.models.base import get_meta_session
     from octoever.models.utilities import DocEntry
@@ -296,6 +368,32 @@ async def run_text_chars_backfill() -> None:
 
     tenants = list(get_tenant_registry().iter_active()) or ["default"]
     for tenant_id in tenants:
+        store = get_doc_store(tenant_id=tenant_id)
+        ledger = _load_backfill_failed(tenant_id)
+        ledger_changed = False  # 台账有增删才落盘（避免全成功时也写空文件 / 移除不持久化）
+        total_ok = 0
+        seen: set[str] = set()
+
+        # ① 先重试死信台账（跨重启续跑；原始文件已缺失 → 永久失败，从台账移除）
+        if ledger:
+            logger.info(f"📄 回填: 死信台账 {len(ledger)} 条待重试（tenant={tenant_id}）")
+        for doc_id in list(ledger):
+            if _raw_file_missing(store, doc_id):
+                ledger.pop(doc_id, None)
+                ledger_changed = True
+                continue
+            seen.add(doc_id)
+            ok, err = await _backfill_one_with_retries(store, doc_id)
+            if ok:
+                ledger.pop(doc_id, None)
+                ledger_changed = True
+                total_ok += 1
+            else:
+                ledger[doc_id] = _dead_letter_entry(doc_id, err, ledger.get(doc_id, {}))
+                ledger_changed = True
+                logger.warning(f"回填死信重试仍失败（{doc_id}）: {err}")
+
+        # ② 扫描剩余 NULL 行（跳过死信已覆盖的与已 seen 的）
         session = get_meta_session()
         try:
             rows = session.query(DocEntry.id).filter(
@@ -304,29 +402,23 @@ async def run_text_chars_backfill() -> None:
             ).all()
         finally:
             session.close()
-        if not rows:
-            continue
-        store = get_doc_store(tenant_id=tenant_id)
-        logger.info(f"📄 开始回填 text_chars（tenant={tenant_id}）: {len(rows)} 个文档")
-        n = 0
-        for (doc_id,) in rows:
-            try:
-                # 原始文件缺失的行保持 NULL（前端显示「—」），不误回填成 0
-                if not list(store._files_dir.glob(f"{doc_id}.*")):
-                    continue
-                text = store.get_content(doc_id)
-                session = get_meta_session()
-                try:
-                    row = session.query(DocEntry).filter(DocEntry.id == doc_id).first()
-                    if row and row.text_chars is None:
-                        row.text_chars = len(text)
-                        session.commit()
-                        n += 1
-                finally:
-                    session.close()
-            except Exception as e:
-                logger.warning(f"回填 text_chars 失败（{doc_id}）: {e}")
-        logger.info(f"📄 text_chars 回填完成（tenant={tenant_id}）: {n}/{len(rows)}")
+        new_ids = [rid for (rid,) in rows if rid not in seen and rid not in ledger]
+        if new_ids:
+            logger.info(f"📄 回填 NULL 行（tenant={tenant_id}）: {len(new_ids)} 个文档")
+        for doc_id in new_ids:
+            if _raw_file_missing(store, doc_id):
+                continue
+            ok, err = await _backfill_one_with_retries(store, doc_id)
+            if ok:
+                total_ok += 1
+            else:
+                ledger[doc_id] = _dead_letter_entry(doc_id, err, {})
+                ledger_changed = True
+                logger.warning(f"回填 text_chars 失败（{doc_id}）: {err}")
+
+        if ledger or ledger_changed:
+            _save_backfill_failed(tenant_id, ledger)
+            logger.info(f"📄 text_chars 回填完成（tenant={tenant_id}）: 成功 {total_ok}，死信累计 {len(ledger)}")
 
 
 # ═══════════════════════════════════════════════════════════
