@@ -111,6 +111,12 @@ def init_meta_db() -> None:
         ensure_extraction_review_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ extraction_results 补列失败（不影响启动，后续敏感字段命中标记不落库）: {e}")
+    # favorites 补 published（问题库发布开关，防「重启新代码但迁移未升级」时问题库接口缺列）
+    try:
+        from .utilities import ensure_favorite_published_column
+        ensure_favorite_published_column(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ favorites 表补列失败（不影响启动，后续问题库发布不可用）: {e}")
     # crawl_runs 补 retry_count / next_retry_at（调度失败自动重试 + 终局告警）
     try:
         from .utilities import ensure_crawl_run_retry_columns

@@ -23,6 +23,7 @@ PERMISSIONS = {
     "board_view":   20,  # viewer+
     "board_create": 40,  # editor+
     "board_delete": 60,  # analyst+
+    "library":      40,  # 问题库策展：收藏发布/下架
     "semantic":     60,  # analyst+
     "masking_config": 60, # analyst+
     "template":     60,  # 模板/训练样例/标注

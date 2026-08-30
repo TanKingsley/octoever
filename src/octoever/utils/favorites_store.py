@@ -29,13 +29,15 @@ class Favorite:
     insight: str = ""
     followup_questions: list[str] = field(default_factory=list)
     analysis_type: str = ""
+    published: bool = False  # 问题库发布开关（True 才进业务侧问题库）
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Favorite":
-        fav = cls(**{k: d.get(k, "" if k not in ("group", "followup_questions") else ("默认" if k == "group" else []))
+        fav = cls(**{k: d.get(k, "" if k not in ("group", "followup_questions", "published") else
+                              ("默认" if k == "group" else ([] if k == "followup_questions" else False)))
                       for k in cls.__dataclass_fields__.keys()})
         if not isinstance(fav.followup_questions, list):
             fav.followup_questions = []
@@ -43,6 +45,8 @@ class Favorite:
             fav.insight = ""
         if not isinstance(fav.analysis_type, str):
             fav.analysis_type = ""
+        if not isinstance(fav.published, bool):
+            fav.published = bool(fav.published)
         return fav
 
 
@@ -68,9 +72,10 @@ class FavoritesStore:
             insight=row.insight or "",
             followup_questions=row.followup_questions if row.followup_questions else [],
             analysis_type=row.analysis_type or "",
+            published=bool(row.published) if getattr(row, "published", None) is not None else False,
         )
 
-    def list_all(self, group: str = "") -> list[Favorite]:
+    def list_all(self, group: str = "", published: bool | None = None) -> list[Favorite]:
         from ..models.base import get_meta_session
         from ..models.utilities import Favorite as FavModel
 
@@ -81,6 +86,8 @@ class FavoritesStore:
             )
             if group:
                 q = q.filter(FavModel.group_name == group)
+            if published is not None:
+                q = q.filter(FavModel.published.is_(published))
             q = q.order_by(FavModel.created_at.desc())
             return [self._orm_to_favorite(r) for r in q.all()]
         finally:
@@ -157,7 +164,8 @@ class FavoritesStore:
             group: str = "默认",
             insight: str = "",
             followup_questions: list[str] | None = None,
-            analysis_type: str = "") -> Favorite:
+            analysis_type: str = "",
+            published: bool = False) -> Favorite:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.utilities import Favorite as FavModel
@@ -192,6 +200,7 @@ class FavoritesStore:
                 insight=insight,
                 followup_questions=followup_questions or [],
                 analysis_type=analysis_type or "",
+                published=bool(published),
             )
             session.add(row)
             session.commit()
@@ -228,6 +237,20 @@ class FavoritesStore:
         except Exception:
             session.rollback()
             raise
+        finally:
+            session.close()
+
+    def get(self, fav_id: str) -> Favorite | None:
+        from ..models.base import get_meta_session
+        from ..models.utilities import Favorite as FavModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(FavModel).filter(
+                FavModel.id == fav_id,
+                FavModel.tenant_id == self._tenant_id,
+            ).first()
+            return self._orm_to_favorite(row) if row else None
         finally:
             session.close()
 

@@ -40,6 +40,7 @@ class Favorite(Base):
     insight: Mapped[str] = mapped_column(Text, default="")
     followup_questions: Mapped[list] = mapped_column(JSON, default=list)
     analysis_type: Mapped[str] = mapped_column(String(64), default="")
+    published: Mapped[bool] = mapped_column(Boolean, default=False)  # 问题库：发布开关（True 才进业务侧问题库）
 
 
 class Share(Base):
@@ -360,4 +361,26 @@ def ensure_extraction_review_columns(engine) -> list[str]:
         conn.commit()
     if added:
         logger.info(f"📋 extraction_results 补列: {', '.join(added)}")
+    return added
+
+
+def ensure_favorite_published_column(engine) -> list[str]:
+    """给已有 favorites 表补 published 列（问题库发布开关，幂等，跨 SQLite/MySQL）。
+
+    与 ensure_board_columns 同一模式：create_all 不碰已有表，先自省再 ALTER。
+    published=0 表示草稿（仅数据团队收藏面板可见），1 表示已发布（进业务侧问题库）。
+    默认 0 = 策展准入制：存量收藏不自动进问题库，由 editor+ 显式发布。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    added: list[str] = []
+    with engine.connect() as conn:
+        existing = {c["name"] for c in inspector.get_columns("favorites")}
+        if "published" not in existing:
+            conn.execute(sa_text("ALTER TABLE favorites ADD COLUMN published BOOLEAN NOT NULL DEFAULT 0"))
+            added.append("favorites.published")
+        conn.commit()
+    if added:
+        logger.info(f"📋 favorites 表补列: {', '.join(added)}")
     return added

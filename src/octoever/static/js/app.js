@@ -48,6 +48,12 @@ const app = createApp({
     schemaReady.then(() => {
       const presetTable = localStorage.getItem('nl2sql_preset_table');
       if (presetTable) { localStorage.removeItem('nl2sql_preset_table'); Q.deeplinkTable(presetTable); }
+      // 深链：board.html 问题库点精选问题 → 直接执行已审核 SQL（确定性答案，与收藏面板双击一致）
+      const presetFav = localStorage.getItem('nl2sql_preset_favorite');
+      if (presetFav) {
+        localStorage.removeItem('nl2sql_preset_favorite');
+        try { const fav = JSON.parse(presetFav); if (fav && (fav.question || fav.sql)) Q._executeSavedFav(fav); } catch(e) {}
+      }
     });
     Q.loadConversations(); Q.loadHistory(); Q.loadTemplates(); Q.loadInsightTemplates(); Q.initMaskDefault(); Q.loadHotQueries(); Q.loadKbs(); Q.resumeLastConversation();
     setInterval(() => App.checkHealth(), 30000);
@@ -1138,6 +1144,8 @@ app.component('history-panel', {
               <div v-if="Q._editingFav!==f.id" @click.stop="Q._editingFav=f.id;Q._editFavName=f.name" style="flex:1;font-weight:600;font-size:12px;color:var(--text);cursor:text;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0" :title="'双击执行查询'">{{ f.name }}</div>
               <input v-else v-model="Q._editFavName" @keydown.enter="Q.updateFavorite(f.id,{name:Q._editFavName});Q._editingFav=null" @keydown.escape="Q._editingFav=null" @blur="Q.updateFavorite(f.id,{name:Q._editFavName});Q._editingFav=null" @click.stop style="flex:1;font-size:11px;padding:2px 4px;border:1px solid var(--primary);border-radius:4px;outline:none;background:var(--bg);color:var(--text)" autofocus>
               <span style="font-size:9px;padding:1px 6px;border-radius:8px;background:var(--primary-light);color:var(--primary);white-space:nowrap;flex-shrink:0">{{ f.group }}</span>
+              <span v-if="f.published" title="已发布到问题库，业务侧可见" style="font-size:9px;padding:1px 6px;border-radius:8px;background:var(--success);color:#fff;white-space:nowrap;flex-shrink:0">已发布</span>
+              <button v-if="Q.canCurate" @click.stop="Q.publishFavorite(f.id, !f.published)" class="fav-card-pub" :class="{on:f.published}" :title="f.published?'已发布到问题库（点击下架）':'发布到问题库，业务侧即可浏览'">{{ f.published?'已发布':'发布' }}</button>
               <button @click.stop="Q.deleteFavorite(f.id)" class="fav-card-del" title="删除">${Icons.trash}</button>
             </div>
             <!-- 问题 -->

@@ -61,6 +61,25 @@ async def list_favorites(request: Request, group: str = "", limit: int = 100, of
     return {"items": items[offset:offset + limit], "total": len(items), "groups": store.list_groups()}
 
 
+@router.get("/favorites/library")
+async def list_favorite_library(request: Request):
+    """问题库（业务侧浏览）：只返回已发布收藏，按分组归类。
+
+    与指标字典同构：数据团队(editor+)在收藏面板打发布，业务(viewer)在这里浏览
+    精选问题并点击跳工作台执行。无 require_permission（viewer 可读，同 GET /semantic/dictionary）。
+    """
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store(get_tenant(request))
+    favs = [f for f in store.list_all(published=True)]
+    count_by_group: dict[str, int] = {}
+    for f in favs:
+        g = (f.group or "默认").strip() or "默认"
+        count_by_group[g] = count_by_group.get(g, 0) + 1
+    groups = [{"name": g, "count": c} for g, c in count_by_group.items()]
+    return {"items": [f.to_dict() for f in favs], "total": len(favs), "groups": groups,
+            "published_only": True}
+
+
 @router.post("/favorites")
 async def create_favorite(req: dict, request: Request):
     from ..utils.favorites_store import get_favorites_store
@@ -91,10 +110,30 @@ async def update_favorite(fav_id: str, req: dict, request: Request):
     raise HTTPException(status_code=404, detail="收藏不存在")
 
 
+@router.put("/favorites/{fav_id}/published")
+async def set_favorite_published(fav_id: str, req: dict, request: Request):
+    """收藏发布/下架开关（问题库策展）：editor+ 才可操作。"""
+    require_permission(request, "library")
+    from ..utils.favorites_store import get_favorites_store
+    store = get_favorites_store(get_tenant(request))
+    fav = store.update(fav_id, published=bool(req.get("published", False)))
+    if fav:
+        from ..utils.audit_log import audit
+        verb = "发布" if fav.published else "下架"
+        audit(request.scope.get("username", ""), "收藏管理", f"{verb}问题库收藏: {fav.name}",
+              request.client.host if request.client else "")
+        return fav.to_dict()
+    raise HTTPException(status_code=404, detail="收藏不存在")
+
+
 @router.delete("/favorites/{fav_id}")
 async def delete_favorite(fav_id: str, request: Request):
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store(get_tenant(request))
+    fav = store.get(fav_id)
+    if fav and fav.published:
+        # 已发布问题库收藏 = 策展内容，业务(viewer)无权删除，防止误删精选问题
+        require_permission(request, "library")
     if store.delete(fav_id):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "收藏管理", f"删除收藏: id={fav_id}",

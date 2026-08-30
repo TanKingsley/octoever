@@ -1334,6 +1334,7 @@ var QueryStore = reactive({
   },
 
   _boardLevel(r) { return {super_admin:200,admin:100,analyst:60,editor:40,viewer:20}[r]||0; },
+  get canCurate() { return this._boardLevel(localStorage.getItem('nl2sql_role') || 'viewer') >= 40; },  // editor+ 可策展问题库
   _editableBoards(boards) {
     // 看板已有 owner/可见性：只固定到「当前用户可编辑」的看板，避免对他人看板 403
     const _me = localStorage.getItem('nl2sql_user') || '';

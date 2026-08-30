@@ -79,6 +79,21 @@
     } catch(e) {}
   };
 
+  Q.publishFavorite = async function(id, published) {
+    try {
+      const r = await fetch('/api/v1/favorites/' + id + '/published', {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ published: !!published })
+      });
+      if (r.ok) {
+        this.toast(published ? '已发布到问题库 ⭐' : '已从问题库下架', 'success');
+        await this.loadFavorites(this.favoriteGroupFilter);
+      } else {
+        this.toast('发布失败（需要编辑者及以上）', 'error');
+      }
+    } catch(e) { this.toast('发布失败', 'error'); }
+  };
+
   Q.deleteHistory = async function(id) {
     await fetch('/api/v1/history/' + id, { method:'DELETE' });
     await this.loadHistory();
