@@ -30,6 +30,9 @@
         </span>
       </div>
       <div class="spacer"></div>
+      <!-- A1 超管手动恢复反爬暂停源（仅 paused 且超管可见；后端 POST /sources/{id}/resume 清暂停态） -->
+      <button v-if="isPaused && store.isSuper" class="btn btn-ghost btn-sm" style="margin-right:8px"
+              title="清反爬暂停、冷却期立即解除" @click="resume"><span v-html="app.icons.play"></span> 恢复采集</button>
       <button v-if="canRun" class="btn btn-primary btn-sm" @click="store.runSource(src.id)"><span v-html="app.icons.play"></span> 立即抓取</button>
     </div>
 
@@ -241,6 +244,22 @@ const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
 const seeds = computed(() => (src.value && src.value.seeds || []).join('\n'))
 const canRun = computed(() => src.value && src.value.status === 'approved' && src.value.enabled && store.canEdit && !rs.value.running)
+
+/* A1 反爬自动暂停判定（paused_until 到期即隐去，与服务端惰性恢复同口径） */
+const isPaused = computed(() => {
+  const ac = src.value && src.value.anti_crawl
+  if (!ac || !ac.paused) return false
+  const until = ac.paused_until ? new Date(String(ac.paused_until).replace(' ', 'T')) : null
+  return !!(until && !isNaN(until.getTime()) && until.getTime() > Date.now())
+})
+async function resume() {
+  if (!confirm(`确定立即恢复采集源「${src.value.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`)) return
+  try {
+    await store.resumeSource(src.value.id)
+  } catch (e) {
+    app.t(e.message, 'error')
+  }
+}
 
 const hasCheckItems = computed(() => src.value && src.value.last_check && src.value.last_check.items && src.value.last_check.items.length)
 const cookieKeys = computed(() => {

@@ -17,9 +17,11 @@ import * as Vue from 'vue'  // 命名导出（vue 包无 default）；Vue.reacti
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const STATIC = resolve(__dirname, '../../src/octoever/static')
 const JS = resolve(STATIC, 'js')
-// 全部顶层页面：缺一个就说明新页面漏了反闪脚本（暗色用户会白屏）
+// 全部顶层页面：缺一个就说明新页面漏了反闪脚本（暗色用户会白屏）。
+// 注：旧 crawl.html 已删除，爬虫页由 Vite 构建的 crawl-dist/index.html 提供（/crawl 路由），
+// 其反闪结构不同（html 标签无静态 data-theme，靠脚本运行时设置），单独断言于下方用例。
 const PAGES = [
-  'board.html', 'crawl.html', 'dashboard.html', 'docs.html',
+  'board.html', 'dashboard.html', 'docs.html',
   'index.html', 'login.html', 'share.html', 'spaces.html', 'user.html',
 ]
 
@@ -148,6 +150,14 @@ describe('主题（④-2a 暗色闪白）', () => {
         expect(scriptIdx, `${page}: 反闪脚本必须先于样式表加载`).toBeLessThan(firstCss)
       }
     }
+  })
+
+  it('Vite 构建的爬虫页 crawl-dist/index.html 反闪脚本先于样式表（html 标签无静态 data-theme，靠脚本运行时设置）', () => {
+    const html = readFileSync(resolve(STATIC, 'crawl-dist/index.html'), 'utf8')
+    const scriptIdx = html.indexOf("document.documentElement.setAttribute('data-theme'")
+    expect(scriptIdx, '爬虫页: 缺少主题反闪脚本').toBeGreaterThan(-1)
+    const firstCss = html.indexOf('rel="stylesheet"')
+    expect(scriptIdx, '爬虫页: 反闪脚本必须先于样式表加载').toBeLessThan(firstCss)
   })
 })
 

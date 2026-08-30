@@ -7,7 +7,7 @@ export const STATUS_LABEL = {
   draft: '草稿',
   auto_check: '自动检查中',
   pending_approval: '待审批',
-  approved: '已启用',
+  approved: '已通过',  // 审批状态；启用与否看独立开关（enabled），避免「已启用」与关闭开关矛盾
   rejected: '已拒绝',
 }
 
@@ -283,6 +283,13 @@ export const useSourceStore = defineStore('sources', () => {
     await loadAll()
   }
 
+  /* 超管手动恢复被反爬自动暂停的采集源：清暂停态、冷却期立即解除（后端 POST /sources/{id}/resume） */
+  async function resumeSource(id) {
+    await app.api('/api/v1/crawl/sources/' + id + '/resume', { method: 'POST' })
+    app.t('已恢复采集，反爬冷却期立即解除')
+    await loadAll()
+  }
+
   /* ── 版本操作 ── */
 
   async function restoreVersion(id) {
@@ -310,6 +317,6 @@ export const useSourceStore = defineStore('sources', () => {
     mySubmissions,
     loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRun, stopTask, setExtractionLink,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
-    runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
+    runSource, toggleEnabled, resumeSource, restoreVersion, removeVersion, getVersionDetail,
   }
 })

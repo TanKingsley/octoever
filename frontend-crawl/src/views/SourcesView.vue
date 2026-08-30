@@ -54,6 +54,10 @@
                     <span v-if="isPaused(s)" class="drift-badge anti-pause" :title="pauseTip(s)">
                       <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
                     </span>
+                    <!-- A1 超管手动恢复反爬暂停源：后端 POST /sources/{id}/resume 清暂停态、冷却期立即解除 -->
+                    <button v-if="isPaused(s) && store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
+                            title="手动恢复采集（清反爬暂停、冷却期立即解除）"
+                            @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
                   </span>
                 </td>
                 <td class="muted">{{ TYPE_LABEL[s.type] || s.type }}</td>
@@ -218,6 +222,16 @@ function runTip(s) {
 async function remove(s) {
   if (!confirm(`确定删除采集源「${s.name}」？此操作不可恢复。`)) return
   await store.removeSource(s.id)
+}
+
+/* A1 超管手动恢复反爬暂停源（清暂停态 + 冷却期立即解除，仅暂停且超管可见） */
+async function resume(s) {
+  if (!confirm(`确定立即恢复采集源「${s.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`)) return
+  try {
+    await store.resumeSource(s.id)
+  } catch (e) {
+    app.t(e.message, 'error')
+  }
 }
 
 async function batchToggle(on) {

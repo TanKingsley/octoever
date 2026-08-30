@@ -265,7 +265,10 @@
                 <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
               </div>
               <div class="form-group full">
-                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.to_rag" /> 同步入知识库（RAG）</label>
+                <label class="form-label chk-row" style="justify-content:flex-start;opacity:.6;cursor:not-allowed"
+                       title="知识库嵌入链路尚未接入，暂不可用（避免误勾选得到空承诺）">
+                  <input type="checkbox" v-model="form.to_rag" disabled /> 同步入知识库（RAG）<span class="hint" style="margin-left:6px">待接入</span>
+                </label>
               </div>
             </div>
           </div>
