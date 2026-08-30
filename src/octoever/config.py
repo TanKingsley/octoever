@@ -200,6 +200,12 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from_addr: str = ""
 
+    # 邮件配置（email_schedule.json）里 SMTP 密码的独立加密密钥。
+    # 用 Fernet 对称加密替代旧的「JWT secret XOR」——密钥必须与 jwt_secret 解耦：
+    # 改 JWT 密钥不破坏已存密码，泄漏 JWT 密钥也不连带泄出邮箱口令。
+    # 留空时回退到「带域分隔盐的 jwt_secret 派生」以保证存量部署开箱即用；生产建议显式设置。
+    email_encryption_key: str = ""
+
     # ---- 成本巡检 ----
     cost_patrol_interval_seconds: int = 120      # 巡检间隔（秒）
     cost_patrol_log_interval_seconds: int = 3600 # 日志打印间隔（秒），0=每次打印

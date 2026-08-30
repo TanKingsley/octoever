@@ -111,6 +111,14 @@ def validate_config() -> ValidationResult:
     if settings.api_key and len(settings.api_key) < 8:
         result.warnings.append("API Key 长度 < 8 字符，安全性较弱")
 
+    # 邮件加密密钥：用了 SMTP 却未设独立加密密钥 → 提示（回退派生仍可用，但建议解耦）
+    if settings.smtp_password or settings.smtp_username:
+        if not settings.email_encryption_key:
+            result.warnings.append(
+                "EMAIL_ENCRYPTION_KEY 未设置：设置页 SMTP 密码回退用 JWT_SECRET 带盐派生加密，"
+                "泄漏 JWT_SECRET 仍会连带泄出；建议设置独立随机密钥与 JWT 解耦"
+            )
+
     # CORS
     cors_origins = settings.cors_origins.strip()
     if cors_origins == "*":

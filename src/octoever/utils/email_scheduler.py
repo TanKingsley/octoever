@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import smtplib
@@ -13,23 +15,49 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from pathlib import Path
 
+from cryptography.fernet import Fernet, InvalidToken
+
 from ..config import settings
 
 logger = logging.getLogger(__name__)
 
+# Fernet token 固定前缀：用于区分存量 XOR 十六进制密文（无前缀）与新 Fernet 密文
+_FERNET_PREFIX = "gAAAAA"
 
-def _obfuscate(plain: str) -> str:
-    """用 JWT secret 对字符串做 XOR 混淆（非强加密，但避免明文存储）。"""
+
+def _encryption_key_bytes() -> bytes:
+    """SMTP 密码加密密钥（Fernet 32 字节 URL-safe base64）。
+
+    优先独立 EMAIL_ENCRYPTION_KEY（与 jwt_secret 解耦：泄漏 JWT 密钥不连带泄出邮箱口令，
+    轮换 JWT 密钥也不破坏已存密码）；未配置时回退到「带域分隔盐的 jwt_secret 派生」——
+    不直接用 JWT 裸字节做钥，且哈希派生与 JWT 签名材料分离，保证存量部署开箱即用。
+    """
+    if settings.email_encryption_key:
+        material = settings.email_encryption_key.encode()
+    else:
+        material = b"octoever:email:v1:" + (settings.jwt_secret or "").encode()
+    return base64.urlsafe_b64encode(hashlib.sha256(material).digest())
+
+
+def _encrypt_secret(plain: str) -> str:
+    """Fernet 对称加密存储（非明文、非弱 XOR）。"""
     if not plain:
         return ""
-    key = settings.jwt_secret.encode()[:32]  # 取前 32 字节
-    data = plain.encode()
-    result = bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
-    return result.hex()
+    return Fernet(_encryption_key_bytes()).encrypt(plain.encode()).decode()
 
 
-def _deobfuscate(encoded: str) -> str:
-    """解混淆。"""
+def _decrypt_secret(encoded: str) -> str:
+    """解密 Fernet 密文；密钥不匹配/非法 token → 返回空（fail-closed，不静默用错密码）。"""
+    if not encoded:
+        return ""
+    try:
+        return Fernet(_encryption_key_bytes()).decrypt(encoded.encode()).decode()
+    except (InvalidToken, ValueError):
+        return ""
+
+
+def _legacy_xor_decode(encoded: str) -> str:
+    """存量实现：JWT secret 前 32 字节 XOR + hex（仅用于一次性迁移，不再写入）。"""
     if not encoded:
         return ""
     key = settings.jwt_secret.encode()[:32]
@@ -37,7 +65,7 @@ def _deobfuscate(encoded: str) -> str:
         data = bytes.fromhex(encoded)
         return bytes(b ^ key[i % len(key)] for i, b in enumerate(data)).decode()
     except (ValueError, UnicodeDecodeError):
-        return ""  # 解码失败，返回空
+        return ""
 
 
 # 邮件配置允许写入的键（白名单，防止任意字段注入）
@@ -68,12 +96,26 @@ class EmailScheduler:
         if self._path.exists():
             try:
                 self._config = json.loads(self._path.read_text(encoding="utf-8"))
+                self._migrate_legacy_password()  # 存量 XOR 密文 → Fernet（读盘即迁移）
             except Exception as e:
                 logger.warning(f"邮件配置读取失败，使用默认值: {e}")
                 self._config = {"enabled": False, "to": "", "subject": "NL2SQL 数据日报",
                                 "smtp_host": "", "smtp_port": 587, "smtp_user": "",
                                 "smtp_pass": "", "hour": 9, "minute": 0, "board_id": "",
                                 "period": "daily", "weekdays": [0,1,2,3,4], "monthday": 1}
+
+    def _migrate_legacy_password(self) -> None:
+        """把存量 XOR 密文（无 Fernet 前缀）一次性升级为 Fernet 存储，迁移后落盘。"""
+        stored = self._config.get("smtp_pass", "")
+        if not stored or stored.startswith(_FERNET_PREFIX):
+            return
+        legacy = _legacy_xor_decode(stored)
+        if not legacy:
+            logger.warning("邮件配置 smtp_pass 无法识别（非 Fernet 且 XOR 解码失败），保留原样待人工处理")
+            return
+        self._config["smtp_pass"] = _encrypt_secret(legacy)
+        self._save()
+        logger.info("邮件 SMTP 密码已从 XOR 混淆迁移为 Fernet 对称加密存储")
 
     def _save(self) -> None:
         from .atomic_write import atomic_write_json
@@ -98,7 +140,7 @@ class EmailScheduler:
             if k in _ALLOWED_EMAIL_KEYS:
                 self._config[k] = v
         if smtp_pass:
-            self._config["smtp_pass"] = _obfuscate(smtp_pass)
+            self._config["smtp_pass"] = _encrypt_secret(smtp_pass)
         self._save()
         return self.get_config()
 
@@ -119,7 +161,7 @@ class EmailScheduler:
         host = cfg.get("smtp_host") or settings.smtp_host
         port = int(cfg.get("smtp_port") or settings.smtp_port or 587)
         user = cfg.get("smtp_user") or settings.smtp_username
-        password = _deobfuscate(cfg.get("smtp_pass") or "") or settings.smtp_password
+        password = _decrypt_secret(cfg.get("smtp_pass") or "") or settings.smtp_password
         if cfg.get("smtp_user"):
             from_addr = cfg["smtp_user"]
         else:
