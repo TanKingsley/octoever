@@ -1,4 +1,11 @@
-"""成本管理 —— 数据模型与 JSON 持久化。"""
+"""成本管理 —— 数据模型与持久化。
+
+存储后端为 meta 库 cost_models / cost_records 表（SQLAlchemy ORM，表已由
+alembic 初始迁移 29c7527092c6 创建）。历史 JSON（data/{tenant}/cost_models.json、
+cost_records.json、cost_records_nl2sql.json）在首次加载时一次性回填进 DB
+（逐行跳过脏数据，复用 ④-3a 的按行容错），此后 DB 为唯一事实源；
+add_record 即时 INSERT（零丢失，无需批量刷盘）。
+"""
 
 from __future__ import annotations
 
@@ -8,8 +15,13 @@ import logging
 import threading
 import time as _time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
+
 from ..config import settings
+from ..models.base import get_meta_session
+from ..models.cost import CostModel as CostModelORM
+from ..models.cost import CostRecord as CostRecordORM
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +32,79 @@ def _hash_id(text: str) -> str:
 
 def _now() -> str:
     return _time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ── dataclass ↔ ORM 行转换 ──────────────────────────────────────────
+# dataclass（CostModel/CostRecord）对外是字符串时间戳，ORM 列是 DateTime，
+# 转换在存储边界收口，调用方无感知。
+
+_MODEL_DT_FIELDS = frozenset({"created_at", "updated_at", "blocked_at"})
+_RECORD_DT_FIELDS = frozenset({"created_at"})
+
+
+def _dt_to_str(dt) -> str:
+    """DateTime → 'YYYY-MM-DD HH:MM:SS' 字符串（与旧 JSON 格式一致）。"""
+    if not dt:
+        return ""
+    if isinstance(dt, str):
+        return dt
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _str_to_dt(s) -> datetime | None:
+    """'YYYY-MM-DD HH:MM:SS' 字符串 → DateTime（ORM 列需要）。"""
+    if not s:
+        return None
+    if isinstance(s, datetime):
+        return s
+    try:
+        return datetime.strptime(str(s)[:19], "%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError):
+        return None
+
+
+def _model_to_row(m: CostModel, tenant_id: str) -> dict:
+    """成本模型 dataclass → ORM 行数据（DateTime 字段转 datetime）。"""
+    data = {"tenant_id": tenant_id}
+    for f in CostModel.__dataclass_fields__:
+        val = getattr(m, f)
+        if f in _MODEL_DT_FIELDS:
+            val = _str_to_dt(val)
+        data[f] = val
+    return data
+
+
+def _model_from_row(row: CostModelORM) -> CostModel:
+    """ORM 行 → 成本模型 dataclass（DateTime 字段转字符串）。"""
+    m = CostModel()
+    for f in CostModel.__dataclass_fields__:
+        val = getattr(row, f, None)
+        if f in _MODEL_DT_FIELDS:
+            val = _dt_to_str(val)
+        setattr(m, f, val)
+    return m
+
+
+def _record_to_row(r: CostRecord, tenant_id: str, record_type: str) -> dict:
+    """成本记录 dataclass → ORM 行数据（带 tenant_id + record_type）。"""
+    data = {"tenant_id": tenant_id, "record_type": record_type}
+    for f in CostRecord.__dataclass_fields__:
+        val = getattr(r, f)
+        if f in _RECORD_DT_FIELDS:
+            val = _str_to_dt(val)
+        data[f] = val
+    return data
+
+
+def _record_from_row(row: CostRecordORM) -> CostRecord:
+    """ORM 行 → 成本记录 dataclass。"""
+    r = CostRecord()
+    for f in CostRecord.__dataclass_fields__:
+        val = getattr(row, f, None)
+        if f in _RECORD_DT_FIELDS:
+            val = _dt_to_str(val)
+        setattr(r, f, val)
+    return r
 
 
 # ═══════════════════════════════════════════════════════════
@@ -125,99 +210,141 @@ class CostRecord:
 # ═══════════════════════════════════════════════════════════
 
 class CostStore:
-    """成本数据持久化存储（JSON 文件）。"""
+    """成本数据持久化存储（meta 库 cost_models / cost_records 表，record_type='extraction'）。
+
+    历史 JSON（data/{tenant}/cost_models.json + cost_records.json）在首次加载时
+    一次性回填进 DB（逐行跳过脏数据），此后 DB 为唯一事实源；add_record 即时
+    INSERT 提交（零丢失，flush_records 仅为 API 兼容占位）。
+    """
 
     def __init__(self, tenant_id: str = "default"):
+        self._tenant_id = tenant_id
         base = Path(settings.project_root) / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
         self._models_path = base / "cost_models.json"
         self._records_path = base / "cost_records.json"
-
-        self._models: dict[str, CostModel] = {}
-        self._records: list[CostRecord] = []
-
         self._lock = threading.Lock()
         self._loaded = False
 
-    def _ensure_loaded(self) -> None:
-        """载入磁盘 JSON。
+    # ── 载入 / 一次性 JSON → DB 回填 ──
 
-        逐行解析：单条脏数据（缺字段/类型错）只跳过该行并告警，不整文件丢弃——
-        曾整文件 `except Exception: pass`，一条坏行让全部成本数据静默消失。
-        """
+    def _ensure_loaded(self) -> None:
+        """确保历史 JSON 已回填进 DB（一次性；此后所有读写直接走 DB）。"""
         if self._loaded:
             return
         with self._lock:
             if self._loaded:
                 return
-            for path, container, cls in [
-                (self._models_path, self._models, CostModel),
-                (self._records_path, self._records, CostRecord),
-            ]:
-                if not path.exists():
-                    continue
-                try:
-                    data = json.loads(path.read_text())
-                except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
-                    logger.warning(f"[cost] {path.name} JSON 解析失败，整文件跳过: {e}")
-                    continue
-                if not isinstance(data, list):
-                    logger.warning(f"[cost] {path.name} 顶层不是数组，跳过")
-                    continue
-                for e in data:
-                    try:
-                        if container is self._records:
-                            container.append(cls(**e))
-                        else:
-                            item = cls(**e)
-                            container[e.get("identifier", e.get("id", ""))] = item
-                    except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
-                        logger.warning(f"[cost] {path.name} 脏行跳过: {e}")
+            self._backfill_json()
             self._loaded = True
 
-    def _save_models(self) -> None:
-        data = [
-            {"id": m.id, "name": m.name, "identifier": m.identifier,
-             "provider": m.provider, "pricing_mode": m.pricing_mode, "enabled": m.enabled,
-             "currency": m.currency,
-             "input_price": m.input_price, "output_price": m.output_price,
-             "image_price": m.image_price, "request_price": m.request_price,
-             "duration_price": m.duration_price, "periodic_cost": m.periodic_cost,
-             "price_unit": m.price_unit,
-             "context_limit": m.context_limit, "max_output_tokens": m.max_output_tokens,
-             "timeout": m.timeout, "max_retries": m.max_retries, "remark": m.remark,
-             "budget_period": m.budget_period, "budget_limit": m.budget_limit,
-             "warn_enabled": m.warn_enabled, "warn_type": m.warn_type, "warn_value": m.warn_value,
-             "warn_channels": m.warn_channels, "warn_template": m.warn_template,
-             "limit_enabled": m.limit_enabled, "limit_type": m.limit_type, "limit_value": m.limit_value, "limit_action": m.limit_action,
-             "limit_channels": m.limit_channels, "limit_template": m.limit_template, "throttle_rps": m.throttle_rps,
-             "blocked_reason": m.blocked_reason, "blocked_at": m.blocked_at,
-             "month_cost": m.month_cost, "budget_usage_pct": m.budget_usage_pct,
-            "sort_order": m.sort_order, "created_at": m.created_at, "updated_at": m.updated_at}
-            for m in self._models.values()
-        ]
-        self._models_path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    def _backfill_json(self) -> None:
+        """把历史 JSON 一次性回填进 DB（逐行跳过脏数据）。
 
-    def _save_records(self) -> None:
-        data = [
-            {"id": r.id, "model_id": r.model_id, "model_name": r.model_name,
-             "task_id": r.task_id, "task_name": r.task_name, "username": r.username,
-             "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
-             "image_count": r.image_count, "duration_ms": r.duration_ms,
-             "cost": r.cost, "currency": r.currency, "status": r.status, "created_at": r.created_at}
-            for r in self._records
-        ]
-        self._records_path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        两个文件各自独立判断：DB 中该租户已有对应数据则跳过（已迁移）。
+        """
+        session = get_meta_session()
+        try:
+            has_models = (
+                session.query(CostModelORM)
+                .filter(CostModelORM.tenant_id == self._tenant_id)
+                .count() > 0
+            )
+            has_records = (
+                session.query(CostRecordORM)
+                .filter(
+                    CostRecordORM.tenant_id == self._tenant_id,
+                    CostRecordORM.record_type == "extraction",
+                )
+                .count() > 0
+            )
+            if not has_models and self._models_path.exists():
+                self._backfill_models(session)
+            if not has_records and self._records_path.exists():
+                self._backfill_records(session)
+        finally:
+            session.close()
+
+    def _backfill_models(self, session) -> None:
+        try:
+            data = json.loads(self._models_path.read_text())
+        except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
+            logger.warning(f"[cost] {self._models_path.name} JSON 解析失败，跳过回填: {e}")
+            return
+        if not isinstance(data, list):
+            logger.warning(f"[cost] {self._models_path.name} 顶层不是数组，跳过回填")
+            return
+        n = 0
+        for e in data:
+            try:
+                m = CostModel(**e)
+            except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
+                logger.warning(f"[cost] 回填 {self._models_path.name} 脏行跳过: {e}")
+                continue
+            if not m.id:
+                m.id = _hash_id(m.identifier + _now())
+            m.updated_at = m.updated_at or _now()
+            session.add(CostModelORM(**_model_to_row(m, self._tenant_id)))
+            n += 1
+        if n:
+            session.commit()
+            logger.info(f"[cost] 历史模型回填 DB: {n} 条（tenant={self._tenant_id}）")
+
+    def _backfill_records(self, session) -> None:
+        try:
+            data = json.loads(self._records_path.read_text())
+        except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
+            logger.warning(f"[cost] {self._records_path.name} JSON 解析失败，跳过回填: {e}")
+            return
+        if not isinstance(data, list):
+            logger.warning(f"[cost] {self._records_path.name} 顶层不是数组，跳过回填")
+            return
+        n = 0
+        for e in data:
+            try:
+                rec = CostRecord(**e)
+            except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
+                logger.warning(f"[cost] 回填 {self._records_path.name} 脏行跳过: {e}")
+                continue
+            if not rec.id:
+                rec.id = _hash_id(rec.model_id + rec.task_id + _now())
+            rec.created_at = rec.created_at or _now()
+            session.add(CostRecordORM(**_record_to_row(rec, self._tenant_id, "extraction")))
+            n += 1
+        if n:
+            session.commit()
+            logger.info(f"[cost] 历史成本记录回填 DB: {n} 条（tenant={self._tenant_id}）")
 
     # ── 模型 CRUD ──
 
     def list_models(self) -> list[CostModel]:
         self._ensure_loaded()
-        return sorted(self._models.values(), key=lambda m: m.sort_order)
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(CostModelORM)
+                .filter(CostModelORM.tenant_id == self._tenant_id)
+                .order_by(CostModelORM.sort_order)
+                .all()
+            )
+            return [_model_from_row(r) for r in rows]
+        finally:
+            session.close()
 
     def get_model(self, identifier: str) -> CostModel | None:
         self._ensure_loaded()
-        return self._models.get(identifier)
+        session = get_meta_session()
+        try:
+            row = (
+                session.query(CostModelORM)
+                .filter(
+                    CostModelORM.tenant_id == self._tenant_id,
+                    CostModelORM.identifier == identifier,
+                )
+                .first()
+            )
+            return _model_from_row(row) if row else None
+        finally:
+            session.close()
 
     def create_model(self, m: CostModel) -> CostModel:
         self._ensure_loaded()
@@ -225,16 +352,30 @@ class CostStore:
             m.id = _hash_id(m.identifier + _now())
         m.created_at = m.created_at or _now()
         m.updated_at = _now()
-        with self._lock:
-            self._models[m.identifier] = m
-            self._save_models()
+        row_data = _model_to_row(m, self._tenant_id)
+        session = get_meta_session()
+        try:
+            existing = (
+                session.query(CostModelORM)
+                .filter(
+                    CostModelORM.tenant_id == self._tenant_id,
+                    CostModelORM.identifier == m.identifier,
+                )
+                .first()
+            )
+            if existing:  # 同 identifier 幂等：转更新（对应旧 dict 覆写语义）
+                for col, val in row_data.items():
+                    setattr(existing, col, val)
+            else:
+                session.add(CostModelORM(**row_data))
+            session.commit()
+        finally:
+            session.close()
+            invalidate_models_cache(self._tenant_id)
         return m
 
     def update_model(self, identifier: str, data: dict) -> CostModel | None:
         self._ensure_loaded()
-        m = self._models.get(identifier)
-        if not m:
-            return None
         allowed = {"name", "provider", "pricing_mode", "enabled", "currency",
                    "input_price", "output_price", "image_price", "request_price",
                    "duration_price", "periodic_cost", "price_unit",
@@ -245,33 +386,95 @@ class CostStore:
                    "blocked_reason", "blocked_at",
                    "monthly_budget", "alert_threshold_80", "alert_threshold_100", "overrun_action",
                    "sort_order", "identifier"}
-        old_cost = m.month_cost
-        old_pct = m.budget_usage_pct
-        for k, v in data.items():
-            if k in allowed:
-                setattr(m, k, v)
-        m.month_cost = old_cost
-        m.budget_usage_pct = old_pct
-        m.updated_at = _now()
-        with self._lock:
-            self._save_models()
-        return m
+        session = get_meta_session()
+        try:
+            row = (
+                session.query(CostModelORM)
+                .filter(
+                    CostModelORM.tenant_id == self._tenant_id,
+                    CostModelORM.identifier == identifier,
+                )
+                .first()
+            )
+            if not row:
+                return None
+            m = _model_from_row(row)
+            # 运行期统计字段由巡检/统计计算，路由更新不应覆盖
+            old_cost = m.month_cost
+            old_pct = m.budget_usage_pct
+            for k, v in data.items():
+                if k in allowed and k != "id":
+                    setattr(m, k, v)
+            m.month_cost = old_cost
+            m.budget_usage_pct = old_pct
+            m.updated_at = _now()
+            for col, val in _model_to_row(m, self._tenant_id).items():
+                setattr(row, col, val)
+            session.commit()
+            return m
+        finally:
+            session.close()
+            invalidate_models_cache(self._tenant_id)
+
+    def update_runtime_stats(self, identifier: str, *, month_cost: float, budget_usage_pct: float) -> bool:
+        """持久化预算运行统计（巡检计算出的周期成本/使用率）。"""
+        self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            row = (
+                session.query(CostModelORM)
+                .filter(
+                    CostModelORM.tenant_id == self._tenant_id,
+                    CostModelORM.identifier == identifier,
+                )
+                .first()
+            )
+            if not row:
+                return False
+            row.month_cost = month_cost
+            row.budget_usage_pct = budget_usage_pct
+            session.commit()
+            return True
+        finally:
+            session.close()
 
     def delete_model(self, identifier: str) -> bool:
         self._ensure_loaded()
-        if identifier not in self._models:
-            return False
-        with self._lock:
-            del self._models[identifier]
-            self._save_models()
-        return True
+        session = get_meta_session()
+        try:
+            n = (
+                session.query(CostModelORM)
+                .filter(
+                    CostModelORM.tenant_id == self._tenant_id,
+                    CostModelORM.identifier == identifier,
+                )
+                .delete(synchronize_session=False)
+            )
+            session.commit()
+            return n > 0
+        finally:
+            session.close()
+            invalidate_models_cache(self._tenant_id)
 
     def identifier_exists(self, identifier: str, exclude_id: str = "") -> bool:
         self._ensure_loaded()
-        for k, m in self._models.items():
-            if k == identifier and (not exclude_id or m.id != exclude_id):
-                return True
-        return False
+        session = get_meta_session()
+        try:
+            row = (
+                session.query(CostModelORM)
+                .filter(
+                    CostModelORM.tenant_id == self._tenant_id,
+                    CostModelORM.identifier == identifier,
+                )
+                .first()
+            )
+            if not row:
+                return False
+            if exclude_id and row.id == exclude_id:
+                return False
+            return True
+        finally:
+            session.close()
 
     # ── 成本记录 ──
 
@@ -280,56 +483,86 @@ class CostStore:
         if not r.id:
             r.id = _hash_id(r.model_id + r.task_id + _now())
         r.created_at = _now()
-        with self._lock:
-            self._records.insert(0, r)
-            if len(self._records) > 10000:
-                self._records = self._records[:10000]
-            self._dirty = True
+        session = get_meta_session()
+        try:
+            session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, "extraction")))
+            session.commit()
+        finally:
+            session.close()
         return r
 
     def flush_records(self):
-        """批量刷盘（合并多次 add_record 为一次写入）。"""
-        if not getattr(self, "_dirty", False):
-            return
-        with self._lock:
-            if not getattr(self, "_dirty", False):
-                return
-            self._save_records()
-            self._dirty = False
+        """兼容占位：add_record 已即时写库，无需批量刷盘。"""
+
+    def get_all_records(self, limit: int = 200000) -> list[CostRecord]:
+        """返回该租户全部提取成本记录（巡检按周期聚合用，不限日期窗）。"""
+        self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(CostRecordORM)
+                .filter(
+                    CostRecordORM.tenant_id == self._tenant_id,
+                    CostRecordORM.record_type == "extraction",
+                )
+                .order_by(CostRecordORM.created_at.desc())
+                .limit(limit)
+                .all()
+            )
+            return [_record_from_row(r) for r in rows]
+        finally:
+            session.close()
 
     def get_records(self, model_id: str = "", days: int = 30, offset: int = 0, limit: int = 50) -> list[CostRecord]:
         self._ensure_loaded()
-        cutoff = _time.time() - days * 86400
-        result = []
-        for r in self._records:
-            if model_id and r.model_id != model_id:
-                continue
-            try:
-                ts = _time.mktime(_time.strptime(r.created_at, "%Y-%m-%d %H:%M:%S"))
-            except Exception:
-                ts = 0
-            if ts >= cutoff:
-                result.append(r)
-        result.sort(key=lambda r: r.created_at, reverse=True)
-        return result[offset:offset + limit]
+        cutoff = datetime.now() - timedelta(days=days)
+        session = get_meta_session()
+        try:
+            q = session.query(CostRecordORM).filter(
+                CostRecordORM.tenant_id == self._tenant_id,
+                CostRecordORM.record_type == "extraction",
+                CostRecordORM.created_at >= cutoff,
+            )
+            if model_id:
+                q = q.filter(CostRecordORM.model_id == model_id)
+            rows = (
+                q.order_by(CostRecordORM.created_at.desc())
+                .offset(offset).limit(limit).all()
+            )
+            return [_record_from_row(r) for r in rows]
+        finally:
+            session.close()
 
     def get_stats(self, days: int = 30) -> dict:
         """获取整体成本统计。"""
         self._ensure_loaded()
-        cutoff = _time.time() - days * 86400
+        cutoff = datetime.now() - timedelta(days=days)
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(CostRecordORM)
+                .filter(
+                    CostRecordORM.tenant_id == self._tenant_id,
+                    CostRecordORM.record_type == "extraction",
+                    CostRecordORM.created_at >= cutoff,
+                )
+                .all()
+            )
+            models = (
+                session.query(CostModelORM)
+                .filter(CostModelORM.tenant_id == self._tenant_id)
+                .all()
+            )
+        finally:
+            session.close()
         total_cost = 0.0
         total_calls = 0
         today_calls = 0
         today = _time.strftime("%Y-%m-%d")
         per_model: dict[str, dict] = {}
 
-        for r in self._records:
-            try:
-                ts = _time.mktime(_time.strptime(r.created_at, "%Y-%m-%d %H:%M:%S"))
-            except Exception:
-                ts = 0
-            if ts < cutoff:
-                continue
+        for row in rows:
+            r = _record_from_row(row)
             total_cost += r.cost
             total_calls += 1
             if r.created_at.startswith(today):
@@ -341,7 +574,8 @@ class CostStore:
 
         # 计算预算使用率（兼容新旧字段）
         alert_count = 0
-        for m in self._models.values():
+        for row in models:
+            m = _model_from_row(row)
             budget = m.budget_limit or m.monthly_budget
             warn_val = m.warn_value if m.warn_enabled else (80 if m.alert_threshold_80 else 0)
             if budget > 0:
@@ -577,36 +811,59 @@ def wrap_llm(llm, label: str = "", username: str = "", use_main_store: bool = Fa
 # ── NL2SQL 独立成本记录 ──
 
 class _Nl2sqlCostStore:
-    """NL2SQL 查询 + 洞察/追问成本记录（独立文件，不和提取混在一起）。"""
+    """NL2SQL 查询 + 洞察/追问成本记录（meta 库 cost_records，record_type='nl2sql'）。
+
+    与提取成本（CostStore）同表不同 record_type，天然隔离；add 即时 INSERT。
+    """
 
     def __init__(self, tenant_id: str = "default"):
+        self._tenant_id = tenant_id
         base = Path(settings.project_root) / "data" / tenant_id
-        base.mkdir(parents=True, exist_ok=True)
         self._path = base / "cost_records_nl2sql.json"
         self._lock = threading.Lock()
-        self._records: list[CostRecord] = []
         self._loaded = False
-        self._dirty = False
 
     def _load(self):
-        """载入 NL2SQL 成本 JSON，逐行跳过脏数据（同 CostStore._ensure_loaded）。"""
+        """首次加载：历史 JSON 一次性回填 DB（逐行跳过脏数据，同 CostStore）。"""
         if self._loaded:
             return
         with self._lock:
             if self._loaded:
                 return
-            if self._path.exists():
-                try:
-                    data = json.loads(self._path.read_text())
-                except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
-                    logger.warning(f"[cost] {self._path.name} JSON 解析失败，整文件跳过: {e}")
-                    data = None
-                if isinstance(data, list):
-                    for e in data:
-                        try:
-                            self._records.append(CostRecord(**e))
-                        except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
-                            logger.warning(f"[cost] {self._path.name} 脏行跳过: {e}")
+            session = get_meta_session()
+            try:
+                has_records = (
+                    session.query(CostRecordORM)
+                    .filter(
+                        CostRecordORM.tenant_id == self._tenant_id,
+                        CostRecordORM.record_type == "nl2sql",
+                    )
+                    .count() > 0
+                )
+                if not has_records and self._path.exists():
+                    try:
+                        data = json.loads(self._path.read_text())
+                    except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
+                        logger.warning(f"[cost] {self._path.name} JSON 解析失败，跳过回填: {e}")
+                        data = None
+                    if isinstance(data, list):
+                        n = 0
+                        for e in data:
+                            try:
+                                rec = CostRecord(**e)
+                            except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
+                                logger.warning(f"[cost] 回填 {self._path.name} 脏行跳过: {e}")
+                                continue
+                            if not rec.id:
+                                rec.id = _hash_id(rec.model_id + rec.task_id + _now())
+                            rec.created_at = rec.created_at or _now()
+                            session.add(CostRecordORM(**_record_to_row(rec, self._tenant_id, "nl2sql")))
+                            n += 1
+                        if n:
+                            session.commit()
+                            logger.info(f"[cost] 历史 NL2SQL 成本回填 DB: {n} 条（tenant={self._tenant_id}）")
+            finally:
+                session.close()
             self._loaded = True
 
     def add(self, r: CostRecord):
@@ -614,44 +871,35 @@ class _Nl2sqlCostStore:
         if not r.id:
             r.id = _hash_id(r.model_id + r.task_id + _now())
         r.created_at = _now()
-        with self._lock:
-            self._records.insert(0, r)
-            if len(self._records) > 10000:
-                self._records = self._records[:10000]
-            self._dirty = True
+        session = get_meta_session()
+        try:
+            session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, "nl2sql")))
+            session.commit()
+        finally:
+            session.close()
 
     def flush(self):
-        """批量刷盘：合并多次 add 为一次写入。"""
-        if not self._dirty:
-            return
-        with self._lock:
-            if not self._dirty:
-                return
-            data = [
-                {"id": x.id, "model_id": x.model_id, "model_name": x.model_name,
-                 "task_id": x.task_id, "task_name": x.task_name, "username": x.username,
-                 "input_tokens": x.input_tokens, "output_tokens": x.output_tokens,
-                 "image_count": x.image_count, "duration_ms": x.duration_ms,
-                 "cost": x.cost, "currency": x.currency, "status": x.status, "created_at": x.created_at}
-                for x in self._records
-            ]
-            self._path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
-            self._dirty = False
+        """兼容占位：add 已即时写库，无需批量刷盘。"""
 
     def get_records(self, days: int = 30, offset: int = 0, limit: int = 50):
         self._load()
-        import time as _t
-        cutoff = _t.time() - days * 86400
-        result = []
-        for r in self._records:
-            try:
-                ts = _t.mktime(_t.strptime(r.created_at, "%Y-%m-%d %H:%M:%S"))
-            except Exception:
-                ts = 0
-            if ts >= cutoff:
-                result.append(r)
-        result.sort(key=lambda r: r.created_at, reverse=True)
-        return result[offset:offset + limit]
+        cutoff = datetime.now() - timedelta(days=days)
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(CostRecordORM)
+                .filter(
+                    CostRecordORM.tenant_id == self._tenant_id,
+                    CostRecordORM.record_type == "nl2sql",
+                    CostRecordORM.created_at >= cutoff,
+                )
+                .order_by(CostRecordORM.created_at.desc())
+                .offset(offset).limit(limit)
+                .all()
+            )
+            return [_record_from_row(r) for r in rows]
+        finally:
+            session.close()
 
 
 _nl2sql_stores: dict[str, _Nl2sqlCostStore] = {}

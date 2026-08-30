@@ -120,11 +120,8 @@ async def update_model(model_id: str, request: Request):
             cost_store = get_cost_store(get_tenant(request))
             cost_model = cost_store.get_model(old_name)
             if cost_model:
+                # update_model 已按新 identifier 落库并失效缓存，无需再动私有存储
                 cost_store.update_model(old_name, {"identifier": new_name})
-                # 同时重命名存储 key
-                cost_model.identifier = new_name
-                cost_store._models[new_name] = cost_store._models.pop(old_name)
-                cost_store._save_models()
                 logger.info(f"模型名称变更: {old_name} → {new_name}，成本模型已同步")
         except Exception as e:
             logger.warning(f"同步成本模型标识失败: {e}")

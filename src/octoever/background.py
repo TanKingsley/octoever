@@ -192,7 +192,8 @@ async def run_cost_patrol(stop: asyncio.Event) -> None:
                 wd = _time.localtime().tm_wday
                 week_start_dt = _time.localtime(_time.time() - wd * 86400)
                 week_start = _time.strftime("%Y-%m-%d", week_start_dt)
-                all_records = store._records if store._records else []
+                all_records = store.get_all_records()
+                runtime_updates: dict[str, tuple[float, float]] = {}
 
                 for m in store.list_models():
                     # 自动恢复：新周期开始，之前因预算被暂停的模型重新启用
@@ -217,6 +218,7 @@ async def run_cost_patrol(stop: asyncio.Event) -> None:
                     pct = round(period_cost / budget * 100, 1) if budget > 0 else 0
                     m.budget_usage_pct = pct
                     m.month_cost = period_cost
+                    runtime_updates[m.identifier] = (period_cost, pct)
 
                     # 每小时打印一次巡检日志，避免刷屏
                     if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
@@ -231,10 +233,15 @@ async def run_cost_patrol(stop: asyncio.Event) -> None:
                             _send_cost_alert(m, "limit", period_cost, budget, pct, tenant_id=tenant_id)
                     elif m.warn_enabled and m.warn_channels and pct >= _get_threshold_val(m.warn_type, m.warn_value, budget):
                         _send_cost_alert(m, "warn", period_cost, budget, pct, tenant_id=tenant_id)
+                # 持久化巡检计算出的运行期统计（周期成本/使用率），单模型失败不阻断
+                for ident, (mc, pct) in runtime_updates.items():
+                    try:
+                        store.update_runtime_stats(ident, month_cost=mc, budget_usage_pct=pct)
+                    except Exception as e:  # noqa: BLE001  单模型统计落盘失败不阻断
+                        logger.warning(f"[成本巡检] 模型 {ident} 统计落盘失败: {e}")
                 # 本轮巡检结束后更新日志时间戳
                 if _log_interval <= 0 or now - _last_patrol_log_time >= _log_interval:
                     _last_patrol_log_time = now
-                store._save_models()
         except Exception as e:
             logger.warning(f"成本巡检异常: {e}")
         # 用 sleep 分段以响应 stop 信号（每 5 秒检查一次，最长等 patrol_interval）

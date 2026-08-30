@@ -108,33 +108,49 @@ def test_nl2sql_dirty_row_skipped(cost_env, caplog):
 
 
 def test_flush_all_cost_stores_persists_pending(cost_env):
-    """关闭前 flush_all_cost_stores：内存中未刷盘记录写入磁盘。"""
-    base = cost_env / "data" / "default"
+    """④-3b：add_record 即时写 DB（零丢失），flush_all_cost_stores 为兼容占位。"""
+    from octoever.models.cost import CostRecord as CostRecordRow
+    from octoever.models.base import get_meta_session
+
     store = get_cost_store("default")
     store.add_record(CostRecord(id="p1", model_id="m1", cost=2.0))
-    # 尚未 flush，磁盘文件不存在
-    assert not base.joinpath("cost_records.json").exists()
 
+    # 记录立即落库（不再依赖刷盘窗口）
+    session = get_meta_session()
+    try:
+        rows = session.query(CostRecordRow).filter(
+            CostRecordRow.tenant_id == "default",
+            CostRecordRow.record_type == "extraction",
+        ).all()
+        assert [r.id for r in rows] == ["p1"]
+        assert rows[0].cost == 2.0
+    finally:
+        session.close()
+
+    # 兼容占位调用不抛错
     flush_all_cost_stores()
-
-    assert base.joinpath("cost_records.json").exists()
-    loaded = json.loads(base.joinpath("cost_records.json").read_text())
-    assert [r["id"] for r in loaded] == ["p1"]
 
 
 def test_flush_all_cost_stores_nl2sql(cost_env):
-    """flush_all_cost_stores 同时刷 NL2SQL 独立文件。"""
+    """④-3b：NL2SQL 记录即时写 DB（record_type='nl2sql'），与提取记录同表隔离。"""
     from octoever.cost.store import _get_nl2sql_store
+    from octoever.models.cost import CostRecord as CostRecordRow
+    from octoever.models.base import get_meta_session
 
-    base = cost_env / "data" / "default"
     nl = _get_nl2sql_store("default")
     nl.add(CostRecord(id="n1", model_id="m2", cost=0.5))
-    assert not base.joinpath("cost_records_nl2sql.json").exists()
+
+    session = get_meta_session()
+    try:
+        rows = session.query(CostRecordRow).filter(
+            CostRecordRow.tenant_id == "default",
+            CostRecordRow.record_type == "nl2sql",
+        ).all()
+        assert [r.id for r in rows] == ["n1"]
+    finally:
+        session.close()
 
     flush_all_cost_stores()
-
-    loaded = json.loads(base.joinpath("cost_records_nl2sql.json").read_text())
-    assert [r["id"] for r in loaded] == ["n1"]
 
 
 def test_flush_interval_config_default(cost_env):
@@ -142,3 +158,89 @@ def test_flush_interval_config_default(cost_env):
     from octoever.config import settings
     assert settings.cost_flush_interval_seconds == 5
     assert settings.cost_flush_interval_seconds > 0
+
+
+# ═══ ④-3b：切 MySQL/DB 后端 ═══
+
+def test_backfill_json_to_db_once(cost_env):
+    """历史 JSON 一次性回填 DB；重复加载不重复回填（DB 有数据即跳过）。"""
+    from octoever.models.cost import CostModel as CostModelRow
+    from octoever.models.cost import CostRecord as CostRecordRow
+    from octoever.models.base import get_meta_session
+
+    base = cost_env / "data" / "default"
+    base.mkdir(parents=True)
+    m = CostModel(identifier="deepseek-chat", name="DeepSeek", provider="deepseek",
+                  input_price=1.0, output_price=2.0)
+    base.joinpath("cost_models.json").write_text(
+        json.dumps([m.__dict__], ensure_ascii=False), encoding="utf-8")
+    r = CostRecord(id="r1", model_id="deepseek-chat", model_name="DeepSeek", cost=0.5,
+                   created_at="2026-08-01 00:00:00")
+    base.joinpath("cost_records.json").write_text(
+        json.dumps([r.__dict__], ensure_ascii=False), encoding="utf-8")
+
+    store = get_cost_store("default")
+    assert [x.identifier for x in store.list_models()] == ["deepseek-chat"]
+    assert [x.id for x in store.get_all_records()] == ["r1"]
+
+    # DB 中已有数据 → 再次加载不再回填（幂等）
+    store2 = get_cost_store("default")
+    assert [x.identifier for x in store2.list_models()] == ["deepseek-chat"]
+
+    session = get_meta_session()
+    try:
+        assert session.query(CostModelRow).filter_by(tenant_id="default").count() == 1
+        assert session.query(CostRecordRow).filter_by(tenant_id="default").count() == 1
+    finally:
+        session.close()
+
+
+def test_model_crud_roundtrip(cost_env):
+    """DB 后端 create → list/get → update → delete 全链路。"""
+    store = get_cost_store("default")
+    m = CostModel(identifier="glm-4", name="GLM-4", provider="internal",
+                  pricing_mode="request", request_price=0.1, sort_order=1)
+    store.create_model(m)
+
+    assert store.identifier_exists("glm-4")
+    got = store.get_model("glm-4")
+    assert got is not None and got.name == "GLM-4" and got.request_price == 0.1
+
+    upd = store.update_model("glm-4", {"name": "GLM-4 Plus", "request_price": 0.2})
+    assert upd is not None and upd.name == "GLM-4 Plus" and upd.request_price == 0.2
+    assert store.get_model("glm-4").request_price == 0.2
+
+    # update_model 不覆盖运行期统计
+    store.update_runtime_stats("glm-4", month_cost=12.5, budget_usage_pct=25.0)
+    after = store.get_model("glm-4")
+    assert after.month_cost == 12.5 and after.budget_usage_pct == 25.0
+    store.update_model("glm-4", {"name": "GLM-4 X"})
+    assert store.get_model("glm-4").month_cost == 12.5  # 保持
+
+    assert store.delete_model("glm-4") is True
+    assert not store.identifier_exists("glm-4")
+    assert store.delete_model("glm-4") is False
+
+
+def test_tenant_scoped_records(cost_env):
+    """不同租户 cost_records 互不串扰（record_type + tenant_id 双隔离）。"""
+    store_a = get_cost_store("tenant-a")
+    store_b = get_cost_store("tenant-b")
+    store_a.add_record(CostRecord(id="a1", model_id="m1", cost=1.0))
+    store_b.add_record(CostRecord(id="b1", model_id="m1", cost=2.0))
+
+    assert [r.id for r in store_a.get_all_records()] == ["a1"]
+    assert [r.id for r in store_b.get_all_records()] == ["b1"]
+
+
+def test_nl2sql_and_extraction_same_table_isolated(cost_env):
+    """提取成本与 NL2SQL 成本同表不同 record_type，读侧各自隔离。"""
+    from octoever.cost.store import _get_nl2sql_store
+
+    store = get_cost_store("default")
+    nl = _get_nl2sql_store("default")
+    store.add_record(CostRecord(id="ext1", model_id="m1", cost=1.0))
+    nl.add(CostRecord(id="nl1", model_id="m2", cost=2.0))
+
+    assert [r.id for r in store.get_all_records()] == ["ext1"]
+    assert [r.id for r in nl.get_records(days=365)] == ["nl1"]
