@@ -162,7 +162,8 @@ class TestReadCrawlMulti:
                                      "seeds": ["https://example.com/b"], "allowed_domains": ["example.com"]}, "creator")
 
         async def fake_run(source, *, fetcher=None, emit_log=None, tenant_id="default",
-                           raw_root=None, fetch_limit=None, rate_per_min=None, stats=None):
+                           raw_root=None, fetch_limit=None, rate_per_min=None, stats=None,
+                           preview=False, cancel_event=None, fetch_budget=None):
             return [{"ref": f"crawl:https://{source['id']}.com/x", "content": "x",
                      "_url": f"https://{source['id']}.com/x"}]
 
@@ -192,7 +193,8 @@ class TestReadCrawlMulti:
                                      "seeds": ["https://example.com/a"], "allowed_domains": ["example.com"]}, "creator")
 
         async def fake_run(source, *, fetcher=None, emit_log=None, tenant_id="default",
-                           raw_root=None, fetch_limit=None, rate_per_min=None, stats=None):
+                           raw_root=None, fetch_limit=None, rate_per_min=None, stats=None,
+                           preview=False, cancel_event=None, fetch_budget=None):
             return [{"ref": f"crawl:https://example.com/a", "content": "x"}]
 
         monkeypatch.setattr("octoever.crawl.engine.run_crawl", fake_run)

@@ -280,7 +280,7 @@ static/
 ├── board.html          ← 业务看板
 ├── user.html           ← 用户中心
 ├── share.html          ← 分享页
-├── spaces.html / docs-panel.html
+├── spaces.html / docs.html
 ├── js/
 │   ├── app.js          ← 主 Vue 3 应用（组件内联）
 │   ├── icons.js        ← SVG 图标库
@@ -357,7 +357,7 @@ docker-compose.yml
 │   ├── 同镜像，运行 uvicorn octoever.reranker_service:app
 │   └── resources: 2G memory（Cross-Encoder 模型）
 └── chromadb (内部端口)
-    ├── image: chromadb/chroma:0.5.23（固定版本）
+    ├── image: chromadb/chroma:1.5.9（固定版本）
     ├── volumes: ./data/chroma_server:/chroma/chroma
     └── healthcheck: /dev/tcp
 

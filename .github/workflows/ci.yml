@@ -15,6 +15,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # lint-diff 需要 base SHA 的 git show / worktree 历史
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -28,13 +30,22 @@ jobs:
           # Pre-download embedding model for tests
           python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
 
-      - name: Lint with ruff
+      # 真实 lint 闸：对本次改动的文件做增量对比（ruff + mypy）。
+      # 存量 1600+ lint / 400+ type 错误是历史债务，不因 `|| true` 吞掉——而是
+      # 只拦「新增错误」（head 错误数 > base 错误数即失败）。这样新代码必须干净，
+      # 历史债务在对应的文件被改动时逐步收敛，而不是永红或全吞。
+      - name: Lint delta (ruff + mypy, 新增错误即失败)
         run: |
-          ruff check src/ tests/ --ignore=E501,F841 || true
-
-      - name: Type check with mypy
-        run: |
-          mypy src/octoever/ --ignore-missing-imports --no-error-unused-ignore || true
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          # 首次推送 before 为 0000...，回退到父提交
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE="HEAD~1"
+          fi
+          bash scripts/lint-diff.sh "$BASE" "$GITHUB_SHA"
 
       - name: Run tests
         run: |

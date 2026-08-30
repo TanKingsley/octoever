@@ -1,4 +1,4 @@
-# OctoEver Pipeline 文档 — v0.11.4
+# OctoEver Pipeline 文档 — v0.24.10
 
 ## 架构总览
 
