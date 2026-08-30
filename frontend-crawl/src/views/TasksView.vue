@@ -52,7 +52,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="t in filteredRuns" :key="t.id" class="row-link"
+              <tr v-for="t in pagedRuns" :key="t.id" class="row-link"
                   @click="go('/sources/' + t.source_id)">
                 <td><b>{{ t.source_name }}</b></td>
                 <td class="muted">{{ t.trigger === 'schedule' ? '定时' : '手动' }}</td>
@@ -105,6 +105,13 @@
               </tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="filteredRuns.length > pageSize" class="page-nav">
+          <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filteredRuns.length }} 条</span>
+          <div class="btn-group">
+            <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="page--">上一页</button>
+            <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="page++">下一页</button>
+          </div>
         </div>
       </div>
     </section>
@@ -243,6 +250,14 @@ const filteredRuns = computed(() => {
   }
   return arr
 })
+
+/* ── 客户端分页（镜像 DataSourcesView/SourcesView 模式）：筛选变化回第 1 页 ── */
+const page = ref(1)
+const pageSize = 10
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredRuns.value.length / pageSize)))
+const pagedRuns = computed(() => filteredRuns.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+watch([srcFilter, stFilter, timeFilter], () => { page.value = 1 })
+watch(() => store.runs.length, () => { if (page.value > totalPages.value) page.value = totalPages.value })
 
 function clearSrc() { srcFilter.value = ''; store.runsFilter = '' }
 function clearAll() { srcFilter.value = ''; stFilter.value = ''; timeFilter.value = ''; store.runsFilter = '' }
