@@ -1194,11 +1194,21 @@ var QueryStore = reactive({
     } catch(e) {}
   },
 
-  /* Toast notifications —— 右上角 toast 已按用户要求整体关闭，方法保留为空以便未来恢复 */
+  /* Toast notifications —— 右上角轻提示：push 进 toasts 由 <toast-container> 渲染，到点自动消失。
+     曾按用户要求整体关闭（toast() 空操作，右上角完全无提示）；P2 打磨恢复为真实实现，
+     空文本/纯空白不弹，避免空盒。type 决定配色（success/error/其余 info 用主题色）。 */
   toasts: [],
 
   toast(text, type='info', duration=3000) {
-    // no-op：不再弹出任何右上角提示
+    if (!text || !String(text).trim()) return;
+    const id = Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    this.toasts.push({ id, text, type });
+    if (duration > 0) {
+      setTimeout(() => {
+        const i = this.toasts.findIndex(t => t.id === id);
+        if (i >= 0) this.toasts.splice(i, 1);
+      }, duration);
+    }
   },
 
   /* Parameter templates */
