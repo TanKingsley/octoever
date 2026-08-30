@@ -246,8 +246,14 @@ async def run_cost_patrol(stop: asyncio.Event) -> None:
 
 
 async def run_cost_flush(stop: asyncio.Event) -> None:
-    """批量刷盘（每 30 秒）。与 run_cost_patrol 共享 stop 信号。"""
-    await asyncio.sleep(60)
+    """成本记录批量刷盘（每 cost_flush_interval_seconds 秒，默认 5s）。
+
+    收窄刷盘窗口：加记录立刻可见（30s 窗口内掉电最多丢 30s 数据，
+    5s 只丢 5s）。与 run_cost_patrol 共享 stop 信号；sleep 分段以响应停止。
+    """
+    interval = settings.cost_flush_interval_seconds
+    if interval <= 0:
+        return
     while not stop.is_set():
         try:
             from octoever.cost.store import get_cost_store, _get_nl2sql_store
@@ -257,7 +263,12 @@ async def run_cost_flush(stop: asyncio.Event) -> None:
                 _get_nl2sql_store(tenant_id).flush()  # NL2SQL store 按租户落盘
         except Exception:
             pass
-        await asyncio.sleep(30)
+        # 分段 sleep：每 1 秒检查 stop，最长等满整个 interval
+        elapsed = 0
+        while elapsed < interval and not stop.is_set():
+            chunk = min(1, interval - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk
 
 
 # ═══════════════════════════════════════════════════════════

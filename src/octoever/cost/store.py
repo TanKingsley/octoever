@@ -140,6 +140,11 @@ class CostStore:
         self._loaded = False
 
     def _ensure_loaded(self) -> None:
+        """载入磁盘 JSON。
+
+        逐行解析：单条脏数据（缺字段/类型错）只跳过该行并告警，不整文件丢弃——
+        曾整文件 `except Exception: pass`，一条坏行让全部成本数据静默消失。
+        """
         if self._loaded:
             return
         with self._lock:
@@ -149,15 +154,25 @@ class CostStore:
                 (self._models_path, self._models, CostModel),
                 (self._records_path, self._records, CostRecord),
             ]:
-                if path.exists():
+                if not path.exists():
+                    continue
+                try:
+                    data = json.loads(path.read_text())
+                except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
+                    logger.warning(f"[cost] {path.name} JSON 解析失败，整文件跳过: {e}")
+                    continue
+                if not isinstance(data, list):
+                    logger.warning(f"[cost] {path.name} 顶层不是数组，跳过")
+                    continue
+                for e in data:
                     try:
-                        data = json.loads(path.read_text())
-                        if isinstance(data, list) and container is self._records:
-                            container.extend(cls(**e) for e in data)
-                        elif isinstance(data, list):
-                            container.update({e.get("identifier", e.get("id", "")): cls(**e) for e in data})
-                    except Exception:
-                        pass
+                        if container is self._records:
+                            container.append(cls(**e))
+                        else:
+                            item = cls(**e)
+                            container[e.get("identifier", e.get("id", ""))] = item
+                    except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
+                        logger.warning(f"[cost] {path.name} 脏行跳过: {e}")
             self._loaded = True
 
     def _save_models(self) -> None:
@@ -574,6 +589,7 @@ class _Nl2sqlCostStore:
         self._dirty = False
 
     def _load(self):
+        """载入 NL2SQL 成本 JSON，逐行跳过脏数据（同 CostStore._ensure_loaded）。"""
         if self._loaded:
             return
         with self._lock:
@@ -582,9 +598,15 @@ class _Nl2sqlCostStore:
             if self._path.exists():
                 try:
                     data = json.loads(self._path.read_text())
-                    self._records = [CostRecord(**e) for e in data]
-                except Exception:
-                    pass
+                except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
+                    logger.warning(f"[cost] {self._path.name} JSON 解析失败，整文件跳过: {e}")
+                    data = None
+                if isinstance(data, list):
+                    for e in data:
+                        try:
+                            self._records.append(CostRecord(**e))
+                        except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
+                            logger.warning(f"[cost] {self._path.name} 脏行跳过: {e}")
             self._loaded = True
 
     def add(self, r: CostRecord):
@@ -654,3 +676,21 @@ def get_cost_store(tenant_id: str = "default") -> CostStore:
         if tenant_id not in _stores:
             _stores[tenant_id] = CostStore(tenant_id)
         return _stores[tenant_id]
+
+
+def flush_all_cost_stores() -> None:
+    """优雅关闭时一次性刷盘所有已实例化租户的成本记录。
+
+    刷盘窗口（默认 5s）内 add_record 攒在内存里，进程退出前必须刷掉，
+    否则最近几秒的成本数据丢在内存里。单租户刷盘失败不阻断关闭流程。
+    """
+    for tenant_id in list(_stores):
+        try:
+            _stores[tenant_id].flush_records()
+        except Exception as e:  # noqa: BLE001  刷盘失败不阻断关闭
+            logger.warning(f"[cost] 租户 {tenant_id} 成本刷盘失败: {e}")
+    for tenant_id in list(_nl2sql_stores):
+        try:
+            _nl2sql_stores[tenant_id].flush()
+        except Exception as e:  # noqa: BLE001  刷盘失败不阻断关闭
+            logger.warning(f"[cost] 租户 {tenant_id} NL2SQL 成本刷盘失败: {e}")

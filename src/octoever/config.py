@@ -203,6 +203,7 @@ class Settings(BaseSettings):
     # ---- 成本巡检 ----
     cost_patrol_interval_seconds: int = 120      # 巡检间隔（秒）
     cost_patrol_log_interval_seconds: int = 3600 # 日志打印间隔（秒），0=每次打印
+    cost_flush_interval_seconds: int = 5         # 成本记录批量刷盘间隔（秒），默认 5s 收窄窗口
 
     # ---- 调度 ----
     max_concurrent_tasks: int = 3           # 全局最大并发任务数（0=不限）

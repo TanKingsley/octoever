@@ -154,7 +154,7 @@ async def lifespan(app: FastAPI):
     _asyncio.create_task(run_cost_patrol(_stop_patrol))
     logger.info(f"   Cost:  成本巡检已启动（每{settings.cost_patrol_interval_seconds}秒检查，日志间隔{settings.cost_patrol_log_interval_seconds}秒")
     _asyncio.create_task(run_cost_flush(_stop_patrol))
-    logger.info("   Cost:  成本批量刷盘已启动（每30秒）")
+    logger.info(f"   Cost:  成本批量刷盘已启动（每{settings.cost_flush_interval_seconds}秒）")
 
     _stop_backup = _asyncio.Event()
     if settings.backup_enabled:
@@ -194,6 +194,12 @@ async def lifespan(app: FastAPI):
         await drain_doc_processes(30)
     except Exception as e:  # noqa: BLE001  非致命，超时取消由下次启动恢复兜底
         logger.warning(f"排干在跑文档处理任务失败: {e}")
+    # 成本记录一次性刷盘（默认 5s 窗口内攒在内存的数据，进程退出前必须落盘）
+    try:
+        from octoever.cost.store import flush_all_cost_stores
+        flush_all_cost_stores()
+    except Exception as e:  # noqa: BLE001  非致命，刷盘失败仅丢最近窗口数据
+        logger.warning(f"关闭时成本刷盘失败: {e}")
     logger.info("🛑 OctoEver 服务关闭中...")
     shutdown_resources()
 
