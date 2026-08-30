@@ -81,12 +81,13 @@ function makeHarness({ theme, confirm } = {}) {
   }
   vm.createContext(sandbox)
   const run = f => vm.runInContext(readFileSync(resolve(JS, f), 'utf8'), sandbox, { filename: f })
+  run('i18n.js')          // 定义全局 I18n（var I18n 落 sandbox，window.I18n 同对象）
   run('stores/app-store.js')
   sandbox.App = sandbox.window.AppStore
   run('stores/query-store.js')
   run('stores/query-history.js')
   run('stores/query-schema.js')
-  return { Q: sandbox.window.QueryStore, App: sandbox.window.AppStore, document, localStorage, requests }
+  return { Q: sandbox.window.QueryStore, App: sandbox.window.AppStore, I18n: sandbox.I18n, document, localStorage, requests }
 }
 
 describe('toast 轻提示（④-2a 恢复）', () => {
@@ -147,6 +148,34 @@ describe('主题（④-2a 暗色闪白）', () => {
         expect(scriptIdx, `${page}: 反闪脚本必须先于样式表加载`).toBeLessThan(firstCss)
       }
     }
+  })
+})
+
+describe('i18n 抽象层（④-2c）', () => {
+  it('zh 默认：t() 回退 fallback 原文，{var} 插值生效，缺 fallback 回退 key', () => {
+    const { I18n } = makeHarness()
+    expect(I18n.t('toast.export_failed', '导出失败')).toBe('导出失败')
+    expect(I18n.t('toast.copied', '已复制 {fmt}', { fmt: 'CSV' })).toBe('已复制 CSV')
+    expect(I18n.t('toast.unknown_key', '未定义回退')).toBe('未定义回退')
+    expect(I18n.t('toast.no_fallback')).toBe('toast.no_fallback')
+  })
+
+  it('setLocale 持久化到 localStorage，en 译文与插值生效', () => {
+    const { I18n, localStorage } = makeHarness()
+    expect(I18n.getLocale()).toBe('zh')
+    I18n.setLocale('en')
+    expect(localStorage.getItem('nl2sql-locale')).toBe('en')
+    expect(I18n.t('toast.export_failed', '导出失败')).toBe('Export failed')
+    expect(I18n.t('toast.db_sel_multi', '已选择 {n} 个数据库', { n: 3 })).toBe('Selected 3 databases')
+  })
+
+  it('store toast 走 i18n：zh 下输出与迁移前完全一致（零行为变化回归）', () => {
+    const { Q } = makeHarness()
+    Q.saveParamTemplate('月度汇总', '本月各月销售额', 'SELECT 1')
+    expect(Q.toasts[0].text).toBe('参数模板已保存: 月度汇总')
+    Q.toasts = []
+    Q.resetAll()
+    expect(Q.toasts[0].text).toBe('工作区已重置')
   })
 })
 

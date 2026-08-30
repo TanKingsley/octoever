@@ -98,7 +98,7 @@
     }
     this.history = this.history.filter(h => h.favorite);
     this.favorites = this.history.filter(h => h.favorite);
-    this.toast('已清空 ' + toDelete.length + ' 条，收藏保留', 'success');
+    this.toast(I18n.t('toast.history_cleared_keep_favs', '已清空 {n} 条，收藏保留', {n:toDelete.length}), 'success');
   };
 
 })(window.QueryStore);

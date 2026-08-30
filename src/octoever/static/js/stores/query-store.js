@@ -569,9 +569,9 @@ var QueryStore = reactive({
         this._setResult(data);
         this.addMessage({ type:'result', data });
       } else {
-        this.toast(data.execution_error || data.detail || '执行失败', 'error');
+        this.toast(data.execution_error || data.detail || I18n.t('toast.exec_failed', '执行失败'), 'error');
       }
-    } catch(e) { this.toast('执行失败: '+e.message, 'error'); }
+    } catch(e) { this.toast(I18n.t('toast.exec_failed_msg', '执行失败: {msg}', {msg:e.message}), 'error'); }
   },
 
   _clearInput() {
@@ -1057,7 +1057,7 @@ var QueryStore = reactive({
       });
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
-        this.toast((d.detail && d.detail[0] && d.detail[0].msg) || (typeof d.detail === 'string' ? d.detail : null) || '保存库选择失败', 'error');
+        this.toast((d.detail && d.detail[0] && d.detail[0].msg) || (typeof d.detail === 'string' ? d.detail : null) || I18n.t('toast.save_db_sel_failed', '保存库选择失败'), 'error');
         this.dbSelOpen = false;
         return;
       }
@@ -1074,8 +1074,8 @@ var QueryStore = reactive({
       this.schema = [];
       await this.loadSchema(this.opts.datasourceId || undefined, this._activeDbName(), this._activeDbNames());
       this.loadConversations();
-      this.toast(sel.length >= 2 ? ('已选择 ' + sel.length + ' 个数据库') : (sel.length === 1 ? '已选择数据库 ' + sel[0] : '库选择已清空'), 'success');
-    } catch(e) { this.toast('保存失败: ' + e.message, 'error'); this.dbSelOpen = false; }
+      this.toast(sel.length >= 2 ? I18n.t('toast.db_sel_multi', '已选择 {n} 个数据库', {n:sel.length}) : (sel.length === 1 ? I18n.t('toast.db_sel_single', '已选择数据库 {name}', {name:sel[0]}) : I18n.t('toast.db_sel_cleared', '库选择已清空')), 'success');
+    } catch(e) { this.toast(I18n.t('toast.save_failed_msg', '保存失败: {msg}', {msg:e.message}), 'error'); this.dbSelOpen = false; }
   },
 
   /* 页面加载时恢复上次会话：优先 localStorage 记着的，失效则回退最新有内容对话 */
@@ -1219,7 +1219,7 @@ var QueryStore = reactive({
     this.paramTemplates.unshift(tpl);
     if (this.paramTemplates.length > 50) this.paramTemplates.length = 50;
     localStorage.setItem('nl2sql-params', JSON.stringify(this.paramTemplates));
-    this.toast('参数模板已保存: ' + name, 'success');
+    this.toast(I18n.t('toast.param_tpl_saved', '参数模板已保存: {name}', {name}), 'success');
   },
 
   async formatSql(sql) {
@@ -1231,7 +1231,7 @@ var QueryStore = reactive({
   },
 
   async exportConv(format) {
-    if (!this.currentConvId) { this.toast('请先选择对话', 'error'); return; }
+    if (!this.currentConvId) { this.toast(I18n.t('toast.choose_conv_first', '请先选择对话'), 'error'); return; }
     try {
       const r = await fetch(`/api/v1/conversations/${this.currentConvId}`).then(r=>r.json());
       const turns = r.turns || [];
@@ -1252,8 +1252,8 @@ var QueryStore = reactive({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
       URL.revokeObjectURL(url);
-      this.toast(format==='md'?'Markdown 已导出':'JSON 已导出', 'success');
-    } catch(e) { this.toast('导出失败', 'error'); }
+      this.toast(format==='md' ? I18n.t('toast.exported_md', 'Markdown 已导出') : I18n.t('toast.exported_json', 'JSON 已导出'), 'success');
+    } catch(e) { this.toast(I18n.t('toast.export_failed', '导出失败'), 'error'); }
   },
 
   resetAll() {
@@ -1263,7 +1263,7 @@ var QueryStore = reactive({
     this._contextTable = '';
     this._chipCount = 0;
     this._clearInput();
-    this.toast('工作区已重置', 'success');
+    this.toast(I18n.t('toast.reset_done', '工作区已重置'), 'success');
   },
 
   deleteParamTemplate(id) {
@@ -1273,7 +1273,7 @@ var QueryStore = reactive({
 
   applyParamTemplate(tpl) {
     this.question = tpl.question;
-    this.toast('已加载模板: ' + tpl.name);
+    this.toast(I18n.t('toast.tpl_loaded', '已加载模板: {name}', {name:tpl.name}));
   },
 
   followUp(query) {
@@ -1311,7 +1311,7 @@ var QueryStore = reactive({
 
   async exportReport(data) {
     if (!data) data = this.currentResult;
-    if (!data || !data.sql) { this.toast('无数据可导出', 'error'); return; }
+    if (!data || !data.sql) { this.toast(I18n.t('toast.nothing_to_export', '无数据可导出'), 'error'); return; }
     // 捕获当前图表截图（搜索所有 ECharts canvas）
     let chartImg = '';
     try {
@@ -1330,7 +1330,7 @@ var QueryStore = reactive({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href=url; a.download='report.html'; a.click();
       URL.revokeObjectURL(url);
-    } catch(e) { this.toast('导出失败', 'error'); }
+    } catch(e) { this.toast(I18n.t('toast.export_failed', '导出失败'), 'error'); }
   },
 
   _boardLevel(r) { return {super_admin:200,admin:100,analyst:60,editor:40,viewer:20}[r]||0; },
@@ -1437,7 +1437,7 @@ var QueryStore = reactive({
     } else if (fmt === 'json') {
       text = JSON.stringify((d.rows||[]).map(r => { const obj={}; d.columns.forEach((c,i)=>{obj[c]=r[i];}); return obj; }), null, 2);
     }
-    navigator.clipboard.writeText(text).then(() => this.toast('已复制 ' + fmt.toUpperCase(), 'success'));
+    navigator.clipboard.writeText(text).then(() => this.toast(I18n.t('toast.copied', '已复制 {fmt}', {fmt:fmt.toUpperCase()}), 'success'));
   },
 
   /* Export */
