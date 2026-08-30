@@ -112,6 +112,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️  知识库迁移失败（非致命）: {e}")
 
+    # 文档处理状态恢复：重启前被中断的 processing 文档标记 failed（可重新处理）
+    try:
+        from octoever.utils.doc_store import recover_interrupted_docs
+        n = recover_interrupted_docs()
+        if n:
+            logger.info(f"✅ 文档处理状态恢复: {n} 个中断文档已标记 failed（可重新处理）")
+    except Exception as e:  # noqa: BLE001  非致命，恢复失败不影响启动
+        logger.warning(f"⚠️  文档处理状态恢复失败（非致命）: {e}")
+
     # ── 后台任务启动 ──
     import asyncio as _asyncio
     from .background import (
@@ -179,6 +188,12 @@ async def lifespan(app: FastAPI):
         await drain_inflight_runs(30)
     except Exception as e:
         logger.warning(f"排干在跑抓取任务失败: {e}")
+    # 排干在跑文档处理任务（最长 30s）：超时取消 → 下次启动 recover_interrupted_docs 兜底
+    try:
+        from octoever.utils.doc_store import drain_doc_processes
+        await drain_doc_processes(30)
+    except Exception as e:  # noqa: BLE001  非致命，超时取消由下次启动恢复兜底
+        logger.warning(f"排干在跑文档处理任务失败: {e}")
     logger.info("🛑 OctoEver 服务关闭中...")
     shutdown_resources()
 

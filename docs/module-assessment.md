@@ -138,7 +138,7 @@
 2. ✅ embedding 模型一致性（2026-08-30：`embedding/marker.py` 打 `embed_model`/`embed_dim` 标记，schema/缓存/few-shot 打开时检测不一致删旧重建；commit 4d32092）。
 3. ✅ 迁移补全（2026-08-30：`knowledge_bases`/`doc_folders` 进 alembic + `docs.kb_id/override/text_chars` 补列，迁移 c5d6e7f8a9b0 带存在性守卫，兼容运行期 create_all/ALTER 存量库；运行期 kb/migrate 幂等 ALTER 已并存）。
 4. ✅ 租户化收口（2026-08-29 爬虫模块收口；同日剩余 5+1 处全部解绑：脱敏 `get_masker(tenant_id)` 按租户落盘、NL2SQL/洞察成本 `CostTrackingLLM`/`_get_nl2sql_store` 透传 tenant、邮件调度 `get_email_scheduler(tenant_id)` per-tenant + 后台遍历活跃租户、`text_chars` 回填遍历活跃租户、semantic 命中统计按租户路径、洞察模板 `InsightAnalyzer`/`FollowupGenerator` 加 tenant 透传）。
-5. doc 处理状态机：`_process` 加执行中守卫 + 持有 task 句柄 + 重启恢复 "processing"。
+5. ✅ doc 处理状态机（2026-08-30：`_launch_process` 登记 + `_PROCESS_TASKS` 模块级句柄跨实例共享（done 回调自动清理）、`add`/`process` 执行中守卫拒绝重复、`recover_interrupted_docs` 重启把残留 processing 标 failed、`drain_doc_processes` 停机排干超时取消，main.py 启动/关闭接线）。
 6. CI 真实化：去掉 `|| true`；0% 覆盖文件补冒烟测试；修 docs 版本口径。
 7. ✅ 死代码清理/接线（2026-08-29：删 `sql_fix_max_retries` / `boost_priority` / `_record_task_cost`；`prune_invalid` 接线到 `POST /schema/index`（重建后清脏缓存，返回 `pruned`）；DAG `_exec_end` 的 `export_file`/`http_callback` 真实现——写盘 `data/{tenant}/exports/` + httpx 回调）。
 

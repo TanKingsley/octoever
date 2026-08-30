@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -24,6 +25,12 @@ from .doc_parser import _normalize_parse_method, _parse_content
 from .doc_chunker import _BM25, _split_chunks
 
 logger = logging.getLogger(__name__)
+
+# 模块级：处理中任务句柄 (tenant_id, doc_id) → asyncio.Task。
+# get_doc_store 按租户缓存 DocStore 实例，但同一 doc 的重复处理可能来自不同请求/不同实例，
+# 故登记在模块级跨实例共享；done 回调自动清理。既防并发重复处理（执行中守卫），
+# 也让停机时可以排干（drain_doc_processes）等待在跑任务结束。
+_PROCESS_TASKS: dict[tuple[str, str], asyncio.Task] = {}
 
 _DEFAULT_CHUNK_SIZE = 500
 _DEFAULT_CHUNK_OVERLAP = 50
@@ -305,6 +312,30 @@ class DocStore:
         finally:
             session.close()
 
+    # ── 处理任务状态机（执行中守卫 + 句柄 + 恢复） ──
+
+    def _is_processing(self, doc_id: str) -> bool:
+        """该文档是否已有未完成的处理任务在跑。"""
+        key = (self._tenant_id, doc_id)
+        task = _PROCESS_TASKS.get(key)
+        return task is not None and not task.done()
+
+    def _launch_process(self, doc_id: str, filename: str, raw: bytes,
+                        existing_id: str | None) -> bool:
+        """登记并持有 _process 后台任务句柄；同 (tenant, doc) 已在处理 → False 跳过。
+
+        登记表模块级共享 + done 回调自动清理，防止同一文档被并发重复处理
+        （重复任务会竞态覆盖 chunk_count/status）。
+        """
+        if self._is_processing(doc_id):
+            logger.warning(f"⏳ 文档已在处理中，跳过重复处理: {filename} (doc_id={doc_id})")
+            return False
+        key = (self._tenant_id, doc_id)
+        task = asyncio.create_task(self._process(doc_id, filename, raw, existing_id))
+        _PROCESS_TASKS[key] = task
+        task.add_done_callback(lambda t: _PROCESS_TASKS.pop(key, None))
+        return True
+
     async def add(self, filename: str, content: str | bytes, preview_only: bool = False,
                   kb_id: str | None = None, override: dict | None = None) -> DocEntry:
         import time as _time
@@ -331,6 +362,11 @@ class DocStore:
 
         existing_id = existing.id if existing else None
         doc_id = existing_id or _hash_text(filename + _time.strftime("%Y%m%d%H%M%S"))
+
+        # 执行中守卫：同名文档正在后台处理 → 拒绝覆盖（覆盖会让行变 pending 而任务仍在跑，
+        # 处理结束后回写 old 内容的结果，文档卡在错乱状态）
+        if self._is_processing(doc_id):
+            raise ValueError("文档正在处理中，请稍后再操作")
 
         # Save raw file
         ext = filename.rsplit(".", 1)[-1] if "." in filename else "txt"
@@ -386,8 +422,7 @@ class DocStore:
             session.close()
 
         if not preview_only:
-            import asyncio
-            asyncio.create_task(self._process(doc_id, filename, raw, existing_id))
+            self._launch_process(doc_id, filename, raw, existing_id)
             logger.info(f"📄 文档已接收: {filename}, 后台处理中")
         else:
             logger.info(f"📄 文档已保存(待确认): {filename}")
@@ -416,6 +451,11 @@ class DocStore:
             raise ValueError(f"原始文件不存在: {fp.name}")
         raw = fp.read_bytes()
 
+        # 执行中守卫：已在处理则不重复启动，也不重置 status（避免打断进行中的任务）
+        if self._is_processing(doc_id):
+            logger.warning(f"⏳ 文档已在处理中，跳过重复确认: {entry.filename} (doc_id={doc_id})")
+            return entry
+
         # Reset status
         session = get_meta_session()
         try:
@@ -431,8 +471,7 @@ class DocStore:
         finally:
             session.close()
 
-        import asyncio
-        asyncio.create_task(self._process(doc_id, entry.filename, raw, None))
+        self._launch_process(doc_id, entry.filename, raw, None)
         logger.info(f"📄 已启动处理: {entry.filename}")
         return entry
 
@@ -1246,6 +1285,54 @@ def get_doc_store(tenant_id: str = "default") -> DocStore:
         if tenant_id not in _stores:
             _stores[tenant_id] = DocStore(tenant_id=tenant_id)
         return _stores[tenant_id]
+
+
+def recover_interrupted_docs() -> int:
+    """重启恢复：把 status='processing' 的存量文档标记为 failed（处理被中断，可重新处理）。
+
+    进程在文档处理中途被杀（部署/崩溃）时，该行会永久停在 processing。启动时调用，
+    置为 failed + 明确错误信息，让用户看到可重新处理，而不是卡在「处理中」死态。
+    """
+    import time as _time
+
+    from ..models.base import get_meta_session
+    from ..models.utilities import DocEntry as DocModel
+
+    session = get_meta_session()
+    try:
+        rows = session.query(DocModel).filter(DocModel.status == "processing").all()
+        if not rows:
+            return 0
+        for row in rows:
+            row.status = "failed"
+            row.error = "服务重启中断处理，请重新处理"
+            stages = list(row.stages) if row.stages else []
+            stages.append({"stage": "interrupt", "elapsed_ms": 0,
+                           "at": _time.strftime("%H:%M:%S")})
+            row.stages = stages
+        session.commit()
+        return len(rows)
+    except Exception as e:  # noqa: BLE001  恢复失败不影响启动，非致命
+        logger.warning(f"文档处理状态恢复失败: {e}")
+        return 0
+    finally:
+        session.close()
+
+
+async def drain_doc_processes(timeout: float = 30) -> int:
+    """停机排干：等待全部在跑文档处理任务结束（最长 timeout 秒），超时取消。返回被取消数。
+
+    处理任务持有各自 task 句柄（_PROCESS_TASKS），此处等待它们自然完成（正确落库
+    completed/failed）；超时取消的由下次启动 recover_interrupted_docs 兜底。
+    """
+    pending = [t for t in _PROCESS_TASKS.values() if not t.done()]
+    if not pending:
+        return 0
+    _, _ = await asyncio.wait(pending, timeout=timeout)
+    cancelled = [t for t in pending if not t.done()]
+    for t in cancelled:
+        t.cancel()
+    return len(cancelled)
 
 
 def resolve_folder_kb_ids(tenant_id: str, folder_id: str) -> list[str]:
