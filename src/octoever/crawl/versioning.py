@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime
 
@@ -19,6 +20,22 @@ from ..models.base import get_meta_session
 from ..models.crawl import CrawlVersion
 
 logger = logging.getLogger(__name__)
+
+# 表名标识符白名单：仅字母/数字/下划线。防用户可控 target_table 裸拼进 `ALTER TABLE {name}` 的注入面。
+_TABLE_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def safe_table_name(name: str, *, fallback: str = "crawl_landing", emit=None) -> str:
+    """表名安全化：非法标识符（含引号/分号/反引号/空格/点号等）回退 fallback 并 WARN。
+
+    persist 落库补列与 version 恢复补列共用同一防线；合法则原样返回。
+    """
+    name = (name or "").strip()
+    if _TABLE_IDENT_RE.fullmatch(name):
+        return name
+    if emit:
+        emit("WARN", f"目标表名非法，已回退 {fallback}: {name!r}")
+    return fallback
 
 
 def _row_to_dict(row: CrawlVersion, *, with_data: bool) -> dict:
@@ -40,11 +57,33 @@ def _row_to_dict(row: CrawlVersion, *, with_data: bool) -> dict:
 
 
 # 配置快照白名单：只保留「配置性」键，剥离运行时状态（status/批准/漂移状态/检查结果/时间戳）。
+# （fields/extract_config_id/incremental 为历史遗留死键，引擎全链路不读，已从白名单剔除——见 P2-A6）
 _CONFIG_KEYS = (
     "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
-    "fetch", "parse", "fields", "extract_config_id", "schedule", "output",
-    "incremental", "to_rag", "raw_retention_days", "drift",
+    "fetch", "parse", "schedule", "output",
+    "to_rag", "raw_retention_days", "drift",
 )
+
+
+def _strip_proxy_userinfo(url: str) -> str:
+    """剥掉代理 URL 的 userinfo（`user:pass@`）——保留 scheme://host[:port]。
+
+    httpx 代理支持 `http://user:pass@proxy:8080` 内嵌明文凭据，原样进快照会放大面：
+    urlparse 解析后重写 netloc 为 host[:port]（`p.hostname` 不含方括号，IPv6 补回）。
+    无 scheme / 无 userinfo → 原样返回。
+    """
+    s = (url or "").strip()
+    if not s:
+        return s
+    from urllib.parse import urlparse, urlunparse
+    p = urlparse(s)
+    if p.scheme and (p.username or p.password):
+        host = p.hostname or ""
+        netloc = f"[{host}]" if ":" in host else host
+        if p.port:
+            netloc = f"{netloc}:{p.port}"
+        return urlunparse(p._replace(netloc=netloc))
+    return s
 
 
 def _sanitize_config(source: dict) -> dict:
@@ -70,6 +109,13 @@ def _sanitize_config(source: dict) -> dict:
             }
             fetch["headers"] = {k: v for k, v in hdrs.items()
                                 if str(k).strip().lower() not in _SENSITIVE_HEADER_KEYS}
+        # 代理地址可带 userinfo（http://user:pass@host:port）——同样剥离，仅保留 host[:port]
+        proxy = fetch.get("proxy")
+        if isinstance(proxy, str):
+            fetch["proxy"] = _strip_proxy_userinfo(proxy)
+        proxies = fetch.get("proxies")
+        if isinstance(proxies, list):
+            fetch["proxies"] = [_strip_proxy_userinfo(p) for p in proxies if isinstance(p, str)]
         conf["fetch"] = fetch
     return conf
 
@@ -239,7 +285,7 @@ def restore_version(tenant_id: str, version_id: int,
     if not rows:
         raise ValueError("该版本无数据可恢复")
 
-    target_table = ver["target_table"]
+    target_table = safe_table_name(ver["target_table"], emit=_log)
     engine = get_connector(tenant_id, ver.get("datasource_id") or None).engine
 
     # 列集 = 所有行键的并集，跳过 `_` 前缀内部键（如 _crawled_at）与 id

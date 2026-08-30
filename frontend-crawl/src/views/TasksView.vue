@@ -61,6 +61,11 @@
                     <span v-if="t.status==='running'" class="spinner"></span>
                     {{ statusText(t.status) }}
                   </span>
+                  <span v-if="t.status==='error' && t.next_retry_at" class="task-status ts-retry"
+                        :title="'自动重试已排期：' + fmt(t.next_retry_at) + '（第 ' + t.retry_count + ' 次尝试后）'">
+                    待重试 {{ retryAtTime(t.next_retry_at) }}
+                  </span>
+                  <span v-if="qualityFlags(t).empty" class="task-status ts-quality" :title="qualityTitle(t)">空产出</span>
                 </td>
                 <td class="muted">{{ fmt(t.started_at) }}</td>
                 <td class="muted">{{ fmt(t.finished_at) }}</td>
@@ -131,9 +136,21 @@
           <div class="drawer-sec">抓取统计</div>
           <div class="kv"><span class="kv-k">抓取</span><span class="kv-v mono-num">{{ drawer.fetched }}</span></div>
           <div class="kv"><span class="kv-k">产出</span><span class="kv-v mono-num">{{ drawer.produced }}</span></div>
+          <div v-if="qualityFlags(drawer).empty" class="kv">
+            <span class="kv-k">质量</span>
+            <span class="kv-v quality-hint">{{ qualityTitle(drawer) }}</span>
+          </div>
           <div v-if="drawer.status !== 'running'" class="kv">
             <span class="kv-k">结果</span>
             <span class="kv-v" :class="{ err: errText(drawer) !== '—' && !drawer.error }">{{ drawer.error || (drawer.produced === 0 ? '未提取到有效数据' : '正常完成') }}</span>
+          </div>
+          <div v-if="drawer.next_retry_at" class="kv">
+            <span class="kv-k">自动重试</span>
+            <span class="kv-v">已重试 <b>{{ drawer.retry_count }}</b> 次 · 下次 {{ fmt(drawer.next_retry_at) }}</span>
+          </div>
+          <div v-else-if="drawer.status === 'error' && drawer.retry_count" class="kv">
+            <span class="kv-k">自动重试</span>
+            <span class="kv-v">已重试 <b>{{ drawer.retry_count }}</b> 次（已耗尽，此为终局失败）</span>
           </div>
 
           <div class="drawer-sec">输出目标</div>
@@ -235,6 +252,18 @@ function statusText(st) {
   return st === 'running' ? '运行中' : st === 'error' ? '失败' : st === 'cancelled' ? '已终止' : '完成'
 }
 
+/* ── 内容质量护栏（#7）：quality_flags 容错读取 + 空产出徽标文案 ── */
+function qualityFlags(t) {
+  const q = (t && t.quality_flags) || {}
+  return q && typeof q === 'object' ? q : {}
+}
+function qualityTitle(t) {
+  const q = qualityFlags(t)
+  const parts = [`抓取 ${q.fetched ?? t.fetched ?? 0} 页但产出 0 条，疑似选择器/页面结构未命中`]
+  if (q.dedup_ratio > 0) parts.push(`本次运行内容去重率 ${Math.round(q.dedup_ratio * 100)}%`)
+  return parts.join('，')
+}
+
 /* ── 错误信息：产出 0 也绝不空白 ── */
 function errText(t) {
   if (t.status === 'running') return '—'
@@ -334,4 +363,9 @@ onMounted(async () => {
 onUnmounted(stopPoll)
 
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
+/* 待重试徽标只显示 HH:MM（如 15:20），日期在 title 里 */
+function retryAtTime(s) {
+  const m = String(s || '').slice(11, 16)
+  return m || ''
+}
 </script>

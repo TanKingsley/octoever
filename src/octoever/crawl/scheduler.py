@@ -17,10 +17,17 @@ import asyncio
 import logging
 import threading
 import time
+from datetime import datetime, timedelta
 
 from ..config import settings
 from ..utils.cron import cron_match as _cron_match  # 共享标准 5 字段 cron 匹配（与 extraction 同实现，无漂移）
-from .runner import is_running, launch_run
+from . import metrics
+from .anticrawl import is_source_paused
+from .locks import distributed_lock
+from .quota import budget
+from .runner import get_running_run_ids, is_running, launch_run
+from .runs_store import (claim_due_retry, list_due_retries, mark_stale_runs,
+                         reschedule_retry)
 from .source_store import STATUS_APPROVED, get_crawl_source_store
 from .versioning import cleanup_expired_versions
 
@@ -63,28 +70,86 @@ class CrawlScheduler:
             await asyncio.sleep(60)
 
     async def _tick(self) -> None:
-        now = time.localtime()
-        minute_key = time.strftime("%Y-%m-%d %H:%M", now)
-        self._maybe_cleanup(now)
-        for source in get_crawl_source_store().list(self._tenant_id):
-            if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
+        # 分布式锁（P0 生产加固）：多实例下同一租户每轮只有一个实例的 tick 生效。
+        # timeout=0 非阻塞 —— 拿不到锁 = 另有实例本轮已 tick，直接跳过防双触发。
+        async with distributed_lock(f"crawl:scheduler:{self._tenant_id}", timeout=0) as acquired:
+            if not acquired:
+                return
+            now = time.localtime()
+            minute_key = time.strftime("%Y-%m-%d %H:%M", now)
+            self._maybe_cleanup(now)
+            due_skipped = 0  # 到期但未启动（运行重叠/锁/配额拦截）→ 近似队列深度
+            for source in get_crawl_source_store().list(self._tenant_id):
+                if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
+                    continue
+                if is_source_paused(source):
+                    due_skipped += 1  # 反爬暂停冷却期：跳过本轮（到期自动放行）
+                    continue
+                sched = source.get("schedule") or {}
+                if not self._due(sched, now):
+                    continue
+                sid = source.get("id")
+                if self._last_triggered.get(sid) == minute_key:
+                    continue  # 本分钟已触发过
+                if is_running(sid):
+                    due_skipped += 1  # 重叠保护：仍在运行则跳过本次
+                    continue
+                self._last_triggered[sid] = minute_key
+                logger.info("⏰ 爬虫定时触发: [%s] @ %s", source.get("name"), minute_key)
+                try:
+                    await launch_run(source, self._tenant_id, trigger="schedule")
+                except RuntimeError as e:
+                    due_skipped += 1  # 配额/单飞锁等拦截 → 下轮再试
+                    logger.warning("⏰ 爬虫定时触发被拦截 [%s]: %s", source.get("name"), e)
+                except Exception as e:
+                    logger.error("⏰ 爬虫定时触发失败 [%s]: %s", source.get("name"), type(e).__name__)
+            await self._retry_due_runs(minute_key)
+            metrics.set_queue_depth(self._tenant_id, due_skipped)
+
+    async def _retry_due_runs(self, minute_key: str) -> None:
+        """重试阶段（P0 生产加固）：捞起到期失败行重新 launch（trigger=schedule_retry）。
+
+        - 原子 `claim_due_retry` 防多实例重复捞起（谁 rowcount==1 谁 launch）；
+        - 新任务行继承原行 `retry_count` → 链式全局上限（max_retries 跨行累计）；
+        - 源已删/停用 → 留行等终局（不自动重试）；配额耗尽 → 重新排期 5 分钟后；
+        - 与正常调度阶段共用 `_last_triggered` 同分钟防双跑。
+        """
+        rows = list_due_retries(self._tenant_id)
+        if not rows:
+            return
+        for row in rows:
+            sid = row.get("source_id", "")
+            if not sid:
                 continue
-            sched = source.get("schedule") or {}
-            if not self._due(sched, now):
-                continue
-            sid = source.get("id")
-            if self._last_triggered.get(sid) == minute_key:
-                continue  # 本分钟已触发过
             if is_running(sid):
-                continue  # 重叠保护：仍在运行则跳过本次
+                continue  # 重叠保护
+            if self._last_triggered.get(sid) == minute_key:
+                continue  # 本分钟已触发过（正常调度或前一个重试）
+            source = get_crawl_source_store().get(self._tenant_id, sid)
+            if source is None:
+                continue  # 源已删除：留行展示终局，不重试
+            if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
+                continue  # 源已停用：不自动重试
+            if is_source_paused(source):
+                continue  # 反爬暂停冷却期：不自动重试（避免空耗配额与对方资源）
+            remain = budget(self._tenant_id)
+            if remain is not None and remain <= 0:
+                reschedule_retry(row["id"], datetime.now() + timedelta(minutes=5))
+                continue  # 配额恢复后再试
+            if not claim_due_retry(row["id"]):
+                continue  # 已被其他实例捞走
             self._last_triggered[sid] = minute_key
-            logger.info("⏰ 爬虫定时触发: [%s] @ %s", source.get("name"), minute_key)
+            attempt = int(row.get("retry_count") or 0) + 1
+            logger.info("⏰ 爬虫重试触发: [%s] 原任务=%s 第 %s 次尝试", source.get("name"), row["id"], attempt)
             try:
-                await launch_run(source, self._tenant_id, trigger="schedule")
+                await launch_run(source, self._tenant_id, trigger="schedule_retry",
+                                 initial_retry_count=int(row.get("retry_count") or 0))
             except RuntimeError as e:
-                logger.warning("⏰ 爬虫定时触发被拦截 [%s]: %s", source.get("name"), e)
+                # 配额/正在抓取等拦截：已 claim 的重试不能静默丢 → 重新排期
+                reschedule_retry(row["id"], datetime.now() + timedelta(minutes=5))
+                logger.warning("⏰ 爬虫重试被拦截 [%s]: %s", source.get("name"), e)
             except Exception as e:
-                logger.error("⏰ 爬虫定时触发失败 [%s]: %s", source.get("name"), type(e).__name__)
+                logger.error("⏰ 爬虫重试失败 [%s]: %s", source.get("name"), type(e).__name__)
 
     def _due(self, sched: dict, now: time.struct_time) -> bool:
         """前端调度类型：daily（每天 hour:00）/ cron（5 字段）/ manual（永不）。"""
@@ -97,20 +162,42 @@ class CrawlScheduler:
         return False  # manual / off / 未知
 
     def _maybe_cleanup(self, now: time.struct_time) -> None:
-        """每日一次：按 crawl_snapshot_ttl_days 清理超期版本快照（0=关闭）。"""
+        """每日一次：(1) 快照 TTL 清理（crawl_snapshot_ttl_days，0=关闭）；
+        (2) 清扫崩溃残留的 running 任务行（P0 生产加固，与 TTL 开关无关）。
+        """
         day = time.strftime("%Y-%m-%d", now)
         if day == self._last_cleanup_day:
             return
         self._last_cleanup_day = day
         ttl = settings.crawl_snapshot_ttl_days
-        if not ttl or ttl <= 0:
-            return
+        if ttl and ttl > 0:
+            try:
+                n = cleanup_expired_versions(self._tenant_id, ttl)
+                if n:
+                    logger.info("⏰ 快照 TTL 清理: tenant=%s, days=%s, deleted=%s", self._tenant_id, ttl, n)
+            except Exception as e:
+                logger.warning("⏰ 快照 TTL 清理失败: %s", e)
         try:
-            n = cleanup_expired_versions(self._tenant_id, ttl)
+            n = mark_stale_runs(self._tenant_id, settings.crawl_stale_run_hours,
+                                exclude_run_ids=get_running_run_ids())
             if n:
-                logger.info("⏰ 快照 TTL 清理: tenant=%s, days=%s, deleted=%s", self._tenant_id, ttl, n)
+                logger.info("⏰ stale running 清扫: tenant=%s, 标记失效=%s", self._tenant_id, n)
         except Exception as e:
-            logger.warning("⏰ 快照 TTL 清理失败: %s", e)
+            logger.warning("⏰ stale running 清扫失败: %s", e)
+        # 反爬暂停冷却到期的源：清掉过期 paused 标志（读侧 is_source_paused 已惰性放行，此处整理状态）
+        try:
+            from .anticrawl import _lazy_clear_expired
+            store = get_crawl_source_store()
+            cleared = 0
+            for s in store.list(self._tenant_id):
+                fresh = _lazy_clear_expired(s)
+                if fresh:
+                    store.update_runtime(self._tenant_id, s.get("id", ""), {"anti_crawl": fresh})
+                    cleared += 1
+            if cleared:
+                logger.info("⏰ 反爬暂停过期清除: tenant=%s, 清除=%s", self._tenant_id, cleared)
+        except Exception as e:
+            logger.warning("⏰ 反爬暂停过期清除失败: %s", e)
 
 
 # ── 全局单例 ──

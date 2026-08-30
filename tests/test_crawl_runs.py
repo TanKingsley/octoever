@@ -593,3 +593,54 @@ class TestRoutes:
         assert c.get(f"/api/v1/crawl/tasks/{rid2}/export", headers=h).status_code == 409
         assert c.get("/api/v1/crawl/tasks/999999/export", headers=h).status_code == 404
         assert c.get(f"/api/v1/crawl/tasks/{rid}/export").status_code == 401
+
+
+class TestDrainInflight:
+    """优雅停机排干（P2-D2）：drain_inflight_runs 等待在跑任务 / 超时取消。
+
+    注意：task 与 drain 必须在**同一事件循环**内 —— asyncio.run 每次新建循环，
+    跨循环 await 会报「Future attached to a different loop」，故 spawn 与 drain 同放一个协程。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_inflight(self):
+        """_INFLIGHT 是模块级状态，测试前后清理防串扰。"""
+        from octoever.crawl.runner import _INFLIGHT
+        for t in list(_INFLIGHT):
+            t.cancel()
+        _INFLIGHT.clear()
+        yield
+        for t in list(_INFLIGHT):
+            t.cancel()
+        _INFLIGHT.clear()
+
+    def _spawn_and_drain(self, task_fn, timeout):
+        from octoever.crawl.runner import _INFLIGHT, drain_inflight_runs
+
+        async def _main():
+            task = asyncio.ensure_future(task_fn())
+            _INFLIGHT.add(task)
+            task.add_done_callback(_INFLIGHT.discard)
+            left = await drain_inflight_runs(timeout=timeout)
+            return task, left
+
+        return asyncio.run(_main())
+
+    def test_drains_completed_runs(self):
+        """在跑任务自然结束 → drain 等其排干返回 0。"""
+        task, left = self._spawn_and_drain(lambda: asyncio.sleep(0.2), timeout=10)
+        assert left == 0
+        assert task.done()
+        assert not task.cancelled()
+
+    def test_timeout_cancels_stuck_runs(self):
+        """超时未完成 → 取消并返回剩余数（CancelledError 分支兜底由 stale 清扫）。"""
+        task, left = self._spawn_and_drain(lambda: asyncio.sleep(10), timeout=0.2)
+        assert left == 1
+        assert task.cancelled()
+
+    def test_empty_returns_zero(self):
+        """无在跑任务 → 直接返回 0（不阻塞）。"""
+        from octoever.crawl.runner import _INFLIGHT, drain_inflight_runs
+        _INFLIGHT.clear()
+        assert asyncio.run(drain_inflight_runs(timeout=0.1)) == 0

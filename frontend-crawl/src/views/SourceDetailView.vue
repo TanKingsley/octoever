@@ -64,7 +64,6 @@
         <div class="kv"><span class="kv-k">列表选择器</span><span class="kv-v mono">{{ src.parse.selector || '—' }}</span></div>
         <div class="kv"><span class="kv-k">内容选择器</span><span class="kv-v mono">{{ src.parse.content_selector || '—' }}</span></div>
         <div class="kv"><span class="kv-k">翻页规则</span><span class="kv-v mono">{{ src.parse.pagination || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">字段映射</span><span class="kv-v">{{ arr(src.fields) }}</span></div>
       </div>
 
       <div class="card detail-sec">
@@ -82,10 +81,8 @@
               : '已关闭 · 仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}
           </span>
         </div>
-        <div class="kv"><span class="kv-k">增量采集</span><span class="kv-v">{{ yesNo(src.incremental) }}</span></div>
         <div class="kv"><span class="kv-k">喂给知识库</span><span class="kv-v">{{ yesNo(src.to_rag) }}</span></div>
         <div class="kv"><span class="kv-k">原文保留</span><span class="kv-v">{{ src.raw_retention_days }} 天</span></div>
-        <div class="kv"><span class="kv-k">提取配置</span><span class="kv-v mono">{{ src.extract_config_id || '—' }}</span></div>
       </div>
 
       <div class="card detail-sec">

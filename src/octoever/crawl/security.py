@@ -28,13 +28,30 @@ _URL_HOST_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^/@\s]+@)?(\[[^\]]*\]|[^/:?
 
 
 def extract_host(value: str) -> str | None:
-    """从 URL / 裸域名 / host:port 里取出主机名（去 scheme / userinfo / 端口 / IPv6 方括号），小写。"""
+    """从 URL / 裸域名 / host:port 里取出主机名（去 scheme / userinfo / 端口 / IPv6 方括号 / 尾点），小写。"""
     v = (value or "").strip()
     if not v:
         return None
+    # userinfo（user:pass@）先剥掉再匹配：`http://user:pass@::1/` 这类「裸 IPv6 + 账号密码」会
+    # 让 host 组 `[^/:?#\s]+` 把 "user" 误当 host（正则只锚开头不锚结尾），从而漏判内网 IPv6。
+    if "@" in v:
+        scheme, sep, rest = v.partition("://")
+        if sep and "@" in rest:
+            rest = rest.rsplit("@", 1)[1]
+            v = f"{scheme}://{rest}"
     m = _URL_HOST_RE.match(v)
-    host = m.group(1) if m else v.split(":", 1)[0].strip()
-    host = host.strip("[]").lower()
+    if m:
+        host = m.group(1)
+    else:
+        # 正则覆盖不到的形态：裸 host:port / 裸 IPv6（`http://::1/`、`::ffff:127.0.0.1` 无方括号）。
+        # 此时 `v.split(":", 1)[0]` 会拿到 scheme（如 "http"）→ 漏判 —— 取 `://` 后首个 `/` 前的段，
+        # 若含 ≥2 个冒号按裸 IPv6 整段当 host（含 ::ffff:x.x.x.x 与内嵌内网 IPv4）。
+        seg = v.split("://", 1)[1] if "://" in v else v
+        seg = seg.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        if "@" in seg:
+            seg = seg.rsplit("@", 1)[1]
+        host = seg if seg.count(":") >= 2 else v.split(":", 1)[0].strip()
+    host = host.strip("[]").lower().rstrip(".")  # 尾点域名（example.com.）与 IPv6 方括号一并剥掉
     return host or None
 
 
@@ -42,9 +59,18 @@ def is_internal_host(host: str | None) -> bool:
     """host 指向内网 / 环回 / 保留网段？"""
     if not host:
         return False
-    host = host.strip()
+    host = host.strip().rstrip(".")
     try:
         ip = ipaddress.ip_address(host)
+        # IPv4-compatible IPv6（::a.b.c.d，高 96 位全 0）：取其内嵌 IPv4 再判内网，
+        # 否则 `::10.0.0.1` 这类在 Python 中 is_global=True 的地址会漏判内网网段。
+        # 合法全局 IPv6（低 32 位恰似内网 IPv4）高 96 位非 0 → 不受影响。
+        if ip.version == 6 and ip.packed[:12] == b"\0" * 12:
+            try:
+                v4 = ipaddress.IPv4Address(ip.packed[12:])
+                return v4.is_unspecified or v4.is_multicast or not v4.is_global
+            except (ipaddress.AddressValueError, TypeError):
+                pass
         # is_global=False 覆盖私有/环回/链路本地/保留/共享/广播；组播与未指定地址单独判定
         # （Python 3.11 中组播 is_global=True，但抓取组播目标同样应拦截）
         return ip.is_unspecified or ip.is_multicast or not ip.is_global
@@ -67,12 +93,12 @@ def find_internal_targets(values) -> list[str]:
 # ───────────────────────── 全局域名黑名单 ─────────────────────────
 
 def _normalize_domain(d: str) -> str:
-    """域名条目归一化：小写、去 `*.` 前缀 / 开头点 / `www.` / 空白。"""
+    """域名条目归一化：小写、去 `*.` 前缀 / 开头点 / `www.` / 尾点 / 空白。"""
     d = (d or "").strip().lower()
     d = d.lstrip("*.").lstrip(".")
     if d.startswith("www."):
         d = d[4:]
-    return d
+    return d.rstrip(".")  # 尾点域名（evil.com.）与裸域同判
 
 
 def normalize_blacklist(entries) -> list[str]:
@@ -95,12 +121,24 @@ def load_domain_blacklist() -> list[str]:
     return normalize_blacklist(raw.split(","))
 
 
+class BlacklistBlocked(Exception):
+    """抓取目标（含重定向链上任意一跳）命中全局域名黑名单 —— fetcher 抛出、engine 捕获。
+
+    与 `_may_fetch` 的抓前预检互补：预检拦的是种子/入链 URL 本身，这里拦的是跟随重定向后
+    落到黑名单域的情况。黑名单判定确定性，无需跨代理/退避重试。
+    """
+
+    def __init__(self, host: str):
+        super().__init__(f"目标域名命中全局域名黑名单: {host}")
+        self.host = host
+
+
 def is_blacklisted_host(host: str | None, blacklist: list[str] | None = None) -> bool:
     """host 是否命中黑名单：等于某条目或是其子域（example.com 封 sub.example.com）。
     黑名单为空 → False；host 缺失/非法 → False。host 应来自 extract_host（已小写）。"""
     if not host:
         return False
-    host = host.strip().lower()
+    host = host.strip().lower().rstrip(".")
     if host.startswith("www."):
         host = host[4:]
     bl = blacklist if blacklist is not None else load_domain_blacklist()
@@ -135,7 +173,7 @@ def bare_domain(value: str) -> str:
     if "@" in v:
         v = v.rsplit("@", 1)[1]
     v = v.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
-    return v.lower().removeprefix("www.")
+    return v.lower().removeprefix("www.").rstrip(".")
 
 
 def host_in_allowed(host: str | None, allowed) -> bool:
@@ -145,7 +183,7 @@ def host_in_allowed(host: str | None, allowed) -> bool:
     因此把完整 URL（如 `https://news.baidu.com/`）填进授权域名也等价于裸域名，不会误拒。
     host 应来自 domain_of（已小写 + 去 www.）。
     """
-    h = (host or "").strip().lower()
+    h = (host or "").strip().lower().rstrip(".")
     if not h:
         return False
     for d in allowed or []:

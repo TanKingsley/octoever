@@ -10,8 +10,15 @@ _run_state 原在 routes.py（进程内存态，GET /sources 的 run_state 展�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+from datetime import datetime
+
+from ..config import settings
+from ..utils.tracing import trace_context
+from . import metrics
+from .locks import distributed_lock
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +30,11 @@ _run_state_lock = asyncio.Lock()
 # run_crawl 边界检查后抛出 CrawlCancelled → 任务按 status=cancelled 回写）
 _cancel_by_run_id: dict[int, asyncio.Event] = {}
 _cancel_lock = asyncio.Lock()
+
+# 优雅停机：当前在跑任务集合（launch_run create_task 后入集，done_callback 出集）。
+# shutdown 时 drain_inflight_runs 排干等待，超时取消 → _execute_run 的
+# asyncio.CancelledError 分支尽力按 status=cancelled 回写，回写失败由 stale 清扫兜底。
+_INFLIGHT: set[asyncio.Task] = set()
 
 
 def get_run_state(source_id: str) -> dict:
@@ -40,106 +52,297 @@ def get_cancel_event(run_id: int) -> asyncio.Event | None:
     return _cancel_by_run_id.get(run_id)
 
 
-async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit: int = 200) -> dict:
+def get_running_run_ids() -> set[int]:
+    """本进程正跑的任务 run_id 集合（调度器 stale 清扫排除长抓取，防误杀）。"""
+    return {int(st["run_id"]) for st in _run_state.values()
+            if st.get("running") and st.get("run_id")}
+
+
+def _running_count() -> int:
+    """当前正在运行的采集源数（进程内），供 crawl_running_sources Gauge。"""
+    return sum(1 for st in _run_state.values() if st.get("running"))
+
+
+async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit: int = 200,
+                     initial_retry_count: int = 0) -> dict:
     """创建任务行 + 置运行态 + 后台执行。已在运行 → 抛 RuntimeError（路由转 409）。
 
     手动端点与调度器共用；source 必须是 approved + enabled（调用方负责校验）。
     当日配额已用尽 → 抛 QuotaExceeded（RuntimeError 子类）：手动端点转 429，调度器跳过。
+
+    跨进程单飞（P0 生产加固）：per-source 分布式锁（crawl:run:{tenant}:{sid}，抢锁超时 5s，
+    抢不到 = 另有实例在做 → 409）；锁内再查 crawl_runs 现有 running 行 —— 新于
+    `crawl_stale_run_hours` 拒绝，旧于视为进程崩溃残留 → 标记失效后放行。
+    `initial_retry_count`：重试链继承的已累计尝试数（调度重试阶段传入），使 max_retries 全局有效。
     """
     from .quota import QuotaExceeded, budget
-    from .runs_store import start_run
+    from .runs_store import find_active_run, finish_run, start_run
 
     # 配额预算先于建任务行：剩余 ≤ 0 → 拒绝启动（不产生任务行，避免「占坑 0 抓取」）
     budget_remaining = budget(tenant_id)
     if budget_remaining is not None and budget_remaining <= 0:
         raise QuotaExceeded(f"每日抓取配额已用尽（{budget(tenant_id)} 页剩余），请明日再试或调整配额")
 
+    # 反爬暂停冷却期：paused 且未到期 → SourcePaused（RuntimeError 子类，路由统一转 409）。
+    # 定时/手动「立即抓取」全拦；preview 不经过此（试抓探测性，误伤源）。
+    from .anticrawl import assert_source_active
+    assert_source_active(source)
+
     sid = source["id"]
     cancel_event = asyncio.Event()
-    async with _run_state_lock:
-        cur = _run_state.get(sid)
-        if cur and cur.get("running"):
+    stale_hours = max(1, int(settings.crawl_stale_run_hours or 24))
+    async with distributed_lock(f"crawl:run:{tenant_id}:{sid}", timeout=5) as locked:
+        if not locked:
             raise RuntimeError("该采集源正在抓取中，请稍候")
-        run_id = start_run(tenant_id, sid, source.get("name", ""), trigger)
-        _run_state[sid] = {
-            "running": True,
-            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "finished_at": "",
-            "fetched": 0,
-            "produced": 0,
-            "error": "",
-            "run_id": run_id,
-        }
-        async with _cancel_lock:
-            _cancel_by_run_id[run_id] = cancel_event
+        async with _run_state_lock:
+            cur = _run_state.get(sid)
+            if cur and cur.get("running"):
+                raise RuntimeError("该采集源正在抓取中，请稍候")
+            # 跨进程单飞（DB 侧）：已有 running 行 → 新鲜拒绝 / 超期视为崩溃残留放行
+            existing = find_active_run(tenant_id, sid)
+            if existing:
+                try:
+                    started = datetime.strptime(existing.get("started_at") or "", "%Y-%m-%d %H:%M:%S")
+                    age_hours = (datetime.now() - started).total_seconds() / 3600.0
+                except ValueError:
+                    age_hours = 0.0  # 解析失败视为新鲜 → 保守拒绝
+                if age_hours < stale_hours:
+                    raise RuntimeError("该采集源正在抓取中，请稍候")
+                finish_run(existing["id"], status="error", fetched=0, produced=0,
+                           error="运行超时被标记为失效（进程可能已崩溃）")
+                logger.info("[爬取运行][%s] 标记崩溃残留 running 行为失效: run_id=%s", sid, existing["id"])
+            run_id = start_run(tenant_id, sid, source.get("name", ""), trigger,
+                               retry_count=initial_retry_count)
+            _run_state[sid] = {
+                "running": True,
+                "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "finished_at": "",
+                "fetched": 0,
+                "produced": 0,
+                "error": "",
+                "run_id": run_id,
+            }
+            metrics.set_running(tenant_id, _running_count())
+            async with _cancel_lock:
+                _cancel_by_run_id[run_id] = cancel_event
     limit = max(1, min(1000, int(fetch_limit or 200)))
-    asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event, budget_remaining))
+    task = asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event, budget_remaining,
+                                            trigger=trigger))
+    # 登记在跑任务：优雅停机排干 + 完成即出集（done_callback 收到 task 参数，set.discard 直接吞）
+    _INFLIGHT.add(task)
+    task.add_done_callback(_INFLIGHT.discard)
     return {"run_id": run_id, "trigger": trigger, "fetch_limit": limit}
+
+
+async def drain_inflight_runs(timeout: float = 30) -> int:
+    """优雅停机排干在跑抓取任务：等待 _INFLIGHT 全部完成，最长 timeout 秒。
+
+    超时未完成的 → 取消（CancelledError 分支尽力按 status=cancelled 回写；
+    回写失败由既有 stale 清扫兜底）。返回超时剩余任务数（0 = 全部排干）。
+    """
+    if not _INFLIGHT:
+        return 0
+    pending = list(_INFLIGHT)
+    logger.info("[爬取运行] 优雅停机：等待 %d 个在跑任务排干（最长 %ss）…", len(pending), timeout)
+    done, not_done = await asyncio.wait(pending, timeout=timeout)
+    if not_done:
+        logger.warning("[爬取运行] 优雅停机超时：%d 个任务未在 %ss 内完成，取消（stale 清扫兜底）",
+                       len(not_done), timeout)
+        for t in not_done:
+            t.cancel()
+        await asyncio.gather(*not_done, return_exceptions=True)
+    else:
+        logger.info("[爬取运行] 优雅停机：%d 个在跑任务全部排干", len(pending))
+    return len(not_done)
 
 
 async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: int,
                        cancel_event: asyncio.Event | None = None,
-                       fetch_budget: int | None = None) -> None:
+                       fetch_budget: int | None = None,
+                       trigger: str = "manual") -> None:
     """后台执行：run_crawl → 漂移评估 → 落库/快照 → 任务行完成回写。异常写 error 不悬挂。
 
     手动终止（stop 端点置位 cancel_event → run_crawl 抛 CrawlCancelled）按
     status=cancelled 回写，与普通失败区分。fetch_budget=当日剩余配额预算（None=不限）。
+
+    `trigger`：决定失败是否布防自动重试（仅 schedule/schedule_retry），并据此在
+    **终局失败**（非取消、且重试已耗尽）时触发采集任务失败告警。
     """
+    from .anticrawl import AntiCrawlBlocked, pause_source
     from .engine import CrawlCancelled, run_crawl
-    from .drift import record_run
+    from .drift import hit_rate, record_run
     from .persist import persist_crawl_results
-    from .runs_store import finish_run
+    from .quality import evaluate_quality, record_quality
+    from .runs_store import finish_run, is_retryable_error
 
     sid = source["id"]
-    emit = lambda level, msg: logger.info("[爬取运行][%s] %s: %s", sid, level, msg)
+    emit = lambda level, msg: logger.info("[爬取运行][%s][run:%d] %s: %s", sid, run_id, level, msg)
     status = "success"
     error = ""
     persist: dict = {}
     fetched = 0
     produced = 0
     failed_urls: list = []
+    quality: dict | None = None
+    suppress_failure_alert = False  # 反爬暂停已单独告警（crawl_anticrawl_pause），跳过通用失败告警
+    t0 = time.monotonic()
+    # trace_id = 任务行 id，JSON 日志格式下该运行内全部模块日志自动携带（任务 ↔ 日志可关联）
+    with trace_context(f"run-{run_id}"):
+        try:
+            stats: dict = {}
+            items = await run_crawl(source, emit_log=emit, tenant_id=tenant_id,
+                                    fetch_limit=fetch_limit, stats=stats,
+                                    cancel_event=cancel_event, fetch_budget=fetch_budget)
+            failed_urls = stats.get("failed_urls", [])
+            try:
+                await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)
+            except Exception as e:
+                logger.warning("[爬取运行][%s] 漂移评估失败: %s", sid, type(e).__name__)
+            # 命中率 Gauge 不 gate 在 drift.enabled（观测独立于告警规则）
+            metrics.set_hit_rate(sid, tenant_id, hit_rate(stats))
+            # 内容质量护栏：空产出/全重复/低文本 标注 + 连续 N 次全空告警（任务行 status 仍 success）
+            quality = evaluate_quality(stats, items, source)
+            try:
+                await record_quality(source, stats, quality, emit_log=emit, tenant_id=tenant_id)
+            except Exception as e:
+                logger.warning("[爬取运行][%s] 质量评估失败: %s", sid, type(e).__name__)
+            fetched = int(stats.get("fetched") or 0)
+            produced = len(items)
+            persist = await persist_crawl_results(tenant_id, source, items, task_id=str(run_id))
+            if persist.get("error"):
+                error = persist["error"]
+            logger.info("[爬取运行][%s] 完成: 产出 %d 条, 落库 %d/%d",
+                        sid, produced, persist.get("saved", 0), produced)
+        except CrawlCancelled:
+            status = "cancelled"
+            error = "已手动终止"
+            # run_crawl 抛异常 → 上方「fetched = stats[...]」未执行；终止时补抓已抓取部分
+            fetched = int(stats.get("fetched") or 0)
+            failed_urls = stats.get("failed_urls", [])
+            logger.info("[爬取运行][%s] 已手动终止 (run_id=%s, fetched=%s)", sid, run_id, fetched)
+        except AntiCrawlBlocked as e:
+            # 反爬自适应：连续 403/429 → 任务行 error + 落暂停态 + 单独告警（不布防重试，避免空耗配额）
+            status = "error"
+            error = "反爬自动暂停：连续 403/429 被判定为反爬拦截"
+            suppress_failure_alert = True
+            logger.warning("[爬取运行][%s] 反爬拦截终止本轮: %s", sid, e)
+            fetched = int(stats.get("fetched") or 0)
+            failed_urls = stats.get("failed_urls", [])
+            try:
+                from .source_store import get_crawl_source_store
+                pause_source(get_crawl_source_store(), tenant_id, sid, "连续 403/429",
+                             settings.crawl_anticrawl_pause_seconds)
+                emit("WARN", f"已暂停源 {sid}（冷却 {settings.crawl_anticrawl_pause_seconds}s）")
+            except Exception as pe:
+                logger.warning("[爬取运行][%s] 暂停状态写失败: %s", sid, type(pe).__name__)
+            asyncio.create_task(_send_pause_alert(source, tenant_id, sid))
+        except asyncio.CancelledError:
+            # 服务关闭（优雅停机排干超时取消）→ 按 cancelled 回写；CancelledError 是 BaseException，
+            # 必须显式 except（上方 except Exception 捕不到）。finish_run 为同步调用，finally 内
+            # 不受再取消影响；回写失败由既有 stale 清扫兜底。
+            status = "cancelled"
+            error = "服务关闭（优雅停机排干超时）"
+            fetched = int(stats.get("fetched") or 0)
+            failed_urls = stats.get("failed_urls", [])
+            logger.info("[爬取运行][%s] 服务关闭取消 (run_id=%s, fetched=%s)", sid, run_id, fetched)
+        except Exception as e:
+            status = "error"
+            error = f"{type(e).__name__}: {e}"
+            logger.error("[爬取运行][%s] 失败: %s", sid, type(e).__name__, exc_info=True)
+        finally:
+            try:
+                # 失败自动重试布防：仅定时触发的可重试失败，finish_run 内原子写 next_retry_at
+                retry_policy = None
+                if status == "error" and is_retryable_error(error, trigger):
+                    retry_policy = {
+                        "max_retries": settings.crawl_retry_max_retries,
+                        "base_seconds": settings.crawl_retry_base_seconds,
+                        "cap_seconds": settings.crawl_retry_cap_seconds,
+                    }
+                result = finish_run(run_id, status=status, fetched=fetched, produced=produced,
+                                    error=error,
+                                    target_table=persist.get("target_table", ""),
+                                    datasource_id=persist.get("datasource_id", ""),
+                                    failed_urls=failed_urls, retry_policy=retry_policy,
+                                    quality_flags=json.dumps(quality, ensure_ascii=False)
+                                    if quality is not None else "")
+            except Exception as e:
+                logger.error("[爬取运行][%s] 任务行回写失败: %s", sid, type(e).__name__)
+                result = {"scheduled": False}
+            # 终局失败（非取消、且未布防自动重试、且非反爬暂停单独告警路径）→ 异步发告警
+            if status == "error" and not result.get("scheduled") and not suppress_failure_alert:
+                asyncio.create_task(_send_failure_alert(source, tenant_id, run_id, error))
+            # 任务级可观测性：时长 Histogram + 结果分类 Counter + 运行中 Gauge
+            metrics.run_finished(sid, tenant_id, status, time.monotonic() - t0)
+            metrics.set_running(tenant_id, _running_count())
+            async with _cancel_lock:
+                _cancel_by_run_id.pop(run_id, None)
+            _run_state[sid].update({
+                "running": False,
+                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "fetched": fetched,
+                "produced": produced,
+                "error": error,
+            })
+
+
+async def _send_failure_alert(source: dict, tenant_id: str, run_id: int, error: str) -> None:
+    """采集任务终局失败告警：源配置 `alerts` 未启用/无渠道 → 静默跳过。
+
+    复用 drift 同款告警链路（send_alert_to_channels → 盖 rule 元数据 → add_history）。
+    整体 try/except，告警失败绝不影响运行收尾。Quota/取消天然不进此路径。
+    """
     try:
-        stats: dict = {}
-        items = await run_crawl(source, emit_log=emit, tenant_id=tenant_id,
-                                fetch_limit=fetch_limit, stats=stats,
-                                cancel_event=cancel_event, fetch_budget=fetch_budget)
-        failed_urls = stats.get("failed_urls", [])
-        try:
-            await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)
-        except Exception as e:
-            logger.warning("[爬取运行][%s] 漂移评估失败: %s", sid, type(e).__name__)
-        fetched = int(stats.get("fetched") or 0)
-        produced = len(items)
-        persist = await persist_crawl_results(tenant_id, source, items, task_id=str(run_id))
-        if persist.get("error"):
-            error = persist["error"]
-        logger.info("[爬取运行][%s] 完成: 产出 %d 条, 落库 %d/%d",
-                    sid, produced, persist.get("saved", 0), produced)
-    except CrawlCancelled:
-        status = "cancelled"
-        error = "已手动终止"
-        # run_crawl 抛异常 → 上方「fetched = stats[...]」未执行；终止时补抓已抓取部分
-        fetched = int(stats.get("fetched") or 0)
-        failed_urls = stats.get("failed_urls", [])
-        logger.info("[爬取运行][%s] 已手动终止 (run_id=%s, fetched=%s)", sid, run_id, fetched)
+        alerts = source.get("alerts") if isinstance(source.get("alerts"), dict) else {}
+        channels = [str(c) for c in (alerts.get("channels") or []) if c]
+        if not alerts.get("enabled") or not channels:
+            return
+        from ..alerts.senders import send_alert_to_channels
+        from ..alerts.store import get_alert_store
+        store = get_alert_store(tenant_id)
+        message = (f"采集任务失败（终局，重试已耗尽）：采集源「{source.get('name', '')}」"
+                   f" run_id={run_id}。错误：{error}")
+        entries = await send_alert_to_channels(channels, store, message)
+        for entry in entries:
+            entry.rule_id = "crawl_failure"
+            entry.rule_name = "采集任务失败告警"
+            entry.task_id = str(run_id)
+            entry.task_name = source.get("name", "")
+            store.add_history(entry)
+        if entries:
+            logger.info("[爬取运行][%s] 失败告警已发送: run_id=%s channels=%s",
+                        source.get("id"), run_id, channels)
     except Exception as e:
-        status = "error"
-        error = f"{type(e).__name__}: {e}"
-        logger.error("[爬取运行][%s] 失败: %s", sid, type(e).__name__)
-    finally:
-        try:
-            finish_run(run_id, status=status, fetched=fetched, produced=produced, error=error,
-                       target_table=persist.get("target_table", ""),
-                       datasource_id=persist.get("datasource_id", ""),
-                       failed_urls=failed_urls)
-        except Exception as e:
-            logger.error("[爬取运行][%s] 任务行回写失败: %s", sid, type(e).__name__)
-        async with _cancel_lock:
-            _cancel_by_run_id.pop(run_id, None)
-        _run_state[sid].update({
-            "running": False,
-            "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "fetched": fetched,
-            "produced": produced,
-            "error": error,
-        })
+        logger.warning("[爬取运行][%s] 失败告警异常（不影响运行收尾）: %s",
+                       source.get("id"), type(e).__name__)
+
+
+async def _send_pause_alert(source: dict, tenant_id: str, source_id: str) -> None:
+    """反爬自动暂停告警（rule_id=crawl_anticrawl_pause）：渠道取源 alerts，未启用/无渠道 → 跳过。
+
+    与失败告警同链路（send_alert_to_channels → 盖 rule 元数据 → add_history），整体 try/except。
+    """
+    try:
+        alerts = source.get("alerts") if isinstance(source.get("alerts"), dict) else {}
+        channels = [str(c) for c in (alerts.get("channels") or []) if c]
+        if not alerts.get("enabled") or not channels:
+            return
+        from ..alerts.senders import send_alert_to_channels
+        from ..alerts.store import get_alert_store
+        store = get_alert_store(tenant_id)
+        message = (f"采集源「{source.get('name', '')}」连续 403/429 被判定为反爬拦截，"
+                   f"已自动暂停（冷却 {settings.crawl_anticrawl_pause_seconds}s 后自动恢复）。"
+                   f"请检查站点是否改版 / 反爬升级，或超管手动恢复。")
+        entries = await send_alert_to_channels(channels, store, message)
+        for entry in entries:
+            entry.rule_id = "crawl_anticrawl_pause"
+            entry.rule_name = "反爬自动暂停告警"
+            entry.task_id = source_id
+            entry.task_name = source.get("name", "")
+            store.add_history(entry)
+        if entries:
+            logger.info("[爬取运行][%s] 反爬暂停告警已发送: source=%s channels=%s",
+                        source_id, source_id, channels)
+    except Exception as e:
+        logger.warning("[爬取运行][%s] 反爬暂停告警异常（不影响运行收尾）: %s",
+                       source_id, type(e).__name__)

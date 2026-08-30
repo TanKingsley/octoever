@@ -117,6 +117,7 @@ async def lifespan(app: FastAPI):
     from .background import (
         run_warmup, run_email_scheduler, run_file_cleanup,
         run_cost_patrol, run_cost_flush, run_text_chars_backfill,
+        run_backup, run_usage_patrol,
     )
 
     if settings.embedding_provider == "local":
@@ -146,18 +147,38 @@ async def lifespan(app: FastAPI):
     _asyncio.create_task(run_cost_flush(_stop_patrol))
     logger.info("   Cost:  成本批量刷盘已启动（每30秒）")
 
+    _stop_backup = _asyncio.Event()
+    if settings.backup_enabled:
+        _asyncio.create_task(run_backup(_stop_backup))
+        logger.info(f"   Backup: 每日自动备份已启用（{settings.backup_hour}:00，目录 {settings.backup_dir}）")
+    else:
+        logger.info("   Backup: 未启用（设置 BACKUP_ENABLED=true 开启每日自动备份）")
+
+    _stop_usage = _asyncio.Event()
+    _asyncio.create_task(run_usage_patrol(_stop_usage))
+    logger.info(f"   Usage:  配额/磁盘巡检已启动（每{settings.crawl_usage_patrol_interval_seconds}秒检查，"
+                f"配额预警线{settings.crawl_quota_warn_pct}%，磁盘预警线{settings.crawl_disk_warn_pct}%）")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
     _stop_email.set()
     _stop_file.set()
     _stop_patrol.set()
-    # 停止智能提取调度器与任务引擎（per-tenant）
+    _stop_backup.set()
+    _stop_usage.set()
+    # 停止智能提取调度器、任务引擎与爬虫调度器（per-tenant）——先停调度器防停机期间新起任务
     try:
         from octoever.tenant import get_tenant_registry
         await get_tenant_registry().shutdown()
     except Exception as e:
         logger.warning(f"停止后台调度器失败: {e}")
+    # 排干在跑抓取任务（最长 30s）：超时取消 → 任务行按 status=cancelled 回写，stale 清扫兜底
+    try:
+        from octoever.crawl.runner import drain_inflight_runs
+        await drain_inflight_runs(30)
+    except Exception as e:
+        logger.warning(f"排干在跑抓取任务失败: {e}")
     logger.info("🛑 OctoEver 服务关闭中...")
     shutdown_resources()
 
@@ -172,6 +193,16 @@ app = FastAPI(
     # /docs 被业务文档管理页面占用，Swagger 挪到 /api/docs
     docs_url="/api/docs",
 )
+
+
+@app.get("/healthz")
+async def healthz() -> dict:
+    """根路径轻量存活探针（liveness）：进程活着即 200，不查 DB / Chroma / Embedding。
+
+    供编排层 K8s/容器探针用，避免健康检查本身拖垮数据库；深度就绪检查见
+    /api/v1/health（DB+Chroma+Embedding+LLM 配置，compose healthcheck 已接）。
+    """
+    return {"status": "ok"}
 
 # 静态资源禁用缓存（开发阶段，js/css 修改后立即生效）
 from starlette.middleware.base import BaseHTTPMiddleware

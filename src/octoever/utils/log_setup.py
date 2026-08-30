@@ -8,9 +8,11 @@ import json
 import logging
 import time
 
+from .tracing import get_trace_id
+
 
 class JSONFormatter(logging.Formatter):
-    """将日志记录格式化为单行 JSON。"""
+    """将日志记录格式化为单行 JSON。当前上下文存在 trace_id 时附加该字段。"""
 
     def format(self, record: logging.LogRecord) -> str:
         payload = {
@@ -19,6 +21,9 @@ class JSONFormatter(logging.Formatter):
             "logger": record.name,
             "msg": record.getMessage(),
         }
+        tid = get_trace_id()
+        if tid:
+            payload["trace_id"] = tid
         if record.exc_info and record.exc_info[0]:
             payload["exc"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False)

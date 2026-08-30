@@ -112,13 +112,16 @@ def materialize_snapshot(engine, rows: list[dict], shadow_table: str, live_table
             conn.execute(shadow.insert().values(**data))
 
 
-def apply_asof(sql: str, *, as_of, engine, tenant_id: str, dialect: str | None = None):
+def apply_asof(sql: str, *, as_of, engine, tenant_id: str, dialect: str | None = None,
+               request_token: str = ""):
     """NL2SQL as-of 改写：把 SQL 中命中爬虫快照的目标表 FROM 改指影子表。
 
     返回 (rewritten_sql, shadows: list[str], warns: list[str])。
     - 无 as_of / SQL 解析失败 / 无目标表命中 → 原 SQL 原样返回；
     - 命中多表（JOIN/CTE/子查询内的全部引用）逐表物化与改写；
-    - 单表物化失败不影响其它表（WARN 说明）。
+    - 单表物化失败不影响其它表（WARN 说明）；
+    - `request_token`：并发请求下影子表名含唯一 token（`__asof_{ver}_{token}`），
+      多用户同时回溯同一版本不再互踩同名影子表（DROP/CREATE 交错即坏）。
     """
     import sqlglot
     from sqlglot import exp
@@ -153,7 +156,8 @@ def apply_asof(sql: str, *, as_of, engine, tenant_id: str, dialect: str | None =
             if warn:
                 warns.append(warn)
             continue
-        shadow = f"__asof_{ver['id']}"
+        # 影子表名唯一化：同名表并发物化/清理会互踩，token 让每请求独享一张
+        shadow = f"__asof_{ver['id']}_{request_token}" if request_token else f"__asof_{ver['id']}"
         try:
             materialize_snapshot(engine, ver.get("data") or [], shadow, live_table=ver.get("target_table"))
             shadows.append(shadow)

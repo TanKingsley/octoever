@@ -51,7 +51,7 @@ def origin_of(url: str) -> str:
 
 
 def domain_of(url: str) -> str:
-    return urllib.parse.urlparse(url).netloc.lower().lstrip("www.")
+    return urllib.parse.urlparse(url).netloc.lower().lstrip("www.").rstrip(".")  # 尾点域名归一
 
 
 class RobotsChecker:

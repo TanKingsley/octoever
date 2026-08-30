@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from octoever.crawl.security import (
+    BlacklistBlocked,
     find_blacklisted,
     is_blacklisted_host,
     load_domain_blacklist,
@@ -64,6 +65,121 @@ class TestMatchSemantics:
     def test_find_blacklisted(self, _blacklist):
         assert find_blacklisted(["https://evil.com/x", "https://safe.org/y", "sub.scam.cn"]) == \
             ["https://evil.com/x", "sub.scam.cn"]
+
+
+# ───────────────────────── 重定向链黑名单（P2-B1） ─────────────────────────
+
+class TestRedirectChain:
+    def test_redirect_into_blacklisted_host_raises(self):
+        """P2-B1：源站允许、重定向目标命中黑名单 → 历史链检查在跟随完成后抛 BlacklistBlocked。
+
+        本地双服务：A(localhost) 302 → B(127.0.0.1)。黑名单只含 127.0.0.1，
+        原 host（localhost）不拦、跳转后 host（127.0.0.1）拦 —— 精确验证「链上任意一跳」。
+        """
+        import http.server
+        import threading
+
+        class HandlerB(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"hello"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args): pass
+
+        server_b = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HandlerB)
+        port_b = server_b.server_address[1]
+
+        class HandlerA(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{port_b}/ok")
+                self.end_headers()
+            def log_message(self, *args): pass
+
+        server_a = http.server.ThreadingHTTPServer(("localhost", 0), HandlerA)
+        port_a = server_a.server_address[1]
+        for s in (server_a, server_b):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            from octoever.crawl.fetcher import CrawlFetcher
+
+            async def go():
+                f = CrawlFetcher(blacklist=["127.0.0.1"], retries=0)
+                try:
+                    await f.fetch(f"http://localhost:{port_a}/start")
+                finally:
+                    await f.close()
+
+            with pytest.raises(BlacklistBlocked):
+                asyncio.run(go())
+        finally:
+            server_a.shutdown()
+            server_b.shutdown()
+            server_a.server_close()
+            server_b.server_close()
+
+    def test_safe_redirect_no_raise(self):
+        """P2-B1：重定向链全部不在黑名单 → 正常返回正文（对照）。"""
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"ok"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args): pass
+
+        server = http.server.ThreadingHTTPServer(("localhost", 0), Handler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            from octoever.crawl.fetcher import CrawlFetcher
+
+            async def go():
+                f = CrawlFetcher(blacklist=["evil.com"], retries=0)
+                try:
+                    status, body = await f.fetch(f"http://localhost:{port}/ok")
+                    return status, body
+                finally:
+                    await f.close()
+
+            status, body = asyncio.run(go())
+            assert status == 200
+            assert body == "ok"
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_engine_get_catches_blacklist_blocked(self, tmp_path, monkeypatch):
+        """P2-B1：engine _get 捕获 BlacklistBlocked → blocked 计数 +1、失败样本记录、产出 0、不计重试。"""
+        import octoever.crawl.engine as engine_mod
+
+        class Stub:
+            def __init__(self, **kw): pass
+            async def fetch(self, url):
+                raise BlacklistBlocked("evil.com")  # 模拟「重定向后落到黑名单域」
+            async def close(self): pass
+
+        monkeypatch.setattr(engine_mod, "CrawlFetcher", Stub)
+        src = {
+            "id": "cs_bl_rd", "name": "重定向黑名单源", "status": "approved", "enabled": True,
+            "type": "list_page", "seeds": ["https://safe.org/list"],
+            "allowed_domains": ["safe.org"], "respect_robots": False,
+            "user_agent": "TestBot", "raw_retention_days": 7,
+            "fetch": {"rate_per_min": 0, "timeout": 5, "retry": 0},
+            "parse": {"selector": "li.item a", "content_selector": "", "pagination": ""},
+        }
+        stats = {}
+        items = asyncio.run(engine_mod.run_crawl(
+            src, tenant_id="default", raw_root=tmp_path, rate_per_min=0, fetch_limit=5, stats=stats))
+        assert items == []
+        assert stats.get("blocked") == 1
+        assert stats["failed_urls"] and stats["failed_urls"][0]["reason"].startswith("全局域名黑名单:")
 
 
 # ───────────────────────── engine 运行时跳过 ─────────────────────────
@@ -227,3 +343,70 @@ class TestRoutes:
         r = c.post("/api/v1/crawl/preview", json=payload, headers=h)
         assert r.status_code == 400
         assert "全局域名黑名单" in r.json()["detail"]
+
+
+# ───────────────────────── preview 归属口径（P2-B3） ─────────────────────────
+
+class TestPreviewOwnership:
+    """试抓预览与正式运行授权口径一致：归属数据源联动（禁用源 400 / 种子越域 400 / 正常放行）。"""
+
+    @pytest.fixture(autouse=True)
+    def _jwt_secret(self, monkeypatch):
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "jwt_secret", "test-secret-preview-own")
+
+    def _client(self, role="editor"):
+        from octoever.main import app
+        from fastapi.testclient import TestClient
+        from octoever.auth.jwt_handler import create_token
+        from octoever.auth.user_store import UserStore
+        UserStore().create(f"po_{role}", "Po12345@!", "default", role=role)
+        token = create_token(f"po_{role}", "default", role)
+        return TestClient(app), {"Authorization": f"Bearer {token}"}
+
+    def _mk_ds(self, admin_c, admin_h, *, domain, enabled=True):
+        r = admin_c.post("/api/v1/crawl/data-sources",
+                         json={"name": "预览台账", "domain": domain, "category": "科技"},
+                         headers=admin_h)
+        assert r.status_code == 200
+        ds_id = r.json()["id"]
+        if not enabled:
+            assert admin_c.put(f"/api/v1/crawl/data-sources/{ds_id}",
+                               json={"enabled": False}, headers=admin_h).status_code == 200
+        return ds_id
+
+    def test_preview_linked_disabled_ds_400(self):
+        admin_c, admin_h = self._client("admin")
+        editor_c, editor_h = self._client("editor")
+        ds_id = self._mk_ds(admin_c, admin_h, domain="news.example.com", enabled=False)
+        payload = {"name": "预览源", "type": "single_page",
+                   "seeds": ["https://news.example.com/a"], "data_source_id": ds_id}
+        p = editor_c.post("/api/v1/crawl/preview", json=payload, headers=editor_h)
+        assert p.status_code == 400
+        assert "已停用" in p.json()["detail"]
+
+    def test_preview_seed_outside_ds_domain_400(self):
+        admin_c, admin_h = self._client("admin")
+        editor_c, editor_h = self._client("editor")
+        ds_id = self._mk_ds(admin_c, admin_h, domain="news.example.com")
+        payload = {"name": "预览源", "type": "single_page",
+                   "seeds": ["https://other.example.net/a"], "data_source_id": ds_id}
+        p = editor_c.post("/api/v1/crawl/preview", json=payload, headers=editor_h)
+        assert p.status_code == 400
+        assert "不在归属数据源主域名内" in p.json()["detail"]
+
+    def test_preview_linked_valid_ds_ok(self, monkeypatch):
+        """正例：种子在 DS 域内 → 过归属闸，进入试抓（打桩 run_crawl，不碰网络）。"""
+        admin_c, admin_h = self._client("admin")
+        editor_c, editor_h = self._client("editor")
+        ds_id = self._mk_ds(admin_c, admin_h, domain="news.example.com")
+
+        async def fake_run_crawl(*a, **kw):
+            return []
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", fake_run_crawl)
+
+        payload = {"name": "预览源", "type": "single_page",
+                   "seeds": ["https://news.example.com/a"], "data_source_id": ds_id}
+        p = editor_c.post("/api/v1/crawl/preview", json=payload, headers=editor_h)
+        assert p.status_code == 200
+        assert p.json()["ok"] is True

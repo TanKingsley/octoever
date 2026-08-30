@@ -3,6 +3,42 @@
     <!-- ① KPI 五卡：任务 / 抓取 / 产出 / 快照 / 存储（复用 KpiRow，auto-fit 网格无空位） -->
     <KpiRow :cards="kpiCards" />
 
+    <!-- ①.5 配额 / 磁盘预警（#9）：每日配额已用 % + 分区磁盘使用率，越过预警阈值变色提示 -->
+    <section class="sec" v-if="quotaEnabled || diskOk">
+      <div class="sec-head">
+        <h3>配额 / 磁盘预警</h3>
+        <span class="hint">越过阈值（配额 {{ quotaWarnPct }}% / 磁盘 {{ diskWarnPct }}%）超管会收到平台巡检告警</span>
+      </div>
+      <div class="card">
+        <div class="patrol-grid">
+          <div class="patrol-cell" v-if="quotaEnabled">
+            <div class="patrol-head">
+              <b>每日抓取配额</b>
+              <span class="mono" :class="pctCls(quotaPct, quotaWarnPct)">
+                {{ store.quota.used_today }} / {{ store.quota.daily_pages }} 页 · {{ quotaPct }}%
+              </span>
+            </div>
+            <div class="usage-bar big" :class="'bar-' + pctLevel(quotaPct, quotaWarnPct)">
+              <i :style="{ width: quotaPct + '%' }"></i>
+            </div>
+            <div class="patrol-note" :class="'note-' + pctLevel(quotaPct, quotaWarnPct)">{{ quotaNote }}</div>
+          </div>
+          <div class="patrol-cell" v-if="diskOk">
+            <div class="patrol-head">
+              <b>磁盘使用率</b>
+              <span class="mono" :class="pctCls(diskPct, diskWarnPct)">{{ diskPct }}%</span>
+            </div>
+            <div class="usage-bar big" :class="'bar-' + pctLevel(diskPct, diskWarnPct)">
+              <i :style="{ width: diskPct + '%' }"></i>
+            </div>
+            <div class="patrol-note" :class="'note-' + pctLevel(diskPct, diskWarnPct)">
+              {{ diskNote }}（{{ fmtBytes(disk.used) }} / {{ fmtBytes(disk.total) }}）
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ② 近 14 天抓取 / 产出 双柱图 -->
     <section class="sec">
       <div class="sec-head">
@@ -91,6 +127,31 @@ const store = useSourceStore()
 
 const days = computed(() => store.usage?.daily || [])
 const sources = computed(() => store.usage?.by_source || [])
+
+/* ── 配额 / 磁盘预警（#9）：进度条百分比 + 阈值变色，口径与后端巡检告警一致 ── */
+const patrol = computed(() => store.usage?.patrol || {})
+const quotaEnabled = computed(() => !!(store.quota && store.quota.enabled && Number(store.quota.daily_pages) > 0))
+const quotaPct = computed(() => {
+  if (!quotaEnabled.value) return 0
+  return Math.min(100, Math.round((Number(store.quota.used_today) / Number(store.quota.daily_pages)) * 100))
+})
+const quotaWarnPct = computed(() => Number(patrol.value.quota_warn_pct) || 80)
+const disk = computed(() => patrol.value.disk || {})
+const diskOk = computed(() => !!(disk.value && Number(disk.value.total) > 0))
+const diskPct = computed(() => diskOk.value ? Math.min(100, Math.round(Number(disk.value.pct) || 0)) : 0)
+const diskWarnPct = computed(() => Number(patrol.value.disk_warn_pct) || 85)
+const quotaNote = computed(() => {
+  if (quotaPct.value >= 100) return '今日配额已用尽 —— 定时调度与手动抓取将被拒绝'
+  if (quotaPct.value >= quotaWarnPct.value) return `已越过 ${quotaWarnPct.value}% 预警线，超管将收到平台巡检告警`
+  return `正常，今日剩余 ${store.quota.remaining ?? 0} 页`
+})
+const diskNote = computed(() => {
+  if (diskPct.value >= 100) return '磁盘已满 —— 抓取落库可能失败'
+  if (diskPct.value >= diskWarnPct.value) return `已越过 ${diskWarnPct.value}% 预警线，超管将收到平台巡检告警`
+  return '磁盘空间充足'
+})
+function pctLevel(v, warn) { return v >= 100 ? 'err' : v >= warn ? 'warn' : 'ok' }
+function pctCls(v, warn) { return 'pct-' + pctLevel(v, warn) }
 
 const maxFetched = computed(() => Math.max(1, ...days.value.map(d => Number(d.fetched) || 0)))
 function pct(v) { return Math.max(0, Math.min(100, ((Number(v) || 0) / maxFetched.value) * 100)) }

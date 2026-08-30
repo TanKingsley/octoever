@@ -55,3 +55,10 @@ class CrawlRun(Base):
     target_table: Mapped[str] = mapped_column(String(128), default="")
     datasource_id: Mapped[str] = mapped_column(String(64), default="")  # 空 = 空间默认库
     failed_urls: Mapped[str] = mapped_column(Text, default="")  # JSON: [{url, reason}] 失败 URL 样本
+    # 失败自动重试（P0 生产加固）：retry_count 链式累计（新重试行继承原行计数值，全局上限），
+    # next_retry_at 到期由调度器重试阶段捞起（NULL=终局失败，不重试）。
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    # 内容质量护栏（P1）：JSON Text {empty, low_text, dedup_ratio, ratio, fetched, produced}。
+    # status 仍按 success 记（抓取执行成功），此处仅标注「产出 0/全重复」等质量信号供 UI/告警。
+    quality_flags: Mapped[str] = mapped_column(Text, default="")

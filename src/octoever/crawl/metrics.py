@@ -19,16 +19,26 @@ from __future__ import annotations
 import time
 
 try:
-    from prometheus_client import Counter, Gauge
+    from prometheus_client import Counter, Gauge, Histogram
 
     _PROM = True
 except Exception:  # pragma: no cover —— 依赖缺失降级，与 main.py:232 同款
-    Counter = Gauge = None
+    Counter = Gauge = Histogram = None
     _PROM = False
+
+# 总开关：CRAWL_METRICS_ENABLED=False 时全部指标降级为 None（配合 CRAWL_METRICS_ENABLED 逃生口）。
+try:
+    from ..config import settings as _settings
+
+    _ENABLED = _PROM and bool(getattr(_settings, "crawl_metrics_enabled", True))
+except Exception:  # pragma: no cover —— config 异常不影响引擎
+    _ENABLED = _PROM
 
 
 def _metric(name: str, doc: str, labelnames: tuple[str, ...], typ) -> object | None:
-    return typ(name, doc, labelnames) if _PROM else None
+    if not _PROM or not _ENABLED:
+        return None
+    return typ(name, doc, labelnames)
 
 
 CRAWL_FETCHES = _metric(
@@ -91,6 +101,64 @@ def mark_success(source_id: str, tenant_id: str) -> None:
     """标记最近一次成功产出数据的时间（数据新鲜度）。"""
     if CRAWL_LAST_SUCCESS is not None:
         CRAWL_LAST_SUCCESS.labels(tenant_id, source_id).set_to_current_time()
+
+
+CRAWL_RUN_DURATION = _metric(
+    "crawl_run_duration_seconds",
+    "单次采集任务时长（秒，Histogram；start_run 到 finish_run 的墙钟耗时）",
+    ("tenant_id", "source_id"),
+    Histogram,
+)
+CRAWL_RUNS = _metric(
+    "crawl_runs_total",
+    "采集任务收尾次数（按结果分类：success / error / cancelled）",
+    ("tenant_id", "source_id", "status"),
+    Counter,
+)
+CRAWL_RUN_HIT_RATE = _metric(
+    "crawl_run_hit_rate",
+    "最近一次运行的选择器命中率（0-100，Gauge 快照）",
+    ("tenant_id", "source_id"),
+    Gauge,
+)
+CRAWL_RUNNING = _metric(
+    "crawl_running_sources",
+    "当前正在运行的采集源数（Gauge）",
+    ("tenant_id",),
+    Gauge,
+)
+CRAWL_QUEUE_DEPTH = _metric(
+    "crawl_queue_depth",
+    "本轮调度 tick 到期但未能启动的采集源数（近似队列深度；多实例仅代表持锁实例视角）",
+    ("tenant_id",),
+    Gauge,
+)
+
+
+def run_finished(source_id: str, tenant_id: str, status: str, seconds: float) -> None:
+    """记录一次任务收尾：运行时长 + 结果分类。status ∈ {success, error, cancelled}。"""
+    if CRAWL_RUN_DURATION is not None:
+        CRAWL_RUN_DURATION.labels(tenant_id, source_id).observe(seconds)
+    if CRAWL_RUNS is not None:
+        CRAWL_RUNS.labels(tenant_id, source_id, status).inc()
+
+
+def set_running(tenant_id: str, n: int) -> None:
+    """刷新「正在运行的采集源数」Gauge（runner 状态变更处调用）。"""
+    if CRAWL_RUNNING is not None:
+        CRAWL_RUNNING.labels(tenant_id).set(n)
+
+
+def set_queue_depth(tenant_id: str, n: int) -> None:
+    """刷新「到期未启动的采集源数」Gauge（调度器 tick 末尾调用）。"""
+    if CRAWL_QUEUE_DEPTH is not None:
+        CRAWL_QUEUE_DEPTH.labels(tenant_id).set(n)
+
+
+def set_hit_rate(source_id: str, tenant_id: str, rate: float) -> None:
+    """刷新最近一次运行的选择器命中率 Gauge（不 gate 在 drift.enabled）。"""
+    if CRAWL_RUN_HIT_RATE is not None:
+        CRAWL_RUN_HIT_RATE.labels(tenant_id, source_id).set(rate)
 
 
 def _now_ts() -> float:

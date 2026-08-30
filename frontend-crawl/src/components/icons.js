@@ -7,7 +7,6 @@ export const Icons = {
   plus:     I('<path d="M12 5v14M5 12h14"/>'),
   edit:     I('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M16 2.5a1.5 1.5 0 0 1 2.1 2.1L11 16l-3 .7.7-3 7.3-7.2z"/>'),
   trash:    I('<path d="M4 7h16M6 7v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'),
-  search:   I('<circle cx="10.5" cy="10.5" r="7"/><line x1="21" y1="21" x2="15.8" y2="15.8"/>'),
   check:    I('<polyline points="20 6 9 17 4 12"/>'),
   close:    I('<path d="M18 6L6 18M6 6l12 12"/>'),
   play:     I('<polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none" opacity=".8"/>'),

@@ -54,25 +54,18 @@
       </div>
 
       <div class="main-body crawl-scroll">
-        <DashboardView v-if="ROUTE==='dashboard'"
-          @new="ui.open('form')" @edit="s => ui.open('form', { editing: s })"
-          @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
-          @snapshot="v => ui.open('snapshot', { version: v })" @config="v => ui.open('snapshot', { version: v, view: 'config' })"
-          @runs="s => { store.runsFilter = s.id; go('/tasks') }" />
+        <DashboardView v-if="ROUTE==='dashboard'" @new="ui.open('form')" />
         <DataSourcesView v-else-if="ROUTE==='data-sources'"
           @new="ui.open('datasource')" @import="ui.open('ds-import')" />
         <SourcesView v-else-if="ROUTE==='sources'"
-          @new="ui.open('form')" @edit="s => ui.open('form', { editing: s })"
-          @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
-          @snapshot="v => ui.open('snapshot', { version: v })" @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
+          @edit="s => ui.open('form', { editing: s })" />
         <SourceDetailView v-else-if="ROUTE==='source-detail'" :id="PARAMS.id"
           @edit="s => ui.open('form', { editing: s })" @snapshot="v => ui.open('snapshot', { version: v })"
           @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
         <TasksView v-else-if="ROUTE==='tasks'" />
         <UsageView v-else-if="ROUTE==='usage'" />
         <ApprovalView v-else-if="ROUTE==='approval'"
-          @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })"
-          @snapshot="v => ui.open('snapshot', { version: v })" @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
+          @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })" />
       </div>
     </main>
 

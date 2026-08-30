@@ -309,3 +309,184 @@ async def run_text_chars_backfill() -> None:
             except Exception as e:
                 logger.warning(f"回填 text_chars 失败（{doc_id}）: {e}")
         logger.info(f"📄 text_chars 回填完成（tenant={tenant_id}）: {n}/{len(rows)}")
+
+
+# ═══════════════════════════════════════════════════════════
+# ⑩ 每日自动备份（P0 生产加固：settings.backup_enabled 门控）
+# ═══════════════════════════════════════════════════════════
+
+_backup_running = False
+
+
+async def run_backup(stop: asyncio.Event) -> None:
+    """每日自动备份：到 backup_hour:00 执行一次 scripts/backup.py 全量备份。
+
+    - settings.backup_enabled=False → 不启动（main.py 门控，这里再兜底）；
+    - data/.last_backup 记日期防同日重复（重启/抖动不重复备份）；
+    - 模块级 _backup_running 防并发（手动脚本 + 定时重叠时跳过）；
+    - 子进程异步执行（不阻塞事件循环），输出收进日志。
+    """
+    global _backup_running
+    if not settings.backup_enabled:
+        return
+    import sys as _sys
+
+    script = Path(__file__).resolve().parent.parent.parent / "scripts" / "backup.py"
+    last_path = settings.project_root / "data" / ".last_backup"
+    backup_dir = Path(settings.backup_dir)
+    if not backup_dir.is_absolute():
+        backup_dir = settings.project_root / backup_dir
+    logger.info("💾 自动备份已启用（每日 %s:00，目录 %s）", settings.backup_hour, backup_dir)
+    await asyncio.sleep(60)  # 启动后等 60 秒
+    while not stop.is_set():
+        try:
+            now = _time.localtime()
+            # 到点窗口（backup_hour:00~05）且当日未备份才执行
+            due = now.tm_hour == settings.backup_hour and now.tm_min < 5
+            day = _time.strftime("%Y-%m-%d", now)
+            try:
+                last = last_path.read_text().strip()
+            except Exception:
+                last = ""
+            if due and last != day and not _backup_running:
+                _backup_running = True
+                logger.info("💾 开始每日自动备份 ...")
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        _sys.executable, str(script), "--backup-dir", str(backup_dir),
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                    )
+                    out, _ = await proc.communicate()
+                    if out:
+                        logger.info("💾 backup.py 输出:\n%s", out.decode("utf-8", "replace"))
+                    if proc.returncode == 0:
+                        last_path.parent.mkdir(parents=True, exist_ok=True)
+                        last_path.write_text(day)
+                        logger.info("💾 每日备份完成（%s）", day)
+                    else:
+                        logger.error("💾 每日备份失败，退出码 %s（下次到点重试）", proc.returncode)
+                except Exception as e:
+                    logger.error("💾 自动备份异常: %s", e)
+                finally:
+                    _backup_running = False
+        except Exception as e:
+            logger.warning(f"自动备份循环异常: {e}")
+        # 每 30 秒检查一次（响应 stop 信号）
+        for _ in range(30):
+            if stop.is_set():
+                break
+            await asyncio.sleep(1)
+
+
+# ═══════════════════════════════════════════════════════════
+# ⑪ 配额/磁盘巡检（P1 #9）：阈值预警 + 按日去重
+# ═══════════════════════════════════════════════════════════
+
+async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
+    """发送配额/磁盘预警（rule_id=crawl_quota_warn / crawl_disk_warn）。
+
+    渠道取平台级 `crawl_patrol_channels`（逗号分隔），空=不告警（返回 False）。链路复用
+    `send_alert_to_channels → 盖 rule 元数据 → add_history`，整体 try/except 不冒泡
+    （告警失败不影响巡检）。返回 True=本次确实发起告警（渠道已配置），调用方据此决定
+    是否写去重键 —— 渠道为空/未配置不写，避免管理员中途补渠道后被静默抑制。
+    """
+    from octoever.alerts.senders import send_alert_to_channels
+    from octoever.alerts.store import get_alert_store
+
+    channels = [c.strip() for c in
+                (settings.crawl_patrol_channels or "").replace("，", ",").split(",") if c.strip()]
+    if not channels:
+        return False
+    rule_id = "crawl_quota_warn" if kind == "quota" else "crawl_disk_warn"
+    rule_name = "抓取配额预警" if kind == "quota" else "磁盘空间预警"
+    store = get_alert_store(tenant_id)
+    try:
+        entries = await send_alert_to_channels(channels, store, f"【爬虫{rule_name}】\n{message}")
+        for entry in entries:
+            entry.rule_id = rule_id
+            entry.rule_name = rule_name
+            entry.task_id = tenant_id
+            entry.task_name = f"平台巡检-{kind}"
+            store.add_history(entry)
+        if entries:
+            logger.info("🚨 %s: %s → %s", rule_name, message, channels)
+        return True
+    except Exception as e:
+        logger.warning("%s发送失败: %s: %s", rule_name, type(e).__name__, e)
+        return True  # 已尝试（渠道已配置），仍写去重键防每轮刷屏
+
+
+async def _usage_patrol_once() -> None:
+    """单轮巡检：配额（逐租户）+ 磁盘（平台级一次）。供 run_usage_patrol 循环调用，测试直调。"""
+    import shutil
+
+    from octoever.crawl.quota import daily_pages, used_today
+    from octoever.tenant import get_tenant_registry
+    from octoever.utils.settings_store import get_override, set_override
+
+    today = _time.strftime("%Y-%m-%d")
+
+    # 配额预警（逐租户；配额 0=无限跳过）
+    quota_pct = int(settings.crawl_quota_warn_pct or 80)
+    for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+        cap = daily_pages()
+        if cap <= 0:
+            continue
+        used = used_today(tenant_id)
+        pct = round(used / cap * 100, 1)
+        if pct >= quota_pct:
+            key = f"crawl_patrol:quota:{tenant_id}:{today}"
+            if get_override(key):
+                continue  # 今日已发，去重
+            if await _send_patrol_alert("quota", tenant_id,
+                                        f"今日抓取配额已用 {pct:.1f}%（{used}/{cap} 页，预警线 {quota_pct}%）"):
+                try:
+                    set_override(key, "1")
+                except Exception as e:
+                    logger.warning("配额去重键写失败 %s: %s", key, e)
+
+    # 磁盘预警（平台级一次；路径不存在/不可用 → WARN 跳过不误报）
+    disk_pct = int(settings.crawl_disk_warn_pct or 85)
+    disk_dir = (settings.crawl_disk_dir or "").strip()
+    target = Path(disk_dir) if disk_dir else Path(settings.project_root)
+    try:
+        du = shutil.disk_usage(target)
+        used_pct = round(du.used / du.total * 100, 1)
+        if used_pct >= disk_pct:
+            key = f"crawl_patrol:disk:{today}"
+            if not get_override(key) and await _send_patrol_alert(
+                    "disk", "default", f"磁盘已用 {used_pct:.1f}%（{target}，预警线 {disk_pct}%）"):
+                try:
+                    set_override(key, "1")
+                except Exception as e:
+                    logger.warning("磁盘去重键写失败 %s: %s", key, e)
+    except Exception as e:
+        logger.warning("磁盘用量检测失败（crawl_disk_dir=%s）: %s",
+                       disk_dir or "(默认 project_root)", e)
+
+
+async def run_usage_patrol(stop: asyncio.Event) -> None:
+    """配额/磁盘巡检：仿成本巡检间隔循环，`_usage_patrol_once` 逐轮执行。
+
+    - 多实例用 `distributed_lock("crawl:usage_patrol", timeout=0)` 收敛（非阻塞，拿不到即跳过）；
+    - 告警去重存 platform_settings（settings_store）：配额 key 带租户+日期，磁盘 key 平台级+日期。
+    """
+    from octoever.crawl.locks import distributed_lock
+
+    interval = max(30, int(settings.crawl_usage_patrol_interval_seconds or 300))
+    await asyncio.sleep(60)  # 启动延迟（仿成本巡检）
+    logger.info("📊 配额/磁盘巡检已启动（每 %ss 检查）", interval)
+    while not stop.is_set():
+        try:
+            async with distributed_lock("crawl:usage_patrol", timeout=0) as acquired:
+                if not acquired:
+                    continue  # 另一实例正巡检，本轮跳过
+                await _usage_patrol_once()
+        except Exception as e:
+            logger.warning("配额/磁盘巡检异常: %s", e)
+        # 分段 sleep 响应 stop 信号
+        elapsed = 0
+        while elapsed < interval and not stop.is_set():
+            chunk = min(5, interval - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk

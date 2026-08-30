@@ -42,6 +42,7 @@ _PUBLIC_PREFIXES = (
 _PUBLIC_EXACT = {
     "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
     "/crawl",  # 爬虫采集板块（与 /extraction 同级，页面壳整页导航不带 Authorization）
+    "/healthz",  # 根路径轻量存活探针（编排 liveness 匿名探，深度健康检查走 /api/v1/health）
     "/login.html", "/dashboard.html", "/board.html", "/share.html",
     "/api/v1/auth/forgot-password",
 }

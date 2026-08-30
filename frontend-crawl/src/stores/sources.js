@@ -47,18 +47,25 @@ export function parseMetrics(text) {
     const sid = labels.source_id
     if (!sid) continue
     const val = parseFloat(m[3]) || 0
-    const src = agg[sid] || (agg[sid] = { ok: 0, e4xx: 0, e5xx: 0, err: 0, parse_fail: 0, dedup: 0, items: 0, last_success: 0 })
+    const src = agg[sid] || (agg[sid] = { ok: 0, e4xx: 0, e5xx: 0, err: 0, parse_fail: 0, dedup: 0, items: 0, last_success: 0, runs: 0, run_duration_sum: 0, run_duration_count: 0, run_hit_rate: null })
     if (name === 'fetches') src[outcomeKey(labels.outcome)] += val
     else if (name === 'parse_fail') src.parse_fail += val
     else if (name === 'dedup_skipped') src.dedup += val
     else if (name === 'items_produced') src.items += val
     else if (name === 'last_success_unixtime') src.last_success = Math.max(src.last_success, val)
+    // P1 可观测性（#5）：任务收尾计数（crawl_runs_total{status}，各状态求和）、时长 Histogram
+    // 的 _sum/_count（_bucket 不匹配任何分支自动忽略）、命中率 Gauge 快照
+    else if (name === 'runs') src.runs += val
+    else if (name === 'run_duration_seconds_sum') src.run_duration_sum += val
+    else if (name === 'run_duration_seconds_count') src.run_duration_count += val
+    else if (name === 'run_hit_rate') src.run_hit_rate = val
   }
   const now = Date.now() / 1000
   for (const s of Object.values(agg)) {
     const total = s.ok + s.e4xx + s.e5xx + s.err
     s.rate = total ? Math.round((s.ok / total) * 100) : null
     s.freshness = s.last_success ? Math.max(0, Math.round((now - s.last_success) / 60)) : null
+    s.avg_run_duration = s.run_duration_count ? Math.round((s.run_duration_sum / s.run_duration_count) * 10) / 10 : null
   }
   return agg
 }
@@ -80,7 +87,6 @@ export const useSourceStore = defineStore('sources', () => {
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
   const username = localStorage.getItem('nl2sql_user') || ''
   const isSuper = computed(() => role === 'super_admin')
-  const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
   const canEdit = computed(() => ['editor', 'analyst', 'admin', 'super_admin'].includes(role))
 
   /* 审批页「我的提交」：我创建的采集源 */
@@ -126,8 +132,10 @@ export const useSourceStore = defineStore('sources', () => {
   async function loadAll() {
     loading.value = true
     try {
-      await Promise.all([loadSources(), loadPending(), loadVersions(), loadRuns(), loadMetrics(),
-                         loadQuota(), loadTemplates(), loadUsage()])
+      // allSettled：任一 loader 失败不拖垮整批刷新——写操作（save/remove/审批）成功后再刷新失败
+      // 不应让调用方误判为写失败（否则用户重试 → 重复写入）。
+      await Promise.allSettled([loadSources(), loadPending(), loadVersions(), loadRuns(), loadMetrics(),
+                                loadQuota(), loadTemplates(), loadUsage(), loadCrawlConfig()])
     } finally {
       loading.value = false
     }
@@ -196,11 +204,6 @@ export const useSourceStore = defineStore('sources', () => {
   async function loadRuns() {
     const r = await app.api('/api/v1/crawl/tasks?limit=200')
     runs.value = await r.json()
-  }
-
-  async function loadSource(id) {
-    const r = await app.api('/api/v1/crawl/sources/' + id)
-    return r.json()
   }
 
   async function loadRun(runId) {
@@ -302,10 +305,10 @@ export const useSourceStore = defineStore('sources', () => {
 
   return {
     sources, pending, versions, runs, runsFilter, metricsBySource, crawlConfig, quota, templates, usage, loading,
-    isSuper, isAdmin, canEdit, kpis, username,
+    isSuper, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadMetrics, loadVersions, loadSource, loadRuns, loadRun, stopTask, setExtractionLink,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRun, stopTask, setExtractionLink,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, restoreVersion, removeVersion, getVersionDetail,
   }

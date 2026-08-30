@@ -38,7 +38,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in filtered" :key="s.id" :class="{ running: s.run_state && s.run_state.running }"
+              <tr v-for="s in paged" :key="s.id" :class="{ running: s.run_state && s.run_state.running }"
                   class="row-link" @click="go('/sources/' + s.id)">
                 <td @click.stop><input type="checkbox" :value="s.id" v-model="sel" /></td>
                 <td>
@@ -50,6 +50,10 @@
                 <td>
                   <span class="td-status">
                     <span class="dot" :class="'d-' + s.status"></span>{{ STATUS_LABEL[s.status] }}
+                    <!-- P1 #6 反爬自动暂停徽标：paused_until 到期即隐去（服务端惰性恢复同口径，客户端只做展示判定） -->
+                    <span v-if="isPaused(s)" class="drift-badge anti-pause" :title="pauseTip(s)">
+                      <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
+                    </span>
                   </span>
                 </td>
                 <td class="muted">{{ TYPE_LABEL[s.type] || s.type }}</td>
@@ -102,6 +106,15 @@
           </table>
         </div>
       </div>
+
+      <!-- 客户端分页 -->
+      <div v-if="filtered.length > pageSize" class="page-nav">
+        <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filtered.length }} 条</span>
+        <div class="btn-group">
+          <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="page--">上一页</button>
+          <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="page++">下一页</button>
+        </div>
+      </div>
     </section>
 
     <div v-if="sel.length" class="batch-bar" :class="{ disabled: store.loading }">
@@ -115,14 +128,14 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
 import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 
-defineEmits(['new', 'edit', 'check', 'reject', 'snapshot'])
+defineEmits(['edit'])
 const app = useAppStore()
 const store = useSourceStore()
 const ui = useUiStore()
@@ -147,6 +160,31 @@ const filtered = computed(() => store.sources.filter(s => {
 const allChecked = computed(() => filtered.value.length > 0 && sel.value.length === filtered.value.length)
 function toggleAll(e) {
   sel.value = e.target.checked ? filtered.value.map(s => s.id) : []
+}
+
+/* 客户端分页（与数据源管理同款） */
+const page = ref(1)
+const pageSize = 10
+const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+const paged = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+
+watch([q, st, ty], () => { page.value = 1 })  // 筛选变化归位第一页
+watch(() => store.sources.length, () => { if (page.value > totalPages.value) page.value = totalPages.value })
+
+/* P1 #6 反爬自动暂停：paused_until 到期即隐去（客户端只做展示判定，服务端惰性恢复同口径） */
+function isPaused(s) {
+  const ac = s.anti_crawl
+  if (!ac || !ac.paused) return false
+  const until = ac.paused_until ? new Date(String(ac.paused_until).replace(' ', 'T')) : null
+  return !!(until && !isNaN(until.getTime()) && until.getTime() > Date.now())
+}
+function pauseUntil(s) {
+  const until = (s.anti_crawl || {}).paused_until
+  return until ? String(until).slice(5, 16).replace('T', ' ') : ''
+}
+function pauseTip(s) {
+  const ac = s.anti_crawl || {}
+  return '反爬自动暂停：' + (ac.pause_reason || '连续 403/429 被判定为反爬拦截')
 }
 
 function canRun(s) { return s.status === 'approved' && s.enabled && store.canEdit && !(s.run_state && s.run_state.running) }
@@ -184,17 +222,45 @@ async function remove(s) {
 
 async function batchToggle(on) {
   const targets = sel.value.slice()
-  if (!confirm(`${on ? '启用' : '停用'}已选 ${targets.length} 个采集源？`)) return
-  for (const id of targets) {
+  // 与单条切换同口径：仅 approved 且状态相反的才可操作；其余静默跳过并明确告知
+  const actionable = targets.filter(id => {
     const s = store.sources.find(x => x.id === id)
-    if (s && s.status === 'approved' && s.enabled !== on) await store.toggleEnabled(s)
+    return !!s && s.status === 'approved' && s.enabled !== on
+  })
+  const skipped = targets.length - actionable.length
+  if (!actionable.length) {
+    app.t(`所选采集源均无需${on ? '启用' : '停用'}（仅已批准且状态相反的源可操作）`, 'warning')
+    return
+  }
+  const extra = skipped ? `（${skipped} 个非已批准/状态一致将跳过）` : ''
+  if (!confirm(`${on ? '启用' : '停用'}已选 ${actionable.length} 个采集源？${extra}`)) return
+  for (const id of actionable) {
+    const s = store.sources.find(x => x.id === id)
+    if (s) await store.toggleEnabled(s)
   }
   sel.value = []
 }
 async function batchRemove() {
   const targets = sel.value.slice()
-  if (!confirm(`确定删除已选 ${targets.length} 个采集源？此操作不可恢复。`)) return
-  for (const id of targets) await store.removeSource(id)
+  // 与单条删除同口径：approved 源仅超管可删；编辑器勾选到的 approved 源在批量里跳过
+  const deletable = targets.filter(id => {
+    const s = store.sources.find(x => x.id === id)
+    return !!s && (s.status !== 'approved' || store.isSuper)
+  })
+  const skipped = targets.length - deletable.length
+  if (!deletable.length) {
+    app.t('所选采集源均不可删除（已批准的仅超管可删）', 'warning')
+    return
+  }
+  const extra = skipped ? `（${skipped} 个已批准的将跳过，仅超管可删）` : ''
+  if (!confirm(`确定删除已选 ${deletable.length} 个采集源？此操作不可恢复。${extra}`)) return
+  for (const id of deletable) {
+    try {
+      await store.removeSource(id)
+    } catch (e) {
+      app.t(e.message, 'error')
+    }
+  }
   sel.value = []
 }
 </script>

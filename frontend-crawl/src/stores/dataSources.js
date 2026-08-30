@@ -13,7 +13,6 @@ export const URL_TYPE_LABEL = { home: '首页', list: '列表页', detail: '详�
 export const useDataSourceStore = defineStore('dataSources', () => {
   const app = useAppStore()
   const dataSources = ref([])
-  const linkedSources = ref([])  // 当前查看数据源的关联采集源（抽屉 Tab3）
   const loading = ref(false)
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
@@ -35,8 +34,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
 
   async function loadLinkedSources(id) {
     const r = await app.api('/api/v1/crawl/data-sources/' + id + '/sources')
-    linkedSources.value = await r.json()
-    return linkedSources.value
+    return r.json()
   }
 
   async function saveDataSource(payload, id = '') {
@@ -127,7 +125,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   }
 
   return {
-    dataSources, linkedSources, loading,
+    dataSources, loading,
     isAdmin, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
     saveDataSource, removeDataSource, toggleDataSource, batchImportSources,

@@ -897,10 +897,13 @@ async def run_pipeline(
         # 用局部 exec_sql 承接改写，gen_result.sql 一字不动——缓存/历史/训练库仍存原始 SQL。
         if getattr(req, "as_of", None):
             try:
+                import uuid
                 from ..crawl.asof import apply_asof
+                # request_token：影子表名含每请求唯一 token，并发回溯同一版本不互踩
                 exec_sql, _asof_shadows, _asof_warns = apply_asof(
                     exec_sql, as_of=req.as_of, engine=executor.engine,
                     tenant_id=tenant_id, dialect=req.dialect,
+                    request_token=uuid.uuid4().hex[:8],
                 )
                 if _asof_shadows:
                     asof_note = f"按版本快照回溯执行（影子表 {', '.join(_asof_shadows)}）"

@@ -1,4 +1,4 @@
-.PHONY: dev test lint clean install frontend frontend-dev
+.PHONY: dev test lint clean install frontend frontend-dev frontend-crawl-lint frontend-crawl-test frontend-crawl-build
 
 PYTHON := $(shell which python3.11 2>/dev/null || which python3)
 
@@ -14,6 +14,16 @@ frontend:
 frontend-dev:
 	@echo "🔥 启动前端开发服务器 → http://localhost:5173"
 	cd frontend-extraction && npm run dev
+
+# 爬虫前端（frontend-crawl）质量闸：lint / 单测 / 构建（CI 同序，硬闸不吞错）
+frontend-crawl-lint:
+	cd frontend-crawl && npm run lint
+
+frontend-crawl-test:
+	cd frontend-crawl && npm run test
+
+frontend-crawl-build:
+	cd frontend-crawl && npm run build
 
 dev:
 	@echo "🚀 启动开发服务器 → http://localhost:8000"

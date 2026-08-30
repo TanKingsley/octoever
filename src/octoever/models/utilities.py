@@ -258,6 +258,59 @@ def ensure_share_columns(engine) -> list[str]:
     return added
 
 
+# ── 幂等补列：crawl_runs 加失败自动重试列（P0 生产加固） ──
+
+_CRAWL_RUN_RETRY_COLS = [
+    ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_retry_at", "DATETIME"),
+]
+
+
+def ensure_crawl_run_retry_columns(engine) -> list[str]:
+    """给已有 crawl_runs 表补 retry_count / next_retry_at 列（幂等，跨 SQLite/MySQL）。
+
+    与 ensure_board_columns 同一模式：create_all 不碰已有表，先自省再 ALTER。
+    防「重启新代码但迁移未 upgrade」时调度重试/终局告警逻辑缺列报错。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    existing = {c["name"] for c in inspector.get_columns("crawl_runs")}
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in _CRAWL_RUN_RETRY_COLS:
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE crawl_runs ADD COLUMN {col} {ddl}"))
+                added.append(col)
+        conn.commit()
+    if added:
+        logger.info(f"📋 crawl_runs 表补列: {', '.join(added)}")
+    return added
+
+
+# ── 幂等补列：crawl_runs 加内容质量护栏列（P1 内容质量） ──
+
+
+def ensure_crawl_run_quality_columns(engine) -> list[str]:
+    """给已有 crawl_runs 表补 quality_flags 列（幂等，跨 SQLite/MySQL）。
+
+    与 ensure_crawl_run_retry_columns 同一模式：防「重启新代码但迁移未 upgrade」时
+    质量护栏回写缺列报错。live DB 已 `alembic upgrade` 时此函数是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    existing = {c["name"] for c in inspector.get_columns("crawl_runs")}
+    added: list[str] = []
+    if "quality_flags" not in existing:
+        with engine.connect() as conn:
+            conn.execute(sa_text("ALTER TABLE crawl_runs ADD COLUMN quality_flags TEXT"))
+            conn.commit()
+        added.append("quality_flags")
+        logger.info("📋 crawl_runs 表补列: quality_flags")
+    return added
+
+
 # ── 幂等补列：对话轮次 / 查询历史加 rag_meta（RAG 召回证据 + 片段持久化） ──
 
 _RAG_META_TABLES = {

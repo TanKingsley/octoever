@@ -153,6 +153,26 @@ class TestApplyAsof:
         assert "__asof_" in rewritten and "crawl_cases" not in rewritten
         assert warns == []
 
+    def test_request_token_makes_shadow_unique(self, tmp_path):
+        """P2-A4：request_token 让影子表名含每请求唯一 token，并发回溯同一版本不互踩。"""
+        engine, vid = self._env(tmp_path)
+        rewritten, shadows, _ = apply_asof(
+            "SELECT * FROM crawl_cases", as_of=str(vid), engine=engine,
+            tenant_id="default", request_token="a1b2c3d4")
+        assert shadows == [f"__asof_{vid}_a1b2c3d4"]
+        assert "__asof_" in rewritten and "a1b2c3d4" in rewritten
+        # 两个不同 token 的请求 → 两张影子表并存（各自物化互不覆盖）
+        apply_asof("SELECT * FROM crawl_cases", as_of=str(vid), engine=engine,
+                   tenant_id="default", request_token="zz99")
+        names = [t for t in sa.inspect(engine).get_table_names() if t.startswith("__asof_")]
+        assert f"__asof_{vid}_a1b2c3d4" in names
+        assert f"__asof_{vid}_zz99" in names
+        assert f"__asof_{vid}" not in names  # 无 token 的默认名不再出现
+        # 无 token（旧调用方/测试）→ 保持原样，向后兼容
+        _, shadows_no_token, _ = apply_asof("SELECT * FROM crawl_cases", as_of=str(vid),
+                                           engine=engine, tenant_id="default")
+        assert shadows_no_token == [f"__asof_{vid}"]
+
     def test_join_only_crawler_table(self, tmp_path):
         engine, vid = self._env(tmp_path)
         with engine.connect() as conn:  # 另一张非爬虫表不匹配

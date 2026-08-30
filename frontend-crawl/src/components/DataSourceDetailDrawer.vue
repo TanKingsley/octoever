@@ -1,5 +1,5 @@
 <template>
-  <div class="drawer-mask" @click.self="close">
+  <div class="drawer-mask" v-escape="close" @click.self="close">
     <aside class="drawer ds-drawer right">
       <div class="drawer-head">
         <div class="drawer-head-l">
@@ -122,12 +122,12 @@
     </aside>
 
     <!-- 嵌套：添加 / 编辑入口链接 -->
-    <div v-if="urlModal" class="modal-overlay" @click.self="urlModal = false" style="z-index:95">
+    <div v-if="urlModal" class="modal-overlay" v-escape="urlModal = false" @click.self="urlModal = false" style="z-index:95">
       <div class="modal-box" style="width:min(480px,92vw)">
         <div class="modal-header">
           <span class="modal-title">{{ urlModal.id ? '编辑入口链接' : '添加入口链接' }}</span>
           <div class="spacer"></div>
-          <button class="btn btn-ghost btn-icon" @click="urlModal = false"><span v-html="app.icons.close"></span></button>
+          <button class="btn btn-ghost btn-icon" title="关闭" @click="urlModal = false"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="modal-body">
           <div class="form-grid">
@@ -158,13 +158,13 @@
     </div>
 
     <!-- 嵌套：批量导入入口链接 -->
-    <div v-if="importOpen" class="modal-overlay" @click.self="importOpen = false" style="z-index:95">
+    <div v-if="importOpen" class="modal-overlay" v-escape="importOpen = false" @click.self="importOpen = false" style="z-index:95">
       <div class="modal-box" style="width:min(560px,92vw)">
         <div class="modal-header">
           <span class="modal-title">批量导入入口链接</span>
           <span class="muted" style="font-size:12px;margin-left:6px">每行「URL[, 描述]」· 空行 / # 跳过</span>
           <div class="spacer"></div>
-          <button class="btn btn-ghost btn-icon" @click="importOpen = false"><span v-html="app.icons.close"></span></button>
+          <button class="btn btn-ghost btn-icon" title="关闭" @click="importOpen = false"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="modal-body">
           <textarea class="form-textarea" rows="8" v-model="importText" placeholder="https://example.gov.cn/news/

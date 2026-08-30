@@ -112,11 +112,61 @@ class Settings(BaseSettings):
     crawl_whole_site_max_depth: int = 4
     crawl_whole_site_min_content_len: int = 300
 
+    # 提交审核 / 敏感字段重审时的自动合规检查整体超时（秒）。
+    # run_auto_check 内部多轮网络探测（robots + 可达性 + 选择器），单请求超时兜不住整体：
+    # 站点慢/挂起时拖住提交请求，超时后按「检查未通过」处理（拒审），不让请求无限悬挂。
+    crawl_auto_check_timeout_seconds: int = 60
+
     # 爬虫 → 抽取引擎联动开关：True=落库后自动注册数据源 + 触发 schema 索引
     # （闭环接线，爬虫落库表可被 NL2SQL 立即查询）；
     # False=爬虫板块完全独立自洽（默认），落库仅写目标库，不自动注册/索引——
     # 需查询时手动把目标库配为数据源或由后续闭环接线补齐。
     crawl_extraction_link: bool = False
+
+    # 爬虫运行失败重试（P0 生产加固）：仅对定时触发的运行（trigger=schedule/schedule_retry）生效，
+    # 瞬时网络类失败指数退避重试；Quota/配置类失败不重试。0=关闭自动重试（默认行为不变）。
+    crawl_retry_max_retries: int = 3          # 链式全局重试上限（跨行累计）
+    crawl_retry_base_seconds: int = 120       # 首次退避基数（2^n 指数）
+    crawl_retry_cap_seconds: int = 1800       # 退避上限（30 分钟）
+
+    # 跨进程单飞 + 崩溃恢复：running 行超过此小时数视为进程崩溃残留（调度器清扫/新启动放行）。
+    crawl_stale_run_hours: int = 24
+
+    # 爬虫观测指标总开关（P1 可观测性）：False=全部指标降级 no-op（逃生口），默认开。
+    crawl_metrics_enabled: bool = True
+
+    # 反爬自适应（P1 #6）：连续 403/429 超阈值 → 源自动暂停 + 冷却自动恢复 + 超管手动恢复。
+    # 默认关（零行为变化）；开启后引擎 `_get` 对 403/429 退避，连续 pause_threshold 次终止本轮并
+    # 落暂停态（anti_crawl runtime），定时/手动/提取全路径被拦，暂停期结束自动放行。
+    crawl_anticrawl_enabled: bool = False      # 总开关
+    crawl_anticrawl_pause_threshold: int = 5   # 连续 403/429 多少次触发暂停
+    crawl_anticrawl_pause_seconds: int = 1800  # 暂停冷却时长（秒），到期自动恢复
+    crawl_anticrawl_backoff_seconds: int = 60  # 单次 403/429 后的退避时长（秒，固定值）
+
+    # 内容质量护栏（P1 #7）：跑完一次运行评估 fetched>0 且 produced==0（空产出）等质量信号，
+    # 连续 crawl_quality_consecutive 次全空才发告警（rule_id=crawl_quality，源 alerts 渠道）。
+    # 任务行 status 保持 success，quality_flags 列标注。0 产出 + 低文本 + 高去重率三个信号可独立开关。
+    crawl_quality_min_text_len: int = 50      # 产出文本平均长度低于此值视为「空壳」（0=不判定）
+    crawl_quality_consecutive: int = 3        # 连续全空多少次触发告警闩锁
+    crawl_quality_max_dedup_ratio: float = 0.9  # 内容 hash 去重率高于此值视为重复页（保留位，告警文案用）
+    crawl_quality_ratio_enabled: bool = False # produced/fetched 比例口径（fetched 混列表页不纯）默认关
+    crawl_quality_min_ratio: float = 0.1      # 比例口径启用时的告警阈值
+
+    # 配额/磁盘巡检（P1 #9）：后台 run_usage_patrol 周期检查，跨过阈值发告警 + 按日去重
+    # （platform_settings 落 dedup key：配额带租户+日期，磁盘平台级+日期）。配额 0=无限跳过；
+    # 磁盘用分区级 shutil.disk_usage（docker volume 语义正确），crawl_disk_dir 空=project_root。
+    crawl_usage_patrol_interval_seconds: int = 300  # 巡检间隔
+    crawl_quota_warn_pct: int = 80                   # 每日配额用量百分比预警线
+    crawl_disk_warn_pct: int = 85                    # 磁盘使用率预警线
+    crawl_disk_dir: str = ""                         # 磁盘检测路径（空=project_root）
+    crawl_patrol_channels: str = ""                  # 预警渠道（逗号分隔；空=不告警）
+
+    # 每日自动备份（P0 生产加固）：False=关闭（默认，行为不变）。scripts/backup.py 全量备份
+    # meta 库 + 业务库 + data/ 珍贵目录，产物落 backup_dir，保留 backup_keep_days 天。
+    backup_enabled: bool = False
+    backup_dir: str = "./backup"
+    backup_keep_days: int = 14
+    backup_hour: int = 3
 
     # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
     server_dir_root: str = ""

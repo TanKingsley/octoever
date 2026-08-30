@@ -51,7 +51,7 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
     - 任一步失败降级 WARN 不冒泡（抓取本身已成功，落库失败不应使任务报错悬挂）。
     """
     from ..db.tenant_connector import get_connector
-    from .versioning import build_typed_table, record_snapshot, snapshot_columns
+    from .versioning import build_typed_table, record_snapshot, safe_table_name, snapshot_columns
 
     output = source.get("output") or {}
     target_table = (output.get("target_table") or "").strip() or source.get("id") or "crawl_landing"
@@ -62,6 +62,8 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
 
     sid = source.get("id") or ""
     emit = lambda level, msg: logger.info("[crawl][%s] %s", sid, msg)
+    # 表名白名单：非法标识符（注入字符/带点 schema）回退安全默认，防 ALTER 裸拼注入面
+    target_table = safe_table_name(target_table, fallback=source.get("id") or "crawl_landing", emit=emit)
     rows = _build_rows(items, task_id)
     result = {
         "saved": 0,

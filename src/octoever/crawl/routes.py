@@ -11,6 +11,7 @@ pending_approval（通过）或 rejected（未通过，带原因 + last_check �
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
@@ -374,8 +375,12 @@ async def update_source(source_id: str, req: dict, request: Request):
         store.submit_reapproval(tenant, source_id)
         fresh = store.get(tenant, source_id)
         try:
-            result = await run_auto_check(fresh)
-        except Exception as e:  # 检查器自身异常 → 按未通过处理，不让请求悬挂
+            # 整体超时兜底：站点慢/挂起时不让提交请求无限悬挂，超时按未通过拒审
+            result = await asyncio.wait_for(
+                run_auto_check(fresh),
+                timeout=settings.crawl_auto_check_timeout_seconds,
+            )
+        except Exception as e:  # 检查器自身异常 / 超时 → 按未通过处理，不让请求悬挂
             logger.exception(f"采集源重新合规检查异常: id={source_id}")
             result = {"ok": False, "items": [{"name": "检查器异常", "ok": False, "detail": type(e).__name__}],
                       "reject_reason": f"自动检查异常: {type(e).__name__}"}
@@ -410,6 +415,23 @@ async def run_source_now(source_id: str, request: Request, fetch_limit: int = 20
         raise HTTPException(status_code=409, detail=str(e))
     _log(request, "采集源立即抓取", f"id={source_id} fetch_limit={result['fetch_limit']} run_id={result['run_id']}")
     return {"status": "started", "id": source_id, "fetch_limit": result["fetch_limit"], "run_id": result["run_id"]}
+
+
+@router.post("/sources/{source_id}/resume")
+async def resume_source_now(source_id: str, request: Request):
+    """手动恢复被反爬自动暂停的采集源（超管专属）：清 anti_crawl 暂停态，冷却期立即解除。
+
+    设计拍板：暂停 = 定时+手动全拦（409）+ 冷却自动恢复 + 超管可手动提前恢复。
+    """
+    _require_super_admin(request)
+    tenant = get_tenant(request)
+    store = _store()
+    from .anticrawl import resume_source
+    updated = resume_source(store, tenant, source_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="采集源不存在")
+    _log(request, "恢复反爬暂停源", f"id={source_id}")
+    return {"status": "resumed", "id": source_id}
 
 
 @router.delete("/sources/{source_id}")
@@ -450,8 +472,12 @@ async def submit_source(source_id: str, request: Request):
     if submitted is None:
         raise HTTPException(status_code=404, detail="采集源不存在")
     try:
-        result = await run_auto_check(submitted)
-    except Exception as e:  # 检查器自身异常 → 按未通过处理，不让请求悬挂
+        # 整体超时兜底：站点慢/挂起时不让提交请求无限悬挂，超时按未通过拒审
+        result = await asyncio.wait_for(
+            run_auto_check(submitted),
+            timeout=settings.crawl_auto_check_timeout_seconds,
+        )
+    except Exception as e:  # 检查器自身异常 / 超时 → 按未通过处理，不让请求悬挂
         logger.exception(f"采集源合规检查异常: id={source_id}")
         result = {"ok": False, "items": [{"name": "检查器异常", "ok": False, "detail": type(e).__name__}],
                   "reject_reason": f"自动检查异常: {type(e).__name__}"}
@@ -508,10 +534,13 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     - SSRF 防护同新建：目标指向内网/私有网段直接 400；全局域名黑名单同拦截。
     """
     _require_role(request, "editor")
+    tenant = get_tenant(request)
+    # 归属数据源联动先于其余校验：归一 data_source_id → 禁用源 400 → 强置 allowed_domains=[ds.domain]
+    # → 校验种子在其域内。与正式运行授权口径一致，后续 SSRF/黑名单/种子校验看到的都是强制后的域名。
+    _resolve_data_source_link(tenant, req, None)
     _validate_source(req)
     _internal_target_block(req, None)
     _blacklist_block(req, None)
-    tenant = get_tenant(request)
     source = {"id": "preview", "status": "approved", "enabled": True, **req}
     logs: list[str] = []
 

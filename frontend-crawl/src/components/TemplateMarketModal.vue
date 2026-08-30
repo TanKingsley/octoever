@@ -1,11 +1,11 @@
 <template>
-  <div class="modal-overlay" @click.self="close">
+  <div class="modal-overlay" v-escape="close" @click.self="close">
     <div class="modal-box wide">
       <div class="modal-header">
         <span class="modal-title">模板市场</span>
         <span class="muted" style="font-size:12px;margin-left:6px">预置采集源结构预设 —— 选中后回填表单，填入目标站点即可保存</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-icon" @click="close"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body modal-scroll">
         <div v-if="!store.templates.length" class="empty-state" style="padding:30px 0">

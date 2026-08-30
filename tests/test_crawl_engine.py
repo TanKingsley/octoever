@@ -134,7 +134,8 @@ class TestParser:
         sm = ('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
               '<url><loc>https://example.com/a</loc></url>'
               '<url><loc>https://example.com/b</loc></url></urlset>')
-        assert parse_sitemap(sm) == ["https://example.com/a", "https://example.com/b"]
+        # parse_sitemap 是惰性生成器（P2-A3）：不物化完整 DOM/URL 列表，用 list() 落盘断言
+        assert list(parse_sitemap(sm)) == ["https://example.com/a", "https://example.com/b"]
 
     def test_decode_html_gb18030(self):
         raw = "<title>中文</title>".encode("gb18030")
@@ -342,7 +343,8 @@ def test_read_source_crawl_branch(tmp_path, monkeypatch):
     from octoever.extraction.engine_sources import _read_source
 
     async def fake_run(source, *, fetcher=None, emit_log=None, tenant_id="default",
-                       raw_root=None, fetch_limit=None, rate_per_min=None, stats=None):
+                       raw_root=None, fetch_limit=None, rate_per_min=None, stats=None,
+                       fetch_budget=None):
         assert source["id"] == created["id"]
         assert source["name"] == "接线源"
         assert fetch_limit == 500

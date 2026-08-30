@@ -79,11 +79,19 @@ def _new_data_source(item: dict, created_by: str) -> dict:
     }
 
 
+def _locked(method):
+    """把 store 变更方法串行化：锁覆盖「读→改→写」全段，防并发整包覆盖丢更新。"""
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class DataSourceStore:
     """按空间读写数据源列表（Tenant.config JSON）。线程安全。"""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     # ---- 私有（与 CrawlSourceStore 同源深拷贝语义） ----
 
@@ -163,6 +171,7 @@ class DataSourceStore:
                 return it
         return None
 
+    @_locked
     def create(self, tenant_id: str, item: dict, created_by: str) -> dict | None:
         """新增数据源。主域名重复 → ValueError。租户不存在返回 None。"""
         name = (item.get("name") or "").strip()
@@ -194,6 +203,46 @@ class DataSourceStore:
         finally:
             session.close()
 
+    @_locked
+    def create_batch(self, tenant_id: str, items: list[dict], created_by: str) -> tuple[int, list[dict]]:
+        """批量创建数据源：单次 session + 单次配置读改写（O(N)，取代逐条 create 的 O(N²) 深拷贝）。
+
+        `items` 为已通过路由层行级校验（SSRF/黑名单/分类）的候选行；本方法负责主域名去重
+        （含批内互相去重，`bare_domain` 同源归一）。返回 (added, errors[{index, reason}])，
+        `index` 为 items 下标，路由层映射回原始行号。租户不存在 → ValueError。
+        """
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                raise ValueError("空间不存在")
+            cfg = self._get_config(session, tenant_id)
+            items_ref = self._items_ref(cfg)
+            existing = {bare_domain(x.get("domain") or "") for x in items_ref}
+            added = 0
+            errors: list[dict] = []
+            for i, item in enumerate(items):
+                domain = bare_domain(item.get("domain") or "")
+                if not domain or domain in existing:
+                    errors.append({"index": i, "reason": f"主域名已存在: {item.get('domain') or '(空)'}"})
+                    continue
+                existing.add(domain)
+                items_ref.append(_new_data_source(item, created_by))
+                added += 1
+            if added:
+                cfg[_CONFIG_KEY] = items_ref
+                self._save_config(session, row, cfg)
+                logger.info(f"数据源批量创建: tenant={tenant_id}, added={added}")
+            return added, errors
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @_locked
     def update(self, tenant_id: str, ds_id: str, patch: dict) -> dict | None:
         """更新数据源可编辑字段。主域名变更 + 有关联源 → ValueError。不存在返回 None。"""
         session = get_meta_session()
@@ -235,6 +284,7 @@ class DataSourceStore:
         finally:
             session.close()
 
+    @_locked
     def delete(self, tenant_id: str, ds_id: str) -> bool:
         """删除数据源。有关联采集源 → ValueError（删除保护）。"""
         session = get_meta_session()
@@ -277,6 +327,7 @@ class DataSourceStore:
             return None  # 数据源不存在
         return [copy.deepcopy(u) for u in (ds.get("urls") or [])]
 
+    @_locked
     def add_url(self, tenant_id: str, ds_id: str, item: dict) -> dict | None:
         """新增入口链接：DS 内 URL 精确去重。数据源不存在返回 None。"""
         url = (item.get("url") or "").strip()
@@ -317,6 +368,60 @@ class DataSourceStore:
         finally:
             session.close()
 
+    @_locked
+    def add_url_batch(self, tenant_id: str, ds_id: str, items: list[dict]) -> tuple[int, list[dict]]:
+        """批量新增入口链接：单次 session + 单次配置读改写（O(N)，取代逐条 add_url 的 O(N²)）。
+
+        `items` 为已通过路由层行级校验（http(s)/SSRF/黑名单）的候选行；本方法负责 DS 内 URL
+        精确去重（含批内互相去重）。返回 (added, errors[{index, reason}])，`index` 为 items 下标。
+        数据源不存在 → ValueError。
+        """
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                raise ValueError("空间不存在")
+            cfg = self._get_config(session, tenant_id)
+            items_ref = self._items_ref(cfg)
+            target = self._find(items_ref, ds_id)
+            if target is None:
+                raise ValueError("数据源不存在")
+            existing = {u.get("url", "").strip() for u in (target.get("urls") or [])}
+            added = 0
+            errors: list[dict] = []
+            for i, item in enumerate(items):
+                url = (item.get("url") or "").strip()
+                if not url:
+                    errors.append({"index": i, "reason": "入口链接不能为空"})
+                    continue
+                if url in existing:
+                    errors.append({"index": i, "reason": f"入口链接已存在：{url}"})
+                    continue
+                existing.add(url)
+                target.setdefault("urls", []).append({
+                    "id": _gen_id("su"),
+                    "url": url,
+                    "url_desc": (item.get("url_desc") or "").strip()[:200],
+                    "url_type": (item.get("url_type") or "list").strip() or "list",
+                    "enabled": bool(item.get("enabled", True)),
+                    "created_at": _now_iso(),
+                })
+                added += 1
+            if added:
+                target["updated_at"] = _now_iso()
+                cfg[_CONFIG_KEY] = items_ref
+                self._save_config(session, row, cfg)
+                logger.info(f"入口链接批量添加: tenant={tenant_id}, ds={ds_id}, added={added}")
+            return added, errors
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @_locked
     def update_url(self, tenant_id: str, ds_id: str, url_id: str, patch: dict) -> dict | None:
         """更新入口链接。URL 变更：DS 内去重 + 旧 url 被采集源引用 → ValueError。"""
         session = get_meta_session()
@@ -364,6 +469,7 @@ class DataSourceStore:
         finally:
             session.close()
 
+    @_locked
     def remove_url(self, tenant_id: str, ds_id: str, url_id: str) -> bool:
         """删除入口链接。URL 被采集源引用 → ValueError（防种子悬空）。"""
         session = get_meta_session()

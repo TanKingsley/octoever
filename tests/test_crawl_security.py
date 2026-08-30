@@ -34,6 +34,20 @@ class TestExtractHost:
     def test_ipv6_brackets(self):
         assert extract_host("http://[::1]:8765/x") == "::1"
 
+    def test_bare_ipv6(self):
+        """P2-B2：裸 IPv6（无方括号）—— `http://::1/` 旧实现会退回 `split(":",1)[0]` 得到 "http"。"""
+        assert extract_host("http://::1/") == "::1"
+        assert extract_host("http://::ffff:127.0.0.1/x") == "::ffff:127.0.0.1"
+
+    def test_bare_ipv6_with_userinfo(self):
+        """P2-B2：userinfo + 裸 IPv6 —— host 组 `[^/:?#\s]+` 会把 "user" 误当 host，须先剥 userinfo。"""
+        assert extract_host("http://user:pass@::1/") == "::1"
+
+    def test_trailing_dot(self):
+        """P2-B2：尾点域名（example.com.）与裸域同判。"""
+        assert extract_host("http://example.com./x") == "example.com"
+        assert extract_host("example.com.") == "example.com"
+
     def test_blank(self):
         assert extract_host("") is None
 
@@ -52,6 +66,32 @@ class TestIsInternalHost:
     ])
     def test_public_ip(self, host):
         assert not is_internal_host(host), f"不应判定为内网: {host}"
+
+    @pytest.mark.parametrize("host", [
+        "::10.0.0.1",        # IPv4-compatible IPv6，高 96 位全 0 → 内嵌 10.0.0.1 私有
+        "::ffff:10.0.0.1",   # IPv4-mapped：Python 已把 is_global 归到内嵌 v4
+        "::ffff:127.0.0.1",  # mapped 环回
+        "::",                # 未指定
+    ])
+    def test_embedded_ipv4_internal(self, host):
+        """P2-B2：IPv6 里内嵌的内网 IPv4（::a.b.c.d / ::ffff:a.b.c.d）必须判内网。"""
+        assert is_internal_host(host), f"应判定为内网: {host}"
+
+    @pytest.mark.parametrize("host", [
+        "::ffff:8.8.8.8",    # mapped 公网 IP → 仍是外网
+        "::ffff:1.2.3.4",
+        "2001:4860:4860::8888",  # 合法全局 IPv6，低 32 位非内网形态
+    ])
+    def test_mapped_public_external(self, host):
+        assert not is_internal_host(host), f"不应判定为内网: {host}"
+
+    def test_trailing_dot_hostname_not_internal(self):
+        assert not is_internal_host("example.com.")
+
+    def test_bare_ipv6_via_extract(self):
+        """P2-B2：整链路——裸 IPv6 目标（含 userinfo）经 extract_host 后判内网。"""
+        assert is_internal_host(extract_host("http://::1/"))
+        assert is_internal_host(extract_host("http://user:pass@::10.0.0.1/"))
 
     @pytest.mark.parametrize("host", [
         "localhost", "a.local", "svc.internal", "intra.intranet", "nas.lan",
@@ -78,6 +118,13 @@ class TestFindInternalTargets:
         ])
         assert out == ["https://10.0.0.2/b", "svc.internal"]
 
+    def test_bare_ipv6_targets(self):
+        """P2-B2：裸 IPv6 / 尾点黑名单目标经聚合也拦得住。"""
+        out = find_internal_targets([
+            "http://::1/", "http://::ffff:192.168.1.1/", "https://example.com./a",
+        ])
+        assert out == ["http://::1/", "http://::ffff:192.168.1.1/"]
+
     def test_empty(self):
         assert find_internal_targets(["https://a.com/x", "b.com"]) == []
 
@@ -96,6 +143,11 @@ class TestBareDomain:
 
     def test_credentials_and_case(self):
         assert bare_domain("HTTP://User:PASS@Sub.Example.com:8080/p") == "sub.example.com:8080"
+
+    def test_trailing_dot(self):
+        """P2-B2：尾点域名剥掉尾点（example.com. → example.com）。"""
+        assert bare_domain("https://news.baidu.com./x") == "news.baidu.com"
+        assert bare_domain("example.com.") == "example.com"
 
     def test_blank(self):
         assert bare_domain("") == ""

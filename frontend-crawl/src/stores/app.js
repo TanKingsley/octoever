@@ -58,7 +58,7 @@ export const useAppStore = defineStore('app', () => {
       if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; throw new Error('Unauthorized') }
       if (!r.ok) {
         let detail = ''
-        try { const ej = await r.json(); detail = ej.detail || ej.error || ej.message || '' } catch (e) {}
+        try { const ej = await r.json(); detail = ej.detail || ej.error || ej.message || '' } catch { /* 非 JSON 错误体，忽略 */ }
         const msg = detail || `HTTP ${r.status}`
         const err = new Error(msg); err.status = r.status; throw err
       }

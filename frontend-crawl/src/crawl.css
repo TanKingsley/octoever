@@ -15,6 +15,7 @@
   --c-accent-soft:#eaf3ff;         /* 浅蓝底（模板标记 / 类型 tag） */
   --c-success-strong:#34c759;      /* 图表绿（产出条） */
   --c-bg-soft:#eef2f6;             /* 弱底（配额条轨道 / code chip，此前引用悬空） */
+  --c-hint:#889;                   /* 表单弱提示文字（此前硬编码 #889，统一收口） */
 }
 [data-theme="dark"]{
   --c-success-light:#14332a; --c-warning-light:#3d2f10; --c-danger-light:#3a1a1d; --c-info-light:#1e1e3a;
@@ -111,40 +112,13 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .pipe-step .pipe-dot{width:8px;height:8px;border-radius:50%;background:var(--c-border)}
 .pipe-step.active .pipe-dot{background:var(--c-accent);box-shadow:0 0 0 3px rgba(79,110,247,.2)}
 
-/* ── 采集源卡片墙 ── */
-.source-wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(344px,1fr));gap:14px}
-@media(max-width:760px){.source-wall{grid-template-columns:1fr}}
-.source-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;transition:all .18s;position:relative}
-.source-card:hover{border-color:var(--c-accent);box-shadow:var(--shadow-md);transform:translateY(-1px)}
-.source-card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px}
-.sc-status-draft::before{background:var(--c-slate)}
-.sc-status-auto_check::before{background:var(--c-info)}
-.sc-status-pending_approval::before{background:var(--c-warning)}
-.sc-status-approved::before{background:var(--c-success)}
-.sc-status-rejected::before{background:var(--c-danger)}
-.source-card .sc-head{display:flex;align-items:flex-start;gap:10px;padding:15px 16px 0}
-.source-card .sc-name{font-size:13.5px;font-weight:700;letter-spacing:-0.2px;flex:1;display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-.source-card .sc-name .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.source-card .sc-meta{display:flex;gap:12px;flex-wrap:wrap;padding:10px 16px 0;font-size:11px;color:var(--c-text-muted)}
-.source-card .sc-meta span{display:inline-flex;align-items:center;gap:5px;max-width:100%}
-.source-card .sc-meta .dom{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.source-card .sc-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--c-border-light);margin:12px 16px 0;border-radius:8px;overflow:hidden}
-.source-card .sc-stat{background:var(--c-surface-alt);padding:9px 6px;text-align:center}
-.source-card .sc-stat b{display:block;font-size:14px;font-variant-numeric:tabular-nums}
-.source-card .sc-stat span{font-size:10px;color:var(--c-text-muted)}
-.source-card .sc-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:10px 12px 12px;margin-top:auto;border-top:1px solid var(--c-border-light)}
-.source-card .sc-actions .spacer{flex:1}
+/* ── 漂移 / 反爬自动暂停 徽标（采集源详情 + 采集源表格状态列共用） ── */
 .drift-badge{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:2px 8px;border-radius:10px;font-weight:600}
 .drift-ok{background:var(--c-success-light);color:var(--c-success)}
 .drift-alert{background:var(--c-danger-light);color:var(--c-danger)}
-.drift-off{background:var(--c-surface-alt);color:var(--c-text-muted)}
+.anti-pause{background:#fef3c7;color:#b45309;border:1px dashed #f59e0b}
 .run-line{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--c-text-muted);padding:0 16px 4px;flex-wrap:wrap}
 .run-line .run-err{color:var(--c-danger)}
-
-/* ── 已拒绝卡片：拒绝原因行（原需去审批管理才可见） ── */
-.reject-line{display:flex;align-items:flex-start;gap:6px;font-size:11.5px;color:var(--c-danger);background:var(--c-danger-light);border:1px solid color-mix(in srgb,var(--c-danger) 35%,transparent);border-radius:8px;padding:7px 10px;margin:10px 16px 0}
-.reject-line svg{flex:none;margin-top:1px}
-.reject-msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ── 审批队列 ── */
 .approval-card{display:flex;gap:16px;align-items:flex-start;padding:14px 16px;border:1px solid var(--c-border);border-radius:12px;background:var(--c-surface);margin-bottom:10px;transition:all .18s}
@@ -238,6 +212,12 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .ts-error{background:var(--c-danger-light);color:var(--c-danger)}
 .ts-cancelled{background:var(--c-warning-light);color:var(--c-warning-strong)}
 .ts-success{background:var(--c-success-light);color:var(--c-success)}
+.ts-retry{background:var(--c-warning-light);color:var(--c-warning-strong);margin-left:6px;font-weight:500}
+.ts-quality{background:#fef3c7;color:#b45309;margin-left:6px;font-weight:500}
+.quality-hint{background:#fef9c3;color:#854d0e;padding:2px 8px;border-radius:6px;font-size:12px}
+/* ── 采集源表单：告警区块分隔线 ── */
+.form-sec-divider{height:1px;background:var(--c-border);margin:14px 0 4px;position:relative}
+.form-sec-divider::after{content:'采集任务失败告警';position:absolute;top:-8px;left:0;font-size:11px;color:var(--c-text-secondary);background:var(--c-surface);padding-right:8px;font-weight:600}
 
 /* ── 批量操作栏（滑出） ── */
 .batch-bar{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:10px;background:var(--c-surface);border:1px solid var(--c-border);box-shadow:0 10px 30px rgba(0,0,0,.18);border-radius:12px;padding:10px 16px;animation:batchIn .18s ease}
@@ -323,6 +303,8 @@ td .zero{color:var(--c-warning);font-weight:600}
 .tabs .tab:hover{color:var(--c-text)}
 .tabs .tab.active{background:var(--c-surface);color:var(--c-accent);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
 .config-json{font-family:var(--font-mono);font-size:12px;line-height:1.6;color:var(--c-text);background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:8px;padding:12px 14px;max-height:60vh;overflow:auto;white-space:pre-wrap;word-break:break-word}
+/* 快照数据单元格：对象 JSON 格式化换行后包折展示 */
+.snapshot-data td{word-break:break-word;white-space:pre-wrap;vertical-align:top}
 
 /* ── cron 表达式实时预览 ── */
 .cron-preview{margin-top:6px;font-size:11.5px;line-height:1.5;color:var(--c-text-secondary);background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:6px;padding:5px 8px}
@@ -361,6 +343,19 @@ td .zero{color:var(--c-warning);font-weight:600}
 .bar-num{font-size:10.5px;color:var(--c-text-secondary);font-family:var(--font-mono)}
 .usage-bar{width:100%;height:8px;background:var(--c-surface-alt);border-radius:4px;overflow:hidden}
 .usage-bar i{display:block;height:100%;background:var(--c-accent);border-radius:4px}
+.usage-bar.big{height:10px}
+.usage-bar.bar-ok i{background:var(--c-success)}
+.usage-bar.bar-warn i{background:#f59e0b}
+.usage-bar.bar-err i{background:var(--c-danger)}
+.patrol-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;padding:16px}
+.patrol-cell{border:1px solid var(--c-border-light);border-radius:8px;padding:14px 16px;background:var(--c-surface)}
+.patrol-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:10px;font-size:13px}
+.patrol-head b{font-weight:600}
+.patrol-note{font-size:11.5px;margin-top:8px;color:var(--c-text-muted)}
+.pct-warn{color:#b45309;font-weight:600}
+.pct-err{color:var(--c-danger);font-weight:700}
+.note-warn{color:#b45309}
+.note-err{color:var(--c-danger)}
 
 /* ════ 数据源管理（站点资产台账） ════ */
 /* 客户端分页 */

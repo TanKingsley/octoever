@@ -344,14 +344,22 @@ async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant
     if not ids:
         raise ValueError("公网爬取数据源需指定 crawl_source_id 或 crawl_source_ids")
     from ..crawl.source_store import get_crawl_source_store
+    from ..crawl.anticrawl import assert_source_active
     store = get_crawl_source_store()
     cfgs = []
     for sid in ids:
         cfg = store.get(tenant_id, sid)
         if cfg is None:
             raise ValueError(f"采集源不存在: {sid}")
+        assert_source_active(cfg)  # 反爬暂停冷却期 → 提取侧兜底拦截（SourcePaused → 上层当该源失败隔离）
         cfgs.append(cfg)
     fetch_limit = int(source.get("fetch_limit") or 200)
+    # 每日抓取配额门槛：配额启用且当日剩余 ≤ 0 → 拒绝启动（与手动端点 launch_run 同语义）。
+    # 否则把剩余预算透传给引擎（单源/每源都被钳到当日剩余），配额不再只对手动路径生效。
+    from ..crawl.quota import QuotaExceeded, budget as crawl_budget
+    crawl_budget_remaining = crawl_budget(tenant_id)
+    if crawl_budget_remaining is not None and crawl_budget_remaining <= 0:
+        raise QuotaExceeded("每日抓取配额已用尽，请明日再试或调整配额")
     if len(cfgs) == 1:
         # 单源：走原路径（日志/漂移/去重语义一字不改）
         from ..crawl.engine import run_crawl
@@ -363,6 +371,7 @@ async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant
             emit_log=emit_log,
             tenant_id=tenant_id,
             fetch_limit=fetch_limit,
+            fetch_budget=crawl_budget_remaining,
             stats=stats,
         )
         # 漂移告警：选择器命中率连续低 → 触发 alerts（record_run 自身吞异常，这里兜底）
@@ -381,4 +390,5 @@ async def _read_crawl(source: dict, emit_log: Callable[[str, str], None], tenant
         emit_log=emit_log,
         tenant_id=tenant_id,
         fetch_limit=fetch_limit,
+        fetch_budget=crawl_budget_remaining,
     )

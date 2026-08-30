@@ -1,12 +1,12 @@
 <template>
-  <div class="drawer-mask" @click.self="close">
+  <div class="drawer-mask" v-escape="close" @click.self="close">
     <div class="drawer drawer-form">
       <div class="drawer-head">
         <div class="drawer-head-l">
           <span class="modal-title">{{ isEdit ? '编辑采集源' : '新建采集源' }}</span>
           <span v-if="fromTemplate" class="tag status-pill" style="margin-left:8px;background:var(--c-accent-soft);color:var(--c-accent);border-color:transparent">模板：{{ props.template.name }}</span>
         </div>
-        <button class="btn btn-ghost btn-icon" @click="close"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="step-nav">
         <button v-for="(s, i) in STEPS" :key="i" class="step" :class="{ active: activeStep === i }" @click="jumpTo(i)">
@@ -42,11 +42,11 @@
               </div>
               <template v-if="form.type === 'whole_site'">
                 <div class="form-group">
-                  <label class="form-label">最大递归深度 <span style="color:#889;font-weight:400">1-8</span></label>
+                  <label class="form-label">最大递归深度 <span style="color:var(--c-hint);font-weight:400">1-8</span></label>
                   <input class="form-input" type="number" v-model.number="form.crawl.max_depth" min="1" max="8" />
                 </div>
                 <div class="form-group">
-                  <label class="form-label">最大抓取页数 <span style="color:#889;font-weight:400">1-2000</span></label>
+                  <label class="form-label">最大抓取页数 <span style="color:var(--c-hint);font-weight:400">1-2000</span></label>
                   <input class="form-input" type="number" v-model.number="form.crawl.max_pages" min="1" max="2000" />
                 </div>
                 <div class="form-group">
@@ -54,7 +54,7 @@
                   <input class="form-input" type="number" v-model.number="form.crawl.min_content_len" min="1" />
                 </div>
                 <div class="form-group full">
-                  <div class="field-note" style="color:#889;font-size:11.5px">整站递归安全上限：深度=BFS 层级；页数=本轮抓取预算；正文低于阈值的页面不产出但仍跟随其链接</div>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">整站递归安全上限：深度=BFS 层级；页数=本轮抓取预算；正文低于阈值的页面不产出但仍跟随其链接</div>
                 </div>
               </template>
               <div class="form-group">
@@ -86,7 +86,7 @@
                       <span v-if="u.url_desc" class="muted" style="flex:none">（{{ u.url_desc }}）</span>
                     </label>
                   </div>
-                  <div v-else-if="selectedDs" class="field-note" style="color:#889;font-size:12px;margin-top:6px">
+                  <div v-else-if="selectedDs" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
                     该数据源暂无启用的入口链接 —— 请先到「数据源管理 → 入口链接」添加，或手动填写种子 URL。
                   </div>
                 </template>
@@ -110,7 +110,7 @@
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
                   命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}<template v-if="blacklistHits.length>3"> 等 {{ blacklistHits.length }} 项</template>——无法创建/抓取。
                 </div>
-                <div v-else-if="blacklistOn" class="field-note" style="color:#889;font-size:12px;margin-top:6px">
+                <div v-else-if="blacklistOn" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
                   全局域名黑名单已启用（{{ _bl().length }} 个域），命中域将被拒绝。
                 </div>
               </div>
@@ -159,7 +159,7 @@
               <div class="form-group full">
                 <label class="form-label">自定义请求头（JSON 对象）</label>
                 <textarea class="form-textarea" v-model="form.fetch.headers" rows="2" placeholder='{"X-Api-Token":"abc123"}' />
-                <div class="field-note" style="color:#889;font-size:11.5px">Authorization / Cookie / API Key 等凭据头不会写入配置快照</div>
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">Authorization / Cookie / API Key 等凭据头不会写入配置快照</div>
               </div>
               <div class="form-group">
                 <label class="form-label">登录地址 URL</label>
@@ -181,24 +181,16 @@
               <div class="form-group">
                 <label class="form-label">条目选择器</label>
                 <input class="form-input" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
-                <div class="field-note" style="color:#889;font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
               </div>
               <div class="form-group">
                 <label class="form-label">内容选择器</label>
                 <input class="form-input" v-model="form.parse.content_selector" placeholder="CSS 或 XPath（// 开头）" />
-                <div class="field-note" style="color:#889;font-size:11.5px">如 article.main · 或 //article[@class='main']</div>
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">如 article.main · 或 //article[@class='main']</div>
               </div>
               <div class="form-group full">
                 <label class="form-label">分页选择器</label>
                 <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next（留空=单页）" />
-              </div>
-              <div class="form-group full">
-                <label class="form-label">字段（每行一个，如 title / url / pub_time）</label>
-                <textarea class="form-textarea" v-model="form.fields" rows="2" placeholder="title&#10;url&#10;published_at" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">关联提取配置 ID（可选）</label>
-                <input class="form-input" v-model="form.extract_config_id" placeholder="ec_…（留空=按字段抽取）" />
               </div>
             </div>
           </div>
@@ -231,7 +223,7 @@
                 </div>
               </div>
               <div class="form-group full" style="margin-top:-2px">
-                <div class="field-note" style="color:#889;font-size:12px">
+                <div class="field-note" style="color:var(--c-hint);font-size:12px">
                   <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
                   定时调度已启用：后端每分钟检查，daily / cron 命中即自动触发抓取并落库（任务记录在「抓取任务」可查）。
                 </div>
@@ -273,15 +265,14 @@
                 <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
               </div>
               <div class="form-group full">
-                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.incremental" /> 增量抓取（去重已见 URL）</label>
-                <label class="form-label chk-row" style="justify-content:flex-start;margin-top:2px"><input type="checkbox" v-model="form.to_rag" /> 同步入知识库（RAG）</label>
+                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.to_rag" /> 同步入知识库（RAG）</label>
               </div>
             </div>
           </div>
         </div>
 
         <div class="form-card wizard-page" v-show="activeStep === 5">
-          <div class="form-card-head"><span class="num">⑥</span><b>漂移告警</b></div>
+          <div class="form-card-head"><span class="num">⑥</span><b>告警</b></div>
           <div class="form-card-body">
             <div class="form-grid">
 
@@ -301,6 +292,19 @@
               <div class="form-group" v-if="form.drift.enabled">
                 <label class="form-label">连续次数</label>
                 <input class="form-input" type="number" v-model.number="form.drift.consecutive" min="1" />
+              </div>
+            </div>
+            <div class="form-sec-divider"></div>
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label">告警渠道</label>
+                <div style="display:flex;flex-wrap:wrap;gap:4px">
+                  <label v-for="c in CHANNELS" :key="c.k" class="chk-row"><input type="checkbox" :value="c.k" v-model="form.alerts.channels" /> {{ c.l }}</label>
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.alerts.enabled" /> 定时抓取任务失败自动告警</label>
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px;margin-top:4px">仅定时触发的抓取在自动重试耗尽后触发一次告警，瞬时失败不骚扰；配额/手动取消不告警。</div>
               </div>
             </div>
           </div>
@@ -327,11 +331,11 @@
     </div>
 
     <!-- 试抓预览结果 -->
-    <div v-if="previewResult" class="modal-overlay" @click.self="previewResult = null">
+    <div v-if="previewResult" class="modal-overlay" v-escape="previewResult = null" @click.self="previewResult = null">
       <div class="modal-box compact">
         <div class="modal-header">
           <span class="modal-title">试抓预览</span>
-          <button class="btn btn-ghost btn-icon" @click="previewResult = null"><span v-html="app.icons.close"></span></button>
+          <button class="btn btn-ghost btn-icon" title="关闭" @click="previewResult = null"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="modal-body modal-scroll">
           <div class="preview-summary">
@@ -487,11 +491,11 @@ function blank() {
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '' },
-    fields: '', extract_config_id: '',
     schedule: { type: 'daily', cron: '', hour: 8 },
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip' },
-    incremental: true, to_rag: false, raw_retention_days: 7,
+    to_rag: false, raw_retention_days: 7,
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
+    alerts: { enabled: false, channels: [] },  // 采集任务失败告警（定时抓取终局失败）
     crawl: { max_depth: 4, max_pages: 500, min_content_len: 300 },
   }
 }
@@ -508,12 +512,10 @@ function applyTemplate(t) {
   form.parse = { ...b.parse, ...(s.parse || {}) }
   form.schedule = { ...b.schedule, ...(s.schedule || {}) }
   form.output = { ...b.output, ...(s.output || {}) }
-  form.fields = txt(s.fields)
-  form.extract_config_id = s.extract_config_id || ''
-  form.incremental = s.incremental ?? b.incremental
   form.to_rag = s.to_rag ?? b.to_rag
   form.raw_retention_days = s.raw_retention_days ?? b.raw_retention_days
   form.drift = { ...b.drift, ...(s.drift || {}) }
+  form.alerts = { ...b.alerts, ...(s.alerts || {}) }
   form.crawl = { ...b.crawl, ...(s.crawl || {}) }
   form.seeds = ''        // 模板不含真实 URL：由用户填入目标站点
   form.allowed_domains = ''
@@ -528,7 +530,7 @@ if (fromTemplate.value) {
 }
 if (isEdit) {
   const s = props.source
-  const f = s.fetch || {}, p = s.parse || {}, sc = s.schedule || {}, d = s.drift || {}, c = s.crawl || {}
+  const f = s.fetch || {}, p = s.parse || {}, sc = s.schedule || {}, d = s.drift || {}, c = s.crawl || {}, al = s.alerts || {}
   form.name = s.name || ''
   form.type = s.type || 'list_page'
   form.seeds = txt(s.seeds)
@@ -545,15 +547,13 @@ if (isEdit) {
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
   }
   form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '' }
-  form.fields = txt(s.fields)
-  form.extract_config_id = s.extract_config_id || ''
   form.schedule = { type: sc.type || 'daily', cron: sc.cron || '', hour: sc.hour ?? 8 }
   const out = s.output || {}
   form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip' }
-  form.incremental = s.incremental !== false
   form.to_rag = !!s.to_rag
   form.raw_retention_days = s.raw_retention_days ?? 7
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
+  form.alerts = { enabled: !!al.enabled, channels: al.channels || [] }
   form.crawl = { max_depth: c.max_depth ?? 4, max_pages: c.max_pages ?? 500, min_content_len: c.min_content_len ?? 300 }
   form.data_source_id = (s.data_source_id || '').trim()  // 编辑预填归属数据源
   form.link_mode = form.data_source_id ? 'linked' : ''
@@ -567,7 +567,7 @@ const linkedOptions = computed(() =>
   dsStore.dataSources.filter(d => d.enabled || d.id === form.data_source_id))  // 启用 + 当前归属（已停用也可见）
 const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
 const seedLinks = computed(() => (selectedDs.value ? (selectedDs.value.urls || []).filter(u => u.enabled) : []))
-const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs)
+const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs.value)
 
 /* 反同步：手改种子（或链接列表变化）→ 对齐勾选状态（只读不改 seeds） */
 function syncChecks() {
@@ -620,7 +620,7 @@ const STEPS = [
   { num: '③', name: '解析' },
   { num: '④', name: '调度&入库' },
   { num: '⑤', name: '输出配置' },
-  { num: '⑥', name: '漂移告警' },
+  { num: '⑥', name: '告警' },
 ]
 const bodyRef = ref(null)
 const activeStep = ref(0)
@@ -710,18 +710,16 @@ function buildPayload() {
       content_selector: form.parse.content_selector.trim(),
       pagination: form.parse.pagination.trim(),
     },
-    fields: lst(form.fields),
-    extract_config_id: form.extract_config_id.trim(),
     schedule: { type: form.schedule.type, cron: form.schedule.cron.trim(), hour: Number(form.schedule.hour) || 8 },
     output: {
       datasource_id: (form.output.datasource_id || '').trim(),
       target_table: (form.output.target_table || '').trim(),
       conflict_strategy: form.output.conflict_strategy || 'skip',
     },
-    incremental: form.incremental,
     to_rag: form.to_rag,
     raw_retention_days: Number(form.raw_retention_days) || 7,
     drift: form.drift,
+    alerts: form.alerts,
     crawl: {
       max_depth: Math.min(8, Math.max(1, Number(form.crawl.max_depth) || 4)),
       max_pages: Math.min(2000, Math.max(1, Number(form.crawl.max_pages) || 500)),
@@ -755,6 +753,8 @@ async function submit() {
       app.t(props.source ? '采集源已更新' : '采集源已创建（草稿）')
     }
     emit('saved')
+  } catch (e) {
+    app.t(e.message || '保存失败，请检查网络或配置后重试', 'error')
   } finally { saving.value = false }
 }
 

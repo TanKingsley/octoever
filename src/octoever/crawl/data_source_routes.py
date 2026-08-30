@@ -83,13 +83,18 @@ async def list_data_sources(request: Request):
 
 @router.post("/data-sources/batch-import")
 async def batch_import_data_sources(req: dict, request: Request):
-    """批量导入数据源：每行「名称,域名[,分类]」（,与，兼容；空行/# 注释跳过；坏行不中断）。"""
+    """批量导入数据源：每行「名称,域名[,分类]」（,与，兼容；空行/# 注释跳过；坏行不中断）。
+
+    行级校验（SSRF/黑名单/分类）在路由层逐条做，落库由 store.create_batch 单次写（P2-A7：
+    取代逐条 create 的 O(N²) 深拷贝）。重复域名等批次级错误按行号回填。
+    """
     _require_role(request, "admin")
     tenant = get_tenant(request)
     username = request.scope.get("username", "")
     text = (req or {}).get("text") or ""
     store = _store()
     added, skipped, errors = 0, 0, []
+    candidates: list[dict] = []  # [{line, name, domain, category}] 通过行级校验的候选行
     for i, raw in enumerate(text.replace("，", ",").splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -103,11 +108,16 @@ async def batch_import_data_sources(req: dict, request: Request):
             errors.append({"line": i, "reason": "缺少名称或主域名"})
             continue
         try:
-            _validate_domain(domain)
-            store.create(tenant, {"name": name, "domain": domain, "category": category}, username)
-            added += 1
+            domain = _validate_domain(domain)
         except (HTTPException, ValueError) as e:
             errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
+            continue
+        candidates.append({"line": i, "name": name, "domain": domain, "category": category})
+    try:
+        added, dedup_errors = store.create_batch(tenant, candidates, username)
+    except ValueError as e:
+        raise HTTPException(status_code=400 if "不存在" not in str(e) else 404, detail=str(e))
+    errors.extend({"line": candidates[de["index"]]["line"], "reason": de["reason"]} for de in dedup_errors)
     _log(request, "数据源批量导入", f"added={added} skipped={skipped} errors={len(errors)}")
     return {"added": added, "skipped": skipped, "errors": errors}
 
@@ -191,16 +201,19 @@ async def list_ds_urls(ds_id: str, request: Request):
 
 @router.post("/data-sources/{ds_id}/urls/batch")
 async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
-    """批量导入入口链接：每行「URL[,描述]」。DS 内精确去重，坏行不中断。"""
+    """批量导入入口链接：每行「URL[,描述]」。DS 内精确去重，坏行不中断。
+
+    行级校验（http(s)/SSRF/黑名单）在路由层逐条做，落库由 store.add_url_batch 单次写
+    （P2-A7：取代逐条 add_url 的 O(N²) 深拷贝）。重复 URL 等批次级错误按行号回填。
+    """
     _require_role(request, "admin")
     tenant = get_tenant(request)
     store = _store()
-    if store.get(tenant, ds_id) is None:
-        raise HTTPException(status_code=404, detail="数据源不存在")
     text = (req or {}).get("text") or ""
     url_type = (req or {}).get("url_type") or "list"
     enabled = bool((req or {}).get("enabled", True))
     added, skipped, errors = 0, 0, []
+    candidates: list[dict] = []  # [{line, url, url_desc, ...}] 通过行级校验的候选行
     for i, raw in enumerate(text.replace("，", ",").splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -214,11 +227,16 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
             continue
         try:
             url = _validate_url(url)
-            store.add_url(tenant, ds_id,
-                          {"url": url, "url_desc": url_desc, "url_type": url_type, "enabled": enabled})
-            added += 1
         except (HTTPException, ValueError) as e:
             errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
+            continue
+        candidates.append({"line": i, "url": url, "url_desc": url_desc,
+                           "url_type": url_type, "enabled": enabled})
+    try:
+        added, dedup_errors = store.add_url_batch(tenant, ds_id, candidates)
+    except ValueError as e:
+        raise HTTPException(status_code=400 if "不存在" not in str(e) else 404, detail=str(e))
+    errors.extend({"line": candidates[de["index"]]["line"], "reason": de["reason"]} for de in dedup_errors)
     _log(request, "入口链接批量导入", f"ds={ds_id} added={added} skipped={skipped} errors={len(errors)}")
     return {"added": added, "skipped": skipped, "errors": errors}
 

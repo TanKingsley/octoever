@@ -25,6 +25,7 @@ async def run_crawl_batch(
     emit_log: Callable[[str, str], None] | None = None,
     tenant_id: str,
     fetch_limit: int | None = None,
+    fetch_budget: int | None = None,
     fetcher=None,
 ) -> list[dict]:
     """并发跑多个采集源，返回跨源去重后的 `[{ref, content, ...}]`。
@@ -32,6 +33,7 @@ async def run_crawl_batch(
     - `tenant_id`：**必填**（无默认），透传给每个源的 run_crawl/record_run。
     - `concurrency`：并发上限，自动钳制到 [1, 20]（与 ResizableSemaphore 一致）。
     - `fetch_limit`：**每源**详情页抓取上限（不是总额）。
+    - `fetch_budget`：每日配额剩余预算，**每源**单独透传（配额门槛由调用方在启动前判定）。
     - `fetcher`：注入抓取器（各源共用），测试用桩；默认各源自建。
     """
     emit_log = emit_log or (lambda level, msg: None)
@@ -46,6 +48,13 @@ async def run_crawl_batch(
         name = cfg.get("name") or cfg.get("id") or f"#{idx + 1}"
         async with sem:
             try:
+                # 反爬暂停兜底：用 store 最新读判定（入参可能是启动时的旧快照），
+                # 暂停中的源跳过（SourcePaused → 失败隔离返回空，不拖垮整批）
+                from .source_store import get_crawl_source_store
+                from .anticrawl import assert_source_active
+                latest = get_crawl_source_store().get(tenant_id, cfg.get("id") or "")
+                if latest is not None:
+                    assert_source_active(latest)
                 stats: dict = {}
                 items = await run_crawl(
                     cfg,
@@ -53,6 +62,7 @@ async def run_crawl_batch(
                     emit_log=emit_log,
                     tenant_id=tenant_id,
                     fetch_limit=fetch_limit,
+                    fetch_budget=fetch_budget,
                     stats=stats,
                 )
                 try:

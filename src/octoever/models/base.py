@@ -111,3 +111,15 @@ def init_meta_db() -> None:
         ensure_extraction_review_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ extraction_results 补列失败（不影响启动，后续敏感字段命中标记不落库）: {e}")
+    # crawl_runs 补 retry_count / next_retry_at（调度失败自动重试 + 终局告警）
+    try:
+        from .utilities import ensure_crawl_run_retry_columns
+        ensure_crawl_run_retry_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ crawl_runs 补列失败（不影响启动，后续调度重试/失败告警不可用）: {e}")
+    # crawl_runs 补 quality_flags（内容质量护栏：空产出/全重复标注 + 告警）
+    try:
+        from .utilities import ensure_crawl_run_quality_columns
+        ensure_crawl_run_quality_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ crawl_runs 补 quality_flags 失败（不影响启动，后续质量护栏标注不可用）: {e}")

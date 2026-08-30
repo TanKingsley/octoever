@@ -252,6 +252,38 @@ class TestTenantMiddlewareSecurity:
         client = self._build_app()
         assert client.get("/foo/bar.html").status_code == 200
 
+    def test_healthz_public_without_token(self, _sec):
+        """根路径 /healthz 存活探针匿名可探（编排 liveness，不查 DB）。"""
+        app = FastAPI()
+
+        @app.get("/healthz")
+        async def healthz():
+            return {"status": "ok"}
+
+        app.add_middleware(TenantMiddleware)
+        client = TestClient(app)
+        resp = client.get("/healthz")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+
+    def test_healthz_public_with_token(self, _sec):
+        """携带有效 JWT 时 /healthz 同样正常返回（不过度拦截）。"""
+        from octoever.auth.user_store import UserStore
+        UserStore().create("bob", "Passw0rd!", "default", role="analyst")
+        from octoever.auth.jwt_handler import create_token
+        token = create_token("bob", "default", "analyst")
+        app = FastAPI()
+
+        @app.get("/healthz")
+        async def healthz():
+            return {"status": "ok"}
+
+        app.add_middleware(TenantMiddleware)
+        client = TestClient(app)
+        resp = client.get("/healthz", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+
 
 class TestSlidingTokenRefresh:
     """滑动续期：token 接近过期时，中间件随响应头 X-Refresh-Token 签发新 token，前端静默替换。

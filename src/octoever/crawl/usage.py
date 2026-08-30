@@ -7,6 +7,7 @@ date 对象，统一 str() 归一为 "YYYY-MM-DD"。
 
 from __future__ import annotations
 
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -37,6 +38,49 @@ def _raw_bytes(tenant_id: str) -> int:
         except OSError:
             continue
     return total
+
+
+def _dir_bytes(root: Path) -> int:
+    """目录下所有文件字节数之和（rglob，含子目录；目录不存在返回 0）。"""
+    if not root.exists():
+        return 0
+    total = 0
+    for p in root.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def _data_bytes(tenant_id: str) -> int:
+    """该租户 data/{tenant} 目录全量字节数（原始 HTML + 文件上传 + 向量库等，大盘展示口径）。"""
+    return _dir_bytes(Path(settings.project_root) / "data" / tenant_id)
+
+
+def _patrol_block() -> dict:
+    """平台级巡检只读块：分区级磁盘用量（statvfs 语义正确，docker volume 场景准确）+ 预警阈值。
+
+    磁盘是平台共享资源 → 不带 tenant；路径不可用（配错/容器内路径缺失）→ 全 0 + error 供前端兜底展示。
+    """
+    disk = {"total": 0, "used": 0, "free": 0, "pct": 0.0, "error": ""}
+    try:
+        target = str(Path(settings.crawl_disk_dir) if settings.crawl_disk_dir else Path(settings.project_root))
+        du = shutil.disk_usage(target)
+        disk.update({
+            "total": du.total,
+            "used": du.used,
+            "free": du.free,
+            "pct": round(du.used / du.total * 100, 1),
+        })
+    except OSError as e:
+        disk["error"] = str(e)
+    return {
+        "disk": disk,
+        "disk_warn_pct": settings.crawl_disk_warn_pct,
+        "quota_warn_pct": settings.crawl_quota_warn_pct,
+    }
 
 
 def compute_usage(tenant_id: str) -> dict:
@@ -104,7 +148,9 @@ def compute_usage(tenant_id: str) -> dict:
             "produced": int(total_produced or 0),
             "snapshots": int(snapshots or 0),
             "raw_bytes": _raw_bytes(tenant_id),
+            "data_bytes": _data_bytes(tenant_id),
         },
         "daily": sorted(day_map.values(), key=lambda x: x["date"]),
         "by_source": by_source[:50],
+        "patrol": _patrol_block(),
     }

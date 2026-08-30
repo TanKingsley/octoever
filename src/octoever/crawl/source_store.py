@@ -42,15 +42,16 @@ _EDITABLE_STATUSES = (STATUS_DRAFT, STATUS_PENDING_APPROVAL, STATUS_REJECTED)
 SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 
 # 创建后允许直接编辑的顶层字段
+# （fields/extract_config_id/incremental 为历史遗留死键，引擎全链路不读，已删——见 P2-A6）
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "data_source_id", "respect_robots", "user_agent",
-    "fetch", "parse", "fields", "extract_config_id", "schedule", "output",
-    "incremental", "to_rag", "raw_retention_days", "enabled",
-    "drift", "crawl",
+    "fetch", "parse", "schedule", "output",
+    "to_rag", "raw_retention_days", "enabled",
+    "drift", "crawl", "alerts",
 )
 
-# 运行时内部字段（漂移检测等引擎写、用户不可编辑；经 update_runtime 持久化）
-_RUNTIME_KEYS = ("drift_state",)
+# 运行时内部字段（漂移检测/反爬暂停/内容质量等引擎写、用户不可编辑；经 update_runtime 持久化）
+_RUNTIME_KEYS = ("drift_state", "anti_crawl", "quality_state")
 
 
 def _now_iso() -> str:
@@ -68,6 +69,18 @@ def _int(v, default: int) -> int:
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+def _normalize_alerts(value) -> dict:
+    """采集任务失败告警配置规范化：enabled 布尔、channels 字符串列表。
+
+    create 与 update 共用同一来源，避免两路径行为不一致。
+    """
+    alerts = value if isinstance(value, dict) else {}
+    return {
+        "enabled": bool(alerts.get("enabled", False)),
+        "channels": _str_list(alerts.get("channels")),
+    }
 
 
 def _normalize_drift(value) -> dict:
@@ -159,20 +172,20 @@ def _new_source(item: dict, created_by: str) -> dict:
             "content_selector": (parse.get("content_selector") or "").strip(),
             "pagination": (parse.get("pagination") or "").strip(),
         },
-        "fields": _str_list(item.get("fields")),
-        "extract_config_id": (item.get("extract_config_id") or "").strip(),
         "schedule": {
             "type": (sched.get("type") or "daily").strip().lower(),
             "cron": (sched.get("cron") or "").strip(),
             "hour": _int(sched.get("hour"), 8),
         },
         "output": _normalize_output(output),  # 立即抓取落库目标：datasource_id/target_table/conflict_strategy
-        "incremental": bool(item.get("incremental", True)),
         "to_rag": bool(item.get("to_rag", False)),
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
         "drift": _normalize_drift(drift),
         "crawl": _normalize_crawl(crawl),  # 整站递归安全上限（max_depth/max_pages/min_content_len）
+        "alerts": _normalize_alerts(item.get("alerts")),  # 采集任务终局失败告警（enabled/channels）
         "drift_state": {"consecutive_low": 0, "last_rate": 100.0, "last_checked_at": "", "triggered": False},
+        "anti_crawl": {"paused": False, "paused_at": "", "paused_until": "", "pause_reason": "",
+                       "consecutive_blocks": 0, "last_blocked_at": ""},
         "last_check": {"status": "", "checked_at": "", "items": []},
         "created_at": now,
         "created_by": created_by,
@@ -180,11 +193,19 @@ def _new_source(item: dict, created_by: str) -> dict:
     }
 
 
+def _locked(method):
+    """把 store 变更方法串行化：锁覆盖「读→改→写」全段，防并发整包覆盖丢更新。"""
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class CrawlSourceStore:
     """按空间读写采集源列表（Tenant.config JSON）。线程安全。"""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # 可重入：_transition 作共享叶子，可被多个公开方法嵌套调用
 
     # ---- 私有（沿用 DatasourceStore 深拷贝语义，避免 SQLAlchemy 静默不落库） ----
 
@@ -231,6 +252,7 @@ class CrawlSourceStore:
                 return it
         return None
 
+    @_locked
     def create(self, tenant_id: str, item: dict, created_by: str) -> dict | None:
         """新增采集源（draft）。返回完整 item；租户不存在返回 None。"""
         new_item = _new_source(item, created_by)
@@ -256,6 +278,7 @@ class CrawlSourceStore:
         finally:
             session.close()
 
+    @_locked
     def update(self, tenant_id: str, source_id: str, patch: dict) -> dict | None:
         """更新采集源可编辑字段。返回更新后的 item；不存在返回 None。
 
@@ -276,9 +299,9 @@ class CrawlSourceStore:
                 return None
             for k in _EDITABLE_KEYS:
                 if k in patch and patch[k] is not None:
-                    if k == "seeds" or k == "allowed_domains" or k == "fields":
+                    if k == "seeds" or k == "allowed_domains":
                         target[k] = _str_list(patch[k])
-                    elif k in ("fetch", "parse", "schedule", "drift", "output", "crawl"):
+                    elif k in ("fetch", "parse", "schedule", "drift", "output", "crawl", "alerts"):
                         if isinstance(patch[k], dict):
                             base = target.get(k)
                             if not isinstance(base, dict):  # 旧源缺该键 → 补齐再合并
@@ -293,6 +316,8 @@ class CrawlSourceStore:
                                 target[k] = _normalize_output(base)
                             if k == "crawl":  # 同源钳制：整站递归上限 1..8 / 1..2000 / ≥1
                                 target[k] = _normalize_crawl(base)
+                            if k == "alerts":  # 同源钳制：enabled 布尔 + channels 字符串列表
+                                target[k] = _normalize_alerts(base)
                     elif k == "data_source_id":
                         target[k] = str(patch[k] or "").strip()
                     else:
@@ -308,6 +333,7 @@ class CrawlSourceStore:
         finally:
             session.close()
 
+    @_locked
     def update_runtime(self, tenant_id: str, source_id: str, patch: dict) -> dict | None:
         """写运行时内部字段（drift_state 等），不暴露给用户编辑。
 
@@ -339,6 +365,7 @@ class CrawlSourceStore:
         finally:
             session.close()
 
+    @_locked
     def delete(self, tenant_id: str, source_id: str) -> bool:
         session = get_meta_session()
         try:
@@ -364,6 +391,7 @@ class CrawlSourceStore:
 
     # ---- 两级审批状态机 ----
 
+    @_locked
     def _transition(self, tenant_id: str, source_id: str, expected: tuple[str, ...], patch: dict) -> dict | None:
         """状态机原子推进：status ∈ expected 时合并 patch 并返回更新后的 item。"""
         session = get_meta_session()

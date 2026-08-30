@@ -7,6 +7,7 @@ import asyncio
 
 import pytest
 
+from octoever.crawl.drift import hit_rate
 from octoever.crawl.engine import run_crawl
 from octoever.crawl.source_store import (
     _normalize_crawl,
@@ -148,6 +149,26 @@ class TestWholeSiteEngine:
             assert f"https://example.com{asset}" not in f.calls  # 资源链接不抓
         refs = {i["ref"] for i in items}
         assert refs == {"crawl:https://example.com/", "crawl:https://example.com/a"}
+
+    def test_hit_rate_never_exceeds_100(self, tmp_path):
+        """P2-A1：整站命中率互斥——正文页只计 content_hit、不再同时计 list_hit，命中率 ≤100%。
+
+        回归场景：种子页既是正文（≥min_content_len）又带站内出链，旧逻辑一页「list_total+1 且
+        content_hit+1 且 list_hit+1」会拉出 >100% 命中率（3 页计出 4 次命中）。
+        """
+        f = StubFetcher({
+            ROBOTS: (404, ""),
+            "https://example.com/": (200, _page("/a", "/b", title="首页")),  # 正文 + 2 出链
+            "https://example.com/a": (200, _page(title="甲")),                 # 正文、无出链
+            "https://example.com/b": (200, _page(title="乙")),                 # 正文、无出链
+        })
+        src = _ws_source(crawl={"max_depth": 4, "max_pages": 500, "min_content_len": 300})
+        stats: dict = {}
+        asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id="default", stats=stats))
+        assert stats["list_total"] == 3
+        assert stats["content_hit"] == 3   # 三页全是正文 → 全计 content_hit
+        assert stats["list_hit"] == 0      # 正文页不再计 list_hit
+        assert 0 <= hit_rate(stats) <= 100.0
 
     def test_min_content_len_gates_emit_but_still_follows(self, tmp_path):
         f = StubFetcher({

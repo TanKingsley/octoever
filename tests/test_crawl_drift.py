@@ -266,7 +266,8 @@ def test_read_crawl_invokes_record_run(monkeypatch):
     sid = src["id"]
 
     async def fake_run(source, *, fetcher=None, emit_log=None, tenant_id="default",
-                       raw_root=None, fetch_limit=None, rate_per_min=None, stats=None):
+                       raw_root=None, fetch_limit=None, rate_per_min=None, stats=None,
+                       fetch_budget=None):
         stats["list_total"] = 1
         stats["list_hit"] = 0  # 0% 命中 → 1 次即触发
         return []

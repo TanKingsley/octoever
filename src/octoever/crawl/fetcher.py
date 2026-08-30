@@ -11,27 +11,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+
+from .parser import decode_html
+from .security import BlacklistBlocked, extract_host, is_blacklisted_host
 
 logger = logging.getLogger(__name__)
 
 _UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
 
 
-def _decode_response(resp) -> str:
-    """按响应声明解码；失败兜底 utf-8 替换符。"""
+def _charset_of(resp) -> str:
+    """从 Content-Type 头提取声明编码（`text/html; charset=gb18030` → gb18030），无声明返回空串。"""
     ct = resp.headers.get("content-type", "")
-    import re
-    m = re.search(r"charset=([\w-]+)", ct)
-    declared = m.group(1) if m else ""
-    raw = resp.content
-    for enc in (declared, "utf-8", "gb18030"):
-        if not enc:
-            continue
-        try:
-            return raw.decode(enc)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return raw.decode("utf-8", errors="replace")
+    m = re.search(r"charset=([\w-]+)", ct, re.IGNORECASE)
+    return m.group(1) if m else ""
 
 
 class CrawlFetcher:
@@ -47,7 +41,7 @@ class CrawlFetcher:
     def __init__(self, *, user_agent: str = _UA_DEFAULT, timeout: float = 15.0,
                  retries: int = 2, proxy: str = "", headers: dict | None = None,
                  proxies: list[str] | None = None, cookies: dict | None = None,
-                 login: dict | None = None, render: str = ""):
+                 login: dict | None = None, render: str = "", blacklist: list[str] | None = None):
         import httpx
         hdrs = dict(headers or {})
         # 静态 Cookie → 单独存 Cookie 头，避免与 httpx jar 语义纠缠（跨代理可共享）
@@ -80,6 +74,8 @@ class CrawlFetcher:
         self._logged_in = False
         self._render = (render or "").strip()
         self._renderer = None
+        # 全局域名黑名单（已归一化条目）：请求发起后遍历重定向链每一跳 host，命中即抛 BlacklistBlocked
+        self._blacklist = blacklist or []
 
     async def fetch(self, url: str) -> tuple[int, str]:
         if self._render:
@@ -98,8 +94,18 @@ class CrawlFetcher:
             try:
                 resp = await client.get(url, headers=self._request_headers())
                 self._cursor = (self._cursor + 1) % n  # 成功 → 下一请求轮询换代理
-                return resp.status_code, _decode_response(resp)
+                # 黑名单覆盖重定向链每一跳：follow_redirects=True 时 resp.history 保留每跳
+                # （`.request.url` 为跳转前 URL，resp 的 `.request.url` 为最终 URL）。命中即抛。
+                if self._blacklist:
+                    for hop in [*resp.history, resp]:
+                        h = extract_host(str(hop.request.url))
+                        if is_blacklisted_host(h, self._blacklist):
+                            raise BlacklistBlocked(h)
+                # 解码唯一入口 parser.decode_html（声明→utf-8→gb18030→latin-1 补位），不再本地重复实现
+                return resp.status_code, decode_html(resp.content, declared=_charset_of(resp))
             except Exception as e:
+                if isinstance(e, BlacklistBlocked):
+                    raise  # 黑名单命中是确定性结果：不重试、不切换代理
                 last_exc = e
                 self._cursor = (self._cursor + 1) % n   # 失败 → 故障切换到下一代理
                 if attempt < self._retries:
@@ -117,6 +123,10 @@ class CrawlFetcher:
         url = (self._login or {}).get("url") or ""
         form = (self._login or {}).get("form")
         if not url or not isinstance(form, dict):
+            return
+        # 登录 URL 同样过黑名单：命中则跳过登录（不发请求、不带会话），后续抓取照常进行
+        if self._blacklist and is_blacklisted_host(extract_host(url), self._blacklist):
+            logger.warning(f"登录 URL 命中全局域名黑名单，跳过登录（{url}）")
             return
         import httpx
         try:

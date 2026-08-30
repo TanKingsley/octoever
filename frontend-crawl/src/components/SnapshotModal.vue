@@ -1,5 +1,5 @@
 <template>
-  <div class="modal-overlay" @click.self="$emit('close')">
+  <div class="modal-overlay" v-escape="$emit('close')" @click.self="$emit('close')">
     <div class="modal-box wide">
       <div class="modal-header">
         <span class="modal-title">版本快照 #{{ version.id }} · {{ version.source_name }}</span>
@@ -8,7 +8,7 @@
           <button :class="['tab', view === 'config' && 'active']" @click="view = 'config'">源配置</button>
         </div>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-icon" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body">
         <div v-if="view === 'config'">
@@ -38,7 +38,7 @@
         </div>
 
         <div class="table-wrap" v-if="detail && cols.length" style="border:1px solid var(--c-border);border-radius:8px">
-          <table>
+          <table class="snapshot-data">
             <thead><tr><th style="min-width:40px">#</th><th v-for="c in cols" :key="c">{{ c }}</th></tr></thead>
             <tbody>
               <tr v-for="(row,i) in detail.data" :key="i">
@@ -94,7 +94,7 @@ const cols = computed(() => {
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 function fmtCell(v) {
   if (v === null || v === undefined) return '—'
-  if (typeof v === 'object') return JSON.stringify(v)
+  if (typeof v === 'object') return JSON.stringify(v, null, 2)  // 对象单元格格式化换行（.snapshot-data td 换行包折）
   return String(v)
 }
 function formatConfig(cfg) {

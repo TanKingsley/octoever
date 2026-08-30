@@ -1,6 +1,8 @@
 """采集源自动合规检查器 —— 提交审核时同步运行（带超时）。
 
 检查项（任一失败 → rejected，带原因与明细供超管审阅）：
+（整体超时由调用方 `asyncio.wait_for(..., timeout=crawl_auto_check_timeout_seconds)` 兜底，
+超时按「检查未通过」拒审——站点慢/挂起时不让提交请求无限悬挂。）
 1. 结构校验（无网络）：seeds 非空且 http(s)；allowed_domains 可留空（=不限域名），非空时 seeds 域名 ⊆ allowed_domains
 2. robots.txt：GET {origin}/robots.txt，解析 User-agent 组的 Disallow，按路径前缀匹配检查每个 seed
 3. 可达性：GET 每个 seed（前 _MAX_PROBE 个），期望 2xx / 3xx

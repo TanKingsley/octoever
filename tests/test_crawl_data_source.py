@@ -1,0 +1,416 @@
+"""数据源（站点资产台账 sds_*）测试 —— store 全方法 + 路由层（CRUD/批量/入口链接/关联源/SSRF/权限）。"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from octoever.crawl.data_source_store import get_data_source_store
+from octoever.crawl.source_store import get_crawl_source_store
+from octoever.main import app
+
+STORE = "default"  # 测试租户
+URLS = "/api/v1/crawl/data-sources"
+
+
+@pytest.fixture(autouse=True)
+def _seed_tenant():
+    """conftest 每个测试先清空 meta 库（autouse），此处补回 default 租户行。"""
+    from octoever.models.base import get_meta_session
+    from octoever.models.core import Tenant
+    session = get_meta_session()
+    try:
+        session.add(Tenant(tenant_id=STORE, name=STORE, database_url=""))
+        session.commit()
+    finally:
+        session.close()
+
+
+def _new_ds(**over):
+    item = {
+        "name": "示例站点",
+        "domain": "example.com",
+        "category": "科技",
+        "tags": ["爬虫"],
+        "description": "测试台账",
+    }
+    item.update(over)
+    return get_data_source_store().create(STORE, item, "creator")
+
+
+def _link_source(ds_id: str, **over):
+    item = {
+        "name": "关联源",
+        "type": "list_page",
+        "seeds": ["https://example.com/items"],
+        "allowed_domains": ["example.com"],
+        "data_source_id": ds_id,
+    }
+    item.update(over)
+    return get_crawl_source_store().create(STORE, item, "creator")
+
+
+# ───────────────────────── store 层 ─────────────────────────
+
+class TestDataSourceStore:
+    def test_create_defaults(self):
+        ds = _new_ds()
+        assert ds["id"].startswith("sds_")
+        assert ds["domain"] == "example.com"
+        assert ds["category"] == "科技"
+        assert ds["enabled"] is True
+        assert ds["urls"] == []
+        assert ds["tags"] == ["爬虫"]
+
+    def test_create_empty_name_rejected(self):
+        with pytest.raises(ValueError):
+            _new_ds(name="   ")
+
+    def test_create_empty_domain_rejected(self):
+        with pytest.raises(ValueError):
+            _new_ds(domain="")
+
+    def test_create_duplicate_domain_rejected(self):
+        _new_ds()
+        with pytest.raises(ValueError):
+            _new_ds(name="重复", domain="https://example.com/")
+
+    def test_create_missing_tenant_returns_none(self):
+        ds = get_data_source_store().create("no_such_tenant", {"name": "x", "domain": "x.com"}, "c")
+        assert ds is None
+
+    def test_create_batch_single_write(self):
+        """P2-A7：create_batch 单次读改写——已有域去重 + 批内去重，逐条错误保留（O(N) 取代逐条 O(N²)）。"""
+        store = get_data_source_store()
+        _new_ds(domain="example.com")  # 已有主域名
+        added, errors = store.create_batch(STORE, [
+            {"name": "甲", "domain": "example.com"},      # 与已有重复 → 错误
+            {"name": "乙", "domain": "news.example.com"},  # 新域 → 落
+            {"name": "丙", "domain": "news.example.com"},  # 批内重复 → 错误
+            {"name": "丁", "domain": "blog.example.com"},  # 新域 → 落
+        ], "creator")
+        assert added == 2
+        assert len(errors) == 2
+        assert errors[0]["index"] == 0 and "已存在" in errors[0]["reason"]
+        assert errors[1]["index"] == 2 and "已存在" in errors[1]["reason"]
+        domains = {d["domain"] for d in store.list(STORE)}
+        assert {"example.com", "news.example.com", "blog.example.com"} <= domains
+
+    def test_create_batch_missing_tenant_raises(self):
+        with pytest.raises(ValueError):
+            get_data_source_store().create_batch("no_such_tenant", [{"name": "x", "domain": "x.com"}], "c")
+
+    def test_add_url_batch_single_write(self):
+        """P2-A7：add_url_batch 单次读改写——DS 内去重 + 批内去重，逐条错误保留。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        store.add_url(STORE, ds["id"], {"url": "https://example.com/home"})
+        added, errors = store.add_url_batch(STORE, ds["id"], [
+            {"url": "https://example.com/home"},  # 已有 → 错误
+            {"url": "https://example.com/list"},  # 新 → 落
+            {"url": "https://example.com/list"},  # 批内重复 → 错误
+        ])
+        assert added == 1
+        assert len(errors) == 2
+        assert errors[0]["index"] == 0 and "已存在" in errors[0]["reason"]
+        assert errors[1]["index"] == 2 and "已存在" in errors[1]["reason"]
+        urls = {u["url"] for u in store.list_urls(STORE, ds["id"])}
+        assert urls == {"https://example.com/home", "https://example.com/list"}
+
+    def test_add_url_batch_missing_ds_raises(self):
+        with pytest.raises(ValueError):
+            get_data_source_store().add_url_batch(STORE, "sds_nope", [{"url": "https://x.com"}])
+
+    def test_get_and_list_with_counts(self):
+        ds = _new_ds()
+        _link_source(ds["id"])
+        got = get_data_source_store().get(STORE, ds["id"])
+        assert got["name"] == "示例站点"
+        items = get_data_source_store().list(STORE)
+        assert len(items) == 1
+        assert items[0]["url_count"] == 0
+        assert items[0]["linked_source_count"] == 1
+        # list 不污染原始 JSON（深拷贝语义）
+        items[0]["name"] = "篡改"
+        assert get_data_source_store().get(STORE, ds["id"])["name"] == "示例站点"
+
+    def test_get_missing_returns_none(self):
+        assert get_data_source_store().get(STORE, "sds_nope") is None
+
+    def test_update_rename_and_domain(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        upd = store.update(STORE, ds["id"], {"name": "改名", "domain": "new.example.com"})
+        assert upd["name"] == "改名"
+        assert upd["domain"] == "new.example.com"
+        assert store.get(STORE, ds["id"])["domain"] == "new.example.com"
+
+    def test_update_domain_with_linked_source_rejected(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        _link_source(ds["id"])
+        with pytest.raises(ValueError):
+            store.update(STORE, ds["id"], {"domain": "other.example.com"})
+
+    def test_update_missing_returns_none(self):
+        assert get_data_source_store().update(STORE, "sds_nope", {"name": "x"}) is None
+
+    def test_delete_ok(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        assert store.delete(STORE, ds["id"]) is True
+        assert store.get(STORE, ds["id"]) is None
+
+    def test_delete_linked_source_rejected(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        _link_source(ds["id"])
+        with pytest.raises(ValueError):
+            store.delete(STORE, ds["id"])
+        assert store.get(STORE, ds["id"]) is not None
+
+    def test_delete_missing_returns_false(self):
+        assert get_data_source_store().delete(STORE, "sds_nope") is False
+
+    def test_source_count_for(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        assert store.source_count_for(STORE, ds["id"]) == 0
+        _link_source(ds["id"])
+        assert store.source_count_for(STORE, ds["id"]) == 1
+
+    def test_add_url_and_list(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/home", "url_type": "home"})
+        assert u["id"].startswith("su")
+        assert u["url"] == "https://example.com/home"
+        urls = store.list_urls(STORE, ds["id"])
+        assert len(urls) == 1
+        assert urls[0]["url_desc"] == ""
+
+    def test_add_url_empty_rejected(self):
+        with pytest.raises(ValueError):
+            get_data_source_store().add_url(STORE, "sds_x", {"url": "  "})
+
+    def test_add_url_duplicate_rejected(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        store.add_url(STORE, ds["id"], {"url": "https://example.com/home"})
+        with pytest.raises(ValueError):
+            store.add_url(STORE, ds["id"], {"url": "https://example.com/home"})
+
+    def test_add_url_missing_ds_returns_none(self):
+        assert get_data_source_store().add_url(STORE, "sds_nope", {"url": "https://x.com"}) is None
+
+    def test_list_urls_missing_ds_returns_none(self):
+        assert get_data_source_store().list_urls(STORE, "sds_nope") is None
+
+    def test_update_url_desc(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/home"})
+        upd = store.update_url(STORE, ds["id"], u["id"], {"url_desc": "首页"})
+        assert upd["url_desc"] == "首页"
+
+    def test_update_url_referenced_rejected(self):
+        """被采集源 seeds 精确引用的入口链接禁止改名（防种子悬空）。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
+        _link_source(ds["id"], seeds=["https://example.com/items"])
+        with pytest.raises(ValueError):
+            store.update_url(STORE, ds["id"], u["id"], {"url": "https://example.com/other"})
+
+    def test_update_url_duplicate_rejected(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        store.add_url(STORE, ds["id"], {"url": "https://example.com/a"})
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/b"})
+        with pytest.raises(ValueError):
+            store.update_url(STORE, ds["id"], u["id"], {"url": "https://example.com/a"})
+
+    def test_update_url_missing_returns_none(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        assert store.update_url(STORE, ds["id"], "su_nope", {"url_desc": "x"}) is None
+
+    def test_remove_url_ok(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/home"})
+        assert store.remove_url(STORE, ds["id"], u["id"]) is True
+        assert store.list_urls(STORE, ds["id"]) == []
+
+    def test_remove_url_referenced_rejected(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
+        _link_source(ds["id"], seeds=["https://example.com/items"])
+        with pytest.raises(ValueError):
+            store.remove_url(STORE, ds["id"], u["id"])
+
+    def test_remove_url_missing_returns_false(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        assert store.remove_url(STORE, ds["id"], "su_nope") is False
+
+    def test_linked_sources(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        assert store.linked_sources(STORE, ds["id"]) == []
+        _link_source(ds["id"])
+        linked = store.linked_sources(STORE, ds["id"])
+        assert len(linked) == 1
+        assert linked[0]["name"] == "关联源"
+
+    def test_linked_sources_missing_returns_none(self):
+        assert get_data_source_store().linked_sources(STORE, "sds_nope") is None
+
+
+# ───────────────────────── 路由层 ─────────────────────────
+
+@pytest.fixture
+def _jwt_secret():
+    import octoever.config as _config
+    _config.settings.jwt_secret = "test-secret-for-admin-tests"
+
+
+@pytest.fixture
+def _users(_jwt_secret):
+    from octoever.auth.user_store import UserStore
+    UserStore().create("ds_admin", "DsAdmin@12345", "default", role="admin")
+    UserStore().create("ds_viewer", "DsViewer@12345", "default", role="viewer")
+
+
+_ROLE_OF_USER = {"ds_admin": "admin", "ds_viewer": "viewer"}
+
+
+def _tok(user: str):
+    from octoever.auth.jwt_handler import create_token
+    return create_token(user, "default", _ROLE_OF_USER[user])
+
+
+def _client(user: str):
+    return TestClient(app, headers={"Authorization": f"Bearer {_tok(user)}"})
+
+
+def _ds_payload(**over):
+    item = {"name": "示例站点", "domain": "example.com", "category": "科技"}
+    item.update(over)
+    return item
+
+
+class TestDataSourceRoutes:
+    def test_list_requires_viewer(self, _users):
+        assert _client("ds_admin").get(URLS).status_code == 200
+        # 未带 token → 401
+        assert TestClient(app).get(URLS).status_code == 401
+
+    def test_create_as_admin(self, _users):
+        c = _client("ds_admin")
+        r = c.post(URLS, json=_ds_payload())
+        assert r.status_code == 200
+        body = r.json()
+        assert body["id"].startswith("sds_")
+        assert body["category"] == "科技"
+
+    def test_create_as_viewer_forbidden(self, _users):
+        r = _client("ds_viewer").post(URLS, json=_ds_payload())
+        assert r.status_code == 403
+
+    def test_create_internal_domain_400(self, _users):
+        r = _client("ds_admin").post(URLS, json=_ds_payload(domain="127.0.0.1"))
+        assert r.status_code == 400
+        assert "SSRF" in r.json()["detail"] or "内网" in r.json()["detail"]
+
+    def test_create_blacklisted_domain_400(self, _users, monkeypatch):
+        monkeypatch.setattr("octoever.config.settings.crawl_domain_blacklist", "evil.com")
+        r = _client("ds_admin").post(URLS, json=_ds_payload(domain="evil.com"))
+        assert r.status_code == 400
+        assert "黑名单" in r.json()["detail"]
+
+    def test_create_bad_category_400(self, _users):
+        r = _client("ds_admin").post(URLS, json=_ds_payload(category="科幻"))
+        assert r.status_code == 400
+
+    def test_batch_import(self, _users):
+        r = _client("ds_admin").post(f"{URLS}/batch-import", json={
+            "text": "公司A, company-a.com, 科技\n# 注释行\n公司B, 10.0.0.5, 经济",
+        })
+        assert r.status_code == 200
+        body = r.json()
+        assert body["added"] == 1
+        assert body["skipped"] == 1
+        assert len(body["errors"]) == 1  # 内网域名那行
+        assert "10.0.0.5" in body["errors"][0]["reason"] or "SSRF" in body["errors"][0]["reason"]
+
+    def test_get_put_delete(self, _users):
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        # get
+        got = c.get(f"{URLS}/{ds['id']}")
+        assert got.status_code == 200
+        assert got.json()["name"] == "示例站点"
+        # put
+        upd = c.put(f"{URLS}/{ds['id']}", json={"name": "改名"})
+        assert upd.status_code == 200
+        assert upd.json()["name"] == "改名"
+        # delete
+        assert c.delete(f"{URLS}/{ds['id']}").status_code == 200
+        assert c.get(f"{URLS}/{ds['id']}").status_code == 404
+
+    def test_delete_linked_source_400(self, _users):
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        _link_source(ds["id"])
+        r = c.delete(f"{URLS}/{ds['id']}")
+        assert r.status_code == 400
+        assert "关联采集源" in r.json()["detail"]
+
+    def test_urls_crud_and_batch(self, _users):
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        # add
+        u = c.post(f"{URLS}/{ds['id']}/urls",
+                   json={"url": "https://example.com/home", "url_type": "home"})
+        assert u.status_code == 200
+        url_id = u.json()["id"]
+        # list
+        lst = c.get(f"{URLS}/{ds['id']}/urls")
+        assert lst.status_code == 200
+        assert len(lst.json()) == 1
+        # update
+        upd = c.put(f"{URLS}/{ds['id']}/urls/{url_id}", json={"url_desc": "首页"})
+        assert upd.status_code == 200
+        assert upd.json()["url_desc"] == "首页"
+        # batch add 第二个
+        batch = c.post(f"{URLS}/{ds['id']}/urls/batch", json={
+            "text": "https://example.com/list, 列表\nhttps://10.0.0.9/x",
+        })
+        assert batch.status_code == 200
+        assert batch.json()["added"] == 1
+        assert len(batch.json()["errors"]) == 1
+        # remove
+        assert c.delete(f"{URLS}/{ds['id']}/urls/{url_id}").status_code == 200
+        assert c.get(f"{URLS}/{ds['id']}/urls").status_code == 200
+
+    def test_url_internal_400(self, _users):
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        r = c.post(f"{URLS}/{ds['id']}/urls", json={"url": "http://192.168.1.1/admin"})
+        assert r.status_code == 400
+
+    def test_linked_sources_route(self, _users):
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        _link_source(ds["id"])
+        r = c.get(f"{URLS}/{ds['id']}/sources")
+        assert r.status_code == 200
+        assert [s["name"] for s in r.json()] == ["关联源"]
+        # 不存在 → 404
+        assert c.get(f"{URLS}/sds_nope/sources").status_code == 404
+
+    def test_missing_ds_404(self, _users):
+        c = _client("ds_admin")
+        assert c.put(f"{URLS}/sds_nope", json={"name": "x"}).status_code == 404
+        assert c.get(f"{URLS}/sds_nope/urls").status_code == 404
+        assert c.post(f"{URLS}/sds_nope/urls", json={"url": "https://x.com"}).status_code == 404

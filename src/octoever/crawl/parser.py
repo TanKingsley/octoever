@@ -192,16 +192,33 @@ def api_to_text(body: str, content_type: str = "") -> str:
     return text
 
 
-def parse_sitemap(body: str) -> list[str]:
-    """sitemap：<urlset><url><loc> 与 <sitemapindex><sitemap><loc> 均支持。"""
+def parse_sitemap(body: str):
+    """sitemap：<urlset><url><loc> 与 <sitemapindex><sitemap><loc> 均支持（惰性生成器）。
+
+    用 lxml iterparse 事件流边解析边 yield + `el.clear()` 释放节点——不物化完整 DOM / URL 列表，
+    超大 sitemap（数万 URL）内存 O(1)。解析失败（非 XML / 乱码）→ 空迭代（与旧 list 语义一致）。
+
+    注意：生成器上 `if urls:` 恒真，调用方须用 `next(it, None)` peek 判空。
+    """
+    import io
+
+    from lxml import etree
     try:
-        from lxml import etree
-        root = etree.fromstring(body.encode("utf-8", errors="replace"))
+        # iterparse 不接受原始字符串（bytes 会被当文件名），须包 BytesIO
+        context = etree.iterparse(io.BytesIO(body.encode("utf-8", errors="replace")), events=("end",))
     except Exception:
-        return []
-    urls: list[str] = []
-    for loc in root.xpath("//*[local-name()='loc']"):
-        u = (loc.text or "").strip()
-        if u.startswith(("http://", "https://")):
-            urls.append(u)
-    return urls
+        return iter(())
+    try:
+        for _event, el in context:
+            try:
+                if etree.QName(el).localname == "loc":
+                    u = (el.text or "").strip()
+                    if u.startswith(("http://", "https://")):
+                        yield u
+            finally:
+                try:
+                    el.clear()
+                except Exception:
+                    pass
+    except Exception:
+        return

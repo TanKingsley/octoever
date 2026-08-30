@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import logging
 import shutil
 import time
@@ -27,10 +28,11 @@ from pathlib import Path
 
 from ..config import settings
 from . import metrics
+from .anticrawl import AntiCrawlBlocked
 from .fetcher import CrawlFetcher
 from .parser import api_to_text, extract_links, extract_text, extract_title, parse_sitemap
 from .robots import RobotsChecker, domain_of
-from .security import extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
+from .security import BlacklistBlocked, extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
 
 logger = logging.getLogger(__name__)
 
@@ -187,12 +189,23 @@ async def run_crawl(
     timeout = float(fetch_cfg.get("timeout", 15) or 15)
     retry = int(fetch_cfg.get("retry", 2) or 2)
     proxy = (fetch_cfg.get("proxy") or "").strip()
-    rate = rate_per_min if rate_per_min is not None else float(fetch_cfg.get("rate_per_min", 30) or 30)
+    # rate_per_min=0 是合法配置（不限速，_RateLimit interval=0）——不能用 `x or 30`（0 会被吞成 30）
+    _rpm = fetch_cfg.get("rate_per_min")
+    rate = rate_per_min if rate_per_min is not None else (float(_rpm) if _rpm is not None else 30.0)
     limit = max(1, int(fetch_limit or _MAX_DETAILS))
     allowed = [d for d in source.get("allowed_domains") or [] if d]
     blacklist = load_domain_blacklist()  # 全局域名黑名单：任何源、任何 URL 都不可越界
     # 每日抓取配额预算：None=不限；>0=当日剩余可抓页数（_get 每次扣减，跑满优雅停止）
     budget = fetch_budget if fetch_budget is None else max(0, int(fetch_budget))
+
+    # 反爬自适应（P1 #6，默认关）：403/429 → 退避，连续超阈值 → 抛 AntiCrawlBlocked 交 runner 落暂停。
+    # 固定退避时长（fetcher 只回 (status,body) 不带 headers，429 Retry-After 不消费，v1 可扩展点）。
+    anticrawl = bool(settings.crawl_anticrawl_enabled)
+    ac_threshold = max(1, int(settings.crawl_anticrawl_pause_threshold or 5))
+    # backoff=0 是合法配置（立即重试）——不能用 `x or 60`（0 会被吞成 60，403 一次就睡 60s）
+    _bck = settings.crawl_anticrawl_backoff_seconds
+    ac_backoff = max(0.0, float(_bck)) if _bck is not None else 60.0
+    consecutive_blocks = 0
 
     # P2-② 反爬（全部可配置、默认关闭）：代理池 / 静态 Cookie / 表单自动登录 / 可选 JS 渲染
     proxies = [p for p in (fetch_cfg.get("proxies") or []) if isinstance(p, str) and p.strip()]
@@ -208,7 +221,7 @@ async def run_crawl(
     own_fetcher = fetcher is None
     fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy,
                                       proxies=proxies, cookies=cookies, login=login, render=render,
-                                      headers=headers)
+                                      headers=headers, blacklist=blacklist)
     checker = None
     if source.get("respect_robots", True):
         checker = RobotsChecker(fetcher=fetcher, user_agent=ua, timeout=timeout)
@@ -233,11 +246,19 @@ async def run_crawl(
         if _quota_stopped():
             # 配额跑满：不再发起请求（防御：正常路径循环顶已 break），返回空体
             return 0, ""
-        nonlocal budget
+        nonlocal budget, consecutive_blocks
         if budget is not None:
             budget -= 1
         try:
             status, body = await fetcher.fetch(url)
+        except BlacklistBlocked as e:
+            # 重定向链命中黑名单：请求已发出（预检拦不到跳转后目标），按失败记录、不计重试/配额
+            metrics.fetch(source_id, tenant_id, "error")
+            emit_log("WARN", f"跳过：重定向链命中全局域名黑名单 {url}（→ {e.host}）")
+            if stats is not None:
+                stats["blocked"] = stats.get("blocked", 0) + 1
+                _record_fail(url, f"全局域名黑名单:{e.host}")
+            return 0, ""
         except Exception:
             metrics.fetch(source_id, tenant_id, "error")
             raise
@@ -245,6 +266,17 @@ async def run_crawl(
         metrics.fetch(source_id, tenant_id, outcome)
         if stats is not None:
             stats["fetched"] = stats.get("fetched", 0) + 1  # 抓取计数（含列表页与详情页）
+        # 反爬自适应（默认关）：403/429 → 退避；连续超阈值 → 抛 AntiCrawlBlocked 终止本轮，
+        # 由 runner 落暂停态 + 告警。未达阈值时正常返回（调用方按 HTTP 4xx 记失败继续）。
+        if anticrawl and status in (403, 429):
+            consecutive_blocks += 1
+            if stats is not None:
+                stats["anticrawl_blocks"] = consecutive_blocks
+            emit_log("WARN", f"疑似反爬拦截 {url}: HTTP {status}（连续 {consecutive_blocks} 次）")
+            await asyncio.sleep(ac_backoff)
+            if consecutive_blocks >= ac_threshold:
+                emit_log("WARN", f"连续 {ac_threshold} 次 403/429，判定反爬拦截，终止本轮抓取")
+                raise AntiCrawlBlocked(f"连续 {ac_threshold} 次 403/429（{url}）")
         return status, body
 
     def _save_raw(url: str, body: str) -> None:
@@ -275,242 +307,257 @@ async def run_crawl(
             return False
         return True
 
-    items: list[dict] = []
-    seen_urls: set[str] = set()
-    seen_content: set[str] = set()
-
-    def _emit(url: str, text: str, title: str = "") -> None:
-        text = (text or "").strip()
-        if not text:
-            return
-        h = hashlib.sha1(text.encode("utf-8")).hexdigest()
-        if h in seen_content:
-            metrics.dedup_skip(source_id, tenant_id, "content")
-            emit_log("INFO", f"内容去重跳过 {url}")
-            return
-        seen_content.add(h)
-        items.append({
-            "ref": f"crawl:{url}",
-            "content": text,
-            "_crawled_at": _now_iso(),
-            "_url": url,
-            "_title": title,
-        })
-        metrics.item_produced(source_id, tenant_id)
-
-    # ── 1. 收集详情页 URL ──
-    src_type = source.get("type")
-    parse_cfg = source.get("parse") or {}
-    detail_urls: list[str] = []
-
-    if src_type in ("single_page", "api"):
-        detail_urls = [s for s in source.get("seeds") or [] if s]
-
-    elif src_type == "list_page":
-        selector = (parse_cfg.get("selector") or "").strip()
-        pagination = (parse_cfg.get("pagination") or "").strip()
-        seeds = [s for s in source.get("seeds") or [] if s]
-        list_pages: list[str] = list(seeds)
-        if pagination and "{n}" in pagination:
-            for s in seeds:
-                for n in range(2, _MAX_LIST_PAGES + 1):
-                    if pagination.startswith(("http://", "https://")):
-                        list_pages.append(pagination.replace("{n}", str(n)))
-                    else:
-                        list_pages.append(s.rstrip("/") + pagination.replace("{n}", str(n)))
-
-        collected: list[str] = []
-        seen: set[str] = set()
-        first_list_parsed = False  # 只计首个成功抓取页：首屏选择器全不中=改版强信号（分页末尾空页是正常终止）
-        for lp in list_pages:
-            if len(collected) >= limit:
-                break
-            if cancel_event is not None and cancel_event.is_set():
-                raise CrawlCancelled()
-            if _quota_stopped():
-                break  # 配额跑满：停止本轮抓取，已抓部分照常产出
-            if not await _may_fetch(lp):
-                continue
-            status, body = await _get(lp)
-            if status >= 400:
-                emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
-                _record_fail(lp, f"HTTP {status}")
-                continue
-            _save_raw(lp, body)
-            urls = extract_links(body, selector, lp)
-            if not first_list_parsed:
-                first_list_parsed = True
-                if selector and not urls:
-                    metrics.parse_fail(source_id, tenant_id, "list")
-            if stats is not None:
-                stats["list_total"] += 1
-                if urls:
-                    stats["list_hit"] += 1
-            added = 0
-            for u in urls:
-                if u in seen:
-                    continue
-                seen.add(u)
+    try:
+        items: list[dict] = []
+        seen_urls: set[str] = set()
+        seen_content: set[str] = set()
+    
+        def _emit(url: str, text: str, title: str = "") -> None:
+            text = (text or "").strip()
+            if not text:
+                return
+            h = hashlib.sha1(text.encode("utf-8")).hexdigest()
+            if h in seen_content:
+                metrics.dedup_skip(source_id, tenant_id, "content")
+                if stats is not None:
+                    stats["dedup_content"] = stats.get("dedup_content", 0) + 1
+                emit_log("INFO", f"内容去重跳过 {url}")
+                return
+            seen_content.add(h)
+            items.append({
+                "ref": f"crawl:{url}",
+                "content": text,
+                "_crawled_at": _now_iso(),
+                "_url": url,
+                "_title": title,
+            })
+            metrics.item_produced(source_id, tenant_id)
+    
+        # ── 1. 收集详情页 URL ──
+        src_type = source.get("type")
+        parse_cfg = source.get("parse") or {}
+        detail_urls: list[str] = []
+    
+        if src_type in ("single_page", "api"):
+            detail_urls = [s for s in source.get("seeds") or [] if s]
+    
+        elif src_type == "list_page":
+            selector = (parse_cfg.get("selector") or "").strip()
+            pagination = (parse_cfg.get("pagination") or "").strip()
+            seeds = [s for s in source.get("seeds") or [] if s]
+            list_pages: list[str] = list(seeds)
+            if pagination and "{n}" in pagination:
+                for s in seeds:
+                    for n in range(2, _MAX_LIST_PAGES + 1):
+                        if pagination.startswith(("http://", "https://")):
+                            list_pages.append(pagination.replace("{n}", str(n)))
+                        else:
+                            list_pages.append(s.rstrip("/") + pagination.replace("{n}", str(n)))
+    
+            collected: list[str] = []
+            seen: set[str] = set()
+            first_list_parsed = False  # 只计首个成功抓取页：首屏选择器全不中=改版强信号（分页末尾空页是正常终止）
+            for lp in list_pages:
                 if len(collected) >= limit:
                     break
-                collected.append(u)
-                added += 1
-            emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
-            if added == 0:
-                break  # 无新链接 → 分页到底
-        detail_urls = collected
-
-    elif src_type == "sitemap":
-        for s in source.get("seeds") or []:
-            if not await _may_fetch(s):
-                continue
-            status, body = await _get(s)
-            if status >= 400:
-                emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
-                _record_fail(s, f"HTTP {status}")
-                continue
-            _save_raw(s, body)
-            detail_urls = [u for u in parse_sitemap(body)]
-            if not detail_urls:
-                metrics.parse_fail(source_id, tenant_id, "sitemap")
-            if stats is not None:
-                stats["list_total"] += 1
-                if detail_urls:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CrawlCancelled()
+                if _quota_stopped():
+                    break  # 配额跑满：停止本轮抓取，已抓部分照常产出
+                if not await _may_fetch(lp):
+                    continue
+                status, body = await _get(lp)
+                if status >= 400:
+                    emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
+                    _record_fail(lp, f"HTTP {status}")
+                    continue
+                _save_raw(lp, body)
+                urls = extract_links(body, selector, lp)
+                if not first_list_parsed:
+                    first_list_parsed = True
+                    if selector and not urls:
+                        metrics.parse_fail(source_id, tenant_id, "list")
+                if stats is not None:
+                    stats["list_total"] += 1
+                    if urls:
+                        stats["list_hit"] += 1
+                added = 0
+                for u in urls:
+                    if u in seen:
+                        continue
+                    seen.add(u)
+                    if len(collected) >= limit:
+                        break
+                    collected.append(u)
+                    added += 1
+                emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
+                if added == 0:
+                    break  # 无新链接 → 分页到底
+            detail_urls = collected
+    
+        elif src_type == "sitemap":
+            for s in source.get("seeds") or []:
+                if not await _may_fetch(s):
+                    continue
+                status, body = await _get(s)
+                if status >= 400:
+                    emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
+                    _record_fail(s, f"HTTP {status}")
+                    continue
+                _save_raw(s, body)
+                # parse_sitemap 是惰性生成器：`if urls:` 恒真，须 peek 判「首个有 URL 的 seed」胜出。
+                # islice 只物化 ≤limit 条（详情循环的上限），不落全量 URL 列表——超大 sitemap 内存有界。
+                it = parse_sitemap(body)
+                first = next(it, None)
+                if first is None:
+                    metrics.parse_fail(source_id, tenant_id, "sitemap")
+                    if stats is not None:
+                        stats["list_total"] += 1  # 已解析但无 URL，计一次「列表页解析」供漂移口径
+                    continue  # 该 seed 无 URL → 试下一个 seed
+                if stats is not None:
+                    stats["list_total"] += 1
                     stats["list_hit"] += 1
-            break  # 只解析第一个 sitemap 种子
-
-    elif src_type == "whole_site":
-        # 整站递归：从种子主域 BFS 跟随站内链接，受 max_depth / max_pages / min_content_len 三重上限约束。
-        # 产出=内容达阈值的页面；薄页面不产出但仍跟随其链接。
-        crawl_cfg = source.get("crawl") if isinstance(source.get("crawl"), dict) else {}
-        max_depth = min(_WS_MAX_DEPTH_CEIL,
-                        max(1, _int(crawl_cfg.get("max_depth"), settings.crawl_whole_site_max_depth)))
-        max_pages = min(_WS_MAX_PAGES_CEIL,
-                        max(1, _int(crawl_cfg.get("max_pages"), settings.crawl_whole_site_max_pages)))
-        min_content_len = max(1, _int(crawl_cfg.get("min_content_len"), settings.crawl_whole_site_min_content_len))
-        queue: deque[tuple[str, int]] = deque()
-        for s in source.get("seeds") or []:
-            s = (s or "").strip()
-            if s and s not in seen_urls:
-                seen_urls.add(s)  # 入队即标记去重，杜绝同一 URL 重复排队
-                queue.append((s, 0))
-        pages = 0  # 已抓页数（max_pages 预算，含全部种子与子页）
-        emit_log("INFO", f"整站递归启动: 种子 {len(queue)} 个, 深度≤{max_depth}, 页数≤{max_pages}, 最小正文 {min_content_len}")
-        while queue:
-            if len(items) >= limit:
-                emit_log("INFO", f"整站递归到达产出上限 {limit}，停止扩展")
+                detail_urls = list(itertools.islice(itertools.chain([first], it), limit))
+                break  # 首个有 URL 的 sitemap 种子胜出
+    
+        elif src_type == "whole_site":
+            # 整站递归：从种子主域 BFS 跟随站内链接，受 max_depth / max_pages / min_content_len 三重上限约束。
+            # 产出=内容达阈值的页面；薄页面不产出但仍跟随其链接。
+            crawl_cfg = source.get("crawl") if isinstance(source.get("crawl"), dict) else {}
+            max_depth = min(_WS_MAX_DEPTH_CEIL,
+                            max(1, _int(crawl_cfg.get("max_depth"), settings.crawl_whole_site_max_depth)))
+            max_pages = min(_WS_MAX_PAGES_CEIL,
+                            max(1, _int(crawl_cfg.get("max_pages"), settings.crawl_whole_site_max_pages)))
+            min_content_len = max(1, _int(crawl_cfg.get("min_content_len"), settings.crawl_whole_site_min_content_len))
+            queue: deque[tuple[str, int]] = deque()
+            for s in source.get("seeds") or []:
+                s = (s or "").strip()
+                if s and s not in seen_urls:
+                    seen_urls.add(s)  # 入队即标记去重，杜绝同一 URL 重复排队
+                    queue.append((s, 0))
+            pages = 0  # 已抓页数（max_pages 预算，含全部种子与子页）
+            emit_log("INFO", f"整站递归启动: 种子 {len(queue)} 个, 深度≤{max_depth}, 页数≤{max_pages}, 最小正文 {min_content_len}")
+            while queue:
+                if len(items) >= limit:
+                    emit_log("INFO", f"整站递归到达产出上限 {limit}，停止扩展")
+                    break
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CrawlCancelled()
+                if _quota_stopped():
+                    break  # 配额跑满：停止本轮抓取，已抓部分照常产出
+                if pages >= max_pages:
+                    emit_log("INFO", f"整站递归到达最大页数上限 {max_pages}，停止扩展")
+                    break
+                url, depth = queue.popleft()
+                if not await _may_fetch(url):
+                    continue
+                status, body = await _get(url)
+                pages += 1
+                if status >= 400:
+                    emit_log("WARN", f"整站抓取失败 {url}: HTTP {status}")
+                    _record_fail(url, f"HTTP {status}")
+                    continue
+                _save_raw(url, body)
+                text = extract_text(body, content_selector="")  # 整站模式取整页正文
+                title = extract_title(body)
+                is_content = bool((text or "").strip()) and len((text or "").strip()) >= min_content_len
+                if stats is not None:
+                    stats["list_total"] += 1
+                    if is_content:
+                        stats["content_hit"] = stats.get("content_hit", 0) + 1
+                if is_content:
+                    _emit(url, text, title)
+                if depth >= max_depth:
+                    emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)}")
+                    continue
+                discovered = 0
+                for link in extract_links(body, "a[href]", url):
+                    if _is_asset_url(link):
+                        continue  # 静态资源链接（jpg/css/pdf…）不跟随
+                    if not _allowed(link):
+                        continue  # 不越出授权域名（子域同判）
+                    if blacklist and is_blacklisted_host(extract_host(link), blacklist):
+                        continue  # 全局黑名单不跟随
+                    if link in seen_urls:
+                        continue
+                    seen_urls.add(link)
+                    queue.append((link, depth + 1))
+                    discovered += 1
+                # 命中率互斥：正文页只计 content_hit，薄页只按出链计 list_hit ——
+                # 不再一页同时 +2（旧逻辑 list_total+1 且两处各 +1，整站命中率可 >100%）
+                if stats is not None and not is_content:
+                    stats["list_hit"] += 1 if discovered else 0
+                emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)} 发现链接 {discovered}")
+    
+        else:
+            raise ValueError(f"不支持的采集源类型: {src_type}")
+    
+        # ── 2. 抓取详情页 → 提取文本 ──
+        content_selector = (parse_cfg.get("content_selector") or "").strip()
+        # 详情阶段是否计入命中统计：仅当有真实选择器信号（content_selector 或 api）。
+        # 空 content_selector 的 list_page/single_page 整页兜底恒非空 → 不计，否则会掩蔽列表选择器漂移。
+        count_content = bool(content_selector) or src_type == "api"
+        processed = 0
+        for u in detail_urls:
+            if processed >= limit:
                 break
             if cancel_event is not None and cancel_event.is_set():
                 raise CrawlCancelled()
             if _quota_stopped():
-                break  # 配额跑满：停止本轮抓取，已抓部分照常产出
-            if pages >= max_pages:
-                emit_log("INFO", f"整站递归到达最大页数上限 {max_pages}，停止扩展")
-                break
-            url, depth = queue.popleft()
-            if not await _may_fetch(url):
+                break  # 配额跑满：停止抓取，已抓部分照常产出
+            if u in seen_urls:
+                metrics.dedup_skip(source_id, tenant_id, "url")
                 continue
-            status, body = await _get(url)
-            pages += 1
-            if status >= 400:
-                emit_log("WARN", f"整站抓取失败 {url}: HTTP {status}")
-                _record_fail(url, f"HTTP {status}")
+            seen_urls.add(u)
+            if not await _may_fetch(u):
                 continue
-            _save_raw(url, body)
-            text = extract_text(body, content_selector="")  # 整站模式取整页正文
-            title = extract_title(body)
-            if stats is not None:
-                stats["list_total"] += 1
-                if (text or "").strip() and len((text or "").strip()) >= min_content_len:
-                    stats["content_hit"] = stats.get("content_hit", 0) + 1
-            if (text or "").strip() and len((text or "").strip()) >= min_content_len:
-                _emit(url, text, title)
-            if depth >= max_depth:
-                emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)}")
-                continue
-            discovered = 0
-            for link in extract_links(body, "a[href]", url):
-                if _is_asset_url(link):
-                    continue  # 静态资源链接（jpg/css/pdf…）不跟随
-                if not _allowed(link):
-                    continue  # 不越出授权域名（子域同判）
-                if blacklist and is_blacklisted_host(extract_host(link), blacklist):
-                    continue  # 全局黑名单不跟随
-                if link in seen_urls:
-                    continue
-                seen_urls.add(link)
-                queue.append((link, depth + 1))
-                discovered += 1
-            if stats is not None:
-                stats["list_hit"] += 1 if discovered else 0
-            emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)} 发现链接 {discovered}")
-
-    else:
-        raise ValueError(f"不支持的采集源类型: {src_type}")
-
-    # ── 2. 抓取详情页 → 提取文本 ──
-    content_selector = (parse_cfg.get("content_selector") or "").strip()
-    # 详情阶段是否计入命中统计：仅当有真实选择器信号（content_selector 或 api）。
-    # 空 content_selector 的 list_page/single_page 整页兜底恒非空 → 不计，否则会掩蔽列表选择器漂移。
-    count_content = bool(content_selector) or src_type == "api"
-    processed = 0
-    for u in detail_urls:
-        if processed >= limit:
-            break
-        if cancel_event is not None and cancel_event.is_set():
-            raise CrawlCancelled()
-        if _quota_stopped():
-            break  # 配额跑满：停止抓取，已抓部分照常产出
-        if u in seen_urls:
-            metrics.dedup_skip(source_id, tenant_id, "url")
-            continue
-        seen_urls.add(u)
-        if not await _may_fetch(u):
-            continue
-        try:
-            status, body = await _get(u)
-        except CrawlCancelled:
-            raise
-        except Exception as e:
-            emit_log("WARN", f"详情页抓取失败 {u}: {type(e).__name__}")
-            _record_fail(u, f"连接失败: {type(e).__name__}")
-            continue
-        if status >= 400:
-            emit_log("WARN", f"详情页 {u}: HTTP {status}")
-            _record_fail(u, f"HTTP {status}")
-            continue
-        _save_raw(u, body)
-        if src_type == "api":
-            text = api_to_text(body)
-        else:
-            text = extract_text(body, content_selector=content_selector)
-        if count_content and not (text or "").strip():
-            metrics.parse_fail(source_id, tenant_id, "detail")
-        if stats is not None and count_content:
-            stats["detail_total"] += 1
-            if (text or "").strip():
-                stats["content_hit"] += 1
-        title = extract_title(body)
-        _emit(u, text, title)
-        processed += 1
-        emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
-
-    emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
-    if stats is not None and stats.get("quota_hit"):
-        emit_log("WARN", "每日抓取配额已用尽，本轮在配额边界提前停止")
-    if items:
-        metrics.mark_success(source_id, tenant_id)  # 数据新鲜度：只有产出才刷新时间戳
-    try:
-        removed = await cleanup_expired_raw(raw_dir, retention_days=int(source.get("raw_retention_days") or 7))
-        if removed:
-            emit_log("INFO", f"原始 HTML 清理: 移除 {removed} 个超期日期目录")
-    except Exception as e:
-        emit_log("WARN", f"原始 HTML 清理失败: {e}")
-    if own_fetcher:
-        close = getattr(fetcher, "close", None)
-        if close is not None:
             try:
-                await close()
+                status, body = await _get(u)
+            except CrawlCancelled:
+                raise
+            except AntiCrawlBlocked:
+                raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
             except Exception as e:
-                emit_log("WARN", f"抓取器关闭失败: {type(e).__name__}")
-    return items
+                emit_log("WARN", f"详情页抓取失败 {u}: {type(e).__name__}")
+                _record_fail(u, f"连接失败: {type(e).__name__}")
+                continue
+            if status >= 400:
+                emit_log("WARN", f"详情页 {u}: HTTP {status}")
+                _record_fail(u, f"HTTP {status}")
+                continue
+            _save_raw(u, body)
+            if src_type == "api":
+                text = api_to_text(body)
+            else:
+                text = extract_text(body, content_selector=content_selector)
+            if count_content and not (text or "").strip():
+                metrics.parse_fail(source_id, tenant_id, "detail")
+            if stats is not None and count_content:
+                stats["detail_total"] += 1
+                if (text or "").strip():
+                    stats["content_hit"] += 1
+            title = extract_title(body)
+            _emit(u, text, title)
+            processed += 1
+            emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
+    
+        emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
+        if stats is not None and stats.get("quota_hit"):
+            emit_log("WARN", "每日抓取配额已用尽，本轮在配额边界提前停止")
+        if items:
+            metrics.mark_success(source_id, tenant_id)  # 数据新鲜度：只有产出才刷新时间戳
+        try:
+            removed = await cleanup_expired_raw(raw_dir, retention_days=int(source.get("raw_retention_days") or 7))
+            if removed:
+                emit_log("INFO", f"原始 HTML 清理: 移除 {removed} 个超期日期目录")
+        except Exception as e:
+            emit_log("WARN", f"原始 HTML 清理失败: {e}")
+        return items
+    finally:
+        if own_fetcher:
+            close = getattr(fetcher, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception as e:
+                    emit_log("WARN", f"抓取器关闭失败: {type(e).__name__}")
