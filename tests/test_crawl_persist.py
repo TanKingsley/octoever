@@ -52,7 +52,7 @@ _RESULTS = [{
 
 
 class TestPersistDatasourceId:
-    async def _persist(self, tmp_path, task, monkeypatch, records=None):
+    async def _persist(self, tmp_path, task, monkeypatch, records=None, link=None):
         engine = create_engine(f"sqlite:///{tmp_path}/land.db")
         calls = {}
 
@@ -65,6 +65,11 @@ class TestPersistDatasourceId:
         async def fake_landing(tid, datasource_id, target_table, emit_log):
             calls["landing_ds"] = datasource_id
 
+        # B9：落库接线受「闭环联动」开关门控；引擎在函数内 `from ..crawl.settings import
+        # effective_extraction_link`，monkeypatch 源模块属性即生效。link=None=用默认（关）。
+        if link is not None:
+            import octoever.crawl.settings as crawl_settings
+            monkeypatch.setattr(crawl_settings, "effective_extraction_link", lambda: link)
         monkeypatch.setattr(engine_persist, "_ensure_crawl_landing_queryable", fake_landing)
         monkeypatch.setattr("octoever.db.tenant_connector.get_connector", fake_connector)
         saved = await _save_results_to_db(task, _stub_store(records or _RESULTS), _emit, tenant_id="default")
@@ -72,7 +77,7 @@ class TestPersistDatasourceId:
 
     def test_datasource_id_passed_to_connector(self, tmp_path, monkeypatch):
         saved, engine, calls = asyncio.run(
-            self._persist(tmp_path, _crawl_task(datasource_id="ds_analysis"), monkeypatch))
+            self._persist(tmp_path, _crawl_task(datasource_id="ds_analysis"), monkeypatch, link=True))
         assert saved == 1
         assert calls["datasource_id"] == "ds_analysis"
         assert calls["landing_ds"] == "ds_analysis"
@@ -81,10 +86,28 @@ class TestPersistDatasourceId:
         assert rows[0][1] == "标题A"
 
     def test_no_datasource_id_default(self, tmp_path, monkeypatch):
-        saved, engine, calls = asyncio.run(self._persist(tmp_path, _crawl_task(), monkeypatch))
+        saved, engine, calls = asyncio.run(
+            self._persist(tmp_path, _crawl_task(), monkeypatch, link=True))
         assert saved == 1
         assert calls["datasource_id"] is None
         assert calls["landing_ds"] is None
+
+    def test_link_off_skips_landing_wiring(self, tmp_path, monkeypatch):
+        """B9：开关关（默认独立模式）→ 抽取路径也跳过可查性接线，仅写目标库。"""
+        saved, engine, calls = asyncio.run(
+            self._persist(tmp_path, _crawl_task(datasource_id="ds_analysis"), monkeypatch, link=False))
+        assert saved == 1
+        assert calls["datasource_id"] == "ds_analysis"
+        assert "landing_ds" not in calls  # 未调用 _ensure_crawl_landing_queryable
+        rows = engine.connect().execute(sa.text("SELECT source_ref FROM crawl_cases")).fetchall()
+        assert rows[0][0] == "crawl:https://example.com/a"
+
+    def test_link_default_off_skips_landing_wiring(self, tmp_path, monkeypatch):
+        """B9：不传开关（环境默认关）→ 与 link=False 同行为，不接线。"""
+        saved, _engine, calls = asyncio.run(
+            self._persist(tmp_path, _crawl_task(datasource_id="ds_analysis"), monkeypatch))
+        assert saved == 1
+        assert "landing_ds" not in calls
 
     def test_overwrite_same_source_ref(self, tmp_path, monkeypatch):
         # 两次落库同一 source_ref → overwrite 覆盖，不新增行

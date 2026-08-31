@@ -34,6 +34,7 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
     """
     import sqlalchemy as sa
 
+    from ..crawl.settings import effective_extraction_link  # B9：落库接线与直落路径同开关
     from ..db.tenant_connector import get_connector
 
     exec_s = task.exec_settings or {}
@@ -150,8 +151,11 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
 
         conn.commit()
 
-    # 爬虫落库后的可查性接线：目标库未注册为数据源则自动注册 + 新表立即入 schema
-    if source.get("type") == "crawl":
+    # 爬虫落库后的可查性接线：目标库未注册为数据源则自动注册 + 新表立即入 schema。
+    # B9：与直落路径 persist.py 同口径，受「闭环联动」开关门控（默认关=独立模式）。
+    # 独立模式下抽取路径也仅写目标库、不做默认库自动注册/schema 索引——开关对两条落库
+    # 路径语义一致，避免「同一份 crawl 数据走两条路径接线行为不同」。
+    if source.get("type") == "crawl" and effective_extraction_link():
         await _ensure_crawl_landing_queryable(tenant_id, datasource_id, target_table, emit_log)
 
     # 爬虫版本快照（P2-①）：本次实际写入的行落一条不可变快照，支持时间回溯查看/恢复
