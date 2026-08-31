@@ -27,7 +27,6 @@ TEMPLATES: list[dict] = [
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
             "user_agent": "OctoEverDataBot/1.0",
-            "to_rag": False,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -49,7 +48,6 @@ TEMPLATES: list[dict] = [
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
             "user_agent": "OctoEverDataBot/1.0",
-            "to_rag": False,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -71,7 +69,6 @@ TEMPLATES: list[dict] = [
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
             "user_agent": "OctoEverDataBot/1.0",
-            "to_rag": False,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -91,7 +88,6 @@ TEMPLATES: list[dict] = [
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "overwrite"},
             "respect_robots": True,
             "user_agent": "OctoEverDataBot/1.0",
-            "to_rag": False,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -111,7 +107,6 @@ TEMPLATES: list[dict] = [
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "overwrite"},
             "respect_robots": True,
             "user_agent": "OctoEverDataBot/1.0",
-            "to_rag": False,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -131,7 +126,6 @@ TEMPLATES: list[dict] = [
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
             "user_agent": "OctoEverDataBot/1.0",
-            "to_rag": False,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）

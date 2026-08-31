@@ -270,12 +270,6 @@
                 <label class="form-label">落库数据库 ID（NL2SQL）</label>
                 <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
               </div>
-              <div class="form-group full">
-                <label class="form-label chk-row" style="justify-content:flex-start;opacity:.6;cursor:not-allowed"
-                       title="知识库嵌入链路尚未接入，暂不可用（避免误勾选得到空承诺）">
-                  <input type="checkbox" v-model="form.to_rag" disabled /> 同步入知识库（RAG）<span class="hint" style="margin-left:6px">待接入</span>
-                </label>
-              </div>
             </div>
           </div>
         </div>
@@ -504,7 +498,7 @@ function blank() {
     parse: { selector: '', content_selector: '', pagination: '' },
     schedule: { type: 'daily', cron: '', hour: 8 },
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip' },
-    to_rag: false, raw_retention_days: 7,
+    raw_retention_days: 7,
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
     alerts: { enabled: false, channels: [] },  // 采集任务失败告警（定时抓取终局失败）
     crawl: { max_depth: 4, max_pages: 500, min_content_len: 300 },
@@ -523,7 +517,6 @@ function applyTemplate(t) {
   form.parse = { ...b.parse, ...(s.parse || {}) }
   form.schedule = { ...b.schedule, ...(s.schedule || {}) }
   form.output = { ...b.output, ...(s.output || {}) }
-  form.to_rag = s.to_rag ?? b.to_rag
   form.raw_retention_days = s.raw_retention_days ?? b.raw_retention_days
   form.drift = { ...b.drift, ...(s.drift || {}) }
   form.alerts = { ...b.alerts, ...(s.alerts || {}) }
@@ -561,7 +554,6 @@ if (isEdit) {
   form.schedule = { type: sc.type || 'daily', cron: sc.cron || '', hour: sc.hour ?? 8 }
   const out = s.output || {}
   form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip' }
-  form.to_rag = !!s.to_rag
   form.raw_retention_days = s.raw_retention_days ?? 7
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
   form.alerts = { enabled: !!al.enabled, channels: al.channels || [] }
@@ -727,7 +719,6 @@ function buildPayload() {
       target_table: (form.output.target_table || '').trim(),
       conflict_strategy: form.output.conflict_strategy || 'skip',
     },
-    to_rag: form.to_rag,
     raw_retention_days: Number(form.raw_retention_days) || 7,
     drift: form.drift,
     alerts: form.alerts,

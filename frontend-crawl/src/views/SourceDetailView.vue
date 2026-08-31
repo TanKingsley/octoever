@@ -84,7 +84,6 @@
               : '已关闭 · 仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}
           </span>
         </div>
-        <div class="kv"><span class="kv-k">喂给知识库</span><span class="kv-v">{{ yesNo(src.to_rag) }}</span></div>
         <div class="kv"><span class="kv-k">原文保留</span><span class="kv-v">{{ src.raw_retention_days }} 天</span></div>
       </div>
 

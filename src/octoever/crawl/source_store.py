@@ -43,11 +43,11 @@ _EDITABLE_STATUSES = (STATUS_DRAFT, STATUS_PENDING_APPROVAL, STATUS_REJECTED)
 SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 
 # 创建后允许直接编辑的顶层字段
-# （fields/extract_config_id/incremental 为历史遗留死键，引擎全链路不读，已删——见 P2-A6）
+# （fields/extract_config_id/incremental/to_rag 为历史遗留死键，引擎全链路不读，已删——见 P2-A6/C1）
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "data_source_id", "respect_robots", "user_agent",
     "fetch", "parse", "schedule", "output",
-    "to_rag", "raw_retention_days", "enabled",
+    "raw_retention_days", "enabled",
     "drift", "crawl", "alerts",
 )
 
@@ -249,7 +249,6 @@ def _new_source(item: dict, created_by: str) -> dict:
         "parse": _normalize_parse(parse),
         "schedule": _normalize_schedule(sched),
         "output": _normalize_output(output),  # 立即抓取落库目标：datasource_id/target_table/conflict_strategy
-        "to_rag": bool(item.get("to_rag", False)),
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
         "drift": _normalize_drift(drift),
         "crawl": _normalize_crawl(crawl),  # 整站递归安全上限（max_depth/max_pages/min_content_len）
