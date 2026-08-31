@@ -84,6 +84,22 @@ class TestWholeSiteEngine:
         # BFS 广度优先：/a /b（depth1）先于 /c（depth2）被抓
         assert f.calls.index("https://example.com/a") < f.calls.index("https://example.com/c")
 
+    def test_single_page_network_error_does_not_abort_bfs(self, tmp_path):
+        # B6：整站 BFS 单页连接错误 → 不中断整轮，其余分支照常产出 + 失败 URL 进样本
+        f = StubFetcher({
+            ROBOTS: (404, ""),
+            "https://example.com/": (200, _page("/a", "/b", title="首页")),
+            "https://example.com/a": (200, _page(title="甲")),
+            "https://example.com/b": (200, _page(title="乙")),
+        }, fail=["https://example.com/a"])
+        stats = {}
+        items = asyncio.run(run_crawl(_ws_source(), fetcher=f, raw_root=tmp_path,
+                                      tenant_id="default", stats=stats))
+        refs = {i["ref"] for i in items}
+        assert "crawl:https://example.com/a" not in refs  # 失败页不产出
+        assert "crawl:https://example.com/b" in refs       # 其余分支照常
+        assert any(x["url"] == "https://example.com/a" for x in stats["failed_urls"])
+
     def test_max_depth_stops_expansion(self, tmp_path):
         f = StubFetcher({
             ROBOTS: (404, ""),

@@ -366,7 +366,14 @@ async def run_crawl(
                     break  # 配额跑满：停止本轮抓取，已抓部分照常产出
                 if not await _may_fetch(lp):
                     continue
-                status, body = await _get(lp)
+                try:
+                    status, body = await _get(lp)
+                except AntiCrawlBlocked:
+                    raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
+                except Exception as e:
+                    emit_log("WARN", f"列表页抓取失败 {lp}: {type(e).__name__}")
+                    _record_fail(lp, f"连接失败: {type(e).__name__}")
+                    continue
                 if status >= 400:
                     emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
                     _record_fail(lp, f"HTTP {status}")
@@ -399,7 +406,14 @@ async def run_crawl(
             for s in source.get("seeds") or []:
                 if not await _may_fetch(s):
                     continue
-                status, body = await _get(s)
+                try:
+                    status, body = await _get(s)
+                except AntiCrawlBlocked:
+                    raise  # 反爬终止信号：必须穿透
+                except Exception as e:
+                    emit_log("WARN", f"sitemap 抓取失败 {s}: {type(e).__name__}")
+                    _record_fail(s, f"连接失败: {type(e).__name__}")
+                    continue
                 if status >= 400:
                     emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
                     _record_fail(s, f"HTTP {status}")
@@ -451,7 +465,14 @@ async def run_crawl(
                 url, depth = queue.popleft()
                 if not await _may_fetch(url):
                     continue
-                status, body = await _get(url)
+                try:
+                    status, body = await _get(url)
+                except AntiCrawlBlocked:
+                    raise  # 反爬终止信号：必须穿透
+                except Exception as e:
+                    emit_log("WARN", f"整站抓取失败 {url}: {type(e).__name__}")
+                    _record_fail(url, f"连接失败: {type(e).__name__}")
+                    continue  # 单页失败不中断 BFS，继续扩展其余分支
                 pages += 1
                 if status >= 400:
                     emit_log("WARN", f"整站抓取失败 {url}: HTTP {status}")

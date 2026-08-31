@@ -99,13 +99,14 @@ class TestFetchBuckets:
         assert _val(metrics.CRAWL_FETCHES, "default", sid, "error") == 1
         assert _val(metrics.CRAWL_ITEMS, "default", sid) == 0
 
-    def test_exception_list_aborts_run_but_counts(self, tmp_path):
+    def test_exception_list_continues_and_counts(self, tmp_path):
         sid = "cs_m_fetch_abort"
         f = StubFetcher({**ROBOTS}, fail={"https://example.com/list"})
         src = _approved_source(id=sid, type="list_page", seeds=["https://example.com/list"],
                                parse={"selector": "a", "content_selector": "", "pagination": ""})
-        with pytest.raises(ConnectionError):  # 既有行为：列表页 fetch 异常向上抛、中断整次爬取
-            _run(src, f, tmp_path)
+        # B6：列表页单页异常不再中断整轮（单 URL 失败不中断），产出为空但爬取完成
+        items = _run(src, f, tmp_path)
+        assert items == []
         assert _val(metrics.CRAWL_FETCHES, "default", sid, "error") == 1
 
 

@@ -211,6 +211,27 @@ class TestEngine:
         assert "crawl:https://example.com/c" in refs
         assert "crawl:https://example.com/a" in refs
 
+    def test_list_page_pagination_single_failure_continues(self, tmp_path):
+        # B6：分页中单页连接错误 → 跳过继续下一页，不中断整轮
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/list?page=2": (200, ""),
+            "https://example.com/list?page=3": (200, '<html><body><ul><li class="item"><a href="/c">丙</a></li></ul></body></html>'),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+            "https://example.com/c": (200, '<html><body><div class="detail">丙</div></body></html>'),
+        }, fail=["https://example.com/list?page=2"])
+        src = _approved_source(type="list_page",
+                               seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": "?page={n}"})
+        stats = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id="default", stats=stats))
+        refs = {i["ref"] for i in items}
+        assert "crawl:https://example.com/c" in refs  # 失败页之后的分页照常抓
+        assert any(x["url"] == "https://example.com/list?page=2" for x in stats["failed_urls"])
+
     def test_api_type_content(self, tmp_path):
         f = StubFetcher({
             "https://example.com/robots.txt": (404, ""),
@@ -234,6 +255,23 @@ class TestEngine:
         src = _approved_source(type="sitemap", seeds=["https://example.com/sitemap.xml"])
         items = self._run(src, f, tmp_path)
         assert {i["ref"] for i in items} == {"crawl:https://example.com/a", "crawl:https://example.com/b"}
+
+    def test_sitemap_first_seed_failure_falls_through(self, tmp_path):
+        # B6：sitemap 首个种子连接错误 → 落到下一个有 URL 的种子，不中断整轮
+        sm = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+              '<url><loc>https://example.com/c</loc></url></urlset>')
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/sitemap.xml": (200, sm),
+            "https://example.com/bad-sitemap.xml": (200, ""),
+            "https://example.com/c": (200, DETAIL_HTML),
+        }, fail=["https://example.com/bad-sitemap.xml"])
+        src = _approved_source(type="sitemap", seeds=["https://example.com/bad-sitemap.xml",
+                                                      "https://example.com/sitemap.xml"])
+        stats = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id="default", stats=stats))
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/c"}
+        assert any(x["url"] == "https://example.com/bad-sitemap.xml" for x in stats["failed_urls"])
 
     def test_allowed_domains_runtime_filter(self, tmp_path):
         f = StubFetcher({
