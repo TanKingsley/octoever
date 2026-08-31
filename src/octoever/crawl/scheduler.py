@@ -17,14 +17,14 @@ import asyncio
 import logging
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, time as dtime, timedelta
 
 from ..config import settings
 from ..utils.cron import cron_match as _cron_match  # 共享标准 5 字段 cron 匹配（与 extraction 同实现，无漂移）
 from . import metrics
 from .anticrawl import is_source_paused
 from .locks import distributed_lock
-from .quota import budget
+from .quota import QuotaExceeded, budget
 from .runner import get_running_run_ids, is_running, launch_run
 from .runs_store import (claim_due_retry, list_due_retries, mark_stale_runs,
                          reschedule_retry)
@@ -32,6 +32,16 @@ from .source_store import STATUS_APPROVED, get_crawl_source_store
 from .versioning import cleanup_expired_versions
 
 logger = logging.getLogger(__name__)
+
+
+def _next_local_midnight() -> datetime:
+    """下一个本地自然日 00:00 —— 每日配额重置点（B11 防死循环）。
+
+    配额耗尽时把到期重试行退避到这里，替代原「每 5 分钟重排一次、整天死循环」：
+    每日配额当天不会恢复，只有跨过自然日 0 点才真正具备重试条件。
+    """
+    tomorrow = datetime.now().date() + timedelta(days=1)
+    return datetime.combine(tomorrow, dtime.min)
 
 
 class CrawlScheduler:
@@ -111,7 +121,9 @@ class CrawlScheduler:
 
         - 原子 `claim_due_retry` 防多实例重复捞起（谁 rowcount==1 谁 launch）；
         - 新任务行继承原行 `retry_count` → 链式全局上限（max_retries 跨行累计）；
-        - 源已删/停用 → 留行等终局（不自动重试）；配额耗尽 → 重新排期 5 分钟后；
+        - 源已删/停用 → 留行等终局（不自动重试）；
+        - 配额耗尽（含 claim 后竞态）→ 退避到下一个本地自然日 00:00（每日配额重置点）再试，
+          而非每 5 分钟空转重排（B11 防死循环：每日配额当天不会恢复）；
         - 与正常调度阶段共用 `_last_triggered` 同分钟防双跑。
         """
         rows = list_due_retries(self._tenant_id)
@@ -134,8 +146,13 @@ class CrawlScheduler:
                 continue  # 反爬暂停冷却期：不自动重试（避免空耗配额与对方资源）
             remain = budget(self._tenant_id)
             if remain is not None and remain <= 0:
-                reschedule_retry(row["id"], datetime.now() + timedelta(minutes=5))
-                continue  # 配额恢复后再试
+                # B11：配额耗尽退避到配额重置点（下一个本地自然日 00:00）而非每 5 分钟空转。
+                # 每日配额当天不会恢复，原实现把到期重试行每 5 分钟重排一次、整天死循环不落终局。
+                when = _next_local_midnight()
+                reschedule_retry(row["id"], when)
+                logger.warning("⏰ 爬虫重试遇配额耗尽，退避到 %s 再试（B11 防死循环）: 源=%s",
+                               when.strftime("%m-%d %H:%M"), source.get("name"))
+                continue  # 配额重置点恢复后再试
             if not claim_due_retry(row["id"]):
                 continue  # 已被其他实例捞走
             self._last_triggered[sid] = minute_key
@@ -144,8 +161,15 @@ class CrawlScheduler:
             try:
                 await launch_run(source, self._tenant_id, trigger="schedule_retry",
                                  initial_retry_count=int(row.get("retry_count") or 0))
+            except QuotaExceeded:
+                # B11：claim 后 launch 时配额被并发耗尽（竞态）→ 同退避到配额重置点，
+                # 而非每 5 分钟重排（当天配额不会恢复，空转死循环）。
+                when = _next_local_midnight()
+                reschedule_retry(row["id"], when)
+                logger.warning("⏰ 爬虫重试遇配额竞态，退避到 %s 再试（B11 防死循环）: 源=%s",
+                               when.strftime("%m-%d %H:%M"), source.get("name"))
             except RuntimeError as e:
-                # 配额/正在抓取等拦截：已 claim 的重试不能静默丢 → 重新排期
+                # 单飞锁/正在抓取等瞬时拦截：已 claim 的重试不能静默丢 → 短退避重排
                 reschedule_retry(row["id"], datetime.now() + timedelta(minutes=5))
                 logger.warning("⏰ 爬虫重试被拦截 [%s]: %s", source.get("name"), e)
             except Exception as e:
