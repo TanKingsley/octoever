@@ -1,11 +1,11 @@
 <template>
   <div class="modal-overlay" v-escape="close" @click.self="close">
-    <div class="modal-box compact">
+    <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="{{ isEdit ? '编辑站点' : '新建站点' }}">
       <div class="modal-header">
         <span class="modal-title">{{ isEdit ? '编辑站点' : '新建站点' }}</span>
         <span class="muted" style="font-size:12px;margin-left:6px">站点资产台账：主域名 + 业务元数据 + 入口链接</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body modal-scroll">
         <div class="form-card">

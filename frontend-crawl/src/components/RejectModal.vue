@@ -1,9 +1,9 @@
 <template>
   <div class="modal-overlay" v-escape="$emit('close')" @click.self="$emit('close')">
-    <div class="modal-box compact">
+    <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="拒绝采集源 · {{ source.name }}">
       <div class="modal-header">
         <span class="modal-title">拒绝采集源 · {{ source.name }}</span>
-        <button class="btn btn-ghost btn-icon" title="关闭" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body">
         <div class="form-group">

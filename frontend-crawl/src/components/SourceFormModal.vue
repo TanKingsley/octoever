@@ -1,12 +1,12 @@
 <template>
   <div class="drawer-mask" v-escape="close" @click.self="close">
-    <div class="drawer drawer-form">
+    <div class="drawer drawer-form" role="dialog" aria-modal="true" :aria-label="isEdit ? '编辑采集源' : '新建采集源'">
       <div class="drawer-head">
         <div class="drawer-head-l">
           <span class="modal-title">{{ isEdit ? '编辑采集源' : '新建采集源' }}</span>
           <span v-if="fromTemplate" class="tag status-pill" style="margin-left:8px;background:var(--c-accent-soft);color:var(--c-accent);border-color:transparent">模板：{{ props.template.name }}</span>
         </div>
-        <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="mode-bar" v-if="!isEdit">
         <div class="mode-seg">
@@ -439,10 +439,10 @@
 
     <!-- 试抓预览结果 -->
     <div v-if="previewResult" class="modal-overlay" v-escape="previewResult = null" @click.self="previewResult = null">
-      <div class="modal-box compact">
+      <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="试抓预览">
         <div class="modal-header">
           <span class="modal-title">试抓预览</span>
-          <button class="btn btn-ghost btn-icon" title="关闭" @click="previewResult = null"><span v-html="app.icons.close"></span></button>
+          <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="previewResult = null"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="modal-body modal-scroll">
           <div class="preview-summary">

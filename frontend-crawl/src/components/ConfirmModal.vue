@@ -5,7 +5,7 @@
       <div class="modal-header">
         <span class="modal-title" :class="{ danger: store.opts.danger }">{{ store.opts.title }}</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-icon" title="关闭" @click="store.cancel"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="store.cancel"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body">
         <p class="confirm-msg">{{ store.opts.message }}</p>

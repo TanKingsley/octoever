@@ -1,6 +1,6 @@
 <template>
   <div class="modal-overlay" v-escape="$emit('close')" @click.self="$emit('close')">
-    <div class="modal-box wide">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-label="版本快照 #{{ version.id }} · {{ version.source_name }}">
       <div class="modal-header">
         <span class="modal-title">版本快照 #{{ version.id }} · {{ version.source_name }}</span>
         <div class="tabs" style="margin-left:18px">
@@ -8,7 +8,7 @@
           <button :class="['tab', view === 'config' && 'active']" @click="view = 'config'">源配置</button>
         </div>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-icon" title="关闭" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="$emit('close')"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body">
         <div v-if="view === 'config'">

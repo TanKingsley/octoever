@@ -69,10 +69,10 @@
                 <td class="muted">{{ fmt(d.updated_at) }}</td>
                 <td @click.stop>
                   <div class="btn-group">
-                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="编辑" @click="$emit('edit', d)"><span v-html="app.icons.edit"></span></button>
-                    <button class="btn btn-ghost btn-sm" title="入口链接" @click="ui.openDsDetail(d.id, 'urls')"><span v-html="app.icons.link"></span></button>
-                    <button class="btn btn-ghost btn-sm" title="关联采集源" @click="ui.openDsDetail(d.id, 'sources')"><span v-html="app.icons.database"></span></button>
-                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm hover-red" title="删除" @click="remove(d)"><span v-html="app.icons.trash"></span></button>
+                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="$emit('edit', d)"><span v-html="app.icons.edit"></span></button>
+                    <button class="btn btn-ghost btn-sm" title="入口链接" aria-label="入口链接" @click="ui.openDsDetail(d.id, 'urls')"><span v-html="app.icons.link"></span></button>
+                    <button class="btn btn-ghost btn-sm" title="关联采集源" aria-label="关联采集源" @click="ui.openDsDetail(d.id, 'sources')"><span v-html="app.icons.database"></span></button>
+                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm hover-red" title="删除" aria-label="删除" @click="remove(d)"><span v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
               </tr>

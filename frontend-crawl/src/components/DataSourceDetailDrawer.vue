@@ -1,12 +1,12 @@
 <template>
   <div class="drawer-mask" v-escape="close" @click.self="close">
-    <aside class="drawer ds-drawer right">
+    <aside class="drawer ds-drawer right" role="dialog" aria-modal="true" :aria-label="ds ? ds.name : '站点详情'">
       <div class="drawer-head">
         <div class="drawer-head-l">
           <b>{{ ds ? ds.name : '站点' }}</b>
           <span v-if="ds" class="tag pill-ds" :class="ds.enabled ? 'on' : 'off'">{{ ds.enabled ? '已启用' : '已停用' }}</span>
         </div>
-        <button class="btn btn-ghost btn-icon" @click="close" title="关闭"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" @click="close" title="关闭" aria-label="关闭"><span v-html="app.icons.close"></span></button>
       </div>
 
       <div style="padding:10px 18px 0">
@@ -89,8 +89,8 @@
                 <span class="muted" v-if="u.url_desc">{{ u.url_desc }}</span>
                 <span class="muted" v-else>—</span>
                 <div class="spacer"></div>
-                <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" @click="editUrl(u)"><span v-html="app.icons.edit"></span></button>
-                <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" :disabled="busyUrlDel.has(u.id)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
+                <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" aria-label="编辑" @click="editUrl(u)"><span v-html="app.icons.edit"></span></button>
+                <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" aria-label="删除" :disabled="busyUrlDel.has(u.id)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
               </div>
             </div>
           </div>
@@ -139,11 +139,11 @@
 
     <!-- 嵌套：添加 / 编辑入口链接 -->
     <div v-if="urlModal" class="modal-overlay" v-escape="urlModal = false" @click.self="urlModal = false" style="z-index:95">
-      <div class="modal-box" style="width:min(480px,92vw)">
+      <div class="modal-box" style="width:min(480px,92vw)" role="dialog" aria-modal="true" :aria-label="urlModal.id ? '编辑入口链接' : '添加入口链接'">
         <div class="modal-header">
           <span class="modal-title">{{ urlModal.id ? '编辑入口链接' : '添加入口链接' }}</span>
           <div class="spacer"></div>
-          <button class="btn btn-ghost btn-icon" title="关闭" @click="urlModal = false"><span v-html="app.icons.close"></span></button>
+          <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="urlModal = false"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="modal-body">
           <div class="form-grid">
@@ -177,12 +177,12 @@
 
     <!-- 嵌套：批量导入入口链接 -->
     <div v-if="importOpen" class="modal-overlay" v-escape="importOpen = false" @click.self="importOpen = false" style="z-index:95">
-      <div class="modal-box" style="width:min(560px,92vw)">
+      <div class="modal-box" style="width:min(560px,92vw)" role="dialog" aria-modal="true" aria-label="批量导入入口链接">
         <div class="modal-header">
           <span class="modal-title">批量导入入口链接</span>
           <span class="muted" style="font-size:12px;margin-left:6px">每行「URL[, 描述]」· 空行 / # 跳过</span>
           <div class="spacer"></div>
-          <button class="btn btn-ghost btn-icon" title="关闭" @click="importOpen = false"><span v-html="app.icons.close"></span></button>
+          <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="importOpen = false"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="modal-body">
           <textarea class="form-textarea" rows="8" v-model="importText" placeholder="https://example.gov.cn/news/

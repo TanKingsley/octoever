@@ -1,11 +1,11 @@
 <template>
   <div class="modal-overlay" v-escape="close" @click.self="close">
-    <div class="modal-box wide">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-label="模板市场">
       <div class="modal-header">
         <span class="modal-title">模板市场</span>
         <span class="muted" style="font-size:12px;margin-left:6px">预置采集源结构预设 —— 选中后回填表单，填入目标站点即可保存</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
+        <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body modal-scroll">
         <!-- G2.4 错误态与空态区分：加载失败 → 错误信息 + 重试；确实空目录才是「暂无模板」 -->

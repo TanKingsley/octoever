@@ -82,15 +82,15 @@
                 </td>
                 <td class="muted err" :title="errText(t)">{{ errText(t) }}</td>
                 <td class="ops" @click.stop>
-                  <button class="icon-btn" title="查看任务详情" @click="openDrawer(t)"><span v-html="app.icons.eye"></span></button>
-                  <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" :disabled="busyStop.has(t.id)" @click="stopTask(t)">
+                  <button class="icon-btn" title="查看任务详情" aria-label="查看任务详情" @click="openDrawer(t)"><span v-html="app.icons.eye"></span></button>
+                  <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(t.id)" @click="stopTask(t)">
                     <span v-if="busyStop.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
                   </button>
-                  <button v-if="t.target_table && t.status !== 'running'" class="icon-btn" title="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
+                  <button v-if="t.target_table && t.status !== 'running'" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
                     <span v-if="busyCsv.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                   </button>
                   <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
-                          class="icon-btn" title="重新抓取该源" :disabled="busyRetry.has(t.id)" @click="retry(t)">
+                          class="icon-btn" title="重新抓取该源" aria-label="重新抓取该源" :disabled="busyRetry.has(t.id)" @click="retry(t)">
                     <span v-if="busyRetry.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span>
                   </button>
                 </td>
@@ -131,10 +131,10 @@
 
     <!-- 任务详情抽屉 -->
     <div v-if="drawer" class="drawer-mask" @click.self="drawer = null">
-      <aside class="drawer right">
+      <aside class="drawer right" role="dialog" aria-modal="true" :aria-label="'任务详情 #' + drawer.id">
         <div class="drawer-head">
           <b>任务详情 #{{ drawer.id }}</b>
-          <button class="btn btn-ghost btn-icon" @click="drawer = null" title="关闭"><span v-html="app.icons.close"></span></button>
+          <button class="btn btn-ghost btn-icon" @click="drawer = null" title="关闭" aria-label="关闭"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="drawer-body">
           <div class="drawer-sec">任务</div>

@@ -139,7 +139,7 @@
                     <button class="btn btn-ghost btn-sm" title="查看快照数据" @click="$emit('snapshot', v)"><span v-html="app.icons.eye"></span> 查看</button>
                     <button class="btn btn-ghost btn-sm" title="查看当时的源配置" @click="$emit('config', v)"><span v-html="app.icons.settings"></span> 配置</button>
                     <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green" title="恢复到目标表" :disabled="busyRestore.has(v.id)" @click="restore(v)"><span v-if="busyRestore.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 恢复</button>
-                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" :disabled="busyVerDel.has(v.id)" @click="removeVer(v)"><span v-if="busyVerDel.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
+                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" aria-label="删除快照" :disabled="busyVerDel.has(v.id)" @click="removeVer(v)"><span v-if="busyVerDel.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
               </tr>
@@ -187,10 +187,10 @@
                 </td>
                 <td class="muted err" :title="errText(r)">{{ errText(r) }}</td>
                 <td class="ops" @click.stop>
-                  <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" :disabled="busyStop.has(r.id)" @click="stopTask(r)">
+                  <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(r.id)" @click="stopTask(r)">
                     <span v-if="busyStop.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
                   </button>
-                  <button v-if="r.target_table && r.status !== 'running'" class="icon-btn" title="导出结果 CSV" :disabled="busyCsv.has(r.id)" @click="downloadCsv(r)">
+                  <button v-if="r.target_table && r.status !== 'running'" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(r.id)" @click="downloadCsv(r)">
                     <span v-if="busyCsv.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                   </button>
                 </td>
