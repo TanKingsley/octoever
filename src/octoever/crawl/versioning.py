@@ -58,9 +58,10 @@ def _row_to_dict(row: CrawlVersion, *, with_data: bool) -> dict:
 
 # 配置快照白名单：只保留「配置性」键，剥离运行时状态（status/批准/漂移状态/检查结果/时间戳）。
 # （fields/extract_config_id/incremental 为历史遗留死键，引擎全链路不读，已从白名单剔除——见 P2-A6）
+# C4：补 crawl（整站递归上限，缺失则快照无法还原 whole_site 行为）与 alerts（终局失败告警配置）。
 _CONFIG_KEYS = (
     "name", "type", "seeds", "allowed_domains", "respect_robots", "user_agent",
-    "fetch", "parse", "schedule", "output",
+    "fetch", "parse", "schedule", "output", "crawl", "alerts",
     "to_rag", "raw_retention_days", "drift",
 )
 

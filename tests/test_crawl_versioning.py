@@ -52,6 +52,29 @@ class TestStore:
         assert v["data"][0]["_crawled_at"] == "2026-08-29 10:00:00"
         assert v["snapshot_at"]
 
+    def test_sanitize_config_keeps_crawl_and_alerts(self):
+        """C4：快照配置白名单补全 crawl（整站递归上限）与 alerts（告警配置）。"""
+        conf = versioning._sanitize_config({
+            "name": "整站源",
+            "type": "whole_site",
+            "seeds": ["https://example.com/"],
+            "allowed_domains": ["example.com"],
+            "parse": {"selector": "a", "content_selector": "", "pagination": ""},
+            "fields": [],
+            "fetch": {"proxy": "http://user:pass@proxy.example:8080", "cookies": {"sid": "s"}},
+            "crawl": {"max_depth": 3, "max_pages": 100, "min_content_len": 200},
+            "alerts": {"enabled": True, "channels": ["email"]},
+            "status": "approved",  # 运行时状态应被剥离
+            "enabled": True,
+            "anti_crawl": {"paused": True},  # 运行时状态应被剥离
+        })
+        assert conf["crawl"] == {"max_depth": 3, "max_pages": 100, "min_content_len": 200}
+        assert conf["alerts"] == {"enabled": True, "channels": ["email"]}
+        assert "status" not in conf and "enabled" not in conf and "anti_crawl" not in conf
+        # 凭据仍按既有规则脱敏
+        assert conf["fetch"]["proxy"] == "http://proxy.example:8080"
+        assert conf["fetch"]["cookies"] == {}
+
     def test_record_snapshot_requires_source_and_rows(self):
         assert record_snapshot("default", "", "n", "t", "", "x", [{"a": 1}]) is None
         assert record_snapshot("default", "cs", "n", "t", "", "x", []) is None
