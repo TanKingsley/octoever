@@ -468,14 +468,14 @@ function _blacklistedBad(values) {
 const blacklistHits = computed(() => _blacklistedBad([...lst(form.seeds), ...lst(form.allowed_domains)]))
 const blacklistOn = computed(() => _bl().length > 0)
 
-/* 目标数据源下拉：仅管理员可访问 GET /datasources；403 回退文本输入（留空=空间默认库） */
+/* 目标数据源下拉：仅管理员可访问 GET /api/v1/admin/datasources；403 回退文本输入（留空=空间默认库） */
 const dss = ref([])
 const dsOk = ref(false)
 onMounted(async () => {
   store.loadCrawlConfig()  // 全局域名黑名单等运行配置（表单实时警告）
   dsStore.loadDataSources()  // 归属数据源下拉候选（静默）
   try {
-    const r = await app.api('/api/v1/datasources', { _silent: true })
+    const r = await app.api('/api/v1/admin/datasources', { _silent: true })
     const arr = await r.json()
     if (Array.isArray(arr)) { dss.value = arr; dsOk.value = true }
   } catch (e) { dsOk.value = false }
