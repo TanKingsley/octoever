@@ -295,11 +295,14 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             })
 
 
-async def _send_failure_alert(source: dict, tenant_id: str, run_id: int, error: str) -> None:
-    """采集任务终局失败告警：源配置 `alerts` 未启用/无渠道 → 静默跳过。
+async def _send_crawl_alert(source: dict, tenant_id: str, message: str, *,
+                            rule_id: str, rule_name: str, task_id: str,
+                            success_prefix: str, warn_tag: str) -> None:
+    """反爬暂停 / 任务失败告警共用发送链路（D9）。
 
-    复用 drift 同款告警链路（send_alert_to_channels → 盖 rule 元数据 → add_history）。
-    整体 try/except，告警失败绝不影响运行收尾。Quota/取消天然不进此路径。
+    源配置 `alerts` 未启用/无渠道 → 静默跳过；整体 try/except，告警失败绝不影响
+    运行收尾。send_alert_to_channels → 盖 rule 元数据 → add_history 全在此收敛，
+    调用方只传 message 与 rule/task 元数据。Quota/取消天然不进此路径。
     """
     try:
         alerts = source.get("alerts") if isinstance(source.get("alerts"), dict) else {}
@@ -309,49 +312,39 @@ async def _send_failure_alert(source: dict, tenant_id: str, run_id: int, error: 
         from ..alerts.senders import send_alert_to_channels
         from ..alerts.store import get_alert_store
         store = get_alert_store(tenant_id)
-        message = (f"采集任务失败（终局，重试已耗尽）：采集源「{source.get('name', '')}」"
-                   f" run_id={run_id}。错误：{error}")
         entries = await send_alert_to_channels(channels, store, message)
         for entry in entries:
-            entry.rule_id = "crawl_failure"
-            entry.rule_name = "采集任务失败告警"
-            entry.task_id = str(run_id)
+            entry.rule_id = rule_id
+            entry.rule_name = rule_name
+            entry.task_id = task_id
             entry.task_name = source.get("name", "")
             store.add_history(entry)
         if entries:
-            logger.info("[爬取运行][%s] 失败告警已发送: run_id=%s channels=%s",
-                        source.get("id"), run_id, channels)
+            logger.info("[爬取运行][%s] %s channels=%s", source.get("id"), success_prefix, channels)
     except Exception as e:
-        logger.warning("[爬取运行][%s] 失败告警异常（不影响运行收尾）: %s",
-                       source.get("id"), type(e).__name__)
+        logger.warning("[爬取运行][%s] %s: %s", source.get("id"), warn_tag, type(e).__name__)
+
+
+async def _send_failure_alert(source: dict, tenant_id: str, run_id: int, error: str) -> None:
+    """采集任务终局失败告警：源配置 `alerts` 未启用/无渠道 → 静默跳过。"""
+    message = (f"采集任务失败（终局，重试已耗尽）：采集源「{source.get('name', '')}」"
+               f" run_id={run_id}。错误：{error}")
+    await _send_crawl_alert(
+        source, tenant_id, message,
+        rule_id="crawl_failure", rule_name="采集任务失败告警", task_id=str(run_id),
+        success_prefix=f"失败告警已发送: run_id={run_id}",
+        warn_tag="失败告警异常（不影响运行收尾）",
+    )
 
 
 async def _send_pause_alert(source: dict, tenant_id: str, source_id: str) -> None:
-    """反爬自动暂停告警（rule_id=crawl_anticrawl_pause）：渠道取源 alerts，未启用/无渠道 → 跳过。
-
-    与失败告警同链路（send_alert_to_channels → 盖 rule 元数据 → add_history），整体 try/except。
-    """
-    try:
-        alerts = source.get("alerts") if isinstance(source.get("alerts"), dict) else {}
-        channels = [str(c) for c in (alerts.get("channels") or []) if c]
-        if not alerts.get("enabled") or not channels:
-            return
-        from ..alerts.senders import send_alert_to_channels
-        from ..alerts.store import get_alert_store
-        store = get_alert_store(tenant_id)
-        message = (f"采集源「{source.get('name', '')}」连续 403/429 被判定为反爬拦截，"
-                   f"已自动暂停（冷却 {settings.crawl_anticrawl_pause_seconds}s 后自动恢复）。"
-                   f"请检查站点是否改版 / 反爬升级，或超管手动恢复。")
-        entries = await send_alert_to_channels(channels, store, message)
-        for entry in entries:
-            entry.rule_id = "crawl_anticrawl_pause"
-            entry.rule_name = "反爬自动暂停告警"
-            entry.task_id = source_id
-            entry.task_name = source.get("name", "")
-            store.add_history(entry)
-        if entries:
-            logger.info("[爬取运行][%s] 反爬暂停告警已发送: source=%s channels=%s",
-                        source_id, source_id, channels)
-    except Exception as e:
-        logger.warning("[爬取运行][%s] 反爬暂停告警异常（不影响运行收尾）: %s",
-                       source_id, type(e).__name__)
+    """反爬自动暂停告警（rule_id=crawl_anticrawl_pause）：渠道取源 alerts，未启用/无渠道 → 跳过。"""
+    message = (f"采集源「{source.get('name', '')}」连续 403/429 被判定为反爬拦截，"
+               f"已自动暂停（冷却 {settings.crawl_anticrawl_pause_seconds}s 后自动恢复）。"
+               f"请检查站点是否改版 / 反爬升级，或超管手动恢复。")
+    await _send_crawl_alert(
+        source, tenant_id, message,
+        rule_id="crawl_anticrawl_pause", rule_name="反爬自动暂停告警", task_id=source_id,
+        success_prefix=f"反爬暂停告警已发送: source={source_id}",
+        warn_tag="反爬暂停告警异常（不影响运行收尾）",
+    )
