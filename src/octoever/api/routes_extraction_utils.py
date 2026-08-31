@@ -36,11 +36,11 @@ def get_tenant(request: Request) -> str:
     """从请求上下文提取 tenant_id（由 TenantMiddleware 注入）。
 
     首次命中某租户时，延迟启动该租户的后台任务（调度器 + 引擎）。
+    D4：与 api/deps.get_tenant 同实现——这里保持薄委托，消除双份漂移；
+    函数内懒 import 避免模块加载期把 deps（较重依赖）拉进轻量路由模块。
     """
-    tenant_id = request.scope.get("tenant_id", "default")
-    from octoever.tenant import ensure_tenant_active
-    ensure_tenant_active(tenant_id)
-    return tenant_id
+    from .deps import get_tenant as _get_tenant
+    return _get_tenant(request)
 
 
 def _log(request: Request, action: str, detail: str = "") -> None:
