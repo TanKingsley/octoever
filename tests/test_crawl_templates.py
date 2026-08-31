@@ -32,6 +32,14 @@ class TestCatalog:
             assert s["schedule"]["type"] in ("daily", "cron", "manual")
             assert s["output"]["conflict_strategy"] in ("skip", "overwrite", "append")
 
+    def test_no_dead_login_keys(self):
+        """C2：模板 fetch 不再携带 login_url/login_form 死键（引擎读 fetch.login dict，
+        前端表单 blank() 自带该两字段默认，模板无需冗余空值）。"""
+        for t in TEMPLATES:
+            fetch = t["source"].get("fetch", {})
+            assert "login_url" not in fetch, f"模板 {t['id']} 仍带 login_url 死键"
+            assert "login_form" not in fetch, f"模板 {t['id']} 仍带 login_form 死键"
+
     def test_get_template(self):
         assert get_template(TEMPLATES[0]["id"]) is TEMPLATES[0]
         assert get_template("no_such_template") is None
