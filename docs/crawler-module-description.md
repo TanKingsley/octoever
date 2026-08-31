@@ -316,12 +316,12 @@ POST /crawl/sources/{id}/run (或调度器)
 | # | 弊病 | 位置 |
 |---|---|---|
 | E1 | **「数据源」术语三撞车**：侧边栏「数据源管理」= 台账 sds_*，采集源表单「落库数据库（NL2SQL）」= ds_*，任务抽屉「数据源」= ds_*；gaps doc C 方向「台账→站点档案」改名**未实施** | App.vue:157-173 + SourceFormModal:256 |
-| E2 | **三套正交状态**（状态 pill × 启用开关 × 最近运行）+ SourcesView 单行「状态」**重复渲染两次**（采集源名下方 pill + 状态列） | SourcesView.vue:47,50-61 |
-| E3 | **6 步向导全程高级参数**：运维词汇表（类型/种子/授权域名/robots/限速/并发/XPath/cron/黑名单/配额/原始 HTML 保留…）；模板非默认路径（空态引导卡无模板入口）；gaps doc A/B/F 方向（简单模式/模板优先/角色折叠）**未实施** | SourceFormModal.vue |
-| E4 | **审批流摩擦**：单管理员自服务场景，新建→提交→审批→批准→启用 是纯摩擦（gaps doc F 方向未实施，审批流不可关） | ApprovalView + source_store 状态机 |
-| E5 | loading/error 态缺失：Dashboard 配额初始 false 显示「未启用·每日无限」加载完可能翻脸；列表页无骨架屏；详情页深链竞态闪「采集源不存在」；TasksView 刷新按钮 busy 绑定错位 | 各视图 |
-| E6 | 无障碍：仅 ConfirmModal 有 dialog 语义，其余 8 弹窗遮罩无 role/aria；按钮多用 title 无 aria-label | components/ |
-| E7 | 硬编码色绕过 token（.anti-pause/.ts-quality/.quality-hint/.bar-warn 等暗色不随主题变）；死 CSS（.view-all-bar/.notice/.tag-row/.tag-clickable） | crawl.css:123,220,221,352 |
+| E2 | ✅ 已落地（384fe06）：非超管状态折叠为「运行中/已停止/异常」折叠态（审批/启用细节灰色小字后缀），启用开关列仅超管显示；采集源名下方重复 pill 已移除 | SourcesView.vue |
+| E3 | **6 步向导全程高级参数**：运维词汇表（类型/种子/授权域名/robots/限速/并发/XPath/cron/黑名单/配额/原始 HTML 保留…）；模板非默认路径（空态引导卡无模板入口）；gaps doc A/B 方向（简单模式/模板优先）**未实施** | SourceFormModal.vue |
+| E4 | ✅ 已落地（1cb8382）：新增 `crawl_auto_approve` 开关（超管可关审批流，合规检查通过即自动批准启用；复用 platform_settings，PUT /crawl/config/auto_approve） | ApprovalView + source_store 状态机 |
+| E5 | ✅ 已落地（53789e0）：配额加载态（quotaLoaded 就绪前不显「未启用」）、列表骨架屏（skel-row shimmer）、详情深链竞态（loading 骨架先于 not-found）、TasksView 刷新 busy 绑定 | 各视图 |
+| E6 | ✅ 已落地（6854d40）：8 弹窗（含嵌套 dialog）补 role/aria-modal/aria-label；图标按钮 title 补 aria-label | components/ |
+| E7 | ✅ 已落地（07592f0）：.anti-pause/.ts-quality/.quality-hint/.bar-warn 换 warning token；死 CSS .view-all-bar/.notice/.tag-row/.tag-clickable/.pct-warn/.note-warn 删除 | crawl.css |
 
 ---
 
