@@ -100,7 +100,9 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
         stale_hours = max(1, int(settings.crawl_stale_run_hours or 24))
         async with distributed_lock(f"crawl:run:{tenant_id}:{sid}", timeout=5) as locked:
             if not locked:
-                raise RuntimeError("该采集源正在抓取中，请稍候")
+                # 未获锁 = 竞争方持锁，或锁服务异常（D7 起 fail-closed）。两者都是「无法保证单飞」，
+                # 拒绝启动（锁服务恢复后重试即可）。
+                raise RuntimeError("该采集源正在抓取中（或分布式锁暂不可用），请稍候")
             async with _run_state_lock:
                 cur = _run_state.get(sid)
                 if cur and cur.get("running"):

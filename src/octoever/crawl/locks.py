@@ -11,6 +11,8 @@ threading.Lock（单进程场景本就靠 runner._run_state 单飞，这里只�
 
 用法：`async with distributed_lock("crawl:scheduler:default", timeout=0) as acquired:` ——
 MySQL 分支 timeout=0 非阻塞（拿不到即 False）；SQLite 回退非阻塞 acquire(False)。
+D7：GET_LOCK 异常按「未获锁」处理（fail-closed）——锁服务异常态宁可本次不执行，
+也不静默降级无锁放行造成多实例单飞失效；调用方拿 False 各自按「有人在做」降级。
 """
 
 from __future__ import annotations
@@ -37,10 +39,14 @@ _local_locks_guard = threading.Lock()
 
 
 def _lock_key(name: str) -> str:
-    """GET_LOCK 名字 ≤64 字符；超长 SHA-1 折叠（前缀保可读，哈希保唯一）。"""
+    """GET_LOCK 名字 ≤64 字符；超长 SHA-1 折叠（前缀保可读，哈希保唯一）。
+
+    D7 附带修复：折叠结果为 47 + 1(冒号) + 16 = 64 字符——此前 `name[:48]` 拼出
+    65 字符，MySQL 对 GET_LOCK 名字限 64，超长会被截断导致不同锁名碰撞。
+    """
     if len(name) <= _MAX_LOCK_NAME:
         return name
-    return f"{name[:48]}:{hashlib.sha1(name.encode('utf-8')).hexdigest()[:16]}"
+    return f"{name[:47]}:{hashlib.sha1(name.encode('utf-8')).hexdigest()[:16]}"
 
 
 _lock_engine: Engine | None = None
@@ -105,15 +111,18 @@ class distributed_lock:
                 self._conn = None
                 return False
             except Exception as e:
-                # 锁服务异常不致命：放行本次（降级为无锁），记 WARN
-                logger.warning("⚠️ 分布式锁 GET_LOCK 失败（降级无锁）: %s", e)
+                # D7：锁服务异常 → 按「未获锁」处理（fail-closed）。此前降级无锁放行 =
+                # 单飞静默失效：多实例调度器/单源并发在同一瞬间都判「获锁」，双双进入
+                # 临界区。锁不可用是异常态，宁可本次不执行（调度器 60s 后重 tick、
+                # 配额锁回退不预留、run 锁拒绝启动），也不并发重复抓取。
+                logger.warning("⚠️ 分布式锁 GET_LOCK 失败（按未获锁处理，本次不执行）: %s", e)
                 if self._conn is not None:
                     try:
                         self._conn.close()
                     except Exception:
                         pass
                     self._conn = None
-                return True
+                return False
         # 非 MySQL：进程内非阻塞锁
         self._local = _local_lock(self._name)
         self._held_local = self._local.acquire(blocking=False)
