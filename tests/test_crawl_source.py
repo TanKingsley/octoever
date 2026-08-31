@@ -168,6 +168,65 @@ class TestStateMachine:
         assert store.get(STORE, it["id"]) is None
 
 
+# ───────────────────────── update 子键钳制（B8） ─────────────────────────
+
+class TestUpdateSubkeyClamp:
+    """update 对 fetch/parse/schedule 与 create 同源钳制：坏值/越界值在写侧被纠正。"""
+
+    def test_update_fetch_clamps_bad_values(self):
+        it = _new_source()
+        upd = get_crawl_source_store().update(STORE, it["id"], {
+            "fetch": {"rate_per_min": "abc", "timeout": 0, "retry": -5},
+        })
+        f = upd["fetch"]
+        assert f["rate_per_min"] == 30   # 垃圾串 → 默认 30
+        assert f["timeout"] == 1         # 0 越界 → 钳到 1
+        assert f["retry"] == 0           # 负数 → 钳到 0
+
+    def test_update_fetch_valid_values_kept(self):
+        it = _new_source()
+        upd = get_crawl_source_store().update(STORE, it["id"], {
+            "fetch": {"rate_per_min": 5, "timeout": 20, "retry": 3, "proxy": "http://p.example:80"},
+        })
+        f = upd["fetch"]
+        assert f["rate_per_min"] == 5 and f["timeout"] == 20 and f["retry"] == 3
+        assert f["proxy"] == "http://p.example:80"
+
+    def test_update_fetch_preserves_existing_credentials_on_partial_patch(self):
+        """B8 回归（A1）：部分 patch 不抹存量凭据——合并后钳制不丢 cookies/headers。"""
+        it = _new_source(fetch={"cookies": {"sid": "s1"},
+                                "headers": {"Authorization": "Bearer t", "X-Trace": "a"}})
+        upd = get_crawl_source_store().update(STORE, it["id"], {"fetch": {"rate_per_min": 7}})
+        assert upd["fetch"]["cookies"] == {"sid": "s1"}
+        assert upd["fetch"]["headers"] == {"Authorization": "Bearer t", "X-Trace": "a"}
+        assert upd["fetch"]["rate_per_min"] == 7
+
+    def test_update_parse_strips_whitespace(self):
+        it = _new_source()
+        upd = get_crawl_source_store().update(STORE, it["id"], {
+            "parse": {"selector": "  a.link  ", "content_selector": "", "pagination": ""},
+        })
+        assert upd["parse"]["selector"] == "a.link"
+        # 未传子键保持原值
+        assert upd["parse"]["content_selector"] == ""
+
+    def test_update_schedule_clamps_hour_and_type(self):
+        it = _new_source()
+        upd = get_crawl_source_store().update(STORE, it["id"], {
+            "schedule": {"type": "DAILY", "hour": 25},
+        })
+        s = upd["schedule"]
+        assert s["type"] == "daily"      # 小写归一
+        assert s["hour"] == 23           # 越界 → 钳到 23
+
+    def test_update_schedule_garbage_hour_defaults(self):
+        it = _new_source()
+        upd = get_crawl_source_store().update(STORE, it["id"], {
+            "schedule": {"hour": "abc"},
+        })
+        assert upd["schedule"]["hour"] == 8   # 垃圾串 → 默认 8
+
+
 # ───────────────────────── 自动合规检查器 ─────────────────────────
 
 class StubFetcher:

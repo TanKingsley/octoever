@@ -175,6 +175,53 @@ def _normalize_output(value) -> dict:
     }
 
 
+def _normalize_fetch(value) -> dict:
+    """抓取配置规范化：数值字段 _int 非负钳制、字符串去空白、凭据保持 dict/list 结构。
+
+    create 直接用；update 在 `_merge_fetch`（凭据空值保留）之后复用同一来源做钳制（B8）——
+    防 PUT 把 rate_per_min/timeout/retry 写成垃圾/越界值打爆引擎限速与重试。
+    """
+    fetch = value if isinstance(value, dict) else {}
+    return {
+        "rate_per_min": max(0, _int(fetch.get("rate_per_min"), 30)),
+        "timeout": max(1, _int(fetch.get("timeout"), 15)),
+        "proxy": (fetch.get("proxy") or "").strip(),
+        "retry": max(0, _int(fetch.get("retry"), 2)),
+        "proxies": _str_list(fetch.get("proxies")),  # P2-② 反爬：代理池
+        "cookies": fetch.get("cookies") if isinstance(fetch.get("cookies"), dict) else {},  # 静态 Cookie 注入
+        "login": fetch.get("login") if isinstance(fetch.get("login"), dict) else {},  # 表单自动登录
+        "render": (fetch.get("render") or "").strip(),  # 可选 JS 渲染后端（playwright，默认关）
+        "headers": fetch.get("headers") if isinstance(fetch.get("headers"), dict) else {},  # 自定义请求头
+    }
+
+
+def _normalize_parse(value) -> dict:
+    """解析配置规范化：三个选择器字符串去空白。
+
+    create 与 update 共用同一来源，避免两路径行为不一致（B8 补 update 侧钳制）。
+    """
+    parse = value if isinstance(value, dict) else {}
+    return {
+        "selector": (parse.get("selector") or "").strip(),
+        "content_selector": (parse.get("content_selector") or "").strip(),
+        "pagination": (parse.get("pagination") or "").strip(),
+    }
+
+
+def _normalize_schedule(value) -> dict:
+    """调度配置规范化：type 小写（daily/cron/other=manual）、hour 钳制 0-23、cron 字符串。
+
+    create 与 update 共用同一来源，避免两路径行为不一致（B8 补 update 侧钳制）——
+    hour 越界（>23 或垃圾串）会在调度器 `int(sched.get("hour"))` 处抛 ValueError 打爆 tick。
+    """
+    sched = value if isinstance(value, dict) else {}
+    return {
+        "type": (sched.get("type") or "daily").strip().lower(),
+        "cron": (sched.get("cron") or "").strip(),
+        "hour": min(23, max(0, _int(sched.get("hour"), 8))),
+    }
+
+
 def _new_source(item: dict, created_by: str) -> dict:
     """按默认模板构造新采集源（draft 状态）。"""
     now = _now_iso()
@@ -198,27 +245,9 @@ def _new_source(item: dict, created_by: str) -> dict:
         "data_source_id": (item.get("data_source_id") or "").strip(),  # 归属数据源（站点台账）sds_*
         "respect_robots": bool(item.get("respect_robots", True)),
         "user_agent": (item.get("user_agent") or "OctoEverDataBot/1.0").strip(),
-        "fetch": {
-            "rate_per_min": _int(fetch.get("rate_per_min"), 30),
-            "timeout": _int(fetch.get("timeout"), 15),
-            "proxy": (fetch.get("proxy") or "").strip(),
-            "retry": _int(fetch.get("retry"), 2),
-            "proxies": _str_list(fetch.get("proxies")),  # P2-② 反爬：代理池
-            "cookies": fetch.get("cookies") if isinstance(fetch.get("cookies"), dict) else {},  # 静态 Cookie 注入
-            "login": fetch.get("login") if isinstance(fetch.get("login"), dict) else {},  # 表单自动登录
-            "render": (fetch.get("render") or "").strip(),  # 可选 JS 渲染后端（playwright，默认关）
-            "headers": fetch.get("headers") if isinstance(fetch.get("headers"), dict) else {},  # 自定义请求头
-        },
-        "parse": {
-            "selector": (parse.get("selector") or "").strip(),
-            "content_selector": (parse.get("content_selector") or "").strip(),
-            "pagination": (parse.get("pagination") or "").strip(),
-        },
-        "schedule": {
-            "type": (sched.get("type") or "daily").strip().lower(),
-            "cron": (sched.get("cron") or "").strip(),
-            "hour": _int(sched.get("hour"), 8),
-        },
+        "fetch": _normalize_fetch(fetch),
+        "parse": _normalize_parse(parse),
+        "schedule": _normalize_schedule(sched),
         "output": _normalize_output(output),  # 立即抓取落库目标：datasource_id/target_table/conflict_strategy
         "to_rag": bool(item.get("to_rag", False)),
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
@@ -315,11 +344,17 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                                 base = {}
                                 target[k] = base
                             if k == "fetch":
-                                _merge_fetch(base, patch[k])  # 凭据空值保留 + 请求头逐键合并
+                                # 凭据空值保留 + 请求头逐键合并（A1 写侧闭环），合并后同源钳制
+                                _merge_fetch(base, patch[k])
+                                target[k] = _normalize_fetch(base)
                             else:
                                 for kk, vv in patch[k].items():
                                     if vv is not None:
                                         base[kk] = str(vv).strip() if isinstance(vv, str) else vv
+                            if k == "parse":  # B8：与 create 同源钳制（选择器字符串）
+                                target[k] = _normalize_parse(base)
+                            if k == "schedule":  # B8：type 小写 + hour 钳制 0-23
+                                target[k] = _normalize_schedule(base)
                             if k == "drift":  # 与 create 同源钳制，杜绝 PUT 写入越界值
                                 target[k] = _normalize_drift(base)
                             if k == "output":  # 同源钳制：conflict_strategy 白名单
