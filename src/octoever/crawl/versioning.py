@@ -158,6 +158,24 @@ def build_typed_table(table_name: str, cols: list[str]):
     return sa.Table(table_name, sa.MetaData(), *columns)
 
 
+def add_missing_columns(conn, inspector, target_table: str, cols: list[str]) -> list[str]:
+    """幂等补列：目标表已存在时，把缺的列 `ALTER TABLE ... ADD COLUMN ... TEXT` 补齐。
+
+    persist 落库补列（persist_crawl_results）与版本恢复补列（restore_version）共用——
+    全仓唯一一份 ADD COLUMN 拼接，杜绝两份 f-string 漂移（D8）。返回本次新增列，
+    调用方拿非空列表记日志；无缺失 → 空列表，不拼 SQL 不 commit。
+    """
+    import sqlalchemy as sa
+
+    existing = {c["name"] for c in inspector.get_columns(target_table)}
+    missing = [c for c in cols if c not in existing]
+    for c in missing:
+        conn.execute(sa.text(f"ALTER TABLE {target_table} ADD COLUMN {c} TEXT"))
+    if missing:
+        conn.commit()
+    return missing
+
+
 def record_snapshot(tenant_id: str, source_id: str, source_name: str,
                     target_table: str, datasource_id: str, task_id: str,
                     rows: list[dict], config: dict | None = None) -> int | None:
@@ -300,12 +318,8 @@ def restore_version(tenant_id: str, version_id: int,
             tb.create(engine)
             _log("INFO", f"[crawl] 恢复建表: {target_table} ({len(cols)} 列)")
         else:
-            existing = {c["name"] for c in inspector.get_columns(target_table)}
-            missing = [c for c in cols if c not in existing]
-            for c in missing:
-                conn.execute(sa.text(f"ALTER TABLE {target_table} ADD COLUMN {c} TEXT"))
+            missing = add_missing_columns(conn, inspector, target_table, cols)
             if missing:
-                conn.commit()
                 _log("INFO", f"[crawl] 恢复补列: {target_table} +{','.join(missing)}")
 
         table = sa.Table(target_table, sa.MetaData(), autoload_with=engine)

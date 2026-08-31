@@ -51,7 +51,13 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
     - 任一步失败降级 WARN 不冒泡（抓取本身已成功，落库失败不应使任务报错悬挂）。
     """
     from ..db.tenant_connector import get_connector
-    from .versioning import build_typed_table, record_snapshot, safe_table_name, snapshot_columns
+    from .versioning import (
+        add_missing_columns,
+        build_typed_table,
+        record_snapshot,
+        safe_table_name,
+        snapshot_columns,
+    )
 
     output = source.get("output") or {}
     target_table = (output.get("target_table") or "").strip() or source.get("id") or "crawl_landing"
@@ -87,12 +93,8 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
                 build_typed_table(target_table, cols).create(engine)
                 emit("INFO", f"落库建表: {target_table} ({len(cols)} 列)")
             else:
-                existing = {c["name"] for c in inspector.get_columns(target_table)}
-                missing = [c for c in cols if c not in existing]
-                for c in missing:
-                    conn.execute(sa.text(f"ALTER TABLE {target_table} ADD COLUMN {c} TEXT"))
+                missing = add_missing_columns(conn, inspector, target_table, cols)
                 if missing:
-                    conn.commit()
                     emit("INFO", f"落库补列: {target_table} +{','.join(missing)}")
 
             table = sa.Table(target_table, sa.MetaData(), autoload_with=engine)
