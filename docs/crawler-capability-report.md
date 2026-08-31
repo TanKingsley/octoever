@@ -1,6 +1,6 @@
 # 爬虫板块能力报告与跨板块影响评估
 
-> 状态：验收基线 ｜ 日期：2026-08-29 ｜ 覆盖范围：`src/octoever/crawl/*`（后端）+ `frontend-crawl/*`（前端独立 Vite 工程）
+> 状态：验收基线 ｜ 日期：2026-08-31（C6 漂移刷新）｜ 覆盖范围：`src/octoever/crawl/*`（后端）+ `frontend-crawl/*`（前端独立 Vite 工程）
 > 关联文档：[crawler-design.md](crawler-design.md)（设计草案）、[crawler-code-map.md](crawler-code-map.md)（后端代码导航图）、[module-assessment.md](module-assessment.md)（全模块盘点）、[data-storage-landscape.md](data-storage-landscape.md)（存储全景）
 
 ---
@@ -17,11 +17,11 @@
 - **① 供给**：爬虫把公网页面/API 变成抽取引擎的输入 `[{ref: "crawl:{url}", content}]`（`engine_sources._read_source` 新增 `crawl` 源类型，单源 + 多源并发批量）。
 - **② 可查**：爬虫落库表自动注册为数据源 + 进 schema 索引（`engine_persist._ensure_crawl_landing_queryable`）→ NL2SQL 立即能问；另提供版本快照 as-of 时间回溯。
 
-**代码规模**：后端 `src/octoever/crawl/` 24 个模块 ~2500 行；前端 `frontend-crawl/` 6 视图 + 10 组件 + 3 stores；爬虫专项测试 17 个文件 **312 用例**；全量测试 **1342 passed / 2 skipped**。
+**代码规模**（2026-08-31 实测）：后端 `src/octoever/crawl/` 31 个模块 ~6700 行；前端 `frontend-crawl/` 7 视图 + 12 组件 + 5 stores；爬虫专项测试 24 个文件 **526 用例**。全量回归基线 **1342 passed / 2 skipped**（2026-08-29 实测，此后 crawl 专项新增测试持续扩展、未重跑全量）。
 
 ---
 
-## 2. 后端能力清单（24 模块）
+## 2. 后端能力清单（31 模块）
 
 ### 2.1 采集源生命周期与治理
 
@@ -39,6 +39,7 @@
 | 引擎 `run_crawl` | `engine.py` | 4 类型：`single_page` / `api` / `list_page`（分页模板 `{n}`）/ `sitemap`；URL + 内容双去重；`fetch_limit`；`stats` 命中统计；原始 HTML 落盘 + 7 天 TTL 清理（可配置） |
 | 抓取器 | `fetcher.py` | httpx 重试退避 / 代理 / UA / 自定义请求头；`stats["fetched"]` 真实计数 |
 | 反爬 | `fetcher.py` / `renderer.py` | **代理池**（多代理轮询 + 连接失败故障切换）/ **静态 Cookie 注入** / **表单自动登录** / **懒加载 JS 渲染**（playwright，未装自动降级），全部可配置默认关 |
+| 反爬自适应 | `anticrawl.py` | 403/429 连续阻断 → 源自动暂停 + 冷却到期自动恢复 + 超管手动恢复（`POST /sources/{id}/resume`）；`assert_source_active` 公共闸（手动/定时/引擎/orchestrator 全走同一判定）；四层护栏默认全关 |
 | 解析器 | `parser.py` | CSS + **XPath 自动识别**（`//`/`xpath:` 前缀）；HTML→文本 / 链接抽取 / sitemap / API JSON 展开；编码修复 |
 | robots | `robots.py` | 解析 / 最长前缀匹配 / 运行时缓存；compliance 复用同一套 |
 
@@ -66,6 +67,10 @@
 | 能力 | 模块 | 说明 |
 |---|---|---|
 | 漂移告警 | `drift.py` | 选择器命中率监控 → alerts 通道通知 + AlertHistory；触发闩锁（持续偏低只告警一次） |
+| 内容质量护栏 | `quality.py` | 空产出 / 全重复 / 低文本 / 低产出率 四信号检测 → 告警（B2 全信号接入闩锁；只进 `quality_flags` 不改变成功状态） |
+| 凭据脱敏 | `redact.py` | API 边界一次性脱敏：GET /sources 响应绝不回显 cookies/login/proxy userinfo/凭据头；引擎内部仍走 store 直读完整配置；写侧空值保留闭环 |
+| 分布式锁 | `locks.py` | MySQL advisory lock（独立 NullPool 连接持有临界区）；SQLite 回退进程内 Lock；调度器单 tick + per-source 单飞跨进程互斥 |
+| 站点台账 | `data_source_store.py` / `data_source_routes.py` | 数据源 = 站点资产台账（`sds_*`，零迁移），采集源可归属（`data_source_id` 1:N）；与 NL2SQL 落库连接（`ds_*`）严格区分 |
 | 观测指标 | `metrics.py` | 项目首批业务级 Prometheus 埋点：抓取结果 / 解析失败 / 去重 / 产出 / 数据新鲜度，全带 tenant+source 标签 |
 | 抽样人工确认 | `routes.py` 联动 extraction | crawl 源走抽取任务的 sampling/敏感字段审核闸门（review desk 有来源徽章区分） |
 | SSRF 防护 | `security.py` | 内网/环回/保留网段拦截（新建/修改/预览三重校验 + 前端镜像）；`CRAWL_ALLOW_INTERNAL_TARGETS` 开关 |
@@ -84,14 +89,14 @@
 
 | 视图 | 路由 | 能力 |
 |---|---|---|
-| 驾驶舱 | `#/dashboard` | KPI 六卡（总数/待审批/启用/累计产出/成功率/新鲜度）+ 配额卡（真实用量进度条/用尽态）+ 管线四阶段带统计 + 采集源卡片墙 + 最近版本 + 超管指标表 |
+| 驾驶舱 | `#/dashboard` | KPI 卡 + 配额卡（真实用量进度条/用尽态）+ 闭环联动开关（超管）+ 管线四阶段带统计 + 空态引导卡（无源时引导新建）；卡片墙/最近版本/超管指标表已随改版移除 |
 | 采集源管理 | `#/sources` | 表格 + 搜索/状态/类型三筛选 + 多选批量启停/删除（滑出底栏）+ 启停开关 + 立即抓取 + 敏感字段编辑重新审批横幅 |
 | 采集源详情 | `#/sources/:id` | 全配置 6 分区回显 + 本源版本快照 + 本源任务历史 + 编辑 |
 | 任务历史 | `#/tasks` | 采集源/状态/时间三筛选器 + 详情抽屉（含失败 URL 样本）+ 手动终止 + 重试 + 结果导出 CSV + 落库表深链 NL2SQL |
 | 资源大盘 | `#/usage` | KPI 五卡 + 近 14 天抓取/产出双柱图（手写 CSS 无图表库）+ 按源占比排行 |
 | 审批管理 | `#/approval` | 超管队列（4 项合规明细 chip）+ 「我的提交」按创建人过滤 |
 
-- **新建/编辑表单**：抓取反爬/解析（CSS+XPath）/调度+cron 可视化预览/输出配置（数据源下拉+冲突策略）/漂移告警，全量前端镜像后端校验（SSRF / 黑名单 / JSON 解析）；**2026-08-30 改为右侧抽屉 + 六卡片分区**（基础/抓取反爬/解析/调度入库/输出配置/漂移告警，各带序号徽标头）。
+- **新建/编辑表单**：抓取反爬/解析（CSS+XPath）/调度+cron 可视化预览/输出配置（数据源下拉+冲突策略）/告警，全量前端镜像后端校验（SSRF / 黑名单 / JSON 解析）；**真向导：一页一步，顶部步骤条导航 + 上一步/下一步**（①采集基本信息 ②抓取&反爬 ③解析 ④调度&入库 ⑤输出配置 ⑥告警），必填字段未填标红并跳所在步骤。
 - **「从模板创建」**：模板市场弹窗 → 选中回填表单结构/选择器 + 提示横幅，填种子/域名即走正常链路。
 - **试抓预览**：表单页脚一键小样本抓取，结果弹窗（条目 + 过程日志 + 选择器排查指引）。
 - **跨页联动**：驾驶舱「运行记录」→ 任务页筛选 chip；落库表/快照 → NL2SQL 工作台深链（`nl2sql_preset_table` localStorage + `Q.deeplinkTable`）。
@@ -99,11 +104,12 @@
 
 ---
 
-## 4. API 端点清单（25 个，前缀 `/api/v1/crawl`）
+## 4. API 端点清单（39 个，前缀 `/api/v1/crawl`；27 个 routes.py + 12 个 data_source_routes.py）
 
 | 方法 | 路径 | 权限 | 用途 |
 |---|---|---|---|
 | GET | `/config` | viewer | 快照 TTL / SSRF 开关 / 域名黑名单 |
+| PUT | `/config/extraction_link` | super | 闭环联动运行时开关（持久化 platform_settings） |
 | GET | `/quota` | viewer | 每日配额用量 |
 | GET | `/usage` | viewer | 资源大盘聚合 |
 | GET | `/templates` · `/templates/{id}` | viewer | 预置模板目录 |
@@ -112,8 +118,12 @@
 | POST | `/sources` | editor | 新建草稿 |
 | PUT | `/sources/{id}` | editor / super | 更新（含 toggle-only 启停） |
 | POST | `/sources/{id}/run` | editor | 立即抓取（429 配额 / 409 并发） |
+| POST | `/sources/{id}/resume` | super | 反爬暂停源手动恢复（自动审批门槛，`assert_source_active` 放行） |
 | POST | `/sources/{id}/submit` · `/approve` · `/reject` | editor / super | 提交审核 / 批准 / 拒绝 |
 | POST | `/preview` | editor | 试抓预览 |
+| GET/POST/PUT/DELETE | `/data-sources` · `/data-sources/{ds_id}` | viewer/editor | 站点台账 CRUD（`sds_*`，编辑删除有守卫） |
+| GET/POST/PUT/DELETE | `/data-sources/{ds_id}/urls` · `/urls/{url_id}` · `/urls/batch` · `/batch-import` | editor | 台账种子 URL 管理 + 批量导入（单写锁） |
+| GET | `/data-sources/{ds_id}/sources` | viewer | 台账归属的采集源列表 |
 | GET | `/versions` · `/versions/{id}` | viewer | 版本列表 / 快照详情 |
 | POST | `/versions/{id}/restore` | super | 超管恢复快照落库表 |
 | DELETE | `/sources/{id}` · `/versions/{id}` | editor / super | 删除源 / 删除版本 |
@@ -151,14 +161,18 @@
 | 原始 HTML | 磁盘 `data/{tenant}/crawl_raw/{source}/{日期}/{url_hash}.html` | 单文件 ≤2MB，默认留 7 天自动清理 |
 | 落库表 | 租户分析库 | 按 `output.target_table` 建表，`source_ref` 第一列（血缘一等公民） |
 
-**迁移**：4 个 Alembic（`e2f3a4b5c6d7` 快照表 / `f1d2e3f4a5b6` 任务表 / `a2b3c4d5e6f7` failed_urls 列 / `a3b4c5d6e7f8` config 列）。当前基线：crawl_runs 12 行、crawl_versions 13 行（验收冒烟残留）。
+**迁移**：7 个 crawl 相关 Alembic（线性无分支）：
+
+- `f1d2e3f4a5b6` crawl_runs 任务表 / `e2f3a4b5c6d7` crawl_versions 快照表 / `a2b3c4d5e6f7` failed_urls 列 / `a3b4c5d6e7f8` 快照 config 列 / `a5b6c7d8e9f0` crawl_runs retry 链（retry_count/next_retry_at/initial_retry_count） / `b6c7d8e9f1a2` quality 护栏列（quality_flags） / `a4b5c6d7e8f9` platform_settings 运行时开关表。
+
+当前基线：crawl_runs 12 行、crawl_versions 13 行（验收冒烟残留）。
 
 ---
 
 ## 7. 质量与测试
 
-- **专项测试**：17 个 `tests/test_crawl_*.py` **312 用例**（状态机/合规/引擎/反爬/落库/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/资源大盘）。
-- **全量回归**：**1342 passed / 2 skipped**（非爬虫模块全部不受影响）。
+- **专项测试**：**24 个 `tests/test_crawl_*.py`，526 用例**（状态机/合规/引擎/反爬/落库/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/资源大盘/台账/黑名单重定向/配额重试）。
+- **全量回归**：**1342 passed / 2 skipped**（2026-08-29 实测基线；此后 crawl 专项新增测试持续扩展，未重跑全量）。
 - **端到端验收链**：新建→审批→手动抓取→任务行→版本→落库→NL2SQL COUNT 命中 ✅；as-of 回溯 ✅；调度自动触发 ✅；模板建源→审批→抓取 ✅；配额 429 ✅；黑名单/SSRF 拦截 ✅。
 
 ---
@@ -167,7 +181,7 @@
 
 ### 8.1 结论先行
 
-爬虫是**干净的分层 + 受控的耦合**：供给层 → 治理层 → 消费层单向依赖。crawl 自身自包含（独立路由 `/api/v1/crawl/*`、独立前端工程、独立配置面），对既有板块的接入点全部是**「复用既有能力」而非「侵入式改动」**。当前全量回归 1342 通过即证明既有模块行为未改变。
+爬虫是**干净的分层 + 受控的耦合**：供给层 → 治理层 → 消费层单向依赖。crawl 自身自包含（独立路由 `/api/v1/crawl/*`、独立前端工程、独立配置面），对既有板块的接入点全部是**「复用既有能力」而非「侵入式改动」**。全量回归基线（2026-08-29）1342 通过即证明既有模块行为未改变；此后 crawl 专项测试只增 crawl 内用例，未重跑全量。
 
 **2026-08-29 拆分决策**：爬虫与抽取引擎**默认解耦**（`CRAWL_EXTRACTION_LINK=False`，独立模式）。爬虫板块先独立成型：落库只写目标库，不做数据源自动注册 / schema 索引 / NL2SQL 接线；闭环（爬虫落库 → 自动可查）是终极目标，后续把该开关打开即可恢复，无需改代码。cron 匹配逻辑收口到共享 `utils/cron.py`，crawl 不再 import extraction（仅当开关打开时懒加载 `_ensure_crawl_landing_queryable` 一处接线）。反向（extraction 可选消费 crawl 源的「公网爬取」任务）保留，与独立模式正交。
 
@@ -191,7 +205,7 @@
 
 ### 8.3 需要关注的风险清单（按优先级）
 
-1. **🟡 meta 库迁移对齐**（部署）：crawl 依赖 4 个 Alembic 迁移，升级部署必须 `alembic upgrade head`；多环境 head 漂移是既存工程债（全模块评估 P1 迁移补全）。
+1. **🟡 meta 库迁移对齐**（部署）：crawl 依赖 7 个 Alembic 迁移，升级部署必须 `alembic upgrade head`；多环境 head 漂移是既存工程债（全模块评估 P1 迁移补全）。
 2. **🟡 NL2SQL 可查性缓存**（体验，仅联动开启时）：新落库表依赖 schema 索引缓存一致性；极新表可能需重启后端才可问（已记录 `get_all_tables_info` 缓存坑）。默认独立模式下不触发，此风险暂不暴露。
 3. **🟡 资源叠加**（运维）：磁盘 + 并发 + 定时任务叠加；已由 TTL/配额治理，但无全局资源预算，需观察峰值。
 4. **🟢 低危观察**：crawl 漂移 `rule_id="drift"` 告警命名空间；crawl 前端独立工程需随主版本同步构建部署（产物已入库，实为一次性）。
@@ -200,7 +214,8 @@
 
 ## 9. 已知边界 / 待办（非影响面，供排期）
 
-- 黑名单**重定向链未拦截**（httpx 302 到黑名单域暂不拦，V2 可加 event_hook）。
-- `to_rag` 仍是死配置（知识库嵌入链路 = 全模块 P1 待办 embed 模型标记，本次不接线）。
-- 任务历史无分页/失败明细全表（当前按 source_id + limit）。
-- 模板市场为内置只读目录，无用户投稿/审核（PRD 默认内置预置）。
+- ✅ 黑名单重定向链未拦截 → **已修**（B10，event_hook 事前拦，302 进黑名单域即抛 BlacklistBlocked 且不发请求）。
+- ✅ `to_rag` 死配置 → **已删**（C1，全链路移除）。
+- ✅ 任务历史无分页 → **已修**（`GET /tasks` 支持 `page/page_size` 分页）。
+- 模板市场为内置只读目录，无用户投稿/审核（PRD 默认内置预置）——仍成立。
+- 前端组件级单测缺失（store 纯函数有 vitest；组件仅主 UI smoke 覆盖）——仍成立。

@@ -259,7 +259,7 @@ POST /crawl/sources/{id}/run (或调度器)
 ## 10. 已知弊病清单（2026-08-31 代码核实）
 
 > 分级：**A 安全/数据完整性（必修）** > B 功能正确性 > C 死配置/文档漂移 > D 结构/维护性 > E 体验/认知成本。
-> 标注 ◐ = 文档声称已修但实际只修了一半或口径不一致；❌ = 明确未修。
+> 标注 ✅ = 已落地（附 commit）；◐ = 文档声称已修但实际只修了一半或口径不一致；❌ = 明确未修。
 
 ### A 安全 / 数据完整性
 
@@ -289,18 +289,18 @@ POST /crawl/sources/{id}/run (或调度器)
 
 | # | 弊病 | 位置 |
 |---|---|---|
-| C1 | `to_rag` 仍是死配置键（文档声称只删了 fields/extract_config_id/incremental） | source_store.py:49,181 + versioning.py:64 + 模板 |
-| C2 | 模板 `login_url`/`login_form` 死键（引擎实际读 `fetch.login` dict） | templates.py:25,47... |
-| C3 | quality 3 个零读取配置键（见 B2） | config.py:156-158 |
-| C4 | versioning._CONFIG_KEYS 漏 `crawl`（whole_site 配置）与 `alerts` → 快照配置不完整 | versioning.py:61-65 |
-| C5 | 前端 SSRF 镜像不消费后端 `allow_internal_targets` 开关 → 后端放行内网时前端仍拦截，无法建内网源 | SourceFormModal.vue:674-681 |
-| C6 | **文档漂移**：capability-report 视图数(6→7)/向导步数(5→6)/驾驶舱描述（卡片墙/最近版本/超管指标表已删）过时；code-map 端点/文件清单过时（缺 /cron/describe、/sources/pending、/resume、anticrawl/quality/locks/data_source_*）；design D4「复用 ExtractionScheduler」与实际（新建 CrawlScheduler）不符 | 各文档 |
+| C1 | ✅ 已落地（20eaad8）：`to_rag` 死配置键全链路移除（source_store 编辑白名单/默认值 + versioning _CONFIG_KEYS + 6 模板 + 前端表单/render 重建 dist） | 20eaad8 |
+| C2 | ✅ 已落地（1452147）：6 类模板 fetch 删 `login_url`/`login_form` 死键（引擎只读 `fetch.login` dict） | 1452147 |
+| C3 | ✅ 已落地（5dc9bec）：三死键随 B2 全信号启用——low_text/dedup_high/ratio_low 接入闩锁与告警 | 5dc9bec |
+| C4 | ✅ 已落地（17d8430）：_CONFIG_KEYS 补 `crawl`/`alerts`，快照可还原 whole_site 行为与告警配置 | 17d8430 |
+| C5 | ✅ 已落地（c26a825）：前端镜像消费后端 `allow_internal_targets`（新建全量校验、编辑仅校验改动字段；开关未加载时按默认 False 拦，口径与后端一致） | c26a825 |
+| C6 | ✅ 已落地（本提交）：capability-report 规模/视图/驾驶舱/端点/迁移/测试基线刷新；code-map 补端点与 6 个缺失文件；design D4 改「独立 CrawlScheduler 镜像同构 + cron 收口共享」；C1/C3/D1 状态同步 | 各文档 |
 
 ### D 结构 / 维护性
 
 | # | 弊病 | 位置 |
 |---|---|---|
-| D1 | 三 store 各 90 行整段复制粘贴（`_get_config`/`_items`/`_locked` 几乎逐字重复），可抽公共 mixin | source_store / data_source_store / datasource_store |
+| D1 | ✅ 已落地（1282c42）：三 store 接 TenantConfigStoreMixin（共享租户 RLock + SELECT FOR UPDATE + deepcopy 写回） | 1282c42 |
 | D2 | data_source_store 硬编码键名 `"crawl_sources"`（与 source_store._CONFIG_KEY 重复字面量，不同步即漂移） | data_source_store.py:128 |
 | D3 | usage `by_source[:50]` 截断无分页；`_raw_bytes` rglob 全盘扫描慢（大盘每次请求全扫） | usage.py:28-59,154 |
 | D4 | 两套 `get_tenant` 实现重复（行为一致但易漂移） | api/deps.py:46 vs routes_extraction_utils.py:35 |
@@ -343,7 +343,7 @@ POST /crawl/sources/{id}/run (或调度器)
 9. B9 两条落库路径开关统一（抽取路径也走 effective_extraction_link）。
 
 **P2 — 结构 / 死配置**
-10. C1/C2/C3 死键清理；D1 store mixin 抽取；D3 usage 分页 + 索引；D4/D5 重复实现收敛。
+10. ✅ C1/C2/C3 死键清理 + C4/C5 已落地（commit 见表）；✅ D1 store mixin 抽取（随 A3）；剩 **D3 usage 分页 + 索引；D4/D5 重复实现收敛；D6-D10**。
 
 **体验（gaps doc A-F）**
 11. A 简单模式（粘 URL 自动识别）+ B 模板优先（新建默认弹模板 + 空态引导）；C 术语收敛；E/F 空态引导 + 审批流可关。
@@ -352,7 +352,7 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 12. 测试与验证基线
 
-- **后端专项**：22 个 `tests/test_crawl_*.py` + `tests/test_asof.py`（状态机/合规/引擎/反爬/落库/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账）。
+- **后端专项**：**24 个 `tests/test_crawl_*.py`，526 用例**（状态机/合规/引擎/反爬/落库/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试）。
 - **前端**：vitest 4 个测试文件（confirm/parseMetrics/tasksPaging/main-ui-smoke——最后者耦合主前端静态产物与已提交 dist，dist 一旧即失真）+ ESLint9 零告警 + CI 前端闸（`git diff --exit-code -- crawl-dist/` 硬闸）。
 - **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`。
 - **已知测试盲区**：数据源台账（sds_*）模块零 pytest（`test_crawl_data_source.py` 为补上后新增，覆盖 store 全方法 + 路由层）；前端无组件级单测（store 纯函数有）。

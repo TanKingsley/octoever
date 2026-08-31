@@ -2,6 +2,8 @@
 
 > 状态：设计草案 ｜ 日期：2026-08-29 ｜ 定位：数据供给层
 > 背景：平台已有「治理层（抽取引擎）+ 消费层（NL2SQL/RAG 问答）」，缺「供给层」——公网数据从哪来。本草案回答：爬虫怎么加、怎么接线、缺什么功能、合规红线。
+>
+> ⚠️ **本文为历史设计草案，部分决策已被实现阶段修订**（2026-08-31 标注）：① D4 已改——不再复用 `ExtractionScheduler`，独立 `CrawlScheduler`（同构镜像，cron 匹配收口共享 `utils/cron.cron_match`）；② 爬虫与抽取引擎默认解耦（`CRAWL_EXTRACTION_LINK=False` 独立模式，非「爬虫=抽取引擎新源类型」）；③ `to_rag` 死配置键已全链路移除（见下 D6/§4.4/§10）。其余设计（状态机/合规红线/审批/快照）与实现一致。
 
 ## 1. 核心判断：闭环的后半程已经建好
 
@@ -66,14 +68,14 @@ crawl/
   "allowed_domains": ["example.gov"],   // 合规红线：只抓授权域
   "respect_robots": true,
   "user_agent": "OctoEverDataBot/1.0 (+contact@...)",
-  "fetch": {"rate_per_min": 30, "timeout": 15, "proxy": "", "retry": 2},
+  "fetch": {"rate_per_min": 30, "timeout": 15, "proxy": "", "retry": 2, "render": ""},
   "parse": {"selector": ".case-item", "content_selector": ".detail", "pagination": "?page={n}"},
-  "fields": ["url", "title", "date", "content"],   // 直接进抽取任务
-  "extract_config_id": "cfg_xxx",     // 复用抽取配置（定义 LLM 抽取字段）
   "schedule": {"type": "daily", "cron": "", "hour": 8},
-  "incremental": true,                 // 增量：conflict_strategy=overwrite
-  "to_rag": false,                     // 落库默认；进 RAG 手动勾选
+  "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "overwrite"},  // 落库目标（实现期新增）
+  "crawl": {"max_depth": 4, "max_pages": 500, "min_content_len": 300},  // whole_site 上限（实现期新增）
+  "alerts": {"enabled": false, "channels": []},   // 失败/反爬告警（实现期新增）
   "raw_retention_days": 7,             // 原始 HTML 留存天数（近 7 天）
+  "drift": {"enabled": true, "threshold": 50, "consecutive": 3, "channels": []},  // 漂移告警（实现期新增）
   "created_at": "", "created_by": ""
 }
 ```
@@ -93,7 +95,7 @@ crawl/
 
 - `ExtractionTask.source = {"type": "crawl", "crawl_source_id": "cs_xxx", "fetch_limit": 500}`
 - `ExtractionTask.exec_settings = {..., "target_table": "crawl_cases", "conflict_strategy": "overwrite"}`（增量时用 overwrite）
-- 调度走现有 `ExtractionScheduler`（`schedule_type/cron`），不用新写调度器
+- ~~调度走现有 `ExtractionScheduler`（`schedule_type/cron`），不用新写调度器~~ → **实现期已改**：独立 `CrawlScheduler`（同构镜像 + cron 匹配收口共享 `utils/cron.cron_match`，见顶部标注与 D4）
 
 ## 4. 接口契约（关键决策）
 
@@ -120,13 +122,13 @@ MVP 落**租户默认库**（`get_connector(tenant_id)`，天然可查）；接�
 ### 4.4 数据分流（已拍板：落库优先，RAG 手动）
 
 - **默认**：爬取 → 抽取 → 落库成表（进 NL2SQL），全自动。
-- **RAG 手动**：`CrawlSource.to_rag` 默认 `false`；用户需要文档问答时手动勾选，任务落库成功后由「推送至知识库」动作把 `target_table` 行（或 `source_content`）写入 `DocStore`，供 RAG 检索。**不进 RAG 是默认，进了才是例外。**
+- **RAG 手动**：~~`CrawlSource.to_rag` 默认 `false`~~（该键已随 C1 删除）。当前爬虫**不进 RAG**（落库即终点）；若未来要文档问答，走独立嵌入链路（全模块 P1 embed 模型标记），无需回归采集源配置。
 
 ## 5. 复用清单（已存在 → 爬虫白嫖）
 
 | 能力 | 现有实现 | 对爬虫的意义 |
 |---|---|---|
-| 调度 | [scheduler.py:93-304](src/octoever/extraction/scheduler.py#L93-L304) | 一次/每日/每周/cron/重叠保护/错过补齐，全免费 |
+| 调度 | ~~[scheduler.py:93-304](src/octoever/extraction/scheduler.py#L93-L304)~~ → 已改：crawl 自持 `CrawlScheduler`（同构镜像），cron 匹配收口共享 `utils/cron.cron_match` | 一次/每日/cron/重叠保护照搬；两套独立 tick 不共享状态（见 D4） |
 | 并发 | [engine.py:393-464](src/octoever/extraction/engine.py#L393-L464) `ResizableSemaphore` | 抓取+抽取的并发控制 |
 | 审核门 | [engine_review.py:10-43](src/octoever/extraction/engine_review.py#L10-L43) `_trigger_review` | 敏感抽取字段 → pending_review（PIPL 闸门） |
 | 预算门 | [engine_budget.py](src/octoever/extraction/engine_budget.py) | 抓取/抽取成本记录 + 拦截/降级 |
@@ -196,15 +198,15 @@ MVP 落**租户默认库**（`get_connector(tenant_id)`，天然可查）；接�
 | D1 | 爬虫=抽取引擎的新源类型，**不建独立 pipeline** | 治理层已完整，重复造轮子 = 造孤岛（评估报告核心教训：强模块弱接线） |
 | D2 | `source_ref = crawl:{url}` **稳定键**（不带时间戳） | 增量覆盖（`conflict_strategy=overwrite`）按它去重；时间戳走 `_crawled_at` |
 | D3 | MVP 落租户默认库，后续 `datasource_id` | 默认库天然可查，最短路程打通闭环 |
-| D4 | 调度复用 `ExtractionScheduler`，不新写调度器 | once/cron/重叠保护/补齐全免费 |
+| D4 | ~~调度复用 `ExtractionScheduler`，不新写调度器~~ → **已改（实现期）**：独立 `CrawlScheduler`（crawl/scheduler.py，同构镜像 extraction scheduler），cron 匹配收口共享 `utils/cron.cron_match` | 两套独立 tick 不共享状态；解耦后 crawl 不再 import extraction；`utils/cron` 保证 cron 语义单实现不漂移 |
 | D5 | 合规红线（域白名单 + robots + 频率上限）**先于功能落地** | 反诈/公安场景数据合规不可回退 |
-| D6 | 数据分流：**落库默认，RAG 手动**（`to_rag=false`） | 结构化问答是主场景；文档问答按需显式开启 |
+| D6 | 数据分流：**落库默认，RAG 手动**（`to_rag=false`）→ **`to_rag` 已删（C1）**：死配置键全链路移除；RAG 如需接入走未来 embed 链路（全模块 P1） | 结构化问答是主场景；文档问答按需显式开启 |
 | D7 | 采集源审批 = **用户创建 + 自动合规检查 + 超管人工批准** 两级门 | 自动查 robots/可达性/选择器命中，过检再进人工；审批记录落审计 |
 | D8 | 原始 HTML **留存近 7 天**，后台每日清理 | 纠纷举证/重新解析；过期即删控存储与合规风险 |
 
 ## 10. 已拍板决策（产品确认）
 
-1. **数据形态**：首要**落库**（结构化进 NL2SQL，自动）；是否进 RAG **手动勾选**（`to_rag`）。
+1. **数据形态**：首要**落库**（结构化进 NL2SQL，自动）；RAG 手动勾选（`to_rag`）——**该键已随 C1 删除**，落库即终点；未来文档问答走独立嵌入链路。
 2. **采集源合规**：**用户可创建**；创建后**自动审核**（访问目标站解析 robots 协议、校验可达/可抓/选择器命中），自动通过后仍需**超级管理员审核**批准才启用。
 3. **原始 HTML**：**留存近 7 天**，每日清理超期。
 
