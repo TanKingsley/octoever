@@ -6,8 +6,9 @@
 
 注意：此处「数据源」= 站点台账（id 前缀 sds_），与既有 NL2SQL 落库连接
 （/api/v1/admin/datasources，id 前缀 ds_，source.output.datasource_id）语义不同，
-两者永不合并。为避免循环 import，本模块不 import source_store / crawl.routes，
-从同一份 Tenant.config 直接读 crawl_sources 键完成关联计数。
+两者永不合并。关联计数需读同一份 Tenant.config 的采集源列表：键名**复用
+source_store._CONFIG_KEY**（单点事实源，防两处字面量漂移）；source_store 只依赖
+models/utils，import 它无循环风险。不 import crawl.routes。
 
 守卫语义（ValueError=业务失败 → 路由层 400）：
 - create：主域名 bare_domain 归一化 + 全库去重；tags 走字符串列表清洗；
@@ -28,6 +29,7 @@ from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
 from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
 from .security import bare_domain
+from .source_store import _CONFIG_KEY as _CRAWL_SOURCES_KEY  # 单点事实源：采集源列表键名
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +92,8 @@ class DataSourceStore(TenantConfigStoreMixin):
     _config_key = _CONFIG_KEY
 
     def _sources(self, cfg: dict) -> list[dict]:
-        """同 cfg 的采集源原引用列表（不 import source_store，避免循环依赖）。"""
-        lst = cfg.get("crawl_sources") or []
+        """同 cfg 的采集源原引用列表（键名复用 source_store._CONFIG_KEY，D2 防漂移）。"""
+        lst = cfg.get(_CRAWL_SOURCES_KEY) or []
         return [it for it in lst if isinstance(it, dict)]
 
     def _linked_count(self, cfg: dict, ds_id: str) -> int:
