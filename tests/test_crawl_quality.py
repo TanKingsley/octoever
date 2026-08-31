@@ -110,6 +110,33 @@ class TestEvaluateQuality:
         q = evaluate_quality(None, None, _src())
         assert q["empty"] is False and q["fetched"] == 0 and q["produced"] == 0
 
+    def test_dedup_high_flag(self):
+        """B2：去重率超阈值 → dedup_high 信号（旧死键 crawl_quality_max_dedup_ratio 启用）。"""
+        q = evaluate_quality({"fetched": 5, "dedup_content": 19}, [{"content": "x"}], _src())
+        assert q["dedup_ratio"] == 0.95 and q["dedup_high"] is True
+        assert q["empty"] is False and q["bad"] is True
+
+    def test_ratio_low_flag(self):
+        """B2：比例口径启用且 ratio 低于阈值 → ratio_low 信号（旧死键 ratio_enabled/min_ratio 启用）。"""
+        from octoever.config import settings
+        old = settings.crawl_quality_ratio_enabled
+        settings.crawl_quality_ratio_enabled = True
+        try:
+            q = evaluate_quality({"fetched": 20}, [{"content": "x"}], _src())
+            assert q["ratio"] == 0.05 and q["ratio_low"] is True
+            assert q["empty"] is False and q["bad"] is True
+        finally:
+            settings.crawl_quality_ratio_enabled = old
+
+    def test_ratio_low_off_by_default(self):
+        """比例口径默认关 → 低比例不触发 ratio_low（不改变既有行为）。"""
+        q = evaluate_quality({"fetched": 20}, [{"content": "x"}], _src())
+        assert q["ratio_low"] is False
+
+    def test_bad_false_when_all_signals_ok(self):
+        q = evaluate_quality({"fetched": 3}, [{"content": "x" * 100} for _ in range(3)], _src())
+        assert q["bad"] is False
+
 
 # ───────────────────────── record_quality 闩锁状态机 ─────────────────────────
 
@@ -120,12 +147,19 @@ class TestRecordQuality:
         return created
 
     def _empty(self):
-        return {"empty": True, "low_text": False, "dedup_ratio": 1.0, "ratio": 0.0,
-                "fetched": 3, "produced": 0}
+        return {"empty": True, "low_text": False, "dedup_high": False, "ratio_low": False,
+                "dedup_ratio": 1.0, "ratio": 0.0, "bad": True, "fetched": 3, "produced": 0}
 
     def _good(self):
-        return {"empty": False, "low_text": False, "dedup_ratio": 0.0, "ratio": 1.0,
-                "fetched": 3, "produced": 3}
+        return {"empty": False, "low_text": False, "dedup_high": False, "ratio_low": False,
+                "dedup_ratio": 0.0, "ratio": 1.0, "bad": False, "fetched": 3, "produced": 3}
+
+    def _bad(self, **over):
+        base = {"empty": False, "low_text": False, "dedup_high": False, "ratio_low": False,
+                "dedup_ratio": 0.0, "ratio": 1.0, "bad": True, "fetched": 3, "produced": 3,
+                "avg_text_len": 100}
+        base.update(over)
+        return base
 
     def _store(self):
         from octoever.alerts import get_alert_store
@@ -137,7 +171,7 @@ class TestRecordQuality:
         for _ in range(3):
             asyncio.run(record_quality(src, {}, self._empty(), tenant_id=TENANT))
             src = get_crawl_source_store().get(TENANT, sid)
-        assert src["quality_state"]["consecutive_empty"] == 3
+        assert src["quality_state"]["consecutive_bad"] == 3
         assert src["quality_state"]["triggered"] is True
         hist = self._store().get_rule_history("crawl_quality", days=3650, limit=50)
         assert len(hist) == 1
@@ -151,7 +185,7 @@ class TestRecordQuality:
         for _ in range(4):  # 触发(3) + 再空(4)
             asyncio.run(record_quality(src, {}, self._empty(), tenant_id=TENANT))
             src = get_crawl_source_store().get(TENANT, sid)
-        assert src["quality_state"]["consecutive_empty"] == 4
+        assert src["quality_state"]["consecutive_bad"] == 4
         assert src["quality_state"]["triggered"] is True
         hist = self._store().get_rule_history("crawl_quality", days=3650, limit=50)
         assert len(hist) == 1  # 未重复告警
@@ -165,7 +199,7 @@ class TestRecordQuality:
         assert src["quality_state"]["triggered"] is True
         asyncio.run(record_quality(src, {}, self._good(), tenant_id=TENANT))
         src = get_crawl_source_store().get(TENANT, sid)
-        assert src["quality_state"]["consecutive_empty"] == 0
+        assert src["quality_state"]["consecutive_bad"] == 0
         assert src["quality_state"]["triggered"] is False
         for _ in range(3):  # 恢复后再空 → 重新告警
             asyncio.run(record_quality(src, {}, self._empty(), tenant_id=TENANT))
@@ -181,7 +215,7 @@ class TestRecordQuality:
         for _ in range(4):
             asyncio.run(record_quality(src, {}, self._empty(), tenant_id=TENANT))
             src = get_crawl_source_store().get(TENANT, sid)
-        assert src["quality_state"]["consecutive_empty"] == 4
+        assert src["quality_state"]["consecutive_bad"] == 4
         assert src["quality_state"]["triggered"] is False
         assert self._store().get_rule_history("crawl_quality", days=3650, limit=50) == []
 
@@ -209,14 +243,77 @@ class TestRecordQuality:
             state = asyncio.run(record_quality(src, {}, self._empty(), tenant_id=TENANT))
             src["quality_state"] = state  # 模拟 store 回写后的再读（回传累积态）
         assert state is not None
-        assert state["consecutive_empty"] == 4
+        assert state["consecutive_bad"] == 4
         assert state["triggered"] is False
         assert self._store().get_rule_history("crawl_quality", days=3650, limit=50) == []
 
     def test_unknown_source_no_raise(self):
         """源已删除 → update_runtime 返回 None，record_quality 不抛。"""
         state = asyncio.run(record_quality(_src(), {}, self._empty(), tenant_id=TENANT))
-        assert state is not None and state["consecutive_empty"] == 1
+        assert state is not None and state["consecutive_bad"] == 1
+
+    # ── B2：low_text / dedup_high / ratio_low 同样驱动闩锁与告警（不再只展示） ──
+
+    def _assert_triggered(self, quality):
+        src = self._new()
+        sid = src["id"]
+        for _ in range(3):
+            asyncio.run(record_quality(src, {}, quality, tenant_id=TENANT))
+            src = get_crawl_source_store().get(TENANT, sid)
+        assert src["quality_state"]["consecutive_bad"] == 3
+        assert src["quality_state"]["triggered"] is True
+        hist = self._store().get_rule_history("crawl_quality", days=3650, limit=50)
+        assert len(hist) == 1
+        assert "质量异常" in hist[0].message
+
+    def test_low_text_drives_latch_and_alert(self):
+        """B2：连续低文本 → 触发告警（旧实现只展示 quality_flags）。"""
+        self._assert_triggered(self._bad(low_text=True, avg_text_len=10))
+
+    def test_dedup_high_drives_latch_and_alert(self):
+        """B2：连续高去重率 → 触发告警。"""
+        self._assert_triggered(self._bad(dedup_high=True, dedup_ratio=0.95))
+
+    def test_ratio_low_drives_latch_and_alert(self):
+        """B2：比例口径启用且连续低比例 → 触发告警。"""
+        self._assert_triggered(self._bad(ratio_low=True, ratio=0.05))
+
+    def test_mixed_signals_count_together(self):
+        """B2：全空与低文本交替 → 同一闩锁连续计数，混到阈值即告警。"""
+        src = self._new()
+        sid = src["id"]
+        seq = [self._empty(), self._bad(low_text=True, avg_text_len=5), self._bad(dedup_high=True, dedup_ratio=0.99)]
+        for q in seq:
+            asyncio.run(record_quality(src, {}, q, tenant_id=TENANT))
+            src = get_crawl_source_store().get(TENANT, sid)
+        assert src["quality_state"]["consecutive_bad"] == 3
+        assert src["quality_state"]["triggered"] is True
+        assert len(self._store().get_rule_history("crawl_quality", days=3650, limit=50)) == 1
+
+    def test_legacy_state_migrates_no_refire(self):
+        """B2：旧 quality_state（consecutive_empty 键）平滑迁移；已触发过 → 不再重告警。"""
+        src = self._new()
+        sid = src["id"]
+        old = {"consecutive_empty": 5, "last_empty": True, "last_checked_at": "2026-08-30T10:00:00",
+               "triggered": True}
+        get_crawl_source_store().update_runtime(TENANT, sid, {"quality_state": old})
+        src = get_crawl_source_store().get(TENANT, sid)
+        state = asyncio.run(record_quality(src, {}, self._empty(), tenant_id=TENANT))
+        assert state["consecutive_bad"] == 6  # 旧计数 5 迁移 + 本轮 1
+        assert state["triggered"] is True      # 已闩锁不重告警
+        assert self._store().get_rule_history("crawl_quality", days=3650, limit=50) == []
+
+    def test_legacy_state_migrated_recovers(self):
+        """B2：旧闩锁状态遇到恢复轮 → 计数清零、闩锁解除（迁移后仍可再触发）。"""
+        src = self._new()
+        sid = src["id"]
+        get_crawl_source_store().update_runtime(
+            TENANT, sid, {"quality_state": {"consecutive_empty": 3, "triggered": True}})
+        src = get_crawl_source_store().get(TENANT, sid)
+        asyncio.run(record_quality(src, {}, self._good(), tenant_id=TENANT))
+        fresh = get_crawl_source_store().get(TENANT, sid)
+        assert fresh["quality_state"]["consecutive_bad"] == 0
+        assert fresh["quality_state"]["triggered"] is False
 
 
 # ───────────────────────── runner 接线：全空 → quality_flags ─────────────────────────

@@ -152,10 +152,10 @@ class Settings(BaseSettings):
     # 连续 crawl_quality_consecutive 次全空才发告警（rule_id=crawl_quality，源 alerts 渠道）。
     # 任务行 status 保持 success，quality_flags 列标注。0 产出 + 低文本 + 高去重率三个信号可独立开关。
     crawl_quality_min_text_len: int = 50      # 产出文本平均长度低于此值视为「空壳」（0=不判定）
-    crawl_quality_consecutive: int = 3        # 连续全空多少次触发告警闩锁
-    crawl_quality_max_dedup_ratio: float = 0.9  # 内容 hash 去重率高于此值视为重复页（保留位，告警文案用）
+    crawl_quality_consecutive: int = 3        # 连续质量异常多少次触发告警闩锁（empty/low_text/dedup/ratio 任一信号）
+    crawl_quality_max_dedup_ratio: float = 0.9  # 内容 hash 去重率高于此值视为重复页 → dedup_high 信号
     crawl_quality_ratio_enabled: bool = False # produced/fetched 比例口径（fetched 混列表页不纯）默认关
-    crawl_quality_min_ratio: float = 0.1      # 比例口径启用时的告警阈值
+    crawl_quality_min_ratio: float = 0.1      # 比例口径启用时 ratio 低于此值 → ratio_low 信号
 
     # 配额/磁盘巡检（P1 #9）：后台 run_usage_patrol 周期检查，跨过阈值发告警 + 按日去重
     # （platform_settings 落 dedup key：配额带租户+日期，磁盘平台级+日期）。配额 0=无限跳过；

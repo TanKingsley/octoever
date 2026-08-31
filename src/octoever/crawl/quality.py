@@ -4,14 +4,16 @@
 选择器全不中、内容全重复都是这个表现）。本轮加质量信号：
 
 - `evaluate_quality(stats, items, source)`：跑完一次运行后计算质量指标
-  - `empty` = fetched>0 且 produced==0（主判定：全空/全失败/全去重）→ 唯一驱动告警闩锁的信号
-  - `dedup_ratio` = 本次运行内容 hash 去重率（重复页信号）
+  - `empty` = fetched>0 且 produced==0（主判定：全空/全失败/全去重）
+  - `dedup_ratio` = 本次运行内容 hash 去重率；`dedup_high` = 去重率 > crawl_quality_max_dedup_ratio
   - `low_text` = 产出文本平均长度过短（< crawl_quality_min_text_len）
-  - `ratio` = produced/fetched（比例口径，fetched 混列表+详情页，仅供展示）
-- `record_quality(source, stats, quality, ...)`：连续 N 次全空（crawl_quality_consecutive）
-  才触发告警（rule_id=crawl_quality），复用 drift 的「triggered 闩锁」模式——持续偏低只告警
-  一次，恢复后重置。渠道取源 `alerts`（enabled + channels，与任务失败告警同源）；
-  渠道留空 → 只更新连续计数、不发送。
+  - `ratio` = produced/fetched；`ratio_low` = crawl_quality_ratio_enabled 且 ratio < min_ratio
+  - `bad` = 任一信号触发（empty/low_text/dedup_high/ratio_low）→ 驱动闩锁与告警（B2 前
+    low_text/dedup_high/ratio_low 只进 flags 展示、从不触发，且三个阈值配置键零读取）
+- `record_quality(source, stats, quality, ...)`：连续 N 次质量异常（crawl_quality_consecutive，
+  对 `bad` 全信号计数）才触发告警（rule_id=crawl_quality），复用 drift 的「triggered 闩锁」
+  模式——持续偏低只告警一次，恢复后重置。渠道取源 `alerts`（enabled + channels，
+  与任务失败告警同源）；渠道留空 → 只更新连续计数、不发送。
 
 任务行 status 保持 success（抓取执行成功），quality_flags 列标注质量详情供 UI。
 全程防御式：任何异常 WARN，绝不影响爬取主流程。
@@ -29,7 +31,15 @@ logger = logging.getLogger(__name__)
 
 
 def evaluate_quality(stats: dict | None, items: list | None, source: dict) -> dict:
-    """计算一次运行的质量指标（全防御返回，永不抛异常）。"""
+    """计算一次运行的质量指标（全防御返回，永不抛异常）。
+
+    四信号 + 合并闩锁信号 `bad`（B2 前 low_text/dedup_high/ratio_low 只展示不触发）：
+    - `empty`：fetched>0 且 produced==0
+    - `low_text`：产出文本平均长度 < crawl_quality_min_text_len（0=不判定）
+    - `dedup_high`：内容去重率 > crawl_quality_max_dedup_ratio（死键启用）
+    - `ratio_low`：crawl_quality_ratio_enabled 且 produced/fetched < crawl_quality_min_ratio（死键启用）
+    `bad` = 任一信号触发 → 驱动 record_quality 的连续闩锁与告警。
+    """
     stats = stats or {}
     items = items or []
     fetched = int(stats.get("fetched") or 0)
@@ -42,22 +52,67 @@ def evaluate_quality(stats: dict | None, items: list | None, source: dict) -> di
     min_text_len = settings.crawl_quality_min_text_len
     min_text_len = 50 if min_text_len is None else max(0, int(min_text_len))
     low_text = False
+    avg_text_len = 0
     if produced > 0 and min_text_len > 0:
         lens = [len(str(i.get("content") or "")) for i in items]
-        low_text = (sum(lens) / produced) < min_text_len
+        avg_text_len = round(sum(lens) / produced)
+        low_text = avg_text_len < min_text_len
     ratio = round(produced / fetched, 2) if fetched > 0 else 0.0
+    # 死配置键启用（B2）：去重率阈值 / 比例口径阈值接入信号，与 config 注释承诺一致
+    max_dedup = max(0.0, float(settings.crawl_quality_max_dedup_ratio or 0.0))
+    dedup_high = bool(seen_total > 0 and dedup_ratio > max_dedup)
+    ratio_enabled = bool(settings.crawl_quality_ratio_enabled)
+    min_ratio = max(0.0, float(settings.crawl_quality_min_ratio or 0.0))
+    ratio_low = bool(ratio_enabled and fetched > 0 and ratio < min_ratio)
+    bad = bool(empty or low_text or dedup_high or ratio_low)
     return {
         "empty": empty,
         "low_text": low_text,
         "dedup_ratio": dedup_ratio,
+        "dedup_high": dedup_high,
         "ratio": ratio,
+        "ratio_low": ratio_low,
+        "avg_text_len": avg_text_len,
+        "bad": bad,
         "fetched": fetched,
         "produced": produced,
     }
 
 
 def _default_state() -> dict:
-    return {"consecutive_empty": 0, "last_empty": False, "last_checked_at": "", "triggered": False}
+    return {"consecutive_bad": 0, "last_empty": False, "last_bad": False,
+            "last_checked_at": "", "triggered": False}
+
+
+def _load_state(source: dict) -> dict:
+    """读取既有闩锁状态；兼容 B2 泛化前的旧键 `consecutive_empty`（平滑迁移，已触发不重告警）。"""
+    raw = source.get("quality_state") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "consecutive_bad": max(0, int(raw.get("consecutive_bad", raw.get("consecutive_empty", 0)) or 0)),
+        "last_empty": bool(raw.get("last_empty")),
+        "last_bad": bool(raw.get("last_bad")),
+        "last_checked_at": str(raw.get("last_checked_at") or ""),
+        "triggered": bool(raw.get("triggered")),
+    }
+
+
+def _quality_signals(quality: dict) -> list[str]:
+    """本次运行实际触发的质量信号描述（供告警文案逐条列出，区别于仅展示）。"""
+    parts = []
+    if quality.get("empty"):
+        parts.append(f"抓取 {quality.get('fetched', 0)} 页产出 0 条")
+    if quality.get("low_text"):
+        parts.append(f"产出文本过短（平均 {quality.get('avg_text_len', 0)} 字符"
+                     f" < {settings.crawl_quality_min_text_len}）")
+    if quality.get("dedup_high"):
+        parts.append(f"内容去重率 {quality.get('dedup_ratio', 0):g}"
+                     f"（阈值 {settings.crawl_quality_max_dedup_ratio:g}）")
+    if quality.get("ratio_low"):
+        parts.append(f"产出/抓取比例 {quality.get('ratio', 0):g}"
+                     f"（阈值 {settings.crawl_quality_min_ratio:g}）")
+    return parts or ["质量信号未知"]
 
 
 async def record_quality(
@@ -68,34 +123,39 @@ async def record_quality(
     emit_log=None,
     tenant_id: str,
 ) -> dict | None:
-    """评估一次运行的内容质量并更新闩锁状态。永不抛异常；返回新 quality_state 或 None。"""
+    """评估一次运行的内容质量并更新闩锁状态。永不抛异常；返回新 quality_state 或 None。
+
+    B2：闩锁由单一 `empty` 泛化为任一质量信号（`quality.bad`）——低文本/高去重率/
+    低比例 与全空同等驱动连续计数与告警，恢复（bad=False）即重置解除。
+    """
     emit_log = emit_log or (lambda level, msg: None)
     try:
         quality = quality or {}
         consecutive = max(1, int(settings.crawl_quality_consecutive or 3))
-        # had_prior_state：恢复（空→非空）时即使回到 0 也必须回写，否则闩锁永不解除
+        # had_prior_state：恢复（bad→good）时即使回到 0 也必须回写，否则闩锁永不解除
         had_prior_state = bool(source.get("quality_state"))
-        state = dict(source.get("quality_state") or _default_state())
-        empty = bool(quality.get("empty"))
-        state["last_empty"] = empty
+        state = _load_state(source)
+        bad = bool(quality.get("bad"))
+        state["last_empty"] = bool(quality.get("empty"))
+        state["last_bad"] = bad
         state["last_checked_at"] = _now_iso()
 
-        if empty:
-            state["consecutive_empty"] = int(state.get("consecutive_empty", 0)) + 1
+        if bad:
+            state["consecutive_bad"] = int(state.get("consecutive_bad", 0)) + 1
         else:
-            state["consecutive_empty"] = 0
+            state["consecutive_bad"] = 0
             state["triggered"] = False
 
-        # 连续全空达阈值且未闩锁 → 告警（渠道取源 alerts，enabled=False 或渠道留空只计数不发送）
-        if empty and state["consecutive_empty"] >= consecutive and not state.get("triggered"):
+        # 连续质量异常达阈值且未闩锁 → 告警（渠道取源 alerts，enabled=False 或渠道留空只计数不发送）
+        if bad and state["consecutive_bad"] >= consecutive and not state.get("triggered"):
             alerts = source.get("alerts") if isinstance(source.get("alerts"), dict) else {}
             channels = [str(c) for c in (alerts.get("channels") or []) if c]
             if not alerts.get("enabled"):
                 channels = []
+            signals = _quality_signals(quality)
             message = (
-                f"采集源「{source.get('name', '')}」连续 {state['consecutive_empty']} 次抓取全空："
-                f"抓取 {quality.get('fetched', 0)} 页产出 0 条"
-                f"（内容去重率 {quality.get('dedup_ratio', 0):g}）。"
+                f"采集源「{source.get('name', '')}」连续 {state['consecutive_bad']} 次质量异常："
+                f"{'；'.join(signals)}。"
                 f"可能是 JS 渲染空壳 / 选择器失效 / 内容全重复，请检查源配置或站点是否改版。"
             )
             entries = await send_alert_to_channels(channels, get_alert_store(tenant_id), message)
@@ -108,17 +168,17 @@ async def record_quality(
                     entry.task_name = source.get("name", "")
                     get_alert_store(tenant_id).add_history(entry)
                 state["triggered"] = True
-                emit_log("WARN", f"质量告警触发: 源={source.get('id')} 连续{state['consecutive_empty']}次全空")
+                emit_log("WARN", f"质量告警触发: 源={source.get('id')} 连续{state['consecutive_bad']}次质量异常")
             else:
                 emit_log("INFO", f"质量达到阈值但渠道为空/未启用，未推送: 源={source.get('id')}")
-        elif state["consecutive_empty"] > 0:
+        elif state["consecutive_bad"] > 0:
             emit_log(
-                "WARN" if state["consecutive_empty"] >= consecutive else "INFO",
-                f"质量状态: 源={source.get('id')} 连续全空={state['consecutive_empty']}",
+                "WARN" if state["consecutive_bad"] >= consecutive else "INFO",
+                f"质量状态: 源={source.get('id')} 连续质量异常={state['consecutive_bad']}",
             )
 
-        # 只在有质量信号（空产出/连续记录/曾有闩锁需解除）时回写，避免每轮都动源配置
-        if empty or state["consecutive_empty"] > 0 or had_prior_state:
+        # 只在有质量信号（异常/连续记录/曾有闩锁需解除）时回写，避免每轮都动源配置
+        if bad or state["consecutive_bad"] > 0 or had_prior_state:
             from ..crawl.source_store import get_crawl_source_store
             updated = get_crawl_source_store().update_runtime(
                 tenant_id, source.get("id", ""), {"quality_state": state},
