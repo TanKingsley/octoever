@@ -44,7 +44,6 @@
                 <td>
                   <div class="src-name">
                     <span class="nm" :title="s.name">{{ s.name }}</span>
-                    <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
                   </div>
                 </td>
                 <td>
@@ -137,7 +136,6 @@ import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
-import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 
 defineEmits(['edit'])
