@@ -83,6 +83,7 @@ export const useSourceStore = defineStore('sources', () => {
   const metricsBySource = ref({})
   const crawlConfig = ref({})  // 爬虫运行配置（快照 TTL 等）
   const quota = ref({ daily_pages: 0, used_today: 0, remaining: null, enabled: false })  // 每日配额用量
+  const quotaLoaded = ref(false)  // E5：配额是否已加载（避免初始「未启用」文案加载完翻脸）
   const templates = ref([])  // 预置采集源模板市场（只读目录）
   const templatesErr = ref('')  // G2.4 模板目录加载失败信息（空=正常，用于区分「错误」与「空目录」）
   const usage = ref(null)  // 资源大盘聚合 {totals, daily, by_source}
@@ -198,6 +199,7 @@ export const useSourceStore = defineStore('sources', () => {
       const r = await app.api('/api/v1/crawl/quota')
       quota.value = await r.json()
     } catch { /* 保留旧值 */ }
+    finally { quotaLoaded.value = true }
   }
 
   async function loadSources() {
@@ -347,7 +349,7 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, tasks, tasksTotal, tasksAllTotal, runsFilter, metricsBySource, crawlConfig, quota, templates, templatesErr, usage, loading,
+    sources, pending, versions, runs, tasks, tasksTotal, tasksAllTotal, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading,
     isSuper, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,

@@ -27,8 +27,8 @@
           <option value="24h">最近 24 小时</option>
           <option value="7d">最近 7 天</option>
         </select>
-        <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="loadAll">
-          <span v-if="store.loading" class="spinner"></span>
+        <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="loadAll">
+          <span v-if="refreshing" class="spinner"></span>
           <span v-else v-html="app.icons.refresh"></span>
           刷新
         </button>
@@ -95,7 +95,20 @@
                   </button>
                 </td>
               </tr>
-              <tr v-if="!store.tasks.length">
+              <!-- E5 列表骨架屏：首屏加载中先占位，避免空态/内容闪烁 -->
+              <tr v-if="refreshing && !store.tasks.length" class="skel-row">
+                <td colspan="10">
+                  <div class="skel">
+                    <div class="skel-bar" style="width:22%"></div>
+                    <div class="skel-bar" style="width:10%"></div>
+                    <div class="skel-bar" style="width:12%"></div>
+                    <div class="skel-bar" style="width:16%"></div>
+                    <div class="skel-bar" style="width:14%"></div>
+                    <div class="skel-bar" style="width:9%"></div>
+                  </div>
+                </td>
+              </tr>
+              <tr v-else-if="!store.tasks.length">
                 <td colspan="10" class="empty-state empty-cell">
                   <div class="icon" v-html="app.icons.history"></div>
                   <h3>{{ noDataTitle }}</h3>
@@ -369,8 +382,13 @@ function duration(t) {
   return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'
 }
 
+/* E5：刷新按钮 busy 绑定错位修复 —— loadAll 不置 store.loading（那是首页 loadAll 全量口径），
+   本地 refreshing 驱动 spinner+禁用，与 SourcesView G2.3 同模式 */
+const refreshing = ref(false)
 async function loadAll() {
-  await Promise.all([reload(), store.loadSources()])
+  refreshing.value = true
+  try { await Promise.all([reload(), store.loadSources()]) }
+  finally { refreshing.value = false }
 }
 
 let timer = null

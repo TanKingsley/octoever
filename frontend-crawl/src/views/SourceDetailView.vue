@@ -205,6 +205,17 @@
     </section>
   </div>
 
+  <!-- E5 深链竞态：首屏 sources 未加载时先显示骨架占位，绝不闪「采集源不存在」 -->
+  <div v-else-if="store.loading" class="empty-state" style="padding:60px">
+    <div class="skel" style="max-width:420px;margin:0 auto;flex-direction:column;gap:14px">
+      <div class="skel-bar" style="width:40%"></div>
+      <div class="skel-bar" style="width:90%"></div>
+      <div class="skel-bar" style="width:70%"></div>
+      <div class="skel-bar" style="width:80%"></div>
+    </div>
+    <p class="hint" style="margin-top:16px">采集源加载中…</p>
+  </div>
+
   <div v-else class="empty-state" style="padding:60px">
     <div class="icon" v-html="app.icons.database"></div>
     <h3>采集源不存在</h3>

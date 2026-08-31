@@ -3,11 +3,12 @@
     <!-- ① KPI 一排 -->
     <KpiRow @go="go" />
 
-    <!-- ①½ 配额：后端计数/拦截已接入（CRAWL_QUOTA_DAILY_PAGES），未启用时保持轻量提示 -->
-    <div v-if="!store.quota.enabled" class="quota-hint">
+    <!-- ①½ 配额：后端计数/拦截已接入（CRAWL_QUOTA_DAILY_PAGES），未启用时保持轻量提示。
+         E5：quotaLoaded 前不渲染（初始 quota.enabled=false 会误显「未启用·每日无限」，加载完可能翻脸） -->
+    <div v-if="quotaLoaded && !store.quota.enabled" class="quota-hint">
       <span v-html="app.icons.zap"></span> 配额：未启用 · 每日抓取量无限（默认）。设置 <code>CRAWL_QUOTA_DAILY_PAGES</code> 启用租户级每日配额。
     </div>
-    <div v-else class="quota-hint" :class="{ 'quota-exhausted': exhausted }">
+    <div v-else-if="quotaLoaded" class="quota-hint" :class="{ 'quota-exhausted': exhausted }">
       <span v-html="app.icons.zap"></span>
       每日配额：<b>{{ store.quota.used_today }}</b> / {{ store.quota.daily_pages }} 页
       <span class="quota-bar"><i :style="{ width: quotaPct + '%' }"></i></span>
@@ -86,6 +87,7 @@ defineEmits(['new', 'templates'])
 const app = useAppStore()
 const store = useSourceStore()
 
+const quotaLoaded = computed(() => store.quotaLoaded)
 const quotaPct = computed(() => {
   const cap = Number(store.quota.daily_pages) || 0
   if (!cap) return 0

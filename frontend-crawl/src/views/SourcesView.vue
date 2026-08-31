@@ -100,7 +100,19 @@
                   </div>
                 </td>
               </tr>
-              <tr v-if="!filtered.length">
+              <!-- E5 列表骨架屏：首屏加载中先占位，避免空态/内容闪烁 -->
+              <tr v-if="store.loading && !store.sources.length" class="skel-row">
+                <td colspan="11">
+                  <div class="skel">
+                    <div class="skel-bar" style="width:28%"></div>
+                    <div class="skel-bar" style="width:14%"></div>
+                    <div class="skel-bar" style="width:18%"></div>
+                    <div class="skel-bar" style="width:12%"></div>
+                    <div class="skel-bar" style="width:10%"></div>
+                  </div>
+                </td>
+              </tr>
+              <tr v-else-if="!filtered.length">
                 <td colspan="11" class="empty-state empty-cell">
                   {{ store.sources.length ? '没有匹配的采集源，调整筛选试试。' : '还没有采集源 —— 点击右上角「新建采集源」开始。' }}
                 </td>
