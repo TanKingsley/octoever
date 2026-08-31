@@ -38,7 +38,8 @@
 
     <!-- 主区 -->
     <main class="main">
-      <div class="main-header">
+      <!-- 驾驶舱自绘区域1（标题+快捷操作栏），隐藏全局 header 避免重复 -->
+      <div class="main-header" v-if="ROUTE !== 'dashboard'">
         <div>
           <h2>{{ page.title }}</h2>
           <p>{{ page.sub }}</p>
@@ -54,7 +55,7 @@
       </div>
 
       <div class="main-body crawl-scroll">
-        <DashboardView v-if="ROUTE==='dashboard'" @new="ui.open('form')" @templates="ui.open('templates')" />
+        <DashboardView v-if="ROUTE==='dashboard'" />
         <DataSourcesView v-else-if="ROUTE==='data-sources'"
           @new="ui.open('datasource')" @import="ui.open('ds-import')" />
         <SourcesView v-else-if="ROUTE==='sources'"

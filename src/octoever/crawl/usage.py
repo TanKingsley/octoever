@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 
 from ..config import settings
 from ..models.base import get_meta_session
@@ -105,13 +105,18 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
         day_map: dict[str, dict] = {}
         for i in range(_DAILY_WINDOW):
             d = (start + timedelta(days=i)).isoformat()
-            day_map[d] = {"date": d, "runs": 0, "fetched": 0, "produced": 0}
+            day_map[d] = {"date": d, "runs": 0, "fetched": 0, "produced": 0,
+                          "success": 0, "error": 0, "cancelled": 0}
 
         day_rows = session.query(
             func.date(CrawlRun.started_at).label("d"),
             func.count(CrawlRun.id).label("runs"),
             func.coalesce(func.sum(CrawlRun.fetched), 0).label("fetched"),
             func.coalesce(func.sum(CrawlRun.produced), 0).label("produced"),
+            # 驾驶舱成功/失败/终止按天聚合（running 不进这三者，口径=已完成任务）
+            func.coalesce(func.sum(case((CrawlRun.status == "success", 1), else_=0)), 0).label("success"),
+            func.coalesce(func.sum(case((CrawlRun.status == "error", 1), else_=0)), 0).label("error"),
+            func.coalesce(func.sum(case((CrawlRun.status == "cancelled", 1), else_=0)), 0).label("cancelled"),
         ).filter(
             CrawlRun.tenant_id == tenant_id,
             CrawlRun.started_at >= datetime.combine(start, datetime.min.time()),
@@ -124,6 +129,9 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
                     "runs": int(r.runs or 0),
                     "fetched": int(r.fetched or 0),
                     "produced": int(r.produced or 0),
+                    "success": int(r.success or 0),
+                    "error": int(r.error or 0),
+                    "cancelled": int(r.cancelled or 0),
                 }
 
         # ── 按源排行（运行/抓取/产出/最近一次，fetched 降序）──
@@ -150,6 +158,12 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
 
         snapshots = session.query(func.count(CrawlVersion.id)).filter(
             CrawlVersion.tenant_id == tenant_id).scalar() or 0
+        # 驾驶舱「采集数据集」口径：全量任务去重的非空落库表数（不含 running 前的空占位）
+        distinct_tables = session.query(func.count(func.distinct(CrawlRun.target_table))).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.target_table.isnot(None),
+            CrawlRun.target_table != "",
+        ).scalar() or 0
         total_runs = sum(s["runs"] for s in by_source)
         total_fetched = sum(s["fetched"] for s in by_source)
         total_produced = sum(s["produced"] for s in by_source)
@@ -162,6 +176,7 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
             "fetched": int(total_fetched or 0),
             "produced": int(total_produced or 0),
             "snapshots": int(snapshots or 0),
+            "distinct_tables": int(distinct_tables or 0),
             "raw_bytes": _raw_bytes(tenant_id),
             "data_bytes": _data_bytes(tenant_id),
         },

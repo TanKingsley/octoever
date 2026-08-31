@@ -77,6 +77,7 @@ export const useSourceStore = defineStore('sources', () => {
   const versions = ref([])
   const runs = ref([])  // 任务历史（crawl_runs 持久化，loadRuns 全量近 200 条缓存）
   const tasks = ref([])  // G3 任务历史服务端分页：当前页 items（TasksView 专用）
+  const recentTasks = ref([])  // 驾驶舱专用：近 7 天任务（time=7d & page_size=500），用于按天聚合成功/失败趋势
   const tasksTotal = ref(0)  // G3 当前筛选条件下的总任务数
   const tasksAllTotal = ref(0)  // G3 无筛选时的总任务数（header「x / 全部」用）
   const runsFilter = ref('')  // 卡片「运行记录」→ 任务历史页按源过滤
@@ -88,6 +89,7 @@ export const useSourceStore = defineStore('sources', () => {
   const templatesErr = ref('')  // G2.4 模板目录加载失败信息（空=正常，用于区分「错误」与「空目录」）
   const usage = ref(null)  // 资源大盘聚合 {totals, daily, by_source}
   const loading = ref(false)
+  const booted = ref(false)  // 首次 loadAll 完成标记：驾驶舱空态判定须等初始加载结束，避免首帧闪空态
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
   const username = localStorage.getItem('nl2sql_user') || ''
@@ -143,6 +145,7 @@ export const useSourceStore = defineStore('sources', () => {
                                 loadQuota(), loadTemplates(), loadUsage(), loadCrawlConfig()])
     } finally {
       loading.value = false
+      booted.value = true
     }
   }
 
@@ -154,9 +157,9 @@ export const useSourceStore = defineStore('sources', () => {
     } catch (e) { templates.value = []; templatesErr.value = e.message || '模板目录加载失败' }
   }
 
-  async function loadUsage(page = 1, pageSize = 50) {
+  async function loadUsage(page = 1, pageSize = 50, silent = false) {
     try {
-      const r = await app.api(`/api/v1/crawl/usage?page=${page}&page_size=${pageSize}`)
+      const r = await app.api(`/api/v1/crawl/usage?page=${page}&page_size=${pageSize}`, { _silent: silent })
       usage.value = await r.json()
     } catch { usage.value = null }
   }
@@ -194,16 +197,16 @@ export const useSourceStore = defineStore('sources', () => {
     }
   }
 
-  async function loadQuota() {
+  async function loadQuota(silent = false) {
     try {
-      const r = await app.api('/api/v1/crawl/quota')
+      const r = await app.api('/api/v1/crawl/quota', { _silent: silent })
       quota.value = await r.json()
     } catch { /* 保留旧值 */ }
     finally { quotaLoaded.value = true }
   }
 
-  async function loadSources() {
-    const r = await app.api('/api/v1/crawl/sources')
+  async function loadSources(silent = false) {
+    const r = await app.api('/api/v1/crawl/sources', { _silent: silent })
     sources.value = await r.json()
   }
 
@@ -221,10 +224,20 @@ export const useSourceStore = defineStore('sources', () => {
     return arr
   }
 
-  async function loadRuns() {
-    const r = await app.api('/api/v1/crawl/tasks?page_size=200')
+  async function loadRuns(silent = false) {
+    const r = await app.api('/api/v1/crawl/tasks?page_size=200', { _silent: silent })
     const j = await r.json()
     runs.value = j.items || []
+  }
+
+  /* 驾驶舱专用：近 7 天任务（时间线 + 失败告警样本 + 落库表兜底），page_size 默认 50 足够。
+     success/error/cancelled 按天聚合已改由 /crawl/usage daily 后端提供，不再依赖全量拉取。 */
+  async function loadRecentTasks(silent = false, pageSize = 50) {
+    try {
+      const r = await app.api(`/api/v1/crawl/tasks?time=7d&page_size=${pageSize}`, { _silent: silent })
+      const j = await r.json()
+      recentTasks.value = j.items || []
+    } catch { /* 保留旧值 */ }
   }
 
   /* G3 任务历史服务端分页：TasksView 专用，按 page/source_id/status/time 拉当前页。
@@ -254,9 +267,9 @@ export const useSourceStore = defineStore('sources', () => {
     return r.json()
   }
 
-  async function loadMetrics() {
+  async function loadMetrics(silent = false) {
     try {
-      const r = await app.api('/metrics', { _silent: true })
+      const r = await app.api('/metrics', { _silent: true })  // metrics 恒静默：prom 文本大，不触发 busy 条
       metricsBySource.value = parseMetrics(await r.text())
     } catch (e) {
       metricsBySource.value = {}
@@ -349,11 +362,11 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, tasks, tasksTotal, tasksAllTotal, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading,
+    sources, pending, versions, runs, recentTasks, tasks, tasksTotal, tasksAllTotal, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
     isSuper, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadTasks, loadRun, stopTask, setExtractionLink, setAutoApprove,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadTasks, loadRun, stopTask, setExtractionLink, setAutoApprove,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, resumeSource, restoreVersion, removeVersion, getVersionDetail,
   }

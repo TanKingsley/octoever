@@ -19,9 +19,9 @@ def _seed_tenant():
 
 
 def _seed_run(fetched, produced, *, source_id="cs_a", source_name="源A", status="success",
-              days_ago=0, trigger="manual"):
+              days_ago=0, trigger="manual", target_table=""):
     rid = start_run("default", source_id, source_name, trigger)
-    finish_run(rid, status=status, fetched=fetched, produced=produced)
+    finish_run(rid, status=status, fetched=fetched, produced=produced, target_table=target_table)
     # 把 started_at 拨回指定天数前（默认今天），验证按天聚合
     if days_ago:
         from octoever.models.base import get_meta_session
@@ -70,6 +70,31 @@ class TestComputeUsage:
         assert by[today_key]["fetched"] == 10
         assert by[old_key]["fetched"] == 4
         assert by[yesterday_key]["fetched"] == 0  # 空天补 0
+
+    def test_daily_success_error_cancelled(self):
+        _seed_run(10, 5)                          # success 今天
+        _seed_run(4, 0, status="error")           # error 今天
+        _seed_run(7, 0, status="cancelled")       # cancelled 今天
+        _seed_run(3, 1, status="error", days_ago=1)  # error 昨天
+        u = compute_usage("default")
+        by = {d["date"]: d for d in u["daily"]}
+        today_key = datetime.now().date().isoformat()
+        yesterday_key = (datetime.now() - timedelta(days=1)).date().isoformat()
+        assert by[today_key]["runs"] == 3
+        assert by[today_key]["success"] == 1
+        assert by[today_key]["error"] == 1
+        assert by[today_key]["cancelled"] == 1
+        assert by[yesterday_key]["error"] == 1
+        # 已完成 = 三态之和（running 不在内）
+        assert by[today_key]["success"] + by[today_key]["error"] + by[today_key]["cancelled"] == 3
+
+    def test_distinct_tables_counted(self):
+        _seed_run(10, 5, target_table="t_a")
+        _seed_run(3, 1, target_table="t_a")      # 同表去重
+        _seed_run(2, 0, target_table="t_b")
+        _seed_run(1, 0, status="error")           # 失败未落库，不计
+        u = compute_usage("default")
+        assert u["totals"]["distinct_tables"] == 2
 
     def test_snapshots_counted(self):
         from octoever.models.base import get_meta_session
@@ -166,13 +191,16 @@ class TestRoutes:
         return TestClient(app), {"Authorization": f"Bearer {token}"}
 
     def test_usage_route(self):
-        _seed_run(10, 5)
+        _seed_run(10, 5, target_table="t_a")
         c, h = self._client()
         r = c.get("/api/v1/crawl/usage", headers=h)
         assert r.status_code == 200
         j = r.json()
         assert j["totals"]["runs"] == 1 and j["totals"]["fetched"] == 10
+        assert j["totals"]["distinct_tables"] == 1
         assert len(j["daily"]) == 14
+        today = next(d for d in j["daily"] if d["date"] == datetime.now().date().isoformat())
+        assert today["success"] == 1 and today["error"] == 0 and today["cancelled"] == 0
         assert j["by_source"][0]["source_id"] == "cs_a"
 
     def test_usage_route_paged(self):

@@ -14,6 +14,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   const app = useAppStore()
   const dataSources = ref([])
   const loading = ref(false)
+  const booted = ref(false)  // 首次 loadDataSources 完成标记（驾驶舱空态判定用）
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
   const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
@@ -27,7 +28,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
       const r = await app.api('/api/v1/crawl/data-sources', { _silent: true })
       dataSources.value = await r.json()
     } catch { /* 静默 */ }
-    finally { loading.value = false }
+    finally { loading.value = false; booted.value = true }
   }
 
   async function loadDataSource(id) {
@@ -128,7 +129,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   }
 
   return {
-    dataSources, loading,
+    dataSources, loading, booted,
     isAdmin, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
     saveDataSource, removeDataSource, toggleDataSource, batchImportSources,
