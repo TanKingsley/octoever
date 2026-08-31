@@ -182,9 +182,15 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .src-table tbody tr.running{background:var(--c-accent-light)}
 .td-status{display:inline-flex;align-items:center;gap:6px;font-size:12px}
 .td-status .dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+/* gaps E 空态示例引导：这样开始步骤 */
+.start-example{margin:6px 0 2px;font-weight:600;color:var(--c-text-secondary)}
+.start-steps{margin:0 auto;text-align:left;font-size:12.5px;line-height:1.8;color:var(--c-text-secondary);max-width:360px}
+.start-steps code{font-family:var(--font-mono);background:var(--c-surface-alt);padding:1px 5px;border-radius:5px;font-size:11.5px}
 .dot.d-draft{background:var(--c-slate)}.dot.d-auto_check{background:var(--c-info)}
 .dot.d-pending_approval{background:var(--c-warning)}.dot.d-approved{background:var(--c-success)}
 .dot.d-rejected{background:var(--c-danger)}
+/* gaps doc D 状态合并（非超管）：运行中=info 蓝 / 异常=danger / 已停止=slate 灰 */
+.dot.d-running{background:var(--c-info)}.dot.d-error{background:var(--c-danger)}.dot.d-stopped{background:var(--c-slate)}
 .run-tag{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--c-text-secondary)}
 .run-tag.err{color:var(--c-danger)}
 

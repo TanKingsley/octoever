@@ -78,7 +78,21 @@
               </tr>
               <tr v-if="!filtered.length">
                 <td colspan="12" class="empty-state empty-cell">
-                  {{ dsStore.dataSources.length ? '没有匹配的站点，调整筛选试试。' : '还没有站点 —— 点击右上角「新建站点」或「批量导入」开始。' }}
+                  <template v-if="dsStore.dataSources.length">
+                    <div class="icon" v-html="app.icons.filter"></div>
+                    <h3>没有匹配的站点</h3>
+                    <p>调整上方筛选或搜索关键词试试。</p>
+                  </template>
+                  <template v-else>
+                    <div class="icon" v-html="app.icons.database"></div>
+                    <h3>还没有站点台账</h3>
+                    <p class="start-example">这样开始：</p>
+                    <ol class="start-steps">
+                      <li>点击右上角「新建站点」，填名称与主域名（如 <code>example.gov.cn</code>）</li>
+                      <li>保存后「入口链接」页可批量导入候选 URL</li>
+                      <li>新建采集源时选择「归属站点」即自动约束种子域名</li>
+                    </ol>
+                  </template>
                 </td>
               </tr>
             </tbody>

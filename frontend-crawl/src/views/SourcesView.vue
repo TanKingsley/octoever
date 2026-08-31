@@ -31,7 +31,7 @@
                 <th>域名</th>
                 <th>所属站点</th>
                 <th>限速</th>
-                <th>启用</th>
+                <th v-if="store.isSuper">启用</th>
                 <th>创建人</th>
                 <th>最近运行</th>
                 <th style="width:220px">操作</th>
@@ -47,17 +47,23 @@
                   </div>
                 </td>
                 <td>
-                  <span class="td-status">
+                  <!-- gaps doc D 状态合并：非超管只见「运行中/已停止/异常」，审批/启用细节折叠进详情页 -->
+                  <span v-if="store.isSuper" class="td-status">
                     <span class="dot" :class="'d-' + s.status"></span>{{ STATUS_LABEL[s.status] }}
-                    <!-- P1 #6 反爬自动暂停徽标：paused_until 到期即隐去（服务端惰性恢复同口径，客户端只做展示判定） -->
-                    <span v-if="isPaused(s)" class="drift-badge anti-pause" :title="pauseTip(s)">
-                      <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
-                    </span>
+                  </span>
+                  <span v-else class="td-status">
+                    <span class="dot" :class="'d-' + collapsedStatus(s).key"></span>{{ collapsedStatus(s).label }}
+                    <span v-if="s.status !== 'approved'" class="muted" style="font-size:11px">· {{ STATUS_LABEL[s.status] }}</span>
+                    <span v-else-if="!s.enabled" class="muted" style="font-size:11px">· 未启用</span>
+                  </span>
+                  <!-- P1 #6 反爬自动暂停徽标：paused_until 到期即隐去（服务端惰性恢复同口径，客户端只做展示判定） -->
+                  <span v-if="isPaused(s)" class="drift-badge anti-pause" :title="pauseTip(s)">
+                    <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
+                  </span>
                     <!-- A1 超管手动恢复反爬暂停源：后端 POST /sources/{id}/resume 清暂停态、冷却期立即解除 -->
                     <button v-if="isPaused(s) && store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
                             title="手动恢复采集（清反爬暂停、冷却期立即解除）"
                             @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
-                  </span>
                 </td>
                 <td class="muted">{{ TYPE_LABEL[s.type] || s.type }}</td>
                 <td class="muted dom" :title="(s.allowed_domains || []).join('，')">
@@ -69,10 +75,10 @@
                   <span v-else class="muted">—</span>
                 </td>
                 <td class="muted">{{ (s.fetch && s.fetch.rate_per_min) || 0 }}/分</td>
-                <td>
-                  <label v-if="s.status === 'approved'" class="toggle" :class="{ disabled: !store.isSuper }"
-                         :title="store.isSuper ? (s.enabled ? '停用' : '启用') : '仅超管可启停'">
-                    <input type="checkbox" :checked="s.enabled" :disabled="!store.isSuper"
+                <td v-if="store.isSuper">
+                  <label v-if="s.status === 'approved'" class="toggle"
+                         :title="s.enabled ? '停用' : '启用'">
+                    <input type="checkbox" :checked="s.enabled"
                            @change.stop="store.toggleEnabled(s)" />
                     <span class="slider"></span>
                   </label>
@@ -113,8 +119,23 @@
                 </td>
               </tr>
               <tr v-else-if="!filtered.length">
-                <td colspan="11" class="empty-state empty-cell">
-                  {{ store.sources.length ? '没有匹配的采集源，调整筛选试试。' : '还没有采集源 —— 点击右上角「新建采集源」开始。' }}
+                <!-- gaps E 空态示例引导：非超管折叠掉「启用」列，colspan 随之少 1 -->
+                <td :colspan="store.isSuper ? 11 : 10" class="empty-state empty-cell">
+                  <template v-if="store.sources.length">
+                    <div class="icon" v-html="app.icons.filter"></div>
+                    <h3>没有匹配的采集源</h3>
+                    <p>调整上方筛选或搜索关键词试试。</p>
+                  </template>
+                  <template v-else>
+                    <div class="icon" v-html="app.icons.octopus"></div>
+                    <h3>还没有采集源</h3>
+                    <p class="start-example">这样开始：</p>
+                    <ol class="start-steps">
+                      <li>点击右上角「新建采集源」，粘一个列表页 URL（如 <code>https://example.gov.cn/list</code>）</li>
+                      <li>点「自动识别」→ 判定类型 + 推荐模板，一键应用</li>
+                      <li>保存 → 提交（合规检查）→ 批准后点「立即抓取」</li>
+                    </ol>
+                  </template>
                 </td>
               </tr>
             </tbody>
@@ -157,6 +178,14 @@ const ui = useUiStore()
 const confirm = useConfirmStore()
 
 function openDs(s) { if (s.data_source_id) ui.openDsDetail(s.data_source_id, 'info') }  // 采集源 → 归属站点档案
+
+/* gaps doc D 状态合并：非超管列表把审批/启停状态折叠成「运行中/已停止/异常」三态（详情页看全量） */
+function collapsedStatus(s) {
+  const rs = s.run_state || {}
+  if (rs.running) return { key: 'running', label: '运行中' }
+  if (rs.failed) return { key: 'error', label: '异常' }
+  return { key: 'stopped', label: '已停止' }
+}
 
 const q = ref('')
 const st = ref('')
