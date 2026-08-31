@@ -64,11 +64,14 @@ def _row_to_dict(r: CrawlRun) -> dict:
 
 
 def start_run(tenant_id: str, source_id: str, source_name: str, trigger: str,
-              retry_count: int = 0) -> int:
+              retry_count: int = 0, reserve_fetched: int = 0) -> int:
     """写一条 running 任务行，返回 run_id（作为版本快照的 task_id 血缘键）。
 
     `retry_count`：重试链继承的已累计尝试数（调度重试阶段把 claim 到的原行计数值传进来，
     使 max_retries 成为跨行全局上限，而不是每行重置）。
+    `reserve_fetched`：配额原子预留（B7）——把运行预算预写进 fetched 列，使 `_sum_fetched_today`
+    在运行期间即包含本行占坑，后续并发启动的源看到剩余额度被占用；finish_run 按实际抓取量
+    回写覆盖，差额（未用完的预留）随之释放。None = 未启用配额/抢锁失败，不预留（fetched=0）。
     """
     session = get_meta_session()
     try:
@@ -80,7 +83,7 @@ def start_run(tenant_id: str, source_id: str, source_name: str, trigger: str,
             trigger=(trigger or "manual")[:20],
             started_at=datetime.now(),
             finished_at=None,
-            fetched=0,
+            fetched=max(0, int(reserve_fetched or 0)),
             produced=0,
             error="",
             target_table="",

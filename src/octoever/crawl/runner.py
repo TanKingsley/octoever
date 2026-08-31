@@ -78,53 +78,60 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
     from .quota import QuotaExceeded, budget
     from .runs_store import find_active_run, finish_run, start_run
 
-    # 配额预算先于建任务行：剩余 ≤ 0 → 拒绝启动（不产生任务行，避免「占坑 0 抓取」）
-    budget_remaining = budget(tenant_id)
-    if budget_remaining is not None and budget_remaining <= 0:
-        raise QuotaExceeded(f"每日抓取配额已用尽（{budget(tenant_id)} 页剩余），请明日再试或调整配额")
+    # 配额原子预留（B7）：租户级分布式锁内串行化「查余额 → 建行预留」，两个源并发启动
+    # 不能同时过检（原实现先查余额、落账在 finish_run，跨源并发各读到同一余额 → 超配额）。
+    # 锁覆盖到 start_run 写入预留为止（微秒级，不含抓取）；finish_run 按真实 fetched 回写
+    # 覆盖预留、差额释放。抢锁失败（锁服务抖动/高并发瞬间）→ 回退不预留旧口径，仅靠
+    # fetch_budget 兜底限流（预留是防双花的主动防线，罕见降级可接受）。
+    async with distributed_lock(f"crawl:quota:{tenant_id}", timeout=5) as quota_ok:
+        # 配额预算先于建任务行：剩余 ≤ 0 → 拒绝启动（不产生任务行，避免「占坑 0 抓取」）
+        budget_remaining = budget(tenant_id)
+        if budget_remaining is not None and budget_remaining <= 0:
+            raise QuotaExceeded(f"每日抓取配额已用尽（{budget_remaining} 页剩余），请明日再试或调整配额")
+        reserve = budget_remaining if quota_ok else None  # 预留=当日剩余预算；未获锁不预留
 
-    # 反爬暂停冷却期：paused 且未到期 → SourcePaused（RuntimeError 子类，路由统一转 409）。
-    # 定时/手动「立即抓取」全拦；preview 不经过此（试抓探测性，误伤源）。
-    from .anticrawl import assert_source_active
-    assert_source_active(source)
+        # 反爬暂停冷却期：paused 且未到期 → SourcePaused（RuntimeError 子类，路由统一转 409）。
+        # 定时/手动「立即抓取」全拦；preview 不经过此（试抓探测性，误伤源）。
+        from .anticrawl import assert_source_active
+        assert_source_active(source)
 
-    sid = source["id"]
-    cancel_event = asyncio.Event()
-    stale_hours = max(1, int(settings.crawl_stale_run_hours or 24))
-    async with distributed_lock(f"crawl:run:{tenant_id}:{sid}", timeout=5) as locked:
-        if not locked:
-            raise RuntimeError("该采集源正在抓取中，请稍候")
-        async with _run_state_lock:
-            cur = _run_state.get(sid)
-            if cur and cur.get("running"):
+        sid = source["id"]
+        cancel_event = asyncio.Event()
+        stale_hours = max(1, int(settings.crawl_stale_run_hours or 24))
+        async with distributed_lock(f"crawl:run:{tenant_id}:{sid}", timeout=5) as locked:
+            if not locked:
                 raise RuntimeError("该采集源正在抓取中，请稍候")
-            # 跨进程单飞（DB 侧）：已有 running 行 → 新鲜拒绝 / 超期视为崩溃残留放行
-            existing = find_active_run(tenant_id, sid)
-            if existing:
-                try:
-                    started = datetime.strptime(existing.get("started_at") or "", "%Y-%m-%d %H:%M:%S")
-                    age_hours = (datetime.now() - started).total_seconds() / 3600.0
-                except ValueError:
-                    age_hours = 0.0  # 解析失败视为新鲜 → 保守拒绝
-                if age_hours < stale_hours:
+            async with _run_state_lock:
+                cur = _run_state.get(sid)
+                if cur and cur.get("running"):
                     raise RuntimeError("该采集源正在抓取中，请稍候")
-                finish_run(existing["id"], status="error", fetched=0, produced=0,
-                           error="运行超时被标记为失效（进程可能已崩溃）")
-                logger.info("[爬取运行][%s] 标记崩溃残留 running 行为失效: run_id=%s", sid, existing["id"])
-            run_id = start_run(tenant_id, sid, source.get("name", ""), trigger,
-                               retry_count=initial_retry_count)
-            _run_state[sid] = {
-                "running": True,
-                "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "finished_at": "",
-                "fetched": 0,
-                "produced": 0,
-                "error": "",
-                "run_id": run_id,
-            }
-            metrics.set_running(tenant_id, _running_count())
-            async with _cancel_lock:
-                _cancel_by_run_id[run_id] = cancel_event
+                # 跨进程单飞（DB 侧）：已有 running 行 → 新鲜拒绝 / 超期视为崩溃残留放行
+                existing = find_active_run(tenant_id, sid)
+                if existing:
+                    try:
+                        started = datetime.strptime(existing.get("started_at") or "", "%Y-%m-%d %H:%M:%S")
+                        age_hours = (datetime.now() - started).total_seconds() / 3600.0
+                    except ValueError:
+                        age_hours = 0.0  # 解析失败视为新鲜 → 保守拒绝
+                    if age_hours < stale_hours:
+                        raise RuntimeError("该采集源正在抓取中，请稍候")
+                    finish_run(existing["id"], status="error", fetched=0, produced=0,
+                               error="运行超时被标记为失效（进程可能已崩溃）")
+                    logger.info("[爬取运行][%s] 标记崩溃残留 running 行为失效: run_id=%s", sid, existing["id"])
+                run_id = start_run(tenant_id, sid, source.get("name", ""), trigger,
+                                   retry_count=initial_retry_count, reserve_fetched=reserve)
+                _run_state[sid] = {
+                    "running": True,
+                    "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "finished_at": "",
+                    "fetched": 0,
+                    "produced": 0,
+                    "error": "",
+                    "run_id": run_id,
+                }
+                metrics.set_running(tenant_id, _running_count())
+                async with _cancel_lock:
+                    _cancel_by_run_id[run_id] = cancel_event
     limit = max(1, min(1000, int(fetch_limit or 200)))
     task = asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event, budget_remaining,
                                             trigger=trigger))

@@ -247,8 +247,6 @@ async def run_crawl(
             # 配额跑满：不再发起请求（防御：正常路径循环顶已 break），返回空体
             return 0, ""
         nonlocal budget, consecutive_blocks
-        if budget is not None:
-            budget -= 1
         try:
             status, body = await fetcher.fetch(url)
         except BlacklistBlocked as e:
@@ -262,6 +260,10 @@ async def run_crawl(
         except Exception:
             metrics.fetch(source_id, tenant_id, "error")
             raise
+        if budget is not None:
+            # 预算扣减与 stats.fetched 同口径（B7）：仅成功返回响应的请求才耗预算——
+            # 网络异常/黑名单拦截不扣，消除「失败请求扣预算却不计 fetched」的错位。
+            budget -= 1
         outcome = "ok" if status < 400 else ("http_4xx" if status < 500 else "http_5xx")
         metrics.fetch(source_id, tenant_id, outcome)
         if stats is not None:
