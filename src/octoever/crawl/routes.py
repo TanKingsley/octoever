@@ -45,6 +45,7 @@ from .source_store import (
     STATUS_REJECTED,
     get_crawl_source_store,
 )
+from .redact import redact_source_for_api
 from .versioning import (
     delete_version as _delete_version,
     get_version as _get_version,
@@ -282,15 +283,21 @@ async def describe_cron_expr(request: Request, expr: str = ""):
 
 @router.get("/sources")
 async def list_sources(request: Request):
-    """列出当前空间的采集源（含状态，供审批/进度展示；附 run_state 运行状态）。"""
+    """列出当前空间的采集源（含状态，供审批/进度展示；附 run_state 运行状态）。
+
+    viewer 也可读 → 返回前逐源脱敏（fetch 凭据不回显，见 crawl/redact.py）。
+    """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
     items = _store().list(tenant)
     ds_map = {d["id"]: d["name"] for d in get_data_source_store().list(tenant)}
+    result = []
     for it in items:
-        it["run_state"] = get_run_state(it["id"])
-        it["data_source_name"] = ds_map.get(it.get("data_source_id") or "", "")
-    return items
+        redacted = redact_source_for_api(it)
+        redacted["run_state"] = get_run_state(it["id"])
+        redacted["data_source_name"] = ds_map.get(it.get("data_source_id") or "", "")
+        result.append(redacted)
+    return result
 
 
 @router.get("/sources/pending")
@@ -298,7 +305,7 @@ async def list_pending(request: Request):
     """超管审批队列：pending_approval 的采集源（带自动检查明细供审阅）。"""
     _require_super_admin(request)
     tenant = get_tenant(request)
-    return _store().list_pending(tenant)
+    return [redact_source_for_api(it) for it in _store().list_pending(tenant)]
 
 
 @router.get("/sources/{source_id}")
@@ -308,10 +315,11 @@ async def get_source(source_id: str, request: Request):
     source = _store().get(tenant, source_id)
     if source is None:
         raise HTTPException(status_code=404, detail="采集源不存在")
-    source["run_state"] = get_run_state(source_id)
+    redacted = redact_source_for_api(source)
+    redacted["run_state"] = get_run_state(source_id)
     ds_map = {d["id"]: d["name"] for d in get_data_source_store().list(tenant)}
-    source["data_source_name"] = ds_map.get(source.get("data_source_id") or "", "")
-    return source
+    redacted["data_source_name"] = ds_map.get(source.get("data_source_id") or "", "")
+    return redacted
 
 
 @router.post("/sources")
@@ -328,7 +336,7 @@ async def create_source(req: dict, request: Request):
     if source is None:
         raise HTTPException(status_code=404, detail="空间不存在")
     _log(request, "采集源创建", f"name={source['name']} id={source['id']}")
-    return source
+    return redact_source_for_api(source)
 
 
 @router.put("/sources/{source_id}")
@@ -387,9 +395,9 @@ async def update_source(source_id: str, req: dict, request: Request):
         updated = store.finish_check(tenant, source_id, result)
         _log(request, "采集源敏感字段编辑→重新审批",
              f"id={source_id} → {updated['status']}（{'通过自动检查' if result['ok'] else '自动检查未通过'}）")
-        return updated
+        return redact_source_for_api(updated)
     _log(request, "采集源更新", f"id={source_id} status={status}")
-    return updated
+    return redact_source_for_api(updated)
 
 
 @router.post("/sources/{source_id}/run")

@@ -140,13 +140,19 @@
                 <label class="form-label">重试次数</label>
                 <input class="form-input" type="number" v-model.number="form.fetch.retry" min="0" />
               </div>
+              <div class="form-group full" v-if="isEdit" style="margin-bottom:2px">
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
+                  <span v-html="app.icons.lock" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
+                  已配置的代理 / Cookies / 登录等凭据已隐藏，编辑时留空即保持不变；填入新值将覆盖。
+                </div>
+              </div>
               <div class="form-group">
                 <label class="form-label">代理地址</label>
-                <input class="form-input" v-model="form.fetch.proxy" placeholder="http://host:port（留空=直连）" />
+                <input class="form-input" v-model="form.fetch.proxy" :placeholder="isEdit ? '留空=保持不变（已配置代理已隐藏）' : 'http://host:port（留空=直连）'" />
               </div>
               <div class="form-group full">
                 <label class="form-label">代理池（每行一个）</label>
-                <textarea class="form-textarea" v-model="form.fetch.proxies" rows="1" placeholder="http://p1:port&#10;http://p2:port" />
+                <textarea class="form-textarea" v-model="form.fetch.proxies" rows="1" :placeholder="isEdit ? '留空=保持不变（已配置代理池已隐藏）' : 'http://p1:port\nhttp://p2:port'" />
               </div>
               <div class="form-group">
                 <label class="form-label">JS 渲染</label>
@@ -154,20 +160,20 @@
               </div>
               <div class="form-group full">
                 <label class="form-label">静态 Cookies（JSON 对象）</label>
-                <textarea class="form-textarea" v-model="form.fetch.cookies" rows="2" placeholder='{"sessionid":"abc123"}' />
+                <textarea class="form-textarea" v-model="form.fetch.cookies" rows="2" :placeholder='isEdit ? "留空=保持不变（已配置 Cookies 已隐藏）" : "{\"sessionid\":\"abc123\"}"' />
               </div>
               <div class="form-group full">
                 <label class="form-label">自定义请求头（JSON 对象）</label>
-                <textarea class="form-textarea" v-model="form.fetch.headers" rows="2" placeholder='{"X-Api-Token":"abc123"}' />
-                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">Authorization / Cookie / API Key 等凭据头不会写入配置快照</div>
+                <textarea class="form-textarea" v-model="form.fetch.headers" rows="2" :placeholder='isEdit ? "留空=保持不变（已配置请求头已隐藏）" : "{\"X-Api-Token\":\"abc123\"}"' />
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">Authorization / Cookie / API Key 等凭据头不回显；留空则保持已配置值不变</div>
               </div>
               <div class="form-group">
                 <label class="form-label">登录地址 URL</label>
-                <input class="form-input" v-model="form.fetch.login_url" placeholder="https://…/login" />
+                <input class="form-input" v-model="form.fetch.login_url" :placeholder="isEdit ? '留空=保持不变（已配置登录地址已隐藏）' : 'https://…/login'" />
               </div>
               <div class="form-group full">
                 <label class="form-label">登录表单字段（JSON 对象）</label>
-                <textarea class="form-textarea" v-model="form.fetch.login_form" rows="2" placeholder='{"username":"u","password":"p"}' />
+                <textarea class="form-textarea" v-model="form.fetch.login_form" rows="2" :placeholder='isEdit ? "留空=保持不变（已配置登录表单已隐藏）" : "{\"username\":\"u\",\"password\":\"p\"}"' />
               </div>
             </div>
           </div>

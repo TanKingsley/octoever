@@ -53,6 +53,47 @@ _EDITABLE_KEYS = (
 # 运行时内部字段（漂移检测/反爬暂停/内容质量等引擎写、用户不可编辑；经 update_runtime 持久化）
 _RUNTIME_KEYS = ("drift_state", "anti_crawl", "quality_state")
 
+# fetch 凭据子键：API 响应已对它们脱敏（空值回显，见 crawl/redact.py）。update 合并时若前端
+# 把空值原样回传，须跳过赋值以保留存量——否则「脱敏 → 回填 → 保存」会把已存凭据整块抹掉。
+# headers 也入列：仅含敏感头的源回显为空对象，按普通 merge 会把存量敏感头抹掉。
+_CREDENTIAL_KEYS = ("cookies", "login", "proxy", "proxies", "headers")
+
+
+def _empty_credential(v) -> bool:
+    """凭据字段「空值 = 未改动」：空串 / 空对象 / 空列表 / None 均视为未改动。"""
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return not v.strip()
+    if isinstance(v, (list, tuple, dict)):
+        return len(v) == 0
+    return False
+
+
+def _merge_fetch(base: dict, patch_fetch: dict) -> None:
+    """fetch 子键合并（update 专用）：凭据空值保留存量；请求头逐键合并。
+
+    - 凭据子键（cookies/login/proxy/proxies/headers）空值 = 未改动，跳过赋值，
+      防「API 脱敏回显 → 前端原样回传」把已存凭据整块抹掉（A1 写侧闭环）；
+    - headers 是嵌套 dict 且前端只回显非敏感子集 → 逐键合并，未回传的存量敏感头保留
+      （整体替换会把仅含敏感头的源在例行保存时抹空）。
+    """
+    for kk, vv in patch_fetch.items():
+        if vv is None:
+            continue
+        if kk in _CREDENTIAL_KEYS and _empty_credential(vv):
+            continue  # 凭据空值 = 未改动，保留存量
+        if kk == "headers" and isinstance(vv, dict):
+            hbase = base.get("headers")
+            if not isinstance(hbase, dict):
+                hbase = {}
+                base["headers"] = hbase
+            for hk, hv in vv.items():
+                if hv is not None:
+                    hbase[hk] = str(hv).strip() if isinstance(hv, str) else hv
+            continue
+        base[kk] = str(vv).strip() if isinstance(vv, str) else vv
+
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -307,9 +348,12 @@ class CrawlSourceStore:
                             if not isinstance(base, dict):  # 旧源缺该键 → 补齐再合并
                                 base = {}
                                 target[k] = base
-                            for kk, vv in patch[k].items():
-                                if vv is not None:
-                                    base[kk] = str(vv).strip() if isinstance(vv, str) else vv
+                            if k == "fetch":
+                                _merge_fetch(base, patch[k])  # 凭据空值保留 + 请求头逐键合并
+                            else:
+                                for kk, vv in patch[k].items():
+                                    if vv is not None:
+                                        base[kk] = str(vv).strip() if isinstance(vv, str) else vv
                             if k == "drift":  # 与 create 同源钳制，杜绝 PUT 写入越界值
                                 target[k] = _normalize_drift(base)
                             if k == "output":  # 同源钳制：conflict_strategy 白名单

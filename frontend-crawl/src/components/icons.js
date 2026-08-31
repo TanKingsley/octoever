@@ -26,5 +26,6 @@ export const Icons = {
   zap:      I('<polygon points="12.5 2 4 13 11 13 10 22 20 10 13 10"/>'),
   alert:    I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="16" r=".5" fill="currentColor" stroke="none"/>'),
   octopus:  I('<circle cx="12" cy="8" r="4"/><path d="M8 12c-2 2-2 6 0 8"/><path d="M10 12c-1 3-1 5 0 7"/><path d="M12 12v8"/><path d="M14 12c1 3 1 5 0 7"/><path d="M16 12c2 2 2 6 0 8"/><circle cx="10.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="13.5" cy="7" r="1" fill="currentColor" stroke="none"/>'),
+  lock:     I('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
   chevronDown: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="3 5 7 9 11 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 }
