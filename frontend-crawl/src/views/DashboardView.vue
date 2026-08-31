@@ -35,6 +35,24 @@
       </label>
     </div>
 
+    <!-- E4 审批流开关：超管可运行时切换（自动审批=合规检查通过直接批准，免人工审批） -->
+    <div class="quota-hint link-bar" :class="{ 'link-on': store.crawlConfig.auto_approve }">
+      <span v-html="app.icons.shield"></span>
+      审批流：
+      <b>{{ store.crawlConfig.auto_approve ? '自动审批' : '人工审批' }}</b>
+      <span class="link-desc">
+        {{ store.crawlConfig.auto_approve
+          ? '合规检查通过后直接置已批准，无需超管人工审批'
+          : '合规检查通过后进入待审批，由超管批准启用' }}
+      </span>
+      <label v-if="store.isSuper" class="toggle link-toggle"
+             :title="store.crawlConfig.auto_approve ? '切换为人工审批' : '切换为自动审批（免人工）'">
+        <input type="checkbox" :checked="!!store.crawlConfig.auto_approve"
+               @change="store.setAutoApprove($event.target.checked)" />
+        <span class="slider"></span>
+      </label>
+    </div>
+
     <!-- ② 管线 -->
     <PipelineStrip />
 

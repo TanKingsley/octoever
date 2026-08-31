@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     # 需查询时手动把目标库配为数据源或由后续闭环接线补齐。
     crawl_extraction_link: bool = False
 
+    # 审批流可关（E4）：True=提交合规检查通过后直接置 approved（免人工审批）；
+    # False=走完整审批流（默认）——draft→submit→auto_check→pending_approval→approve。
+    # 超管可在驾驶舱运行时切换，meta 库持久化覆盖（重启不丢）。
+    crawl_auto_approve: bool = False
+
     # 爬虫运行失败重试（P0 生产加固）：仅对定时触发的运行（trigger=schedule/schedule_retry）生效，
     # 瞬时网络类失败指数退避重试；Quota/配置类失败不重试。0=关闭自动重试（默认行为不变）。
     crawl_retry_max_retries: int = 3          # 链式全局重试上限（跨行累计）

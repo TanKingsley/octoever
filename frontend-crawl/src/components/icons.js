@@ -20,6 +20,7 @@ export const Icons = {
   filter:   I('<polygon points="22 3 2 3 10 12.5 10 19 14 22 14 12.5 22 3"/>'),
   settings: I('<circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v2M12 20.5v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1.5 12h2M20.5 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>'),
   link:     I('<path d="M10 13a4 4 0 0 0 6 .5l2.5-2.5a4 4 0 0 0-5.6-5.6L11.5 7M14 11a4 4 0 0 0-6-.5L5.5 13a4 4 0 0 0 5.6 5.6L12.5 17"/>'),
+  shield:   I('<path d="M12 2L3 7v5c0 5 3.5 9.5 9 12 5.5-2.5 9-7 9-12V7l-9-5z"/><path d="M9 12l2 2 4-4"/>'),
   user:     I('<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>'),
   dashboard:I('<rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="11" width="7" height="10" rx="1"/>'),
   metrics:  I('<rect x="2" y="4" width="8" height="7" rx="1.5"/><rect x="14" y="7" width="8" height="10" rx="1.5"/><path d="M6 11v3M18 10v4"/><circle cx="6" cy="14" r=".7" fill="currentColor" stroke="none"/><circle cx="18" cy="14" r=".7" fill="currentColor" stroke="none"/>'),

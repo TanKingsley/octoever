@@ -1,7 +1,5 @@
 """爬虫采集源测试 —— 状态机 + 自动合规检查器 + API 两级审批。"""
 
-import json
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -687,6 +685,80 @@ class TestCrawlAPI:
         assert body["status"] == STATUS_APPROVED
         assert body["enabled"] is True
         assert body["name"] == "旧源改限速"
+
+    # ── E4 审批流可关（gaps F）：开关开启 → 自动检查通过即批准，免人工 ──
+
+    def test_submit_auto_approves_when_enabled(self, _users, monkeypatch):
+        """开关开启 + 自动检查通过 → 提交后直接 approved+enabled（免超管审批）。"""
+        monkeypatch.setattr("octoever.crawl.routes.effective_auto_approve", lambda: True)
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        _ok_check(monkeypatch)
+        r = c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == STATUS_APPROVED
+        got = c.get(f"/api/v1/crawl/sources/{src['id']}").json()
+        assert got["enabled"] is True
+        assert got["approved_by"] == "crawl_editor"
+
+    def test_submit_still_pending_when_disabled(self, _users, monkeypatch):
+        """开关关闭（默认）→ 行为不变：通过自动检查仍进 pending_approval 等人工审批。"""
+        monkeypatch.setattr("octoever.crawl.routes.effective_auto_approve", lambda: False)
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        _ok_check(monkeypatch)
+        r = c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_PENDING_APPROVAL
+        got = c.get(f"/api/v1/crawl/sources/{src['id']}").json()
+        assert got["enabled"] is False
+
+    def test_submit_auto_approve_check_fail_still_rejects(self, _users, monkeypatch):
+        """开关开启但自动检查不通过 → 仍拒审，绝不自动批准。"""
+        monkeypatch.setattr("octoever.crawl.routes.effective_auto_approve", lambda: True)
+        c = _client("crawl_editor")
+        src = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+
+        async def fake_fail(source, fetcher=None):
+            return {"ok": False, "items": [{"name": "robots.txt", "ok": False, "detail": "x"}],
+                    "reject_reason": "robots.txt 禁止抓取"}
+
+        monkeypatch.setattr("octoever.crawl.routes.run_auto_check", fake_fail)
+        r = c.post(f"/api/v1/crawl/sources/{src['id']}/submit")
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_REJECTED
+
+    def test_sensitive_edit_auto_approves_when_enabled(self, _users, monkeypatch):
+        """开关开启 + 已批准源改敏感字段 → 重新检查通过即回 approved（仍先停用再恢复）。"""
+        monkeypatch.setattr("octoever.crawl.routes.effective_auto_approve", lambda: True)
+        store = get_crawl_source_store()
+        src = store.create(STORE, _sample_source(name="已批准源"), "creator")
+        store.submit(STORE, src["id"])
+        store.finish_check(STORE, src["id"], {"ok": True, "items": [], "reject_reason": ""})
+        store.approve(STORE, src["id"], "crawl_sa")
+        _ok_check(monkeypatch)
+        patch = _sample_source(name="换种子", seeds=["https://example.org/items"],
+                               allowed_domains=["example.org"])
+        r = _client("crawl_sa").put(f"/api/v1/crawl/sources/{src['id']}", json=patch)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == STATUS_APPROVED
+        assert body["enabled"] is True
+
+    # ── E4 配置端点：PUT /config/auto_approve（仅超管） ──
+
+    def test_auto_approve_config_endpoint(self, _users):
+        """GET 带 auto_approve；非超管 PUT 403；超管切换后 GET 反映新值。"""
+        assert _client("crawl_viewer").get("/api/v1/crawl/config").json()["auto_approve"] is False
+        assert _client("crawl_editor").put("/api/v1/crawl/config/auto_approve",
+                                           json={"enabled": True}).status_code == 403
+        r = _client("crawl_sa").put("/api/v1/crawl/config/auto_approve", json={"enabled": True})
+        assert r.status_code == 200
+        assert r.json()["auto_approve"] is True
+        assert _client("crawl_viewer").get("/api/v1/crawl/config").json()["auto_approve"] is True
+        # 写回关闭，避免污染后续用例
+        _client("crawl_sa").put("/api/v1/crawl/config/auto_approve", json={"enabled": False})
 
 
 def _ok_check(monkeypatch):

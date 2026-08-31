@@ -180,6 +180,19 @@ export const useSourceStore = defineStore('sources', () => {
     }
   }
 
+  async function setAutoApprove(enabled) {
+    try {
+      const r = await app.api('/api/v1/crawl/config/auto_approve',
+                              { method: 'PUT', body: { enabled } })
+      const j = await r.json()
+      app.t(enabled ? '已开启自动审批：合规检查通过后直接批准，无需人工审批' : '已关闭自动审批：恢复完整审批流')
+      crawlConfig.value = { ...(crawlConfig.value || {}), auto_approve: j.auto_approve }
+    } catch (e) {
+      app.t(e.message, 'error')
+      throw e
+    }
+  }
+
   async function loadQuota() {
     try {
       const r = await app.api('/api/v1/crawl/quota')
@@ -338,7 +351,7 @@ export const useSourceStore = defineStore('sources', () => {
     isSuper, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadTasks, loadRun, stopTask, setExtractionLink,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadTasks, loadRun, stopTask, setExtractionLink, setAutoApprove,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, resumeSource, restoreVersion, removeVersion, getVersionDetail,
   }

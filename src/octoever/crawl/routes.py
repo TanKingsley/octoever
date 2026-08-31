@@ -27,7 +27,7 @@ from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
 from .engine import run_crawl
 from .fetcher import CrawlFetcher
-from .quota import QuotaExceeded, budget, daily_pages, used_today
+from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
 from .runner import get_cancel_event, get_run_state, launch_run
 from .runs_store import get_run as _get_run
@@ -40,7 +40,12 @@ from .security import (
     host_in_allowed,
     load_domain_blacklist,
 )
-from .settings import effective_extraction_link, set_extraction_link
+from .settings import (
+    effective_auto_approve,
+    effective_extraction_link,
+    set_auto_approve,
+    set_extraction_link,
+)
 from .source_store import (
     SOURCE_TYPES,
     STATUS_APPROVED,
@@ -223,13 +228,14 @@ def _blacklist_block(req: dict, existing: dict | None) -> None:
 
 @router.get("/config")
 async def get_crawl_config(request: Request):
-    """爬虫运行配置（供前端提示）：快照 TTL、SSRF 开关、全局域名黑名单、闭环联动有效值等。"""
+    """爬虫运行配置（供前端提示）：快照 TTL、SSRF 开关、全局域名黑名单、闭环联动/审批流有效值等。"""
     _require_role(request, "viewer")
     return {
         "snapshot_ttl_days": settings.crawl_snapshot_ttl_days,
         "allow_internal_targets": settings.crawl_allow_internal_targets,
         "domain_blacklist": load_domain_blacklist(),
         "extraction_link": effective_extraction_link(),
+        "auto_approve": effective_auto_approve(),
     }
 
 
@@ -240,6 +246,15 @@ async def set_crawl_extraction_link(req: dict, request: Request):
     _require_super_admin(request)          # 仅超管可切换
     enabled = bool(req.get("enabled"))
     return {"extraction_link": set_extraction_link(enabled)}
+
+
+@router.put("/config/auto_approve")
+async def set_crawl_auto_approve(req: dict, request: Request):
+    """超管运行时切换审批流开关（E4，持久化到 meta 库，重启不丢、即时生效）。"""
+    _require_role(request, "viewer")       # 403 兜底（JWT 必需）
+    _require_super_admin(request)          # 仅超管可切换
+    enabled = bool(req.get("enabled"))
+    return {"auto_approve": set_auto_approve(enabled)}
 
 
 @router.get("/quota")
@@ -405,6 +420,12 @@ async def update_source(source_id: str, req: dict, request: Request):
             result = {"ok": False, "items": [{"name": "检查器异常", "ok": False, "detail": type(e).__name__}],
                       "reject_reason": f"自动检查异常: {type(e).__name__}"}
         updated = store.finish_check(tenant, source_id, result)
+        # E4 审批流可关：开关开启且自动检查通过 → 直接置 approved（免人工审批）
+        if result["ok"] and effective_auto_approve():
+            username = request.scope.get("username", "") or "auto"
+            updated = store.approve(tenant, source_id, username)
+            _log(request, "采集源敏感编辑→自动审批通过（审批流已关）",
+                 f"id={source_id} by={username}")
         _log(request, "采集源敏感字段编辑→重新审批",
              f"id={source_id} → {updated['status']}（{'通过自动检查' if result['ok'] else '自动检查未通过'}）")
         return redact_source_for_api(updated)
@@ -502,6 +523,12 @@ async def submit_source(source_id: str, request: Request):
         result = {"ok": False, "items": [{"name": "检查器异常", "ok": False, "detail": type(e).__name__}],
                   "reject_reason": f"自动检查异常: {type(e).__name__}"}
     finished = store.finish_check(tenant, source_id, result)
+    # E4 审批流可关：开关开启且自动检查通过 → 直接置 approved（免人工审批）
+    if result["ok"] and effective_auto_approve():
+        username = request.scope.get("username", "") or "auto"
+        finished = store.approve(tenant, source_id, username)
+        _log(request, "采集源自动审批通过（审批流已关）",
+             f"id={source_id} by={username}")
     _log(request, "采集源提交审核",
          f"id={source_id} → {finished['status']}（{'通过自动检查' if result['ok'] else '自动检查未通过'}）")
     return {
