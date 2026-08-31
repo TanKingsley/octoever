@@ -49,6 +49,7 @@
         </div>
       </div>
       <div class="modal-footer">
+        <button class="btn btn-primary" @click="directNew"><span v-html="app.icons.plus"></span> 直接新建（不用模板）</button>
         <div class="spacer"></div>
         <button class="btn" @click="close">取消</button>
       </div>
@@ -91,6 +92,12 @@ function typePill(type) {
 function useTemplate(t) {
   ui.close()
   ui.open('form', { template: t })
+}
+
+/* 不用模板直接新建 → 简单模式（E3 两级界面，粘 URL → 自动识别 → 保存） */
+function directNew() {
+  ui.close()
+  ui.open('form')
 }
 
 function close() { emit('close') }

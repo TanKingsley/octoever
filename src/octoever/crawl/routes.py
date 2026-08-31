@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -21,13 +22,18 @@ from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .compliance import run_auto_check
+from .data_source_store import get_data_source_store
+from .detect import analyze as detect_analyze
+from .detect import recommend_template as detect_recommend
 from .engine import run_crawl
+from .fetcher import CrawlFetcher
 from .quota import QuotaExceeded, budget, daily_pages, used_today
+from .redact import redact_source_for_api
 from .runner import get_cancel_event, get_run_state, launch_run
-from .templates import TEMPLATES, get_template
-from .usage import compute_usage
-from .runs_store import get_run as _get_run, list_runs as _list_runs
+from .runs_store import get_run as _get_run
+from .runs_store import list_runs as _list_runs
 from .security import (
+    BlacklistBlocked,
     extract_host,
     find_blacklisted,
     find_internal_targets,
@@ -35,7 +41,6 @@ from .security import (
     load_domain_blacklist,
 )
 from .settings import effective_extraction_link, set_extraction_link
-from .data_source_store import get_data_source_store
 from .source_store import (
     SOURCE_TYPES,
     STATUS_APPROVED,
@@ -45,11 +50,18 @@ from .source_store import (
     STATUS_REJECTED,
     get_crawl_source_store,
 )
-from .redact import redact_source_for_api
+from .templates import TEMPLATES, get_template
+from .usage import compute_usage
 from .versioning import (
     delete_version as _delete_version,
+)
+from .versioning import (
     get_version as _get_version,
+)
+from .versioning import (
     list_versions as _list_versions,
+)
+from .versioning import (
     restore_version as _restore_version,
 )
 
@@ -571,6 +583,52 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         "items": [{"url": it.get("_url", ""), "title": it.get("_title", ""),
                    "content": (it.get("content") or "")[:300]} for it in items],
         "logs": logs[-50:],
+    }
+
+
+@router.post("/detect")
+async def detect_crawl(req: dict, request: Request):
+    """URL 自动识别（简单模式，E3）：抓一次目标页，返回类型 / 标题 / 推荐模板。
+
+    - 不落库、不写原始 HTML、不限速、不消费配额；抓取/解析判定是轻量只读探测；
+    - SSRF / 全局域名黑名单与新建同口径（400）；重定向链黑名单由 CrawlFetcher 兜底；
+    - 抓取失败 / HTTP 4xx/5xx 返回 `{ok: False, message}`（HTTP 200，前端就地展示）。
+    """
+    _require_role(request, "editor")
+    url = str((req or {}).get("url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="url 不可为空")
+    if not re.match(r"^https?://", url):
+        raise HTTPException(status_code=400, detail="仅支持 http/https URL")
+    _internal_target_block({"seeds": [url], "allowed_domains": []}, None)
+    _blacklist_block({"seeds": [url], "allowed_domains": []}, None)
+    try:
+        fetcher = CrawlFetcher(timeout=8.0, retries=1, blacklist=load_domain_blacklist())
+        try:
+            status, body = await fetcher.fetch(url)
+        finally:
+            await fetcher.close()
+    except BlacklistBlocked as e:
+        logger.warning(f"自动识别命中黑名单 {url}（→ {e.host}）")
+        return {"ok": False, "message": f"目标域名命中全局域名黑名单（{e.host}）"}
+    except Exception as e:  # noqa: BLE001 —— 探测端点边界：抓取失败统一兜底为可展示的 {ok:False}，不向上抛
+        logger.warning(f"自动识别抓取失败 {url}: {type(e).__name__}: {e}")
+        return {"ok": False, "message": f"抓取失败：{str(e)[:200]}"}
+    if status >= 400:
+        return {"ok": False, "status": status, "message": f"目标页返回 HTTP {status}"}
+    info = detect_analyze(url, status, body)
+    template_id = detect_recommend(info["domain"], info["type"], info["title"])
+    tpl = get_template(template_id) if template_id else None
+    return {
+        "ok": True,
+        "url": url,
+        "status": status,
+        "domain": info["domain"],
+        "title": info["title"],
+        "type": info["type"],
+        "stats": info["stats"],
+        "template_id": template_id,
+        "template_name": (tpl or {}).get("name"),
     }
 
 

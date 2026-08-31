@@ -54,7 +54,7 @@
       </div>
 
       <div class="main-body crawl-scroll">
-        <DashboardView v-if="ROUTE==='dashboard'" @new="ui.open('form')" />
+        <DashboardView v-if="ROUTE==='dashboard'" @new="ui.open('form')" @templates="ui.open('templates')" />
         <DataSourcesView v-else-if="ROUTE==='data-sources'"
           @new="ui.open('datasource')" @import="ui.open('ds-import')" />
         <SourcesView v-else-if="ROUTE==='sources'"
@@ -184,8 +184,8 @@ const page = computed(() => {
     primary = { label: '新建站点', on: () => ui.open('datasource') }
     secondary = { label: '批量导入', on: () => ui.open('ds-import') }
   } else if ((ROUTE.value === 'dashboard' || ROUTE.value === 'sources') && store.canEdit) {
-    primary = { label: '新建采集源', on: () => ui.open('form') }
-    secondary = { label: '从模板创建', on: () => ui.open('templates') }
+    primary = { label: '新建采集源', on: () => ui.open('templates') }  // E3 模板优先：新建默认弹模板市场（直接新建路径在弹窗内）
+    secondary = { label: '直接新建', on: () => ui.open('form') }      // 跳过模板 → 简单模式
   }
   if (ROUTE.value === 'source-detail' && store.canEdit)
     primary = { label: '编辑', on: () => ui.open('form', { editing: currentSource.value }) }

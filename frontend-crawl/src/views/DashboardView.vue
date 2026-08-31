@@ -47,7 +47,8 @@
           <h3>还没有采集源</h3>
           <p>创建第一个采集源，让 OctoEver 开始为你的数据域巡航。</p>
           <div class="quick-actions" v-if="store.canEdit">
-            <button class="btn btn-primary" @click="$emit('new')"><span v-html="app.icons.plus"></span> 新建采集源</button>
+            <button class="btn btn-primary" @click="$emit('templates')"><span v-html="app.icons.plus"></span> 新建采集源</button>
+            <button class="btn btn-ghost" @click="$emit('new')" title="跳过模板，直接进简单模式填 URL"><span v-html="app.icons.edit"></span> 手动新建</button>
           </div>
         </div>
       </div>
@@ -63,7 +64,7 @@ import { go } from '../router.js'
 import KpiRow from '../components/KpiRow.vue'
 import PipelineStrip from '../components/PipelineStrip.vue'
 
-defineEmits(['new'])
+defineEmits(['new', 'templates'])
 const app = useAppStore()
 const store = useSourceStore()
 

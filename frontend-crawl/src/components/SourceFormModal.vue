@@ -8,24 +8,117 @@
         </div>
         <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
-      <div class="step-nav">
-        <button v-for="(s, i) in STEPS" :key="i" class="step" :class="{ active: activeStep === i }" @click="jumpTo(i)">
-          <span class="step-num">{{ s.num }}</span><span class="step-name">{{ s.name }}</span>
-        </button>
+      <div class="mode-bar" v-if="!isEdit">
+        <div class="mode-seg">
+          <button class="mode-pill" :class="{ active: mode === 'simple' }" @click="mode = 'simple'">简单模式</button>
+          <button class="mode-pill" :class="{ active: mode === 'wizard' }" @click="mode = 'wizard'">高级模式</button>
+        </div>
+        <span class="mode-hint">{{ mode === 'simple'
+          ? '粘 URL → 自动识别 → 保存；类型 / XPath / cron / 配额等高级参数在「高级模式」配置'
+          : '6 步完整配置：类型 / 授权域名 / 反爬 / 解析 / 调度 / 输出 / 告警' }}</span>
       </div>
       <div class="drawer-body" ref="bodyRef">
-        <div v-if="fromTemplate" class="template-banner">
-          <span v-html="app.icons.settings" style="opacity:.75;margin-right:8px"></span>
-          <div>
-            <div><b>已载入模板：{{ props.template.name }}</b> —— 填入种子 URL 与授权域名后即可保存（结构与选择器已预填，可按需修改）。</div>
-            <div class="template-hint" v-if="props.template.hint">{{ props.template.hint }}</div>
+        <!-- 简单模式（新建默认，E3 两级界面 / gaps doc A）：粘 URL → 自动识别 → 保存；高级参数折叠进「高级模式」 -->
+        <div v-if="mode === 'simple' && !isEdit" class="simple-form">
+          <div v-if="fromTemplate" class="template-banner">
+            <span v-html="app.icons.settings" style="opacity:.75;margin-right:8px"></span>
+            <div>
+              <div><b>已载入模板：{{ props.template.name }}</b> —— 填入种子 URL 后即可保存（结构与选择器已预填，可按需修改）。</div>
+              <div class="template-hint" v-if="props.template.hint">{{ props.template.hint }}</div>
+            </div>
+          </div>
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">①</span><b>简单配置</b><span class="muted" style="margin-left:8px">填名称与种子 URL 即可，其余参数用默认值</span></div>
+            <div class="form-card-body">
+              <div class="form-grid">
+                <div class="form-group full" data-req="name">
+                  <label class="form-label"><span>采集源名称 <span class="req">*</span></span></label>
+                  <input class="form-input" :class="{ 'req-invalid': missing.name }" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
+                </div>
+                <div class="form-group full" data-req="seeds">
+                  <label class="form-label"><span>种子 URL <span class="req">*</span>（每行一个，http/https）</span></label>
+                  <div class="seed-detect-row">
+                    <textarea class="form-textarea" :class="{ 'req-invalid': missing.seeds }" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
+                    <button class="btn btn-sm" style="align-self:flex-start;flex:none" :disabled="detecting" @click="detect">
+                      <span v-if="detecting" class="spinner"></span>
+                      <span v-else v-html="app.icons.zap" style="opacity:.8"></span>
+                      {{ detecting ? '识别中…' : '自动识别' }}
+                    </button>
+                  </div>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">自动识别会抓一次目标页，判定类型（列表页/单页/站点地图/API）并推荐模板；也可直接「更多设置 →」手动配置</div>
+                </div>
+                <div v-if="detectResult" class="form-group full">
+                  <div class="detect-panel" :class="{ err: !detectResult.ok }">
+                    <template v-if="detectResult.ok">
+                      <span class="tag" :style="typePill(detectResult.type)">{{ TYPE_LABEL[detectResult.type] || detectResult.type }}</span>
+                      <span class="mono" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="detectResult.domain">{{ detectResult.domain }}</span>
+                      <span v-if="detectResult.title" class="detect-title" :title="detectResult.title">{{ detectResult.title }}</span>
+                      <span v-if="detectResult.stats && detectResult.stats.links" class="muted">同域链接 {{ detectResult.stats.links }} 个</span>
+                      <button v-if="detectedTemplate" class="btn btn-primary btn-sm" style="margin-left:auto" @click="applyDetectedTemplate">应用模板「{{ detectedTemplate.name }}」</button>
+                      <span v-else class="muted" style="margin-left:auto">已按识别结果填类型与名称</span>
+                    </template>
+                    <template v-else>
+                      <span v-html="app.icons.alert" style="opacity:.8;margin-right:6px"></span>{{ detectResult.message }}
+                    </template>
+                  </div>
+                </div>
+                <div class="form-group full ds-link-block">
+                  <label class="form-label">归属站点 <span class="muted" style="font-weight:400">（站点台账，可选）</span></label>
+                  <div class="radio-row">
+                    <label class="chk-row"><input type="radio" value="" v-model="form.link_mode" /> 不归属（独立站点）</label>
+                    <label class="chk-row"><input type="radio" value="linked" v-model="form.link_mode" /> 归属已有站点</label>
+                  </div>
+                  <template v-if="form.link_mode === 'linked'">
+                    <select class="form-select" v-model="form.data_source_id" style="margin-top:8px">
+                      <option value="">选择站点…</option>
+                      <option v-for="d in linkedOptions" :key="d.id" :value="d.id">{{ d.name }}（{{ d.domain }}）</option>
+                    </select>
+                    <div v-if="selectedDs" class="lock-hint">
+                      <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
+                      主域名由站点决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改；种子 URL 须在该主域名内。
+                    </div>
+                    <div v-if="selectedDs && seedLinks.length" class="ds-seed-links">
+                      <label v-for="u in seedLinks" :key="u.id" class="chk-row seed-link">
+                        <input type="checkbox" :value="u.url" v-model="seedChecks" @change="onSeedCheck" />
+                        <span class="mono" :title="u.url" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ u.url }}</span>
+                        <span v-if="u.url_desc" class="muted" style="flex:none">（{{ u.url_desc }}）</span>
+                      </label>
+                    </div>
+                    <div v-else-if="selectedDs" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
+                      该站点暂无启用的入口链接 —— 请先到「站点档案 → 入口链接」添加，或手动填写种子 URL。
+                    </div>
+                  </template>
+                </div>
+                <div class="form-group full" v-if="blacklistOn && blacklistHits.length">
+                  <div class="field-note" style="color:var(--c-required);font-size:12px">
+                    <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
+                    命中全局域名黑名单：{{ blacklistHits.slice(0,3).join('、') }}——无法创建。
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-        <div v-if="sourceApproved" class="reapprove-banner">
-          <span v-html="app.icons.alert"></span>
-          <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型 / 归属站点）修改将重新走审批并自动停用。</span>
-        </div>
-        <div class="form-card wizard-page" v-show="activeStep === 0">
+
+        <!-- 高级模式（完整向导）：step-nav + 6 步 -->
+        <template v-else>
+          <div class="step-nav">
+            <button v-for="(s, i) in STEPS" :key="i" class="step" :class="{ active: activeStep === i }" @click="jumpTo(i)">
+              <span class="step-num">{{ s.num }}</span><span class="step-name">{{ s.name }}</span>
+            </button>
+          </div>
+          <div v-if="fromTemplate" class="template-banner">
+            <span v-html="app.icons.settings" style="opacity:.75;margin-right:8px"></span>
+            <div>
+              <div><b>已载入模板：{{ props.template.name }}</b> —— 填入种子 URL 与授权域名后即可保存（结构与选择器已预填，可按需修改）。</div>
+              <div class="template-hint" v-if="props.template.hint">{{ props.template.hint }}</div>
+            </div>
+          </div>
+          <div v-if="sourceApproved" class="reapprove-banner">
+            <span v-html="app.icons.alert"></span>
+            <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型 / 归属站点）修改将重新走审批并自动停用。</span>
+          </div>
+          <div class="form-card wizard-page" v-show="activeStep === 0">
           <div class="form-card-head"><span class="num">①</span><b>基础</b></div>
           <div class="form-card-body">
             <div class="form-grid">
@@ -312,18 +405,29 @@
             </div>
           </div>
         </div>
+        </template>
       </div>
       <div class="drawer-foot">
         <div class="drawer-foot-nav">
-          <button class="btn" :disabled="activeStep === 0" @click="prevStep">← 上一步</button>
-          <button v-if="activeStep < STEPS.length - 1" class="btn btn-primary" @click="nextStep">下一步 →</button>
-          <button v-else class="btn btn-primary" :disabled="saving" @click="submit">
-            <span v-if="saving" class="spinner"></span>
-            {{ isEdit ? '保存修改' : '创建草稿' }}
-          </button>
+          <!-- 简单模式：直接保存 + 更多设置 -->
+          <template v-if="mode === 'simple' && !isEdit">
+            <button class="btn btn-primary" :disabled="saving" @click="submit">
+              <span v-if="saving" class="spinner"></span>创建草稿
+            </button>
+            <button class="btn" @click="mode = 'wizard'">更多设置 →</button>
+          </template>
+          <!-- 高级模式：上一步 / 下一步 -->
+          <template v-else>
+            <button class="btn" :disabled="activeStep === 0" @click="prevStep">← 上一步</button>
+            <button v-if="activeStep < STEPS.length - 1" class="btn btn-primary" @click="nextStep">下一步 →</button>
+            <button v-else class="btn btn-primary" :disabled="saving" @click="submit">
+              <span v-if="saving" class="spinner"></span>
+              {{ isEdit ? '保存修改' : '创建草稿' }}
+            </button>
+          </template>
         </div>
         <div class="drawer-foot-ops">
-          <button class="btn" :disabled="previewing" @click="preview" title="按当前表单小样本抓取，校验选择器是否命中">
+          <button v-if="mode === 'wizard' || isEdit" class="btn" :disabled="previewing" @click="preview" title="按当前表单小样本抓取，校验选择器是否命中">
             <span v-if="previewing" class="spinner"></span>
             <span v-else v-html="app.icons.eye" style="opacity:.8"></span>
             {{ previewing ? '抓取中…' : '试抓预览' }}
@@ -385,6 +489,10 @@ const saving = ref(false)
 const previewing = ref(false)
 const previewResult = ref(null)
 const isEdit = !!props.source
+
+/* 两级界面（E3 / gaps doc A）：新建默认「简单模式」（粘 URL → 自动识别 → 保存）；
+   高级参数折叠在「高级模式」（6 步向导）。编辑保持完整向导（简单模式只服务新建）。 */
+const mode = ref(isEdit ? 'wizard' : 'simple')
 
 /* 已启用（approved）采集源编辑：普通字段直接生效，敏感字段触发重新审批（与后端一致） */
 const sourceApproved = computed(() => !!props.source && props.source.status === 'approved')
@@ -521,11 +629,54 @@ function applyTemplate(t) {
   form.drift = { ...b.drift, ...(s.drift || {}) }
   form.alerts = { ...b.alerts, ...(s.alerts || {}) }
   form.crawl = { ...b.crawl, ...(s.crawl || {}) }
-  form.seeds = ''        // 模板不含真实 URL：由用户填入目标站点
-  form.allowed_domains = ''
+  // 模板不含真实 URL：由用户填入目标站点。已填种子/域名（先粘 URL 再应用模板）则保留不覆盖
+  form.seeds = lst(form.seeds).length ? form.seeds : ''
+  form.allowed_domains = lst(form.allowed_domains).length ? form.allowed_domains : ''
 }
 
 const fromTemplate = computed(() => !!props.template && !isEdit)
+
+/* ── 简单模式自动识别（E3 / gaps doc A+B）：POST /crawl/detect 抓一次目标页 → 类型/标题/推荐模板 ── */
+const detecting = ref(false)
+const detectResult = ref(null)
+async function detect() {
+  const urls = lst(form.seeds)
+  if (!urls.length) { app.t('请先填写种子 URL', 'warning'); return }
+  detecting.value = true
+  detectResult.value = null
+  try {
+    const r = await app.api('/api/v1/crawl/detect', { method: 'POST', body: { url: urls[0] } })
+    detectResult.value = await r.json()
+    const dr = detectResult.value
+    if (dr && dr.ok) {
+      if (!form.name.trim() && dr.title) form.name = dr.title.slice(0, 50)  // 标题自动命名
+      if (!fromTemplate.value && dr.type) form.type = dr.type  // 无模板时类型取识别结果；有模板以模板为准
+    }
+  } catch (e) {
+    detectResult.value = { ok: false, message: e.message || '识别失败' }
+  } finally { detecting.value = false }
+}
+const detectedTemplate = computed(() => {
+  const dr = detectResult.value
+  if (!dr || !dr.ok || !dr.template_id) return null
+  return store.templates.find(t => t.id === dr.template_id) || null
+})
+function applyDetectedTemplate() {
+  const t = detectedTemplate.value
+  if (!t) return
+  applyTemplate(t)  // 保留已填种子/域名（applyTemplate 已改为不覆盖非空）
+  app.t(`已应用模板「${t.name}」，结构与选择器已预填`)
+}
+function typePill(type) {
+  const colors = {
+    list_page: ['var(--c-accent-soft)', 'var(--c-accent)'],
+    single_page: ['var(--c-info-light)', 'var(--c-info)'],
+    sitemap: ['var(--c-success-light)', 'var(--c-success)'],
+    api: ['var(--c-warning-light)', 'var(--c-warning-strong)'],
+  }
+  const [bg, fg] = colors[type] || ['var(--c-surface-alt)', 'var(--c-text-secondary)']
+  return { background: bg, color: fg, borderColor: 'transparent' }
+}
 
 const form = reactive(blank())
 const seedChecks = ref([])  // 勾选中的入口链接 URL（↔ form.seeds 双向）；须在 isEdit 预填调用 syncChecks 前声明
