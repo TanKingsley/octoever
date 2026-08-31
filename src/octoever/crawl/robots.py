@@ -57,7 +57,8 @@ def domain_of(url: str) -> str:
 class RobotsChecker:
     """运行时 robots 尊重：按 origin 缓存解析结果，逐 URL 判定是否允许抓取。
 
-    - robots.txt 404 → 无限制；401/403 → 视为禁止（从严）；网络错误 → 保守拒绝。
+    - robots.txt 404 → 无限制；401/403 → 视为禁止（从严）；网络错误 → 保守拒绝
+      （与 compliance._robots_check 同口径，B3）。
     - 判定仅取 `*` 组规则（爬虫 UA 自报 OctoEverDataBot，非站点显式命名）。
     """
 
@@ -78,8 +79,8 @@ class RobotsChecker:
             text = body if isinstance(body, str) else ""
         except Exception as e:
             logger.warning(f"robots.txt 抓取失败 {origin}: {type(e).__name__}")
-            self._origins[origin] = {}  # 网络失败保守拒绝交由 allow() 处理？——这里标记未知
-            return {}
+            self._origins[origin] = None  # 网络失败=无法确认协议 → 保守拒绝（与 compliance 同口径）
+            return None
         if status in (401, 403):
             rules: dict[str, list[tuple[str, str]]] = {"*": [("disallow", "/")]}
         elif status >= 400:
@@ -93,6 +94,8 @@ class RobotsChecker:
         """判定 URL 是否允许抓取（respect_robots 语义）。"""
         origin = origin_of(url)
         rules = await self._load(origin)
+        if rules is None:
+            return False  # 网络失败 → 保守拒绝，不抓（B3：不再对空规则误判为放行）
         agent_rules = rules.get("*", [])
         if not agent_rules:
             return True

@@ -172,6 +172,17 @@ class TestHostInAllowed:
         assert not host_in_allowed("evil.com", ["baidu.com"])
         assert not host_in_allowed("evil-baidu.com", ["baidu.com"])  # 连字符不误判为子域
 
+    def test_port_url_matches_portless_entry(self):
+        # B4 口径统一：端口 URL 与无端口授权条目同判（两侧去端口后按主机名子域判定）
+        assert host_in_allowed("example.com:8080", ["example.com"])
+        assert host_in_allowed("http://example.com:8080/x", ["https://example.com/"])
+
+    def test_port_entry_matches_routes_extract_host(self):
+        # B4 口径统一：routes 层 host_in_allowed(extract_host(seed), [ds.domain]) 对
+        # 「端口授权域名」（bare_domain 留端口存）不再误拒 —— create 放行与运行时同口径
+        assert host_in_allowed(extract_host("http://127.0.0.1:8765/x"), ["127.0.0.1:8765"])
+        assert host_in_allowed("news.example.com:8443", ["example.com:8080"])
+
     def test_blank_safe(self):
         assert not host_in_allowed("", ["baidu.com"])
         assert not host_in_allowed(None, ["baidu.com"])

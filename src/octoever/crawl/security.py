@@ -176,18 +176,30 @@ def bare_domain(value: str) -> str:
     return v.lower().removeprefix("www.").rstrip(".")
 
 
+def _host_key(value: str) -> str:
+    """授权匹配主机键：去 scheme/userinfo/端口/www/尾点，小写。子域同判基准。
+
+    B4 口径统一：host_in_allowed 两侧都经本函数归一，调用方传完整 URL / 裸域名 /
+    host:port 任意形态都得到同一结果——端口源（`127.0.0.1:8765`）不再因
+    extract_host（去端口）/ domain_of（留端口）口径不同而在 create 放行、compliance
+    拒绝、运行时拦截之间行为分裂。
+    """
+    h = extract_host(value) or ""
+    return h.removeprefix("www.")
+
+
 def host_in_allowed(host: str | None, allowed) -> bool:
     """host 是否落在授权域名内：等于某条目或是其子域（`baidu.com` 授权 → `news.baidu.com` 放行）。
 
-    与 is_blacklisted_host 的「子域同判」语义一致；条目经 bare_domain 归一化，
-    因此把完整 URL（如 `https://news.baidu.com/`）填进授权域名也等价于裸域名，不会误拒。
-    host 应来自 domain_of（已小写 + 去 www.）。
+    与 is_blacklisted_host 的「子域同判」语义一致。host 与授权条目都经 `_host_key` 归一化
+    （去 scheme/userinfo/端口/www/尾点），因此完整 URL（如 `https://news.baidu.com/`）等价
+    裸域名；`example.com:8080` 授权与 `http://example.com:8080/x` 按无端口主机同判。
     """
-    h = (host or "").strip().lower().rstrip(".")
+    h = _host_key(host)
     if not h:
         return False
     for d in allowed or []:
-        d = bare_domain(d)
+        d = _host_key(d)
         if not d:
             continue
         if h == d or h.endswith("." + d):

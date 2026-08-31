@@ -31,7 +31,7 @@ from . import metrics
 from .anticrawl import AntiCrawlBlocked
 from .fetcher import CrawlFetcher
 from .parser import api_to_text, extract_links, extract_text, extract_title, parse_sitemap
-from .robots import RobotsChecker, domain_of
+from .robots import RobotsChecker
 from .security import BlacklistBlocked, extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
 
 logger = logging.getLogger(__name__)
@@ -290,7 +290,7 @@ async def run_crawl(
             emit_log("WARN", f"原始 HTML 保存失败 {url}: {e}")
 
     def _allowed(url: str) -> bool:
-        return not allowed or host_in_allowed(domain_of(url), allowed)
+        return not allowed or host_in_allowed(extract_host(url), allowed)
 
     async def _may_fetch(url: str) -> bool:
         if not _allowed(url):

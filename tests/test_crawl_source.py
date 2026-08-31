@@ -283,6 +283,29 @@ class TestCompliance:
         assert names == ["结构校验", "robots.txt", "种子可达性", "选择器命中"]
         assert all(i["ok"] for i in res["items"])
 
+    def test_selector_xpath_passes(self):
+        # B5：XPath 选择器源不再被自动合规检查误拒（复用 parser._select 的 XPath/CSS 双口径）
+        src = _sample_source(parse={"selector": "//li[@class='item']/a"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, '<html><body><ul><li class="item"><a href="/a">A</a></li></ul></body></html>'),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        sel = next(i for i in res["items"] if i["name"] == "选择器命中")
+        assert sel["ok"] is True
+
+    def test_selector_xpath_miss_fails(self):
+        # B5：XPath 命中检查同样生效（未命中 → 拒绝），语义与 CSS 一致
+        src = _sample_source(parse={"selector": "//div[@class='nope']"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, "<html><body><p>无匹配</p></body></html>"),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "选择器" in res["reject_reason"]
+
     def test_non_list_page_skips_selector(self):
         src = _sample_source(type="api", parse={})
         fetcher = StubFetcher({

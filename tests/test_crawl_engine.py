@@ -90,6 +90,21 @@ class TestRobots:
                                       ["https://example.com/x"]))
         assert res == [("https://example.com/x", False)]
 
+    def test_checker_network_error_denies(self):
+        # B3：网络失败 → 保守拒绝（不再对空规则误判为放行；与 compliance 同口径）
+        f = StubFetcher({}, fail=["https://example.com/robots.txt"])
+        c = RobotsChecker(fetcher=f)
+        assert asyncio.run(c.allow("https://example.com/x")) is False
+
+    def test_checker_network_error_cached_conservative(self):
+        # B3：失败 origin 缓存「拒绝」标记（非旧的 {} 空规则），同 origin 后续判定持续拒绝
+        f = StubFetcher({}, fail=["https://example.com/robots.txt"])
+        c = RobotsChecker(fetcher=f)
+        assert asyncio.run(c.allow("https://example.com/a")) is False
+        assert f.calls == ["https://example.com/robots.txt"]  # 只抓一次
+        assert asyncio.run(c.allow("https://example.com/b")) is False
+        assert len(f.calls) == 1  # 后续走缓存，不重复抓取
+
 
 # ───────────────────────── parser.py ─────────────────────────
 

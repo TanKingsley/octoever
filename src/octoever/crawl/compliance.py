@@ -17,8 +17,8 @@ from __future__ import annotations
 import logging
 import urllib.parse
 
-from .robots import domain_of, origin_of, parse_robots, robots_allows
-from .security import find_blacklisted, host_in_allowed
+from .robots import origin_of, parse_robots, robots_allows
+from .security import extract_host, find_blacklisted, host_in_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ def _structural_check(source: dict) -> tuple[bool, str]:
         return False, f"种子 URL 必须为 http(s): {', '.join(bad[:2])}"
     # 授权域名留空 = 不限制域名；非空时种子域名 ⊆ 授权域名（子域同判 + 支持填完整 URL 归一化裸域名）
     if allowed:
-        outside = [s for s in seeds if not host_in_allowed(domain_of(s), allowed)]
+        outside = [s for s in seeds if not host_in_allowed(extract_host(s), allowed)]
         if outside:
             return False, f"种子域名不在授权名单内: {', '.join(outside[:2])}"
     return True, "结构校验通过"
@@ -133,16 +133,15 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
                 return False, f"选择器探测页返回 HTTP {status}: {seed}"
             if not body:
                 return False, f"选择器探测页为空: {seed}"
-            try:
-                from lxml import html as _html
+            from lxml import html as _html
 
-                doc = _html.fromstring(body)
-                hits = doc.cssselect(selector)
-                if hits:
-                    return True, f"选择器命中 {len(hits)} 个元素（{seed}）"
-                return False, f"选择器 `{selector}` 未命中任何元素（{seed}）——站点可能改版或配置有误"
-            except Exception as e:
-                return False, f"选择器解析失败 `{selector}`: {type(e).__name__}"
+            from .parser import _select  # B5：复用运行时选择器口径（CSS / XPath 同判）
+
+            doc = _html.fromstring(body)
+            hits = _select(doc, selector)  # _select 内部兜底异常返回 []（与运行时同语义）
+            if hits:
+                return True, f"选择器命中 {len(hits)} 个元素（{seed}）"
+            return False, f"选择器 `{selector}` 未命中任何元素（{seed}）——站点可能改版或配置有误"
         except Exception as e:
             return False, f"选择器探测页抓取失败: {type(e).__name__}"
     return False, "选择器命中检查未执行（无可用种子）"
