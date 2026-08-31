@@ -8,6 +8,8 @@ ensure_schema_indexed 一致性加固测试 —— 索引与库表不一致时�
 - 库无表但索引有残留 → 清空索引
 """
 
+import asyncio
+
 import pytest
 
 from octoever.api import deps
@@ -48,10 +50,16 @@ class FakeConnector:
 
 @pytest.fixture(autouse=True)
 def _reset_index_flag(monkeypatch):
-    """每个测试前清空 _SCHEMA_INDEXED，避免跨测试污染。"""
+    """每个测试前清空 _SCHEMA_INDEXED + 换新锁，避免跨测试污染。
+
+    锁须每测换新：pytest-asyncio 每测新建事件循环，模块级 asyncio.Lock 首次
+    acquire 即绑定旧循环，跨测复用会抛「bound to a different event loop」。
+    """
     deps._SCHEMA_INDEXED.clear()
+    deps._SCHEMA_INDEX_LOCK = asyncio.Lock()
     yield
     deps._SCHEMA_INDEXED.clear()
+    deps._SCHEMA_INDEX_LOCK = asyncio.Lock()
 
 
 @pytest.mark.asyncio
@@ -66,7 +74,7 @@ async def test_first_query_indexes(monkeypatch):
     assert result is retriever
     assert retriever.rebuild_calls == 1
     assert retriever._indexed == {"case_victim", "case_suspect"}
-    assert deps._SCHEMA_INDEXED.get("default\0\0") is True
+    assert deps._SCHEMA_INDEXED.get("default\0\0") is not None
 
 
 @pytest.mark.asyncio
@@ -76,7 +84,7 @@ async def test_index_matches_db_no_rebuild(monkeypatch):
     monkeypatch.setattr(deps, "get_schema_retriever", lambda tid="default", datasource_id=None, db_name=None: retriever)
     monkeypatch.setattr(deps, "get_connector",
                         lambda tid="default", datasource_id=None, db_name=None: FakeConnector(["case_victim", "case_suspect"]))
-    deps._SCHEMA_INDEXED["default\0\0"] = True
+    deps._schema_mark("default\0\0", frozenset({"case_victim", "case_suspect"}))
 
     await deps.ensure_schema_indexed()
     assert retriever.rebuild_calls == 0
@@ -89,7 +97,7 @@ async def test_db_added_table_triggers_rebuild(monkeypatch):
     monkeypatch.setattr(deps, "get_schema_retriever", lambda tid="default", datasource_id=None, db_name=None: retriever)
     monkeypatch.setattr(deps, "get_connector",
                         lambda tid="default", datasource_id=None, db_name=None: FakeConnector(["case_victim", "case_suspect"]))
-    deps._SCHEMA_INDEXED["default\0\0"] = True
+    deps._schema_mark("default\0\0", frozenset({"case_victim"}))
 
     await deps.ensure_schema_indexed()
     assert retriever.rebuild_calls == 1
@@ -103,7 +111,7 @@ async def test_stale_demo_tables_purged_on_rebuild(monkeypatch):
     monkeypatch.setattr(deps, "get_schema_retriever", lambda tid="default", datasource_id=None, db_name=None: retriever)
     monkeypatch.setattr(deps, "get_connector",
                         lambda tid="default", datasource_id=None, db_name=None: FakeConnector(["case_victim", "case_suspect"]))
-    deps._SCHEMA_INDEXED["default\0\0"] = True
+    deps._schema_mark("default\0\0", frozenset({"orders", "users", "case_victim"}))
 
     await deps.ensure_schema_indexed()
     assert retriever.rebuild_calls == 1
@@ -124,7 +132,7 @@ async def test_empty_db_clears_stale_index(monkeypatch):
     await deps.ensure_schema_indexed()
     assert retriever.clear_calls == 1
     assert retriever._indexed == set()
-    assert deps._SCHEMA_INDEXED.get("default\0\0") is True
+    assert deps._SCHEMA_INDEXED.get("default\0\0") is not None
 
 
 # ---- 业务表白名单（table_scope）过滤 ----
@@ -148,7 +156,7 @@ async def test_index_respects_table_scope(monkeypatch):
                         lambda tid="default", datasource_id="ds_a", db_name=None: FakeConnector(["case_info", "case_victim", "internal_log"]))
     import octoever.utils.datasource_store as ds_store_mod
     monkeypatch.setattr(ds_store_mod, "get_datasource_store", lambda: _ScopeStore({"case_info", "case_victim"}))
-    deps._SCHEMA_INDEXED["default\0ds_a\0"] = True
+    deps._schema_mark("default\0ds_a\0", frozenset({"internal_log"}))
 
     await deps.ensure_schema_indexed("default", "ds_a")
     assert retriever.rebuild_calls == 1
@@ -168,3 +176,81 @@ async def test_index_all_tables_without_scope(monkeypatch):
     await deps.ensure_schema_indexed("default", "ds_a")
     assert retriever.rebuild_calls == 1
     assert retriever._indexed == {"case_info", "internal_log"}
+
+
+# ---- D6：TTL 短路径 + 上限逐出 + 并发防双重建 ----
+
+@pytest.mark.asyncio
+async def test_ttl_fresh_hit_skips_chroma(monkeypatch):
+    """TTL 内表集合未变 → 直接短路，不再调用 get_indexed_table_names（省 Chroma 往返）。"""
+    calls = {"n": 0}
+
+    class CountingRetriever(FakeSchemaRetriever):
+        def get_indexed_table_names(self):
+            calls["n"] += 1
+            return set(self._indexed)
+
+    retriever = CountingRetriever(indexed={"case_victim", "case_suspect"})
+    monkeypatch.setattr(deps, "get_schema_retriever", lambda tid="default", datasource_id=None, db_name=None: retriever)
+    monkeypatch.setattr(deps, "get_connector",
+                        lambda tid="default", datasource_id=None, db_name=None: FakeConnector(["case_victim", "case_suspect"]))
+    deps._schema_mark("default\0\0", frozenset({"case_victim", "case_suspect"}))
+
+    await deps.ensure_schema_indexed()
+    assert retriever.rebuild_calls == 0
+    assert calls["n"] == 0  # TTL 内未比对 Chroma
+
+
+@pytest.mark.asyncio
+async def test_ttl_expiry_rechecks(monkeypatch):
+    """超 TTL → fresh_hit 失效，重新走比对（表集合一致则仅刷标记，不重建）。"""
+    import time as _time
+    retriever = FakeSchemaRetriever(indexed={"case_victim", "case_suspect"})
+    monkeypatch.setattr(deps, "get_schema_retriever", lambda tid="default", datasource_id=None, db_name=None: retriever)
+    monkeypatch.setattr(deps, "get_connector",
+                        lambda tid="default", datasource_id=None, db_name=None: FakeConnector(["case_victim", "case_suspect"]))
+
+    deps._SCHEMA_INDEXED["default\0\0"] = (_time.monotonic() - deps._SCHEMA_INDEX_TTL_SECONDS - 1,
+                                           frozenset({"case_victim", "case_suspect"}))
+    await deps.ensure_schema_indexed()
+    assert retriever.rebuild_calls == 0  # 集合一致，过期后重验通过，不重建
+    # 重验后重新置位 → fresh_hit 恢复生效
+    assert deps._schema_fresh_hit("default\0\0", frozenset({"case_victim", "case_suspect"}))
+
+
+def test_cap_evicts_oldest():
+    """超上限逐出最旧键（dict 保持插入序），不会无限增长。"""
+    before = len(deps._SCHEMA_INDEXED)
+    try:
+        for i in range(deps._SCHEMA_INDEX_MAX_KEYS + 10):
+            deps._schema_mark(f"key{i}\0\0", frozenset())
+        assert len(deps._SCHEMA_INDEXED) == deps._SCHEMA_INDEX_MAX_KEYS
+        # 最旧的 key0 被逐出
+        assert f"key0\0\0" not in deps._SCHEMA_INDEXED
+    finally:
+        deps._SCHEMA_INDEXED.clear()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_query_no_double_rebuild(monkeypatch):
+    """并发首查（同一 ds_key 两个任务同时进）→ 只重建一次（进程内锁串行）。"""
+    import asyncio as _asyncio
+
+    retriever = FakeSchemaRetriever(indexed=set())
+    _orig_rebuild = FakeSchemaRetriever.rebuild_index  # 先取原始方法，供 slow 版内部委托
+
+    async def slow_rebuild(self, tables):
+        await _asyncio.sleep(0)  # 让出控制权，模拟第二个任务进入
+        await _orig_rebuild(self, tables)
+
+    # 只拦 rebuild，让第一次进入后立刻让出，制造并发窗口
+    monkeypatch.setattr(FakeSchemaRetriever, "rebuild_index", slow_rebuild)
+    monkeypatch.setattr(deps, "get_schema_retriever", lambda tid="default", datasource_id=None, db_name=None: retriever)
+    monkeypatch.setattr(deps, "get_connector",
+                        lambda tid="default", datasource_id=None, db_name=None: FakeConnector(["case_victim", "case_suspect"]))
+
+    async def call():
+        await deps.ensure_schema_indexed()
+
+    await _asyncio.gather(call(), call())
+    assert retriever.rebuild_calls == 1

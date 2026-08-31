@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 import threading
+import time
 
 from fastapi import Request
 
@@ -328,7 +330,33 @@ def _clear_tenant_caches() -> None:
 
 # ---- Schema 索引 ----
 
-_SCHEMA_INDEXED: dict[str, bool] = {}
+# D6：索引标记带 TTL + 上限 + 并发锁。值 = (置位时刻, 已验证表集合)：
+# - TTL 内且表集合未变 → 跳过 Chroma 集合比对（落库频繁时省去每轮 Chroma 往返）；
+# - 超 TTL / 表集合变了 → 走全量内省 + 比对 + 必要时重建；
+# - 上限防止「租户×数据源×库」组合键无限增长（此前无 TTL/上限，键只增不删）；
+# - 并发首查双重建：同 key 判定/重建用进程内 asyncio.Lock 串行化（分布式一致性
+#   本就无法用进程内 dict 达成，TTL + 每次真重建兜底，跨进程漂移可自愈）。
+_SCHEMA_INDEX_TTL_SECONDS = 300
+_SCHEMA_INDEX_MAX_KEYS = 512
+_SCHEMA_INDEXED: dict[str, tuple[float, frozenset[str]]] = {}
+_SCHEMA_INDEX_LOCK = asyncio.Lock()
+
+
+def _schema_mark(ds_key: str, table_names: frozenset[str]) -> None:
+    """记录某 key 已索引：置位时刻 + 已验证表集合，并逐出超上限的最旧键。"""
+    _SCHEMA_INDEXED[ds_key] = (time.monotonic(), table_names)
+    if len(_SCHEMA_INDEXED) > _SCHEMA_INDEX_MAX_KEYS:
+        # dict 保持插入序，超上限逐出最旧一条
+        _SCHEMA_INDEXED.pop(next(iter(_SCHEMA_INDEXED)), None)
+
+
+def _schema_fresh_hit(ds_key: str, db_names: frozenset[str]) -> bool:
+    """TTL 内且表集合与上次验证一致 → 索引无需再比对（省 Chroma 往返）。"""
+    hit = _SCHEMA_INDEXED.get(ds_key)
+    if not hit:
+        return False
+    ts, names = hit
+    return time.monotonic() - ts < _SCHEMA_INDEX_TTL_SECONDS and names == db_names
 
 
 def reset_schema_index(tid: str = "default", datasource_id: str | None = None, db_name: str | None = None,
@@ -357,6 +385,9 @@ async def ensure_schema_indexed(tid: str = "default", datasource_id: str | None 
     一致性检查对比「已索引表名集合」与「当前库表名集合」，
     不一致（新增表 / 删除表 / 残留过期记录 / 索引为空）时自动清空重建。
     重建走 clear+index 而非 upsert，防止陈旧/演示表残留污染检索结果。
+
+    D6：TTL 内且表集合一致的稳态请求直接短路（省 Chroma 集合比对往返）；
+    判定/重建经进程内 asyncio.Lock 串行，杜绝并发首查双重建。
     """
     _db, _names = _tenant_connector.resolve_db_scope(db_name, db_names)
     if _names:
@@ -372,26 +403,32 @@ async def ensure_schema_indexed(tid: str = "default", datasource_id: str | None 
         scope = get_datasource_store().get_table_scope(tid, datasource_id, db_name)
         if scope is not None:
             db_tables = [t for t in db_tables if t.name in scope]
-    db_names = {t.name for t in db_tables}
+    db_names = frozenset(t.name for t in db_tables)
 
-    try:
-        indexed = retriever.get_indexed_table_names()
-    except Exception as e:
-        logger.warning(f"[{ds_key}] 读取已索引表清单失败，将重建: {e}")
-        indexed = None
+    async with _SCHEMA_INDEX_LOCK:
+        # TTL 内且表集合与上次验证一致 → 索引必然一致，直接复用
+        if _schema_fresh_hit(ds_key, db_names):
+            return retriever
 
-    if not db_tables:
-        # 库无表：清掉陈旧索引，避免污染（空库查询走 fallback DDL）
-        if indexed:
-            logger.warning(f"[{ds_key}] 库无表但索引残留 {len(indexed)} 张，清空索引")
-            retriever.clear_index()
-        _SCHEMA_INDEXED[ds_key] = True
-        return retriever
+        try:
+            indexed = retriever.get_indexed_table_names()
+        except Exception as e:
+            logger.warning(f"[{ds_key}] 读取已索引表清单失败，将重建: {e}")
+            indexed = None
 
-    if not _SCHEMA_INDEXED.get(ds_key) or indexed != db_names:
-        logger.info(f"[{ds_key}] Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
-        await retriever.rebuild_index(db_tables)
-        _SCHEMA_INDEXED[ds_key] = True
+        if not db_tables:
+            # 库无表：清掉陈旧索引，避免污染（空库查询走 fallback DDL）
+            if indexed:
+                logger.warning(f"[{ds_key}] 库无表但索引残留 {len(indexed)} 张，清空索引")
+                retriever.clear_index()
+            _schema_mark(ds_key, frozenset())
+            return retriever
+
+        # 首次进程内查询（键未置位）或与库不一致 → 重建；否则仅刷新 TTL 标记
+        if ds_key not in _SCHEMA_INDEXED or indexed != db_names:
+            logger.info(f"[{ds_key}] Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
+            await retriever.rebuild_index(db_tables)
+        _schema_mark(ds_key, db_names)
     return retriever
 
 
@@ -400,6 +437,7 @@ async def _ensure_schema_indexed_multi(tid: str, datasource_id: str | None, name
 
     索引表名用 `db.table` 限定名（Chroma 元数据 table_name 存限定名），
     一致性比对对象为限定名集合；键含多库集合哈希 → 选择变更即新索引，无脏命中。
+    D6：与单库同语义——TTL 内集合一致直接短路 + 锁串行防双重建。
     """
     ds_key = f"{tid}\0{datasource_id or ''}\0{_tenant_connector._multi_db_key(names)}"
     retriever = get_schema_retriever(tid, datasource_id, None, names)
@@ -414,26 +452,30 @@ async def _ensure_schema_indexed_multi(tid: str, datasource_id: str | None, name
             if scope is None or t.name in scope:
                 filtered.append(t)
         db_tables = filtered
-    db_names = {t.qualified_name for t in db_tables}
+    db_names = frozenset(t.qualified_name for t in db_tables)
 
-    try:
-        indexed = retriever.get_indexed_table_names()
-    except Exception as e:
-        logger.warning(f"[{ds_key}] 读取已索引表清单失败，将重建: {e}")
-        indexed = None
+    async with _SCHEMA_INDEX_LOCK:
+        if _schema_fresh_hit(ds_key, db_names):
+            return retriever
 
-    if not db_tables:
-        # 无表：清掉陈旧索引，避免污染
-        if indexed:
-            logger.warning(f"[{ds_key}] 多库无表但索引残留 {len(indexed)} 张，清空索引")
-            retriever.clear_index()
-        _SCHEMA_INDEXED[ds_key] = True
-        return retriever
+        try:
+            indexed = retriever.get_indexed_table_names()
+        except Exception as e:
+            logger.warning(f"[{ds_key}] 读取已索引表清单失败，将重建: {e}")
+            indexed = None
 
-    if not _SCHEMA_INDEXED.get(ds_key) or indexed != db_names:
-        logger.info(f"[{ds_key}] 多库 Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
-        await retriever.rebuild_index(db_tables)
-        _SCHEMA_INDEXED[ds_key] = True
+        if not db_tables:
+            # 无表：清掉陈旧索引，避免污染
+            if indexed:
+                logger.warning(f"[{ds_key}] 多库无表但索引残留 {len(indexed)} 张，清空索引")
+                retriever.clear_index()
+            _schema_mark(ds_key, frozenset())
+            return retriever
+
+        if ds_key not in _SCHEMA_INDEXED or indexed != db_names:
+            logger.info(f"[{ds_key}] 多库 Schema 索引与库不一致（索引 {len(indexed or set())} 张 vs 库 {len(db_names)} 张），重建")
+            await retriever.rebuild_index(db_tables)
+        _schema_mark(ds_key, db_names)
     return retriever
 
 

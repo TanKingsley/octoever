@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -79,10 +81,16 @@ class _ScopeStore:
 
 @pytest.fixture(autouse=True)
 def _reset_index_flag(monkeypatch):
-    """每个测试前清空 _SCHEMA_INDEXED，避免跨测试污染。"""
+    """每个测试前清空 _SCHEMA_INDEXED + 换新锁，避免跨测试污染。
+
+    锁须每测换新：pytest-asyncio 每测新建事件循环，模块级 asyncio.Lock 首次
+    acquire 即绑定旧循环，跨测复用会抛「bound to a different event loop」。
+    """
     deps._SCHEMA_INDEXED.clear()
+    deps._SCHEMA_INDEX_LOCK = asyncio.Lock()
     yield
     deps._SCHEMA_INDEXED.clear()
+    deps._SCHEMA_INDEX_LOCK = asyncio.Lock()
 
 
 def _seed_tenant(tenant_id: str = "default") -> None:
@@ -318,7 +326,7 @@ def test_schema_index_multi(monkeypatch):
     assert retriever.clear_calls == 1
     assert retriever._indexed == {"anti_fraud.case_info", "crawler.doc"}
     from octoever.db.tenant_connector import _multi_db_key
-    assert deps._SCHEMA_INDEXED.get(f"default\0\0{_multi_db_key(['anti_fraud', 'crawler'])}") is True
+    assert deps._SCHEMA_INDEXED.get(f"default\0\0{_multi_db_key(['anti_fraud', 'crawler'])}") is not None
 
 
 # ---- deps.ensure_schema_indexed 多库 ----
@@ -338,7 +346,7 @@ async def test_ensure_schema_indexed_multi(monkeypatch):
     assert retriever.rebuild_calls == 1
     assert retriever._indexed == {"anti_fraud.case_info", "crawler.doc"}
     from octoever.db.tenant_connector import _multi_db_key
-    assert deps._SCHEMA_INDEXED.get(f"default\0ds_a\0{_multi_db_key(['anti_fraud', 'crawler'])}") is True
+    assert deps._SCHEMA_INDEXED.get(f"default\0ds_a\0{_multi_db_key(['anti_fraud', 'crawler'])}") is not None
 
 
 @pytest.mark.asyncio
@@ -351,7 +359,8 @@ async def test_ensure_schema_indexed_multi_consistent_no_rebuild(monkeypatch):
     monkeypatch.setattr(deps, "get_connector",
                         lambda tid="default", datasource_id=None, db_name=None, db_names=None: conn)
     from octoever.db.tenant_connector import _multi_db_key
-    deps._SCHEMA_INDEXED[f"default\0ds_a\0{_multi_db_key(['anti_fraud', 'crawler'])}"] = True
+    deps._schema_mark(f"default\0ds_a\0{_multi_db_key(['anti_fraud', 'crawler'])}",
+                      frozenset({"anti_fraud.case_info", "crawler.doc"}))
 
     await deps.ensure_schema_indexed("default", "ds_a", None, ["anti_fraud", "crawler"])
     assert retriever.rebuild_calls == 0
