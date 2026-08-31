@@ -533,7 +533,7 @@ async def _usage_patrol_once() -> None:
 
     from octoever.crawl.quota import daily_pages, used_today
     from octoever.tenant import get_tenant_registry
-    from octoever.utils.settings_store import get_override, set_override
+    from octoever.utils.settings_store import is_marked, ledger_key, mark
 
     today = _time.strftime("%Y-%m-%d")
 
@@ -546,13 +546,13 @@ async def _usage_patrol_once() -> None:
         used = used_today(tenant_id)
         pct = round(used / cap * 100, 1)
         if pct >= quota_pct:
-            key = f"crawl_patrol:quota:{tenant_id}:{today}"
-            if get_override(key):
+            key = ledger_key("quota", tenant_id, today)
+            if is_marked(key):
                 continue  # 今日已发，去重
             if await _send_patrol_alert("quota", tenant_id,
                                         f"今日抓取配额已用 {pct:.1f}%（{used}/{cap} 页，预警线 {quota_pct}%）"):
                 try:
-                    set_override(key, "1")
+                    mark(key)
                 except Exception as e:
                     logger.warning("配额去重键写失败 %s: %s", key, e)
 
@@ -564,11 +564,11 @@ async def _usage_patrol_once() -> None:
         du = shutil.disk_usage(target)
         used_pct = round(du.used / du.total * 100, 1)
         if used_pct >= disk_pct:
-            key = f"crawl_patrol:disk:{today}"
-            if not get_override(key) and await _send_patrol_alert(
+            key = ledger_key("disk", None, today)
+            if not is_marked(key) and await _send_patrol_alert(
                     "disk", "default", f"磁盘已用 {used_pct:.1f}%（{target}，预警线 {disk_pct}%）"):
                 try:
-                    set_override(key, "1")
+                    mark(key)
                 except Exception as e:
                     logger.warning("磁盘去重键写失败 %s: %s", key, e)
     except Exception as e:
