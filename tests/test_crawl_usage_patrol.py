@@ -192,3 +192,76 @@ class TestDiskPatrol:
         monkeypatch.setattr(settings, "crawl_disk_warn_pct", 85)
         asyncio.run(_usage_patrol_once())  # 不抛异常
         assert _disk_hist() == []
+
+
+# ───────────────────────── A2：发送异常不误抑制 + rule_id 列宽 ─────────────────────────
+# 背景：alert_history.rule_id VARCHAR(12) 装不下 crawl_anticrawl_pause(22) 等爬虫 rule_id，
+# MySQL 严格模式 DataError 被 _send_patrol_alert 的 except 吞掉 → 误写去重键 → 后续巡检轮
+# 被静默抑制。SQLite 不强制 VARCHAR 长度测不出此 bug，故此处验证：异常返回 False 不写键、
+# 模型/迁移列宽、长 rule_id 完整落库。
+
+class TestSendExceptionNoSuppress:
+    def test_send_patrol_alert_exception_returns_false(self, monkeypatch):
+        """发送异常 → 返回 False（调用方不写去重键，修复 background.py 误抑制）。"""
+        from octoever.alerts import senders as _senders
+        from octoever.background import _send_patrol_alert
+
+        async def _boom(*a, **k):
+            raise RuntimeError("webhook down")
+
+        monkeypatch.setattr(_senders, "send_alert_to_channels", _boom)
+        assert asyncio.run(_send_patrol_alert("quota", TENANT, "x")) is False
+
+    def test_exception_no_dedup_key_next_round_retries(self, monkeypatch):
+        """发送异常 → 不写去重键 → 下一轮仍重试（不静默吞掉预警）。"""
+        from octoever.alerts import senders as _senders
+        from octoever.background import _usage_patrol_once
+        from octoever.utils.settings_store import get_override
+        monkeypatch.setattr(settings, "crawl_quota_daily_pages", 100)
+        monkeypatch.setattr(settings, "crawl_quota_warn_pct", 80)
+        monkeypatch.setattr(shutil, "disk_usage", lambda p: _fake_disk_usage(50, 100))  # 磁盘不越线
+        _used(80)
+
+        calls = {"n": 0}
+
+        async def _boom(*a, **k):
+            calls["n"] += 1
+            raise RuntimeError("webhook down")
+
+        monkeypatch.setattr(_senders, "send_alert_to_channels", _boom)
+        asyncio.run(_usage_patrol_once())
+        asyncio.run(_usage_patrol_once())
+        assert calls["n"] == 2                       # 两轮都重试 → 未被去重键掐掉
+        assert get_override(_today_key("quota")) is None
+        assert _quota_hist() == []                   # 发送失败无历史记录
+
+
+class TestRuleIdColumnWidth:
+    def test_model_rule_id_is_varchar64(self):
+        from octoever.models.alerts import AlertHistory
+        assert AlertHistory.__table__.c.rule_id.type.length == 64
+
+    def test_migration_widens_rule_id(self):
+        """迁移 a7b8c9d0e1f2 加宽到 VARCHAR(64)，父级=SSO a6b7c8d9e0f1。"""
+        path = (pathlib.Path(__file__).resolve().parents[1] / "alembic" / "versions"
+                / "a7b8c9d0e1f2_widen_alert_history_rule_id.py")
+        assert path.exists()
+        text = path.read_text(encoding="utf-8")
+        assert "'a6b7c8d9e0f1'" in text
+        assert "existing_type=sa.String(length=12)" in text
+        assert "type_=sa.String(length=64)" in text
+
+    def test_long_rule_id_round_trips(self):
+        """crawl_anticrawl_pause（22 字符）完整落库不截断。"""
+        from octoever.alerts import get_alert_store
+        from octoever.models.alerts import AlertHistory
+        store = get_alert_store(TENANT)
+        store.add_history(AlertHistory(
+            channel="webhook", message="触发反爬暂停",
+            rule_id="crawl_anticrawl_pause", rule_name="触发反爬暂停",
+            task_id=TENANT, task_name="巡检", status="success",
+        ))
+        hist = store.get_rule_history("crawl_anticrawl_pause", days=3650, limit=10)
+        assert len(hist) == 1
+        assert hist[0].rule_id == "crawl_anticrawl_pause"
+        assert hist[0].rule_name == "触发反爬暂停"

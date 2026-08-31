@@ -498,7 +498,8 @@ async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
     渠道取平台级 `crawl_patrol_channels`（逗号分隔），空=不告警（返回 False）。链路复用
     `send_alert_to_channels → 盖 rule 元数据 → add_history`，整体 try/except 不冒泡
     （告警失败不影响巡检）。返回 True=本次确实发起告警（渠道已配置），调用方据此决定
-    是否写去重键 —— 渠道为空/未配置不写，避免管理员中途补渠道后被静默抑制。
+    是否写去重键 —— 渠道为空/未配置、以及发送异常（false=未完成）都不写，下一轮重试，
+    避免告警被静默吞掉或管理员中途补渠道后被误抑制。
     """
     from octoever.alerts.senders import send_alert_to_channels
     from octoever.alerts.store import get_alert_store
@@ -523,7 +524,7 @@ async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
         return True
     except Exception as e:
         logger.warning("%s发送失败: %s: %s", rule_name, type(e).__name__, e)
-        return True  # 已尝试（渠道已配置），仍写去重键防每轮刷屏
+        return False  # 发送失败=本次未完成，不写去重键，下一轮重试（防告警被静默吞掉）
 
 
 async def _usage_patrol_once() -> None:

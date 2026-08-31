@@ -55,7 +55,7 @@ class AlertHistory(Base):
 
     id: Mapped[str] = mapped_column(String(12), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    rule_id: Mapped[str] = mapped_column(String(12), default="")
+    rule_id: Mapped[str] = mapped_column(String(64), default="")
     rule_name: Mapped[str] = mapped_column(String(128), default="")
     task_id: Mapped[str] = mapped_column(String(64), default="")
     task_name: Mapped[str] = mapped_column(String(256), default="")
