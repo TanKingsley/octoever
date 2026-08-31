@@ -265,25 +265,25 @@ POST /crawl/sources/{id}/run (或调度器)
 
 | # | 弊病 | 位置 | 后果 |
 |---|---|---|---|
-| A1 | **viewer 可读采集源明文密钥**：GET /sources 与 GET /sources/{id} 原样返回 `fetch.proxy`（内嵌 `user:pass@`）/ `fetch.cookies` / `fetch.login`（账号密码）/ `fetch.headers`（Authorization 等）。production-gaps D4「API 返回已脱敏」**失实**（只有快照 versioning._sanitize_config 脱敏了） | routes.py:283-314 | 任何 viewer 都能拿到全部采集源的登录凭据/代理口令 → 横向越权 |
-| A2 | **告警 rule_id 列宽截断**：AlertHistory.rule_id 是 VARCHAR(12)，crawl 写入 `crawl_failure`(13)/`crawl_anticrawl_pause`(22)/`crawl_quota_warn`(16)/`crawl_disk_warn`(15) 全超长（仅 `drift` 安全）。MySQL 严格模式 DataError 被调用方吞掉 → **渠道已发但历史不落**；background.py:526 把异常当「已尝试」返回 True → 当天去重键照写、**后续巡检被静默抑制**。SQLite 因 VARCHAR 不强制长度而掩盖 | models/alerts.py:58 + 迁移 29c7527092c6:42 | 告警台账静默丢数据 + 配额/磁盘预警在线上静默停摆 |
-| A3 | **Tenant.config 跨 store 并发写丢 key**：datasource_store / data_source_store / source_store 三 store 对同一行 Tenant.config 各自「深拷贝读→改→整包写回」，锁仅各自实例内 threading 锁，**无跨 store/跨进程锁**（无 SELECT FOR UPDATE）。并发写不同 key 互相覆盖；data_source_store 的 `_save_config` 用 `row.config=dict(cfg)` 未深拷贝（datasource_store 修过「内容相等视为无变化」坑、台账未同步） | source_store.py:196 / data_source_store.py:82 / datasource_store.py:54 | 并发建台账 + 建落库连接时丢 key；多实例部署完全无防护 |
+| A1 | ✅ 已落地（bfe0051）：采集源凭据脱敏 + 编辑留空不抹存量凭据（redact_source_for_api 白名单剥 fetch 凭据，引擎仍读完整值） | routes.py + crawl/redact.py | 已消除 |
+| A2 | ✅ 已落地（17a6502）：rule_id 加宽 VARCHAR(64)（迁移 a7b8c9d0e1f2）+ 巡检发送异常不写去重键、下一轮重试 | models/alerts.py + background.py | 已消除 |
+| A3 | ✅ 已落地（1282c42）：三 store 共享租户 RLock + SELECT FOR UPDATE + deepcopy 写回（TenantConfigStoreMixin） | source_store / data_source_store / datasource_store | 已消除 |
 
 ### B 功能正确性
 
 | # | 弊病 | 位置 | 后果 |
 |---|---|---|---|
-| B1 | **前端「落库数据库」下拉断链**：SourceFormModal 调 `/api/v1/datasources`（404），实际端点是 `/api/v1/admin/datasources` → 下拉恒 404、永远回退手填 ds_id 文本输入。能力报告「输出配置数据源下拉」承诺是坏的 | SourceFormModal.vue:472 | 用户必须手填库 id，极易配错目标库 |
-| B2 | **质量护栏名不副实**：quality.py 只有 `empty` 驱动告警闩锁；`low_text`/`dedup_ratio` 只进 quality_flags 展示、从不触发；`crawl_quality_max_dedup_ratio`/`ratio_enabled`/`min_ratio` 三个配置键**全库零读取**（死键）。文档声称「空产出/全重复/低文本」三信号实际是 1 信号 + 2 展示字段 | quality.py:39-111 + config.py:156-158 | 重复页泛滥/低质量页不告警，与文档承诺不符 |
-| B3 | **robots 网络错误 = 放行（文档与代码自相矛盾）**：robots.py:60 docstring 说「网络失败保守拒绝」，但 `_load` 失败存 `{}`、`allow()` 对空规则直接 `return True`；且失败时把 origin 缓存成 `{}` 污染本次运行后续判定。compliance 侧（compliance.py:88-89）反而是保守拒绝——**同一模块两套口径** | robots.py:60,78-98 | 目标站 robots.txt 服务抖动时，违反 robots 协议抓取 |
-| B4 | **host 归一化三口径分裂**（optimization P1#6 未修）：`extract_host`（去端口，security.py:30）/ `domain_of`（留端口，robots.py:53）/ `bare_domain`（留端口，security.py:161）并存；routes.py:116 传 extract_host 进 host_in_allowed（其注释要求留端口），engine 运行时 `_allowed` 用 domain_of、黑名单用 extract_host——同一 URL 三处三种 host | security.py / robots.py / engine.py:293,299 / routes.py:116 / compliance.py:70 | 同源 create 放行 / compliance 拒绝 / 运行时拦截，端口源行为不可预测 |
-| B5 | **XPath 源被自动合规检查误拒**（P1#8 未修）：parser._select 已支持 XPath，compliance._selector_check 仍用 `doc.cssselect()` → XPath 选择器源引擎能跑、提交审批永远被拒 | compliance.py:140 | XPath 源无法通过审批（自相矛盾） |
-| B6 | **列表/sitemap/整站单页错误无容错**（P1#10 未修）：list_page/sitemap/whole_site 三处 `await _get` 裸调无 try/except，单页连接错误整轮 error；与「单 URL 失败不中断」声明（code-map 2.2）矛盾。仅详情循环有容错 | engine.py:369,402,454 | 目标站一个超时 URL 即丢整批数据 |
-| B7 | **配额 check-then-act 并发双花**（P1#5 未修）：launch_run 先查余额、实际落账在 finish_run；两个不同源并发启动可同时过检 → 超配额。且 budget 预扣 vs fetched 后记口径错位：失败请求扣预算却不计 fetched | runner.py:83 + engine.py:250-267 | 配额制形同虚设（跨源并发场景）；配额被失败请求提前耗尽 |
-| B8 | **update 子键无钳制**（P1#11 未修）：source_store.update 对 fetch/parse/schedule 裸合并、顶层键直赋，无 create 同源钳制；PUT 可把 rate_per_min 写成垃圾、schedule.hour 越界 | source_store.py:300-324 | 坏值打爆运行与调度；create/update 校验不同源 |
-| B9 | **抽取/直落两条落库路径联动开关不对称**：抽取路径 engine_persist.py:154-155 对 crawl 源**无条件**做可查性接线；直落路径 persist.py:134 受 effective_extraction_link 门控（默认关）。同一份 crawl 数据走两条路径，schema 索引行为不同——开关只对一半生效 | engine_persist.py:154 / persist.py:134 | 「闭环联动」开关语义按路径漂移，用户难以预期 |
-| B10 | **黑名单重定向是「抓后拦」**：follow_redirects=True 已把请求发到黑名单域才查 resp.history → 对黑名单域请求已实际发生，仅放弃结果（V2 应 event_hook 事前拦） | fetcher.py:99-103 | 合规面：黑名单域被访问了才拦截 |
-| B11 | **调度重试死循环**：`_retry_due_runs` 配额耗尽时 `reschedule_retry(+5min)`，配额长期不恢复则该行**每 5 分钟永久重排期**，不报错不终局 | scheduler.py:136-138 | 脏任务行无限挂起 |
+| B1 | ✅ 已落地（3134a90）：落库数据库下拉端点断链修复（SourceFormModal 改 `/api/v1/admin/datasources`） | SourceFormModal.vue | 已消除 |
+| B2 | ✅ 已落地（5dc9bec）：质量护栏全信号——low_text/dedup_ratio 接入闩锁与告警，三死配置键启用 | quality.py + config.py | 已消除 |
+| B3 | ✅ 已落地（07c36d5）：robots 网络错误保守拒绝，docstring 与代码口径统一 | robots.py | 已消除 |
+| B4 | ✅ 已落地（07c36d5）：host 匹配口径归一（security.py `_host_key` 统一全链路） | security.py / engine.py / compliance.py | 已消除 |
+| B5 | ✅ 已落地（07c36d5）：XPath 源合规复用 parser._select，审批放行 | compliance.py | 已消除 |
+| B6 | ✅ 已落地（a6a38e0）：列表/sitemap/整站单页连接错误不再中断整轮 | engine.py | 已消除 |
+| B7 | ✅ 已落地（7b02635）：配额启动预留原子占坑，check-then-act 并发双花消除 | runner.py + engine.py | 已消除 |
+| B8 | ✅ 已落地（6cc9e33）：update 子键同源钳制（fetch/parse/schedule 复用 create 钳制，凭据空值保留） | source_store.py | 已消除 |
+| B9 | ✅ 已落地（2730115）：抽取/直落两路径统一走 effective_extraction_link | engine_persist.py / persist.py | 已消除 |
+| B10 | ✅ 已落地（d7f4365）：黑名单重定向改 event_hook 事前拦（httpx response hook），不再「抓后拦」 | fetcher.py | 已消除 |
+| B11 | ✅ 已落地（4d9b0ad）：调度重试配额耗尽退避到配额重置点，不再死循环挂起 | scheduler.py | 已消除 |
 
 ### C 死配置 / 文档漂移
 
@@ -301,23 +301,23 @@ POST /crawl/sources/{id}/run (或调度器)
 | # | 弊病 | 位置 |
 |---|---|---|
 | D1 | ✅ 已落地（1282c42）：三 store 接 TenantConfigStoreMixin（共享租户 RLock + SELECT FOR UPDATE + deepcopy 写回） | 1282c42 |
-| D2 | data_source_store 硬编码键名 `"crawl_sources"`（与 source_store._CONFIG_KEY 重复字面量，不同步即漂移） | data_source_store.py:128 |
-| D3 | usage `by_source[:50]` 截断无分页；`_raw_bytes` rglob 全盘扫描慢（大盘每次请求全扫） | usage.py:28-59,154 |
-| D4 | 两套 `get_tenant` 实现重复（行为一致但易漂移） | api/deps.py:46 vs routes_extraction_utils.py:35 |
-| D5 | `_ensure_crawl_landing_queryable` 反向依赖 `admin.routes._parse_db_url`（抽取引擎耦合 admin 域） | engine_persist.py:249 |
-| D6 | schema 索引缓存 `_SCHEMA_INDEXED` 进程内 dict：无 TTL/上限/分布式一致性；每次落库仍触发全量内省 + Chroma 集合比对，并发首查可能双重建 | api/deps.py:331,391 |
-| D7 | GET_LOCK 失败降级「无锁放行」（locks.py:107-116）→ 锁服务异常时单飞静默失效；SQLite 回退仅进程内 | locks.py |
-| D8 | persist 与 versioning 两处重复 `ALTER TABLE ... ADD COLUMN` f-string 进 sa.text（表名已白名单、列名固定集合，不可注入但重复） | persist.py:93 / versioning.py:305 |
-| D9 | 告警发送两段几乎逐字重复（runner._send_failure_alert / _send_pause_alert） | runner.py:289-348 |
-| D10 | platform_settings 语义混用（配置覆盖 + 巡检去重账本），无 key 前缀治理 | settings_store.py / background.py |
+| D2 | ✅ 已落地（5eac9b3）：采集源列表键名单点事实源（data_source_store 改读 source_store._CONFIG_KEY） | data_source_store.py |
+| D3 | ✅ 已落地（820cf0b）：大盘按源分页 + 目录扫描 TTL 缓存 | usage.py |
+| D4 | ✅ 已落地（9366080）：两套 get_tenant 收敛，routes_extraction_utils 薄委托 deps | api/deps.py + routes_extraction_utils.py |
+| D5 | ✅ 已落地（12684b6）：三份 DB URL 解析/拼接收敛 utils/db_url.py 单点事实源 | engine_persist.py + admin.routes |
+| D6 | ✅ 已落地（c2a5679）：schema 索引缓存加 TTL/上限/并发锁，稳态省 Chroma 往返 | api/deps.py |
+| D7 | ✅ 已落地（37b75f9）：GET_LOCK 失败改 fail-closed（锁服务异常不放行）+ 超长锁名折叠越界修复 | locks.py |
+| D8 | ✅ 已落地（3ae520c）：落库补列与版本恢复补列共用 add_missing_columns | persist.py / versioning.py |
+| D9 | ✅ 已落地（2e66ebc）：runner 反爬暂停/任务失败告警共用 _send_crawl_alert | runner.py |
+| D10 | ✅ 已落地（3aaa8ce）：巡检去重账本独立 API，与配置覆盖语义分离 + 强制 key 前缀 | settings_store.py / background.py |
 
 ### E 体验 / 认知成本
 
 | # | 弊病 | 位置 |
 |---|---|---|
-| E1 | **「数据源」术语三撞车**：侧边栏「数据源管理」= 台账 sds_*，采集源表单「落库数据库（NL2SQL）」= ds_*，任务抽屉「数据源」= ds_*；gaps doc C 方向「台账→站点档案」改名**未实施** | App.vue:157-173 + SourceFormModal:256 |
-| E2 | ✅ 已落地（384fe06）：非超管状态折叠为「运行中/已停止/异常」折叠态（审批/启用细节灰色小字后缀），启用开关列仅超管显示；采集源名下方重复 pill 已移除 | SourcesView.vue |
-| E3 | **6 步向导全程高级参数**：运维词汇表（类型/种子/授权域名/robots/限速/并发/XPath/cron/黑名单/配额/原始 HTML 保留…）；模板非默认路径（空态引导卡无模板入口）；gaps doc A/B 方向（简单模式/模板优先）**未实施** | SourceFormModal.vue |
+| E1 | ✅ 已落地（86380ee）：「数据源」术语收敛——台账改称「站点档案」（侧边栏/标题/表单），消灭最大歧义源 | App.vue + DataSourcesView + SourceFormModal |
+| E2 | ✅ 已落地（00b7e9d + 384fe06）：单行状态不再重复渲染（名称旁 pill 移除）；非超管折叠为「运行中/已停止/异常」折叠态（审批/启用细节灰色小字后缀），启用开关列仅超管显示 | SourcesView.vue |
+| E3 | ✅ 已落地（1d4da14）：两级界面 + 模板优先（gaps doc A+B）——新建默认「简单模式」粘 URL → 自动识别（POST /crawl/detect + crawl/detect.py）→ 保存，XPath/cron/黑名单/配额收进「高级模式」；顶栏新建默认弹模板市场（含「直接新建」跳简单模式），空态引导卡补手动新建 + 模板入口；识别推荐模板可一键应用回填 | SourceFormModal + crawl/detect.py + TemplateMarketModal |
 | E4 | ✅ 已落地（1cb8382）：新增 `crawl_auto_approve` 开关（超管可关审批流，合规检查通过即自动批准启用；复用 platform_settings，PUT /crawl/config/auto_approve） | ApprovalView + source_store 状态机 |
 | E5 | ✅ 已落地（53789e0）：配额加载态（quotaLoaded 就绪前不显「未启用」）、列表骨架屏（skel-row shimmer）、详情深链竞态（loading 骨架先于 not-found）、TasksView 刷新 busy 绑定 | 各视图 |
 | E6 | ✅ 已落地（6854d40）：8 弹窗（含嵌套 dialog）补 role/aria-modal/aria-label；图标按钮 title 补 aria-label | components/ |
@@ -325,28 +325,34 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ---
 
-## 11. 优化方向（分层建议，供下一份优化计划展开）
+## 11. 历史优化方向 —— 已全部落地
 
-> 以下仅为方向，具体排期/方案需另出计划文档。与 docs/crawler-optimization.md、crawler-production-gaps.md 的 A-F 方向互补。
+> 第 10 节弊病清单曾列出的 P0/P1/P2/体验四层优化方向**已逐项落地**（commit 见第 10 节各表）：A1-A3、B1-B11、C1-C6、D1-D10、E1-E7 全部 ✅；gaps doc 六方向 A-F 也全部 ✅。本节保留原方向清单作回溯对照。
 
-**P0 — 安全/数据完整性（先修）**
-1. A1 采集源明文密钥脱敏：GET /sources 列表/详情返回前按 `_sanitize_config` 同款白名单剥 cookies/login/proxy userinfo/凭据头（`_resolve_data_source_link` 前不动引擎真值）；**编辑回显走单独端点**（editor+）。
-2. A2 rule_id 列宽：扩到 VARCHAR(64) 或改用短规则 id；background 巡检「异常当已尝试」改「异常不写去重键」。
-3. A3 Tenant.config 写锁统一：三 store 抽公共 `_locked` mixin + `SELECT ... FOR UPDATE`（或 meta 库单行锁表），跨 store 写路径串行化。
+### P0 — 安全 / 数据完整性
 
-**P1 — 功能正确性**
-4. B1 断链修复：SourceFormModal 改 `/api/v1/admin/datasources`（顺带对齐后端权限）。
-5. B2 质量全信号：low_text/dedup_ratio 接入闩锁与告警，删或启用三个死配置键。
-6. B3 robots 保守拒绝 + B4 host 口径统一（抽一个 `normalize_host`）+ B5 XPath 合规复用 parser._select。
-7. B6 列表/sitemap/整站单页容错（复用详情循环的 try/except 模式）。
-8. B7 配额原子预留（start_run 时 `UPDATE ... SET fetched += budget` 预留，或 finish 时按实际回写差额）。
-9. B9 两条落库路径开关统一（抽取路径也走 effective_extraction_link）。
+- ✅ A1 采集源明文密钥脱敏（bfe0051）——`crawl/redact.py` 白名单剥凭据，编辑留空不抹存量。
+- ✅ A2 rule_id 列宽加宽 VARCHAR(64) + 巡检异常不写去重键（17a6502）。
+- ✅ A3 Tenant.config 跨 store 写串行化（1282c42，TenantConfigStoreMixin）。
 
-**P2 — 结构 / 死配置**
-10. ✅ C1/C2/C3 死键清理 + C4/C5 已落地（commit 见表）；✅ D1 store mixin 抽取（随 A3）；剩 **D3 usage 分页 + 索引；D4/D5 重复实现收敛；D6-D10**。
+### P1 — 功能正确性
 
-**体验（gaps doc A-F）**
-11. A 简单模式（粘 URL 自动识别）+ B 模板优先（新建默认弹模板 + 空态引导）；C 术语收敛；E/F 空态引导 + 审批流可关。
+- ✅ B1 落库数据库下拉断链修复（3134a90）。
+- ✅ B2 质量护栏全信号（5dc9bec）。
+- ✅ B3+B4+B5 robots 保守拒绝 / host 口径归一 / XPath 审批放行（07c36d5）。
+- ✅ B6 列表/sitemap/整站单页容错（a6a38e0）。
+- ✅ B7 配额原子预留（7b02635）。
+- ✅ B9 两路径联动开关统一（2730115）。
+
+### P2 — 结构 / 死配置
+
+- ✅ C1-C6 死键清理 + 文档漂移修正；✅ D1-D10 结构债全清（commit 见表）。
+
+### 体验（gaps doc A-F）
+
+- ✅ A 简单模式 + B 模板优先（1d4da14）；✅ C 术语收敛（86380ee）；✅ D/E 状态折叠 + 空态引导（384fe06）；✅ F 审批流可关（1cb8382）。
+
+> 超出弊病清单的后续方向（非缺陷）：深度 DNS 反解 SSRF 校验（security.py V2，域名解析后才指向内网者）、schema 索引缓存分布式一致性（当前 TTL 进程内）、多实例调度协调。
 
 ---
 
