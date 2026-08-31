@@ -250,8 +250,9 @@ async def _ensure_crawl_landing_queryable(tenant_id: str, datasource_id: str | N
         if not datasource_id:
             url = resolve_tenant_database_url(tenant_id)
             if url:
-                from ..admin.routes import _parse_db_url
-                parts = _parse_db_url(url)
+                # D5：不再反向依赖 admin.routes，用 utils/db_url 单点事实源
+                from ..utils.db_url import parse_db_url
+                parts = parse_db_url(url)
                 exists = any(
                     it.get("db_type") == parts["db_type"] and it.get("db_name") == parts["db_name"]
                     for it in ds.list(tenant_id)

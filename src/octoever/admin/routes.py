@@ -208,59 +208,9 @@ def _write_env_file(updates: dict[str, str]) -> None:
     logger.info(f"配置已更新: {list(updates.keys())}")
 
 
-def _parse_db_url(url: str) -> dict:
-    """解析 DATABASE_URL 为独立字段。"""
-    result = {"db_type": "sqlite", "db_host": "", "db_port": "", "db_user": "", "db_pass": "", "db_name": ""}
-    if not url:
-        return result
-    try:
-        # sqlite:///path
-        if url.startswith("sqlite:///"):
-            result["db_type"] = "sqlite"
-            result["db_name"] = url.replace("sqlite:///", "")
-            return result
-        # dialect+driver://user:pass@host:port/db
-        proto, rest = url.split("://", 1)
-        if "+" in proto:
-            result["db_type"] = proto.split("+")[0]
-        else:
-            result["db_type"] = proto
-        if "@" in rest:
-            auth, hostpart = rest.split("@", 1)
-            if ":" in auth:
-                result["db_user"], result["db_pass"] = auth.split(":", 1)
-            else:
-                result["db_user"] = auth
-            if "/" in hostpart:
-                host_port, dbname = hostpart.split("/", 1)
-                if ":" in host_port:
-                    result["db_host"], result["db_port"] = host_port.split(":", 1)
-                else:
-                    result["db_host"] = host_port
-                result["db_name"] = dbname.split("?")[0]
-            else:
-                result["db_host"] = hostpart
-    except Exception as e:
-        logger.warning(f"数据库连接串解析失败: {e}")
-    return result
-
-
-def _compose_db_url(parts: dict) -> str:
-    """从独立字段拼接 DATABASE_URL。"""
-    db_type = parts.get("db_type", "sqlite")
-    if db_type == "sqlite":
-        return f"sqlite:///{parts.get('db_name', 'data/dev.db')}"
-    driver_map = {"mysql": "pymysql", "postgresql": "psycopg2", "oracle": "oracledb", "mssql": "pyodbc"}
-    driver = driver_map.get(db_type, "")
-    prefix = f"{db_type}+{driver}" if driver else db_type
-    user = parts.get("db_user", "")
-    pwd = parts.get("db_pass", "")
-    host = parts.get("db_host", "localhost")
-    port = parts.get("db_port", "")
-    db = parts.get("db_name", "")
-    auth = f"{user}:{pwd}@" if user else ""
-    port_s = f":{port}" if port else ""
-    return f"{prefix}://{auth}{host}{port_s}/{db}"
+# D5：DB URL 解析/拼接收敛到 utils/db_url.py 单点事实源（extraction 层不再反向依赖本模块）。
+from ..utils.db_url import compose_db_url as _compose_db_url
+from ..utils.db_url import parse_db_url as _parse_db_url
 
 
 def _mask_value(key: str, val: str) -> str:

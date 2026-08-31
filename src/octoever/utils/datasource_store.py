@@ -25,21 +25,9 @@ _CONFIG_KEY = "datasources"
 
 
 def compose_db_url(parts: dict) -> str:
-    """从独立字段拼接 DATABASE_URL（与 admin/routes.py `_compose_db_url` 同逻辑）。"""
-    db_type = (parts.get("db_type") or "sqlite").strip().lower()
-    if db_type == "sqlite":
-        return f"sqlite:///{parts.get('db_name', 'data/dev.db')}"
-    driver_map = {"mysql": "pymysql", "postgresql": "psycopg2", "oracle": "oracledb", "mssql": "pyodbc"}
-    driver = driver_map.get(db_type, "")
-    prefix = f"{db_type}+{driver}" if driver else db_type
-    user = parts.get("user", "")
-    pwd = parts.get("pass", "")
-    host = parts.get("host", "localhost")
-    port = parts.get("port", "")
-    db = parts.get("db_name", "")
-    auth = f"{user}:{pwd}@" if user else ""
-    port_s = f":{port}" if port else ""
-    return f"{prefix}://{auth}{host}{port_s}/{db}"
+    """从独立字段拼接 DATABASE_URL（D5：收敛到 utils/db_url 单点事实源，兼容 user/host 键）。"""
+    from .db_url import compose_db_url as _compose_db_url
+    return _compose_db_url(parts)
 
 
 def to_public(item: dict) -> dict:
