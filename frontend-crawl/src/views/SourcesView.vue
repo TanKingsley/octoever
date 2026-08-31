@@ -29,7 +29,7 @@
                 <th>状态</th>
                 <th>类型</th>
                 <th>域名</th>
-                <th>所属数据源</th>
+                <th>所属站点</th>
                 <th>限速</th>
                 <th>启用</th>
                 <th>创建人</th>
@@ -66,7 +66,7 @@
                   <template v-if="(s.allowed_domains || []).length > 1"> +{{ s.allowed_domains.length - 1 }}</template>
                 </td>
                 <td>
-                  <a v-if="s.data_source_name" class="ds-count-link" :title="'查看归属数据源台账'" @click.stop="openDs(s)">{{ s.data_source_name }}</a>
+                  <a v-if="s.data_source_name" class="ds-count-link" :title="'查看归属站点档案'" @click.stop="openDs(s)">{{ s.data_source_name }}</a>
                   <span v-else class="muted">—</span>
                 </td>
                 <td class="muted">{{ (s.fetch && s.fetch.rate_per_min) || 0 }}/分</td>
@@ -146,7 +146,7 @@ const store = useSourceStore()
 const ui = useUiStore()
 const confirm = useConfirmStore()
 
-function openDs(s) { if (s.data_source_id) ui.openDsDetail(s.data_source_id, 'info') }  // 采集源 → 归属数据源台账
+function openDs(s) { if (s.data_source_id) ui.openDsDetail(s.data_source_id, 'info') }  // 采集源 → 归属站点档案
 
 const q = ref('')
 const st = ref('')
@@ -188,7 +188,7 @@ function toggleAll(e) {
   sel.value = e.target.checked ? filtered.value.map(s => s.id) : []
 }
 
-/* 客户端分页（与数据源管理同款） */
+/* 客户端分页（与站点档案同款） */
 const page = ref(1)
 const pageSize = 10
 const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))

@@ -26,7 +26,7 @@
             <thead>
               <tr>
                 <th style="width:34px"><input type="checkbox" :checked="allChecked" @change="toggleAll" /></th>
-                <th>数据源</th>
+                <th>站点</th>
                 <th>主域名</th>
                 <th>业务分类</th>
                 <th>标签</th>
@@ -78,7 +78,7 @@
               </tr>
               <tr v-if="!filtered.length">
                 <td colspan="12" class="empty-state empty-cell">
-                  {{ dsStore.dataSources.length ? '没有匹配的数据源，调整筛选试试。' : '还没有数据源 —— 点击右上角「新建数据源」或「批量导入」开始。' }}
+                  {{ dsStore.dataSources.length ? '没有匹配的站点，调整筛选试试。' : '还没有站点 —— 点击右上角「新建站点」或「批量导入」开始。' }}
                 </td>
               </tr>
             </tbody>
@@ -153,7 +153,7 @@ function toggleAll(e) {
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
 async function remove(d) {
-  if (!(await confirm.ask({ title: '删除数据源', message: `确定删除数据源「${d.name}」？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
+  if (!(await confirm.ask({ title: '删除站点', message: `确定删除站点「${d.name}」？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
   await dsStore.removeDataSource(d.id, d.name)
 }
 
@@ -163,7 +163,7 @@ const batchBusy = ref(false)
 /* 批量启停：只翻转 enabled !== 目标的行（后端守卫文案浮出时用 toast 承接） */
 async function batchToggle(on) {
   const targets = sel.value.slice()
-  if (!(await confirm.ask({ title: on ? '批量启用' : '批量停用', message: `${on ? '启用' : '停用'}已选 ${targets.length} 个数据源？`, confirmText: on ? '启用' : '停用' }))) return
+  if (!(await confirm.ask({ title: on ? '批量启用' : '批量停用', message: `${on ? '启用' : '停用'}已选 ${targets.length} 个站点？`, confirmText: on ? '启用' : '停用' }))) return
   batchBusy.value = true
   try {
     for (const id of targets) {
@@ -177,7 +177,7 @@ async function batchToggle(on) {
 }
 async function batchRemove() {
   const targets = sel.value.slice()
-  if (!(await confirm.ask({ title: '批量删除数据源', message: `确定删除已选 ${targets.length} 个数据源？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
+  if (!(await confirm.ask({ title: '批量删除站点', message: `确定删除已选 ${targets.length} 个站点？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
   batchBusy.value = true
   try {
     for (const id of targets) await dsStore.removeDataSource(id)

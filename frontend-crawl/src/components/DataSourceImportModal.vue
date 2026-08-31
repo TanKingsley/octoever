@@ -2,7 +2,7 @@
   <div class="modal-overlay" v-escape="close" @click.self="close">
     <div class="modal-box compact">
       <div class="modal-header">
-        <span class="modal-title">批量导入数据源</span>
+        <span class="modal-title">批量导入站点</span>
         <span class="muted" style="font-size:12px;margin-left:6px">每行「名称, 域名[, 分类]」· 逗号中英文均可 · 空行 / # 注释跳过</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>

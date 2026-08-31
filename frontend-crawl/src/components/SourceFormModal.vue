@@ -23,7 +23,7 @@
         </div>
         <div v-if="sourceApproved" class="reapprove-banner">
           <span v-html="app.icons.alert"></span>
-          <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型 / 归属数据源）修改将重新走审批并自动停用。</span>
+          <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型 / 归属站点）修改将重新走审批并自动停用。</span>
         </div>
         <div class="form-card wizard-page" v-show="activeStep === 0">
           <div class="form-card-head"><span class="num">①</span><b>基础</b></div>
@@ -63,21 +63,21 @@
               </div>
               <div class="form-group full ds-link-block">
                 <label class="form-label">
-                  <span>归属数据源 <span class="muted" style="font-weight:400">（站点台账）</span></span>
+                  <span>归属站点 <span class="muted" style="font-weight:400">（站点台账）</span></span>
                   <span v-if="sourceApproved" class="sens-tag">敏感</span>
                 </label>
                 <div class="radio-row">
                   <label class="chk-row"><input type="radio" value="" v-model="form.link_mode" /> 不归属（独立站点，自填域名）</label>
-                  <label class="chk-row"><input type="radio" value="linked" v-model="form.link_mode" /> 归属已有数据源</label>
+                  <label class="chk-row"><input type="radio" value="linked" v-model="form.link_mode" /> 归属已有站点</label>
                 </div>
                 <template v-if="form.link_mode === 'linked'">
                   <select class="form-select" v-model="form.data_source_id" style="margin-top:8px">
-                    <option value="">选择数据源…</option>
+                    <option value="">选择站点…</option>
                     <option v-for="d in linkedOptions" :key="d.id" :value="d.id">{{ d.name }}（{{ d.domain }}）</option>
                   </select>
                   <div v-if="selectedDs" class="lock-hint">
                     <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
-                    主域名由数据源决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改（服务端强制）；种子 URL 须在该主域名内。
+                    主域名由站点决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改（服务端强制）；种子 URL 须在该主域名内。
                   </div>
                   <div v-if="selectedDs && seedLinks.length" class="ds-seed-links">
                     <label v-for="u in seedLinks" :key="u.id" class="chk-row seed-link">
@@ -87,7 +87,7 @@
                     </label>
                   </div>
                   <div v-else-if="selectedDs" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
-                    该数据源暂无启用的入口链接 —— 请先到「数据源管理 → 入口链接」添加，或手动填写种子 URL。
+                    该站点暂无启用的入口链接 —— 请先到「站点档案 → 入口链接」添加，或手动填写种子 URL。
                   </div>
                 </template>
               </div>
@@ -100,7 +100,7 @@
                 <textarea class="form-textarea" :disabled="linkLocked" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn（留空则不限）" />
                 <div v-if="linkLocked" class="lock-hint" style="margin-top:6px">
                   <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
-                  主域名由归属数据源决定，归属后不可修改（服务端强制）。
+                  主域名由归属站点决定，归属后不可修改（服务端强制）。
                 </div>
                 <div v-else-if="!lst(form.allowed_domains).length" class="field-note" style="color:var(--c-required);font-size:12px;margin-top:6px">
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
@@ -467,7 +467,7 @@ const dss = ref([])
 const dsOk = ref(false)
 onMounted(async () => {
   store.loadCrawlConfig()  // 全局域名黑名单等运行配置（表单实时警告）
-  dsStore.loadDataSources()  // 归属数据源下拉候选（静默）
+  dsStore.loadDataSources()  // 归属站点下拉候选（静默）
   try {
     const r = await app.api('/api/v1/admin/datasources', { _silent: true })
     const arr = await r.json()
@@ -492,7 +492,7 @@ function safeJson(s, label) {
 function blank() {
   return {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
-    data_source_id: '', link_mode: '',  // 归属数据源（站点台账）：'' = 不归属 | 'linked' = 归属
+    data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '' },
@@ -558,14 +558,14 @@ if (isEdit) {
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
   form.alerts = { enabled: !!al.enabled, channels: al.channels || [] }
   form.crawl = { max_depth: c.max_depth ?? 4, max_pages: c.max_pages ?? 500, min_content_len: c.min_content_len ?? 300 }
-  form.data_source_id = (s.data_source_id || '').trim()  // 编辑预填归属数据源
+  form.data_source_id = (s.data_source_id || '').trim()  // 编辑预填归属站点
   form.link_mode = form.data_source_id ? 'linked' : ''
   syncChecks()  // 只读对齐勾选（不覆盖既有 seeds，lastSeedSource 防重填）
 }
 
-/* ── 归属数据源联动：下拉选项 / 勾选入口链接 ↔ 种子 URL 双向同步 ──
-   - 归属某数据源 → 服务端强制 allowed_domains = 该源主域名（前端只读提示 + 兜底）；
-   - 勾选列表 = 该数据源启用的入口链接，勾选即并入 seeds；手改种子时反同步勾选。 */
+/* ── 归属站点联动：下拉选项 / 勾选入口链接 ↔ 种子 URL 双向同步 ──
+   - 归属某站点 → 服务端强制 allowed_domains = 该源主域名（前端只读提示 + 兜底）；
+   - 勾选列表 = 该站点启用的入口链接，勾选即并入 seeds；手改种子时反同步勾选。 */
 const linkedOptions = computed(() =>
   dsStore.dataSources.filter(d => d.enabled || d.id === form.data_source_id))  // 启用 + 当前归属（已停用也可见）
 const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
@@ -589,7 +589,7 @@ function onSeedCheck() {
   form.seeds = txt([...base, ...links])
 }
 
-/* 切归属模式 / 换数据源 → 强制主域名 = 该源域名，并对齐勾选 */
+/* 切归属模式 / 换站点 → 强制主域名 = 该源域名，并对齐勾选 */
 watch([() => form.link_mode, () => form.data_source_id], ([mode, id]) => {
   if (mode !== 'linked') { form.data_source_id = ''; return }
   const ds = dsStore.dataSources.find(d => d.id === id)
@@ -696,7 +696,7 @@ function buildPayload() {
     type: form.type,
     seeds: lst(form.seeds),
     allowed_domains: lst(form.allowed_domains),
-    data_source_id: (form.data_source_id || '').trim(),  // 归属数据源（站点台账，sds_*；后端强约束）
+    data_source_id: (form.data_source_id || '').trim(),  // 归属站点（站点台账，sds_*；后端强约束）
     respect_robots: form.respect_robots,
     user_agent: form.user_agent.trim() || 'OctoEverDataBot/1.0',
     fetch: {
@@ -741,7 +741,7 @@ async function submit() {
   if (sourceApproved.value && sc.any) {
     const changed = [
       sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
-      sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属数据源' : '',
+      sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属站点' : '',
     ].filter(Boolean).join('、')
     if (!(await confirm.ask({ title: '修改敏感字段', message: `修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`, confirmText: '确认保存' }))) return
   }

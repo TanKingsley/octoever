@@ -43,7 +43,7 @@
         <div class="kv"><span class="kv-k">采集类型</span><span class="kv-v">{{ TYPE_LABEL[src.type] || src.type }}</span></div>
         <div class="kv"><span class="kv-k">种子 URL</span><span class="kv-v mono">{{ seeds }}</span></div>
         <div class="kv"><span class="kv-k">允许域名</span><span class="kv-v">{{ arr(src.allowed_domains) }}</span></div>
-        <div class="kv"><span class="kv-k">归属数据源</span>
+        <div class="kv"><span class="kv-k">归属站点</span>
           <span class="kv-v"><a v-if="src.data_source_id" class="ds-count-link" @click="openDs">{{ src.data_source_name || '台账' }}</a><span v-else>—</span></span>
         </div>
         <div class="kv"><span class="kv-k">遵守 robots</span><span class="kv-v">{{ yesNo(src.respect_robots) }}</span></div>

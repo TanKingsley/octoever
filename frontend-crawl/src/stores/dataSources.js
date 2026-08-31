@@ -1,5 +1,5 @@
-/* 数据源 store —— 站点资产台账（数据源管理模块）。
-   此处「数据源」= 站点台账（sds_*，主域名/分类/标签/入口链接），
+/* 站点档案 store —— 站点资产台账（E1 术语收敛：UI 称「站点档案」/「站点」，不再用「数据源」）。
+   此处「站点」= 台账（sds_*，主域名/分类/标签/入口链接），
    与既有 NL2SQL 落库数据源（/admin/datasources，ds_*，output.datasource_id）语义不同。
    写操作全部 catch + toast 浮出后端守卫文案（400 业务失败：删除保护/主域名重复/被引用等）。 */
 import { defineStore } from 'pinia'
@@ -19,7 +19,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
   const canWrite = computed(() => isAdmin.value)
 
-  /* 数据源列表（静默加载：首次无数据不打扰；驾驶舱菜单 badge 同步）。
+  /* 站点列表（静默加载：首次无数据不打扰；驾驶舱菜单 badge 同步）。
      loading 置位让列表页刷新按钮 spinner/禁用、批量栏 .disabled 生效（A2 修复）。 */
   async function loadDataSources() {
     loading.value = true
@@ -45,7 +45,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
       ? await app.api('/api/v1/crawl/data-sources/' + id, { method: 'PUT', body: payload })
       : await app.api('/api/v1/crawl/data-sources', { method: 'POST', body: payload })
     const j = await r.json()
-    app.t(id ? '数据源已保存' : '数据源已创建')
+    app.t(id ? '站点已保存' : '站点已创建')
     await loadDataSources()
     return j
   }
@@ -53,7 +53,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   async function removeDataSource(id, name = '') {
     try {
       await app.api('/api/v1/crawl/data-sources/' + id, { method: 'DELETE' })
-      app.t('数据源已删除' + (name ? '：' + name : ''))
+      app.t('站点已删除' + (name ? '：' + name : ''))
       await loadDataSources()
       return true
     } catch (e) {
@@ -65,14 +65,14 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   async function toggleDataSource(ds) {
     try {
       await app.api('/api/v1/crawl/data-sources/' + ds.id, { method: 'PUT', body: { enabled: !ds.enabled } })
-      app.t(ds.enabled ? '已停用数据源' : '已启用数据源')
+      app.t(ds.enabled ? '已停用站点' : '已启用站点')
       await loadDataSources()
     } catch (e) {
       app.t(e.message, 'error')
     }
   }
 
-  /* 批量导入数据源：返回 {added, skipped, errors} 供弹窗展示失败行 */
+  /* 批量导入站点：返回 {added, skipped, errors} 供弹窗展示失败行 */
   async function batchImportSources(text) {
     const r = await app.api('/api/v1/crawl/data-sources/batch-import', { method: 'POST', body: { text } })
     const j = await r.json()

@@ -3,7 +3,7 @@
     <aside class="drawer ds-drawer right">
       <div class="drawer-head">
         <div class="drawer-head-l">
-          <b>{{ ds ? ds.name : '数据源' }}</b>
+          <b>{{ ds ? ds.name : '站点' }}</b>
           <span v-if="ds" class="tag pill-ds" :class="ds.enabled ? 'on' : 'off'">{{ ds.enabled ? '已启用' : '已停用' }}</span>
         </div>
         <button class="btn btn-ghost btn-icon" @click="close" title="关闭"><span v-html="app.icons.close"></span></button>
@@ -98,7 +98,7 @@
 
         <!-- ── Tab3 关联采集源 ── -->
         <template v-else>
-          <div class="drawer-ops"><span class="hint">共 {{ linked.length }} 个采集源归属该数据源</span></div>
+          <div class="drawer-ops"><span class="hint">共 {{ linked.length }} 个采集源归属该站点</span></div>
           <!-- G2.5 关联源加载失败 → 错误态 + 重试（不显示「暂无关联」假空态） -->
           <div v-if="linkedError" class="empty-state" style="padding:26px 0">
             <div class="icon" v-html="app.icons.alert"></div>
@@ -109,7 +109,7 @@
           <div v-else-if="!linked.length" class="empty-state" style="padding:26px 0">
             <div class="icon" v-html="app.icons.database"></div>
             <h3>暂无关联采集源</h3>
-            <p>新建/编辑采集源时选择「归属数据源」即可建立关联。</p>
+            <p>新建/编辑采集源时选择「归属站点」即可建立关联。</p>
           </div>
           <div v-else class="ds-src-list">
             <div v-for="s in linked" :key="s.id" class="ds-src-item">
@@ -249,7 +249,7 @@ async function load() {
   linkedError.value = ''
   if (!ds.value) {  // 跨视图打开：列表可能无此 DS → 按 id 拉；失败进错误态（不假「加载中」）
     try { dsDetail.value = await dsStore.loadDataSource(props.id) }
-    catch (e) { dsDetail.value = null; loadError.value = e.message || '数据源加载失败' }
+    catch (e) { dsDetail.value = null; loadError.value = e.message || '站点加载失败' }
   }
   if (tab.value === 'sources') {
     try { linked.value = await dsStore.loadLinkedSources(props.id) }

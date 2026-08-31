@@ -10,7 +10,7 @@ export const useUiStore = defineStore('ui', () => {
   const snapshotVersion = ref(null)
   const snapshotView = ref('data') // data | config（快照弹窗初始页签）
   const formTemplate = ref(null)   // 「从模板创建」选中模板（回填表单）
-  const dsDetailId = ref(null)     // 数据源详情抽屉（跨视图打开：列表行/采集源归属列）
+  const dsDetailId = ref(null)     // 站点详情抽屉（跨视图打开：列表行/采集源归属列）
   const dsDetailTab = ref('info')  // info | urls | sources
 
   function open(kind, payload = {}) {

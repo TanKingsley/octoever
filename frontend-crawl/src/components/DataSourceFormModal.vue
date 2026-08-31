@@ -2,7 +2,7 @@
   <div class="modal-overlay" v-escape="close" @click.self="close">
     <div class="modal-box compact">
       <div class="modal-header">
-        <span class="modal-title">{{ isEdit ? '编辑数据源' : '新建数据源' }}</span>
+        <span class="modal-title">{{ isEdit ? '编辑站点' : '新建站点' }}</span>
         <span class="muted" style="font-size:12px;margin-left:6px">站点资产台账：主域名 + 业务元数据 + 入口链接</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-icon" title="关闭" @click="close"><span v-html="app.icons.close"></span></button>
@@ -13,7 +13,7 @@
           <div class="form-card-body">
             <div class="form-grid">
               <div class="form-group full">
-                <label class="form-label"><span>数据源名称 <span class="req">*</span></span></label>
+                <label class="form-label"><span>站点名称 <span class="req">*</span></span></label>
                 <input class="form-input" v-model="form.name" placeholder="如：XX 省公安厅官网" />
               </div>
               <div class="form-group full">
@@ -23,7 +23,7 @@
                 </label>
                 <input class="form-input" :disabled="isEdit && linkedCount" v-model="form.domain"
                        placeholder="如：gov.cn 或 https://www.gov.cn/" />
-                <div class="form-hint" v-if="isEdit && linkedCount">该数据源存在关联采集源，主域名不可修改（请先解除关联）</div>
+                <div class="form-hint" v-if="isEdit && linkedCount">该站点存在关联采集源，主域名不可修改（请先解除关联）</div>
               </div>
               <div class="form-group full">
                 <label class="chk-row"><input type="checkbox" v-model="form.enabled" />
@@ -124,7 +124,7 @@ watch(tagsText, v => {
 function close() { emit('close') }
 
 async function submit() {
-  if (!form.value.name.trim()) { app.t('数据源名称不能为空', 'error'); return }
+  if (!form.value.name.trim()) { app.t('站点名称不能为空', 'error'); return }
   if (!form.value.domain.trim()) { app.t('主域名不能为空', 'error'); return }
   saving.value = true
   try {

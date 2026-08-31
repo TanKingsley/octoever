@@ -157,7 +157,7 @@ const activeNav = computed(() => ROUTE.value === 'source-detail' ? 'sources' : R
 const navs = computed(() => {
   const n = [
     { route: 'dashboard', path: '/dashboard', label: '驾驶舱', icon: app.icons.dashboard, badge: '' },
-    { route: 'data-sources', path: '/data-sources', label: '数据源管理', icon: app.icons.link, badge: String(dsStore.dataSources.length) },
+    { route: 'data-sources', path: '/data-sources', label: '站点档案', icon: app.icons.link, badge: String(dsStore.dataSources.length) },
     { route: 'sources', path: '/sources', label: '采集源管理', icon: app.icons.database, badge: String(store.sources.length) },
     { route: 'tasks', path: '/tasks', label: '任务历史', icon: app.icons.history, badge: '' },
     { route: 'usage', path: '/usage', label: '资源大盘', icon: app.icons.metrics, badge: '' },
@@ -170,7 +170,7 @@ const navs = computed(() => {
 const page = computed(() => {
   const titles = {
     dashboard: ['驾驶舱', '采集巡航总览 · KPI / 管线 / 采集源 / 版本快照'],
-    'data-sources': ['数据源管理', '站点资产台账 · 主域名 / 分类 / 标签 / 入口链接 / 关联采集源'],
+    'data-sources': ['站点档案', '站点资产台账 · 主域名 / 分类 / 标签 / 入口链接 / 关联采集源'],
     sources: ['采集源管理', '新建 · 编辑 · 审批 · 启停 · 立即抓取'],
     'source-detail': ['采集源详情', '全配置回显 + 版本快照'],
     tasks: ['任务历史', '抓取任务运行记录'],
@@ -181,7 +181,7 @@ const page = computed(() => {
   let primary = null
   let secondary = null
   if (ROUTE.value === 'data-sources' && dsStore.canWrite) {
-    primary = { label: '新建数据源', on: () => ui.open('datasource') }
+    primary = { label: '新建站点', on: () => ui.open('datasource') }
     secondary = { label: '批量导入', on: () => ui.open('ds-import') }
   } else if ((ROUTE.value === 'dashboard' || ROUTE.value === 'sources') && store.canEdit) {
     primary = { label: '新建采集源', on: () => ui.open('form') }
