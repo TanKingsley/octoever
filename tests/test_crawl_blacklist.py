@@ -120,6 +120,60 @@ class TestRedirectChain:
             server_a.server_close()
             server_b.server_close()
 
+    def test_redirect_into_blacklisted_host_not_fetched(self):
+        """B10：重定向链黑名单「事前拦」——目标黑名单域一个请求都不发（区别于抓后拦）。
+
+        B 服务统计收到请求数：仅 post-hoc 检查（P2 行为）会真实抓一次 B；
+        event hook 事前拦下后 B 应收到 0 次请求。A 302 → B(127.0.0.1)。
+        """
+        import http.server
+        import threading
+
+        hits_b = {"n": 0}
+
+        class HandlerB(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits_b["n"] += 1
+                body = b"hello"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args): pass
+
+        server_b = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HandlerB)
+        port_b = server_b.server_address[1]
+
+        class HandlerA(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{port_b}/ok")
+                self.end_headers()
+            def log_message(self, *args): pass
+
+        server_a = http.server.ThreadingHTTPServer(("localhost", 0), HandlerA)
+        port_a = server_a.server_address[1]
+        for s in (server_a, server_b):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            from octoever.crawl.fetcher import CrawlFetcher
+
+            async def go():
+                f = CrawlFetcher(blacklist=["127.0.0.1"], retries=0)
+                try:
+                    await f.fetch(f"http://localhost:{port_a}/start")
+                finally:
+                    await f.close()
+
+            with pytest.raises(BlacklistBlocked):
+                asyncio.run(go())
+            assert hits_b["n"] == 0, "事前拦应在跟随跳转前抛异常，黑名单域不应收到任何请求"
+        finally:
+            server_a.shutdown()
+            server_b.shutdown()
+            server_a.server_close()
+            server_b.server_close()
+
     def test_safe_redirect_no_raise(self):
         """P2-B1：重定向链全部不在黑名单 → 正常返回正文（对照）。"""
         import http.server

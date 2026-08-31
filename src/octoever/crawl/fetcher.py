@@ -59,12 +59,14 @@ class CrawlFetcher:
         if self._proxies:
             self._clients = [
                 httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(timeout),
-                                  headers=base, proxy=p)
+                                  headers=base, proxy=p,
+                                  event_hooks={"response": [self._hook_response]})
                 for p in self._proxies
             ]
         else:
             self._clients = [
-                httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(timeout), headers=base)
+                httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(timeout), headers=base,
+                                  event_hooks={"response": [self._hook_response]})
             ]
         self._cursor = 0
         self._retries = max(0, int(retries))
@@ -82,6 +84,28 @@ class CrawlFetcher:
             return await self._render_fetch(url)
         return await self._http_fetch(url)
 
+    # ── 重定向链黑名单事前拦：每跳响应回来先判 Location，命中即不跟随 ──
+
+    async def _hook_response(self, response) -> None:
+        """重定向链「事前拦」（B10）：每跳响应先看 `Location` 目标主机是否命中黑名单。
+
+        httpx 在跟随下一跳之前先调用本 hook（`_send_handling_redirects` 里 hooks
+        先于 `_build_redirect_request` / `aread()` 执行）——命中即抛 BlacklistBlocked，
+        目标域名**一个请求都不会发出去**（区别于仅靠 post-hoc `resp.history` 的「抓后拦」：
+        先抓了黑名单域内容再抛异常）。相对跳转用 `response.url.join()` 解析成绝对 URL，
+        同域相对跳转目标主机 = 当前主机，精确判定。最终响应（无 Location）直接放行，
+        落到 fetch() 里的 post-hoc 兜底检查。httpx 捕获 hook 异常后会自行 `response.aclose()`。
+        """
+        if not self._blacklist:
+            return
+        if not getattr(response, "has_redirect_location", False):
+            return
+        location = response.headers.get("location", "")
+        target = response.url.join(location) if location else None
+        host = extract_host(str(target)) if target is not None else None
+        if is_blacklisted_host(host, self._blacklist):
+            raise BlacklistBlocked(host)
+
     # ── 代理池：轮询 + 故障切换 ──
 
     async def _http_fetch(self, url: str) -> tuple[int, str]:
@@ -94,8 +118,9 @@ class CrawlFetcher:
             try:
                 resp = await client.get(url, headers=self._request_headers())
                 self._cursor = (self._cursor + 1) % n  # 成功 → 下一请求轮询换代理
-                # 黑名单覆盖重定向链每一跳：follow_redirects=True 时 resp.history 保留每跳
-                # （`.request.url` 为跳转前 URL，resp 的 `.request.url` 为最终 URL）。命中即抛。
+                # 黑名单覆盖重定向链每一跳的兜底（B10 后主拦截在 event hook，此处防御纵深）：
+                # follow_redirects=True 时 resp.history 保留每跳（`.request.url` 为跳转前 URL，
+                # resp 的 `.request.url` 为最终 URL）。命中即抛。
                 if self._blacklist:
                     for hop in [*resp.history, resp]:
                         h = extract_host(str(hop.request.url))
