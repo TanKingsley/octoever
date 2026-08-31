@@ -153,9 +153,9 @@ export const useSourceStore = defineStore('sources', () => {
     } catch (e) { templates.value = []; templatesErr.value = e.message || '模板目录加载失败' }
   }
 
-  async function loadUsage() {
+  async function loadUsage(page = 1, pageSize = 50) {
     try {
-      const r = await app.api('/api/v1/crawl/usage')
+      const r = await app.api(`/api/v1/crawl/usage?page=${page}&page_size=${pageSize}`)
       usage.value = await r.json()
     } catch { usage.value = null }
   }

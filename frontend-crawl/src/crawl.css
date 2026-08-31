@@ -43,6 +43,7 @@
 
 /* ── 主区 ── */
 .sec{margin-bottom:30px}
+.rank-more{display:flex;justify-content:center;padding:10px 0 4px}   /* D3：大盘按源排行分页「查看全部」按钮行 */
 section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 */
 .sec-head{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
 .sec-head h3{font-size:15px;font-weight:700;letter-spacing:-0.3px;display:flex;align-items:center;gap:8px}

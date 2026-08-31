@@ -90,6 +90,32 @@ class TestComputeUsage:
         assert u["totals"]["fetched"] == 0 and u["by_source"] == []
 
 
+class TestUsagePagination:
+    """D3：by_source 分页 + 总数，不再 `[:50]` 静默截断。"""
+
+    def _seed_n(self, n):
+        for i in range(n):
+            _seed_run(i + 1, i, source_id=f"cs_{i}", source_name=f"源{i}")
+
+    def test_by_source_paged(self):
+        self._seed_n(3)  # fetched: cs_2=3 > cs_1=2 > cs_0=1
+        u1 = compute_usage("default", page=1, page_size=2)
+        assert u1["by_source_total"] == 3
+        assert [s["source_id"] for s in u1["by_source"]] == ["cs_2", "cs_1"]
+        u2 = compute_usage("default", page=2, page_size=2)
+        assert [s["source_id"] for s in u2["by_source"]] == ["cs_0"]
+        # 两页合起来 = 全集（无遗漏）
+        ids = [s["source_id"] for s in u1["by_source"] + u2["by_source"]]
+        assert sorted(ids) == ["cs_0", "cs_1", "cs_2"]
+
+    def test_page_size_clamped(self):
+        self._seed_n(2)
+        u = compute_usage("default", page=0, page_size=99999)  # 越界钳制
+        assert u["by_source_total"] == 2 and len(u["by_source"]) == 2
+        u_small = compute_usage("default", page=1, page_size=0)  # page_size 至少 1
+        assert len(u_small["by_source"]) == 1
+
+
 class TestRawBytes:
     def test_counts_crawl_raw(self, tmp_path, monkeypatch):
         import octoever.crawl.usage as usage_mod
@@ -104,6 +130,22 @@ class TestRawBytes:
         import octoever.crawl.usage as usage_mod
         monkeypatch.setattr(usage_mod, "_raw_root", lambda tenant: tmp_path / "no_such_dir")
         assert usage_mod._raw_bytes("default") == 0
+
+    def test_scan_cached_within_ttl(self, tmp_path, monkeypatch):
+        """D3：目录扫描按路径缓存 60s，TTL 内新增文件不立即反映；清缓存后重扫。"""
+        import octoever.crawl.usage as usage_mod
+        raw = tmp_path / "data" / "default" / "crawl_raw" / "cs_a" / "2026-08-29"
+        raw.mkdir(parents=True)
+        (raw / "a.html").write_text("x" * 100)
+        monkeypatch.setattr(usage_mod, "_raw_root", lambda tenant: raw.parent.parent if tenant == "default" else tmp_path / "nope")
+        try:
+            assert usage_mod._raw_bytes("default") == 100
+            (raw / "b.html").write_text("y" * 50)
+            assert usage_mod._raw_bytes("default") == 100  # 缓存未过期
+            usage_mod._SCAN_CACHE.clear()
+            assert usage_mod._raw_bytes("default") == 150  # 重扫得新值
+        finally:
+            usage_mod._SCAN_CACHE.clear()
 
 
 # ── 路由 ──
@@ -132,6 +174,17 @@ class TestRoutes:
         assert j["totals"]["runs"] == 1 and j["totals"]["fetched"] == 10
         assert len(j["daily"]) == 14
         assert j["by_source"][0]["source_id"] == "cs_a"
+
+    def test_usage_route_paged(self):
+        _seed_run(10, 5)
+        _seed_run(3, 1, source_id="cs_b", source_name="源B")
+        c, h = self._client()
+        r = c.get("/api/v1/crawl/usage?page=1&page_size=1", headers=h)
+        assert r.status_code == 200
+        j = r.json()
+        assert j["by_source_total"] == 2
+        assert len(j["by_source"]) == 1
+        assert j["by_source"][0]["source_id"] == "cs_a"  # fetched 10 > 3，排第一
 
     def test_usage_route_requires_auth(self):
         from octoever.main import app

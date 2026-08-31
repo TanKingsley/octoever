@@ -80,7 +80,7 @@
     <!-- ③ 按源资源排行 -->
     <section class="sec">
       <div class="sec-head">
-        <h3>按采集源资源排行 <span class="count">{{ sources.length }} 源</span></h3>
+        <h3>按采集源资源排行 <span class="count">{{ bySourceTotal }} 源</span></h3>
       </div>
       <div class="card">
         <div class="table-wrap">
@@ -119,13 +119,18 @@
         <div v-if="!sources.length" class="empty-state mini" style="padding:30px 0">
           <p>暂无任务记录 —— 有抓取任务后这里按源展示资源消耗。</p>
         </div>
+        <div v-if="bySourceTotal > sources.length" class="rank-more">
+          <button class="btn btn-ghost btn-sm" @click="toggleUsageAll">
+            {{ usageShowAll ? '只显示前 50' : `查看全部 ${bySourceTotal} 源` }}
+          </button>
+        </div>
       </div>
     </section>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 import { go } from '../router.js'
@@ -136,6 +141,14 @@ const store = useSourceStore()
 
 const days = computed(() => store.usage?.daily || [])
 const sources = computed(() => store.usage?.by_source || [])
+const bySourceTotal = computed(() => Number(store.usage?.by_source_total) || sources.value.length)
+/* D3：大盘按源排行分页 —— 默认取前 50，超限时「查看全部」按钮拉满（后端钳到 1000） */
+const usagePageSize = ref(50)
+const usageShowAll = computed(() => usagePageSize.value >= 1000)
+async function toggleUsageAll() {
+  usagePageSize.value = usageShowAll.value ? 50 : 1000
+  await store.loadUsage(1, usagePageSize.value)
+}
 
 /* ── 配额 / 磁盘预警（#9）：进度条百分比 + 阈值变色，口径与后端巡检告警一致 ── */
 const patrol = computed(() => store.usage?.patrol || {})

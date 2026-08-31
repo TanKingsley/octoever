@@ -246,11 +246,11 @@ async def get_crawl_quota(request: Request):
 
 
 @router.get("/usage")
-async def get_crawl_usage(request: Request):
-    """爬虫资源大盘（只读聚合）：近 14 天每日抓取/产出 + 按源排行 + 快照/原始 HTML 存储占用。"""
+async def get_crawl_usage(request: Request, page: int = 1, page_size: int = 50):
+    """爬虫资源大盘（只读聚合）：近 14 天每日抓取/产出 + 按源排行（分页）+ 快照/原始 HTML 存储占用。"""
     _require_role(request, "viewer")
     tenant = get_tenant(request)
-    return compute_usage(tenant)
+    return compute_usage(tenant, page=page, page_size=page_size)
 
 
 @router.get("/templates")

@@ -8,6 +8,7 @@ date 对象，统一 str() 归一为 "YYYY-MM-DD"。
 from __future__ import annotations
 
 import shutil
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +20,11 @@ from ..models.crawl import CrawlRun, CrawlVersion
 
 _DAILY_WINDOW = 14  # 近 14 天每日序列
 
+# D3：目录扫描结果按路径缓存 60s。磁盘占用是慢变量，大盘每次请求全扫（rglob + stat）
+# 在 data/{tenant} 变大时成倍放大开销；短 TTL 缓存足够准，避免 stat() 风暴。
+_SCAN_TTL_SECONDS = 60
+_SCAN_CACHE: dict[str, tuple[float, int]] = {}
+
 
 def _raw_root(tenant_id: str) -> Path:
     """原始 HTML 根目录（与 engine._default_raw_root 同口径）：data/{tenant}/crawl_raw。"""
@@ -27,23 +33,22 @@ def _raw_root(tenant_id: str) -> Path:
 
 def _raw_bytes(tenant_id: str) -> int:
     """crawl_raw 目录下所有原始 HTML 文件字节数之和（含日期子目录）。"""
-    root = _raw_root(tenant_id)
-    if not root.exists():
-        return 0
-    total = 0
-    for p in root.rglob("*"):
-        try:
-            if p.is_file():
-                total += p.stat().st_size
-        except OSError:
-            continue
-    return total
+    return _dir_bytes(_raw_root(tenant_id))
 
 
 def _dir_bytes(root: Path) -> int:
-    """目录下所有文件字节数之和（rglob，含子目录；目录不存在返回 0）。"""
+    """目录下所有文件字节数之和（rglob，含子目录；目录不存在返回 0）。
+
+    D3：结果按解析后路径缓存 60s——大盘每次请求全扫（rglob + stat）开销随目录变大
+    线性增长，缓存后慢变量显示足够准。
+    """
     if not root.exists():
         return 0
+    key = str(root)
+    now = time.monotonic()
+    hit = _SCAN_CACHE.get(key)
+    if hit and now - hit[0] < _SCAN_TTL_SECONDS:
+        return hit[1]
     total = 0
     for p in root.rglob("*"):
         try:
@@ -51,6 +56,7 @@ def _dir_bytes(root: Path) -> int:
                 total += p.stat().st_size
         except OSError:
             continue
+    _SCAN_CACHE[key] = (now, total)
     return total
 
 
@@ -83,8 +89,14 @@ def _patrol_block() -> dict:
     }
 
 
-def compute_usage(tenant_id: str) -> dict:
-    """聚合资源大盘：{totals, daily, by_source}。"""
+def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
+    """聚合资源大盘：{totals, daily, by_source, by_source_total, patrol}。
+
+    D3：by_source 按 (page, page_size) 分页（不再 `[:50]` 静默截断），
+    返回 by_source_total 供前端「共 N 源 / 查看全部」；page_size 钳制 [1, 1000]。
+    """
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 1), 1000))
     session = get_meta_session()
     try:
         # ── 近 N 天每日序列（含今天，空天补 0）──
@@ -132,6 +144,9 @@ def compute_usage(tenant_id: str) -> dict:
             "last_run_at": str(r.last) if r.last else "",
         } for r in src_rows]
         by_source.sort(key=lambda x: x["fetched"], reverse=True)
+        by_source_total = len(by_source)
+        start = (page - 1) * page_size
+        by_source_page = by_source[start:start + page_size]
 
         snapshots = session.query(func.count(CrawlVersion.id)).filter(
             CrawlVersion.tenant_id == tenant_id).scalar() or 0
@@ -151,6 +166,7 @@ def compute_usage(tenant_id: str) -> dict:
             "data_bytes": _data_bytes(tenant_id),
         },
         "daily": sorted(day_map.values(), key=lambda x: x["date"]),
-        "by_source": by_source[:50],
+        "by_source": by_source_page,
+        "by_source_total": by_source_total,
         "patrol": _patrol_block(),
     }
