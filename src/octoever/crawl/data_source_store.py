@@ -26,6 +26,7 @@ from datetime import datetime
 
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
+from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
 from .security import bare_domain
 
 logger = logging.getLogger(__name__)
@@ -79,49 +80,14 @@ def _new_data_source(item: dict, created_by: str) -> dict:
     }
 
 
-def _locked(method):
-    """把 store 变更方法串行化：锁覆盖「读→改→写」全段，防并发整包覆盖丢更新。"""
-    def wrapper(self, *args, **kwargs):
-        with self._lock:
-            return method(self, *args, **kwargs)
-    return wrapper
+class DataSourceStore(TenantConfigStoreMixin):
+    """按空间读写数据源列表（Tenant.config JSON）。
 
+    写路径经 `_config_locked` 跨 store 共享租户锁 + FOR UPDATE 行锁串行化
+    （防并发整包覆盖丢 key，见 utils/tenant_config_store）。
+    """
 
-class DataSourceStore:
-    """按空间读写数据源列表（Tenant.config JSON）。线程安全。"""
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-
-    # ---- 私有（与 CrawlSourceStore 同源深拷贝语义） ----
-
-    def _get_config(self, session, tenant_id: str) -> dict:
-        row = session.query(TenantModel).filter(
-            TenantModel.tenant_id == tenant_id,
-        ).first()
-        if row is None:
-            return {}
-        cfg = row.config or {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-        return copy.deepcopy(cfg)
-
-    def _save_config(self, session, row, cfg: dict) -> None:
-        row.config = dict(cfg)
-        row.updated_at = datetime.now()
-        session.commit()
-
-    def _items(self, cfg: dict) -> list[dict]:
-        lst = cfg.get(_CONFIG_KEY) or []
-        return [copy.deepcopy(it) for it in lst if isinstance(it, dict)]
-
-    def _items_ref(self, cfg: dict) -> list[dict]:
-        """返回原引用列表（内部增删改用，调用方须负责 _save_config）。"""
-        lst = cfg.get(_CONFIG_KEY) or []
-        return [it for it in lst if isinstance(it, dict)]
-
-    def _find(self, items, ds_id: str) -> dict | None:
-        return next((it for it in items if it.get("id") == ds_id), None)
+    _config_key = _CONFIG_KEY
 
     def _sources(self, cfg: dict) -> list[dict]:
         """同 cfg 的采集源原引用列表（不 import source_store，避免循环依赖）。"""
@@ -171,7 +137,7 @@ class DataSourceStore:
                 return it
         return None
 
-    @_locked
+    @_config_locked
     def create(self, tenant_id: str, item: dict, created_by: str) -> dict | None:
         """新增数据源。主域名重复 → ValueError。租户不存在返回 None。"""
         name = (item.get("name") or "").strip()
@@ -203,7 +169,7 @@ class DataSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def create_batch(self, tenant_id: str, items: list[dict], created_by: str) -> tuple[int, list[dict]]:
         """批量创建数据源：单次 session + 单次配置读改写（O(N)，取代逐条 create 的 O(N²) 深拷贝）。
 
@@ -242,7 +208,7 @@ class DataSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def update(self, tenant_id: str, ds_id: str, patch: dict) -> dict | None:
         """更新数据源可编辑字段。主域名变更 + 有关联源 → ValueError。不存在返回 None。"""
         session = get_meta_session()
@@ -284,7 +250,7 @@ class DataSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def delete(self, tenant_id: str, ds_id: str) -> bool:
         """删除数据源。有关联采集源 → ValueError（删除保护）。"""
         session = get_meta_session()
@@ -327,7 +293,7 @@ class DataSourceStore:
             return None  # 数据源不存在
         return [copy.deepcopy(u) for u in (ds.get("urls") or [])]
 
-    @_locked
+    @_config_locked
     def add_url(self, tenant_id: str, ds_id: str, item: dict) -> dict | None:
         """新增入口链接：DS 内 URL 精确去重。数据源不存在返回 None。"""
         url = (item.get("url") or "").strip()
@@ -368,7 +334,7 @@ class DataSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def add_url_batch(self, tenant_id: str, ds_id: str, items: list[dict]) -> tuple[int, list[dict]]:
         """批量新增入口链接：单次 session + 单次配置读改写（O(N)，取代逐条 add_url 的 O(N²)）。
 
@@ -421,7 +387,7 @@ class DataSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def update_url(self, tenant_id: str, ds_id: str, url_id: str, patch: dict) -> dict | None:
         """更新入口链接。URL 变更：DS 内去重 + 旧 url 被采集源引用 → ValueError。"""
         session = get_meta_session()
@@ -469,7 +435,7 @@ class DataSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def remove_url(self, tenant_id: str, ds_id: str, url_id: str) -> bool:
         """删除入口链接。URL 被采集源引用 → ValueError（防种子悬空）。"""
         session = get_meta_session()

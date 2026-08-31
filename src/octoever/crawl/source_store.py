@@ -23,6 +23,7 @@ from datetime import datetime
 
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
+from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
 
 logger = logging.getLogger(__name__)
 
@@ -234,49 +235,14 @@ def _new_source(item: dict, created_by: str) -> dict:
     }
 
 
-def _locked(method):
-    """把 store 变更方法串行化：锁覆盖「读→改→写」全段，防并发整包覆盖丢更新。"""
-    def wrapper(self, *args, **kwargs):
-        with self._lock:
-            return method(self, *args, **kwargs)
-    return wrapper
+class CrawlSourceStore(TenantConfigStoreMixin):
+    """按空间读写采集源列表（Tenant.config JSON）。
 
+    写路径经 `_config_locked` 跨 store 共享租户锁 + FOR UPDATE 行锁串行化
+    （防并发整包覆盖丢 key，见 utils/tenant_config_store）。
+    """
 
-class CrawlSourceStore:
-    """按空间读写采集源列表（Tenant.config JSON）。线程安全。"""
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()  # 可重入：_transition 作共享叶子，可被多个公开方法嵌套调用
-
-    # ---- 私有（沿用 DatasourceStore 深拷贝语义，避免 SQLAlchemy 静默不落库） ----
-
-    def _get_config(self, session, tenant_id: str) -> dict:
-        row = session.query(TenantModel).filter(
-            TenantModel.tenant_id == tenant_id,
-        ).first()
-        if row is None:
-            return {}
-        cfg = row.config or {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-        return copy.deepcopy(cfg)
-
-    def _save_config(self, session, row, cfg: dict) -> None:
-        row.config = dict(cfg)
-        row.updated_at = datetime.now()
-        session.commit()
-
-    def _items(self, cfg: dict) -> list[dict]:
-        lst = cfg.get(_CONFIG_KEY) or []
-        return [copy.deepcopy(it) for it in lst if isinstance(it, dict)]
-
-    def _items_ref(self, cfg: dict) -> list[dict]:
-        """返回原引用列表（内部增删改用，调用方须负责 _save_config）。"""
-        lst = cfg.get(_CONFIG_KEY) or []
-        return [it for it in lst if isinstance(it, dict)]
-
-    def _find(self, items, source_id: str) -> dict | None:
-        return next((it for it in items if it.get("id") == source_id), None)
+    _config_key = _CONFIG_KEY
 
     # ---- CRUD ----
 
@@ -293,7 +259,7 @@ class CrawlSourceStore:
                 return it
         return None
 
-    @_locked
+    @_config_locked
     def create(self, tenant_id: str, item: dict, created_by: str) -> dict | None:
         """新增采集源（draft）。返回完整 item；租户不存在返回 None。"""
         new_item = _new_source(item, created_by)
@@ -319,7 +285,7 @@ class CrawlSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def update(self, tenant_id: str, source_id: str, patch: dict) -> dict | None:
         """更新采集源可编辑字段。返回更新后的 item；不存在返回 None。
 
@@ -377,7 +343,7 @@ class CrawlSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def update_runtime(self, tenant_id: str, source_id: str, patch: dict) -> dict | None:
         """写运行时内部字段（drift_state 等），不暴露给用户编辑。
 
@@ -409,7 +375,7 @@ class CrawlSourceStore:
         finally:
             session.close()
 
-    @_locked
+    @_config_locked
     def delete(self, tenant_id: str, source_id: str) -> bool:
         session = get_meta_session()
         try:
@@ -435,7 +401,7 @@ class CrawlSourceStore:
 
     # ---- 两级审批状态机 ----
 
-    @_locked
+    @_config_locked
     def _transition(self, tenant_id: str, source_id: str, expected: tuple[str, ...], patch: dict) -> dict | None:
         """状态机原子推进：status ∈ expected 时合并 patch 并返回更新后的 item。"""
         session = get_meta_session()

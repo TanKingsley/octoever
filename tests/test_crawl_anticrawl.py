@@ -11,12 +11,10 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-import httpx
 
 from octoever.crawl.compliance import run_auto_check
 from octoever.crawl.engine import run_crawl
 from octoever.crawl.fetcher import CrawlFetcher
-from octoever.crawl.renderer import PlaywrightRenderer
 
 
 # ───────────────────────── 桩：httpx.AsyncClient 替身 ─────────────────────────
@@ -81,7 +79,7 @@ class TestProxyPool:
         asyncio.run(f.close())
 
     def test_legacy_single_proxy_merged(self, fake_http):
-        f = CrawlFetcher(proxy="http://p0", retries=0)
+        CrawlFetcher(proxy="http://p0", retries=0)
         assert [c.kw.get("proxy") for c in FakeClient.instances] == ["http://p0"]
 
     def test_round_robin_rotation(self, fake_http):
@@ -373,14 +371,21 @@ class TestRoutes:
                          "fetch": dict(_ANTI_FETCH)})
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["fetch"]["proxies"] == _ANTI_FETCH["proxies"]
-        assert body["fetch"]["cookies"] == _ANTI_FETCH["cookies"]
-        assert body["fetch"]["login"] == _ANTI_FETCH["login"]
+        # A1 起 API 响应脱敏：凭据类字段回显空值，非凭据（render）保留
+        assert body["fetch"]["proxies"] == []
+        assert body["fetch"]["cookies"] == {}
+        assert body["fetch"]["login"] == {}
         assert body["fetch"]["render"] == "playwright"
-        # GET 读回一致
+        # 存量仍含完整凭据（引擎链路照常可用）
+        from octoever.crawl.source_store import get_crawl_source_store
+        stored = get_crawl_source_store().get("default", body["id"])
+        assert stored["fetch"]["proxies"] == _ANTI_FETCH["proxies"]
+        assert stored["fetch"]["cookies"] == _ANTI_FETCH["cookies"]
+        assert stored["fetch"]["login"] == _ANTI_FETCH["login"]
+        # GET 读回同样脱敏
         r2 = c.get(f"/api/v1/crawl/sources/{body['id']}", headers={"Authorization": f"Bearer {token}"})
         assert r2.status_code == 200
-        assert r2.json()["fetch"]["proxies"] == _ANTI_FETCH["proxies"]
+        assert r2.json()["fetch"]["proxies"] == []
 
     def test_update_anticrawl_fields(self, _jwt_secret):
         self._users()
@@ -397,5 +402,9 @@ class TestRoutes:
                          "seeds": ["https://example.com/page"], "allowed_domains": ["example.com"],
                          "fetch": {"proxies": ["http://p9"], "render": "playwright"}})
         assert r2.status_code == 200, r2.text
-        assert r2.json()["fetch"]["proxies"] == ["http://p9"]
+        assert r2.json()["fetch"]["proxies"] == []  # 脱敏回显
+        # 存量更新生效（非空值覆盖，A1 写侧保留语义不丢凭据）
+        from octoever.crawl.source_store import get_crawl_source_store
+        stored = get_crawl_source_store().get("default", sid)
+        assert stored["fetch"]["proxies"] == ["http://p9"]
         assert r2.json()["fetch"]["render"] == "playwright"

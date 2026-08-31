@@ -17,6 +17,7 @@ import uuid
 
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
+from .tenant_config_store import TenantConfigStoreMixin, _config_locked
 
 logger = logging.getLogger(__name__)
 
@@ -48,41 +49,14 @@ def to_public(item: dict) -> dict:
     return out
 
 
-class DatasourceStore:
-    """按空间读写数据源列表（Tenant.config JSON）。线程安全。"""
+class DatasourceStore(TenantConfigStoreMixin):
+    """按空间读写数据源列表（Tenant.config JSON）。
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
+    写路径经 `_config_locked` 跨 store 共享租户锁 + FOR UPDATE 行锁串行化
+    （防并发整包覆盖丢 key，见 utils/tenant_config_store）。
+    """
 
-    # ---- 私有 ----
-
-    def _get_config(self, session, tenant_id: str) -> dict:
-        row = session.query(TenantModel).filter(
-            TenantModel.tenant_id == tenant_id,
-        ).first()
-        if row is None:
-            return {}
-        cfg = row.config or {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-        # 必须深拷贝：直接返回 row.config 或浅拷贝共享嵌套对象时，调用方
-        # 原地变更会同步改掉 row.config 已加载的内容，_save_config 再赋回
-        # 内容仍相等的对象，SQLAlchemy 视为无净变化，增删改会静默不落库。
-        # 深拷贝让每次变更后的 cfg 与已加载值内容不同，commit 才会真正发出 UPDATE。
-        import copy
-        return copy.deepcopy(cfg)
-
-    def _save_config(self, session, row, cfg: dict) -> None:
-        from datetime import datetime
-        # 复制一份再赋值：JSON 列不支持原地变更跟踪，
-        # 直接赋回原对象 SQLAlchemy 不会标记 dirty，增删改会静默丢失。
-        row.config = dict(cfg)
-        row.updated_at = datetime.now()
-        session.commit()
-
-    def _items(self, cfg: dict) -> list[dict]:
-        lst = cfg.get(_CONFIG_KEY) or []
-        return [it for it in lst if isinstance(it, dict)] if isinstance(lst, list) else []
+    _config_key = _CONFIG_KEY
 
     # ---- CRUD ----
 
@@ -99,6 +73,7 @@ class DatasourceStore:
                 return dict(it)
         return None
 
+    @_config_locked
     def create(self, tenant_id: str, item: dict) -> dict | None:
         """新增数据源，返回带 id 的完整 item；租户不存在时返回 None。"""
         ds_id = f"ds_{uuid.uuid4().hex[:12]}"
@@ -135,6 +110,7 @@ class DatasourceStore:
         finally:
             session.close()
 
+    @_config_locked
     def update(self, tenant_id: str, ds_id: str, patch: dict) -> dict | None:
         """更新数据源。patch 中 pass 为空字符串/None 表示保留原密码。返回更新后的 item。"""
         session = get_meta_session()
@@ -168,6 +144,7 @@ class DatasourceStore:
         finally:
             session.close()
 
+    @_config_locked
     def delete(self, tenant_id: str, ds_id: str) -> bool:
         session = get_meta_session()
         try:
@@ -193,6 +170,7 @@ class DatasourceStore:
 
     # ---- 业务表白名单（按 db 维度）----
 
+    @_config_locked
     def set_table_scope(self, tenant_id: str, ds_id: str, db_name: str, tables: list[str]) -> dict | None:
         """设置某库的业务表白名单；tables 为空 = 全部表（清掉该库配置）。
 
@@ -252,6 +230,7 @@ class DatasourceStore:
 
     # ---- 多库选择（实例级数据源持久化的参与问答库列表）----
 
+    @_config_locked
     def set_db_selection(self, tenant_id: str, ds_id: str, db_names: list[str]) -> dict | None:
         """设置实例级数据源的多库选择；空列表 = 清掉（全部库不预选）。
 
