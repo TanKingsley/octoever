@@ -668,12 +668,14 @@ watch(() => form.seeds, v => { if (lst(v).length) missing.value.seeds = false })
 function buildPayload() {
   if (!markRequired()) return null
 
-  /* SSRF 前端拦截：新建全量校验；编辑仅校验确实改动的字段（既存内网测试源改普通字段不受影响） */
-  if (!props.source || sensitiveChanged.value.seeds) {
+  /* SSRF 前端拦截：新建全量校验；编辑仅校验确实改动的字段（既存内网测试源改普通字段不受影响）。
+     C5：后端 crawl_allow_internal_targets=True（自托管合法内网采集）时前端镜像放行，与后端口径一致；
+     开关未加载（crawlConfig 空）时按默认 False 拦，与后端默认一致。 */
+  if (!store.crawlConfig.allow_internal_targets && (!props.source || sensitiveChanged.value.seeds)) {
     const bad = _internalBad(lst(form.seeds))
     if (bad.length) { app.t('种子 URL 指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return null }
   }
-  if (!props.source || sensitiveChanged.value.domains) {
+  if (!store.crawlConfig.allow_internal_targets && (!props.source || sensitiveChanged.value.domains)) {
     const bad = _internalBad(lst(form.allowed_domains))
     if (bad.length) { app.t('授权域名指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return null }
   }
