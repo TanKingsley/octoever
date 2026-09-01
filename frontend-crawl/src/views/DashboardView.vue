@@ -105,16 +105,40 @@
                   <div class="wb-today-val">{{ todayProduced.toLocaleString() }}</div>
                 </div>
               </div>
-              <svg class="wb-today-chart" viewBox="0 0 300 90" preserveAspectRatio="none" aria-label="近 7 天抓取趋势">
-                <defs>
-                  <linearGradient id="wbArea" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="var(--c-teal)" stop-opacity=".25"/>
-                    <stop offset="100%" stop-color="var(--c-teal)" stop-opacity=".02"/>
-                  </linearGradient>
-                </defs>
-                <path :d="areaPath" fill="url(#wbArea)"/>
-                <path :d="linePath" fill="none" stroke="var(--c-teal)" stroke-width="2" stroke-linecap="round"/>
-              </svg>
+              <div class="wb-today-chart-wrap">
+                <div class="wb-today-y" aria-hidden="true">
+                  <span v-for="t in yTicks" :key="t.label" :style="{ top: t.top + '%' }">{{ t.label }}</span>
+                </div>
+                <div class="wb-today-chart" @mousemove="onChartMove" @mouseleave="hover.i = -1">
+                  <svg ref="svgEl" viewBox="0 0 300 90" preserveAspectRatio="none" aria-label="近 7 日每日抓取量趋势">
+                    <defs>
+                      <linearGradient id="wbArea" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="var(--c-running)" stop-opacity=".55"/>
+                        <stop offset="62%" stop-color="var(--c-running)" stop-opacity=".18"/>
+                        <stop offset="100%" stop-color="var(--c-running)" stop-opacity=".04"/>
+                      </linearGradient>
+                    </defs>
+                    <line v-for="t in yTicks" :key="'g' + t.label" x1="0" :y1="t.y" x2="300" :y2="t.y"
+                          vector-effect="non-scaling-stroke" class="wb-today-grid"/>
+                    <path :d="areaPath" fill="url(#wbArea)"/>
+                    <path :d="linePath" class="wb-today-line" vector-effect="non-scaling-stroke" fill="none"/>
+                    <path :d="producedPath" class="wb-prod-line" vector-effect="non-scaling-stroke" fill="none"/>
+                    <line v-if="hover.i >= 0" :x1="hover.x" :y1="12" :x2="hover.x" :y2="80"
+                          vector-effect="non-scaling-stroke" class="wb-today-guide"/>
+                    <circle v-if="hover.i >= 0" :cx="hover.x" :cy="hover.y" r="4" class="wb-today-dot"/>
+                  </svg>
+                  <div v-if="hover.i >= 0" class="wb-today-tip"
+                       :style="{ left: hover.left + 'px', top: (hover.y / 90 * 100) + '%' }">
+                    <div class="wb-tip-date">{{ chartDates[hover.i] }}</div>
+                    <div class="wb-tip-row">抓取量 <b>{{ (chartFetched[hover.i] || 0).toLocaleString() }}</b></div>
+                    <div class="wb-tip-row">增量产出 <b>{{ (chartProduced[hover.i] || 0).toLocaleString() }}</b></div>
+                  </div>
+                </div>
+              </div>
+              <div class="wb-today-x" aria-hidden="true">
+                <span v-for="l in chartXLabels" :key="l.text"
+                      :style="{ left: l.pct + '%' }">{{ l.text }}</span>
+              </div>
             </div>
 
             <div class="wb-panel wb-status">
@@ -149,13 +173,13 @@
               <div class="wb-panel-title">资源与风险</div>
             </div>
             <div class="wb-donut">
-              <svg viewBox="0 0 130 130" aria-label="资源占用环形图">
-                <circle cx="65" cy="65" r="52" fill="none"
-                        stroke="color-mix(in srgb, var(--wb-muted) 16%, transparent)" stroke-width="11"/>
-                <circle v-for="s in donutSegs" :key="s.key" cx="65" cy="65" r="52" fill="none"
-                        :stroke="s.color" stroke-width="11" stroke-linecap="round"
-                        :stroke-dasharray="s.len + ' 327'" :stroke-dashoffset="s.off"
-                        transform="rotate(-90 65 65)"/>
+              <svg viewBox="0 0 176 176" aria-label="资源占用环形图">
+                <circle cx="88" cy="88" r="78" fill="none"
+                        stroke="color-mix(in srgb, var(--wb-muted) 16%, transparent)" stroke-width="18"/>
+                <circle v-for="s in donutSegs" :key="s.key" cx="88" cy="88" r="78" fill="none"
+                        :stroke="s.color" stroke-width="18" stroke-linecap="round"
+                        :stroke-dasharray="s.len + ' ' + s.C" :stroke-dashoffset="s.off"
+                        transform="rotate(-90 88 88)"/>
               </svg>
               <div class="wb-donut-legend">
                 <span v-for="s in donutSegs" :key="s.key" class="legend-item">
@@ -166,15 +190,15 @@
             <div class="wb-res-sep"></div>
             <div class="wb-res-bar" role="button" @click="go('/usage')">
               <div class="wb-res-lbl"><span>磁盘预警</span><b>{{ diskPct === null ? '—' : diskPct + '%' }}</b></div>
-              <div class="wb-res-track"><i :style="{ width: (diskPct ?? 0) + '%', background: usageColor(diskPct) }"></i></div>
+              <div class="wb-res-track"><i :style="{ width: (diskPct ?? 0) + '%' }"></i></div>
             </div>
             <div class="wb-res-bar" role="button" @click="go('/usage')">
               <div class="wb-res-lbl"><span>代理预警</span><b>{{ proxyInfo.pct === null ? '—' : proxyInfo.pct + '%' }}</b></div>
-              <div class="wb-res-track"><i :style="{ width: (proxyInfo.pct ?? 0) + '%', background: coverageColor(proxyInfo.pct) }"></i></div>
+              <div class="wb-res-track"><i :style="{ width: (proxyInfo.pct ?? 0) + '%' }"></i></div>
             </div>
             <div class="wb-res-bar" role="button" @click="go('/usage')">
               <div class="wb-res-lbl"><span>平台配额</span><b>{{ quotaDisabled ? '不限' : (quotaPct === null ? '—' : quotaPct + '%') }}</b></div>
-              <div class="wb-res-track"><i :style="{ width: (quotaPct ?? 0) + '%', background: usageColor(quotaPct) }"></i></div>
+              <div class="wb-res-track"><i :style="{ width: (quotaPct ?? 0) + '%' }"></i></div>
             </div>
             <p class="wb-rc-hint">代理为配置覆盖，非实时健康巡检</p>
             <div class="wb-res-sep"></div>
@@ -188,41 +212,15 @@
         </aside>
       </section>
 
-      <!-- 底部超管运行设置行：闭环联动 + 自动审批（其余角色不渲染） -->
-      <section v-if="store.isSuper" class="wb-settings">
-        <div class="quota-hint link-bar" :class="{ 'link-on': store.crawlConfig.extraction_link }">
-          <span v-html="app.icons.link"></span>
-          闭环联动：<b>{{ store.crawlConfig.extraction_link ? '已开启' : '已关闭' }}</b>
-          <span class="link-desc">
-            {{ store.crawlConfig.extraction_link
-              ? '落库表自动注册数据源 + 入 schema，NL2SQL 可立即查询'
-              : '仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}
-          </span>
-          <label class="toggle link-toggle" :title="store.crawlConfig.extraction_link ? '切换为关闭（独立模式）' : '切换为开启（接入闭环）'">
-            <input type="checkbox" :checked="!!store.crawlConfig.extraction_link"
-                   @change="store.setExtractionLink($event.target.checked)" />
-            <span class="slider"></span>
-          </label>
+      <!-- 区域3：快速创建入口（整体大卡容器 + 内部横排入口；空态时已放大到空态引导区，此处隐藏；无任何可建权限时不渲染空网格） -->
+      <section v-if="quickCards.length" class="wb-quick-panel" aria-label="快速创建">
+        <div class="wb-panel-head">
+          <div class="wb-panel-title">快速创建</div>
+          <span class="wb-quick-hint">从快捷入口直接新建采集资产</span>
         </div>
-        <div class="quota-hint link-bar" :class="{ 'link-on': store.crawlConfig.auto_approve }">
-          <span v-html="app.icons.shield"></span>
-          审批流：<b>{{ store.crawlConfig.auto_approve ? '自动审批' : '人工审批' }}</b>
-          <span class="link-desc">
-            {{ store.crawlConfig.auto_approve
-              ? '合规检查通过后直接置已批准，无需超管人工审批'
-              : '合规检查通过后进入待审批，由超管批准启用' }}
-          </span>
-          <label class="toggle link-toggle" :title="store.crawlConfig.auto_approve ? '切换为人工审批' : '切换为自动审批（免人工）'">
-            <input type="checkbox" :checked="!!store.crawlConfig.auto_approve"
-                   @change="store.setAutoApprove($event.target.checked)" />
-            <span class="slider"></span>
-          </label>
+        <div class="wb-quick">
+          <QuickCreateCard v-for="(c, i) in quickCards" :key="i" v-bind="c" />
         </div>
-      </section>
-
-      <!-- 区域3：快速创建入口（横排小卡；空态时已放大到空态引导区，此处隐藏；无任何可建权限时不渲染空网格） -->
-      <section v-if="quickCards.length" class="wb-quick" aria-label="快速创建">
-        <QuickCreateCard v-for="(c, i) in quickCards" :key="i" v-bind="c" />
       </section>
     </template>
 
@@ -247,7 +245,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 import { useDataSourceStore } from '../stores/dataSources.js'
@@ -357,20 +355,27 @@ const PIPE_LINE_SOLID = [
 /* ── 今日抓取概览（usage.daily 后端聚合：末位=今日） ── */
 const daily = computed(() => (store.usage && store.usage.daily) || [])
 const todayDaily = computed(() => daily.value[daily.value.length - 1] || {})  // daily 恒含今天，末位即今日
-const weekDaily = computed(() => daily.value.slice(-7))
-
 const todaySuccess = computed(() => Number(todayDaily.value.success) || 0)
 const todayFailed = computed(() => Number(todayDaily.value.error) || 0)
 const todayProduced = computed(() => Number(todayDaily.value.produced) || 0)
 
-/* 近 7 天抓取面积图：Catmull-Rom 平滑三次曲线 + 渐变填充 */
-const weekPoints = computed(() => weekDaily.value.map(d => Number(d.fetched) || 0))
+/* 抓取面积图：近 7 日按天展示（含今日；今日数字卡=头部 today* 读 daily 末位），横轴=每日时间点、
+   纵轴=按这 7 日数据峰值动态刻度；面积=抓取量(fetched，渐变蓝) + 叠线=增量产出(produced)，Catmull-Rom 平滑三次曲线；
+   成功/失败是任务数、抓取/产出是页/行数，量纲悬殊不可叠面积，成功/失败保留顶部数字卡 */
+const chartDaily = computed(() => daily.value.slice(-7))
+const chartFetched = computed(() => chartDaily.value.map(d => Number(d.fetched) || 0))
+const chartProduced = computed(() => chartDaily.value.map(d => Number(d.produced) || 0))
+const chartDates = computed(() => chartDaily.value.map(d => (d.date || '').slice(5)))  // 'YYYY-MM-DD' → 'MM-DD'
+const chartMax = computed(() => Math.max(1, ...chartFetched.value))
+
+/* x 点 viewBox 坐标（宽 300，左侧留 10），n 动态 */
+function xPos(i, n) { return n > 1 ? 10 + i * 280 / (n - 1) : 10 }
 function toPath(series) {
   const w = 300, h = 90
   const max = Math.max(1, ...series)
   const n = series.length
   const pts = series.map((v, i) => [
-    10 + (n > 1 ? i / (n - 1) : 0) * (w - 20),
+    xPos(i, n),
     h - 8 - (v / max) * (h - 16),
   ])
   let d = `M${pts[0][0]},${pts[0][1]}`
@@ -381,8 +386,43 @@ function toPath(series) {
   }
   return d
 }
-const linePath = computed(() => (weekPoints.value.length ? toPath(weekPoints.value) : ''))
+const linePath = computed(() => (chartFetched.value.length ? toPath(chartFetched.value) : ''))
 const areaPath = computed(() => (linePath.value ? linePath.value + ' L300,90 L10,90 Z' : ''))
+const producedPath = computed(() => (chartProduced.value.length ? toPath(chartProduced.value) : ''))
+/* 横轴标签：近 7 日全显（n≤7），冗余抽稀守卫保留以防未来窗口扩大拥挤 */
+const chartXLabels = computed(() => {
+  const n = chartDaily.value.length
+  if (!n) return []
+  const k = Math.min(n, 7)
+  return Array.from({ length: k }, (_, i) => {
+    const idx = Math.round(i * (n - 1) / (k - 1))
+    return { text: chartDates.value[idx], pct: xPos(idx, n) / 300 * 100 }
+  })
+})
+/* 纵轴刻度：0/25/50/75/100% 峰值，与 toPath 同一映射（y=82 - frac*74） */
+function fmtAxis(v) {
+  if (v >= 1000) { const k = v / 1000; return (k >= 10 ? Math.round(k) : Math.round(k * 10) / 10) + 'k' }
+  return String(Math.round(v))
+}
+const yTicks = computed(() => [0, .25, .5, .75, 1].map(f => {
+  const y = 82 - f * 74
+  return { y, top: y / 90 * 100, label: fmtAxis(chartMax.value * f) }
+}))
+/* 悬停提示：最近数据点 + 垂直引导线 + 数据 tooltip */
+const svgEl = ref(null)
+const hover = reactive({ i: -1, x: 0, y: 82, left: 0 })
+function onChartMove(e) {
+  const rect = svgEl.value && svgEl.value.getBoundingClientRect()
+  if (!rect) return
+  const n = chartFetched.value.length
+  if (!n) return
+  const step = n > 1 ? 280 / (n - 1) : 1
+  const i = Math.min(n - 1, Math.max(0, Math.round((e.clientX - rect.left) / rect.width * 300 / step - 10 / step)))
+  const x = xPos(i, n)
+  const y = 82 - (chartFetched.value[i] || 0) / chartMax.value * 74
+  hover.i = i; hover.x = x; hover.y = y
+  hover.left = Math.min(Math.max(x / 300 * rect.width, 60), rect.width - 60)
+}
 
 /* ── 任务运行状态（运行中优先 + 最新，top6；进度=produced/fetched 入库比例） ── */
 const statusTasks = computed(() => {
@@ -396,10 +436,10 @@ function taskPct(t) {
   return f ? Math.min(100, Math.round((Number(t.produced) || 0) / f * 100)) : 100
 }
 function statusColor(s) {
-  if (s === 'running') return 'var(--c-running)'
-  if (s === 'success') return 'var(--c-teal)'
-  if (s === 'error') return 'var(--c-fail)'
-  return 'var(--wb-muted)'
+  if (s === 'running') return 'var(--wb-ts-running)'
+  if (s === 'success') return 'var(--wb-ts-success)'
+  if (s === 'error') return 'var(--wb-ts-error)'
+  return 'var(--wb-ts-cancelled)'
 }
 function tintOf(s) { return `color-mix(in srgb, ${statusColor(s)} 14%, transparent)` }
 function stateIcon(t) {
@@ -431,9 +471,9 @@ const proxyInfo = computed(() => {
 })
 /* 环形图三段：磁盘/配额/代理 占用，逐段 dashoffset 堆叠
    主题配色固定三色：磁盘=蓝(--c-running) / 配额=紫(--c-primary) / 代理=青(--c-teal)；
-   告警严重度由下方三条进度条 usageColor/coverageColor 承担，环形图不再随阈值变色 */
+   段间留白：linecap round 两端各外扩 stroke/2=7，GAP 须含外扩才有可见空白（≈10 圆周单位） */
 const donutSegs = computed(() => {
-  const C = 2 * Math.PI * 52
+  const C = 2 * Math.PI * 78
   const rows = [
     { key: 'disk', label: `磁盘 ${diskPct.value === null ? '—' : diskPct.value + '%'}`,
       color: 'var(--c-running)', pct: diskPct.value },
@@ -442,29 +482,16 @@ const donutSegs = computed(() => {
     { key: 'proxy', label: `代理 ${proxyInfo.value.pct === null ? '—' : proxyInfo.value.pct + '%'}`,
       color: 'var(--c-teal)', pct: proxyInfo.value.pct },
   ]
-  const GAP = 6  /* 段间留白（圆周单位，≈6.6°）：每段弧长减 GAP、后续段起点前移 GAP，段与段不拼接 */
+  const GAP = 28  /* 段间留白：减掉圆头线帽外扩 18 后实际可见空白 ≈10（≈7.3°） */
   let off = 0
   return rows.map(r => {
     const p = r.pct === null ? 0 : Math.min(100, Number(r.pct))
     const len = Math.max(0, p / 100 * C - GAP)
-    const seg = { ...r, len: len.toFixed(2), off: -off }
+    const seg = { ...r, len: len.toFixed(2), off: -off, C: C.toFixed(1) }
     off += len + GAP
     return seg
   })
 })
-
-function coverageColor(pct) {
-  if (pct === null || isNaN(pct)) return 'var(--wb-muted)'
-  if (pct >= 80) return 'var(--c-teal)'
-  if (pct >= 40) return 'var(--c-primary)'
-  return 'var(--c-alert)'
-}
-function usageColor(pct) {
-  if (pct === null || isNaN(pct)) return 'var(--wb-muted)'
-  if (pct >= 90) return 'var(--c-fail)'
-  if (pct >= 80) return 'var(--c-alert)'
-  return 'var(--c-teal)'
-}
 
 /* ── 风险告警 Top3（反爬暂停 / 合规失败 / 配额将尽 / 任务失败） ── */
 const risks = computed(() => {
@@ -494,12 +521,12 @@ const risks = computed(() => {
   return list.sort((a, b) => a.sev - b.sev).slice(0, 3).map(({ sev: _sev, ...r }) => r)
 })
 
-/* ── 快速创建（角色门控 + PRD 顺序；横排小卡） ── */
+/* ── 快速创建（角色门控 + PRD 顺序；横排入口卡） ── */
 const quickCards = computed(() => [
-  { icon: app.icons.plus, title: '新建采集源', desc: '配置抓取规则、调度策略与反爬设置', on: () => ui.open('form'), show: store.canEdit },
-  { icon: app.icons.link, title: '新增站点档案', desc: '登记公网站点资产，维护分类、标签与入口链接', on: () => ui.open('datasource'), show: dsStore.canWrite },
-  { icon: app.icons.database, title: '创建采集数据集', desc: '新建采集源并运行，产出落库数据集供 NL2SQL 查询', on: () => ui.open('form'), show: store.canEdit },
-  { icon: app.icons.download, title: '批量导入配置', desc: '通过 Excel / JSON 批量导入站点档案与入口链接', on: () => ui.open('ds-import'), show: dsStore.canWrite },
+  { icon: app.icons.plus, title: '新建采集源', desc: '配置抓取规则、调度策略与反爬设置', action: '立即创建', on: () => ui.open('form'), show: store.canEdit },
+  { icon: app.icons.link, title: '新增站点档案', desc: '登记公网站点资产，维护分类、标签与入口链接', action: '立即登记', on: () => ui.open('datasource'), show: dsStore.canWrite },
+  { icon: app.icons.database, title: '创建采集数据集', desc: '新建采集源并运行，产出落库数据集供 NL2SQL 查询', action: '立即创建', on: () => ui.open('form'), show: store.canEdit },
+  { icon: app.icons.importFile, title: '批量导入配置', desc: '通过 Excel / JSON 批量导入站点档案与入口链接', action: '开始导入', on: () => ui.open('ds-import'), show: dsStore.canWrite },
 ].filter(c => c.show))
 
 /* ── 刷新：60s 静默轮询 + 手动刷新（busy+禁用） ──

@@ -1,9 +1,47 @@
 <template>
   <div>
-    <!-- ① 超管审批队列 -->
+    <!-- ① 审批设置（超管）：闭环联动 + 审批流 -->
+    <section v-if="store.isSuper" class="sec appr-cfg">
+      <div class="sec-head">
+        <h3>审批设置</h3>
+        <span class="hint">闭环联动与审批流，仅超管可调</span>
+      </div>
+      <div class="card">
+        <div class="cfg-row" :class="{ on: store.crawlConfig.extraction_link }">
+          <span class="cfg-ic" v-html="app.icons.link"></span>
+          <div class="cfg-txt">
+            <div class="cfg-title">闭环联动 <b>{{ store.crawlConfig.extraction_link ? '已开启' : '已关闭' }}</b></div>
+            <div class="cfg-desc">{{ store.crawlConfig.extraction_link
+              ? '落库表自动注册数据源 + 入 schema，NL2SQL 可立即查询'
+              : '仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}</div>
+          </div>
+          <label class="toggle" :title="store.crawlConfig.extraction_link ? '切换为关闭（独立模式）' : '切换为开启（接入闭环）'">
+            <input type="checkbox" :checked="!!store.crawlConfig.extraction_link"
+                   @change="store.setExtractionLink($event.target.checked)" />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="cfg-row" :class="{ on: store.crawlConfig.auto_approve }">
+          <span class="cfg-ic" v-html="app.icons.shield"></span>
+          <div class="cfg-txt">
+            <div class="cfg-title">审批流 <b>{{ store.crawlConfig.auto_approve ? '自动审批' : '人工审批' }}</b></div>
+            <div class="cfg-desc">{{ store.crawlConfig.auto_approve
+              ? '合规检查通过后直接置已批准，无需超管人工审批'
+              : '合规检查通过后进入待审批，由超管批准启用' }}</div>
+          </div>
+          <label class="toggle" :title="store.crawlConfig.auto_approve ? '切换为人工审批' : '切换为自动审批（免人工）'">
+            <input type="checkbox" :checked="!!store.crawlConfig.auto_approve"
+                   @change="store.setAutoApprove($event.target.checked)" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- ② 超管审批队列 -->
     <ApprovalQueue v-if="store.isSuper" @view="s => $emit('check', s)" @reject="s => $emit('reject', s)" />
 
-    <!-- ② 我的提交 -->
+    <!-- ③ 我的提交 -->
     <section class="sec">
       <div class="sec-head">
         <h3>我的提交 <span class="count">{{ store.mySubmissions.length }}</span></h3>
