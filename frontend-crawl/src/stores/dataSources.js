@@ -117,6 +117,54 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     }
   }
 
+  /* 向导保存用：按差异静默同步入口链接（对 existing 与 links 做增删改 diff）。
+     links=当前表单行[{id?, url, url_desc, url_type, enabled}]；existing=原站点 urls（含 id）。
+     单条失败不中断，全部完成后统一 reload；返回失败明细 [{url, reason}] 供 toast 承接。 */
+  async function syncUrls(dsId, links, existing = []) {
+    const failures = []
+    const cur = links || []
+    const byId = new Map(existing.map(u => [u.id, u]))
+    const keep = new Set(cur.filter(u => u.id).map(u => u.id))
+
+    async function call(payload, urlId = '') {
+      try {
+        const r = urlId
+          ? await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${urlId}`, { method: 'PUT', body: payload, _silent: true })
+          : await app.api(`/api/v1/crawl/data-sources/${dsId}/urls`, { method: 'POST', body: payload, _silent: true })
+        return r && r.ok
+      } catch (e) {
+        failures.push({ url: payload.url || '', reason: e.message || '请求失败' })
+        return false
+      }
+    }
+
+    for (const u of cur) {
+      const body = { url: (u.url || '').trim(), url_desc: u.url_desc || '', url_type: u.url_type || 'list', enabled: u.enabled !== false }
+      if (!body.url) { failures.push({ url: '', reason: '种子 URL 为空' }); continue }
+      const old = byId.get(u.id)
+      if (u.id && old) {
+        if (old.url !== body.url || (old.url_desc || '') !== body.url_desc || (old.url_type || '') !== body.url_type || !!old.enabled !== !!body.enabled) {
+          await call(body, u.id)
+        }
+      } else {
+        await call(body)
+      }
+    }
+    for (const old of existing) {
+      if (!keep.has(old.id)) {
+        try {
+          const r = await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${old.id}`, { method: 'DELETE', _silent: true })
+          if (!r || !r.ok) failures.push({ url: old.url, reason: '删除失败' })
+        } catch (e) {
+          failures.push({ url: old.url, reason: e.message || '删除失败' })
+        }
+      }
+    }
+
+    await loadDataSources()
+    return failures
+  }
+
   /* 批量导入入口链接：返回 {added, skipped, errors} 供弹窗展示失败行 */
   async function batchImportUrls(dsId, { text, url_type, enabled }) {
     const r = await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/batch`,
@@ -133,6 +181,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     isAdmin, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
     saveDataSource, removeDataSource, toggleDataSource, batchImportSources,
-    saveUrl, removeUrl, toggleUrl, batchImportUrls,
+    saveUrl, removeUrl, toggleUrl, batchImportUrls, syncUrls,
   }
 })

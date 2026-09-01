@@ -1,79 +1,137 @@
 <template>
   <div class="modal-overlay" v-escape="close" @click.self="close">
-    <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="{{ isEdit ? '编辑站点' : '新建站点' }}">
+    <div class="modal-box wide" role="dialog" aria-modal="true" :aria-label="isEdit ? '编辑站点' : '新建站点'">
       <div class="modal-header">
         <span class="modal-title">{{ isEdit ? '编辑站点' : '新建站点' }}</span>
-        <span class="muted" style="font-size:12px;margin-left:6px">站点资产台账：主域名 + 业务元数据 + 入口链接</span>
+        <span class="muted" style="font-size:12px;margin-left:6px">站点资产台账：基础信息 + 预设栏目（入口链接）</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
+
+      <!-- 两步向导 -->
+      <div class="step-nav ds-wizard-nav" aria-label="创建步骤">
+        <button type="button" class="step" :class="{ active: step === 1, done: step > 1 }" @click="goStep(1)">
+          <span class="step-num">{{ step > 1 ? '✓' : '1' }}</span>基础信息
+        </button>
+        <span class="step-connector" :class="{ done: step > 1 }" aria-hidden="true"><i></i></span>
+        <button type="button" class="step" :class="{ active: step === 2 }" @click="goStep(2)">
+          <span class="step-num">2</span>预设栏目
+        </button>
+      </div>
+
       <div class="modal-body modal-scroll">
-        <div class="form-card">
-          <div class="form-card-head"><span class="num">①</span><b>基础信息</b></div>
-          <div class="form-card-body">
-            <div class="form-grid">
-              <div class="form-group full">
-                <label class="form-label"><span>站点名称 <span class="req">*</span></span></label>
-                <input class="form-input" v-model="form.name" placeholder="如：XX 省公安厅官网" />
+        <!-- Step1 基础信息 -->
+        <div v-show="step === 1">
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">①</span><b>基础信息</b></div>
+            <div class="form-card-body">
+              <div class="form-grid">
+                <div class="form-group full">
+                  <label class="form-label"><span>站点名称 <span class="req">*</span></span></label>
+                  <input class="form-input" v-model="form.name" placeholder="如：XX 省公安厅官网" />
+                </div>
+                <div class="form-group full">
+                  <label class="form-label">
+                    <span>主域名 <span class="req">*</span></span>
+                    <span v-if="isEdit && linkedCount" class="sens-tag" title="存在关联采集源，主域名不可修改">已被引用</span>
+                  </label>
+                  <input class="form-input" :disabled="isEdit && linkedCount" v-model="form.domain"
+                         placeholder="如：gov.cn 或 https://www.gov.cn/" />
+                  <div class="form-hint" v-if="isEdit && linkedCount">该站点存在关联采集源，主域名不可修改（请先解除关联）</div>
+                </div>
+                <div class="form-group full">
+                  <label class="chk-row"><input type="checkbox" v-model="form.enabled" />
+                    启用 <span class="form-hint" style="display:inline;margin-left:8px">停用后：新建采集源不可归属，已有采集源可继续执行</span>
+                  </label>
+                </div>
               </div>
-              <div class="form-group full">
-                <label class="form-label">
-                  <span>主域名 <span class="req">*</span></span>
-                  <span v-if="isEdit && linkedCount" class="sens-tag" title="存在关联采集源，主域名不可修改">已被引用</span>
-                </label>
-                <input class="form-input" :disabled="isEdit && linkedCount" v-model="form.domain"
-                       placeholder="如：gov.cn 或 https://www.gov.cn/" />
-                <div class="form-hint" v-if="isEdit && linkedCount">该站点存在关联采集源，主域名不可修改（请先解除关联）</div>
+            </div>
+          </div>
+
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">②</span><b>业务属性</b></div>
+            <div class="form-card-body">
+              <div class="form-grid">
+                <div class="form-group">
+                  <label class="form-label"><span>业务分类 <span class="req">*</span></span></label>
+                  <select class="form-select" v-model="form.category">
+                    <option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label"><span>标签</span><span class="form-hint" style="font-weight:400">逗号分隔</span></label>
+                  <input class="form-input" v-model="tagsText" placeholder="如：反诈, 政务公开, 数据要闻" />
+                </div>
               </div>
-              <div class="form-group full">
-                <label class="chk-row"><input type="checkbox" v-model="form.enabled" />
-                  启用 <span class="form-hint" style="display:inline;margin-left:8px">停用后：新建采集源不可归属，已有采集源可继续执行</span>
-                </label>
+            </div>
+          </div>
+
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">③</span><b>备注</b></div>
+            <div class="form-card-body">
+              <div class="form-grid">
+                <div class="form-group full">
+                  <label class="form-label"><span>简介</span></label>
+                  <textarea class="form-textarea" rows="2" v-model="form.description" placeholder="一句话介绍该站点…"></textarea>
+                </div>
+                <div class="form-group full">
+                  <label class="form-label"><span>站点备注</span></label>
+                  <textarea class="form-textarea" rows="3" v-model="form.site_remark"
+                            placeholder="运维备注：账号依赖、登录方式、更新频率等…"></textarea>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="form-card">
-          <div class="form-card-head"><span class="num">②</span><b>业务属性</b></div>
-          <div class="form-card-body">
-            <div class="form-grid">
-              <div class="form-group">
-                <label class="form-label"><span>业务分类 <span class="req">*</span></span></label>
-                <select class="form-select" v-model="form.category">
-                  <option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label class="form-label"><span>标签</span><span class="form-hint" style="font-weight:400">逗号分隔</span></label>
-                <input class="form-input" v-model="tagsText" placeholder="如：反诈, 政务公开, 数据要闻" />
+        <!-- Step2 预设栏目 = 入口链接（保存时经 /urls 真实落库） -->
+        <div v-show="step === 2">
+          <div class="preset-editor">
+            <div class="preset-editor-head">
+              <span class="hint">维护该站点常用抓取入口，新建采集源时可作为种子 URL 快速复用（保存后生效）</span>
+              <button class="btn btn-ghost btn-sm" @click="addLink"><span v-html="app.icons.plus"></span> 新增栏目</button>
+            </div>
+            <div v-if="links.length" class="preset-list">
+              <div v-for="(lk, i) in links" :key="lk.key" class="preset-row">
+                <span class="preset-row-idx">{{ i + 1 }}</span>
+                <div class="preset-fields">
+                  <div class="form-group">
+                    <label class="form-label"><span>种子 URL <span class="req">*</span></span></label>
+                    <input class="form-input" v-model="lk.url" placeholder="如 /xxgk/tzgg 或完整 URL" />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label"><span>栏目名称</span></label>
+                    <input class="form-input" v-model="lk.url_desc" placeholder="如：通知公告" />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label"><span>类型</span></label>
+                    <select class="form-select" v-model="lk.url_type">
+                      <option v-for="(label, key) in URL_TYPE_LABEL" :key="key" :value="key">{{ label }}</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label class="chk-row"><input type="checkbox" v-model="lk.enabled" /> 启用</label>
+                  </div>
+                </div>
+                <button class="btn btn-ghost btn-icon hover-red" title="删除栏目" aria-label="删除栏目" @click="removeLink(i)"><span v-html="app.icons.trash"></span></button>
               </div>
             </div>
-          </div>
-        </div>
-
-        <div class="form-card">
-          <div class="form-card-head"><span class="num">③</span><b>备注</b></div>
-          <div class="form-card-body">
-            <div class="form-grid">
-              <div class="form-group full">
-                <label class="form-label"><span>简介</span></label>
-                <textarea class="form-textarea" rows="2" v-model="form.description" placeholder="一句话介绍该站点…"></textarea>
-              </div>
-              <div class="form-group full">
-                <label class="form-label"><span>站点备注</span></label>
-                <textarea class="form-textarea" rows="3" v-model="form.site_remark"
-                          placeholder="运维备注：账号依赖、登录方式、更新频率等…"></textarea>
-              </div>
+            <div v-else class="preset-empty">
+              <div class="icon" v-html="app.icons.link"></div>
+              <p>暂无预设栏目</p>
+              <p class="muted">点击「新增栏目」添加入口链接，或跳过此步直接保存</p>
             </div>
           </div>
         </div>
       </div>
+
       <div class="modal-footer">
+        <span class="muted" style="font-size:11.5px">第 {{ step }} 步 / 共 2 步 · {{ step === 1 ? '填写站点基础信息' : '维护预设栏目（可选）' }}</span>
         <div class="spacer"></div>
         <button class="btn" :disabled="saving" @click="close">取消</button>
-        <button class="btn btn-primary" :disabled="saving" @click="submit">
-          <span v-if="saving" class="spinner"></span>{{ isEdit ? '保存' : '创建' }}
+        <button v-if="step === 2" class="btn" :disabled="saving" @click="prev">上一步</button>
+        <button class="btn btn-primary" :disabled="saving" @click="next">
+          <span v-if="saving" class="spinner"></span>{{ step === 2 ? (isEdit ? '保存' : '创建') : '下一步' }}
         </button>
       </div>
     </div>
@@ -81,20 +139,27 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { useDataSourceStore, CATEGORIES } from '../stores/dataSources.js'
+import { useDataSourceStore, CATEGORIES, URL_TYPE_LABEL } from '../stores/dataSources.js'
+import { useConfirmStore } from '../stores/confirm.js'
 
 const props = defineProps({ ds: { type: Object, default: null } })
 const emit = defineEmits(['close', 'saved'])
 const app = useAppStore()
 const dsStore = useDataSourceStore()
+const confirm = useConfirmStore()
 
 const isEdit = computed(() => !!(props.ds && props.ds.id))
 const linkedCount = computed(() => (props.ds && props.ds.linked_source_count) || 0)
 const form = ref(blank())
 const tagsText = ref('')
-const saving = ref(false)  // A5 防双击：保存中禁用提交按钮，防重复创建
+const links = ref([])          // 预设栏目（入口链接）：{ key, id?, url, url_desc, url_type, enabled }
+const step = ref(1)
+const saving = ref(false)      // A5 防双击：保存中禁用提交按钮
+const dirty = ref(false)
+const hydrated = ref(false)    // 首次回填完成前不判定 dirty（避免打开即弹「放弃编辑」）
+let linkSeq = 0
 
 function blank() {
   return { name: '', domain: '', category: '其他', tags: [], description: '', site_remark: '', enabled: true }
@@ -109,26 +174,76 @@ function reset() {
       site_remark: d.site_remark || '', enabled: !!d.enabled,
     }
     tagsText.value = form.value.tags.join(', ')
+    links.value = (d.urls || []).map(u => ({
+      key: 'lk_' + (++linkSeq), id: u.id, url: u.url || '', url_desc: u.url_desc || '',
+      url_type: u.url_type || 'list', enabled: u.enabled !== false,
+    }))
   } else {
     form.value = blank()
     tagsText.value = ''
+    links.value = []
   }
+  step.value = 1
 }
-watch(() => props.ds, () => reset(), { immediate: true })
+watch(() => props.ds, () => {
+  reset()
+  nextTick(() => { hydrated.value = true })
+}, { immediate: true })
 
-/* 标签输入「逗号分隔」↔ 数组双向同步（中英文逗号都认） */
+/* 标签输入「逗号分隔」↔ 数组双向同步 */
 watch(tagsText, v => {
   form.value.tags = v.split(/[,，]/).map(s => s.trim()).filter(Boolean)
 })
 
-function close() { emit('close') }
+/* 表单/链接任一变化即标记未保存（回填期除外） */
+watch([form, links], () => { if (hydrated.value) dirty.value = true }, { deep: true })
+
+function addLink() {
+  links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true })
+}
+function removeLink(i) { links.value.splice(i, 1) }
+
+function validateStep1() {
+  if (!form.value.name.trim()) { app.t('站点名称不能为空', 'error'); return false }
+  if (!form.value.domain.trim()) { app.t('主域名不能为空', 'error'); return false }
+  if (!form.value.category) { app.t('请选择业务分类', 'error'); return false }
+  return true
+}
+
+function goStep(n) {
+  if (n === 2 && step.value === 1 && !validateStep1()) return
+  step.value = n
+}
+function prev() { if (step.value > 1) step.value-- }
+function next() {
+  if (step.value === 1) { if (validateStep1()) step.value = 2 }
+  else submit()
+}
+
+async function close() {
+  if (dirty.value) {
+    const ok = await confirm.ask({
+      title: '确认放弃编辑？',
+      message: '当前表单存在未保存的配置内容，关闭后将丢失已填写的信息，确定要放弃吗？',
+      confirmText: '确认放弃',
+    })
+    if (!ok) return
+  }
+  emit('close')
+}
 
 async function submit() {
-  if (!form.value.name.trim()) { app.t('站点名称不能为空', 'error'); return }
-  if (!form.value.domain.trim()) { app.t('主域名不能为空', 'error'); return }
+  if (!validateStep1()) return
   saving.value = true
   try {
-    await dsStore.saveDataSource({ ...form.value }, isEdit.value ? props.ds.id : '')
+    const payload = { ...form.value }
+    const existing = isEdit.value ? (props.ds.urls || []) : []
+    const saved = await dsStore.saveDataSource(payload, isEdit.value ? props.ds.id : '')
+    const id = saved && saved.id ? saved.id : props.ds.id
+    const failures = await dsStore.syncUrls(id, links.value, existing)
+    if (failures.length) {
+      app.t(`站点已保存，${failures.length} 条入口链接未生效（${failures[0].reason}）`, 'warning')
+    }
     emit('saved')
   } catch (e) { app.t(e.message, 'error') }
   finally { saving.value = false }

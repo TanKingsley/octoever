@@ -1,15 +1,11 @@
 <template>
-  <div class="wb-node" role="button" tabindex="0" :aria-label="name"
+  <!-- 流转资产圆形节点（流转资产.html 定稿）：径向渐变玻璃球 + 白边 outline + 左右发光白点 -->
+  <div class="node" :class="[nodeClass, { 'node-start': first, 'node-end': last }]"
+       role="button" tabindex="0" :aria-label="label"
        @click="href && go(href)" @keyup.enter="href && go(href)">
-    <div class="wb-node-top">
-      <span class="wb-node-ic" :class="tone" v-html="icon"></span>
-      <span class="wb-node-name">{{ name }}</span>
-    </div>
-    <div class="wb-node-count">{{ count }}</div>
-    <div class="wb-node-pills">
-      <span v-for="(p, i) in pills" :key="i" class="wb-pill" :class="p.tone">{{ p.label }}</span>
-    </div>
-    <div v-if="tooltip" class="wb-node-tip">{{ tooltip }}</div>
+    <div class="node-count">{{ Number(count).toLocaleString() }}</div>
+    <div class="node-label">{{ label }}</div>
+    <div v-if="caption" class="node-caption">{{ caption }}</div>
   </div>
 </template>
 
@@ -17,12 +13,12 @@
 import { go } from '../router.js'
 
 defineProps({
-  icon: { type: String, default: '' },
-  tone: { type: String, default: 'site' },   // 'site'|'source'|'task'|'dataset'：彩色分类图标块
-  name: { type: String, required: true },
+  nodeClass: { type: String, default: '' },
+  label: { type: String, required: true },
   count: { type: [Number, String], default: 0 },
-  pills: { type: Array, default: () => [] },   // [{ label, tone: 'ok'|'muted'|'warn'|'err'|'running' }]
-  tooltip: { type: String, default: '' },
+  caption: { type: String, default: '' },
   href: { type: String, default: '' },
+  first: { type: Boolean, default: false },
+  last: { type: Boolean, default: false },
 })
 </script>

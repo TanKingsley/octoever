@@ -21,68 +21,171 @@
     </header>
 
     <template v-if="!empty">
-      <!-- 区域2：业务流转可视化动线（容器卡 + 标题 bar） -->
-      <section class="wb-flow-sec" aria-label="数据流转动线">
-        <div class="wb-flow-title">数据资产流转全景</div>
-        <div class="wb-flow">
-          <template v-for="(n, i) in nodes" :key="n.key">
-            <WorkflowNodeCard v-bind="n" />
-            <div v-if="i < nodes.length - 1" class="wb-flow-link" aria-hidden="true">
-              <svg viewBox="0 0 48 2" preserveAspectRatio="none"><line x1="0" y1="1" x2="48" y2="1"/></svg>
+      <!-- 区域2：左侧 5/6（流转资产 + 今日概览/任务状态） + 右侧 1/6 资源与风险单卡 -->
+      <section class="wb-flow-row" aria-label="数据资产流转与资源风险">
+        <div class="wb-flow-sec">
+          <!-- 2.1 流转资产：四张小卡 + 波浪连接线（cockpit_widget 定稿） -->
+          <div class="wb-flow-glass">
+            <div class="wb-flow-title">流转资产</div>
+            <div class="wb-flow">
+              <template v-for="(n, i) in nodes" :key="n.key">
+                <WorkflowNodeCard :node-class="n.nodeClass" :label="n.label" :count="n.count"
+                                  :caption="n.caption" :href="n.href"
+                                  :first="i === 0" :last="i === nodes.length - 1" />
+                <!-- 节点间流动管线：5 线（上 2 曲线 + 中直线 + 下 2 曲线），上下两两曲线间填两节点主题渐变色（偏下一节点），中直线带白色星光点 -->
+                <div v-if="i < nodes.length - 1" class="pipe" aria-hidden="true">
+                  <svg viewBox="0 0 200 160" preserveAspectRatio="none">
+                    <defs>
+                      <!-- 玻璃管内淡色填充带（两两曲线之间）：source→next 弱渐变。
+                           userSpaceOnUse 铺满管宽（x1=0→x2=200），否则中直线等零高度包围盒上渐变退化消失 -->
+                      <linearGradient :id="'pf' + i" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="200" y2="0">
+                        <stop offset="0%" :style="{ 'stop-color': n.hue, 'stop-opacity': .08 }"/>
+                        <stop offset="100%" :style="{ 'stop-color': nodes[i + 1].hue, 'stop-opacity': .18 }"/>
+                      </linearGradient>
+                      <!-- 玻璃管壁实线（内壁+中芯，偏实）：source→next 渐变描边 -->
+                      <linearGradient :id="'pg' + i" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="200" y2="0">
+                        <stop offset="0%" :style="{ 'stop-color': n.hue, 'stop-opacity': .5 }"/>
+                        <stop offset="100%" :style="{ 'stop-color': nodes[i + 1].hue, 'stop-opacity': .65 }"/>
+                      </linearGradient>
+                      <!-- 玻璃管壁浅线（外缘，偏浅）：source→next 弱渐变描边 -->
+                      <linearGradient :id="'pl' + i" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="200" y2="0">
+                        <stop offset="0%" :style="{ 'stop-color': n.hue, 'stop-opacity': .12 }"/>
+                        <stop offset="100%" :style="{ 'stop-color': nodes[i + 1].hue, 'stop-opacity': .22 }"/>
+                      </linearGradient>
+                      <!-- 流动渐变：source→next 亮色彗尾（周期=管宽 200），渐变元素挂 .flow-anim 由 CSS transform translateX(0→200px) 平移满一周无缝循环
+                           → 颜色沿管线滑动流动（非虚线）。spreadMethod=repeat 使 0%/100% 透明衔接，平移满一周图案不变 → 循环无跳变。
+                           不用 SMIL animateTransform：新版 Chromium（v135+）默认停用 SMIL，gradientTransform 不再随 animateTransform 平移 -->
+                      <linearGradient :id="'pfw' + i" class="flow-anim" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="200" y2="0" spreadMethod="repeat">
+                        <stop offset="0%" :style="{ 'stop-color': n.hue, 'stop-opacity': 0 }"/>
+                        <stop offset="10%" :style="{ 'stop-color': n.hue, 'stop-opacity': 0 }"/>
+                        <stop offset="22%" :style="{ 'stop-color': n.hue, 'stop-opacity': 1 }"/>
+                        <stop offset="48%" :style="{ 'stop-color': nodes[i + 1].hue, 'stop-opacity': 1 }"/>
+                        <stop offset="66%" :style="{ 'stop-color': nodes[i + 1].hue, 'stop-opacity': 0 }"/>
+                        <stop offset="100%" :style="{ 'stop-color': n.hue, 'stop-opacity': 0 }"/>
+                      </linearGradient>
+                    </defs>
+                    <path v-for="(f, j) in PIPE_FILLS[i]" :key="'f' + j" class="pipe-fill"
+                          :fill="'url(#pf' + i + ')'" :d="f"/>
+                    <!-- 5 线每管独立指定实/浅：PIPE_LINE_SOLID[i] 命中=内壁实线 line-core（pgN 强渐变），否则=外缘浅线 line-faint（plN 弱渐变） -->
+                    <path v-for="(c, j) in PIPE_CURVES[i]" :key="'l' + j"
+                          class="pipe-line" :class="PIPE_LINE_SOLID[i].includes(j) ? 'line-core' : 'line-faint'"
+                          :stroke="PIPE_LINE_SOLID[i].includes(j) ? 'url(#pg' + i + ')' : 'url(#pl' + i + ')'"
+                          :d="c.d"/>
+                    <!-- 流光覆盖：只加在实线（line-core）上，用 pfwN 滑动渐变描边 → 亮色彗尾沿管线流动（无虚线）；浅线保持静止作结构对比 -->
+                    <template v-for="(c, j) in PIPE_CURVES[i]" :key="'g' + j">
+                      <path v-if="PIPE_LINE_SOLID[i].includes(j)" class="pipe-line line-flow"
+                            :stroke="'url(#pfw' + i + ')'" :d="c.d"/>
+                    </template>
+                    <circle v-for="x in PIPE_SPARKS" :key="'s' + x" class="spark"
+                            :cx="x" :cy="PIPE_MID" r="1.6"/>
+                  </svg>
+                </div>
+              </template>
             </div>
-          </template>
-        </div>
-      </section>
+          </div>
 
-      <!-- 区域3：今日抓取概览指标卡（label 顶 / value / sub 涨跌 + 右侧 spark） -->
-      <section class="wb-metrics" aria-label="今日抓取概览">
-        <MetricSparkCard label="今日抓取总量" :value="todayFetched" :spark="fetchedSeries"
-                         :spark-color="'var(--c-teal)'" :sub="trend('fetched')" :href="'/tasks'" />
-        <MetricSparkCard label="抓取成功率" :value="successRate ?? 0" :decimal="1" suffix="%" :na="successRate === null"
-                         :spark="successSeries" :spark-color="'var(--c-teal)'" :sub="successSub" :href="'/tasks'" />
-        <MetricSparkCard label="新增增量数据" :value="todayProduced" :spark="producedSeries"
-                         :spark-color="'var(--c-primary)'" :sub="trend('produced')" :href="'/tasks'" />
-        <MetricSparkCard label="失败任务数" :value="todayFailed" :spark="errorSeries"
-                         :spark-color="'var(--c-fail)'" :risk="todayFailed > 0 ? 'err' : ''"
-                         :sub="failSub" :href="'/tasks'" />
-      </section>
+          <!-- 2.2 今日抓取概览 | 任务运行状态 双栏 -->
+          <div class="wb-grid2">
+            <div class="wb-panel wb-today">
+              <div class="wb-panel-head">
+                <div class="wb-panel-title">今日抓取概览</div>
+                <a class="wb-panel-link" @click="go('/tasks')">任务历史</a>
+              </div>
+              <div class="wb-today-stats">
+                <div class="wb-today-stat">
+                  <div class="wb-today-lbl">成功</div>
+                  <div class="wb-today-val">{{ todaySuccess.toLocaleString() }}</div>
+                </div>
+                <div class="wb-today-stat">
+                  <div class="wb-today-lbl">失败</div>
+                  <div class="wb-today-val err">{{ todayFailed.toLocaleString() }}</div>
+                </div>
+                <div class="wb-today-stat">
+                  <div class="wb-today-lbl">增量产出</div>
+                  <div class="wb-today-val">{{ todayProduced.toLocaleString() }}</div>
+                </div>
+              </div>
+              <svg class="wb-today-chart" viewBox="0 0 300 90" preserveAspectRatio="none" aria-label="近 7 天抓取趋势">
+                <defs>
+                  <linearGradient id="wbArea" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--c-teal)" stop-opacity=".25"/>
+                    <stop offset="100%" stop-color="var(--c-teal)" stop-opacity=".02"/>
+                  </linearGradient>
+                </defs>
+                <path :d="areaPath" fill="url(#wbArea)"/>
+                <path :d="linePath" fill="none" stroke="var(--c-teal)" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </div>
 
-      <!-- 区域4：左右双栏面板 -->
-      <section class="wb-panels" aria-label="任务动态与风险监控">
-        <!-- 左栏：任务动态时间线 -->
-        <div class="wb-panel">
-          <div class="wb-panel-head">
-            <div class="wb-panel-title">实时任务动态 <span class="cnt">{{ timeline.length }}</span></div>
-            <a class="wb-panel-link" @click="go('/tasks')">查看全部</a>
-          </div>
-          <div class="wb-timeline">
-            <TaskTimelineItem v-for="t in timeline" :key="t.id" :task="t" @open="openDetail" />
-            <div v-if="!timeline.length" class="wb-risk-none">近 7 天暂无任务记录</div>
-          </div>
-        </div>
-        <!-- 右栏：资源 & 风险监控 -->
-        <div class="wb-panel">
-          <div class="wb-panel-head">
-            <div class="wb-panel-title">资源与风险监控</div>
-            <a class="wb-panel-link" @click="go('/usage')">资源大盘</a>
-          </div>
-          <div class="wb-sec-title">资源占用</div>
-          <div class="wb-rings">
-            <RingProgress :pct="doneRate" :label="'今日完成率'" :value-text="doneRate === null ? '--' : doneRate + '%'"
-                          :sub="doneSub" :color="rateColor(doneRate)" />
-            <RingProgress :pct="diskPct" :label="'磁盘空间'" :value-text="diskPct === null ? '—' : diskPct + '%'"
-                          :sub="diskSub" :color="usageColor(diskPct)" />
-            <RingProgress :pct="quotaPct" :label="'平台配额'" :value-text="quotaDisabled ? '不限' : (quotaPct === null ? '—' : quotaPct + '%')"
-                          :sub="quotaSub" :color="usageColor(quotaPct)" />
-          </div>
-          <div class="wb-sec-title">风险告警</div>
-          <div class="wb-risks">
-            <RiskAlertItem v-for="(r, i) in risks" :key="i" v-bind="r" />
-            <div v-if="!risks.length" class="wb-risk-none">
-              <span v-html="app.icons.check" style="opacity:.7"></span> 当前无告警，一切正常
+            <div class="wb-panel wb-status">
+              <div class="wb-panel-head">
+                <div class="wb-panel-title">任务运行状态</div>
+                <a class="wb-panel-link" @click="go('/tasks')">查看全部任务状态 &gt;</a>
+              </div>
+              <div class="wb-task-list">
+                <div v-for="t in statusTasks" :key="t.id" class="wb-task-row" role="button"
+                     @click="openDetail(t)">
+                  <span class="wb-task-ic" :style="{ background: tintOf(t.status), color: statusColor(t.status) }"
+                        v-html="app.icons.database"></span>
+                  <span class="wb-task-main">
+                    <span class="wb-task-name">{{ t.source_name || '任务 #' + t.id }}</span>
+                    <span class="wb-task-bar" :class="{ run: t.status === 'running' }">
+                      <i v-if="t.status === 'running'"></i>
+                      <i v-else :style="{ width: taskPct(t) + '%', background: statusColor(t.status) }"></i>
+                    </span>
+                  </span>
+                  <span class="wb-task-state" :class="t.status" v-html="stateIcon(t)"></span>
+                </div>
+                <div v-if="!statusTasks.length" class="wb-risk-none">近 7 天暂无任务记录</div>
+              </div>
             </div>
           </div>
         </div>
+
+        <!-- 2.3 右侧 1/6：资源与风险单卡（环形图 + 三条进度 + 告警） -->
+        <aside class="wb-risk-col" aria-label="资源与风险">
+          <div class="wb-risk-card wb-resource">
+            <div class="wb-panel-head">
+              <div class="wb-panel-title">资源与风险</div>
+            </div>
+            <div class="wb-donut">
+              <svg viewBox="0 0 130 130" aria-label="资源占用环形图">
+                <circle cx="65" cy="65" r="52" fill="none"
+                        stroke="color-mix(in srgb, var(--wb-muted) 16%, transparent)" stroke-width="11"/>
+                <circle v-for="s in donutSegs" :key="s.key" cx="65" cy="65" r="52" fill="none"
+                        :stroke="s.color" stroke-width="11" stroke-linecap="round"
+                        :stroke-dasharray="s.len + ' 327'" :stroke-dashoffset="s.off"
+                        transform="rotate(-90 65 65)"/>
+              </svg>
+              <div class="wb-donut-legend">
+                <span v-for="s in donutSegs" :key="s.key" class="legend-item">
+                  <span class="wb-dot" :style="{ background: s.color }"></span>{{ s.label }}
+                </span>
+              </div>
+            </div>
+            <div class="wb-res-sep"></div>
+            <div class="wb-res-bar" role="button" @click="go('/usage')">
+              <div class="wb-res-lbl"><span>磁盘预警</span><b>{{ diskPct === null ? '—' : diskPct + '%' }}</b></div>
+              <div class="wb-res-track"><i :style="{ width: (diskPct ?? 0) + '%', background: usageColor(diskPct) }"></i></div>
+            </div>
+            <div class="wb-res-bar" role="button" @click="go('/usage')">
+              <div class="wb-res-lbl"><span>代理预警</span><b>{{ proxyInfo.pct === null ? '—' : proxyInfo.pct + '%' }}</b></div>
+              <div class="wb-res-track"><i :style="{ width: (proxyInfo.pct ?? 0) + '%', background: coverageColor(proxyInfo.pct) }"></i></div>
+            </div>
+            <div class="wb-res-bar" role="button" @click="go('/usage')">
+              <div class="wb-res-lbl"><span>平台配额</span><b>{{ quotaDisabled ? '不限' : (quotaPct === null ? '—' : quotaPct + '%') }}</b></div>
+              <div class="wb-res-track"><i :style="{ width: (quotaPct ?? 0) + '%', background: usageColor(quotaPct) }"></i></div>
+            </div>
+            <p class="wb-rc-hint">代理为配置覆盖，非实时健康巡检</p>
+            <div class="wb-res-sep"></div>
+            <div class="wb-risks">
+              <RiskAlertItem v-for="(r, i) in risks" :key="i" v-bind="r" />
+              <div v-if="!risks.length" class="wb-risk-none">
+                <span v-html="app.icons.check" style="opacity:.7"></span> 当前无告警，一切正常
+              </div>
+            </div>
+          </div>
+        </aside>
       </section>
 
       <!-- 底部超管运行设置行：闭环联动 + 自动审批（其余角色不渲染） -->
@@ -117,7 +220,7 @@
         </div>
       </section>
 
-      <!-- 区域5：快速创建入口（空态时已放大到空态引导区，此处隐藏；无任何可建权限时不渲染空网格） -->
+      <!-- 区域3：快速创建入口（横排小卡；空态时已放大到空态引导区，此处隐藏；无任何可建权限时不渲染空网格） -->
       <section v-if="quickCards.length" class="wb-quick" aria-label="快速创建">
         <QuickCreateCard v-for="(c, i) in quickCards" :key="i" v-bind="c" />
       </section>
@@ -151,11 +254,8 @@ import { useDataSourceStore } from '../stores/dataSources.js'
 import { useUiStore } from '../stores/ui.js'
 import { go } from '../router.js'
 import WorkflowNodeCard from '../components/WorkflowNodeCard.vue'
-import MetricSparkCard from '../components/MetricSparkCard.vue'
-import TaskTimelineItem from '../components/TaskTimelineItem.vue'
 import RiskAlertItem from '../components/RiskAlertItem.vue'
 import QuickCreateCard from '../components/QuickCreateCard.vue'
-import RingProgress from '../components/RingProgress.vue'
 import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
 
 const app = useAppStore()
@@ -172,7 +272,7 @@ const detailTask = ref(null)
 function openDetail(t) { detailTask.value = t }
 function onDrawerChanged() { refresh(true) }
 
-/* ── 区域2 动线节点 ── */
+/* ── 流转资产四节点（小卡 + 波浪线） ── */
 const distinctTables = computed(() => {
   const set = new Set()
   for (const r of [...store.runs, ...store.recentTasks]) if (r.target_table) set.add(r.target_table)
@@ -188,116 +288,185 @@ const nodes = computed(() => {
   const running = srcs.filter(s => s.run_state && s.run_state.running).length
   const enabledSrc = srcs.filter(s => s.enabled).length
   const draftSrc = srcs.filter(s => s.status === 'draft').length
-  const pendingSrc = srcs.filter(s => s.status === 'pending_approval').length
   const dsEnabled = dss.filter(d => d.enabled).length
   const dsDisabled = dss.length - dsEnabled
   const totalRuns = (store.usage && store.usage.totals && store.usage.totals.runs) ?? store.runs.length
+  /* nodeClass=本节点圆球配色 / hue=主题渐变端点（管线线条/填充都由它做 source→next 渐变描边与填充） */
   return [
-    { key: 'ds', tone: 'site', icon: app.icons.link, name: '站点档案', count: dss.length,
-      pills: [{ label: `有效 ${dsEnabled}`, tone: 'ok' }, { label: `停用 ${dsDisabled}`, tone: 'muted' }],
-      tooltip: `总计 ${dss.length} 个 · 启用 ${dsEnabled} · 停用 ${dsDisabled}`,
-      href: '/data-sources' },
-    { key: 'src', tone: 'source', icon: app.icons.database, name: '采集源', count: srcs.length,
-      pills: [{ label: `已启用 ${enabledSrc}`, tone: 'ok' }, { label: `草稿 ${draftSrc}`, tone: 'muted' }],
-      tooltip: `总计 ${srcs.length} 个 · 已启用 ${enabledSrc} · 草稿 ${draftSrc} · 待审批 ${pendingSrc}`,
-      href: '/sources' },
-    { key: 'task', tone: 'task', icon: app.icons.play, name: '执行任务', count: totalRuns,
-      pills: [{ label: `运行中 ${running}`, tone: running ? 'running' : 'muted' }],
-      tooltip: `累计任务 ${totalRuns} 条 · 运行中 ${running}`,
-      href: '/tasks' },
-    { key: 'dsets', tone: 'dataset', icon: app.icons.database, name: '采集数据集', count: tableCount.value,
-      pills: [{ label: `快照 ${snapshotCount.value}`, tone: 'muted' }],
-      tooltip: `落库表 ${tableCount.value} 张 · 快照 ${snapshotCount.value} 个 · 累计产出 ${totalProduced.value}`,
-      href: '/tasks' },
+    { key: 'ds', nodeClass: 'node-purple', hue: 'var(--c-primary)',
+      label: '站点档案', count: dss.length, caption: `启用 ${dsEnabled} · 停用 ${dsDisabled}`, href: '/data-sources' },
+    { key: 'src', nodeClass: 'node-blue', hue: 'var(--c-running)',
+      label: '采集源', count: srcs.length, caption: `已启用 ${enabledSrc} · 草稿 ${draftSrc}`, href: '/sources' },
+    { key: 'task', nodeClass: 'node-teal', hue: 'var(--c-teal)',
+      label: '执行任务', count: totalRuns, caption: running ? `运行中 ${running}` : '近 7 天无运行中任务', href: '/tasks' },
+    { key: 'dsets', nodeClass: 'node-output', hue: '#38bdf8',
+      label: '采集数据集', count: tableCount.value, caption: `快照 ${snapshotCount.value} · 产出 ${totalProduced.value}`, href: '/tasks' },
   ]
 })
 
-/* ── 区域3 今日指标（usage.daily 后端聚合：fetched/produced/success/error/cancelled） ── */
+/* 流动管线几何（不规则凹凸波浪，居中 y=80）：
+   每段 5 线 = 2 上曲线 + 1 中直线 + 2 下曲线，两端都落在节点外圈白圆上（x=0/200 ↔ 两节点 outline）；
+   上/下两两曲线间的填充带用两节点主题色做渐变（偏下一节点）；白色星光点只放在中直线上。
+   波浪 = Catmull-Rom→三次贝塞尔 过站控点：上方线 凹→凸→凹（左凹口→中央凸峰→右凹口），
+   下方线正好相反 凸→凹→凸（左凸口→中央凹谷→右凸口）；中间缓两侧陡的外廓不变，靠两侧凹凸口破除凸函数感 → 流动形态 */
+const PIPE_MID = 80
+/* 上/下各 2 曲线 + 中直线（每管 5 线）。每线 8 个站控点（x≈0/28/55/105/135/165/185/200）驱动凹凸波：
+   两侧贴节点收窄≈1px、中段鼓宽≈16px；三管振幅/相位/陡缓各不相同 → 不规则 */
+const PIPE_CURVES = [
+  [ /* 站点档案→采集源：舒缓、左侧凹口浅右侧凹口深、波幅=原 2/3 */
+    { d: 'M0 78 C4.7 76.3, 18.8 68.7, 28 68 C37.2 67.3, 42.2 78.2, 55 74 C67.8 69.8, 91.7 44.3, 105 43 C118.3 41.7, 125 60.7, 135 66 C145 71.3, 156.7 74.2, 165 75 C173.3 75.8, 179.2 70.5, 185 71 C190.8 71.5, 197.5 76.8, 200 78' },
+    { d: 'M0 79 C4.7 78.2, 18.8 74.2, 28 74 C37.2 73.8, 42.2 81.3, 55 78 C67.8 74.7, 91.7 55.2, 105 54 C118.3 52.8, 125 67, 135 71 C145 75, 156.7 77.3, 165 78 C173.3 78.7, 179.2 74.8, 185 75 C190.8 75.2, 197.5 78.3, 200 79' },
+    { d: `M0 ${PIPE_MID} L200 ${PIPE_MID}` },
+    { d: 'M0 81 C4.7 81.7, 18.8 84.8, 28 85 C37.2 85.2, 42.2 78.5, 55 82 C67.8 85.5, 91.7 104.8, 105 106 C118.3 107.2, 125 93.3, 135 89 C145 84.7, 156.7 80.8, 165 80 C173.3 79.2, 179.2 83.8, 185 84 C190.8 84.2, 197.5 81.5, 200 81' },
+    { d: 'M0 82 C4.7 83.5, 18.8 90, 28 91 C37.2 92, 42.2 83.7, 55 88 C67.8 92.3, 91.7 115.7, 105 117 C118.3 118.3, 125 101.3, 135 96 C145 90.7, 156.7 86, 165 85 C173.3 84, 179.2 90.5, 185 90 C190.8 89.5, 197.5 83.3, 200 82' },
+  ],
+  [ /* 采集源→执行任务：居中对称、波幅=原 2/3（波峰 y41，用户指定矮一点） */
+    { d: 'M0 78 C5 75.8, 19.7 66, 30 65 C40.3 64, 50.3 76, 62 72 C73.7 68, 87.3 42.2, 100 41 C112.7 39.8, 126.7 59.3, 138 65 C149.3 70.7, 159.7 74.2, 168 75 C176.3 75.8, 182.7 69.5, 188 70 C193.3 70.5, 198 76.7, 200 78' },
+    { d: 'M0 79 C5 77.8, 19.7 72.3, 30 72 C40.3 71.7, 50.3 80.3, 62 77 C73.7 73.7, 87.3 53.2, 100 52 C112.7 50.8, 126.7 65.7, 138 70 C149.3 74.3, 159.7 77.3, 168 78 C176.3 78.7, 182.7 73.8, 188 74 C193.3 74.2, 198 78.2, 200 79' },
+    { d: `M0 ${PIPE_MID} L200 ${PIPE_MID}` },
+    { d: 'M0 81 C5 82, 19.7 86.7, 30 87 C40.3 87.3, 50.3 79.2, 62 83 C73.7 86.8, 87.3 108.7, 100 110 C112.7 111.3, 126.7 95.7, 138 91 C149.3 86.3, 159.7 82.8, 168 82 C176.3 81.2, 182.7 86.2, 188 86 C193.3 85.8, 198 81.8, 200 81' },
+    { d: 'M0 82 C5 83.8, 19.7 91.8, 30 93 C40.3 94.2, 50.3 84.3, 62 89 C73.7 93.7, 87.3 119.5, 100 121 C112.7 122.5, 126.7 103.8, 138 98 C149.3 92.2, 159.7 87.2, 168 86 C176.3 84.8, 182.7 91.7, 188 91 C193.3 90.3, 198 83.5, 200 82' },
+  ],
+  [ /* 执行任务→采集数据集：波峰略偏左、间距最宽、波幅=原 2/3 */
+    { d: 'M0 78 C9.2 76.5, 41.3 69.8, 55 69 C68.7 68.2, 71.2 77.5, 82 73 C92.8 68.5, 108.7 43, 120 42 C131.3 41, 140 61.5, 150 67 C160 72.5, 173 74.2, 180 75 C187 75.8, 188.7 71.5, 192 72 C195.3 72.5, 198.7 77, 200 78' },
+    { d: 'M0 79 C9.2 78.3, 41.3 75.2, 55 75 C68.7 74.8, 71.2 81.5, 82 78 C92.8 74.5, 108.7 55, 120 54 C131.3 53, 140 68, 150 72 C160 76, 173 77.3, 180 78 C187 78.7, 188.7 75.8, 192 76 C195.3 76.2, 198.7 78.5, 200 79' },
+    { d: `M0 ${PIPE_MID} L200 ${PIPE_MID}` },
+    { d: 'M0 81 C9.2 82.2, 41.3 87.5, 55 88 C68.7 88.5, 71.2 80.8, 82 84 C92.8 87.2, 108.7 106, 120 107 C131.3 108, 140 94.2, 150 90 C160 85.8, 173 83, 180 82 C187 81, 188.7 84.2, 192 84 C195.3 83.8, 198.7 81.5, 200 81' },
+    { d: 'M0 82 C9.2 84.2, 41.3 93.7, 55 95 C68.7 96.3, 71.2 86, 82 90 C92.8 94, 108.7 117.8, 120 119 C131.3 120.2, 140 102.5, 150 97 C160 91.5, 173 87.2, 180 86 C187 84.8, 188.7 90.7, 192 90 C195.3 89.3, 198.7 83.3, 200 82' },
+  ],
+]
+/* 渐变填充带 = 外曲线正走 + 内曲线反走闭合；中段宽、两端贴 0（带形随凹凸波起伏） */
+const PIPE_FILLS = [
+  [ 'M0 78 C4.7 76.3, 18.8 68.7, 28 68 C37.2 67.3, 42.2 78.2, 55 74 C67.8 69.8, 91.7 44.3, 105 43 C118.3 41.7, 125 60.7, 135 66 C145 71.3, 156.7 74.2, 165 75 C173.3 75.8, 179.2 70.5, 185 71 C190.8 71.5, 197.5 76.8, 200 78 M200 79 C197.5 78.3, 190.8 75.2, 185 75 C179.2 74.8, 173.3 78.7, 165 78 C156.7 77.3, 145 75, 135 71 C125 67, 118.3 52.8, 105 54 C91.7 55.2, 67.8 74.7, 55 78 C42.2 81.3, 37.2 73.8, 28 74 C18.8 74.2, 4.7 78.2, 0 79 Z',
+    'M0 81 C4.7 81.7, 18.8 84.8, 28 85 C37.2 85.2, 42.2 78.5, 55 82 C67.8 85.5, 91.7 104.8, 105 106 C118.3 107.2, 125 93.3, 135 89 C145 84.7, 156.7 80.8, 165 80 C173.3 79.2, 179.2 83.8, 185 84 C190.8 84.2, 197.5 81.5, 200 81 M200 82 C197.5 83.3, 190.8 89.5, 185 90 C179.2 90.5, 173.3 84, 165 85 C156.7 86, 145 90.7, 135 96 C125 101.3, 118.3 118.3, 105 117 C91.7 115.7, 67.8 92.3, 55 88 C42.2 83.7, 37.2 92, 28 91 C18.8 90, 4.7 83.5, 0 82 Z' ],
+  [ 'M0 78 C5 75.8, 19.7 66, 30 65 C40.3 64, 50.3 76, 62 72 C73.7 68, 87.3 42.2, 100 41 C112.7 39.8, 126.7 59.3, 138 65 C149.3 70.7, 159.7 74.2, 168 75 C176.3 75.8, 182.7 69.5, 188 70 C193.3 70.5, 198 76.7, 200 78 M200 79 C198 78.2, 193.3 74.2, 188 74 C182.7 73.8, 176.3 78.7, 168 78 C159.7 77.3, 149.3 74.3, 138 70 C126.7 65.7, 112.7 50.8, 100 52 C87.3 53.2, 73.7 73.7, 62 77 C50.3 80.3, 40.3 71.7, 30 72 C19.7 72.3, 5 77.8, 0 79 Z',
+    'M0 81 C5 82, 19.7 86.7, 30 87 C40.3 87.3, 50.3 79.2, 62 83 C73.7 86.8, 87.3 108.7, 100 110 C112.7 111.3, 126.7 95.7, 138 91 C149.3 86.3, 159.7 82.8, 168 82 C176.3 81.2, 182.7 86.2, 188 86 C193.3 85.8, 198 81.8, 200 81 M200 82 C198 83.5, 193.3 90.3, 188 91 C182.7 91.7, 176.3 84.8, 168 86 C159.7 87.2, 149.3 92.2, 138 98 C126.7 103.8, 112.7 122.5, 100 121 C87.3 119.5, 73.7 93.7, 62 89 C50.3 84.3, 40.3 94.2, 30 93 C19.7 91.8, 5 83.8, 0 82 Z' ],
+  [ 'M0 78 C9.2 76.5, 41.3 69.8, 55 69 C68.7 68.2, 71.2 77.5, 82 73 C92.8 68.5, 108.7 43, 120 42 C131.3 41, 140 61.5, 150 67 C160 72.5, 173 74.2, 180 75 C187 75.8, 188.7 71.5, 192 72 C195.3 72.5, 198.7 77, 200 78 M200 79 C198.7 78.5, 195.3 76.2, 192 76 C188.7 75.8, 187 78.7, 180 78 C173 77.3, 160 76, 150 72 C140 68, 131.3 53, 120 54 C108.7 55, 92.8 74.5, 82 78 C71.2 81.5, 68.7 74.8, 55 75 C41.3 75.2, 9.2 78.3, 0 79 Z',
+    'M0 81 C9.2 82.2, 41.3 87.5, 55 88 C68.7 88.5, 71.2 80.8, 82 84 C92.8 87.2, 108.7 106, 120 107 C131.3 108, 140 94.2, 150 90 C160 85.8, 173 83, 180 82 C187 81, 188.7 84.2, 192 84 C195.3 83.8, 198.7 81.5, 200 81 M200 82 C198.7 83.3, 195.3 89.3, 192 90 C188.7 90.7, 187 84.8, 180 86 C173 87.2, 160 91.5, 150 97 C140 102.5, 131.3 120.2, 120 119 C108.7 117.8, 92.8 94, 82 90 C71.2 86, 68.7 96.3, 55 95 C41.3 93.7, 9.2 84.2, 0 82 Z' ],
+]
+/* 中直线上的白色星光点（x 坐标，y=PIPE_MID） */
+const PIPE_SPARKS = [65, 100, 135]
+/* 每管哪几条线偏实（其余偏浅）：用户指定 前两管=上方第一条+下方第一条 实、第三管=上方第一条+下方第二条 实。
+   j=0 上方外缘 / j=1 上方内缘 / j=2 中直线（恒实）/ j=3 下方内缘 / j=4 下方外缘；自上而下 上方第1=j0、下方第1=j3、下方第2=j4 */
+const PIPE_LINE_SOLID = [
+  [0, 2, 3],
+  [0, 2, 3],
+  [0, 2, 4],
+]
+
+/* ── 今日抓取概览（usage.daily 后端聚合：末位=今日） ── */
 const daily = computed(() => (store.usage && store.usage.daily) || [])
 const todayDaily = computed(() => daily.value[daily.value.length - 1] || {})  // daily 恒含今天，末位即今日
 const weekDaily = computed(() => daily.value.slice(-7))
 
-const fetchedSeries = computed(() => weekDaily.value.map(d => Number(d.fetched) || 0))
-const producedSeries = computed(() => weekDaily.value.map(d => Number(d.produced) || 0))
-const successSeries = computed(() => weekDaily.value.map(d => Number(d.success) || 0))
-const errorSeries = computed(() => weekDaily.value.map(d => Number(d.error) || 0))
-
-const todayFetched = computed(() => Number(todayDaily.value.fetched) || 0)
-const todayProduced = computed(() => Number(todayDaily.value.produced) || 0)
 const todaySuccess = computed(() => Number(todayDaily.value.success) || 0)
 const todayFailed = computed(() => Number(todayDaily.value.error) || 0)
-const todayCancelled = computed(() => Number(todayDaily.value.cancelled) || 0)
-const todayFinished = computed(() => todaySuccess.value + todayFailed.value + todayCancelled.value)
-const successRate = computed(() => todayFinished.value ? +(todaySuccess.value / todayFinished.value * 100).toFixed(1) : null)
-const successSub = computed(() => {
-  if (!todayFinished.value) return { text: '今日暂无已完成任务', up: null }
-  return { text: `成功 ${todaySuccess.value} · 失败 ${todayFailed.value}`, up: null }
-})
+const todayProduced = computed(() => Number(todayDaily.value.produced) || 0)
 
-/* 较昨日趋势：统一用 usage.daily（权威），末位=今日、次末位=昨日 */
-function trend(key) {
-  if (daily.value.length < 2) return null
-  const t = Number(daily.value[daily.value.length - 1][key]) || 0
-  const y = Number(daily.value[daily.value.length - 2][key]) || 0
-  if (!y) return { text: '较昨日 —', up: null }
-  const d = (t - y) / y * 100
-  return { text: `较昨日 ${d >= 0 ? '+' : ''}${d.toFixed(1)}%`, up: d >= 0 }
+/* 近 7 天抓取面积图：Catmull-Rom 平滑三次曲线 + 渐变填充 */
+const weekPoints = computed(() => weekDaily.value.map(d => Number(d.fetched) || 0))
+function toPath(series) {
+  const w = 300, h = 90
+  const max = Math.max(1, ...series)
+  const n = series.length
+  const pts = series.map((v, i) => [
+    10 + (n > 1 ? i / (n - 1) : 0) * (w - 20),
+    h - 8 - (v / max) * (h - 16),
+  ])
+  let d = `M${pts[0][0]},${pts[0][1]}`
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(n - 1, i + 2)]
+    d += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)},${(p1[1] + (p2[1] - p0[1]) / 6).toFixed(1)} ` +
+         `${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)},${(p2[1] - (p3[1] - p1[1]) / 6).toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`
+  }
+  return d
 }
-const failSub = computed(() => {
-  if (daily.value.length < 2) return { text: '较昨日 —', up: null }
-  const d = todayFailed.value - (Number(daily.value[daily.value.length - 2].error) || 0)
-  return { text: `较昨日 ${d >= 0 ? '+' : ''}${d}`, up: d < 0 }
+const linePath = computed(() => (weekPoints.value.length ? toPath(weekPoints.value) : ''))
+const areaPath = computed(() => (linePath.value ? linePath.value + ' L300,90 L10,90 Z' : ''))
+
+/* ── 任务运行状态（运行中优先 + 最新，top6；进度=produced/fetched 入库比例） ── */
+const statusTasks = computed(() => {
+  const ts = store.recentTasks
+  return [...ts.filter(t => t.status === 'running'), ...ts.filter(t => t.status !== 'running')].slice(0, 6)
 })
+function taskPct(t) {
+  if (t.status === 'running') return null
+  if (t.status === 'error' || t.status === 'cancelled') return 100
+  const f = Number(t.fetched) || 0
+  return f ? Math.min(100, Math.round((Number(t.produced) || 0) / f * 100)) : 100
+}
+function statusColor(s) {
+  if (s === 'running') return 'var(--c-running)'
+  if (s === 'success') return 'var(--c-teal)'
+  if (s === 'error') return 'var(--c-fail)'
+  return 'var(--wb-muted)'
+}
+function tintOf(s) { return `color-mix(in srgb, ${statusColor(s)} 14%, transparent)` }
+function stateIcon(t) {
+  if (t.status === 'success') return app.icons.check
+  if (t.status === 'error') return app.icons.alert
+  if (t.status === 'cancelled') return app.icons.clock
+  return app.icons.play
+}
 
-/* ── 区域4 左栏：时间线（近7天，最新 10 条）──
-   后端 /tasks 已按 started_at 倒序返回，直接取前 10 条即可，无需再 sort。 */
-const timeline = computed(() => store.recentTasks.slice(0, 10))
-
-/* ── 区域4 右栏：环形指标 ── */
+/* ── 右侧资源与风险：磁盘 / 配额 / 代理 ── */
 const diskPct = computed(() => {
   const p = store.usage && store.usage.patrol && store.usage.patrol.disk
   if (!p || p.error) return null
   return Math.round(Number(p.pct) || 0)
-})
-const diskSub = computed(() => {
-  const p = store.usage && store.usage.patrol && store.usage.patrol.disk
-  if (!p || p.error) return '磁盘不可用'
-  return `已用 ${fmtBytes(p.used)} / ${fmtBytes(p.total)}`
 })
 const quotaDisabled = computed(() => !store.quota.enabled)
 const quotaPct = computed(() => {
   if (quotaDisabled.value || !Number(store.quota.daily_pages)) return null
   return Math.min(100, Math.round(Number(store.quota.used_today || 0) / Number(store.quota.daily_pages) * 100))
 })
-const quotaSub = computed(() =>
-  quotaDisabled.value ? '配额未启用（每日无限）' : `已用 ${store.quota.used_today} / ${store.quota.daily_pages} 页`)
-const doneRate = computed(() => {
-  const fin = todayFinished.value
-  return fin ? Math.round(todaySuccess.value / fin * 100) : null
+/* 代理覆盖（无健康巡检数据 → 诚实标注为「配置覆盖」）：已批准源 proxies=池 / proxy=固定 / 皆无=直连 */
+const proxyInfo = computed(() => {
+  const srcs = store.sources.filter(s => s.status === 'approved')
+  const total = srcs.length
+  const pool = srcs.filter(s => !!(s.fetch && (s.fetch.proxies || []).length)).length
+  const fixed = srcs.filter(s => !(s.fetch && (s.fetch.proxies || []).length) && !!(s.fetch && s.fetch.proxy)).length
+  return { total, pool, fixed, direct: total - pool - fixed,
+    pct: total ? Math.round((pool + fixed) / total * 100) : null }
 })
-const doneSub = computed(() => `${todaySuccess.value} / ${todayFinished.value} 成功`)
+/* 环形图三段：磁盘/配额/代理 占用，逐段 dashoffset 堆叠
+   主题配色固定三色：磁盘=蓝(--c-running) / 配额=紫(--c-primary) / 代理=青(--c-teal)；
+   告警严重度由下方三条进度条 usageColor/coverageColor 承担，环形图不再随阈值变色 */
+const donutSegs = computed(() => {
+  const C = 2 * Math.PI * 52
+  const rows = [
+    { key: 'disk', label: `磁盘 ${diskPct.value === null ? '—' : diskPct.value + '%'}`,
+      color: 'var(--c-running)', pct: diskPct.value },
+    { key: 'quota', label: quotaDisabled.value ? '配额 不限' : `配额 ${quotaPct.value === null ? '—' : quotaPct.value + '%'}`,
+      color: 'var(--c-primary)', pct: quotaPct.value },
+    { key: 'proxy', label: `代理 ${proxyInfo.value.pct === null ? '—' : proxyInfo.value.pct + '%'}`,
+      color: 'var(--c-teal)', pct: proxyInfo.value.pct },
+  ]
+  const GAP = 6  /* 段间留白（圆周单位，≈6.6°）：每段弧长减 GAP、后续段起点前移 GAP，段与段不拼接 */
+  let off = 0
+  return rows.map(r => {
+    const p = r.pct === null ? 0 : Math.min(100, Number(r.pct))
+    const len = Math.max(0, p / 100 * C - GAP)
+    const seg = { ...r, len: len.toFixed(2), off: -off }
+    off += len + GAP
+    return seg
+  })
+})
 
+function coverageColor(pct) {
+  if (pct === null || isNaN(pct)) return 'var(--wb-muted)'
+  if (pct >= 80) return 'var(--c-teal)'
+  if (pct >= 40) return 'var(--c-primary)'
+  return 'var(--c-alert)'
+}
 function usageColor(pct) {
   if (pct === null || isNaN(pct)) return 'var(--wb-muted)'
   if (pct >= 90) return 'var(--c-fail)'
   if (pct >= 80) return 'var(--c-alert)'
   return 'var(--c-teal)'
 }
-function rateColor(pct) {
-  if (pct === null || isNaN(pct)) return 'var(--wb-muted)'
-  if (pct >= 90) return 'var(--c-teal)'
-  if (pct >= 60) return 'var(--c-primary)'
-  return 'var(--c-alert)'
-}
-function fmtBytes(n) {
-  n = Number(n) || 0
-  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + ' GB'
-  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(0) + ' MB'
-  if (n >= 1 << 10) return (n / (1 << 10)).toFixed(0) + ' KB'
-  return n + ' B'
-}
 
-/* ── 区域4 右栏：风险告警 Top3 ── */
+/* ── 风险告警 Top3（反爬暂停 / 合规失败 / 配额将尽 / 任务失败） ── */
 const risks = computed(() => {
   const list = []
   for (const s of store.sources) {
@@ -322,20 +491,19 @@ const risks = computed(() => {
     list.push({ level: 'warn', icon: app.icons.alert, title: `任务失败 · ${t.source_name || t.source_id}`,
       desc: `抓取 ${t.fetched} 条未产出，疑似页面结构变更`, on: () => go('/sources/' + t.source_id), sev: 3 })
   }
-  return list.sort((a, b) => a.sev - b.sev).slice(0, 3).map(({ sev, ...r }) => r)
+  return list.sort((a, b) => a.sev - b.sev).slice(0, 3).map(({ sev: _sev, ...r }) => r)
 })
 
-/* ── 区域5 快速创建（角色门控 + PRD 顺序） ── */
+/* ── 快速创建（角色门控 + PRD 顺序；横排小卡） ── */
 const quickCards = computed(() => [
-  { icon: app.icons.plus, title: '新建采集源', desc: '配置抓取规则、调度策略与反爬设置，支持 5 种采集类型', on: () => ui.open('form'), show: store.canEdit },
-  { icon: app.icons.link, title: '新增站点档案', desc: '登记公网站点资产，维护业务分类、标签与入口链接', on: () => ui.open('datasource'), show: dsStore.canWrite },
-  { icon: app.icons.database, title: '创建采集数据集', desc: '新建采集源并运行，产出落库数据集，供 NL2SQL 查询', on: () => ui.open('form'), show: store.canEdit },
+  { icon: app.icons.plus, title: '新建采集源', desc: '配置抓取规则、调度策略与反爬设置', on: () => ui.open('form'), show: store.canEdit },
+  { icon: app.icons.link, title: '新增站点档案', desc: '登记公网站点资产，维护分类、标签与入口链接', on: () => ui.open('datasource'), show: dsStore.canWrite },
+  { icon: app.icons.database, title: '创建采集数据集', desc: '新建采集源并运行，产出落库数据集供 NL2SQL 查询', on: () => ui.open('form'), show: store.canEdit },
   { icon: app.icons.download, title: '批量导入配置', desc: '通过 Excel / JSON 批量导入站点档案与入口链接', on: () => ui.open('ds-import'), show: dsStore.canWrite },
 ].filter(c => c.show))
 
 /* ── 刷新：60s 静默轮询 + 手动刷新（busy+禁用） ──
-   成功/失败/产出/落库表/快照均来自 /crawl/usage 单次聚合，不再每次全量拉 runs(200) 与 recentTasks(500)；
-   时间线 + 失败告警样本用 recentTasks(50)，源/配额/站点档案随轮询刷新。 */
+   成功/失败/产出/落库表/快照均来自 /crawl/usage 单次聚合；时间线 + 失败告警样本用 recentTasks(50)。 */
 const refreshing = ref(false)
 async function refresh(silent = false) {
   const jobs = silent

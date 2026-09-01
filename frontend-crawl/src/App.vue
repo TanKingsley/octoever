@@ -59,7 +59,10 @@
         <DataSourcesView v-else-if="ROUTE==='data-sources'"
           @new="ui.open('datasource')" @import="ui.open('ds-import')" />
         <SourcesView v-else-if="ROUTE==='sources'"
-          @edit="s => ui.open('form', { editing: s })" />
+          @edit="s => ui.open('form', { editing: s })"
+          @from-site="ui.open('form', { createFromSite: true })"
+          @from-template="ui.open('templates')"
+          @new-custom="ui.open('form')" />
         <SourceDetailView v-else-if="ROUTE==='source-detail'" :id="PARAMS.id"
           @edit="s => ui.open('form', { editing: s })" @snapshot="v => ui.open('snapshot', { version: v })"
           @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
@@ -71,7 +74,8 @@
     </main>
 
     <!-- 弹窗 -->
-    <SourceFormModal v-if="ui.modal==='form'" :source="ui.editing" :template="ui.formTemplate" @close="ui.close()" @saved="ui.close()" />
+    <SourceFormModal v-if="ui.modal==='form'" :source="ui.editing" :template="ui.formTemplate"
+      :create-from-site="ui.formCreateFromSite" :site-id="ui.formSiteId" @close="ui.close()" @saved="ui.close()" />
     <TemplateMarketModal v-if="ui.modal==='templates'" @close="ui.close()" />
     <CheckDetailModal v-if="ui.modal==='check'" :source="ui.modalSource" @close="ui.close()" />
     <RejectModal v-if="ui.modal==='reject'" :source="ui.modalSource" @close="ui.close()" @rejected="ui.close()" />
@@ -171,7 +175,7 @@ const navs = computed(() => {
 const page = computed(() => {
   const titles = {
     dashboard: ['驾驶舱', '采集巡航总览 · KPI / 管线 / 采集源 / 版本快照'],
-    'data-sources': ['站点档案', '站点资产台账 · 主域名 / 分类 / 标签 / 入口链接 / 关联采集源'],
+    'data-sources': ['站点档案', '以独立域名为资产单元 · 主域名 / 分类 / 标签 / 入口链接 / 关联采集源'],
     sources: ['采集源管理', '新建 · 编辑 · 审批 · 启停 · 立即抓取'],
     'source-detail': ['采集源详情', '全配置回显 + 版本快照'],
     tasks: ['任务历史', '抓取任务运行记录'],
@@ -181,10 +185,7 @@ const page = computed(() => {
   const [title, sub] = titles[ROUTE.value] || titles.dashboard
   let primary = null
   let secondary = null
-  if (ROUTE.value === 'data-sources' && dsStore.canWrite) {
-    primary = { label: '新建站点', on: () => ui.open('datasource') }
-    secondary = { label: '批量导入', on: () => ui.open('ds-import') }
-  } else if ((ROUTE.value === 'dashboard' || ROUTE.value === 'sources') && store.canEdit) {
+  if (ROUTE.value === 'dashboard' && store.canEdit) {
     primary = { label: '新建采集源', on: () => ui.open('templates') }  // E3 模板优先：新建默认弹模板市场（直接新建路径在弹窗内）
     secondary = { label: '直接新建', on: () => ui.open('form') }      // 跳过模板 → 简单模式
   }

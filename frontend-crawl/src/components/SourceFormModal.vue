@@ -8,7 +8,7 @@
         </div>
         <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
-      <div class="mode-bar" v-if="!isEdit">
+      <div class="mode-bar" v-if="!isEdit && stage === 'form' && mode !== 'quick'">
         <div class="mode-seg">
           <button class="mode-pill" :class="{ active: mode === 'simple' }" @click="mode = 'simple'">简单模式</button>
           <button class="mode-pill" :class="{ active: mode === 'wizard' }" @click="mode = 'wizard'">高级模式</button>
@@ -18,8 +18,93 @@
           : '6 步完整配置：类型 / 授权域名 / 反爬 / 解析 / 调度 / 输出 / 告警' }}</span>
       </div>
       <div class="drawer-body" ref="bodyRef">
+        <!-- 采集流程预览：随表单实时点亮（请求 → 解析 → 抽取 → 入库 → 分页）；试抓时按真实请求逐级点亮 -->
+        <div v-if="stage === 'form'" class="form-flow" aria-label="采集流程预览">
+          <template v-for="(s, i) in flowStages" :key="s.key">
+            <div class="form-flow-step" :class="flowState(s, i)" :title="s.hint">
+              <span class="ff-dot"></span>
+              <span class="ff-ic" v-html="s.icon"></span>
+              <span class="ff-name">{{ s.name }}</span>
+            </div>
+            <div v-if="i < flowStages.length - 1" class="form-flow-arrow" aria-hidden="true">→</div>
+          </template>
+        </div>
+
+        <!-- PICK 首屏（新建默认）：三种创建方式选择（快捷 / 自定义 / 简单） -->
+        <div v-if="stage === 'pick'" class="pick-screen">
+          <div class="pick-head">
+            <div class="pick-title">选择创建方式</div>
+            <p class="pick-sub muted">三种方式都能建出采集源，按你对目标站点的熟悉程度选一种</p>
+          </div>
+          <div class="mode-selector">
+            <div class="mode-card" :class="{ selected: mode === 'quick' }" role="button" tabindex="0"
+                 @click="mode = 'quick'" @keyup.enter="mode = 'quick'">
+              <div class="mode-icon" v-html="app.icons.zap"></div>
+              <div class="mode-name">快捷模式</div>
+              <div class="mode-desc">从站点档案选一个预设栏目，自动回填名称 / 种子 URL / 类型</div>
+            </div>
+            <div class="mode-card" :class="{ selected: mode === 'wizard' }" role="button" tabindex="0"
+                 @click="mode = 'wizard'" @keyup.enter="mode = 'wizard'">
+              <div class="mode-icon" v-html="app.icons.settings"></div>
+              <div class="mode-name">自定义模式</div>
+              <div class="mode-desc">6 步完整向导：类型 / 域名 / 反爬 / 解析 / 调度 / 输出 / 告警</div>
+            </div>
+            <div class="mode-card" :class="{ selected: mode === 'simple' }" role="button" tabindex="0"
+                 @click="mode = 'simple'" @keyup.enter="mode = 'simple'">
+              <div class="mode-icon" v-html="app.icons.plus"></div>
+              <div class="mode-name">简单模式</div>
+              <div class="mode-desc">粘一个列表页 URL → 自动识别类型与推荐模板 → 保存</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- QUICK 屏（快捷模式）：归属站点 → 预设栏目一键回填 -->
+        <div v-else-if="mode === 'quick'" class="quick-form">
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">①</span><b>选择归属站点</b></div>
+            <div class="form-card-body">
+              <select class="form-select" v-model="form.data_source_id" @change="onQuickSite">
+                <option value="">选择站点…</option>
+                <option v-for="d in linkedOptions" :key="d.id" :value="d.id">{{ d.name }}（{{ d.domain }}）</option>
+              </select>
+              <div v-if="form.link_mode === 'linked' && selectedDs" class="lock-hint">
+                <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
+                主域名由站点决定（<b>{{ selectedDs.domain }}</b>），种子 URL 须在该主域名内。
+              </div>
+            </div>
+          </div>
+          <div class="form-card" data-req="seeds">
+            <div class="form-card-head"><span class="num">②</span><b>选择预设栏目</b>
+              <span class="muted" style="margin-left:8px">该站点启用的入口链接，点选即回填名称 / 种子 / 类型</span>
+            </div>
+            <div class="form-card-body">
+              <div v-if="seedLinks.length">
+                <div v-for="u in seedLinks" :key="u.id" class="preset-select-card"
+                     :class="{ selected: selectedUrl === u.id }" role="button" tabindex="0"
+                     :aria-label="u.url" @click="pickUrl(u)" @keyup.enter="pickUrl(u)">
+                  <span class="preset-select-radio"><span v-html="app.icons.check"></span></span>
+                  <div class="preset-select-info">
+                    <div class="preset-select-name">{{ u.url_desc || URL_TYPE_LABEL[u.url_type] || u.url_type }}</div>
+                    <div class="preset-select-meta mono">{{ u.url }}</div>
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="selectedDs" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
+                该站点暂无启用的入口链接 —— 请先到「站点档案 → 入口链接」添加，或改用「更多设置 →」手动填写。
+              </div>
+              <div v-else class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
+                请先在上方选择归属站点；若无站点，请先到「站点档案」创建站点。
+              </div>
+              <div v-if="missing.seeds" class="field-note" style="color:var(--c-required);font-size:12px;margin-top:6px">
+                <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
+                请选择一个预设栏目（或改用「更多设置 →」手动填写）。
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 简单模式（新建默认，E3 两级界面 / gaps doc A）：粘 URL → 自动识别 → 保存；高级参数折叠进「高级模式」 -->
-        <div v-if="mode === 'simple' && !isEdit" class="simple-form">
+        <div v-else-if="mode === 'simple'" class="simple-form">
           <div v-if="fromTemplate" class="template-banner">
             <span v-html="app.icons.settings" style="opacity:.75;margin-right:8px"></span>
             <div>
@@ -409,8 +494,20 @@
       </div>
       <div class="drawer-foot">
         <div class="drawer-foot-nav">
+          <!-- PICK 首屏：确认创建方式 → 进入具体表单 -->
+          <template v-if="stage === 'pick'">
+            <button class="btn btn-primary" @click="stage = 'form'">开始配置 →</button>
+          </template>
+          <!-- QUICK 屏：上一步 / 更多设置 / 保存草稿 -->
+          <template v-else-if="mode === 'quick'">
+            <button class="btn" @click="stage = 'pick'">← 上一步</button>
+            <button class="btn" @click="toWizard">更多设置 →</button>
+            <button class="btn btn-primary" :disabled="saving" @click="submit">
+              <span v-if="saving" class="spinner"></span>保存草稿
+            </button>
+          </template>
           <!-- 简单模式：直接保存 + 更多设置 -->
-          <template v-if="mode === 'simple' && !isEdit">
+          <template v-else-if="mode === 'simple' && !isEdit">
             <button class="btn btn-primary" :disabled="saving" @click="submit">
               <span v-if="saving" class="spinner"></span>创建草稿
             </button>
@@ -472,13 +569,18 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed, watch, onMounted, nextTick } from 'vue'
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL, TYPE_DESC } from '../stores/sources.js'
-import { useDataSourceStore } from '../stores/dataSources.js'
+import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
 import { useConfirmStore } from '../stores/confirm.js'
 
-const props = defineProps({ source: { type: Object, default: null }, template: { type: Object, default: null } })
+const props = defineProps({
+  source: { type: Object, default: null },
+  template: { type: Object, default: null },
+  createFromSite: { type: Boolean, default: false },
+  siteId: { type: String, default: '' },
+})
 const emit = defineEmits(['close', 'saved'])
 
 const app = useAppStore()
@@ -489,10 +591,14 @@ const saving = ref(false)
 const previewing = ref(false)
 const previewResult = ref(null)
 const isEdit = !!props.source
+const hasTemplate = !!props.template && !isEdit
 
-/* 两级界面（E3 / gaps doc A）：新建默认「简单模式」（粘 URL → 自动识别 → 保存）；
-   高级参数折叠在「高级模式」（6 步向导）。编辑保持完整向导（简单模式只服务新建）。 */
-const mode = ref(isEdit ? 'wizard' : 'simple')
+/* 阶段机：pick（创建方式选择首屏）→ form（具体表单）。
+   编辑 / 从模板创建 / 从站点创建 直达表单；全新新建先进 PICK 首屏选方式。 */
+const stage = ref(isEdit || hasTemplate || props.createFromSite ? 'form' : 'pick')
+/* 两级界面（E3 / gaps doc A）：simple = 粘 URL → 自动识别 → 保存；wizard = 6 步完整向导。
+   quick = 快捷模式（从站点预设栏目回填）；编辑保持完整向导。 */
+const mode = ref(isEdit ? 'wizard' : hasTemplate ? 'simple' : props.createFromSite ? 'quick' : 'simple')
 
 /* 已启用（approved）采集源编辑：普通字段直接生效，敏感字段触发重新审批（与后端一致） */
 const sourceApproved = computed(() => !!props.source && props.source.status === 'approved')
@@ -740,6 +846,46 @@ function onSeedCheck() {
   form.seeds = txt([...base, ...links])
 }
 
+/* ── QUICK 屏（快捷模式）：归属站点 → 预设栏目一键回填 ── */
+const selectedUrl = ref(null)
+function onQuickSite() {
+  form.link_mode = 'linked'   // data_source_id watch 随之强制 allowed_domains = 该站点主域名
+  selectedUrl.value = null
+}
+function mapUrlType(t) {
+  if (t === 'detail') return 'single_page'
+  if (t === 'api') return 'api'
+  return 'list_page'   // home / list / topic → 列表页
+}
+function pickUrl(u) {
+  const ds = selectedDs.value
+  form.link_mode = 'linked'
+  form.data_source_id = ds ? ds.id : form.data_source_id
+  form.name = `${(ds && ds.name) || '站点'}·${u.url_desc || URL_TYPE_LABEL[u.url_type] || u.url_type}`
+  form.seeds = u.url
+  form.type = mapUrlType(u.url_type)
+  selectedUrl.value = u.id
+}
+/* 更多设置：保留 QUICK 已回填的名称/种子/类型，进入完整向导继续配 */
+function toWizard() {
+  mode.value = 'wizard'
+  activeStep.value = 0
+}
+
+/* 从站点创建（QUICK）：props.siteId 预选归属站点（站点数据异步加载后应用一次） */
+let preselectApplied = false
+watch(() => dsStore.dataSources, list => {
+  if (props.createFromSite && !preselectApplied && props.siteId) {
+    const ds = list.find(d => d.id === props.siteId)
+    if (ds) {
+      form.data_source_id = props.siteId
+      form.link_mode = 'linked'
+      form.allowed_domains = ds.domain
+      preselectApplied = true
+    }
+  }
+})
+
 /* 切归属模式 / 换站点 → 强制主域名 = 该源域名，并对齐勾选 */
 watch([() => form.link_mode, () => form.data_source_id], ([mode, id]) => {
   if (mode !== 'linked') { form.data_source_id = ''; return }
@@ -765,7 +911,49 @@ watch(() => form.schedule.cron, () => {
   cronTimer = setTimeout(fetchCronPreview, 300)
 }, { immediate: false })
 
-function close() { emit('close') }
+/* ── 采集流程预览：五段管线随表单实时点亮（请求 → 解析 → 抽取 → 入库 → 分页）──
+   试抓时按真实请求逐级点亮；结果 ok → 全绿，失败 → 回退为按完成度着色（真实错误在结果弹窗）。 */
+const flowRun = ref(false)   // 试抓动画进行中
+const flowPass = ref(null)   // null=未跑 | true=上次试抓成功 | false=失败
+const flowStep = ref(0)      // 动画当前点亮到第几段
+let flowTimer = null
+const flowStages = computed(() => {
+  const seedsOk = !!lst(form.seeds).length
+  const selOk = !!form.parse.selector.trim()
+  const pageOk = !!form.parse.pagination.trim()
+  return [
+    { key: 'fetch', icon: app.icons.play, name: '请求页面', ready: seedsOk,
+      hint: seedsOk ? '已配置种子 URL' : '待填种子 URL' },
+    { key: 'parse', icon: app.icons.filter, name: '解析列表', ready: selOk,
+      hint: selOk ? '已配条目选择器' : '待配条目选择器' },
+    { key: 'extract', icon: app.icons.settings, name: '抽取字段', ready: selOk,
+      hint: selOk ? '按选择器抽取字段' : '待配解析规则' },
+    { key: 'store', icon: app.icons.database, name: '写入目标库', ready: true,
+      hint: form.output.target_table.trim() ? '落库到 ' + form.output.target_table.trim() : '留空 = 按采集源自动建表' },
+    { key: 'loop', icon: app.icons.refresh, name: '分页回环', ready: pageOk, off: !pageOk,
+      hint: pageOk ? '已配分页选择器' : '未分页（单页抓取）' },
+  ]
+})
+function flowState(s, i) {
+  if (flowRun.value) {
+    if (s.off) return 'off'
+    if (!s.ready) return 'wait'
+    if (i < flowStep.value) return 'ok'
+    if (i === flowStep.value) return 'run'
+    return 'ready'
+  }
+  if (flowPass.value === true) return s.off ? 'off' : 'ok'
+  if (s.off) return 'off'
+  return s.ready ? 'ready' : 'wait'
+}
+/* 试抓结束后再改表单 → 回到按完成度点亮，不保留上次成功态 */
+watch(form, () => { if (flowPass.value !== null) flowPass.value = null }, { deep: true })
+onBeforeUnmount(() => { clearInterval(flowTimer); flowTimer = null })
+
+function close() {
+  clearInterval(flowTimer); flowTimer = null
+  emit('close')
+}
 
 /* 真向导：一页一步 —— 顶部步骤条导航 + 上一步/下一步，仅当前步骤可见 */
 const STEPS = [
@@ -913,16 +1101,28 @@ async function submit() {
   } finally { saving.value = false }
 }
 
-/* 试抓预览：小样本跑一次抓取（不落库），看选择器是否命中、授权域名/robots 是否放行 */
+/* 试抓预览：小样本跑一次抓取（不落库），看选择器是否命中、授权域名/robots 是否放行；
+   同时驱动顶部流程条按真实请求逐级点亮（ok → 全绿，失败 → 回退完成度着色）。 */
 async function preview() {
   const payload = buildPayload()
   if (!payload) return
   previewing.value = true
+  flowPass.value = null
+  flowStep.value = 0
+  flowRun.value = true
+  clearInterval(flowTimer)
+  flowTimer = setInterval(() => { if (flowStep.value < 5) flowStep.value++ }, 300)
   try {
     const r = await app.api('/api/v1/crawl/preview?fetch_limit=5', { method: 'POST', body: payload })
     previewResult.value = await r.json()
+    flowPass.value = !!(previewResult.value && previewResult.value.ok)
   } catch (e) {
     app.t(e.message, 'error')
-  } finally { previewing.value = false }
+    flowPass.value = false
+  } finally {
+    clearInterval(flowTimer); flowTimer = null
+    flowRun.value = false
+    previewing.value = false
+  }
 }
 </script>

@@ -10,6 +10,8 @@ export const useUiStore = defineStore('ui', () => {
   const snapshotVersion = ref(null)
   const snapshotView = ref('data') // data | config（快照弹窗初始页签）
   const formTemplate = ref(null)   // 「从模板创建」选中模板（回填表单）
+  const formCreateFromSite = ref(false)  // 「从站点创建」进入快捷模式（PICK 首屏直达）
+  const formSiteId = ref('')        // 快捷模式预选归属站点（空=弹空站点选择器）
   const dsDetailId = ref(null)     // 站点详情抽屉（跨视图打开：列表行/采集源归属列）
   const dsDetailTab = ref('info')  // info | urls | sources
 
@@ -20,6 +22,8 @@ export const useUiStore = defineStore('ui', () => {
     snapshotVersion.value = payload.version ?? null
     snapshotView.value = payload.view ?? 'data'
     formTemplate.value = payload.template ?? null
+    formCreateFromSite.value = payload.createFromSite ?? false
+    formSiteId.value = payload.siteId ?? ''
   }
 
   function close() {
@@ -29,6 +33,8 @@ export const useUiStore = defineStore('ui', () => {
     snapshotVersion.value = null
     snapshotView.value = 'data'
     formTemplate.value = null
+    formCreateFromSite.value = false
+    formSiteId.value = ''
   }
 
   function openDsDetail(id, tab = 'info') {
@@ -42,5 +48,6 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   return { modal, editing, modalSource, snapshotVersion, snapshotView, formTemplate,
+           formCreateFromSite, formSiteId,
            dsDetailId, dsDetailTab, open, close, openDsDetail, closeDsDetail }
 })

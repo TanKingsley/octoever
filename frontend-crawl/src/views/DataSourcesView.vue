@@ -1,25 +1,149 @@
 <template>
-  <div>
-    <section class="sec">
-      <div class="sec-head">
-        <input class="search-input" v-model="q" placeholder="搜索名称 / 主域名 / 标签…" />
-        <select class="mini-select" v-model="cat" title="按业务分类筛选">
-          <option value="">全部分类</option>
-          <option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option>
-        </select>
-        <select class="mini-select" v-model="st" title="按启用状态筛选">
-          <option value="">全部状态</option>
-          <option value="1">已启用</option>
-          <option value="0">已停用</option>
-        </select>
-        <div class="spacer"></div>
-        <button class="btn btn-ghost btn-sm" :disabled="dsStore.loading" @click="dsStore.loadDataSources()">
-          <span v-if="dsStore.loading" class="spinner"></span>
-          <span v-else v-html="app.icons.refresh"></span>
-          刷新
+  <div class="ds-page">
+    <!-- 资产大盘指标行（纯前端真实数据，无伪造健康/归档） -->
+    <div class="ds-metrics" aria-label="站点资产概览">
+      <div class="ds-metric">
+        <div class="ds-metric-info">
+          <div class="ds-metric-lbl">站点总数</div>
+          <div class="ds-metric-val">{{ metrics.total }}</div>
+          <div class="ds-metric-sub">台账站点</div>
+        </div>
+        <div class="ds-metric-badge total" v-html="app.icons.database"></div>
+      </div>
+      <div class="ds-metric">
+        <div class="ds-metric-info">
+          <div class="ds-metric-lbl">已启用</div>
+          <div class="ds-metric-val on">{{ metrics.enabled }}</div>
+          <div class="ds-metric-sub">{{ pct(metrics.enabled) }} 占比</div>
+        </div>
+        <div class="ds-metric-badge on" v-html="app.icons.check"></div>
+      </div>
+      <div class="ds-metric">
+        <div class="ds-metric-info">
+          <div class="ds-metric-lbl">已停用</div>
+          <div class="ds-metric-val off">{{ metrics.disabled }}</div>
+          <div class="ds-metric-sub">{{ pct(metrics.disabled) }} 占比</div>
+        </div>
+        <div class="ds-metric-badge off" v-html="app.icons.stop"></div>
+      </div>
+      <div class="ds-metric">
+        <div class="ds-metric-info">
+          <div class="ds-metric-lbl">入口链接总数</div>
+          <div class="ds-metric-val link">{{ metrics.urls }}</div>
+          <div class="ds-metric-sub">候选抓取入口</div>
+        </div>
+        <div class="ds-metric-badge link" v-html="app.icons.link"></div>
+      </div>
+    </div>
+
+    <!-- 工具栏 -->
+    <div class="ds-toolbar">
+      <input class="search-input" v-model="q" placeholder="搜索名称 / 主域名 / 标签…" />
+      <select class="mini-select" v-model="cat" title="按业务分类筛选">
+        <option value="">全部分类</option>
+        <option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option>
+      </select>
+      <select class="mini-select" v-model="st" title="按启用状态筛选">
+        <option value="">全部状态</option>
+        <option value="1">已启用</option>
+        <option value="0">已停用</option>
+      </select>
+      <div class="spacer"></div>
+      <div class="ds-view-toggle" role="group" aria-label="视图切换">
+        <button type="button" :class="{ active: view === 'card' }" @click="view = 'card'">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          卡片
+        </button>
+        <button type="button" :class="{ active: view === 'table' }" @click="view = 'table'">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          表格
         </button>
       </div>
+      <button class="btn btn-ghost btn-sm" :disabled="dsStore.loading" @click="dsStore.loadDataSources()">
+        <span v-if="dsStore.loading" class="spinner"></span>
+        <span v-else v-html="app.icons.refresh"></span>
+        刷新
+      </button>
+      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" @click="$emit('import')">
+        <span v-html="app.icons.download"></span> 批量导入
+      </button>
+      <button v-if="dsStore.canWrite" class="btn btn-primary btn-sm" @click="$emit('new')">
+        <span v-html="app.icons.plus"></span> 新建站点
+      </button>
+    </div>
 
+    <!-- 卡片视图 -->
+    <div v-show="view === 'card'" class="ds-card-view">
+      <div v-if="filtered.length" class="ds-card-grid">
+        <div v-for="d in paged" :key="d.id" class="site-card" :class="{ selected: sel.includes(d.id) }"
+             role="button" tabindex="0" :aria-label="d.name" @click="ui.openDsDetail(d.id)" @keyup.enter="ui.openDsDetail(d.id)">
+          <span class="sc-checkbox" :class="{ checked: sel.includes(d.id) }" role="checkbox" :aria-checked="sel.includes(d.id)"
+                :tabindex="0" @click.stop="toggleSel(d)" @keyup.enter.stop="toggleSel(d)">
+            <span v-html="app.icons.check"></span>
+          </span>
+          <div class="sc-header">
+            <div class="sc-title-group">
+              <div class="sc-title" :title="d.name">{{ d.name }}</div>
+              <div class="sc-domain">{{ d.domain }}</div>
+            </div>
+            <div class="sc-actions">
+              <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="ui.open('datasource', { editing: d })"><span v-html="app.icons.edit"></span></button>
+              <button class="icon-btn" title="入口链接" aria-label="入口链接" @click.stop="ui.openDsDetail(d.id, 'urls')"><span v-html="app.icons.link"></span></button>
+              <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" aria-label="删除" @click.stop="remove(d)"><span v-html="app.icons.trash"></span></button>
+            </div>
+          </div>
+          <div class="sc-tags">
+            <span class="tag">{{ d.category || '其他' }}</span>
+            <span class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
+          </div>
+          <div v-if="d.tags && d.tags.length" class="sc-tags sc-tags-sub">
+            <span v-for="t in d.tags" :key="t" class="tag ds-tag">{{ t }}</span>
+          </div>
+          <div class="sc-props">
+            <div class="sc-prop">
+              <div class="sc-prop-lbl">入口链接</div>
+              <div class="sc-prop-val mono-num">{{ d.url_count }} 个</div>
+            </div>
+            <div class="sc-prop">
+              <div class="sc-prop-lbl">关联采集源</div>
+              <div class="sc-prop-val mono-num">{{ d.linked_source_count }} 个</div>
+            </div>
+          </div>
+          <div class="sc-footer">
+            <div class="sc-metric">
+              <div class="sc-metric-lbl">最近抓取</div>
+              <div class="sc-last-time" :class="runTone(d)" :title="lastRunTip(d)">{{ lastRunText(d) }}</div>
+            </div>
+            <div class="sc-metric sc-metric-right">
+              <div class="sc-metric-lbl">最近更新</div>
+              <div class="sc-last-time">{{ fmt(d.updated_at) }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 空态 -->
+      <div v-else class="empty-state ds-empty">
+        <template v-if="dsStore.dataSources.length">
+          <div class="icon" v-html="app.icons.filter"></div>
+          <h3>没有匹配的站点</h3>
+          <p>调整上方筛选或搜索关键词试试。</p>
+        </template>
+        <template v-else>
+          <div class="icon" v-html="app.icons.database"></div>
+          <h3>还没有站点台账</h3>
+          <p class="start-example">这样开始：</p>
+          <ol class="start-steps">
+            <li>点击工具栏「新建站点」，填名称与主域名（如 <code>example.gov.cn</code>）</li>
+            <li>保存后「入口链接」页可批量导入候选 URL</li>
+            <li>新建采集源时选择「归属站点」即自动约束种子域名</li>
+          </ol>
+        </template>
+      </div>
+    </div>
+
+    <!-- 表格视图 -->
+    <div v-show="view === 'table'">
       <div class="card">
         <div class="table-wrap">
           <table class="src-table">
@@ -33,18 +157,17 @@
                 <th>入口链接</th>
                 <th>关联采集源</th>
                 <th>状态</th>
-                <th>创建人</th>
+                <th>最近抓取</th>
                 <th>创建时间</th>
-                <th>最近更新</th>
-                <th style="width:200px">操作</th>
+                <th style="width:140px">操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="d in paged" :key="d.id">
+              <tr v-for="d in paged" :key="d.id" class="row-click" @click="ui.openDsDetail(d.id)">
                 <td @click.stop><input type="checkbox" :value="d.id" v-model="sel" /></td>
                 <td>
                   <div class="src-name">
-                    <span class="nm ds-name" :title="d.name" @click="ui.openDsDetail(d.id)">{{ d.name }}</span>
+                    <span class="nm ds-name" :title="d.name">{{ d.name }}</span>
                   </div>
                 </td>
                 <td class="muted dom" :title="d.domain">{{ d.domain }}</td>
@@ -64,20 +187,18 @@
                 <td>
                   <span class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
                 </td>
-                <td class="muted">{{ d.created_by || '—' }}</td>
+                <td class="muted run-cell" :class="runTone(d)" :title="lastRunTip(d)">{{ lastRunText(d) }}</td>
                 <td class="muted">{{ fmt(d.created_at) }}</td>
-                <td class="muted">{{ fmt(d.updated_at) }}</td>
                 <td @click.stop>
                   <div class="btn-group">
-                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="$emit('edit', d)"><span v-html="app.icons.edit"></span></button>
+                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="ui.open('datasource', { editing: d })"><span v-html="app.icons.edit"></span></button>
                     <button class="btn btn-ghost btn-sm" title="入口链接" aria-label="入口链接" @click="ui.openDsDetail(d.id, 'urls')"><span v-html="app.icons.link"></span></button>
-                    <button class="btn btn-ghost btn-sm" title="关联采集源" aria-label="关联采集源" @click="ui.openDsDetail(d.id, 'sources')"><span v-html="app.icons.database"></span></button>
                     <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm hover-red" title="删除" aria-label="删除" @click="remove(d)"><span v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
               </tr>
               <tr v-if="!filtered.length">
-                <td colspan="12" class="empty-state empty-cell">
+                <td colspan="11" class="empty-state empty-cell">
                   <template v-if="dsStore.dataSources.length">
                     <div class="icon" v-html="app.icons.filter"></div>
                     <h3>没有匹配的站点</h3>
@@ -88,7 +209,7 @@
                     <h3>还没有站点台账</h3>
                     <p class="start-example">这样开始：</p>
                     <ol class="start-steps">
-                      <li>点击右上角「新建站点」，填名称与主域名（如 <code>example.gov.cn</code>）</li>
+                      <li>点击工具栏「新建站点」，填名称与主域名（如 <code>example.gov.cn</code>）</li>
                       <li>保存后「入口链接」页可批量导入候选 URL</li>
                       <li>新建采集源时选择「归属站点」即自动约束种子域名</li>
                     </ol>
@@ -99,23 +220,24 @@
           </table>
         </div>
       </div>
+    </div>
 
-      <!-- 客户端分页 -->
-      <div v-if="filtered.length > pageSize" class="page-nav">
-        <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filtered.length }} 条</span>
-        <div class="btn-group">
-          <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="page--">上一页</button>
-          <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="page++">下一页</button>
-        </div>
+    <!-- 客户端分页（双视图共用） -->
+    <div v-if="filtered.length > pageSize" class="page-nav">
+      <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filtered.length }} 条</span>
+      <div class="btn-group">
+        <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="page--">上一页</button>
+        <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="page++">下一页</button>
       </div>
-    </section>
+    </div>
 
+    <!-- 底部批量操作栏（保留真实批量启停/删除 + 防双击） -->
     <div v-if="sel.length" class="batch-bar" :class="{ disabled: dsStore.loading }">
-      <span class="hint">已选 {{ sel.length }} 项</span>
+      <span class="hint">已选 <strong class="mono-num">{{ sel.length }}</strong> 个站点</span>
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
       <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span>批量删除</button>
-      <button class="btn btn-ghost btn-sm" @click="sel = []">取消</button>
+      <button class="btn btn-ghost btn-sm" @click="sel = []">取消选择</button>
     </div>
   </div>
 </template>
@@ -124,22 +246,37 @@
 import { ref, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useDataSourceStore, CATEGORIES } from '../stores/dataSources.js'
+import { useSourceStore } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 
-defineEmits(['new', 'import', 'edit'])
+defineEmits(['new', 'import'])
 const app = useAppStore()
 const dsStore = useDataSourceStore()
+const srcStore = useSourceStore()
 const ui = useUiStore()
 const confirm = useConfirmStore()
 
 const q = ref('')
 const cat = ref('')
 const st = ref('')
+const view = ref('card')
 const sel = ref([])
 const page = ref(1)
 const pageSize = 10
 
+/* ── 资产指标（纯前端真实数据） ── */
+const metrics = computed(() => {
+  const arr = dsStore.dataSources
+  const enabled = arr.filter(d => d.enabled).length
+  const urls = arr.reduce((s, d) => s + (Number(d.url_count) || 0), 0)
+  return { total: arr.length, enabled, disabled: arr.length - enabled, urls }
+})
+function pct(n) {
+  return metrics.value.total ? Math.round(n / metrics.value.total * 100) + '%' : '—'
+}
+
+/* ── 筛选 / 分页 ── */
 const filtered = computed(() => {
   let arr = dsStore.dataSources
   if (cat.value) arr = arr.filter(d => d.category === cat.value)
@@ -156,15 +293,73 @@ const filtered = computed(() => {
 const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const paged = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 
-watch([q, cat, st], () => { page.value = 1 })  // 筛选变化归位第一页
+watch([q, cat, st], () => { page.value = 1 })
 watch(() => dsStore.dataSources.length, () => { if (page.value > totalPages.value) page.value = totalPages.value })
 
 const allChecked = computed(() => filtered.value.length > 0 && sel.value.length === filtered.value.length)
 function toggleAll(e) {
   sel.value = e.target.checked ? filtered.value.map(d => d.id) : []
 }
+function toggleSel(d) {
+  const i = sel.value.indexOf(d.id)
+  if (i >= 0) sel.value.splice(i, 1)
+  else sel.value.push(d.id)
+}
 
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
+
+/* ── 最近抓取：站点 → 关联采集源 → 全局 runs 缓存 join（真实 best-effort，无新接口） ── */
+const sourcesCache = ref({})   // dsId → linked sources 数组
+const enrichState = ref({})    // dsId → true 加载中 | false 已结束
+const RUN_LABEL = { success: '成功', error: '失败', running: '运行中', cancelled: '已取消' }
+
+function enrichCurrent() {
+  for (const d of paged.value) {
+    if (!(d.linked_source_count > 0)) { enrichState.value = { ...enrichState.value, [d.id]: false }; continue }
+    if (enrichState.value[d.id] != null) continue
+    enrichState.value = { ...enrichState.value, [d.id]: true }
+    dsStore.loadLinkedSources(d.id)
+      .then(list => { sourcesCache.value[d.id] = list || [] })
+      .catch(() => { sourcesCache.value[d.id] = [] })
+      .finally(() => { enrichState.value = { ...enrichState.value, [d.id]: false } })
+  }
+}
+watch(
+  () => paged.value.map(d => d.id).join(','),
+  () => { enrichCurrent() },
+  { immediate: true }
+)
+
+/* 站点最近一次运行 = 其关联采集源 runs 中 finished_at 最大者 */
+function lastRun(d) {
+  if (!(d.linked_source_count > 0)) return null
+  const list = sourcesCache.value[d.id]
+  if (!list) return null
+  let best = null
+  for (const s of list) {
+    for (const r of srcStore.runs) {
+      if (r.source_id !== s.id) continue
+      if (!best || (r.finished_at || '') > (best.finished_at || '')) best = r
+    }
+  }
+  return best
+}
+function lastRunText(d) {
+  const state = enrichState.value[d.id]
+  const r = lastRun(d)
+  if (state === true) return '加载中…'
+  if (!r) return '暂无抓取'
+  return `${RUN_LABEL[r.status] || '未知'} · ${fmt(r.finished_at || r.started_at)}`
+}
+function lastRunTip(d) {
+  const r = lastRun(d)
+  return r ? `trigger=${r.trigger} 抓取 ${r.fetched} 产出 ${r.produced}` : '关联采集源暂无运行记录'
+}
+function runTone(d) {
+  const r = lastRun(d)
+  if (!r) return ''
+  return 'run-' + (r.status || '')
+}
 
 async function remove(d) {
   if (!(await confirm.ask({ title: '删除站点', message: `确定删除站点「${d.name}」？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
@@ -174,7 +369,6 @@ async function remove(d) {
 /* A5 防双击：批量启停 / 删除共用 in-flight guard（批量循环多个请求，双击即双跑） */
 const batchBusy = ref(false)
 
-/* 批量启停：只翻转 enabled !== 目标的行（后端守卫文案浮出时用 toast 承接） */
 async function batchToggle(on) {
   const targets = sel.value.slice()
   if (!(await confirm.ask({ title: on ? '批量启用' : '批量停用', message: `${on ? '启用' : '停用'}已选 ${targets.length} 个站点？`, confirmText: on ? '启用' : '停用' }))) return

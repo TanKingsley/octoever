@@ -1,9 +1,12 @@
 <template>
   <div class="wb-quick-card" role="button" tabindex="0" :aria-label="title"
        @click="on && on()" @keyup.enter="on && on()">
+    <!-- 横排（cockpit_widget 定稿）：图标块居左 + 标题/说明居右 -->
     <span class="q-ic" v-html="icon"></span>
-    <div class="q-title">{{ title }}</div>
-    <div class="q-desc">{{ desc }}</div>
+    <span class="q-txt">
+      <span class="q-title">{{ title }}</span>
+      <span v-if="desc" class="q-desc">{{ desc }}</span>
+    </span>
   </div>
 </template>
 

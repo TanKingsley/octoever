@@ -1,0 +1,272 @@
+<div style="font-family:var(--kimi-font-sans,sans-serif);padding:16px;max-width:1200px;margin:0 auto;">
+
+  <!-- Header -->
+  <header style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;flex-wrap:wrap;gap:12px;">
+    <div>
+      <h2 style="font-size:20px;font-weight:500;margin:0 0 4px;color:var(--kimi-color-text-primary);">数据采集工作台</h2>
+      <p style="font-size:13px;color:var(--kimi-color-text-tertiary);margin:0;">从公网站点到可查询数据集的统一工作台</p>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button style="background:var(--kimi-color-text-primary);color:var(--kimi-color-surface);border:none;padding:6px 14px;border-radius:8px;font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新建采集源
+      </button>
+      <button style="background:transparent;color:var(--kimi-color-text-secondary);border:1px solid var(--kimi-color-border);padding:6px 14px;border-radius:8px;font-size:13px;cursor:pointer;">从模板创建</button>
+      <button style="background:transparent;color:var(--kimi-color-text-secondary);border:1px solid var(--kimi-color-border);padding:6px 14px;border-radius:8px;font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>刷新大盘
+      </button>
+    </div>
+  </header>
+
+  <!-- Main 4:1 Grid -->
+  <div style="display:flex;gap:16px;">
+
+    <!-- LEFT 4/5 -->
+    <div style="flex:4;min-width:0;display:flex;flex-direction:column;gap:16px;">
+
+      <!-- 1. 流转资产 -->
+      <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:20px;background:var(--kimi-color-surface-muted);">
+        <div style="font-size:13px;font-weight:500;color:var(--kimi-color-text-secondary);margin-bottom:20px;">流转资产</div>
+        <div style="display:flex;align-items:center;justify-content:center;gap:0;position:relative;">
+
+          <!-- Card 1 -->
+          <div style="text-align:center;cursor:pointer;min-width:110px;" onclick="go('/data-sources')">
+            <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px 20px;background:var(--kimi-color-surface);box-shadow:0 1px 4px rgba(0,0,0,0.03);">
+              <div style="font-size:12px;color:var(--kimi-color-text-tertiary);margin-bottom:6px;">站点档案</div>
+              <div style="font-size:26px;font-weight:500;color:var(--kimi-color-text-primary);font-variant-numeric:tabular-nums;">128</div>
+            </div>
+            <div style="font-size:11px;color:var(--kimi-color-text-tertiary);margin-top:8px;line-height:1.5;">站点档案<br/>数据源 128</div>
+          </div>
+
+          <!-- Wave 1→2 -->
+          <svg width="100" height="50" style="flex-shrink:0;margin:0 -6px;position:relative;top:-10px;">
+            <path d="M0,25 C25,5 35,45 50,25 C65,5 75,45 100,25" fill="none" stroke="var(--kimi-color-border)" stroke-width="1.2"/>
+            <path d="M0,25 C25,45 35,5 50,25 C65,45 75,5 100,25" fill="none" stroke="var(--kimi-color-border)" stroke-width="1.2" opacity="0.5"/>
+          </svg>
+
+          <!-- Card 2 -->
+          <div style="text-align:center;cursor:pointer;min-width:110px;" onclick="go('/sources')">
+            <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px 20px;background:var(--kimi-color-surface);box-shadow:0 1px 4px rgba(0,0,0,0.03);">
+              <div style="font-size:12px;color:var(--kimi-color-text-tertiary);margin-bottom:6px;">采集源</div>
+              <div style="font-size:26px;font-weight:500;color:var(--kimi-color-text-primary);font-variant-numeric:tabular-nums;">356</div>
+            </div>
+            <div style="font-size:11px;color:var(--kimi-color-text-tertiary);margin-top:8px;line-height:1.5;">站点档案<br/>数据源 128</div>
+          </div>
+
+          <!-- Wave 2→3 -->
+          <svg width="100" height="50" style="flex-shrink:0;margin:0 -6px;position:relative;top:-10px;">
+            <path d="M0,25 C25,5 35,45 50,25 C65,5 75,45 100,25" fill="none" stroke="var(--kimi-color-border)" stroke-width="1.2"/>
+            <path d="M0,25 C25,45 35,5 50,25 C65,45 75,5 100,25" fill="none" stroke="var(--kimi-color-border)" stroke-width="1.2" opacity="0.5"/>
+          </svg>
+
+          <!-- Card 3 -->
+          <div style="text-align:center;cursor:pointer;min-width:110px;" onclick="go('/tasks')">
+            <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px 20px;background:var(--kimi-color-surface);box-shadow:0 1px 4px rgba(0,0,0,0.03);">
+              <div style="font-size:12px;color:var(--kimi-color-text-tertiary);margin-bottom:6px;">执行任务</div>
+              <div style="font-size:26px;font-weight:500;color:var(--kimi-color-text-primary);font-variant-numeric:tabular-nums;">24</div>
+            </div>
+            <div style="font-size:11px;color:var(--kimi-color-text-tertiary);margin-top:8px;line-height:1.5;">运行中 96<br/>运行中 96</div>
+          </div>
+
+          <!-- Wave 3→4 -->
+          <svg width="100" height="50" style="flex-shrink:0;margin:0 -6px;position:relative;top:-10px;">
+            <path d="M0,25 C25,5 35,45 50,25 C65,5 75,45 100,25" fill="none" stroke="var(--kimi-color-border)" stroke-width="1.2"/>
+            <path d="M0,25 C25,45 35,5 50,25 C65,45 75,5 100,25" fill="none" stroke="var(--kimi-color-border)" stroke-width="1.2" opacity="0.5"/>
+          </svg>
+
+          <!-- Card 4 -->
+          <div style="text-align:center;cursor:pointer;min-width:110px;" onclick="go('/tasks')">
+            <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px 20px;background:var(--kimi-color-surface);box-shadow:0 1px 4px rgba(0,0,0,0.03);">
+              <div style="font-size:12px;color:var(--kimi-color-text-tertiary);margin-bottom:6px;">采集数据集</div>
+              <div style="font-size:26px;font-weight:500;color:var(--kimi-color-text-primary);font-variant-numeric:tabular-nums;">42</div>
+            </div>
+            <div style="font-size:11px;color:var(--kimi-color-text-tertiary);margin-top:8px;line-height:1.5;">数据源<br/>数据源 92</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row: 今日抓取概览 + 任务运行状态 -->
+      <div style="display:flex;gap:16px;">
+
+        <!-- 今日抓取概览 -->
+        <div style="flex:1;border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px;background:var(--kimi-color-surface);min-width:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">今日抓取概览</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-text-quaternary)" stroke-width="2" style="cursor:pointer;"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div style="display:flex;gap:24px;margin-bottom:12px;">
+            <div>
+              <div style="font-size:12px;color:var(--kimi-color-text-tertiary);margin-bottom:4px;">成功</div>
+              <div style="font-size:24px;font-weight:500;color:var(--kimi-color-text-primary);font-variant-numeric:tabular-nums;">12,880</div>
+            </div>
+            <div>
+              <div style="font-size:12px;color:var(--kimi-color-text-tertiary);margin-bottom:4px;">失败 326</div>
+              <div style="font-size:24px;font-weight:500;color:var(--kimi-color-text-primary);font-variant-numeric:tabular-nums;">增量 9,104</div>
+            </div>
+          </div>
+          <svg width="100%" height="90" viewBox="0 0 300 90" preserveAspectRatio="none" style="display:block;">
+            <defs>
+              <linearGradient id="ag" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--kimi-chart-1)" stop-opacity="0.25"/>
+                <stop offset="100%" stop-color="var(--kimi-chart-1)" stop-opacity="0.02"/>
+              </linearGradient>
+            </defs>
+            <path d="M0,70 C20,65 40,55 60,30 C80,10 100,15 120,35 C140,55 160,50 180,40 C200,30 220,25 240,30 C260,35 280,20 300,15 L300,90 L0,90 Z" fill="url(#ag)"/>
+            <path d="M0,70 C20,65 40,55 60,30 C80,10 100,15 120,35 C140,55 160,50 180,40 C200,30 220,25 240,30 C260,35 280,20 300,15" fill="none" stroke="var(--kimi-chart-1)" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="60" cy="30" r="3" fill="var(--kimi-chart-1)"/>
+            <text x="0" y="88" font-size="9" fill="var(--kimi-color-text-quaternary)">0%</text>
+            <text x="60" y="88" font-size="9" fill="var(--kimi-color-text-quaternary)">20</text>
+            <text x="120" y="88" font-size="9" fill="var(--kimi-color-text-quaternary)">40</text>
+            <text x="180" y="88" font-size="9" fill="var(--kimi-color-text-quaternary)">60</text>
+            <text x="240" y="88" font-size="9" fill="var(--kimi-color-text-quaternary)">80</text>
+            <text x="290" y="88" font-size="9" fill="var(--kimi-color-text-quaternary)">100</text>
+          </svg>
+        </div>
+
+        <!-- 任务运行状态 -->
+        <div style="flex:1.2;border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px;background:var(--kimi-color-surface);min-width:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">任务运行状态</span>
+            <a style="font-size:12px;color:var(--kimi-color-text-tertiary);cursor:pointer;text-decoration:none;" onclick="go('/tasks')">查看全部任务状态 &gt;</a>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--kimi-color-border);border-radius:10px;background:var(--kimi-color-surface-muted);cursor:pointer;" onclick="go('/tasks/1')">
+              <div style="width:28px;height:28px;border-radius:8px;background:color-mix(in srgb,var(--kimi-chart-1) 15%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-chart-1)" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </div>
+              <div style="flex:1;min-width:0;">
+                <div style="font-size:13px;color:var(--kimi-color-text-primary);font-weight:500;">财经日报采集</div>
+                <div style="height:4px;background:color-mix(in srgb,var(--kimi-color-text-quaternary) 12%,transparent);border-radius:2px;margin-top:6px;overflow:hidden;"><div style="width:70%;height:100%;background:var(--kimi-chart-1);border-radius:2px;"></div></div>
+              </div>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-positive)" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--kimi-color-border);border-radius:10px;background:var(--kimi-color-surface-muted);cursor:pointer;" onclick="go('/tasks/2')">
+              <div style="width:28px;height:28px;border-radius:8px;background:color-mix(in srgb,var(--kimi-chart-3) 15%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-chart-3)" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </div>
+              <div style="flex:1;min-width:0;">
+                <div style="font-size:13px;color:var(--kimi-color-text-primary);font-weight:500;">农业政策更新</div>
+                <div style="height:4px;background:color-mix(in srgb,var(--kimi-color-text-quaternary) 12%,transparent);border-radius:2px;margin-top:6px;overflow:hidden;"><div style="width:45%;height:100%;background:var(--kimi-chart-3);border-radius:2px;"></div></div>
+              </div>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-positive)" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--kimi-color-border);border-radius:10px;background:var(--kimi-color-surface-muted);cursor:pointer;" onclick="go('/tasks/3')">
+              <div style="width:28px;height:28px;border-radius:8px;background:color-mix(in srgb,var(--kimi-chart-4) 15%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-chart-4)" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              </div>
+              <div style="flex:1;min-width:0;">
+                <div style="font-size:13px;color:var(--kimi-color-text-primary);font-weight:500;">科技新闻同步</div>
+                <div style="height:4px;background:color-mix(in srgb,var(--kimi-color-text-quaternary) 12%,transparent);border-radius:2px;margin-top:6px;overflow:hidden;"><div style="width:90%;height:100%;background:var(--kimi-chart-4);border-radius:2px;"></div></div>
+              </div>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-positive)" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT 1/5 — 资源与风险（一整块卡片） -->
+    <div style="flex:1;min-width:200px;max-width:260px;border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px;background:var(--kimi-color-surface);display:flex;flex-direction:column;gap:16px;">
+
+      <!-- Header -->
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">资源与风险</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-text-quaternary)" stroke-width="2" style="cursor:pointer;"><polyline points="6 9 12 15 18 9"/></svg>
+      </div>
+
+      <!-- Donut Chart -->
+      <div style="text-align:center;">
+        <svg width="130" height="130" viewBox="0 0 130 130" style="margin:0 auto 10px;">
+          <circle cx="65" cy="65" r="52" fill="none" stroke="color-mix(in srgb,var(--kimi-color-text-quaternary) 12%,transparent)" stroke-width="12"/>
+          <circle cx="65" cy="65" r="52" fill="none" stroke="var(--kimi-chart-1)" stroke-width="12" stroke-dasharray="228 327" stroke-dashoffset="0" stroke-linecap="round" transform="rotate(-90 65 65)"/>
+          <circle cx="65" cy="65" r="52" fill="none" stroke="var(--kimi-chart-2)" stroke-width="12" stroke-dasharray="65 327" stroke-dashoffset="-228" stroke-linecap="round" transform="rotate(-90 65 65)"/>
+          <circle cx="65" cy="65" r="52" fill="none" stroke="var(--kimi-chart-3)" stroke-width="12" stroke-dasharray="34 327" stroke-dashoffset="-293" stroke-linecap="round" transform="rotate(-90 65 65)"/>
+        </svg>
+        <div style="display:flex;justify-content:center;gap:16px;font-size:11px;color:var(--kimi-color-text-tertiary);">
+          <span style="display:flex;align-items:center;gap:4px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--kimi-chart-1);"></span>数据源 — 32%</span>
+          <span style="display:flex;align-items:center;gap:4px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--kimi-chart-2);"></span>运行 — 32%</span>
+        </div>
+      </div>
+
+      <!-- Divider -->
+      <div style="height:1px;background:var(--kimi-color-border);"></div>
+
+      <!-- 磁盘预警 -->
+      <div style="cursor:pointer;" onclick="go('/usage')">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:13px;color:var(--kimi-color-text-secondary);">磁盘预警</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-text-quaternary)" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+        <div style="height:6px;background:color-mix(in srgb,var(--kimi-color-text-quaternary) 12%,transparent);border-radius:3px;overflow:hidden;">
+          <div style="width:65%;height:100%;background:var(--kimi-chart-1);border-radius:3px;"></div>
+        </div>
+      </div>
+
+      <!-- 代理预警 -->
+      <div style="cursor:pointer;" onclick="go('/usage')">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:13px;color:var(--kimi-color-text-secondary);">代理预警</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-text-quaternary)" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+        <div style="height:6px;background:color-mix(in srgb,var(--kimi-color-text-quaternary) 12%,transparent);border-radius:3px;overflow:hidden;">
+          <div style="width:40%;height:100%;background:var(--kimi-chart-3);border-radius:3px;"></div>
+        </div>
+      </div>
+
+      <!-- 代理健康状态 -->
+      <div>
+        <div style="font-size:13px;color:var(--kimi-color-text-secondary);margin-bottom:8px;">代理健康状态</div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-positive)" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
+          <span style="font-size:12px;color:var(--kimi-color-text-tertiary);">代理健康状态</span>
+        </div>
+        <div style="height:4px;background:color-mix(in srgb,var(--kimi-color-text-quaternary) 12%,transparent);border-radius:2px;overflow:hidden;">
+          <div style="width:80%;height:100%;background:var(--kimi-color-positive);border-radius:2px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 快速创建 -->
+  <section style="margin-top:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">快速创建</span>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-color-text-quaternary)" stroke-width="2" style="cursor:pointer;"><polyline points="6 9 12 15 18 9"/></svg>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;">
+      <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px;background:var(--kimi-color-surface);cursor:pointer;display:flex;align-items:center;gap:12px;transition:all var(--t-fast) var(--ease-out);" class="qc" onclick="alert('新建采集源')">
+        <div style="width:36px;height:36px;border-radius:10px;background:color-mix(in srgb,var(--kimi-chart-1) 15%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-chart-1)" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </div>
+        <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">采集源</span>
+      </div>
+      <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px;background:var(--kimi-color-surface);cursor:pointer;display:flex;align-items:center;gap:12px;transition:all var(--t-fast) var(--ease-out);" class="qc" onclick="alert('新增站点档案')">
+        <div style="width:36px;height:36px;border-radius:10px;background:color-mix(in srgb,var(--kimi-chart-2) 15%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-chart-2)" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        </div>
+        <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">站点档案</span>
+      </div>
+      <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px;background:var(--kimi-color-surface);cursor:pointer;display:flex;align-items:center;gap:12px;transition:all var(--t-fast) var(--ease-out);" class="qc" onclick="alert('创建采集数据集')">
+        <div style="width:36px;height:36px;border-radius:10px;background:color-mix(in srgb,var(--kimi-chart-4) 15%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-chart-4)" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        </div>
+        <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">数据集</span>
+      </div>
+      <div style="border:1px solid var(--kimi-color-border);border-radius:12px;padding:16px;background:var(--kimi-color-surface);cursor:pointer;display:flex;align-items:center;gap:12px;transition:all var(--t-fast) var(--ease-out);" class="qc" onclick="alert('批量导入配置')">
+        <div style="width:36px;height:36px;border-radius:10px;background:color-mix(in srgb,var(--kimi-chart-5) 15%,transparent);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--kimi-chart-5)" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </div>
+        <span style="font-size:14px;font-weight:500;color:var(--kimi-color-text-primary);">批量导入</span>
+      </div>
+    </div>
+  </section>
+
+  <style>
+    .qc:hover { border-color: var(--kimi-color-text-primary) !important; transform: translateY(-1px); }
+  </style>
+  <script>
+    function go(path) {
+      if (window.sendPrompt) window.sendPrompt('跳转到 ' + path);
+      else console.log('go:', path);
+    }
+  </script>
+</div>
