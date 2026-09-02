@@ -35,15 +35,15 @@
 
 ## 2. 板块总览
 
-### 2.1 后端（`src/octoever/crawl/`，34 文件 7685 行）
+### 2.1 后端（`src/octoever/crawl/`，35 文件 8143 行）
 
 按职责分 7 组：
 
 | 组 | 文件 | 一句话职责 |
 |---|---|---|
-| 执行链 | routes.py(985) / runner.py(379) / engine.py(645) / fetcher.py(199) / renderer.py(59) / parser.py(288) / orchestrator.py(96) | 对外端点（含增量基线重置） / 统一启动器（装载/回写已见基线） / 抓取引擎（核心，增量 diff） / 网络层 / JS 渲染 / 解析器 / 多源并发批量 |
+| 执行链 | routes.py(985) / runner.py(379) / engine.py(645) / fetcher.py(199) / renderer.py(59) / parser.py(288) / orchestrator.py(96) | 对外端点（含增量基线重置 + v0.35 模板管理） / 统一启动器（装载/回写已见基线） / 抓取引擎（核心，增量 diff） / 网络层 / JS 渲染 / 解析器 / 多源并发批量 |
 | 合规·安全·反爬·质量 | compliance.py(216) / security.py(207) / robots.py(103) / anticrawl.py(123) / quality.py(202) / drift.py(117) / metrics.py(166) / redact.py(56) | 自动检查 / SSRF+黑名单+授权域 / robots 尊重 / 反爬自适应暂停 / 内容质量护栏（含增量空轮 all_seen 豁免） / 漂移告警 / Prometheus 指标 / API 凭据脱敏 |
-| 配置存储 | source_store.py(559) / detect.py(106) | 采集源 cs_* Tenant.config CRUD（敏感字段重审批 / output 归一 / incremental 白名单）/ 简单模式 URL→类型+模板自动识别 |
+| 配置存储 | source_store.py(559) / template_store.py(345) / detect.py(106) | 采集源 cs_* Tenant.config CRUD（敏感字段重审批 / output 归一 / incremental 白名单）/ 用户解析模板 `utpl_*` CRUD（孤儿守卫 + 复制派生 + 凭据/去向硬剥） / 简单模式 URL→类型+模板自动识别 |
 | 数据落库·版本·导出·增量基线 | persist.py(212) / versioning.py(400) / asof.py(190) / export.py(119) / runs_store.py(358) / artifacts.py(94) / seen_store.py(98) | 落库+闭环接线 / 快照版本+恢复+TTL / 时间回溯 / CSV/Excel 文件导出（表+快照两源） / 任务表读写+重试+配额累计+投放状态回填 / 导出文件产物落盘（原子写+跨日命中）+ TTL / 已见 URL 增量基线读写删（crawl_seen meta 表） |
 | 调度·配置·运维 | scheduler.py(245) / cronviz.py(78) / settings.py(48) / quota.py(46) / usage.py(187) / templates.py(147) / locks.py(148) | 60s 定时 / cron 可视化 / 闭环开关 / 每日配额 / 资源大盘 / 模板市场 / 分布式锁 |
 | 站点台账 | data_source_store.py(499) / data_source_routes.py(309) | 站点资产台账（sds_*）CRUD + 入口链接 + 采集源归属联动 |
@@ -52,7 +52,7 @@
 ### 2.2 前端（`frontend-crawl/`，独立 Vite 工程）
 
 - **7 视图**：驾驶舱 / 数据源管理 / 采集源管理 / 采集源详情 / 任务历史 / 资源大盘 / 审批管理
-- **18 组件**：SourceFormModal(1216 行 6 步向导) / TemplateMarketModal / TaskDetailDrawer / TaskDeliverModal / SnapshotModal / CheckDetailModal / RejectModal / ConfirmModal / ApprovalQueue / DataSourceDetailDrawer / DataSourceFormModal / DataSourceImportModal / SourceDetailPanel / KpiRow / PipelineStrip / QuickCreateCard / RiskAlertItem / WorkflowNodeCard / icons.js
+- **19 组件**：SourceFormModal(1216 行 6 步向导) / TemplateMarketModal（含 admin 管理视图） / TemplateEditModal（v0.35 三来源取餐编辑器） / TaskDetailDrawer / TaskDeliverModal / SnapshotModal / CheckDetailModal / RejectModal / ConfirmModal / ApprovalQueue / DataSourceDetailDrawer / DataSourceFormModal / DataSourceImportModal / SourceDetailPanel / KpiRow / PipelineStrip / QuickCreateCard / RiskAlertItem / WorkflowNodeCard / icons.js
 - **5 stores**：sources / dataSources / confirm / ui / app
 - **工程**：零依赖 hash 路由（自研，无 vue-router）、单 bundle（240KB 无 code-splitting）、ESLint9 flat + vitest 4 测试文件、产物 hash 提交 `static/crawl-dist/`（CI 硬闸保证与源码同步）。
 
@@ -60,15 +60,16 @@
 
 ## 3. 数据模型与存储
 
-### 3.1 三种配置共写 `Tenant.config` JSON（零迁移）
+### 3.1 四种配置共写 `Tenant.config` JSON（零迁移）
 
 | Store | 语义 | config key | id 前缀 | 谁写 |
 |---|---|---|---|---|
 | CrawlSourceStore（`crawl/source_store.py`） | 采集源 | `crawl_sources` | `cs_` | editor 创建、super 审批 |
-| DataSourceStore（`crawl/data_source_store.py`） | **站点台账**（业务资产：名称/主域名/分类/标签/入口链接） | `data_sources` | `sds_` | admin |
+| CrawlTemplateStore（`crawl/template_store.py`，v0.35） | **解析模板用户资产**（内置 6 preset 仍读代码 `templates.py`，两者合并目录展示） | `crawl_templates` | `utpl_` | admin |
+| DataSourceStore（`crawl/data_source_store.py`） | **站点台账**（业务资产：名称/主域名/分类/标签/入口链接，链接行带 `template_id`+`remark`） | `data_sources` | `sds_` | admin |
 | DatasourceStore（`utils/datasource_store.py`） | **NL2SQL 落库连接** | `datasources` | `ds_` | admin |
 
-**关键区分**：一个采集源内部同时挂两种引用——顶层 `data_source_id`(sds_*，台账归属，联动强制授权域名) 与 `output.datasource_id`(ds_*，落库目标库)。两套数据源语义**永不合并**（`data_source_store.py:1-17` 模块头显式警告）。
+**关键区分**：一个采集源内部同时挂两种引用——顶层 `data_source_id`(sds_*，台账归属，联动强制授权域名) 与 `output.datasource_id`(ds_*，落库目标库)。两套数据源语义**永不合并**（`data_source_store.py:1-17` 模块头显式警告）。v0.35 起第三、四键共存：`crawl_templates` 用户模板与 `crawl_sources`/`data_sources` 同 cell（整 cell 深拷贝写回，先例 `data_source_store._sources()`），存量零迁移。
 
 ### 3.2 meta 库表
 
@@ -95,8 +96,8 @@
 | 角色 | level | 爬虫侧能力 |
 |---|---|---|
 | viewer | 20 | 读：源列表/详情、任务历史、版本、模板、配额、大盘、cron 预览 |
-| editor | 40 | 建/改/删采集源（草稿与未批准）、立即抓取、试抓预览、提交审核、终止任务、**重置增量基线**（DELETE /sources/{id}/seen） |
-| admin | 100 | 站点台账（sds_*）读写 |
+| editor | 40 | 建/改/删采集源（草稿与未批准）、立即抓取、试抓预览、提交审核、终止任务、**重置增量基线**（DELETE /sources/{id}/seen）、建源绑 `template_id` 血缘（只引用，不能建模板） |
+| admin | 100 | 站点台账（sds_*）读写、**解析模板（`utpl_*`）新建/编辑/复制/删除** |
 | super_admin | 200 | 审批 approve/reject、恢复快照、删除 approved 源/版本、恢复反爬暂停源、切闭环开关、启停 approved 源 |
 
 写权限**有意不对称**：采集源写=editor，台账写=admin，approved 源改/删=super_admin。权限 helper 仅 `_require_role`（`routes_extraction_utils.py:10`，level 表）+ 本地 `_require_super_admin`。
@@ -169,6 +170,14 @@ POST /crawl/sources/{id}/run (或调度器)
 - 站点资产台账 CRUD + 入口链接（嵌套 su_）+ 批量导入；名称/主域名/业务分类/标签/备注。
 - **归属联动**（`_resolve_data_source_link`）：采集源归属台账 → 服务端强制 `allowed_domains=[台账主域名]` + 种子须在域内；改归属/敏感字段 → 重新审批停用。
 - 守卫：域名去重；改主域名/删除有源则 400；入口链接被 seeds 精确引用禁止改名/删除；台账停用后新建归属拒绝。
+- **入口链接血缘 + 备注（v0.35）**：`urls[*]` 行新增 `template_id`（≤64，空=清血缘）+ `remark`（≤200）两键（`add_url`/`add_url_batch`/`_URL_EDITABLE_KEYS`/`update_url`，存量缺键与 `""` 等值零迁移）；路由层校验 template_id 命中模板目录否则 400（`_check_url_template`）。`cs_*.template_id` 同型血缘（见 §5.7）。
+
+### 5.7 解析模板资产（v0.35，用户模板 `utpl_*`）
+
+- **资产定位**：解析模板 = 跨站点复用、支持复制派生的结构预设。内置 6 preset（`crawl/templates.py` 代码，只读）+ 本租户用户模板（`Tenant.config["crawl_templates"]`）→ **合并目录**展示（项带 `builtin` 标志）。站点预设/采集源最终只绑 **模板 ID 引用**（纯血缘：改它不改运行时行为、不触发重审批，不进 `_SENSITIVE_FIELDS`）。
+- **存储**（`template_store.py`）：`CrawlTemplateStore(TenantConfigStoreMixin)`，id `utpl_{uuid12}`。`create/update/delete/duplicate/catalog/resolve`；delete **孤儿守卫**（同 cfg 扫 `crawl_sources[*].template_id` + `data_sources[*].urls[*].template_id`，有引用 → 409 带引用方名，只扫本租户）。
+- **安全归一化**：source 归一到十键全量同构；**硬剥种子/域名/归属站点/凭据**（fetch.cookies/login/headers 敏感头滤除、proxy/proxies 剥 userinfo）——GET /templates 对 viewer 无脱敏，模板绝不落明文；`output` 剥 `mode`/`file_format`（防复制内置应用后落库默认漂移）。
+- **API（admin，routes.py）**：`POST /templates` / `PUT /templates/{id}`（白名单顶层键）/ `DELETE /templates/{id}`（孤儿守卫 409）/ `POST /templates/{id}/duplicate`；`GET /templates[/{id}]` 合并目录（viewer 可读）。内置模板编辑/删除 → 400（系统只读）。
 
 ---
 
@@ -177,14 +186,14 @@ POST /crawl/sources/{id}/run (或调度器)
 | 视图 | 路由 | 能力 |
 |---|---|---|
 | 驾驶舱 | #/dashboard | KPI 六卡（总数/待审批/启用/累计产出/成功率/新鲜度）+ 配额用量进度条（三分支态）+ 闭环联动开关（超管）+ 管线四段带聚合统计 + 无源引导卡 |
-| 数据源管理 | #/data-sources | 站点台账表格 + 搜索/分类/启用态筛选 + 客户端分页 + 批量启停/删除 + 详情抽屉（台账/入口链接/关联采集源 3 tab）+ 表单/批量导入弹窗 |
+| 数据源管理 | #/data-sources | 站点台账表格 + 搜索/分类/启用态筛选 + 客户端分页 + 批量启停/删除 + 详情抽屉（台账/入口链接/关联采集源 3 tab，入口行模板徽标+备注回显、URL 弹窗模板下拉+备注输入）+ 表单/批量导入弹窗（preset 行只读血缘徽标） |
 | 采集源管理 | #/sources | 表格 + 搜索/状态/类型筛选 + 客户端分页 + 多选批量启停/删除（approved 超管口径 + 跳过提示）+ 反爬暂停徽标 + 超管恢复 + 最近运行（live run_state 优先）+ 防双击 |
 | 采集源详情 | #/sources/:id | 全配置 6 分区回显（含产出去向 mode/file_format）+ 立即抓取 + 反爬恢复 + 本源版本快照表（空表快照标「保留」+ 恢复禁用）+ 本源任务历史（可推送落库 / 导出文件）+ NL2SQL 深链 + **增量模式徽标 + 已见 N 条·重置基线**（list_page/sitemap 增量源，editor） |
 | 任务历史 | #/tasks | **服务端分页** + 源/状态/时间三筛选 + 详情抽屉（失败 URL 样本/重试次数/质量标记）+ 手动终止 + 重试（二次确认）+ **推送落库**（未落库留存 run，editor）+ 导出 CSV/Excel + 落库表深链 + 运行中 3s 轮询 + **增量「新增 X · 跳过已见 Y」pill + 空轮「全已见」文案**（quality_flags 轻量展示） |
 | 资源大盘 | #/usage | KPI 五卡 + 配额/磁盘预警进度条（阈值变色）+ 近 14 天抓取/产出双柱图（手写 CSS 无图表库）+ 按源排行 |
 | 审批管理 | #/approval | 超管队列（4 项合规明细 chip + 批准/拒绝）+ 「我的提交」按创建人过滤 |
 
-**新建向导 = 6 步右侧抽屉**：①基础（名称/类型/归属数据源/种子 URL/授权域名/robots/UA）②抓取&反爬（限速/超时/重试/代理/代理池/JS 渲染/Cookies/请求头/登录）③解析（条目/内容/分页选择器，CSS+XPath）④调度&入库（daily/cron/manual + **监控频率快捷项**（5/15/30/60 分钟 · 每 2/6/24 小时 → 一键填 cron，复用实时预览）+ **增量模式开关**（仅 list_page/sitemap 显示：只抓新增 URL）+ cron 实时预览 + 原文保留天数）⑤**产出去向**（不落库 / 落库到数据库 / 输出到文件分段控件——db 显目标表/冲突策略/落库数据库；file 显文件格式 csv/xlsx；none 提示「跑完可从任务推送落库或导出文件」；新源默认**不落库**）⑥告警（漂移 + 任务失败两组渠道）。含模板回填横幅、敏感字段重审批横幅（mode/file_format 改即重审批）、SSRF/黑名单前端镜像、试抓预览弹窗。模板市场入口在顶栏「从模板创建」（空态引导卡无模板入口）。
+**新建向导 = 6 步右侧抽屉**：①基础（名称/类型/归属数据源/种子 URL/授权域名/robots/UA）②抓取&反爬（限速/超时/重试/代理/代理池/JS 渲染/Cookies/请求头/登录）③解析（条目/内容/分页选择器，CSS+XPath）④调度&入库（daily/cron/manual + **监控频率快捷项**（5/15/30/60 分钟 · 每 2/6/24 小时 → 一键填 cron，复用实时预览）+ **增量模式开关**（仅 list_page/sitemap 显示：只抓新增 URL）+ cron 实时预览 + 原文保留天数）⑤**产出去向**（不落库 / 落库到数据库 / 输出到文件分段控件——db 显目标表/冲突策略/落库数据库；file 显文件格式 csv/xlsx；none 提示「跑完可从任务推送落库或导出文件」；新源默认**不落库**）⑥告警（漂移 + 任务失败两组渠道）。含模板回填横幅（选中模板落 `template_id` 血缘 + 回填结构）、敏感字段重审批横幅（mode/file_format 改即重审批）、SSRF/黑名单前端镜像、试抓预览弹窗。模板市场入口在顶栏「从模板创建」（空态引导卡无模板入口）；**v0.35 admin 管理视图**：头部「新建模板」+ 内置/自定义 tag + 自定义卡 编辑/复制/删除；**TemplateEditModal**（新建 = 内置基座 / 从采集源导入 / 复制模板三来源取餐 + 精简字段；编辑 = 元数据 + 结构字段，调度/去向等沿基座保留）。quick 从站点选入口链接带模板徽标，选中即血缘下落（`pickUrl` 只落 `template_id`，不自动套模板结构）。
 
 **跨页联动**：驾驶舱「运行记录」/详情页「在任务历史查看全部」→ 任务页筛选 chip；落库表/快照 → NL2SQL 工作台深链（`nl2sql_preset_table` localStorage，只传**表名**不带 as-of）。
 
@@ -192,13 +201,16 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 7. API 端点全集（前缀 `/api/v1/crawl`）
 
-### 7.1 采集源 + 配置（`routes.py`，32 端点）
+### 7.1 采集源 + 配置（`routes.py`，36 端点）
 
 | 方法 | 路径 | 权限 | 作用 |
 |---|---|---|---|
 | GET | /config | viewer | 运行配置（TTL/SSRF/黑名单/闭环有效值） |
 | PUT | /config/extraction_link | super_admin | 切闭环联动（持久化） |
-| GET | /quota · /usage · /templates · /templates/{id} · /cron/describe | viewer | 配额 / 大盘 / 模板 / cron 可视化 |
+| GET | /quota · /usage · /templates · /templates/{id} · /cron/describe | viewer | 配额 / 大盘 / 模板（内置+用户合并目录，带 builtin 标志）/ cron 可视化 |
+| POST | /templates | admin | **新建用户模板**（v0.35；source 安全归一化，禁种子/域名/凭据） |
+| PUT / DELETE | /templates/{id} | admin | **改**（顶层白名单 + source 全量归一化）/ **删**（孤儿守卫 409；内置模板 400 只读） |
+| POST | /templates/{id}/duplicate | admin | **复制派生**（内置/用户皆可，name 加「（副本）」） |
 | GET | /sources · /sources/{id} | viewer | 源列表（附 run_state）/ 详情（list_page/sitemap 增量源附 `seen_count`） |
 | GET | /sources/pending | super_admin | 审批队列 |
 | POST | /sources | editor | 新建草稿 |
@@ -224,8 +236,8 @@ POST /crawl/sources/{id}/run (或调度器)
 | POST | /data-sources · /data-sources/batch-import | admin | 新建 / 批量导入 |
 | PUT / DELETE | /data-sources/{id} | admin | 更新（改域名有源拒）/ 删除（有源拒） |
 | GET | /data-sources/{id}/urls · /{id}/sources | viewer | 入口链接列表 / 关联采集源 |
-| POST | /data-sources/{id}/urls · /urls/batch | admin | 添加链接 / 批量导入 |
-| PUT / DELETE | /data-sources/{id}/urls/{url_id} | admin | 改 / 删链接 |
+| POST | /data-sources/{id}/urls · /urls/batch | admin | 添加链接 / 批量导入（行可带 `template_id`+`remark`，无效模板 400） |
+| PUT / DELETE | /data-sources/{id}/urls/{url_id} | admin | 改（改 `template_id` 空=清血缘，改 `remark` 截断 200；URL 被引用改名拒）/ 删链接 |
 
 ---
 
@@ -372,38 +384,38 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 12. 测试与验证基线
 
-- **后端专项**：**27 个 `tests/test_crawl_*.py`，607 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例**）。
+- **后端专项**：**27 个 `tests/test_crawl_*.py`，627 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**：store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）。
 - **前端**：vitest 4 个测试文件（confirm/parseMetrics/tasksPaging/main-ui-smoke——最后者耦合主前端静态产物与已提交 dist，dist 一旧即失真）+ ESLint9 零告警 + CI 前端闸（`git diff --exit-code -- crawl-dist/` 硬闸）。
-- **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`、`smoke_incremental.py`（v0.34 增量两轮 live 21 项）。
+- **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`、`smoke_incremental.py`（v0.34 增量两轮 live 21 项）、`/tmp/smoke_tpl_v035.py`（v0.35 模板实体化 live MySQL **22 PASS**：复制派生/合并目录/RBAC/url 血缘往返/孤儿守卫 409→解绑 200）。
 - **已知测试盲区**：数据源台账（sds_*）模块零 pytest（`test_crawl_data_source.py` 为补上后新增，覆盖 store 全方法 + 路由层）；前端无组件级单测（store 纯函数有）。
 
 ---
 
-## 13. 后续待办（未开工，2026-09-02 定稿）
+## 13. 后续待办（A 轮已落地 v0.35.0，2026-09-02；B 轮未排期）
 
-> 三层实体职责契约已对齐定稿，实施范围分 A（本轮可做）/ B（独立大迁移）两轮。开工前需先拍两个决策点。
+> 三层实体职责契约定稿后，A 轮「模板实体化 + 入口链接增强」两个决策点已拍板并于 **v0.35.0** 落地（feat `cc257c2`，版本记录 `docs/versions/10-爬虫解析模板实体化-v0.35.0.md`）。此处保留契约基线 + 决策记录，B 轮独立大迁移未排期。
 
 ### 三层实体职责契约（核心）
 
 | 实体 | 职责 |
 |---|---|
-| **站点档案 Site**（sds_*） | 唯一绑定域名；**唯一可信的全站访问风控载体**（限流令牌桶/代理池/UA/超时/站点健康监控），同域名全部采集源强制共用、不可被源单独覆盖；可选维护**静态快捷预设配方**（seed_url + template_id + remark，仅作新建填充快照，无运行/调度/生命周期，改删不影响存量采集源） |
-| **解析模板 ParserTemplate** | 全局公共资产，独立维护、跨站点复用、支持复制派生；站点预设与采集源最终都只绑**模板 ID 引用** |
-| **采集源 CrawlSource**（cs_*） | **唯一可调度执行单元**：独立种子/模板绑定/启停/定时/日志/告警；创建来源=①站点预设配方自动回填后成独立实例（此后与预设彻底解耦）或②完全自定义；一旦创建，与站点预设互不影响 |
+| **站点档案 Site**（sds_*） | 唯一绑定域名；**唯一可信的全站访问风控载体**（限流令牌桶/代理池/UA/超时/站点健康监控），同域名全部采集源强制共用、不可被源单独覆盖；可选维护**静态快捷预设配方**（seed_url + template_id + remark，仅作新建填充快照，无运行/调度/生命周期，改删不影响存量采集源）——A 轮已落地入口链接 `template_id`+`remark` 两键（血缘与备注） |
+| **解析模板 ParserTemplate** | 独立维护、跨站点复用、支持复制派生；站点预设与采集源最终都只绑**模板 ID 引用**。A 轮落地范围：**租户级**（`Tenant.config["crawl_templates"]` + 内置 6 preset 读代码合并目录，admin 维护，删除守卫只扫本租户）；**MVP 裁剪**（不做完整结构表单编辑器，三来源取餐=内置基座/从源导入/复制模板 + 精简字段）。**平台级全局共享 / 跨租户扫引用的契约字面义未做**（见决策点 1） |
+| **采集源 CrawlSource**（cs_*） | **唯一可调度执行单元**：独立种子/模板绑定/启停/定时/日志/告警；创建来源=①站点预设配方自动回填后成独立实例（此后与预设彻底解耦）或②完全自定义；一旦创建，与站点预设互不影响。A 轮已落地 `cs_*.template_id` 纯血缘引用（改它不改运行时、不重审批） |
 
-### A 轮：模板实体化 + 入口链接增强（预计 2.5~4 天）
+### A 轮：模板实体化 + 入口链接增强 —— ✅ 已落地 v0.35.0（cc257c2）
 
-- **① 解析模板实体化**：`Tenant.config["crawl_templates"]`（JSON 数组，内置 6 preset 读代码 + 用户模板读 config 合并）；`GET /templates`（内置+用户）/ `POST` / `PUT /templates/{id}` / `DELETE`（**孤儿守卫**：被站点预设或采集源引用则 409）/ `POST /templates/{id}/duplicate`（复制派生）；`cs_*.template_id`（可空，纯血缘引用）+ versioning `_CONFIG_KEYS` 补键；用户模板结构校验（仍禁含种子/域名）。前端 TemplateMarketModal 升级管理视图 + 模板结构编辑弹窗（**最大工作量所在**）；采集源保存时落 template_id。
-- **② 入口链接加 template_id/remark（选项 2）**：`_URL_EDITABLE_KEYS` 加 `template_id`（可空）+ `remark`（≤200），存量零迁移（缺键=基础入口）；update_url 校验模板存在；前端 SourceFormModal 快捷模式带模板入口打「带解析模板」徽标 + 选中一次性回填 URL+模板（普通入口仍只回填 URL），站点侧链接编辑加模板下拉/备注。
+- **① 解析模板实体化**：新 `CrawlTemplateStore`（`template_store.py`，租户级 config 键 `crawl_templates`）；`GET /templates`（内置+用户合并目录，带 `builtin` 标志）/ `POST` / `PUT /templates/{id}` / `DELETE`（**孤儿守卫 409**：被站点 url 或采集源 `template_id` 引用则拒，detail 列引用方）/ `POST /templates/{id}/duplicate`（复制派生，内置可复制）；`cs_*.template_id`（可空，纯血缘）+ versioning `_CONFIG_KEYS` 补成 15 键；用户模板归一化**硬剥种子/域名/凭据**、output 剥 mode/file_format（安全 + 落库默认不漂移）。前端 TemplateMarketModal 管理视图 + 新 TemplateEditModal（三来源取餐 MVP）；采集源表单/quick pickUrl 血缘下落。
+- **② 入口链接加 template_id/remark（选项 2）**：`_URL_EDITABLE_KEYS` + `add_url/add_url_batch/update_url` 加两键（`template_id` ≤64 可空、`remark` ≤200），存量零迁移（缺键与 `""` 等值）；路由层校验模板存在（400）；前端站点详情抽屉 URL 弹窗模板下拉 + 备注、行徽标/备注展示、preset-row 只读徽标、`syncUrls` 双键保真防抹除。
 
 ### B 轮：访问风控上收站点（独立大迁移，未排期）
 
 - `sds_*` 新增 `access` 块作唯一权威，`cs_*.fetch` 风控字段不再被引擎读取、前端改只读「继承自站点档案」；存量一次性回填（聚合源 fetch 生成站点 access 后剥离）；引擎改 `effective_access(source)` 读取；反爬暂停/退避从源级上收为站点级；改站点 access 不触发源重审批。**风险**：存量源实际限流/代理行为会变，需评审聚合口径。
 
-### 开工前两个决策点
+### 决策点结果（2026-09-02 已拍板，A 轮按此落地）
 
-1. **模板作用域**：租户级（`Tenant.config`，admin 维护，删除守卫只扫本租户——推荐）vs 平台级（`platform_settings`，仅超管维护，删除需跨租户扫引用——契约字面义）。
-2. **A 轮是否接受 MVP 裁剪**：模板编辑器不做完整结构表单，改「从现有采集源一键存为模板」+「复制内置再改」+精简字段表单，可省 0.5~1 天。
+1. **模板作用域 = 租户级**：`Tenant.config` 新键 `crawl_templates`（第三键共存），admin 维护，删除守卫只扫本租户（**未做**契约字面义的平台级 `platform_settings` + 跨租户扫引用——如后续需跨租户共享模板再上收）。
+2. **A 轮接受 MVP 裁剪**：模板编辑器不做完整结构表单，改「从现有采集源一键存为模板」+「复制内置再改」+精简字段表单（省 0.5~1 天，落地见 §5.6/§6 与 v0.35.0 版本记录）。
 
 ---
 
