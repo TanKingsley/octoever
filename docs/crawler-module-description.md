@@ -8,7 +8,7 @@
 
 ## 0. 一句话定位
 
-爬虫采集模块是平台的**数据供给层**：把公网页面/API 变成「抽取引擎的输入 + 落库可查的表」，补上「公网数据从哪来」这一段。**强模块、弱接线**——功能完成度很高（后端 30 文件 6427 行，前端 30 文件，7 次数据迁移），但「谁写配置、谁读配置、谁触发可查性」的边界含糊，存在一批安全/正确性/维护性弊病（见 §10）。
+爬虫采集模块是平台的**数据供给层**：把公网页面/API 变成「抽取引擎的输入 + 落库可查的表」，补上「公网数据从哪来」这一段。**强模块、弱接线**——功能完成度很高（后端 33 文件 7475 行，前端 39 文件，7 次数据迁移），但「谁写配置、谁读配置、谁触发可查性」的边界含糊，存在一批安全/正确性/维护性弊病（见 §10）。
 
 ---
 
@@ -35,23 +35,24 @@
 
 ## 2. 板块总览
 
-### 2.1 后端（`src/octoever/crawl/`，30 文件 6427 行）
+### 2.1 后端（`src/octoever/crawl/`，33 文件 7475 行）
 
-按职责分 6 组：
+按职责分 7 组：
 
 | 组 | 文件 | 一句话职责 |
 |---|---|---|
-| 执行链 | routes.py(695) / runner.py(348) / engine.py(563) / fetcher.py(174) / renderer.py(59) / parser.py(224) / orchestrator.py(96) | 对外端点 / 统一启动器 / 抓取引擎（核心） / 网络层 / JS 渲染 / 解析器 / 多源并发批量 |
-| 合规·安全·反爬·质量 | compliance.py(201) / security.py(195) / robots.py(100) / anticrawl.py(123) / quality.py(137) / drift.py(117) / metrics.py(166) | 自动检查 / SSRF+黑名单+授权域 / robots 尊重 / 反爬自适应暂停 / 内容质量护栏 / 漂移告警 / Prometheus 指标 |
-| 数据落库·版本 | persist.py(143) / versioning.py(363) / asof.py(190) / export.py(45) / runs_store.py(333) | 落库+闭环接线 / 快照版本+恢复+TTL / 时间回溯 / CSV 导出 / 任务表读写+重试+配额累计 |
-| 调度·配置·运维 | scheduler.py(213) / cronviz.py(78) / settings.py(31) / quota.py(46) / usage.py(156) / templates.py(153) / locks.py(139) | 60s 定时 / cron 可视化 / 闭环开关有效值 / 每日配额 / 资源大盘 / 模板市场 / 分布式锁 |
-| 站点台账 | data_source_store.py(531) / data_source_routes.py(309) | 站点资产台账（sds_*）CRUD + 入口链接 + 采集源归属联动 |
+| 执行链 | routes.py(954) / runner.py(350) / engine.py(600) / fetcher.py(199) / renderer.py(59) / parser.py(288) / orchestrator.py(96) | 对外端点 / 统一启动器 / 抓取引擎（核心） / 网络层 / JS 渲染 / 解析器 / 多源并发批量 |
+| 合规·安全·反爬·质量 | compliance.py(216) / security.py(207) / robots.py(103) / anticrawl.py(123) / quality.py(197) / drift.py(117) / metrics.py(166) / redact.py(56) | 自动检查 / SSRF+黑名单+授权域 / robots 尊重 / 反爬自适应暂停 / 内容质量护栏 / 漂移告警 / Prometheus 指标 / API 凭据脱敏 |
+| 配置存储 | source_store.py(557) / detect.py(106) | 采集源 cs_* Tenant.config CRUD（敏感字段重审批 / output 归一）/ 简单模式 URL→类型+模板自动识别 |
+| 数据落库·版本·导出 | persist.py(212) / versioning.py(400) / asof.py(190) / export.py(119) / runs_store.py(358) / artifacts.py(94) | 落库+闭环接线 / 快照版本+恢复+TTL / 时间回溯 / CSV/Excel 文件导出（表+快照两源） / 任务表读写+重试+配额累计+投放状态回填 / 导出文件产物落盘（原子写+跨日命中）+ TTL |
+| 调度·配置·运维 | scheduler.py(245) / cronviz.py(78) / settings.py(48) / quota.py(46) / usage.py(187) / templates.py(147) / locks.py(148) | 60s 定时 / cron 可视化 / 闭环开关 / 每日配额 / 资源大盘 / 模板市场 / 分布式锁 |
+| 站点台账 | data_source_store.py(499) / data_source_routes.py(309) | 站点资产台账（sds_*）CRUD + 入口链接 + 采集源归属联动 |
 | 元 | `__init__.py` | 包说明 |
 
 ### 2.2 前端（`frontend-crawl/`，独立 Vite 工程）
 
 - **7 视图**：驾驶舱 / 数据源管理 / 采集源管理 / 采集源详情 / 任务历史 / 资源大盘 / 审批管理
-- **13 组件**：SourceFormModal(778 行 6 步向导) / TemplateMarketModal / CheckDetailModal / RejectModal / ConfirmModal / ApprovalQueue / SnapshotModal / DataSourceDetailDrawer / DataSourceFormModal / DataSourceImportModal / KpiRow / PipelineStrip / icons.js
+- **18 组件**：SourceFormModal(1216 行 6 步向导) / TemplateMarketModal / TaskDetailDrawer / TaskDeliverModal / SnapshotModal / CheckDetailModal / RejectModal / ConfirmModal / ApprovalQueue / DataSourceDetailDrawer / DataSourceFormModal / DataSourceImportModal / SourceDetailPanel / KpiRow / PipelineStrip / QuickCreateCard / RiskAlertItem / WorkflowNodeCard / icons.js
 - **5 stores**：sources / dataSources / confirm / ui / app
 - **工程**：零依赖 hash 路由（自研，无 vue-router）、单 bundle（240KB 无 code-splitting）、ESLint9 flat + vitest 4 测试文件、产物 hash 提交 `static/crawl-dist/`（CI 硬闸保证与源码同步）。
 
@@ -123,7 +124,7 @@ POST /crawl/sources/{id}/run (或调度器)
       → 每 URL 判定                 # 授权域名 / 黑名单 / robots / 限速 / 配额预算 / 反爬退避
   → drift.record_run()             # 选择器命中率漂移评估
   → quality.record_quality()       # 内容质量护栏（空产出等）
-  → persist.persist_crawl_results()# 建表/补列幂等 + 冲突策略 + 快照 + 闭环接线
+  → persist.persist_crawl_results()# 按 output.mode 分发：db→写表+具体快照+闭环接线；none/file→不碰业务库，产出非空留空表留存快照（file 另写产物文件，详见 §5.4）
   → runs_store.finish_run()        # 回写 status/fetched/produced + 失败重试布防
 ```
 
@@ -138,17 +139,20 @@ POST /crawl/sources/{id}/run (或调度器)
 | 反爬 | anticrawl.py + fetcher | 403/429 固定退避 → 连续超阈值自动暂停源 + 冷却恢复 + 超管手动 resume；代理池/静态 Cookie/表单登录/JS 渲染全可配置默认关 |
 | 质量 | quality.py + drift.py | 内容 hash 去重率 / 低文本 / 空产出标记；连续 N 次全空闩锁告警；选择器命中率漂移告警（连续低命中只告一次） |
 
-### 5.4 落库 / 快照 / as-of / 导出
+### 5.4 落库 / 快照 / as-of / 导出 / 投放
 
-- **落库**（`persist.py`）：输出配置 `datasource_id`(ds_*，空=空间默认库) / `target_table`(默认=源 ID) / `conflict_strategy`(skip 幂等 / overwrite 覆盖 / append 追加)；建表/补列幂等（表名经 `safe_table_name` 白名单）；N 行 N+1 查询（无批量）。
-- **闭环联动**：`effective_extraction_link()` 为真时 `_ensure_crawl_landing_queryable`（自动注册数据源 + schema 索引 → NL2SQL 立即可查）。**注意**：抽取路径对 crawl 源**无条件**接线，直落路径受开关门控（见 §10-B12）。
-- **快照**（`versioning.py`）：每次落库 `record_snapshot` 一条不可变快照（含脱敏后源配置）；超管 `restore`（按 source_ref upsert 回落库表）；TTL 每日清理（`CRAWL_SNAPSHOT_TTL_DAYS=30`）。
+- **产出去向 mode**（`output.mode` ∈ `db`/`none`/`file`）：`db`=落库到目标库（**缺省/非法值统一归一为 `db`**，存量/旧 API 零扰动）；`none`=不落库；`file`=不落库但每跑自动写文件。`output.file_format ∈ {csv,xlsx}`（仅 file 时有义，默认 csv）。mode 属**敏感字段**（改即重新审批）；「新源默认不落库」= 前端新建默认发 `mode:"none"`，后端不改默认。
+- **落库**（`persist.py`）：`write_rows_to_table`（同步 upsert/skip/append 循环，db 路径与跑后推送共用）＋目标 `datasource_id`(ds_*，空=空间默认库) / `target_table`(默认=源 ID) / `conflict_strategy`(skip 幂等 / overwrite 覆盖 / append 追加)；建表/补列幂等（表名经 `safe_table_name` 白名单）。
+- **不落库恒留存**：`none`/`file` 运行**完全不碰 connector/业务库**，产出非空则 `record_snapshot(target_table="", datasource_id="")` 留一份空表快照（含脱敏后源配置）；run 行回填 `target_table=""` → 落库表列显 `—`，投放状态从留存快照推导（`crawl_runs` 零迁移）。快照 TTL 每日清理（`CRAWL_SNAPSHOT_TTL_DAYS=7`，**统一管所有 crawl_versions 快照**，含落库源的版本历史/restore/as-of 窗口）。
+- **文件输出**（`export.py` + `artifacts.py`）：file 运行把产出行写 `data/{tenant}/crawl_export/`（`CRAWL_EXPORT_DIR` 可覆盖）`{run_id}_*.csv/xlsx`（UTF-8 BOM + Excel 公式注入防护，`_crawled_at` 不导出）；跑后任意 run 均可从落库表或留存快照重新导出（产物文件先命中）；按 `CRAWL_EXPORT_TTL_DAYS=7` 每日清理。
+- **跑后投放**（`routes.py`）：`POST /tasks/{run_id}/deliver/db`（editor）读该 run 留存快照 → `write_rows_to_table` + 闭环接线（`effective_extraction_link()` 时 `_ensure_crawl_landing_queryable`）+ 记一条**具体表**快照 + 回填 run 行；守卫 404→running 409→已落库 400→无留存 400→ds 不存在 400。同 task 可能两条快照（空表留存 + 具体投放）——**空表快照 restore 被禁**（`restore_version` 抛「未落库…先推送落库」），具体表快照可 restore/as-of/NL2SQL 深链。
+- **闭环联动**：`effective_extraction_link()` 为真时 `_ensure_crawl_landing_queryable`（自动注册数据源 + schema 索引 → NL2SQL 立即可查）。**注意**：抽取路径对 crawl 源**无条件**接线，直落路径受开关门控（见 §10-B12）；推送落库路径同受开关门控。
 - **as-of 时间回溯**（`asof.py` + pipeline Step 7b）：NL2SQL 问数带 `as_of`（版本 id 或 ISO 时间）→ `apply_asof` 把命中表的 FROM 改指影子表 `__asof_{ver}_{token}`（token 防并发碰撞）→ 执行后 `drop_shadow_tables` 零残留；`gen_result.sql`/缓存/历史一字不动。
-- **导出**（`export.py`）：任务落库表 → CSV（UTF-8 BOM + Excel 公式注入防护 + max_rows）。守卫顺序 running→409 先于无表→400。
+- **导出**（`export.py`）：`GET /tasks/{id}/export?format=csv|xlsx`（默认 csv）——`target_table` 非空走原表逻辑不变；为空则读留存快照生成（先命中产物文件），**无留存仍 400**（保 `test_export_guards`）。守卫顺序 running→409 先于无表→400。
 
 ### 5.5 调度 / 配额 / 预警 / 运维
 
-- **调度**（`scheduler.py`）：独立 60s tick（镜像 extraction 形态，但**是新建的** CrawlScheduler，非复用）；扫 approved+enabled 源，daily 整点 / cron（共享 `utils/cron.cron_match`）命中 → `launch_run(trigger="schedule")`；`_retry_due_runs` 原子捞起重试行（指数退避 120s→1800s，max 3 次，仅 schedule 触发重试）；每日快照 TTL + stale 清扫 + 反爬过期清除。分布式锁 `crawl:scheduler:{tenant}` 防多实例双 tick。
+- **调度**（`scheduler.py`）：独立 60s tick（镜像 extraction 形态，但**是新建的** CrawlScheduler，非复用）；扫 approved+enabled 源，daily 整点 / cron（共享 `utils/cron.cron_match`）命中 → `launch_run(trigger="schedule")`；`_retry_due_runs` 原子捞起重试行（指数退避 120s→1800s，max 3 次，仅 schedule 触发重试）；每日快照 TTL + stale 清扫 + 导出文件 TTL（`cleanup_expired_export`）+ 反爬过期清除。分布式锁 `crawl:scheduler:{tenant}` 防多实例双 tick。
 - **配额**（`quota.py`）：`CRAWL_QUOTA_DAILY_PAGES`(0=不限)，租户级本地自然日 `crawl_runs.fetched` 累计；启动前预算拒接 → 429；运行中 `fetch_budget` 循环顶优雅截断。
 - **告警**（复用 alerts 链路）：任务终局失败（`crawl_failure`）/ 反爬暂停（`crawl_anticrawl_pause`）/ 漂移（`drift`）/ 配额越线 + 磁盘越线（`crawl_quota_warn` / `crawl_disk_warn`），渠道 = email/webhook/feishu/sms。
 - **观测**（`metrics.py` + `utils/tracing.py`）：10 个 `crawl_*` Prometheus 指标（抓取/解析失败/去重/产出/新鲜度/运行时长/命中率/在跑源/队深），全带 tenant+source 标签；`trace_id` 贯穿 JSON 日志。
@@ -171,12 +175,12 @@ POST /crawl/sources/{id}/run (或调度器)
 | 驾驶舱 | #/dashboard | KPI 六卡（总数/待审批/启用/累计产出/成功率/新鲜度）+ 配额用量进度条（三分支态）+ 闭环联动开关（超管）+ 管线四段带聚合统计 + 无源引导卡 |
 | 数据源管理 | #/data-sources | 站点台账表格 + 搜索/分类/启用态筛选 + 客户端分页 + 批量启停/删除 + 详情抽屉（台账/入口链接/关联采集源 3 tab）+ 表单/批量导入弹窗 |
 | 采集源管理 | #/sources | 表格 + 搜索/状态/类型筛选 + 客户端分页 + 多选批量启停/删除（approved 超管口径 + 跳过提示）+ 反爬暂停徽标 + 超管恢复 + 最近运行（live run_state 优先）+ 防双击 |
-| 采集源详情 | #/sources/:id | 全配置 6 分区回显 + 立即抓取 + 反爬恢复 + 本源版本快照表 + 本源任务历史 + NL2SQL 深链 |
-| 任务历史 | #/tasks | **服务端分页** + 源/状态/时间三筛选 + 详情抽屉（失败 URL 样本/重试次数/质量标记）+ 手动终止 + 重试（二次确认）+ 导出 CSV + 落库表深链 + 运行中 3s 轮询 |
+| 采集源详情 | #/sources/:id | 全配置 6 分区回显（含产出去向 mode/file_format）+ 立即抓取 + 反爬恢复 + 本源版本快照表（空表快照标「保留」+ 恢复禁用）+ 本源任务历史（可推送落库 / 导出文件）+ NL2SQL 深链 |
+| 任务历史 | #/tasks | **服务端分页** + 源/状态/时间三筛选 + 详情抽屉（失败 URL 样本/重试次数/质量标记）+ 手动终止 + 重试（二次确认）+ **推送落库**（未落库留存 run，editor）+ 导出 CSV/Excel + 落库表深链 + 运行中 3s 轮询 |
 | 资源大盘 | #/usage | KPI 五卡 + 配额/磁盘预警进度条（阈值变色）+ 近 14 天抓取/产出双柱图（手写 CSS 无图表库）+ 按源排行 |
 | 审批管理 | #/approval | 超管队列（4 项合规明细 chip + 批准/拒绝）+ 「我的提交」按创建人过滤 |
 
-**新建向导 = 6 步右侧抽屉**：①基础（名称/类型/归属数据源/种子 URL/授权域名/robots/UA）②抓取&反爬（限速/超时/重试/代理/代理池/JS 渲染/Cookies/请求头/登录）③解析（条目/内容/分页选择器，CSS+XPath）④调度&入库（daily/cron/manual + cron 实时预览 + 原文保留天数）⑤输出配置（目标表/冲突策略/落库数据库）⑥告警（漂移 + 任务失败两组渠道）。含模板回填横幅、敏感字段重审批横幅、SSRF/黑名单前端镜像、试抓预览弹窗。模板市场入口在顶栏「从模板创建」（空态引导卡无模板入口）。
+**新建向导 = 6 步右侧抽屉**：①基础（名称/类型/归属数据源/种子 URL/授权域名/robots/UA）②抓取&反爬（限速/超时/重试/代理/代理池/JS 渲染/Cookies/请求头/登录）③解析（条目/内容/分页选择器，CSS+XPath）④调度&入库（daily/cron/manual + cron 实时预览 + 原文保留天数）⑤**产出去向**（不落库 / 落库到数据库 / 输出到文件分段控件——db 显目标表/冲突策略/落库数据库；file 显文件格式 csv/xlsx；none 提示「跑完可从任务推送落库或导出文件」；新源默认**不落库**）⑥告警（漂移 + 任务失败两组渠道）。含模板回填横幅、敏感字段重审批横幅（mode/file_format 改即重审批）、SSRF/黑名单前端镜像、试抓预览弹窗。模板市场入口在顶栏「从模板创建」（空态引导卡无模板入口）。
 
 **跨页联动**：驾驶舱「运行记录」/详情页「在任务历史查看全部」→ 任务页筛选 chip；落库表/快照 → NL2SQL 工作台深链（`nl2sql_preset_table` localStorage，只传**表名**不带 as-of）。
 
@@ -184,7 +188,7 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 7. API 端点全集（前缀 `/api/v1/crawl`）
 
-### 7.1 采集源 + 配置（`routes.py`，28 端点）
+### 7.1 采集源 + 配置（`routes.py`，31 端点）
 
 | 方法 | 路径 | 权限 | 作用 |
 |---|---|---|---|
@@ -201,7 +205,10 @@ POST /crawl/sources/{id}/run (或调度器)
 | GET | /versions · /versions/{id} | viewer | 版本列表 / 详情 |
 | POST | /versions/{id}/restore | super_admin | 恢复快照落库表 |
 | DELETE | /versions/{id} | super_admin | 删版本 |
-| GET | /tasks · /tasks/{id} · /tasks/{id}/export | viewer | 任务列表（分页+过滤）/ 详情 / 导出 CSV |
+| GET | /tasks · /tasks/{id} | viewer | 任务列表（分页+过滤）/ 详情 |
+| GET | /tasks/{run_id}/export?format=csv\|xlsx | viewer | 导出——落库 run 走落库表、未落库留存 run 走留存快照（产物文件先命中）；无留存 400 |
+| GET | /tasks/{run_id}/delivery | viewer | 投放信息（landed / retained{id,row_count,snapshot_at} / mode / default_format / artifact） |
+| POST | /tasks/{run_id}/deliver/db | editor | 推送落库（读留存快照 → 写表+闭环接线+记具体表快照+回填 run 行） |
 | POST | /tasks/{id}/stop | editor | 终止任务 |
 
 ### 7.2 站点台账（`data_source_routes.py`，11 端点）
@@ -238,7 +245,9 @@ POST /crawl/sources/{id}/run (或调度器)
 | 环境变量 | 默认 | 用途 |
 |---|---|---|
 | CRAWL_ALLOW_INTERNAL_TARGETS | False | SSRF 防护开关 |
-| CRAWL_SNAPSHOT_TTL_DAYS | 30 | 快照保留天数（0/负=永久） |
+| CRAWL_SNAPSHOT_TTL_DAYS | 7 | 版本快照保留天数（统一管含不落库留存；0/负=永久） |
+| CRAWL_EXPORT_TTL_DAYS | 7 | 导出文件产物保留天数（0/负=永久） |
+| CRAWL_EXPORT_DIR | "" | 导出文件目录（空=`data/{tenant}/crawl_export`） |
 | CRAWL_DOMAIN_BLACKLIST | "" | 全局域名黑名单（子域同判） |
 | CRAWL_QUOTA_DAILY_PAGES | 0 | 租户每日配额（0=不限） |
 | CRAWL_EXTRACTION_LINK | False | 闭环联动 env 默认（meta 库覆盖 > env） |
@@ -358,10 +367,38 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 12. 测试与验证基线
 
-- **后端专项**：**24 个 `tests/test_crawl_*.py`，526 用例**（状态机/合规/引擎/反爬/落库/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试）。
+- **后端专项**：**26 个 `tests/test_crawl_*.py`，590 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试）。
 - **前端**：vitest 4 个测试文件（confirm/parseMetrics/tasksPaging/main-ui-smoke——最后者耦合主前端静态产物与已提交 dist，dist 一旧即失真）+ ESLint9 零告警 + CI 前端闸（`git diff --exit-code -- crawl-dist/` 硬闸）。
 - **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`。
 - **已知测试盲区**：数据源台账（sds_*）模块零 pytest（`test_crawl_data_source.py` 为补上后新增，覆盖 store 全方法 + 路由层）；前端无组件级单测（store 纯函数有）。
+
+---
+
+## 13. 后续待办（未开工，2026-09-02 定稿）
+
+> 三层实体职责契约已对齐定稿，实施范围分 A（本轮可做）/ B（独立大迁移）两轮。开工前需先拍两个决策点。
+
+### 三层实体职责契约（核心）
+
+| 实体 | 职责 |
+|---|---|
+| **站点档案 Site**（sds_*） | 唯一绑定域名；**唯一可信的全站访问风控载体**（限流令牌桶/代理池/UA/超时/站点健康监控），同域名全部采集源强制共用、不可被源单独覆盖；可选维护**静态快捷预设配方**（seed_url + template_id + remark，仅作新建填充快照，无运行/调度/生命周期，改删不影响存量采集源） |
+| **解析模板 ParserTemplate** | 全局公共资产，独立维护、跨站点复用、支持复制派生；站点预设与采集源最终都只绑**模板 ID 引用** |
+| **采集源 CrawlSource**（cs_*） | **唯一可调度执行单元**：独立种子/模板绑定/启停/定时/日志/告警；创建来源=①站点预设配方自动回填后成独立实例（此后与预设彻底解耦）或②完全自定义；一旦创建，与站点预设互不影响 |
+
+### A 轮：模板实体化 + 入口链接增强（预计 2.5~4 天）
+
+- **① 解析模板实体化**：`Tenant.config["crawl_templates"]`（JSON 数组，内置 6 preset 读代码 + 用户模板读 config 合并）；`GET /templates`（内置+用户）/ `POST` / `PUT /templates/{id}` / `DELETE`（**孤儿守卫**：被站点预设或采集源引用则 409）/ `POST /templates/{id}/duplicate`（复制派生）；`cs_*.template_id`（可空，纯血缘引用）+ versioning `_CONFIG_KEYS` 补键；用户模板结构校验（仍禁含种子/域名）。前端 TemplateMarketModal 升级管理视图 + 模板结构编辑弹窗（**最大工作量所在**）；采集源保存时落 template_id。
+- **② 入口链接加 template_id/remark（选项 2）**：`_URL_EDITABLE_KEYS` 加 `template_id`（可空）+ `remark`（≤200），存量零迁移（缺键=基础入口）；update_url 校验模板存在；前端 SourceFormModal 快捷模式带模板入口打「带解析模板」徽标 + 选中一次性回填 URL+模板（普通入口仍只回填 URL），站点侧链接编辑加模板下拉/备注。
+
+### B 轮：访问风控上收站点（独立大迁移，未排期）
+
+- `sds_*` 新增 `access` 块作唯一权威，`cs_*.fetch` 风控字段不再被引擎读取、前端改只读「继承自站点档案」；存量一次性回填（聚合源 fetch 生成站点 access 后剥离）；引擎改 `effective_access(source)` 读取；反爬暂停/退避从源级上收为站点级；改站点 access 不触发源重审批。**风险**：存量源实际限流/代理行为会变，需评审聚合口径。
+
+### 开工前两个决策点
+
+1. **模板作用域**：租户级（`Tenant.config`，admin 维护，删除守卫只扫本租户——推荐）vs 平台级（`platform_settings`，仅超管维护，删除需跨租户扫引用——契约字面义）。
+2. **A 轮是否接受 MVP 裁剪**：模板编辑器不做完整结构表单，改「从现有采集源一键存为模板」+「复制内置再改」+精简字段表单，可省 0.5~1 天。
 
 ---
 
