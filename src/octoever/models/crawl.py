@@ -62,3 +62,27 @@ class CrawlRun(Base):
     # 内容质量护栏（P1）：JSON Text {empty, low_text, dedup_ratio, ratio, fetched, produced}。
     # status 仍按 success 记（抓取执行成功），此处仅标注「产出 0/全重复」等质量信号供 UI/告警。
     quality_flags: Mapped[str] = mapped_column(Text, default="")
+
+
+class CrawlSeen(Base):
+    """持续增量抓取的「已见 URL」基线 —— 源级持久去重账本（本轮新增）。
+
+    source.incremental=true 且类型 ∈ (list_page, sitemap) 时，engine 每轮把本表整集读进
+    内存作 diff：只对未抓过的新 detail 发详情请求，新抓 URL 追加进表 → 后续轮不重复抓。
+
+    seen 集是 **append-only 无界历史**（同 crawl_versions/crawl_runs 建表理由，见模块
+    docstring）：塞 Tenant.config JSON cell 会让每次 update_runtime 深拷贝整 cell +
+    FOR UPDATE 行锁，且 API 脱敏只剥凭据、整集会随每个 GET /sources 回传前端。
+
+    url 不做跨方言 utf8mb4 唯一键（超索引长度上限），**去重放 seen_store 层**
+    （读整集 set + 插前查存量）。同源并发由调度/手动单飞守卫，重复行仅属崩溃兜底、无害。
+    """
+
+    __tablename__ = "crawl_seen"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    source_id: Mapped[str] = mapped_column(String(32), index=True)
+    url: Mapped[str] = mapped_column(String(2000), default="")
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

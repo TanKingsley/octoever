@@ -50,6 +50,11 @@ _MAX_LIST_PAGES = 5      # 单种子分页抓取上限
 _MAX_DETAILS = 200       # 单次运行详情页抓取上限（fetch_limit 默认值）
 _RAW_MAX_BYTES = 2 * 1024 * 1024  # 原始 HTML 单文件上限 2MB
 
+# 持续增量（v0.34）生效的源类型：仅「发现新 URL」的列表/站点地图。single_page/api 种子即
+# 内容页无新发现；whole_site URL-only 语义弱（漏已抓页改版、新页依赖种子每轮重抓）留内容指纹
+# 轮。engine/runner/routes 用同一常量判定（source.incremental 顶层布尔 + 本判定）。
+_INCREMENTAL_TYPES = ("list_page", "sitemap")
+
 # 整站递归（whole_site）硬顶：源配置 / env 默认值都先钳到这两档，杜绝配置越界打爆站点
 _WS_MAX_DEPTH_CEIL = 8
 _WS_MAX_PAGES_CEIL = 2000
@@ -152,6 +157,8 @@ async def run_crawl(
     preview: bool = False,
     cancel_event: asyncio.Event | None = None,
     fetch_budget: int | None = None,
+    seen_baseline: set[str] | None = None,
+    seen_out: list[str] | None = None,
 ) -> list[dict]:
     """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
 
@@ -164,12 +171,18 @@ async def run_crawl(
     - `preview`：试抓预览 —— 跳过「已批准且启用」门槛、不写原始 HTML，其余抓取/解析逻辑完全一致。
     - `cancel_event`：可选终止信号（手动终止任务）。置位后 run_crawl 在抓取边界抛出
       `CrawlCancelled`，runner 捕获后按 status=cancelled 回写。
+    - `seen_baseline` / `seen_out`：持续增量（v0.34）——`source.incremental` 开且类型为
+      list_page/sitemap 时，`seen_baseline` 为源级「已见 URL」整集（由 runner 从 crawl_seen
+      装载），本轮只对新 detail 发详情请求；成功抓到的新 URL 就地 append 进 `seen_out`
+      （runner 收尾持久化）。两参缺省时行为与旧版完全一致；试抓（preview）不套基线。
     """
     emit_log = emit_log or (lambda level, msg: None)
     if stats is not None:
         for _k in ("list_total", "list_hit", "detail_total", "content_hit"):
             stats.setdefault(_k, 0)
         stats.setdefault("failed_urls", [])  # [{url, reason}] 失败 URL 样本（≤20 条）
+        stats.setdefault("seen_skipped", 0)  # 增量：基线已见、本轮跳过（未抓）
+        stats.setdefault("seen_new", 0)      # 增量：本轮新抓并记入基线的 detail
 
     def _record_fail(url: str, reason: str) -> None:
         """失败 URL 样本收集：仅统计抓取层面的失败（连接错误/HTTP 错误），跳过类不算。"""
@@ -340,6 +353,13 @@ async def run_crawl(
         src_type = source.get("type")
         parse_cfg = source.get("parse") or {}
         detail_urls: list[str] = []
+        # 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源，且源级开关打开才生效；
+        # 试抓/探测（preview）不套基线——展示的是当前页面形态而非增量 diff。
+        incremental = (not preview and src_type in _INCREMENTAL_TYPES
+                       and bool(source.get("incremental")))
+        # 注意不能用 `seen_baseline or set()` 的反面——True 但未传基线（首轮/直接调 engine）
+        # 时 seen_baseline 是 None，必须归一为空集（=全量），否则 `u in baseline` 抛 TypeError。
+        baseline: set[str] = seen_baseline if (incremental and seen_baseline is not None) else set()
     
         if src_type in ("single_page", "api"):
             detail_urls = [s for s in source.get("seeds") or [] if s]
@@ -409,6 +429,11 @@ async def run_crawl(
                     if u in seen:
                         continue
                     seen.add(u)
+                    if incremental and u in baseline:
+                        # 持续增量：该 detail 上一轮已抓过 → 本轮跳过（不占抓取/配额预算）
+                        if stats is not None:
+                            stats["seen_skipped"] += 1
+                        continue
                     if len(collected) >= limit:
                         break
                     collected.append(u)
@@ -447,7 +472,22 @@ async def run_crawl(
                 if stats is not None:
                     stats["list_total"] += 1
                     stats["list_hit"] += 1
-                detail_urls = list(itertools.islice(itertools.chain([first], it), limit))
+                # 增量：边迭代边过滤已见 URL——若前 limit 条全已见，仍能取到后续新条目
+                # （旧实现 islice(limit) 先物化前 N 条再让 detail 循环过滤，会永远够不到）。
+                # 非增量保持「取满 limit 条」语义不变；_sm_seen 做 run 内去重（防重复排队）。
+                detail_urls = []
+                _sm_seen: set[str] = set()
+                for u in itertools.chain([first], it):
+                    if u in _sm_seen:
+                        continue
+                    _sm_seen.add(u)
+                    if incremental and u in baseline:
+                        if stats is not None:
+                            stats["seen_skipped"] += 1
+                        continue
+                    detail_urls.append(u)
+                    if len(detail_urls) >= limit:
+                        break
                 break  # 首个有 URL 的 sitemap 种子胜出
     
         elif src_type == "whole_site":
@@ -563,6 +603,11 @@ async def run_crawl(
                 _record_fail(u, f"HTTP {status}")
                 continue
             _save_raw(u, body)
+            if incremental and seen_out is not None:
+                # 持续增量：成功抓到（HTTP<400）的新 detail 记入基线——失败下轮仍会重试
+                seen_out.append(u)
+                if stats is not None:
+                    stats["seen_new"] += 1
             if src_type == "api":
                 text = api_to_text(body)
             else:

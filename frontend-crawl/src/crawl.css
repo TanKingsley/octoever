@@ -119,6 +119,20 @@ linear-gradient(180deg, #1b1c2e 0%, #1a1a2c 50%, #141627 100%)}
 .toggle input { position:absolute; opacity:0; pointer-events:none }
 .toggle.disabled{opacity:.45;pointer-events:none}
 
+/* 持续增量开关行（表单步④）：左侧 slider 开关 + 右侧说明文案 */
+.incr-row{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--c-border);
+  border-radius:10px;background:var(--c-surface-alt, var(--c-surface))}
+.incr-row .toggle{flex:none;margin-top:2px}
+.incr-text{display:flex;flex-direction:column;gap:2px;font-size:12.5px}
+.incr-text .field-note{margin:0}
+
+/* 监控频率快捷 chip（表单步④）：点选即写 cron 表达式，命中高亮 */
+.freq-chips{display:flex;flex-wrap:wrap;gap:6px}
+.freq-chip{padding:3px 10px;border:1px solid var(--c-border);border-radius:999px;background:transparent;
+  font-size:12px;color:var(--c-text-secondary);cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.freq-chip:hover{border-color:var(--c-accent);color:var(--c-accent)}
+.freq-chip.active{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
+
 /* ── 主区 ── */
 .sec{margin-bottom:30px}
 .rank-more{display:flex;justify-content:center;padding:10px 0 4px}   /* D3：大盘按源排行分页「查看全部」按钮行 */
@@ -299,6 +313,7 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .ts-success{background:var(--c-success-light);color:var(--c-success)}
 .ts-retry{background:var(--c-warning-light);color:var(--c-warning-strong);margin-left:6px;font-weight:500}
 .ts-quality{background:var(--c-warning-light);color:var(--c-warning-strong);margin-left:6px;font-weight:500}
+.ts-incr{background:var(--c-success-light);color:var(--c-success);margin-left:6px;font-weight:500;white-space:nowrap}
 .quality-hint{background:var(--c-warning-light);color:var(--c-warning-strong);padding:2px 8px;border-radius:6px;font-size:12px}
 /* ── 采集源表单：告警区块分隔线 ── */
 .form-sec-divider{height:1px;background:var(--c-border);margin:14px 0 4px;position:relative}

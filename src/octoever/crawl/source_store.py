@@ -43,10 +43,11 @@ _EDITABLE_STATUSES = (STATUS_DRAFT, STATUS_PENDING_APPROVAL, STATUS_REJECTED)
 SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 
 # 创建后允许直接编辑的顶层字段
-# （fields/extract_config_id/incremental/to_rag 为历史遗留死键，引擎全链路不读，已删——见 P2-A6/C1）
+# （fields/extract_config_id/to_rag 为历史遗留死键，引擎全链路不读，已删——见 P2-A6/C1。
+# incremental 曾同为死键，v0.34 复用为持续增量真实开关；存量孤儿值已由迁移 c4d5e6f7a8b9 全量剔除）
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "data_source_id", "respect_robots", "user_agent",
-    "fetch", "parse", "schedule", "output",
+    "fetch", "parse", "schedule", "output", "incremental",
     "raw_retention_days", "enabled",
     "drift", "crawl", "alerts",
 )
@@ -254,6 +255,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "approved_by": "",
         "approved_at": "",
         "enabled": False,  # 待批准后才允许启用采集
+        "incremental": bool(item.get("incremental")),  # 持续增量（v0.34）：列表/sitemap 只抓新 URL
         "type": (item.get("type") or "list_page").strip().lower(),
         "seeds": _str_list(item.get("seeds")),
         "allowed_domains": _str_list(item.get("allowed_domains")),

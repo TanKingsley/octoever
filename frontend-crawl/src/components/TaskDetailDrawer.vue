@@ -25,13 +25,20 @@
         <div class="drawer-sec">抓取统计</div>
         <div class="kv"><span class="kv-k">抓取</span><span class="kv-v mono-num">{{ d.fetched }}</span></div>
         <div class="kv"><span class="kv-k">产出</span><span class="kv-v mono-num">{{ d.produced }}</span></div>
+        <div v-if="incrDelta(d)" class="kv">
+          <span class="kv-k">增量</span>
+          <span class="kv-v">
+            <span class="task-status ts-incr">新增 {{ incrDelta(d).new }}</span>
+            <span class="muted" style="margin-left:6px">跳过已见 {{ incrDelta(d).skipped }}</span>
+          </span>
+        </div>
         <div v-if="qualityFlags(d).empty" class="kv">
           <span class="kv-k">质量</span>
           <span class="kv-v quality-hint">{{ qualityTitle(d) }}</span>
         </div>
         <div v-if="d.status !== 'running'" class="kv">
           <span class="kv-k">结果</span>
-          <span class="kv-v" :class="{ err: errText(d) !== '—' && !d.error }">{{ d.error || (d.produced === 0 ? '未提取到有效数据' : '正常完成') }}</span>
+          <span class="kv-v" :class="{ err: resultText(d) !== '正常完成' && !d.error }">{{ resultText(d) }}</span>
         </div>
         <div v-if="d.next_retry_at" class="kv">
           <span class="kv-k">自动重试</span>
@@ -135,10 +142,27 @@ function qualityTitle(t) {
   if (q.dedup_ratio > 0) parts.push(`本次运行内容去重率 ${Math.round(q.dedup_ratio * 100)}%`)
   return parts.join('，')
 }
+
+/* ── 持续增量（v0.34）：quality_flags.seen_new/seen_skipped → 本轮新增/跳过已见口径 ── */
+function incrDelta(t) {
+  const q = qualityFlags(t)
+  const n = Number(q.seen_new) || 0
+  const s = Number(q.seen_skipped) || 0
+  return (n > 0 || s > 0) ? { new: n, skipped: s } : null
+}
+
+/* ── 结果文案（产出 0 也绝不空白）：增量全已见空轮 ≠ 抓取失效 ── */
+function resultText(t) {
+  if (t.error) return t.error
+  if (qualityFlags(t).all_seen) return '本轮无新增（增量全已见）'
+  if (t.produced === 0) return '未提取到有效数据'
+  return '正常完成'
+}
 function errText(t) {
   if (t.status === 'running') return '—'
   if (t.status === 'cancelled') return '已手动终止'
   if (t.error) return t.error
+  if (qualityFlags(t).all_seen) return '本轮无新增（增量全已见）'
   if (t.produced === 0) return '未提取到有效数据'
   return '—'
 }

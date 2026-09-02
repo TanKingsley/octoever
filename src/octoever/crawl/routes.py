@@ -25,7 +25,7 @@ from .compliance import run_auto_check
 from .data_source_store import get_data_source_store
 from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
-from .engine import run_crawl
+from .engine import _INCREMENTAL_TYPES, run_crawl
 from .fetcher import CrawlFetcher
 from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
@@ -351,6 +351,13 @@ async def get_source(source_id: str, request: Request):
     redacted["run_state"] = get_run_state(source_id)
     ds_map = {d["id"]: d["name"] for d in get_data_source_store().list(tenant)}
     redacted["data_source_name"] = ds_map.get(source.get("data_source_id") or "", "")
+    if source.get("incremental") and source.get("type") in _INCREMENTAL_TYPES:
+        # 持续增量：基线规模供详情页展示「已见 N 条 · 重置基线」（读失败置 0，不挡详情）
+        try:
+            from .seen_store import count_seen_urls
+            redacted["seen_count"] = count_seen_urls(tenant, source_id)
+        except Exception:
+            redacted["seen_count"] = 0
     return redacted
 
 
@@ -494,8 +501,32 @@ async def delete_source(source_id: str, request: Request):
     ok = store.delete(tenant, source_id)
     if not ok:
         raise HTTPException(status_code=404, detail="采集源不存在")
+    # 连带清该源「已见 URL」基线（crawl_seen 是内部 scratch，删源不留孤儿）
+    try:
+        from .seen_store import clear_seen_urls
+        clear_seen_urls(tenant, source_id)
+    except Exception as e:
+        logger.warning(f"删除采集源 {source_id} 时清 seen 基线失败: {type(e).__name__}")
     _log(request, "采集源删除", f"id={source_id}")
     return {"status": "deleted", "id": source_id}
+
+
+@router.delete("/sources/{source_id}/seen")
+async def reset_source_seen(source_id: str, request: Request):
+    """重置增量基线：删除该源全部「已见 URL」→ 下一次运行恢复全量重抓（editor 及以上）。
+
+    增量模式维护动作：站点结构调整/想补抓旧页时一键清基线。不改源配置，不触发重新审批。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    store = _store()
+    source = store.get(tenant, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="采集源不存在")
+    from .seen_store import clear_seen_urls
+    deleted = clear_seen_urls(tenant, source_id)
+    _log(request, "重置增量基线", f"id={source_id} cleared={deleted}")
+    return {"status": "reset", "id": source_id, "deleted": deleted}
 
 
 # ── 两级审批 ──

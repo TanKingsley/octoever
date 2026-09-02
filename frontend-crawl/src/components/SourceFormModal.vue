@@ -423,6 +423,28 @@
                   定时调度已启用：后端每分钟检查，daily / cron 命中即自动触发抓取并落库（任务记录在「抓取任务」可查）。
                 </div>
               </div>
+              <!-- 持续增量 + 监控频率（v0.34）：增量只对能「发现新 URL」的列表/站点地图源生效 -->
+              <div class="form-group full" v-if="form.type === 'list_page' || form.type === 'sitemap'">
+                <div class="incr-row">
+                  <label class="toggle"
+                         :title="form.incremental ? '已开：每轮只抓「已见基线」之外的新 URL' : '已关：每轮全量重抓列表内所有详情'">
+                    <input type="checkbox" v-model="form.incremental" />
+                    <span class="slider"></span>
+                  </label>
+                  <div class="incr-text">
+                    <b>增量模式：只抓新增 URL</b>
+                    <div class="field-note" style="color:var(--c-hint);font-size:11.5px">每轮仍抓列表页/解析站点地图，只对「已见基线」之外的新详情发请求；基线随运行自动累积，可在详情页重置</div>
+                  </div>
+                </div>
+              </div>
+              <div class="form-group full" style="margin-top:-2px">
+                <label class="form-label">监控频率 <span style="color:var(--c-hint);font-weight:400">（一键设 cron 短间隔调度 · 适合增量源持续盯新增）</span></label>
+                <div class="freq-chips">
+                  <button v-for="f in freqPresets" :key="f.expr" type="button"
+                          class="freq-chip" :class="{ active: freqActive(f) }"
+                          @click="applyFreq(f.expr)">{{ f.label }}</button>
+                </div>
+              </div>
               <div class="form-group">
                 <label class="form-label">原始数据保留（天）</label>
                 <input class="form-input" type="number" v-model.number="form.raw_retention_days" min="1" />
@@ -763,6 +785,7 @@ function blank() {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
+    incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '' },
     schedule: { type: 'daily', cron: '', hour: 8 },
@@ -782,6 +805,7 @@ function applyTemplate(t) {
   form.type = s.type || b.type
   form.respect_robots = s.respect_robots ?? b.respect_robots
   form.user_agent = s.user_agent || b.user_agent
+  form.incremental = s.incremental === true  // 模板可带增量预设；缺省关
   form.fetch = { ...b.fetch, ...(s.fetch || {}) }
   form.parse = { ...b.parse, ...(s.parse || {}) }
   form.schedule = { ...b.schedule, ...(s.schedule || {}) }
@@ -889,6 +913,7 @@ if (isEdit) {
   form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '',
                  data_path: p.data_path || '', url_field: p.url_field || '' }
   form.schedule = { type: sc.type || 'daily', cron: sc.cron || '', hour: sc.hour ?? 8 }
+  form.incremental = s.incremental === true  // 存量源缺省 = false（v0.34 兼容：存量源不进增量）
   const out = s.output || {}
   /* 存量源无 mode → legacy db（渲染为落库，改动不触发无谓重审批）；none/file 源照显其配置 */
   form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip',
@@ -983,6 +1008,26 @@ watch(() => form.schedule.cron, () => {
   clearTimeout(cronTimer)
   cronTimer = setTimeout(fetchCronPreview, 300)
 }, { immediate: false })
+
+/* ── 监控频率快捷项（v0.34）：点选即切 cron 调度 ──
+   分钟步进写 cron 第 1 位（星号斜杠 N）；N≥60 折算小时位步进（0 时 斜杠 M 分 0 秒 0）。
+   后端调度每分钟 tick + cron_match 已支持 minute 位置步进，无需额外后端改动。 */
+const freqPresets = [
+  { label: '每 5 分钟', expr: '*/5 * * * *' },
+  { label: '每 15 分钟', expr: '*/15 * * * *' },
+  { label: '每 30 分钟', expr: '*/30 * * * *' },
+  { label: '每 1 小时', expr: '0 * * * *' },
+  { label: '每 2 小时', expr: '0 */2 * * *' },
+  { label: '每 6 小时', expr: '0 */6 * * *' },
+  { label: '每 24 小时', expr: '0 0 * * *' },
+]
+function applyFreq(expr) {
+  form.schedule.type = 'cron'
+  form.schedule.cron = expr
+}
+function freqActive(f) {
+  return form.schedule.type === 'cron' && form.schedule.cron.trim() === f.expr
+}
 
 /* ── 采集流程预览：五段管线随表单实时点亮（请求 → 解析 → 抽取 → 入库 → 分页）──
    试抓时按真实请求逐级点亮；结果 ok → 全绿，失败 → 回退为按完成度着色（真实错误在结果弹窗）。 */
@@ -1114,6 +1159,9 @@ function buildPayload() {
   return {
     name: form.name.trim(),
     type: form.type,
+    /* 持续增量仅对「发现新 URL」的列表/站点地图源生效（引擎白名单）；其余类型强制 false
+       （single_page/api 种子即内容、whole_site BFS 语义不适用，防用户误开） */
+    incremental: (form.type === 'list_page' || form.type === 'sitemap') ? !!form.incremental : false,
     seeds: lst(form.seeds),
     allowed_domains: lst(form.allowed_domains),
     data_source_id: (form.data_source_id || '').trim(),  // 归属站点（站点台账，sds_*；后端强约束）

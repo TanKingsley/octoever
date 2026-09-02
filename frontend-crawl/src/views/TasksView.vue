@@ -66,6 +66,8 @@
                     待重试 {{ retryAtTime(t.next_retry_at) }}
                   </span>
                   <span v-if="qualityFlags(t).empty" class="task-status ts-quality" :title="qualityTitle(t)">空产出</span>
+                  <span v-if="incrDelta(t)" class="task-status ts-incr"
+                        :title="'本轮新增 ' + incrDelta(t).new + ' · 跳过已见 ' + incrDelta(t).skipped">新增 {{ incrDelta(t).new }} · 跳过 {{ incrDelta(t).skipped }}</span>
                 </td>
                 <td class="muted">{{ fmt(t.started_at) }}</td>
                 <td class="muted">{{ fmt(t.finished_at) }}</td>
@@ -159,13 +161,20 @@
           <div class="drawer-sec">抓取统计</div>
           <div class="kv"><span class="kv-k">抓取</span><span class="kv-v mono-num">{{ drawer.fetched }}</span></div>
           <div class="kv"><span class="kv-k">产出</span><span class="kv-v mono-num">{{ drawer.produced }}</span></div>
+          <div v-if="incrDelta(drawer)" class="kv">
+            <span class="kv-k">增量</span>
+            <span class="kv-v">
+              <span class="task-status ts-incr">新增 {{ incrDelta(drawer).new }}</span>
+              <span class="muted" style="margin-left:6px">跳过已见 {{ incrDelta(drawer).skipped }}</span>
+            </span>
+          </div>
           <div v-if="qualityFlags(drawer).empty" class="kv">
             <span class="kv-k">质量</span>
             <span class="kv-v quality-hint">{{ qualityTitle(drawer) }}</span>
           </div>
           <div v-if="drawer.status !== 'running'" class="kv">
             <span class="kv-k">结果</span>
-            <span class="kv-v" :class="{ err: errText(drawer) !== '—' && !drawer.error }">{{ drawer.error || (drawer.produced === 0 ? '未提取到有效数据' : '正常完成') }}</span>
+            <span class="kv-v" :class="{ err: resultText(drawer) !== '正常完成' && !drawer.error }">{{ resultText(drawer) }}</span>
           </div>
           <div v-if="drawer.next_retry_at" class="kv">
             <span class="kv-k">自动重试</span>
@@ -311,13 +320,30 @@ function qualityTitle(t) {
   return parts.join('，')
 }
 
-/* ── 错误信息：产出 0 也绝不空白 ── */
+/* ── 持续增量（v0.34）：quality_flags.seen_new/seen_skipped → 本轮新增/跳过已见口径 ── */
+function incrDelta(t) {
+  const q = qualityFlags(t)
+  const n = Number(q.seen_new) || 0
+  const s = Number(q.seen_skipped) || 0
+  return (n > 0 || s > 0) ? { new: n, skipped: s } : null
+}
+
+/* ── 错误信息：产出 0 也绝不空白（增量全已见空轮 ≠ 抓取失效） ── */
 function errText(t) {
   if (t.status === 'running') return '—'
   if (t.status === 'cancelled') return '已手动终止'
   if (t.error) return t.error
+  if (qualityFlags(t).all_seen) return '本轮无新增（增量全已见）'
   if (t.produced === 0) return '未提取到有效数据'
   return '—'
+}
+
+/* 抽屉结果行文案：error 优先，其次增量空轮 / 产出 0 / 正常 */
+function resultText(t) {
+  if (t.error) return t.error
+  if (qualityFlags(t).all_seen) return '本轮无新增（增量全已见）'
+  if (t.produced === 0) return '未提取到有效数据'
+  return '正常完成'
 }
 
 /* A5 防双击：重试 / 终止 / 导出按任务行独立 in-flight guard（行按钮与抽屉共用，抽屉对象带 id） */

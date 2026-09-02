@@ -11,6 +11,7 @@
         <div class="dh-pills">
           <span class="tag status-pill" :style="pill">{{ STATUS_LABEL[src.status] }}</span>
           <span class="field-tag">{{ TYPE_LABEL[src.type] || src.type }}</span>
+          <span v-if="incrOn" class="field-tag ok" title="增量模式：每轮只抓「已见基线」之外的新 URL">增量模式</span>
           <span v-if="src.status === 'approved'" class="field-tag" :class="src.enabled ? 'ok' : 'off'">{{ src.enabled ? '已启用' : '已停用' }}</span>
         </div>
       </div>
@@ -101,6 +102,16 @@
           </div>
         </template>
         <div class="kv"><span class="kv-k">原文保留</span><span class="kv-v">{{ src.raw_retention_days }} 天</span></div>
+        <!-- 持续增量（v0.34）：徽标 + 已见基线规模 + 重置（editor；seen_count 单源 GET 返回） -->
+        <div class="kv" v-if="incrOn">
+          <span class="kv-k">增量基线</span>
+          <span class="kv-v">
+            <span class="muted">已见 {{ seenInfo ? seenInfo.seen_count : '—' }} 条</span>
+            <button v-if="store.canEdit" class="btn btn-ghost btn-sm" style="margin-left:8px" :disabled="busySeen"
+                    title="清空已见 URL → 下一轮恢复全量重抓（不改源配置、不触发重新审批）"
+                    @click="resetSeenNow"><span v-if="busySeen" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 重置基线</button>
+          </span>
+        </div>
       </div>
 
       <div class="card detail-sec">
@@ -196,6 +207,8 @@
                     <span v-if="r.status==='running'" class="spinner"></span>
                     {{ statusText(r.status) }}
                   </span>
+                  <span v-if="runIncr(r)" class="task-status ts-incr"
+                        :title="'本轮新增 ' + runIncr(r).new + ' · 跳过已见 ' + runIncr(r).skipped">新增 {{ runIncr(r).new }} · 跳过 {{ runIncr(r).skipped }}</span>
                 </td>
                 <td class="muted">{{ fmt(r.started_at) }}</td>
                 <td class="mono-num">{{ r.fetched }}</td>
@@ -280,7 +293,36 @@ const busyCsv = reactive(new Set())
 async function runNow() {
   busyRun.value = true
   try { await store.runSource(src.value.id) } finally { busyRun.value = false }
+  loadSeen()  // 跑完基线可能已累积，刷新「已见 N 条」
 }
+
+/* 增量基线规模（v0.34）：seen_count 仅单源 GET 返回，页面按需拉一次（读失败置 null，不挡页面） */
+const seenInfo = ref(null)
+const busySeen = ref(false)
+async function loadSeen() {
+  if (!incrOn.value) { seenInfo.value = null; return }
+  try {
+    const r = await app.api('/api/v1/crawl/sources/' + props.id, { _silent: true })
+    const j = await r.json()
+    seenInfo.value = { seen_count: Number(j.seen_count) || 0 }
+  } catch { seenInfo.value = null }
+}
+async function resetSeenNow() {
+  const n = seenInfo.value ? seenInfo.value.seen_count : 0
+  if (!(await confirm.ask({
+    title: '重置增量基线',
+    message: `删除「${src.value.name}」全部已见 URL（当前 ${n} 条）？\n下一轮将恢复全量重抓（任务历史保留），已抓内容不受影响。`,
+    danger: true, confirmText: '重置基线',
+  }))) return
+  busySeen.value = true
+  try {
+    await store.resetSeen(props.id)
+    seenInfo.value = { seen_count: 0 }
+    app.t('已重置增量基线：下一轮将全量重抓', 'success')
+  } catch (e) { app.t(e.message, 'error') }
+  finally { busySeen.value = false }
+}
+watch(incrOn, on => { if (on) loadSeen(); else seenInfo.value = null })
 
 /* 快照 TTL 提示（超期自动清理；0=永久保留） */
 const ttlHint = computed(() => {
@@ -294,6 +336,10 @@ function openDs() { if (src.value && src.value.data_source_id) ui.openDsDetail(s
 const fetch = computed(() => (src.value && src.value.fetch) || {})
 const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
+
+/* 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源 + 源级开关才生效（与后端白名单同口径） */
+const incrOn = computed(() => !!src.value && src.value.incremental === true
+                        && ['list_page', 'sitemap'].includes(src.value.type))
 /* 产出去向回显：存量源无 mode → legacy db；none/file 源显式标出（详情/空表快照徽标共用） */
 const outMode = computed(() => {
   const m = (output.value.mode || '').toString().trim().toLowerCase()
@@ -399,10 +445,22 @@ function statusText(st) {
 }
 
 /* 错误信息：产出 0 也绝不空白（与任务历史页同文案） */
+/* quality_flags 容错读取（任务行 JSON 列已由后端解析为对象） */
+function _qf(t) {
+  const q = (t && t.quality_flags) || {}
+  return q && typeof q === 'object' ? q : {}
+}
+function runIncr(t) {
+  const q = _qf(t)
+  const n = Number(q.seen_new) || 0
+  const s = Number(q.seen_skipped) || 0
+  return (n > 0 || s > 0) ? { new: n, skipped: s } : null
+}
 function errText(t) {
   if (t.status === 'running') return '—'
   if (t.status === 'cancelled') return '已手动终止'
   if (t.error) return t.error
+  if (_qf(t).all_seen) return '本轮无新增（增量全已见）'
   if (t.produced === 0) return '未提取到有效数据'
   return '—'
 }

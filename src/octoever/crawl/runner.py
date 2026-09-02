@@ -178,11 +178,12 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     **终局失败**（非取消、且重试已耗尽）时触发采集任务失败告警。
     """
     from .anticrawl import AntiCrawlBlocked, pause_source
-    from .engine import CrawlCancelled, run_crawl
+    from .engine import CrawlCancelled, _INCREMENTAL_TYPES, run_crawl
     from .drift import hit_rate, record_run
     from .persist import persist_crawl_results
     from .quality import evaluate_quality, record_quality
     from .runs_store import finish_run, is_retryable_error
+    from . import seen_store
 
     sid = source["id"]
     emit = lambda level, msg: logger.info("[爬取运行][%s][run:%d] %s: %s", sid, run_id, level, msg)
@@ -194,6 +195,17 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     failed_urls: list = []
     quality: dict | None = None
     suppress_failure_alert = False  # 反爬暂停已单独告警（crawl_anticrawl_pause），跳过通用失败告警
+    # 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源且源级开关打开才生效；
+    # 装载失败降级空基线=本轮全量，不挡抓取主流程。
+    incremental = (source.get("type") in _INCREMENTAL_TYPES
+                   and bool(source.get("incremental")))
+    seen_baseline: set[str] = set()
+    newly_seen: list[str] = []
+    if incremental:
+        try:
+            seen_baseline = seen_store.load_seen_urls(tenant_id, sid)
+        except Exception as e:
+            logger.warning("[爬取运行][%s] 增量基线装载失败（本轮按全量）: %s", sid, type(e).__name__)
     t0 = time.monotonic()
     # trace_id = 任务行 id，JSON 日志格式下该运行内全部模块日志自动携带（任务 ↔ 日志可关联）
     with trace_context(f"run-{run_id}"):
@@ -201,7 +213,9 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             stats: dict = {}
             items = await run_crawl(source, emit_log=emit, tenant_id=tenant_id,
                                     fetch_limit=fetch_limit, stats=stats,
-                                    cancel_event=cancel_event, fetch_budget=fetch_budget)
+                                    cancel_event=cancel_event, fetch_budget=fetch_budget,
+                                    seen_baseline=seen_baseline if incremental else None,
+                                    seen_out=newly_seen if incremental else None)
             failed_urls = stats.get("failed_urls", [])
             try:
                 await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)
@@ -211,6 +225,11 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             metrics.set_hit_rate(sid, tenant_id, hit_rate(stats))
             # 内容质量护栏：空产出/全重复/低文本 标注 + 连续 N 次全空告警（任务行 status 仍 success）
             quality = evaluate_quality(stats, items, source)
+            if incremental:
+                # 增量计数透传进 quality_flags：任务面据此展示「本轮新增 X / 跳过已见 Y」，
+                # 且 all_seen 豁免（空轮全 URL 已见 → 不误报 empty）依赖 stats.seen_skipped
+                quality["seen_new"] = int(stats.get("seen_new") or 0)
+                quality["seen_skipped"] = int(stats.get("seen_skipped") or 0)
             try:
                 await record_quality(source, stats, quality, emit_log=emit, tenant_id=tenant_id)
             except Exception as e:
@@ -278,6 +297,16 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             except Exception as e:
                 logger.error("[爬取运行][%s] 任务行回写失败: %s", sid, type(e).__name__)
                 result = {"scheduled": False}
+            # 持续增量：收尾把本轮新抓 URL 追加进源基线——success/error/cancelled 都回写
+            # 已抓部分（skip=run 开头的基线集，去重免重复插）；写失败只 WARN，绝不影响任务收尾。
+            if incremental and newly_seen:
+                try:
+                    added = seen_store.add_seen_urls(tenant_id, sid, newly_seen, skip=seen_baseline)
+                    if added:
+                        logger.info("[爬取运行][%s] 增量基线回写: +%s URL（基线 %s）",
+                                    sid, added, len(seen_baseline) + added)
+                except Exception as e:
+                    logger.warning("[爬取运行][%s] 增量基线回写失败: %s", sid, type(e).__name__)
             # 终局失败（非取消、且未布防自动重试、且非反爬暂停单独告警路径）→ 异步发告警
             if status == "error" and not result.get("scheduled") and not suppress_failure_alert:
                 asyncio.create_task(_send_failure_alert(source, tenant_id, run_id, error))

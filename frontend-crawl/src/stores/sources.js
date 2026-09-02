@@ -387,6 +387,16 @@ export const useSourceStore = defineStore('sources', () => {
     await loadAll()
   }
 
+  /* 重置增量基线（v0.34）：删除该源「已见 URL」→ 下一轮恢复全量重抓（DELETE /sources/{id}/seen）。
+     不改源配置、不触发重新审批。返回 {deleted}；仅增量模式源显示入口。 */
+  async function resetSeen(sourceId) {
+    const r = await app.api('/api/v1/crawl/sources/' + sourceId + '/seen', { method: 'DELETE' })
+    const j = await r.json()
+    app.t('已重置增量基线，下一轮将全量重抓')
+    await loadSources(true)
+    return j
+  }
+
   /* ── 版本操作 ── */
 
   async function restoreVersion(id) {
@@ -417,6 +427,6 @@ export const useSourceStore = defineStore('sources', () => {
     fetchAdminDatasources, getDeliveryMeta, deliverToDb, exportRun,
     setExtractionLink, setAutoApprove,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
-    runSource, toggleEnabled, resumeSource, restoreVersion, removeVersion, getVersionDetail,
+    runSource, toggleEnabled, resumeSource, resetSeen, restoreVersion, removeVersion, getVersionDetail,
   }
 })
