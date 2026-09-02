@@ -1,5 +1,5 @@
 <template>
-  <div class="modal-overlay" v-escape="$emit('close')" @click.self="$emit('close')">
+  <div class="modal-overlay" v-escape="close" @click.self="close">
     <div class="modal-box wide" role="dialog" aria-modal="true" aria-label="版本快照 #{{ version.id }} · {{ version.source_name }}">
       <div class="modal-header">
         <span class="modal-title">版本快照 #{{ version.id }} · {{ version.source_name }}</span>
@@ -70,8 +70,10 @@ const props = defineProps({
   version: { type: Object, required: true },
   view: { type: String, default: 'data' },
 })
-defineEmits(['close'])
+const emit = defineEmits(['close'])
 const app = useAppStore()
+/* v-escape 值在渲染期即求值，不能写 $emit('close')（会开起即关）——传 close 函数才安全 */
+function close() { emit('close') }
 const store = useSourceStore()
 
 // 页签可切换：props.view 为初始值，本地 ref 覆盖

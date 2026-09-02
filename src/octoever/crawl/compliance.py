@@ -121,10 +121,17 @@ async def _reachability_check(source: dict, fetcher, timeout: float, ua: str) ->
 
 
 async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tuple[bool, str]:
-    """选择器命中检查（list_page + 有 selector 才执行）。返回 (ok, detail)。"""
-    selector = (source.get("parse") or {}).get("selector") or ""
-    if source.get("type") != "list_page" or not selector:
-        return True, "跳过（非列表页或无选择器配置）"
+    """选择器命中检查（list_page + 配了条目选择器或 JSON 列表 data_path 才执行）。返回 (ok, detail)。
+
+    与运行时同口径：列表源为 HTML 时按条目选择器 (CSS/XPath) 验命中；为 JSON 接口时按
+    data_path/url_field 验能否抽到条目 URL（B5：探测侧不渲染、仅 http 级——JS 渲染源此检查从窄）。
+    """
+    parse_cfg = source.get("parse") or {}
+    selector = (parse_cfg.get("selector") or "").strip()
+    data_path = (parse_cfg.get("data_path") or "").strip()
+    url_field = (parse_cfg.get("url_field") or "").strip() or "url"
+    if source.get("type") != "list_page" or not (selector or data_path):
+        return True, "跳过（非列表页或无选择器/JSON 路径配置）"
     seeds = [s for s in source.get("seeds") or [] if s][:_MAX_PROBE]
     for seed in seeds:
         try:
@@ -133,6 +140,15 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
                 return False, f"选择器探测页返回 HTTP {status}: {seed}"
             if not body:
                 return False, f"选择器探测页为空: {seed}"
+            use_json = bool(data_path) or body.lstrip().startswith(("{", "["))
+            if use_json:
+                from .parser import extract_urls_from_json  # 与运行时同口径（JSON 列表抽条目 URL）
+
+                urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field)
+                if urls:
+                    return True, f"列表接口命中 {len(urls)} 个条目（{seed}）"
+                what = f"data_path=`{data_path or '根（响应须为数组）'}` url_field=`{url_field}`"
+                return False, f"列表接口 `{seed}` 未返回可用条目（{what}）——路径/字段名可能不匹配或接口结构变动"
             from lxml import html as _html
 
             from .parser import _select  # B5：复用运行时选择器口径（CSS / XPath 同判）

@@ -30,7 +30,8 @@ from ..config import settings
 from . import metrics
 from .anticrawl import AntiCrawlBlocked
 from .fetcher import CrawlFetcher
-from .parser import api_to_text, extract_links, extract_text, extract_title, parse_sitemap
+from .parser import (api_to_text, extract_links, extract_text, extract_title, extract_urls_from_json,
+                     parse_sitemap)
 from .robots import RobotsChecker
 from .security import BlacklistBlocked, extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
 
@@ -346,6 +347,10 @@ async def run_crawl(
         elif src_type == "list_page":
             selector = (parse_cfg.get("selector") or "").strip()
             pagination = (parse_cfg.get("pagination") or "").strip()
+            # JSON 列表模式（列表源为返回条目数组的接口时）：data_path 定位数组，url_field 取条目 URL。
+            # 未显式配置 data_path 时按响应体形态自动探测（`{`/`[` 开头即按 JSON 解析）。
+            data_path = (parse_cfg.get("data_path") or "").strip()
+            url_field = (parse_cfg.get("url_field") or "").strip() or "url"
             seeds = [s for s in source.get("seeds") or [] if s]
             list_pages: list[str] = list(seeds)
             if pagination and "{n}" in pagination:
@@ -381,10 +386,19 @@ async def run_crawl(
                     _record_fail(lp, f"HTTP {status}")
                     continue
                 _save_raw(lp, body)
-                urls = extract_links(body, selector, lp)
+                # 列表源两种形态：HTML（extract_links 按 XPath/CSS 抽 <a href>）或 JSON 接口
+                # （extract_urls_from_json 按 data_path/url_field 抽条目 URL）。探测失败（配置 JSON
+                # 但返回 HTML / 反之）自然落空，交由下方 parse_fail 信号提示。
+                stripped_body = body.lstrip()
+                use_json = bool(data_path) or stripped_body.startswith(("{", "["))
+                if use_json:
+                    urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
+                else:
+                    urls = extract_links(body, selector, lp)
                 if not first_list_parsed:
                     first_list_parsed = True
-                    if selector and not urls:
+                    # 首屏无产出信号：JSON 模式认任何形态（显式路径或探测到 JSON 体），HTML 模式沿用旧口径（仅显式 selector）
+                    if not urls and (use_json or selector):
                         metrics.parse_fail(source_id, tenant_id, "list")
                 if stats is not None:
                     stats["list_total"] += 1

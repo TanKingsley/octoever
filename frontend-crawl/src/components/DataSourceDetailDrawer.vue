@@ -137,8 +137,8 @@
       </div>
     </aside>
 
-    <!-- 嵌套：添加 / 编辑入口链接 -->
-    <div v-if="urlModal" class="modal-overlay" v-escape="urlModal = false" @click.self="urlModal = false" style="z-index:95">
+    <!-- 嵌套：添加 / 编辑入口链接（v-escape 须传函数：指令值在渲染期即求值，写成赋值会刚打开就自关） -->
+    <div v-if="urlModal" class="modal-overlay" v-escape="closeUrlModal" @click.self="closeUrlModal" style="z-index:95">
       <div class="modal-box" style="width:min(480px,92vw)" role="dialog" aria-modal="true" :aria-label="urlModal.id ? '编辑入口链接' : '添加入口链接'">
         <div class="modal-header">
           <span class="modal-title">{{ urlModal.id ? '编辑入口链接' : '添加入口链接' }}</span>
@@ -175,8 +175,8 @@
       </div>
     </div>
 
-    <!-- 嵌套：批量导入入口链接 -->
-    <div v-if="importOpen" class="modal-overlay" v-escape="importOpen = false" @click.self="importOpen = false" style="z-index:95">
+    <!-- 嵌套：批量导入入口链接（v-escape 须传函数，同上方注释） -->
+    <div v-if="importOpen" class="modal-overlay" v-escape="closeImportOverlay" @click.self="closeImportOverlay" style="z-index:95">
       <div class="modal-box" style="width:min(560px,92vw)" role="dialog" aria-modal="true" aria-label="批量导入入口链接">
         <div class="modal-header">
           <span class="modal-title">批量导入入口链接</span>
@@ -263,6 +263,8 @@ function close() { emit('close') }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
 /* ── 入口链接 ── */
+function closeUrlModal() { urlModal.value = false }      // 供嵌套弹窗 v-escape/@click.self（指令值不能传赋值式）
+function closeImportOverlay() { importOpen.value = false }  // 同上：v-escape 值在渲染期即求值，传函数才安全
 function openAddUrl() {
   urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true }
   urlModal.value = {}

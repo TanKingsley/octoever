@@ -252,6 +252,24 @@ def latest_snapshot_before(tenant_id: str, target_table: str, dt: datetime) -> d
         session.close()
 
 
+def latest_snapshot_for_task(tenant_id: str, task_id: str) -> dict | None:
+    """某任务（run_id）最近的一条版本快照，含 data。
+
+    投放可选化：一条 run 可能有两条快照——收尾时的「留存快照」（target_table=""，mode≠db）
+    与跑后推送落库时的「具体投放快照」（target_table 有值）。按 snapshot_at/id 倒序取最新，
+    两条都返回该 run 的行数据（同为该 run 产出行），供 delivery 元数据 / 推送 / 留存导出。
+    """
+    session = get_meta_session()
+    try:
+        row = session.query(CrawlVersion).filter(
+            CrawlVersion.tenant_id == tenant_id,
+            CrawlVersion.task_id == (task_id or "")[:32],
+        ).order_by(CrawlVersion.snapshot_at.desc(), CrawlVersion.id.desc()).first()
+        return _row_to_dict(row, with_data=True) if row else None
+    finally:
+        session.close()
+
+
 def get_version(tenant_id: str, version_id: int) -> dict | None:
     """版本详情（含 data 快照行）。不存在 / 非本空间返回 None。"""
     session = get_meta_session()
@@ -303,6 +321,10 @@ def restore_version(tenant_id: str, version_id: int,
     rows = ver.get("data") or []
     if not rows:
         raise ValueError("该版本无数据可恢复")
+    if not (ver.get("target_table") or "").strip():
+        # 投放可选化：mode=none 的留存快照没有落库目标表，restore 无处可写——
+        # 抛错由路由转 4xx（前端对该类快照禁用「恢复」按钮，提示先推送落库）。
+        raise ValueError("该版本为保留快照（未落库），请先从任务推送落库后再恢复")
 
     target_table = safe_table_name(ver["target_table"], emit=_log)
     engine = get_connector(tenant_id, ver.get("datasource_id") or None).engine

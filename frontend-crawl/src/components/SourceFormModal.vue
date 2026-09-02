@@ -376,6 +376,17 @@
                 <label class="form-label">分页选择器</label>
                 <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next（留空=单页）" />
               </div>
+              <template v-if="form.type === 'list_page'">
+                <div class="form-group full">
+                  <label class="form-label">列表数据路径 <span style="color:var(--c-hint);font-weight:400">（可选 · JSON 接口源）</span></label>
+                  <input class="form-input" v-model="form.parse.data_path" placeholder="如 result.data（留空 = 接口根即数组）" />
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">列表源若为返回条目数组的 JSON 接口：填条目数组路径 + 下方 URL 字段，即可替代条目选择器抽详情链接</div>
+                </div>
+                <div class="form-group full">
+                  <label class="form-label">条目 URL 字段 <span style="color:var(--c-hint);font-weight:400">（可选 · 默认 url）</span></label>
+                  <input class="form-input" v-model="form.parse.url_field" placeholder="url" />
+                </div>
+              </template>
             </div>
           </div>
         </div>
@@ -421,33 +432,64 @@
         </div>
 
         <div class="form-card wizard-page" v-show="activeStep === 4">
-          <div class="form-card-head"><span class="num">⑤</span><b>输出配置（落库目标）<span v-if="sourceApproved" class="sens-tag">敏感</span></b></div>
+          <div class="form-card-head"><span class="num">⑤</span><b>输出配置（去向）<span v-if="sourceApproved" class="sens-tag">敏感</span></b></div>
           <div class="form-card-body">
             <div class="form-grid">
 
-              <div class="form-group">
-                <label class="form-label">目标表</label>
-                <input class="form-input" v-model="form.output.target_table" placeholder="留空 = 采集源ID 自动建表" />
+              <div class="form-group full">
+                <label class="form-label"><span>产出去向 <span class="req">*</span></span></label>
+                <div class="mode-seg" role="radiogroup" aria-label="产出去向">
+                  <button type="button" class="mode-pill" :class="{ active: form.output.mode === 'none' }" @click="form.output.mode = 'none'">不落库</button>
+                  <button type="button" class="mode-pill" :class="{ active: form.output.mode === 'db' }" @click="form.output.mode = 'db'">落库到数据库</button>
+                  <button type="button" class="mode-pill" :class="{ active: form.output.mode === 'file' }" @click="form.output.mode = 'file'">输出到文件</button>
+                </div>
+                <div v-if="form.output.mode === 'none'" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
+                  <span v-html="app.icons.clock" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
+                  每次抓取不写数据库，产出行留存快照（保留 {{ snapshotTtlText }}）；跑完后可在「抓取任务」里推送落库或导出文件，也可改回自动落库。
+                </div>
               </div>
-              <div class="form-group">
-                <label class="form-label">冲突策略</label>
-                <select class="form-select" v-model="form.output.conflict_strategy">
-                  <option value="skip">跳过重复（幂等）</option>
-                  <option value="overwrite">覆盖已有</option>
-                  <option value="append">追加（保留重复）</option>
-                </select>
-              </div>
-              <div class="form-group" v-if="dsOk">
-                <label class="form-label">落库数据库（NL2SQL）</label>
-                <select class="form-select" v-model="form.output.datasource_id">
-                  <option value="">空间默认库</option>
-                  <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
-                </select>
-              </div>
-              <div class="form-group" v-else>
-                <label class="form-label">落库数据库 ID（NL2SQL）</label>
-                <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
-              </div>
+
+              <template v-if="form.output.mode === 'db'">
+                <div class="form-group">
+                  <label class="form-label">目标表</label>
+                  <input class="form-input" v-model="form.output.target_table" placeholder="留空 = 采集源ID 自动建表" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">冲突策略</label>
+                  <select class="form-select" v-model="form.output.conflict_strategy">
+                    <option value="skip">跳过重复（幂等）</option>
+                    <option value="overwrite">覆盖已有</option>
+                    <option value="append">追加（保留重复）</option>
+                  </select>
+                </div>
+                <div class="form-group" v-if="dsOk">
+                  <label class="form-label">落库数据库（NL2SQL）</label>
+                  <select class="form-select" v-model="form.output.datasource_id">
+                    <option value="">空间默认库</option>
+                    <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
+                  </select>
+                </div>
+                <div class="form-group" v-else>
+                  <label class="form-label">落库数据库 ID（NL2SQL）</label>
+                  <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
+                </div>
+              </template>
+
+              <template v-else-if="form.output.mode === 'file'">
+                <div class="form-group">
+                  <label class="form-label">文件格式</label>
+                  <select class="form-select" v-model="form.output.file_format">
+                    <option value="csv">CSV（Excel 可直接打开）</option>
+                    <option value="xlsx">Excel（.xlsx）</option>
+                  </select>
+                </div>
+                <div class="form-group full">
+                  <div class="field-note" style="color:var(--c-hint);font-size:12px">
+                    <span v-html="app.icons.download" style="opacity:.6;margin-right:4px;vertical-align:-2px"></span>
+                    每次抓取自动把产出行写入任务导出目录（保留 {{ snapshotTtlText }}，过期自动清理），不写数据库；跑完同样可在「抓取任务」里推送落库或重新导出。
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
         </div>
@@ -535,7 +577,7 @@
     </div>
 
     <!-- 试抓预览结果 -->
-    <div v-if="previewResult" class="modal-overlay" v-escape="previewResult = null" @click.self="previewResult = null">
+    <div v-if="previewResult" class="modal-overlay" v-escape="closePreview" @click.self="closePreview">
       <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="试抓预览">
         <div class="modal-header">
           <span class="modal-title">试抓预览</span>
@@ -615,9 +657,15 @@ const sensitiveChanged = computed(() => {
   const seeds = !_listEq(s.seeds, lst(form.seeds))
   const domains = !_listEq(s.allowed_domains, lst(form.allowed_domains))
   const type = (s.type || '') !== (form.type || '')
+  const oaMode = _modeOf(oa) || 'db'  // 存量源无 mode → legacy db（与表单派生同口径）
+  const fmMode = form.output.mode || 'none'
+  const oaFmt = oa.mode === 'file' ? (oa.file_format === 'xlsx' ? 'xlsx' : 'csv') : ''
+  const fmFmt = fmMode === 'file' ? (form.output.file_format === 'xlsx' ? 'xlsx' : 'csv') : ''
   const output = (oa.target_table || '') !== (form.output.target_table || '').trim()
     || (oa.datasource_id || '') !== (form.output.datasource_id || '').trim()
     || (oa.conflict_strategy || 'skip') !== (form.output.conflict_strategy || 'skip')
+    || oaMode !== fmMode  // 产出去向改向（db↔none↔file）→ 敏感重审批
+    || oaFmt !== fmFmt
   const link = (s.data_source_id || '') !== (form.data_source_id || '').trim()
   return { seeds, domains, type, output, link, any: seeds || domains || type || output || link }
 })
@@ -703,15 +751,22 @@ function safeJson(s, label) {
   } catch (e) { app.t(`${label} JSON 格式错误`, 'error'); return null }
 }
 
+/* 产出去向 mode 归一：仅认 db/none/file，其余（含存量无 mode）→ ''，由调用方按 legacy db 派生。
+   （与后端 source_store._normalize_output「缺省/非法 ⇒ db」对应：前端存量源渲染为落库。） */
+function _modeOf(out) {
+  const m = String((out && out.mode) || '').trim().toLowerCase()
+  return m === 'db' || m === 'none' || m === 'file' ? m : ''
+}
+
 function blank() {
   return {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', login_url: '', login_form: '' },
-    parse: { selector: '', content_selector: '', pagination: '' },
+    parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '' },
     schedule: { type: 'daily', cron: '', hour: 8 },
-    output: { datasource_id: '', target_table: '', conflict_strategy: 'skip' },
+    output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv' },
     raw_retention_days: 7,
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
     alerts: { enabled: false, channels: [] },  // 采集任务失败告警（定时抓取终局失败）
@@ -731,6 +786,12 @@ function applyTemplate(t) {
   form.parse = { ...b.parse, ...(s.parse || {}) }
   form.schedule = { ...b.schedule, ...(s.schedule || {}) }
   form.output = { ...b.output, ...(s.output || {}) }
+  /* 模板 = 存量落库意图的预置（冲突策略/目标表面向 db），无显式 mode → 派生 db（legacy 语义不变）；
+     纯新建默认 none 只在 blank()（无模板）成立，避免模板工作流「静默不再落库」的意外。 */
+  if (!_modeOf(s.output || {})) {
+    form.output.mode = 'db'
+    form.output.file_format = ''
+  }
   form.raw_retention_days = s.raw_retention_days ?? b.raw_retention_days
   form.drift = { ...b.drift, ...(s.drift || {}) }
   form.alerts = { ...b.alerts, ...(s.alerts || {}) }
@@ -785,7 +846,25 @@ function typePill(type) {
 }
 
 const form = reactive(blank())
+
+/* none/file 去向的留存说明文案：快照保留天数（crawl_config 快照 TTL，0=永久） */
+const snapshotTtlText = computed(() => {
+  const ttl = Number(store.crawlConfig.snapshot_ttl_days) || 0
+  return ttl > 0 ? `约 ${ttl} 天` : '永久保留'
+})
 const seedChecks = ref([])  // 勾选中的入口链接 URL（↔ form.seeds 双向）；须在 isEdit 预填调用 syncChecks 前声明
+
+/* ── 归属站点联动：下拉选项 / 勾选入口链接 ↔ 种子 URL 双向同步 ──
+   - 归属某站点 → 服务端强制 allowed_domains = 该源主域名（前端只读提示 + 兜底）；
+   - 勾选列表 = 该站点启用的入口链接，勾选即并入 seeds；手改种子时反同步勾选。
+   注意：selectedDs/seedLinks 必须声明在下方 isEdit 预填的 syncChecks() 调用之前——
+   syncChecks 在 setup 期同步执行并读 seedLinks.value，声明在后会触发 TDZ 崩溃，弹窗挂载失败。 */
+const linkedOptions = computed(() =>
+  dsStore.dataSources.filter(d => d.enabled || d.id === form.data_source_id))  // 启用 + 当前归属（已停用也可见）
+const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
+const seedLinks = computed(() => (selectedDs.value ? (selectedDs.value.urls || []).filter(u => u.enabled) : []))
+const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs.value)
+
 if (fromTemplate.value) {
   applyTemplate(props.template)
 }
@@ -807,10 +886,13 @@ if (isEdit) {
     login_url: (f.login && f.login.url) || '',
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
   }
-  form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '' }
+  form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '',
+                 data_path: p.data_path || '', url_field: p.url_field || '' }
   form.schedule = { type: sc.type || 'daily', cron: sc.cron || '', hour: sc.hour ?? 8 }
   const out = s.output || {}
-  form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip' }
+  /* 存量源无 mode → legacy db（渲染为落库，改动不触发无谓重审批）；none/file 源照显其配置 */
+  form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip',
+                  mode: _modeOf(out) || 'db', file_format: (out.mode === 'file' && out.file_format === 'xlsx') ? 'xlsx' : 'csv' }
   form.raw_retention_days = s.raw_retention_days ?? 7
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
   form.alerts = { enabled: !!al.enabled, channels: al.channels || [] }
@@ -819,15 +901,6 @@ if (isEdit) {
   form.link_mode = form.data_source_id ? 'linked' : ''
   syncChecks()  // 只读对齐勾选（不覆盖既有 seeds，lastSeedSource 防重填）
 }
-
-/* ── 归属站点联动：下拉选项 / 勾选入口链接 ↔ 种子 URL 双向同步 ──
-   - 归属某站点 → 服务端强制 allowed_domains = 该源主域名（前端只读提示 + 兜底）；
-   - 勾选列表 = 该站点启用的入口链接，勾选即并入 seeds；手改种子时反同步勾选。 */
-const linkedOptions = computed(() =>
-  dsStore.dataSources.filter(d => d.enabled || d.id === form.data_source_id))  // 启用 + 当前归属（已停用也可见）
-const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
-const seedLinks = computed(() => (selectedDs.value ? (selectedDs.value.urls || []).filter(u => u.enabled) : []))
-const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs.value)
 
 /* 反同步：手改种子（或链接列表变化）→ 对齐勾选状态（只读不改 seeds） */
 function syncChecks() {
@@ -924,12 +997,18 @@ const flowStages = computed(() => {
   return [
     { key: 'fetch', icon: app.icons.play, name: '请求页面', ready: seedsOk,
       hint: seedsOk ? '已配置种子 URL' : '待填种子 URL' },
-    { key: 'parse', icon: app.icons.filter, name: '解析列表', ready: selOk,
-      hint: selOk ? '已配条目选择器' : '待配条目选择器' },
+    { key: 'parse', icon: app.icons.filter, name: '解析列表',
+      ready: selOk || !!form.parse.data_path.trim(),
+      hint: selOk ? '已配条目选择器' : form.parse.data_path.trim() ? '已配 JSON 数据路径' : '待配条目选择器' },
     { key: 'extract', icon: app.icons.settings, name: '抽取字段', ready: selOk,
       hint: selOk ? '按选择器抽取字段' : '待配解析规则' },
-    { key: 'store', icon: app.icons.database, name: '写入目标库', ready: true,
-      hint: form.output.target_table.trim() ? '落库到 ' + form.output.target_table.trim() : '留空 = 按采集源自动建表' },
+    { key: 'store', icon: app.icons.database,
+      name: form.output.mode === 'db' ? '写入目标库'
+        : form.output.mode === 'file' ? '输出文件' : '留存快照', ready: true,
+      hint: form.output.mode === 'db'
+        ? (form.output.target_table.trim() ? '落库到 ' + form.output.target_table.trim() : '留空 = 按采集源自动建表')
+        : (form.output.mode === 'file' ? '每跑自动落盘 ' + (form.output.file_format === 'xlsx' ? 'xlsx' : 'csv') + ' 文件'
+                                       : '跑后可推送落库或导出文件') },
     { key: 'loop', icon: app.icons.refresh, name: '分页回环', ready: pageOk, off: !pageOk,
       hint: pageOk ? '已配分页选择器' : '未分页（单页抓取）' },
   ]
@@ -954,6 +1033,8 @@ function close() {
   clearInterval(flowTimer); flowTimer = null
   emit('close')
 }
+
+function closePreview() { previewResult.value = null }  // 供预览弹窗 v-escape（值在渲染期即求值，不能写成赋值式）
 
 /* 真向导：一页一步 —— 顶部步骤条导航 + 上一步/下一步，仅当前步骤可见 */
 const STEPS = [
@@ -1053,12 +1134,19 @@ function buildPayload() {
       selector: form.parse.selector.trim(),
       content_selector: form.parse.content_selector.trim(),
       pagination: form.parse.pagination.trim(),
+      data_path: form.parse.data_path.trim(),
+      url_field: form.parse.url_field.trim(),
     },
     schedule: { type: form.schedule.type, cron: form.schedule.cron.trim(), hour: Number(form.schedule.hour) || 8 },
     output: {
       datasource_id: (form.output.datasource_id || '').trim(),
       target_table: (form.output.target_table || '').trim(),
       conflict_strategy: form.output.conflict_strategy || 'skip',
+      /* 产出去向：db/none/file 显式下发（store 层缺省/非法 ⇒ db，前端仍自管新源默认 none）；
+         file 才带 file_format，其余置空（与后端 normalize 一致） */
+      mode: (form.output.mode === 'db' || form.output.mode === 'none' || form.output.mode === 'file')
+        ? form.output.mode : 'none',
+      file_format: form.output.mode === 'file' ? (form.output.file_format === 'xlsx' ? 'xlsx' : 'csv') : '',
     },
     raw_retention_days: Number(form.raw_retention_days) || 7,
     drift: form.drift,

@@ -1,6 +1,6 @@
 """XPath 解析器测试 —— extract_links / extract_text 自动识别 XPath 选择器（PRD 1.1）。"""
 
-from octoever.crawl.parser import extract_links, extract_text
+from octoever.crawl.parser import extract_links, extract_text, extract_urls_from_json
 
 LIST_HTML = ('<html><body>'
              '<ul><li class="item"><a href="/a">甲</a></li>'
@@ -55,3 +55,45 @@ class TestExtractTextXPath:
     def test_xpath_prefix_explicit_text(self):
         text = extract_text(DETAIL_HTML, content_selector="xpath://article")
         assert "正文一" in text
+
+
+class TestExtractUrlsFromJson:
+    """JSON 列表源抽详情 URL（list_page 列表接口模式）。"""
+
+    def test_wrapped_path_extracts(self):
+        body = '{"result":{"data":[{"title":"甲","url":"https://example.com/a"},{"title":"乙","url":"https://example.com/b"}]}}'
+        urls = extract_urls_from_json(body, data_path="result.data")
+        assert urls == ["https://example.com/a", "https://example.com/b"]
+
+    def test_dollar_prefixed_path(self):
+        body = '{"result":{"data":[{"url":"/a"},{"url":"/b"}]}}'
+        urls = extract_urls_from_json(body, data_path="$.result.data", base_url="https://example.com/list")
+        assert urls == ["https://example.com/a", "https://example.com/b"]
+
+    def test_root_array_no_path(self):
+        urls = extract_urls_from_json('[{"url":"https://example.com/a"},{"url":"https://example.com/b"}]')
+        assert urls == ["https://example.com/a", "https://example.com/b"]
+
+    def test_string_array(self):
+        urls = extract_urls_from_json('["https://example.com/a", "https://example.com/b"]')
+        assert urls == ["https://example.com/a", "https://example.com/b"]
+
+    def test_url_field_custom_and_href_fallback(self):
+        body = '{"list":[{"link":"https://example.com/a"},{"href":"https://example.com/b"}]}'
+        urls = extract_urls_from_json(body, data_path="list", url_field="link")
+        assert urls == ["https://example.com/a", "https://example.com/b"]  # 缺 link 的条目兜底 href
+
+    def test_invalid_json_returns_empty(self):
+        assert extract_urls_from_json("<html>not json</html>", data_path="result.data") == []
+        assert extract_urls_from_json("", data_path="result.data") == []
+
+    def test_path_not_array_or_empty(self):
+        body = '{"result":{"data":[]}}'
+        assert extract_urls_from_json(body, data_path="result.data") == []
+        assert extract_urls_from_json(body, data_path="result.missing") == []
+
+    def test_dedup_and_fragment_strip(self):
+        body = ('{"result":{"data":[{"url":"https://example.com/a"},'
+                '{"url":"https://example.com/a"},{"url":"https://example.com/b#frag"}]}}')
+        urls = extract_urls_from_json(body, data_path="result.data")
+        assert urls == ["https://example.com/a", "https://example.com/b"]

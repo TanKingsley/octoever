@@ -1,5 +1,5 @@
 <template>
-  <div class="modal-overlay" v-escape="$emit('close')" @click.self="$emit('close')">
+  <div class="modal-overlay" v-escape="close" @click.self="close">
     <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="自动检查明细 · {{ source.name }}">
       <div class="modal-header">
         <span class="modal-title">自动检查明细 · {{ source.name }}</span>
@@ -64,8 +64,10 @@ import { STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { statusPill } from '../utils/style.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
-defineEmits(['close'])
+const emit = defineEmits(['close'])
 const app = useAppStore()
+/* v-escape 值在渲染期即求值，不能写 $emit('close')（会开起即关）——传 close 函数才安全 */
+function close() { emit('close') }
 
 const lastCheck = computed(() => props.source.last_check || {})
 const checks = computed(() => (props.source.last_check && props.source.last_check.items) || [])

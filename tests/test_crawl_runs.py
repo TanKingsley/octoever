@@ -470,7 +470,7 @@ class TestRoutes:
         c = self._client()
         h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
         j = c.get("/api/v1/crawl/config", headers=h).json()
-        assert j["snapshot_ttl_days"] == 30  # 默认
+        assert j["snapshot_ttl_days"] == 7  # 默认（留存快照按存储压力定 7 天）
         assert "allow_internal_targets" in j
         assert j["extraction_link"] is False  # 默认独立模式（拆分后）
         assert c.get("/api/v1/crawl/config").status_code == 401
@@ -694,3 +694,226 @@ class TestDrainInflight:
         from octoever.crawl.runner import _INFLIGHT, drain_inflight_runs
         _INFLIGHT.clear()
         assert asyncio.run(drain_inflight_runs(timeout=0.1)) == 0
+
+
+# ───────────────────────── 投放可选化：mode 门控 + 文件产物 + 跑后推送 ─────────────────────────
+
+class TestPersistOutputMode:
+    """persist_crawl_results 按 output.mode 分派：db（原行为）/ none（不碰库）/ file（+落盘）。"""
+
+    def _run(self, tmp_path, monkeypatch, source, items, task_id="42"):
+        engine = create_engine(f"sqlite:///{tmp_path}/mode.db")
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+        result = asyncio.run(persist_crawl_results("default", source, items, task_id=task_id))
+        return result, engine
+
+    def test_mode_defaults_to_db_when_missing(self, tmp_path, monkeypatch):
+        """output 缺 mode / 非法 → 回退 db（兼容铁律：旧 API/存量源零扰动）。"""
+        from octoever.crawl.source_store import _normalize_output
+        assert _normalize_output({"target_table": "t1", "conflict_strategy": "skip"})["mode"] == "db"
+        assert _normalize_output({"mode": "bogus"})["mode"] == "db"
+        assert _normalize_output({"mode": "file", "file_format": "xlsx"})["file_format"] == "xlsx"
+        assert _normalize_output({"mode": "file", "file_format": "pdf"})["file_format"] == ""  # 非白名单置空
+        assert _normalize_output({"mode": "none", "file_format": "csv"})["file_format"] == ""  # 非 file 无 file_format
+        # persist 读方兜底：无 mode 的裸源照常落 db
+        src = {"id": "cs_raw", "name": "裸源", "output": {"target_table": "crawl_landing"}}
+        result, engine = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
+        assert result["saved"] == 2 and result["target_table"] == "crawl_landing"
+        n = engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
+        assert n == 2
+
+    def test_none_mode_no_db_but_snapshot_retained(self, tmp_path, monkeypatch):
+        """none：不碰业务库（saved=0、target_table=""），留存空表快照。"""
+        src = _approved_source(output={"mode": "none", "target_table": ""})
+        result, engine = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
+        assert result["saved"] == 0 and result["target_table"] == ""
+        assert result["rows"] == 2 and result["snapshot_id"] is not None
+        tables = engine.connect().execute(
+            sa.text("SELECT name FROM sqlite_master WHERE type='table'")).scalars().all()
+        assert "crawl_landing" not in tables  # 完全未落业务库
+        ver = get_version("default", result["snapshot_id"])
+        assert ver["target_table"] == "" and ver["task_id"] == "42"
+        assert ver["data"][0]["source_ref"] == _FAKE_ITEMS[0]["ref"]
+
+    def test_file_mode_writes_artifact(self, tmp_path, monkeypatch):
+        """file：不落库 + 落盘 csv 产物（带 BOM），留存快照照记。"""
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path))
+        src = _approved_source(output={"mode": "file", "file_format": "csv"})
+        result, engine = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
+        assert result["saved"] == 0 and result["target_table"] == ""
+        assert result["file_format"] == "csv"
+        from octoever.crawl.artifacts import export_root
+        files = list(export_root("default").glob("42_*.csv"))
+        assert len(files) == 1
+        text = files[0].read_bytes().decode("utf-8-sig")
+        assert text.startswith('"source_ref"')  # BOM 已剥离后是表头
+        assert "标题甲" in text
+        # 留存快照仍在（空表）
+        assert result["snapshot_id"] is not None
+        assert get_version("default", result["snapshot_id"])["target_table"] == ""
+
+    def test_none_mode_empty_items_no_snapshot(self, tmp_path, monkeypatch):
+        src = _approved_source(output={"mode": "none"})
+        result, engine = self._run(tmp_path, monkeypatch, src, [])
+        assert result["rows"] == 0 and result["snapshot_id"] is None
+        assert result["target_table"] == ""
+
+    def test_csv_xlsx_builders(self, tmp_path):
+        """留存快照行 → CSV/XLSX：BOM/公式注入防护/`_` 内部键不导出/落库表 xlsx。"""
+        from octoever.crawl.export import render_rows, snapshot_row_xlsx, table_rows
+        rows = [
+            {"source_ref": "crawl:https://a/b", "url": "https://a/b", "title": "甲",
+             "content": "=危险", "task_id": "42", "created_at": "2026-09-02T00:00:00", "_crawled_at": "x"},
+        ]
+        csv_b = render_rows(rows, "csv")
+        assert csv_b.startswith(b"\xef\xbb\xbf")
+        text = csv_b.decode("utf-8-sig")
+        assert "'=危险" in text
+        assert "_crawled_at" not in text  # `_` 前缀内部键不导出
+        xlsx_b = render_rows(rows, "xlsx")
+        assert xlsx_b[:2] == b"PK"  # openpyxl zip 头
+        # 落库表 xlsx 路径（table_rows → snapshot_row_xlsx）
+        eng = create_engine(f"sqlite:///{tmp_path}/tb.db")
+        with eng.begin() as conn:
+            conn.execute(sa.text("CREATE TABLE t (source_ref TEXT, title TEXT)"))
+            conn.execute(sa.text("INSERT INTO t VALUES ('crawl:https://a/b', '标题甲')"))
+        rws = table_rows(eng, "t")
+        assert rws and rws[0]["title"] == "标题甲"
+        assert snapshot_row_xlsx(rws)[:2] == b"PK"
+
+
+class TestDelivery(TestRoutes):
+    """跑后推送落库 + 留存导出 + delivery 元数据（投放可选化，route 层）。"""
+
+    def _retained_run(self, tmp_path, monkeypatch, items=_FAKE_ITEMS):
+        """建一条成功但未落库的 run + 留存快照（等价 mode=none 跑完）。"""
+        engine = create_engine(f"sqlite:///{tmp_path}/deliver.db")
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+        src = _approved_source(output={"mode": "none"})
+        rid = start_run("default", src["id"], src["name"], "manual")
+        result = asyncio.run(persist_crawl_results("default", src, items, task_id=str(rid)))
+        finish_run(rid, status="success", fetched=2, produced=len(items),
+                   target_table="", datasource_id="")
+        assert result["snapshot_id"] is not None
+        return rid, src, engine
+
+    def test_delivery_meta_and_deliver_db_end_to_end(self, tmp_path, monkeypatch):
+        self._users()
+        rid, src, engine = self._retained_run(tmp_path, monkeypatch)
+        c = self._client()
+        hv = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        he = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        meta = c.get(f"/api/v1/crawl/tasks/{rid}/delivery", headers=hv).json()
+        assert meta["landed"] is False and meta["target_table"] == ""
+        assert meta["retained"] and meta["retained"]["row_count"] == 2
+        assert meta["mode"] == "none"  # 从留存快照的源配置读
+        r = c.post(f"/api/v1/crawl/tasks/{rid}/deliver/db",
+                   json={"target_table": "crawl_deliver", "conflict_strategy": "skip"}, headers=he)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["saved"] == 2 and body["target_table"] == "crawl_deliver"
+        run = get_run("default", rid)
+        assert run["target_table"] == "crawl_deliver"  # run 行回填
+        n = engine.connect().execute(sa.text("SELECT count(*) FROM crawl_deliver")).scalar()
+        assert n == 2  # 推送的落库表有行
+        from octoever.crawl.versioning import latest_snapshot_for_task
+        snap = latest_snapshot_for_task("default", str(rid))
+        assert snap["target_table"] == "crawl_deliver"  # 具体投放快照已记（供 restore/as-of）
+        meta2 = c.get(f"/api/v1/crawl/tasks/{rid}/delivery", headers=hv).json()
+        assert meta2["landed"] is True and meta2["target_table"] == "crawl_deliver"
+
+    def test_deliver_guards(self, tmp_path, monkeypatch):
+        """404 未知 / 409 运行中 / 400 已落库 / 400 无留存 / 400 ds 不存在 / viewer 403。"""
+        self._users()
+        c = self._client()
+        he = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        hv = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        assert c.post("/api/v1/crawl/tasks/999999/deliver/db", json={}, headers=he).status_code == 404
+        rid_run = start_run("default", "cs_g", "守卫源", "manual")  # 保持 running
+        assert c.post(f"/api/v1/crawl/tasks/{rid_run}/deliver/db", json={}, headers=he).status_code == 409
+        finish_run(rid_run, status="success", fetched=0, produced=0, target_table="t_x")
+        assert c.post(f"/api/v1/crawl/tasks/{rid_run}/deliver/db", json={}, headers=he).status_code == 400  # 已落库
+        rid_no = start_run("default", "cs_g", "守卫源", "manual")
+        finish_run(rid_no, status="success", fetched=0, produced=0)  # 未落库且无留存
+        assert c.post(f"/api/v1/crawl/tasks/{rid_no}/deliver/db", json={}, headers=he).status_code == 400
+        rid_ok, src, engine = self._retained_run(tmp_path, monkeypatch)
+        assert c.post(f"/api/v1/crawl/tasks/{rid_ok}/deliver/db", json={}, headers=hv).status_code == 403  # viewer
+        assert c.post(f"/api/v1/crawl/tasks/{rid_ok}/deliver/db",
+                      json={"datasource_id": "ds_nope"}, headers=he).status_code == 400  # ds 不存在
+
+    def test_export_from_retention(self, tmp_path, monkeypatch):
+        """未落库但留存的 run：export csv/xlsx 200（从快照生成）；无留存仍 400。"""
+        self._users()
+        rid, src, engine = self._retained_run(tmp_path, monkeypatch)
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        rc = c.get(f"/api/v1/crawl/tasks/{rid}/export?format=csv", headers=h)
+        assert rc.status_code == 200
+        assert '"source_ref"' in rc.text and "标题甲" in rc.text
+        rx = c.get(f"/api/v1/crawl/tasks/{rid}/export?format=xlsx", headers=h)
+        assert rx.status_code == 200 and rx.content[:2] == b"PK"
+        assert "spreadsheet" in rx.headers["content-type"]
+        rid_no = start_run("default", "cs_g", "守卫源", "manual")
+        finish_run(rid_no, status="success", fetched=0, produced=0)
+        assert c.get(f"/api/v1/crawl/tasks/{rid_no}/export", headers=h).status_code == 400
+
+    def test_file_run_export_hits_artifact(self, tmp_path, monkeypatch):
+        """file 模式 run：delivery 元数据给出 artifact 状态，export 命中现成文件。"""
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path))
+        self._users()
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        engine = create_engine(f"sqlite:///{tmp_path}/file_export.db")
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+        src = _approved_source(output={"mode": "file", "file_format": "csv"})
+        rid = start_run("default", src["id"], src["name"], "manual")
+        asyncio.run(persist_crawl_results("default", src, _FAKE_ITEMS, task_id=str(rid)))
+        finish_run(rid, status="success", fetched=2, produced=2)
+        meta = c.get(f"/api/v1/crawl/tasks/{rid}/delivery", headers=h).json()
+        assert meta["mode"] == "file" and meta["artifact"] is not None and meta["artifact"]["exists"]
+        rc = c.get(f"/api/v1/crawl/tasks/{rid}/export?format=csv", headers=h)
+        assert rc.status_code == 200 and "标题甲" in rc.text
+
+
+class TestVersioningDelivery:
+    """latest_snapshot_for_task 排序/租户隔离 + 空表快照 restore 守卫。"""
+
+    def test_latest_snapshot_for_task_order_and_tenant(self):
+        from datetime import datetime, timedelta
+
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlVersion
+        now = datetime.now()
+        session = get_meta_session()
+        session.add_all([
+            CrawlVersion(tenant_id="default", source_id="cs_a", source_name="A", target_table="",
+                         task_id="42", snapshot_at=now - timedelta(seconds=5), row_count=1,
+                         data=[{"source_ref": "a"}]),
+            CrawlVersion(tenant_id="default", source_id="cs_a", source_name="A", target_table="t_push",
+                         task_id="42", snapshot_at=now, row_count=1,
+                         data=[{"source_ref": "a"}]),
+            CrawlVersion(tenant_id="other", source_id="cs_a", source_name="A", target_table="",
+                         task_id="42", snapshot_at=now, row_count=1,
+                         data=[{"source_ref": "o"}]),
+        ])
+        session.commit()
+        session.close()
+        from octoever.crawl.versioning import latest_snapshot_for_task
+        snap = latest_snapshot_for_task("default", "42")
+        assert snap["target_table"] == "t_push"  # 最新优先（具体投放快照盖过留存）
+        assert latest_snapshot_for_task("other", "42") is not None  # 租户隔离不串
+        assert latest_snapshot_for_task("default", "999") is None
+
+    def test_restore_guard_empty_target_snapshot(self):
+        """空 target_table 的留存快照 restore → ValueError（提示先推送落库）。"""
+        from octoever.crawl.versioning import record_snapshot, restore_version
+        vid = record_snapshot("default", "cs_a", "A", "", "", "42",
+                              [{"source_ref": "a", "content": "x"}])
+        assert vid is not None
+        with pytest.raises(ValueError):
+            restore_version("default", vid)

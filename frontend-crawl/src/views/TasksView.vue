@@ -86,7 +86,10 @@
                   <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(t.id)" @click="stopTask(t)">
                     <span v-if="busyStop.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
                   </button>
-                  <button v-if="t.target_table && t.status !== 'running'" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
+                  <button v-if="needsDelivery(t) && store.canEdit" class="icon-btn hover-green" title="推送落库 / 导出（未落库任务投放）" aria-label="推送落库" @click="deliverTask = t">
+                    <span v-html="app.icons.database" style="opacity:.85"></span>
+                  </button>
+                  <button v-if="canExportRun(t)" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
                     <span v-if="busyCsv.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                   </button>
                   <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
@@ -202,9 +205,14 @@
             <button v-if="drawer.status === 'running'" class="btn btn-danger btn-sm" :disabled="busyStop.has(drawer.id)" @click="stopTask(drawer)">
               <span v-if="busyStop.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span> 终止任务
             </button>
-            <button v-else-if="drawer.target_table" class="btn btn-ghost btn-sm" :disabled="busyCsv.has(drawer.id)" @click="downloadCsv(drawer)">
-              <span v-if="busyCsv.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span> 导出 CSV
-            </button>
+            <template v-else>
+              <button v-if="needsDelivery(drawer) && store.canEdit" class="btn btn-primary btn-sm" @click="deliverTask = drawer">
+                <span v-html="app.icons.database" style="opacity:.9"></span> 推送落库
+              </button>
+              <button v-if="canExportRun(drawer)" class="btn btn-ghost btn-sm" :disabled="busyCsv.has(drawer.id)" @click="downloadCsv(drawer)">
+                <span v-if="busyCsv.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span> 导出 CSV
+              </button>
+            </template>
             <button v-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
                     class="btn btn-primary btn-sm" :disabled="busyRetry.has(drawer.id)" @click="retry(drawer)">
               <span v-if="busyRetry.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 重新抓取该源
@@ -214,14 +222,18 @@
         </div>
       </aside>
     </div>
+
+    <!-- 任务投放（推送落库 / 导出文件）：未落库留存任务的跑后投放弹窗 -->
+    <TaskDeliverModal v-if="deliverTask" :task="deliverTask" @close="deliverTask = null" @delivered="onDelivered" />
   </div>
 </template>
 
 <script setup>
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { useSourceStore } from '../stores/sources.js'
+import { useSourceStore, canExportRun, needsDelivery } from '../stores/sources.js'
 import { useConfirmStore } from '../stores/confirm.js'
+import TaskDeliverModal from '../components/TaskDeliverModal.vue'
 import { go } from '../router.js'
 
 const app = useAppStore()
@@ -233,6 +245,13 @@ const srcFilter = ref(store.runsFilter || '')
 const stFilter = ref('')
 const timeFilter = ref('')
 const drawer = ref(null)
+const deliverTask = ref(null)  // 任务投放弹窗（推送落库 / 导出文件，投放可选化）
+
+async function onDelivered() {
+  deliverTask.value = null
+  drawer.value = null
+  await reload()  // 落库表列随之出现；未落库 run 上的投放按钮收起
+}
 
 /* 卡片「运行记录」→ 驾驶舱置 runsFilter 时，同步进本页采集源下拉（srcFilter watch 会触发重查） */
 watch(() => store.runsFilter, v => { if (v) srcFilter.value = v })

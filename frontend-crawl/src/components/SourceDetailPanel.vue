@@ -18,7 +18,12 @@
         <button v-if="canRun" class="btn btn-primary btn-sm" :disabled="busyRun" @click="runNow">
           <span v-if="busyRun" class="spinner"></span><span v-else v-html="app.icons.play"></span> 立即抓取
         </button>
-        <button v-if="store.canEdit" class="btn btn-ghost btn-sm" @click="emit('edit', source)">
+        <!-- 已拒绝：修正后重新提交（重新跑自动合规检查） -->
+        <button v-if="store.canEdit && source.status === 'rejected'" class="btn btn-ghost btn-sm" :disabled="busyResubmit"
+                :title="resubmitTip" @click="resubmit">
+          <span v-if="busyResubmit" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 重新提交
+        </button>
+        <button v-if="store.canEdit && (source.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" @click="emit('edit', source)">
           <span v-html="app.icons.edit"></span> 编辑
         </button>
         <button class="btn btn-ghost btn-sm" title="查看完整配置与版本快照" @click="go('/sources/' + source.id)">
@@ -28,6 +33,11 @@
     </div>
 
     <div class="src-detail-body">
+      <!-- 已拒绝：原因横幅（可编辑修正后重新提交） -->
+      <div v-if="source.status === 'rejected'" class="src-reject">
+        <span v-html="app.icons.alert"></span>
+        <span>{{ source.reject_reason || '该采集源曾被拒绝：可先「编辑」修正配置，再点「重新提交」重新跑合规检查。' }}</span>
+      </div>
       <!-- ① 基础信息 -->
       <div class="src-sec">
         <div class="src-sec-title">基础信息</div>
@@ -162,6 +172,24 @@ const canRun = computed(() => props.source && props.source.status === 'approved'
   && store.canEdit
   && !(props.source.run_state && props.source.run_state.running)
   && !(lastRun(props.source)?.status === 'running'))
+
+/* 已拒绝源重新提交（POST /sources/{id}/submit 支持 draft/rejected） */
+const busyResubmit = ref(false)
+const resubmitTip = computed(() => {
+  const r = props.source && props.source.reject_reason
+  return r ? `已拒绝：${r} —— 可先编辑修正，再重新提交审核` : '重新提交审核（该源曾被拒绝，可先编辑修正）'
+})
+async function resubmit() {
+  if (!props.source) return
+  busyResubmit.value = true
+  try {
+    await store.submitSource(props.source.id)  // 内部按结果 toast（等待超管审批 / 再次被拒原因）
+  } catch (e) {
+    app.t(e.message || '重新提交失败', 'error')
+  } finally {
+    busyResubmit.value = false
+  }
+}
 async function runNow() {
   if (!props.source) return
   busyRun.value = true

@@ -160,18 +160,29 @@ def _normalize_crawl(value) -> dict:
 # 落库冲突策略：skip=source_ref 已存在则跳过（幂等）/ overwrite=按 source_ref 覆盖 / append=全量追加
 _OUTPUT_CONFLICT_STRATEGIES = ("skip", "overwrite", "append")
 
+# 产出去向 mode：db=落库（原默认）/ none=不落库（留存 meta 快照，可跑后推送）/ file=写 csv/xlsx 文件
+_OUTPUT_MODES = ("db", "none", "file")
+_OUTPUT_FILE_FORMATS = ("csv", "xlsx")
+
 
 def _normalize_output(value) -> dict:
-    """落库输出配置规范化：datasource_id / target_table 字符串、conflict_strategy 白名单钳制。
+    """落库输出配置规范化：datasource_id / target_table 字符串、conflict_strategy 白名单钳制、
+    mode（db/none/file）缺省回退 db、file_format 仅 file 时有义（非 file 一律置空）。
 
     create 与 update 共用同一来源，避免两路径行为不一致。
+    **兼容铁律**：mode 缺省/非法 ⇒ "db"——旧 API/存量源/存量测试零扰动；
+    「新源默认不落库」由前端新建时显式发 mode:"none"，后端不改默认。
     """
     out = value if isinstance(value, dict) else {}
     strategy = (out.get("conflict_strategy") or "skip").strip().lower()
+    mode = (out.get("mode") or "db").strip().lower()
+    fmt = (out.get("file_format") or "").strip().lower()
     return {
         "datasource_id": (out.get("datasource_id") or "").strip(),
         "target_table": (out.get("target_table") or "").strip(),
         "conflict_strategy": strategy if strategy in _OUTPUT_CONFLICT_STRATEGIES else "skip",
+        "mode": mode if mode in _OUTPUT_MODES else "db",
+        "file_format": fmt if (mode == "file" and fmt in _OUTPUT_FILE_FORMATS) else "",
     }
 
 
@@ -196,15 +207,19 @@ def _normalize_fetch(value) -> dict:
 
 
 def _normalize_parse(value) -> dict:
-    """解析配置规范化：三个选择器字符串去空白。
+    """解析配置规范化：选择器字符串与 JSON 列表数据路径去空白。
 
     create 与 update 共用同一来源，避免两路径行为不一致（B8 补 update 侧钳制）。
+    data_path / url_field 供 JSON 列表源（列表接口返回条目 JSON）定位条目数组、取条目 URL，
+    engine 列表页解析直接读取；缺了它们，非根数组的 JSON 种子会被当根 dict 抽 0 链接。
     """
     parse = value if isinstance(value, dict) else {}
     return {
         "selector": (parse.get("selector") or "").strip(),
         "content_selector": (parse.get("content_selector") or "").strip(),
         "pagination": (parse.get("pagination") or "").strip(),
+        "data_path": (parse.get("data_path") or "").strip(),
+        "url_field": (parse.get("url_field") or "").strip(),
     }
 
 

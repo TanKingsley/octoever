@@ -114,7 +114,7 @@
               <div class="src-card-actions">
                 <button class="icon-btn" title="详情" aria-label="详情" @click.stop="go('/sources/' + s.id)"><span v-html="app.icons.eye"></span></button>
                 <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
-                <button v-if="s.status === 'draft' && store.canEdit" class="icon-btn" title="提交审核" aria-label="提交审核" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.check"></span></button>
+                <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
                 <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
                 <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn hover-red" title="删除" aria-label="删除" @click.stop="remove(s)"><span v-html="app.icons.trash"></span></button>
               </div>
@@ -137,6 +137,8 @@
               <button v-if="isPaused(s) && store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
                       title="手动恢复采集（清反爬暂停、冷却期立即解除）"
                       @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
+              <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
+              <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
             </div>
             <div class="src-card-meta">
               <span class="tag">{{ TYPE_LABEL[s.type] || s.type }}</span>
@@ -234,6 +236,8 @@
                   <span v-if="s.status !== 'approved'" class="muted" style="font-size:11px">· {{ STATUS_LABEL[s.status] }}</span>
                   <span v-else-if="!s.enabled" class="muted" style="font-size:11px">· 未启用</span>
                 </span>
+                <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
+                <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
                 <!-- P1 #6 反爬自动暂停徽标：paused_until 到期即隐去（服务端惰性恢复同口径，客户端只做展示判定） -->
                 <span v-if="isPaused(s)" class="drift-badge anti-pause" :title="pauseTip(s)">
                   <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
@@ -278,7 +282,7 @@
                 <div class="btn-group">
                   <button class="btn btn-ghost btn-sm" title="详情" aria-label="详情" @click="go('/sources/' + s.id)"><span v-html="app.icons.eye"></span></button>
                   <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
-                  <button v-if="s.status === 'draft' && store.canEdit" class="btn btn-ghost btn-sm" title="提交审核" aria-label="提交审核" :disabled="busySubmit.has(s.id)" @click="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.check"></span></button>
+                  <button v-if="resubmittable(s) && store.canEdit" class="btn btn-ghost btn-sm" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
                   <button v-if="canRun(s)" class="btn btn-primary btn-sm" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
                   <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm hover-red" title="删除" aria-label="删除" @click="remove(s)"><span v-html="app.icons.trash"></span></button>
                 </div>
@@ -414,6 +418,15 @@ const batchBusy = ref(false)
 async function runSource(s) {
   busyRun.add(s.id)
   try { await store.runSource(s.id) } finally { busyRun.delete(s.id) }
+}
+/* 提交审核：draft 首次提交；rejected 修正后重新提交（后端 submit 均支持） */
+function resubmittable(s) { return s.status === 'draft' || s.status === 'rejected' }
+function submitLabel(s) { return s.status === 'rejected' ? '重新提交审核' : '提交审核' }
+function submitTitle(s) {
+  if (s.status !== 'rejected') return '提交审核（自动合规检查）'
+  return s.reject_reason
+    ? `已拒绝：${s.reject_reason} —— 可先编辑修正，再重新提交审核`
+    : '重新提交审核（该源曾被拒绝，可先编辑修正）'
 }
 async function submitSource(id) {
   busySubmit.add(id)

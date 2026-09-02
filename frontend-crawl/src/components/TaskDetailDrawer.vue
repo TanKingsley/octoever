@@ -71,9 +71,14 @@
           <button v-if="d.status === 'running'" class="btn btn-danger btn-sm" :disabled="busyStop.has(d.id)" @click="stopTask(d)">
             <span v-if="busyStop.has(d.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span> 终止任务
           </button>
-          <button v-else-if="d.target_table" class="btn btn-ghost btn-sm" :disabled="busyCsv.has(d.id)" @click="downloadCsv(d)">
-            <span v-if="busyCsv.has(d.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span> 导出 CSV
-          </button>
+          <template v-else>
+            <button v-if="needsDelivery(d) && store.canEdit" class="btn btn-primary btn-sm" @click="showDeliver = true">
+              <span v-html="app.icons.database" style="opacity:.9"></span> 推送落库
+            </button>
+            <button v-if="canExportRun(d)" class="btn btn-ghost btn-sm" :disabled="busyCsv.has(d.id)" @click="downloadCsv(d)">
+              <span v-if="busyCsv.has(d.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span> 导出 CSV
+            </button>
+          </template>
           <button v-if="d.status === 'error' || (d.status === 'success' && d.produced === 0)"
                   class="btn btn-primary btn-sm" :disabled="busyRetry.has(d.id)" @click="retry(d)">
             <span v-if="busyRetry.has(d.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 重新抓取该源
@@ -84,6 +89,9 @@
         </div>
       </div>
     </aside>
+
+    <!-- 任务投放（推送落库 / 导出文件）：未落库留存任务的跑后投放抽屉 -->
+    <TaskDeliverModal v-if="showDeliver" :task="d" @close="showDeliver = false" @delivered="onDelivered" />
   </div>
 </template>
 
@@ -92,6 +100,8 @@ import { ref, reactive, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 import { useConfirmStore } from '../stores/confirm.js'
+import { canExportRun, needsDelivery } from '../stores/sources.js'
+import TaskDeliverModal from './TaskDeliverModal.vue'
 import { go } from '../router.js'
 
 const props = defineProps({ task: { type: Object, required: true } })
@@ -145,6 +155,12 @@ function duration(t) {
 const busyRetry = reactive(new Set())
 const busyStop = reactive(new Set())
 const busyCsv = reactive(new Set())
+const showDeliver = ref(false)  // 任务投放抽屉（推送落库 / 导出文件）
+
+function onDelivered() {
+  showDeliver.value = false
+  emitChanged()  // 推送成功：关抽屉 + 通知父层刷新（任务落库表列随之出现）
+}
 
 async function retry(t) {
   const name = t.source_name || t.source_id

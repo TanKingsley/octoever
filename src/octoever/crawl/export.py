@@ -1,12 +1,16 @@
-"""爬虫任务结果导出 —— 把 crawl_runs 落库表内容转 CSV（PRD 3.4 任务结果导出）。
+"""爬虫任务结果导出 —— 落库表内容转 CSV + 快照行（留存数据）转 CSV/XLSX。
 
 - 与 routes_query._csv_cell_safe 同款 Excel 公式注入防护（=+-@ 及制表/回车开头加单引号）；
-- UTF-8 BOM 保证 Excel 打开不乱码；
+- UTF-8 BOM 保证 Excel 打开不乱码（导出端点 / 文件产物统一 encode utf-8-sig）；
 - 上限 max_rows（默认 10000），防大表一次性拉爆内存。
+
+快照行生成（snapshot_row_csv/xlsx）：mode=none/file 的 run 不留业务表，产出行在
+crawl_versions.data（留存快照），文件产物 / 跑后导出都从这些 dict 行直接构建。
 """
 
 from __future__ import annotations
 
+import json
 import logging
 
 logger = logging.getLogger(__name__)
@@ -22,6 +26,23 @@ def _csv_cell_safe(value) -> str:
 
 def _csv_escape(value) -> str:
     return '"' + _csv_cell_safe(value).replace('"', '""') + '"'
+
+
+def _sheet_cell(value):
+    """openpyxl 单元格值钳制：非标量（dict/list）JSON 化，防写入时报错。"""
+    if isinstance(value, (dict, list)):
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except Exception:
+            return str(value)
+    return value
+
+
+def _row_cols(rows: list[dict]) -> list[str]:
+    """快照行列集：复用 versioning.snapshot_columns（跳过 `_` 前缀内部键与 id），顺序稳定。"""
+    from .versioning import snapshot_columns
+
+    return snapshot_columns(rows)
 
 
 def run_rows_csv(engine, table_name: str, max_rows: int = 10000) -> str | None:
@@ -43,3 +64,56 @@ def run_rows_csv(engine, table_name: str, max_rows: int = 10000) -> str | None:
         for row in conn.execute(sa.select(table).limit(limit)).mappings():
             lines.append(",".join(_csv_escape(row[c]) for c in cols))
     return "\n".join(lines)
+
+
+def table_rows(engine, table_name: str, max_rows: int = 10000) -> list[dict] | None:
+    """落库表 → 行 dict 列表（供 xlsx 等非 CSV 导出）。表不存在 → None。"""
+    import sqlalchemy as sa
+
+    inspector = sa.inspect(engine)
+    if table_name not in inspector.get_table_names():
+        return None
+    table = sa.Table(table_name, sa.MetaData(), autoload_with=engine)
+    limit = max(1, int(max_rows or 10000))
+    out: list[dict] = []
+    with engine.connect() as conn:
+        for row in conn.execute(sa.select(table).limit(limit)).mappings():
+            out.append({k: v for k, v in row.items()})
+    return out
+
+
+def snapshot_row_csv(rows: list[dict]) -> bytes:
+    """留存快照行 → CSV bytes（UTF-8 BOM，Excel 直开不乱码）。"""
+    cols = _row_cols(rows)
+    lines = [",".join(_csv_escape(c) for c in cols)]
+    for r in rows:
+        lines.append(",".join(_csv_escape(r.get(c)) for c in cols))  # _csv_escape 自带公式注入防护
+    return "\n".join(lines).encode("utf-8-sig")
+
+
+def snapshot_row_xlsx(rows: list[dict]) -> bytes:
+    """留存快照行 → XLSX bytes（openpyxl；缺依赖 raise RuntimeError）。"""
+    try:
+        from openpyxl import Workbook
+    except ImportError as e:  # noqa: BLE001
+        raise RuntimeError("导出 xlsx 需要 openpyxl：pip install openpyxl") from e
+    from io import BytesIO
+
+    cols = _row_cols(rows)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "crawl"
+    ws.append(cols)
+    for r in rows:
+        ws.append([_sheet_cell(_csv_cell_safe(r.get(c))) for c in cols])
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def render_rows(rows: list[dict], fmt: str) -> bytes:
+    """留存快照行 → 目标格式 bytes（csv|xlsx 白名单）。routes 导出端点共用。"""
+    fmt = (fmt or "csv").strip().lower()
+    if fmt == "xlsx":
+        return snapshot_row_xlsx(rows)
+    return snapshot_row_csv(rows)

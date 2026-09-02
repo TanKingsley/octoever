@@ -156,6 +156,28 @@ def finish_run(run_id: int, *, status: str, fetched: int, produced: int,
         session.close()
 
 
+def update_run_delivery(run_id: int, *, target_table: str, datasource_id: str) -> bool:
+    """跑后推送落库成功 → 回填该 run 行的落库目标（target_table/datasource_id）。
+
+    原本只有 finish_run 写这两列；投放可选化后，mode=none/file 的 run 收尾时为空串
+    （未落库），用户跑后经 deliver/db 推送成功再回填。只改两列，不动状态/时间戳。
+    """
+    session = get_meta_session()
+    try:
+        row = session.query(CrawlRun).filter(CrawlRun.id == run_id).first()
+        if row is None:
+            return False
+        row.target_table = (target_table or "")[:128]
+        row.datasource_id = (datasource_id or "")[:64]
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 def _sum_fetched_today(tenant_id: str) -> int:
     """今天（本地自然日 00:00 起）该租户 crawl_runs.fetched 之和（配额用量口径）。"""
     from sqlalchemy import func

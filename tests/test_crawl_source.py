@@ -363,6 +363,46 @@ class TestCompliance:
         assert res["ok"] is False
         assert "选择器" in res["reject_reason"]
 
+    def test_json_list_hit_passes(self):
+        # JSON 列表源（新浪 feed 类）：列表接口返回条目数组，data_path/url_field 抽 URL → 放行
+        src = _sample_source(parse={"data_path": "result.data", "url_field": "url"})
+        payload = ('{"result":{"data":[{"title":"甲","url":"https://example.com/a"},'
+                   '{"title":"乙","url":"https://example.com/b"}]}}')
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, payload),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        sel = next(i for i in res["items"] if i["name"] == "选择器命中")
+        assert sel["ok"] is True
+        assert "2 个条目" in sel["detail"]
+
+    def test_json_list_miss_fails_with_path_hint(self):
+        # data_path/url_field 与接口结构不匹配 → 拒绝，原因带路径/字段名便于排查
+        src = _sample_source(parse={"data_path": "result.items", "url_field": "link"})
+        payload = '{"result":{"data":[{"url":"https://example.com/a"}]}}'
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, payload),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "data_path" in res["reject_reason"]
+
+    def test_json_list_auto_root_array_passes(self):
+        # 未配 data_path 但接口根即数组 → 自动按 JSON 探测放行
+        src = _sample_source(parse={})
+        payload = '[{"title":"甲","url":"https://example.com/a"}]'
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, payload),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        sel = next(i for i in res["items"] if i["name"] == "选择器命中")
+        assert sel["ok"] is True
+
     def test_non_list_page_skips_selector(self):
         src = _sample_source(type="api", parse={})
         fetcher = StubFetcher({

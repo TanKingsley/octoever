@@ -1048,6 +1048,14 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* ── 采集源卡片状态行 + 详情面板空态 ── */
 .src-card-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:11.5px}
 .src-card-status .collapsed{color:var(--c-text);font-weight:500}
+/* 已拒绝采集源：行内拒绝原因（可被编辑修正后重新提交） */
+.reject-note{max-width:280px;margin-top:2px;font-size:11px;line-height:1.4;color:var(--c-danger);
+  opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.src-card-status > .reject-note{flex-basis:100%;max-width:100%;margin-top:3px}
+.src-reject{display:flex;align-items:flex-start;gap:6px;margin-bottom:12px;padding:8px 10px;
+  border:1px dashed var(--c-danger);background:var(--c-danger-light);border-radius:8px;
+  font-size:12px;line-height:1.55;color:var(--c-danger)}
+.src-reject svg{flex-shrink:0;width:13px;height:13px;margin-top:1px}
 .src-list-empty{padding:40px 20px;text-align:center;color:var(--c-text-muted)}
 .src-list-empty .icon{width:40px;height:40px;margin:0 auto 10px;border-radius:10px;background:var(--c-accent-light);
   color:var(--c-accent);display:flex;align-items:center;justify-content:center}
@@ -1105,3 +1113,17 @@ td .zero{color:var(--c-warning);font-weight:600}
    focus 同样只换底色，保留原 accent 焦点环 */
 .form-input,.form-select,.form-textarea,.search-input,.mini-select{background-color:var(--c-input-bg)}
 .form-input:focus,.form-select:focus,.form-textarea:focus{background-color:var(--c-input-bg)}
+/* 任务投放抽屉（推送落库 / 导出文件，投放可选化 F3） */
+.deliver-banner{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border:1px solid var(--c-border);border-radius:8px;background:var(--c-surface-alt);font-size:12.5px;color:var(--c-text-secondary);line-height:1.6;margin-bottom:10px}
+.deliver-banner.ok{border-color:color-mix(in srgb,var(--c-success) 38%,transparent);color:var(--c-success)}
+.deliver-banner.err{border-color:color-mix(in srgb,var(--c-danger) 40%,transparent);color:var(--c-danger)}
+.deliver-banner svg{flex:none;margin-top:2px}
+.deliver-sec{font-size:12px;font-weight:600;color:var(--c-text);margin:14px 0 8px;padding-top:10px;border-top:1px dashed var(--c-border)}
+.deliver-row{display:flex;gap:8px;align-items:center}
+.deliver-actions{display:flex;gap:10px;align-items:center;margin-top:10px}
+.deliver-msg{font-size:12px}
+.deliver-msg.ok{color:var(--c-success)}
+.deliver-msg.err{color:var(--c-danger)}
+.deliver-form{padding-top:2px}
+/* 留存快照（未落库）徽标：target_table 空、需先推送落库才可恢复的保留快照 */
+.ts-retention{background:color-mix(in srgb,var(--c-slate) 15%,transparent);color:var(--c-slate);margin-left:6px;font-weight:500;padding:2px 8px;border-radius:10px;font-size:11px}

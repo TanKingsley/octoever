@@ -138,7 +138,9 @@ def _resolve_data_source_link(tenant: str, req: dict, existing: dict | None) -> 
 
 # 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 / 归属数据源 —— 直接决定「爬什么、写哪」）
 _SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type", "data_source_id")
-_OUTPUT_SENSITIVE_KEYS = ("target_table", "datasource_id", "conflict_strategy")
+# 产出去向 mode / file_format 也是敏感键：改「落库 or 不落库 or 写文件」直接决定结果去向，
+# 已批准源改动需重新审批（与 target_table 等同口径）。
+_OUTPUT_SENSITIVE_KEYS = ("target_table", "datasource_id", "conflict_strategy", "mode", "file_format")
 
 
 def _sensitive_changed(old: dict, req: dict) -> bool:
@@ -148,12 +150,15 @@ def _sensitive_changed(old: dict, req: dict) -> bool:
             continue
         if k == "output":
             # 旧版源可能无 output 键 → 按默认值归一化再比（前端表单恒发默认 output 块，
-            # 否则改个限速也会被误判为敏感字段变化而触发重新审批）
+            # 否则改个限速也会被误判为敏感字段变化而触发重新审批）；
+            # mode 缺省归一化 db、file_format 缺省空串，与 store 侧兜底口径一致。
             def _norm(o: dict) -> dict:
                 return {
                     "target_table": (o.get("target_table") or "").strip(),
                     "datasource_id": (o.get("datasource_id") or "").strip(),
                     "conflict_strategy": (o.get("conflict_strategy") or "skip").strip(),
+                    "mode": (o.get("mode") or "db").strip().lower(),
+                    "file_format": (o.get("file_format") or "").strip().lower(),
                 }
             if _norm(old.get("output") or {}) != _norm(req.get("output") or {}):
                 return True
@@ -740,10 +745,13 @@ async def get_crawl_task(run_id: int, request: Request):
 
 
 @router.get("/tasks/{run_id}/export")
-async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000):
-    """任务结果导出：把该任务落库表（crawl_runs.target_table）内容流式导出 CSV。
+async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000, format: str = "csv"):
+    """任务结果导出：落库表（target_table）或留存快照 → CSV/XLSX 下载。
 
-    PRD 3.4 —— 失败/未落库任务 → 400；落库表不存在 → 404；CSV 带 BOM + Excel 公式注入防护。
+    - target_table 非空：读业务表（format=csv 与原实现一致；xlsx 走 openpyxl）；
+    - target_table 空（output.mode=none/file 的 run）：有留存快照则从 snap.data 生成
+      （file 模式 artifact 命中先取现成文件），无留存 → 400（保 test_export_guards）；
+    - format: csv|xlsx（默认 csv）；CSV 带 BOM + Excel 公式注入防护。
     """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
@@ -752,23 +760,181 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
         raise HTTPException(status_code=404, detail="任务不存在")
     if run.get("status") == "running":
         raise HTTPException(status_code=409, detail="任务仍在运行中，结束后再导出")
-    if not run.get("target_table"):
-        raise HTTPException(status_code=400, detail="该任务未落库，无可导出的数据")
+    fmt = (format or "csv").strip().lower()
+    if fmt not in ("csv", "xlsx"):
+        fmt = "csv"
+    media = {
+        "csv": "text/csv; charset=utf-8",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }[fmt]
+    from .artifacts import resolve_run_artifact
+    from .export import render_rows, run_rows_csv, snapshot_row_xlsx, table_rows
 
-    from ..db.tenant_connector import get_connector
-    from .export import run_rows_csv
+    if run.get("target_table"):
+        from ..db.tenant_connector import get_connector
 
-    engine = get_connector(tenant, run.get("datasource_id") or None).engine
-    csv_text = run_rows_csv(engine, run["target_table"], max_rows=max_rows)
-    if csv_text is None:
-        raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
-    fname = f"task_{run_id}_{run['target_table']}.csv"
-    _log(request, "导出任务结果", f"run_id={run_id} table={run['target_table']} rows={csv_text.count(chr(10))}")
+        engine = get_connector(tenant, run.get("datasource_id") or None).engine
+        if fmt == "csv":
+            csv_text = run_rows_csv(engine, run["target_table"], max_rows=max_rows)
+            if csv_text is None:
+                raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
+            content = csv_text.encode("utf-8-sig")
+        else:
+            rws = table_rows(engine, run["target_table"], max_rows=max_rows)
+            if rws is None:
+                raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
+            content = snapshot_row_xlsx(rws)
+        fname = f"task_{run_id}_{run['target_table']}.{fmt}"
+    else:
+        # 未落库：从留存快照导出（file 模式 artifact 命中先取现成文件）
+        from .versioning import latest_snapshot_for_task
+
+        snap = latest_snapshot_for_task(tenant, str(run_id))
+        if snap is None:
+            raise HTTPException(status_code=400, detail="该任务未落库且无留存数据，无可导出的数据")
+        rows = snap.get("data") or []
+        if not rows:
+            raise HTTPException(status_code=400, detail="该任务留存快照为空，无可导出的数据")
+        artifact = resolve_run_artifact(tenant, run_id, fmt)
+        if artifact is not None:
+            content = artifact.read_bytes()
+        else:
+            content = render_rows(rows, fmt)
+        fname = f"task_{run_id}.{fmt}"
+    _log(request, "导出任务结果", f"run_id={run_id} fmt={fmt} "
+                                    f"table={run.get('target_table') or '(留存)'} bytes={len(content)}")
     return Response(
-        content=csv_text.encode("utf-8-sig"),
-        media_type="text/csv; charset=utf-8",
+        content=content,
+        media_type=media,
         headers={"Content-Disposition": f"attachment; filename={fname}"},
     )
+
+
+@router.get("/tasks/{run_id}/delivery")
+async def get_run_delivery(run_id: int, request: Request):
+    """跑后投放元数据：run 是否已落库 + 留存快照 + 源产出去向 mode/文件产物状态。
+
+    viewer 可读（供任务面的「推送落库/导出」按钮状态判断）；mode 从留存快照的脱敏源配置读，
+    旧源快照无 mode → ""（前端按「已落库与否」呈现）。
+    """
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    run = _get_run(tenant, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    from .artifacts import resolve_run_artifact
+    from .versioning import latest_snapshot_for_task
+
+    snap = latest_snapshot_for_task(tenant, str(run_id))
+    retained = None
+    mode = ""
+    default_format = "csv"
+    if snap:
+        retained = {"id": snap["id"], "row_count": snap["row_count"],
+                    "snapshot_at": snap["snapshot_at"]}
+        out = (snap.get("config") or {}).get("output") or {}
+        mode = (out.get("mode") or "").strip().lower()
+        default_format = (out.get("file_format") or "csv").strip().lower()
+        if default_format not in ("csv", "xlsx"):
+            default_format = "csv"
+    artifact = None
+    if mode == "file" and retained:
+        f = resolve_run_artifact(tenant, run_id, default_format)
+        artifact = {
+            "format": default_format,
+            "exists": f is not None and f.exists(),
+            "name": f.name if f else "",
+            "size": (f.stat().st_size if f and f.exists() else 0),
+        }
+    return {
+        "run_id": run_id,
+        "status": run.get("status") or "",
+        "produced": run.get("produced") or 0,
+        "landed": bool(run.get("target_table")),
+        "target_table": run.get("target_table") or "",
+        "datasource_id": run.get("datasource_id") or "",
+        "retained": retained,
+        "mode": mode,
+        "default_format": default_format,
+        "artifact": artifact,
+    }
+
+
+@router.post("/tasks/{run_id}/deliver/db")
+async def deliver_run_to_db(run_id: int, req: dict, request: Request):
+    """跑后推送落库：把未落库 run 留存的行写到指定数据源库表，回填 run 行并记具体投放快照。
+
+    body: {datasource_id?, target_table?, conflict_strategy?}
+    - datasource_id 空 = 空间默认库；非空须存在于 ds_* 台账（防拼错静默落默认库）；
+    - target_table 空 = 兜底该源 id（safe_table_name 防注入）；
+    - 守卫：404 → running 409 → 已落库 400 → 无留存 400 → ds 不存在 400；
+    - 推送成功：restore/as-of/版本列表可用，run 落库表列/NL2SQL 深链随之出现。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    from ..db.tenant_connector import get_connector
+    from ..utils.datasource_store import get_datasource_store
+    from .persist import write_rows_to_table
+    from .runs_store import update_run_delivery
+    from .versioning import latest_snapshot_for_task, record_snapshot, safe_table_name
+
+    run = _get_run(tenant, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if run.get("status") == "running":
+        raise HTTPException(status_code=409, detail="任务仍在运行中，结束后再推送落库")
+    if run.get("target_table"):
+        raise HTTPException(status_code=400, detail=f"该任务已落库（{run['target_table']}），无需重复推送")
+
+    snap = latest_snapshot_for_task(tenant, str(run_id))
+    if snap is None:
+        raise HTTPException(status_code=400, detail="该任务无留存快照，无法推送落库")
+    rows = snap.get("data") or []
+    if not rows:
+        raise HTTPException(status_code=400, detail="该任务留存快照为空，无法推送落库")
+
+    body = req or {}
+    datasource_id = (body.get("datasource_id") or "").strip()
+    if datasource_id and get_datasource_store().get(tenant, datasource_id) is None:
+        raise HTTPException(status_code=400,
+                            detail="数据源不存在，请检查 datasource_id（留空 = 空间默认库）")
+    target_table = (body.get("target_table") or "").strip()
+    if not target_table:
+        target_table = snap.get("source_id") or run.get("source_id") or "crawl_landing"
+    strategy = (body.get("conflict_strategy") or "skip").strip().lower()
+    if strategy not in ("skip", "overwrite", "append"):
+        strategy = "skip"
+    emit = lambda level, msg: logger.info("[crawl][deliver][run:%s] %s", run_id, msg)
+    target_table = safe_table_name(target_table, fallback=run.get("source_id") or "crawl_landing", emit=emit)
+
+    try:
+        engine = get_connector(tenant, datasource_id or None).engine
+        saved = write_rows_to_table(engine, target_table, rows, strategy, emit=emit)
+    except Exception as e:
+        logger.warning("[crawl][deliver][run:%s] 推送落库失败: %s", run_id, type(e).__name__)
+        raise HTTPException(status_code=500, detail=f"推送落库失败: {type(e).__name__}: {e}")
+
+    # 闭环联动可查性接线（与 persist 落库路径同口径）
+    if effective_extraction_link():
+        from ..extraction.engine_persist import _ensure_crawl_landing_queryable
+        try:
+            await _ensure_crawl_landing_queryable(tenant, datasource_id or None, target_table, emit)
+        except Exception as e:
+            logger.warning("[crawl][deliver][run:%s] 闭环接线失败（推送已成功）: %s", run_id, type(e).__name__)
+
+    # 记「具体投放」快照（target_table 有值），供 restore/as-of/落库表列/版本列表
+    snapshot_id = record_snapshot(
+        tenant,
+        snap.get("source_id") or run.get("source_id") or "",
+        snap.get("source_name") or run.get("source_name") or "",
+        target_table, datasource_id, str(run_id), rows,
+        config=snap.get("config"),
+    )
+    update_run_delivery(run_id, target_table=target_table, datasource_id=datasource_id)
+    _log(request, "任务推送落库", f"run_id={run_id} table={target_table} ds={datasource_id} "
+                                  f"saved={saved} rows={len(rows)}")
+    return {"saved": saved, "rows": len(rows), "target_table": target_table,
+            "datasource_id": datasource_id, "snapshot_id": snapshot_id}
 
 
 @router.post("/tasks/{run_id}/stop")

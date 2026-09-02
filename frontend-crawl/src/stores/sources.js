@@ -19,6 +19,19 @@ export const TYPE_LABEL = {
   whole_site: '整站递归',
 }
 
+/* ── 任务产出去向判定（投放可选化，三个任务面共用）──
+   canExportRun：完成态可导出 = 已落库（target_table 非空，跑历史逻辑）
+    或 未落库 success 且产出>0（none/file 留存快照/artifact 可生成导出）；
+   needsDelivery：未落库且留存数据 → 可跑后推送落库（打开投放抽屉）。 */
+export function canExportRun(t) {
+  if (!t || t.status === 'running') return false
+  if (t.target_table) return true
+  return t.status === 'success' && (Number(t.produced) || 0) > 0
+}
+export function needsDelivery(t) {
+  return !!t && !t.target_table && t.status === 'success' && (Number(t.produced) || 0) > 0
+}
+
 /* 采集源类型实时注释（表单「采集源类型」下拉下方展示） */
 export const TYPE_DESC = {
   list_page: '列表页：从种子 URL 抓列表页 → 按「条目选择器」抽出详情链接 → 逐条进详情页产出 1 条；列表页本身不产出',
@@ -267,6 +280,39 @@ export const useSourceStore = defineStore('sources', () => {
     return r.json()
   }
 
+  /* ── 投放可选化：跑后推送落库 / 导出文件（delivery 契约冻结于 B9） ── */
+
+  /* 管理员可读的全部落库数据源（NL2SQL ds_* 台账；403 回退调用方文本输入） */
+  const adminDatasources = ref([])
+  const adminDsLoaded = ref(false)
+  async function fetchAdminDatasources(silent = true) {
+    try {
+      const r = await app.api('/api/v1/admin/datasources', { _silent: silent })
+      const arr = await r.json()
+      if (Array.isArray(arr)) { adminDatasources.value = arr; adminDsLoaded.value = true }
+    } catch (e) { adminDatasources.value = [] }
+    return adminDatasources.value
+  }
+
+  /* GET /tasks/{id}/delivery：run 是否已落库 + 留存快照 + mode/默认导出格式/artifact 状态 */
+  async function getDeliveryMeta(runId) {
+    const r = await app.api('/api/v1/crawl/tasks/' + runId + '/delivery')
+    return r.json()
+  }
+
+  /* POST /tasks/{id}/deliver/db：把未落库 run 留存行推送到指定数据源库表 */
+  async function deliverToDb(runId, body) {
+    const r = await app.api('/api/v1/crawl/tasks/' + runId + '/deliver/db',
+                            { method: 'POST', body: body || {} })
+    return r.json()
+  }
+
+  /* GET /tasks/{id}/export?format=：返回 raw Response（调用方做 blob 下载，Bearer 已带） */
+  async function exportRun(runId, fmt = 'csv') {
+    return app.api('/api/v1/crawl/tasks/' + runId + '/export?format=' + encodeURIComponent(fmt),
+                   { _silent: true })
+  }
+
   async function loadMetrics(silent = false) {
     try {
       const r = await app.api('/metrics', { _silent: true })  // metrics 恒静默：prom 文本大，不触发 busy 条
@@ -366,7 +412,10 @@ export const useSourceStore = defineStore('sources', () => {
     isSuper, canEdit, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadTasks, loadRun, stopTask, setExtractionLink, setAutoApprove,
+    adminDatasources, adminDsLoaded,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadTasks, loadRun, stopTask,
+    fetchAdminDatasources, getDeliveryMeta, deliverToDb, exportRun,
+    setExtractionLink, setAutoApprove,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, resumeSource, restoreVersion, removeVersion, getVersionDetail,
   }

@@ -69,6 +69,70 @@ def _select(doc, sel: str):
         return []
 
 
+def _resolve_json_path(data, data_path: str):
+    """点分路径取 JSON 子值：`result.data` / `$.result.data` / 空=根。取不到 → None。
+
+    顶层 list / dict 逐点下行 / 数字段按下标取数组元素；不支持 `a.b[0]` 括号语法（够用）。
+    """
+    cur = data
+    path = (data_path or "").strip()
+    path = path[2:].strip() if path.startswith("$.") else path
+    for part in (p for p in path.split(".") if p.strip()):
+        if isinstance(cur, dict):
+            cur = cur.get(part)
+        elif isinstance(cur, list) and part.isdigit():
+            cur = cur[int(part)]
+        else:
+            return None
+        if cur is None:
+            return None
+    return cur
+
+
+def extract_urls_from_json(body: str, *, data_path: str = "", url_field: str = "url",
+                           base_url: str = "") -> list[str]:
+    """从 JSON 列表接口抽详情 URL（列表页的列表源为 JSON 数组时使用，替代 extract_links）。
+
+    - `data_path`：点分路径定位「条目数组」；空 = 响应根即数组（`result.data` 等包裹结构用路径）。
+    - `url_field`：条目的 URL 字段名；条目为纯字符串时忽略（字符串本身即 URL）。
+    - `base_url`：条目含相对 URL 时的拼接基准；JSON 接口通常返回绝对 URL，可不传。
+    无效 JSON / 路径取不到数组 / 条目缺 URL → []（与 extract_links 空语义一致，调用方按 0 命中处理）。
+    """
+    if not body or not body.strip():
+        return []
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return []
+    items = _resolve_json_path(data, data_path)
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        if isinstance(it, dict):
+            raw = it.get(url_field)
+            if not isinstance(raw, str):
+                raw = it.get("href") or ""  # 显式字段缺位时兜底 href，条目常含 href 全链路
+            if not isinstance(raw, str):
+                continue
+            href = raw
+        elif isinstance(it, str):
+            href = it  # 纯字符串数组：元素即 URL
+        else:
+            continue
+        href = href.strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        url = urllib.parse.urljoin(base_url, href) if base_url else href
+        url = url.split("#")[0]
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+    return out
+
+
 def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -> str:
     """HTML → 可读文本。content_selector 非空时只取该元素子树；否则整页去标签。
 

@@ -70,20 +70,36 @@
       </div>
 
       <div class="card detail-sec">
-        <div class="ds-title">调度与入库</div>
+        <div class="ds-title">调度与输出</div>
         <div class="kv"><span class="kv-k">调度方式</span><span class="kv-v">{{ SCHED_LABEL[src.schedule.type] || src.schedule.type }}</span></div>
         <div class="kv"><span class="kv-k">cron</span><span class="kv-v mono">{{ src.schedule.cron || '—' }}</span></div>
         <div class="kv"><span class="kv-k">执行时刻</span><span class="kv-v">{{ src.schedule.hour }} 时</span></div>
-        <div class="kv"><span class="kv-k">落库目标表</span><span class="kv-v mono">{{ output.target_table || '（自动：源 ID）' }}</span></div>
-        <div class="kv"><span class="kv-k">冲突策略</span><span class="kv-v">{{ output.conflict_strategy }}</span></div>
-        <div class="kv"><span class="kv-k">落库数据库</span><span class="kv-v mono">{{ output.datasource_id || '空间默认库' }}</span></div>
-        <div class="kv"><span class="kv-k">闭环联动</span>
-          <span class="kv-v" style="font-size:11.5px;color:var(--c-text-muted)">
-            {{ store.crawlConfig.extraction_link
-              ? '已开启 · 落库表自动注册数据源 + 入 schema，NL2SQL 可立即查询'
-              : '已关闭 · 仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}
+        <div class="kv"><span class="kv-k">产出去向</span>
+          <span class="kv-v">
+            <template v-if="outMode === 'none'">不落库（留存快照）</template>
+            <template v-else-if="outMode === 'file'">输出到文件（{{ outFmt }}）</template>
+            <template v-else>自动落库</template>
           </span>
         </div>
+        <template v-if="outMode === 'db'">
+          <div class="kv"><span class="kv-k">落库目标表</span><span class="kv-v mono">{{ output.target_table || '（自动：源 ID）' }}</span></div>
+          <div class="kv"><span class="kv-k">冲突策略</span><span class="kv-v">{{ output.conflict_strategy }}</span></div>
+          <div class="kv"><span class="kv-k">落库数据库</span><span class="kv-v mono">{{ output.datasource_id || '空间默认库' }}</span></div>
+          <div class="kv"><span class="kv-k">闭环联动</span>
+            <span class="kv-v" style="font-size:11.5px;color:var(--c-text-muted)">
+              {{ store.crawlConfig.extraction_link
+                ? '已开启 · 落库表自动注册数据源 + 入 schema，NL2SQL 可立即查询'
+                : '已关闭 · 仅落库到目标库，不自动注册数据源（爬虫板块独立运行）' }}
+            </span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="kv"><span class="kv-k">闭环联动</span>
+            <span class="kv-v" style="font-size:11.5px;color:var(--c-text-muted)">
+              当前不落库 —— 每次抓取结果留存快照，可到任务历史里推送落库（届时自动注册可查）或导出文件。
+            </span>
+          </div>
+        </template>
         <div class="kv"><span class="kv-k">原文保留</span><span class="kv-v">{{ src.raw_retention_days }} 天</span></div>
       </div>
 
@@ -131,14 +147,19 @@
             <tbody>
               <tr v-for="v in versions" :key="v.id">
                 <td class="mono" style="color:var(--c-text-secondary)">#{{ v.id }}</td>
-                <td class="mono">{{ v.target_table }}</td>
+                <td class="mono">
+                  <template v-if="v.target_table">{{ v.target_table }}</template>
+                  <span v-else class="ts-retention" title="留存快照（未落库）——推送落库后生成的具体投放快照才可恢复">保留</span>
+                </td>
                 <td class="mono-num">{{ v.row_count }}</td>
                 <td style="color:var(--c-text-secondary)">{{ fmt(v.snapshot_at) }}</td>
                 <td>
                   <div class="btn-group">
                     <button class="btn btn-ghost btn-sm" title="查看快照数据" @click="$emit('snapshot', v)"><span v-html="app.icons.eye"></span> 查看</button>
                     <button class="btn btn-ghost btn-sm" title="查看当时的源配置" @click="$emit('config', v)"><span v-html="app.icons.settings"></span> 配置</button>
-                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green" title="恢复到目标表" :disabled="busyRestore.has(v.id)" @click="restore(v)"><span v-if="busyRestore.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 恢复</button>
+                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green"
+                            :title="v.target_table ? '恢复到目标表' : '留存快照（未落库）——需先在该任务推送落库后才可恢复'"
+                            :disabled="busyRestore.has(v.id) || !v.target_table" @click="restore(v)"><span v-if="busyRestore.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 恢复</button>
                     <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" aria-label="删除快照" :disabled="busyVerDel.has(v.id)" @click="removeVer(v)"><span v-if="busyVerDel.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
@@ -190,7 +211,10 @@
                   <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(r.id)" @click="stopTask(r)">
                     <span v-if="busyStop.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
                   </button>
-                  <button v-if="r.target_table && r.status !== 'running'" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(r.id)" @click="downloadCsv(r)">
+                  <button v-if="needsDelivery(r) && store.canEdit" class="icon-btn hover-green" title="推送落库 / 导出（未落库任务投放）" aria-label="推送落库" @click="deliverTask = r">
+                    <span v-html="app.icons.database" style="opacity:.85"></span>
+                  </button>
+                  <button v-if="canExportRun(r)" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(r.id)" @click="downloadCsv(r)">
                     <span v-if="busyCsv.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                   </button>
                 </td>
@@ -222,15 +246,19 @@
     <p>该采集源可能已被删除，或链接有误。</p>
     <button class="btn btn-primary" @click="go('/sources')">返回采集源管理</button>
   </div>
+
+  <!-- 任务投放（推送落库 / 导出文件）：本源任务历史里未落库 run 的跑后投放 -->
+  <TaskDeliverModal v-if="deliverTask" :task="deliverTask" @close="deliverTask = null" @delivered="onDelivered" />
 </template>
 
 <script setup>
 import { ref, reactive, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { useSourceStore, STATUS_LABEL, TYPE_LABEL, canExportRun, needsDelivery } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
+import TaskDeliverModal from '../components/TaskDeliverModal.vue'
 import { go } from '../router.js'
 
 const props = defineProps({ id: { type: String, required: true } })
@@ -266,6 +294,12 @@ function openDs() { if (src.value && src.value.data_source_id) ui.openDsDetail(s
 const fetch = computed(() => (src.value && src.value.fetch) || {})
 const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
+/* 产出去向回显：存量源无 mode → legacy db；none/file 源显式标出（详情/空表快照徽标共用） */
+const outMode = computed(() => {
+  const m = (output.value.mode || '').toString().trim().toLowerCase()
+  return m === 'db' || m === 'none' || m === 'file' ? m : 'db'
+})
+const outFmt = computed(() => (output.value.mode === 'file' && output.value.file_format === 'xlsx') ? 'xlsx' : 'csv')
 const seeds = computed(() => (src.value && src.value.seeds || []).join('\n'))
 const canRun = computed(() => src.value && src.value.status === 'approved' && src.value.enabled && store.canEdit && !rs.value.running)
 
@@ -344,6 +378,13 @@ async function removeVer(v) {
 
 /* 本源任务历史（crawl_runs 持久化，客户端按 source_id 过滤） */
 const sourceRuns = computed(() => store.runs.filter(r => r.source_id === props.id))
+const deliverTask = ref(null)  // 任务投放弹窗（推送落库 / 导出文件）
+
+async function onDelivered() {
+  deliverTask.value = null
+  // 推送成功：run 落库表列回填 + 新增「具体投放」快照 → 任务与版本列表一起刷新
+  await Promise.all([store.loadRuns(), loadVersions()])
+}
 async function loadRuns() {
   if (!props.id) return
   busyRuns.value = true

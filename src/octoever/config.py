@@ -94,7 +94,13 @@ class Settings(BaseSettings):
     crawl_allow_internal_targets: bool = False
 
     # 版本快照 TTL（天）：超期快照由爬虫调度器每日自动清理。0=关闭清理（永久保留）。
-    crawl_snapshot_ttl_days: int = 30
+    # 默认 7 天——crawl_versions 留存快照（含不落库留存）全量 data 占存储，按存储压力定。
+    crawl_snapshot_ttl_days: int = 7
+
+    # 文件输出（output.mode=file）产物 TTL（天）：超期导出文件由爬虫调度器每日自动清理。0=关闭清理。
+    crawl_export_ttl_days: int = 7
+    # 文件输出产物根目录：空 = data/{tenant_id}/crawl_export（相对 settings.project_root）。
+    crawl_export_dir: str = ""
 
     # 全局域名黑名单（逗号分隔）：这些域名的采集目标在任何源里都会被拒绝——
     # 新建/修改源 400，合规检查拒绝，运行期动态发现的 URL 也被引擎跳过（防列表页外链到黑名单域）。

@@ -23,6 +23,7 @@ from ..config import settings
 from ..utils.cron import cron_match as _cron_match  # 共享标准 5 字段 cron 匹配（与 extraction 同实现，无漂移）
 from . import metrics
 from .anticrawl import is_source_paused
+from .artifacts import cleanup_expired_export
 from .locks import distributed_lock
 from .quota import QuotaExceeded, budget
 from .runner import get_running_run_ids, is_running, launch_run
@@ -208,6 +209,13 @@ class CrawlScheduler:
                 logger.info("⏰ stale running 清扫: tenant=%s, 标记失效=%s", self._tenant_id, n)
         except Exception as e:
             logger.warning("⏰ stale running 清扫失败: %s", e)
+        # 文件输出产物 TTL 清理（output.mode=file，crawl_export_ttl_days，0=关闭）
+        try:
+            n = cleanup_expired_export(self._tenant_id, settings.crawl_export_ttl_days)
+            if n:
+                logger.info("⏰ 导出产物 TTL 清理: tenant=%s, deleted=%s", self._tenant_id, n)
+        except Exception as e:
+            logger.warning("⏰ 导出产物 TTL 清理失败: %s", e)
         # 反爬暂停冷却到期的源：清掉过期 paused 标志（读侧 is_source_paused 已惰性放行，此处整理状态）
         try:
             from .anticrawl import _lazy_clear_expired

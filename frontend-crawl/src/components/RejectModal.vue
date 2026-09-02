@@ -1,5 +1,5 @@
 <template>
-  <div class="modal-overlay" v-escape="$emit('close')" @click.self="$emit('close')">
+  <div class="modal-overlay" v-escape="close" @click.self="close">
     <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="拒绝采集源 · {{ source.name }}">
       <div class="modal-header">
         <span class="modal-title">拒绝采集源 · {{ source.name }}</span>
@@ -31,6 +31,8 @@ const props = defineProps({ source: { type: Object, required: true } })
 const emit = defineEmits(['close', 'rejected'])
 const app = useAppStore()
 const store = useSourceStore()
+/* v-escape 值在渲染期即求值，不能写 $emit('close')（会开起即关）——传 close 函数才安全 */
+function close() { emit('close') }
 
 const reason = ref('')
 const rejecting = ref(false)
