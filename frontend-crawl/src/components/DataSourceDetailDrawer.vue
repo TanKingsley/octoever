@@ -92,6 +92,11 @@
                 <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" aria-label="编辑" @click="editUrl(u)"><span v-html="app.icons.edit"></span></button>
                 <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" aria-label="删除" :disabled="busyUrlDel.has(u.id)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
               </div>
+              <!-- v0.35 模板血缘 + 备注行（独立于描述，避免挤占操作位；两者皆无则不占行） -->
+              <div v-if="urlTplInfo(u) || (u.remark || '').trim()" class="ds-url-sub" style="margin-top:2px">
+                <span v-if="urlTplInfo(u)" class="tag" :style="tplBadgeStyle(urlTplInfo(u).builtin)" :title="'关联模板：' + urlTplInfo(u).name">{{ urlTplInfo(u).builtin ? '内置' : '模板' }}·{{ urlTplInfo(u).name }}</span>
+                <span v-if="(u.remark || '').trim()" class="muted" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="u.remark">{{ u.remark }}</span>
+              </div>
             </div>
           </div>
         </template>
@@ -161,6 +166,19 @@
                 <option v-for="(l, k) in URL_TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
               </select>
             </div>
+            <div class="form-group">
+              <label class="form-label"><span>关联模板</span>
+                <span class="form-hint" style="font-weight:400;display:inline">血缘标记，随建源下落</span>
+              </label>
+              <select class="form-select" v-model="urlForm.template_id">
+                <option value="">不关联</option>
+                <option v-for="t in srcStore.templates" :key="t.id" :value="t.id">{{ t.builtin ? '内置·' : '自定义·' }}{{ t.name }}</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label"><span>备注</span></label>
+              <input class="form-input" v-model="urlForm.remark" maxlength="200" placeholder="如：改版后该栏目路径变化" />
+            </div>
             <div class="form-group full">
               <label class="chk-row"><input type="checkbox" v-model="urlForm.enabled" /> 启用</label>
             </div>
@@ -229,7 +247,7 @@ const tab = ref('info')
 const dsDetail = ref(null)   // 跨视图打开时按 id 拉的副本（不污染 dsStore.dataSources）
 const linked = ref([])
 const urlModal = ref(false)
-const urlForm = ref({ url: '', url_desc: '', url_type: 'list', enabled: true })
+const urlForm = ref({ url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' })
 const importOpen = ref(false)
 const importText = ref('')
 const importResult = ref(null)
@@ -247,6 +265,7 @@ watch(() => props.initialTab, v => { if (v) tab.value = v }, { immediate: true }
 async function load() {
   loadError.value = ''
   linkedError.value = ''
+  if (!srcStore.templates.length) srcStore.loadTemplates()  // v0.35 血缘下拉/徽标数据兜底（静默）
   if (!ds.value) {  // 跨视图打开：列表可能无此 DS → 按 id 拉；失败进错误态（不假「加载中」）
     try { dsDetail.value = await dsStore.loadDataSource(props.id) }
     catch (e) { dsDetail.value = null; loadError.value = e.message || '站点加载失败' }
@@ -263,14 +282,23 @@ function close() { emit('close') }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
 /* ── 入口链接 ── */
+/* v0.35 模板血缘展示（行徽标 + 下拉均读 srcStore 目录）；builtin 字段由后端合并目录统一打标 */
+function urlTplInfo(u) { return (u && u.template_id) ? srcStore.templateInfo(u.template_id) : null }
+function tplBadgeStyle(builtin) {
+  return builtin
+    ? { background: 'var(--c-accent-soft)', color: 'var(--c-accent)', borderColor: 'transparent' }
+    : { background: 'var(--c-success-light)', color: 'var(--c-success)', borderColor: 'transparent' }
+}
+
 function closeUrlModal() { urlModal.value = false }      // 供嵌套弹窗 v-escape/@click.self（指令值不能传赋值式）
 function closeImportOverlay() { importOpen.value = false }  // 同上：v-escape 值在渲染期即求值，传函数才安全
 function openAddUrl() {
-  urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true }
+  urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' }
   urlModal.value = {}
 }
 function editUrl(u) {
-  urlForm.value = { url: u.url || '', url_desc: u.url_desc || '', url_type: u.url_type || 'list', enabled: !!u.enabled }
+  urlForm.value = { url: u.url || '', url_desc: u.url_desc || '', url_type: u.url_type || 'list', enabled: !!u.enabled,
+                     template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim() }
   urlModal.value = { id: u.id }
 }
 async function saveUrl() {

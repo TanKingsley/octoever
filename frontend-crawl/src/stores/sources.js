@@ -108,6 +108,8 @@ export const useSourceStore = defineStore('sources', () => {
   const username = localStorage.getItem('nl2sql_user') || ''
   const isSuper = computed(() => role === 'super_admin')
   const canEdit = computed(() => ['editor', 'analyst', 'admin', 'super_admin'].includes(role))
+  /* v0.35 解析模板：admin/super_admin 可维护（editor 只读市场、不写模板）——勿用含 editor 的 canEdit */
+  const canManageTemplates = computed(() => ['admin', 'super_admin'].includes(role))
 
   /* 审批页「我的提交」：我创建的采集源 */
   const mySubmissions = computed(() =>
@@ -168,6 +170,46 @@ export const useSourceStore = defineStore('sources', () => {
       const r = await app.api('/api/v1/crawl/templates')
       templates.value = await r.json()
     } catch (e) { templates.value = []; templatesErr.value = e.message || '模板目录加载失败' }
+  }
+
+  /* ── 解析模板（v0.35 实体化：admin 维护 / editor+ 建源时引用 / 全角色市场只读目录）── */
+  const isTemplateManager = computed(() => canManageTemplates.value)
+
+  /* 模板血缘展示（目录里找 id → {name,builtin}；未加载/找不到 → null）。 */
+  function templateInfo(id) {
+    if (!id) return null
+    const t = templates.value.find(x => x.id === id)
+    return t ? { name: t.name, builtin: !!t.builtin } : null
+  }
+
+  async function saveTemplate(payload, id = '') {
+    const r = id
+      ? await app.api('/api/v1/crawl/templates/' + id, { method: 'PUT', body: payload })
+      : await app.api('/api/v1/crawl/templates', { method: 'POST', body: payload })
+    const j = await r.json()
+    app.t(id ? '模板已更新' : '模板已保存')
+    await loadTemplates()
+    return j
+  }
+
+  async function removeTemplate(id) {
+    try {
+      await app.api('/api/v1/crawl/templates/' + id, { method: 'DELETE' })
+      app.t('模板已删除')
+    } catch (e) {
+      // 孤儿守卫 → 409（detail 列引用方），普通错误 toast 原样
+      app.t(e.message || '删除失败', 'error')
+      throw e
+    }
+    await loadTemplates()
+  }
+
+  async function duplicateTemplate(id) {
+    const r = await app.api('/api/v1/crawl/templates/' + id + '/duplicate', { method: 'POST' })
+    const j = await r.json()
+    app.t('已复制模板，可在「复制模板」弹窗基础上修改')
+    await loadTemplates()
+    return j
   }
 
   async function loadUsage(page = 1, pageSize = 50, silent = false) {
@@ -419,7 +461,7 @@ export const useSourceStore = defineStore('sources', () => {
 
   return {
     sources, pending, versions, runs, recentTasks, tasks, tasksTotal, tasksAllTotal, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
-    isSuper, canEdit, kpis, username,
+    isSuper, canEdit, isTemplateManager, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
     adminDatasources, adminDsLoaded,
@@ -428,5 +470,6 @@ export const useSourceStore = defineStore('sources', () => {
     setExtractionLink, setAutoApprove,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, toggleEnabled, resumeSource, resetSeen, restoreVersion, removeVersion, getVersionDetail,
+    templateInfo, saveTemplate, removeTemplate, duplicateTemplate,
   }
 })

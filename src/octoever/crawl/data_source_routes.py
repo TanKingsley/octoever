@@ -19,6 +19,7 @@ from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .data_source_store import DS_CATEGORIES, get_data_source_store
 from .security import bare_domain, find_blacklisted, find_internal_targets
+from .template_store import get_crawl_template_store
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,15 @@ def _validate_url(v: str) -> str:
     if bad:
         raise HTTPException(status_code=400, detail="入口链接命中全局域名黑名单：" + "、".join(bad[:3]))
     return u
+
+
+def _check_url_template(tenant: str, template_id) -> None:
+    """入口链接模板血缘校验：template_id 非空时必须命中内置或本租户用户模板（否则 400）。"""
+    tid = (template_id or "").strip()
+    if not tid:
+        return
+    if get_crawl_template_store().resolve(tenant, tid) is None:
+        raise HTTPException(status_code=400, detail=f"模板不存在: {tid}")
 
 
 def _check_category(v) -> str:
@@ -248,6 +258,7 @@ async def add_ds_url(ds_id: str, req: dict, request: Request):
     tenant = get_tenant(request)
     if req.get("url"):
         req["url"] = _validate_url(req.get("url"))
+    _check_url_template(tenant, req.get("template_id"))
     try:
         item = _store().add_url(tenant, ds_id, req)
     except ValueError as e:
@@ -268,6 +279,7 @@ async def update_ds_url(ds_id: str, url_id: str, req: dict, request: Request):
         raise HTTPException(status_code=404, detail="数据源不存在")
     if req.get("url"):
         req["url"] = _validate_url(req.get("url"))
+    _check_url_template(tenant, req.get("template_id"))
     try:
         item = store.update_url(tenant, ds_id, url_id, req)
     except ValueError as e:

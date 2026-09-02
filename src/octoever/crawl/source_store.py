@@ -46,7 +46,7 @@ SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 # （fields/extract_config_id/to_rag 为历史遗留死键，引擎全链路不读，已删——见 P2-A6/C1。
 # incremental 曾同为死键，v0.34 复用为持续增量真实开关；存量孤儿值已由迁移 c4d5e6f7a8b9 全量剔除）
 _EDITABLE_KEYS = (
-    "name", "type", "seeds", "allowed_domains", "data_source_id", "respect_robots", "user_agent",
+    "name", "type", "seeds", "allowed_domains", "data_source_id", "template_id", "respect_robots", "user_agent",
     "fetch", "parse", "schedule", "output", "incremental",
     "raw_retention_days", "enabled",
     "drift", "crawl", "alerts",
@@ -260,6 +260,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "seeds": _str_list(item.get("seeds")),
         "allowed_domains": _str_list(item.get("allowed_domains")),
         "data_source_id": (item.get("data_source_id") or "").strip(),  # 归属数据源（站点台账）sds_*
+        "template_id": (item.get("template_id") or "").strip()[:64],  # 来源解析模板血缘（utpl_* 或内置 id，可空）
         "respect_robots": bool(item.get("respect_robots", True)),
         "user_agent": (item.get("user_agent") or "OctoEverDataBot/1.0").strip(),
         "fetch": _normalize_fetch(fetch),
@@ -381,6 +382,8 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                                 target[k] = _normalize_alerts(base)
                     elif k == "data_source_id":
                         target[k] = str(patch[k] or "").strip()
+                    elif k == "template_id":
+                        target[k] = str(patch[k] or "").strip()[:64]  # 纯血缘引用（不触发重审批）
                     else:
                         target[k] = patch[k]
             target["updated_at"] = _now_iso()

@@ -96,7 +96,11 @@
                 <span class="preset-row-idx">{{ i + 1 }}</span>
                 <div class="preset-fields">
                   <div class="form-group">
-                    <label class="form-label"><span>种子 URL <span class="req">*</span></span></label>
+                    <!-- v0.35 只读血缘徽标：编辑带 lineage 的入口链接时提示关联模板（此编辑器不提供模板下拉，见站点详情抽屉） -->
+                    <label class="form-label"><span>种子 URL <span class="req">*</span></span>
+                      <span v-if="urlTplInfo(lk)" class="tag" :style="tplBadgeStyle(urlTplInfo(lk).builtin)"
+                            :title="'关联模板：' + urlTplInfo(lk).name">{{ urlTplInfo(lk).builtin ? '内置' : '模板' }}·{{ urlTplInfo(lk).name }}</span>
+                    </label>
                     <input class="form-input" v-model="lk.url" placeholder="如 /xxgk/tzgg 或完整 URL" />
                   </div>
                   <div class="form-group">
@@ -139,15 +143,17 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useDataSourceStore, CATEGORIES, URL_TYPE_LABEL } from '../stores/dataSources.js'
+import { useSourceStore } from '../stores/sources.js'
 import { useConfirmStore } from '../stores/confirm.js'
 
 const props = defineProps({ ds: { type: Object, default: null } })
 const emit = defineEmits(['close', 'saved'])
 const app = useAppStore()
 const dsStore = useDataSourceStore()
+const srcStore = useSourceStore()  // v0.35 血缘徽标读模板目录
 const confirm = useConfirmStore()
 
 const isEdit = computed(() => !!(props.ds && props.ds.id))
@@ -177,6 +183,7 @@ function reset() {
     links.value = (d.urls || []).map(u => ({
       key: 'lk_' + (++linkSeq), id: u.id, url: u.url || '', url_desc: u.url_desc || '',
       url_type: u.url_type || 'list', enabled: u.enabled !== false,
+      template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),  // v0.35 双键回填防抹除
     }))
   } else {
     form.value = blank()
@@ -199,9 +206,18 @@ watch(tagsText, v => {
 watch([form, links], () => { if (hydrated.value) dirty.value = true }, { deep: true })
 
 function addLink() {
-  links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true })
+  links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' })
 }
 function removeLink(i) { links.value.splice(i, 1) }
+
+/* v0.35 只读血缘徽标：查模板目录（缺失时后端下拉也有同名兜底）；目录加载完成后响应式自动补显 */
+function urlTplInfo(u) { return (u && u.template_id) ? srcStore.templateInfo(u.template_id) : null }
+function tplBadgeStyle(builtin) {
+  return builtin
+    ? { marginLeft: '8px', background: 'var(--c-accent-soft)', color: 'var(--c-accent)', borderColor: 'transparent' }
+    : { marginLeft: '8px', background: 'var(--c-success-light)', color: 'var(--c-success)', borderColor: 'transparent' }
+}
+onMounted(() => { if (!srcStore.templates.length) srcStore.loadTemplates() })
 
 function validateStep1() {
   if (!form.value.name.trim()) { app.t('站点名称不能为空', 'error'); return false }

@@ -139,11 +139,14 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     }
 
     for (const u of cur) {
-      const body = { url: (u.url || '').trim(), url_desc: u.url_desc || '', url_type: u.url_type || 'list', enabled: u.enabled !== false }
+      // v0.35 模板血缘 + 备注：行对象带 template_id/remark 一并上送；归一 ||'' 防带血缘存量行被抹
+      const body = { url: (u.url || '').trim(), url_desc: u.url_desc || '', url_type: u.url_type || 'list',
+                     enabled: u.enabled !== false, template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim() }
       if (!body.url) { failures.push({ url: '', reason: '种子 URL 为空' }); continue }
       const old = byId.get(u.id)
       if (u.id && old) {
-        if (old.url !== body.url || (old.url_desc || '') !== body.url_desc || (old.url_type || '') !== body.url_type || !!old.enabled !== !!body.enabled) {
+        if (old.url !== body.url || (old.url_desc || '') !== body.url_desc || (old.url_type || '') !== body.url_type
+            || !!old.enabled !== !!body.enabled || (old.template_id || '') !== body.template_id || (old.remark || '') !== body.remark) {
           await call(body, u.id)
         }
       } else {

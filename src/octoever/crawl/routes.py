@@ -55,6 +55,7 @@ from .source_store import (
     STATUS_REJECTED,
     get_crawl_source_store,
 )
+from .template_store import get_crawl_template_store
 from .templates import TEMPLATES, get_template
 from .usage import compute_usage
 from .versioning import (
@@ -107,6 +108,20 @@ def _validate_source(item: dict) -> None:
         if not s.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail=f"种子 URL 必须为 http(s): {s}")
     # 授权域名可留空 = 不限制域名（引擎 _allowed 空数组全放行）；非空时引擎逐 URL 校验
+
+
+def _check_template_ref(tenant: str, req: dict) -> None:
+    """建源血缘校验：template_id 非空时必须命中内置或本租户用户模板（不存在 → 400）。
+
+    纯血缘引用，只校验存在性，不改变任何运行时行为（不触发重审批）。
+    """
+    if "template_id" not in req:
+        return
+    tid = (req.get("template_id") or "").strip()
+    if not tid:
+        return
+    if get_crawl_template_store().resolve(tenant, tid) is None:
+        raise HTTPException(status_code=400, detail=f"模板不存在: {tid}")
 
 
 def _resolve_data_source_link(tenant: str, req: dict, existing: dict | None) -> None:
@@ -287,19 +302,91 @@ async def get_crawl_usage(request: Request, page: int = 1, page_size: int = 50):
 
 @router.get("/templates")
 async def list_crawl_templates(request: Request):
-    """预置采集源模板市场（只读目录）。前端「从模板创建」选中后回填表单，填入种子/域名即可保存。"""
+    """模板市场：内置 preset + 本租户用户模板 合并目录（viewer 可读，用户模板带 builtin:false）。"""
     _require_role(request, "viewer")
-    return TEMPLATES
+    return get_crawl_template_store().catalog(get_tenant(request))
 
 
 @router.get("/templates/{template_id}")
 async def get_crawl_template(template_id: str, request: Request):
-    """单个模板详情（含 source 结构预设）。"""
+    """单个模板详情（内置或用户模板，附 builtin 标志）。"""
     _require_role(request, "viewer")
-    t = get_template(template_id)
+    t = get_crawl_template_store().resolve(get_tenant(request), template_id)
     if t is None:
         raise HTTPException(status_code=404, detail="模板不存在")
     return t
+
+
+# ── 解析模板管理（admin 维护，租户级，见 crawl/template_store.py） ──
+
+
+def _template_not_found_or_builtin(template_id: str) -> HTTPException:
+    """删除/编辑用户模板的 404 与「内置只读」区分。"""
+    if get_template(template_id) is not None:
+        return HTTPException(status_code=400, detail="内置模板为系统只读，不可编辑/删除")
+    return HTTPException(status_code=404, detail="模板不存在")
+
+
+@router.post("/templates")
+async def create_crawl_template(req: dict, request: Request):
+    """新建用户解析模板（admin）。模板不含种子/域名/落库去向，安全归一化后落 Tenant.config。"""
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    username = request.scope.get("username", "")
+    try:
+        item = get_crawl_template_store().create(tenant, req, username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if item is None:
+        raise HTTPException(status_code=404, detail="空间不存在")
+    item["builtin"] = False
+    _log(request, "解析模板创建", f"name={item['name']} id={item['id']}")
+    return item
+
+
+@router.put("/templates/{template_id}")
+async def update_crawl_template(template_id: str, req: dict, request: Request):
+    """更新用户解析模板（admin；仅白名单顶层键 + source 归一化全量替换）。"""
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    try:
+        item = get_crawl_template_store().update(tenant, template_id, req)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if item is None:
+        raise _template_not_found_or_builtin(template_id)
+    item["builtin"] = False
+    _log(request, "解析模板更新", f"id={template_id}")
+    return item
+
+
+@router.delete("/templates/{template_id}")
+async def delete_crawl_template(template_id: str, request: Request):
+    """删除用户解析模板（admin）。仍被采集源/站点入口引用 → 409（孤儿守卫，只扫本租户）。"""
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    try:
+        ok = get_crawl_template_store().delete(tenant, template_id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    if not ok:
+        raise _template_not_found_or_builtin(template_id)
+    _log(request, "解析模板删除", f"id={template_id}")
+    return {"status": "deleted", "id": template_id}
+
+
+@router.post("/templates/{template_id}/duplicate")
+async def duplicate_crawl_template(template_id: str, request: Request):
+    """复制模板（admin）：源可为内置或本租户用户模板，name 加「（副本）」生成新用户模板。"""
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    username = request.scope.get("username", "")
+    item = get_crawl_template_store().duplicate(tenant, template_id, username)
+    if item is None:
+        raise HTTPException(status_code=404, detail="模板不存在")
+    item["builtin"] = False
+    _log(request, "解析模板复制", f"src={template_id} -> {item['id']}")
+    return item
 
 
 @router.get("/cron/describe")
@@ -367,6 +454,7 @@ async def create_source(req: dict, request: Request):
     _require_role(request, "editor")
     tenant = get_tenant(request)
     _validate_source(req)
+    _check_template_ref(tenant, req)
     _resolve_data_source_link(tenant, req, None)
     _internal_target_block(req, None)
     _blacklist_block(req, None)
@@ -412,6 +500,7 @@ async def update_source(source_id: str, req: dict, request: Request):
             if not sensitive_edit:
                 req["enabled"] = True
         _validate_source(req)
+        _check_template_ref(tenant, req)
         _internal_target_block(req, source)
         _blacklist_block(req, source)
     updated = store.update(tenant, source_id, req)

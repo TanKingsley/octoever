@@ -45,8 +45,8 @@ URL_TYPES = ("home", "list", "detail", "topic", "api")  # 首页/列表页/详�
 # 创建后允许直接编辑的顶层字段
 _EDITABLE_KEYS = ("name", "domain", "category", "tags", "description", "site_remark", "enabled")
 
-# 入口链接可编辑字段
-_URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled")
+# 入口链接可编辑字段（v0.35：+template_id 站点预设模板血缘 / remark 备注）
+_URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled", "template_id", "remark")
 
 
 def _now_iso() -> str:
@@ -322,6 +322,8 @@ class DataSourceStore(TenantConfigStoreMixin):
                 "url_desc": (item.get("url_desc") or "").strip()[:200],
                 "url_type": (item.get("url_type") or "list").strip() or "list",
                 "enabled": bool(item.get("enabled", True)),
+                "template_id": (item.get("template_id") or "").strip()[:64],  # 站点预设模板血缘（可空）
+                "remark": (item.get("remark") or "").strip()[:200],  # 备注（≤200）
                 "created_at": _now_iso(),
             }
             target.setdefault("urls", []).append(url_item)
@@ -374,6 +376,8 @@ class DataSourceStore(TenantConfigStoreMixin):
                     "url_desc": (item.get("url_desc") or "").strip()[:200],
                     "url_type": (item.get("url_type") or "list").strip() or "list",
                     "enabled": bool(item.get("enabled", True)),
+                    "template_id": (item.get("template_id") or "").strip()[:64],
+                    "remark": (item.get("remark") or "").strip()[:200],
                     "created_at": _now_iso(),
                 })
                 added += 1
@@ -424,6 +428,10 @@ class DataSourceStore(TenantConfigStoreMixin):
                         url_item[k] = str(patch[k]).strip()[:200]
                     elif k == "url_type":
                         url_item[k] = str(patch[k]).strip() or "list"
+                    elif k == "template_id":
+                        url_item[k] = str(patch[k] or "").strip()[:64]  # 空串 = 清模板血缘
+                    elif k == "remark":
+                        url_item[k] = str(patch[k]).strip()[:200]
                     else:
                         url_item[k] = bool(patch[k])
             target["updated_at"] = _now_iso()

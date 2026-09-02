@@ -84,7 +84,10 @@
                      :aria-label="u.url" @click="pickUrl(u)" @keyup.enter="pickUrl(u)">
                   <span class="preset-select-radio"><span v-html="app.icons.check"></span></span>
                   <div class="preset-select-info">
-                    <div class="preset-select-name">{{ u.url_desc || URL_TYPE_LABEL[u.url_type] || u.url_type }}</div>
+                    <div class="preset-select-name">
+                      {{ u.url_desc || URL_TYPE_LABEL[u.url_type] || u.url_type }}
+                      <span v-if="urlTplInfo(u)" class="tag" :style="tplBadgeStyle(urlTplInfo(u).builtin)">{{ urlTplInfo(u).builtin ? '内置' : '模板' }}·{{ urlTplInfo(u).name }}</span>
+                    </div>
                     <div class="preset-select-meta mono">{{ u.url }}</div>
                   </div>
                 </div>
@@ -752,6 +755,7 @@ const dsOk = ref(false)
 onMounted(async () => {
   store.loadCrawlConfig()  // 全局域名黑名单等运行配置（表单实时警告）
   dsStore.loadDataSources()  // 归属站点下拉候选（静默）
+  if (!store.templates.length) store.loadTemplates()  // 预设栏目模板血缘徽标兜底（首帧未加载时）
   try {
     const r = await app.api('/api/v1/admin/datasources', { _silent: true })
     const arr = await r.json()
@@ -783,6 +787,7 @@ function _modeOf(out) {
 function blank() {
   return {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
+    template_id: '',  // v0.35 解析模板血缘（模板市场/预设栏目下落，纯引用不触发重审批）
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
@@ -801,6 +806,7 @@ function blank() {
 function applyTemplate(t) {
   const s = t.source || {}
   const b = blank()
+  form.template_id = t.id || ''  // 模板血缘（保存后 cs 落该引用，删除守卫扫描它）
   form.name = t.name || ''
   form.type = s.type || b.type
   form.respect_robots = s.respect_robots ?? b.respect_robots
@@ -924,6 +930,7 @@ if (isEdit) {
   form.crawl = { max_depth: c.max_depth ?? 4, max_pages: c.max_pages ?? 500, min_content_len: c.min_content_len ?? 300 }
   form.data_source_id = (s.data_source_id || '').trim()  // 编辑预填归属站点
   form.link_mode = form.data_source_id ? 'linked' : ''
+  form.template_id = (s.template_id || '').trim()  // 编辑回显模板血缘（纯引用键）
   syncChecks()  // 只读对齐勾选（不覆盖既有 seeds，lastSeedSource 防重填）
 }
 
@@ -955,6 +962,14 @@ function mapUrlType(t) {
   if (t === 'api') return 'api'
   return 'list_page'   // home / list / topic → 列表页
 }
+/* 预设栏目模板血缘（v0.35）：入口链接带 template_id → 建源时血缘下落（url 行徽标读取） */
+function urlTplInfo(u) { return (u && u.template_id) ? store.templateInfo(u.template_id) : null }
+function tplBadgeStyle(builtin) {
+  return builtin
+    ? { marginLeft: '6px', background: 'var(--c-accent-soft)', color: 'var(--c-accent)', borderColor: 'transparent' }
+    : { marginLeft: '6px', background: 'var(--c-success-light)', color: 'var(--c-success)', borderColor: 'transparent' }
+}
+
 function pickUrl(u) {
   const ds = selectedDs.value
   form.link_mode = 'linked'
@@ -962,6 +977,7 @@ function pickUrl(u) {
   form.name = `${(ds && ds.name) || '站点'}·${u.url_desc || URL_TYPE_LABEL[u.url_type] || u.url_type}`
   form.seeds = u.url
   form.type = mapUrlType(u.url_type)
+  form.template_id = (u.template_id || '').trim()  // 血缘下落；预设无模板则清空（不留陈旧引用）
   selectedUrl.value = u.id
 }
 /* 更多设置：保留 QUICK 已回填的名称/种子/类型，进入完整向导继续配 */
@@ -1165,6 +1181,7 @@ function buildPayload() {
     seeds: lst(form.seeds),
     allowed_domains: lst(form.allowed_domains),
     data_source_id: (form.data_source_id || '').trim(),  // 归属站点（站点台账，sds_*；后端强约束）
+    template_id: (form.template_id || '').trim(),  // 解析模板血缘（v0.35，空串=无血缘）
     respect_robots: form.respect_robots,
     user_agent: form.user_agent.trim() || 'OctoEverDataBot/1.0',
     fetch: {
