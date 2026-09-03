@@ -759,7 +759,8 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
       站点档合并之后强制写入 fetch.render（仅本次 preview，不改站点 access 配置）；属编辑器手动探针语义。
     - P3 护栏（本端点内全部落地）：每用户限流（静态 10/min · 渲染 3/min，超限 HTTP 429 + Retry-After）
       → Redis 5min 快照缓存（同「租户+用户+URL+规则+渲染」命中直接复用上次 ok 结果，响应带 `cached:true`；
-      命中同样消耗一次预览额度，防高频打缓存穿透真抓）→ 超时硬墙（静态 10s；渲染 60s 默认，env
+      命中同样消耗一次预览额度，防高频打缓存穿透真抓；body `no_cache:true`=手动强抓：忽略快照读取、真打
+      目标页，仍写快照，`no_cache` 不进缓存 key）→ 超时硬墙（静态 10s；渲染 60s 默认，env
       `crawl_preview_render_timeout_seconds` 可调）→ 0 命中 `diagnosis` 归因
       （blocked / no_content / render_degraded / other + `suggests_render`）。
     """
@@ -814,13 +815,20 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         raise HTTPException(status_code=429, detail=e.message,
                             headers={"Retry-After": str(int(e.retry_after))})
     # P3-③ Redis 5min 快照缓存：命中直接复用上次 ok 结果，不再真抓目标页。
+    # 手动「重新抓取」（面板 no_cache=true）= 强制真抓：跳过快照读取、真打目标页，仍写快照。
+    # no_cache 不参与缓存 key（_stable_config 只抽固定字段子集）→ 与自动请求同 key，绕读不污染缓存。
     preview_key = preview_cache_key(tenant, username, req, fetch_limit, render_mode)
-    cache_hit = preview_cache_get(preview_key)
+    no_cache = bool(req.get("no_cache") or False)
+    cache_hit = None if no_cache else preview_cache_get(preview_key)
     if isinstance(cache_hit, dict) and cache_hit.get("ok"):
         cache_hit["cached"] = True
         logger.info("试抓预览[缓存命中] user=%s mode=%s url=%s —— 5min 快照直接复用，未真抓",
                     username, render_mode, _preview_seed(run_source))
         return cache_hit
+    if no_cache and preview_cache_get(preview_key):
+        # 有快照但被手动强抓越过：单独落一行，避免排障时误以为又复用了旧结果
+        logger.info("试抓预览[强制真抓] user=%s mode=%s url=%s —— 手动重抓：忽略 5min 快照，真打目标页",
+                    username, render_mode, _preview_seed(run_source))
 
     stats: dict = {"fetched": 0}
     # P3-④ 超时硬墙按模式取：静态 10s（httpx 快，命中即知）；渲染走 settings

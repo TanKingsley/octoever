@@ -1095,6 +1095,9 @@ async function runDebugPreview(draft) {
     data_path: String(draft.data_path || '').trim(),
     url_field: String(draft.url_field || '').trim(),
   })
+  /* 手动「重新抓取」= 强制真抓（no_cache=true → 后端忽略 5min 快照读取、真打目标页，仍写快照）；
+     自动重抓（规则/模式变）走 no_cache=false → 命中快照仍复用。no_cache 不参与后端缓存 key。 */
+  payload.no_cache = !!draft.no_cache
   /* 浏览器渲染模式：调试期临时覆盖本次预览渲染方式（后端 effective_source 合并后强制写 fetch.render=playwright，
      仅本次 preview，不改站点 access 配置）；空/非 playwright 即清除让后端按默认走。
      面板「渲染等待」控件一并仅本次生效：覆盖 req.fetch.render_wait（0=关闭稳定化；空/非法回退默认 15）。 */

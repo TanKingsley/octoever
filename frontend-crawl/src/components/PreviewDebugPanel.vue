@@ -27,7 +27,9 @@
           </div>
           <span class="pd-lamp" :class="status" role="status" :aria-label="'状态：' + stateText"
                 :title="lampTitle"></span>
-          <button class="btn btn-primary pd-run" :disabled="running" @click="startRun">
+          <button class="btn btn-primary pd-run" :disabled="running"
+                  :title="running ? '' : '手动触发 = 强制真抓一次（忽略 5min 快照缓存，直接请求目标页）；自动重抓仍按规则变化判断'"
+                  @click="startRun(true)">
             <span v-if="running" class="spinner"></span>
             <span v-else v-html="app.icons.refresh"></span>
             <span>{{ running ? '抓取中…' : (result ? '重新抓取' : '开始抓取') }}</span>
@@ -51,7 +53,7 @@
             </div>
             <div v-if="result" class="pd-stage-stat">
               <span><b>{{ result.fetched }}</b> 次抓取</span><i></i><span><b>{{ result.count }}</b> 条命中</span>
-              <span v-if="result.cached" class="pd-cached" title="同「租户+用户+URL+解析规则+渲染方式」5 分钟内命中快照缓存，未重抓目标页">· 缓存</span>
+              <span v-if="result.cached" class="pd-cached" title="同「租户+用户+URL+解析规则+渲染方式」5 分钟内命中快照缓存，未重抓目标页；点右上「重新抓取」可强制真抓一次">· 缓存</span>
             </div>
           </div>
 
@@ -515,7 +517,7 @@ watch(logLines, () => {
   if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
 }, { flush: 'post' })
 
-async function startRun() {
+async function startRun(forceFetch = false) {
   if (running.value) return
   running.value = true
   status.value = 'running'
@@ -524,7 +526,9 @@ async function startRun() {
   hits.selector = null              // 新一次抓取 → 命中徽标复位待新 HLC
   hits.content_selector = null
   try {
-    const r = await props.run({ ...draft, mode: mode.value, render_wait: renderWait.value })
+    /* forceFetch（手动点「重新抓取」/「开始抓取」）= 强制真抓：后端忽略 5min 快照读取、真打目标页。
+       自动重抓（规则/模式变）与首次 onMounted 走默认 false → 命中快照仍复用。no_cache 不进缓存 key。 */
+    const r = await props.run({ ...draft, mode: mode.value, render_wait: renderWait.value, no_cache: forceFetch })
     if (!r || !r.ready) {
       result.value = null
       if (r && r.missing && r.missing.length) {
