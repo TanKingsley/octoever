@@ -51,10 +51,7 @@
           <div class="form-card">
             <div class="form-card-head"><span class="num">①</span><b>选择归属站点</b></div>
             <div class="form-card-body">
-              <select class="form-select" v-model="form.data_source_id" @change="onQuickSite">
-                <option value="">选择站点…</option>
-                <option v-for="d in linkedOptions" :key="d.id" :value="d.id">{{ d.name }}（{{ d.domain }}）</option>
-              </select>
+              <SiteSelect v-model="form.data_source_id" :options="linkedOptions" @pick="onQuickSite" />
               <div v-if="form.link_mode === 'linked' && selectedDs" class="lock-hint">
                 <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
                 主域名由站点决定（<b>{{ selectedDs.domain }}</b>），种子 URL 须在该主域名内。
@@ -145,10 +142,7 @@
                     <label class="chk-row"><input type="radio" value="linked" v-model="form.link_mode" /> 归属已有站点</label>
                   </div>
                   <template v-if="form.link_mode === 'linked'">
-                    <select class="form-select" v-model="form.data_source_id" style="margin-top:8px">
-                      <option value="">选择站点…</option>
-                      <option v-for="d in linkedOptions" :key="d.id" :value="d.id">{{ d.name }}（{{ d.domain }}）</option>
-                    </select>
+                    <SiteSelect v-model="form.data_source_id" :options="linkedOptions" style="margin-top:8px" />
                     <div v-if="selectedDs" class="lock-hint">
                       <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
                       主域名由站点决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改；种子 URL 须在该主域名内。
@@ -244,10 +238,7 @@
                   <label class="chk-row"><input type="radio" value="linked" v-model="form.link_mode" /> 归属已有站点</label>
                 </div>
                 <template v-if="form.link_mode === 'linked'">
-                  <select class="form-select" v-model="form.data_source_id" style="margin-top:8px">
-                    <option value="">选择站点…</option>
-                    <option v-for="d in linkedOptions" :key="d.id" :value="d.id">{{ d.name }}（{{ d.domain }}）</option>
-                  </select>
+                  <SiteSelect v-model="form.data_source_id" :options="linkedOptions" style="margin-top:8px" />
                   <div v-if="selectedDs" class="lock-hint">
                     <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
                     主域名由站点决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改（服务端强制）；种子 URL 须在该主域名内。
@@ -624,6 +615,7 @@ import { useSourceStore, TYPE_LABEL, TYPE_DESC } from '../stores/sources.js'
 import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import PreviewDebugPanel from './PreviewDebugPanel.vue'  // 试抓预览调试工作台（骨架）
+import SiteSelect from './SiteSelect.vue'  // 站点下拉自绘（替换原生 select：玻璃主题下原生弹层灰字/灰条不可控）
 
 const props = defineProps({
   source: { type: Object, default: null },
@@ -738,7 +730,7 @@ const dss = ref([])
 const dsOk = ref(false)
 onMounted(async () => {
   store.loadCrawlConfig()  // 全局域名黑名单等运行配置（表单实时警告）
-  dsStore.loadDataSources()  // 归属站点下拉候选（静默）
+  if (!dsStore.dataSources.length) dsStore.loadDataSources()  // 归属站点候选：仅在空时拉（站点档案侧 CRUD 已刷新 store）
   if (!store.templates.length) store.loadTemplates()  // 预设栏目模板血缘徽标兜底（首帧未加载时）
   try {
     const r = await app.api('/api/v1/admin/datasources', { _silent: true })
@@ -939,7 +931,12 @@ function onSeedCheck() {
 /* ── QUICK 屏（快捷模式）：归属站点 → 预设栏目一键回填 ── */
 const selectedUrl = ref(null)
 function onQuickSite() {
-  form.link_mode = 'linked'   // data_source_id watch 随之强制 allowed_domains = 该站点主域名
+  form.link_mode = 'linked'   // 归属就位；同 tick 把主域名/勾选同步到位（独立于 watcher，杜绝跨 tick 竞态）
+  const ds = dsStore.dataSources.find(d => d.id === form.data_source_id)
+  if (ds) {
+    form.allowed_domains = ds.domain
+    syncChecks()
+  }
   selectedUrl.value = null
 }
 function mapUrlType(t) {
@@ -985,13 +982,21 @@ watch(() => dsStore.dataSources, list => {
   }
 })
 
-/* 切归属模式 / 换站点 → 强制主域名 = 该源域名，并对齐勾选 */
+/* 换站点（linked 态）→ 强制主域名 = 该源域名，并对齐勾选。
+   注意：此 watcher 不再负责在 mode!=linked 时清空 data_source_id——
+   首次选站点时若更新恰跨 tick（先落 id、后置 link_mode=linked），清空分支会把刚选的 id 抹掉，
+   表现为「第一次永远选不到，第二次才有」。清空职责下放给下方 link_mode-only watcher，
+   仅在用户显式切回「不归属」时执行（选站点路径天然同/紧邻 tick，不再误伤）。 */
 watch([() => form.link_mode, () => form.data_source_id], ([mode, id]) => {
-  if (mode !== 'linked') { form.data_source_id = ''; return }
+  if (mode !== 'linked') return
   const ds = dsStore.dataSources.find(d => d.id === id)
   if (!ds) return
   form.allowed_domains = ds.domain  // 与后端 _resolve_data_source_link 同语义（服务端再次兜底）
   syncChecks()
+})
+/* 显式切「不归属」→ 清空归属站点（下次再切回「归属」不留陈旧预选） */
+watch(() => form.link_mode, (mode) => {
+  if (mode !== 'linked') form.data_source_id = ''
 })
 
 /* B轮：已归属 → 传输展示行同步站点档案 access（源级 fetch 传输已被服务端剥离，此处仅让禁用行显示真实生效值）。
