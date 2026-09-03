@@ -346,6 +346,36 @@ class TestCache:
             assert c.post("/api/v1/crawl/preview", json=_sample()).status_code == 200
         assert len(calls) == 2, "缓存打 no-op 时相同请求也应每次真跑"
 
+    def test_no_cache_field_not_in_cache_key(self):
+        """no_cache 只控制是否读快照，不参与缓存 key（与自动请求同 key，绕读不污染）。"""
+        from octoever.crawl.preview_cache import cache_key
+        base = _sample()
+        assert cache_key("t", "u", base, 5, "") == cache_key("t", "u", {**base, "no_cache": True}, 5, "")
+
+    def test_manual_no_cache_bypasses_snapshot(self, _users, monkeypatch):
+        """手动「重新抓取」(no_cache=true)：无视已有 ok 快照真打目标页，ok 后仍写回快照。"""
+        import octoever.crawl.routes as routes
+        calls, writes = [], []
+
+        async def cap(*a, **kw):
+            calls.append(1)
+            return [{"_url": "https://example.com/x", "_title": "真抓", "content": "C"}]
+
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", cap)
+        monkeypatch.setattr(routes, "preview_cache_get", lambda key: {  # 已有 5min ok 快照
+            "ok": True, "fetched": 9, "count": 9,
+            "items": [{"url": "https://example.com/x", "title": "旧快照", "content": "old"}],
+            "html": "", "html_url": "", "logs": []})
+        monkeypatch.setattr(routes, "preview_cache_set", lambda *a, **k: writes.append(a))
+        r = _client("gp_editor").post("/api/v1/crawl/preview",
+                                      json=_sample(fetch={"render": "playwright"}, no_cache=True))
+        assert r.status_code == 200
+        body = r.json()
+        assert body.get("cached") is not True
+        assert body["ok"] is True
+        assert body["items"][0]["title"] == "真抓", "手动 no_cache 必须真抓，不得复用旧快照"
+        assert len(calls) == 1 and len(writes) == 1, "强抓仍真跑且 ok 后写回快照"
+
 
 # ───────────────────────── 0 命中诊断（纯函数） ─────────────────────────
 
