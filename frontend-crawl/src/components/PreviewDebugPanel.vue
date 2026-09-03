@@ -45,6 +45,7 @@
             </div>
             <div v-if="result" class="pd-stage-stat">
               <span><b>{{ result.fetched }}</b> 次抓取</span><i></i><span><b>{{ result.count }}</b> 条命中</span>
+              <span v-if="result.cached" class="pd-cached" title="同「租户+用户+URL+解析规则+渲染方式」5 分钟内命中快照缓存，未重抓目标页">· 缓存</span>
             </div>
           </div>
 
@@ -158,7 +159,8 @@
               </div>
               <div v-else class="pd-empty small">
                 <b>0 条命中</b>
-                <p class="pd-empty-p muted">检查「条目选择器」是否匹配目标页实际 DOM；若页面为 JS 动态渲染，可切右上「浏览器渲染」模式重抓（可视化区同步看高亮）。过程日志见右侧。</p>
+                <p class="pd-empty-p muted">{{ (result.diagnosis && result.diagnosis.message) || '检查「条目选择器」是否匹配目标页实际 DOM；若页面为 JS 动态渲染，可切右上「浏览器渲染」模式重抓（可视化区同步看高亮）。过程日志见右侧。' }}</p>
+                <p v-if="result.diagnosis && result.diagnosis.suggests_render" class="pd-empty-p muted">提示：可切右上「浏览器渲染」模式重抓，对照可视化区高亮核对选择器。</p>
               </div>
             </template>
             <div v-else-if="result && !result.ok" class="pd-empty small">
@@ -441,7 +443,7 @@ async function startRun() {
       if (r && r.missing && r.missing.length) {
         errText.value = `必填未填：${r.missing.join('、')}。请关闭面板，在表单红框处补齐后重试。`
       } else {
-        errText.value = (r && r.reason) || '预览未执行'
+        errText.value = ((r && r.status === 429) ? '访问受限：' : '') + ((r && r.reason) || '预览未执行')
       }
       status.value = 'fail'
     } else {

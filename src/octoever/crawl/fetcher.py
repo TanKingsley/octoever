@@ -20,6 +20,21 @@ logger = logging.getLogger(__name__)
 
 _UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
 
+# 浏览器渲染并发上限（P3 护栏）：同一事件循环内并发 playwright 渲染 ≤ 5（无实例池时的软池化）。
+# 按 running loop 懒建 Semaphore → 生产单 uvicorn loop = 进程级；TestClient 每次新 loop 各自
+# 计 ≤5（避免 Semaphore 跨 loop 复用的 "different loop" 崩溃），测试也互不干扰。
+RENDER_CONCURRENCY_CAP = 5
+_render_sems: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+def _get_render_sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _render_sems.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(RENDER_CONCURRENCY_CAP)
+        _render_sems[loop] = sem
+    return sem
+
 
 def _charset_of(resp) -> str:
     """从 Content-Type 头提取声明编码（`text/html; charset=gb18030` → gb18030），无声明返回空串。"""
@@ -76,6 +91,8 @@ class CrawlFetcher:
         self._logged_in = False
         self._render = (render or "").strip()
         self._renderer = None
+        # P3 诊断信号：本次曾请求渲染但降级 httpx（engine 收尾读入 stats.render_degraded）
+        self.render_degraded = False
         # 全局域名黑名单（已归一化条目）：请求发起后遍历重定向链每一跳 host，命中即抛 BlacklistBlocked
         self._blacklist = blacklist or []
 
@@ -177,14 +194,17 @@ class CrawlFetcher:
         if self._renderer is None:
             from .renderer import PlaywrightRenderer
             self._renderer = PlaywrightRenderer()
-        try:
-            return await self._renderer.fetch(url, timeout=self._timeout)
-        except ImportError:
-            # playwright 未安装 → 本次及后续降级 httpx，不打断采集
-            logger.warning("playwright 未安装（需 `pip install playwright && playwright install chromium` 启用 JS 渲染）——降级为 httpx 抓取")
-            self._render = ""
-            self._renderer = None
-            return await self._http_fetch(url)
+        # P3 渲染并发上限：async with 内抛错也会自动释放信号量（ImportError 降级路径同）
+        async with _get_render_sem():
+            try:
+                return await self._renderer.fetch(url, timeout=self._timeout)
+            except ImportError:
+                # playwright 未安装 → 本次及后续降级 httpx，不打断采集
+                self.render_degraded = True
+                logger.warning("playwright 未安装（需 `pip install playwright && playwright install chromium` 启用 JS 渲染）——降级为 httpx 抓取")
+                self._render = ""
+                self._renderer = None
+                return await self._http_fetch(url)
 
     async def close(self) -> None:
         for client in self._clients:

@@ -59,6 +59,12 @@ from .source_store import (
 from .template_store import get_crawl_template_store
 from .templates import TEMPLATES, get_template
 from .usage import compute_usage
+# P3 试抓预览护栏：每用户限流 / Redis 快照缓存（C2 消费）/ 0 命中归因。
+# routes 直接绑定这些符号 → 测试 monkeypatch octoever.crawl.routes.preview_cache_* 即可隔离缓存。
+from .preview_cache import cache_key as preview_cache_key
+from .preview_cache import preview_cache_get, preview_cache_set
+from .preview_diagnosis import diagnose_zero_hits
+from .preview_limits import RateLimitedError, allow_preview
 from .versioning import (
     delete_version as _delete_version,
 )
@@ -73,6 +79,9 @@ from .versioning import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 试抓预览单请求硬预算（PRD P3-④ 10s 超时；引擎逐抓超时另行配置，不在此改）
+_PREVIEW_TIMEOUT_SECONDS = 10.0
 
 router = APIRouter(prefix="/crawl", tags=["crawl"])
 
@@ -732,9 +741,15 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     - SSRF 防护同新建：目标指向内网/私有网段直接 400；全局域名黑名单同拦截；
     - 可选 `force_render`（白名单 "playwright"）：**调试期临时覆盖**本次渲染方式——在 effective_source
       站点档合并之后强制写入 fetch.render（仅本次 preview，不改站点 access 配置）；属编辑器手动探针语义。
+    - P3 护栏（本端点内全部落地）：每用户限流（静态 10/min · 渲染 3/min，超限 HTTP 429 + Retry-After）
+      → Redis 5min 快照缓存（同「租户+用户+URL+规则+渲染」命中直接复用上次 ok 结果，响应带 `cached:true`；
+      命中同样消耗一次预览额度，防高频打缓存穿透真抓）→ 10s 硬超时 → 0 命中 `diagnosis` 归因
+      （blocked / no_content / render_degraded / other + `suggests_render`）。
     """
     _require_role(request, "editor")
     tenant = get_tenant(request)
+    username = request.scope.get("username") or ""
+    fetch_limit = max(1, min(int(fetch_limit), 10))  # 与 run 一致钳制，缓存 key 同口径
     # 归属数据源联动先于其余校验：归一 data_source_id → 禁用源 400 → 强置 allowed_domains=[ds.domain]
     # → 校验种子在其域内。与正式运行授权口径一致，后续 SSRF/黑名单/种子校验看到的都是强制后的域名。
     _resolve_data_source_link(tenant, req, None)
@@ -742,31 +757,58 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     _internal_target_block(req, None)
     _blacklist_block(req, None)
     source = {"id": "preview", "status": "approved", "enabled": True, **req}
+    # B 轮：预览若已归属站点 → 传输字段按**已存站点档**运行（探测通道 = 运行通道口径），
+    # 会话凭据仍取表单刚填的（ephemeral 源）；preview 直接 rate_per_min=0 不限速小样本。
+    run_source = effective_source(source, tenant)
+    force_render = str((req.get("force_render") or "")).strip()
+    if force_render in ("playwright",):
+        # 调试期强制覆盖：_TRANSPORT_KEYS 含 render，归属源会被站点档冲成默认空；
+        # 此处合并后再置位（浅拷贝，不动站点 access 配置）。
+        run_source = dict(run_source)
+        run_source["fetch"] = dict(run_source.get("fetch") or {})
+        run_source["fetch"]["render"] = force_render
+    # 实际生效渲染方式（effective 合并 + force_render 之后）——限流 / 缓存 key / 诊断同口径
+    render_mode = ((run_source.get("fetch") or {}).get("render") or "").strip()
+    uses_render = render_mode == "playwright"
     logs: list[str] = []
 
     def emit(level: str, msg: str) -> None:
         logs.append(f"{level} {msg}")
 
+    # P3-② 每用户限流：静态 10/min；渲染请求同时占渲染桶（3/min）。429 在 run try 之外抛出——
+    # 不被下方通用 except 吞成 ok:False，也不进缓存。
+    try:
+        allow_preview(tenant, username, uses_render=uses_render)
+    except RateLimitedError as e:
+        raise HTTPException(status_code=429, detail=e.message,
+                            headers={"Retry-After": str(int(e.retry_after))})
+    # P3-③ Redis 5min 快照缓存：命中直接复用上次 ok 结果，不再真抓目标页。
+    preview_key = preview_cache_key(tenant, username, req, fetch_limit, render_mode)
+    cache_hit = preview_cache_get(preview_key)
+    if isinstance(cache_hit, dict) and cache_hit.get("ok"):
+        cache_hit["cached"] = True
+        return cache_hit
+
     stats: dict = {"fetched": 0}
     try:
-        # B 轮：预览若已归属站点 → 传输字段按**已存站点档**运行（探测通道 = 运行通道口径），
-        # 会话凭据仍取表单刚填的（ephemeral 源）；preview 直接 rate_per_min=0 不限速小样本。
-        run_source = effective_source(source, tenant)
-        force_render = str((req.get("force_render") or "")).strip()
-        if force_render in ("playwright",):
-            # 调试期强制覆盖：_TRANSPORT_KEYS 含 render，归属源会被站点档冲成默认空；
-            # 此处合并后再置位（浅拷贝，不动站点 access 配置）。
-            run_source = dict(run_source)
-            run_source["fetch"] = dict(run_source.get("fetch") or {})
-            run_source["fetch"]["render"] = force_render
-        items = await run_crawl(run_source, emit_log=emit, tenant_id=tenant,
-                                fetch_limit=max(1, min(fetch_limit, 10)),
-                                rate_per_min=0, stats=stats, preview=True)
-    except Exception as e:
+        # P3-④ 10s 硬超时：超时按「超时失败」回（wait_for 取消 run_crawl，其 finally 兜底关 fetcher；
+        # 中途已 emit 的日志保留在 logs 里，随响应返回供排查）
+        items = await asyncio.wait_for(
+            run_crawl(run_source, emit_log=emit, tenant_id=tenant, fetch_limit=fetch_limit,
+                      rate_per_min=0, stats=stats, preview=True),
+            timeout=_PREVIEW_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning("试抓预览超时（>%.0fs）: tenant=%s user=%s", _PREVIEW_TIMEOUT_SECONDS, tenant, username)
+        return {"ok": False,
+                "message": f"试抓预览超时（超过 {_PREVIEW_TIMEOUT_SECONDS:.0f}s）：目标页响应过慢或渲染过重；已返回中途日志供排查",
+                "fetched": stats.get("fetched", 0), "count": 0, "items": [],
+                "html": stats.get("first_html", ""), "html_url": stats.get("first_url", ""),
+                "logs": logs[-50:]}
+    except Exception as e:  # noqa: BLE001 —— 预览边界：引擎异常统一兜底为可展示的 {ok:False}
         logger.warning(f"试抓预览异常: {type(e).__name__}: {e}")
         return {"ok": False, "message": str(e), "fetched": stats.get("fetched", 0),
                 "count": 0, "items": [], "html": "", "html_url": "", "logs": logs[-50:]}
-    return {
+    payload = {
         "ok": True,
         "fetched": stats.get("fetched", 0),
         "count": len(items),
@@ -776,6 +818,12 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         "html_url": stats.get("first_url", ""),
         "logs": logs[-50:],
     }
+    # P3-⑤ 0 命中归因（仅 ok 且 count==0）：面板空态直接展示 diagnosis.message
+    if len(items) == 0:
+        payload["diagnosis"] = diagnose_zero_hits(stats=stats, logs=logs, render_requested=uses_render)
+    # 仅 ok 结果落缓存（超时/异常不缓存——失败快照不该被 5min 内的重试复用）
+    preview_cache_set(preview_key, payload)
+    return payload
 
 
 @router.post("/detect")

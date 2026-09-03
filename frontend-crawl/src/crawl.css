@@ -1345,6 +1345,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pd-stage-stat{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--c-text-muted)}
 .pd-stage-stat b{font-size:13px;color:var(--c-text);font-variant-numeric:tabular-nums}
 .pd-stage-stat i{width:3px;height:3px;border-radius:50%;background:var(--c-border)}
+.pd-stage-stat .pd-cached{font-size:11px;color:var(--c-primary);cursor:help;user-select:none}
 .pd-stage-body{flex:1;min-height:0;overflow:auto}
 /* 命中样例 feed（快照通道接入前的可视化占位语义） */
 .pd-feed-inner{display:flex;flex-direction:column;gap:8px}

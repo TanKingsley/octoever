@@ -23,6 +23,17 @@ def _seed_tenant():
     session.close()
 
 
+@pytest.fixture(autouse=True)
+def _preview_guard_off(monkeypatch):
+    """P3 预览护栏隔离：禁缓存（routes.preview_cache_* 置 no-op，防真实 Redis 快照跨用例复用打穿断言）
+    + 限流窗口清零（每用例独立额度）。"""
+    import octoever.crawl.routes as _routes
+    from octoever.crawl import preview_limits
+    monkeypatch.setattr(_routes, "preview_cache_get", lambda key: None)
+    monkeypatch.setattr(_routes, "preview_cache_set", lambda *a, **k: False)
+    preview_limits.reset()
+
+
 @pytest.fixture
 def _blacklist(monkeypatch):
     from octoever.config import settings

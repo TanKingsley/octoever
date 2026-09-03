@@ -643,6 +643,9 @@ async def run_crawl(
         return items
     finally:
         if own_fetcher:
+            # P3 诊断信号：请求了渲染但实际降级 httpx（预览 0 命中归因 render_degraded 用）
+            if stats is not None and render and getattr(fetcher, "render_degraded", False):
+                stats["render_degraded"] = True
             close = getattr(fetcher, "close", None)
             if close is not None:
                 try:

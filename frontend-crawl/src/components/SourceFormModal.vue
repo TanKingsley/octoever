@@ -1088,7 +1088,7 @@ async function runDebugPreview(draft) {
     const r = await app.api('/api/v1/crawl/preview?fetch_limit=5', { method: 'POST', body: payload })
     return { ready: true, data: await r.json() }
   } catch (e) {
-    return { ready: false, reason: e.message || '网络错误：预览未执行' }
+    return { ready: false, status: e.status || 0, reason: e.message || '网络错误：预览未执行' }
   }
 }
 
