@@ -16,7 +16,10 @@
                     title="浏览器渲染：真实浏览器执行页面 JS 后抓取再解析（动态渲染页适用）；环境未装 playwright 自动降级静态并见过程日志">浏览器渲染</button>
           </div>
           <label v-if="mode === 'browser'" class="pd-wait"
-                 title="截帧前最多等 N 秒让页面 JS 异步数据灌入 DOM（有界 networkidle，页面提前空闲立即返回；0=关闭稳定化）。仅本次预览生效，不改源配置">
+                 title="这里的「渲染等待」只控制第二步(等 JS 数据落地)，与「单页加载超时」是两笔时间，别混淆：
+① 单页加载超时 = 浏览器打开页面最多等 N 秒(预览已垫到 60s 地板，goto 到不了 DOMContentLoaded 就整页超时产出 0)；
+② 本输入框 渲染等待 = 页面已加载后、截帧前最多再等 N 秒让 JS 异步数据灌入 DOM(有界 networkidle，页面提前空闲立即返回；0=关闭稳定化)。
+改本框不影响①(①的地板只对本次预览生效、不落库)。">
             <span class="pd-wait-l">渲染等待</span>
             <input class="form-input pd-wait-i" type="number" min="0" max="30" step="1"
                    v-model.number="renderWait" @change="renderWait = clampWait(renderWait)" />

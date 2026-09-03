@@ -86,12 +86,12 @@ logger = logging.getLogger(__name__)
 # 下单页 goto+等数据落地可能数十秒，10s 墙会把「还在等数据」误报成「目标页响应过慢/渲染过重」。
 _PREVIEW_TIMEOUT_SECONDS = 10.0
 
-# 试抓预览「浏览器渲染」单页首次加载地板超时（v0.37.2，秒）：引擎逐页超时 = fetch.timeout
-# （源/站点档缺省 15s，engine.py:225），playwright goto(domcontentloaded) 也用它——慢网/head 第三方
+# 试抓预览「浏览器渲染」单页首次加载地板超时（秒，v0.37.2 定 45 → 2026-09-03 用户改 60）：引擎逐页超时 =
+# fetch.timeout（源/站点档缺省 15s，engine.py:225），playwright goto(domcontentloaded) 也用它——慢网/head 第三方
 # 阻塞脚本让首屏 15s 到不了 DOMContentLoaded 即抛 TimeoutError 整页跳过、产出 0。60s 渲染墙只管整轮
 # 不管单页，render_wait 等 networkidle 根本轮不到。此处仅把「本次预览运行」的单页超时垫到地板，
 # 不落库、不碰站点/源配置（effective_source 已 deepcopy，改动只作用于本次 run_source）。
-_PREVIEW_RENDER_PAGE_TIMEOUT_SECONDS = 45.0
+_PREVIEW_RENDER_PAGE_TIMEOUT_SECONDS = 60.0
 
 router = APIRouter(prefix="/crawl", tags=["crawl"])
 
@@ -788,9 +788,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     # 实际生效渲染方式（effective 合并 + force_render 之后）——限流 / 缓存 key / 诊断同口径
     render_mode = ((run_source.get("fetch") or {}).get("render") or "").strip()
     uses_render = render_mode == "playwright"
-    # v0.37.2：browser 预览单页超时地板。引擎逐页超时 = fetch.timeout（缺省 15s），慢网/阻塞脚本会让
+    # v0.37.2+：browser 预览单页超时地板（当前 60s）。引擎逐页超时 = fetch.timeout（缺省 15s），慢网/阻塞脚本会让
     # playwright goto 15s 内到不了 DOMContentLoaded → TimeoutError 整页跳过产出 0（logs 见「列表页抓取失败
-    # …TimeoutError」，远早于 60s 墙）。仅本次预览运行垫高（effective_source 已 deepcopy，不影响站点/源配置）。
+    # …TimeoutError」，远早于整轮墙）。仅本次预览运行垫高（effective_source 已 deepcopy，不影响站点/源配置）。
     if uses_render:
         _fetch_cfg = run_source.get("fetch")
         if not isinstance(_fetch_cfg, dict):
