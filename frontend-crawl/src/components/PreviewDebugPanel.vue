@@ -22,16 +22,15 @@
                    v-model.number="renderWait" @change="renderWait = clampWait(renderWait)" />
             <span class="pd-wait-u">s</span>
           </label>
-          <div v-if="staleRules" class="pd-stale" :title="auto ? '规则已改动，稍后自动重抓…' : '右侧规则已改动，结果仍对应上次规则，点「重新抓取」更新'">
+          <div v-if="staleRules" class="pd-stale" :title="auto ? '抓取方式/规则已改动，稍后自动重抓…' : '抓取方式/规则已改动，结果已过期，点「重新抓取」更新'">
             <span v-html="app.icons.alert"></span>待重抓
           </div>
-          <div class="pd-state" :class="status">
-            <span v-if="status === 'running'" class="spinner"></span>{{ stateText }}
-          </div>
+          <span class="pd-lamp" :class="status" role="status" :aria-label="'状态：' + stateText"
+                :title="lampTitle"></span>
           <button class="btn btn-primary pd-run" :disabled="running" @click="startRun">
             <span v-if="running" class="spinner"></span>
             <span v-else v-html="app.icons.refresh"></span>
-            {{ result ? '重新抓取' : '开始抓取' }}
+            <span>{{ running ? '抓取中…' : (result ? '重新抓取' : '开始抓取') }}</span>
           </button>
           <button class="btn" @click="onClose">关闭</button>
         </div>
@@ -234,9 +233,18 @@ const result = ref(null)     // /crawl/preview 响应 {ok, fetched, count, items
 const errText = ref('')
 
 const stateText = computed(() =>
-  status.value === 'running' ? '抓取中…' :
-  status.value === 'done' ? '完成' :
+  status.value === 'running' ? '抓取中' :
+  status.value === 'done' ? '成功' :
   status.value === 'fail' ? '失败' : '待抓取')
+/* 信号灯悬停说明：本体只显示色灯（灰=待抓取 黄=运行中闪烁 绿=成功 红=失败） */
+const lampTitle = computed(() =>
+  status.value === 'running'
+    ? '运行中（黄灯闪烁）：正在请求/渲染目标页，可看右侧「过程日志」'
+    : status.value === 'done'
+      ? '成功（绿灯）：本次结果对应当前抓取方式与规则；切模式/改规则后会变灰待重抓'
+      : status.value === 'fail'
+        ? '失败（红灯）：见右侧错误横幅与过程日志'
+        : '待抓取（灰灯）：尚无有效结果或已过期')
 const logLines = computed(() => (result.value && result.value.logs) || [])
 
 /* ── P2：HTML 快照通道 + 可视化高亮（引擎回传首页源码 → 沙箱 iframe 渲染）
@@ -422,12 +430,18 @@ let autoTimer = null
 const appliedRules = ref('')          // 当前显示结果所对应的规则快照
 const logBox = ref(null)
 function rulesKey() {
-  return [draft.selector, draft.content_selector, draft.pagination, draft.data_path, draft.url_field]
-    .map(s => (s || '').trim()).join('¦')
+  /* 结果失效键 = 抓取方式 + 渲染等待 + 解析规则：切「浏览器渲染」/改渲染等待都会使旧结果过期并触发重抓
+     （此前 mode/render_wait 不进键 → 切模式仍显示上次静态的成功，且根本不发新请求——调试误导根因） */
+  return mode.value + '¦' + renderWait.value + '¦'
+    + [draft.selector, draft.content_selector, draft.pagination, draft.data_path, draft.url_field]
+      .map(s => (s || '').trim()).join('¦')
 }
 const staleRules = computed(() => !!(appliedRules.value && appliedRules.value !== rulesKey()))
 watch(rulesKey, () => {
-  if (!auto.value || running.value) return
+  if (running.value) return  // 运行中不打断：结束后 finally 检测到键变 → 自动补发对齐
+  const stale = !!(appliedRules.value && appliedRules.value !== rulesKey())
+  if (stale) status.value = 'idle'  // 抓取方式/渲染等待/规则已变 → 灯先灰（旧结果过期），避免残留旧绿/旧红误导
+  if (!auto.value || !stale) return // 非自动或键没实质变化（如切走又切回）→ 不调度
   clearTimeout(autoTimer)
   autoTimer = setTimeout(() => { if (!running.value) startRun() }, 1200)
 })

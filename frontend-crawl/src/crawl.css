@@ -1326,11 +1326,14 @@ td .zero{color:var(--c-warning);font-weight:600}
   color:var(--c-text-secondary);background:transparent;border:none;cursor:pointer;transition:background .15s,color .15s}
 .pd-seg button:hover{color:var(--c-accent)}
 .pd-seg button.active{background:var(--c-accent);color:#fff;font-weight:600}
-/* 状态 chip */
-.pd-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--c-text-muted)}
-.pd-state.done{color:var(--c-success)}
-.pd-state.fail{color:var(--c-danger)}
-.pd-state .spinner{width:12px;height:12px}
+/* 状态信号灯：灰=待抓取/过期 · 黄=运行中(闪烁) · 绿=成功 · 红=失败 —— 不显示文字状态，悬停看 lampTitle */
+.pd-lamp{flex:none;display:inline-block;width:10px;height:10px;border-radius:50%;
+  background:var(--c-slate);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-slate) 18%,transparent)}
+.pd-lamp.running{background:var(--c-warning);animation:pd-blink 1s ease-in-out infinite}
+.pd-lamp.done{background:var(--c-success);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-success) 22%,transparent)}
+.pd-lamp.fail{background:var(--c-danger);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-danger) 22%,transparent)}
+@keyframes pd-blink{0%,100%{opacity:1;box-shadow:0 0 0 4px color-mix(in srgb,var(--c-warning) 35%,transparent)}
+  50%{opacity:.4;box-shadow:0 0 0 1px color-mix(in srgb,var(--c-warning) 10%,transparent)}}
 .pd-run{display:inline-flex;align-items:center;gap:6px}
 /* 错误横幅 */
 .pd-banner{flex:none;display:flex;align-items:flex-start;gap:8px;margin:10px 16px 0;padding:8px 12px;

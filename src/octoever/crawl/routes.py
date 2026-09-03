@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -86,6 +87,12 @@ logger = logging.getLogger(__name__)
 _PREVIEW_TIMEOUT_SECONDS = 10.0
 
 router = APIRouter(prefix="/crawl", tags=["crawl"])
+
+
+def _preview_seed(source: dict) -> str:
+    """预览服务端日志用目标 URL（首个种子，截断防单行过长）。"""
+    s = ((source.get("seeds") or [None])[0] or "")
+    return (s[:80] + "…") if len(s) > 80 else (s or "(无种子)")
 
 
 def _store():
@@ -790,6 +797,8 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     cache_hit = preview_cache_get(preview_key)
     if isinstance(cache_hit, dict) and cache_hit.get("ok"):
         cache_hit["cached"] = True
+        logger.info("试抓预览[缓存命中] user=%s mode=%s url=%s —— 5min 快照直接复用，未真抓",
+                    username, render_mode, _preview_seed(run_source))
         return cache_hit
 
     stats: dict = {"fetched": 0}
@@ -798,6 +807,11 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     # 10s 墙会把「还在等数据落地」误报成超时。渲染墙仍被每用户渲染限流(3/min)与并发(≤5)约束，非无上限。
     wall = float(getattr(settings, "crawl_preview_render_timeout_seconds",
                          _PREVIEW_TIMEOUT_SECONDS)) if uses_render else _PREVIEW_TIMEOUT_SECONDS
+    _t0 = time.monotonic()
+    # 服务端日志：每次预览开始落一行（模式/渲染等待/墙/URL）——排障时一眼看到「这次到底有没有真发请求」
+    logger.info("试抓预览[开始] user=%s mode=%s render_wait=%s wall=%.0fs limit=%d url=%s",
+                username, render_mode, (run_source.get("fetch") or {}).get("render_wait", ""),
+                wall, fetch_limit, _preview_seed(run_source))
     try:
         # 超时按「超时失败」回（wait_for 取消 run_crawl，其 finally 兜底关 fetcher；
         # 中途已 emit 的日志保留在 logs 里，随响应返回供排查）
@@ -806,7 +820,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
                       rate_per_min=0, stats=stats, preview=True),
             timeout=wall)
     except asyncio.TimeoutError:
-        logger.warning("试抓预览超时（>%.0fs）: tenant=%s user=%s render=%s", wall, tenant, username, render_mode)
+        logger.warning("试抓预览超时（>%.0fs 耗时%.1fs）: tenant=%s user=%s render=%s url=%s",
+                       wall, time.monotonic() - _t0, tenant, username, render_mode,
+                       _preview_seed(run_source))
         hint = ("渲染页在预算内仍未等到稳定 DOM——目标站过重/坏网络，可把面板「渲染等待」调大后重试；"
                 "或该页永不空闲（长轮询/直播），属渲染方案覆盖不到的形态") if uses_render else "目标页响应过慢或渲染过重"
         return {"ok": False,
@@ -833,6 +849,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         payload["diagnosis"] = diagnose_zero_hits(stats=stats, logs=logs, render_requested=uses_render)
     # 仅 ok 结果落缓存（超时/异常不缓存——失败快照不该被 5min 内的重试复用）
     preview_cache_set(preview_key, payload)
+    logger.info("试抓预览[完成] user=%s mode=%s fetched=%s items=%s 耗时=%.1fs url=%s",
+                username, render_mode, stats.get("fetched", 0), len(items),
+                time.monotonic() - _t0, _preview_seed(run_source))
     return payload
 
 
