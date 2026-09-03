@@ -22,13 +22,13 @@
                    v-model.number="renderWait" @change="renderWait = clampWait(renderWait)" />
             <span class="pd-wait-u">s</span>
           </label>
-          <div v-if="staleRules" class="pd-stale" :title="auto ? '抓取方式/规则已改动，稍后自动重抓…' : '抓取方式/规则已改动，结果已过期，点「重新抓取」更新'">
-            <span v-html="app.icons.alert"></span>待重抓
+          <div v-if="staleRules" class="pd-stale" :title="staleTitle">
+            <span v-html="app.icons.alert"></span>{{ staleText }}
           </div>
           <span class="pd-lamp" :class="status" role="status" :aria-label="'状态：' + stateText"
                 :title="lampTitle"></span>
           <button class="btn btn-primary pd-run" :disabled="running"
-                  :title="running ? '' : '手动触发 = 强制真抓一次（忽略 5min 快照缓存，直接请求目标页）；自动重抓仍按规则变化判断'"
+                  :title="running ? '' : '手动触发 = 强制真抓一次（忽略 5min 快照缓存，直接请求目标页并重新跑引擎解析）；改选择器后要看引擎抽取结果就点这里'"
                   @click="startRun(true)">
             <span v-if="running" class="spinner"></span>
             <span v-else v-html="app.icons.refresh"></span>
@@ -102,7 +102,7 @@
               <b>解析规则草稿</b>
               <span class="pd-rules-note">改解析不自动写回 · 点各行「回填」才写回编辑表单（保存时生效）</span>
             </div>
-            <label class="chk-row pd-auto" :title="auto ? '规则改动防抖 1.2s 后自动重抓（即改即抓）' : '关闭自动：手动点「重新抓取」'">
+            <label class="chk-row pd-auto" :title="auto ? '渲染方式/渲染等待改动后自动重抓（这些变化会得到不同页面）；只改选择器等解析规则 → 命中靠本地沙箱即时核对、不自动重抓，要看引擎抽取结果点「重新抓取」' : '关闭自动：手动点「重新抓取」'">
               <input type="checkbox" v-model="auto" />自动重抓
             </label>
           </div>
@@ -302,7 +302,7 @@ const lampTitle = computed(() =>
   status.value === 'running'
     ? '运行中（黄灯闪烁）：正在请求/渲染目标页，可看右侧「过程日志」'
     : status.value === 'done'
-      ? '成功（绿灯）：本次结果对应当前抓取方式与规则；切模式/改规则后会变灰待重抓'
+      ? '成功（绿灯）：本次结果对应当前抓取方式与规则；切模式/改规则后会变灰（渲染变化自动重抓；解析变化待手动「重新抓取」）'
       : status.value === 'fail'
         ? '失败（红灯）：见右侧错误横幅与过程日志'
         : '待抓取（灰灯）：尚无有效结果或已过期')
@@ -484,27 +484,50 @@ function hitTitle(key) {
 onMounted(() => window.addEventListener('message', onStageMessage))
 onBeforeUnmount(() => window.removeEventListener('message', onStageMessage))
 
-/* 自动重抓（防抖）：右侧规则改动即改即抓 —— PRD 静态通道的核心交互；
-   必填缺失时父 run 在发请求前即返回，故自动触发零网络开销；running 中不叠加调度 */
+/* 自动重抓（防抖）：仅「抓取签名」变化（渲染方式/渲染等待 —— 会得到不同 HTML/页面字节）才自动重抓；
+   只改解析选择器 → 纯本地验证：命中徽标/高亮基于当前快照的沙箱 iframe 即时计数，不重抓目标页
+   （引擎「解析样例」不随选择器变，要看抽取内容需手动点「重新抓取」跑一次）。必填缺失时父 run
+   在发请求前即返回，故自动触发零网络开销；running 中不叠加调度 */
 const auto = ref(true)
 let autoTimer = null
-const appliedRules = ref('')          // 当前显示结果所对应的规则快照
+const appliedFetch = ref('')          // 当前显示结果所对应的抓取签名（渲染方式+渲染等待）
+const appliedParse = ref('')          // 当前显示结果所对应的解析规则
 const logBox = ref(null)
-function rulesKey() {
-  /* 结果失效键 = 抓取方式 + 渲染等待 + 解析规则：切「浏览器渲染」/改渲染等待都会使旧结果过期并触发重抓
-     （此前 mode/render_wait 不进键 → 切模式仍显示上次静态的成功，且根本不发新请求——调试误导根因） */
-  return mode.value + '¦' + renderWait.value + '¦'
-    + [draft.selector, draft.content_selector, draft.pagination, draft.data_path, draft.url_field]
-      .map(s => (s || '').trim()).join('¦')
+function fetchKey() {
+  /* 抓取签名：决定「抓到的页面字节」是否可能变化。改它会使旧 HTML/结果过期 → 应重抓。
+     （此前 mode/render_wait 不进失效键 → 切模式仍显示上次静态成功且不发新请求——调试误导根因） */
+  return mode.value + '¦' + renderWait.value
 }
-const staleRules = computed(() => !!(appliedRules.value && appliedRules.value !== rulesKey()))
-watch(rulesKey, () => {
-  if (running.value) return  // 运行中不打断：结束后 finally 检测到键变 → 自动补发对齐
-  const stale = !!(appliedRules.value && appliedRules.value !== rulesKey())
-  if (stale) status.value = 'idle'  // 抓取方式/渲染等待/规则已变 → 灯先灰（旧结果过期），避免残留旧绿/旧红误导
-  if (!auto.value || !stale) return // 非自动或键没实质变化（如切走又切回）→ 不调度
+function parseKey() {
+  /* 解析规则：只影响如何从同一份快照里取数/命中 → 变时不重抓，靠本地 iframe 即时核命中 */
+  return [draft.selector, draft.content_selector, draft.pagination, draft.data_path, draft.url_field]
+    .map(s => (s || '').trim()).join('¦')
+}
+const fetchStale = computed(() => !!(appliedFetch.value && appliedFetch.value !== fetchKey()))
+const parseStale = computed(() => !!(appliedParse.value && appliedParse.value !== parseKey()))
+const staleRules = computed(() => fetchStale.value || parseStale.value)
+const staleText = computed(() => {
+  if (fetchStale.value) return auto.value ? '待重抓' : '已过期'
+  return '解析规则已改'
+})
+const staleTitle = computed(() => {
+  if (fetchStale.value) return auto.value
+    ? '渲染方式/渲染等待已改动（将得到不同页面），稍后自动重抓…'
+    : '渲染方式/渲染等待已改动，结果已过期：点「重新抓取」更新'
+  return '选择器等解析规则已改：命中徽标/高亮已基于当前快照本地即时更新（无需重抓）；引擎「解析样例」仍为上次抓取结果，点「重新抓取」重跑抽取验证'
+})
+/* 抓取签名变 → 灰灯 + auto 时防抖重抓（旧 HTML 已不代表当前配置） */
+watch(fetchKey, () => {
+  if (running.value) return  // 运行中不打断：结束后 finally 检测到签名变 → 自动补发对齐
+  if (fetchStale.value) status.value = 'idle'  // 避免残留旧绿/旧红误导
+  if (!auto.value || !fetchStale.value) return // 非自动或签名没实质变化（如切走又切回）→ 不调度
   clearTimeout(autoTimer)
   autoTimer = setTimeout(() => { if (!running.value) startRun() }, 1200)
+})
+/* 只改解析规则 → 灰灯但不重抓（B：本地 iframe 即时计数才是验证手段；引擎样例待手动） */
+watch(parseKey, () => {
+  if (running.value) return
+  if (parseStale.value) status.value = 'idle'
 })
 /* P2 联动：规则改动即原地重绘高亮（同「即改即抓」直觉，不重抓先看当前快照）；空规则组清命中徽标 */
 watch(() => [(draft.selector || '').trim(), (draft.content_selector || '').trim()], () => {
@@ -521,13 +544,14 @@ async function startRun(forceFetch = false) {
   if (running.value) return
   running.value = true
   status.value = 'running'
-  appliedRules.value = rulesKey()   // 结果将与当前草稿规则对齐
+  appliedFetch.value = fetchKey()   // 结果将与当前抓取签名 + 解析规则对齐
+  appliedParse.value = parseKey()
   errText.value = ''
   hits.selector = null              // 新一次抓取 → 命中徽标复位待新 HLC
   hits.content_selector = null
   try {
     /* forceFetch（手动点「重新抓取」/「开始抓取」）= 强制真抓：后端忽略 5min 快照读取、真打目标页。
-       自动重抓（规则/模式变）与首次 onMounted 走默认 false → 命中快照仍复用。no_cache 不进缓存 key。 */
+       自动重抓（仅渲染方式/渲染等待变）与首次 onMounted 走默认 false → 命中快照仍复用。no_cache 不进缓存 key。 */
     const r = await props.run({ ...draft, mode: mode.value, render_wait: renderWait.value, no_cache: forceFetch })
     if (!r || !r.ready) {
       result.value = null
@@ -547,10 +571,18 @@ async function startRun(forceFetch = false) {
     errText.value = e.message || '抓取失败'
   } finally {
     running.value = false
-    /* 运行期间规则被改动 → 结束后补一发对齐（避免结果长期对应旧规则） */
-    if (auto.value && appliedRules.value !== rulesKey()) {
-      clearTimeout(autoTimer)
-      autoTimer = setTimeout(() => { if (!running.value) startRun() }, 400)
+    /* 运行期间签名/规则被改 → 结束后对齐：
+       仅「抓取签名」漂移（渲染方式/渲染等待会换 HTML）才自动补发；
+       只改了解析规则 → 灰灯不重抓（命中已本地即时算，引擎解析样例等手动「重新抓取」） */
+    if (appliedFetch.value !== fetchKey()) {
+      if (auto.value) {
+        clearTimeout(autoTimer)
+        autoTimer = setTimeout(() => { if (!running.value) startRun() }, 400)
+      } else {
+        status.value = 'idle'
+      }
+    } else if (appliedParse.value !== parseKey()) {
+      status.value = 'idle'
     }
   }
 }
