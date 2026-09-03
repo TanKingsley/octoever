@@ -94,6 +94,27 @@ def _int(v, default: int) -> int:
         return default
 
 
+# JS 渲染取帧稳定化（v0.37）：fetch.render_wait 硬顶 30s；fetch_cfg 缺失该键时兜底全局默认
+# settings.crawl_render_wait_default（≈2s）。显式 0 = 关闭稳定化（保持 domcontentloaded 即取）。
+_RENDER_WAIT_MAX_SECONDS = 30.0
+
+
+def _render_wait_of(fetch_cfg: dict) -> float:
+    """解析渲染等待秒数（宽松 float，越界/垃圾回退默认）——不能用 `x or N`（0 会被吞成默认）。
+
+    默认值在调用时读 settings（非 import 缓存），便于测试 monkeypatch 与热配置。
+    """
+    fallback = float(getattr(settings, "crawl_render_wait_default", 2.0) or 2.0)
+    raw = (fetch_cfg or {}).get("render_wait")
+    if raw in (None, ""):
+        return fallback
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return fallback
+    return min(_RENDER_WAIT_MAX_SECONDS, max(0.0, v))
+
+
 def _url_hash(url: str) -> str:
     return hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
 
@@ -228,13 +249,17 @@ async def run_crawl(
     cookies = fetch_cfg.get("cookies") if isinstance(fetch_cfg.get("cookies"), dict) else None
     login = fetch_cfg.get("login") if isinstance(fetch_cfg.get("login"), dict) else None
     render = (fetch_cfg.get("render") or "").strip()
+    render_wait = _render_wait_of(fetch_cfg)  # JS 渲染截帧前等数据落地上限（秒，显式 0=关闭）
     headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
     if login:
         emit_log("WARN", "登录态启用：登录凭据以明文存于采集源配置（meta 库），请知悉合规风险")
+    if render and render_wait > 0:
+        emit_log("INFO", f"浏览器渲染：domcontentloaded 后等数据稳定（networkidle 上限 {render_wait:g}s）")
 
     own_fetcher = fetcher is None
     fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy,
                                       proxies=proxies, cookies=cookies, login=login, render=render,
+                                      render_wait=render_wait,
                                       headers=headers, blacklist=blacklist)
     checker = None
     if source.get("respect_robots", True):

@@ -345,6 +345,11 @@
                 <label class="form-label">JS 渲染</label>
                 <input class="form-input" v-model="form.fetch.render" :disabled="linkLocked" placeholder="playwright（留空=不渲染）" />
               </div>
+              <div class="form-group">
+                <label class="form-label">渲染等待(s)</label>
+                <input class="form-input" type="number" min="0" max="30" step="1" v-model.number="form.fetch.render_wait"
+                       title="浏览器渲染（render=playwright）截帧前最多等 N 秒让 JS 异步数据灌入 DOM（有界 networkidle，页面提前空闲立即返回）；0=关闭稳定化；默认 2" />
+              </div>
               <div class="form-group full">
                 <label class="form-label">静态 Cookies（JSON 对象）</label>
                 <textarea class="form-textarea" v-model="form.fetch.cookies" rows="2" :placeholder='isEdit ? "留空=保持不变（已配置 Cookies 已隐藏）" : "{\"sessionid\":\"abc123\"}"' />
@@ -770,7 +775,7 @@ function blank() {
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
-    fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', login_url: '', login_form: '' },
+    fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 2, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '' },
     schedule: { type: 'daily', cron: '', hour: 8 },
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv' },
@@ -892,6 +897,7 @@ if (isEdit) {
     cookies: f.cookies && Object.keys(f.cookies).length ? JSON.stringify(f.cookies, null, 2) : '',
     headers: f.headers && Object.keys(f.headers).length ? JSON.stringify(f.headers, null, 2) : '',
     render: f.render || '',
+    render_wait: f.render_wait ?? 2,
     login_url: (f.login && f.login.url) || '',
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
   }
@@ -1188,6 +1194,7 @@ function buildPayload() {
       cookies,
       headers,
       render: form.fetch.render.trim(),
+      render_wait: Number(form.fetch.render_wait) || 2,
       login: form.fetch.login_url.trim() ? { url: form.fetch.login_url.trim(), form: loginForm } : {},
     },
     parse: {

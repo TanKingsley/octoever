@@ -56,7 +56,8 @@ class CrawlFetcher:
     def __init__(self, *, user_agent: str = _UA_DEFAULT, timeout: float = 15.0,
                  retries: int = 2, proxy: str = "", headers: dict | None = None,
                  proxies: list[str] | None = None, cookies: dict | None = None,
-                 login: dict | None = None, render: str = "", blacklist: list[str] | None = None):
+                 login: dict | None = None, render: str = "", render_wait: float = 0.0,
+                 blacklist: list[str] | None = None):
         import httpx
         hdrs = dict(headers or {})
         # 静态 Cookie → 单独存 Cookie 头，避免与 httpx jar 语义纠缠（跨代理可共享）
@@ -90,6 +91,7 @@ class CrawlFetcher:
         self._login = login if isinstance(login, dict) else None
         self._logged_in = False
         self._render = (render or "").strip()
+        self._render_wait = float(render_wait or 0.0)  # JS 渲染取帧前等数据落地上限（秒，0=不等）
         self._renderer = None
         # P3 诊断信号：本次曾请求渲染但降级 httpx（engine 收尾读入 stats.render_degraded）
         self.render_degraded = False
@@ -197,7 +199,8 @@ class CrawlFetcher:
         # P3 渲染并发上限：async with 内抛错也会自动释放信号量（ImportError 降级路径同）
         async with _get_render_sem():
             try:
-                return await self._renderer.fetch(url, timeout=self._timeout)
+                # render_wait：等 JS 异步数据落地（有界 networkidle）后再截帧，0=保持 domcontentloaded 即取
+                return await self._renderer.fetch(url, timeout=self._timeout, render_wait=self._render_wait)
             except ImportError:
                 # playwright 未安装 → 本次及后续降级 httpx，不打断采集
                 self.render_degraded = True

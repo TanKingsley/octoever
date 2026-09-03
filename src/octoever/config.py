@@ -163,6 +163,11 @@ class Settings(BaseSettings):
     crawl_anticrawl_pause_seconds: int = 1800  # 暂停冷却时长（秒），到期自动恢复
     crawl_anticrawl_backoff_seconds: int = 60  # 单次 403/429 后的退避时长（秒，固定值）
 
+    # JS 渲染取帧稳定化（v0.37）：fetch.render="playwright" 取帧（page.content）前，等 JS 异步数据
+    # 落地的最长秒数（有界 networkidle，页面提前 idle 立即返回；预算耗尽不挂死照样返回当前 DOM）。
+    # fetch_cfg 缺失 render_wait 键时兜底此值；源级 fetch.render_wait 显式覆盖；显式 0 = 关闭稳定化。
+    crawl_render_wait_default: float = 2.0
+
     # 内容质量护栏（P1 #7）：跑完一次运行评估 fetched>0 且 produced==0（空产出）等质量信号，
     # 连续 crawl_quality_consecutive 次全空才发告警（rule_id=crawl_quality，源 alerts 渠道）。
     # 任务行 status 保持 success，quality_flags 列标注。0 产出 + 低文本 + 高去重率三个信号可独立开关。

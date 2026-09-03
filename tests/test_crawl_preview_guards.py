@@ -358,7 +358,7 @@ class TestRenderGuard:
         active = {"now": 0, "max": 0}
 
         class StubRenderer:
-            async def fetch(self, url, *, timeout=15.0):
+            async def fetch(self, url, *, timeout=15.0, **kwargs):
                 active["now"] += 1
                 active["max"] = max(active["max"], active["now"])
                 await asyncio.sleep(0.02)
@@ -386,7 +386,7 @@ class TestRenderGuard:
         from octoever.crawl.fetcher import CrawlFetcher
 
         class BoomRenderer:
-            async def fetch(self, url, *, timeout=15.0):
+            async def fetch(self, url, *, timeout=15.0, **kwargs):
                 raise ImportError("playwright 未安装")
 
             async def close(self):

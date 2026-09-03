@@ -6,7 +6,9 @@ ImportError，由 fetcher 捕获后 WARN 降级 httpx，采集不中断。
 
 - 浏览器实例跨多次 `fetch` 复用（`async_playwright().start()`，**不用** `async with`，
   否则上下文退出即关）；`close()` 统一释放。
-- 仅抓取 `page.content()`（domcontentloaded 即取），不做等待选择器/交互——保持简单。
+- 取帧时机（v0.37 稳定化）：`goto` 等 `domcontentloaded`（解析完 + 同步脚本跑完），
+  随后若 `render_wait>0` 做**有界 networkidle** 等待——页面提前空闲立即返回不空耗，
+  长轮询/常驻连接页永不 idle 时预算耗尽静默继续，不打断采集；不做等待选择器/交互。
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class PlaywrightRenderer:
-    """headless Chromium 渲染抓取器。`fetch(url, *, timeout) -> (status, html)`。"""
+    """headless Chromium 渲染抓取器。`fetch(url, *, timeout, render_wait) -> (status, html)`。"""
 
     def __init__(self) -> None:
         self._playwright = None
@@ -31,11 +33,19 @@ class PlaywrightRenderer:
         self._browser = await self._playwright.chromium.launch(headless=True)
         logger.info("playwright 渲染后端已启动（headless chromium）")
 
-    async def fetch(self, url: str, *, timeout: float = 15.0) -> tuple[int, str]:
+    async def fetch(self, url: str, *, timeout: float = 15.0, render_wait: float = 0.0) -> tuple[int, str]:
         await self._ensure()
         page = await self._browser.new_page()
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout * 1000))
+            if render_wait and render_wait > 0:
+                # JS 异步数据稳定化：等数据灌入 DOM 后再截帧。networkidle 是「无网络连接 ≥500ms」
+                # ——异步 XHR/fetch 落地即触发；长轮询/websocket 常驻连接页不会 idle，预算耗尽
+                # 静默返回当前 DOM（best-effort），不把「没等满」当失败、也不打断采集。
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=int(render_wait * 1000))
+                except Exception:
+                    pass
             html = await page.content()
             return 200, html
         finally:

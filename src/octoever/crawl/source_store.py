@@ -205,6 +205,12 @@ def _normalize_output(value) -> dict:
     }
 
 
+# JS 渲染取帧稳定化（v0.37）：fetch.render_wait 源级钳制硬顶（整秒）。非 transport 键——
+# 站点档只管 render 开关，等待秒数留源级自配（归属源 effective_source 不覆盖）。
+# 缺失回退默认 2（与引擎 settings.crawl_render_wait_default 兜底一致）；显式 0=关闭稳定化。
+_RENDER_WAIT_MAX = 30
+
+
 def _normalize_fetch(value) -> dict:
     """抓取配置规范化：数值字段 _int 非负钳制、字符串去空白、凭据保持 dict/list 结构。
 
@@ -221,6 +227,7 @@ def _normalize_fetch(value) -> dict:
         "cookies": fetch.get("cookies") if isinstance(fetch.get("cookies"), dict) else {},  # 静态 Cookie 注入
         "login": fetch.get("login") if isinstance(fetch.get("login"), dict) else {},  # 表单自动登录
         "render": (fetch.get("render") or "").strip(),  # 可选 JS 渲染后端（playwright，默认关）
+        "render_wait": min(_RENDER_WAIT_MAX, max(0, _int(fetch.get("render_wait"), 2))),  # 渲染截帧等数据(秒,0=关)
         "headers": fetch.get("headers") if isinstance(fetch.get("headers"), dict) else {},  # 自定义请求头
     }
 
