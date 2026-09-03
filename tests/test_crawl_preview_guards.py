@@ -253,6 +253,47 @@ class TestTimeout:
         assert body["fetched"] == 1      # 中途进度保留
 
 
+# ───────────────────────── 渲染模式单页超时地板（v0.37.2） ─────────────────────────
+
+class TestRenderPageTimeoutFloor:
+    """browser 预览把单页 goto 超时垫到 45s 地板（引擎逐页超时=fetch.timeout，缺省 15s 撞墙）。
+
+    只对 uses_render 生效；显式已 ≥45s 不降；静态模式不动。改动仅本次 run_source
+    （effective_source 已 deepcopy），不落库、不碰站点/源配置。
+    """
+
+    def _floor(self, monkeypatch):
+        seen = {}
+
+        async def cap(source, *a, **kw):
+            seen["src"] = source
+            return [{"_url": "https://example.com/a", "_title": "A", "content": "C"}]
+
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", cap)
+        return seen
+
+    def test_render_absent_timeout_floored_to_45(self, _users, monkeypatch):
+        seen = self._floor(monkeypatch)
+        r = _client("gp_editor").post("/api/v1/crawl/preview",
+                                      json=_sample(fetch={"render": "playwright"}))
+        assert r.status_code == 200 and r.json()["ok"] is True
+        assert (seen["src"].get("fetch") or {}).get("timeout") == 45.0, \
+            "render 预览且源无显式超时 → 单页超时须垫到地板 45s"
+
+    def test_render_preserves_explicit_larger_timeout(self, _users, monkeypatch):
+        seen = self._floor(monkeypatch)
+        r = _client("gp_editor").post("/api/v1/crawl/preview",
+                                      json=_sample(fetch={"render": "playwright", "timeout": 90}))
+        assert r.status_code == 200
+        assert (seen["src"].get("fetch") or {}).get("timeout") == 90, "显式 90s > 地板 → 不应被下调"
+
+    def test_static_mode_untouched(self, _users, monkeypatch):
+        seen = self._floor(monkeypatch)
+        r = _client("gp_editor").post("/api/v1/crawl/preview", json=_sample())
+        assert r.status_code == 200
+        assert (seen["src"].get("fetch") or {}).get("timeout") is None, "静态模式不垫超时地板"
+
+
 # ───────────────────────── Redis 快照缓存 ─────────────────────────
 
 class TestCache:
