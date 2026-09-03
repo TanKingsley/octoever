@@ -98,7 +98,7 @@
           <div class="pd-rules-head">
             <div class="pd-rules-head-l">
               <b>解析规则草稿</b>
-              <span class="pd-rules-note">不回写表单</span>
+              <span class="pd-rules-note">改解析不自动写回 · 点各行「回填」才写回编辑表单（保存时生效）</span>
             </div>
             <label class="chk-row pd-auto" :title="auto ? '规则改动防抖 1.2s 后自动重抓（即改即抓）' : '关闭自动：手动点「重新抓取」'">
               <input type="checkbox" v-model="auto" />自动重抓
@@ -108,8 +108,11 @@
             <div class="pd-rf">
               <div class="pd-rf-h">
                 <label class="pd-lbl">条目选择器 <span class="pd-opt">列表条目链接 / 容器</span></label>
-                <span v-if="hitVisible('selector')" class="pd-hitbadge" :class="hitCls('selector')" :title="hitTitle('selector')"
-                      @mouseenter="focusRule('selector')" @mouseleave="blurRule">{{ hits.selector === 0 ? '0 命中' : hits.selector + ' 命中' }}</span>
+                <span class="pd-rf-r">
+                  <span v-if="hitVisible('selector')" class="pd-hitbadge" :class="hitCls('selector')" :title="hitTitle('selector')"
+                        @mouseenter="focusRule('selector')" @mouseleave="blurRule">{{ hits.selector === 0 ? '0 命中' : hits.selector + ' 命中' }}</span>
+                  <button v-if="fillable('selector')" type="button" class="pd-fillbtn" title="把预览验证过的「条目选择器」写回编辑表单（点保存采集源后生效）" @click="backfill('selector')">回填</button>
+                </span>
               </div>
               <input class="form-input pd-mono" v-model="draft.selector" placeholder="CSS 或 XPath（// 开头）" spellcheck="false"
                      @focus="focusRule('selector')" @blur="blurRule" @mouseenter="focusRule('selector')" @mouseleave="blurRule" />
@@ -118,29 +121,52 @@
             <div class="pd-rf">
               <div class="pd-rf-h">
                 <label class="pd-lbl">内容选择器 <span class="pd-opt">正文提取</span></label>
-                <span v-if="hitVisible('content_selector')" class="pd-hitbadge" :class="hitCls('content_selector')" :title="hitTitle('content_selector')"
-                      @mouseenter="focusRule('content_selector')" @mouseleave="blurRule">{{ hits.content_selector === 0 ? '0 命中' : hits.content_selector + ' 命中' }}</span>
+                <span class="pd-rf-r">
+                  <span v-if="hitVisible('content_selector')" class="pd-hitbadge" :class="hitCls('content_selector')" :title="hitTitle('content_selector')"
+                        @mouseenter="focusRule('content_selector')" @mouseleave="blurRule">{{ hits.content_selector === 0 ? '0 命中' : hits.content_selector + ' 命中' }}</span>
+                  <button v-if="fillable('content_selector')" type="button" class="pd-fillbtn" title="把预览验证过的「内容选择器」写回编辑表单（点保存采集源后生效）" @click="backfill('content_selector')">回填</button>
+                </span>
               </div>
               <input class="form-input pd-mono" v-model="draft.content_selector" placeholder="CSS 或 XPath（// 开头）" spellcheck="false"
                      @focus="focusRule('content_selector')" @blur="blurRule" @mouseenter="focusRule('content_selector')" @mouseleave="blurRule" />
               <div class="pd-note">如 article.main · 或 //article[@class='main']</div>
             </div>
             <div class="pd-rf">
-              <label class="pd-lbl">分页选择器 <span class="pd-opt">翻页链接（留空=单页）</span></label>
+              <div class="pd-rf-h">
+                <label class="pd-lbl">分页选择器 <span class="pd-opt">翻页链接（留空=单页）</span></label>
+                <span class="pd-rf-r">
+                  <button v-if="fillable('pagination')" type="button" class="pd-fillbtn" title="把预览验证过的「分页选择器」写回编辑表单（点保存采集源后生效）" @click="backfill('pagination')">回填</button>
+                </span>
+              </div>
               <input class="form-input pd-mono" v-model="draft.pagination" placeholder="如 a.next" spellcheck="false" />
             </div>
             <template v-if="typeKey === 'list_page'">
               <div class="pd-rf">
-                <label class="pd-lbl">JSON 数据路径 <span class="pd-opt">接口列表源专用</span></label>
+                <div class="pd-rf-h">
+                  <label class="pd-lbl">JSON 数据路径 <span class="pd-opt">接口列表源专用</span></label>
+                  <span class="pd-rf-r">
+                    <button v-if="fillable('data_path')" type="button" class="pd-fillbtn" title="把预览验证过的「JSON 数据路径」写回编辑表单（点保存采集源后生效）" @click="backfill('data_path')">回填</button>
+                  </span>
+                </div>
                 <input class="form-input pd-mono" v-model="draft.data_path" placeholder="如 result.data（留空=根即数组）" spellcheck="false" />
               </div>
               <div class="pd-rf">
-                <label class="pd-lbl">条目 URL 字段 <span class="pd-opt">默认 url</span></label>
+                <div class="pd-rf-h">
+                  <label class="pd-lbl">条目 URL 字段 <span class="pd-opt">默认 url</span></label>
+                  <span class="pd-rf-r">
+                    <button v-if="fillable('url_field')" type="button" class="pd-fillbtn" title="把预览验证过的「条目 URL 字段」写回编辑表单（点保存采集源后生效）" @click="backfill('url_field')">回填</button>
+                  </span>
+                </div>
                 <input class="form-input pd-mono" v-model="draft.url_field" placeholder="url" spellcheck="false" />
               </div>
             </template>
+            <div v-if="anyFillable" class="pd-fill-actions">
+              <button type="button" class="pd-fillbtn pd-fillbtn-all" @click="backfillAll"
+                      :title="'把以下 ' + fillCount + ' 个已调好的选择器一并写回编辑表单：' + RULE_FIELDS.filter(fillable).join('、')">全部回填编辑页（{{ fillCount }}）</button>
+              <span class="muted pd-fill-note">这些预览值尚未写回编辑表单，点此处或各行「回填」写入，保存采集源后生效</span>
+            </div>
             <div class="pd-rf-tip">
-              <span v-html="app.icons.eye"></span>「抓取」仅按此草稿跑一次引擎解析验证，不会写入采集源配置。
+              <span v-html="app.icons.eye"></span>「抓取」仅按此草稿跑一次引擎解析验证；验证 OK 后点各行「回填」把选择器写回编辑表单，保存采集源时落库。
             </div>
           </div>
         </aside>
@@ -204,10 +230,11 @@ const props = defineProps({
   typeKey: { type: String, default: '' },        // 采集源类型键（list_page 额外显示 JSON 路径字段）
   run: { type: Function, required: true },       // async (draft) => {ready:true,data} | {ready:false,missing?,reason?}
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'backfill'])
 const app = useAppStore()
 
-/* 规则草稿：仅面板内生效，不回写父表单（父表单「保存」仍以原 parse 落库） */
+/* 规则草稿：面板打开时由父 openDebug 快照当前表单 parse（编辑页 → 预览：自动填充）。
+   默认仅面板内生效；验证 OK 后点各行/全部「回填」经 emit('backfill') 写回父表单 parse，保存时落库。 */
 const draft = reactive({
   selector: props.init.selector || '',
   content_selector: props.init.content_selector || '',
@@ -215,6 +242,38 @@ const draft = reactive({
   data_path: props.init.data_path || '',
   url_field: props.init.url_field || '',
 })
+/* 表单基线 = 打开瞬间父表单各选择器值。草稿值非空且 ≠ 基线 → 该行出「回填」（预览调过、尚未写回）。
+   回填某行后把基线同步为该值 → 按钮消失；再次改动又出现。清空不提供回填（防误清源规则）。 */
+const formBase = reactive({
+  selector: props.init.selector || '',
+  content_selector: props.init.content_selector || '',
+  pagination: props.init.pagination || '',
+  data_path: props.init.data_path || '',
+  url_field: props.init.url_field || '',
+})
+const RULE_FIELDS = ['selector', 'content_selector', 'pagination', 'data_path', 'url_field']
+function fieldVal(k) { return String(draft[k] || '').trim() }
+function fillable(k) {
+  const v = fieldVal(k)
+  return !!v && v !== String(formBase[k] || '').trim()
+}
+const fillCount = computed(() => RULE_FIELDS.filter(fillable).length)
+const anyFillable = computed(() => fillCount.value > 0)
+function backfill(k) {           // 单行：仅把该键写回父表单 parse
+  const v = fieldVal(k)
+  formBase[k] = v
+  emit('backfill', { [k]: v })
+}
+function backfillAll() {         // 全部：把所有「可回填」键一次写回
+  const patch = {}
+  for (const k of RULE_FIELDS) {
+    if (!fillable(k)) continue
+    const v = fieldVal(k)
+    formBase[k] = v
+    patch[k] = v
+  }
+  if (Object.keys(patch).length) emit('backfill', patch)
+}
 /* 浏览器渲染等待秒数：随 init 快照源表单当前值（父 openDebug 写入），默认 15；仅 browser 模式随 run 下发 */
 function clampWait(raw) {
   const n = Number(raw)

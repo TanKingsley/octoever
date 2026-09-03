@@ -604,7 +604,8 @@
     <!-- 试抓预览调试工作台（骨架：先喂现有 POST /crawl/preview 数据跑通；
          页面快照 / iframe 高亮 / 浏览器渲染随 B轮快照通道合入后点亮） -->
     <PreviewDebugPanel v-if="debugOpen" :init="debugInit" :type-label="TYPE_LABEL[form.type] || form.type"
-                       :type-key="form.type" :run="runDebugPreview" @close="debugOpen = false" />
+                       :type-key="form.type" :run="runDebugPreview" @close="debugOpen = false"
+                       @backfill="onPanelBackfill" />
   </div>
 </template>
 
@@ -1113,6 +1114,19 @@ async function runDebugPreview(draft) {
   } catch (e) {
     return { ready: false, status: e.status || 0, reason: e.message || '网络错误：预览未执行' }
   }
+}
+
+/* 面板回填（预览 → 编辑表单）：用户点面板选择器行「回填」/「全部回填」→ 把已验证的选择器写回本表单
+   parse（面板为覆盖层，表单在其后不可编辑；关面板后即可见并点「保存」落库）。仅写 parse 五键，不碰其余。 */
+function onPanelBackfill(patch) {
+  const p = (patch || {})
+  const keys = Object.keys(p)
+  if (!keys.length) return
+  if (!form.parse || typeof form.parse !== 'object') form.parse = {}  // 兜底：form 模型恒为对象，近乎不可达
+  for (const k of keys) {
+    if (k in form.parse) form.parse[k] = String(p[k] || '').trim()
+  }
+  app.t(`已回填编辑表单：${keys.join('、')} —— 关掉预览点「保存」即随采集源落库`)
 }
 
 /* 真向导：一页一步 —— 顶部步骤条导航 + 上一步/下一步，仅当前步骤可见 */

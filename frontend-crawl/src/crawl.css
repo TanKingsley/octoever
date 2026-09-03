@@ -1444,6 +1444,16 @@ td .zero{color:var(--c-warning);font-weight:600}
   background:color-mix(in srgb,var(--c-success) 14%,transparent);
   border:1px solid color-mix(in srgb,var(--c-success) 45%,transparent)}
 .pd-hitbadge.zero{color:var(--c-text-muted);background:transparent;border:1px solid var(--c-border)}
+/* 回填编辑页（规则行尾）：预览草稿值 ≠ 打开时表单值 → 行尾出「回填」，点击写回父表单 parse */
+.pd-rf-r{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:5px;min-width:0}
+.pd-fillbtn{flex:none;font-size:11px;line-height:1;padding:3px 8px;border-radius:999px;white-space:nowrap;
+  color:var(--c-info);border:1px dashed color-mix(in srgb,var(--c-info) 60%,transparent);background:transparent;
+  cursor:pointer;transition:background .15s ease}
+.pd-fillbtn:hover{background:color-mix(in srgb,var(--c-info) 12%,transparent)}
+.pd-fillbtn-all{font-weight:600;color:var(--c-accent);
+  border-color:color-mix(in srgb,var(--c-accent) 55%,transparent)}
+.pd-fill-actions{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 2px 0}
+.pd-fill-note{font-size:10.5px;color:var(--c-text-muted)}
 
 /* ════ 站点选择自绘下拉（SourceFormModal 三处 .ssel，2026-09-03）════
    原生 <select> 弹层由 OS 绘制：玻璃主题下选项灰字/灰条、未选整框像禁用均不可样式化 →
