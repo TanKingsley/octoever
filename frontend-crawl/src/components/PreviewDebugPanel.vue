@@ -40,8 +40,8 @@
         <section class="pd-stage">
           <div class="pd-stage-head">
             <div class="pd-seg" role="tablist" aria-label="预览视图">
-              <button type="button" :class="{ active: viewTab === 'viz' }" @click="viewTab = 'viz'">可视化预览</button>
               <button type="button" :class="{ active: viewTab === 'html' }" @click="viewTab = 'html'">HTML 快照</button>
+              <button type="button" :class="{ active: viewTab === 'viz' }" @click="viewTab = 'viz'">可视化预览</button>
             </div>
             <div v-if="result" class="pd-stage-stat">
               <span><b>{{ result.fetched }}</b> 次抓取</span><i></i><span><b>{{ result.count }}</b> 条命中</span>
@@ -213,7 +213,7 @@ const draft = reactive({
 /* 抓取模式：轻量静态（直接请求解析）| 浏览器渲染（真实浏览器执行 JS 后抓取，动态渲染页适用）
    browser 时父 run 会置 force_render='playwright'（调试期覆盖本次抓取；环境未装 playwright 自动降级静态） */
 const mode = ref('static')
-const viewTab = ref('viz')   // viz 可视化预览 | html HTML 快照
+const viewTab = ref('html')  // html HTML 快照（首屏默认=实际抓到的字节） | viz 可视化预览（近似重渲染+命中高亮）
 const running = ref(false)
 const status = ref('idle')   // idle | running | done | fail
 const result = ref(null)     // /crawl/preview 响应 {ok, fetched, count, items, html, html_url, logs, message}
