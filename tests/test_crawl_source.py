@@ -610,6 +610,45 @@ class TestCrawlAPI:
         assert body["fetched"] == 0
         assert body["items"][0]["title"] == "标题A"
         assert body["items"][0]["url"] == "https://example.com/a"
+        # 引擎未捕获首页 HTML（fake 未写 stats）→ html 回传空串，形状稳定
+        assert body["html"] == ""
+        assert body["html_url"] == ""
+
+    def test_preview_echoes_html_and_force_render(self, _users, monkeypatch):
+        """force_render='playwright' → effective_source 合并后强制写 fetch.render，且 html 随 stats 回传。"""
+        seen = {}
+
+        async def fake_run(*a, **kw):
+            seen["source"] = a[0]
+            kw["stats"]["first_html"] = "<html><body>真实页内容B</body></html>"
+            kw["stats"]["first_url"] = "https://example.com/b"
+            return [{"_url": "https://example.com/b", "_title": "标题B", "content": "内容B"}]
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", fake_run)
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/preview", json=_sample_source(force_render="playwright"))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["html"] == "<html><body>真实页内容B</body></html>"
+        assert body["html_url"] == "https://example.com/b"
+        assert (seen["source"].get("fetch") or {}).get("render") == "playwright", \
+            "force_render 白名单命中 → run_source.fetch.render 应被强制覆盖"
+
+    def test_preview_force_render_whitelist_ignored(self, _users, monkeypatch):
+        """force_render 非白名单值 → 被忽略，run_source 不带 playwright 渲染覆盖。"""
+        seen = {}
+
+        async def fake_run(*a, **kw):
+            seen["source"] = a[0]
+            return []
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", fake_run)
+        c = _client("crawl_editor")
+        r = c.post("/api/v1/crawl/preview", json=_sample_source(force_render="boom"))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert (seen["source"].get("fetch") or {}).get("render") != "playwright", \
+            "force_render 非法值必须被白名单忽略"
 
     def test_preview_viewer_forbidden(self, _users):
         c = _client("crawl_viewer")

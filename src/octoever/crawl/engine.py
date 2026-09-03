@@ -296,6 +296,12 @@ async def run_crawl(
         return status, body
 
     def _save_raw(url: str, body: str) -> None:
+        # 试抓预览：仅内存回传首页原始 HTML（调试面板 iframe 渲染 + 选择器高亮），
+        # 不落盘、不写库。捕获=首个成功抓取页（与引擎解析同一份字节 → 高亮与命中严格对应）。
+        # 仅 preview 捕获——正式运行（runner 也传 stats）不保留，避免整轮滞留 up to 2MB 冗余。
+        if preview and stats is not None and "first_html" not in stats and body:
+            stats["first_html"] = body[:_RAW_MAX_BYTES]
+            stats["first_url"] = url
         if preview:
             return  # 试抓预览不写原始 HTML
         try:

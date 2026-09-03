@@ -10,8 +10,10 @@
         </div>
         <div class="pd-head-r">
           <div class="pd-seg" role="tablist" aria-label="抓取模式">
-            <button type="button" :class="{ active: mode === 'static' }" @click="mode = 'static'">轻量静态</button>
-            <button type="button" class="gated" disabled title="浏览器完整渲染通道待二期接入（B轮快照接口合入后开启）">浏览器渲染<span class="pd-tt">二期</span></button>
+            <button type="button" :class="{ active: mode === 'static' }" @click="mode = 'static'"
+                    title="轻量静态：直接请求目标页解析，不执行页面 JS">轻量静态</button>
+            <button type="button" :class="{ active: mode === 'browser' }" @click="mode = 'browser'"
+                    title="浏览器渲染：真实浏览器执行页面 JS 后抓取再解析（动态渲染页适用）；环境未装 playwright 自动降级静态并见过程日志">浏览器渲染</button>
           </div>
           <div v-if="staleRules" class="pd-stale" :title="auto ? '规则已改动，稍后自动重抓…' : '右侧规则已改动，结果仍对应上次规则，点「重新抓取」更新'">
             <span v-html="app.icons.alert"></span>待重抓
@@ -47,26 +49,40 @@
           </div>
 
           <div class="pd-stage-body">
-            <!-- 可视化：快照通道未接入前，用「本次引擎实际命中样例」填充舞台（接入后替换为 iframe 高亮） -->
-            <div v-if="viewTab === 'viz'" class="pd-feed">
-              <div v-if="result && result.items && result.items.length" class="pd-feed-inner">
-                <div class="pd-feed-note"><span v-html="app.icons.eye"></span> 实时渲染待快照通道接入 —— 下方为本次引擎命中的条目（引擎 parse 实抓结果）</div>
-                <div v-for="(it, i) in result.items" :key="i" class="pd-feed-item">
-                  <div class="pd-feed-t">{{ it.title || '（无标题）' }}</div>
-                  <div class="pd-feed-u mono">{{ it.url }}</div>
+            <!-- 可视化：引擎回传首页源码 → 沙箱 iframe 渲染 + 选择器命中高亮；未取到源码回退引擎命中 feed -->
+            <div v-if="viewTab === 'viz'" class="pd-pane-wrap">
+              <div v-if="htmlSnapshot" class="pd-pane">
+                <div v-if="!isHtmlBody" class="pd-pane-hint">
+                  <span v-html="app.icons.eye"></span> 该源本次返回<span class="mono">{{ bodyKind }}</span>，非 HTML 页面 —— 高亮不适用，命中判定见下方「解析样例 + 过程日志」。
+                </div>
+                <iframe v-else ref="iframeRef" class="pd-iframe" sandbox="allow-scripts"
+                        :srcdoc="htmlDoc" title="目标页实时渲染：条目选择器（琥珀描边）/ 内容选择器（绿描边）命中已高亮"></iframe>
+              </div>
+              <div v-else class="pd-feed">
+                <div v-if="result && result.items && result.items.length" class="pd-feed-inner">
+                  <div class="pd-feed-note"><span v-html="app.icons.eye"></span> 本次未取到页面源码（HTTP 失败 / 空响应体 / 非抓取页）—— 下方为引擎仍命中的条目</div>
+                  <div v-for="(it, i) in result.items" :key="i" class="pd-feed-item">
+                    <div class="pd-feed-t">{{ it.title || '（无标题）' }}</div>
+                    <div class="pd-feed-u mono">{{ it.url }}</div>
+                  </div>
+                </div>
+                <div v-else class="pd-empty">
+                  <div class="pd-empty-ic" v-html="app.icons.eye"></div>
+                  <b>{{ running ? '正在抓取…' : (result ? '未取到页面源码' : '尚未抓取') }}</b>
+                  <p class="pd-empty-p muted">{{ running ? '请求目标页并跑引擎解析，稍候…' : (result ? 'HTTP 失败 / 空响应体 / 非 HTML 页时此处为空；可改规则或用「浏览器渲染」模式重抓。' : '点右上「开始抓取」后，这里将实时渲染目标页，并高亮「条目 / 内容」选择器命中区域。') }}</p>
                 </div>
               </div>
+            </div>
+            <!-- HTML 快照：回传源码仅文本展示（不注入），过长截断加标记 -->
+            <div v-else class="pd-html">
+              <template v-if="htmlSnapshot">
+                <pre class="pd-code pd-mono">{{ htmlView }}</pre>
+              </template>
               <div v-else class="pd-empty">
                 <div class="pd-empty-ic" v-html="app.icons.eye"></div>
-                <b>实时渲染预览未接入（B轮后启用）</b>
-                <p class="pd-empty-p muted">{{ running ? '正在抓取…' : '页面快照通道接入后，这里将渲染目标页并高亮「条目 / 内容」选择器命中区域；当前先看下方「解析样例 + 过程日志」。' }}</p>
+                <b>HTML 快照未取到</b>
+                <p class="pd-empty-p muted">本次预览引擎未回传首页源码（HTTP 失败 / 空响应体 / 非 HTML）；成功抓取后此处展示抓取页原始 HTML。</p>
               </div>
-            </div>
-            <!-- HTML 快照：同样待快照通道回传源码 -->
-            <div v-else class="pd-empty">
-              <div class="pd-empty-ic" v-html="app.icons.eye"></div>
-              <b>HTML 快照未接入（B轮后启用）</b>
-              <p class="pd-empty-p muted">接入后将展示抓取页源码，并高亮当前选择器命中的行。</p>
             </div>
           </div>
         </section>
@@ -83,13 +99,23 @@
           </div>
           <div class="pd-rules-fields">
             <div class="pd-rf">
-              <label class="pd-lbl">条目选择器 <span class="pd-opt">列表条目链接 / 容器</span></label>
-              <input class="form-input pd-mono" v-model="draft.selector" placeholder="CSS 或 XPath（// 开头）" spellcheck="false" />
+              <div class="pd-rf-h">
+                <label class="pd-lbl">条目选择器 <span class="pd-opt">列表条目链接 / 容器</span></label>
+                <span v-if="hitVisible('selector')" class="pd-hitbadge" :class="hitCls('selector')" :title="hitTitle('selector')"
+                      @mouseenter="focusRule('selector')" @mouseleave="blurRule">{{ hits.selector === 0 ? '0 命中' : hits.selector + ' 命中' }}</span>
+              </div>
+              <input class="form-input pd-mono" v-model="draft.selector" placeholder="CSS 或 XPath（// 开头）" spellcheck="false"
+                     @focus="focusRule('selector')" @blur="blurRule" @mouseenter="focusRule('selector')" @mouseleave="blurRule" />
               <div class="pd-note">列表页抽条目；single/api 源留空即按种子本身取内容</div>
             </div>
             <div class="pd-rf">
-              <label class="pd-lbl">内容选择器 <span class="pd-opt">正文提取</span></label>
-              <input class="form-input pd-mono" v-model="draft.content_selector" placeholder="CSS 或 XPath（// 开头）" spellcheck="false" />
+              <div class="pd-rf-h">
+                <label class="pd-lbl">内容选择器 <span class="pd-opt">正文提取</span></label>
+                <span v-if="hitVisible('content_selector')" class="pd-hitbadge" :class="hitCls('content_selector')" :title="hitTitle('content_selector')"
+                      @mouseenter="focusRule('content_selector')" @mouseleave="blurRule">{{ hits.content_selector === 0 ? '0 命中' : hits.content_selector + ' 命中' }}</span>
+              </div>
+              <input class="form-input pd-mono" v-model="draft.content_selector" placeholder="CSS 或 XPath（// 开头）" spellcheck="false"
+                     @focus="focusRule('content_selector')" @blur="blurRule" @mouseenter="focusRule('content_selector')" @mouseleave="blurRule" />
               <div class="pd-note">如 article.main · 或 //article[@class='main']</div>
             </div>
             <div class="pd-rf">
@@ -132,7 +158,7 @@
               </div>
               <div v-else class="pd-empty small">
                 <b>0 条命中</b>
-                <p class="pd-empty-p muted">检查「条目选择器」是否匹配目标页实际 DOM；若页面为 JS 动态渲染，需浏览器渲染通道（二期）。过程日志见右侧。</p>
+                <p class="pd-empty-p muted">检查「条目选择器」是否匹配目标页实际 DOM；若页面为 JS 动态渲染，可切右上「浏览器渲染」模式重抓（可视化区同步看高亮）。过程日志见右侧。</p>
               </div>
             </template>
             <div v-else-if="result && !result.ok" class="pd-empty small">
@@ -161,7 +187,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
 
 const props = defineProps({
@@ -182,12 +208,13 @@ const draft = reactive({
   url_field: props.init.url_field || '',
 })
 
-/* 抓取模式：轻量静态 = 当前可用；浏览器渲染通道待二期（B轮快照接口），按钮置灰 + tooltip */
+/* 抓取模式：轻量静态（直接请求解析）| 浏览器渲染（真实浏览器执行 JS 后抓取，动态渲染页适用）
+   browser 时父 run 会置 force_render='playwright'（调试期覆盖本次抓取；环境未装 playwright 自动降级静态） */
 const mode = ref('static')
 const viewTab = ref('viz')   // viz 可视化预览 | html HTML 快照
 const running = ref(false)
 const status = ref('idle')   // idle | running | done | fail
-const result = ref(null)     // /crawl/preview 响应 {ok, fetched, count, items, logs, message}
+const result = ref(null)     // /crawl/preview 响应 {ok, fetched, count, items, html, html_url, logs, message}
 const errText = ref('')
 
 const stateText = computed(() =>
@@ -195,6 +222,182 @@ const stateText = computed(() =>
   status.value === 'done' ? '完成' :
   status.value === 'fail' ? '失败' : '待抓取')
 const logLines = computed(() => (result.value && result.value.logs) || [])
+
+/* ── P2：HTML 快照通道 + 可视化高亮（引擎回传首页源码 → 沙箱 iframe 渲染）
+   安全模型：srcdoc + sandbox="allow-scripts"（无 allow-same-origin → opaque origin，
+   宿主 localStorage/cookie 不可达）；页面脚本/内嵌对象经 sanitize 剥除，仅注入本高亮监听脚本。 */
+const iframeRef = ref(null)
+const focusKey = ref('')   // 反链联动：当前聚焦规则组，其余组降透明
+const hits = reactive({ selector: null, content_selector: null })   // 命中计数；null=尚未收到
+
+const htmlSnapshot = computed(() => !!((result.value && result.value.html) || '').length)
+const isHtmlBody = computed(() => /^\s*</.test((result.value && result.value.html) || ''))
+const bodyKind = computed(() => {
+  const t = ((result.value && result.value.html) || '').trim()
+  if (!t) return '空响应体'
+  if (t[0] === '{' || t[0] === '[') return 'JSON'
+  if (t[0] === '<') return 'HTML'
+  return '纯文本'
+})
+/* 高亮组仅条目/内容选择器（pagination 是 {n} URL 模板，非 DOM 选择器 → 不高亮）；颜色与右侧命中徽标语义一致 */
+const RULE_GROUPS = [
+  { key: 'selector', color: '#d97706', label: '条目选择器' },
+  { key: 'content_selector', color: '#059669', label: '内容选择器' },
+]
+const htmlStageReady = computed(() => htmlSnapshot.value && isHtmlBody.value && viewTab.value === 'viz')
+
+const HTML_VIEW_MAX = 500000
+const htmlView = computed(() => {
+  const h = (result.value && result.value.html) || ''
+  return h.length > HTML_VIEW_MAX ? `${h.slice(0, HTML_VIEW_MAX)}\n\n…（源码过长，仅展示前 ${HTML_VIEW_MAX} 字符）` : h
+})
+
+/* 注入 iframe 的监听脚本：收 {type:'HL', groups:[{key,sel,color}], focus} → CSS/XPath 各查一遍，
+   描 2px 色环 + 半透明底色，focus 非本组降透明；回传 {type:'HLC', counts}。
+   注意：脚本字符串与前后注释内都不得出现 HTML 脚本结束标签序列——宿主按 HTML 扫 <script> 块，
+   遇到即截断解析（本注释原含字面量导致整段 script 被腰斩、块注释不闭合）；经 textContent 注入则安全。 */
+const INJECT_HL_SCRIPT = `(function () {
+  'use strict';
+  var painted = [];
+  function isXPath(s) { return /^xpath:/i.test(s) || s.indexOf('//') === 0 || s.indexOf('(//') === 0 || s.indexOf('./') === 0; }
+  function plainSel(s) { return /^xpath:/i.test(s) ? s.replace(/^xpath:/i, '') : s; }
+  function hexRgba(h, a) {
+    var m = /^#([0-9a-f]{6})$/i.exec(h);
+    if (!m) return h;
+    var n = parseInt(m[1], 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  function findNodes(sel) {
+    var out = [], i, n, s = plainSel(sel).trim();
+    if (!s) return out;
+    try {
+      if (isXPath(sel)) {
+        var snap = document.evaluate(s, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+        for (i = 0; i < snap.snapshotLength; i++) { n = snap.snapshotItem(i); if (n && n.nodeType === 1) out.push(n); }
+      } else {
+        var list = document.querySelectorAll(s);
+        for (i = 0; i < list.length; i++) out.push(list[i]);
+      }
+    } catch (e) { return out; }
+    return out;
+  }
+  function clearPaint() {
+    for (var i = 0; i < painted.length; i++) {
+      var n = painted[i];
+      n.style.outline = ''; n.style.outlineOffset = ''; n.style.backgroundColor = ''; n.style.opacity = '';
+    }
+    painted = [];
+  }
+  function paint(msg) {
+    clearPaint();
+    var groups = (msg && msg.groups) || [], focus = (msg && msg.focus) || '', counts = {};
+    for (var g = 0; g < groups.length; g++) {
+      var key = groups[g].key, color = groups[g].color || '#d97706', dim = focus && focus !== key;
+      var el = findNodes(groups[g].sel);
+      counts[key] = el.length;
+      for (var i = 0; i < el.length; i++) {
+        var n = el[i];
+        n.style.outline = dim ? '' : '2px solid ' + color;
+        n.style.outlineOffset = dim ? '' : '1px';
+        n.style.backgroundColor = dim ? '' : hexRgba(color, 0.13);
+        n.style.opacity = dim ? '0.28' : '';
+        painted.push(n);
+      }
+    }
+    try { window.parent.postMessage({ type: 'HLC', counts: counts }, '*'); } catch (e) {}
+  }
+  window.addEventListener('message', function (ev) {
+    if (ev.data && ev.data.type === 'HL') paint(ev.data);
+  });
+  function ready() { try { window.parent.postMessage({ type: 'PD_READY' }, '*'); } catch (e) {} }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
+})();`
+
+/* sanitize：剥页面脚本/内嵌/弹窗属性 + javascript: 链接，返回可序列化 DOM（保留页内样式/CSS 以忠实渲染） */
+function sanitizeHtml(raw) {
+  const doc = new DOMParser().parseFromString(raw, 'text/html')
+  doc.querySelectorAll('script, iframe, frame, object, embed').forEach(n => n.remove())
+  for (const el of doc.querySelectorAll('*')) {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase()
+      if (name.startsWith('on')) el.removeAttribute(attr.name)
+      else if (/^javascript:/i.test((attr.value || '').trim())) el.removeAttribute(attr.name)
+    }
+  }
+  return doc
+}
+
+function buildSandboxDoc(html, url) {
+  const doc = sanitizeHtml(html)
+  const head = doc.head || doc.documentElement
+  /* srcdoc 无真实地址 → 相对资源解析不到：缺 <base> 且 html_url 为 http(s) 时补一枚（先置首位） */
+  if (!head.querySelector('base') && /^https?:\/\//i.test(url || '')) {
+    const b = doc.createElement('base')
+    b.setAttribute('href', url)
+    head.insertBefore(b, head.firstChild)
+  }
+  const sc = doc.createElement('script')
+  sc.textContent = INJECT_HL_SCRIPT
+  head.appendChild(sc)
+  return '<!DOCTYPE html>' + doc.documentElement.outerHTML
+}
+
+const htmlDoc = computed(() => (htmlSnapshot.value && isHtmlBody.value)
+  ? buildSandboxDoc(result.value.html, result.value.html_url) : '')
+
+/* 子帧消息：PD_READY（iframe 载完，请求一次高亮）| HLC（命中计数回显） */
+function onStageMessage(ev) {
+  const fw = iframeRef.value && iframeRef.value.contentWindow
+  if (!fw || ev.source !== fw) return
+  const d = ev.data
+  if (!d || typeof d !== 'object') return
+  if (d.type === 'PD_READY') sendHighlight()
+  else if (d.type === 'HLC' && d.counts) {
+    for (const k of ['selector', 'content_selector']) if (typeof d.counts[k] === 'number') hits[k] = d.counts[k]
+  }
+}
+
+function sendHighlight() {
+  const fw = iframeRef.value && iframeRef.value.contentWindow
+  if (!fw || !htmlStageReady.value) return
+  fw.postMessage({
+    type: 'HL',
+    groups: RULE_GROUPS.filter(g => (draft[g.key] || '').trim()).map(g => ({ key: g.key, sel: (draft[g.key] || '').trim(), color: g.color })),
+    focus: focusKey.value,
+  }, '*')
+}
+
+/* 反链联动：规则输入 hover/focus → 只高亮本组（其余降透明），blur/leave 恢复全组 */
+function focusRule(key) {
+  if (!htmlStageReady.value) return
+  focusKey.value = key
+  sendHighlight()
+}
+function blurRule() {
+  if (!htmlStageReady.value) return
+  focusKey.value = ''
+  sendHighlight()
+}
+
+function hitVisible(key) {
+  return htmlStageReady.value && !!(draft[key] || '').trim() && hits[key] !== null
+}
+function hitCls(key) {
+  const n = hits[key]
+  if (n === null) return ''
+  return n > 0 ? (key === 'selector' ? 'hot-sel' : 'hot-con') : 'zero'
+}
+function hitTitle(key) {
+  const n = hits[key]
+  if (n === null) return ''
+  const nm = key === 'selector' ? '条目选择器' : '内容选择器'
+  return n > 0
+    ? `${nm}在实时页面命中 ${n} 处；悬浮输入框可单独聚焦该组高亮`
+    : `${nm} 0 命中：检查选择器是否匹配页面实际 DOM（过程日志 WARN 有归因；JS 动态渲染页可换「浏览器渲染」模式）`
+}
+
+onMounted(() => window.addEventListener('message', onStageMessage))
+onBeforeUnmount(() => window.removeEventListener('message', onStageMessage))
 
 /* 自动重抓（防抖）：右侧规则改动即改即抓 —— PRD 静态通道的核心交互；
    必填缺失时父 run 在发请求前即返回，故自动触发零网络开销；running 中不叠加调度 */
@@ -212,6 +415,13 @@ watch(rulesKey, () => {
   clearTimeout(autoTimer)
   autoTimer = setTimeout(() => { if (!running.value) startRun() }, 1200)
 })
+/* P2 联动：规则改动即原地重绘高亮（同「即改即抓」直觉，不重抓先看当前快照）；空规则组清命中徽标 */
+watch(() => [(draft.selector || '').trim(), (draft.content_selector || '').trim()], () => {
+  for (const g of RULE_GROUPS) {
+    if (!(draft[g.key] || '').trim()) hits[g.key] = null
+  }
+  if (!running.value && htmlStageReady.value) sendHighlight()
+})
 watch(logLines, () => {
   if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
 }, { flush: 'post' })
@@ -222,8 +432,10 @@ async function startRun() {
   status.value = 'running'
   appliedRules.value = rulesKey()   // 结果将与当前草稿规则对齐
   errText.value = ''
+  hits.selector = null              // 新一次抓取 → 命中徽标复位待新 HLC
+  hits.content_selector = null
   try {
-    const r = await props.run({ ...draft })
+    const r = await props.run({ ...draft, mode: mode.value })
     if (!r || !r.ready) {
       result.value = null
       if (r && r.missing && r.missing.length) {

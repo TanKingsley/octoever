@@ -1080,6 +1080,10 @@ async function runDebugPreview(draft) {
     data_path: String(draft.data_path || '').trim(),
     url_field: String(draft.url_field || '').trim(),
   })
+  /* 浏览器渲染模式：调试期临时覆盖本次预览渲染方式（后端 effective_source 合并后强制写 fetch.render=playwright，
+     仅本次 preview，不改站点 access 配置）；空/非 playwright 即清除让后端按默认走 */
+  if (draft.mode === 'browser') payload.force_render = 'playwright'
+  else delete payload.force_render
   try {
     const r = await app.api('/api/v1/crawl/preview?fetch_limit=5', { method: 'POST', body: payload })
     return { ready: true, data: await r.json() }

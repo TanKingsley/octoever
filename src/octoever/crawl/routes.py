@@ -725,9 +725,13 @@ async def reject_source(source_id: str, req: dict, request: Request):
 async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     """试抓预览：按当前表单配置小样本抓取，返回样例条目 + 过程日志，供校验选择器。
 
-    - 不落库、不写快照、不写原始 HTML、不触发漂移、不限速（小样本显式操作）；
+    - 不落库、不写快照、不写原始 HTML 到盘/库、不触发漂移、不限速（小样本显式操作）；
+      首页原始 HTML **仅内存回传**（`html`/`html_url`，编辑器可见，供调试面板 iframe 渲染 + 选择器高亮），
+      且与引擎解析同一份字节 → 高亮与命中严格对应；
     - 抓取/解析逻辑与正式采集完全一致（run_crawl preview=True）；
-    - SSRF 防护同新建：目标指向内网/私有网段直接 400；全局域名黑名单同拦截。
+    - SSRF 防护同新建：目标指向内网/私有网段直接 400；全局域名黑名单同拦截；
+    - 可选 `force_render`（白名单 "playwright"）：**调试期临时覆盖**本次渲染方式——在 effective_source
+      站点档合并之后强制写入 fetch.render（仅本次 preview，不改站点 access 配置）；属编辑器手动探针语义。
     """
     _require_role(request, "editor")
     tenant = get_tenant(request)
@@ -747,19 +751,29 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     try:
         # B 轮：预览若已归属站点 → 传输字段按**已存站点档**运行（探测通道 = 运行通道口径），
         # 会话凭据仍取表单刚填的（ephemeral 源）；preview 直接 rate_per_min=0 不限速小样本。
-        items = await run_crawl(effective_source(source, tenant), emit_log=emit, tenant_id=tenant,
+        run_source = effective_source(source, tenant)
+        force_render = str((req.get("force_render") or "")).strip()
+        if force_render in ("playwright",):
+            # 调试期强制覆盖：_TRANSPORT_KEYS 含 render，归属源会被站点档冲成默认空；
+            # 此处合并后再置位（浅拷贝，不动站点 access 配置）。
+            run_source = dict(run_source)
+            run_source["fetch"] = dict(run_source.get("fetch") or {})
+            run_source["fetch"]["render"] = force_render
+        items = await run_crawl(run_source, emit_log=emit, tenant_id=tenant,
                                 fetch_limit=max(1, min(fetch_limit, 10)),
                                 rate_per_min=0, stats=stats, preview=True)
     except Exception as e:
         logger.warning(f"试抓预览异常: {type(e).__name__}: {e}")
         return {"ok": False, "message": str(e), "fetched": stats.get("fetched", 0),
-                "count": 0, "items": [], "logs": logs[-50:]}
+                "count": 0, "items": [], "html": "", "html_url": "", "logs": logs[-50:]}
     return {
         "ok": True,
         "fetched": stats.get("fetched", 0),
         "count": len(items),
         "items": [{"url": it.get("_url", ""), "title": it.get("_title", ""),
                    "content": (it.get("content") or "")[:300]} for it in items],
+        "html": stats.get("first_html", ""),
+        "html_url": stats.get("first_url", ""),
         "logs": logs[-50:],
     }
 

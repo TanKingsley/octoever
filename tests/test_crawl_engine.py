@@ -452,6 +452,20 @@ class TestPreview:
                               rate_per_min=0, raw_root=tmp_path, preview=True))
         assert not list(tmp_path.rglob("*.html")), "预览不应写原始 HTML"
 
+    def test_preview_captures_first_html_into_stats(self, tmp_path):
+        """preview 首页 HTML 仅捕获进 stats（内存、不落盘），供调试面板高亮。"""
+        src = _approved_source(status="draft", enabled=False,
+                               seeds=["https://example.com/page"])
+        f = StubFetcher({
+            "https://example.com/page": (200, "<html><body><p>正文丙</p></body></html>"),
+        })
+        stats = {}
+        asyncio.run(run_crawl(src, fetcher=f, tenant_id="default", fetch_limit=1,
+                              rate_per_min=0, stats=stats, raw_root=tmp_path, preview=True))
+        assert "正文丙" in stats.get("first_html", ""), "应捕获首个成功抓取页 HTML 进 stats"
+        assert stats.get("first_url") == "https://example.com/page"
+        assert not list(tmp_path.rglob("*.html")), "捕获仅内存，不落盘"
+
     def test_non_preview_requires_approved(self):
         src = _approved_source(status="draft", enabled=False)
         with pytest.raises(ValueError):
