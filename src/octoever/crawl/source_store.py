@@ -60,6 +60,24 @@ _RUNTIME_KEYS = ("drift_state", "anti_crawl", "quality_state")
 # headers 也入列：仅含敏感头的源回显为空对象，按普通 merge 会把存量敏感头抹掉。
 _CREDENTIAL_KEYS = ("cookies", "login", "proxy", "proxies", "headers")
 
+# 站点权威传输键（B 轮上收：sds.access 全站唯一权威的子集）。crawl/access.py 反向 import 此常量，
+# effective_source 用同一清单把站点档覆盖回运行源 → 剥离与覆盖共享单点事实源，杜绝两处字面量漂移。
+# 注意 user_agent 是顶层键不在 fetch 内；render 虽非凭据但属传输/渲染策略一并上收。
+_TRANSPORT_KEYS = ("rate_per_min", "timeout", "retry", "proxy", "proxies", "render")
+
+
+def _strip_transport(fetch: dict) -> dict:
+    """剥离站点权威传输键：已归属源的 fetch 只保留会话凭据子键（cookies/login/headers）。
+
+    返回新 dict 不改入参。幂等（重复剥离无副作用）。绝不碰顶层 user_agent / respect_robots。
+    已归属源写 transport 一律不落库（引擎对已归属源读站点档）；unlink 后 transport 落引擎默认
+    （原值已随剥离不可恢复——站点是权威，见 docs/crawl-b-access-consolidation-review.md R1/R5）。
+    """
+    base = dict(fetch or {})
+    for k in _TRANSPORT_KEYS:
+        base.pop(k, None)
+    return base
+
 
 def _empty_credential(v) -> bool:
     """凭据字段「空值 = 未改动」：空串 / 空对象 / 空列表 / None 均视为未改动。"""
@@ -311,6 +329,10 @@ class CrawlSourceStore(TenantConfigStoreMixin):
         new_item = _new_source(item, created_by)
         if not new_item["name"]:
             return None
+        if new_item.get("data_source_id"):
+            # B 轮：已归属源 → fetch 传输字段不落库（站点 access 是权威），只存会话凭据。
+            # 剥离在 create 落库前做，防「提交归属 → 引擎已归属仍读 cs transport」错位。
+            new_item["fetch"] = _strip_transport(new_item["fetch"])
         session = get_meta_session()
         try:
             row = session.query(TenantModel).filter(
@@ -386,6 +408,11 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                         target[k] = str(patch[k] or "").strip()[:64]  # 纯血缘引用（不触发重审批）
                     else:
                         target[k] = patch[k]
+            # B 轮：整个 _EDITABLE_KEYS 循环之后再剥离（此时最终 data_source_id 已知）——
+            # link / unlink / re-link 单 PUT 幂等兜底：无论 fetch 分支先于还是后于 data_source_id
+            # 分支被写，只要终态已归属，transport 就不落库。已归属源写 transport 绝不重加。
+            if (target.get("data_source_id") or "").strip():
+                target["fetch"] = _strip_transport(target.get("fetch"))
             target["updated_at"] = _now_iso()
             cfg[_CONFIG_KEY] = items
             self._save_config(session, row, cfg)

@@ -28,8 +28,10 @@ from datetime import datetime
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
 from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
+from .access import DEFAULT_ACCESS  # 站点 access 块默认模板（纯常量；access 反向只在函数内 import 本 store）
 from .security import bare_domain
-from .source_store import _CONFIG_KEY as _CRAWL_SOURCES_KEY  # 单点事实源：采集源列表键名
+from .source_store import (_CONFIG_KEY as _CRAWL_SOURCES_KEY,  # 单点事实源：采集源列表键名
+                           _TRANSPORT_KEYS, _empty_credential, _int)  # 传输键/钳制/空值语义同源复用
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,12 @@ _EDITABLE_KEYS = ("name", "domain", "category", "tags", "description", "site_rem
 # 入口链接可编辑字段（v0.35：+template_id 站点预设模板血缘 / remark 备注）
 _URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled", "template_id", "remark")
 
+# 站点 access 块可编辑传输字段（B 轮上收子集 + 顶层 user_agent；health/updated_* 不入白名单——
+# health 由运行时 set_access_health 写，updated_* 由写路径记账）
+_ACCESS_EDITABLE_KEYS = _TRANSPORT_KEYS + ("user_agent",)
+# 与源级 fetch 凭据同语义的键：API 脱敏置空 → 写侧空值=保留存量（改别的字段不会抹掉已配代理）
+_ACCESS_EMPTY_KEEP = ("proxy", "proxies")
+
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -63,6 +71,39 @@ def _gen_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
 
 
+def _normalize_access(value: dict) -> dict:
+    """站点 access 传输字段规范化：数值钳制同源级 fetch（_normalize_fetch 口径），UA 空→默认。
+
+    create（默认模板）与 update_access（合并后同源钳制）共用，杜绝 PUT 写入越界值打爆站点限速。
+    health / updated_* 不在此（它们不是本接口的输入面）。
+    """
+    ac = value if isinstance(value, dict) else {}
+    return {
+        "rate_per_min": max(0, _int(ac.get("rate_per_min"), 30)),
+        "timeout": max(1, _int(ac.get("timeout"), 15)),
+        "retry": max(0, _int(ac.get("retry"), 2)),
+        "proxy": (ac.get("proxy") or "").strip(),
+        "proxies": _str_list(ac.get("proxies")),  # 代理池（字符串列表）
+        "render": (ac.get("render") or "").strip(),  # 可选 JS 渲染后端（默认关）
+        "user_agent": (ac.get("user_agent") or "").strip() or DEFAULT_ACCESS["user_agent"],
+    }
+
+
+def _merge_access(base: dict, patch: dict) -> None:
+    """access 传输字段合并（update_access 用）：proxy/proxies 空值=保留存量（同源级凭据语义）。
+
+    防「API 脱敏回显 proxy 置空 → 前端原样回传 → 保存」把已存代理整块抹掉。
+    """
+    for kk, vv in patch.items():
+        if vv is None:
+            continue
+        if kk not in _ACCESS_EDITABLE_KEYS:
+            continue
+        if kk in _ACCESS_EMPTY_KEEP and _empty_credential(vv):
+            continue  # 代理空值 = 未改动，保留存量
+        base[kk] = str(vv).strip() if isinstance(vv, str) else vv
+
+
 def _new_data_source(item: dict, created_by: str) -> dict:
     """按默认模板构造新数据源（站点台账，enabled 默认 True）。"""
     now = _now_iso()
@@ -75,6 +116,7 @@ def _new_data_source(item: dict, created_by: str) -> dict:
         "description": (item.get("description") or "").strip()[:500],
         "site_remark": (item.get("site_remark") or "").strip()[:2000],
         "enabled": bool(item.get("enabled", True)),
+        "access": copy.deepcopy(DEFAULT_ACCESS),  # B 轮：站点级访问风控块（全站唯一权威，health 随 cell）
         "urls": [],  # 入口链接嵌套在数据源内
         "created_by": created_by,
         "created_at": now,
@@ -273,6 +315,89 @@ class DataSourceStore(TenantConfigStoreMixin):
             self._save_config(session, row, cfg)
             logger.info(f"数据源已删除: tenant={tenant_id}, id={ds_id}")
             return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    # ---- 站点访问风控（B 轮：access 块 = 已归属源的全站访问风控唯一权威） ----
+
+    @_config_locked
+    def update_access(self, tenant_id: str, ds_id: str, patch: dict, by: str = "") -> dict | None:
+        """更新站点 access 传输字段（admin 维护）。返回更新后的数据源；不存在返回 None。
+
+        - 只走 `_ACCESS_EDITABLE_KEYS` 白名单（不碰 health / updated_*）；
+        - proxy/proxies 空值 = 保留存量（同源级凭据语义，见 _merge_access）；
+        - 合并后同源钳制（_normalize_access），health 子块整 cell 写回不覆盖。
+        """
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            target = self._find(items, ds_id)
+            if target is None:
+                return None
+            ac = target.get("access")
+            if not isinstance(ac, dict):  # 存量站点无 access（部署间隙）→ 按默认补齐
+                ac = copy.deepcopy(DEFAULT_ACCESS)
+                target["access"] = ac
+            _merge_access(ac, patch or {})
+            ac.update(_normalize_access(ac))  # 合并后同源钳制（防越界值打爆站点限速）
+            ac["updated_at"] = _now_iso()
+            ac["updated_by"] = (by or "")[:100]
+            target["updated_at"] = _now_iso()
+            cfg[_CONFIG_KEY] = items
+            self._save_config(session, row, cfg)
+            logger.info(f"站点访问风控已更新: tenant={tenant_id}, ds={ds_id}, by={by}")
+            return dict(target)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @_config_locked
+    def set_access_health(self, tenant_id: str, ds_id: str, health_patch: dict) -> dict | None:
+        """只写 access.health 子块（运行时反爬暂停/恢复/过期清扫），不碰传输字段。
+
+        health 与 transport 同 cell：本方法 merge 各自子键、整 cell 写回，互不覆盖。
+        返回更新后的数据源；不存在返回 None。
+        """
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            target = self._find(items, ds_id)
+            if target is None:
+                return None
+            ac = target.get("access")
+            if not isinstance(ac, dict):
+                ac = copy.deepcopy(DEFAULT_ACCESS)
+                target["access"] = ac
+            health = ac.get("health")
+            if not isinstance(health, dict):
+                health = copy.deepcopy(DEFAULT_ACCESS["health"])
+                ac["health"] = health
+            for k, v in (health_patch or {}).items():
+                if v is not None:
+                    health[k] = v
+            ac["updated_at"] = _now_iso()
+            target["updated_at"] = _now_iso()
+            cfg[_CONFIG_KEY] = items
+            self._save_config(session, row, cfg)
+            logger.info(f"站点访问风控 health 已更新: tenant={tenant_id}, ds={ds_id}")
+            return dict(target)
         except Exception:
             session.rollback()
             raise

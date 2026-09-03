@@ -391,7 +391,7 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ---
 
-## 13. 后续待办（A 轮已落地 v0.35.0，2026-09-02；B 轮未排期）
+## 13. 后续待办（A 轮已落地 v0.35.0，2026-09-02；B 轮口径已定 2026-09-02、待排期）
 
 > 三层实体职责契约定稿后，A 轮「模板实体化 + 入口链接增强」两个决策点已拍板并于 **v0.35.0** 落地（feat `cc257c2`，版本记录 `docs/versions/10-爬虫解析模板实体化-v0.35.0.md`）。此处保留契约基线 + 决策记录，B 轮独立大迁移未排期。
 
@@ -408,9 +408,11 @@ POST /crawl/sources/{id}/run (或调度器)
 - **① 解析模板实体化**：新 `CrawlTemplateStore`（`template_store.py`，租户级 config 键 `crawl_templates`）；`GET /templates`（内置+用户合并目录，带 `builtin` 标志）/ `POST` / `PUT /templates/{id}` / `DELETE`（**孤儿守卫 409**：被站点 url 或采集源 `template_id` 引用则拒，detail 列引用方）/ `POST /templates/{id}/duplicate`（复制派生，内置可复制）；`cs_*.template_id`（可空，纯血缘）+ versioning `_CONFIG_KEYS` 补成 15 键；用户模板归一化**硬剥种子/域名/凭据**、output 剥 mode/file_format（安全 + 落库默认不漂移）。前端 TemplateMarketModal 管理视图 + 新 TemplateEditModal（三来源取餐 MVP）；采集源表单/quick pickUrl 血缘下落。
 - **② 入口链接加 template_id/remark（选项 2）**：`_URL_EDITABLE_KEYS` + `add_url/add_url_batch/update_url` 加两键（`template_id` ≤64 可空、`remark` ≤200），存量零迁移（缺键与 `""` 等值）；路由层校验模板存在（400）；前端站点详情抽屉 URL 弹窗模板下拉 + 备注、行徽标/备注展示、preset-row 只读徽标、`syncUrls` 双键保真防抹除。
 
-### B 轮：访问风控上收站点（独立大迁移，未排期）
+### B 轮：访问风控上收站点（独立大迁移，口径已定 2026-09-02，待排期）
 
-- `sds_*` 新增 `access` 块作唯一权威，`cs_*.fetch` 风控字段不再被引擎读取、前端改只读「继承自站点档案」；存量一次性回填（聚合源 fetch 生成站点 access 后剥离）；引擎改 `effective_access(source)` 读取；反爬暂停/退避从源级上收为站点级；改站点 access 不触发源重审批。**风险**：存量源实际限流/代理行为会变，需评审聚合口径。
+- 核心动作：`sds_*` 新增 `access` 块作**已归属源**的全站访问风控唯一权威；引擎对已归属源经 `merge_site_access` 读站点 access（会话凭据 cookies/login/headers 仍读源级）；**无归属源保留源级 `cs.fetch`**（部分上收，非全废弃）；反爬暂停态上收站点级（sds.health），无归属源维持源级，双轨；改站点 access 不触发源重审批。
+- **已拍板**（2026-09-02，评审 `docs/crawl-b-access-consolidation-review.md`）：① 无归属源=**A 部分上收**（存量零迁移，无归属是契约「完全自定义」建源的合法例外）② 上收范围=**A 传输风控**（rate_per_min/timeout/retry/proxy/proxies/render + UA），会话凭据留源级（同站多源可不同账号、敏感面不扩大）③ 限速语义=**a 每 run 站点档**（真·跨 run 全局令牌桶留后续增强）④ 一次性回填取档=只聚合 active 链接源，rate 取最小非零、timeout/retry 取 max、proxy 冲突落 admin 手择清单 ⑤ 无归属源前端只读引导提示（非硬门槛）。
+- **存量盘点**（live MySQL，default 租户）：4 源 fetch 全同默认、0 站点内冲突、2 个 active 源全无归属、sds 全无 access → **存量聚合风险≈0、按拍板口径零迁移**。实施排期前待办：站点级暂停恢复的管理端入口设计 + access 编辑表单（含代理冲突手择）细节。
 
 ### 决策点结果（2026-09-02 已拍板，A 轮按此落地）
 

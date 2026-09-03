@@ -48,6 +48,71 @@
               </span>
             </div>
             <div class="kv"><span class="kv-k">启用状态</span><span class="kv-v">{{ ds.enabled ? '已启用' : '已停用' }}</span></div>
+
+            <!-- B轮 站点级访问风控（access 块 = 已归属采集源的全站传输唯一权威，含反爬暂停态） -->
+            <div class="drawer-sec">访问风控 <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400;font-size:10.5px">· 已归属采集源的传输权威</span></div>
+            <!-- 站点级反爬暂停横幅：health.paused 且未到期 → 显示；到期即隐（服务端惰性恢复同口径） -->
+            <div v-if="sitePaused" class="ds-access-pause">
+              <span v-html="app.icons.alert"></span>
+              <div class="ds-access-pause-tx">
+                <b>本站点已因反爬自动暂停</b>（{{ sitePauseReason }}，连续 {{ sitePauseConsecutive }} 次）——其下全部已归属采集源暂停抓取，冷却至 {{ sitePauseUntil }} 自动恢复。
+              </div>
+              <button v-if="dsStore.isSuper" class="btn btn-ghost btn-sm" style="flex-shrink:0" :disabled="busyResumeSite"
+                      title="清站点级反爬暂停、冷却期立即解除（超管）" @click="resumeSiteNow">
+                <span v-if="busyResumeSite" class="spinner"></span><span v-else v-html="app.icons.play"></span> 恢复抓取
+              </button>
+            </div>
+            <div v-if="dsStore.canWrite" class="ds-access-form">
+              <div class="form-grid ds-access-grid">
+                <div class="form-group">
+                  <label class="form-label">限速 rate/min</label>
+                  <input class="form-input" type="number" min="0" v-model.number="accessForm.rate_per_min" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">超时（秒）</label>
+                  <input class="form-input" type="number" min="1" v-model.number="accessForm.timeout" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">重试次数</label>
+                  <input class="form-input" type="number" min="0" v-model.number="accessForm.retry" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">User-Agent</label>
+                  <input class="form-input" v-model="accessForm.user_agent" placeholder="OctoEverDataBot/1.0" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">JS 渲染</label>
+                  <input class="form-input" v-model="accessForm.render" placeholder="playwright（留空=不渲染）" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">代理地址</label>
+                  <input class="form-input" v-model="accessForm.proxy" placeholder="留空=保持不变（已配置代理已隐藏）" />
+                </div>
+                <div class="form-group full">
+                  <label class="form-label">代理池（每行一个）</label>
+                  <textarea class="form-textarea" rows="1" v-model="accessForm.proxies" placeholder="留空=保持不变（已配置代理池已隐藏）"></textarea>
+                </div>
+              </div>
+              <div class="ds-access-ops">
+                <span class="hint" style="font-size:11px">此档应用于该站点全部已归属采集源的抓取；会话凭据仍留在各采集源。</span>
+                <div class="spacer"></div>
+                <button class="btn btn-ghost btn-sm" :disabled="accessSaving" @click="resetAccessForm">还原</button>
+                <button class="btn btn-primary btn-sm" :disabled="accessSaving" @click="saveAccess">
+                  <span v-if="accessSaving" class="spinner"></span>保存访问风控
+                </button>
+              </div>
+            </div>
+            <div v-else class="ds-access-read">
+              <div class="kv"><span class="kv-k">限速</span><span class="kv-v mono-num">{{ accessVal('rate_per_min') }} /分</span></div>
+              <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ accessVal('timeout') }} 秒 · 重试 {{ accessVal('retry') }} 次</span></div>
+              <div class="kv"><span class="kv-k">User-Agent</span><span class="kv-v mono">{{ accessVal('user_agent') }}</span></div>
+              <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ accessVal('render') || '关闭' }}</span></div>
+              <div class="kv"><span class="kv-k">代理</span><span class="kv-v muted">已配置值脱敏隐藏（编辑站点档案可改）</span></div>
+              <div class="kv"><span class="kv-k">上次修改</span><span class="kv-v">{{ accessLastTouch }}</span></div>
+            </div>
+            <div v-if="!((ds.linked_source_count) || 0)" class="ds-access-note">
+              <span v-html="app.icons.lock"></span> 尚无关联采集源 —— 本站访问风控暂不生效；采集源「归属站点」并审批通过后即按此档抓取。
+            </div>
             <div class="drawer-sec">备注</div>
             <div class="kv"><span class="kv-k">简介</span><span class="kv-v">{{ ds.description || '—' }}</span></div>
             <div class="kv"><span class="kv-k">站点备注</span><span class="kv-v">{{ ds.site_remark || '—' }}</span></div>
@@ -83,6 +148,7 @@
                   <span class="slider"></span>
                 </label>
                 <span class="mono u-url" :title="u.url">{{ u.url }}</span>
+                <span class="muted u-time" v-if="u.created_at" :title="'创建于 ' + fmt(u.created_at)">创建于 {{ fmt(u.created_at) }}</span>
                 <span class="tag u-type">{{ URL_TYPE_LABEL[u.url_type] || u.url_type }}</span>
               </div>
               <div class="ds-url-sub">
@@ -129,6 +195,10 @@
                 <div class="spacer"></div>
                 <button class="btn btn-ghost btn-sm" title="编辑采集源" @click="editSource(s)"><span v-html="app.icons.edit"></span> 编辑</button>
               </div>
+              <!-- B轮 关联源只读提示：传输配置继承自本站点访问风控（无归属源才自持源级 fetch 传输） -->
+              <div class="ds-src-inherit" title="该采集源的限速/超时/代理等传输配置继承自本站点「访问风控」；会话凭据仍留在采集源内">
+                <span v-html="app.icons.link"></span> 传输配置继承自本站点访问风控
+              </div>
             </div>
           </div>
         </template>
@@ -154,7 +224,7 @@
           <div class="form-grid">
             <div class="form-group full">
               <label class="form-label"><span>URL <span class="req">*</span></span></label>
-              <input class="form-input mono" v-model="urlForm.url" placeholder="https://…" />
+              <input class="form-input mono" :class="{ 'req-invalid': urlMissing }" data-req="ds-url" v-model="urlForm.url" placeholder="https://…" />
             </div>
             <div class="form-group">
               <label class="form-label"><span>链接描述</span></label>
@@ -248,6 +318,8 @@ const dsDetail = ref(null)   // 跨视图打开时按 id 拉的副本（不污�
 const linked = ref([])
 const urlModal = ref(false)
 const urlForm = ref({ url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' })
+const urlMissing = ref(false)  // 必填 URL 空 → 输入框红框（无 toast）；填上即消
+watch(() => urlForm.value.url, v => { if (v.trim()) urlMissing.value = false })
 const importOpen = ref(false)
 const importText = ref('')
 const importResult = ref(null)
@@ -281,6 +353,77 @@ onMounted(load)
 function close() { emit('close') }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
+/* ── B轮 站点级访问风控（access 块 = 已归属采集源的全站传输权威） ── */
+const ACCESS_FALLBACK = { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: [], render: '', user_agent: 'OctoEverDataBot/1.0' }
+const accessObj = computed(() => (ds.value && ds.value.access && typeof ds.value.access === 'object') ? ds.value.access : {})
+const accessHealth = computed(() =>
+  (accessObj.value.health && typeof accessObj.value.health === 'object') ? accessObj.value.health : {})
+/* 站点级暂停判定：health.paused 且 paused_until 未到期 → 暂停中（到期即隐，服务端惰性恢复同口径） */
+const sitePaused = computed(() => {
+  const h = accessHealth.value
+  if (!h.paused) return false
+  const until = h.paused_until ? new Date(String(h.paused_until).replace(' ', 'T')) : null
+  return !!(until && !isNaN(until.getTime()) && until.getTime() > Date.now())
+})
+const sitePauseReason = computed(() => accessHealth.value.reason || '连续 403/429')
+const sitePauseUntil = computed(() => (accessHealth.value.paused_until || '').slice(5, 16).replace('T', ' '))
+const sitePauseConsecutive = computed(() => accessHealth.value.consecutive_blocks || 0)
+function accessVal(k) {
+  const v = accessObj.value[k]
+  return (v === undefined || v === null || v === '') ? ACCESS_FALLBACK[k] : v
+}
+const accessLastTouch = computed(() => {
+  const a = accessObj.value
+  if (!a || (!a.updated_by && !a.updated_at)) return '—'
+  return (a.updated_by || '—') + ' · ' + (a.updated_at ? fmt(a.updated_at) : '—')
+})
+/* 编辑表单：数值/UA 回显，proxy/proxies 脱敏 → 恒空，留空=保持不变 */
+const accessForm = ref(null)
+function resetAccessForm() {
+  const a = accessObj.value
+  accessForm.value = {
+    rate_per_min: (a.rate_per_min !== undefined && a.rate_per_min !== null) ? a.rate_per_min : ACCESS_FALLBACK.rate_per_min,
+    timeout: (a.timeout !== undefined && a.timeout !== null) ? a.timeout : ACCESS_FALLBACK.timeout,
+    retry: (a.retry !== undefined && a.retry !== null) ? a.retry : ACCESS_FALLBACK.retry,
+    proxy: '',       // 脱敏回显恒空：留空=后端保留存量代理
+    proxies: '',     // 同上（文本域每行一个）
+    render: a.render || '',
+    user_agent: a.user_agent || '',
+  }
+}
+const accessSaving = ref(false)
+const busyResumeSite = ref(false)
+async function saveAccess() {
+  const f = accessForm.value
+  if (!f) return
+  accessSaving.value = true
+  try {
+    const body = {
+      rate_per_min: f.rate_per_min,
+      timeout: f.timeout,
+      retry: f.retry,
+      render: (f.render || '').trim(),
+      user_agent: (f.user_agent || '').trim(),
+    }
+    const px = (f.proxy || '').trim()
+    if (px) body.proxy = px
+    const plist = (f.proxies || '').split('\n').map(x => x.trim()).filter(Boolean)
+    if (plist.length) body.proxies = plist
+    await dsStore.saveSiteAccess(props.id, body)
+  } catch (e) { /* store 已 toast 后端守卫文案 */ }
+  finally { accessSaving.value = false }
+}
+async function resumeSiteNow() {
+  const nm = (ds.value && ds.value.name) || '该站点'
+  if (!(await confirm.ask({ title: '恢复站点抓取', message: `确定立即恢复站点「${nm}」？站点级反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`, confirmText: '恢复抓取' }))) return
+  busyResumeSite.value = true
+  try { await dsStore.resumeSite(props.id) }
+  catch (e) { app.t(e.message, 'error') }
+  finally { busyResumeSite.value = false }
+}
+/* ds 切换 / 服务端 updated_at 变化 → 重置本地表单（open 时 ds 可能晚到，须等就绪再取） */
+watch(() => props.id + '|' + accessObj.value.updated_at, resetAccessForm, { immediate: true })
+
 /* ── 入口链接 ── */
 /* v0.35 模板血缘展示（行徽标 + 下拉均读 srcStore 目录）；builtin 字段由后端合并目录统一打标 */
 function urlTplInfo(u) { return (u && u.template_id) ? srcStore.templateInfo(u.template_id) : null }
@@ -290,20 +433,27 @@ function tplBadgeStyle(builtin) {
     : { background: 'var(--c-success-light)', color: 'var(--c-success)', borderColor: 'transparent' }
 }
 
-function closeUrlModal() { urlModal.value = false }      // 供嵌套弹窗 v-escape/@click.self（指令值不能传赋值式）
+function closeUrlModal() { urlModal.value = false; urlMissing.value = false }      // 供嵌套弹窗 v-escape/@click.self（指令值不能传赋值式）
 function closeImportOverlay() { importOpen.value = false }  // 同上：v-escape 值在渲染期即求值，传函数才安全
 function openAddUrl() {
   urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' }
+  urlMissing.value = false
   urlModal.value = {}
 }
 function editUrl(u) {
   urlForm.value = { url: u.url || '', url_desc: u.url_desc || '', url_type: u.url_type || 'list', enabled: !!u.enabled,
                      template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim() }
+  urlMissing.value = false
   urlModal.value = { id: u.id }
 }
 async function saveUrl() {
   const u = urlForm.value.url.trim()
-  if (!u) { app.t('URL 不能为空', 'error'); return }
+  if (!u) {
+    urlMissing.value = true
+    const el = document.querySelector('[data-req="ds-url"]')
+    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.focus() }
+    return
+  }
   if (!/^https?:\/\//i.test(u)) { app.t('入口链接必须为 http(s)', 'error'); return }
   urlBusy.value = true
   try {
@@ -347,8 +497,10 @@ function lastRunTip(s) {
   return r ? `trigger=${r.trigger} 抓取 ${r.fetched} 产出 ${r.produced}` : '暂无抓取记录'
 }
 function editSource(s) {
-  // 用 store.sources 的活对象编辑（编辑后回到采集源表单，抽屉关闭）
+  // 用 store.sources 的活对象编辑；先关站点详情抽屉再开采集源表单
+  // （两者同为 z-index:80 的 drawer-mask，详情抽屉后挂载会盖住表单 —— 必须显式关闭）
   const live = srcStore.sources.find(x => x.id === s.id) || s
+  emit('close')
   ui.open('form', { editing: live })
 }
 function editDs() {

@@ -1,5 +1,5 @@
 <template>
-  <div class="ds-page">
+  <div class="ds-page ds-site-archive">
     <!-- 资产大盘指标行（纯前端真实数据，无伪造健康/归档） -->
     <div class="ds-metrics" aria-label="站点资产概览">
       <div class="ds-metric">
@@ -59,13 +59,8 @@
           表格
         </button>
       </div>
-      <button class="btn btn-ghost btn-sm" :disabled="dsStore.loading" @click="dsStore.loadDataSources()">
-        <span v-if="dsStore.loading" class="spinner"></span>
-        <span v-else v-html="app.icons.refresh"></span>
-        刷新
-      </button>
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" @click="$emit('import')">
-        <span v-html="app.icons.download"></span> 批量导入
+        <span v-html="app.icons.importFile"></span> 批量导入
       </button>
       <button v-if="dsStore.canWrite" class="btn btn-primary btn-sm" @click="$emit('new')">
         <span v-html="app.icons.plus"></span> 新建站点
@@ -94,7 +89,12 @@
           </div>
           <div class="sc-tags">
             <span class="tag">{{ d.category || '其他' }}</span>
-            <span class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
+            <!-- 启用 = 卡片直拨玻璃开关；无写权限角色保留只读 pill -->
+            <label v-if="dsStore.canWrite" class="toggle mini" :title="d.enabled ? '停用该站点' : '启用该站点'" @click.stop>
+              <input type="checkbox" :checked="d.enabled" :aria-label="d.enabled ? '停用该站点' : '启用该站点'" @change="dsStore.toggleDataSource(d)" />
+              <span class="slider"></span>
+            </label>
+            <span v-else class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
           </div>
           <div v-if="d.tags && d.tags.length" class="sc-tags sc-tags-sub">
             <span v-for="t in d.tags" :key="t" class="tag ds-tag">{{ t }}</span>
@@ -156,7 +156,7 @@
                 <th>标签</th>
                 <th>入口链接</th>
                 <th>关联采集源</th>
-                <th>状态</th>
+                <th>启用</th>
                 <th>最近抓取</th>
                 <th>创建时间</th>
                 <th style="width:140px">操作</th>
@@ -184,8 +184,12 @@
                 <td class="mono-num">
                   <a class="ds-count-link" :title="'查看关联采集源'" @click.stop="ui.openDsDetail(d.id, 'sources')">{{ d.linked_source_count }}</a>
                 </td>
-                <td>
-                  <span class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
+                <td @click.stop>
+                  <label v-if="dsStore.canWrite" class="toggle mini" :title="d.enabled ? '停用该站点' : '启用该站点'">
+                    <input type="checkbox" :checked="d.enabled" :aria-label="d.enabled ? '停用该站点' : '启用该站点'" @change="dsStore.toggleDataSource(d)" />
+                    <span class="slider"></span>
+                  </label>
+                  <span v-else class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
                 </td>
                 <td class="muted run-cell" :class="runTone(d)" :title="lastRunTip(d)">{{ lastRunText(d) }}</td>
                 <td class="muted">{{ fmt(d.created_at) }}</td>

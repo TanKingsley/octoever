@@ -12,9 +12,9 @@
         </span>
       </div>
       <div class="src-detail-ops">
-        <!-- A1 超管手动恢复反爬暂停源（仅 paused 且超管可见） -->
-        <button v-if="isPaused && store.isSuper" class="btn btn-ghost btn-sm" :disabled="busyResume"
-                title="清反爬暂停、冷却期立即解除" @click="resume"><span v-if="busyResume" class="spinner"></span><span v-else v-html="app.icons.play"></span> 恢复采集</button>
+        <!-- A1/B轮 超管手动恢复反爬暂停：无归属源清源级 cs anti_crawl；已归属源被站点级暂停 → 清所属站点 access.health（恢复整站） -->
+        <button v-if="(isPaused || sitePaused) && store.isSuper" class="btn btn-ghost btn-sm" :disabled="busyResume"
+                :title="resumeTip" @click="resume"><span v-if="busyResume" class="spinner"></span><span v-else v-html="app.icons.play"></span> {{ sitePaused ? '恢复站点采集' : '恢复采集' }}</button>
         <button v-if="canRun" class="btn btn-primary btn-sm" :disabled="busyRun" @click="runNow">
           <span v-if="busyRun" class="spinner"></span><span v-else v-html="app.icons.play"></span> 立即抓取
         </button>
@@ -129,6 +129,7 @@
 import { ref, computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
+import { useDataSourceStore } from '../stores/dataSources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
@@ -138,6 +139,7 @@ const props = defineProps({ source: { type: Object, default: null } })
 const emit = defineEmits(['edit'])
 const app = useAppStore()
 const store = useSourceStore()
+const dsStore = useDataSourceStore()
 const ui = useUiStore()
 const confirm = useConfirmStore()
 
@@ -203,9 +205,27 @@ const isPaused = computed(() => {
   const until = ac.paused_until ? new Date(String(ac.paused_until).replace(' ', 'T')) : null
   return !!(until && !isNaN(until.getTime()) && until.getTime() > Date.now())
 })
+/* B轮 站点级暂停：已归属源被封整站（routes 注解 site_paused + site_paused_until，此处再判到期防常驻） */
+const sitePaused = computed(() => {
+  const s = props.source
+  if (!s || !s.data_source_id || !s.site_paused) return false
+  const until = s.site_paused_until ? new Date(String(s.site_paused_until).replace(' ', 'T')) : null
+  return !!(until && !isNaN(until.getTime()) && until.getTime() > Date.now())
+})
+const resumeTip = computed(() => sitePaused.value
+  ? `站点级反爬暂停：所属站点「${(props.source && props.source.data_source_name) || '—'}」被反爬判定拦截，整站采集暂停。恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）`
+  : '清反爬暂停、冷却期立即解除')
 const busyResume = ref(false)
 async function resume() {
   if (!props.source) return
+  if (sitePaused.value) {
+    if (!(await confirm.ask({ title: '恢复站点抓取', message: `采集源「${props.source.name}」所属站点「${props.source.data_source_name || '—'}」处于站点级反爬暂停。立即恢复整站抓取（其下全部已归属采集源一并恢复）？冷却期立即解除，可能再次触发反爬拦截。`, confirmText: '恢复站点' }))) return
+    busyResume.value = true
+    try { await dsStore.resumeSite(props.source.data_source_id) }
+    catch (e) { app.t(e.message, 'error') }
+    finally { busyResume.value = false }
+    return
+  }
   if (!(await confirm.ask({ title: '恢复采集', message: `确定立即恢复采集源「${props.source.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`, confirmText: '恢复采集' }))) return
   busyResume.value = true
   try { await store.resumeSource(props.source.id) }

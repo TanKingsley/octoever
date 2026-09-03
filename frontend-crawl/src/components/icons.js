@@ -12,11 +12,12 @@ export const Icons = {
   play:     I('<polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none" opacity=".8"/>'),
   stop:     I('<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none" opacity=".9"/>'),
   refresh:  I('<path d="M21 2v6h-6M3 22v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L21 8M20.5 15a9 9 0 0 1-14.8 3.4L3 16"/>'),
+  reload:   I('<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>'),  /* 驾驶舱「刷新大盘」专用：单箭头顺时针环（比双箭头 refresh 更醒目，Feather rotate-cw 同源） */
   clock:    I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
   history:  I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
   database: I('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>'),
   eye:      I('<circle cx="12" cy="12" r="3"/><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/>'),
-  download: I('<path d="M6 21h12a2 2 0 0 0 2-2v-2M12 3v12M8 11l4 4 4-4"/>'),
+  download: I('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),  /* 完整托盘：原 path 缺左侧竖壁导致渲染不全 */
   importFile: I('<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-7-7z"/><path d="M13 2v7h7"/><path d="M9 15l3 3 3-3"/><path d="M12 10v8"/>'),  /* 批量导入：文件 + 向内箭头 */
   filter:   I('<polygon points="22 3 2 3 10 12.5 10 19 14 22 14 12.5 22 3"/>'),
   settings: I('<circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v2M12 20.5v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1.5 12h2M20.5 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>'),

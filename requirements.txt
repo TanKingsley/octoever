@@ -62,6 +62,9 @@ prometheus-client==0.25.0  # 爬虫观测指标（crawl/metrics.py 直接 import
 httpx==0.28.1
 cssselect==1.5.0  # lxml.cssselect 的 CSS 选择器引擎（爬虫合规检查用）
 
+# ---- Redis ----
+redis==8.1.0  # 试抓预览快照缓存等（连不上自动降级 no-op，见 utils/redis_client.py）
+
 # ---- 文档解析（docs extras） ----
 pymupdf==1.28.2
 python-docx==1.2.0

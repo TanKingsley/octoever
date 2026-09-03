@@ -7,15 +7,13 @@
         <p class="sub">从公网站点到可查询数据集的统一工作台</p>
       </div>
       <div class="wb-head-actions">
-        <template v-if="store.canEdit">
-          <button class="btn wb-btn-primary btn-sm" @click="ui.open('form')">
-            <span v-html="app.icons.plus"></span> 新建采集源
-          </button>
-          <button class="btn wb-btn-ghost btn-sm" @click="ui.open('templates')">从模板创建</button>
-        </template>
+        <!-- 新建/模板入口收敛到下方快速创建 + 采集源管理「从模板创建」，此处只保留刷新 -->
+        <span v-if="lastSync" class="wb-last-sync" :title="'大盘数据最后同步时间（每 60s 自动静默刷新）'">
+          <i class="sync-dot" aria-hidden="true"></i>更新于 {{ lastSync }}
+        </span>
         <button class="btn wb-btn-ghost btn-sm" :disabled="refreshing" @click="manualRefresh">
           <span v-if="refreshing" class="spinner"></span>
-          <span v-else v-html="app.icons.refresh" style="opacity:.8"></span> 刷新大盘
+          <span v-else v-html="app.icons.reload"></span> 刷新大盘
         </button>
       </div>
     </header>
@@ -94,7 +92,7 @@
               <div class="wb-today-stats">
                 <div class="wb-today-stat">
                   <div class="wb-today-lbl">成功</div>
-                  <div class="wb-today-val">{{ todaySuccess.toLocaleString() }}</div>
+                  <div class="wb-today-val ok">{{ todaySuccess.toLocaleString() }}</div>
                 </div>
                 <div class="wb-today-stat">
                   <div class="wb-today-lbl">失败</div>
@@ -102,10 +100,14 @@
                 </div>
                 <div class="wb-today-stat">
                   <div class="wb-today-lbl">增量产出</div>
-                  <div class="wb-today-val">{{ todayProduced.toLocaleString() }}</div>
+                  <div class="wb-today-val prod">{{ todayProduced.toLocaleString() }}</div>
                 </div>
               </div>
               <div class="wb-today-chart-wrap">
+                <div class="wb-chart-legend" aria-hidden="true">
+                  <span class="lg lg-fetch"><i></i>抓取量</span>
+                  <span class="lg lg-prod"><i></i>增量产出</span>
+                </div>
                 <div class="wb-today-y" aria-hidden="true">
                   <span v-for="t in yTicks" :key="t.label" :style="{ top: t.top + '%' }">{{ t.label }}</span>
                 </div>
@@ -180,6 +182,9 @@
                         :stroke="s.color" stroke-width="18" stroke-linecap="round"
                         :stroke-dasharray="s.len + ' ' + s.C" :stroke-dashoffset="s.off"
                         transform="rotate(-90 88 88)"/>
+                <!-- 环形图空腔聚合：显示三项中占用最高的「最紧约束」，一眼给决策信号（图例右下图腾色与各段对齐） -->
+                <text x="88" y="84" text-anchor="middle" class="wb-donut-center">{{ donutTopLabel }}</text>
+                <text x="88" y="102" text-anchor="middle" class="wb-donut-sub">{{ donutTopName }}</text>
               </svg>
               <div class="wb-donut-legend">
                 <span v-for="s in donutSegs" :key="s.key" class="legend-item">
@@ -492,6 +497,19 @@ const donutSegs = computed(() => {
     return seg
   })
 })
+/* 环形图中心聚合「最紧约束」= 磁盘/配额两消耗项占用最高者（决策信号最强）。
+   代理 pct 是「代理覆盖率」非占用（高反而是好事），且为配置覆盖口径非巡检 → 不参与比较。 */
+const donutTopLabel = computed(() => {
+  const max = Math.max(diskPct.value ?? -1, quotaPct.value ?? -1)
+  return max >= 0 ? Math.round(max) + '%' : '—'
+})
+const donutTopName = computed(() => {
+  const pairs = [['磁盘', diskPct.value], ['配额', quotaPct.value]]
+    .filter(([, v]) => v !== null && v !== undefined)
+  if (!pairs.length) return '无占用数据'
+  const [top] = pairs.reduce((a, b) => (b[1] > a[1] ? b : a))
+  return `占用最高 · ${top}`
+})
 
 /* ── 风险告警 Top3（反爬暂停 / 合规失败 / 配额将尽 / 任务失败） ── */
 const risks = computed(() => {
@@ -532,6 +550,13 @@ const quickCards = computed(() => [
 /* ── 刷新：60s 静默轮询 + 手动刷新（busy+禁用） ──
    成功/失败/产出/落库表/快照均来自 /crawl/usage 单次聚合；时间线 + 失败告警样本用 recentTasks(50)。 */
 const refreshing = ref(false)
+/* 头部「更新于 HH:MM:SS」：每次刷新（手动或 60s 静默轮询）落定后打点，让静默更新可见 */
+const lastSync = ref('')
+function stampSync() {
+  const d = new Date()
+  const p = n => String(n).padStart(2, '0')
+  lastSync.value = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
 async function refresh(silent = false) {
   const jobs = silent
     ? [
@@ -544,9 +569,10 @@ async function refresh(silent = false) {
       ]
   if (silent) {
     await Promise.allSettled(jobs)
+    stampSync()
   } else {
     refreshing.value = true
-    try { await Promise.allSettled(jobs) }
+    try { await Promise.allSettled(jobs); stampSync() }
     finally { refreshing.value = false }
   }
 }
@@ -561,6 +587,7 @@ function stopPoll() { if (timer) { clearInterval(timer); timer = null } }
 
 onMounted(() => {
   store.loadRecentTasks()
+  stampSync()
   startPoll()
 })
 onBeforeUnmount(stopPoll)

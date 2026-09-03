@@ -89,6 +89,8 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 - 访客：`test` / `Aa123456`
 
 > 💡 首次启动会自动创建元数据库表（`init_meta_db`），也会自动创建上面两个默认账号。业务数据库 `dev.db` 如果不存在，需要你自己往里面导入业务数据，系统只是「只读查询」它。
+>
+> 💡 **Redis 可选**（试抓预览快照缓存等）：本地体验**不用装**——`REDIS_URL` 连不上或留空只会关闭该缓存，其余功能不受影响。想体验缓存时：`brew install redis && redis-server`，`.env` 里 `REDIS_URL` 保持默认 `redis://127.0.0.1:6379/0` 即可。
 
 **停止**：终端里 `Ctrl+C`。
 
@@ -253,6 +255,7 @@ ALLOW_EXECUTION=true
 - **`DATABASE_URL`**：库名填你在第 3 步 `CREATE DATABASE` 建的那个业务库名。
 - **`JWT_SECRET`**：不填的话程序启动时会打印 `❌ JWT_SECRET 仍为默认开发密钥...` 然后退出，这是**故意**的安全保护，不是 bug。
 - **`RERANKER_SERVICE_URL`**：Docker 部署下固定写 `http://reranker:8002`（容器间用服务名互通）。
+- **`REDIS_URL`**：**通常不用配**——compose 已内置 `redis` 容器并自动注入 `redis://redis:6379/0`。仅当改用外部 Redis 实例时才在这里覆盖。
 - 其他所有可选配置项的含义，参考 [.env.example](../.env.example) 里的注释。
 
 ---
@@ -270,7 +273,7 @@ chmod -R 777 data
 # 启动所有服务（后台运行）
 docker compose up -d
 
-# 看是否都起来了（4 个服务都应该 healthy / running）
+# 看是否都起来了（5 个服务都应该 healthy / running：octoever / reranker / chromadb / mysql / redis）
 docker compose ps
 
 # 看主服务日志（确认没有报错、JWT 校验通过）
@@ -482,8 +485,10 @@ docker compose up -d                 # 再次启动
 | `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 1.5G 限制 |
 | `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:1.5.9`），仅内部访问 | - |
 | `mysql` | 内部 | MySQL 8.0（元数据库 + 业务数据库宿主），仅内部访问 | 512M 限制 |
+| `redis` | 内部 | Redis 7（试抓预览快照缓存等；纯 TTL 缓存、重启清空不落盘），仅内部访问 | 128M 限制 |
 
 > `postgres` 服务在 compose 里默认仍是**注释掉的**（可选），MySQL 已默认启用。
+> `redis` 是纯 TTL 缓存（试抓预览快照缓存等），连不上时功能自动降级为 no-op（缓存关闭、主功能不受影响），不会拖垮主应用。
 
 ---
 
@@ -527,6 +532,7 @@ docker compose up -d                 # 再次启动
 | Reranker 不生效 | `docker compose ps reranker` 看是否 healthy；`docker compose logs reranker` 看是否 `模型加载成功` |
 | Reranker 模型下载慢/失败 | 首次启动要下载 ~1.1GB 模型，耐心等待；网络受限可配置镜像 `HF_ENDPOINT=https://hf-mirror.com` |
 | Reranker 报 `Permission denied: /app/data/huggingface/...` | 容器以非 root 用户 `octoever` 运行，宿主机 `data/` 目录不可写。执行 `chmod -R 777 data` 后 `docker compose up -d` |
+| 日志出现 `Redis 不可用...缓存自动降级` | 试抓预览快照缓存连不上 Redis。检查 `REDIS_URL` 是否正确、容器是否 healthy（`docker compose ps redis`）。该降级是**预期行为**，缓存关闭不影响主功能；本地无 Redis 时可忽略此 WARN |
 | 容器起不来 | 用 `docker compose up -d`（不是 restart）；改了 yml 或 env 后要先 down 再 up |
 | 静态页面没更新 | 源码已挂载，`git pull` 后 `docker compose restart octoever` |
 

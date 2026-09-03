@@ -165,3 +165,57 @@ class TestQuotaExhaustedRetry:
         dt = datetime.fromisoformat(row["next_retry_at"])
         soon = datetime.now() + timedelta(minutes=5)  # noqa: DTZ005
         assert abs((dt - soon).total_seconds()) < 120, "瞬时拦截应短退避约 5 分钟"
+
+
+# ───────────────────────── B 轮：站点级反爬暂停（access.health）跳过重试 ─────────────────────────
+
+class TestSiteHealthRetrySkip:
+    def test_retry_due_runs_skips_site_paused_linked_source(self, monkeypatch):
+        """已归属源所属站点被站点级暂停（B 轮）→ _retry_due_runs 跳过该行，不 launch。
+
+        与源级 cs.anti_crawl 暂停同语义（is_source_paused(effective_source(...)) 双轨判定），
+        到期自动放行。行保持排期（next_retry_at 仍在），不静默丢重试。
+        """
+        import octoever.crawl.scheduler as sched_mod
+        from octoever.crawl.access import pause_site
+        from octoever.crawl.data_source_store import get_data_source_store
+        from octoever.crawl.runs_store import get_run
+
+        ds = get_data_source_store().create(STORE, {
+            "name": "示例站点", "domain": "example.com", "category": "科技"}, "creator")
+        it = _approved_source(data_source_id=ds["id"])  # approved+enabled 且已归属
+        run_id = _due_retry(it["id"], it["name"])
+        pause_site(STORE, ds["id"], "站点级反爬暂停", 1800)
+
+        monkeypatch.setattr(sched_mod, "budget", lambda tenant: None)
+        calls = []
+        async def _launch(source, tenant_id, *, trigger, initial_retry_count=0):
+            calls.append(source["id"])
+            return {}
+        monkeypatch.setattr(sched_mod, "launch_run", _launch)
+
+        asyncio.run(CrawlScheduler(tenant_id=STORE)._retry_due_runs("2026-08-31 10:00"))
+
+        assert calls == [], "站点级暂停中不应自动重试（空耗配额与对方资源）"
+        row = get_run(STORE, run_id)
+        assert row["next_retry_at"], "跳过≠丢弃：行仍排期，站点恢复后重试"
+
+    def test_retry_due_runs_launches_when_site_healthy(self, monkeypatch):
+        """对照：站点 health 正常 → 照常 claim + launch（证明拦截只来自站点暂停，非链接本身）。"""
+        import octoever.crawl.scheduler as sched_mod
+        from octoever.crawl.data_source_store import get_data_source_store
+
+        ds = get_data_source_store().create(STORE, {
+            "name": "示例站点", "domain": "example.com", "category": "科技"}, "creator")
+        it = _approved_source(data_source_id=ds["id"])
+        _due_retry(it["id"], it["name"])
+
+        monkeypatch.setattr(sched_mod, "budget", lambda tenant: None)
+        calls = []
+        async def _launch(source, tenant_id, *, trigger, initial_retry_count=0):
+            calls.append(source["id"])
+            return {}
+        monkeypatch.setattr(sched_mod, "launch_run", _launch)
+
+        asyncio.run(CrawlScheduler(tenant_id=STORE)._retry_due_runs("2026-08-31 10:00"))
+        assert calls == [it["id"]]

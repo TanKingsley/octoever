@@ -1,13 +1,14 @@
 <template>
-  <div class="modal-overlay" v-escape="close" @click.self="close">
-    <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="批量导入站点">
-      <div class="modal-header">
-        <span class="modal-title">批量导入站点</span>
-        <span class="muted" style="font-size:12px;margin-left:6px">每行「名称, 域名[, 分类]」· 逗号中英文均可 · 空行 / # 注释跳过</span>
-        <div class="spacer"></div>
+  <div class="drawer-mask" v-escape="close" @click.self="close">
+    <div class="drawer drawer-form" role="dialog" aria-modal="true" aria-label="批量导入站点">
+      <div class="drawer-head">
+        <div class="drawer-head-l">
+          <span class="modal-title">批量导入站点</span>
+          <span class="muted" style="font-size:12px">每行「名称, 域名[, 分类]」· 逗号中英文均可 · 空行 / # 注释跳过</span>
+        </div>
         <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
-      <div class="modal-body modal-scroll">
+      <div class="drawer-body">
         <div class="form-card">
           <div class="form-card-body">
             <div class="form-grid">
@@ -30,13 +31,15 @@
           </ul>
         </div>
       </div>
-      <div class="modal-footer">
-        <div class="spacer"></div>
-        <button class="btn" @click="close">取消</button>
-        <button class="btn btn-primary" :disabled="busy" @click="run">
-          <span v-if="busy" class="spinner"></span>
-          导入
-        </button>
+      <div class="drawer-foot">
+        <div class="drawer-foot-nav"><span class="muted" style="font-size:11.5px">导入后可在站点档案卡片/表格批量编辑</span></div>
+        <div class="drawer-foot-ops">
+          <button class="btn" @click="close">取消</button>
+          <button class="btn btn-primary" :disabled="busy" @click="run">
+            <span v-if="busy" class="spinner"></span>
+            导入
+          </button>
+        </div>
       </div>
     </div>
   </div>

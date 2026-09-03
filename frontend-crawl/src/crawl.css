@@ -59,24 +59,25 @@ linear-gradient(180deg, #1b1c2e 0%, #1a1a2c 50%, #141627 100%)}
   --wb-ts-cancelled:#a0abc0;
   --c-alert:#FF7D00;               /* 告警：风险提示 / 阈值预警 */
   --c-fail:#F53F3F;                /* 异常失败：失败 / 错误 / 反爬拦截 */
-  --wb-glass:linear-gradient(135deg, rgba(255,255,255,.66) 0%, rgba(255,255,255,.42) 100%);   /* 毛玻璃卡片面：冰青定稿亮顶渐变 */
-  --wb-border:rgba(255,255,255,.72);        /* 卡片白描边（冰青定稿 .7） */
+  --wb-glass:linear-gradient(135deg, rgba(255,255,255,.92) 0%, rgba(255,255,255,.84) 100%); /* 毛玻璃卡片面：浅色提实保证文字可读（2026-09-02 可读性增强） */
+  --wb-border:rgba(78,92,132,.22);          /* 卡片发丝边：冷蓝灰（白描边在白卡上不可见 → 提可读性唯一主视觉让步） */
   --wb-title:#2c324b;
   --wb-body:#4E5969;
   --wb-muted:#86909C;
   --wb-bg:#F7F8FA;
-  --wb-shadow:0 18px 50px rgba(120,130,170,.16), inset 0 1px 0 rgba(255,255,255,.8);   /* 玻璃影 + 亮顶反光 */
+  --wb-shadow:0 18px 50px rgba(120,130,170,.24), inset 0 1px 0 rgba(255,255,255,.9);  /* 玻璃影加深一档：卡面更实、边缘清晰 + 亮顶反光保留 */
   --wb-shadow-hover:0 10px 30px rgba(91,83,230,.18), inset 0 1px 0 rgba(255,255,255,.85);
   --radius-wb-sm:6px;
   --radius-wb-md:12px;
   --radius-wb-lg:16px;
-  /* 冰青玻璃统一面：全站卡片/表单/侧栏/抽屉/弹窗共用半透明白卡面 + 白描边（浅色定稿，暗色降透明度）。
-     仅本页生效：crawl.css 随本页 bundle 加载，不影响 /extraction 解析提取页面 */
-  --c-surface:linear-gradient(180deg, rgba(255,255,255,.74) 0%, rgba(255,255,255,.54) 100%);
-  --c-surface-alt:rgba(255,255,255,.46);
-  --c-border:rgba(255,255,255,.72);
-  --c-border-light:rgba(255,255,255,.5);
-  --c-input-bg:rgba(255,255,255,.7);        /* 输入框白玻面（冰青定稿 .7） */
+  /* 冰青玻璃统一面：全站卡片/表单/侧栏/抽屉/弹窗共用白卡面 + 发丝边（浅色定稿，暗色降透明度）。
+     可读性增强（2026-09-02）：卡面近实白（原半透明 .74/.54 在浅画布上糊成灰白），
+     描边改冷蓝灰发丝线（白边不可见 → 带色才在浅色下分出卡/输入框边界）。 */
+  --c-surface:linear-gradient(180deg, rgba(255,255,255,.96) 0%, rgba(255,255,255,.90) 100%);
+  --c-surface-alt:rgba(255,255,255,.80);
+  --c-border:rgba(78,92,132,.22);
+  --c-border-light:rgba(78,92,132,.15);
+  --c-input-bg:rgba(247,249,253,.95);       /* 输入框近实冷白字段（微微内凹于白卡） */
   --wb-glass-blur:blur(20px) saturate(140%); /* 玻璃磨砂强度（浅色） */
 }
 [data-theme="dark"]{
@@ -84,19 +85,19 @@ linear-gradient(180deg, #1b1c2e 0%, #1a1a2c 50%, #141627 100%)}
   --c-warning-strong:#fbbf24; --c-accent-soft:#1a2440; --c-bg-soft:#1a1d27; --c-slate:#64748b;
   --c-primary:#7b73f5; --c-primary-hover:#918af7; --c-primary-light:#26214a;
   --c-teal:#3fd6cf; --c-running:#5aaaff; --c-alert:#ff9633; --c-fail:#f96161;
-  --wb-glass:linear-gradient(135deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,.04) 100%);
-  --wb-border:rgba(255,255,255,.12);
+  --wb-glass:linear-gradient(135deg, rgba(255,255,255,.20) 0%, rgba(255,255,255,.13) 100%); /* 暗色卡面提实（原 .10/.04 灰暗难读） */
+  --wb-border:rgba(255,255,255,.24);
   --wb-title:#eef0f4;
   --wb-body:#c4c9d4;
   --wb-muted:#7f8696;
   --wb-bg:#171922;
-  --wb-shadow:0 18px 50px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.06);
+  --wb-shadow:0 18px 50px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.08);
   --wb-shadow-hover:0 10px 30px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.08);
-  --c-surface:linear-gradient(180deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,.05) 100%);
-  --c-surface-alt:rgba(255,255,255,.07);
-  --c-border:rgba(255,255,255,.14);
-  --c-border-light:rgba(255,255,255,.10);
-  --c-input-bg:rgba(255,255,255,.08);
+  --c-surface:linear-gradient(180deg, rgba(255,255,255,.17) 0%, rgba(255,255,255,.11) 100%);
+  --c-surface-alt:rgba(255,255,255,.13);
+  --c-border:rgba(255,255,255,.24);
+  --c-border-light:rgba(255,255,255,.16);
+  --c-input-bg:rgba(255,255,255,.07);  /* 低于卡面 → 输入字段呈内凹暗场 */
   --wb-glass-blur:blur(20px) saturate(120%);
 }
 
@@ -382,26 +383,22 @@ td .zero{color:var(--c-warning);font-weight:600}
 .form-label .req{color:var(--c-required);font-weight:700}
 .req-invalid{border-color:var(--c-required)!important;background:color-mix(in srgb,var(--c-required) 5%,transparent)!important}
 .drawer-body{flex:1;overflow-y:auto;padding:6px 18px 18px}
-/* 采集流程预览条：请求 → 解析 → 抽取 → 入库 → 分页，随表单完成度实时点亮 */
-.form-flow{display:flex;align-items:center;flex-wrap:wrap;gap:4px;
-  background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:10px;
-  padding:9px 12px;margin-top:8px;margin-bottom:2px}
-.form-flow-step{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:8px;
-  border:1px solid transparent;font-size:12.5px;color:var(--c-text-muted);transition:all .2s;white-space:nowrap}
-.form-flow-step .ff-dot{width:7px;height:7px;border-radius:50%;background:var(--c-text-muted);opacity:.45;flex:none}
-.form-flow-step .ff-ic{display:inline-flex;opacity:.85}
-.form-flow-step .ff-ic svg{width:13px;height:13px}
-.form-flow-step .ff-name{font-weight:500}
-.form-flow-step.ready{border-color:var(--c-accent);background:var(--c-accent-light);color:var(--c-accent)}
-.form-flow-step.ready .ff-dot{background:var(--c-accent);opacity:1}
-.form-flow-step.ok{border-color:var(--c-success);background:var(--c-success-soft, rgba(34,197,94,.12));color:var(--c-success-strong)}
-.form-flow-step.ok .ff-dot{background:var(--c-success-strong);opacity:1}
-.form-flow-step.off{border-style:dashed;opacity:.6}
-.form-flow-step.run{border-color:var(--c-running);color:var(--c-running)}
-.form-flow-step.run .ff-dot{background:var(--c-running);animation:wb-pulse 1s ease-out infinite}
-.form-flow-arrow{color:var(--c-text-muted);opacity:.45;font-size:12px;flex:none}
 .drawer-sec{font-size:11px;font-weight:700;letter-spacing:.06em;color:var(--c-text-muted);text-transform:uppercase;margin:16px 0 4px;padding-bottom:4px;border-bottom:1px solid var(--c-border-light)}
 .drawer-sec:first-child{margin-top:14px}
+
+/* B轮 站点级访问风控（访问风控块 / 反爬暂停横幅 / 关联源继承提示） */
+.ds-access-pause{display:flex;align-items:center;gap:10px;margin:6px 0 10px;padding:9px 12px;border:1px dashed var(--c-warning);background:var(--c-warning-light);border-radius:10px;font-size:12px;line-height:1.55;color:var(--c-text-secondary)}
+.ds-access-pause>svg{flex-shrink:0;color:var(--c-warning-strong)}
+.ds-access-pause-tx{flex:1;min-width:0}
+.ds-access-form{margin:2px 0 4px}
+.ds-access-grid{grid-template-columns:1fr 1fr;gap:0 16px}
+.ds-access-ops{display:flex;align-items:center;gap:8px;margin-top:4px}
+.ds-access-ops .hint{font-size:11.5px;color:var(--c-text-muted)}
+.ds-access-read{margin-top:2px}
+.ds-access-note{display:flex;align-items:flex-start;gap:6px;margin-top:8px;padding:7px 10px;font-size:11.5px;color:var(--c-text-secondary);background:var(--c-surface-alt);border:1px dashed var(--c-border);border-radius:8px;line-height:1.5}
+.ds-access-note svg{flex-shrink:0;margin-top:1px;opacity:.7}
+.ds-src-inherit{display:flex;align-items:center;gap:6px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--c-border-light);font-size:11px;color:var(--c-text-muted)}
+.ds-src-inherit svg{opacity:.6;width:12px;height:12px}
 .err-box{padding:10px 12px;margin-top:2px;border:1px solid var(--c-danger);background:var(--c-danger-light);border-radius:8px;font-size:12px;color:var(--c-danger);line-height:1.55;white-space:pre-wrap;word-break:break-word}
 .fail-list{display:flex;flex-direction:column;gap:6px;margin-top:2px}
 .fail-item{display:flex;flex-direction:column;gap:1px;padding:8px 10px;border:1px solid var(--c-border-light);border-radius:8px;background:var(--c-surface-alt)}
@@ -511,6 +508,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-url-item{border:1px solid var(--c-border);border-radius:8px;padding:9px 11px;background:var(--c-surface)}
 .ds-url-head{display:flex;align-items:center;gap:10px}
 .ds-url-head .u-url{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--c-text)}
+.ds-url-head .u-time{flex:none;font-size:10.5px;white-space:nowrap;opacity:.8}  /* 入口链接创建时间（2026-09-03） */
 .ds-url-head .u-type{flex:none;font-size:10.5px}
 .ds-url-sub{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:11.5px}
 .ds-url-sub .spacer{flex:1}
@@ -539,9 +537,11 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* 页面底透出 .main-body 玻璃底（内容列不再铺色块，全出血统一由外层承担）；
    半透明白卡 backdrop-filter 才有内容可磨砂。 */
 /* 与其他页面（.ds-page 未定义=全宽 / 任务页 .card 全宽）对齐：铺满 .main-body，不做 1440 封顶居中 */
-.wb-page{padding:0 0 40px;width:100%;min-height:100%;background:transparent}
+/* 驾驶舱=单屏无滚动：.wb-page 作为 .main-body 唯一内容撑满可用高（flex:1），整舱按三区分配；
+   区域本身可再压缩（快速创建 flex:none 固定矮卡），仅当屏幕极矮时才退回外层滚动 */
+.wb-page{width:100%;flex:1;min-height:0;background:transparent;display:flex;flex-direction:column}
 /* sticky 标题栏：半透明磨砂，滚动时内容在其下被模糊，不再是一条突兀的纯色带 */
-.wb-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:10px 0 20px}
+.wb-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:6px 0 14px;flex:none}
 .wb-head h2{font-size:20px;font-weight:700;color:var(--wb-title);margin:0 0 2px;letter-spacing:-.5px} /* 对齐全局 .main-header h2 */
 .wb-head .sub{font-size:12px;color:var(--wb-muted);margin:0} /* 对齐全局 .main-header p */
 .wb-head-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -553,14 +553,19 @@ td .zero{color:var(--c-warning);font-weight:600}
 .wb-btn-ghost:disabled{opacity:.55;cursor:not-allowed}
 
 /* ── 区域2：数据资产流转全景（全宽透明玻璃底座，标题内嵌左上角，双环大圆节点 + 多条流线） ── */
-.wb-flow-row{display:grid;grid-template-columns:5fr 1fr;gap:16px;margin-bottom:24px;align-items:stretch;min-width:0}
-@media(max-width:1120px){.wb-flow-row{grid-template-columns:1fr}}
-.wb-flow-sec{display:flex;flex-direction:column;margin:0;padding:0;min-width:0}
-.wb-flow-title{font-size:15px;font-weight:600;color:var(--wb-title);margin-bottom:14px;display:flex;align-items:center;gap:8px;text-align:left}
+.wb-flow-row{display:grid;grid-template-columns:5fr 1fr;grid-template-rows:minmax(0,1fr);gap:16px;margin-bottom:16px;
+  align-items:stretch;min-width:0;flex:1 1 auto;min-height:0}
+.wb-flow-row > *{min-width:0;min-height:0}
+@media(max-width:1120px){
+  .wb-flow-row{grid-template-columns:1fr;grid-template-rows:auto;flex:none;margin-bottom:20px}
+  .wb-page{flex:none;height:auto;min-height:100%}
+}
+.wb-flow-sec{display:flex;flex-direction:column;margin:0;padding:0;min-width:0;min-height:0}
+.wb-flow-title{font-size:15px;font-weight:600;color:var(--wb-title);margin-bottom:10px;display:flex;align-items:center;gap:8px;text-align:left}
 .wb-flow-title::before{content:'';width:3px;height:15px;background:var(--c-primary);border-radius:2px}
 /* 全宽透明玻璃底座：磨砂透出镜面色斑，四个大圆浮于其上 */
 .wb-flow-glass{width:100%;background:rgba(255,255,255,.35);border:1px solid rgba(255,255,255,.65);
-  border-radius:20px;padding:20px 20px 22px;backdrop-filter:var(--wb-glass-blur);
+  border-radius:20px;padding:14px 18px 16px;backdrop-filter:var(--wb-glass-blur);
   box-shadow:0 8px 30px rgba(90,110,200,.14)}
 [data-theme="dark"] .wb-flow-glass{background:rgba(24,27,45,.45);border:1px solid rgba(255,255,255,.1);
   box-shadow:0 8px 30px rgba(0,0,0,.3)}
@@ -580,7 +585,7 @@ td .zero{color:var(--c-warning);font-weight:600}
   .wb-flow{flex:1;align-items:center}
 }
 /* ── 流转资产圆形节点（流转资产.html 定稿）：径向渐变玻璃球 + 白边 outline + 发光白点 ── */
-.node{width:140px;height:140px;border-radius:50%;flex-shrink:0;display:flex;flex-direction:column;
+.node{width:118px;height:118px;border-radius:50%;flex-shrink:0;display:flex;flex-direction:column;
   align-items:center;justify-content:center;cursor:pointer;position:relative;z-index:5;
   background:radial-gradient(circle at 35% 25%,
     color-mix(in srgb,var(--node-h) 12%, #ffffff),
@@ -616,13 +621,13 @@ td .zero{color:var(--c-warning);font-weight:600}
 .node::after{right:-27px}
 .node-start::before{display:none}
 .node-end::after{display:none}
-.node-count{font-size:22px;font-weight:700;color:var(--wb-title);line-height:1;font-variant-numeric:tabular-nums}
-.node-label{font-size:13px;margin-top:6px;color:var(--wb-title)}
+.node-count{font-size:20px;font-weight:700;color:var(--wb-title);line-height:1;font-variant-numeric:tabular-nums}
+.node-label{font-size:12.5px;margin-top:5px;color:var(--wb-title)}
 .node-caption{font-size:11px;margin-top:4px;color:var(--wb-muted);text-align:center;padding:0 8px;line-height:1.4}
 
 /* ── 节点间流动管线：5 线波浪 + 上下渐变填充带 + 中直线白色星光点
    margin:0 8px 使 x=0/200 正落在两节点外圈 outline 白圆上（node 半宽70 + offset8 = 78），不从圆内穿出 ── */
-.pipe{flex:1;height:160px;margin:0 8px;position:relative;z-index:4}
+.pipe{flex:1;height:134px;margin:0 8px;position:relative;z-index:4}
 .pipe svg{width:100%;height:100%;display:block;overflow:visible}
 /* 填充带不用 CSS 设 fill（会覆盖模板内联 :fill 的线性渐变），由模板 :fill="url(#pfN)" 指定 source→next 主题色 */
 /* 玻璃管壁渐变描边：颜色由模板内联 :stroke 的 source→next 线性渐变决定；线宽分层=实壁线偏实、外缘线偏浅 */
@@ -646,10 +651,12 @@ td .zero{color:var(--c-warning);font-weight:600}
 @keyframes spark-run{from{cx:0}to{cx:200}}
 
 /* ── 区域3：今日抓取概览 | 任务运行状态 双栏（cockpit_widget 定稿） ── */
-.wb-grid2{display:grid;grid-template-columns:2fr 5fr;gap:16px;margin-top:16px} /* 今日抓取概览 2/7 · 任务运行状态 5/7 */
-@media(max-width:900px){.wb-grid2{grid-template-columns:1fr}}
+.wb-grid2{display:grid;grid-template-columns:2fr 5fr;grid-template-rows:minmax(0,1fr);gap:16px;margin-top:14px;
+  flex:1 1 auto;min-height:0} /* 今日抓取概览 2/7 · 任务运行状态 5/7（等高面板，缺省空间由图表/任务区吸收） */
+@media(max-width:900px){.wb-grid2{grid-template-columns:1fr;grid-template-rows:auto;flex:none}}
 .wb-panel{background:var(--wb-glass);border:1px solid var(--wb-border);border-radius:var(--radius-wb-md);
-  box-shadow:var(--wb-shadow);padding:16px;backdrop-filter:var(--wb-glass-blur);min-width:0}
+  box-shadow:var(--wb-shadow);padding:14px 16px;backdrop-filter:var(--wb-glass-blur);min-width:0;min-height:0;
+  display:flex;flex-direction:column}
 .wb-panel-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px}
 .wb-panel-title{font-size:15px;font-weight:600;color:var(--wb-title);display:flex;align-items:center;gap:8px;min-width:0}
 .wb-panel-title::before{content:'';width:3px;height:14px;background:var(--c-primary);border-radius:2px;flex:none}
@@ -663,7 +670,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .wb-today-val{font-size:20px;font-weight:700;color:var(--wb-title);line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
 .wb-today-val.err{color:var(--c-fail)}
 .wb-today{display:flex;flex-direction:column}
-.wb-today-chart-wrap{position:relative;flex:1;min-height:150px}
+.wb-today-chart-wrap{position:relative;flex:1 1 auto;min-height:112px}
 .wb-today-y{position:absolute;left:0;top:0;bottom:0;width:34px;pointer-events:none}
 .wb-today-y span{position:absolute;right:6px;transform:translateY(-50%);font-size:9px;color:var(--wb-muted);font-variant-numeric:tabular-nums}
 .wb-today-chart{position:absolute;left:34px;top:0;right:0;bottom:0}
@@ -683,8 +690,9 @@ td .zero{color:var(--c-warning);font-weight:600}
 .wb-today-x span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}
 
 /* 任务运行状态：运行中优先 top6，每行进度条（入库比例）+ 状态图标；点击开详情抽屉 */
-.wb-task-list{display:flex;flex-direction:column;gap:8px}
-.wb-task-row{display:flex;align-items:center;gap:10px;padding:9px 11px;background:var(--c-surface-alt);
+.wb-task-list{display:flex;flex-direction:column;gap:8px;flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;
+  justify-content:space-evenly} /* 行少/屏高时均布不留大空洞；矮屏压缩档改回 flex-start（见文末） */
+.wb-task-row{display:flex;align-items:center;gap:10px;padding:7px 10px;flex:none;background:var(--c-surface-alt);
   border:1px solid transparent;border-radius:10px;cursor:pointer;transition:border-color .15s,background .15s;min-width:0}
 .wb-task-row:hover{border-color:var(--c-border);background:var(--c-primary-light)}
 .wb-task-ic{flex:none;width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center}
@@ -721,16 +729,16 @@ td .zero{color:var(--c-warning);font-weight:600}
 .wb-risk-none{font-size:12.5px;color:var(--wb-muted);padding:10px 4px;display:flex;align-items:center;gap:6px}
 
 /* ── 区域2 右列：资源与风险单卡（环形图 + 三条进度 + 告警，卡片与左列等高） ── */
-.wb-risk-col{display:flex;flex-direction:column;min-width:0}
+.wb-risk-col{display:flex;flex-direction:column;min-width:0;min-height:0}
 .wb-risk-col > .wb-risk-card{flex:1}
 .wb-risk-card{background:var(--wb-glass);border:1px solid var(--wb-border);border-radius:var(--radius-wb-md);
-  padding:14px;box-shadow:var(--wb-shadow);display:flex;flex-direction:column;min-width:0}
-.wb-risk-card .wb-risks{flex:1}
+  padding:14px;box-shadow:var(--wb-shadow);display:flex;flex-direction:column;min-width:0;min-height:0}
+.wb-risk-card .wb-risks{flex:1 1 auto;min-height:0;justify-content:space-evenly;overflow:hidden}
 .wb-rc-hint{font-size:10.5px;color:var(--wb-muted);opacity:.75;margin-top:10px;padding-top:10px;border-top:1px dashed color-mix(in srgb,var(--wb-muted) 22%,transparent)}
 
 /* 资源环形图：磁盘 / 配额 / 代理 三段堆叠（r=78，stroke=18，周长≈490） */
 .wb-donut{display:flex;flex-direction:column;align-items:center;gap:10px}
-.wb-donut svg{width:168px;height:168px;flex:none;display:block}
+.wb-donut svg{width:min(168px,100%);max-width:100%;height:auto;aspect-ratio:1/1;flex:none;display:block} /* 窄卡不溢出：右列空间小时随卡内宽等比缩小 */
 .wb-donut-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 14px;min-width:0}
 .wb-donut-legend .legend-item{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wb-dot{width:9px;height:9px;border-radius:3px;flex:none}
@@ -747,19 +755,19 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* ── 区域5：快速创建（整体大卡容器 + 内部横排入口，图标块居左 + 标题/说明居右，cockpit_widget 定稿；内部卡高≈2×）
    面板头复用 .wb-panel-title（左竖条 + 同字号，与其他小标题一致） ── */
 .wb-quick-panel{background:var(--wb-glass);border:1px solid var(--wb-border);border-radius:var(--radius-wb-lg);
-  box-shadow:var(--wb-shadow);backdrop-filter:var(--wb-glass-blur)}
-.wb-quick-panel .wb-panel-head{margin-bottom:0;padding:14px 20px 0}
+  box-shadow:var(--wb-shadow);backdrop-filter:var(--wb-glass-blur);flex:none;overflow:hidden}
+.wb-quick-panel .wb-panel-head{margin-bottom:0;padding:10px 20px 0}
 .wb-quick-panel .wb-quick-hint{font-size:11.5px;color:var(--wb-muted)}
-.wb-quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;padding:14px 18px 18px}
+.wb-quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;padding:10px 16px 14px}
 /* 卡片内容撑满：说明文字 2 行钳制 + 底部行动提示行填充纵向空间，压缩上下大段空白 */
-.wb-quick-card{position:relative;display:flex;align-items:center;gap:16px;padding:22px;border-radius:var(--radius-wb-md);
+.wb-quick-card{position:relative;display:flex;align-items:center;gap:14px;padding:13px 16px;border-radius:var(--radius-wb-md);
   background:var(--c-surface);border:1px solid var(--wb-border);box-shadow:var(--wb-shadow);cursor:pointer;overflow:hidden;
   transition:transform .18s ease,box-shadow .18s ease}
 .wb-quick-card:hover{transform:translateY(-3px);box-shadow:var(--wb-shadow-hover);border-color:rgba(91,83,230,.25)}
-.wb-quick-card .q-ic{flex:none;width:64px;height:64px;border-radius:16px;background:var(--c-primary-light);color:var(--c-primary);
+.wb-quick-card .q-ic{flex:none;width:52px;height:52px;border-radius:13px;background:var(--c-primary-light);color:var(--c-primary);
   display:inline-flex;align-items:center;justify-content:center;transition:transform .18s ease}
 .wb-quick-card:hover .q-ic{transform:scale(1.06)}
-.wb-quick-card .q-ic svg{width:32px;height:32px}
+.wb-quick-card .q-ic svg{width:26px;height:26px}
 .wb-quick-card .q-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
 .wb-quick-card .q-title{font-size:15px;font-weight:600;color:var(--wb-title)}
 .wb-quick-card .q-desc{font-size:12px;color:var(--wb-muted);line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-clamp:2;overflow:hidden}
@@ -788,7 +796,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .cfg-row .toggle{flex:none}
 
 /* ── 空态引导（圆形图标 + 双按钮） ── */
-.wb-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:72px 20px}
+.wb-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px 20px;flex:1;min-height:0}
 .wb-empty .e-ic{width:80px;height:80px;border-radius:50%;background:var(--c-primary-light);color:var(--c-primary);
   display:flex;align-items:center;justify-content:center;margin-bottom:20px}
 .wb-empty .e-ic svg{width:40px;height:40px}
@@ -1013,25 +1021,21 @@ td .zero{color:var(--c-warning);font-weight:600}
 .health-map-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
 .health-map-title{font-size:14px;font-weight:600;color:var(--c-text);display:flex;align-items:center;gap:8px}
 .health-map-title::before{content:'';width:3px;height:14px;background:var(--c-accent);border-radius:2px}
-.health-legend{display:flex;align-items:center;gap:12px;font-size:11px;color:var(--c-text-muted);flex-wrap:wrap}
 .legend-item{display:flex;align-items:center;gap:5px}
-.legend-block{width:14px;height:14px;border-radius:4px;flex-shrink:0}
-.heatmap-wrapper{display:flex}
-.heatmap-row-labels{display:flex;flex-direction:column;gap:3px;margin-right:6px;padding-top:16px;flex-shrink:0}
+.heatmap-wrapper{display:flex;width:100%}
+.heatmap-row-labels{display:flex;flex-direction:column;gap:3px;margin-right:8px;padding-top:16px;flex-shrink:0}
 .heatmap-row-label{height:22px;font-size:10px;color:var(--c-text-muted);display:flex;align-items:center;
-  justify-content:flex-end;white-space:nowrap;max-width:140px;overflow:hidden;text-overflow:ellipsis}
+  justify-content:flex-end;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis}
 .heatmap-row-label.selected{color:var(--c-accent);font-weight:600}
-.heatmap-container{display:flex;gap:4px;overflow-x:auto;padding-bottom:4px}
-.heatmap-col{display:flex;flex-direction:column;gap:3px;flex-shrink:0}
+/* 日列按 flex 均分铺满整卡宽度：全月 28~31 列直接占满卡区域，不再右侧留白（窄屏自动收窄） */
+.heatmap-container{flex:1;min-width:0;display:flex;gap:3px;overflow-x:auto;padding-bottom:4px}
+.heatmap-col{display:flex;flex-direction:column;gap:3px;flex:1 1 0;min-width:14px}
 .heatmap-col-label{font-size:10px;color:var(--c-text-muted);text-align:center;margin-bottom:2px;height:14px;white-space:nowrap}
-.heatmap-cell{width:28px;height:22px;border-radius:4px;cursor:pointer;transition:transform .15s,box-shadow .15s}
-.heatmap-cell:hover{transform:scale(1.15);box-shadow:var(--shadow-md);z-index:2}
-.heatmap-cell.success{background:color-mix(in srgb,var(--c-success) 55%,transparent)}
-.heatmap-cell.partial{background:color-mix(in srgb,var(--c-warning) 55%,transparent)}
-.heatmap-cell.error{background:color-mix(in srgb,var(--c-fail) 55%,transparent)}
-.heatmap-cell.none{background:var(--c-surface-alt)}
+.heatmap-cell{width:100%;height:22px;border-radius:4px;cursor:pointer;transition:transform .15s,box-shadow .15s}
+.heatmap-cell:hover{transform:scale(1.12);box-shadow:var(--shadow-md);z-index:2}
+/* 无数据=留空（透明、不画灰框）；有执行按当日抓取量由行内 style 填 color-mix(accent,α%)（浅→深蓝连续渐变） */
+.heatmap-cell.none{background:transparent}
 .heatmap-cell.selected{outline:2px solid var(--c-accent);outline-offset:1px}
-.heatmap-cell.selected.none{outline-color:var(--c-text-muted)}
 
 /* ── 模式选择卡（新建弹窗首屏） ── */
 .mode-selector{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding:20px 24px}
@@ -1142,3 +1146,270 @@ td .zero{color:var(--c-warning);font-weight:600}
 .deliver-form{padding-top:2px}
 /* 留存快照（未落库）徽标：target_table 空、需先推送落库才可恢复的保留快照 */
 .ts-retention{background:color-mix(in srgb,var(--c-slate) 15%,transparent);color:var(--c-slate);margin-left:6px;font-weight:500;padding:2px 8px;border-radius:10px;font-size:11px}
+
+/* ════ 右侧内容可读性增强（玻璃风格下提对比，浅/深同步 —— 2026-09-02） ════
+   根因：内容面全层半透明白玻璃压冰青画布 → 浅色糊灰白、深色灰暗、白描边不可见。
+   上收在 token（--c-surface/alt/border/input-bg/wb-*）改实 + 以下四处补硬伤。 */
+/* 深色：全局 .main-header 顶部浅色雾带收敛为暗色雾带（extraction.css .main-header 无 dark 变体） */
+[data-theme="dark"] .main-header{background:linear-gradient(180deg,rgba(20,23,38,.92) 0%,rgba(20,23,38,0) 100%)}
+/* 驾驶舱「流转资产」带：浅色略提实（深色 rgba(24,27,45,.45) 已够实，不覆盖） */
+.wb-flow-glass{background:rgba(255,255,255,.55)}
+/* 开关关态给可见轨道（原 unchecked 无底色、白卡上不可见）；checked 绿由 extraction.css 更高特异性保持 */
+.toggle .slider{background:#c8d2e0}
+[data-theme="dark"] .toggle .slider{background:rgba(255,255,255,.20)}
+.toggle .slider::after{box-shadow:0 1px 3px rgba(0,0,0,.25)}  /* 关态浅轨道下白色旋钮仍可辨 */
+/* 输入框焦点环更明显（叠加 extraction 原 accent 环；.mini-select 原无环，顺带补上，浅深一致） */
+.form-input:focus,.form-select:focus,.form-textarea:focus,.search-input:focus,.mini-select:focus{
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--c-accent) 30%,transparent)}
+
+/* ════ 健康热力图按日历月（2026-09-02）：月 chip + 月份导航 + 周日分周 + 当日高亮 ════
+   原「近 14 天滚动窗」易两月各截一半、节奏失衡 → 改当月全览（默认当前月，可翻历史月）。 */
+.health-map-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.health-map-title .hm-month-chip{margin-left:8px;font-size:11px;font-weight:600;color:var(--c-accent);
+  background:color-mix(in srgb,var(--c-accent) 12%,transparent);border-radius:20px;padding:3px 10px;white-space:nowrap}
+.heatmap-nav{display:flex;align-items:center;gap:6px}
+.hm-nav-btn{min-width:26px;padding:1px 6px;font-size:15px;line-height:1.3}
+.heatmap-col.wk-end{margin-right:10px}   /* 周日列后断一格 → 周块可视，缓解全月列挤在一块的失衡感 */
+.heatmap-col-label.is-today{color:var(--c-accent);font-weight:700}
+
+/* ════ 驾驶舱单屏满高适配：全信息一屏展示、无下拉（2026-09-03）════
+   广视口（≥1121px 宽、5fr/1fr 并排）下三区满高分配：标题行 + 数据流转区(flex:1 吃满富余)
+   + 快速创建(flex:none 固定矮卡)。矮屏压缩流转节点/管道/面板内距/任务行/快速创建/环形图保一屏；
+   高屏放大流转节点、富余交图表。极窄屏仍回退整页纵向滚动（.wb-page 改 auto）。 */
+/* 矮屏压缩（笔记本为主：视口高 ≤860）：收紧各处内距 + 环形图缩小，流转节点 100px */
+@media(min-width:1121px) and (max-height:860px){
+  .wb-head{padding:2px 0 10px}
+  .wb-head h2{font-size:18px}
+  .wb-flow-title{margin-bottom:8px}
+  .wb-flow-glass{padding:10px 16px 12px}
+  .node{width:100px;height:100px}
+  .node-count{font-size:17px}
+  .node-label{font-size:12px;margin-top:4px}
+  .node-caption{display:none}
+  .pipe{height:116px}
+  .wb-flow-row{margin-bottom:12px}
+  .wb-grid2{margin-top:10px;gap:12px}
+  .wb-panel{padding:12px 14px}
+  .wb-panel-head{margin-bottom:8px}
+  .wb-today-stats{gap:8px;margin-bottom:8px}
+  .wb-today-stat{padding:8px 10px}
+  .wb-today-val{font-size:18px}
+  .wb-today-chart-wrap{min-height:96px}
+  .wb-task-list{gap:6px;justify-content:flex-start}   /* 矮屏压缩：空间本就紧张，行顶排不均布（避免 space-evenly 裁头） */
+  .wb-task-row{padding:5px 9px;gap:8px}
+  .wb-task-ic{width:24px;height:24px}
+  .wb-task-ic svg{width:12px;height:12px}
+  .wb-task-name{font-size:12px}
+  .wb-task-bar{height:3px}
+  .wb-donut{gap:6px}
+  .wb-donut svg{width:132px;height:132px}
+  .wb-donut-legend{gap:2px 10px}
+  .wb-res-sep{margin:10px 0}
+  .wb-res-bar+.wb-res-bar{margin-top:10px}
+  .wb-res-track{height:7px}
+  .wb-rc-hint{margin-top:8px;padding-top:8px}
+  .wb-quick-panel .wb-panel-head{padding:8px 18px 0}
+  .wb-quick{gap:10px;padding:8px 14px 12px}
+  .wb-quick-card{padding:9px 14px;gap:12px}
+  .wb-quick-card .q-ic{width:44px;height:44px;border-radius:11px}
+  .wb-quick-card .q-ic svg{width:22px;height:22px}
+  .wb-quick-card .q-title{font-size:14px}
+  .wb-quick-card .q-desc{font-size:11.5px;-webkit-line-clamp:1;line-clamp:1}
+  .wb-quick-card .q-go{margin-top:2px;font-size:11.5px}
+  .wb-risk-card{padding:12px}
+}
+/* 高屏放大（≥1121px 宽且视口高 ≥960）：流转节点回 134px、面板富余交图表/任务区均布 */
+@media(min-width:1121px) and (min-height:960px){
+  .node{width:134px;height:134px}
+  .node-count{font-size:23px}
+  .node-label{font-size:13.5px;margin-top:6px}
+  .pipe{height:152px}
+  .wb-flow-glass{padding:18px 22px 20px}
+  .wb-flow-title{margin-bottom:12px}
+  .wb-today-chart-wrap{min-height:140px}
+  .wb-donut svg{width:176px;height:176px}
+  .wb-task-list{justify-content:space-evenly}
+  .wb-task-row{min-height:42px}
+}
+
+/* ════ 驾驶舱全部主卡面同「流转资产」玻璃带：浅色不再近实白块（2026-09-03）════
+   今日/任务双栏 .wb-panel、快速创建 .wb-quick-panel、资源与风险 .wb-risk-card
+   原用近实 --wb-glass 卡面 → 浅色呈白块、与上方流转动效带观感割裂。
+   浅色收口为与 .wb-flow-glass 同款半透明白玻璃（.55），磨砂透出画布色斑；
+   【深色不加覆盖】——维持各卡面自身 --wb-glass 白提实玻璃（.20/.13，
+   2026-09-02 可读性定稿值）：暗底若再叠深色半透明会把卡面溶进画布，小字/分区线/chip
+   全糊（曾试 rgba(24,27,45,.45) 深墨玻璃 → 深色整体看不清，撤掉）。
+   内嵌小 chip（.wb-today-stat/.wb-task-row/.wb-quick-card/.wb-risk 行）仍保留自身
+   近实面做可读 chip，不随卡底变透明（与流转带上彩色节点-玻璃带的层次一致）。 */
+.wb-panel,.wb-quick-panel,.wb-risk-card{background:rgba(255,255,255,.55)}
+
+/* ════ 驾驶舱数据活性增强（2026-09-03，布局不动的一组小补丁）════ */
+/* ① 今日概览统计上色：成功=绿 / 增量产出=青（失败 .err 红已存在），颜色即状态，浅深主题均有效 */
+.wb-today-val.ok{color:var(--c-success-strong)}
+.wb-today-val.prod{color:var(--c-teal)}
+/* ② 抓取面积图右上角图例：绝对定位不占高（图表等高压缩档不受影响），hover tooltip(z8) 之上叠放无碍；
+   色条与折线同源——抓取量=--c-running 实线 / 增量产出=白混 running 浅线（对齐 .wb-prod-line 描边色） */
+.wb-chart-legend{position:absolute;top:0;right:0;display:flex;align-items:center;gap:12px;
+  font-size:10px;color:var(--wb-muted);z-index:3;pointer-events:none;line-height:1}
+.wb-chart-legend .lg{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.wb-chart-legend .lg i{width:13px;height:2.5px;border-radius:2px;flex:none}
+.wb-chart-legend .lg-fetch i{background:var(--c-running)}
+.wb-chart-legend .lg-prod i{background:color-mix(in srgb,var(--c-running) 50%,#fff)}
+/* ③ 环形图空腔中心聚合「占用最高」单项：大数 + 小注，svg text 与圆环同心不占 DOM 行 */
+.wb-donut-center{font-size:25px;font-weight:700;fill:var(--wb-title);letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.wb-donut-sub{font-size:9px;fill:var(--wb-muted);letter-spacing:.4px}
+/* ④ 头部「更新于 HH:MM:SS」：活性脉冲点 + 灰小字，与刷新按钮同行不换行占位 */
+.wb-last-sync{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--wb-muted);
+  white-space:nowrap;line-height:1}
+.wb-last-sync .sync-dot{width:7px;height:7px;border-radius:50%;flex:none;
+  background:var(--c-success-strong);box-shadow:0 0 0 0 color-mix(in srgb,var(--c-success-strong) 45%,transparent);
+  animation:wb-sync-pulse 2.2s ease-out infinite}
+@keyframes wb-sync-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--c-success-strong) 45%,transparent)}
+  70%{box-shadow:0 0 0 5px color-mix(in srgb,var(--c-success-strong) 0%,transparent)}100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--c-success-strong) 0%,transparent)}}
+/* ⑤ 键盘焦点环：node/quick-card/risk 三 role=button 补 :focus-visible（文末覆盖块晚于 hover 同特异性规则 → 焦点态可见） */
+.node:focus-visible,.wb-quick-card:focus-visible,.wb-risk:focus-visible{
+  outline:2px solid var(--c-primary);outline-offset:2px}
+.node:focus-visible{outline-offset:10px}  /* 大圆外原有白 outline(8px)，聚焦主色环外扩到 10px 清晰可辨 */
+/* ⑥ 任务运行状态行常显浅色外边框（2026-09-03）：原 transparent 仅 hover 见边 → 常态发丝浅边
+   让玻璃面板上的行有清晰轮廓；hover 仍加深为 --c-border（原 hover 规则同特异性，本块在后 → 胜出） */
+.wb-task-row{border-color:var(--c-border-light)}
+/* ⑦ 驾驶舱头部「刷新大盘」按钮卡面同源（2026-09-03）：原 ghost 底=近实 --wb-glass 白块，
+   与驾驶舱卡面（浅 .55 半透明白玻璃）语言割裂 → 头部按钮也吃同款半透明玻璃透出画布色斑。
+   仅限定 .wb-head-actions 内，空态/弹窗等其它 ghost 按钮不受影响；深色不加覆盖=维持自身白提实玻璃；
+   hover 提实一档（原 ghost 的 hover 反馈），显式声明压过原 hover 规则（同特异性文末胜出）。 */
+.wb-head-actions .wb-btn-ghost{background:rgba(255,255,255,.55)}
+.wb-head-actions .wb-btn-ghost:hover{background:var(--c-surface-alt)}
+
+/* ════ 站点档案玻璃化：卡面/工具栏同驾驶舱半透明白玻璃 + 按钮随动（2026-09-03）════
+   站点档案卡面原本近实 --c-surface（浅 .96/.90 白块）→ 浅色收口为 .55 半透明白玻璃，
+   与驾驶舱主卡面（.wb-panel 同源）语言一致，磨砂透出 #app 画布色斑。
+   【深色必须加回退】：本页正文直接坐在卡面上（.ds-metric-val/.sc-title/.table 文字），
+   不像驾驶舱正文全在内嵌 chip 上——深色若维持 .55 白半透明会亮到糊字（前车之鉴），
+   故深色显式 raise 回 .ds-* 自身 --c-surface（暗 .17/.11 提实暗玻璃）。
+   作用域仅 .ds-site-archive（本页根级专属 class）：采集源管理 SourcesView 同为 .ds-page
+   共用 .ds-metric/.ds-toolbar/.site-card/.card/.icon-btn，不受影响。
+   输入框/下拉/视图切换/内嵌 chip 保持近实（控件需近实以可读、与驾驶舱内嵌 chip 同层）。 */
+.ds-site-archive .ds-metric,
+.ds-site-archive .ds-toolbar,
+.ds-site-archive .site-card,
+.ds-site-archive .card{background:rgba(255,255,255,.55);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur)}
+[data-theme="dark"] .ds-site-archive .ds-metric,
+[data-theme="dark"] .ds-site-archive .ds-toolbar,
+[data-theme="dark"] .ds-site-archive .site-card,
+[data-theme="dark"] .ds-site-archive .card{background:var(--c-surface);-webkit-backdrop-filter:none;backdrop-filter:none}
+/* 工具栏刷新/批量导入 ghost 按钮：玻璃 chip（发丝边分界于玻璃卡面，hover 提实 + accent 随动）；
+   新建站点 btn-primary 已实色 accent 不动；深色同 raise 回实。 */
+.ds-site-archive .ds-toolbar .btn-ghost{border:1px solid var(--c-border);background:rgba(255,255,255,.55);transition:background .15s,color .15s,border-color .15s}
+.ds-site-archive .ds-toolbar .btn-ghost:hover{background:var(--c-surface-alt);border-color:var(--c-accent);color:var(--c-accent)}
+[data-theme="dark"] .ds-site-archive .ds-toolbar .btn-ghost{background:var(--c-surface)}
+[data-theme="dark"] .ds-site-archive .ds-toolbar .btn-ghost:hover{background:var(--c-surface-alt);border-color:var(--c-accent);color:var(--c-accent)}
+
+/* ════ 试抓预览调试工作台（PreviewDebugPanel）═══（2026-09-03）
+   居中大工作台：顶栏（模式/状态/操作）+ 左可视化舞台 + 右规则草稿 + 底部解析样例/日志。
+   全部走 --c-* / --wb-* token（此处为避免注释提前闭合写成分号分隔），浅/深自动适配；覆盖于采集源表单抽屉之上（同源 .drawer-mask 内后置）。 */
+.pd-mask{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
+  padding:18px;background:rgba(8,12,26,.5)}
+.pd-panel{width:min(1280px,96vw);height:min(860px,94vh);display:flex;flex-direction:column;
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:14px;overflow:hidden;
+  box-shadow:var(--wb-shadow)}
+.pd-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:12px 16px;border-bottom:1px solid var(--c-border-light);background:var(--c-surface-alt)}
+.pd-head-l{display:flex;align-items:center;gap:8px;min-width:0}
+.pd-title{font-size:14.5px;font-weight:700;color:var(--c-text);white-space:nowrap}
+.pd-type{flex:none;font-size:11px}
+.pd-sub{font-size:11.5px;color:var(--c-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pd-head-r{display:flex;align-items:center;gap:10px;flex:none}
+/* 分段（模式 / 视图） */
+.pd-seg{display:inline-flex;align-items:center;border:1px solid var(--c-border);border-radius:8px;
+  background:var(--c-input-bg);overflow:hidden}
+.pd-seg button{display:inline-flex;align-items:center;gap:4px;padding:5px 12px;font-size:12px;
+  color:var(--c-text-secondary);background:transparent;border:none;cursor:pointer;transition:background .15s,color .15s}
+.pd-seg button:hover{color:var(--c-accent)}
+.pd-seg button.active{background:var(--c-accent);color:#fff;font-weight:600}
+.pd-seg button.gated{opacity:.45;cursor:not-allowed;position:relative}
+.pd-seg button.gated:hover{color:var(--c-text-secondary)}
+.pd-tt{font-size:10px;line-height:1;padding:1px 4px;border-radius:4px;background:var(--c-border);color:var(--c-text-muted)}
+/* 状态 chip */
+.pd-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--c-text-muted)}
+.pd-state.done{color:var(--c-success)}
+.pd-state.fail{color:var(--c-danger)}
+.pd-state .spinner{width:12px;height:12px}
+.pd-run{display:inline-flex;align-items:center;gap:6px}
+/* 错误横幅 */
+.pd-banner{flex:none;display:flex;align-items:flex-start;gap:8px;margin:10px 16px 0;padding:8px 12px;
+  border-radius:9px;font-size:12.5px;line-height:1.55}
+.pd-banner.err{background:var(--c-danger-light);border:1px solid color-mix(in srgb,var(--c-danger) 35%,transparent);color:var(--c-danger)}
+.pd-banner-ic{flex:none;display:inline-flex;margin-top:1px}
+.pd-banner-ic svg{width:14px;height:14px}
+/* 主体：左舞台 + 右规则 */
+.pd-main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 360px}
+.pd-stage{display:flex;flex-direction:column;min-width:0;min-height:0;padding:0 16px 14px}
+.pd-stage-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 0 10px}
+.pd-stage-stat{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--c-text-muted)}
+.pd-stage-stat b{font-size:13px;color:var(--c-text);font-variant-numeric:tabular-nums}
+.pd-stage-stat i{width:3px;height:3px;border-radius:50%;background:var(--c-border)}
+.pd-stage-body{flex:1;min-height:0;overflow:auto}
+/* 命中样例 feed（快照通道接入前的可视化占位语义） */
+.pd-feed-inner{display:flex;flex-direction:column;gap:8px}
+.pd-feed-note{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--c-text-muted);
+  padding:7px 10px;border:1px dashed var(--c-border);border-radius:8px;background:var(--c-surface-alt)}
+.pd-feed-note svg{width:13px;height:13px;flex-shrink:0}
+.pd-feed-item{padding:8px 10px;border:1px solid var(--c-border-light);border-radius:9px;background:var(--c-surface-alt)}
+.pd-feed-t{font-size:12.5px;font-weight:600;color:var(--c-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pd-feed-u{font-size:11px;color:var(--c-accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 空态 */
+.pd-empty{height:100%;min-height:180px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;gap:6px;padding:20px;color:var(--c-text)}
+.pd-empty b{font-size:13px}
+.pd-empty-ic{width:44px;height:44px;display:flex;align-items:center;justify-content:center;margin-bottom:4px;
+  border-radius:12px;background:var(--c-surface-alt);border:1px solid var(--c-border);color:var(--c-accent)}
+.pd-empty-ic svg{width:22px;height:22px}
+.pd-empty-p{max-width:420px;margin:0;font-size:12px;line-height:1.65;color:var(--c-text-muted)}
+.pd-empty.small{min-height:120px;padding:14px}
+/* 右规则草稿 */
+.pd-rules{border-left:1px solid var(--c-border-light);background:var(--c-surface-alt);
+  display:flex;flex-direction:column;min-height:0}
+.pd-rules-head{flex:none;display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  padding:12px 14px 0}
+.pd-rules-head b{font-size:13px;color:var(--c-text)}
+.pd-rules-note{font-size:11px;color:var(--c-text-muted)}
+.pd-rules-fields{flex:1;min-height:0;overflow:auto;padding:12px 14px 16px;display:flex;flex-direction:column;gap:12px}
+.pd-rf{display:flex;flex-direction:column;gap:4px}
+.pd-lbl{font-size:11px;color:var(--c-text-muted);display:flex;align-items:center;gap:6px}
+.pd-opt{font-size:10.5px;color:var(--c-text-muted);opacity:.75;font-weight:400}
+.pd-rf .form-input{width:100%;font-size:12px}
+.pd-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.pd-note{font-size:10.5px;color:var(--c-text-muted);line-height:1.5}
+.pd-rf-tip{display:flex;align-items:flex-start;gap:6px;font-size:11px;color:var(--c-text-muted);line-height:1.6;
+  padding:8px 10px;border:1px dashed var(--c-border);border-radius:8px;margin-top:2px}
+.pd-rf-tip svg{width:13px;height:13px;flex-shrink:0;margin-top:2px;color:var(--c-accent)}
+/* 底部：结果 + 日志 */
+.pd-bottom{flex:none;height:clamp(210px,34vh,330px);display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);
+  border-top:1px solid var(--c-border-light)}
+.pd-result{border-right:1px solid var(--c-border-light);display:flex;flex-direction:column;min-width:0;min-height:0}
+.pd-logs{display:flex;flex-direction:column;min-width:0;min-height:0}
+.pd-sec-head{flex:none;display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:10px 14px;
+  border-bottom:1px solid var(--c-border-light)}
+.pd-sec-head b{font-size:12.5px;color:var(--c-text)}
+.pd-sec-sub{font-size:11px}
+.pd-result-body{flex:1;min-height:0;overflow:auto;padding:10px 14px}
+.pd-logs-body{flex:1;min-height:0;overflow:auto;padding:10px 14px}
+.pd-list{display:flex;flex-direction:column;gap:8px}
+.pd-item{border:1px solid var(--c-border-light);border-radius:9px;padding:8px 10px;background:var(--c-surface)}
+.pd-item-t{font-size:12.5px;font-weight:600;color:var(--c-text)}
+.pd-item-u{font-size:11px;color:var(--c-accent);margin-top:1px}
+.pd-item-c{font-size:12px;color:var(--c-text);opacity:.82;line-height:1.6;margin-top:4px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pd-loglist{display:flex;flex-direction:column;gap:3px}
+.pd-log{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.65;
+  color:var(--c-text-muted);word-break:break-word}
+.pd-log.warn{color:var(--c-warning-strong)}
+.pd-hint{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--c-text-muted);padding:6px 0}
+
+/* 试抓预览面板：规则区自动重抓开关 + 「结果对应上次规则」待重抓提示（2026-09-03） */
+.pd-rules-head{gap:8px;align-items:center}
+.pd-rules-head-l{display:flex;align-items:baseline;gap:8px;min-width:0}
+.pd-auto{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--c-text-muted);flex:none;white-space:nowrap;cursor:pointer}
+.pd-auto input{accent-color:var(--c-accent)}
+.pd-stale{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--c-warning-strong);flex:none;white-space:nowrap}
+.pd-stale svg{width:12px;height:12px;flex-shrink:0}

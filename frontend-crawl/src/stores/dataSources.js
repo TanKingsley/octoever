@@ -17,6 +17,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   const booted = ref(false)  // 首次 loadDataSources 完成标记（驾驶舱空态判定用）
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
+  const isSuper = computed(() => role === 'super_admin')
   const isAdmin = computed(() => ['admin', 'super_admin'].includes(role))
   const canWrite = computed(() => isAdmin.value)
 
@@ -70,6 +71,39 @@ export const useDataSourceStore = defineStore('dataSources', () => {
       await loadDataSources()
     } catch (e) {
       app.t(e.message, 'error')
+    }
+  }
+
+  /* B 轮：站点访问风控（access 块 = 已归属采集源的全站传输唯一权威）。
+     proxy/proxies 置空 = 保持不变（后端空值保留），表单存空键跳过。
+     返回脱敏后的更新站点（含 health 暂停态）。 */
+  async function saveSiteAccess(id, access = {}) {
+    try {
+      const body = { ...(access || {}) }
+      if (!body.proxy) delete body.proxy
+      if (!body.proxies || !body.proxies.length) delete body.proxies
+      const r = await app.api('/api/v1/crawl/data-sources/' + id + '/access', { method: 'PUT', body })
+      const j = await r.json()
+      app.t('站点访问风控已保存')
+      await loadDataSources()
+      return j
+    } catch (e) {
+      app.t(e.message, 'error')
+      throw e
+    }
+  }
+
+  /* B 轮：超管手动恢复被站点级反爬暂停的站点（清 access.health 暂停态，POST /data-sources/{id}/resume） */
+  async function resumeSite(id) {
+    try {
+      const r = await app.api('/api/v1/crawl/data-sources/' + id + '/resume', { method: 'POST' })
+      const j = await r.json()
+      app.t('站点已恢复抓取')
+      await loadDataSources()
+      return j
+    } catch (e) {
+      app.t(e.message, 'error')
+      throw e
     }
   }
 
@@ -181,9 +215,10 @@ export const useDataSourceStore = defineStore('dataSources', () => {
 
   return {
     dataSources, loading, booted,
-    isAdmin, canWrite,
+    isAdmin, isSuper, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
     saveDataSource, removeDataSource, toggleDataSource, batchImportSources,
     saveUrl, removeUrl, toggleUrl, batchImportUrls, syncUrls,
+    saveSiteAccess, resumeSite,
   }
 })

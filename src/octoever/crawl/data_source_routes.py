@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
@@ -28,6 +29,29 @@ router = APIRouter(prefix="/crawl", tags=["crawl"])
 
 def _store():
     return get_data_source_store()
+
+
+def _require_super_admin(request: Request) -> None:
+    """超管专属（读 request.scope 角色，本地实现，不 import crawl.routes 防环）。"""
+    if request.scope.get("role", "") != "super_admin":
+        raise HTTPException(status_code=403, detail="仅超级管理员可执行此操作")
+
+
+def _redact_ds_for_api(ds: dict) -> dict:
+    """数据源 API 脱敏（B 轮，镜像 source 脱敏语义）：access.proxy/proxies 置空。
+
+    代理地址可内嵌 `user:pass@`，绝不能回显；置空 + 写侧「空值保留」
+    （update_access._merge_access 的 _ACCESS_EMPTY_KEEP）才安全。health 暂停态 / 数值 /
+    UA 原样可见（站点详情维护面需要读取展示）。返回新对象不改入参。
+    """
+    if ds is None:
+        return None
+    out = copy.deepcopy(ds)
+    ac = out.get("access")
+    if isinstance(ac, dict):
+        ac["proxy"] = ""
+        ac["proxies"] = []
+    return out
 
 
 def _validate_domain(v: str) -> str:
@@ -85,10 +109,10 @@ def _check_category(v) -> str:
 
 @router.get("/data-sources")
 async def list_data_sources(request: Request):
-    """数据源列表（含 url_count / linked_source_count 展示字段）。"""
+    """数据源列表（含 url_count / linked_source_count 展示字段；access 代理脱敏）。"""
     _require_role(request, "viewer")
     tenant = get_tenant(request)
-    return _store().list(tenant)
+    return [_redact_ds_for_api(it) for it in _store().list(tenant)]
 
 
 @router.post("/data-sources/batch-import")
@@ -158,7 +182,7 @@ async def get_data_source(ds_id: str, request: Request):
     ds = _store().get(tenant, ds_id)
     if ds is None:
         raise HTTPException(status_code=404, detail="数据源不存在")
-    return ds
+    return _redact_ds_for_api(ds)
 
 
 @router.put("/data-sources/{ds_id}")
@@ -195,6 +219,41 @@ async def delete_data_source(ds_id: str, request: Request):
         raise HTTPException(status_code=404, detail="数据源不存在")
     _log(request, "数据源删除", f"id={ds_id}")
     return {"status": "deleted", "id": ds_id}
+
+
+# ── 站点访问风控（B 轮：access 块 = 已归属采集源的全站访问风控唯一权威） ──
+
+@router.put("/data-sources/{ds_id}/access")
+async def update_site_access(ds_id: str, req: dict, request: Request):
+    """更新站点访问风控传输字段（admin 维护站点档）。
+
+    - proxy/proxies 置空 = 保留存量（同源级凭据脱敏语义，改别的字段不会抹掉已配代理）；
+    - 改站点 access 同「改 fetch」现状：不触发已归属采集源重新审批。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    username = request.scope.get("username", "")
+    try:
+        updated = _store().update_access(tenant, ds_id, req or {}, by=username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="数据源不存在")
+    _log(request, "站点访问风控更新", f"ds={ds_id}")
+    return _redact_ds_for_api(updated)
+
+
+@router.post("/data-sources/{ds_id}/resume")
+async def resume_site_now(ds_id: str, request: Request):
+    """手动恢复被站点级反爬暂停的数据源（超管专属）：清 access.health 暂停态，整站立即解封。"""
+    _require_super_admin(request)
+    tenant = get_tenant(request)
+    from .access import resume_site  # 函数内 import（.access 不构成环，但保持端点体延迟加载惯例）
+    updated = resume_site(tenant, ds_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="数据源不存在")
+    _log(request, "恢复站点级反爬暂停", f"ds={ds_id}")
+    return {"status": "resumed", "id": ds_id}
 
 
 # ── 入口链接（嵌套在数据源内） ──

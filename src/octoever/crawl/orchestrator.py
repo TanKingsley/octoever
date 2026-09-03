@@ -49,15 +49,17 @@ async def run_crawl_batch(
         async with sem:
             try:
                 # 反爬暂停兜底：用 store 最新读判定（入参可能是启动时的旧快照），
-                # 暂停中的源跳过（SourcePaused → 失败隔离返回空，不拖垮整批）
+                # 暂停中的源跳过（SourcePaused → 失败隔离返回空，不拖垮整批）。
+                # B 轮：闸 + 运行共用一次 merge（源级或所属站点级暂停判定；已归属读站点 access 档）
                 from .source_store import get_crawl_source_store
-                from .anticrawl import assert_source_active
+                from .access import assert_run_active
                 latest = get_crawl_source_store().get(tenant_id, cfg.get("id") or "")
+                run_cfg = cfg
                 if latest is not None:
-                    assert_source_active(latest)
+                    run_cfg = assert_run_active(latest, tenant_id)
                 stats: dict = {}
                 items = await run_crawl(
-                    cfg,
+                    run_cfg,
                     fetcher=fetcher,
                     emit_log=emit_log,
                     tenant_id=tenant_id,

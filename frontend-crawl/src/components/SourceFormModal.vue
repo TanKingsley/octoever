@@ -18,18 +18,6 @@
           : '6 步完整配置：类型 / 授权域名 / 反爬 / 解析 / 调度 / 输出 / 告警' }}</span>
       </div>
       <div class="drawer-body" ref="bodyRef">
-        <!-- 采集流程预览：随表单实时点亮（请求 → 解析 → 抽取 → 入库 → 分页）；试抓时按真实请求逐级点亮 -->
-        <div v-if="stage === 'form'" class="form-flow" aria-label="采集流程预览">
-          <template v-for="(s, i) in flowStages" :key="s.key">
-            <div class="form-flow-step" :class="flowState(s, i)" :title="s.hint">
-              <span class="ff-dot"></span>
-              <span class="ff-ic" v-html="s.icon"></span>
-              <span class="ff-name">{{ s.name }}</span>
-            </div>
-            <div v-if="i < flowStages.length - 1" class="form-flow-arrow" aria-hidden="true">→</div>
-          </template>
-        </div>
-
         <!-- PICK 首屏（新建默认）：三种创建方式选择（快捷 / 自定义 / 简单） -->
         <div v-if="stage === 'pick'" class="pick-screen">
           <div class="pick-head">
@@ -240,7 +228,11 @@
               </template>
               <div class="form-group">
                 <label class="form-label">User-Agent</label>
-                <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" />
+                <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" :disabled="linkLocked" />
+                <div v-if="linkLocked" class="lock-hint" style="margin-top:6px">
+                  <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
+                  已归属站点：User-Agent 继承自站点档案「<b>{{ (selectedDs && selectedDs.name) || '该站点' }}</b>」，归属期间此输入不生效（去站点详情「访问风控」修改）。
+                </div>
               </div>
               <div class="form-group full ds-link-block">
                 <label class="form-label">
@@ -309,19 +301,33 @@
           <div class="form-card-body">
             <div class="form-grid">
 
+              <!-- B轮：已归属站点 → 传输字段只读继承站点档案 access（服务端剥离权威）；无归属 → §4.5 软提示 -->
+              <div v-if="linkLocked" class="form-group full" style="margin-bottom:2px">
+                <div class="lock-hint" style="margin:0">
+                  <span v-html="app.icons.lock" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
+                  已归属站点「<b>{{ selectedDs.name }}</b>」：限速/超时/代理/渲染继承自该站点的访问风控，在此填写不生效——请到站点档案「访问风控」统一调整；下方 Cookies / 登录等会话凭据仍属本源，可正常配置。
+                </div>
+              </div>
+              <div v-else class="form-group full" style="margin-bottom:2px">
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
+                  <span v-html="app.icons.link" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
+                  未归属站点：访问风控按本源配置；建议归属站点后统一由站点档案管理。
+                </div>
+              </div>
+
               <div class="form-group">
                 <label class="form-label">限速 rate/min</label>
-                <input class="form-input" type="number" v-model.number="form.fetch.rate_per_min" min="1" />
+                <input class="form-input" type="number" min="1" :disabled="linkLocked" v-model.number="form.fetch.rate_per_min" />
               </div>
               <div class="form-group">
                 <label class="form-label">超时（秒）</label>
-                <input class="form-input" type="number" v-model.number="form.fetch.timeout" min="1" />
+                <input class="form-input" type="number" min="1" :disabled="linkLocked" v-model.number="form.fetch.timeout" />
               </div>
               <div class="form-group">
                 <label class="form-label">重试次数</label>
-                <input class="form-input" type="number" v-model.number="form.fetch.retry" min="0" />
+                <input class="form-input" type="number" min="0" :disabled="linkLocked" v-model.number="form.fetch.retry" />
               </div>
-              <div class="form-group full" v-if="isEdit" style="margin-bottom:2px">
+              <div class="form-group full" v-if="isEdit && !linkLocked" style="margin-bottom:2px">
                 <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
                   <span v-html="app.icons.lock" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
                   已配置的代理 / Cookies / 登录等凭据已隐藏，编辑时留空即保持不变；填入新值将覆盖。
@@ -329,15 +335,15 @@
               </div>
               <div class="form-group">
                 <label class="form-label">代理地址</label>
-                <input class="form-input" v-model="form.fetch.proxy" :placeholder="isEdit ? '留空=保持不变（已配置代理已隐藏）' : 'http://host:port（留空=直连）'" />
+                <input class="form-input" v-model="form.fetch.proxy" :disabled="linkLocked" :placeholder="isEdit ? '留空=保持不变（已配置代理已隐藏）' : 'http://host:port（留空=直连）'" />
               </div>
               <div class="form-group full">
                 <label class="form-label">代理池（每行一个）</label>
-                <textarea class="form-textarea" v-model="form.fetch.proxies" rows="1" :placeholder="isEdit ? '留空=保持不变（已配置代理池已隐藏）' : 'http://p1:port\nhttp://p2:port'" />
+                <textarea class="form-textarea" v-model="form.fetch.proxies" rows="1" :disabled="linkLocked" :placeholder="isEdit ? '留空=保持不变（已配置代理池已隐藏）' : 'http://p1:port\nhttp://p2:port'" />
               </div>
               <div class="form-group">
                 <label class="form-label">JS 渲染</label>
-                <input class="form-input" v-model="form.fetch.render" placeholder="playwright（留空=不渲染）" />
+                <input class="form-input" v-model="form.fetch.render" :disabled="linkLocked" placeholder="playwright（留空=不渲染）" />
               </div>
               <div class="form-group full">
                 <label class="form-label">静态 Cookies（JSON 对象）</label>
@@ -591,56 +597,28 @@
           </template>
         </div>
         <div class="drawer-foot-ops">
-          <button v-if="mode === 'wizard' || isEdit" class="btn" :disabled="previewing" @click="preview" title="按当前表单小样本抓取，校验选择器是否命中">
-            <span v-if="previewing" class="spinner"></span>
-            <span v-else v-html="app.icons.eye" style="opacity:.8"></span>
-            {{ previewing ? '抓取中…' : '试抓预览' }}
+          <button v-if="mode === 'wizard' || isEdit" class="btn" @click="openDebug" title="打开调试工作台：可临时改解析规则、小样本重抓验证选择器">
+            <span v-html="app.icons.eye" style="opacity:.8"></span>试抓预览
           </button>
           <button class="btn" @click="close">取消</button>
         </div>
       </div>
     </div>
 
-    <!-- 试抓预览结果 -->
-    <div v-if="previewResult" class="modal-overlay" v-escape="closePreview" @click.self="closePreview">
-      <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="试抓预览">
-        <div class="modal-header">
-          <span class="modal-title">试抓预览</span>
-          <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="previewResult = null"><span v-html="app.icons.close"></span></button>
-        </div>
-        <div class="modal-body modal-scroll">
-          <div class="preview-summary">
-            抓取 <b>{{ previewResult.fetched }}</b> 次 · 产出 <b>{{ previewResult.count }}</b> 条
-            <span v-if="previewResult.ok && previewResult.count === 0" class="preview-tip warn">
-              <span v-html="app.icons.alert" style="margin-right:5px"></span>选择器未命中 —— 检查 CSS 选择器 / 授权域名 / robots.txt
-            </span>
-            <span v-else-if="!previewResult.ok" class="preview-tip err">
-              <span v-html="app.icons.alert" style="margin-right:5px"></span>预览失败：{{ previewResult.message }}
-            </span>
-          </div>
-          <div v-if="previewResult.items && previewResult.items.length" class="preview-list">
-            <div v-for="(it, i) in previewResult.items" :key="i" class="preview-item">
-              <div class="preview-title">{{ it.title || it.url }}</div>
-              <div class="preview-url mono">{{ it.url }}</div>
-              <div class="preview-content">{{ it.content }}</div>
-            </div>
-          </div>
-          <div v-if="previewResult.logs && previewResult.logs.length" class="preview-logs">
-            <div class="drawer-sec" style="margin-top:12px">过程日志</div>
-            <div v-for="(l, i) in previewResult.logs" :key="i" class="log-line" :class="{ warn: l.startsWith('WARN') }">{{ l }}</div>
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- 试抓预览调试工作台（骨架：先喂现有 POST /crawl/preview 数据跑通；
+         页面快照 / iframe 高亮 / 浏览器渲染随 B轮快照通道合入后点亮） -->
+    <PreviewDebugPanel v-if="debugOpen" :init="debugInit" :type-label="TYPE_LABEL[form.type] || form.type"
+                       :type-key="form.type" :run="runDebugPreview" @close="debugOpen = false" />
   </div>
 </template>
 
 <script setup>
-import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { reactive, ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL, TYPE_DESC } from '../stores/sources.js'
 import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
 import { useConfirmStore } from '../stores/confirm.js'
+import PreviewDebugPanel from './PreviewDebugPanel.vue'  // 试抓预览调试工作台（骨架）
 
 const props = defineProps({
   source: { type: Object, default: null },
@@ -655,8 +633,9 @@ const store = useSourceStore()
 const dsStore = useDataSourceStore()
 const confirm = useConfirmStore()
 const saving = ref(false)
-const previewing = ref(false)
-const previewResult = ref(null)
+/* 试抓预览调试工作台：openDebug 快照当前解析配置 → 面板内以草稿规则重跑 /crawl/preview（不入库） */
+const debugOpen = ref(false)
+const debugInit = reactive({ selector: '', content_selector: '', pagination: '', data_path: '', url_field: '' })
 const isEdit = !!props.source
 const hasTemplate = !!props.template && !isEdit
 
@@ -1009,6 +988,26 @@ watch([() => form.link_mode, () => form.data_source_id], ([mode, id]) => {
   syncChecks()
 })
 
+/* B轮：已归属 → 传输展示行同步站点档案 access（源级 fetch 传输已被服务端剥离，此处仅让禁用行显示真实生效值）。
+   只覆盖 rate/timeout/retry/render/UA（proxy/proxies 脱敏置空 + cookies/登录属源级保持不动）；
+   创建/更新时后端会再次剥离传输键，此同步不污染落库。 */
+function applyInheritedTransport() {
+  const ds = dsStore.dataSources.find(d => d.id === form.data_source_id)
+  const ac = ds && ds.access && typeof ds.access === 'object' ? ds.access : null
+  if (!ac) return
+  form.fetch.rate_per_min = ac.rate_per_min ?? 30
+  form.fetch.timeout = ac.timeout ?? 15
+  form.fetch.retry = ac.retry ?? 2
+  form.fetch.render = ac.render || ''
+  form.fetch.proxy = ''        // access 代理脱敏 → 展示空（禁用态）+ 占位符说明已隐藏
+  form.fetch.proxies = ''
+  if (ac.user_agent) form.user_agent = ac.user_agent  // UA 随站点（有效覆盖优先；新源 UA 行亦可能为空串）
+}
+/* 归属就绪（含换站点 / 列表迟到加载）→ 同步一次；非已归属不覆盖用户编辑 */
+watch([() => linkLocked.value, () => form.data_source_id], () => {
+  if (linkLocked.value) applyInheritedTransport()
+}, { immediate: true })
+
 /* cron 表达式实时预览（与后端调度同语义：GET /crawl/cron/describe，防抖 300ms） */
 const cronPreview = ref(null)   // {ok, description, next:[]}
 let cronTimer = null
@@ -1045,57 +1044,49 @@ function freqActive(f) {
   return form.schedule.type === 'cron' && form.schedule.cron.trim() === f.expr
 }
 
-/* ── 采集流程预览：五段管线随表单实时点亮（请求 → 解析 → 抽取 → 入库 → 分页）──
-   试抓时按真实请求逐级点亮；结果 ok → 全绿，失败 → 回退为按完成度着色（真实错误在结果弹窗）。 */
-const flowRun = ref(false)   // 试抓动画进行中
-const flowPass = ref(null)   // null=未跑 | true=上次试抓成功 | false=失败
-const flowStep = ref(0)      // 动画当前点亮到第几段
-let flowTimer = null
-const flowStages = computed(() => {
-  const seedsOk = !!lst(form.seeds).length
-  const selOk = !!form.parse.selector.trim()
-  const pageOk = !!form.parse.pagination.trim()
-  return [
-    { key: 'fetch', icon: app.icons.play, name: '请求页面', ready: seedsOk,
-      hint: seedsOk ? '已配置种子 URL' : '待填种子 URL' },
-    { key: 'parse', icon: app.icons.filter, name: '解析列表',
-      ready: selOk || !!form.parse.data_path.trim(),
-      hint: selOk ? '已配条目选择器' : form.parse.data_path.trim() ? '已配 JSON 数据路径' : '待配条目选择器' },
-    { key: 'extract', icon: app.icons.settings, name: '抽取字段', ready: selOk,
-      hint: selOk ? '按选择器抽取字段' : '待配解析规则' },
-    { key: 'store', icon: app.icons.database,
-      name: form.output.mode === 'db' ? '写入目标库'
-        : form.output.mode === 'file' ? '输出文件' : '留存快照', ready: true,
-      hint: form.output.mode === 'db'
-        ? (form.output.target_table.trim() ? '落库到 ' + form.output.target_table.trim() : '留空 = 按采集源自动建表')
-        : (form.output.mode === 'file' ? '每跑自动落盘 ' + (form.output.file_format === 'xlsx' ? 'xlsx' : 'csv') + ' 文件'
-                                       : '跑后可推送落库或导出文件') },
-    { key: 'loop', icon: app.icons.refresh, name: '分页回环', ready: pageOk, off: !pageOk,
-      hint: pageOk ? '已配分页选择器' : '未分页（单页抓取）' },
-  ]
-})
-function flowState(s, i) {
-  if (flowRun.value) {
-    if (s.off) return 'off'
-    if (!s.ready) return 'wait'
-    if (i < flowStep.value) return 'ok'
-    if (i === flowStep.value) return 'run'
-    return 'ready'
+function close() { emit('close') }
+
+/* ── 试抓预览调试工作台（PreviewDebugPanel）：打开前快照当前解析配置到面板草稿 ── */
+function openDebug() {
+  const p = form.parse || {}
+  debugInit.selector = p.selector || ''
+  debugInit.content_selector = p.content_selector || ''
+  debugInit.pagination = p.pagination || ''
+  debugInit.data_path = p.data_path || ''
+  debugInit.url_field = p.url_field || ''
+  debugOpen.value = true
+}
+function previewMissing() {
+  const miss = []
+  if (!String(form.name || '').trim()) miss.push('采集源名称')
+  if (!lst(form.seeds).length) miss.push('种子 URL')
+  return miss
+}
+/* 面板内抓取（draft = 面板草稿规则）：必填缺失 → 面板内提示 + 表单侧同款红框（关面板可见）；
+   其余语义错误（内网/黑名单/JSON）沿用 buildPayload 的 toast。返回 {ready,data} | {ready:false,...}。 */
+async function runDebugPreview(draft) {
+  const miss = previewMissing()
+  if (miss.length) {
+    missing.value.name = !String(form.name || '').trim()
+    missing.value.seeds = !lst(form.seeds).length
+    return { ready: false, missing: miss }
   }
-  if (flowPass.value === true) return s.off ? 'off' : 'ok'
-  if (s.off) return 'off'
-  return s.ready ? 'ready' : 'wait'
+  const payload = buildPayload()
+  if (!payload) return { ready: false, reason: '配置未通过前端校验（内网目标/黑名单/JSON 解析等），原因已弹提示' }
+  payload.parse = Object.assign({}, payload.parse, {
+    selector: String(draft.selector || '').trim(),
+    content_selector: String(draft.content_selector || '').trim(),
+    pagination: String(draft.pagination || '').trim(),
+    data_path: String(draft.data_path || '').trim(),
+    url_field: String(draft.url_field || '').trim(),
+  })
+  try {
+    const r = await app.api('/api/v1/crawl/preview?fetch_limit=5', { method: 'POST', body: payload })
+    return { ready: true, data: await r.json() }
+  } catch (e) {
+    return { ready: false, reason: e.message || '网络错误：预览未执行' }
+  }
 }
-/* 试抓结束后再改表单 → 回到按完成度点亮，不保留上次成功态 */
-watch(form, () => { if (flowPass.value !== null) flowPass.value = null }, { deep: true })
-onBeforeUnmount(() => { clearInterval(flowTimer); flowTimer = null })
-
-function close() {
-  clearInterval(flowTimer); flowTimer = null
-  emit('close')
-}
-
-function closePreview() { previewResult.value = null }  // 供预览弹窗 v-escape（值在渲染期即求值，不能写成赋值式）
 
 /* 真向导：一页一步 —— 顶部步骤条导航 + 上一步/下一步，仅当前步骤可见 */
 const STEPS = [
@@ -1254,28 +1245,5 @@ async function submit() {
   } finally { saving.value = false }
 }
 
-/* 试抓预览：小样本跑一次抓取（不落库），看选择器是否命中、授权域名/robots 是否放行；
-   同时驱动顶部流程条按真实请求逐级点亮（ok → 全绿，失败 → 回退完成度着色）。 */
-async function preview() {
-  const payload = buildPayload()
-  if (!payload) return
-  previewing.value = true
-  flowPass.value = null
-  flowStep.value = 0
-  flowRun.value = true
-  clearInterval(flowTimer)
-  flowTimer = setInterval(() => { if (flowStep.value < 5) flowStep.value++ }, 300)
-  try {
-    const r = await app.api('/api/v1/crawl/preview?fetch_limit=5', { method: 'POST', body: payload })
-    previewResult.value = await r.json()
-    flowPass.value = !!(previewResult.value && previewResult.value.ok)
-  } catch (e) {
-    app.t(e.message, 'error')
-    flowPass.value = false
-  } finally {
-    clearInterval(flowTimer); flowTimer = null
-    flowRun.value = false
-    previewing.value = false
-  }
-}
+/* 试抓预览已迁移到 PreviewDebugPanel 调试工作台（openDebug + runDebugPreview）；原 previewResult 弹窗流程已移除 */
 </script>

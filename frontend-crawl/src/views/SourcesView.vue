@@ -130,13 +130,23 @@
                 <span v-if="s.status !== 'approved'" class="muted" style="font-size:11px">· {{ STATUS_LABEL[s.status] }}</span>
                 <span v-else-if="!s.enabled" class="muted" style="font-size:11px">· 未启用</span>
               </template>
-              <!-- P1 #6 反爬自动暂停徽标 + 超管手动恢复 -->
-              <span v-if="isPaused(s)" class="drift-badge anti-pause" :title="pauseTip(s)">
-                <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
-              </span>
-              <button v-if="isPaused(s) && store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
-                      title="手动恢复采集（清反爬暂停、冷却期立即解除）"
-                      @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
+              <!-- P1 #6/B轮 反爬暂停徽标：已归属源看站点级（封整站），无归属源维持源级；超管恢复分别走站点/源 -->
+              <template v-if="sitePaused(s)">
+                <span class="drift-badge anti-pause" :title="sitePauseTip(s)">
+                  <span v-html="app.icons.alert" style="opacity:.85"></span>站点已暂停至 {{ sitePauseUntil(s) }}
+                </span>
+                <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
+                        title="站点级反爬暂停：恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）"
+                        @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复站点</button>
+              </template>
+              <template v-else-if="isPaused(s)">
+                <span class="drift-badge anti-pause" :title="pauseTip(s)">
+                  <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
+                </span>
+                <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
+                        title="手动恢复采集（清反爬暂停、冷却期立即解除）"
+                        @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
+              </template>
               <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
               <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
             </div>
@@ -238,14 +248,24 @@
                 </span>
                 <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
                 <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
-                <!-- P1 #6 反爬自动暂停徽标：paused_until 到期即隐去（服务端惰性恢复同口径，客户端只做展示判定） -->
-                <span v-if="isPaused(s)" class="drift-badge anti-pause" :title="pauseTip(s)">
-                  <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
-                </span>
-                <!-- A1 超管手动恢复反爬暂停源：后端 POST /sources/{id}/resume 清暂停态、冷却期立即解除 -->
-                <button v-if="isPaused(s) && store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
-                        title="手动恢复采集（清反爬暂停、冷却期立即解除）"
-                        @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
+                <!-- P1 #6/B轮 反爬暂停徽标：已归属源看站点级（site_paused 注解，封整站），无归属源维持源级；到期即隐 -->
+                <template v-if="sitePaused(s)">
+                  <span class="drift-badge anti-pause" :title="sitePauseTip(s)">
+                    <span v-html="app.icons.alert" style="opacity:.85"></span>站点已暂停至 {{ sitePauseUntil(s) }}
+                  </span>
+                  <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
+                          title="站点级反爬暂停：恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）"
+                          @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复站点</button>
+                </template>
+                <template v-else-if="isPaused(s)">
+                  <span class="drift-badge anti-pause" :title="pauseTip(s)">
+                    <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
+                  </span>
+                  <!-- A1 超管手动恢复反爬暂停源：后端 POST /sources/{id}/resume 清暂停态、冷却期立即解除 -->
+                  <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
+                          title="手动恢复采集（清反爬暂停、冷却期立即解除）"
+                          @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
+                </template>
               </td>
               <td class="muted">{{ TYPE_LABEL[s.type] || s.type }}</td>
               <td class="muted dom" :title="(s.allowed_domains || []).join('，')">
@@ -325,29 +345,31 @@
       </div>
     </div>
 
-    <!-- ═══ 健康热力图（两视图下方常显，真实 runs 缓存着色） ═══ -->
+    <!-- ═══ 抓取热力图（两视图下方常显，真实 runs 缓存着色；列=当月逐日抓取量，行=采集源，默认当月可翻历史月） ═══ -->
     <div v-if="filtered.length" class="health-map-panel">
       <div class="health-map-header">
-        <div class="health-map-title">全局采集健康热力图（近 14 天）</div>
-        <div class="health-legend">
-          <span class="legend-item"><span class="legend-block success"></span>成功</span>
-          <span class="legend-item"><span class="legend-block partial"></span>部分失败</span>
-          <span class="legend-item"><span class="legend-block error"></span>失败</span>
-          <span class="legend-item"><span class="legend-block none"></span>未执行</span>
+        <div class="health-map-title">采集抓取热力图<span class="hm-month-chip">{{ hmLabel }}</span></div>
+        <div class="health-map-tools">
+          <div class="heatmap-nav">
+            <button class="btn btn-ghost btn-sm hm-nav-btn" title="上一个月" @click="hmMove(-1)">‹</button>
+            <button v-if="!hmIsCur" class="btn btn-ghost btn-sm" title="回到当前月" @click="hmJumpCur">当月</button>
+            <button class="btn btn-ghost btn-sm hm-nav-btn" :disabled="hmIsCur" title="下一个月" @click="hmMove(1)">›</button>
+          </div>
         </div>
       </div>
       <div class="heatmap-wrapper">
         <div class="heatmap-row-labels">
           <div v-for="s in hmRows" :key="s.id" class="heatmap-row-label"
-               :class="{ selected: selectedId === s.id }" :title="s.name">{{ s.name }}</div>
-          <div v-if="hmExtra > 0" class="heatmap-row-label muted" title="其余源未展开">+{{ hmExtra }}</div>
+               :class="{ selected: selectedId === s.id }" :title="hmRowTip(s)">{{ s.name }}</div>
+          <div v-if="hmExtra > 0" class="heatmap-row-label muted" title="其余采集源按本月抓取量排序，未展开">+{{ hmExtra }}</div>
         </div>
         <div class="heatmap-container">
-          <div v-for="day in dayKeys" :key="day" class="heatmap-col">
-            <div class="heatmap-col-label" :title="day">{{ day.slice(5) }}</div>
-            <div v-for="s in hmRows" :key="s.id"
-                 class="heatmap-cell" :class="[cellState(s, day), { selected: selectedId === s.id }]"
-                 :title="cellTitle(s, day)" role="button" @click="selectedId = s.id"></div>
+          <div v-for="d in hmDays" :key="d.key" class="heatmap-col" :class="{ 'wk-end': d.wd === 0 }">
+            <div class="heatmap-col-label" :class="{ 'is-today': d.isToday }" :title="hmDayTitle(d)">{{ d.dom }}</div>
+            <div v-for="s in hmRows" :key="s.id" class="heatmap-cell"
+                 :class="{ none: !hmHasRunOn(s, d.key), selected: selectedId === s.id }"
+                 :style="hmCellStyle(s, d.key)" :title="cellTitle(s, d.key)"
+                 role="button" @click="selectedId = s.id"></div>
           </div>
         </div>
       </div>
@@ -375,7 +397,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useDataSourceStore } from '../stores/dataSources.js'
@@ -502,6 +524,23 @@ function pauseTip(s) {
   return '反爬自动暂停：' + (ac.pause_reason || '连续 403/429 被判定为反爬拦截')
 }
 
+/* B轮 站点级暂停：已归属源被封的是整站（routes 已按到期注解 site_paused，此处再判一次防跨页常驻） */
+function pauseUntilFuture(u) {
+  const t = u ? new Date(String(u).replace(' ', 'T')) : null
+  return !!(t && !isNaN(t.getTime()) && t.getTime() > Date.now())
+}
+function sitePaused(s) {
+  return !!(s && s.data_source_id && s.site_paused && pauseUntilFuture(s.site_paused_until))
+}
+function sitePauseUntil(s) {
+  const u = (s && s.site_paused_until) || ''
+  return u ? String(u).slice(5, 16).replace('T', ' ') : ''
+}
+function sitePauseTip(s) {
+  const n = (s && s.data_source_name) || '所属站点'
+  return `站点级反爬暂停：站点「${n}」被反爬判定拦截，其下全部已归属采集源暂停采集至冷却结束；超管可在站点详情「访问风控」或此处恢复`
+}
+
 function canRun(s) { return s.status === 'approved' && s.enabled && store.canEdit && !(s.run_state && s.run_state.running) }
 function firstDomain(s) { return (s.allowed_domains || [])[0] || '—' }
 function fmt(s) { return s ? String(s).slice(5, 16) : '—' }
@@ -553,8 +592,15 @@ async function remove(s) {
   await store.removeSource(s.id)
 }
 
-/* A1 超管手动恢复反爬暂停源（清暂停态 + 冷却期立即解除，仅暂停且超管可见） */
+/* A1/B轮 超管手动恢复反爬暂停：已归属源被站点级暂停 → 恢复整站（dsStore.resumeSite 清 access.health）；
+   无归属源维持源级恢复（resumeSource 清 cs anti_crawl） */
 async function resume(s) {
+  if (sitePaused(s)) {
+    if (!(await confirm.ask({ title: '恢复站点抓取', message: `采集源「${s.name}」所属站点「${s.data_source_name || '—'}」处于站点级反爬暂停。立即恢复整站抓取（其下全部已归属采集源一并恢复）？冷却期立即解除，可能再次触发反爬拦截。`, confirmText: '恢复站点' }))) return
+    try { await dsStore.resumeSite(s.data_source_id) }
+    catch (e) { app.t(e.message, 'error') }
+    return
+  }
   if (!(await confirm.ask({ title: '恢复采集', message: `确定立即恢复采集源「${s.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`, confirmText: '恢复采集' }))) return
   try {
     await store.resumeSource(s.id)
@@ -656,41 +702,108 @@ async function exportCsv() {
   app.t(`已导出 ${targets.length} 个采集源清单`)
 }
 
-/* ═══ 健康热力图：近 14 天本地日键 + 前 15 源 × 逐日 runs 着色 ═══ */
-const dayKeys = (() => {
+/* ═══ 抓取热力图：按日历月展示（默认当前月；可上翻历史月回看；月历翻篇自动跟进到当月）。
+   列=当月 1~末日、行=采集源（按本月抓取量降序）；色深=当日抓取页面数相对当月单日最大值的归一化渐变 */
+const WD = ['日', '一', '二', '三', '四', '五', '六']
+const pad2 = n => String(n).padStart(2, '0')
+const monthKeyOf = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`
+const curMonthStart = () => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1) }
+const todayKey = () => { const n = new Date(); return `${n.getFullYear()}-${pad2(n.getMonth() + 1)}-${pad2(n.getDate())}` }
+
+const hmMonth = ref(curMonthStart())
+const hmLabel = computed(() => `${hmMonth.value.getFullYear()} 年 ${hmMonth.value.getMonth() + 1} 月`)
+const hmIsCur = computed(() => monthKeyOf(hmMonth.value) === monthKeyOf(new Date()))
+const hmDays = computed(() => {
+  const d = hmMonth.value
+  const y = d.getFullYear(), m = d.getMonth()
+  const n = new Date(y, m + 1, 0).getDate()
+  const tk = todayKey()
   const arr = []
-  const d = new Date()
-  for (let i = 13; i >= 0; i--) {
-    const t = new Date(d.getFullYear(), d.getMonth(), d.getDate() - i)
-    arr.push(`${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`)
+  for (let i = 1; i <= n; i++) {
+    const key = `${y}-${pad2(m + 1)}-${pad2(i)}`
+    arr.push({ key, dom: pad2(i), wd: new Date(y, m, i).getDay(), isToday: key === tk })
   }
   return arr
-})()
+})
+function hmDayTitle(d) { return `${d.key} 周${WD[d.wd]}${d.isToday ? '（今天）' : ''}` }
+function hmMove(delta) {
+  const t = new Date(hmMonth.value.getFullYear(), hmMonth.value.getMonth() + delta, 1)
+  const cur = curMonthStart()
+  hmMonth.value = t > cur ? cur : t  // 不超前当前月（next 按钮已禁用，此处兜底）
+}
+function hmJumpCur() { hmMonth.value = curMonthStart() }
+/* 月历翻篇自动跟进：仅当用户正停靠「当时的当前月」才顺滑滚进新月份（如 9 月停在当月，10 月 1 日自动转 10 月）；
+   主动翻了历史月则停留不打扰，点「当月」即回。每分钟轻查一次，跨月自然日边界即可感知 */
+let hmPrevCurKey = monthKeyOf(new Date())
+let hmTickTimer = null
+function hmMonthRoll() {
+  const curKey = monthKeyOf(new Date())
+  if (curKey === hmPrevCurKey) return
+  if (monthKeyOf(hmMonth.value) === hmPrevCurKey) hmMonth.value = curMonthStart()
+  hmPrevCurKey = curKey
+}
+onMounted(() => { hmTickTimer = setInterval(hmMonthRoll, 60000) })
+onBeforeUnmount(() => { if (hmTickTimer) { clearInterval(hmTickTimer); hmTickTimer = null } })
 
-const hmRows = computed(() => filtered.value.slice(0, 15))
-const hmExtra = computed(() => Math.max(0, filtered.value.length - hmRows.value.length))
-const hmRuns = computed(() => {
+/* runs 先按源归桶一次（只扫一遍 200 条缓存），避免逐源 × 逐日重复过滤 */
+const hmSrcRuns = computed(() => {
   const m = new Map()
-  for (const s of hmRows.value) m.set(s.id, store.runs.filter(r => r.source_id === s.id))
+  for (const r of store.runs) {
+    if (!m.has(r.source_id)) m.set(r.source_id, [])
+    m.get(r.source_id).push(r)
+  }
   return m
 })
 function runsOn(s, day) {
-  return (hmRuns.value.get(s.id) || []).filter(r => String(r.started_at || '').slice(0, 10) === day)
+  return (hmSrcRuns.value.get(s.id) || []).filter(r => String(r.started_at || '').slice(0, 10) === day)
 }
-function cellState(s, day) {
+/* 行=采集源：本月抓取页面总数（排序/悬停提示用）→ 按量降序排 Top15，活跃在上、闲置沉底 */
+const hmMonthVol = computed(() => {
+  const m = new Map()
+  const mk = monthKeyOf(hmMonth.value)
+  for (const s of filtered.value) {
+    const rs = hmSrcRuns.value.get(s.id)
+    m.set(s.id, rs ? rs.reduce((a, r) => String(r.started_at || '').slice(0, 7) === mk ? a + (Number(r.fetched) || 0) : a, 0) : 0)
+  }
+  return m
+})
+const hmRows = computed(() =>
+  [...filtered.value].sort((a, b) => (hmMonthVol.value.get(b.id) || 0) - (hmMonthVol.value.get(a.id) || 0)).slice(0, 15))
+const hmExtra = computed(() => Math.max(0, filtered.value.length - hmRows.value.length))
+function hmRowTip(s) {
+  const v = hmMonthVol.value.get(s.id) || 0
+  return `${s.name} · 本月抓取 ${v} 页${v ? '（点击定位该源）' : '（本月无执行）'}`
+}
+/* 单日抓取量 → 浅→深蓝连续渐变：α = 0.16 + 0.84·√(当日量/当月单日最大量)（sqrt 压低大值、抬高中小值，
+   使月内不同量级都能拉开梯度）；未执行留中性空位；有执行但抓到 0 给最浅底+细描边与空位区分 */
+const hmVolMax = computed(() => {
+  let mx = 0
+  for (const s of hmRows.value) for (const day of hmDays.value) {
+    const v = runsOn(s, day).reduce((a, r) => a + (Number(r.fetched) || 0), 0)
+    if (v > mx) mx = v
+  }
+  return mx
+})
+function hmHasRunOn(s, day) { return !!runsOn(s, day).length }
+function hmCellStyle(s, day) {
   const runs = runsOn(s, day)
-  if (!runs.length) return 'none'
-  const hasSuccess = runs.some(r => r.status === 'success')
-  const hasBad = runs.some(r => r.status === 'error' || r.status === 'cancelled')
-  if (hasSuccess) return hasBad ? 'partial' : 'success'
-  return 'error'
+  if (!runs.length) return null
+  const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
+  if (v <= 0) return {
+    background: 'color-mix(in srgb, var(--c-accent) 12%, transparent)',
+    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 38%, transparent)',
+  }
+  const mx = hmVolMax.value || 1
+  const a = 0.16 + 0.84 * Math.min(1, Math.sqrt(v / mx))
+  return { background: `color-mix(in srgb, var(--c-accent) ${Math.round(a * 100)}%, transparent)` }
 }
 function cellTitle(s, day) {
   const runs = runsOn(s, day)
   if (!runs.length) return `${s.name} · ${day}：未执行`
+  const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
   const ok = runs.filter(r => r.status === 'success').length
   const err = runs.filter(r => r.status === 'error').length
   const can = runs.filter(r => r.status === 'cancelled').length
-  return `${s.name} · ${day}：${runs.length} 次运行（成功 ${ok} / 失败 ${err} / 终止 ${can}）`
+  return `${s.name} · ${day}：抓取 ${v} 页 · ${runs.length} 次运行（成功 ${ok} / 失败 ${err} / 终止 ${can}）`
 }
 </script>

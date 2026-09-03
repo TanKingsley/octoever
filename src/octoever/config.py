@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     chroma_server_host: str = ""     # 为空则用本地 PersistentClient
     chroma_server_port: int = 8000
 
+    # ---- Redis（试抓预览快照缓存等；不可用自动降级 no-op，见 utils/redis_client.py）----
+    redis_url: str = "redis://127.0.0.1:6379/0"  # 空串 = 禁用缓存
+    redis_snapshot_cache_ttl: int = 300          # 试抓预览「URL+规则」快照缓存秒数（与 PRD 5min 一致；P2 消费）
+
     # ---- Reranker 服务 ----
     reranker_service_url: str = "http://localhost:8002"
     reranker_model_name: str = "BAAI/bge-reranker-base"

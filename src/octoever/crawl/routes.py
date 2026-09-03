@@ -21,6 +21,7 @@ from fastapi.responses import Response
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
+from .access import effective_source, site_health_paused  # B 轮：运行源合并 / 站点暂停注解
 from .compliance import run_auto_check
 from .data_source_store import get_data_source_store
 from .detect import analyze as detect_analyze
@@ -409,12 +410,24 @@ async def list_sources(request: Request):
     _require_role(request, "viewer")
     tenant = get_tenant(request)
     items = _store().list(tenant)
-    ds_map = {d["id"]: d["name"] for d in get_data_source_store().list(tenant)}
+    ds_rows = get_data_source_store().list(tenant)
+    ds_map = {d["id"]: d["name"] for d in ds_rows}
+    ds_meta = {}
+    for _d in ds_rows:
+        _ac = _d.get("access")
+        _h = _ac.get("health") if isinstance(_ac, dict) else None
+        ds_meta[_d["id"]] = {"health": _h if isinstance(_h, dict) else None}
     result = []
     for it in items:
         redacted = redact_source_for_api(it)
         redacted["run_state"] = get_run_state(it["id"])
-        redacted["data_source_name"] = ds_map.get(it.get("data_source_id") or "", "")
+        dsi = (it.get("data_source_id") or "").strip()
+        redacted["data_source_name"] = ds_map.get(dsi, "")
+        # B 轮注解：所属站点级反爬暂停（站点健康只读展示，勿把 health 整个回显）
+        health = (ds_meta.get(dsi) or {}).get("health")
+        paused = bool(health and site_health_paused(health))
+        redacted["site_paused"] = paused
+        redacted["site_paused_until"] = (health or {}).get("paused_until", "") if paused else ""
         result.append(redacted)
     return result
 
@@ -436,8 +449,17 @@ async def get_source(source_id: str, request: Request):
         raise HTTPException(status_code=404, detail="采集源不存在")
     redacted = redact_source_for_api(source)
     redacted["run_state"] = get_run_state(source_id)
-    ds_map = {d["id"]: d["name"] for d in get_data_source_store().list(tenant)}
-    redacted["data_source_name"] = ds_map.get(source.get("data_source_id") or "", "")
+    ds_rows = get_data_source_store().list(tenant)
+    ds_map = {d["id"]: d["name"] for d in ds_rows}
+    dsi = (source.get("data_source_id") or "").strip()
+    redacted["data_source_name"] = ds_map.get(dsi, "")
+    # B 轮注解：所属站点级反爬暂停（只读展示）
+    _d = next((x for x in ds_rows if x["id"] == dsi), None) if dsi else None
+    _ac = _d.get("access") if _d else None
+    _h = _ac.get("health") if isinstance(_ac, dict) else None
+    paused = bool(isinstance(_h, dict) and site_health_paused(_h))
+    redacted["site_paused"] = paused
+    redacted["site_paused_until"] = (_h or {}).get("paused_until", "") if paused else ""
     if source.get("incremental") and source.get("type") in _INCREMENTAL_TYPES:
         # 持续增量：基线规模供详情页展示「已见 N 条 · 重置基线」（读失败置 0，不挡详情）
         try:
@@ -512,8 +534,9 @@ async def update_source(source_id: str, req: dict, request: Request):
         fresh = store.get(tenant, source_id)
         try:
             # 整体超时兜底：站点慢/挂起时不让提交请求无限悬挂，超时按未通过拒审
+            # B 轮：已归属源探测同走 effective（探测通道 = 运行通道，防「探测 A 代理、运行 B 代理」）
             result = await asyncio.wait_for(
-                run_auto_check(fresh),
+                run_auto_check(effective_source(fresh, tenant)),
                 timeout=settings.crawl_auto_check_timeout_seconds,
             )
         except Exception as e:  # 检查器自身异常 / 超时 → 按未通过处理，不让请求悬挂
@@ -639,8 +662,9 @@ async def submit_source(source_id: str, request: Request):
         raise HTTPException(status_code=404, detail="采集源不存在")
     try:
         # 整体超时兜底：站点慢/挂起时不让提交请求无限悬挂，超时按未通过拒审
+        # B 轮：已归属源探测同走 effective（探测通道 = 运行通道口径）
         result = await asyncio.wait_for(
-            run_auto_check(submitted),
+            run_auto_check(effective_source(submitted, tenant)),
             timeout=settings.crawl_auto_check_timeout_seconds,
         )
     except Exception as e:  # 检查器自身异常 / 超时 → 按未通过处理，不让请求悬挂
@@ -721,7 +745,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
 
     stats: dict = {"fetched": 0}
     try:
-        items = await run_crawl(source, emit_log=emit, tenant_id=tenant,
+        # B 轮：预览若已归属站点 → 传输字段按**已存站点档**运行（探测通道 = 运行通道口径），
+        # 会话凭据仍取表单刚填的（ephemeral 源）；preview 直接 rate_per_min=0 不限速小样本。
+        items = await run_crawl(effective_source(source, tenant), emit_log=emit, tenant_id=tenant,
                                 fetch_limit=max(1, min(fetch_limit, 10)),
                                 rate_per_min=0, stats=stats, preview=True)
     except Exception as e:

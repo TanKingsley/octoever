@@ -90,10 +90,11 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
             raise QuotaExceeded(f"每日抓取配额已用尽（{budget_remaining} 页剩余），请明日再试或调整配额")
         reserve = budget_remaining if quota_ok else None  # 预留=当日剩余预算；未获锁不预留
 
-        # 反爬暂停冷却期：paused 且未到期 → SourcePaused（RuntimeError 子类，路由统一转 409）。
-        # 定时/手动「立即抓取」全拦；preview 不经过此（试抓探测性，误伤源）。
-        from .anticrawl import assert_source_active
-        assert_source_active(source)
+        # 反爬暂停冷却期：源级 paused **或** 所属站点级 paused（B 轮双轨闸）且未到期 →
+        # SourcePaused（RuntimeError 子类，路由统一转 409）。定时/手动「立即抓取」全拦；
+        # preview 不经过此（试抓探测性，误伤源）。
+        from .access import assert_run_active
+        assert_run_active(source, tenant_id)
 
         sid = source["id"]
         cancel_event = asyncio.Event()
@@ -177,6 +178,7 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     `trigger`：决定失败是否布防自动重试（仅 schedule/schedule_retry），并据此在
     **终局失败**（非取消、且重试已耗尽）时触发采集任务失败告警。
     """
+    from .access import effective_source, pause_site
     from .anticrawl import AntiCrawlBlocked, pause_source
     from .engine import CrawlCancelled, _INCREMENTAL_TYPES, run_crawl
     from .drift import hit_rate, record_run
@@ -211,7 +213,10 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     with trace_context(f"run-{run_id}"):
         try:
             stats: dict = {}
-            items = await run_crawl(source, emit_log=emit, tenant_id=tenant_id,
+            # B 轮唯一 merge 点：已归属源 → 站点 access 覆盖传输字段 + UA（会话凭据留源级）。
+            # 只喂 run_crawl；record_run/persist/quality/alerts 仍用原存储 source（快照不烘焙站点档）。
+            run_source = effective_source(source, tenant_id)
+            items = await run_crawl(run_source, emit_log=emit, tenant_id=tenant_id,
                                     fetch_limit=fetch_limit, stats=stats,
                                     cancel_event=cancel_event, fetch_budget=fetch_budget,
                                     seen_baseline=seen_baseline if incremental else None,
@@ -257,13 +262,25 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             fetched = int(stats.get("fetched") or 0)
             failed_urls = stats.get("failed_urls", [])
             try:
-                from .source_store import get_crawl_source_store
-                pause_source(get_crawl_source_store(), tenant_id, sid, "连续 403/429",
-                             settings.crawl_anticrawl_pause_seconds)
-                emit("WARN", f"已暂停源 {sid}（冷却 {settings.crawl_anticrawl_pause_seconds}s）")
+                # B 轮双轨暂停：已归属源 → 封所属站点（整站冷却，告警引用站点名）；
+                # 无归属源 → 维持源级暂停（现状）。
+                dsi = (source.get("data_source_id") or "").strip()
+                if dsi:
+                    ds = pause_site(tenant_id, dsi, "连续 403/429",
+                                    settings.crawl_anticrawl_pause_seconds)
+                    site_name = (ds or {}).get("name") or dsi
+                    emit("WARN", f"已暂停所属站点 {site_name}（整站冷却 "
+                                 f"{settings.crawl_anticrawl_pause_seconds}s）")
+                    asyncio.create_task(_send_pause_alert(source, tenant_id, sid,
+                                                          site_name=site_name))
+                else:
+                    from .source_store import get_crawl_source_store
+                    pause_source(get_crawl_source_store(), tenant_id, sid, "连续 403/429",
+                                 settings.crawl_anticrawl_pause_seconds)
+                    emit("WARN", f"已暂停源 {sid}（冷却 {settings.crawl_anticrawl_pause_seconds}s）")
+                    asyncio.create_task(_send_pause_alert(source, tenant_id, sid))
             except Exception as pe:
                 logger.warning("[爬取运行][%s] 暂停状态写失败: %s", sid, type(pe).__name__)
-            asyncio.create_task(_send_pause_alert(source, tenant_id, sid))
         except asyncio.CancelledError:
             # 服务关闭（优雅停机排干超时取消）→ 按 cancelled 回写；CancelledError 是 BaseException，
             # 必须显式 except（上方 except Exception 捕不到）。finish_run 为同步调用，finally 内
@@ -366,11 +383,20 @@ async def _send_failure_alert(source: dict, tenant_id: str, run_id: int, error: 
     )
 
 
-async def _send_pause_alert(source: dict, tenant_id: str, source_id: str) -> None:
-    """反爬自动暂停告警（rule_id=crawl_anticrawl_pause）：渠道取源 alerts，未启用/无渠道 → 跳过。"""
-    message = (f"采集源「{source.get('name', '')}」连续 403/429 被判定为反爬拦截，"
-               f"已自动暂停（冷却 {settings.crawl_anticrawl_pause_seconds}s 后自动恢复）。"
-               f"请检查站点是否改版 / 反爬升级，或超管手动恢复。")
+async def _send_pause_alert(source: dict, tenant_id: str, source_id: str, *,
+                            site_name: str = "") -> None:
+    """反爬自动暂停告警（rule_id=crawl_anticrawl_pause）：渠道取源 alerts，未启用/无渠道 → 跳过。
+
+    B 轮双轨：已归属源封站时传 site_name，消息引用站点名（整站冷却）。
+    """
+    if site_name:
+        message = (f"采集源「{source.get('name', '')}」所属站点「{site_name}」连续 403/429 被判定"
+                   f"为反爬拦截，站点已自动暂停（整站冷却 {settings.crawl_anticrawl_pause_seconds}s "
+                   f"后自动恢复）。请检查站点是否改版 / 反爬升级，或超管手动恢复站点。")
+    else:
+        message = (f"采集源「{source.get('name', '')}」连续 403/429 被判定为反爬拦截，"
+                   f"已自动暂停（冷却 {settings.crawl_anticrawl_pause_seconds}s 后自动恢复）。"
+                   f"请检查站点是否改版 / 反爬升级，或超管手动恢复。")
     await _send_crawl_alert(
         source, tenant_id, message,
         rule_id="crawl_anticrawl_pause", rule_name="反爬自动暂停告警", task_id=source_id,

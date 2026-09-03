@@ -1,0 +1,107 @@
+# 试抓预览调试面板 V1.0 —— 分期实施计划
+
+> 状态：**P1 已完成**（2026-09-03，纯前端）｜P2/P3 依赖 **B轮（访问风控上收）合入后**推进
+> 需求来源：试抓预览调试面板 V1.0 PRD（轻量静态 / 浏览器完整渲染 双模式 + 左可视化/右规则 + DOM 高亮 + 实时规则解析 + 智能诊断 + 护栏：浏览器池 ≤5 · 每用户限流 静态10/min·渲染3/min · Redis 5min 缓存 · 10s 超时 · 不落库）
+
+## 1. 现状（P1 已完成 ✅）
+
+前端工作台骨架 `frontend-crawl/src/components/PreviewDebugPanel.vue` + `crawl.css` 末尾 `.pd-*` 一套 token 化样式。入口 = 采集源表单页脚「试抓预览」（`SourceFormModal.openDebug()` 快照 `form.parse` 到面板草稿），原 `previewResult` 小弹窗流程已删。
+
+**已可用**（全部走现有 `POST /api/v1/crawl/preview?fetch_limit=5`，引擎实抓 parse，草稿规则即改即抓、不回写表单）：
+
+- 顶栏：类型 pill + 模式分段（轻量静态可用；浏览器渲染置灰标「二期」）+ 状态 + 开始/重新抓取 + 关闭
+- 右侧规则草稿：条目选择器 / 内容选择器 / 分页选择器（list_page 追加 JSON 数据路径 / URL 字段）
+- 自动重抓（防抖 1.2s，可关）+「待重抓」标识（结果仍对应旧规则时黄标）+ 日志自动滚底
+- 必填缺失 → 面板内横幅 + 表单侧红框（关面板可见）；v-escape 只关面板不连带关表单
+- 底部：解析样例（title/url/content，命中上限 5）+ 过程日志（WARN 高亮）
+- 左侧「可视化预览」tab 现回退为「引擎本次命中样例」feed（PreviewDebugPanel.vue L51-63，结果非空即展示）；「HTML 快照」tab 为空态占位 —— 两者均待 P2 快照通道点亮为 iframe 渲染 + DOM 高亮
+- 不落库语义：沿用现有 preview（engine preview 参数跳过审批门槛、不写原始 HTML）
+
+**安全护栏（已有）**：SSRF 前端镜像拦截 + 后端 compliance 探测前拒绝 + 全局域名黑名单，预览请求复用 `buildPayload()` 校验链，无旁路。
+
+## 2. 硬依赖与红线
+
+- **B轮（访问风控上收站点）**：`src/octoever/crawl/*` 多文件处于未提交工作树状态（routes.py / runner.py / orchestrator.py / source_store.py / data_source_*.py / scheduler.py / access.py）。P2/P3 的**后端改动必须落到这些文件** → 在 B轮合入前不得并行修改（避免与既有工作树混淆）。
+- 前端红线：爬虫页面样式只动 `frontend-crawl/src/crawl.css`（+ 构建产物 `crawl-dist`）；勿编辑 extraction.css/app.css、勿碰 `/extraction` 解析提取后端。
+- 构建：`cd frontend-crawl && npm run build` → 产物到 `src/octoever/static/crawl-dist/`（每次 hash 变化）。
+
+## 3. P2：快照通道 + 可视化高亮 + 浏览器渲染（B轮合入后）
+
+目标：点亮左侧两 tab 与「浏览器渲染」模式，补齐 PRD 的核心视觉层。
+
+| # | 子项 | 说明 | 后端依赖 |
+|---|---|---|---|
+| 2.1 | **HTML 回传** | 方案 A：preview 响应附 `html`（首种子，fetch_limit=1）；方案 B：新 `POST /crawl/preview/snapshot` 只抓一页回 HTML。回传前同样过 SSRF/黑名单/robots | crawl/routes.py preview 流程 or 新端点 |
+| 2.2 | **iframe 可视化** | `srcdoc` 注入抓到的 HTML（同源），左侧替换空态；HTML 快照 tab 展示源码 | 2.1 |
+| 2.3 | **DOM 高亮 + 反链联动** | 命中「条目/内容/分页」容器描边；右侧规则 hover/focus ↔ 页面高亮联动 | 2.1 |
+| 2.4 | **浏览器渲染模式** | 解锁顶栏「浏览器渲染」：复用 fetcher 懒加载 `PlaywrightRenderer`（render='playwright'，未安装自动降级 httpx），渲染一次回 HTML | B轮后新增渲染链路 |
+| 2.5 | **规则实况校验** | 前端选择器改动防抖（P1 已有节奏）→ 若做轻量版：仅 2.1 抓一次 HTML，前端本地跑 CSS/XPath 命中计数回显（免每次整跑） | 2.1 + 解析轻量口 |
+
+## 4. P3：工程化护栏 + 智能诊断
+
+| # | 子项 | 说明 | 决策点 |
+|---|---|---|---|
+| 3.1 | **浏览器池 ≤5** | playwright 实例池（新建/复用/空闲回收） | 复用/扩展现有 renderer.py |
+| 3.2 | **每用户限流** | 静态 10/min · 渲染 3/min，429 + 文案 | repo 现无 per-user preview 限流器，需确认落点（内存计数 / 入库） |
+| 3.3 | **Redis 5min 快照缓存** | 同一 URL+规则组合 5min 内命中缓存（key=「URL+规则」哈希） | ✅ 已采纳 Redis（2026-09-03），基建见 §5 |
+| 3.4 | **10s 超时** | 快照/渲染单请求硬超时 | — |
+| 3.5 | **智能诊断** | 命中率回显（X 命中 / 0 命中归因：选择器不匹配 vs 授权/robots 拦截 vs 需渲染）；选择器建议（CSS→XPath 同义提示） | 归因规则落后端 or 前端按日志分类 |
+
+## 5. 决策记录与待拍板
+
+### 已拍板（2026-09-03）
+
+1. **Redis 采纳**：P3 快照缓存引入 Redis。基建已就绪：
+   - 依赖：`redis-py==8.1.0`（pyproject `>=7,<9` + requirements.txt 锁定）
+   - 配置：config.py `redis_url`（空串=禁用）/ `redis_snapshot_cache_ttl`（默认 300s）
+   - 封装：`src/octoever/utils/redis_client.py` —— 连不上自动降级 no-op + 30s 冷却 + 单次 WARN；`cache_get / cache_set(key,val,ttl) / cache_delete` 存取 JSON
+   - 本地：`redis-server` 已起于 127.0.0.1:6379（`redis-server --daemonize yes`）
+   - 部署基座：docker-compose `redis` 服务（redis:7-alpine 纯 TTL 不落盘）+ .env.example Redis 段 + docs/deploy.md 各处已补齐
+   - 消费方 = P2 快照缓存：key 取「URL+规则哈希」，TTL 用 `settings.redis_snapshot_cache_ttl`
+
+2. **P2 排期 = 等 B轮合入后整体做**（2026-09-03 拍板）：期间不动 crawl 后端，只做设计准备。曾核实「新增独立 snapshot 模块 + api/routes.py 挂载即可零改动 B轮文件、立刻开工」的路径可行（CrawlFetcher 在 fetcher.py、聚合路由在 api/routes.py 均非 B轮文件），但选整体做，避免与 B轮 preview 流程（已跑 effective_source 站点档合并）分叉。
+3. **浏览器渲染后端已存在**：`renderer.py PlaywrightRenderer`（懒加载 playwright，`fetch(url, timeout=15) → (status, html)`，经 `fetch.render="playwright"` 启用，未装 playwright 自动降级 httpx）→ 2.4 主要是「preview 透传 render + 前端解锁按钮」，非新建后端。
+
+### 仍待拍板（B轮合入时最后确认）
+
+1. **HTML 回传方式**：推荐 **方案 A 变体「引擎首页 HTML 随 preview 回传」**——B轮合入后 preview 流程可自由改；preview 是面板唯一前端消费方、无兼容负担；且回传与解析**同一份字节**，是 DOM 高亮与命中严格对应的正确性根基（详见 §8）。
+2. **限流落点**：3.2 内存（重启清零）vs Redis 计数（基建已采纳 Redis，可顺带做跨 worker 全局限流）；是否需要超管豁免。
+3. **P2/P3 顺序**：建议 P2 先行（视觉闭环收益最大），P3 在其间穿插；渲染后端既有事实下 2.4 可与 2.1 同批。
+
+## 5b. P2 落地前代码核实（2026-09-03 只读；B轮合入后执行时对照）
+
+### 前端接线点（frontend-crawl/src/components/PreviewDebugPanel.vue，P1 已预留）
+
+| 位置 | 现状 | P2 动作 |
+|---|---|---|
+| `mode` L186 | 'static' 可用 | 增 'browser'；解锁顶栏 L14 置灰按钮（去掉 `gated disabled` + tooltip） |
+| `result` L190 | {ok,fetched,count,items,logs,message} | 扩展 `html` / 命中锚点字段 |
+| 可视化 tab L51-63 | 引擎命中样例 feed 回退 | 有 result.html → iframe srcdoc 渲染 + 高亮（命中样例回退保留为降级） |
+| HTML 快照 tab L66-70 | 空态 | 有 result.html → 源码视图（命中行高亮） |
+| `startRun` L219 | 统一入口 | 快照缓存/渲染开关在父 run 封装层加，面板零侵入 |
+| `mode/typeKey` 分段 | — | list_page/whole_site 等类型差异在父 run 层消化 |
+
+### 后端（B轮合入后，此时 routes.py/runner.py 已合入可自由改）
+
+- 回传口径＝方案 A 变体：preview 流程已 fetch 首种子（routes.py L724，B轮已在此跑 `effective_source(source, tenant)` 合并站点档）→ 引擎解析处保留首页 body，随 preview 回传 `html`（与 items 同源字节）。面板是 /crawl/preview 唯一前端消费方，无兼容负担。
+- 命中锚点（2.3 反链联动）：CSS 选择器可在 srcdoc iframe（同源）内 querySelectorAll 直接算命中/描边；XPath 需与引擎 `_select` 同一套识别逻辑对齐 —— 落地二选一：a) 引擎回传每选择器命中 count + 节点路径；b) 前端本地跑 CSS、XPath 交后端。按 B轮后 parse 模块实际能力敲定。
+- Redis 快照缓存：key = `preview:` + sha1(url + parse 规则 JSON)，value = {html, items, logs}，TTL 用 `settings.redis_snapshot_cache_ttl`；落点在父 run（SourceFormModal.runDebugPreview）封装层——命中直接返 data，不再发 preview。
+- 浏览器渲染：mode='browser' → preview body 加 `render: 'playwright'`（透传 fetch.render，renderer.py 已支持懒加载+降级）→ 引擎按渲染后 html 解析。
+
+### 待 B轮合入时最后确认的风险点
+
+- 快照 HTML 是否外泄会话凭据：preview 为 ephemeral 源，凭据留源级（B轮口径）——回传 html 前复用现有脱敏链路确认 cookies/登录头不进快照。
+- 体积：html 全量可达百 KB 级——ifrrame srcdoc 与 Redis 值均在量级内，但响应给上限（如截断 + 提示）。
+
+## 6. 验证
+
+- 前端：`npm run build` 一次通过；用户目检（浅/深双主题）：面板开关、模式切换、规则改→自动重抓→高亮联动、日志滚底、Esc/底层面板关闭不连带关表单。
+- 后端（B轮后）：snapshot 授权域名/robots/黑名单拒绝各一例；渲染模式降级 httpx 路径；限流 429 文案；缓存命中日志。
+- 回归：不做全量 pytest（用户默认），仅定向冒烟上述用例。
+
+## 7. 历史
+
+- 2026-09-03：P1 落地（骨架 + 自动重抓 + 待重抓标识 + 日志滚底）；本文档落盘；**Redis 采纳**（redis-py 8.1.0 + config redis_url/ttl + utils/redis_client.py + 本地服务已起，冒烟通过）。
+- 2026-09-03：Redis 部署基座补齐 —— docker-compose.yml 内置 `redis` 服务（redis:7-alpine，纯 TTL 缓存不落盘，octoever 注入 `REDIS_URL=redis://redis:6379/0` + depends_on healthy）；.env.example 加 `# ---- Redis ----` 段（含空串禁用语义）；docs/deploy.md 本地可选说明 / 第 4 步「REDIS_URL 通常不用配」/ 第 5 步 5 服务 / §4 服务一览 + 降级说明 / §7 故障排查。
+- 2026-09-03：**P2 排期拍板 = 等 B轮合入后整体做**；代码级核实落 §5b（renderer.py PlaywrightRenderer 已存在 → 2.4 仅接线；preview 是面板唯一消费方 → HTML 回传走方案 A 变体「引擎首页字节随 preview 回传」保证高亮与命中严格对应；Redis 消费落点在父 run 封装层）。
+- 2026-09-03：P2/P3 消费方未接（待 B轮合入）；期间仅前端静态通道推进。

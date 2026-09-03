@@ -22,6 +22,7 @@ from datetime import datetime, time as dtime, timedelta
 from ..config import settings
 from ..utils.cron import cron_match as _cron_match  # 共享标准 5 字段 cron 匹配（与 extraction 同实现，无漂移）
 from . import metrics
+from .access import site_health_paused  # 纯谓词（B 轮站点级暂停判定，不触发 DB）
 from .anticrawl import is_source_paused
 from .artifacts import cleanup_expired_export
 from .locks import distributed_lock
@@ -90,11 +91,23 @@ class CrawlScheduler:
             minute_key = time.strftime("%Y-%m-%d %H:%M", now)
             self._maybe_cleanup(now)
             due_skipped = 0  # 到期但未启动（运行重叠/锁/配额拦截）→ 近似队列深度
+            # B 轮：每 tick 一次站点 access 装载 → {ds_id: health} 映射（热循环禁逐源 effective/DB 查）。
+            # 装载失败降级为空映射（站点暂停按未暂停处理，本次 tick 保守放行，下轮再试）。
+            site_health_map: dict[str, dict] = {}
+            try:
+                from .data_source_store import get_data_source_store
+                for _ds in get_data_source_store().list(self._tenant_id):
+                    _ac = _ds.get("access")
+                    if isinstance(_ac, dict) and isinstance(_ac.get("health"), dict):
+                        site_health_map[_ds["id"]] = _ac["health"]
+            except Exception as e:
+                logger.warning("⏰ 站点 health 映射装载失败（本轮站点暂停按未暂停处理）: %s", e)
             for source in get_crawl_source_store().list(self._tenant_id):
                 if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
                     continue
-                if is_source_paused(source):
-                    due_skipped += 1  # 反爬暂停冷却期：跳过本轮（到期自动放行）
+                if is_source_paused(source) or site_health_paused(
+                        site_health_map.get((source.get("data_source_id") or "").strip())):
+                    due_skipped += 1  # 源级或所属站点级反爬暂停冷却期：跳过本轮（到期自动放行）
                     continue
                 sched = source.get("schedule") or {}
                 if not self._due(sched, now):
@@ -143,8 +156,11 @@ class CrawlScheduler:
                 continue  # 源已删除：留行展示终局，不重试
             if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
                 continue  # 源已停用：不自动重试
-            if is_source_paused(source):
-                continue  # 反爬暂停冷却期：不自动重试（避免空耗配额与对方资源）
+            # B 轮：源级或所属站点级暂停都不自动重试（避免空耗配额与对方资源）。
+            # 重试逐行低频 → 直接 effective_source（一次合并站点 health）判定，无需 tick 级映射。
+            from .access import effective_source
+            if is_source_paused(effective_source(source, self._tenant_id)):
+                continue
             remain = budget(self._tenant_id)
             if remain is not None and remain <= 0:
                 # B11：配额耗尽退避到配额重置点（下一个本地自然日 00:00）而非每 5 分钟空转。
@@ -230,6 +246,21 @@ class CrawlScheduler:
                 logger.info("⏰ 反爬暂停过期清除: tenant=%s, 清除=%s", self._tenant_id, cleared)
         except Exception as e:
             logger.warning("⏰ 反爬暂停过期清除失败: %s", e)
+        # B 轮：站点级反爬暂停冷却到期的站点：清 ds.access.health 过期 paused（读侧已惰性放行）
+        try:
+            from .data_source_store import get_data_source_store
+            from .access import lazy_clear_expired_site_health
+            ds_store = get_data_source_store()
+            cleared = 0
+            for _ds in ds_store.list(self._tenant_id):
+                patch = lazy_clear_expired_site_health(_ds)
+                if patch:
+                    ds_store.set_access_health(self._tenant_id, _ds["id"], patch)
+                    cleared += 1
+            if cleared:
+                logger.info("⏰ 站点反爬暂停过期清除: tenant=%s, 清除=%s", self._tenant_id, cleared)
+        except Exception as e:
+            logger.warning("⏰ 站点反爬暂停过期清除失败: %s", e)
 
 
 # ── 全局单例 ──
