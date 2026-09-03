@@ -41,7 +41,7 @@
 
 | 组 | 文件 | 一句话职责 |
 |---|---|---|
-| 执行链 | routes.py(985) / runner.py(379) / engine.py(645) / fetcher.py(199) / renderer.py(59) / parser.py(288) / orchestrator.py(96) | 对外端点（含增量基线重置 + v0.35 模板管理） / 统一启动器（装载/回写已见基线） / 抓取引擎（核心，增量 diff） / 网络层 / JS 渲染 / 解析器 / 多源并发批量 |
+| 执行链 | routes.py(985) / runner.py(379) / engine.py(679) / fetcher.py(222) / renderer.py(69) / parser.py(288) / orchestrator.py(96) | 对外端点（含增量基线重置 + v0.35 模板管理） / 统一启动器（装载/回写已见基线） / 抓取引擎（核心，增量 diff + v0.37 render_wait） / 网络层（渲染取帧稳定化转发） / JS 渲染（domcontentloaded + 有界 networkidle 等数据） / 解析器 / 多源并发批量 |
 | 合规·安全·反爬·质量 | compliance.py(216) / security.py(207) / robots.py(103) / anticrawl.py(123) / quality.py(202) / drift.py(117) / metrics.py(166) / redact.py(56) | 自动检查 / SSRF+黑名单+授权域 / robots 尊重 / 反爬自适应暂停 / 内容质量护栏（含增量空轮 all_seen 豁免） / 漂移告警 / Prometheus 指标 / API 凭据脱敏 |
 | 配置存储 | source_store.py(559) / template_store.py(345) / detect.py(106) | 采集源 cs_* Tenant.config CRUD（敏感字段重审批 / output 归一 / incremental 白名单）/ 用户解析模板 `utpl_*` CRUD（孤儿守卫 + 复制派生 + 凭据/去向硬剥） / 简单模式 URL→类型+模板自动识别 |
 | 数据落库·版本·导出·增量基线 | persist.py(212) / versioning.py(400) / asof.py(190) / export.py(119) / runs_store.py(358) / artifacts.py(94) / seen_store.py(98) | 落库+闭环接线 / 快照版本+恢复+TTL / 时间回溯 / CSV/Excel 文件导出（表+快照两源） / 任务表读写+重试+配额累计+投放状态回填 / 导出文件产物落盘（原子写+跨日命中）+ TTL / 已见 URL 增量基线读写删（crawl_seen meta 表） |
@@ -193,7 +193,7 @@ POST /crawl/sources/{id}/run (或调度器)
 | 资源大盘 | #/usage | KPI 五卡 + 配额/磁盘预警进度条（阈值变色）+ 近 14 天抓取/产出双柱图（手写 CSS 无图表库）+ 按源排行 |
 | 审批管理 | #/approval | 超管队列（4 项合规明细 chip + 批准/拒绝）+ 「我的提交」按创建人过滤 |
 
-**新建向导 = 6 步右侧抽屉**：①基础（名称/类型/归属数据源/种子 URL/授权域名/robots/UA）②抓取&反爬（限速/超时/重试/代理/代理池/JS 渲染/Cookies/请求头/登录）③解析（条目/内容/分页选择器，CSS+XPath）④调度&入库（daily/cron/manual + **监控频率快捷项**（5/15/30/60 分钟 · 每 2/6/24 小时 → 一键填 cron，复用实时预览）+ **增量模式开关**（仅 list_page/sitemap 显示：只抓新增 URL）+ cron 实时预览 + 原文保留天数）⑤**产出去向**（不落库 / 落库到数据库 / 输出到文件分段控件——db 显目标表/冲突策略/落库数据库；file 显文件格式 csv/xlsx；none 提示「跑完可从任务推送落库或导出文件」；新源默认**不落库**）⑥告警（漂移 + 任务失败两组渠道）。含模板回填横幅（选中模板落 `template_id` 血缘 + 回填结构）、敏感字段重审批横幅（mode/file_format 改即重审批）、SSRF/黑名单前端镜像、试抓预览弹窗。模板市场入口在顶栏「从模板创建」（空态引导卡无模板入口）；**v0.35 admin 管理视图**：头部「新建模板」+ 内置/自定义 tag + 自定义卡 编辑/复制/删除；**TemplateEditModal**（新建 = 内置基座 / 从采集源导入 / 复制模板三来源取餐 + 精简字段；编辑 = 元数据 + 结构字段，调度/去向等沿基座保留）。quick 从站点选入口链接带模板徽标，选中即血缘下落（`pickUrl` 只落 `template_id`，不自动套模板结构）。
+**新建向导 = 6 步右侧抽屉**：①基础（名称/类型/归属数据源/种子 URL/授权域名/robots/UA）②抓取&反爬（限速/超时/重试/代理/代理池/JS 渲染/**渲染等待(s)**/Cookies/请求头/登录）③解析（条目/内容/分页选择器，CSS+XPath）④调度&入库（daily/cron/manual + **监控频率快捷项**（5/15/30/60 分钟 · 每 2/6/24 小时 → 一键填 cron，复用实时预览）+ **增量模式开关**（仅 list_page/sitemap 显示：只抓新增 URL）+ cron 实时预览 + 原文保留天数）⑤**产出去向**（不落库 / 落库到数据库 / 输出到文件分段控件——db 显目标表/冲突策略/落库数据库；file 显文件格式 csv/xlsx；none 提示「跑完可从任务推送落库或导出文件」；新源默认**不落库**）⑥告警（漂移 + 任务失败两组渠道）。含模板回填横幅（选中模板落 `template_id` 血缘 + 回填结构）、敏感字段重审批横幅（mode/file_format 改即重审批）、SSRF/黑名单前端镜像、试抓预览弹窗。模板市场入口在顶栏「从模板创建」（空态引导卡无模板入口）；**v0.35 admin 管理视图**：头部「新建模板」+ 内置/自定义 tag + 自定义卡 编辑/复制/删除；**TemplateEditModal**（新建 = 内置基座 / 从采集源导入 / 复制模板三来源取餐 + 精简字段；编辑 = 元数据 + 结构字段，调度/去向等沿基座保留）。quick 从站点选入口链接带模板徽标，选中即血缘下落（`pickUrl` 只落 `template_id`，不自动套模板结构）。
 
 **跨页联动**：驾驶舱「运行记录」/详情页「在任务历史查看全部」→ 任务页筛选 chip；落库表/快照 → NL2SQL 工作台深链（`nl2sql_preset_table` localStorage，只传**表名**不带 as-of）。
 
@@ -384,7 +384,7 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 12. 测试与验证基线
 
-- **后端专项**：**29 个 `tests/test_crawl_*.py`，700 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**（store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）+ **v0.36 站点访问风控 test_crawl_access.py +42 用例**（effective_source 合并/悬链放行/暂停翻译/取档规则/RBAC/脱敏）与 scheduler +6（站点暂停/清扫接线）+ **试抓预览 P3 护栏 test_crawl_preview_guards.py +26 用例**（限流纯函数/429 集成/超时/缓存命中短路与 key 稳定性/诊断归因各 kind/渲染并发≤5/degrade 回退））。
+- **后端专项**：**30 个 `tests/test_crawl_*.py`，716 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**（store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）+ **v0.36 站点访问风控 test_crawl_access.py +42 用例**（effective_source 合并/悬链放行/暂停翻译/取档规则/RBAC/脱敏）与 scheduler +6（站点暂停/清扫接线）+ **试抓预览 P3 护栏 test_crawl_preview_guards.py +26 用例**（限流纯函数/429 集成/超时/缓存命中短路与 key 稳定性/诊断归因各 kind/渲染并发≤5/degrade 回退）+ **v0.37 渲染取帧稳定化 test_crawl_render_wait.py +16 用例**（engine 兜底=settings 默认/显式优先/显式 0 关闭/垃圾回退/钳 30s + fetcher 转发（显式 0 原样）+ renderer 有界等待时序/超时不挂死/0·负跳过 + source_store normalize + 缓存 key 按 render_wait 区分））。
 - **前端**：vitest 4 个测试文件（confirm/parseMetrics/tasksPaging/main-ui-smoke——最后者耦合主前端静态产物与已提交 dist，dist 一旧即失真）+ ESLint9 零告警 + CI 前端闸（`git diff --exit-code -- crawl-dist/` 硬闸）。
 - **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`、`smoke_incremental.py`（v0.34 增量两轮 live 21 项）、`/tmp/smoke_tpl_v035.py`（v0.35 模板实体化 live MySQL **22 PASS**：复制派生/合并目录/RBAC/url 血缘往返/孤儿守卫 409→解绑 200）。
 - **已知测试盲区**：数据源台账（sds_*）模块零 pytest（`test_crawl_data_source.py` 为补上后新增，覆盖 store 全方法 + 路由层）；前端无组件级单测（store 纯函数有）。
