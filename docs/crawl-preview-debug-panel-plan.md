@@ -1,11 +1,13 @@
 # 试抓预览调试面板 V1.0 —— 分期实施计划
 
-> 状态：**P1 已完成**（2026-09-03，纯前端）｜P2/P3 依赖 **B轮（访问风控上收）合入后**推进
+> 状态：**P1 已完成**（2026-09-03，纯前端）｜**P2 已完成**（2026-09-03，a85ddd8，B 轮合入后落地）｜**P3 未排期**（限流/浏览器池/诊断/缓存，见 §4）
 > 需求来源：试抓预览调试面板 V1.0 PRD（轻量静态 / 浏览器完整渲染 双模式 + 左可视化/右规则 + DOM 高亮 + 实时规则解析 + 智能诊断 + 护栏：浏览器池 ≤5 · 每用户限流 静态10/min·渲染3/min · Redis 5min 缓存 · 10s 超时 · 不落库）
+>
+> **执行状态横幅（2026-09-03）**：B 轮（0938ee4）已合入后，P2 按 §3/§5b 的「方案 A 变体」落地于 `a85ddd8`——引擎预览 `stats.first_html/first_url` 内存回传（≤2MB 不落盘）+ `/crawl/preview` 回传 `html/html_url` + 沙箱 iframe 命中高亮 + HTML 快照 tab + `force_render="playwright"` 浏览器渲染探针。**Redis 快照缓存基建未消费**（P2 走单发内存回传，非 Redis）；P3 各子项仍为待办。落地细节见 §1「已可用」补充与 §7 历史。
 
-## 1. 现状（P1 已完成 ✅）
+## 1. 现状（P1 ✅ + P2 ✅ 均已落地）
 
-前端工作台骨架 `frontend-crawl/src/components/PreviewDebugPanel.vue` + `crawl.css` 末尾 `.pd-*` 一套 token 化样式。入口 = 采集源表单页脚「试抓预览」（`SourceFormModal.openDebug()` 快照 `form.parse` 到面板草稿），原 `previewResult` 小弹窗流程已删。
+前端工作台 `frontend-crawl/src/components/PreviewDebugPanel.vue` + `crawl.css` 末尾 `.pd-*` 一套 token 化样式。入口 = 采集源表单页脚「试抓预览」（`SourceFormModal.openDebug()` 快照 `form.parse` 到面板草稿 + `runDebugPreview()` 发 `/crawl/preview`），原 `previewResult` 小弹窗流程已删。
 
 **已可用**（全部走现有 `POST /api/v1/crawl/preview?fetch_limit=5`，引擎实抓 parse，草稿规则即改即抓、不回写表单）：
 
@@ -14,20 +16,28 @@
 - 自动重抓（防抖 1.2s，可关）+「待重抓」标识（结果仍对应旧规则时黄标）+ 日志自动滚底
 - 必填缺失 → 面板内横幅 + 表单侧红框（关面板可见）；v-escape 只关面板不连带关表单
 - 底部：解析样例（title/url/content，命中上限 5）+ 过程日志（WARN 高亮）
-- 左侧「可视化预览」tab 现回退为「引擎本次命中样例」feed（PreviewDebugPanel.vue L51-63，结果非空即展示）；「HTML 快照」tab 为空态占位 —— 两者均待 P2 快照通道点亮为 iframe 渲染 + DOM 高亮
 - 不落库语义：沿用现有 preview（engine preview 参数跳过审批门槛、不写原始 HTML）
 
-**安全护栏（已有）**：SSRF 前端镜像拦截 + 后端 compliance 探测前拒绝 + 全局域名黑名单，预览请求复用 `buildPayload()` 校验链，无旁路。
+**P2 追加（a85ddd8，落地对照 §3 表）**：
+
+- **HTML 回传**（§2.1）：preview 响应附 `html`/`html_url`——引擎 `run_crawl(preview=True)` 捕获**首个成功抓取页源码**进 `stats.first_html/first_url`（≤`_RAW_MAX_BYTES` 2MB，**仅内存、不落盘不写库**，仅 preview 守卫：正式 run 不捕获）；与引擎解析**同一份字节** → 高亮与命中严格对应。非 HTML body（JSON/纯文本）→ 顶部 hint + 走样例/日志，不高亮。
+- **iframe 可视化 + DOM 高亮**（§2.2/2.3）：srcdoc + `sandbox="allow-scripts"`（无 allow-same-origin → opaque origin）；前端 sanitize 剥 script/iframe/on*/javascript: + 补 `<base>`；注入高亮脚本按 CSS/XPath 各查一遍描 2px 色环 + 半透明底，postMessage 回传命中计数；右侧规则行「N 命中」徽标（条目=琥珀 / 内容=绿），hover/focus 规则组反链聚焦本组其余降透明。
+- **HTML 快照 tab**（§2.2）：`{{ }}` 文本直出，截断 500k（不注入）。
+- **浏览器渲染模式**（§2.4）：按钮解锁 → `mode=browser` → 父 run 置 `force_render="playwright"` → 路由白名单校验后在 **effective_source 站点档合并后**浅拷贝强写 `fetch.render`（仅本次 preview，不改站点 access 配置）；环境未装 playwright → renderer 自动降级静态 + 日志 WARN。
+- **规则实况校验**（§2.5）：引擎回传首帧后前端本地跑 CSS/XPath 命中计数回显，即「改动防抖→抓一次→回显」节奏（P1 已有防抖）。
+- 坑：块注释/字符串内字面量 `</script>` 序列会截断 Vue SFC script 块（按 HTML 扫）→「Unterminated comment」；crawl.css 注释内 `--c-*` 写法会提前闭合 CSS 注释。
+
+**安全护栏（已有）**：SSRF 前端镜像拦截 + 后端 compliance 探测前拒绝 + 全局域名黑名单，预览请求复用 `buildPayload()` 校验链，无旁路。快照 HTML 会话凭据外泄防线：preview 为 ephemeral 源，凭据留源级（B 轮口径），html 与解析同源字节不含登录态。
 
 ## 2. 硬依赖与红线
 
-- **B轮（访问风控上收站点）**：`src/octoever/crawl/*` 多文件处于未提交工作树状态（routes.py / runner.py / orchestrator.py / source_store.py / data_source_*.py / scheduler.py / access.py）。P2/P3 的**后端改动必须落到这些文件** → 在 B轮合入前不得并行修改（避免与既有工作树混淆）。
+- **B轮（访问风控上收站点）已合入**（`0938ee4`，v0.36）：此前 P2/P3 的后端改动必须落到 B轮工作树文件 → 曾约定「B轮合入前不得并行修改」；该红线**已解除**（P2 落地 `a85ddd8` 即在其上）。routes.py preview 现跑 `effective_source` 站点档合并（见 §5b 后端对照）。
 - 前端红线：爬虫页面样式只动 `frontend-crawl/src/crawl.css`（+ 构建产物 `crawl-dist`）；勿编辑 extraction.css/app.css、勿碰 `/extraction` 解析提取后端。
 - 构建：`cd frontend-crawl && npm run build` → 产物到 `src/octoever/static/crawl-dist/`（每次 hash 变化）。
 
-## 3. P2：快照通道 + 可视化高亮 + 浏览器渲染（B轮合入后）
+## 3. P2：快照通道 + 可视化高亮 + 浏览器渲染 —— ✅ 已落地（a85ddd8，2026-09-03）
 
-目标：点亮左侧两 tab 与「浏览器渲染」模式，补齐 PRD 的核心视觉层。
+目标：点亮左侧两 tab 与「浏览器渲染」模式，补齐 PRD 的核心视觉层。**已按下方计划全部落地**，实现形态对照 §1「P2 追加」与 §5b；关键差异 = HTML 回传走「方案 A 变体」（引擎首帧内存回传随 preview 响应），**未用 Redis**（Redis 留给 P3 缓存）。
 
 | # | 子项 | 说明 | 后端依赖 |
 |---|---|---|---|
@@ -37,13 +47,15 @@
 | 2.4 | **浏览器渲染模式** | 解锁顶栏「浏览器渲染」：复用 fetcher 懒加载 `PlaywrightRenderer`（render='playwright'，未安装自动降级 httpx），渲染一次回 HTML | B轮后新增渲染链路 |
 | 2.5 | **规则实况校验** | 前端选择器改动防抖（P1 已有节奏）→ 若做轻量版：仅 2.1 抓一次 HTML，前端本地跑 CSS/XPath 命中计数回显（免每次整跑） | 2.1 + 解析轻量口 |
 
-## 4. P3：工程化护栏 + 智能诊断
+## 4. P3：工程化护栏 + 智能诊断（未排期）
+
+> P3 仍为待办。3.2 限流落点未拍板（内存 vs Redis 计数 / 是否超管豁免）；3.3 Redis 基建已就绪但 **P2 未消费**（P2 走单发内存回传，无缓存层）——若 P3 做渲染/重复访问缓存再接；3.1/3.4 后端 renderer.py 已具备降级与超时基座，主要是池化。
 
 | # | 子项 | 说明 | 决策点 |
 |---|---|---|---|
 | 3.1 | **浏览器池 ≤5** | playwright 实例池（新建/复用/空闲回收） | 复用/扩展现有 renderer.py |
-| 3.2 | **每用户限流** | 静态 10/min · 渲染 3/min，429 + 文案 | repo 现无 per-user preview 限流器，需确认落点（内存计数 / 入库） |
-| 3.3 | **Redis 5min 快照缓存** | 同一 URL+规则组合 5min 内命中缓存（key=「URL+规则」哈希） | ✅ 已采纳 Redis（2026-09-03），基建见 §5 |
+| 3.2 | **每用户限流** | 静态 10/min · 渲染 3/min，429 + 文案 | repo 现无 per-user preview 限流器，需确认落点（内存计数 / Redis 计数） |
+| 3.3 | **Redis 5min 快照缓存** | 同一 URL+规则组合 5min 内命中缓存（key=「URL+规则」哈希）；基建就绪（§5 决策 1）但未被 P2 消费 | ✅ 已采纳 Redis（2026-09-03），消费待 P3 接入 |
 | 3.4 | **10s 超时** | 快照/渲染单请求硬超时 | — |
 | 3.5 | **智能诊断** | 命中率回显（X 命中 / 0 命中归因：选择器不匹配 vs 授权/robots 拦截 vs 需渲染）；选择器建议（CSS→XPath 同义提示） | 归因规则落后端 or 前端按日志分类 |
 
@@ -59,16 +71,16 @@
    - 部署基座：docker-compose `redis` 服务（redis:7-alpine 纯 TTL 不落盘）+ .env.example Redis 段 + docs/deploy.md 各处已补齐
    - 消费方 = P2 快照缓存：key 取「URL+规则哈希」，TTL 用 `settings.redis_snapshot_cache_ttl`
 
-2. **P2 排期 = 等 B轮合入后整体做**（2026-09-03 拍板）：期间不动 crawl 后端，只做设计准备。曾核实「新增独立 snapshot 模块 + api/routes.py 挂载即可零改动 B轮文件、立刻开工」的路径可行（CrawlFetcher 在 fetcher.py、聚合路由在 api/routes.py 均非 B轮文件），但选整体做，避免与 B轮 preview 流程（已跑 effective_source 站点档合并）分叉。
-3. **浏览器渲染后端已存在**：`renderer.py PlaywrightRenderer`（懒加载 playwright，`fetch(url, timeout=15) → (status, html)`，经 `fetch.render="playwright"` 启用，未装 playwright 自动降级 httpx）→ 2.4 主要是「preview 透传 render + 前端解锁按钮」，非新建后端。
+2. **P2 排期 = 等 B轮合入后整体做**（2026-09-03 拍板）：曾核实「新增独立 snapshot 模块 + api/routes.py 挂载即可零改动 B轮文件」的路径可行，但选整体做，避免与 B轮 preview 流程（已跑 effective_source 站点档合并）分叉。**已执行**：B轮合入（0938ee4）后 P2 落地 a85ddd8。
+3. **浏览器渲染后端已存在**：`renderer.py PlaywrightRenderer`（懒加载 playwright，`fetch(url, timeout=15) → (status, html)`，经 `fetch.render="playwright"` 启用，未装 playwright 自动降级 httpx）→ 2.4 主要是「preview 透传 render + 前端解锁按钮」，非新建后端。**已执行**：前端解锁 + preview `force_render` 白名单探针（仅本次 preview，不改站点档）。
 
-### 仍待拍板（B轮合入时最后确认）
+### 仍待拍板（P3 排期时最后确认）
 
 1. **HTML 回传方式**：推荐 **方案 A 变体「引擎首页 HTML 随 preview 回传」**——B轮合入后 preview 流程可自由改；preview 是面板唯一前端消费方、无兼容负担；且回传与解析**同一份字节**，是 DOM 高亮与命中严格对应的正确性根基（详见 §8）。
 2. **限流落点**：3.2 内存（重启清零）vs Redis 计数（基建已采纳 Redis，可顺带做跨 worker 全局限流）；是否需要超管豁免。
 3. **P2/P3 顺序**：建议 P2 先行（视觉闭环收益最大），P3 在其间穿插；渲染后端既有事实下 2.4 可与 2.1 同批。
 
-## 5b. P2 落地前代码核实（2026-09-03 只读；B轮合入后执行时对照）
+## 5b. P2 代码核实（2026-09-03 只读；**P2 落地 a85ddd8 已按此执行，保留作接线对照**）
 
 ### 前端接线点（frontend-crawl/src/components/PreviewDebugPanel.vue，P1 已预留）
 
@@ -95,8 +107,8 @@
 
 ## 6. 验证
 
-- 前端：`npm run build` 一次通过；用户目检（浅/深双主题）：面板开关、模式切换、规则改→自动重抓→高亮联动、日志滚底、Esc/底层面板关闭不连带关表单。
-- 后端（B轮后）：snapshot 授权域名/robots/黑名单拒绝各一例；渲染模式降级 httpx 路径；限流 429 文案；缓存命中日志。
+- 前端：`npm run build` 一次通过（P2 落地 a85ddd8 同批构建，59 模块过）；用户目检（浅/深双主题）：面板开关、模式切换、规则改→自动重抓→高亮联动、日志滚底、Esc/底层面板关闭不连带关表单。P2 落地点：iframe 高亮/HTML 快照/浏览器渲染按钮均在双主题目检范围。
+- 后端：P2 落地随 preview 流程验证——首帧内存回传（`stats.first_html`）非 preview 守卫下不捕获（正式 run 不滞留 2MB）；渲染模式降级 httpx 路径（环境未装 playwright → WARN 降级）。
 - 回归：不做全量 pytest（用户默认），仅定向冒烟上述用例。
 
 ## 7. 历史
@@ -105,3 +117,5 @@
 - 2026-09-03：Redis 部署基座补齐 —— docker-compose.yml 内置 `redis` 服务（redis:7-alpine，纯 TTL 缓存不落盘，octoever 注入 `REDIS_URL=redis://redis:6379/0` + depends_on healthy）；.env.example 加 `# ---- Redis ----` 段（含空串禁用语义）；docs/deploy.md 本地可选说明 / 第 4 步「REDIS_URL 通常不用配」/ 第 5 步 5 服务 / §4 服务一览 + 降级说明 / §7 故障排查。
 - 2026-09-03：**P2 排期拍板 = 等 B轮合入后整体做**；代码级核实落 §5b（renderer.py PlaywrightRenderer 已存在 → 2.4 仅接线；preview 是面板唯一消费方 → HTML 回传走方案 A 变体「引擎首页字节随 preview 回传」保证高亮与命中严格对应；Redis 消费落点在父 run 封装层）。
 - 2026-09-03：P2/P3 消费方未接（待 B轮合入）；期间仅前端静态通道推进。
+- 2026-09-03：**P2 落地 `a85ddd8`**（B轮 0938ee4 已合入后）：引擎 preview `stats.first_html/first_url` 内存回传（≤2MB，preview 守卫，正式 run 不捕获）+ `/crawl/preview` 回传 `html/html_url` + 沙箱 iframe 命中高亮（CSS/XPath 描边 + postMessage 计数）+ HTML 快照 tab + `force_render="playwright"` 浏览器渲染探针（站点档合并后强写仅本次）。坑 = SFC 注释内字面量 `</script>` 截断 script 块。**Redis 未消费**（P2 走单发内存回传）。
+- 2026-09-03：本文档状态翻新 —— P1/P2 标 ✅、B轮红线解除、§4 P3 注「未排期 + Redis 未被 P2 消费」、§7 补 P2 记录。
