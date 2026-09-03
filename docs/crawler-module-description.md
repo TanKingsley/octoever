@@ -216,7 +216,7 @@ POST /crawl/sources/{id}/run (或调度器)
 | POST | /sources | editor | 新建草稿 |
 | PUT | /sources/{id} | editor/super | 更新（approved 需超管；toggle-only 跳校验） |
 | POST | /sources/{id}/run · /submit · /approve · /reject · /resume | editor/super | 立即抓取 / 提交审核 / 批准 / 拒绝 / 恢复暂停 |
-| POST | /preview | editor | 试抓预览（小样本，不落库不写原始 HTML） |
+| POST | /preview | editor | 试抓预览（小样本，不落库不写原始 HTML）；**P3 护栏**（9c5e36f）：每用户限流（静态 10/min·渲染 3/min→429+Retry-After，内存窗口）→ Redis 5min 快照缓存（key=租户+用户+URL+规则+渲染，命中带 cached:true）→ 10s 硬超时 → 0 命中 diagnosis 归因（blocked/no_content/render_degraded/other）；细节见 crawl-preview-debug-panel-plan §4 |
 | DELETE | /sources/{id} | editor/super | 删除（approved 需超管；**连带清该源 crawl_seen 基线**） |
 | DELETE | /sources/{id}/seen | editor | 重置增量基线（返回 {status:reset, deleted:n}；源不存在 404） |
 | GET | /versions · /versions/{id} | viewer | 版本列表 / 详情 |
@@ -384,7 +384,7 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 12. 测试与验证基线
 
-- **后端专项**：**28 个 `tests/test_crawl_*.py`，674 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**（store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）+ **v0.36 站点访问风控 test_crawl_access.py +42 用例**（effective_source 合并/悬链放行/暂停翻译/取档规则/RBAC/脱敏）与 scheduler +6（站点暂停/清扫接线））。
+- **后端专项**：**29 个 `tests/test_crawl_*.py`，700 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**（store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）+ **v0.36 站点访问风控 test_crawl_access.py +42 用例**（effective_source 合并/悬链放行/暂停翻译/取档规则/RBAC/脱敏）与 scheduler +6（站点暂停/清扫接线）+ **试抓预览 P3 护栏 test_crawl_preview_guards.py +26 用例**（限流纯函数/429 集成/超时/缓存命中短路与 key 稳定性/诊断归因各 kind/渲染并发≤5/degrade 回退））。
 - **前端**：vitest 4 个测试文件（confirm/parseMetrics/tasksPaging/main-ui-smoke——最后者耦合主前端静态产物与已提交 dist，dist 一旧即失真）+ ESLint9 零告警 + CI 前端闸（`git diff --exit-code -- crawl-dist/` 硬闸）。
 - **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`、`smoke_incremental.py`（v0.34 增量两轮 live 21 项）、`/tmp/smoke_tpl_v035.py`（v0.35 模板实体化 live MySQL **22 PASS**：复制派生/合并目录/RBAC/url 血缘往返/孤儿守卫 409→解绑 200）。
 - **已知测试盲区**：数据源台账（sds_*）模块零 pytest（`test_crawl_data_source.py` 为补上后新增，覆盖 store 全方法 + 路由层）；前端无组件级单测（store 纯函数有）。

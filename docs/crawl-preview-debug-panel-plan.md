@@ -1,11 +1,11 @@
 # 试抓预览调试面板 V1.0 —— 分期实施计划
 
-> 状态：**P1 已完成**（2026-09-03，纯前端）｜**P2 已完成**（2026-09-03，a85ddd8，B 轮合入后落地）｜**P3 未排期**（限流/浏览器池/诊断/缓存，见 §4）
+> 状态：**P1 已完成**（2026-09-03，纯前端）｜**P2 已完成**（2026-09-03，a85ddd8，B 轮合入后落地）｜**P3 已完成**（2026-09-03，9c5e36f，见 §4 落地对照）
 > 需求来源：试抓预览调试面板 V1.0 PRD（轻量静态 / 浏览器完整渲染 双模式 + 左可视化/右规则 + DOM 高亮 + 实时规则解析 + 智能诊断 + 护栏：浏览器池 ≤5 · 每用户限流 静态10/min·渲染3/min · Redis 5min 缓存 · 10s 超时 · 不落库）
 >
-> **执行状态横幅（2026-09-03）**：B 轮（0938ee4）已合入后，P2 按 §3/§5b 的「方案 A 变体」落地于 `a85ddd8`——引擎预览 `stats.first_html/first_url` 内存回传（≤2MB 不落盘）+ `/crawl/preview` 回传 `html/html_url` + 沙箱 iframe 命中高亮 + HTML 快照 tab + `force_render="playwright"` 浏览器渲染探针。**Redis 快照缓存基建未消费**（P2 走单发内存回传，非 Redis）；P3 各子项仍为待办。落地细节见 §1「已可用」补充与 §7 历史。
+> **执行状态横幅（2026-09-03）**：B 轮（0938ee4）已合入后，P2 按 §3/§5b 的「方案 A 变体」落地于 `a85ddd8`（引擎预览 `stats.first_html/first_url` 内存回传 + HTML 回传 + 沙箱 iframe 高亮 + 浏览器渲染探针）；**P3（§4 全量）随 `9c5e36f` 一并落地**——每用户内存限流（静态 10/min·渲染 3/min→429+Retry-After）+ Redis 5min 快照缓存（C2 基建本轮消费，命中带 `cached:true`）+ 10s 硬超时 + 0 命中智能诊断 + 渲染并发 ≤5。落地细节见 §4「已落地」对照与 §7 历史。
 
-## 1. 现状（P1 ✅ + P2 ✅ 均已落地）
+## 1. 现状（P1 ✅ + P2 ✅ + P3 ✅ 均已落地）
 
 前端工作台 `frontend-crawl/src/components/PreviewDebugPanel.vue` + `crawl.css` 末尾 `.pd-*` 一套 token 化样式。入口 = 采集源表单页脚「试抓预览」（`SourceFormModal.openDebug()` 快照 `form.parse` 到面板草稿 + `runDebugPreview()` 发 `/crawl/preview`），原 `previewResult` 小弹窗流程已删。
 
@@ -47,9 +47,9 @@
 | 2.4 | **浏览器渲染模式** | 解锁顶栏「浏览器渲染」：复用 fetcher 懒加载 `PlaywrightRenderer`（render='playwright'，未安装自动降级 httpx），渲染一次回 HTML | B轮后新增渲染链路 |
 | 2.5 | **规则实况校验** | 前端选择器改动防抖（P1 已有节奏）→ 若做轻量版：仅 2.1 抓一次 HTML，前端本地跑 CSS/XPath 命中计数回显（免每次整跑） | 2.1 + 解析轻量口 |
 
-## 4. P3：工程化护栏 + 智能诊断（未排期）
+## 4. P3：工程化护栏 + 智能诊断 —— ✅ 已全部落地（9c5e36f，2026-09-03）
 
-> P3 仍为待办。3.2 限流落点未拍板（内存 vs Redis 计数 / 是否超管豁免）；3.3 Redis 基建已就绪但 **P2 未消费**（P2 走单发内存回传，无缓存层）——若 P3 做渲染/重复访问缓存再接；3.1/3.4 后端 renderer.py 已具备降级与超时基座，主要是池化。
+> P3（3.1–3.5）已全量落地。**限流落点已拍板 = 进程内内存窗口计数**（按 (tenant,username)，重启清零；无超管豁免、不接 Redis 计数）。落地对照：3.1 渲染并发 ≤5（fetcher 按 loop 懒建 Semaphore）；3.2 `preview_limits.py` 静态 10/min·渲染 3/min（渲染双计桶）→ routes 429 + Retry-After；3.3 `preview_cache.py` 快照缓存 key=sha1(租户+用户+URL+规则+渲染) + redis_client 薄包，**C2 Redis 基建本轮消费**（命中早返 `cached:true`）；3.4 `asyncio.wait_for` 10s 硬超时；3.5 `preview_diagnosis.py` 0 命中归因（blocked/no_content/render_degraded/other + suggests_render）。细表仍作需求追溯保留。
 
 | # | 子项 | 说明 | 决策点 |
 |---|---|---|---|
@@ -119,3 +119,4 @@
 - 2026-09-03：P2/P3 消费方未接（待 B轮合入）；期间仅前端静态通道推进。
 - 2026-09-03：**P2 落地 `a85ddd8`**（B轮 0938ee4 已合入后）：引擎 preview `stats.first_html/first_url` 内存回传（≤2MB，preview 守卫，正式 run 不捕获）+ `/crawl/preview` 回传 `html/html_url` + 沙箱 iframe 命中高亮（CSS/XPath 描边 + postMessage 计数）+ HTML 快照 tab + `force_render="playwright"` 浏览器渲染探针（站点档合并后强写仅本次）。坑 = SFC 注释内字面量 `</script>` 截断 script 块。**Redis 未消费**（P2 走单发内存回传）。
 - 2026-09-03：本文档状态翻新 —— P1/P2 标 ✅、B轮红线解除、§4 P3 注「未排期 + Redis 未被 P2 消费」、§7 补 P2 记录。
+- 2026-09-03：**P3 落地 `9c5e36f`**（§4 全量）：① `preview_limits.py` 每用户内存滑动窗口限流（静态 10/min · 渲染 3/min，渲染请求双计桶；容量预检通过才落记，超限 429 + Retry-After；仅进程内、重启清零）② `preview_cache.py` 快照缓存 key=sha1(规范化「租户+用户+URL+规则+渲染」) + redis_client 薄包——**C2 Redis 基建本轮消费**；routes 命中早返（`cached:true`，命中同耗预览额度防缓存穿透真抓），仅 ok 结果落缓存 ③ `preview_diagnosis.py` 0 命中归因（kind=blocked/no_content/render_degraded/other + `suggests_render`；blocked 分支要求 fetched==0，防「列表解析正常但个别详情 4xx」被误标整站被封）④ routes.preview_crawl 新守卫序：校验链 → 限流 → 缓存 → `asyncio.wait_for` 10s 硬超时（TimeoutError 先于通用 except，中途 logs/进度保留）→ 0 命中 diagnosis ⑤ fetcher `_render_fetch` 渲染并发 ≤5（按 running loop 懒建 Semaphore，TestClient 每新 loop 各自计数）+ degrade 置 `render_degraded` 标志收进 `stats`（诊断 render_degraded 归因用）。前端极简：0 命中空态显示 diagnosis.message（suggests_render 附提示行）、命中缓存 stage 行尾「· 缓存」标、429 透传 status → banner 前缀「访问受限：」。测试 `test_crawl_preview_guards.py` +26；既有 preview 测试文件加 module autouse 禁缓存+限流清零 fixture 保绿。**坑**：run_crawl 桩必须是 async 协程（wait_for 会对非 awaitable 报错）；fetcher 降级 WARN 走 python logger 不进 preview logs → degrade 只能靠 fetcher 标志 + engine 收 stats，不能扫 logs 判降级；缓存 key 的 render_mode 取 effective_source 合并 + force_render 之后的**最终生效值**（归属源站点档会冲 render）。
