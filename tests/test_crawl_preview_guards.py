@@ -229,6 +229,29 @@ class TestTimeout:
         assert r.status_code == 200
         assert r.json()["ok"] is True
 
+    def test_render_mode_uses_render_wall_not_static(self, _users, monkeypatch):
+        """渲染模式超时墙走 settings.crawl_preview_render_timeout_seconds（v0.37.2），非静态 10s 常量。
+
+        静态墙故意调大到 100s：若路由误用静态墙，slow 睡 0.5s 后返回 None → 走通用 except（非超时）；
+        只有正确用渲染墙（0.05s）才会在 wait_for 处被切 → ok:False + 超时文案。
+        """
+        import octoever.crawl.routes as routes
+        monkeypatch.setattr(routes, "_PREVIEW_TIMEOUT_SECONDS", 100.0)
+        monkeypatch.setattr(routes.settings, "crawl_preview_render_timeout_seconds", 0.05)
+
+        async def slow(*a, **kw):
+            kw["stats"]["fetched"] = 1
+            await asyncio.sleep(0.5)  # 远超渲染墙 → wait_for 取消
+
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", slow)
+        r = _client("gp_editor").post("/api/v1/crawl/preview",
+                                      json=_sample(fetch={"render": "playwright"}))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False
+        assert "超时" in body["message"]  # 渲染墙被命中 → 超时回，而非通用异常
+        assert body["fetched"] == 1      # 中途进度保留
+
 
 # ───────────────────────── Redis 快照缓存 ─────────────────────────
 

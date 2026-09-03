@@ -166,8 +166,15 @@ class Settings(BaseSettings):
     # JS 渲染取帧稳定化（v0.37）：fetch.render="playwright" 取帧（page.content）前，等 JS 异步数据
     # 落地的最长秒数（有界 networkidle，页面提前 idle 立即返回；预算耗尽不挂死照样返回当前 DOM）。
     # fetch_cfg 缺失 render_wait 键时兜底此值；源级 fetch.render_wait 显式覆盖；显式 0 = 关闭稳定化。
-    # 5s 定稿（2026-09-03）：常见动态站首屏数据多在 1~3s 落地，2s 余量不足；慢接口页可源级调大。
-    crawl_render_wait_default: float = 5.0
+    # 15s 定稿（2026-09-03 v0.37.2）：坏网络/慢接口页首屏 XHR 落地常在 5~15s，5s 会提前截帧拿不到数据；
+    # networkidle 到点即回、健康页不受影响；永不 idle 页以 15s 为每页空等上限（引擎另钳 0..30）。
+    crawl_render_wait_default: float = 15.0
+
+    # 试抓预览「渲染模式」单请求整次硬墙（v0.37.2）：browser 渲染预览的预算（静态预览仍走 routes
+    # _PREVIEW_TIMEOUT_SECONDS=10s）。JS 动态页坏网络下单页 goto+等数据落地可能数十秒——60s 让渲染
+    # 预览真正等到数据，而非被 10s 墙误报「目标页响应过慢/渲染过重」；仍受每用户渲染限流(3/min)与
+    # 渲染并发(≤5)约束，非无上限。
+    crawl_preview_render_timeout_seconds: float = 60.0
 
     # 内容质量护栏（P1 #7）：跑完一次运行评估 fetched>0 且 produced==0（空产出）等质量信号，
     # 连续 crawl_quality_consecutive 次全空才发告警（rule_id=crawl_quality，源 alerts 渠道）。

@@ -80,7 +80,9 @@ from .versioning import (
 
 logger = logging.getLogger(__name__)
 
-# 试抓预览单请求硬预算（PRD P3-④ 10s 超时；引擎逐抓超时另行配置，不在此改）
+# 试抓预览「静态模式」单请求硬预算（PRD P3-④ 10s 超时；引擎逐抓超时另行配置，不在此改）。
+# 「渲染模式」走 settings.crawl_preview_render_timeout_seconds（默认 60s，v0.37.2）——JS 动态页坏网络
+# 下单页 goto+等数据落地可能数十秒，10s 墙会把「还在等数据」误报成「目标页响应过慢/渲染过重」。
 _PREVIEW_TIMEOUT_SECONDS = 10.0
 
 router = APIRouter(prefix="/crawl", tags=["crawl"])
@@ -743,7 +745,8 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
       站点档合并之后强制写入 fetch.render（仅本次 preview，不改站点 access 配置）；属编辑器手动探针语义。
     - P3 护栏（本端点内全部落地）：每用户限流（静态 10/min · 渲染 3/min，超限 HTTP 429 + Retry-After）
       → Redis 5min 快照缓存（同「租户+用户+URL+规则+渲染」命中直接复用上次 ok 结果，响应带 `cached:true`；
-      命中同样消耗一次预览额度，防高频打缓存穿透真抓）→ 10s 硬超时 → 0 命中 `diagnosis` 归因
+      命中同样消耗一次预览额度，防高频打缓存穿透真抓）→ 超时硬墙（静态 10s；渲染 60s 默认，env
+      `crawl_preview_render_timeout_seconds` 可调）→ 0 命中 `diagnosis` 归因
       （blocked / no_content / render_degraded / other + `suggests_render`）。
     """
     _require_role(request, "editor")
@@ -790,17 +793,24 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         return cache_hit
 
     stats: dict = {"fetched": 0}
+    # P3-④ 超时硬墙按模式取：静态 10s（httpx 快，命中即知）；渲染走 settings
+    # crawl_preview_render_timeout_seconds（默认 60s，v0.37.2）——JS 动态页坏网络/重页面本就该给足时间，
+    # 10s 墙会把「还在等数据落地」误报成超时。渲染墙仍被每用户渲染限流(3/min)与并发(≤5)约束，非无上限。
+    wall = float(getattr(settings, "crawl_preview_render_timeout_seconds",
+                         _PREVIEW_TIMEOUT_SECONDS)) if uses_render else _PREVIEW_TIMEOUT_SECONDS
     try:
-        # P3-④ 10s 硬超时：超时按「超时失败」回（wait_for 取消 run_crawl，其 finally 兜底关 fetcher；
+        # 超时按「超时失败」回（wait_for 取消 run_crawl，其 finally 兜底关 fetcher；
         # 中途已 emit 的日志保留在 logs 里，随响应返回供排查）
         items = await asyncio.wait_for(
             run_crawl(run_source, emit_log=emit, tenant_id=tenant, fetch_limit=fetch_limit,
                       rate_per_min=0, stats=stats, preview=True),
-            timeout=_PREVIEW_TIMEOUT_SECONDS)
+            timeout=wall)
     except asyncio.TimeoutError:
-        logger.warning("试抓预览超时（>%.0fs）: tenant=%s user=%s", _PREVIEW_TIMEOUT_SECONDS, tenant, username)
+        logger.warning("试抓预览超时（>%.0fs）: tenant=%s user=%s render=%s", wall, tenant, username, render_mode)
+        hint = ("渲染页在预算内仍未等到稳定 DOM——目标站过重/坏网络，可把面板「渲染等待」调大后重试；"
+                "或该页永不空闲（长轮询/直播），属渲染方案覆盖不到的形态") if uses_render else "目标页响应过慢或渲染过重"
         return {"ok": False,
-                "message": f"试抓预览超时（超过 {_PREVIEW_TIMEOUT_SECONDS:.0f}s）：目标页响应过慢或渲染过重；已返回中途日志供排查",
+                "message": f"试抓预览超时（超过 {wall:.0f}s）：{hint}；已返回中途日志供排查",
                 "fetched": stats.get("fetched", 0), "count": 0, "items": [],
                 "html": stats.get("first_html", ""), "html_url": stats.get("first_url", ""),
                 "logs": logs[-50:]}

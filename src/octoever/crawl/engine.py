@@ -95,8 +95,8 @@ def _int(v, default: int) -> int:
 
 
 # JS 渲染取帧稳定化（v0.37）：fetch.render_wait 硬顶 30s；fetch_cfg 缺失该键时兜底全局默认
-# settings.crawl_render_wait_default（≈5s，2026-09-03 由 2s 上调：常见动态站首屏数据多在 1~3s 落地）。
-# 显式 0 = 关闭稳定化（保持 domcontentloaded 即取）。
+# settings.crawl_render_wait_default（≈15s，2026-09-03 v0.37.2 由 5s 上调：坏网络/慢接口页首屏
+# XHR 落地常在 5~15s，5s 提前截帧拿不到数据）。显式 0 = 关闭稳定化（保持 domcontentloaded 即取）。
 _RENDER_WAIT_MAX_SECONDS = 30.0
 
 
@@ -105,7 +105,7 @@ def _render_wait_of(fetch_cfg: dict) -> float:
 
     默认值在调用时读 settings（非 import 缓存），便于测试 monkeypatch 与热配置。
     """
-    fallback = float(getattr(settings, "crawl_render_wait_default", 5.0) or 5.0)
+    fallback = float(getattr(settings, "crawl_render_wait_default", 15.0) or 15.0)
     raw = (fetch_cfg or {}).get("render_wait")
     if raw in (None, ""):
         return fallback

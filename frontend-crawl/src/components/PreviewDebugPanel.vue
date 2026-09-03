@@ -216,11 +216,11 @@ const draft = reactive({
   data_path: props.init.data_path || '',
   url_field: props.init.url_field || '',
 })
-/* 浏览器渲染等待秒数：随 init 快照源表单当前值（父 openDebug 写入），默认 5；仅 browser 模式随 run 下发 */
+/* 浏览器渲染等待秒数：随 init 快照源表单当前值（父 openDebug 写入），默认 15；仅 browser 模式随 run 下发 */
 function clampWait(raw) {
   const n = Number(raw)
   return (raw === '' || raw === null || raw === undefined || !Number.isFinite(n))
-    ? 5 : Math.max(0, Math.min(30, Math.round(n)))
+    ? 15 : Math.max(0, Math.min(30, Math.round(n)))
 }
 const renderWait = ref(clampWait(props.init.render_wait))
 
