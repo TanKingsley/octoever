@@ -95,7 +95,8 @@ def _int(v, default: int) -> int:
 
 
 # JS 渲染取帧稳定化（v0.37）：fetch.render_wait 硬顶 30s；fetch_cfg 缺失该键时兜底全局默认
-# settings.crawl_render_wait_default（≈2s）。显式 0 = 关闭稳定化（保持 domcontentloaded 即取）。
+# settings.crawl_render_wait_default（≈5s，2026-09-03 由 2s 上调：常见动态站首屏数据多在 1~3s 落地）。
+# 显式 0 = 关闭稳定化（保持 domcontentloaded 即取）。
 _RENDER_WAIT_MAX_SECONDS = 30.0
 
 
@@ -104,7 +105,7 @@ def _render_wait_of(fetch_cfg: dict) -> float:
 
     默认值在调用时读 settings（非 import 缓存），便于测试 monkeypatch 与热配置。
     """
-    fallback = float(getattr(settings, "crawl_render_wait_default", 2.0) or 2.0)
+    fallback = float(getattr(settings, "crawl_render_wait_default", 5.0) or 5.0)
     raw = (fetch_cfg or {}).get("render_wait")
     if raw in (None, ""):
         return fallback
@@ -254,7 +255,13 @@ async def run_crawl(
     if login:
         emit_log("WARN", "登录态启用：登录凭据以明文存于采集源配置（meta 库），请知悉合规风险")
     if render and render_wait > 0:
-        emit_log("INFO", f"浏览器渲染：domcontentloaded 后等数据稳定（networkidle 上限 {render_wait:g}s）")
+        emit_log("INFO", f"浏览器渲染：真实浏览器执行页面 JS 后取帧（等数据稳定，networkidle 上限 {render_wait:g}s）")
+    if preview:
+        # 预览过程日志打底：任何模式都先给一行「本次怎么抓」，避免空日志无从排查
+        mode_txt = "浏览器渲染（playwright）" if render else "静态抓取（httpx，不执行页面 JS）"
+        emit_log("INFO", f"试抓预览启动：type={source.get('type')} · {mode_txt}"
+                         + (f" · 渲染等待≤{render_wait:g}s" if render and render_wait > 0 else "")
+                         + f" · 上限 {limit} 条")
 
     own_fetcher = fetcher is None
     fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy,
@@ -318,6 +325,9 @@ async def run_crawl(
             if consecutive_blocks >= ac_threshold:
                 emit_log("WARN", f"连续 {ac_threshold} 次 403/429，判定反爬拦截，终止本轮抓取")
                 raise AntiCrawlBlocked(f"连续 {ac_threshold} 次 403/429（{url}）")
+        if preview:
+            # 预览过程日志：每页一次 GET 结果（状态码 + 体积，渲染后另有标注）——动态页壳 vs 真实内容最直观的判据
+            emit_log("INFO", f"GET {url} → HTTP {status} · {len(body):,} 字节" + ("（浏览器渲染后）" if render else ""))
         return status, body
 
     def _save_raw(url: str, body: str) -> None:
@@ -669,8 +679,12 @@ async def run_crawl(
     finally:
         if own_fetcher:
             # P3 诊断信号：请求了渲染但实际降级 httpx（预览 0 命中归因 render_degraded 用）
-            if stats is not None and render and getattr(fetcher, "render_degraded", False):
-                stats["render_degraded"] = True
+            if render and getattr(fetcher, "render_degraded", False):
+                if stats is not None:
+                    stats["render_degraded"] = True
+                # 补一条过程日志（此前只在 python logger 打 WARN，预览面板看不到）：
+                # 环境未装 playwright → 本次退回静态，动态页只会抓到空壳源码
+                emit_log("WARN", "浏览器渲染降级：playwright 不可用，已退回静态抓取（JS 动态页将只拿到空壳源码，选择器必 0 命中）")
             close = getattr(fetcher, "close", None)
             if close is not None:
                 try:

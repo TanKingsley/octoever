@@ -339,7 +339,7 @@
               <div class="form-group">
                 <label class="form-label">渲染等待(s)</label>
                 <input class="form-input" type="number" min="0" max="30" step="1" v-model.number="form.fetch.render_wait"
-                       title="浏览器渲染（render=playwright）截帧前最多等 N 秒让 JS 异步数据灌入 DOM（有界 networkidle，页面提前空闲立即返回）；0=关闭稳定化；默认 2" />
+                       title="浏览器渲染（render=playwright）截帧前最多等 N 秒让 JS 异步数据灌入 DOM（有界 networkidle，页面提前空闲立即返回）；0=关闭稳定化；默认 5" />
               </div>
               <div class="form-group full">
                 <label class="form-label">静态 Cookies（JSON 对象）</label>
@@ -632,7 +632,7 @@ const confirm = useConfirmStore()
 const saving = ref(false)
 /* 试抓预览调试工作台：openDebug 快照当前解析配置 → 面板内以草稿规则重跑 /crawl/preview（不入库） */
 const debugOpen = ref(false)
-const debugInit = reactive({ selector: '', content_selector: '', pagination: '', data_path: '', url_field: '' })
+const debugInit = reactive({ selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', render_wait: 5 })
 const isEdit = !!props.source
 const hasTemplate = !!props.template && !isEdit
 
@@ -767,7 +767,7 @@ function blank() {
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
-    fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 2, login_url: '', login_form: '' },
+    fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 5, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '' },
     schedule: { type: 'daily', cron: '', hour: 8 },
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv' },
@@ -889,7 +889,7 @@ if (isEdit) {
     cookies: f.cookies && Object.keys(f.cookies).length ? JSON.stringify(f.cookies, null, 2) : '',
     headers: f.headers && Object.keys(f.headers).length ? JSON.stringify(f.headers, null, 2) : '',
     render: f.render || '',
-    render_wait: f.render_wait ?? 2,
+    render_wait: f.render_wait ?? 5,
     login_url: (f.login && f.login.url) || '',
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
   }
@@ -1065,6 +1065,9 @@ function openDebug() {
   debugInit.pagination = p.pagination || ''
   debugInit.data_path = p.data_path || ''
   debugInit.url_field = p.url_field || ''
+  // 面板渲染等待初值 = 源表单当前值（表单可配 0..30；快照进面板便于浏览器模式即时调）
+  const fw = Number(form.fetch.render_wait)
+  debugInit.render_wait = Number.isFinite(fw) ? Math.max(0, Math.min(30, fw)) : 5
   debugOpen.value = true
 }
 function previewMissing() {
@@ -1092,9 +1095,18 @@ async function runDebugPreview(draft) {
     url_field: String(draft.url_field || '').trim(),
   })
   /* 浏览器渲染模式：调试期临时覆盖本次预览渲染方式（后端 effective_source 合并后强制写 fetch.render=playwright，
-     仅本次 preview，不改站点 access 配置）；空/非 playwright 即清除让后端按默认走 */
-  if (draft.mode === 'browser') payload.force_render = 'playwright'
-  else delete payload.force_render
+     仅本次 preview，不改站点 access 配置）；空/非 playwright 即清除让后端按默认走。
+     面板「渲染等待」控件一并仅本次生效：覆盖 req.fetch.render_wait（0=关闭稳定化；空/非法回退默认 5）。 */
+  if (draft.mode === 'browser') {
+    payload.force_render = 'playwright'
+    const w = Number(draft.render_wait)
+    payload.fetch = Object.assign({}, payload.fetch, {
+      render_wait: (draft.render_wait === '' || draft.render_wait == null || !Number.isFinite(w))
+        ? 5 : Math.max(0, Math.min(30, w)),
+    })
+  } else {
+    delete payload.force_render
+  }
   try {
     const r = await app.api('/api/v1/crawl/preview?fetch_limit=5', { method: 'POST', body: payload })
     return { ready: true, data: await r.json() }
@@ -1199,7 +1211,9 @@ function buildPayload() {
       cookies,
       headers,
       render: form.fetch.render.trim(),
-      render_wait: Number(form.fetch.render_wait) || 2,
+      // 0 需原样保留（= 关闭稳定化）；空/非法回退默认 5
+      render_wait: (form.fetch.render_wait === '' || form.fetch.render_wait == null) ? 5
+        : Math.max(0, Math.min(30, Number(form.fetch.render_wait) || 0)),
       login: form.fetch.login_url.trim() ? { url: form.fetch.login_url.trim(), form: loginForm } : {},
     },
     parse: {

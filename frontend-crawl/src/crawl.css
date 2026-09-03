@@ -1473,3 +1473,12 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ssel-i-domain{flex:none;font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted)}
 .ssel-i-check{flex:none;display:inline-flex;color:var(--c-accent)}
 .ssel-empty{padding:10px 8px;font-size:12px;color:var(--c-text-muted);line-height:1.5;text-align:center}
+
+/* ════ 试抓预览调试面板 · 浏览器渲染等待控件（2026-09-03）════
+   「浏览器渲染」模式旁的数字框：截帧前等 JS 异步数据灌入 DOM 的上限秒数（0..30，仅本次预览生效）。
+   form-input 收窄为小字段；配色走 token 浅深同步。 */
+.pd-wait{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--c-text-muted);cursor:help;white-space:nowrap;
+  background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:8px;padding:2px 7px 2px 10px}
+.pd-wait-l{color:var(--c-text-secondary);font-weight:500}
+.pd-wait-i{width:48px;padding:3px 6px;font-size:12px;text-align:center;font-variant-numeric:tabular-nums}
+.pd-wait-u{font-size:10.5px;color:var(--c-text-muted)}

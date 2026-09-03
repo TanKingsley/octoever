@@ -15,6 +15,13 @@
             <button type="button" :class="{ active: mode === 'browser' }" @click="mode = 'browser'"
                     title="浏览器渲染：真实浏览器执行页面 JS 后抓取再解析（动态渲染页适用）；环境未装 playwright 自动降级静态并见过程日志">浏览器渲染</button>
           </div>
+          <label v-if="mode === 'browser'" class="pd-wait"
+                 title="截帧前最多等 N 秒让页面 JS 异步数据灌入 DOM（有界 networkidle，页面提前空闲立即返回；0=关闭稳定化）。仅本次预览生效，不改源配置">
+            <span class="pd-wait-l">渲染等待</span>
+            <input class="form-input pd-wait-i" type="number" min="0" max="30" step="1"
+                   v-model.number="renderWait" @change="renderWait = clampWait(renderWait)" />
+            <span class="pd-wait-u">s</span>
+          </label>
           <div v-if="staleRules" class="pd-stale" :title="auto ? '规则已改动，稍后自动重抓…' : '右侧规则已改动，结果仍对应上次规则，点「重新抓取」更新'">
             <span v-html="app.icons.alert"></span>待重抓
           </div>
@@ -209,6 +216,13 @@ const draft = reactive({
   data_path: props.init.data_path || '',
   url_field: props.init.url_field || '',
 })
+/* 浏览器渲染等待秒数：随 init 快照源表单当前值（父 openDebug 写入），默认 5；仅 browser 模式随 run 下发 */
+function clampWait(raw) {
+  const n = Number(raw)
+  return (raw === '' || raw === null || raw === undefined || !Number.isFinite(n))
+    ? 5 : Math.max(0, Math.min(30, Math.round(n)))
+}
+const renderWait = ref(clampWait(props.init.render_wait))
 
 /* 抓取模式：轻量静态（直接请求解析）| 浏览器渲染（真实浏览器执行 JS 后抓取，动态渲染页适用）
    browser 时父 run 会置 force_render='playwright'（调试期覆盖本次抓取；环境未装 playwright 自动降级静态） */
@@ -437,7 +451,7 @@ async function startRun() {
   hits.selector = null              // 新一次抓取 → 命中徽标复位待新 HLC
   hits.content_selector = null
   try {
-    const r = await props.run({ ...draft, mode: mode.value })
+    const r = await props.run({ ...draft, mode: mode.value, render_wait: renderWait.value })
     if (!r || !r.ready) {
       result.value = null
       if (r && r.missing && r.missing.length) {

@@ -77,7 +77,7 @@ class TestEngineRenderWait:
 
     def test_garbage_render_wait_falls_back(self, monkeypatch, tmp_path):
         kw, _ = _engine_kwargs(monkeypatch, tmp_path, fetch_over={"render_wait": "abc"})
-        assert kw["render_wait"] == 2.0  # 垃圾值 → 全局默认
+        assert kw["render_wait"] == 5.0  # 垃圾值 → 全局默认（未 monkeypatch → config 默认 5）
 
     def test_render_wait_capped_at_30(self, monkeypatch, tmp_path):
         kw, _ = _engine_kwargs(monkeypatch, tmp_path, fetch_over={"render_wait": 99})
@@ -184,8 +184,8 @@ class TestSourceStoreNormalizeRenderWait:
         from octoever.crawl.source_store import _normalize_fetch
         return _normalize_fetch(fetch)
 
-    def test_missing_defaults_2(self):
-        assert self._norm({"render": "playwright"})["render_wait"] == 2
+    def test_missing_defaults_5(self):
+        assert self._norm({"render": "playwright"})["render_wait"] == 5
 
     def test_zero_preserved(self):
         assert self._norm({"render_wait": 0})["render_wait"] == 0
@@ -193,8 +193,8 @@ class TestSourceStoreNormalizeRenderWait:
     def test_clamped_to_30(self):
         assert self._norm({"render_wait": 99})["render_wait"] == 30
 
-    def test_garbage_falls_back_to_2(self):
-        assert self._norm({"render_wait": "x"})["render_wait"] == 2
+    def test_garbage_falls_back_to_5(self):
+        assert self._norm({"render_wait": "x"})["render_wait"] == 5
 
 
 class TestPreviewCacheKeyRenderWait:

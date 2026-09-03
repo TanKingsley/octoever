@@ -166,7 +166,8 @@ class Settings(BaseSettings):
     # JS 渲染取帧稳定化（v0.37）：fetch.render="playwright" 取帧（page.content）前，等 JS 异步数据
     # 落地的最长秒数（有界 networkidle，页面提前 idle 立即返回；预算耗尽不挂死照样返回当前 DOM）。
     # fetch_cfg 缺失 render_wait 键时兜底此值；源级 fetch.render_wait 显式覆盖；显式 0 = 关闭稳定化。
-    crawl_render_wait_default: float = 2.0
+    # 5s 定稿（2026-09-03）：常见动态站首屏数据多在 1~3s 落地，2s 余量不足；慢接口页可源级调大。
+    crawl_render_wait_default: float = 5.0
 
     # 内容质量护栏（P1 #7）：跑完一次运行评估 fetched>0 且 produced==0（空产出）等质量信号，
     # 连续 crawl_quality_consecutive 次全空才发告警（rule_id=crawl_quality，源 alerts 渠道）。
