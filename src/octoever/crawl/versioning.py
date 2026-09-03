@@ -16,6 +16,8 @@ import re
 from collections.abc import Callable
 from datetime import datetime
 
+from sqlalchemy.orm import defer
+
 from ..models.base import get_meta_session
 from ..models.crawl import CrawlVersion
 
@@ -228,6 +230,9 @@ def list_versions(tenant_id: str, source_id: str | None = None,
             q = q.filter(CrawlVersion.source_id == source_id)
         if target_table:
             q = q.filter(CrawlVersion.target_table == target_table)
+        # 列表不含 data/config（见 _row_to_dict with_data=False 语义）：defer 掉两个大 JSON
+        # blob，SELECT 不拉 data（单格最大 ~382KB）→ 即便 filesort 也不撑爆 sort buffer（MySQL 1038）。
+        q = q.options(defer(CrawlVersion.data), defer(CrawlVersion.config))
         rows = q.order_by(CrawlVersion.snapshot_at.desc(), CrawlVersion.id.desc()).limit(
             max(1, min(int(limit), 500))
         ).all()

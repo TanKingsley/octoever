@@ -7,7 +7,7 @@ append-only 无界历史**，塞 config 会无限膨胀 → 独立建表。每�
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, JSON, String, Text
+from sqlalchemy import DateTime, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -15,7 +15,15 @@ from .base import Base
 
 class CrawlVersion(Base):
     __tablename__ = "crawl_versions"
-    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+    # 排序复合索引（MySQL 1038：filesort 带超大 JSON blob `data` 会撑爆 sort buffer）。
+    # 版本列表按 (tenant, snapshot_at, id) 倒序、可带 source/target_table 过滤 → 让 ORDER BY
+    # 直接走索引免 filesort；target_table 前缀也命中 as-of 的 latest_snapshot_before 最近回溯。
+    __table_args__ = (
+        Index("ix_crawl_versions_tenant_snapshot", "tenant_id", "snapshot_at", "id"),
+        Index("ix_crawl_versions_source_snapshot", "tenant_id", "source_id", "snapshot_at", "id"),
+        Index("ix_crawl_versions_table_snapshot", "tenant_id", "target_table", "snapshot_at", "id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -39,7 +47,12 @@ class CrawlRun(Base):
     """
 
     __tablename__ = "crawl_runs"
-    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+    # 同 crawl_versions：任务历史按 (tenant, started_at, id) 倒序，Text 列（error/failed_urls）
+    # 亦可被 filesort 撑爆 sort buffer → 复合索引让 ORDER BY 免 filesort。
+    __table_args__ = (
+        Index("ix_crawl_runs_tenant_started", "tenant_id", "started_at", "id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
