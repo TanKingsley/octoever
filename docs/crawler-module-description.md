@@ -384,22 +384,22 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 12. 测试与验证基线
 
-- **后端专项**：**27 个 `tests/test_crawl_*.py`，627 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**：store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）。
+- **后端专项**：**28 个 `tests/test_crawl_*.py`，674 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**（store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）+ **v0.36 站点访问风控 test_crawl_access.py +42 用例**（effective_source 合并/悬链放行/暂停翻译/取档规则/RBAC/脱敏）与 scheduler +6（站点暂停/清扫接线））。
 - **前端**：vitest 4 个测试文件（confirm/parseMetrics/tasksPaging/main-ui-smoke——最后者耦合主前端静态产物与已提交 dist，dist 一旧即失真）+ ESLint9 零告警 + CI 前端闸（`git diff --exit-code -- crawl-dist/` 硬闸）。
 - **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`、`smoke_incremental.py`（v0.34 增量两轮 live 21 项）、`/tmp/smoke_tpl_v035.py`（v0.35 模板实体化 live MySQL **22 PASS**：复制派生/合并目录/RBAC/url 血缘往返/孤儿守卫 409→解绑 200）。
 - **已知测试盲区**：数据源台账（sds_*）模块零 pytest（`test_crawl_data_source.py` 为补上后新增，覆盖 store 全方法 + 路由层）；前端无组件级单测（store 纯函数有）。
 
 ---
 
-## 13. 后续待办（A 轮已落地 v0.35.0，2026-09-02；B 轮口径已定 2026-09-02、待排期）
+## 13. 后续待办（A 轮已落地 v0.35.0；B 轮已落地 v0.36.0，2026-09-03）
 
-> 三层实体职责契约定稿后，A 轮「模板实体化 + 入口链接增强」两个决策点已拍板并于 **v0.35.0** 落地（feat `cc257c2`，版本记录 `docs/versions/10-爬虫解析模板实体化-v0.35.0.md`）。此处保留契约基线 + 决策记录，B 轮独立大迁移未排期。
+> 三层实体职责契约定稿后，A 轮「模板实体化 + 入口链接增强」两个决策点于 **v0.35.0** 落地（feat `cc257c2`，版本记录 `docs/versions/10-爬虫解析模板实体化-v0.35.0.md`）；B 轮「访问风控上收站点」于 **v0.36.0** 落地（feat `0938ee4`，版本记录 `docs/versions/11-爬虫访问风控上收站点-v0.36.0.md`）。此处保留契约基线 + 决策记录 + 各轮落地后的剩余增强。
 
 ### 三层实体职责契约（核心）
 
 | 实体 | 职责 |
 |---|---|
-| **站点档案 Site**（sds_*） | 唯一绑定域名；**唯一可信的全站访问风控载体**（限流令牌桶/代理池/UA/超时/站点健康监控），同域名全部采集源强制共用、不可被源单独覆盖；可选维护**静态快捷预设配方**（seed_url + template_id + remark，仅作新建填充快照，无运行/调度/生命周期，改删不影响存量采集源）——A 轮已落地入口链接 `template_id`+`remark` 两键（血缘与备注） |
+| **站点档案 Site**（sds_*） | 唯一绑定域名；**已归属采集源的全站访问风控唯一权威**（`access` 块 = rate/timeout/retry/proxy/proxies/render + UA + 站点级反爬暂停 health，B 轮 v0.36 上收落地；**真·跨 run 共享令牌桶的契约字面义未做**，见 B 轮剩余增强），同域名全部已归属源强制共用、不可被源单独覆盖；可选维护**静态快捷预设配方**（seed_url + template_id + remark，仅作新建填充快照，无运行/调度/生命周期，改删不影响存量采集源）——A 轮已落地入口链接 `template_id`+`remark` 两键（血缘与备注） |
 | **解析模板 ParserTemplate** | 独立维护、跨站点复用、支持复制派生；站点预设与采集源最终都只绑**模板 ID 引用**。A 轮落地范围：**租户级**（`Tenant.config["crawl_templates"]` + 内置 6 preset 读代码合并目录，admin 维护，删除守卫只扫本租户）；**MVP 裁剪**（不做完整结构表单编辑器，三来源取餐=内置基座/从源导入/复制模板 + 精简字段）。**平台级全局共享 / 跨租户扫引用的契约字面义未做**（见决策点 1） |
 | **采集源 CrawlSource**（cs_*） | **唯一可调度执行单元**：独立种子/模板绑定/启停/定时/日志/告警；创建来源=①站点预设配方自动回填后成独立实例（此后与预设彻底解耦）或②完全自定义；一旦创建，与站点预设互不影响。A 轮已落地 `cs_*.template_id` 纯血缘引用（改它不改运行时、不重审批） |
 
@@ -408,11 +408,14 @@ POST /crawl/sources/{id}/run (或调度器)
 - **① 解析模板实体化**：新 `CrawlTemplateStore`（`template_store.py`，租户级 config 键 `crawl_templates`）；`GET /templates`（内置+用户合并目录，带 `builtin` 标志）/ `POST` / `PUT /templates/{id}` / `DELETE`（**孤儿守卫 409**：被站点 url 或采集源 `template_id` 引用则拒，detail 列引用方）/ `POST /templates/{id}/duplicate`（复制派生，内置可复制）；`cs_*.template_id`（可空，纯血缘）+ versioning `_CONFIG_KEYS` 补成 15 键；用户模板归一化**硬剥种子/域名/凭据**、output 剥 mode/file_format（安全 + 落库默认不漂移）。前端 TemplateMarketModal 管理视图 + 新 TemplateEditModal（三来源取餐 MVP）；采集源表单/quick pickUrl 血缘下落。
 - **② 入口链接加 template_id/remark（选项 2）**：`_URL_EDITABLE_KEYS` + `add_url/add_url_batch/update_url` 加两键（`template_id` ≤64 可空、`remark` ≤200），存量零迁移（缺键与 `""` 等值）；路由层校验模板存在（400）；前端站点详情抽屉 URL 弹窗模板下拉 + 备注、行徽标/备注展示、preset-row 只读徽标、`syncUrls` 双键保真防抹除。
 
-### B 轮：访问风控上收站点（独立大迁移，口径已定 2026-09-02，待排期）
+### B 轮：访问风控上收站点 —— ✅ 已落地 v0.36.0（0938ee4，2026-09-03）
 
-- 核心动作：`sds_*` 新增 `access` 块作**已归属源**的全站访问风控唯一权威；引擎对已归属源经 `merge_site_access` 读站点 access（会话凭据 cookies/login/headers 仍读源级）；**无归属源保留源级 `cs.fetch`**（部分上收，非全废弃）；反爬暂停态上收站点级（sds.health），无归属源维持源级，双轨；改站点 access 不触发源重审批。
-- **已拍板**（2026-09-02，评审 `docs/crawl-b-access-consolidation-review.md`）：① 无归属源=**A 部分上收**（存量零迁移，无归属是契约「完全自定义」建源的合法例外）② 上收范围=**A 传输风控**（rate_per_min/timeout/retry/proxy/proxies/render + UA），会话凭据留源级（同站多源可不同账号、敏感面不扩大）③ 限速语义=**a 每 run 站点档**（真·跨 run 全局令牌桶留后续增强）④ 一次性回填取档=只聚合 active 链接源，rate 取最小非零、timeout/retry 取 max、proxy 冲突落 admin 手择清单 ⑤ 无归属源前端只读引导提示（非硬门槛）。
-- **存量盘点**（live MySQL，default 租户）：4 源 fetch 全同默认、0 站点内冲突、2 个 active 源全无归属、sds 全无 access → **存量聚合风险≈0、按拍板口径零迁移**。实施排期前待办：站点级暂停恢复的管理端入口设计 + access 编辑表单（含代理冲突手择）细节。
+- **已拍板口径**（2026-09-02，评审 `docs/crawl-b-access-consolidation-review.md`，A/A/a 落地）：① 无归属源=**A 部分上收**——`cs.fetch` 非全废弃，无归属是契约「完全自定义」建源的合法例外（存量零迁移）；② 上收范围=**A 传输风控**（rate_per_min/timeout/retry/proxy/proxies/render + UA），会话凭据 cookies/login/headers **留源级**（同站多源可不同账号、敏感面不扩大）；③ 限速语义=**a 每 run 站点档**（不做跨 run 共享桶）；④ 一次性回填取档规则；⑤ 无归属源前端只读引导提示。
+- **落地形态**：`sds_*` 新增 `access` 块（`default_access()` 全量模板含 `health` 子块，纯 JSON 零迁移）；纯核心 `crawl/access.py` `effective_source(source, tenant_id)` = **唯一 merge 点**（幂等：已归属→站点传输键覆盖进运行源 fetch + UA 随站 + `health.paused` 翻译成运行源 anti_crawl；无归属/悬链→原样）；引擎/合规探测/反爬闸对已归属源统一读运行源（runner/orchestrator/scheduler/engine_sources/routes.preview/合规探测全接线，探测通道与运行通道一致）；**反爬暂停上收站点级双轨**——已归属 403/429 连续超阈值写 `access.health`（整站冷却，`pause_site`），无归属维持源级 `cs.anti_crawl`；`PUT /data-sources/{ds_id}/access`（admin，改站点档**不触发源重审批**）+ `POST /data-sources/{ds_id}/resume`（super_admin，站点级恢复管理端入口补位）；一次性回填 `crawl.access.aggregate_access` + `scripts/consolidate_site_access.py`（整 cell 单次加锁、幂等、默认 dry-run）。
+- **前端**：站点详情抽屉「访问风控」区（admin 编辑 + 反爬暂停横幅 + 超管恢复）；建源/编辑源已归属→传输字段只读继承（提示去站点档案改）+ 会话凭据仍可填，无归属→软提示；归属站点进敏感字段集合（改即重审批）。
+- **存量盘点**（live MySQL，default 租户）：4 源 fetch 全同默认、0 站点内冲突、2 个 active 源全无归属、sds 全无 access → **存量聚合风险≈0、按拍板口径零迁移**（R1/R4/R5/R6 存量零变化，R2/R3 无实际变化面）。
+- **剩余增强**（非排期承诺）：真·站点级全局令牌桶（跨 run 共享、按域键控——契约「限流令牌桶」合并流量治理字面义，需引擎加全局共享限速器 + 跨进程一致性）；平台级/跨租户模板共享（决策点 1，字面义未做）。
+- **测试**：`tests/test_crawl_access.py` **+42 用例**（effective 合并/悬链/暂停翻译/取档规则/RBAC/脱敏）+ scheduler +6；module-description 同步见 §2.1/§3/§5 数据源 access 相关描述与本 §13。
 
 ### 决策点结果（2026-09-02 已拍板，A 轮按此落地）
 

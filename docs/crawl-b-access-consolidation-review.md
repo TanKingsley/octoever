@@ -1,6 +1,8 @@
 # B 轮「访问风控上收站点」聚合口径评审（已拍板，2026-09-02）
 
 > 对应 `docs/crawler-module-description.md` §13 B 轮。本文为**口径定稿**，进实现方案与排期前以此为基线。A 轮（v0.35.0）已落地，本文为其续。
+>
+> **状态更新（2026-09-03）：B 轮已按本文拍板口径落地 v0.36.0**（feat `0938ee4`，版本记录 `docs/versions/11-爬虫访问风控上收站点-v0.36.0.md`）。文中 `merge_site_access` 为规划名，落地名为 `crawl/access.py:effective_source`（唯一 merge 点，见 version doc §落地形态）。§6「待排期」为评审当时状态，实现排期前两个待确认项（站点级恢复管理端入口 + access 编辑表单）已随前端一并落地。
 
 ## 0. 结论
 
