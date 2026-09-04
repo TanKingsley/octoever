@@ -70,7 +70,7 @@
     <!-- 卡片视图 -->
     <div v-show="view === 'card'" class="ds-card-view">
       <div v-if="filtered.length" class="ds-card-grid">
-        <div v-for="d in paged" :key="d.id" class="site-card" :class="{ selected: sel.includes(d.id) }"
+        <div v-for="d in paged" :key="d.id" class="site-card" :class="{ selected: sel.includes(d.id) }" :data-tone="catTone(d)"
              role="button" tabindex="0" :aria-label="d.name" @click="ui.openDsDetail(d.id)" @keyup.enter="ui.openDsDetail(d.id)">
           <span class="sc-checkbox" :class="{ checked: sel.includes(d.id) }" role="checkbox" :aria-checked="sel.includes(d.id)"
                 :tabindex="0" @click.stop="toggleSel(d)" @keyup.enter.stop="toggleSel(d)">
@@ -112,7 +112,10 @@
           <div class="sc-footer">
             <div class="sc-metric">
               <div class="sc-metric-lbl">最近抓取</div>
-              <div class="sc-last-time" :class="runTone(d)" :title="lastRunTip(d)">{{ lastRunText(d) }}</div>
+              <div class="sc-lastrow">
+                <span class="sc-run-tag" :class="runState(d).k" :title="lastRunTip(d)">{{ runState(d).label }}</span>
+                <span v-if="runState(d).when" class="sc-last-time">{{ runState(d).when }}</span>
+              </div>
             </div>
             <div class="sc-metric sc-metric-right">
               <div class="sc-metric-lbl">最近更新</div>
@@ -363,6 +366,22 @@ function runTone(d) {
   const r = lastRun(d)
   if (!r) return ''
   return 'run-' + (r.status || '')
+}
+/* 分类色板 tone：与 crawl.css 的 data-tone 12 色一一对应（未知/空分类回落 other） */
+const CAT_TONE = { '新闻': 'news', '媒体': 'media', '农业': 'agri', '经济': 'econ', '金融': 'fin', '政务': 'gov',
+  '科技': 'tech', '教育': 'edu', '医疗': 'med', '行业论坛': 'forum', '电商': 'ecom', '其他': 'other' }
+function catTone(d) { return CAT_TONE[String((d.category || '')).trim()] || 'other' }
+
+/* 卡片「最近抓取」状态标签：绿=正常 / 紫=运行中 / 橙=异常 / 灰=未抓取·已终止
+   （仅小标签着色；卡面统一磨砂白 + data-tone 分类轻点缀：顶部渐变带与分类 chip） */
+function runState(d) {
+  const st = enrichState.value[d.id]
+  if (st === true) return { k: 'busy', label: '检测中…', when: '' }
+  const r = lastRun(d)
+  if (!r) return { k: 'none', label: '未抓取', when: '' }
+  const M = { success: ['ok', '正常'], running: ['running', '运行中'], error: ['err', '异常'], cancelled: ['cancelled', '已终止'] }
+  const pair = M[r.status] || ['none', '—']
+  return { k: pair[0], label: pair[1], when: fmt(r.finished_at || r.started_at) }
 }
 
 async function remove(d) {

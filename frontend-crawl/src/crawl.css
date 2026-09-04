@@ -1595,3 +1595,79 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pd-wait-l{color:var(--c-text-secondary);font-weight:500}
 .pd-wait-i{width:48px;padding:3px 6px;font-size:12px;text-align:center;font-variant-numeric:tabular-nums}
 .pd-wait-u{font-size:10.5px;color:var(--c-text-muted)}
+
+/* ════ 站点档案卡片 · 极淡分类水洗铺底 + 分类调色板轻点缀 + 最近抓取状态标签（2026-09-04 定稿）════
+   底色演化：整卡 12 色太花 → 磨砂白太素（近白更平）→ 定稿「水洗铺底」：浅色下每张卡
+   以「白 ≈90% + 本卡分类色 ≈5~11%」的极淡实底微染（上浓下淡、与顶部渐变带同色呼应），
+   近看不白、远看整套仍统一浅色、更不是纯白平卡；磨砂玻璃降级为次要（工具栏/metric chip 仍玻璃）。
+   分类色克制点=顶部 3px 渐变带 + 分类 chip 同色微染；状态色（绿=正常/紫=运行中/橙=异常/灰=…）走底部小标签。
+   DataSourcesView 在 .site-card 透出 data-tone（news/media/…/other），色板收口在下方 var(--dsc)。
+   暗色不受影响：水洗底用 :not([data-theme="dark"]) 守卫，暗色仍走既有 raise（[data-theme] 规则），
+   分类 chip 暗色经 color-mix 自动提亮，状态标签单独提亮。 */
+.ds-site-archive .ds-metric,
+.ds-site-archive .ds-toolbar,
+.ds-site-archive .site-card,
+.ds-site-archive .card{background:rgba(255,255,255,.62);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur)}
+/* 卡片静置细微投影（原无投影 → 平）；hover 仍走基类 var(--shadow-md) 抬升 */
+.ds-card-grid .site-card{box-shadow:0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.16)}
+/* 分类色板：12 业务分类各一色（未知/空分类回落 other，缺省蓝） */
+.ds-card-grid .site-card{--dsc:#3b82f6}
+.ds-card-grid .site-card[data-tone="news"]{--dsc:#2f6fed}
+.ds-card-grid .site-card[data-tone="media"]{--dsc:#06b6d4}
+.ds-card-grid .site-card[data-tone="agri"]{--dsc:#10b981}
+.ds-card-grid .site-card[data-tone="econ"]{--dsc:#65a30d}
+.ds-card-grid .site-card[data-tone="fin"]{--dsc:#d97706}
+.ds-card-grid .site-card[data-tone="gov"]{--dsc:#7c5cf0}
+.ds-card-grid .site-card[data-tone="tech"]{--dsc:#6366f1}
+.ds-card-grid .site-card[data-tone="edu"]{--dsc:#0ea5e9}
+.ds-card-grid .site-card[data-tone="med"]{--dsc:#e0533d}
+.ds-card-grid .site-card[data-tone="forum"]{--dsc:#f97316}
+.ds-card-grid .site-card[data-tone="ecom"]{--dsc:#c026d3}
+.ds-card-grid .site-card[data-tone="other"]{--dsc:#64748b}
+/* 浅色卡片底色：极淡分类水洗铺底（非磨砂白、非纯白）——上浓 11% 向下淡出 5%，冷白基座近实底，
+   微染不喧宾；:not([data-theme="dark"]) 守卫使暗色命中不到此规则 → 暗色维持既有 raise（[data-theme] 优先）。 */
+:root:not([data-theme="dark"]) .ds-site-archive .ds-card-grid .site-card{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--dsc) 11%,#fbfcfe) 0%,
+    color-mix(in srgb,var(--dsc) 5%,#f6f8fc) 100%)}
+/* 顶部 3px 同色渐变带（inset 16 避开 14px 圆角，落在 padding 区内不压正文） */
+.ds-card-grid .site-card::after{content:"";position:absolute;top:0;left:16px;right:16px;height:3px;
+  border-radius:0 0 4px 4px;pointer-events:none;
+  background:linear-gradient(90deg,var(--dsc) 0%,color-mix(in srgb,var(--dsc) 40%,#fff) 100%)}
+/* 业务分类 chip：同色微染（小圆点 + 同色小字，克制不发光）；底已水洗上色故 chip 底色/描边略加深以浮现分层 */
+.ds-card-grid .site-card .sc-tags > .tag:first-child{color:var(--dsc);
+  background:color-mix(in srgb,var(--dsc) 16%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 46%,transparent);font-weight:500}
+.ds-card-grid .site-card .sc-tags > .tag:first-child::before{content:"";display:inline-block;width:5px;height:5px;
+  border-radius:50%;margin-right:5px;vertical-align:1px;background:currentColor;opacity:.9}
+/* 暗色：分类 chip 文字自动提亮（color-mix 掺白，逐色免维护） */
+[data-theme="dark"] .ds-card-grid .site-card .sc-tags > .tag:first-child{color:color-mix(in srgb,var(--dsc) 55%,#fff)}
+/* 入口链接 / 关联采集源 小结带：卡面已水洗上色，原 var(--c-surface-alt) 纯白 chip 在微染卡上
+   会显成一块空白补丁 → 改同色微染底 + 同色发丝边框，让它成为有意的统计小结而非白扁片；
+   边框/底色随分类走，深浅主题由 color-mix 透明混自动适配（暗色边框单独提实一档）。 */
+.ds-card-grid .site-card .sc-props{background:color-mix(in srgb,var(--dsc) 7%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 20%,transparent)}
+[data-theme="dark"] .ds-card-grid .site-card .sc-props{border-color:color-mix(in srgb,var(--dsc) 32%,transparent)}
+/* 小结带内两格（入口链接 | 关联采集源）之间加同色 1px 竖发丝线（去 gap 用 padding 让出，避免双倍间距） */
+.ds-card-grid .site-card .sc-props{gap:0}
+.ds-card-grid .site-card .sc-prop + .sc-prop{border-left:1px solid color-mix(in srgb,var(--dsc) 16%,transparent);padding-left:14px}
+[data-theme="dark"] .ds-card-grid .site-card .sc-prop + .sc-prop{border-color:color-mix(in srgb,var(--dsc) 30%,transparent)}
+/* 最近抓取状态行：标签 + 时间同行 */
+.sc-lastrow{display:flex;align-items:center;gap:7px;min-width:0}
+.sc-lastrow .sc-last-time{font-size:11px;color:var(--c-text-muted)}
+.sc-run-tag{flex:none;display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;
+  font-size:11px;font-weight:600;line-height:1.7;border:1px solid transparent;white-space:nowrap}
+.sc-run-tag::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+/* 状态色：绿=正常 / 紫=运行中 / 橙=异常；中性灰=未抓取·已终止·检测中 */
+.sc-run-tag.ok{color:#0f9d58;background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.35)}
+.sc-run-tag.ok::before{background:#22c55e;box-shadow:0 0 6px rgba(34,197,94,.45)}
+.sc-run-tag.running{color:#7c3aed;background:rgba(139,92,246,.13);border-color:rgba(139,92,246,.36)}
+.sc-run-tag.running::before{background:#8b5cf6;animation:sc-run-pulse 1.4s ease-out infinite}
+@keyframes sc-run-pulse{0%,100%{box-shadow:0 0 0 0 rgba(139,92,246,.4)}70%{box-shadow:0 0 0 5px rgba(139,92,246,0)}}
+.sc-run-tag.err{color:#c05f0a;background:rgba(249,115,22,.13);border-color:rgba(249,115,22,.4)}
+.sc-run-tag.err::before{background:#f97316;box-shadow:0 0 6px rgba(249,115,22,.4)}
+.sc-run-tag.cancelled,.sc-run-tag.busy{color:var(--c-text-muted);background:var(--c-surface-alt);border-color:var(--c-border)}
+.sc-run-tag.none{color:var(--c-text-muted);background:transparent;border-color:var(--c-border);font-weight:500}
+/* 暗色：状态标签文字提亮一档（浅色固定色在暗玻璃上偏沉） */
+[data-theme="dark"] .sc-run-tag.ok{color:#4ade80;border-color:rgba(74,222,128,.4)}
+[data-theme="dark"] .sc-run-tag.running{color:#a78bfa;border-color:rgba(167,139,250,.45)}
+[data-theme="dark"] .sc-run-tag.err{color:#fb923c;border-color:rgba(251,146,60,.45)}
