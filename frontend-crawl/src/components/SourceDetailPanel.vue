@@ -117,8 +117,8 @@
     </div>
   </div>
 
-  <!-- 空态：无选中源 -->
-  <div v-else class="src-detail-empty" style="position:sticky;top:16px">
+  <!-- 空态：无选中源（等高面板内垂直居中） -->
+  <div v-else class="src-detail-empty">
     <div class="icon" v-html="app.icons.database"></div>
     <h3>选择一个采集源</h3>
     <p class="muted">点击左侧采集源卡片查看配置与运行详情</p>

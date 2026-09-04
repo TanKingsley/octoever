@@ -112,7 +112,7 @@
                 </div>
               </div>
               <div class="src-card-actions">
-                <button class="icon-btn" title="详情" aria-label="详情" @click.stop="go('/sources/' + s.id)"><span v-html="app.icons.eye"></span></button>
+                <!-- 无「查看」：点卡片即选入右侧详情面板，操作仅保留 编辑 / 提交重审 / 立即抓取 / 删除 -->
                 <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
                 <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
                 <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
@@ -228,8 +228,8 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="s in paged" :key="s.id" :class="{ running: s.run_state && s.run_state.running }"
-                class="row-link" @click="go('/sources/' + s.id)">
+            <tr v-for="s in paged" :key="s.id" :class="{ running: s.run_state && s.run_state.running, 'row-link': !editable(s), 'row-edit': editable(s) }" :title="editable(s) ? '点击打开编辑' : '点击查看详情'"
+                @click="rowClick(s)">
               <td @click.stop><input type="checkbox" :value="s.id" v-model="sel" /></td>
               <td>
                 <div class="src-name">
@@ -277,7 +277,7 @@
                 <span v-else class="muted">—</span>
               </td>
               <td class="muted">{{ (s.fetch && s.fetch.rate_per_min) || 0 }}/分</td>
-              <td v-if="store.isSuper">
+              <td v-if="store.isSuper" @click.stop>
                 <label v-if="s.status === 'approved'" class="toggle"
                        :title="s.enabled ? '停用' : '启用'">
                   <input type="checkbox" :checked="s.enabled"
@@ -300,8 +300,7 @@
               </td>
               <td @click.stop>
                 <div class="btn-group">
-                  <button class="btn btn-ghost btn-sm" title="详情" aria-label="详情" @click="go('/sources/' + s.id)"><span v-html="app.icons.eye"></span></button>
-                  <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
+                  <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="$emit('edit', s)"><span v-html="app.icons.edit"></span> 编辑</button>
                   <button v-if="resubmittable(s) && store.canEdit" class="btn btn-ghost btn-sm" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
                   <button v-if="canRun(s)" class="btn btn-primary btn-sm" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
                   <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm hover-red" title="删除" aria-label="删除" @click="remove(s)"><span v-html="app.icons.trash"></span></button>
@@ -345,37 +344,7 @@
       </div>
     </div>
 
-    <!-- ═══ 抓取热力图（两视图下方常显，真实 runs 缓存着色；列=当月逐日抓取量，行=采集源，默认当月可翻历史月） ═══ -->
-    <div v-if="filtered.length" class="health-map-panel">
-      <div class="health-map-header">
-        <div class="health-map-title">采集抓取热力图<span class="hm-month-chip">{{ hmLabel }}</span></div>
-        <div class="health-map-tools">
-          <div class="heatmap-nav">
-            <button class="btn btn-ghost btn-sm hm-nav-btn" title="上一个月" @click="hmMove(-1)">‹</button>
-            <button v-if="!hmIsCur" class="btn btn-ghost btn-sm" title="回到当前月" @click="hmJumpCur">当月</button>
-            <button class="btn btn-ghost btn-sm hm-nav-btn" :disabled="hmIsCur" title="下一个月" @click="hmMove(1)">›</button>
-          </div>
-        </div>
-      </div>
-      <div class="heatmap-wrapper">
-        <div class="heatmap-row-labels">
-          <div v-for="s in hmRows" :key="s.id" class="heatmap-row-label"
-               :class="{ selected: selectedId === s.id }" :title="hmRowTip(s)">{{ s.name }}</div>
-          <div v-if="hmExtra > 0" class="heatmap-row-label muted" title="其余采集源按本月抓取量排序，未展开">+{{ hmExtra }}</div>
-        </div>
-        <div class="heatmap-container">
-          <div v-for="d in hmDays" :key="d.key" class="heatmap-col" :class="{ 'wk-end': d.wd === 0 }">
-            <div class="heatmap-col-label" :class="{ 'is-today': d.isToday }" :title="hmDayTitle(d)">{{ d.dom }}</div>
-            <div v-for="s in hmRows" :key="s.id" class="heatmap-cell"
-                 :class="{ none: !hmHasRunOn(s, d.key), selected: selectedId === s.id }"
-                 :style="hmCellStyle(s, d.key)" :title="cellTitle(s, d.key)"
-                 role="button" @click="selectedId = s.id"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 分页（卡片/表格共用） -->
+    <!-- 分页（卡片/表格共用）：每页 10 条 -->
     <div v-if="filtered.length > pageSize" class="page-nav">
       <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filtered.length }} 条</span>
       <div class="btn-group">
@@ -397,7 +366,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useDataSourceStore } from '../stores/dataSources.js'
@@ -407,7 +376,7 @@ import { statusPill } from '../utils/style.js'
 import { go } from '../router.js'
 import SourceDetailPanel from '../components/SourceDetailPanel.vue'
 
-defineEmits(['edit', 'fromSite', 'fromTemplate', 'newCustom'])
+const emit = defineEmits(['edit', 'fromSite', 'fromTemplate', 'newCustom'])
 const app = useAppStore()
 const store = useSourceStore()
 const dsStore = useDataSourceStore()
@@ -489,7 +458,7 @@ function toggleSel(s) {
   else sel.value.push(s.id)
 }
 
-/* 客户端分页（与站点档案同款，卡片/表格共用） */
+/* 客户端分页（与站点档案同款，卡片/表格共用）：每页 10 条 */
 const page = ref(1)
 const pageSize = 10
 const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
@@ -542,6 +511,13 @@ function sitePauseTip(s) {
 }
 
 function canRun(s) { return s.status === 'approved' && s.enabled && store.canEdit && !(s.run_state && s.run_state.running) }
+/* 表格点行 = 可编辑源直接打开编辑弹窗（与操作栏「编辑」同 gating：editor 可改非批准/超管可改已批准）；
+   不可编辑（viewer 全不可、editor 撞上已批准）回落整页详情 —— 表格没有右侧面板，点行进编辑是最短路径 */
+function editable(s) { return !!s && store.canEdit && (s.status !== 'approved' || store.isSuper) }
+function rowClick(s) {
+  if (editable(s)) emit('edit', s)
+  else go('/sources/' + s.id)
+}
 function firstDomain(s) { return (s.allowed_domains || [])[0] || '—' }
 function fmt(s) { return s ? String(s).slice(5, 16) : '—' }
 
@@ -702,108 +678,4 @@ async function exportCsv() {
   app.t(`已导出 ${targets.length} 个采集源清单`)
 }
 
-/* ═══ 抓取热力图：按日历月展示（默认当前月；可上翻历史月回看；月历翻篇自动跟进到当月）。
-   列=当月 1~末日、行=采集源（按本月抓取量降序）；色深=当日抓取页面数相对当月单日最大值的归一化渐变 */
-const WD = ['日', '一', '二', '三', '四', '五', '六']
-const pad2 = n => String(n).padStart(2, '0')
-const monthKeyOf = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`
-const curMonthStart = () => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1) }
-const todayKey = () => { const n = new Date(); return `${n.getFullYear()}-${pad2(n.getMonth() + 1)}-${pad2(n.getDate())}` }
-
-const hmMonth = ref(curMonthStart())
-const hmLabel = computed(() => `${hmMonth.value.getFullYear()} 年 ${hmMonth.value.getMonth() + 1} 月`)
-const hmIsCur = computed(() => monthKeyOf(hmMonth.value) === monthKeyOf(new Date()))
-const hmDays = computed(() => {
-  const d = hmMonth.value
-  const y = d.getFullYear(), m = d.getMonth()
-  const n = new Date(y, m + 1, 0).getDate()
-  const tk = todayKey()
-  const arr = []
-  for (let i = 1; i <= n; i++) {
-    const key = `${y}-${pad2(m + 1)}-${pad2(i)}`
-    arr.push({ key, dom: pad2(i), wd: new Date(y, m, i).getDay(), isToday: key === tk })
-  }
-  return arr
-})
-function hmDayTitle(d) { return `${d.key} 周${WD[d.wd]}${d.isToday ? '（今天）' : ''}` }
-function hmMove(delta) {
-  const t = new Date(hmMonth.value.getFullYear(), hmMonth.value.getMonth() + delta, 1)
-  const cur = curMonthStart()
-  hmMonth.value = t > cur ? cur : t  // 不超前当前月（next 按钮已禁用，此处兜底）
-}
-function hmJumpCur() { hmMonth.value = curMonthStart() }
-/* 月历翻篇自动跟进：仅当用户正停靠「当时的当前月」才顺滑滚进新月份（如 9 月停在当月，10 月 1 日自动转 10 月）；
-   主动翻了历史月则停留不打扰，点「当月」即回。每分钟轻查一次，跨月自然日边界即可感知 */
-let hmPrevCurKey = monthKeyOf(new Date())
-let hmTickTimer = null
-function hmMonthRoll() {
-  const curKey = monthKeyOf(new Date())
-  if (curKey === hmPrevCurKey) return
-  if (monthKeyOf(hmMonth.value) === hmPrevCurKey) hmMonth.value = curMonthStart()
-  hmPrevCurKey = curKey
-}
-onMounted(() => { hmTickTimer = setInterval(hmMonthRoll, 60000) })
-onBeforeUnmount(() => { if (hmTickTimer) { clearInterval(hmTickTimer); hmTickTimer = null } })
-
-/* runs 先按源归桶一次（只扫一遍 200 条缓存），避免逐源 × 逐日重复过滤 */
-const hmSrcRuns = computed(() => {
-  const m = new Map()
-  for (const r of store.runs) {
-    if (!m.has(r.source_id)) m.set(r.source_id, [])
-    m.get(r.source_id).push(r)
-  }
-  return m
-})
-function runsOn(s, day) {
-  return (hmSrcRuns.value.get(s.id) || []).filter(r => String(r.started_at || '').slice(0, 10) === day)
-}
-/* 行=采集源：本月抓取页面总数（排序/悬停提示用）→ 按量降序排 Top15，活跃在上、闲置沉底 */
-const hmMonthVol = computed(() => {
-  const m = new Map()
-  const mk = monthKeyOf(hmMonth.value)
-  for (const s of filtered.value) {
-    const rs = hmSrcRuns.value.get(s.id)
-    m.set(s.id, rs ? rs.reduce((a, r) => String(r.started_at || '').slice(0, 7) === mk ? a + (Number(r.fetched) || 0) : a, 0) : 0)
-  }
-  return m
-})
-const hmRows = computed(() =>
-  [...filtered.value].sort((a, b) => (hmMonthVol.value.get(b.id) || 0) - (hmMonthVol.value.get(a.id) || 0)).slice(0, 15))
-const hmExtra = computed(() => Math.max(0, filtered.value.length - hmRows.value.length))
-function hmRowTip(s) {
-  const v = hmMonthVol.value.get(s.id) || 0
-  return `${s.name} · 本月抓取 ${v} 页${v ? '（点击定位该源）' : '（本月无执行）'}`
-}
-/* 单日抓取量 → 浅→深蓝连续渐变：α = 0.16 + 0.84·√(当日量/当月单日最大量)（sqrt 压低大值、抬高中小值，
-   使月内不同量级都能拉开梯度）；未执行留中性空位；有执行但抓到 0 给最浅底+细描边与空位区分 */
-const hmVolMax = computed(() => {
-  let mx = 0
-  for (const s of hmRows.value) for (const day of hmDays.value) {
-    const v = runsOn(s, day).reduce((a, r) => a + (Number(r.fetched) || 0), 0)
-    if (v > mx) mx = v
-  }
-  return mx
-})
-function hmHasRunOn(s, day) { return !!runsOn(s, day).length }
-function hmCellStyle(s, day) {
-  const runs = runsOn(s, day)
-  if (!runs.length) return null
-  const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
-  if (v <= 0) return {
-    background: 'color-mix(in srgb, var(--c-accent) 12%, transparent)',
-    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 38%, transparent)',
-  }
-  const mx = hmVolMax.value || 1
-  const a = 0.16 + 0.84 * Math.min(1, Math.sqrt(v / mx))
-  return { background: `color-mix(in srgb, var(--c-accent) ${Math.round(a * 100)}%, transparent)` }
-}
-function cellTitle(s, day) {
-  const runs = runsOn(s, day)
-  if (!runs.length) return `${s.name} · ${day}：未执行`
-  const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
-  const ok = runs.filter(r => r.status === 'success').length
-  const err = runs.filter(r => r.status === 'error').length
-  const can = runs.filter(r => r.status === 'cancelled').length
-  return `${s.name} · ${day}：抓取 ${v} 页 · ${runs.length} 次运行（成功 ${ok} / 失败 ${err} / 终止 ${can}）`
-}
 </script>

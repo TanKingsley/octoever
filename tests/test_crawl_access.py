@@ -20,6 +20,7 @@ from octoever.crawl.access import (DEFAULT_ACCESS, aggregate_access, assert_site
                                    site_health_paused)
 from octoever.crawl.anticrawl import AntiCrawlBlocked, SourcePaused, is_source_paused
 from octoever.crawl.data_source_store import get_data_source_store
+from octoever.crawl.security import site_authorized_domains
 from octoever.crawl.source_store import _TRANSPORT_KEYS, get_crawl_source_store
 from octoever.main import app
 
@@ -116,6 +117,26 @@ class TestPureAccess:
         assert lazy_clear_expired_site_health({"access": {"health": {"paused": False}}}) is None
         assert lazy_clear_expired_site_health({"name": "x"}) is None
         assert lazy_clear_expired_site_health(None) is None
+
+
+# ───────────────────────── 站点授权域名范围（主域 + 附加域，JS/API 跨域扩展） ─────────────────────────
+
+class TestSiteAuthorizedDomains:
+    def test_plain_main_only(self):
+        assert site_authorized_domains({"domain": "example.com"}) == ["example.com"]
+        assert site_authorized_domains({"domain": "https://www.example.com/x"}) == ["example.com"]
+
+    def test_extra_domains_normalized_dedup(self):
+        ds = {"domain": "example.com",
+              "extra_domains": ["api.example.com", "https://www.api2.example.org/feed",
+                                "example.com", "api.example.com", "", " "]}
+        # 主域恒在首位；附加域 bare 归一（去 scheme/www/path）、剔空/剔重复/剔与主域相同
+        assert site_authorized_domains(ds) == ["example.com", "api.example.com", "api2.example.org"]
+
+    def test_no_extra_same_as_legacy_force(self):
+        # 无附加域 → 严格退化为 [主域名]，与旧强制口径一致（存量行为零变化）
+        ds = {"domain": "news.example.com", "extra_domains": []}
+        assert site_authorized_domains(ds) == ["news.example.com"]
 
 
 class TestAggregateAccess:
@@ -251,6 +272,29 @@ class TestEffectiveSource:
         eff = effective_source(src, STORE)
         assert is_source_paused(eff) is True  # 既有谓词零改动消费站点暂停
         assert is_source_paused(src) is False  # 存储源自身未暂停
+
+    def test_linked_allowed_domains_scope_live_from_site(self):
+        """已归属源授权域名 = 站点实时范围（主域 + 附加域）；站点增/减附加域 → 运行期即时收放。"""
+        ds = _new_ds()
+        src = _cs(data_source_id=ds["id"])  # create 强置 allowed_domains=[主域名]
+        assert effective_source(src, STORE)["allowed_domains"] == ["example.com"]
+        # 站点在档案编辑加附加域 → 运行源放宽（存储快照不被烘焙，仍是旧 [主域名]）
+        get_data_source_store().update(STORE, ds["id"], {"extra_domains": ["api.example.com"]})
+        eff = effective_source(src, STORE)
+        assert eff["allowed_domains"] == ["example.com", "api.example.com"]
+        stored = get_crawl_source_store().get(STORE, src["id"])
+        assert stored["allowed_domains"] == ["example.com"]
+        # 收回附加域 → 运行源回落到仅主域
+        get_data_source_store().update(STORE, ds["id"], {"extra_domains": []})
+        assert effective_source(src, STORE)["allowed_domains"] == ["example.com"]
+
+    def test_linked_extra_domain_merge_shape(self):
+        """附加域可填完整 URL / 裸域 / 与主域重复 —— effective 归一为裸域去重列表。"""
+        ds = _new_ds(extra_domains=["api.example.com", "https://www.api2.example.org/feed",
+                                    "example.com"])  # example.com 与主域重复 → 剔
+        src = _cs(data_source_id=ds["id"])
+        eff = effective_source(src, STORE)
+        assert eff["allowed_domains"] == ["example.com", "api.example.com", "api2.example.org"]
 
 
 # ───────────────────────── 站点 store：access 建档 / 更新白名单 / health 子块 ─────────────────────────
@@ -469,6 +513,75 @@ class TestAccessRoutes:
         item2 = next(x for x in _client("ac_viewer").get(SRCS).json() if x["id"] == src["id"])
         assert item2["site_paused"] is True
         assert item2["site_paused_until"]
+
+
+# ───────────────────────── 站点附加授权域名：站点 CRUD / 归属解析 / 序列化 ─────────────────────────
+
+class TestExtraDomainsRoutes:
+    def _mk_ds(self, domain="example.com", **over):
+        payload = {"name": "跨域站", "domain": domain, "category": "科技"}
+        payload.update(over)
+        return _client("ac_admin").post(URLS, json=payload)
+
+    def test_ds_create_extra_domains_normalized(self, _users):
+        r = self._mk_ds(extra_domains=["api.example.com", "example.com", "https://www.data.example.org/x"])
+        assert r.status_code == 200
+        body = r.json()
+        # bare 归一 + 剔与主域重复项
+        assert body["extra_domains"] == ["api.example.com", "data.example.org"]
+        # 落库一致（GET 未脱敏此字段）
+        got = _client("ac_viewer").get(f"{URLS}/{body['id']}").json()
+        assert got["extra_domains"] == ["api.example.com", "data.example.org"]
+
+    def test_ds_extra_domains_editable_even_linked(self, _users):
+        """主域名被关联锁死时，附加授权域名仍可随时增补/收回（JS/API 扩展面不受主域锁影响）。"""
+        r = self._mk_ds(extra_domains=["api.example.com"])
+        assert r.status_code == 200
+        ds_id = r.json()["id"]
+        _cs(data_source_id=ds_id)  # 归属一个采集源 → 主域名进入锁态
+        c = _client("ac_admin")
+        assert c.put(f"{URLS}/{ds_id}", json={"domain": "other.example.net"}).status_code == 400  # 主域仍锁
+        r2 = c.put(f"{URLS}/{ds_id}", json={"extra_domains": ["api.example.com", "new.example.net"]})
+        assert r2.status_code == 200
+        assert r2.json()["extra_domains"] == ["api.example.com", "new.example.net"]
+
+    def test_ds_extra_domains_internal_400(self, _users, monkeypatch):
+        """附加域与主域名同防线：指向内网/内网惯用后缀 → 400（SSRF 不因「附加域」开口子）。"""
+        monkeypatch.setattr(settings, "crawl_allow_internal_targets", False)
+        assert self._mk_ds(extra_domains=["10.0.0.5"]).status_code == 400
+        assert self._mk_ds(extra_domains=["internal.corp"]).status_code == 400
+
+    def test_linked_source_seed_on_extra_domain_ok(self, _users):
+        """绑定源种子指向站点附加授权域名（JS/API 真实请求）→ 提交放行，allowed 存为站点范围。"""
+        r = self._mk_ds(extra_domains=["api.example.com"])
+        ds_id = r.json()["id"]
+        resp = _client("ac_admin").post(SRCS, json={
+            "name": "接口源", "type": "list_page", "seeds": ["https://api.example.com/v1/items"],
+            "data_source_id": ds_id,
+        })
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["allowed_domains"] == ["example.com", "api.example.com"]
+
+    def test_linked_source_seed_outside_scope_400(self, _users):
+        r = self._mk_ds()  # 无附加域
+        ds_id = r.json()["id"]
+        resp = _client("ac_admin").post(SRCS, json={
+            "name": "越界源", "type": "list_page", "seeds": ["https://other.example.net/a"],
+            "data_source_id": ds_id,
+        })
+        assert resp.status_code == 400
+        assert "不在归属数据源授权域名内" in resp.json()["detail"]
+
+    def test_sources_list_detail_reflect_site_scope(self, _users):
+        """已归属源 allowed_domains 序列化回显站点实时范围（含附加域），与运行放行一致。"""
+        r = self._mk_ds(extra_domains=["api.example.com"])
+        ds_id = r.json()["id"]
+        src = _cs(data_source_id=ds_id)  # 直连 store 建源（快照 allowed=[example.com]）
+        item = next(x for x in _client("ac_viewer").get(SRCS).json() if x["id"] == src["id"])
+        assert item["allowed_domains"] == ["example.com", "api.example.com"]
+        detail = _client("ac_viewer").get(f"{SRCS}/{src['id']}").json()
+        assert detail["allowed_domains"] == ["example.com", "api.example.com"]
 
 
 # ───────────────────────── runner 双轨暂停：已归属 → 封站；无归属 → 封源 ─────────────────────────

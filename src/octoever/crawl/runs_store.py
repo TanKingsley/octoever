@@ -321,7 +321,7 @@ def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
 
     - page / page_size：分页（page_size 上限 500，服务端翻页，前端不再全量拉取）
     - status：running / success / error / cancelled（空 = 全部）
-    - time_range：1h / 24h / 7d（按 started_at 最近 N 小时，空 = 全部）
+    - time_range：1h / 24h / 7d（按 started_at 最近 N 小时）或 YYYY-MM-DD（该自然日，空 = 全部）
     """
     session = get_meta_session()
     try:
@@ -334,6 +334,15 @@ def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
             hours = {"1h": 1, "24h": 24, "7d": 7 * 24}.get(time_range)
             if hours:
                 q = q.filter(CrawlRun.started_at >= datetime.now() - timedelta(hours=hours))
+            elif len(time_range) == 10 and time_range[4:5] == "-" and time_range[7:8] == "-":
+                # 任务页热力图下钻：time=YYYY-MM-DD → 该自然日 [00:00, 次日 00:00)（与 presets 同本地时区口径）
+                try:
+                    day = datetime.strptime(time_range, "%Y-%m-%d")
+                except ValueError:
+                    day = None
+                if day:
+                    q = q.filter(CrawlRun.started_at >= day,
+                                 CrawlRun.started_at < day + timedelta(days=1))
         total = q.count()
         page = max(1, int(page))
         page_size = max(1, min(int(page_size), 500))

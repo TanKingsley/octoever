@@ -9,6 +9,11 @@
           仅看：{{ filterSource }}
           <button class="chip-x" @click="clearSrc" title="清除过滤">×</button>
         </span>
+        <span v-if="isDayDrill" class="filter-chip" :title="'按开始时间过滤：' + timeFilter + '（可叠加上方采集源过滤）'">
+          <span v-html="app.icons.history" style="opacity:.8"></span>
+          {{ timeFilter }}
+          <button class="chip-x" @click="clearDay" title="清除日期过滤">×</button>
+        </span>
         <div class="spacer"></div>
         <select class="mini-select" v-model="srcFilter" title="按采集源筛选">
           <option value="">全部采集源</option>
@@ -21,7 +26,7 @@
           <option value="error">失败</option>
           <option value="cancelled">已终止</option>
         </select>
-        <select class="mini-select" v-model="timeFilter" title="按开始时间筛选">
+        <select class="mini-select" v-model="timeFilter" title="按开始时间筛选（选预设会覆盖热力图下钻的日期）">
           <option value="">全部时间</option>
           <option value="1h">最近 1 小时</option>
           <option value="24h">最近 24 小时</option>
@@ -32,6 +37,40 @@
           <span v-else v-html="app.icons.refresh"></span>
           刷新
         </button>
+      </div>
+
+      <!-- 采集抓取热力图：任务历史月历导览（store.runs 缓存着色；列=当月逐日抓取量，行=采集源 Top15）——
+           点行名=按源过滤下方记录；点格子=按「源 × 日」过滤（服务端 time=YYYY-MM-DD） -->
+      <div v-if="store.runs.length && hmRows.length" class="health-map-panel">
+        <div class="health-map-header">
+          <div class="health-map-title">采集抓取热力图<span class="hm-month-chip">{{ hmLabel }}</span>
+            <span class="hint" style="margin-left:12px;font-weight:400;letter-spacing:0;font-size:11.5px;color:var(--c-text-muted)">点行按源 · 点格按「源×日」过滤下方运行记录</span>
+          </div>
+          <div class="health-map-tools">
+            <div class="heatmap-nav">
+              <button class="btn btn-ghost btn-sm hm-nav-btn" title="上一个月" @click="hmMove(-1)">‹</button>
+              <button v-if="!hmIsCur" class="btn btn-ghost btn-sm" title="回到当前月" @click="hmJumpCur">当月</button>
+              <button class="btn btn-ghost btn-sm hm-nav-btn" :disabled="hmIsCur" title="下一个月" @click="hmMove(1)">›</button>
+            </div>
+          </div>
+        </div>
+        <div class="heatmap-wrapper">
+          <div class="heatmap-row-labels">
+            <div v-for="s in hmRows" :key="s.id" role="button" tabindex="0"
+                 class="heatmap-row-label" :class="{ selected: srcFilter === s.id }"
+                 :title="hmRowTip(s)" @click="hmDrillSrc(s.id)" @keyup.enter="hmDrillSrc(s.id)">{{ s.name }}</div>
+            <div v-if="hmExtra > 0" class="heatmap-row-label muted" title="其余采集源按本月抓取量排序，未展开">+{{ hmExtra }}</div>
+          </div>
+          <div class="heatmap-container">
+            <div v-for="d in hmDays" :key="d.key" class="heatmap-col" :class="{ 'wk-end': d.wd === 0 }">
+              <div class="heatmap-col-label" :class="{ 'is-today': d.isToday }" :title="hmDayTitle(d)">{{ d.dom }}</div>
+              <div v-for="s in hmRows" :key="s.id" class="heatmap-cell"
+                   :class="{ none: !hmHasRunOn(s, d.key), selected: srcFilter === s.id && isDayDrill && timeFilter === d.key }"
+                   :style="hmCellStyle(s, d.key)" :title="hmCellTip(s, d.key)"
+                   role="button" @click="hmDrillCell(s.id, d.key)"></div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="card">
@@ -252,7 +291,7 @@ const confirm = useConfirmStore()
 /* ── 筛选器：采集源 / 状态 / 时间范围（G3 服务端过滤 + 分页，TasksView 专用 loadTasks） ── */
 const srcFilter = ref(store.runsFilter || '')
 const stFilter = ref('')
-const timeFilter = ref('')
+const timeFilter = ref('')  // 预设(1h/24h/7d) 或热力图下钻的自然日 YYYY-MM-DD（同走 time 参数）
 const drawer = ref(null)
 const deliverTask = ref(null)  // 任务投放弹窗（推送落库 / 导出文件，投放可选化）
 
@@ -280,6 +319,8 @@ const filterSource = computed(() => {
   const s = store.sources.find(s => s.id === srcFilter.value)
   return s ? s.name : srcFilter.value
 })
+/* timeFilter 同时承载：预设值(''/1h/24h/7d) 与热力图下钻自然日(YYYY-MM-DD)；isDayDrill 用于日期 chip 显示 */
+const isDayDrill = computed(() => /^\d{4}-\d{2}-\d{2}$/.test(timeFilter.value))
 const isFiltered = computed(() => !!(srcFilter.value || stFilter.value || timeFilter.value))
 const noDataTitle = computed(() => isFiltered.value ? '无符合条件的任务' : '尚无抓取任务')
 
@@ -302,6 +343,10 @@ async function gotoPage(p) {
 
 function clearSrc() { srcFilter.value = ''; store.runsFilter = '' }
 function clearAll() { srcFilter.value = ''; stFilter.value = ''; timeFilter.value = ''; store.runsFilter = '' }
+function clearDay() { timeFilter.value = '' }
+/* 热力图下钻：行=仅按源过滤（清掉日期，回到该源全量）；格子=按「源 × 日」过滤（time=YYYY-MM-DD，服务端按自然日窗口过滤） */
+function hmDrillSrc(id) { srcFilter.value = id; store.runsFilter = id; timeFilter.value = '' }
+function hmDrillCell(id, day) { srcFilter.value = id; store.runsFilter = id; timeFilter.value = day }
 
 /* ── 状态文案：running/error/cancelled 归一 ── */
 function statusText(st) {
@@ -432,7 +477,7 @@ function duration(t) {
 const refreshing = ref(false)
 async function loadAll() {
   refreshing.value = true
-  try { await Promise.all([reload(), store.loadSources()]) }
+  try { await Promise.all([reload(), store.loadSources(), store.loadRuns(true)]) }
   finally { refreshing.value = false }
 }
 
@@ -459,5 +504,110 @@ function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 function retryAtTime(s) {
   const m = String(s || '').slice(11, 16)
   return m || ''
+}
+
+/* ═══ 采集抓取热力图（任务历史月历导览，2026-09-04 从采集源管理迁来）
+   列=当月 1~末日、行=采集源 Top15（本月抓取量降序）；色深=当日抓取页面数相对当月单日最大值的归一化渐变。
+   数据=store.runs 全量近 200 条缓存（loadAll 一并刷新）；点行名→仅按源过滤下方运行记录、
+   点格子→按「源×日」过滤（timeFilter=YYYY-MM-DD 取代预设，服务端按自然日窗口过滤）。 */
+const WD = ['日', '一', '二', '三', '四', '五', '六']
+const pad2 = n => String(n).padStart(2, '0')
+const monthKeyOf = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`
+const curMonthStart = () => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1) }
+const todayKey = () => { const n = new Date(); return `${n.getFullYear()}-${pad2(n.getMonth() + 1)}-${pad2(n.getDate())}` }
+
+const hmMonth = ref(curMonthStart())
+const hmLabel = computed(() => `${hmMonth.value.getFullYear()} 年 ${hmMonth.value.getMonth() + 1} 月`)
+const hmIsCur = computed(() => monthKeyOf(hmMonth.value) === monthKeyOf(new Date()))
+const hmDays = computed(() => {
+  const d = hmMonth.value
+  const y = d.getFullYear(), m = d.getMonth()
+  const n = new Date(y, m + 1, 0).getDate()
+  const tk = todayKey()
+  const arr = []
+  for (let i = 1; i <= n; i++) {
+    const key = `${y}-${pad2(m + 1)}-${pad2(i)}`
+    arr.push({ key, dom: pad2(i), wd: new Date(y, m, i).getDay(), isToday: key === tk })
+  }
+  return arr
+})
+function hmDayTitle(d) { return `${d.key} 周${WD[d.wd]}${d.isToday ? '（今天）' : ''}` }
+function hmMove(delta) {
+  const t = new Date(hmMonth.value.getFullYear(), hmMonth.value.getMonth() + delta, 1)
+  const cur = curMonthStart()
+  hmMonth.value = t > cur ? cur : t  // 不超前当前月
+}
+function hmJumpCur() { hmMonth.value = curMonthStart() }
+/* 月历翻篇自动跟进：仅当用户正停靠「当时的当前月」才顺滑滚进新月份；主动翻历史月则停留不打扰 */
+let hmPrevCurKey = monthKeyOf(new Date())
+let hmTickTimer = null
+function hmMonthRoll() {
+  const curKey = monthKeyOf(new Date())
+  if (curKey === hmPrevCurKey) return
+  if (monthKeyOf(hmMonth.value) === hmPrevCurKey) hmMonth.value = curMonthStart()
+  hmPrevCurKey = curKey
+}
+onMounted(() => { hmTickTimer = setInterval(hmMonthRoll, 60000) })
+onUnmounted(() => { if (hmTickTimer) { clearInterval(hmTickTimer); hmTickTimer = null } })
+
+/* runs 先按源归桶一次（只扫一遍 200 条缓存），避免逐源 × 逐日重复过滤 */
+const hmSrcRuns = computed(() => {
+  const m = new Map()
+  for (const r of store.runs) {
+    if (!m.has(r.source_id)) m.set(r.source_id, [])
+    m.get(r.source_id).push(r)
+  }
+  return m
+})
+function runsOn(s, day) {
+  return (hmSrcRuns.value.get(s.id) || []).filter(r => String(r.started_at || '').slice(0, 10) === day)
+}
+/* 行=采集源：本月抓取页面总数（排序/悬停提示用）→ 按量降序排 Top15，活跃在上、闲置沉底 */
+const hmMonthVol = computed(() => {
+  const m = new Map()
+  const mk = monthKeyOf(hmMonth.value)
+  for (const s of store.sources) {
+    const rs = hmSrcRuns.value.get(s.id)
+    m.set(s.id, rs ? rs.reduce((a, r) => String(r.started_at || '').slice(0, 7) === mk ? a + (Number(r.fetched) || 0) : a, 0) : 0)
+  }
+  return m
+})
+const hmRows = computed(() =>
+  [...store.sources].sort((a, b) => (hmMonthVol.value.get(b.id) || 0) - (hmMonthVol.value.get(a.id) || 0)).slice(0, 15))
+const hmExtra = computed(() => Math.max(0, store.sources.length - hmRows.value.length))
+function hmRowTip(s) {
+  const v = hmMonthVol.value.get(s.id) || 0
+  return `${s.name} · 本月抓取 ${v} 页${v ? '（点击按此源过滤下方记录）' : '（本月无执行）'}`
+}
+/* 单日抓取量 → 浅→深蓝连续渐变：α = 0.16 + 0.84·√(当日量/当月单日最大量)；未执行留空位；抓到 0 最浅底+细描边 */
+const hmVolMax = computed(() => {
+  let mx = 0
+  for (const s of hmRows.value) for (const day of hmDays.value) {
+    const v = runsOn(s, day).reduce((a, r) => a + (Number(r.fetched) || 0), 0)
+    if (v > mx) mx = v
+  }
+  return mx
+})
+function hmHasRunOn(s, day) { return !!runsOn(s, day).length }
+function hmCellStyle(s, day) {
+  const runs = runsOn(s, day)
+  if (!runs.length) return null
+  const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
+  if (v <= 0) return {
+    background: 'color-mix(in srgb, var(--c-accent) 12%, transparent)',
+    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 38%, transparent)',
+  }
+  const mx = hmVolMax.value || 1
+  const a = 0.16 + 0.84 * Math.min(1, Math.sqrt(v / mx))
+  return { background: `color-mix(in srgb, var(--c-accent) ${Math.round(a * 100)}%, transparent)` }
+}
+function hmCellTip(s, day) {
+  const runs = runsOn(s, day)
+  if (!runs.length) return `${s.name} · ${day}：未执行`
+  const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
+  const ok = runs.filter(r => r.status === 'success').length
+  const err = runs.filter(r => r.status === 'error').length
+  const can = runs.filter(r => r.status === 'cancelled').length
+  return `${s.name} · ${day}：抓取 ${v} 页 · ${runs.length} 次运行（成功 ${ok} / 失败 ${err} / 终止 ${can}）——点击按「源×日」过滤`
 }
 </script>

@@ -27,6 +27,7 @@ def _seed_tenant():
 def _preview_guard_off(monkeypatch):
     """P3 预览护栏隔离：禁缓存（routes.preview_cache_* 置 no-op，防真实 Redis 快照跨用例复用打穿断言）
     + 限流窗口清零（每用例独立额度）。"""
+    import octoever.main  # noqa: F401  先载 main 再直取 crawl.routes（防 api 包循环：main→api.routes:20→crawl.routes 在冷启动时尚未初始化完）
     import octoever.crawl.routes as _routes
     from octoever.crawl import preview_limits
     monkeypatch.setattr(_routes, "preview_cache_get", lambda key: None)
@@ -458,7 +459,7 @@ class TestPreviewOwnership:
                    "seeds": ["https://other.example.net/a"], "data_source_id": ds_id}
         p = editor_c.post("/api/v1/crawl/preview", json=payload, headers=editor_h)
         assert p.status_code == 400
-        assert "不在归属数据源主域名内" in p.json()["detail"]
+        assert "不在归属数据源授权域名内" in p.json()["detail"]
 
     def test_preview_linked_valid_ds_ok(self, monkeypatch):
         """正例：种子在 DS 域内 → 过归属闸，进入试抓（打桩 run_crawl，不碰网络）。"""

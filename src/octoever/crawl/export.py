@@ -1,4 +1,4 @@
-"""爬虫任务结果导出 —— 落库表内容转 CSV + 快照行（留存数据）转 CSV/XLSX。
+"""爬虫导出 —— 任务结果（落库表 / 留存快照转 CSV/XLSX）+ 站点入口链接清单转 CSV。
 
 - 与 routes_query._csv_cell_safe 同款 Excel 公式注入防护（=+-@ 及制表/回车开头加单引号）；
 - UTF-8 BOM 保证 Excel 打开不乱码（导出端点 / 文件产物统一 encode utf-8-sig）；
@@ -6,6 +6,7 @@
 
 快照行生成（snapshot_row_csv/xlsx）：mode=none/file 的 run 不留业务表，产出行在
 crawl_versions.data（留存快照），文件产物 / 跑后导出都从这些 dict 行直接构建。
+入口链接清单（url_rows_csv）：数据源档案「入口链接」的归档 / 盘点导出，列固定全字段。
 """
 
 from __future__ import annotations
@@ -117,3 +118,26 @@ def render_rows(rows: list[dict], fmt: str) -> bytes:
     if fmt == "xlsx":
         return snapshot_row_xlsx(rows)
     return snapshot_row_csv(rows)
+
+
+# 入口链接导出列（固定顺序即 CSV 表头；id 属内部键不导，与快照列跳过内部键同口径）
+URL_EXPORT_COLS = ("url", "url_desc", "url_type", "enabled", "remark", "template_id", "created_at")
+
+
+def url_rows_csv(urls: list[dict]) -> bytes:
+    """站点入口链接清单 → CSV bytes（UTF-8 BOM + Excel 公式注入防护）。
+
+    数据源档案「入口链接」归档 / 盘点导出：列固定（URL_EXPORT_COLS），
+    enabled 布尔转「是/否」便于 Excel 直读；created_at 保持 ISO 字符串原样。
+    只读站点侧即可取数，不必经落库连接，故不走 run_rows_csv（表/连接语义不同）。
+    """
+    lines = [",".join(_csv_escape(c) for c in URL_EXPORT_COLS)]
+    for r in urls or []:
+        vals = []
+        for c in URL_EXPORT_COLS:
+            v = r.get(c)
+            if c == "enabled":
+                v = "是" if v else "否"
+            vals.append("" if v is None else v)
+        lines.append(",".join(_csv_escape(x) for x in vals))
+    return "\n".join(lines).encode("utf-8-sig")

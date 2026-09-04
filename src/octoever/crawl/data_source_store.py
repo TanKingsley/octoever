@@ -12,7 +12,8 @@ models/utils，import 它无循环风险。不 import crawl.routes。
 
 守卫语义（ValueError=业务失败 → 路由层 400）：
 - create：主域名 bare_domain 归一化 + 全库去重；tags 走字符串列表清洗；
-- update：主域名变更且有关联采集源 → 拒绝（防台账域名与源授权域名脱节）；
+- update：主域名变更且有关联采集源 → 拒绝（防台账域名与源授权域名脱节）；附加授权域名
+  extra_domains 不受此限——它是 JS/API 真实请求的扩展授权面，关联采集源仍可随时增补/收回；
 - delete：有关联采集源 → 拒绝（删除保护）；
 - url：DS 内精确去重；被采集源 seeds 精确引用的入口链接禁止改名/删除（防种子悬空）。
 """
@@ -45,7 +46,9 @@ DS_CATEGORIES = ("新闻", "媒体", "农业", "经济", "金融", "政务", "�
 URL_TYPES = ("home", "list", "detail", "topic", "api")  # 首页/列表页/详情页/专题页/API
 
 # 创建后允许直接编辑的顶层字段
-_EDITABLE_KEYS = ("name", "domain", "category", "tags", "description", "site_remark", "enabled")
+# extra_domains = 附加授权域名（JS/API 真实请求扩展域，admin 在站点编辑处维护）；
+# 关联采集源存在时主域名锁、附加域不锁（域名范围 = 主域 + 附加域，见 security.site_authorized_domains）
+_EDITABLE_KEYS = ("name", "domain", "extra_domains", "category", "tags", "description", "site_remark", "enabled")
 
 # 入口链接可编辑字段（v0.35：+template_id 站点预设模板血缘 / remark 备注）
 _URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled", "template_id", "remark")
@@ -111,6 +114,7 @@ def _new_data_source(item: dict, created_by: str) -> dict:
         "id": _gen_id("sds"),
         "name": (item.get("name") or "").strip()[:100],
         "domain": bare_domain(item.get("domain") or ""),
+        "extra_domains": _str_list(item.get("extra_domains")),  # 附加授权域名（JS/API 真实请求扩展域）
         "category": (item.get("category") or "其他").strip() or "其他",
         "tags": _str_list(item.get("tags")),
         "description": (item.get("description") or "").strip()[:500],
@@ -254,7 +258,7 @@ class DataSourceStore(TenantConfigStoreMixin):
 
     @_config_locked
     def update(self, tenant_id: str, ds_id: str, patch: dict) -> dict | None:
-        """更新数据源可编辑字段。主域名变更 + 有关联源 → ValueError。不存在返回 None。"""
+        """更新数据源可编辑字段。主域名变更 + 有关联源 → ValueError；附加授权域名不受此限。不存在返回 None。"""
         session = get_meta_session()
         try:
             row = session.query(TenantModel).filter(
@@ -274,6 +278,9 @@ class DataSourceStore(TenantConfigStoreMixin):
             for k in _EDITABLE_KEYS:
                 if k in patch and patch[k] is not None:
                     if k == "tags":
+                        target[k] = _str_list(patch[k])
+                    elif k == "extra_domains":
+                        # 路由层已 bare 归一 + 剔主域/内网/黑名单；此处兜底保证类型与去空（直接调 store 也不脏写）
                         target[k] = _str_list(patch[k])
                     elif k == "domain":
                         target[k] = new_domain

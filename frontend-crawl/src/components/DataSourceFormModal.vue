@@ -41,6 +41,15 @@
                   <div class="form-hint" v-if="isEdit && linkedCount">该站点存在关联采集源，主域名不可修改（请先解除关联）</div>
                 </div>
                 <div class="form-group full">
+                  <label class="form-label">
+                    <span>附加授权域名 <span class="muted" style="font-weight:400">（可选，每行一个）</span></span>
+                    <span v-if="isEdit && linkedCount" class="sens-tag" title="关联采集源存在也可随时增补/收回">关联中可改</span>
+                  </label>
+                  <textarea class="form-textarea" v-model="extraText" rows="2"
+                            :placeholder="'如：api.' + (form.domain || '主域名') + '（JS 动态渲染 / 真实接口请求域名与主域名不一致时登记）'" />
+                  <div class="form-hint">归属该站的采集源授权范围 = 主域名 + 这里的附加域名；种子/接口请求落在此范围即放行，运行期即时生效（改完无需重存采集源）。与主域名同受内网/黑名单防护。</div>
+                </div>
+                <div class="form-group full">
                   <!-- 启用/停用 = 玻璃开关行（与采集源抽屉「增量模式」/详情抽屉入口链接启停同款） -->
                   <div class="incr-row">
                     <label class="toggle" :title="form.enabled ? '已启用：站点可归属新建采集源' : '已停用：新建采集源不可归属'">
@@ -173,6 +182,7 @@ const isEdit = computed(() => !!(props.ds && props.ds.id))
 const linkedCount = computed(() => (props.ds && props.ds.linked_source_count) || 0)
 const form = ref(blank())
 const tagsText = ref('')
+const extraText = ref('')      // 附加授权域名（每行一个 ↔ form.extra_domains 数组双向同步）
 const links = ref([])          // 预设栏目（入口链接）：{ key, id?, url, url_desc, url_type, enabled }
 const step = ref(1)
 const saving = ref(false)      // A5 防双击：保存中禁用提交按钮
@@ -183,7 +193,7 @@ const badSeedRow = ref(null)                                          // 预设�
 let linkSeq = 0
 
 function blank() {
-  return { name: '', domain: '', category: '其他', tags: [], description: '', site_remark: '', enabled: true }
+  return { name: '', domain: '', category: '其他', tags: [], extra_domains: [], description: '', site_remark: '', enabled: true }
 }
 
 function reset() {
@@ -191,10 +201,12 @@ function reset() {
   if (d && d.id) {
     form.value = {
       name: d.name || '', domain: d.domain || '', category: d.category || '其他',
-      tags: (d.tags || []).slice(), description: d.description || '',
+      tags: (d.tags || []).slice(), extra_domains: (d.extra_domains || []).slice(),
+      description: d.description || '',
       site_remark: d.site_remark || '', enabled: !!d.enabled,
     }
     tagsText.value = form.value.tags.join(', ')
+    extraText.value = form.value.extra_domains.join('\n')
     links.value = (d.urls || []).map(u => ({
       key: 'lk_' + (++linkSeq), id: u.id, url: u.url || '', url_desc: u.url_desc || '',
       url_type: u.url_type || 'list', enabled: u.enabled !== false,
@@ -203,6 +215,7 @@ function reset() {
   } else {
     form.value = blank()
     tagsText.value = ''
+    extraText.value = ''
     links.value = []
   }
   missing.value = { name: false, domain: false, category: false }
@@ -217,6 +230,11 @@ watch(() => props.ds, () => {
 /* 标签输入「逗号分隔」↔ 数组双向同步 */
 watch(tagsText, v => {
   form.value.tags = v.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+})
+
+/* 附加授权域名「每行一个」↔ 数组双向同步（归一化去重/剔主域交后端做，前端只分拆去空） */
+watch(extraText, v => {
+  form.value.extra_domains = (v || '').split(/\n+/).map(s => s.trim()).filter(Boolean)
 })
 
 /* 表单/链接任一变化即标记未保存（回填期除外） */

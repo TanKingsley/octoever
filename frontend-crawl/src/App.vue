@@ -54,7 +54,7 @@
         </div>
       </div>
 
-      <div class="main-body crawl-scroll">
+      <div class="main-body crawl-scroll" :class="'rv-' + ROUTE">
         <DashboardView v-if="ROUTE==='dashboard'" />
         <DataSourcesView v-else-if="ROUTE==='data-sources'"
           @new="ui.open('datasource')" @import="ui.open('ds-import')" />
@@ -175,10 +175,10 @@ const navs = computed(() => {
 const page = computed(() => {
   const titles = {
     dashboard: ['驾驶舱', '采集巡航总览 · KPI / 管线 / 采集源 / 版本快照'],
-    'data-sources': ['站点档案', '以独立域名为资产单元 · 主域名 / 分类 / 标签 / 入口链接 / 关联采集源'],
-    sources: ['采集源管理', '新建 · 编辑 · 审批 · 启停 · 立即抓取'],
+    'data-sources': ['站点档案', '域名资产台账 · 入口链接只是建源快捷配方、整站访问风控在此生效 —— 台账本身不抓取'],
+    sources: ['采集源管理', '唯一执行单元：绑定站点与解析、配调度，「立即抓取」或定时在这里真正开跑'],
     'source-detail': ['采集源详情', '全配置回显 + 版本快照'],
-    tasks: ['任务历史', '抓取任务运行记录'],
+    tasks: ['任务历史', '执行结果账本：每次抓取（立即抓取/定时）跑完记一条，在此筛选 / 终止 / 重试 / 导出 / 推送落库'],
     usage: ['资源大盘', '抓取/产出趋势 · 按源排行 · 存储占用'],
     approval: ['审批管理', store.isSuper ? '超管审批队列 · 我的提交' : '我的提交 · 审批状态'],
   }

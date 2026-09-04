@@ -205,3 +205,21 @@ def host_in_allowed(host: str | None, allowed) -> bool:
         if h == d or h.endswith("." + d):
             return True
     return False
+
+
+def site_authorized_domains(ds: dict) -> list[str]:
+    """站点授权域名范围 = [主域名] + 附加授权域名（`extra_domains`，JS/API 真实请求扩展域）。
+
+    已归属采集源的 `allowed_domains` 以此为准（提交强置 / 存储快照 / 运行合并三个入口共用，
+    单点事实源防口径漂移）：主域名恒在首位，附加域逐一 `bare_domain` 归一，剔空/剔重复/剔与
+    主域相同项；无附加域 → 退化为 [主域名]，与旧强制口径完全一致（存量行为零变化）。
+    """
+    main = bare_domain(str((ds or {}).get("domain") or ""))
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in [main] + list((ds or {}).get("extra_domains") or []):
+        b = bare_domain(str(raw))
+        if b and b not in seen:
+            seen.add(b)
+            out.append(b)
+    return out

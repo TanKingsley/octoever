@@ -11,14 +11,17 @@
 from __future__ import annotations
 
 import copy
+import csv
+import io
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
-from .data_source_store import DS_CATEGORIES, get_data_source_store
+from .data_source_store import DS_CATEGORIES, URL_TYPES, get_data_source_store
+from .export import url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
 from .security import bare_domain, find_blacklisted, find_internal_targets
 from .template_store import get_crawl_template_store
 
@@ -70,6 +73,39 @@ def _validate_domain(v: str) -> str:
     return d
 
 
+def _validate_extra_domains(values, main: str) -> list[str]:
+    """附加授权域名校验 + 归一化：逐条 bare_domain、SSRF 内网拦截、全局黑名单，
+    剔空 / 剔与主域名相同项 / 去重。main 应为已归一化主域名（可能为空）。
+
+    附加授权域名 = 该站点 JS/API 真实请求可能落在的扩展域（与主域名不一致的真实接口地址）；
+    它随主域名一起构成归属采集源的授权范围（见 security.site_authorized_domains），
+    因此与主域名同级的 SSRF / 黑名单防线必须在此同拦。
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in values or []:
+        v = (raw or "").strip()
+        if not v:
+            continue
+        d = bare_domain(v)
+        if not d:
+            raise HTTPException(status_code=400, detail=f"附加授权域名不合法: {v}")
+        if not settings.crawl_allow_internal_targets:
+            bad = find_internal_targets([d])
+            if bad:
+                raise HTTPException(status_code=400,
+                                    detail="附加授权域名指向内网/私有网段（SSRF 防护已启用）：" + "、".join(bad[:3]))
+        bad = find_blacklisted([d])
+        if bad:
+            raise HTTPException(status_code=400,
+                                detail="附加授权域名命中全局域名黑名单：" + "、".join(bad[:3]))
+        if not d or d == main or d in seen:
+            continue
+        seen.add(d)
+        out.append(d)
+    return out
+
+
 def _validate_url(v: str) -> str:
     """入口链接校验：必须 http(s) + SSRF 内网拦截 + 全局域名黑名单。"""
     u = (v or "").strip()
@@ -93,6 +129,26 @@ def _check_url_template(tenant: str, template_id) -> None:
         return
     if get_crawl_template_store().resolve(tenant, tid) is None:
         raise HTTPException(status_code=400, detail=f"模板不存在: {tid}")
+
+
+def _parse_csv_line(line: str) -> list[str]:
+    """单行真 CSV 解析（引号 / 内嵌逗号），返回剥空白单元格；坏行返回 []。"""
+    try:
+        return [c.strip() for c in next(csv.reader(io.StringIO(line)))]
+    except Exception:
+        return []
+
+
+def _coerce_enabled(v, default: bool):
+    """enabled 单元格归一：是/否、true/false、1/0 等；空取默认；无法识别 → None。"""
+    s = (v or "").strip().lower()
+    if not s:
+        return default
+    if s in ("是", "启用", "true", "1", "yes", "y", "t"):
+        return True
+    if s in ("否", "停用", "false", "0", "no", "n", "f"):
+        return False
+    return None
 
 
 def _check_category(v) -> str:
@@ -165,6 +221,8 @@ async def create_data_source(req: dict, request: Request):
     domain = _validate_domain(req.get("domain") or "")
     req["domain"] = domain
     req["category"] = _check_category(req.get("category"))
+    if "extra_domains" in req and req.get("extra_domains") is not None:
+        req["extra_domains"] = _validate_extra_domains(req.get("extra_domains"), domain)
     try:
         ds = _store().create(tenant, req, username)
     except ValueError as e:
@@ -196,6 +254,14 @@ async def update_data_source(ds_id: str, req: dict, request: Request):
         req["domain"] = _validate_domain(req.get("domain") or "")
     if "category" in req and req.get("category") is not None:
         req["category"] = _check_category(req.get("category"))
+    if "extra_domains" in req and req.get("extra_domains") is not None:
+        # 附加域相对最终主域名剔重（同请求改主域也以新域为准）；未带 domain 时读存量主域
+        if "domain" in req and req["domain"]:
+            main = req["domain"]
+        else:
+            existing = _store().get(tenant, ds_id)
+            main = (existing or {}).get("domain", "") or ""
+        req["extra_domains"] = _validate_extra_domains(req.get("extra_domains"), main)
     try:
         updated = _store().update(tenant, ds_id, req)
     except ValueError as e:
@@ -268,39 +334,104 @@ async def list_ds_urls(ds_id: str, request: Request):
     return urls
 
 
+@router.get("/data-sources/{ds_id}/urls/export")
+async def export_ds_urls(ds_id: str, request: Request):
+    """导出入口链接为 CSV 清单（UTF-8 BOM + Excel 公式注入防护）——归档/盘点/交接用。
+
+    列固定全字段（url/url_desc/url_type/enabled/remark/template_id/created_at），
+    enabled 布尔转「是/否」。只读：viewer 即可导出（与 list_urls 同权限面）。
+    """
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    ds = _store().get(tenant, ds_id)
+    if ds is None:
+        raise HTTPException(status_code=404, detail="数据源不存在")
+    urls = ds.get("urls") or []
+    content = url_rows_csv(urls)
+    _log(request, "导出入口链接", f"ds={ds_id} rows={len(urls)}")
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=data-source_{ds_id}_urls.csv"},
+    )
+
+
 @router.post("/data-sources/{ds_id}/urls/batch")
 async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
-    """批量导入入口链接：每行「URL[,描述]」。DS 内精确去重，坏行不中断。
+    """批量导入入口链接，坏行不中断。两种输入：
 
-    行级校验（http(s)/SSRF/黑名单）在路由层逐条做，落库由 store.add_url_batch 单次写
+    - **导出的 CSV 备份**（首行表头 `url,url_desc,url_type,enabled,remark,template_id[,created_at]`，
+      单元格带引号也认）→ **全字段还原**：enabled 是/否、url_type 白名单、模板血缘存在性逐行校验；
+      `created_at` 不还原（落库记当前时间）。与 GET .../urls/export 互为文件对。
+    - **旧式纯文本**（每行「URL[,描述]」，容忍中文逗号）→ 兼容，类型/启用取请求默认。
+
+    行级校验（http(s)/SSRF/黑名单/模板）逐条做，落库由 store.add_url_batch 单次写
     （P2-A7：取代逐条 add_url 的 O(N²) 深拷贝）。重复 URL 等批次级错误按行号回填。
     """
     _require_role(request, "admin")
     tenant = get_tenant(request)
     store = _store()
     text = (req or {}).get("text") or ""
-    url_type = (req or {}).get("url_type") or "list"
-    enabled = bool((req or {}).get("enabled", True))
+    text = text.lstrip("\ufeff")  # 剥文件 BOM：csv.reader 对 BOM 开头的行不识别引号（首格整段当字段），须先在文本层剥
+    default_type = (req or {}).get("url_type") or "list"
+    default_enabled = bool((req or {}).get("enabled", True))
+    lines = text.splitlines()
+    # 首条非空/非注释行判 CSV 表头模式（真引号解析 + 列映射），否则旧式两列文本
+    first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
+    head = _parse_csv_line(first)
+    csv_mode = bool(head and head[0].lstrip("\ufeff").lower().strip() == "url")
+    col = {name.lower().lstrip("\ufeff").strip(): i for i, name in enumerate(head)} if csv_mode else {}
     added, skipped, errors = 0, 0, []
-    candidates: list[dict] = []  # [{line, url, url_desc, ...}] 通过行级校验的候选行
-    for i, raw in enumerate(text.replace("，", ",").splitlines(), start=1):
+    candidates: list[dict] = []  # [{line, url, url_desc, url_type, enabled, remark, template_id}]
+    for i, raw in enumerate(lines, start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             skipped += 1
             continue
-        parts = [p.strip() for p in line.split(",")]
-        url = parts[0] if len(parts) > 0 else ""
-        url_desc = parts[1] if len(parts) > 1 else ""
+        if csv_mode:
+            row = _parse_csv_line(line)
+            if not row:
+                errors.append({"line": i, "reason": "无法解析该行（引号未闭合等）"})
+                continue
+            if row[0].lstrip("\ufeff").lower().strip() == "url":
+                skipped += 1  # 表头行本身
+                continue
+            def cell(k: str) -> str:
+                j = col.get(k)
+                return row[j] if j is not None and j < len(row) else ""
+            url = cell("url")
+            url_desc = cell("url_desc")
+            url_type = (cell("url_type") or "").strip() or default_type
+            remark = cell("remark")
+            template_id = (cell("template_id") or "").strip()
+            en = _coerce_enabled(cell("enabled"), default_enabled)
+            if en is None:
+                errors.append({"line": i, "reason": f"无法识别启用状态: {cell('enabled')}（应为是/否）"})
+                continue
+        else:
+            parts = [p.strip() for p in line.replace("，", ",").split(",")]
+            url = parts[0] if len(parts) > 0 else ""
+            url_desc = parts[1] if len(parts) > 1 else ""
+            url_type = default_type
+            remark = ""
+            template_id = ""
+            en = default_enabled
         if not url:
             errors.append({"line": i, "reason": "缺少 URL"})
+            continue
+        if url_type not in URL_TYPES:
+            errors.append({"line": i, "reason": f"不支持的链接类型: {url_type}（可选: {'/'.join(URL_TYPES)}）"})
+            continue
+        if template_id and get_crawl_template_store().resolve(tenant, template_id) is None:
+            errors.append({"line": i, "reason": f"模板不存在: {template_id}"})
             continue
         try:
             url = _validate_url(url)
         except (HTTPException, ValueError) as e:
             errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
             continue
-        candidates.append({"line": i, "url": url, "url_desc": url_desc,
-                           "url_type": url_type, "enabled": enabled})
+        candidates.append({"line": i, "url": url, "url_desc": url_desc, "url_type": url_type,
+                           "enabled": en, "remark": remark, "template_id": template_id})
     try:
         added, dedup_errors = store.add_url_batch(tenant, ds_id, candidates)
     except ValueError as e:

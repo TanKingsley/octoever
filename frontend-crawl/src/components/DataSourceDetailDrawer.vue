@@ -38,6 +38,14 @@
             <div class="drawer-sec">台账</div>
             <div class="kv"><span class="kv-k">名称</span><span class="kv-v"><b>{{ ds.name }}</b></span></div>
             <div class="kv"><span class="kv-k">主域名</span><span class="kv-v mono">{{ ds.domain }}</span></div>
+            <div class="kv"><span class="kv-k">附加授权域名</span>
+              <span class="kv-v">
+                <span v-if="(ds.extra_domains || []).length" class="ds-tags">
+                  <span v-for="d in ds.extra_domains" :key="d" class="tag ds-tag">{{ d }}</span>
+                </span>
+                <span v-else>—</span>
+              </span>
+            </div>
             <div class="kv"><span class="kv-k">业务分类</span><span class="kv-v">{{ ds.category || '其他' }}</span></div>
             <div class="kv"><span class="kv-k">标签</span>
               <span class="kv-v">
@@ -128,8 +136,11 @@
           <div class="drawer-ops">
             <span class="hint">共 {{ urls.length }} 条入口链接</span>
             <div class="spacer"></div>
-            <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="批量导入" @click="openImport">
-              <span v-html="app.icons.plus"></span> 批量导入
+            <button class="btn btn-ghost btn-sm" :disabled="exportBusy || !urls.length" title="导出为 CSV 备份文件（可到本站/他站「导入」还原）" @click="exportUrls">
+              <span v-if="exportBusy" class="spinner"></span><span v-else v-html="app.icons.exportFile"></span> 导出
+            </button>
+            <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="从 CSV 文件或文本导入（支持导出的 CSV 全字段还原）" @click="openImport">
+              <span v-html="app.icons.importFile"></span> 导入
             </button>
             <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="添加链接" @click="openAddUrl">
               <span v-html="app.icons.plus"></span> 添加
@@ -138,7 +149,7 @@
           <div v-if="!urls.length" class="empty-state" style="padding:26px 0">
             <div class="icon" v-html="app.icons.link"></div>
             <h3>暂无入口链接</h3>
-            <p>点「添加」或「批量导入」；入口链接可作为采集源种子的候选。</p>
+            <p>点「添加」逐条补，或「导入」从导出的 CSV / 文本批量还原；入口链接可作为采集源种子的候选。</p>
           </div>
           <div v-else class="ds-url-list">
             <div v-for="u in urls" :key="u.id" class="ds-url-item">
@@ -263,18 +274,52 @@
       </div>
     </div>
 
-    <!-- 嵌套：批量导入入口链接（v-escape 须传函数，同上方注释） -->
+    <!-- 嵌套：导入入口链接（v-escape 须传函数，同上方注释） -->
     <div v-if="importOpen" class="modal-overlay" v-escape="closeImportOverlay" @click.self="closeImportOverlay" style="z-index:95">
-      <div class="modal-box" style="width:min(560px,92vw)" role="dialog" aria-modal="true" aria-label="批量导入入口链接">
+      <div class="modal-box" style="width:min(620px,92vw)" role="dialog" aria-modal="true" aria-label="导入入口链接">
         <div class="modal-header">
-          <span class="modal-title">批量导入入口链接</span>
-          <span class="muted" style="font-size:12px;margin-left:6px">每行「URL[, 描述]」· 空行 / # 跳过</span>
+          <span class="modal-title">导入入口链接</span>
+          <span class="muted" style="font-size:11.5px;margin-left:8px">空行 / # 注释行跳过</span>
           <div class="spacer"></div>
           <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="importOpen = false"><span v-html="app.icons.close"></span></button>
         </div>
         <div class="modal-body">
-          <textarea class="form-textarea" rows="8" v-model="importText" placeholder="https://example.gov.cn/news/
-https://example.gov.cn/list/1, 列表第1页"></textarea>
+          <!-- 两种导入方式显式二选一（可随时切换；内容都汇到下方编辑区） -->
+          <div class="import-modes">
+            <button type="button" class="import-mode" :class="{ on: imode === 'file' }" :aria-pressed="imode === 'file'" @click="imode = 'file'">
+              <span class="import-mode-ic" v-html="app.icons.importFile"></span>
+              <span class="import-mode-tx">
+                <b>从文件导入</b>
+                <small>选「导出」生成的 CSV 备份，按表头全字段还原（类型 / 启用 / 备注 / 模板）</small>
+              </span>
+              <span v-if="imode === 'file'" class="import-mode-check" v-html="app.icons.check"></span>
+            </button>
+            <button type="button" class="import-mode" :class="{ on: imode === 'text' }" :aria-pressed="imode === 'text'" @click="imode = 'text'">
+              <span class="import-mode-ic" v-html="app.icons.text"></span>
+              <span class="import-mode-tx">
+                <b>粘贴文本快速添加</b>
+                <small>每行一个 URL（, 后可带描述）；类型默认「列表」、默认启用</small>
+              </span>
+              <span v-if="imode === 'text'" class="import-mode-check" v-html="app.icons.check"></span>
+            </button>
+          </div>
+
+          <!-- 文件模式：点选文件即读入下方编辑区（可改后再导） -->
+          <label v-if="imode === 'file'" class="import-drop" :class="{ has: !!pickedFileName }">
+            <span class="import-drop-ic" v-html="app.icons.importFile"></span>
+            <span class="import-drop-tx">
+              <b>{{ pickedFileName ? '重新选择文件' : '点击选择导出的 CSV / TXT 文件' }}</b>
+              <small v-if="pickedFileName" :title="pickedFileName">已选 {{ pickedFileName }} · 已读入下方编辑区，可修改后再导入</small>
+              <small v-else>支持 .csv / .txt · 读入后自动填入，可编辑后再导入</small>
+            </span>
+            <input type="file" accept=".csv,.txt,text/csv,text/plain" @change="onPickImportFile" />
+          </label>
+
+          <!-- 文本编辑区（文件读入与手粘都汇到这里；表头 CSV / 每行 URL 由后端自动识别） -->
+          <textarea class="form-textarea" rows="7" v-model="importText"
+            :placeholder="imode === 'text'
+              ? 'https://example.gov.cn/news/\nhttps://example.gov.cn/list/1, 列表第1页\n…（也可直接粘贴导出的 CSV 文本，同样自动全字段还原）'
+              : '选择文件后自动填入；也可直接把导出的 CSV 文本粘到这里'"></textarea>
           <div v-if="importResult" class="import-result">
             <div class="kv"><span class="kv-k">新增</span><span class="kv-v mono-num">{{ importResult.added }}</span></div>
             <div class="kv"><span class="kv-k">跳过</span><span class="kv-v mono-num">{{ importResult.skipped }}</span></div>
@@ -321,9 +366,12 @@ const urlForm = ref({ url: '', url_desc: '', url_type: 'list', enabled: true, te
 const urlMissing = ref(false)  // 必填 URL 空 → 输入框红框（无 toast）；填上即消
 watch(() => urlForm.value.url, v => { if (v.trim()) urlMissing.value = false })
 const importOpen = ref(false)
+const imode = ref('file')             // 导入方式：file=从文件 / text=粘贴文本（两卡显式二选一）
 const importText = ref('')
 const importResult = ref(null)
 const importBusy = ref(false)
+const pickedFileName = ref('')        // 导入所选文件显示名（读入到文本框可编辑后再导）
+const exportBusy = ref(false)          // 入口链接导出 busy
 const urlBusy = ref(false)          // A5 入口链接保存 busy
 const busyUrlDel = reactive(new Set())  // A5 入口链接删除 busy（按行）
 const loadError = ref('')           // G2.5 台账加载失败信息（空=正常）
@@ -470,10 +518,42 @@ async function removeUrl(u) {
   } catch (e) { app.t(e.message, 'error') }
   finally { busyUrlDel.delete(u.id) }
 }
+async function exportUrls() {
+  if (!ds.value || !urls.value.length) return
+  exportBusy.value = true
+  try {
+    const r = await app.api(`/api/v1/crawl/data-sources/${ds.value.id}/urls/export`, { _silent: true })
+    const blob = await r.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `data-source_${ds.value.id}_urls.csv`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    app.t('已导出入口链接 CSV', 'success')
+  } catch (e) {
+    app.t(e.message || '导出失败', 'error')
+  } finally { exportBusy.value = false }
+}
 function openImport() {
   importText.value = ''
   importResult.value = null
+  pickedFileName.value = ''
+  imode.value = 'file'
   importOpen.value = true
+}
+function onPickImportFile(e) {
+  const file = e.target && e.target.files && e.target.files[0]
+  e.target.value = ''   // 允许重复选同一文件
+  if (!file) return
+  pickedFileName.value = file.name
+  importResult.value = null
+  const reader = new FileReader()
+  reader.onload = () => { importText.value = String(reader.result || '') }
+  reader.onerror = () => { pickedFileName.value = ''; app.t('读取文件失败', 'error') }
+  reader.readAsText(file, 'utf-8')   // 表头 BOM 由后端 lstrip 处理
 }
 async function runImport() {
   if (!importText.value.trim()) { app.t('请先填写导入内容', 'error'); return }

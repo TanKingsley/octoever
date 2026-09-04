@@ -25,6 +25,7 @@ import copy
 import logging
 from datetime import datetime, timedelta
 
+from .security import site_authorized_domains  # 站点授权域名范围（主域 + 附加授权域名）
 from .source_store import _TRANSPORT_KEYS  # 站点权威传输键唯一事实源（source_store 剥离共用）
 
 logger = logging.getLogger(__name__)
@@ -119,6 +120,8 @@ def effective_source(source: dict, tenant_id: str) -> dict:
 
     - 无归属（data_source_id 空）→ 深拷贝原样（源级 cs.fetch 现状，部分上收口径）；
     - 已归属 → 传输字段 + user_agent 覆盖自站点 access（缺块 → DEFAULT_ACCESS 默认档），
+      allowed_domains 覆盖为站点授权范围（主域名 + 站点附加授权域名，见
+      security.site_authorized_domains——存储快照仅为历史，运行期以站点实时范围为权威）；
       会话凭据（cookies/login/headers）保留源级；health.paused 中 → 翻译成
       `out['anti_crawl']`（cs anti_crawl 本身不被改动）。
     - 站点已删除（悬链）→ 原样返回（保守放行，等价无归属）。
@@ -149,6 +152,11 @@ def effective_source(source: dict, tenant_id: str) -> dict:
     ua = (access.get("user_agent") or "").strip()
     if ua:
         out["user_agent"] = ua  # 站点 UA 随站点（已归属时）
+    # 授权域名范围随站点：主域名 + 站点附加授权域名（JS/API 真实请求扩展域）。覆盖存储快照 →
+    # 站点在档案编辑页增/减附加域后，存量绑定源运行期即时收放（宽窄都以站点档为准，不逐源改）。
+    scope = site_authorized_domains(ds)
+    if scope:
+        out["allowed_domains"] = scope
     health = access.get("health")
     if isinstance(health, dict) and site_health_paused(health):
         out["anti_crawl"] = _health_to_anti_crawl(health)

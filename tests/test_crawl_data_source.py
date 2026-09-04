@@ -414,3 +414,117 @@ class TestDataSourceRoutes:
         assert c.put(f"{URLS}/sds_nope", json={"name": "x"}).status_code == 404
         assert c.get(f"{URLS}/sds_nope/urls").status_code == 404
         assert c.post(f"{URLS}/sds_nope/urls", json={"url": "https://x.com"}).status_code == 404
+
+    def test_export_urls_csv(self, _users):
+        """入口链接导出：全列表头 + UTF-8 BOM + Excel 公式注入防护 + enabled 是/否。"""
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        ds_id = ds["id"]
+        c.post(f"{URLS}/{ds_id}/urls", json={"url": "https://example.com/home", "url_desc": "首页", "url_type": "home"})
+        # 公式注入描述（= 开头）+ 含逗号 + 停用：验证引号包裹 / 防护前缀 / enabled 否
+        c.post(f"{URLS}/{ds_id}/urls", json={"url": "https://example.com/api", "url_desc": "=SUM(A1), 危险", "enabled": False})
+        r = c.get(f"{URLS}/{ds_id}/urls/export")
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/csv")
+        assert r.content.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM
+        text = r.content.decode("utf-8-sig")
+        lines = text.rstrip("\n").split("\n")
+        head = lines[0]
+        head_cells = [x.strip('"') for x in head.split(",")]
+        assert head_cells == ["url", "url_desc", "url_type", "enabled", "remark", "template_id", "created_at"]  # 固定列序
+        body = "\n".join(lines[1:])
+        assert '"https://example.com/home"' in body
+        assert "首页" in body
+        assert "'=SUM(A1)" in body          # 公式注入：= 前缀加单引号
+        assert '"\'=SUM(A1), 危险"' in body  # 含逗号描述被整体引号包裹（防拆列）
+        assert ",\"是\"," in body            # 启用 → 是
+        assert ",\"否\"," in body            # 停用 → 否
+
+    def test_export_urls_viewer_and_404(self, _users):
+        """导出只读 viewer 即可（与 list_urls 同权限面）；未带 token 401；不存在 404。"""
+        admin = _client("ds_admin")
+        viewer = _client("ds_viewer")
+        ds = admin.post(URLS, json=_ds_payload()).json()
+        r = viewer.get(f"{URLS}/{ds['id']}/urls/export")
+        assert r.status_code == 200
+        assert TestClient(app).get(f"{URLS}/{ds['id']}/urls/export").status_code == 401
+        assert admin.get(f"{URLS}/sds_nope/urls/export").status_code == 404
+
+    def test_batch_import_full_csv_restore(self, _users):
+        """导出的全字段 CSV（表头 + 引号内嵌逗号 + 是/否）→ 导入全字段还原；
+        created_at 不还原；坏行（类型非法/模板不存在）按行报错。"""
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        ds_id = ds["id"]
+        csv_text = (
+            "url,url_desc,url_type,enabled,remark,template_id,created_at\n"
+            '"https://example.com/news","新闻,动态",list,是,每周更新,,2026-09-04T10:00:00\n'
+            '"https://example.com/svc/api",接口地址,api,否,"含,逗号备注",,\n'
+            "https://example.com/bad-type,错误类型,unknown,是,,,\n"   # url_type 非法 → 坏行
+        )
+        r = c.post(f"{URLS}/{ds_id}/urls/batch", json={"text": csv_text})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["added"] == 2
+        assert body["skipped"] == 1  # 表头行
+        assert len(body["errors"]) == 1
+        assert body["errors"][0]["line"] == 4
+        assert "不支持的链接类型" in body["errors"][0]["reason"]
+        rows = c.get(f"{URLS}/{ds_id}/urls").json()
+        assert len(rows) == 2
+        m = {x["url"]: x for x in rows}
+        assert m["https://example.com/news"]["url_desc"] == "新闻,动态"      # 引号内嵌逗号不拆列
+        assert m["https://example.com/news"]["url_type"] == "list"
+        assert m["https://example.com/news"]["enabled"] is True
+        assert m["https://example.com/news"]["remark"] == "每周更新"
+        assert m["https://example.com/news"]["created_at"] != "2026-09-04T10:00:00"  # created_at 不还原
+        assert m["https://example.com/svc/api"]["url_type"] == "api"
+        assert m["https://example.com/svc/api"]["enabled"] is False
+        assert m["https://example.com/svc/api"]["remark"] == "含,逗号备注"
+
+    def test_batch_import_csv_template_row_error(self, _users):
+        """CSV 表头模式：template_id 非空且不存在 → 该行报错，不落库。"""
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        ds_id = ds["id"]
+        csv_text = (
+            "url,url_desc,url_type,enabled,remark,template_id\n"
+            '"https://example.com/x",X页,list,是,,tpl_nope\n'
+            '"https://example.com/y",Y页,list,是,,\n'
+        )
+        r = c.post(f"{URLS}/{ds_id}/urls/batch", json={"text": csv_text})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["added"] == 1
+        assert len(body["errors"]) == 1
+        assert "模板不存在" in body["errors"][0]["reason"]
+        rows = c.get(f"{URLS}/{ds_id}/urls").json()
+        assert [x["url"] for x in rows] == ["https://example.com/y"]
+
+    def test_export_import_roundtrip(self, _users):
+        """导出 CSV（含 BOM 表头）→ 直接导入另一个站：url/url_desc/url_type/enabled/remark/template_id
+        全字段互通（文件对闭环）；仅 created_at 不还原。"""
+        c = _client("ds_admin")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        b = c.post(URLS, json=_ds_payload(name="站B", domain="b.example.com")).json()["id"]
+        for u in (
+            {"url": "https://example.com/news", "url_desc": "新闻动态", "url_type": "list", "remark": "每日"},
+            {"url": "https://example.com/api", "url_desc": "接口", "url_type": "api", "enabled": False, "remark": "含,逗号备注"},
+        ):
+            assert c.post(f"{URLS}/{a}/urls", json=u).status_code == 200
+        # 导出（保留 BOM 头模拟真实文件字节流）
+        exported = c.get(f"{URLS}/{a}/urls/export")
+        text = exported.content.decode("utf-8")   # 不剥 BOM，验证导入端 lstrip 处理
+        assert text.startswith("\ufeff")
+        # 原样导入站B
+        r = c.post(f"{URLS}/{b}/urls/batch", json={"text": text})
+        assert r.status_code == 200
+        assert r.json()["added"] == 2
+        got = {x["url"]: x for x in c.get(f"{URLS}/{b}/urls").json()}
+        assert set(got) == {"https://example.com/news", "https://example.com/api"}
+        assert got["https://example.com/news"]["url_desc"] == "新闻动态"
+        assert got["https://example.com/news"]["url_type"] == "list"
+        assert got["https://example.com/news"]["remark"] == "每日"
+        assert got["https://example.com/api"]["url_type"] == "api"
+        assert got["https://example.com/api"]["enabled"] is False
+        assert got["https://example.com/api"]["remark"] == "含,逗号备注"

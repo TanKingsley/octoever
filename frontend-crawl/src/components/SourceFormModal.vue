@@ -54,20 +54,40 @@
               <SiteSelect v-model="form.data_source_id" :options="linkedOptions" @pick="onQuickSite" />
               <div v-if="form.link_mode === 'linked' && selectedDs" class="lock-hint">
                 <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
-                主域名由站点决定（<b>{{ selectedDs.domain }}</b>），种子 URL 须在该主域名内。
+                域名范围由站点决定：主域名 <b>{{ selectedDs.domain }}</b><template v-if="(selectedDs.extra_domains || []).length"> + 附加授权域名 {{ selectedDs.extra_domains.length }} 个</template>——预设栏目 / 种子接口请求域名须落在此范围内，跨域域名去站点档案「附加授权域名」维护。
               </div>
             </div>
           </div>
           <div class="form-card" data-req="seeds">
             <div class="form-card-head"><span class="num">②</span><b>选择预设栏目</b>
-              <span class="muted" style="margin-left:8px">该站点启用的入口链接，点选即回填名称 / 种子 / 类型</span>
+              <span class="muted" style="margin-left:8px;flex:1;min-width:0">{{ quickMulti
+                ? '可勾选多个栏目，合并成一个采集源（多种子一起抓）'
+                : '该站点启用的入口链接，点选即回填名称 / 种子 / 类型' }}</span>
+              <span class="quick-mode-seg" role="group" aria-label="选择预设栏目方式">
+                <button type="button" class="quick-mode-pill" :class="{ active: !quickMulti }" @click="setQuickMode(false)">单选</button>
+                <button type="button" class="quick-mode-pill" :class="{ active: quickMulti }" @click="setQuickMode(true)">多选</button>
+              </span>
             </div>
             <div class="form-card-body">
+              <div v-if="quickMulti && seedLinks.length" class="quick-multi-bar">
+                <span>已选 <b class="qm-n">{{ quickSelected.length }}</b> 个栏目</span>
+                <span v-if="quickSelected.length" class="quick-merge-tag">
+                  合并为 1 个源 · {{ quickSelected.length }} 条种子
+                  <span class="tag" :style="typePill(form.type)">{{ TYPE_LABEL[form.type] || form.type }}</span>
+                  <span v-if="quickTplSummary" class="tag" :style="tplBadgeStyle(quickTplSummary.builtin)">{{ quickTplSummary.text }}</span>
+                </span>
+                <span class="spacer"></span>
+                <button type="button" class="quick-mini-btn" @click="quickSetAll(true)">全选</button>
+                <button type="button" class="quick-mini-btn" :disabled="!quickSelected.length" @click="quickSetAll(false)">清空</button>
+              </div>
               <div v-if="seedLinks.length">
                 <div v-for="u in seedLinks" :key="u.id" class="preset-select-card"
-                     :class="{ selected: selectedUrl === u.id }" role="button" tabindex="0"
-                     :aria-label="u.url" @click="pickUrl(u)" @keyup.enter="pickUrl(u)">
-                  <span class="preset-select-radio"><span v-html="app.icons.check"></span></span>
+                     :class="{ selected: quickMulti ? quickSelHas(u.id) : selectedUrl === u.id }"
+                     role="button" tabindex="0" :aria-label="u.url"
+                     @click="quickMulti ? quickToggle(u) : pickUrl(u)"
+                     @keyup.enter="quickMulti ? quickToggle(u) : pickUrl(u)">
+                  <span v-if="!quickMulti" class="preset-select-radio"><span v-html="app.icons.check"></span></span>
+                  <span v-else class="preset-select-check"></span>
                   <div class="preset-select-info">
                     <div class="preset-select-name">
                       {{ u.url_desc || URL_TYPE_LABEL[u.url_type] || u.url_type }}
@@ -83,9 +103,13 @@
               <div v-else class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
                 请先在上方选择归属站点；若无站点，请先到「站点档案」创建站点。
               </div>
+              <div v-if="quickMulti && quickSelected.length" class="quick-notes">
+                <div v-if="quickTypeNote" class="quick-note warn">{{ quickTypeNote }}</div>
+                <div v-if="quickTplNote" class="quick-note warn">{{ quickTplNote }}</div>
+              </div>
               <div v-if="missing.seeds" class="field-note" style="color:var(--c-required);font-size:12px;margin-top:6px">
                 <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
-                请选择一个预设栏目（或改用「更多设置 →」手动填写）。
+                {{ quickMulti ? '请至少勾选一个预设栏目（或改用「更多设置 →」手动填写）' : '请选择一个预设栏目（或改用「更多设置 →」手动填写）' }}
               </div>
             </div>
           </div>
@@ -145,7 +169,7 @@
                     <SiteSelect v-model="form.data_source_id" :options="linkedOptions" style="margin-top:8px" />
                     <div v-if="selectedDs" class="lock-hint">
                       <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
-                      主域名由站点决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改；种子 URL 须在该主域名内。
+                      域名范围由站点决定：主域名 <b>{{ selectedDs.domain }}</b><template v-if="(selectedDs.extra_domains || []).length"> + 附加授权域名 {{ selectedDs.extra_domains.length }} 个</template>，归属后不可在本源修改（跨域域名去站点档案「附加授权域名」维护）；种子 / 接口真实请求域名须落在此范围内。
                     </div>
                     <div v-if="selectedDs && seedLinks.length" class="ds-seed-links">
                       <label v-for="u in seedLinks" :key="u.id" class="chk-row seed-link">
@@ -241,7 +265,7 @@
                   <SiteSelect v-model="form.data_source_id" :options="linkedOptions" style="margin-top:8px" />
                   <div v-if="selectedDs" class="lock-hint">
                     <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
-                    主域名由站点决定（<b>{{ selectedDs.domain }}</b>），归属后不可修改（服务端强制）；种子 URL 须在该主域名内。
+                    域名范围由站点决定：主域名 <b>{{ selectedDs.domain }}</b><template v-if="(selectedDs.extra_domains || []).length"> + 附加授权域名 {{ selectedDs.extra_domains.length }} 个</template>，归属后不可在本源修改（服务端强制；跨域域名去站点档案「附加授权域名」维护）；种子 / 接口真实请求域名须落在此范围内。
                   </div>
                   <div v-if="selectedDs && seedLinks.length" class="ds-seed-links">
                     <label v-for="u in seedLinks" :key="u.id" class="chk-row seed-link">
@@ -264,7 +288,7 @@
                 <textarea class="form-textarea" :disabled="linkLocked" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn（留空则不限）" />
                 <div v-if="linkLocked" class="lock-hint" style="margin-top:6px">
                   <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
-                  主域名由归属站点决定，归属后不可修改（服务端强制）。
+                  域名范围由归属站点决定（主域名 + 站点附加授权域名，本框为当前生效范围）；归属后不可在本源修改，改动请到站点档案「附加授权域名」。
                 </div>
                 <div v-else-if="!lst(form.allowed_domains).length" class="field-note" style="color:var(--c-required);font-size:12px;margin-top:6px">
                   <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
@@ -871,6 +895,10 @@ const linkedOptions = computed(() =>
 const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
 const seedLinks = computed(() => (selectedDs.value ? (selectedDs.value.urls || []).filter(u => u.enabled) : []))
 const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs.value)
+/* 站点授权域名范围文本 = 主域名 + 附加授权域名（extra_domains，JS/API 真实请求扩展域）。
+   已归属源的 allowed_domains 与后端 site_authorized_domains 同口径：站点改附加域后
+   新建/同步即带新范围，运行期也由服务端按站点实时范围放行。 */
+const scopeDomainText = ds => txt([(ds && ds.domain) || '', ...((ds && ds.extra_domains) || [])].filter(Boolean))
 
 if (fromTemplate.value) {
   applyTemplate(props.template)
@@ -935,10 +963,12 @@ function onQuickSite() {
   form.link_mode = 'linked'   // 归属就位；同 tick 把主域名/勾选同步到位（独立于 watcher，杜绝跨 tick 竞态）
   const ds = dsStore.dataSources.find(d => d.id === form.data_source_id)
   if (ds) {
-    form.allowed_domains = ds.domain
+    form.allowed_domains = scopeDomainText(ds)
     syncChecks()
   }
   selectedUrl.value = null
+  /* 多选态换站点 → 清空勾选与已合并的种子/名称/模板（归零重来；单选态保持既有行为不动） */
+  if (quickMulti.value) { quickSelIds.value = []; recomputeQuick() }
 }
 function mapUrlType(t) {
   if (t === 'detail') return 'single_page'
@@ -963,6 +993,78 @@ function pickUrl(u) {
   form.template_id = (u.template_id || '').trim()  // 血缘下落；预设无模板则清空（不留陈旧引用）
   selectedUrl.value = u.id
 }
+
+/* ── QUICK 栏目多选：勾选多个预设栏目 → 合并成一个采集源（多种子一起抓）──
+   单选/多选由②卡头分段切换（从站点创建默认多选）；多选态每勾/取消一次立即把
+   选中栏目 URL 并入 form.seeds（与保存/更多设置/试抓预览同源），并推导名称/类型/模板血缘。 */
+const quickMulti = ref(!!props.createFromSite)   // 从站点创建默认多选；PICK→快捷模式仍单选（不动旧流程）
+const quickSelIds = ref([])                      // 多选态勾选的入口链接 id（保序）
+const quickSelected = computed(() => seedLinks.value.filter(u => quickSelIds.value.includes(u.id)))
+const quickSelHas = id => quickSelIds.value.includes(id)
+/* 异构类型提示：勾选栏目映射出不同采集类型时，源类型取首条映射，其余靠提示（可在更多设置改） */
+const quickTypeNote = computed(() => {
+  const sel = quickSelected.value
+  if (!sel.length) return ''
+  const d = [...new Set(sel.map(u => mapUrlType(u.url_type)))]
+  if (d.length <= 1) return ''
+  return `所选栏目类型不一致（${d.map(t => TYPE_LABEL[t] || t).join(' / ')}）—— 已按「${TYPE_LABEL[form.type] || form.type}」合并`
+})
+/* 模板血缘提示：全部勾选栏目带同一非空模板才绑定；否则清空并说明（不静默丢/绑） */
+const quickTplNote = computed(() => {
+  const sel = quickSelected.value
+  if (!sel.length) return ''
+  const ids = [...new Set(sel.map(u => (u.template_id || '').trim()).filter(Boolean))]
+  if (ids.length === 1 && sel.every(u => (u.template_id || '').trim() === ids[0])) return ''
+  return sel.some(u => (u.template_id || '').trim())
+    ? '所选栏目模板不一致或部分无模板 —— 未绑定模板血缘（可去模板市场选一个回填）'
+    : ''
+})
+const quickTplSummary = computed(() => {
+  if (!form.template_id) return null
+  const t = store.templateInfo(form.template_id)
+  return t ? { text: `${t.builtin ? '内置' : '模板'}·${t.name}`, builtin: t.builtin } : null
+})
+
+function setQuickMode(multi) {
+  if (quickMulti.value === multi) return
+  quickMulti.value = multi
+  if (multi) {
+    /* 进入多选：把当前（单选已回填的）种子里的链接带进勾选，保持已有结果不丢 */
+    const cur = new Set(lst(form.seeds))
+    quickSelIds.value = seedLinks.value.filter(u => cur.has(u.url)).map(u => u.id)
+    selectedUrl.value = null
+    recomputeQuick()
+  } else {
+    /* 退出多选：合并结果保留；仅当只剩一条时给单选态一个高亮对应 */
+    selectedUrl.value = quickSelected.value.length === 1 ? quickSelected.value[0].id : null
+    quickSelIds.value = []
+  }
+}
+function quickToggle(u) {
+  const i = quickSelIds.value.indexOf(u.id)
+  if (i >= 0) quickSelIds.value.splice(i, 1)
+  else quickSelIds.value.push(u.id)
+  recomputeQuick()
+}
+function quickSetAll(on) {
+  quickSelIds.value = on ? seedLinks.value.map(u => u.id) : []
+  recomputeQuick()
+}
+/* 勾选集 → 合并字段：seeds=选中 URL（保栏目列表序）；类型同构取该型 / 异构取首条映射；
+   模板仅当全部同一非空模板才绑定；名称 1 条沿用「站点·栏目」，多条合并计数。 */
+function recomputeQuick() {
+  const sel = quickSelected.value
+  const ds = selectedDs.value
+  form.seeds = txt(sel.map(u => u.url))
+  if (!sel.length) { form.name = ''; form.template_id = ''; return }   // 全清 → 回空态
+  form.type = mapUrlType(sel[0].url_type)                              // 异构时提示见 quickTypeNote
+  const tplIds = [...new Set(sel.map(u => (u.template_id || '').trim()).filter(Boolean))]
+  form.template_id = (tplIds.length === 1 && sel.every(u => (u.template_id || '').trim() === tplIds[0])) ? tplIds[0] : ''
+  const lbl = u => u.url_desc || URL_TYPE_LABEL[u.url_type] || u.url_type
+  form.name = sel.length === 1
+    ? `${(ds && ds.name) || '站点'}·${lbl(sel[0])}`
+    : `${(ds && ds.name) || '站点'}·${lbl(sel[0])} 等 ${sel.length} 个栏目`
+}
 /* 更多设置：保留 QUICK 已回填的名称/种子/类型，进入完整向导继续配 */
 function toWizard() {
   mode.value = 'wizard'
@@ -977,7 +1079,7 @@ watch(() => dsStore.dataSources, list => {
     if (ds) {
       form.data_source_id = props.siteId
       form.link_mode = 'linked'
-      form.allowed_domains = ds.domain
+      form.allowed_domains = scopeDomainText(ds)
       preselectApplied = true
     }
   }
@@ -992,7 +1094,7 @@ watch([() => form.link_mode, () => form.data_source_id], ([mode, id]) => {
   if (mode !== 'linked') return
   const ds = dsStore.dataSources.find(d => d.id === id)
   if (!ds) return
-  form.allowed_domains = ds.domain  // 与后端 _resolve_data_source_link 同语义（服务端再次兜底）
+  form.allowed_domains = scopeDomainText(ds)  // 与后端 _resolve_data_source_link 同语义（服务端再次兜底）
   syncChecks()
 })
 /* 显式切「不归属」→ 清空归属站点（下次再切回「归属」不留陈旧预选） */

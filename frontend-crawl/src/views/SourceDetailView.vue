@@ -65,16 +65,16 @@
 
       <div class="card detail-sec">
         <div class="ds-title">解析</div>
-        <div class="kv"><span class="kv-k">列表选择器</span><span class="kv-v mono">{{ src.parse.selector || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">内容选择器</span><span class="kv-v mono">{{ src.parse.content_selector || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">翻页规则</span><span class="kv-v mono">{{ src.parse.pagination || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">列表选择器</span><span class="kv-v mono">{{ srcParse.selector || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">内容选择器</span><span class="kv-v mono">{{ srcParse.content_selector || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">翻页规则</span><span class="kv-v mono">{{ srcParse.pagination || '—' }}</span></div>
       </div>
 
       <div class="card detail-sec">
         <div class="ds-title">调度与输出</div>
-        <div class="kv"><span class="kv-k">调度方式</span><span class="kv-v">{{ SCHED_LABEL[src.schedule.type] || src.schedule.type }}</span></div>
-        <div class="kv"><span class="kv-k">cron</span><span class="kv-v mono">{{ src.schedule.cron || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">执行时刻</span><span class="kv-v">{{ src.schedule.hour }} 时</span></div>
+        <div class="kv"><span class="kv-k">调度方式</span><span class="kv-v">{{ SCHED_LABEL[srcSched.type] || srcSched.type }}</span></div>
+        <div class="kv"><span class="kv-k">cron</span><span class="kv-v mono">{{ srcSched.cron || '—' }}</span></div>
+        <div class="kv"><span class="kv-k">执行时刻</span><span class="kv-v">{{ srcSched.hour }} 时</span></div>
         <div class="kv"><span class="kv-k">产出去向</span>
           <span class="kv-v">
             <template v-if="outMode === 'none'">不落库（留存快照）</template>
@@ -116,10 +116,10 @@
 
       <div class="card detail-sec">
         <div class="ds-title">漂移告警</div>
-        <div class="kv"><span class="kv-k">启用</span><span class="kv-v">{{ yesNo(src.drift.enabled) }}</span></div>
-        <div class="kv"><span class="kv-k">产出阈值</span><span class="kv-v">{{ src.drift.threshold }}%</span></div>
-        <div class="kv"><span class="kv-k">连续触发</span><span class="kv-v">{{ src.drift.consecutive }} 次</span></div>
-        <div class="kv"><span class="kv-k">通知渠道</span><span class="kv-v">{{ arr(src.drift.channels) }}</span></div>
+        <div class="kv"><span class="kv-k">启用</span><span class="kv-v">{{ yesNo(srcDrift.enabled) }}</span></div>
+        <div class="kv"><span class="kv-k">产出阈值</span><span class="kv-v">{{ srcDrift.threshold }}%</span></div>
+        <div class="kv"><span class="kv-k">连续触发</span><span class="kv-v">{{ srcDrift.consecutive }} 次</span></div>
+        <div class="kv"><span class="kv-k">通知渠道</span><span class="kv-v">{{ arr(srcDrift.channels) }}</span></div>
         <div class="kv"><span class="kv-k">当前状态</span>
           <span class="kv-v">
             <span class="drift-badge" :class="ds.triggered ? 'drift-alert' : 'drift-ok'">{{ ds.triggered ? '已触发' : '正常' }}</span>
@@ -336,6 +336,11 @@ function openDs() { if (src.value && src.value.data_source_id) ui.openDsDetail(s
 const fetch = computed(() => (src.value && src.value.fetch) || {})
 const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
+/* 旧源缺嵌套键兜底（store.list 不做读侧规范化，draft 期之前的存量源可能无 parse/schedule/drift）：
+   与右侧 SourceDetailPanel 同款 `|| {}` 守卫，杜绝整页空白 */
+const srcParse = computed(() => (src.value && src.value.parse) || {})
+const srcSched = computed(() => (src.value && src.value.schedule) || {})
+const srcDrift = computed(() => (src.value && src.value.drift) || {})
 
 /* 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源 + 源级开关才生效（与后端白名单同口径） */
 const incrOn = computed(() => !!src.value && src.value.incremental === true

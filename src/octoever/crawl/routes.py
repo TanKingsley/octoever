@@ -41,6 +41,7 @@ from .security import (
     find_internal_targets,
     host_in_allowed,
     load_domain_blacklist,
+    site_authorized_domains,
 )
 from .settings import (
     effective_auto_approve,
@@ -151,7 +152,8 @@ def _check_template_ref(tenant: str, req: dict) -> None:
 
 
 def _resolve_data_source_link(tenant: str, req: dict, existing: dict | None) -> None:
-    """归属数据源联动：采集源归属某数据源时，服务端强制授权域名 = 该源主域名、校验种子在其域内。
+    """归属数据源联动：采集源归属某数据源时，服务端强制授权域名 = 该站点域名范围
+    （主域名 + 站点附加授权域名 extra_domains，JS/API 真实请求扩展域）、校验种子落在此范围内。
 
     - 未归属（req 无 data_source_id 或为空串）→ 原样返回，允许自由填域名；
     - 归属已停用数据源 → 新建拒绝 / 改同源（现停用）放行（PRD：已有采集源可继续执行）；
@@ -170,11 +172,13 @@ def _resolve_data_source_link(tenant: str, req: dict, existing: dict | None) -> 
         raise HTTPException(status_code=400, detail="归属数据源不存在")
     if not ds.get("enabled") and (existing is None or (existing.get("data_source_id") or "") != ds_id):
         raise HTTPException(status_code=400, detail="该数据源已停用，不能归属新建采集源")
-    req["allowed_domains"] = [ds["domain"]]  # 服务端强制只读主域名（前端只读提示，此处兜底）
+    scope = site_authorized_domains(ds)  # 站点授权范围 = [主域名] + 附加授权域名（服务端强制只读，前端只读提示，此处兜底）
+    req["allowed_domains"] = scope
     for s in (req.get("seeds") or []):  # 与 compliance._structural_check 同语义
-        if not host_in_allowed(extract_host(s), [ds["domain"]]):
+        if not host_in_allowed(extract_host(s), scope):
+            joined = "、".join(scope) or ds.get("domain") or ""
             raise HTTPException(status_code=400,
-                                detail=f"种子 URL 不在归属数据源主域名内（{ds['domain']}）：{s}")
+                                detail=f"种子 URL 不在归属数据源授权域名内（{joined}）：{s}")
 
 
 # 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 / 归属数据源 —— 直接决定「爬什么、写哪」）
@@ -437,6 +441,7 @@ async def list_sources(request: Request):
     items = _store().list(tenant)
     ds_rows = get_data_source_store().list(tenant)
     ds_map = {d["id"]: d["name"] for d in ds_rows}
+    ds_scope = {d["id"]: site_authorized_domains(d) for d in ds_rows}  # 站点实时授权范围（含附加域）
     ds_meta = {}
     for _d in ds_rows:
         _ac = _d.get("access")
@@ -448,6 +453,10 @@ async def list_sources(request: Request):
         redacted["run_state"] = get_run_state(it["id"])
         dsi = (it.get("data_source_id") or "").strip()
         redacted["data_source_name"] = ds_map.get(dsi, "")
+        if dsi:
+            # 已归属源授权域名随站点实时范围（主域名 + 站点附加授权域名）；存储快照仅为历史值，
+            # 站点改附加域后此处直接反映当前生效范围，前端锁定展示与实际放行一致
+            redacted["allowed_domains"] = ds_scope.get(dsi) or redacted["allowed_domains"]
         # B 轮注解：所属站点级反爬暂停（站点健康只读展示，勿把 health 整个回显）
         health = (ds_meta.get(dsi) or {}).get("health")
         paused = bool(health and site_health_paused(health))
@@ -478,6 +487,13 @@ async def get_source(source_id: str, request: Request):
     ds_map = {d["id"]: d["name"] for d in ds_rows}
     dsi = (source.get("data_source_id") or "").strip()
     redacted["data_source_name"] = ds_map.get(dsi, "")
+    if dsi:
+        # 同 list_sources：已归属源授权域名回显站点实时范围（含附加授权域名）
+        _d = next((x for x in ds_rows if x["id"] == dsi), None)
+        if _d is not None:
+            scope = site_authorized_domains(_d)
+            if scope:
+                redacted["allowed_domains"] = scope
     # B 轮注解：所属站点级反爬暂停（只读展示）
     _d = next((x for x in ds_rows if x["id"] == dsi), None) if dsi else None
     _ac = _d.get("access") if _d else None
@@ -989,7 +1005,7 @@ async def list_crawl_tasks(request: Request, page: int = 1, page_size: int = 20,
     - page / page_size：分页（page_size 上限 500），返回 {items, total} 信封
     - source_id：按采集源过滤（空 = 全部）
     - status：running / success / error / cancelled（空 = 全部）
-    - time：1h / 24h / 7d（按 started_at 最近 N 小时，空 = 全部）
+    - time：1h / 24h / 7d（按 started_at 最近 N 小时）或 YYYY-MM-DD（该自然日，空 = 全部）
     """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
