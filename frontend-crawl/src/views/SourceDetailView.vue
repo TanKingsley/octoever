@@ -322,8 +322,6 @@ async function resetSeenNow() {
   } catch (e) { app.t(e.message, 'error') }
   finally { busySeen.value = false }
 }
-watch(incrOn, on => { if (on) loadSeen(); else seenInfo.value = null })
-
 /* 快照 TTL 提示（超期自动清理；0=永久保留） */
 const ttlHint = computed(() => {
   const ttl = Number(store.crawlConfig.snapshot_ttl_days) || 0
@@ -345,6 +343,10 @@ const srcDrift = computed(() => (src.value && src.value.drift) || {})
 /* 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源 + 源级开关才生效（与后端白名单同口径） */
 const incrOn = computed(() => !!src.value && src.value.incremental === true
                         && ['list_page', 'sitemap'].includes(src.value.type))
+/* 增量基线联动：incrOn 翻真才拉「已见 N 条」，翻假置空。
+   watch 必须放在 incrOn 声明之后——Vue 非 immediate watch 也会在创建时同步跑一次 getter 播种 oldValue
+   （reactivity doWatch：cb 非 immediate → oldValue = effect.run()），放在前面会在 const incrOn 初始化前访问 → TDZ ReferenceError（曾致整页空白） */
+watch(() => incrOn.value, on => { if (on) loadSeen(); else seenInfo.value = null }, { immediate: true })
 /* 产出去向回显：存量源无 mode → legacy db；none/file 源显式标出（详情/空表快照徽标共用） */
 const outMode = computed(() => {
   const m = (output.value.mode || '').toString().trim().toLowerCase()
