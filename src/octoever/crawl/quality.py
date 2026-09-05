@@ -49,8 +49,12 @@ def evaluate_quality(stats: dict | None, items: list | None, source: dict) -> di
     dedup_ratio = round(dedup_content / seen_total, 2) if seen_total > 0 else 0.0
     # 增量空轮豁免（v0.34）：持续增量源一轮全 URL 属「已见基线」被跳过、0 产出是常态，
     # 非抓取失效——不判 empty，防短间隔调度下连续 empty 误告警。
+    # v0.38：空轮豁免只在「确实没有新 URL 可尝试」时成立（seen_new==0）。若本轮 seen_new>0
+    # 却 0 产出 = 抓到了新页面但没提出内容（常见：content_selector 不匹配详情页/页面结构变了），
+    # 属真实异常，应判 empty/bad 暴露，而不是沿用旧口径被误标成「增量全已见」掩盖掉。
     seen_skipped = int(stats.get("seen_skipped") or 0)
-    all_seen = bool(produced == 0 and seen_skipped > 0)
+    seen_new = int(stats.get("seen_new") or 0)
+    all_seen = bool(produced == 0 and seen_skipped > 0 and seen_new == 0)
     empty = bool(fetched > 0 and produced == 0 and not all_seen)
     # 0=关闭低文本判定；None/缺省 → 50。注意不能用 `or 50`（0 会被吞成 50）。
     min_text_len = settings.crawl_quality_min_text_len

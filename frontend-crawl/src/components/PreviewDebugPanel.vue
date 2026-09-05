@@ -51,8 +51,8 @@
         <section class="pd-stage">
           <div class="pd-stage-head">
             <div class="pd-seg" role="tablist" aria-label="预览视图">
-              <button type="button" :class="{ active: viewTab === 'html' }" @click="viewTab = 'html'">HTML 快照</button>
-              <button type="button" :class="{ active: viewTab === 'viz' }" @click="viewTab = 'viz'">可视化预览</button>
+              <button type="button" :class="{ active: viewTab === 'html' }" @click="goTab('html')">HTML 快照</button>
+              <button type="button" :class="{ active: viewTab === 'viz' }" @click="goTab('viz')">可视化预览</button>
             </div>
             <div v-if="result" class="pd-stage-stat">
               <span><b>{{ result.fetched }}</b> 次抓取</span><i></i><span><b>{{ result.count }}</b> 条命中</span>
@@ -192,6 +192,9 @@
                   <div class="pd-item-t">{{ it.title || '（无标题）' }}</div>
                   <div class="pd-item-u mono">{{ it.url }}</div>
                   <div v-if="it.content" class="pd-item-c">{{ it.content }}</div>
+                  <div v-if="it.fields && Object.keys(it.fields).length" class="pd-item-f">
+                    <span v-for="(v, k) in it.fields" :key="k" class="pd-item-fg">{{ k }}<span class="muted">＝</span>{{ v }}</span>
+                  </div>
                 </div>
               </div>
               <div v-else class="pd-empty small">
@@ -291,6 +294,11 @@ const renderWait = ref(clampWait(props.init.render_wait))
    browser 时父 run 会置 force_render='playwright'（调试期覆盖本次抓取；环境未装 playwright 自动降级静态） */
 const mode = ref('static')
 const viewTab = ref('html')  // html HTML 快照（首屏默认=实际抓到的字节） | viz 可视化预览（近似重渲染+命中高亮）
+/* 页签是否被用户手动切过：手动过就不再自动跳 viz（尊重用户此刻想看的视图）。
+   未手动且这次抓回 HTML + 有命中规则 → 自动落 viz，让「抓完即静态匹配高亮」一屏可见，
+   而不是让用户停在 HTML 源码文本上以为高亮没生效 / 要重新抓取。 */
+const tabManual = ref(false)
+function goTab(t) { tabManual.value = true; viewTab.value = t }
 const running = ref(false)
 const status = ref('idle')   // idle | running | done | fail
 const result = ref(null)     // /crawl/preview 响应 {ok, fetched, count, items, html, html_url, logs, message}
@@ -333,6 +341,8 @@ const RULE_GROUPS = [
   { key: 'content_selector', color: '#059669', label: '内容选择器' },
 ]
 const htmlStageReady = computed(() => htmlSnapshot.value && isHtmlBody.value && viewTab.value === 'viz')
+/* 存在任一命中规则（条目/内容选择器）→ 抓完可自动切可视化预览展示高亮 */
+const anyRule = computed(() => RULE_GROUPS.some(g => !!(draft[g.key] || '').trim()))
 
 const HTML_VIEW_MAX = 500000
 const htmlView = computed(() => {
@@ -568,6 +578,11 @@ async function startRun(forceFetch = false) {
       result.value = (r.data && r.data) || null
       status.value = (r.data && r.data.ok) ? 'done' : 'fail'
       if (!r.data || !r.data.ok) errText.value = (r.data && r.data.message) || '抓取失败（见右侧过程日志）'
+      /* 抓取成功 + 回传 HTML + 有命中规则 + 用户没手动切过页签 → 自动落「可视化预览」：
+         让静态匹配高亮在抓完这一下就可见（此前默认停 HTML 源码文本页，看不到任何描边）。 */
+      if (r.data && r.data.ok && !tabManual.value && /^\s*</.test((r.data.html || '')) && anyRule.value) {
+        viewTab.value = 'viz'
+      }
     }
   } catch (e) {
     status.value = 'fail'

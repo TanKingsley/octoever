@@ -141,3 +141,64 @@ def url_rows_csv(urls: list[dict]) -> bytes:
             vals.append("" if v is None else v)
         lines.append(",".join(_csv_escape(x) for x in vals))
     return "\n".join(lines).encode("utf-8-sig")
+
+
+# 站点台账导出列（固定顺序即 CSV 表头；id 属内部键不导，与入口链接导出同口径）。
+# access 块传输键拉平为独立列（B 轮站点级风控）；proxy/proxies 凭据永不导
+# （与 _redact_ds_for_api 脱敏同口径，跨实例迁移也不携带可内嵌 user:pass@ 的代理地址）。
+DS_EXPORT_COLS = ("name", "domain", "extra_domains", "category", "tags", "description",
+                  "site_remark", "enabled", "rate_per_min", "timeout", "retry", "render",
+                  "user_agent", "created_by", "created_at", "updated_at",
+                  "url_count", "linked_source_count")
+_DS_ACCESS_FLAT = ("rate_per_min", "timeout", "retry", "render", "user_agent")
+
+
+def _ds_export_row(ds: dict) -> list:
+    """站点台账行 → DS_EXPORT_COLS 顺序的单元格值序列。
+
+    列表字段（tags/extra_domains）分号连接；enabled 转「是/否」；access 数值键从 access 块取值。
+    """
+    ac = ds.get("access") if isinstance(ds.get("access"), dict) else {}
+    out = []
+    for c in DS_EXPORT_COLS:
+        if c in _DS_ACCESS_FLAT:
+            v = ac.get(c)
+        elif c == "enabled":
+            v = "是" if ds.get("enabled") else "否"
+        elif c in ("tags", "extra_domains"):
+            v = ";".join(str(x) for x in (ds.get(c) or []))
+        else:
+            v = ds.get(c)
+        out.append("" if v is None else v)
+    return out
+
+
+def ds_rows_csv(rows: list[dict]) -> bytes:
+    """站点台账清单 → CSV bytes（UTF-8 BOM + Excel 公式注入防护）。
+
+    全字段（DS_EXPORT_COLS）：名称/主域名/附加域/分类/标签/描述/备注/启停 +
+    access 传输键拉平 + 归属记账/时间/计数。入口链接内容不在此（各站 /urls/export 单导）。
+    """
+    lines = [",".join(_csv_escape(c) for c in DS_EXPORT_COLS)]
+    for ds in rows or []:
+        lines.append(",".join(_csv_escape(v) for v in _ds_export_row(ds)))
+    return "\n".join(lines).encode("utf-8-sig")
+
+
+def ds_rows_xlsx(rows: list[dict]) -> bytes:
+    """站点台账清单 → XLSX bytes（openpyxl；缺依赖 raise RuntimeError）。列同 ds_rows_csv。"""
+    try:
+        from openpyxl import Workbook
+    except ImportError as e:  # noqa: BLE001
+        raise RuntimeError("导出 xlsx 需要 openpyxl：pip install openpyxl") from e
+    from io import BytesIO
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "sites"
+    ws.append(list(DS_EXPORT_COLS))
+    for ds in rows or []:
+        ws.append([_sheet_cell(_csv_cell_safe(v)) for v in _ds_export_row(ds)])
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

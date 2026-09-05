@@ -167,7 +167,7 @@
                 <span class="muted" v-else>—</span>
                 <div class="spacer"></div>
                 <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" aria-label="编辑" @click="editUrl(u)"><span v-html="app.icons.edit"></span></button>
-                <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" aria-label="删除" :disabled="busyUrlDel.has(u.id)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
+                <button v-if="dsStore.canWrite" class="icon-btn hover-red" :class="{ 'arm-on': armed === u.id }" :title="armed === u.id ? '再次点击确认删除' : '删除'" aria-label="删除" :disabled="busyUrlDel.has(u.id)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else-if="armed === u.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
               </div>
               <!-- v0.35 模板血缘 + 备注行（独立于描述，避免挤占操作位；两者皆无则不占行） -->
               <div v-if="urlTplInfo(u) || (u.remark || '').trim()" class="ds-url-sub" style="margin-top:2px">
@@ -349,6 +349,7 @@ import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
+import { useArmConfirm } from '../utils/arm.js'
 
 const props = defineProps({ id: { type: String, default: '' }, initialTab: { type: String, default: 'info' } })
 const emit = defineEmits(['close'])
@@ -357,6 +358,8 @@ const dsStore = useDataSourceStore()
 const srcStore = useSourceStore()
 const ui = useUiStore()
 const confirm = useConfirmStore()
+/* 两击删除（v0.38.3）：入口链接行删除首击武装红钮「确认删除」，二击才删；无弹窗/toast */
+const { armed, press } = useArmConfirm()
 
 const tab = ref('info')
 const dsDetail = ref(null)   // 跨视图打开时按 id 拉的副本（不污染 dsStore.dataSources）
@@ -511,12 +514,13 @@ async function saveUrl() {
   finally { urlBusy.value = false }
 }
 async function removeUrl(u) {
-  if (!(await confirm.ask({ title: '删除入口链接', message: `${u.url}\n（已被采集源引用时后端将拒绝）`, danger: true, confirmText: '删除' }))) return
+  if (!press(u.id)) return  // 两击删除：首击武装，二击才真删（无弹窗/toast）
   busyUrlDel.add(u.id)
   try {
     await dsStore.removeUrl(props.id, u)
-  } catch (e) { app.t(e.message, 'error') }
-  finally { busyUrlDel.delete(u.id) }
+  } catch (e) {
+    /* 静默：守卫拦截行保留（removeUrl 已自吞失败返回 false，此兜底无 toast） */
+  } finally { busyUrlDel.delete(u.id) }
 }
 async function exportUrls() {
   if (!ds.value || !urls.value.length) return

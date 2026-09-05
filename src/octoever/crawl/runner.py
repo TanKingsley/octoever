@@ -42,6 +42,19 @@ def get_run_state(source_id: str) -> dict:
     return _run_state.get(source_id, {})
 
 
+def get_run_progress(run_id: int) -> dict | None:
+    """运行中任务行的实时进度（fetched / produced）。
+
+    引擎 on_progress 每抓一页节流同步进 _run_state（runner 进程内），DB 的 fetched/produced
+    只在收尾 finish_run 回写 —— 路由对 running 行用它做 live 覆盖。非 running / 未知 → None。
+    """
+    for st in _run_state.values():
+        if st.get("run_id") == run_id and st.get("running"):
+            return {"fetched": int(st.get("fetched") or 0),
+                    "produced": int(st.get("produced") or 0)}
+    return None
+
+
 def is_running(source_id: str) -> bool:
     cur = _run_state.get(source_id)
     return bool(cur and cur.get("running"))
@@ -64,11 +77,17 @@ def _running_count() -> int:
 
 
 async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit: int = 200,
-                     initial_retry_count: int = 0) -> dict:
+                     initial_retry_count: int = 0, continuous: bool = False,
+                     reuse_run_id: int | None = None) -> dict:
     """创建任务行 + 置运行态 + 后台执行。已在运行 → 抛 RuntimeError（路由转 409）。
 
     手动端点与调度器共用；source 必须是 approved + enabled（调用方负责校验）。
     当日配额已用尽 → 抛 QuotaExceeded（RuntimeError 子类）：手动端点转 429，调度器跳过。
+
+    `continuous`（真·单行持续任务，2026-09-05）：有定时的源，调度/重试轮次 find-or-reuse
+    一条 `continuous=1` 常驻父行（start_continuous_round），不再逐轮 start_run 新行；
+    manual / 历史分支 continuous=False 走原路径。`reuse_run_id` 仅日志断言用（重试复用父行）。
+    配额 reserve 在 continuous 下写进**轮次账本行** fetched 占坑，不污染父行累计。
 
     跨进程单飞（P0 生产加固）：per-source 分布式锁（crawl:run:{tenant}:{sid}，抢锁超时 5s，
     抢不到 = 另有实例在做 → 409）；锁内再查 crawl_runs 现有 running 行 —— 新于
@@ -76,7 +95,8 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
     `initial_retry_count`：重试链继承的已累计尝试数（调度重试阶段传入），使 max_retries 全局有效。
     """
     from .quota import QuotaExceeded, budget
-    from .runs_store import find_active_run, finish_run, start_run
+    from .runs_store import (fail_continuous_run, find_active_run, finish_run,
+                             finish_continuous_round, start_continuous_round, start_run)
 
     # 配额原子预留（B7）：租户级分布式锁内串行化「查余额 → 建行预留」，两个源并发启动
     # 不能同时过检（原实现先查余额、落账在 finish_run，跨源并发各读到同一余额 → 超配额）。
@@ -118,11 +138,25 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
                         age_hours = 0.0  # 解析失败视为新鲜 → 保守拒绝
                     if age_hours < stale_hours:
                         raise RuntimeError("该采集源正在抓取中，请稍候")
-                    finish_run(existing["id"], status="error", fetched=0, produced=0,
-                               error="运行超时被标记为失效（进程可能已崩溃）")
+                    if existing.get("continuous"):
+                        fail_continuous_run(existing["id"], "运行超时被标记为失效（进程可能已崩溃）")
+                    else:
+                        finish_run(existing["id"], status="error", fetched=0, produced=0,
+                                   error="运行超时被标记为失效（进程可能已崩溃）")
                     logger.info("[爬取运行][%s] 标记崩溃残留 running 行为失效: run_id=%s", sid, existing["id"])
-                run_id = start_run(tenant_id, sid, source.get("name", ""), trigger,
-                                   retry_count=initial_retry_count, reserve_fetched=reserve)
+                if continuous:
+                    started = start_continuous_round(
+                        tenant_id, sid, source.get("name", ""), trigger=trigger,
+                        reserve_fetched=reserve)
+                    run_id = int(started["run_id"])
+                    round_id = int(started["round_id"])
+                    if reuse_run_id and run_id != int(reuse_run_id):
+                        logger.warning("[爬取运行][%s] 持续任务父行漂移（期望 %s 实得 %s），以 DB 为准",
+                                       sid, reuse_run_id, run_id)
+                else:
+                    run_id = start_run(tenant_id, sid, source.get("name", ""), trigger,
+                                       retry_count=initial_retry_count, reserve_fetched=reserve)
+                    round_id = None
                 _run_state[sid] = {
                     "running": True,
                     "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -137,7 +171,8 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
                     _cancel_by_run_id[run_id] = cancel_event
     limit = max(1, min(1000, int(fetch_limit or 200)))
     task = asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event, budget_remaining,
-                                            trigger=trigger))
+                                            trigger=trigger, continuous=continuous,
+                                            round_id=round_id))
     # 登记在跑任务：优雅停机排干 + 完成即出集（done_callback 收到 task 参数，set.discard 直接吞）
     _INFLIGHT.add(task)
     task.add_done_callback(_INFLIGHT.discard)
@@ -169,7 +204,8 @@ async def drain_inflight_runs(timeout: float = 30) -> int:
 async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: int,
                        cancel_event: asyncio.Event | None = None,
                        fetch_budget: int | None = None,
-                       trigger: str = "manual") -> None:
+                       trigger: str = "manual", continuous: bool = False,
+                       round_id: int | None = None) -> None:
     """后台执行：run_crawl → 漂移评估 → 落库/快照 → 任务行完成回写。异常写 error 不悬挂。
 
     手动终止（stop 端点置位 cancel_event → run_crawl 抛 CrawlCancelled）按
@@ -177,6 +213,8 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
 
     `trigger`：决定失败是否布防自动重试（仅 schedule/schedule_retry），并据此在
     **终局失败**（非取消、且重试已耗尽）时触发采集任务失败告警。
+    `continuous`/`round_id`：持续任务轮次 —— 收尾不 terminalize 而是调
+    finish_continuous_round（父行累加 fetched/produced + 刷新最近一轮，轮次写账本）。
     """
     from .access import effective_source, pause_site
     from .anticrawl import AntiCrawlBlocked, pause_source
@@ -184,7 +222,7 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     from .drift import hit_rate, record_run
     from .persist import persist_crawl_results
     from .quality import evaluate_quality, record_quality
-    from .runs_store import finish_run, is_retryable_error
+    from .runs_store import finish_continuous_round, finish_run, is_retryable_error
     from . import seen_store
 
     sid = source["id"]
@@ -216,11 +254,20 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             # B 轮唯一 merge 点：已归属源 → 站点 access 覆盖传输字段 + UA（会话凭据留源级）。
             # 只喂 run_crawl；record_run/persist/quality/alerts 仍用原存储 source（快照不烘焙站点档）。
             run_source = effective_source(source, tenant_id)
+            # 实时进度回传：引擎每抓一页节流同步进进程内运行态（fetched/produced）。
+            # 同一 task 内单线程执行，无需额外加锁；路由侧 get_run_progress 读取后对 running
+            # 任务行做 live 覆盖 → 任务页 / 驾驶舱 3s 轮询即见实况（DB 行只在收尾回写）。
+            async def _push_progress(p: dict) -> None:
+                cur = _run_state.get(sid)
+                if cur and cur.get("running"):
+                    cur["fetched"] = int(p.get("fetched") or 0)
+                    cur["produced"] = int(p.get("produced") or 0)
             items = await run_crawl(run_source, emit_log=emit, tenant_id=tenant_id,
                                     fetch_limit=fetch_limit, stats=stats,
                                     cancel_event=cancel_event, fetch_budget=fetch_budget,
                                     seen_baseline=seen_baseline if incremental else None,
-                                    seen_out=newly_seen if incremental else None)
+                                    seen_out=newly_seen if incremental else None,
+                                    on_progress=_push_progress)
             failed_urls = stats.get("failed_urls", [])
             try:
                 await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)
@@ -304,13 +351,23 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
                         "base_seconds": settings.crawl_retry_base_seconds,
                         "cap_seconds": settings.crawl_retry_cap_seconds,
                     }
-                result = finish_run(run_id, status=status, fetched=fetched, produced=produced,
-                                    error=error,
-                                    target_table=persist.get("target_table", ""),
-                                    datasource_id=persist.get("datasource_id", ""),
-                                    failed_urls=failed_urls, retry_policy=retry_policy,
-                                    quality_flags=json.dumps(quality, ensure_ascii=False)
-                                    if quality is not None else "")
+                if continuous and round_id:
+                    result = finish_continuous_round(
+                        run_id, round_id, status=status, fetched=fetched, produced=produced,
+                        error=error,
+                        target_table=persist.get("target_table", ""),
+                        datasource_id=persist.get("datasource_id", ""),
+                        failed_urls=failed_urls, retry_policy=retry_policy,
+                        quality_flags=json.dumps(quality, ensure_ascii=False)
+                        if quality is not None else "")
+                else:
+                    result = finish_run(run_id, status=status, fetched=fetched, produced=produced,
+                                        error=error,
+                                        target_table=persist.get("target_table", ""),
+                                        datasource_id=persist.get("datasource_id", ""),
+                                        failed_urls=failed_urls, retry_policy=retry_policy,
+                                        quality_flags=json.dumps(quality, ensure_ascii=False)
+                                        if quality is not None else "")
             except Exception as e:
                 logger.error("[爬取运行][%s] 任务行回写失败: %s", sid, type(e).__name__)
                 result = {"scheduled": False}

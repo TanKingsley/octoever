@@ -4,7 +4,7 @@
 权限：读 = viewer；写 = admin（数据源是业务台账，非采集执行配置）。
 
 注意：
-- 字面路径（batch-import / urls/batch）必须声明在 {ds_id} 参数路由之前，防路由遮蔽；
+- 字面路径（batch-import / urls/batch / export）必须声明在 {ds_id} 参数路由之前，防路由遮蔽；
 - 本模块不 import crawl.routes（避免与 source_store/routes 成环），store 从同一 cfg 读关联。
 """
 
@@ -14,6 +14,7 @@ import copy
 import csv
 import io
 import logging
+from datetime import date
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -21,7 +22,7 @@ from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .data_source_store import DS_CATEGORIES, URL_TYPES, get_data_source_store
-from .export import url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
+from .export import ds_rows_csv, ds_rows_xlsx, url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
 from .security import bare_domain, find_blacklisted, find_internal_targets
 from .template_store import get_crawl_template_store
 
@@ -210,6 +211,37 @@ async def batch_import_data_sources(req: dict, request: Request):
     errors.extend({"line": candidates[de["index"]]["line"], "reason": de["reason"]} for de in dedup_errors)
     _log(request, "数据源批量导入", f"added={added} skipped={skipped} errors={len(errors)}")
     return {"added": added, "skipped": skipped, "errors": errors}
+
+
+@router.get("/data-sources/export")
+async def export_data_sources(request: Request, format: str = "csv"):
+    """站点台账批量导出为 CSV/XLSX（盘点 / 归档 / 交接用）。
+
+    全字段（export.DS_EXPORT_COLS）：名称/主域名/附加授权域/分类/标签/描述/备注/启停 +
+    access 传输键拉平（rate/timeout/retry/render/user_agent）+ 记账/时间/计数。
+    与入口链接导出的边界：**入口链接内容不在此**（各站 GET .../urls/export 单导，本导出只给 url_count）。
+
+    凭据键 proxy/proxies 永不导（_redact_ds_for_api 兜底置空，防内嵌 user:pass@ 泄漏）；
+    权限 admin+（与批量导入同面）。字面路径须先于 {ds_id} 声明（防路由遮蔽，见模块头注释）。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    rows = [_redact_ds_for_api(it) for it in _store().list(tenant)]
+    fmt = (format or "csv").strip().lower()
+    if fmt == "xlsx":
+        content = ds_rows_xlsx(rows)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ext = "xlsx"
+    else:
+        content = ds_rows_csv(rows)
+        media = "text/csv; charset=utf-8"
+        ext = "csv"
+    _log(request, "导出站点台账", f"rows={len(rows)} fmt={ext}")
+    return Response(
+        content=content,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="sites_{date.today().isoformat()}.{ext}"'},
+    )
 
 
 @router.post("/data-sources")

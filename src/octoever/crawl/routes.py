@@ -31,8 +31,10 @@ from .engine import _INCREMENTAL_TYPES, run_crawl
 from .fetcher import CrawlFetcher
 from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
-from .runner import get_cancel_event, get_run_state, launch_run
+from .runner import get_cancel_event, get_run_progress, get_run_state, launch_run
+from .runs_store import delete_runs as _delete_runs
 from .runs_store import get_run as _get_run
+from .runs_store import list_occurrences as _list_occurrences
 from .runs_store import list_runs as _list_runs
 from .security import (
     BlacklistBlocked,
@@ -883,8 +885,12 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         "ok": True,
         "fetched": stats.get("fetched", 0),
         "count": len(items),
+        # 自定义字段（parse.fields）平铺在 item 里 → 剥核心键后按 {字段名: 值} 透出给面板
         "items": [{"url": it.get("_url", ""), "title": it.get("_title", ""),
-                   "content": (it.get("content") or "")[:300]} for it in items],
+                   "content": (it.get("content") or "")[:300],
+                   "fields": {k: str(v)[:200] for k, v in it.items()
+                              if k not in ("ref", "content", "_url", "_title", "_crawled_at") and v}}
+                  for it in items],
         "html": stats.get("first_html", ""),
         "html_url": stats.get("first_url", ""),
         "logs": logs[-50:],
@@ -997,42 +1003,108 @@ async def delete_source_version(version_id: int, request: Request):
 
 # ── 任务历史（crawl_runs 持久化） ──
 
+def _live_overlay(it: dict) -> None:
+    """running 任务的实时进度覆盖。
+
+    DB fetched/produced 只在收尾回写，running 期间用引擎进程内实况（runner._run_state）覆盖。
+    - 普通行 / occurrences 账本轮：直接覆盖 fetched/produced（账本轮是"一次执行"，进度属本轮）；
+    - 持续任务父行（continuous、非账本轮）：**累计值不覆盖**（那才是用户看的总量），本轮实况放
+      round_live；账本轮进度记在父 run_id 下 → 按 round_of 找父 run_id 取实况。
+    """
+    if not it or it.get("status") != "running":
+        return
+    pid = int(it.get("round_of") or it.get("id") or 0)
+    p = get_run_progress(pid)
+    if not p:
+        return
+    it["live"] = True  # 前端识别「实时值」，进度数字带脉动等动效
+    if it.get("continuous") and not it.get("round_of"):
+        it["round_live"] = {"fetched": int(p.get("fetched") or 0),
+                            "produced": int(p.get("produced") or 0)}
+    else:
+        it["fetched"] = int(p.get("fetched") or 0)
+        it["produced"] = int(p.get("produced") or 0)
+
+
 @router.get("/tasks")
 async def list_crawl_tasks(request: Request, page: int = 1, page_size: int = 20,
-                           source_id: str = "", status: str = "", time: str = ""):
+                           source_id: str = "", status: str = "", time: str = "",
+                           view: str = ""):
     """任务历史列表（started_at 倒序），服务端分页 + 过滤。
 
     - page / page_size：分页（page_size 上限 500），返回 {items, total} 信封
     - source_id：按采集源过滤（空 = 全部）
     - status：running / success / error / cancelled（空 = 全部）
     - time：1h / 24h / 7d（按 started_at 最近 N 小时）或 YYYY-MM-DD（该自然日，空 = 全部）
+    - view：默认 lines = 持续任务父行单行视图（continuous 行带 rounds 累计/最近一轮终局）；
+      view=runs = **occurrences**（非 continuous 行 ∪ 账本轮，每条=一次执行）——近期事件线 /
+      热力图 / 按源明细读 occurrences，避免把父行累计当单次执行。
     """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
-    items, total = _list_runs(tenant, source_id.strip() or None, page=page, page_size=page_size,
-                              status=status.strip(), time_range=time.strip())
+    view = (view or "").strip().lower()
+    if view == "runs":
+        items, total = _list_occurrences(tenant, source_id.strip() or None, page=page,
+                                         page_size=page_size, status=status.strip(),
+                                         time_range=time.strip())
+    else:
+        items, total = _list_runs(tenant, source_id.strip() or None, page=page, page_size=page_size,
+                                  status=status.strip(), time_range=time.strip())
+    # 运行中任务行实时进度覆盖（_live_overlay：父行累计不动、本轮进 round_live；账本轮直接覆盖）
+    for it in items:
+        _live_overlay(it)
     return {"items": items, "total": total, "page": max(1, int(page)),
             "page_size": max(1, min(int(page_size), 500))}
 
 
 @router.get("/tasks/{run_id}")
 async def get_crawl_task(run_id: int, request: Request):
-    """任务详情（含 failed_urls 失败 URL 样本）。"""
+    """任务详情（含 failed_urls 失败 URL 样本）。
+
+    持续任务父行（continuous=1）：status/时间/fetched/produced=最近一轮终局，另带 rounds 累计数
+    与 live/round_live（运行中）。账本轮（occurrence）无独立详情，其归属父行由此端点按 run_id 查。
+    """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
     run = _get_run(tenant, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    _live_overlay(run)
     return run
+
+
+@router.post("/tasks/batch-delete")
+async def batch_delete_crawl_tasks(payload: dict, request: Request):
+    """批量删除任务历史记录（editor+，与手动终止同级权限；字面路径先于 {run_id} 单段路由）。
+
+    只删 crawl_runs 台账行：留存快照（crawl_versions）/ 落库表数据保留（版本仍可在源档案查/导）。
+    body: {ids: [int, ...]}（上限 500）。运行中的任务跳过不删（返回 skipped_running，前端提示），
+    **在用的持续任务父行**（源仍 approved+enabled）跳过不删（返回 skipped_continuous，前端提示
+    先停用/删源再清理）；终局行（success / error / cancelled）删除。不存在/非本租户 id 幂等忽略。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    try:
+        ids = [int(i) for i in ((payload or {}).get("ids") or [])]
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="ids 必须是整数数组")
+    if not ids:
+        raise HTTPException(status_code=400, detail="请选择要删除的任务")
+    deleted, running, skipped_continuous = _delete_runs(tenant, ids[:500])
+    _log(request, "批量删除任务记录",
+         f"count={deleted} skipped_running={len(running)} skipped_continuous={len(skipped_continuous)}")
+    return {"deleted": deleted, "skipped_running": running, "skipped_continuous": skipped_continuous}
 
 
 @router.get("/tasks/{run_id}/export")
 async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000, format: str = "csv"):
     """任务结果导出：落库表（target_table）或留存快照 → CSV/XLSX 下载。
 
-    - target_table 非空：读业务表（format=csv 与原实现一致；xlsx 走 openpyxl）；
-    - target_table 空（output.mode=none/file 的 run）：有留存快照则从 snap.data 生成
-      （file 模式 artifact 命中先取现成文件），无留存 → 400（保 test_export_guards）；
+    - target_table 非空：读业务表。持续任务父行落库 = 逐轮累积的整份 → 整表导出即整份累积；
+    - target_table 空（output.mode=none/file）：单次任务从最近留存快照生成（file artifact 命中
+      先取现成文件）；**持续任务父行**每轮留存快照只含本轮行 → 全量快照按 source_ref 合成
+      整份累积后渲染（本轮就是"把增量并进去再导出"）；
+    - 无留存/空 → 400（保 test_export_guards）；
     - format: csv|xlsx（默认 csv）；CSV 带 BOM + Excel 公式注入防护。
     """
     _require_role(request, "viewer")
@@ -1049,7 +1121,6 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
         "csv": "text/csv; charset=utf-8",
         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }[fmt]
-    from .artifacts import resolve_run_artifact
     from .export import render_rows, run_rows_csv, snapshot_row_xlsx, table_rows
 
     if run.get("target_table"):
@@ -1067,8 +1138,21 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
                 raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
             content = snapshot_row_xlsx(rws)
         fname = f"task_{run_id}_{run['target_table']}.{fmt}"
+    elif run.get("continuous"):
+        # 持续任务父行未落库：留存快照每轮一份、只含本轮行 → 全量按 source_ref 合成整份累积
+        from .versioning import all_snapshots_for_task, merge_rows_by_ref
+
+        row_buffer: list[dict] = []
+        for _snap in all_snapshots_for_task(tenant, str(run_id)):
+            row_buffer.extend(_snap.get("data") or [])
+        merged = merge_rows_by_ref(row_buffer)
+        if not merged:
+            raise HTTPException(status_code=400, detail="该持续任务未落库且无留存数据，无可导出的数据")
+        content = render_rows(merged, fmt)
+        fname = f"task_{run_id}.{fmt}"
     else:
-        # 未落库：从留存快照导出（file 模式 artifact 命中先取现成文件）
+        # 单次未落库任务：从留存快照导出（file 模式 artifact 命中先取现成文件）
+        from .artifacts import resolve_run_artifact
         from .versioning import latest_snapshot_for_task
 
         snap = latest_snapshot_for_task(tenant, str(run_id))
@@ -1097,30 +1181,51 @@ async def get_run_delivery(run_id: int, request: Request):
     """跑后投放元数据：run 是否已落库 + 留存快照 + 源产出去向 mode/文件产物状态。
 
     viewer 可读（供任务面的「推送落库/导出」按钮状态判断）；mode 从留存快照的脱敏源配置读，
-    旧源快照无 mode → ""（前端按「已落库与否」呈现）。
+    旧源快照无 mode → ""（前端按「已落库与否」呈现）。持续任务父行未落库时每轮留存快照只含
+    本轮行 → 按累积合并行数报 retained（导出/推送的那份才是用户可消费的整份），file artifact
+    只含最近一轮，父行视图下不再单列。
     """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
     run = _get_run(tenant, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    from .artifacts import resolve_run_artifact
-    from .versioning import latest_snapshot_for_task
+    from .versioning import all_snapshots_for_task, latest_snapshot_for_task, merge_rows_by_ref
 
-    snap = latest_snapshot_for_task(tenant, str(run_id))
+    cumulative = bool(run.get("continuous")) and not bool(run.get("target_table"))
     retained = None
     mode = ""
     default_format = "csv"
-    if snap:
-        retained = {"id": snap["id"], "row_count": snap["row_count"],
-                    "snapshot_at": snap["snapshot_at"]}
-        out = (snap.get("config") or {}).get("output") or {}
-        mode = (out.get("mode") or "").strip().lower()
-        default_format = (out.get("file_format") or "csv").strip().lower()
-        if default_format not in ("csv", "xlsx"):
-            default_format = "csv"
+    if cumulative:
+        # 持续父行未落库：合并累计行数 = 留存快照并集（跨轮按 source_ref 去重后的整份）
+        buffer: list[dict] = []
+        snaps = all_snapshots_for_task(tenant, str(run_id))
+        for _snap in snaps:
+            buffer.extend(_snap.get("data") or [])
+        if snaps:
+            merged = merge_rows_by_ref(buffer)
+            last = snaps[-1]
+            retained = {"id": last["id"], "row_count": len(merged),
+                        "snapshot_at": last["snapshot_at"]}
+            out = (last.get("config") or {}).get("output") or {}
+            mode = (out.get("mode") or "").strip().lower()
+            default_format = (out.get("file_format") or "csv").strip().lower()
+            if default_format not in ("csv", "xlsx"):
+                default_format = "csv"
+    else:
+        snap = latest_snapshot_for_task(tenant, str(run_id))
+        if snap:
+            retained = {"id": snap["id"], "row_count": snap["row_count"],
+                        "snapshot_at": snap["snapshot_at"]}
+            out = (snap.get("config") or {}).get("output") or {}
+            mode = (out.get("mode") or "").strip().lower()
+            default_format = (out.get("file_format") or "csv").strip().lower()
+            if default_format not in ("csv", "xlsx"):
+                default_format = "csv"
     artifact = None
-    if mode == "file" and retained:
+    if mode == "file" and retained and not cumulative:
+        from .artifacts import resolve_run_artifact
+
         f = resolve_run_artifact(tenant, run_id, default_format)
         artifact = {
             "format": default_format,
@@ -1132,6 +1237,7 @@ async def get_run_delivery(run_id: int, request: Request):
         "run_id": run_id,
         "status": run.get("status") or "",
         "produced": run.get("produced") or 0,
+        "rounds": run.get("rounds") or 0,
         "landed": bool(run.get("target_table")),
         "target_table": run.get("target_table") or "",
         "datasource_id": run.get("datasource_id") or "",
@@ -1149,6 +1255,8 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
     body: {datasource_id?, target_table?, conflict_strategy?}
     - datasource_id 空 = 空间默认库；非空须存在于 ds_* 台账（防拼错静默落默认库）；
     - target_table 空 = 兜底该源 id（safe_table_name 防注入）；
+    - 持续任务父行（continuous=1）未落库：各轮留存快照只含本轮行 → 按 source_ref 合成整份累积
+      后整份推送（一次性物化快照；之后 output=none/file 的新轮仍走留存，如需再次推送须先删表归零）；
     - 守卫：404 → running 409 → 已落库 400 → 无留存 400 → ds 不存在 400；
     - 推送成功：restore/as-of/版本列表可用，run 落库表列/NL2SQL 深链随之出现。
     """
@@ -1168,12 +1276,27 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
     if run.get("target_table"):
         raise HTTPException(status_code=400, detail=f"该任务已落库（{run['target_table']}），无需重复推送")
 
-    snap = latest_snapshot_for_task(tenant, str(run_id))
-    if snap is None:
-        raise HTTPException(status_code=400, detail="该任务无留存快照，无法推送落库")
-    rows = snap.get("data") or []
-    if not rows:
-        raise HTTPException(status_code=400, detail="该任务留存快照为空，无法推送落库")
+    # 持续任务父行未落库：留存快照每轮一份、只含本轮行 → 全量按 source_ref 合成整份累积后推送；
+    # 单次任务：最近留存快照即整份。push_config 供投放快照记录（脱敏源配置）。
+    if run.get("continuous"):
+        from .versioning import all_snapshots_for_task, merge_rows_by_ref
+
+        snaps = all_snapshots_for_task(tenant, str(run_id))
+        buffer: list[dict] = []
+        for _s in snaps:
+            buffer.extend(_s.get("data") or [])
+        rows = merge_rows_by_ref(buffer)
+        if not rows:
+            raise HTTPException(status_code=400, detail="该持续任务无留存数据，无法推送落库")
+        push_config = snaps[-1].get("config") if snaps else None
+    else:
+        snap = latest_snapshot_for_task(tenant, str(run_id))
+        if snap is None:
+            raise HTTPException(status_code=400, detail="该任务无留存快照，无法推送落库")
+        rows = snap.get("data") or []
+        if not rows:
+            raise HTTPException(status_code=400, detail="该任务留存快照为空，无法推送落库")
+        push_config = snap.get("config")
 
     body = req or {}
     datasource_id = (body.get("datasource_id") or "").strip()
@@ -1182,7 +1305,7 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
                             detail="数据源不存在，请检查 datasource_id（留空 = 空间默认库）")
     target_table = (body.get("target_table") or "").strip()
     if not target_table:
-        target_table = snap.get("source_id") or run.get("source_id") or "crawl_landing"
+        target_table = run.get("source_id") or "crawl_landing"
     strategy = (body.get("conflict_strategy") or "skip").strip().lower()
     if strategy not in ("skip", "overwrite", "append"):
         strategy = "skip"
@@ -1207,10 +1330,10 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
     # 记「具体投放」快照（target_table 有值），供 restore/as-of/落库表列/版本列表
     snapshot_id = record_snapshot(
         tenant,
-        snap.get("source_id") or run.get("source_id") or "",
-        snap.get("source_name") or run.get("source_name") or "",
+        run.get("source_id") or "",
+        run.get("source_name") or "",
         target_table, datasource_id, str(run_id), rows,
-        config=snap.get("config"),
+        config=push_config,
     )
     update_run_delivery(run_id, target_table=target_table, datasource_id=datasource_id)
     _log(request, "任务推送落库", f"run_id={run_id} table={target_table} ds={datasource_id} "

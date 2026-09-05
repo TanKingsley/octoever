@@ -36,6 +36,11 @@ from .versioning import cleanup_expired_versions
 logger = logging.getLogger(__name__)
 
 
+def _continuous_enabled() -> bool:
+    """真·单行持续任务开关：开 → 定时/重试轮次复用常驻父行；关 → 退回旧语义每轮新行。"""
+    return bool(settings.crawl_continuous_schedule)
+
+
 def _next_local_midnight() -> datetime:
     """下一个本地自然日 00:00 —— 每日配额重置点（B11 防死循环）。
 
@@ -121,7 +126,10 @@ class CrawlScheduler:
                 self._last_triggered[sid] = minute_key
                 logger.info("⏰ 爬虫定时触发: [%s] @ %s", source.get("name"), minute_key)
                 try:
-                    await launch_run(source, self._tenant_id, trigger="schedule")
+                    # 真·单行持续任务：有定时源走常驻父行复用（crawl_continuous_schedule 开时），
+                    # 每轮不新建 crawl_runs 行，只写 crawl_run_rounds 账本并累加父行。
+                    await launch_run(source, self._tenant_id, trigger="schedule",
+                                     continuous=_continuous_enabled())
                 except RuntimeError as e:
                     due_skipped += 1  # 配额/单飞锁等拦截 → 下轮再试
                     logger.warning("⏰ 爬虫定时触发被拦截 [%s]: %s", source.get("name"), e)
@@ -176,8 +184,14 @@ class CrawlScheduler:
             attempt = int(row.get("retry_count") or 0) + 1
             logger.info("⏰ 爬虫重试触发: [%s] 原任务=%s 第 %s 次尝试", source.get("name"), row["id"], attempt)
             try:
-                await launch_run(source, self._tenant_id, trigger="schedule_retry",
-                                 initial_retry_count=int(row.get("retry_count") or 0))
+                # 持续任务父行的自动重试：复用同一父行（不再另开行），
+                # 失败计数在父行单行上由 finish_continuous_round 累加。
+                if row.get("continuous") and _continuous_enabled():
+                    await launch_run(source, self._tenant_id, trigger="schedule_retry",
+                                     continuous=True, reuse_run_id=row.get("id"))
+                else:
+                    await launch_run(source, self._tenant_id, trigger="schedule_retry",
+                                     initial_retry_count=int(row.get("retry_count") or 0))
             except QuotaExceeded:
                 # B11：claim 后 launch 时配额被并发耗尽（竞态）→ 同退避到配额重置点，
                 # 而非每 5 分钟重排（当天配额不会恢复，空转死循环）。

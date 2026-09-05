@@ -312,6 +312,56 @@ def ensure_crawl_run_quality_columns(engine) -> list[str]:
     return added
 
 
+# ── 幂等补列/建表：持续任务父行 + 轮次账本（2026-09-05） ──
+
+_CRAWL_RUN_CONTINUOUS_COLS = [
+    ("continuous", "INTEGER NOT NULL DEFAULT 0"),
+    ("rounds", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
+def ensure_crawl_run_continuous_columns(engine) -> list[str]:
+    """给已有 crawl_runs 表补 continuous / rounds 列（幂等，跨 SQLite/MySQL）。
+
+    防「重启新代码但迁移未 upgrade」时持续任务 find-or-reuse 缺列报错。与上述
+    ensure_crawl_run_quality_columns 同一模式：create_all 不碰已有表，自省再 ALTER。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    if "crawl_runs" not in inspector.get_table_names():
+        return []
+    existing = {c["name"] for c in inspector.get_columns("crawl_runs")}
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in _CRAWL_RUN_CONTINUOUS_COLS:
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE crawl_runs ADD COLUMN {col} {ddl}"))
+                added.append(col)
+        conn.commit()
+    if added:
+        logger.info(f"📋 crawl_runs 表补列: {', '.join(added)}")
+    return added
+
+
+def ensure_crawl_run_rounds_table(engine) -> bool:
+    """已有 meta 库缺 crawl_run_rounds 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    live DB 已 `alembic upgrade` 时是 no-op；未 upgrade 仅重启新代码时兜底，
+    保证持续任务每轮写账本不因缺表报错。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .crawl import CrawlRound
+
+    inspector = sa_inspect(engine)
+    if "crawl_run_rounds" in inspector.get_table_names():
+        return False
+    CrawlRound.__table__.create(engine)
+    logger.info("📋 crawl_run_rounds 表已创建（幂等兜底）")
+    return True
+
+
 # ── 幂等补列：对话轮次 / 查询历史加 rag_meta（RAG 召回证据 + 片段持久化） ──
 
 _RAG_META_TABLES = {

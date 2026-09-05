@@ -135,6 +135,13 @@ def init_meta_db() -> None:
         ensure_crawl_run_quality_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ crawl_runs 补 quality_flags 失败（不影响启动，后续质量护栏标注不可用）: {e}")
+    # crawl_runs 补 continuous/rounds + 建 crawl_run_rounds（真·单行持续任务，2026-09-05）
+    try:
+        from .utilities import ensure_crawl_run_continuous_columns, ensure_crawl_run_rounds_table
+        ensure_crawl_run_continuous_columns(engine)
+        ensure_crawl_run_rounds_table(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ crawl_runs 持续任务补列/建轮次账本失败（不影响启动，后续持续任务不可用）: {e}")
     # users 补 external_id / identity_provider（SSO/OIDC 单点登录，防「重启新代码但迁移未升级」时 SSO 接口缺列）
     try:
         from .utilities import ensure_user_sso_columns

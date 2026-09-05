@@ -25,13 +25,14 @@ import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+from typing import Awaitable, Callable
 
 from ..config import settings
 from . import metrics
 from .anticrawl import AntiCrawlBlocked
 from .fetcher import CrawlFetcher
-from .parser import (api_to_text, extract_links, extract_text, extract_title, extract_urls_from_json,
-                     parse_sitemap)
+from .parser import (api_to_text, extract_field, extract_links, extract_text, extract_title,
+                     extract_urls_from_json, parse_sitemap)
 from .robots import RobotsChecker
 from .security import BlacklistBlocked, extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
 
@@ -92,6 +93,39 @@ def _int(v, default: int) -> int:
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+# 自定义字段禁用名：与引擎核心键 / 落库列 / 幂等键撞名（source_store._FIELD_RESERVED_NAMES 同集，
+# 此处双保险防裸 dict 源配置直灌）。字段以独立列落库，撞名会覆盖 url/content/title 等语义列。
+_FIELDS_RESERVED = frozenset({
+    "ref", "content", "url", "title", "source_ref", "task_id", "id", "index",
+    "_title", "_url", "_crawled_at", "created_at",
+})
+
+
+def _fields_from(body: str, parse_cfg) -> dict:
+    """按解析配置的自定义字段表逐条取值 → {字段名: 值}。全程防御，取值异常置空。
+
+    兼容归一化（[{name, selector}]）与前端裸 dict 直灌（preview 走 run_crawl 前未归一）。
+    """
+    if not body:
+        return {}
+    fields = parse_cfg.get("fields") if isinstance(parse_cfg, dict) else None
+    if not isinstance(fields, list):
+        return {}
+    out: dict = {}
+    for f in fields:
+        if not isinstance(f, dict):
+            continue
+        name = str(f.get("name") or "").strip()[:40]
+        sel = str(f.get("selector") or "").strip()[:300]
+        if not name or not sel or name in out or name in _FIELDS_RESERVED:
+            continue
+        try:
+            out[name] = extract_field(body, sel)
+        except Exception:
+            out[name] = ""
+    return {k: v for k, v in out.items() if v}  # 命中非空才带上
 
 
 # JS 渲染取帧稳定化（v0.37）：fetch.render_wait 硬顶 30s；fetch_cfg 缺失该键时兜底全局默认
@@ -181,6 +215,8 @@ async def run_crawl(
     fetch_budget: int | None = None,
     seen_baseline: set[str] | None = None,
     seen_out: list[str] | None = None,
+    on_progress: Callable[[dict], Awaitable[None]] | None = None,
+    progress_interval: float = 0.5,
 ) -> list[dict]:
     """执行一次采集，返回 `[{ref, content, _crawled_at, _url, _title}, ...]`。
 
@@ -197,6 +233,9 @@ async def run_crawl(
       list_page/sitemap 时，`seen_baseline` 为源级「已见 URL」整集（由 runner 从 crawl_seen
       装载），本轮只对新 detail 发详情请求；成功抓到的新 URL 就地 append 进 `seen_out`
       （runner 收尾持久化）。两参缺省时行为与旧版完全一致；试抓（preview）不套基线。
+    - `on_progress`：可选**进度回传**钩子 `async ({fetched, produced}) -> None`——每成功抓到一页
+      节流（`progress_interval` 秒）调一次，供任务页/驾驶舱展示实时进度；缺省 None 零开销。
+      回传内抛异常会被吞掉（进度显示是尽力而为，绝不中断采集主流程）。
     """
     emit_log = emit_log or (lambda level, msg: None)
     if stats is not None:
@@ -314,6 +353,7 @@ async def run_crawl(
         metrics.fetch(source_id, tenant_id, outcome)
         if stats is not None:
             stats["fetched"] = stats.get("fetched", 0) + 1  # 抓取计数（含列表页与详情页）
+        await _report_progress()  # 实时进度：与 stats.fetched 同口径（任何 HTTP 状态都计一页）
         # 反爬自适应（默认关）：403/429 → 退避；连续超阈值 → 抛 AntiCrawlBlocked 终止本轮，
         # 由 runner 落暂停态 + 告警。未达阈值时正常返回（调用方按 HTTP 4xx 记失败继续）。
         if anticrawl and status in (403, 429):
@@ -369,7 +409,7 @@ async def run_crawl(
         seen_urls: set[str] = set()
         seen_content: set[str] = set()
     
-        def _emit(url: str, text: str, title: str = "") -> None:
+        def _emit(url: str, text: str, title: str = "", fields: dict | None = None) -> None:
             text = (text or "").strip()
             if not text:
                 return
@@ -381,15 +421,38 @@ async def run_crawl(
                 emit_log("INFO", f"内容去重跳过 {url}")
                 return
             seen_content.add(h)
-            items.append({
+            item = {
                 "ref": f"crawl:{url}",
                 "content": text,
                 "_crawled_at": _now_iso(),
                 "_url": url,
                 "_title": title,
-            })
+            }
+            # 自定义字段：命中非空 → 平铺进 item（落库端自动补列）；撞保留名丢弃双保险
+            for k, v in (fields or {}).items():
+                if v and k not in _FIELDS_RESERVED:
+                    item[k] = v
+            items.append(item)
             metrics.item_produced(source_id, tenant_id)
-    
+
+        _progress_last = [0.0]
+        async def _report_progress() -> None:
+            """每成功抓取一页后调用：节流把实时进度喂给 on_progress（fetched 页数 / produced 产出条数）。
+            内层异常静默吞掉——进度是尽力而为的观测，绝不中断抓取主流程。"""
+            if on_progress is None:
+                return
+            now = time.monotonic()
+            if now - _progress_last[0] < progress_interval:
+                return
+            _progress_last[0] = now
+            try:
+                await on_progress({
+                    "fetched": int(stats.get("fetched") or 0) if stats is not None else 0,
+                    "produced": len(items),
+                })
+            except Exception:
+                pass
+
         # ── 1. 收集详情页 URL ──
         src_type = source.get("type")
         parse_cfg = source.get("parse") or {}
@@ -577,14 +640,14 @@ async def run_crawl(
                     continue
                 _save_raw(url, body)
                 text = extract_text(body, content_selector="")  # 整站模式取整页正文
-                title = extract_title(body)
+                title = extract_title(body, selector=(parse_cfg.get("title_selector") or ""))
                 is_content = bool((text or "").strip()) and len((text or "").strip()) >= min_content_len
                 if stats is not None:
                     stats["list_total"] += 1
                     if is_content:
                         stats["content_hit"] = stats.get("content_hit", 0) + 1
                 if is_content:
-                    _emit(url, text, title)
+                    _emit(url, text, title, _fields_from(body, parse_cfg))
                 if depth >= max_depth:
                     emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)}")
                     continue
@@ -659,8 +722,8 @@ async def run_crawl(
                 stats["detail_total"] += 1
                 if (text or "").strip():
                     stats["content_hit"] += 1
-            title = extract_title(body)
-            _emit(u, text, title)
+            title = extract_title(body, selector=(parse_cfg.get("title_selector") or ""))
+            _emit(u, text, title, _fields_from(body, parse_cfg))
             processed += 1
             emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
     

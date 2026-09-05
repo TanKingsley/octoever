@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -274,6 +275,49 @@ def latest_snapshot_for_task(tenant_id: str, task_id: str) -> dict | None:
         return _row_to_dict(row, with_data=True) if row else None
     finally:
         session.close()
+
+
+def all_snapshots_for_task(tenant_id: str, task_id: str) -> list[dict]:
+    """某任务（run_id）的**全部**版本快照（含 data/config），snapshot_at/id 升序。
+
+    真·单行持续任务父行（continuous=1）每轮留存一条快照、共享同一 task_id=父 run_id ——
+    累积导出/推送要把各轮快照合成整份，需要全量（latest_snapshot_for_task 只给最近一轮）。
+    """
+    session = get_meta_session()
+    try:
+        rows = session.query(CrawlVersion).filter(
+            CrawlVersion.tenant_id == tenant_id,
+            CrawlVersion.task_id == (task_id or "")[:32],
+        ).order_by(CrawlVersion.snapshot_at.asc(), CrawlVersion.id.asc()).all()
+        return [_row_to_dict(r, with_data=True) for r in rows]
+    finally:
+        session.close()
+
+
+def merge_rows_by_ref(rows: list[dict]) -> list[dict]:
+    """按 source_ref 最新覆盖旧、保首见顺序，把多轮产出行合成整份累积行。
+
+    持续任务各轮快照只含本轮产出行；同一 URL 的 ref（crawl:{url}）跨轮稳定 —— 后轮刷新覆盖
+    前轮、首见顺序不变 → 累积 = 曾发现 URL 的最新内容（按首次出现排序）。剥内部键（`_` 前缀）
+    与 ref/id，对齐快照列语义，避免渲染/再次落库把内部键当数据列。TTL 已删旧轮不在并集内
+    （属预期：导出=现存快照并集）。无 ref 的行退化为整行 JSON 键（内容不同各自保留）。
+    """
+    by_key: dict[str, int] = {}
+    order: list[dict] = []
+    for row in rows or []:
+        ref = str(row.get("source_ref") or row.get("_url") or row.get("url") or "")
+        key = ref or json.dumps(
+            {k: v for k, v in row.items() if k not in ("_crawled_at", "created_at")},
+            ensure_ascii=False, sort_keys=True)
+        if key in by_key:
+            order[by_key[key]] = row  # 最新轮覆盖内容，原位替换（保住首见次序）
+        else:
+            by_key[key] = len(order)
+            order.append(row)
+    return [
+        {k: v for k, v in row.items() if not k.startswith("_") and k not in ("ref", "id")}
+        for row in order
+    ]
 
 
 def get_version(tenant_id: str, version_id: int) -> dict | None:

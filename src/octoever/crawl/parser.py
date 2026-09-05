@@ -229,14 +229,66 @@ def extract_links(body: str, selector: str, base_url: str) -> list[str]:
     return out
 
 
-def extract_title(body: str) -> str:
+def _scalar_text(el_or_str) -> str:
+    """把 `_select` 的首个结果归一为标量文本：XPath @attr/text() 的字符串 → strip；
+    lxml 元素 → 剥脚本后 text_content 白空压缩；数字/布尔/其它 → str。异常 → ""。"""
+    try:
+        if isinstance(el_or_str, str):
+            return _WHITESPACE_RE.sub(" ", el_or_str).strip()
+        if isinstance(el_or_str, (int, float)):
+            return str(el_or_str)
+        if not isinstance(getattr(el_or_str, "tag", None), str):  # 注释/处理指令等非元素
+            return ""
+        for tag in el_or_str.xpath(".//script | .//style | .//noscript | .//iframe | .//svg"):
+            tag.getparent().remove(tag)
+        raw = el_or_str.text_content() or ""
+        return _WHITESPACE_RE.sub(" ", raw).strip()
+    except Exception:
+        return ""
+
+
+def extract_field(body: str, selector: str = "") -> str:
+    """自定义字段取值：按 CSS/XPath 取**首个**命中归一为标量文本（≤1000 字符）。
+
+    - XPath 命中 `@href` / `text()` 等返回字符串 → 直接去空白；
+    - 命中元素 → 剥脚本/导航后取 text_content（单行压缩）；
+    - 空选择器 / 无命中 / 解析异常 / lxml 缺失 → ""（全程防御，绝不抛）。
+    复用 _select 的 XPath/CSS 自动识别，与 extract_text 同一套选择器语义。
+    """
+    sel = (selector or "").strip()
+    if not body or not sel:
+        return ""
     try:
         from lxml import html as _html
         doc = _html.fromstring(body)
-        t = doc.findtext(".//title")
-        return (t or "").strip()[:200]
     except Exception:
         return ""
+    hits = _select(doc, sel)
+    if not hits:
+        return ""
+    return _scalar_text(hits[0])[:1000]
+
+
+def extract_title(body: str, *, selector: str = "") -> str:
+    """取页面标题（≤200 字符），回退链：**可选标题选择器** → `<title>` → 首个 `h1` → ""。
+
+    默认参数保持旧签名（现有调用方只传 body 语义不变）；无 `<title>` 页面（动态壳页/框架页）
+    由 h1 兜底，避免整列标题空白。selector 命中但非空优先返回。
+    """
+    s = (selector or "").strip()
+    if s:
+        t = extract_field(body, s)
+        if t:
+            return t[:200]
+    try:
+        from lxml import html as _html
+        doc = _html.fromstring(body)
+        t = (doc.findtext(".//title") or "").strip()
+        if t:
+            return t[:200]
+    except Exception:
+        pass
+    return extract_field(body, "//h1")[:200]
 
 
 def api_to_text(body: str, content_type: str = "") -> str:

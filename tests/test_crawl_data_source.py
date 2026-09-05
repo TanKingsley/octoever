@@ -450,6 +450,54 @@ class TestDataSourceRoutes:
         assert TestClient(app).get(f"{URLS}/{ds['id']}/urls/export").status_code == 401
         assert admin.get(f"{URLS}/sds_nope/urls/export").status_code == 404
 
+    def test_export_sites_csv(self, _users):
+        """站点台账批量导出：固定列序全字段 + BOM + enabled 是/否 + 列表分号连接 +
+        access 传输键拉平 + 凭据键 proxy 永不导（脱敏）+ Excel 公式注入防护。
+        admin 可导；viewer 403（与批量导入同面）。"""
+        from octoever.crawl.export import DS_EXPORT_COLS
+        c = _client("ds_admin")
+        # 两站：一站带 tags/extra_domains/描述（= 开头触发公式注入防护）；另一站停用 + 配代理
+        a = c.post(URLS, json=_ds_payload(
+            name="带标签站", category="科技",
+            tags=["官网", "要闻"], extra_domains=["cdn.example.com"],
+            description="=SUM(A1), 报表")).json()
+        b = c.post(URLS, json=_ds_payload(name="停用站", domain="off.example.com", enabled=False)).json()
+        c.put(f"{URLS}/{b['id']}/access", json={"proxy": "http://proxy.example.com:8080"})
+
+        r = c.get(f"{URLS}/export")
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/csv")
+        assert "attachment" in r.headers["content-disposition"]
+        assert r.content.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM
+        text = r.content.decode("utf-8-sig")
+        lines = text.rstrip("\n").split("\n")
+        head_cells = [x.strip('"') for x in lines[0].split(",")]
+        assert head_cells == list(DS_EXPORT_COLS)  # 固定列序全字段
+        assert "proxy" not in head_cells            # 凭据键不导出
+        body = "\n".join(lines[1:])
+        assert "带标签站" in body
+        assert '"官网;要闻"' in body                 # tags 分号连接
+        assert '"cdn.example.com"' in body           # extra_domains 分号连接
+        assert "'=SUM(A1), 报表" in body             # = 开头加单引号 + 逗号引号包裹
+        assert "停用站" in body
+        assert ",\"是\"," in body
+        assert ",\"否\"," in body
+        assert "proxy.example.com" not in body       # 已配代理也绝不回显（_redact_ds_for_api 置空）
+        # 整表导出（未带 {ds_id}）不应被 {ds_id} 路由遮蔽吃掉
+        assert c.get(f"{URLS}/export").status_code == 200
+
+    def test_export_sites_permission_and_xlsx(self, _users):
+        """导出权限：未带 token 401、viewer 403；format=xlsx（openpyxl 在则验 PK 头）。"""
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload())
+        assert TestClient(app).get(f"{URLS}/export").status_code == 401
+        assert _client("ds_viewer").get(f"{URLS}/export").status_code == 403
+        pytest.importorskip("openpyxl")
+        x = c.get(f"{URLS}/export?format=xlsx")
+        assert x.status_code == 200
+        assert "spreadsheetml" in x.headers["content-type"]
+        assert x.content.startswith(b"PK")  # xlsx = zip 容器
+
     def test_batch_import_full_csv_restore(self, _users):
         """导出的全字段 CSV（表头 + 引号内嵌逗号 + 是/否）→ 导入全字段还原；
         created_at 不还原；坏行（类型非法/模板不存在）按行报错。"""

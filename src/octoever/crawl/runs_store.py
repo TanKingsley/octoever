@@ -12,9 +12,13 @@ import logging
 from datetime import datetime, time as dtime, timedelta
 
 from ..models.base import get_meta_session
-from ..models.crawl import CrawlRun
+from ..models.crawl import CrawlRound, CrawlRun
 
 logger = logging.getLogger(__name__)
+
+# 保留名：持续任务内部键（不入轮次账本数据列；保留列/版本合并时也按此过滤）
+_CONTINUOUS_RESERVED = frozenset({"ref", "source_ref", "task_id", "id", "index",
+                                  "_crawled_at", "_title", "_url"})
 
 
 def _parse_failed(raw: str) -> list:
@@ -60,7 +64,57 @@ def _row_to_dict(r: CrawlRun) -> dict:
         "retry_count": int(r.retry_count or 0),
         "next_retry_at": str(r.next_retry_at) if r.next_retry_at else "",
         "quality_flags": _parse_json_obj(getattr(r, "quality_flags", "") or ""),
+        # 真·单行持续任务：continuous=1 常驻父行 + 已并轮次（rounds）。manual 行恒 False/0。
+        "continuous": bool(getattr(r, "continuous", None) or 0),
+        "rounds": int(getattr(r, "rounds", None) or 0),
     }
+
+
+def _round_to_dict(r: CrawlRound) -> dict:
+    """轮次账本行 → occurrence dict（形状对齐 crawl_runs 行，供 occurrences 消费方/前端复用）。"""
+    return {
+        "id": r.id,
+        "tenant_id": r.tenant_id,
+        "source_id": r.source_id,
+        "source_name": r.source_name,
+        "status": r.status,
+        "trigger": r.trigger,
+        "started_at": str(r.started_at) if r.started_at else "",
+        "finished_at": str(r.finished_at) if r.finished_at else "",
+        "fetched": r.fetched or 0,
+        "produced": r.produced or 0,
+        "error": r.error or "",
+        "target_table": r.target_table or "",
+        "datasource_id": r.datasource_id or "",
+        "failed_urls": _parse_failed(r.failed_urls or ""),
+        "retry_count": 0,  # 账本轮无重试语义（重试布防在父行单行）
+        "next_retry_at": "",
+        "quality_flags": _parse_json_obj(getattr(r, "quality_flags", "") or ""),
+        "continuous": False,
+        "rounds": int(r.round_no or 0),
+        "round_of": int(r.run_id or 0),  # 所属连续父行 id（普通 crawl_runs 行无此键）
+        "round_no": int(r.round_no or 0),
+    }
+
+
+def _apply_retry_schedule(status: str, cur_retry_count: int, retry_policy: dict | None):
+    """失败自动重试退避布防（finish_run 与 finish_continuous_round 共用同段逻辑）。
+
+    status=error 且 retry_policy 且 累计 < max 时：退避 = now + min(base*2^(n-1), cap)，
+    返回 (new_count, next_at|None, scheduled)。与 config 的跨行链式上限语义一致——
+    持续任务在单行上累加 retry_count，同样受 crawl_retry_max_retries 全局约束。
+    """
+    scheduled = False
+    new_count = int(cur_retry_count or 0)
+    next_at = None
+    if status == "error" and retry_policy and new_count < int(retry_policy.get("max_retries", 0)):
+        base = max(1, int(retry_policy.get("base_seconds", 120) or 120))
+        cap = max(base, int(retry_policy.get("cap_seconds", 1800) or 1800))
+        n = new_count + 1
+        new_count = n
+        next_at = datetime.now() + timedelta(seconds=min(base * (2 ** (n - 1)), cap))
+        scheduled = True
+    return new_count, next_at, scheduled
 
 
 def start_run(tenant_id: str, source_id: str, source_name: str, trigger: str,
@@ -132,17 +186,9 @@ def finish_run(run_id: int, *, status: str, fetched: int, produced: int,
         if quality_flags:
             row.quality_flags = (quality_flags or "")[:4000]
         # 失败自动重试布防（与终局判定同一次 commit，防「终端错误但未布防」的半态）
-        scheduled = False
-        cur_n = int(row.retry_count or 0)
-        if status == "error" and retry_policy and cur_n < int(retry_policy.get("max_retries", 0)):
-            base = max(1, int(retry_policy.get("base_seconds", 120) or 120))
-            cap = max(base, int(retry_policy.get("cap_seconds", 1800) or 1800))
-            n = cur_n + 1
-            row.retry_count = n
-            row.next_retry_at = datetime.now() + timedelta(seconds=min(base * (2 ** (n - 1)), cap))
-            scheduled = True
-        else:
-            row.next_retry_at = None
+        new_count, next_at, scheduled = _apply_retry_schedule(status, row.retry_count, retry_policy)
+        row.retry_count = new_count
+        row.next_retry_at = next_at
         session.commit()
         return {
             "scheduled": scheduled,
@@ -178,17 +224,202 @@ def update_run_delivery(run_id: int, *, target_table: str, datasource_id: str) -
         session.close()
 
 
+# ── 真·单行持续任务（2026-09-05）：常驻父行 + 轮次账本 ──
+
+
+def find_continuous_run(tenant_id: str, source_id: str) -> dict | None:
+    """该源最近一条 continuous=1 常驻父行（无 → None）。"""
+    session = get_meta_session()
+    try:
+        row = session.query(CrawlRun).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.source_id == source_id,
+            CrawlRun.continuous == 1,
+        ).order_by(CrawlRun.started_at.desc()).first()
+        return _row_to_dict(row) if row else None
+    finally:
+        session.close()
+
+
+def start_continuous_round(tenant_id: str, source_id: str, source_name: str, *,
+                           trigger: str = "schedule", reserve_fetched: int = 0) -> dict:
+    """开启一轮持续任务执行：find-or-create 常驻父行 + 同事务插轮次账本行。
+
+    返回 {"run_id","round_id","round_no"}。父行 fetched/produced 是**累计值**，本函数
+    **不改它们**；配额 reserve 占坑写进账本行 fetched（收尾覆盖实际），绝不污染累计。
+
+    守卫（都抛 RuntimeError，调度器 catch 转 due_skipped / 路由转 409）：
+    - 父行 running & finished_at IS NULL → 活跃轮正在进行（正常应被 find_active_run 提前挡）；
+    - 父行 resting=error 且 next_retry_at 未清（自动重试已布防/尚待 claim）→ 普通调度轮不得抢
+      （重试 claim 原子置 NULL 后才放行复用，宁可让重试先收尾，避免双轮抢同一父行）。
+    """
+    now = datetime.now()
+    session = get_meta_session()
+    try:
+        parent = session.query(CrawlRun).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.source_id == source_id,
+            CrawlRun.continuous == 1,
+        ).order_by(CrawlRun.started_at.desc()).first()
+        if parent is None:
+            parent = CrawlRun(
+                tenant_id=tenant_id, source_id=source_id,
+                source_name=(source_name or "")[:128],
+                status="running", trigger=(trigger or "schedule")[:20],
+                started_at=now, finished_at=None,
+                fetched=0, produced=0, error="", target_table="", datasource_id="",
+                retry_count=0, next_retry_at=None,
+                continuous=1, rounds=0,
+            )
+            session.add(parent)
+            session.flush()  # 取 parent.id
+        else:
+            if parent.status == "running" and parent.finished_at is None:
+                raise RuntimeError("该采集源正在抓取中，请稍候")
+            if parent.status == "error" and parent.next_retry_at is not None:
+                raise RuntimeError("该采集源失败自动重试排期中，本轮调度先跳过")
+            # resting → 翻活跃轮：仅刷 status/时间，**累计 fetched/produced 保持不动**
+            parent.status = "running"
+            parent.started_at = now
+            parent.finished_at = None
+        round_no = int(parent.rounds or 0) + 1
+        round_row = CrawlRound(
+            tenant_id=tenant_id, run_id=parent.id, source_id=source_id,
+            source_name=(source_name or "")[:128], round_no=round_no,
+            trigger=(trigger or "schedule")[:20], status="running",
+            started_at=now, finished_at=None,
+            fetched=max(0, int(reserve_fetched or 0)), produced=0,
+            error="", target_table="", datasource_id="",
+        )
+        session.add(round_row)
+        session.commit()
+        return {"run_id": parent.id, "round_id": round_row.id, "round_no": round_no}
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def finish_continuous_round(run_id: int, round_id: int, *, status: str, fetched: int,
+                            produced: int, error: str = "", target_table: str = "",
+                            datasource_id: str = "", failed_urls: list | None = None,
+                            quality_flags: str = "",
+                            retry_policy: dict | None = None) -> dict:
+    """一轮持续任务收尾：账本行回写终局 + 父行累加/刷新（同一 commit）。
+
+    父行：rounds+1、fetched/produced 累加本轮、status/时间/error/failed_urls/quality_flags/
+    target_table/datasource_id 覆盖为最近一轮；失败自动重试布防在**父行单行上累加**
+    retry_count（helper 同段逻辑，不再另开行）。返回 finish_run 同形
+    {"scheduled","retry_count","next_retry_at"}（调度器/告警分支复用）。
+    """
+    session = get_meta_session()
+    try:
+        round_row = session.query(CrawlRound).filter(
+            CrawlRound.id == round_id, CrawlRound.run_id == run_id).first()
+        if round_row is None:
+            return {"scheduled": False, "retry_count": 0, "next_retry_at": ""}
+        now = datetime.now()
+        round_row.status = (status or "success")[:20]
+        round_row.finished_at = now
+        round_row.fetched = int(fetched or 0)
+        round_row.produced = int(produced or 0)
+        round_row.error = (error or "")[:2000]
+        round_row.target_table = (target_table or "")[:128]
+        round_row.datasource_id = (datasource_id or "")[:64]
+        round_row.failed_urls = json.dumps(failed_urls or [], ensure_ascii=False)[:8000]
+        if quality_flags:
+            round_row.quality_flags = (quality_flags or "")[:4000]
+
+        parent = session.query(CrawlRun).filter(CrawlRun.id == run_id).first()
+        if parent is None:
+            session.commit()
+            return {"scheduled": False, "retry_count": 0, "next_retry_at": ""}
+        parent.rounds = int(parent.rounds or 0) + 1
+        parent.fetched = int(parent.fetched or 0) + int(fetched or 0)
+        parent.produced = int(parent.produced or 0) + int(produced or 0)
+        parent.status = (status or "success")[:20]
+        parent.started_at = parent.started_at or now  # 保持本轮开始（建行时已置）
+        parent.finished_at = now
+        parent.error = (error or "")[:2000]
+        parent.target_table = (target_table or "")[:128]
+        parent.datasource_id = (datasource_id or "")[:64]
+        parent.failed_urls = json.dumps(failed_urls or [], ensure_ascii=False)[:8000]
+        if quality_flags:
+            parent.quality_flags = (quality_flags or "")[:4000]
+        new_count, next_at, scheduled = _apply_retry_schedule(status, parent.retry_count,
+                                                              retry_policy)
+        parent.retry_count = new_count
+        parent.next_retry_at = next_at
+        session.commit()
+        return {
+            "scheduled": scheduled,
+            "retry_count": int(parent.retry_count or 0),
+            "next_retry_at": str(parent.next_retry_at) if parent.next_retry_at else "",
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def fail_continuous_run(run_id: int, reason: str) -> bool:
+    """把运行超时/崩溃残留的连续父行标失效（父行 error+finished），并级联其 running 账本行。
+
+    对齐手动语义（launch_run 对超期 active run 调 finish_run 标失效后再放行新轮）。
+    """
+    session = get_meta_session()
+    try:
+        parent = session.query(CrawlRun).filter(CrawlRun.id == run_id).first()
+        if parent is None or parent.continuous != 1:
+            return False
+        if parent.status == "running" and parent.finished_at is None:
+            parent.status = "error"
+            parent.finished_at = datetime.now()
+            parent.error = (reason or "")[:2000]
+        # 级联：该 run_id 下仍未收尾的账本行同标 error（崩溃残留 round）
+        from sqlalchemy import update
+        session.execute(
+            update(CrawlRound)
+            .where(CrawlRound.run_id == run_id,
+                   CrawlRound.status == "running",
+                   CrawlRound.finished_at.is_(None))
+            .values(status="error", finished_at=datetime.now(),
+                    error=(reason or "")[:2000])
+        )
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 def _sum_fetched_today(tenant_id: str) -> int:
-    """今天（本地自然日 00:00 起）该租户 crawl_runs.fetched 之和（配额用量口径）。"""
-    from sqlalchemy import func
+    """今天（本地自然日 00:00 起）该租户抓取用量（配额口径）= occurrences 的 fetched 之和。
+
+    occurrences = continuous=0 的 crawl_runs 行 ∪ crawl_run_rounds 账本全部行 —— 持续任务
+    父行（continuous=1）是**累计行不是 occurrence**，其 fetched 是历史累计，绝不能计入今日
+    配额（否则每天 08:00 跑完后今日用量会虚高到历史总量）。账本轮在开始时带 reserve 占坑、
+    收尾覆盖实际（与旧 start_run 预留在 fetched 占坑的语义一致，只是搬到账本）。
+    """
+    from sqlalchemy import func, or_
+
     start = datetime.combine(datetime.now().date(), dtime.min)
     session = get_meta_session()
     try:
-        total = session.query(func.coalesce(func.sum(CrawlRun.fetched), 0)).filter(
+        plain = session.query(func.coalesce(func.sum(CrawlRun.fetched), 0)).filter(
             CrawlRun.tenant_id == tenant_id,
             CrawlRun.started_at >= start,
+            or_(CrawlRun.continuous.is_(None), CrawlRun.continuous != 1),
         ).scalar()
-        return int(total or 0)
+        rounds = session.query(func.coalesce(func.sum(CrawlRound.fetched), 0)).filter(
+            CrawlRound.tenant_id == tenant_id,
+            CrawlRound.started_at >= start,
+        ).scalar()
+        return int(plain or 0) + int(rounds or 0)
     finally:
         session.close()
 
@@ -290,12 +521,25 @@ def mark_stale_runs(tenant_id: str, stale_hours: int, exclude_run_ids: set[int] 
 
     `exclude_run_ids`：本进程 `_run_state` 里仍在跑的任务 id，长抓取不能被误杀。
     跨实例场景 >stale_hours 的远实例运行被标记失效是预期的崩溃恢复语义。
+    continuous=1 父行被标失效时，**级联**其 run_id 下 running 账本轮同标 error
+    （父行与账本一致，避免账本悬挂 running 计入统计）。
     """
     from sqlalchemy import update
 
     cutoff = datetime.now() - timedelta(hours=max(1, int(stale_hours or 24)))
     session = get_meta_session()
     try:
+        # 先取受影响 continuous 父行 id（级联账本用）
+        query = session.query(CrawlRun.id).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.status == "running",
+            CrawlRun.finished_at.is_(None),
+            CrawlRun.started_at < cutoff,
+            CrawlRun.continuous == 1,
+        )
+        if exclude_run_ids:
+            query = query.filter(CrawlRun.id.notin_(exclude_run_ids))
+        continuous_ids = [r[0] for r in query.all()]
         q = update(CrawlRun).where(
             CrawlRun.tenant_id == tenant_id,
             CrawlRun.status == "running",
@@ -306,6 +550,15 @@ def mark_stale_runs(tenant_id: str, stale_hours: int, exclude_run_ids: set[int] 
         if exclude_run_ids:
             q = q.where(CrawlRun.id.notin_(exclude_run_ids))
         result = session.execute(q)
+        if continuous_ids:
+            session.execute(
+                update(CrawlRound)
+                .where(CrawlRound.run_id.in_(continuous_ids),
+                       CrawlRound.status == "running",
+                       CrawlRound.finished_at.is_(None))
+                .values(status="error", finished_at=datetime.now(),
+                        error="运行超时被标记为失效（进程可能已崩溃）")
+            )
         session.commit()
         return int(result.rowcount or 0)
     except Exception:
@@ -352,6 +605,112 @@ def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
         return [_row_to_dict(r) for r in rows], total
     finally:
         session.close()
+
+
+def list_occurrences(tenant_id: str, source_id: str | None = None, page: int = 1,
+                     page_size: int = 20, status: str = "", time_range: str = "") -> tuple[list[dict], int]:
+    """occurrences 列表（started_at 倒序）：非 continuous crawl_runs 行 ∪ 账本 crawl_run_rounds 全部行。
+
+    持续任务父行（continuous=1，累计行）**不是 occurrence**，不在此列——它代表"一条持续任务"
+    而非一次执行；一次执行 = manual/历史 schedule 行 或 持续任务的一轮（账本行）。账本行形状对齐
+    crawl_runs 行（多 round_of 指向所属父行）。供近期事件线/热力图/按源明细（view=runs）消费。
+    """
+    from sqlalchemy import or_
+
+    def _decorate(q, model):
+        if source_id:
+            q = q.filter(model.source_id == source_id)
+        if status:
+            q = q.filter(model.status == status)
+        if time_range:
+            hours = {"1h": 1, "24h": 24, "7d": 7 * 24}.get(time_range)
+            if hours:
+                q = q.filter(model.started_at >= datetime.now() - timedelta(hours=hours))
+            elif len(time_range) == 10 and time_range[4:5] == "-" and time_range[7:8] == "-":
+                # 热力图下钻：time=YYYY-MM-DD → 该自然日 [00:00, 次日 00:00)
+                try:
+                    day = datetime.strptime(time_range, "%Y-%m-%d")
+                except ValueError:
+                    day = None
+                if day:
+                    q = q.filter(model.started_at >= day,
+                                 model.started_at < day + timedelta(days=1))
+        return q
+
+    session = get_meta_session()
+    try:
+        items: list[dict] = []
+        q = session.query(CrawlRun).filter(
+            CrawlRun.tenant_id == tenant_id,
+            or_(CrawlRun.continuous.is_(None), CrawlRun.continuous != 1))
+        items += [_row_to_dict(r) for r in _decorate(q, CrawlRun).all()]
+        q2 = session.query(CrawlRound).filter(CrawlRound.tenant_id == tenant_id)
+        items += [_round_to_dict(r) for r in _decorate(q2, CrawlRound).all()]
+        # 时间倒排；同刻按 id 倒排（run 行 id 与账本行 id 都是 int，稳定同构）
+        items.sort(key=lambda x: (x["started_at"], x["id"]), reverse=True)
+        total = len(items)
+        page = max(1, int(page))
+        page_size = max(1, min(int(page_size), 500))
+        start = (page - 1) * page_size
+        return items[start:start + page_size], total
+    finally:
+        session.close()
+
+
+def delete_runs(tenant_id: str, ids: list) -> tuple[int, list[int], list[int]]:
+    """批量删除任务历史行（crawl_runs，append-only 台账清理）。
+
+    只删 crawl_runs 记录行本身；留存快照（crawl_versions）/ 已落库业务表数据保留不动
+    （快照在源档案「版本」下仍可查/导，落库表数据属业务库）。运行中的行跳过不删
+    （runner 收尾仍需回写该行，删了会静默丢状态）。**在用的持续任务父行**（其源仍
+    approved+enabled）计入 `skipped_continuous` 跳过不删——持续任务正被调度，先停用/删源
+    再清理；源已删/停用的父行删除并级联删其轮次账本。不存在/非本租户 id 幂等忽略。
+    返回 (deleted, skipped_running_ids, skipped_continuous_ids)。
+    """
+    try:
+        ids = [int(i) for i in (ids or []) if int(i) > 0]
+    except (TypeError, ValueError):
+        return (0, [], [])
+    if not ids:
+        return (0, [], [])
+    session = get_meta_session()
+    try:
+        rows = session.query(CrawlRun).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.id.in_(ids),
+        ).all()
+        running = sorted(r.id for r in rows if r.status == "running")
+        deletable: list[CrawlRun] = []
+        skipped_continuous: list[int] = []
+        for r in rows:
+            if r.status == "running":
+                continue
+            if r.continuous == 1:
+                if _source_still_active(tenant_id, r.source_id):
+                    skipped_continuous.append(r.id)
+                    continue
+            deletable.append(r)
+        for r in deletable:
+            if r.continuous == 1:  # 级联删轮次账本
+                session.query(CrawlRound).filter(CrawlRound.run_id == r.id).delete()
+            session.delete(r)
+        session.commit()
+        return (len(deletable), running, skipped_continuous)
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def _source_still_active(tenant_id: str, source_id: str) -> bool:
+    """源仍在 approved+enabled（持续任务在用判定）。懒 import 避免模块循环。"""
+    try:
+        from .source_store import STATUS_APPROVED, get_crawl_source_store
+        s = get_crawl_source_store().get(tenant_id, source_id)
+        return bool(s and s.get("status") == STATUS_APPROVED and s.get("enabled"))
+    except Exception:
+        return True  # 读源失败时保守跳过删除（不误删在用任务）
 
 
 def get_run(tenant_id: str, run_id: int) -> dict | None:

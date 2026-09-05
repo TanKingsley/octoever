@@ -52,7 +52,7 @@
                 <div v-if="store.isTemplateManager && !t.builtin" style="display:flex;gap:6px;margin-right:auto;align-items:center">
                   <button class="btn btn-sm" title="编辑名称/说明/结构" @click.stop="openEdit(t)"><span v-html="app.icons.edit" style="opacity:.8"></span> 编辑</button>
                   <button class="btn btn-sm" title="复制一份自定义（可改后保存为另一模板）" @click.stop="dup(t)"><span v-html="app.icons.plus" style="opacity:.8"></span> 复制</button>
-                  <button class="btn btn-sm hover-red" title="删除（被采集源/入口链接引用时会被拦）" @click.stop="del(t)"><span v-html="app.icons.trash" style="opacity:.8"></span></button>
+                  <button class="btn btn-sm hover-red" :class="{ 'arm-on': armed === t.id }" :title="armed === t.id ? '再次点击确认删除' : '删除（被采集源/入口链接引用时会被拦）'" @click.stop="del(t)"><span v-if="armed === t.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash" style="opacity:.8"></span></button>
                 </div>
                 <button class="btn btn-primary btn-sm" @click.stop="useTemplate(t)">
                   <span v-html="app.icons.plus"></span> 使用此模板
@@ -79,15 +79,16 @@
 import { computed, ref } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
-import { useConfirmStore } from '../stores/confirm.js'
 import { useUiStore } from '../stores/ui.js'
+import { useArmConfirm } from '../utils/arm.js'
 import TemplateEditModal from './TemplateEditModal.vue'
 
 const emit = defineEmits(['close'])
 const app = useAppStore()
 const store = useSourceStore()
-const confirm = useConfirmStore()
 const ui = useUiStore()
+/* 两击删除（v0.38.3）：模板删除首击武装红钮「确认删除」，二击才删；无弹窗/toast */
+const { armed, press } = useArmConfirm()
 
 const categories = computed(() => {
   const seen = []
@@ -139,14 +140,9 @@ async function dup(t) {
 }
 
 async function del(t) {
-  const yes = await confirm.ask({
-    title: '删除模板',
-    message: `删除「${t.name}」？被采集源 / 站点入口链接引用时将无法删除。`,
-    confirmText: '删除',
-  })
-  if (!yes) return
+  if (!press(t.id)) return  // 两击删除：首击武装，二击才真删（无弹窗/toast）
   try { await store.removeTemplate(t.id) }
-  catch (e) { /* 孤儿守卫 409：store 已 toast 引用详情 */ }
+  catch (e) { /* 静默：孤儿守卫 409 拦截时模板保留（两击删除无 toast） */ }
 }
 
 function close() { emit('close') }

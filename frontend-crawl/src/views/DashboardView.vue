@@ -149,18 +149,38 @@
                 <a class="wb-panel-link" @click="go('/tasks')">查看全部任务状态 &gt;</a>
               </div>
               <div class="wb-task-list">
-                <div v-for="t in statusTasks" :key="t.id" class="wb-task-row" role="button"
+                <div v-for="t in statusTasks" :key="(t.round_of ? 'o' : 'n') + t.id" class="wb-task-row" role="button"
                      @click="openDetail(t)">
-                  <span class="wb-task-ic" :style="{ background: tintOf(t.status), color: statusColor(t.status) }"
-                        v-html="app.icons.database"></span>
-                  <span class="wb-task-main">
-                    <span class="wb-task-name">{{ t.source_name || '任务 #' + t.id }}</span>
-                    <span class="wb-task-bar" :class="{ run: t.status === 'running' }">
+                  <div class="wb-task-top">
+                    <span class="wb-task-ic" :style="{ background: tintOf(t.status), color: statusColor(t.status) }"
+                          v-html="app.icons.database"></span>
+                    <span class="wb-task-name" :title="'任务 #' + t.id">{{ t.source_name || '任务 #' + t.id }}</span>
+                    <span class="wb-task-st" :class="t.status">{{ runStatus(t.status) }}</span>
+                  </div>
+                  <div class="wb-task-mid">
+                    <span class="tm">{{ t.trigger === 'schedule' ? '定时' : '手动' }}</span>
+                    <span v-if="t.status === 'running'" class="tm live" :title="'开始于 ' + runWhen(t)">{{ runElapsed(t) }}</span>
+                    <span v-else class="tm">{{ runWhen(t) }}</span>
+                    <span v-if="t.target_table" class="tm tbl" :title="'落库表 ' + t.target_table">落库 {{ t.target_table }}</span>
+                  </div>
+                  <div class="wb-task-foot">
+                    <div class="wb-task-stats">
+                      <span class="wb-stat" :title="'本次成功抓取的页面数：' + fullV(t.fetched) + '（运行中实时爬升）'">
+                        <b :key="t.status === 'running' ? 'f' + t.fetched : 'f'" :class="{ 'live-num': t.status === 'running' }">{{ fmtCnt(t.fetched) }}</b><em>抓取</em>
+                      </span>
+                      <span class="wb-stat" :title="'本次落库产出条数：' + fullV(t.produced) + '（运行中实时爬升）'">
+                        <b :key="t.status === 'running' ? 'p' + t.produced : 'p'" :class="{ 'live-num': t.status === 'running' }">{{ fmtCnt(t.produced) }}</b><em>产出</em>
+                      </span>
+                      <span class="wb-stat" :class="{ bad: runFail(t) > 0 }" :title="'本次抓取失败的 URL 数：' + fullV(runFail(t))">
+                        <b>{{ fmtCnt(runFail(t)) }}</b><em>失败</em>
+                      </span>
+                    </div>
+                    <div class="wb-task-bar" :class="{ run: t.status === 'running' }">
                       <i v-if="t.status === 'running'"></i>
                       <i v-else :style="{ width: taskPct(t) + '%', background: statusColor(t.status) }"></i>
-                    </span>
-                  </span>
-                  <span class="wb-task-state" :class="t.status" v-html="stateIcon(t)"></span>
+                    </div>
+                    <div v-if="t.status === 'error' && t.error" class="wb-task-err" :title="t.error">{{ t.error }}</div>
+                  </div>
                 </div>
                 <div v-if="!statusTasks.length" class="wb-risk-none">近 7 天暂无任务记录</div>
               </div>
@@ -429,10 +449,10 @@ function onChartMove(e) {
   hover.left = Math.min(Math.max(x / 300 * rect.width, 60), rect.width - 60)
 }
 
-/* ── 任务运行状态（运行中优先 + 最新，top6；进度=produced/fetched 入库比例） ── */
+/* ── 任务运行状态（运行中优先 + 最新，top5；进度=produced/fetched 入库比例） ── */
 const statusTasks = computed(() => {
   const ts = store.recentTasks
-  return [...ts.filter(t => t.status === 'running'), ...ts.filter(t => t.status !== 'running')].slice(0, 6)
+  return [...ts.filter(t => t.status === 'running'), ...ts.filter(t => t.status !== 'running')].slice(0, 5)
 })
 function taskPct(t) {
   if (t.status === 'running') return null
@@ -452,6 +472,40 @@ function stateIcon(t) {
   if (t.status === 'error') return app.icons.alert
   if (t.status === 'cancelled') return app.icons.clock
   return app.icons.play
+}
+/* 任务运行状态卡内文案（同任务历史口径）：
+   runStatus=状态文字；runWhen=开始时间紧凑 MM-DD HH:MM；runFail=失败 URL 数（failed_urls） */
+function runStatus(s) {
+  return s === 'running' ? '运行中' : s === 'error' ? '失败' : s === 'cancelled' ? '已终止' : '完成'
+}
+function runWhen(t) {
+  const s = String(t.started_at || t.finished_at || '').replace('T', ' ')
+  return s ? (s.length >= 16 ? s.slice(5, 16) : s) : '—'
+}
+function runFail(t) { return Array.isArray(t.failed_urls) ? t.failed_urls.length : 0 }
+/* 大数紧凑展示（2026-09-05）：抓取/产出/失败 数值随数据量变大后按量级动态缩写 —— ≥1万 → x.x万、
+   ≥1亿 → x.x亿（去尾 0），<1万 保留千分位原数字；悬停 title（fullV）恒给精确值。宽度骤降根治三项横向重叠。 */
+function fmtCnt(v) {
+  const n = Number(v) || 0
+  if (n >= 1e8) return trimWan(n / 1e8) + '亿'
+  if (n >= 1e4) return trimWan(n / 1e4) + '万'
+  return n.toLocaleString()
+}
+function trimWan(x) {
+  const r = Math.round(x * 10) / 10
+  return Number.isInteger(r) ? String(r) : r.toFixed(1)
+}
+function fullV(v) { return (Number(v) || 0).toLocaleString() }
+/* 运行中任务的已耗时 MM:SS（随 3s 实时轮询每 tick 前进，配合首行绿色状态即「正在爬」的直观信号） */
+function runElapsed(t) {
+  const raw = String(t.started_at || '')
+  const s = raw.replace('T', ' ').trim()
+  if (!s) return '已跑 —'
+  const iso = (s.length >= 19 ? s : s + ':00').replace(' ', 'T')
+  const ms = Date.now() - new Date(iso).getTime()
+  if (!(ms >= 0)) return '已跑 00:00'
+  const sec = Math.floor(ms / 1000)
+  return '已跑 ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0')
 }
 
 /* ── 右侧资源与风险：磁盘 / 配额 / 代理 ── */
@@ -575,6 +629,7 @@ async function refresh(silent = false) {
     try { await Promise.allSettled(jobs); stampSync() }
     finally { refreshing.value = false }
   }
+  ensureLivePoll()  // 有运行中任务 → 开启 3s 实时进度轻轮询
 }
 function manualRefresh() { refresh(false) }
 
@@ -583,12 +638,28 @@ function startPoll() {
   stopPoll()
   timer = setInterval(() => refresh(true), 60000)
 }
-function stopPoll() { if (timer) { clearInterval(timer); timer = null } }
+function stopPoll() { if (timer) { clearInterval(timer); timer = null } stopLivePoll() }
 
-onMounted(() => {
-  store.loadRecentTasks()
+/* 实时进度：任务运行状态卡只刷 recentTasks（轻查询），有 running 就 3s tick、没了自动停 */
+let liveTimer = null
+function stopLivePoll() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null } }
+function startLivePoll() {
+  stopLivePoll()
+  liveTimer = setInterval(() => {
+    if (!store.recentTasks.some(t => t.status === 'running')) { stopLivePoll(); return }
+    store.loadRecentTasks(true)
+  }, 3000)
+}
+function ensureLivePoll() {
+  if (store.recentTasks.some(t => t.status === 'running')) startLivePoll()
+  else stopLivePoll()
+}
+
+onMounted(async () => {
+  await store.loadRecentTasks()
   stampSync()
   startPoll()
+  ensureLivePoll()
 })
 onBeforeUnmount(stopPoll)
 </script>

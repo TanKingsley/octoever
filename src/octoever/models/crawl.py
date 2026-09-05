@@ -75,6 +75,46 @@ class CrawlRun(Base):
     # 内容质量护栏（P1）：JSON Text {empty, low_text, dedup_ratio, ratio, fetched, produced}。
     # status 仍按 success 记（抓取执行成功），此处仅标注「产出 0/全重复」等质量信号供 UI/告警。
     quality_flags: Mapped[str] = mapped_column(Text, default="")
+    # 真·单行持续任务（2026-09-05）：continuous=1 = 有定时源的常驻父行（每轮调度在其上累加，
+    # 不再逐轮新建任务行）；rounds = 已并入的轮次数（含失败自动重试轮）。manual 行恒 continuous=0。
+    # 每轮的执行明细在 crawl_run_rounds 账本（供配额/日图/热力图等 occurrences 消费方）。
+    continuous: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rounds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+class CrawlRound(Base):
+    """持续任务的轮次账本（2026-09-05）—— 每轮调度/重试一条，**仅供统计不作为"任务"暴露**。
+
+    crawl_runs 单行管「任务历史 + 导出 + 单飞 + 重试布防」；本表管「时间线/配额/热力图/资源大盘
+    日图/未落库累积导出」——occurrences = continuous=0 的 crawl_runs 行 ∪ 本表全部行。轮次开始
+    即带配额 reserve 占坑（fetched），收尾覆盖实际。run_id = 所属连续父行 id，无外键（全仓一致）。
+    """
+
+    __tablename__ = "crawl_run_rounds"
+    __table_args__ = (
+        Index("ix_crawl_rounds_tenant_started", "tenant_id", "started_at", "id"),
+        Index("ix_crawl_rounds_run", "run_id"),
+        Index("ix_crawl_rounds_source_started", "tenant_id", "source_id", "started_at"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[int] = mapped_column(Integer)  # 所属连续父行 id（复合索引 ix_crawl_rounds_run 覆盖）
+    source_id: Mapped[str] = mapped_column(String(32))
+    source_name: Mapped[str] = mapped_column(String(128), default="")
+    round_no: Mapped[int] = mapped_column(Integer, default=0)
+    trigger: Mapped[str] = mapped_column(String(20), default="schedule")  # schedule | schedule_retry
+    status: Mapped[str] = mapped_column(String(20), default="running")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    fetched: Mapped[int] = mapped_column(Integer, default=0)
+    produced: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    target_table: Mapped[str] = mapped_column(String(128), default="")
+    datasource_id: Mapped[str] = mapped_column(String(64), default="")
+    failed_urls: Mapped[str] = mapped_column(Text, default="")
+    quality_flags: Mapped[str] = mapped_column(Text, default="")
 
 
 class CrawlSeen(Base):

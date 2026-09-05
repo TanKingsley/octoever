@@ -9,11 +9,13 @@ from octoever.crawl.engine import cleanup_expired_raw, run_crawl
 from octoever.crawl.parser import (
     api_to_text,
     decode_html,
+    extract_field,
     extract_links,
     extract_text,
     extract_title,
     parse_sitemap,
 )
+from octoever.crawl.source_store import _normalize_fields
 from octoever.crawl.robots import RobotsChecker, parse_robots, robots_allows
 
 # ───────────────────────── 工具 ─────────────────────────
@@ -520,3 +522,99 @@ class TestCancelAndFailures:
         assert "https://example.com/good" not in fails
         # 上限 ≤20 条
         assert len(stats["failed_urls"]) <= 20
+
+
+# ───────────────────────── 自定义字段 + 标题可选源/回退 ─────────────────────────
+
+NO_TITLE_HTML = ('<html><head></head><body>'
+                 '<div class="article"><h1>无 title 页标题</h1><p>正文二。</p>'
+                 '<span class="time">2026-09-05</span></div></body></html>')
+
+
+class TestCustomFields:
+    def test_extract_field_xpath_and_css(self):
+        assert extract_field(DETAIL_HTML, "//h1") == "标题甲"
+        assert extract_field(DETAIL_HTML, "h1") == "标题甲"
+        assert extract_field(DETAIL_HTML, "//div[@class='detail']/p") == "正文一。"
+        assert extract_field(DETAIL_HTML, "span.time") == ""  # 无命中 → 空
+        assert extract_field("", "//h1") == ""
+        assert extract_field(DETAIL_HTML, "") == ""
+
+    def test_extract_field_attribute(self):
+        # XPath @href / text() 命中返回字符串 → 直接取（首枚 a 是 nav 链接，故用 item 内锚点）
+        assert extract_field(LIST_HTML, "(//li[@class='item']/a/@href)[1]") == "/a"
+        assert extract_field(LIST_HTML, "(//li[@class='item']/a/text())[1]") == "甲"
+
+    def test_title_fallback_no_title_tag(self):
+        # 无 <title>：回退首个 h1
+        assert extract_title(NO_TITLE_HTML) == "无 title 页标题"
+        # 无 <title> 也无 h1 → 空
+        assert extract_title("<html><body><p>x</p></body></html>") == ""
+
+    def test_title_selector_override(self):
+        # selector 命中优先于 <title>
+        assert extract_title(DETAIL_HTML, selector="//div[@class='detail']/p") == "正文一。"
+        # selector 无命中 → 回退 <title>，再 h1
+        assert extract_title(DETAIL_HTML, selector="//span[@nope]") == "甲详情"
+        assert extract_title(NO_TITLE_HTML, selector="//span[@nope]") == "无 title 页标题"
+
+    def test_normalize_fields(self):
+        raw = [
+            {"name": "作者", "selector": "//span[@class='author']"},
+            {"name": "作者", "selector": "//span[@class='author2']"},  # 重名 → 去重
+            {"name": "", "selector": "//x"},                            # 缺名 → 丢
+            {"name": "时间", "selector": ""},                            # 缺选择器 → 丢
+            {"name": "url", "selector": "//x"},                          # 保留名 → 丢
+            "not-a-dict",                                                # 非法条目 → 丢
+            {"name": "正文首句", "selector": ".detail p"},
+        ]
+        out = _normalize_fields(raw)
+        assert out == [{"name": "作者", "selector": "//span[@class='author']"},
+                       {"name": "正文首句", "selector": ".detail p"}]
+        assert _normalize_fields("bad") == []
+        assert _normalize_fields(None) == []
+
+
+class TestEngineCustomFields:
+    def _run(self, source, fetcher, raw_root, **kw):
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root, tenant_id="default", **kw))
+
+    def test_single_page_custom_fields_land_in_item(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/page": (200, DETAIL_HTML),
+        })
+        src = _approved_source(type="single_page", parse={
+            "selector": "", "content_selector": ".detail", "pagination": "",
+            "title_selector": "",  # 走默认 <title>
+            # 裸 dict 直灌（preview 未归一形态）；含保留名 ref 应被守卫丢弃
+            "fields": [{"name": "题", "selector": "//h1"},
+                       {"name": "首句", "selector": ".detail p"},
+                       {"name": "ref", "selector": ".detail"}],
+        })
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        it = items[0]
+        assert it["题"] == "标题甲"
+        assert it["首句"] == "正文一。"
+        assert it["ref"] == "crawl:https://example.com/page"  # 保留名未被字段覆盖
+        assert it["_title"] == "甲详情"
+
+    def test_title_selector_and_fallback_in_engine(self, tmp_path):
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/page": (200, NO_TITLE_HTML),
+        })
+        # 无 <title> + 指定标题选择器 → 标题 = h1
+        src = _approved_source(type="single_page", parse={
+            "selector": "", "content_selector": ".article", "pagination": "",
+            "title_selector": "//h1", "fields": [
+                {"name": "时间", "selector": "//span[@class='time']"},
+                {"name": "残留", "selector": "//div[@nope]"},  # 无命中 → 不带该键
+            ]})
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        it = items[0]
+        assert it["_title"] == "无 title 页标题"
+        assert it["时间"] == "2026-09-05"
+        assert "残留" not in it

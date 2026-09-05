@@ -12,11 +12,16 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 
 from ..config import settings
 from ..models.base import get_meta_session
-from ..models.crawl import CrawlRun, CrawlVersion
+from ..models.crawl import CrawlRound, CrawlRun, CrawlVersion
+
+# occurrences = continuous=0 的 crawl_runs 行（manual + 历史 legacy schedule）∪ crawl_run_rounds
+# 账本全部行。持续任务父行（continuous=1）是累计行**不是 occurrence**，不进日图/按源统计——
+# 否则父行累计 fetched/produced/rounds 会双计。以下过滤谓词两处共用。
+_OCC_RUN_FILTER = or_(CrawlRun.continuous.is_(None), CrawlRun.continuous != 1)
 
 _DAILY_WINDOW = 14  # 近 14 天每日序列
 
@@ -108,49 +113,75 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
             day_map[d] = {"date": d, "runs": 0, "fetched": 0, "produced": 0,
                           "success": 0, "error": 0, "cancelled": 0}
 
-        day_rows = session.query(
-            func.date(CrawlRun.started_at).label("d"),
-            func.count(CrawlRun.id).label("runs"),
-            func.coalesce(func.sum(CrawlRun.fetched), 0).label("fetched"),
-            func.coalesce(func.sum(CrawlRun.produced), 0).label("produced"),
-            # 驾驶舱成功/失败/终止按天聚合（running 不进这三者，口径=已完成任务）
-            func.coalesce(func.sum(case((CrawlRun.status == "success", 1), else_=0)), 0).label("success"),
-            func.coalesce(func.sum(case((CrawlRun.status == "error", 1), else_=0)), 0).label("error"),
-            func.coalesce(func.sum(case((CrawlRun.status == "cancelled", 1), else_=0)), 0).label("cancelled"),
-        ).filter(
-            CrawlRun.tenant_id == tenant_id,
-            CrawlRun.started_at >= datetime.combine(start, datetime.min.time()),
-        ).group_by("d").all()
-        for r in day_rows:
-            key = str(r.d)
-            if key in day_map:
-                day_map[key] = {
-                    "date": key,
-                    "runs": int(r.runs or 0),
-                    "fetched": int(r.fetched or 0),
-                    "produced": int(r.produced or 0),
-                    "success": int(r.success or 0),
-                    "error": int(r.error or 0),
-                    "cancelled": int(r.cancelled or 0),
-                }
+        # 口径=occurrences：日图不把 continuous 父行累计当"当天发生"（否则每轮后日图虚增）。
+        # 由 非 continuous crawl_runs 行（manual + 历史 legacy schedule）∪ 账本 crawl_run_rounds 两源按天相加。
+        def _merge_day(rows: list) -> None:
+            for r in rows:
+                cell = day_map.get(str(r.d))
+                if cell is None:
+                    continue  # 窗口外行保守跳过
+                cell["runs"] += int(r.runs or 0)
+                cell["fetched"] += int(r.fetched or 0)
+                cell["produced"] += int(r.produced or 0)
+                cell["success"] += int(r.success or 0)
+                cell["error"] += int(r.error or 0)
+                cell["cancelled"] += int(r.cancelled or 0)
 
-        # ── 按源排行（运行/抓取/产出/最近一次，fetched 降序）──
-        src_rows = session.query(
-            CrawlRun.source_id.label("sid"),
-            CrawlRun.source_name.label("sname"),
-            func.count(CrawlRun.id).label("runs"),
-            func.coalesce(func.sum(CrawlRun.fetched), 0).label("fetched"),
-            func.coalesce(func.sum(CrawlRun.produced), 0).label("produced"),
-            func.max(CrawlRun.finished_at).label("last"),
-        ).filter(CrawlRun.tenant_id == tenant_id).group_by(CrawlRun.source_id, CrawlRun.source_name).all()
-        by_source = [{
-            "source_id": r.sid or "",
-            "source_name": (r.sname or r.sid or ""),
-            "runs": int(r.runs or 0),
-            "fetched": int(r.fetched or 0),
-            "produced": int(r.produced or 0),
-            "last_run_at": str(r.last) if r.last else "",
-        } for r in src_rows]
+        def _day_select(model):
+            return [
+                func.date(model.started_at).label("d"),
+                func.count(model.id).label("runs"),
+                func.coalesce(func.sum(model.fetched), 0).label("fetched"),
+                func.coalesce(func.sum(model.produced), 0).label("produced"),
+                # 成功/失败/终止按天聚合（running 不进这三者，口径=已完成执行）
+                func.coalesce(func.sum(case((model.status == "success", 1), else_=0)), 0).label("success"),
+                func.coalesce(func.sum(case((model.status == "error", 1), else_=0)), 0).label("error"),
+                func.coalesce(func.sum(case((model.status == "cancelled", 1), else_=0)), 0).label("cancelled"),
+            ]
+
+        day_cut = datetime.combine(start, datetime.min.time())
+        _merge_day(session.query(*_day_select(CrawlRun))
+                   .filter(CrawlRun.tenant_id == tenant_id, _OCC_RUN_FILTER,
+                           CrawlRun.started_at >= day_cut).group_by("d").all())
+        _merge_day(session.query(*_day_select(CrawlRound))
+                   .filter(CrawlRound.tenant_id == tenant_id,
+                           CrawlRound.started_at >= day_cut).group_by("d").all())
+
+        # ── 按源排行（执行次数/抓取/产出/最近一次，fetched 降序）──
+        # 口径=occurrences：continuous=1 父行 excluded（累计行非一次执行），并入账本每次执行；
+        # runs=执行次数（manual 行数 + 账本轮数），fetched/produced=两源总和。
+        def _src_select(model):
+            return [
+                model.source_id.label("sid"),
+                model.source_name.label("sname"),
+                func.count(model.id).label("runs"),
+                func.coalesce(func.sum(model.fetched), 0).label("fetched"),
+                func.coalesce(func.sum(model.produced), 0).label("produced"),
+                func.max(model.finished_at).label("last"),
+            ]
+
+        def _merge_src(rows: list) -> None:
+            for r in rows:
+                sid = r.sid or ""
+                name = r.sname or sid or ""
+                cell = src_agg.setdefault((sid, name), {
+                    "source_id": sid, "source_name": name,
+                    "runs": 0, "fetched": 0, "produced": 0, "last_run_at": "",
+                })
+                cell["runs"] += int(r.runs or 0)
+                cell["fetched"] += int(r.fetched or 0)
+                cell["produced"] += int(r.produced or 0)
+                if r.last and str(r.last) > cell["last_run_at"]:
+                    cell["last_run_at"] = str(r.last)
+
+        src_agg: dict[tuple[str, str], dict] = {}
+        _merge_src(session.query(*_src_select(CrawlRun))
+                   .filter(CrawlRun.tenant_id == tenant_id, _OCC_RUN_FILTER)
+                   .group_by(CrawlRun.source_id, CrawlRun.source_name).all())
+        _merge_src(session.query(*_src_select(CrawlRound))
+                   .filter(CrawlRound.tenant_id == tenant_id)
+                   .group_by(CrawlRound.source_id, CrawlRound.source_name).all())
+        by_source = list(src_agg.values())
         by_source.sort(key=lambda x: x["fetched"], reverse=True)
         by_source_total = len(by_source)
         start = (page - 1) * page_size

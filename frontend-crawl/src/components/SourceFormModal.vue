@@ -405,6 +405,21 @@
                 <label class="form-label">分页选择器</label>
                 <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next（留空=单页）" />
               </div>
+              <div class="form-group full" v-if="form.type !== 'api'">
+                <label class="form-label">标题选择器 <span style="color:var(--c-hint);font-weight:400">（可选）</span></label>
+                <input class="form-input" v-model="form.parse.title_selector" placeholder="CSS 或 XPath（留空 = 自动取 &lt;title&gt;）" />
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">留空 = 自动取 &lt;title&gt;；页面无 &lt;title&gt; 时自动回退首个 h1（动态壳页/无标题页也能出标题）</div>
+              </div>
+              <div class="form-group full pf-block" v-if="form.type !== 'api'">
+                <label class="form-label">自定义字段 <span style="color:var(--c-hint);font-weight:400">（可选 · 多字段完全自定义）</span></label>
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">详情页 HTML 按 CSS/XPath 逐条抽字段，落库自动加列；整表留空 = 维持默认「标题 + 正文」输出</div>
+                <div class="pf-row" v-for="(f, i) in form.parse.fields" :key="i">
+                  <input class="form-input" v-model="f.name" placeholder="字段名（如 author / time）" />
+                  <input class="form-input" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
+                  <button type="button" class="pf-del" title="删除该字段" @click="removeParseField(i)">×</button>
+                </div>
+                <button type="button" class="pf-add" @click="addParseField">＋ 添加字段</button>
+              </div>
               <template v-if="form.type === 'list_page'">
                 <div class="form-group full">
                   <label class="form-label">列表数据路径 <span style="color:var(--c-hint);font-weight:400">（可选 · JSON 接口源）</span></label>
@@ -610,9 +625,9 @@
           <template v-else>
             <button class="btn" :disabled="activeStep === 0" @click="prevStep">← 上一步</button>
             <button v-if="activeStep < STEPS.length - 1" class="btn btn-primary" @click="nextStep">下一步 →</button>
-            <button v-else class="btn btn-primary" :disabled="saving" @click="submit">
-              <span v-if="saving" class="spinner"></span>
-              {{ isEdit ? '保存修改' : '创建草稿' }}
+            <!-- 编辑态末步不再放保存钮：右侧 ops 的「保存修改」已常驻（v-if="!isEdit"） -->
+            <button v-else-if="!isEdit" class="btn btn-primary" :disabled="saving" @click="submit">
+              <span v-if="saving" class="spinner"></span>创建草稿
             </button>
           </template>
         </div>
@@ -620,7 +635,11 @@
           <button v-if="mode === 'wizard' || isEdit" class="btn" @click="openDebug" title="打开调试工作台：可临时改解析规则、小样本重抓验证选择器">
             <span v-html="app.icons.eye" style="opacity:.8"></span>试抓预览
           </button>
-          <button class="btn" @click="close">取消</button>
+          <!-- 编辑态保存按钮常驻：不必一路下一步到末步即可随时落盘（submit 从任意步等价末步） -->
+          <button v-if="isEdit" class="btn btn-primary" :disabled="saving" @click="submit" title="保存当前所有步骤的修改（含未走到的步骤，缺失必填会自动跳转定位）">
+            <span v-if="saving" class="spinner"></span>保存修改
+          </button>
+          <!-- 无「取消」按钮：点遮罩空白处 / ESC / 右上角 ✕ 均可关闭（@click.self + v-escape） -->
         </div>
       </div>
     </div>
@@ -793,7 +812,7 @@ function blank() {
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, login_url: '', login_form: '' },
-    parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '' },
+    parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', title_selector: '', fields: [] },
     schedule: { type: 'daily', cron: '', hour: 8 },
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv' },
     raw_retention_days: 7,
@@ -801,6 +820,15 @@ function blank() {
     alerts: { enabled: false, channels: [] },  // 采集任务失败告警（定时抓取终局失败）
     crawl: { max_depth: 4, max_pages: 500, min_content_len: 300 },
   }
+}
+
+/* 自定义字段编辑行：名称 + CSS/XPath（上限 24，与后端 _normalize_fields 一致） */
+function addParseField() {
+  if (form.parse.fields.length >= 24) { app.t('自定义字段最多 24 个', 'error'); return }
+  form.parse.fields.push({ name: '', selector: '' })
+}
+function removeParseField(i) {
+  form.parse.fields.splice(i, 1)
 }
 
 /* 从模板载入：合并模板结构预设到表单（种子/域名留空待用户填入真实目标） */
@@ -923,7 +951,11 @@ if (isEdit) {
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
   }
   form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '',
-                 data_path: p.data_path || '', url_field: p.url_field || '' }
+                 data_path: p.data_path || '', url_field: p.url_field || '', title_selector: p.title_selector || '',
+                 fields: Array.isArray(p.fields)
+                   ? p.fields.map(f => ({ name: String((f && f.name) || '').trim(), selector: String((f && f.selector) || '').trim() }))
+                     .filter(f => f.name || f.selector)  // 存量空行剔除，避免白占一行
+                   : [] }
   form.schedule = { type: sc.type || 'daily', cron: sc.cron || '', hour: sc.hour ?? 8 }
   form.incremental = s.incremental === true  // 存量源缺省 = false（v0.34 兼容：存量源不进增量）
   const out = s.output || {}
@@ -1341,6 +1373,11 @@ function buildPayload() {
       pagination: form.parse.pagination.trim(),
       data_path: form.parse.data_path.trim(),
       url_field: form.parse.url_field.trim(),
+      title_selector: (form.parse.title_selector || '').trim(),
+      /* 自定义字段：名称+选择器双非空才下发（后端同口径归一）；引擎逐条抽取、落库自动加列 */
+      fields: (form.parse.fields || [])
+        .filter(f => String((f && f.name) || '').trim() && String((f && f.selector) || '').trim())
+        .map(f => ({ name: String(f.name).trim(), selector: String(f.selector).trim() })),
     },
     schedule: { type: form.schedule.type, cron: form.schedule.cron.trim(), hour: Number(form.schedule.hour) || 8 },
     output: {

@@ -79,7 +79,7 @@
             <span v-if="busyStop.has(d.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span> 终止任务
           </button>
           <template v-else>
-            <button v-if="needsDelivery(d) && store.canEdit" class="btn btn-primary btn-sm" @click="showDeliver = true">
+            <button v-if="needsDelivery(d) && store.canEdit && !isOccRound(d)" class="btn btn-primary btn-sm" @click="showDeliver = true">
               <span v-html="app.icons.database" style="opacity:.9"></span> 推送落库
             </button>
             <button v-if="canExportRun(d)" class="btn btn-ghost btn-sm" :disabled="busyCsv.has(d.id)" @click="downloadCsv(d)">
@@ -119,10 +119,15 @@ const store = useSourceStore()
 const confirm = useConfirmStore()
 
 const d = ref(props.task)
+/* 详情深操作归属「任务 id」：Dashboard 传的 recentTasks 可能是账本轮（round_of 指向连续父行），
+   拉详情/终止/导出一律走父行 id（账本轮自身不在 crawl_runs，按它操作会 404）。 */
+const taskIdOf = store.taskIdOf
+/* 纯账本轮（父行已删/未加载成功时落到 occurrence）不做投放，投放回任务历史父行操作 */
+const isOccRound = (t) => !!(t && t.round_of && t.round_of !== t.id)
 
 onMounted(async () => {
   try {
-    const full = await store.loadRun(props.task.id)
+    const full = await store.loadRun(taskIdOf(props.task))
     if (full && full.id) d.value = full
   } catch { /* 列表数据够用，静默降级 */ }
 })
@@ -197,11 +202,12 @@ async function retry(t) {
 }
 
 async function stopTask(t) {
+  const runId = taskIdOf(t)
   const name = t.source_name || t.source_id
-  if (!(await confirm.ask({ title: `终止任务 #${t.id}`, message: `采集源：${name}（已抓取 ${t.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
+  if (!(await confirm.ask({ title: `终止任务 #${runId}`, message: `采集源：${name}（已抓取 ${t.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
   busyStop.add(t.id)
   try {
-    await store.stopTask(t.id)
+    await store.stopTask(runId)
     app.t('已发送终止指令', 'success')
     emitChanged()
   } catch (e) {
@@ -210,14 +216,15 @@ async function stopTask(t) {
 }
 
 async function downloadCsv(t) {
+  const runId = taskIdOf(t)
   busyCsv.add(t.id)
   try {
-    const r = await app.api('/api/v1/crawl/tasks/' + t.id + '/export', { _silent: true })
+    const r = await app.api('/api/v1/crawl/tasks/' + runId + '/export', { _silent: true })
     const blob = await r.blob()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'task_' + t.id + '_' + (t.target_table || 'results') + '.csv'
+    a.download = 'task_' + runId + '_' + (t.target_table || 'results') + '.csv'
     document.body.appendChild(a)
     a.click()
     a.remove()

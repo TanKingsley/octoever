@@ -464,6 +464,43 @@ class TestRoutes:
         t7d = c.get("/api/v1/crawl/tasks?time=7d", headers=h).json()
         assert t7d["total"] == 3
 
+    def test_tasks_batch_delete(self, _jwt_secret):
+        """批量删除任务历史：editor+；运行中跳过；只删 crawl_runs 行（留存快照/落库表不在此删）。"""
+        self._users()
+        # 1 条 running（start_run 即 running）+ 2 条终局 success
+        rid_run = start_run("default", "cs_a", "源A", "manual")
+        rid_ok1 = start_run("default", "cs_a", "源A", "manual")
+        finish_run(rid_ok1, status="success", fetched=1, produced=1, target_table="t1")
+        rid_ok2 = start_run("default", "cs_b", "源B", "manual")
+        finish_run(rid_ok2, status="error", fetched=0, produced=0, error="超时")
+        # 其它租户行不受影响（租户隔离）
+        rid_other = start_run("other_tenant", "cs_x", "别家", "manual")
+        finish_run(rid_other, status="success", fetched=1, produced=1)
+
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_ed')}"}     # editor
+        hv = {"Authorization": f"Bearer {self._token('runs_vw')}"}    # viewer
+
+        # 权限：viewer 403、无 token 401
+        assert c.post("/api/v1/crawl/tasks/batch-delete",
+                      json={"ids": [rid_ok1]}, headers=hv).status_code == 403
+        assert c.post("/api/v1/crawl/tasks/batch-delete",
+                      json={"ids": [rid_ok1]}).status_code == 401
+        # 空 ids → 400
+        assert c.post("/api/v1/crawl/tasks/batch-delete",
+                      json={"ids": []}, headers=h).status_code == 400
+
+        # 含 running + 两终局：终局删除、running 跳过（不整批回滚）
+        j = c.post("/api/v1/crawl/tasks/batch-delete",
+                   json={"ids": [rid_ok1, rid_ok2, rid_run, rid_other]}, headers=h).json()
+        assert j["deleted"] == 2 and sorted(j["skipped_running"]) == [rid_run]
+        assert get_run("default", rid_ok1) is None
+        assert get_run("default", rid_ok2) is None
+        assert get_run("default", rid_run)["status"] == "running"   # 运行中行保留
+        assert get_run("other_tenant", rid_other) is not None       # 跨租户行不受影响
+        _, total = list_runs("default")
+        assert total == 1
+
     def test_crawl_config_route(self, _jwt_secret):
         """GET /crawl/config 暴露快照 TTL 等运行配置（viewer 可读，未带 token 401）。"""
         self._users()

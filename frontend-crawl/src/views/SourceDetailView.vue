@@ -171,7 +171,7 @@
                     <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-green"
                             :title="v.target_table ? '恢复到目标表' : '留存快照（未落库）——需先在该任务推送落库后才可恢复'"
                             :disabled="busyRestore.has(v.id) || !v.target_table" @click="restore(v)"><span v-if="busyRestore.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 恢复</button>
-                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" title="删除快照" aria-label="删除快照" :disabled="busyVerDel.has(v.id)" @click="removeVer(v)"><span v-if="busyVerDel.has(v.id)" class="spinner"></span><span v-else v-html="app.icons.trash"></span></button>
+                    <button v-if="store.isSuper" class="btn btn-ghost btn-sm hover-red" :class="{ 'arm-on': armed === v.id }" :title="armed === v.id ? '再次点击确认删除' : '删除快照'" aria-label="删除快照" :disabled="busyVerDel.has(v.id)" @click="removeVer(v)"><span v-if="busyVerDel.has(v.id)" class="spinner"></span><span v-else-if="armed === v.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
               </tr>
@@ -188,7 +188,7 @@
     <section class="sec mt-6">
       <div class="sec-head">
         <h3>任务历史 <span class="count">{{ sourceRuns.length }}</span></h3>
-        <span class="hint">该采集源的抓取任务记录（crawl_runs 持久化）</span>
+        <span class="hint">该源每次执行 = 手动任务 ∪ 持续任务各定时轮次（持续任务不逐轮新起 crawl_runs 行，此处按轮次展开）</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-sm" :disabled="busyRuns" @click="loadRuns"><span v-if="busyRuns" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 刷新</button>
         <button class="btn btn-ghost btn-sm" @click="goTasks" title="在任务历史页查看该源全部记录（可筛选/重试）">
@@ -197,11 +197,26 @@
       </div>
       <div class="card">
         <div class="table-wrap">
-          <table>
+          <table class="run-tbl run-src-tbl">
+            <colgroup>
+              <col class="col-trig">
+              <col class="col-stat">
+              <col class="col-time">
+              <col class="col-num">
+              <col class="col-num">
+              <col class="col-tbl">
+              <col class="col-err">
+              <col class="col-ops">
+            </colgroup>
             <thead><tr><th>触发</th><th>状态</th><th>开始时间</th><th>抓取</th><th>产出</th><th>落库表</th><th>错误信息</th><th style="text-align:right">操作</th></tr></thead>
             <tbody>
-              <tr v-for="r in sourceRuns" :key="r.id" class="row-link" @click="goTasks">
-                <td class="muted">{{ r.trigger === 'schedule' ? '定时' : '手动' }}</td>
+              <tr v-for="r in sourceRuns" :key="(r.round_of ? 'o' : 'n') + r.id" class="row-link" @click="goTasks">
+                <td class="muted">
+                  <template v-if="isRound(r)">
+                    <span :title="'持续任务第 ' + roundNoOf(r) + ' 轮（归属单行持续任务 #' + r.round_of + '，不另起任务行）'">持续 · 轮{{ roundNoOf(r) }}</span>
+                  </template>
+                  <template v-else>{{ r.trigger === 'schedule' ? '定时' : '手动' }}</template>
+                </td>
                 <td>
                   <span class="task-status" :class="'ts-' + r.status">
                     <span v-if="r.status==='running'" class="spinner"></span>
@@ -210,7 +225,7 @@
                   <span v-if="runIncr(r)" class="task-status ts-incr"
                         :title="'本轮新增 ' + runIncr(r).new + ' · 跳过已见 ' + runIncr(r).skipped">新增 {{ runIncr(r).new }} · 跳过 {{ runIncr(r).skipped }}</span>
                 </td>
-                <td class="muted">{{ fmt(r.started_at) }}</td>
+                <td class="muted" :title="fmt(r.started_at)">{{ fmtC(r.started_at) }}</td>
                 <td class="mono-num">{{ r.fetched }}</td>
                 <td class="mono-num">{{ r.produced }}</td>
                 <td>
@@ -224,10 +239,10 @@
                   <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(r.id)" @click="stopTask(r)">
                     <span v-if="busyStop.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
                   </button>
-                  <button v-if="needsDelivery(r) && store.canEdit" class="icon-btn hover-green" title="推送落库 / 导出（未落库任务投放）" aria-label="推送落库" @click="deliverTask = r">
+                  <button v-if="needsDelivery(r) && store.canEdit && !isRound(r)" class="icon-btn hover-green" title="推送落库 / 导出（未落库任务投放；持续任务请到任务历史对单行父记录操作）" aria-label="推送落库" @click="deliverTask = opRun(r)">
                     <span v-html="app.icons.database" style="opacity:.85"></span>
                   </button>
-                  <button v-if="canExportRun(r)" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(r.id)" @click="downloadCsv(r)">
+                  <button v-if="exportable(r)" class="icon-btn" :title="isRound(r) ? '导出该持续任务整份累积 CSV（' + (r.rounds || 0) + ' 轮合并）' : '导出结果 CSV'" aria-label="导出结果 CSV" :disabled="busyCsv.has(r.id)" @click="downloadCsv(r)">
                     <span v-if="busyCsv.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                   </button>
                 </td>
@@ -271,6 +286,7 @@ import { useSourceStore, STATUS_LABEL, TYPE_LABEL, canExportRun, needsDelivery }
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
+import { useArmConfirm } from '../utils/arm.js'
 import TaskDeliverModal from '../components/TaskDeliverModal.vue'
 import { go } from '../router.js'
 
@@ -280,6 +296,8 @@ const app = useAppStore()
 const store = useSourceStore()
 const ui = useUiStore()
 const confirm = useConfirmStore()
+/* 两击删除（v0.38.3）：版本快照删除首击武装红钮「确认删除」，二击才删；无弹窗/toast */
+const { armed, press } = useArmConfirm()
 
 const SCHED_LABEL = { daily: '每日定时', cron: 'cron 表达式', manual: '仅手动抓取' }
 
@@ -389,6 +407,11 @@ const loginInfo = computed(() => {
 function yesNo(v) { return v ? '是' : '否' }
 function arr(a) { return (a || []).length ? (a || []).join('，') : '—' }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
+/* 任务表紧凑时间：MM-DD HH:MM（去年份与秒，列宽省 ~40%；完整时间放 title） */
+function fmtC(s) {
+  const full = fmt(s)
+  return full !== '—' && full.length >= 16 ? full.slice(5, 16) : full
+}
 const pill = computed(() => statusPill(src.value.status))
 
 /* A5 防双击：版本 / 任务历史两处刷新按钮各自 in-flight busy */
@@ -418,19 +441,33 @@ async function restore(v) {
   }
 }
 async function removeVer(v) {
-  if (!(await confirm.ask({ title: `删除版本快照 #${v.id}`, message: `确定删除版本快照 #${v.id}？`, danger: true, confirmText: '删除' }))) return
+  if (!press(v.id)) return  // 两击删除：首击武装，二击才真删（无弹窗/toast）
   busyVerDel.add(v.id)
   try {
     await store.removeVersion(v.id)
   } catch (e) {
-    app.t(e.message, 'error')
+    /* 静默：守卫拦截快照保留（两击删除无 toast） */
   } finally {
     busyVerDel.delete(v.id)
   }
 }
 
-/* 本源任务历史（crawl_runs 持久化，客户端按 source_id 过滤） */
+/* 本源任务历史 = occurrences（view=runs）：manual 行 ∪ 持续任务各轮账本，每条=一次执行。
+   账本轮（round_of）的终止/导出/投放等深操作归属其连续父行（导出/推送=整份累积）。 */
 const sourceRuns = computed(() => store.runs.filter(r => r.source_id === props.id))
+const taskIdOf = store.taskIdOf
+const isRound = (r) => !!(r && r.round_of && r.round_of !== r.id)   // 账本轮（occurrence 非 crawl_runs 行）
+const roundNoOf = store.roundNo
+function opRun(r) {
+  return (r && r.round_of && r.round_of !== r.id) ? { ...r, id: r.round_of } : r
+}
+/* 账本轮导出可点：本轮有产出即可（导出=整份累积，由父行 id 承担）；
+   普通任务行维持 canExportRun（需 success）。 */
+function exportable(r) {
+  if (!r || r.status === 'running') return false
+  if (isRound(r)) return (Number(r.produced) || 0) > 0
+  return canExportRun(r)
+}
 const deliverTask = ref(null)  // 任务投放弹窗（推送落库 / 导出文件）
 
 async function onDelivered() {
@@ -472,12 +509,13 @@ function errText(t) {
   return '—'
 }
 
-/* 手动终止运行中任务（二次确认，已抓取部分保留） */
+/* 手动终止运行中任务（二次确认，已抓取部分保留）。账本轮终止 → 归属其连续父行（终止当前轮）。 */
 async function stopTask(r) {
-  if (!(await confirm.ask({ title: `终止任务 #${r.id}`, message: `已抓取 ${r.fetched || 0} 条\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
+  const runId = taskIdOf(r)
+  if (!(await confirm.ask({ title: `终止任务 #${runId}`, message: `已抓取 ${r.fetched || 0} 条\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
   busyStop.add(r.id)
   try {
-    await store.stopTask(r.id)
+    await store.stopTask(runId)
     app.t('已发送终止指令', 'success')
     await store.loadRuns()
   } catch (e) {
@@ -487,16 +525,17 @@ async function stopTask(r) {
   }
 }
 
-/* 导出结果 CSV（Bearer 鉴权，fetch → blob → 触发下载） */
+/* 导出结果 CSV（Bearer 鉴权，fetch → blob → 触发下载）。账本轮导出 → 连续父行整份累积。 */
 async function downloadCsv(r) {
+  const runId = taskIdOf(r)
   busyCsv.add(r.id)
   try {
-    const res = await app.api('/api/v1/crawl/tasks/' + r.id + '/export', { _silent: true })
+    const res = await app.api('/api/v1/crawl/tasks/' + runId + '/export', { _silent: true })
     const blob = await res.blob()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'task_' + r.id + '_' + (r.target_table || 'results') + '.csv'
+    a.download = 'task_' + runId + '_' + (r.target_table || 'results') + '.csv'
     document.body.appendChild(a)
     a.click()
     a.remove()

@@ -1,7 +1,8 @@
 /* 站点档案 store —— 站点资产台账（E1 术语收敛：UI 称「站点档案」/「站点」，不再用「数据源」）。
    此处「站点」= 台账（sds_*，主域名/分类/标签/入口链接），
    与既有 NL2SQL 落库数据源（/admin/datasources，ds_*，output.datasource_id）语义不同。
-   写操作全部 catch + toast 浮出后端守卫文案（400 业务失败：删除保护/主域名重复/被引用等）。 */
+   写操作 catch + toast 浮出后端守卫文案（400 业务失败：删除保护/主域名重复/被引用等）。
+   例外：删除类操作（removeDataSource/removeUrl）两击确认即反馈，成功/守卫拦截一律静默无 toast。 */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useAppStore } from './app.js'
@@ -52,15 +53,13 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     return j
   }
 
-  async function removeDataSource(id, name = '') {
+  async function removeDataSource(id) {
     try {
       await app.api('/api/v1/crawl/data-sources/' + id, { method: 'DELETE' })
-      app.t('站点已删除' + (name ? '：' + name : ''))
       await loadDataSources()
       return true
     } catch (e) {
-      app.t(e.message, 'error')
-      return false
+      return false  // 两击删除：守卫拦截静默，卡片保留（无 toast，删除确认即反馈）
     }
   }
 
@@ -132,12 +131,10 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   async function removeUrl(dsId, url) {
     try {
       await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${url.id}`, { method: 'DELETE' })
-      app.t('入口链接已删除')
       await loadDataSources()
       return true
     } catch (e) {
-      app.t(e.message, 'error')
-      return false
+      return false  // 两击删除：守卫拦截静默，行保留（无 toast）
     }
   }
 
@@ -213,11 +210,32 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     return j
   }
 
+  /* 批量导出站点台账（后端生成 CSV/XLSX → fetch→blob→下载，Bearer 鉴权；admin+）。
+     与「批量导入」互为镜像。成功不 toast（文件本身即反馈）；失败 toast 并 rethrow。 */
+  async function exportSites(fmt = 'csv') {
+    try {
+      const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt, { _silent: true })
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'sites_' + new Date().toISOString().slice(0, 10) + '.' + fmt
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      return true
+    } catch (e) {
+      app.t(e.message || '导出失败', 'error')
+      throw e
+    }
+  }
+
   return {
     dataSources, loading, booted,
     isAdmin, isSuper, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
-    saveDataSource, removeDataSource, toggleDataSource, batchImportSources,
+    saveDataSource, removeDataSource, toggleDataSource, batchImportSources, exportSites,
     saveUrl, removeUrl, toggleUrl, batchImportUrls, syncUrls,
     saveSiteAccess, resumeSite,
   }

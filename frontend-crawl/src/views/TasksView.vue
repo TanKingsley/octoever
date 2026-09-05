@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="tv-root" :class="{ 'tv-auto': store.tasks.length < pageSize }">
     <section class="sec">
       <div class="sec-head">
         <h3>抓取任务 <span class="count">{{ store.tasksTotal }}<template v-if="isFiltered"> / {{ store.tasksAllTotal }}</template></span></h3>
@@ -39,7 +39,7 @@
         </button>
       </div>
 
-      <!-- 采集抓取热力图：任务历史月历导览（store.runs 缓存着色；列=当月逐日抓取量，行=采集源 Top15）——
+      <!-- 采集抓取热力图：任务历史月历导览（store.runs 缓存着色；列=当月逐日抓取量，行=采集源 Top5）——
            点行名=按源过滤下方记录；点格子=按「源 × 日」过滤（服务端 time=YYYY-MM-DD） -->
       <div v-if="store.runs.length && hmRows.length" class="health-map-panel">
         <div class="health-map-header">
@@ -74,10 +74,49 @@
       </div>
 
       <div class="card">
-        <div class="table-wrap">
-          <table>
+        <div v-if="store.canEdit && sel.length" class="task-selbar">
+          <span v-html="app.icons.check" style="flex:none;opacity:.9"></span>
+          <span class="tsb-txt">已选 <b class="tsb-n">{{ sel.length }}</b> 个任务</span>
+          <span v-if="selRunning.length" class="tsb-note hint">含运行中 {{ selRunning.length }} 条（删除将自动跳过）</span>
+          <span v-if="selCont.length" class="tsb-note hint">含在用持续任务 {{ selCont.length }} 条（删除自动跳过，先停用采集源）</span>
+          <span v-if="retryableSrcCount" class="tsb-note hint">可重新抓取 {{ retryableSrcCount }} 个源</span>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost btn-sm" :disabled="busyBatchRetry" @click="batchRetry"
+                  :title="retryableSrcCount ? '失败 / 空产出的任务逐源重新触发' : '仅失败 / 空产出任务可重新抓取'">
+            <span v-if="busyBatchRetry" class="spinner"></span><span v-else v-html="app.icons.refresh" style="opacity:.85"></span>
+            {{ retryableSrcCount ? '重新抓取 ' + retryableSrcCount + ' 个源' : '重新抓取' }}
+          </button>
+          <button class="btn btn-ghost btn-sm tsb-del" :class="{ 'arm-on': armed === 'batch' }"
+                  :disabled="busyBatchDel" @click="batchDelete"
+                  :title="armed === 'batch' ? '再次点击确认删除' : '删除勾选任务记录'">
+            <span v-if="busyBatchDel" class="spinner"></span>
+            <span v-else-if="armed === 'batch'" class="arm-txt">确认删除</span>
+            <template v-else><span v-html="app.icons.trash" style="opacity:.9"></span>删除记录</template>
+          </button>
+          <button class="btn btn-ghost btn-sm" :disabled="busyBatchDel || busyBatchRetry" @click="clearBatchSel">取消选择</button>
+        </div>
+        <div class="table-wrap" ref="twrap">
+          <table class="run-tbl run-tasks-tbl" :class="{ 'tv-fill': store.tasks.length === pageSize }">
+            <colgroup>
+              <col v-if="store.canEdit" class="col-sel">
+              <col class="col-name">
+              <col class="col-trig">
+              <col class="col-stat">
+              <col class="col-time">
+              <col class="col-time">
+              <col class="col-num">
+              <col class="col-num">
+              <col class="col-tbl">
+              <col class="col-err">
+              <col class="col-ops">
+            </colgroup>
             <thead>
               <tr>
+                <th v-if="store.canEdit" class="sel-col">
+                  <input ref="headSel" type="checkbox" class="row-check"
+                         :checked="allPageSelected" :disabled="!store.tasks.length"
+                         @change="togglePageSel" title="全选本页任务">
+                </th>
                 <th>采集源</th>
                 <th>触发</th>
                 <th>状态</th>
@@ -92,14 +131,23 @@
             </thead>
             <tbody>
               <tr v-for="t in store.tasks" :key="t.id" class="row-link"
+                  :class="{ 'sel-row': sel.includes(t.id), 'row-cont': isCont(t) }" :style="rowStyle()"
                   @click="go('/sources/' + t.source_id)">
-                <td><b>{{ t.source_name }}</b></td>
-                <td class="muted">{{ t.trigger === 'schedule' ? '定时' : '手动' }}</td>
+                <td v-if="store.canEdit" class="sel-col" @click.stop>
+                  <input type="checkbox" class="row-check" :value="t.id" v-model="sel"
+                         :title="'选择任务 #' + t.id" :aria-label="'选择任务 #' + t.id">
+                </td>
+                <td :title="t.source_name"><b>{{ t.source_name }}</b></td>
+                <td>
+                  <span v-if="isCont(t)" class="ts-continuous" :title="contTip(t)">持续{{ t.trigger === 'schedule' ? ' · 定时' : '' }}</span>
+                  <span v-else class="muted">{{ t.trigger === 'schedule' ? '定时' : '手动' }}</span>
+                </td>
                 <td>
                   <span class="task-status" :class="'ts-' + t.status">
                     <span v-if="t.status==='running'" class="spinner"></span>
                     {{ statusText(t.status) }}
                   </span>
+                  <span v-if="isCont(t)" class="rounds-chip" :title="'已合并 ' + (t.rounds || 0) + ' 轮定时抓取，单行持续追加（本行=累计 + 最近一轮终局）'">已并 {{ t.rounds || 0 }} 轮</span>
                   <span v-if="t.status==='error' && t.next_retry_at" class="task-status ts-retry"
                         :title="'自动重试已排期：' + fmt(t.next_retry_at) + '（第 ' + t.retry_count + ' 次尝试后）'">
                     待重试 {{ retryAtTime(t.next_retry_at) }}
@@ -108,11 +156,28 @@
                   <span v-if="incrDelta(t)" class="task-status ts-incr"
                         :title="'本轮新增 ' + incrDelta(t).new + ' · 跳过已见 ' + incrDelta(t).skipped">新增 {{ incrDelta(t).new }} · 跳过 {{ incrDelta(t).skipped }}</span>
                 </td>
-                <td class="muted">{{ fmt(t.started_at) }}</td>
-                <td class="muted">{{ fmt(t.finished_at) }}</td>
-                <td class="mono-num">{{ t.fetched }}</td>
+                <td class="muted" :title="fmt(t.started_at)">{{ fmtC(t.started_at) }}</td>
+                <td class="muted" :title="fmt(t.finished_at)">{{ fmtC(t.finished_at) }}</td>
                 <td class="mono-num">
-                  <span :class="{ zero: t.produced === 0 && t.status !== 'running' }">{{ t.produced }}</span>
+                  <!-- 运行中任务行 = 实时进度：fetched/produced 来自引擎每页回传（live），数值变化即跳动一次。
+                       持续父行 fetched/produced = 多轮累计；running 时累计不动，本轮实况以「本轮 +N」小字追加 -->
+                  <template v-if="isCont(t)">
+                    <span :class="{ 'live-num': t.status === 'running' }">{{ t.fetched }}</span>
+                    <span v-if="rl(t).fetched" class="cont-live" :title="'本轮实时抓取 ' + rl(t).fetched + ' 页'">本轮 +{{ rl(t).fetched }}</span>
+                  </template>
+                  <template v-else>
+                    <span :key="t.status === 'running' ? 'f' + t.fetched : 'f'" :class="{ 'live-num': t.status === 'running' }">{{ t.fetched }}</span>
+                  </template>
+                </td>
+                <td class="mono-num">
+                  <template v-if="isCont(t)">
+                    <span :class="[t.produced === 0 && t.status !== 'running' ? 'zero' : '', { 'live-num': t.status === 'running' }]">{{ t.produced }}</span>
+                    <span v-if="rl(t).produced" class="cont-live" :title="'本轮实时产出 ' + rl(t).produced + ' 条'">本轮 +{{ rl(t).produced }}</span>
+                  </template>
+                  <template v-else>
+                    <span :key="t.status === 'running' ? 'p' + t.produced : 'p'"
+                          :class="[t.produced === 0 && t.status !== 'running' ? 'zero' : '', { 'live-num': t.status === 'running' }]">{{ t.produced }}</span>
+                  </template>
                 </td>
                 <td>
                   <button v-if="t.target_table" class="table-link mono" :title="'在 NL2SQL 中查询 ' + t.target_table + '（数据源: ' + (t.datasource_id || '空间默认库') + '）'"
@@ -141,7 +206,7 @@
               </tr>
               <!-- E5 列表骨架屏：首屏加载中先占位，避免空态/内容闪烁 -->
               <tr v-if="refreshing && !store.tasks.length" class="skel-row">
-                <td colspan="10">
+                <td :colspan="store.canEdit ? 11 : 10">
                   <div class="skel">
                     <div class="skel-bar" style="width:22%"></div>
                     <div class="skel-bar" style="width:10%"></div>
@@ -153,7 +218,7 @@
                 </td>
               </tr>
               <tr v-else-if="!store.tasks.length">
-                <td colspan="10" class="empty-state empty-cell">
+                <td :colspan="store.canEdit ? 11 : 10" class="empty-state empty-cell">
                   <div class="icon" v-html="app.icons.history"></div>
                   <h3>{{ noDataTitle }}</h3>
                   <p v-if="isFiltered">试试调整上方筛选，或清除过滤查看全部任务。<button class="btn btn-ghost btn-sm" style="margin-left:8px" @click="clearAll">清除筛选</button></p>
@@ -163,12 +228,16 @@
             </tbody>
           </table>
         </div>
-        <div v-if="store.tasksTotal > pageSize" class="page-nav">
-          <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ store.tasksTotal }} 条</span>
-          <div class="btn-group">
-            <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="gotoPage(page - 1)">上一页</button>
-            <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="gotoPage(page + 1)">下一页</button>
-          </div>
+        <div v-if="store.tasksTotal > pageSize" class="pagination task-pager">
+          <span class="tp-total">共 {{ store.tasksTotal }} 条</span>
+          <button class="tp-btn" :disabled="page <= 1" @click="gotoPage(page - 1)">◀ 上一页</button>
+          <span class="tp-pill">第 {{ page }} 页</span>
+          <span class="tp-gap">/ 共 {{ totalPages }} 页</span>
+          <button class="tp-btn" :disabled="page >= totalPages" @click="gotoPage(page + 1)">下一页 ▶</button>
+          <span class="tp-goto">跳至</span>
+          <input v-model.number="jumpPage" class="tp-input" @keyup.enter="goJump"
+                 @keyup.esc="jumpPage = null" :placeholder="String(page)" :aria-label="'跳到指定页'">
+          <span class="tp-gap">页</span>
         </div>
       </div>
     </section>
@@ -183,7 +252,8 @@
         <div class="drawer-body">
           <div class="drawer-sec">任务</div>
           <div class="kv"><span class="kv-k">采集源</span><span class="kv-v">{{ drawer.source_name }}</span></div>
-          <div class="kv"><span class="kv-k">触发方式</span><span class="kv-v">{{ drawer.trigger === 'schedule' ? '定时调度' : '手动触发' }}</span></div>
+          <div class="kv"><span class="kv-k">触发方式</span><span class="kv-v">{{ drawer.trigger === 'schedule' ? (isCont(drawer) ? '定时调度 · 持续任务' : '定时调度') : '手动触发' }}</span></div>
+          <div v-if="isCont(drawer)" class="kv"><span class="kv-k">已并轮次</span><span class="kv-v">已合并 <b>{{ drawer.rounds || 0 }}</b> 轮，本行只显示最近一轮终局 + 多轮累计</span></div>
           <div class="kv">
             <span class="kv-k">状态</span>
             <span class="kv-v">
@@ -191,6 +261,7 @@
                 <span v-if="drawer.status==='running'" class="spinner"></span>
                 {{ statusText(drawer.status) }}
               </span>
+              <span v-if="isCont(drawer) && drawer.finished_at" class="muted" style="margin-left:6px">最近一轮 {{ fmt(drawer.started_at) }} → {{ fmt(drawer.finished_at) }}</span>
             </span>
           </div>
           <div class="kv"><span class="kv-k">开始时间</span><span class="kv-v">{{ fmt(drawer.started_at) }}</span></div>
@@ -198,8 +269,16 @@
           <div class="kv"><span class="kv-k">耗时</span><span class="kv-v">{{ duration(drawer) }}</span></div>
 
           <div class="drawer-sec">抓取统计</div>
-          <div class="kv"><span class="kv-k">抓取</span><span class="kv-v mono-num">{{ drawer.fetched }}</span></div>
-          <div class="kv"><span class="kv-k">产出</span><span class="kv-v mono-num">{{ drawer.produced }}</span></div>
+          <div class="kv"><span class="kv-k">{{ isCont(drawer) ? '抓取 · 累计' : '抓取' }}</span>
+            <span class="kv-v mono-num">{{ drawer.fetched }}
+              <span v-if="rl(drawer).fetched" class="cont-live">+{{ rl(drawer).fetched }} 本轮实时</span>
+            </span>
+          </div>
+          <div class="kv"><span class="kv-k">{{ isCont(drawer) ? '产出 · 累计' : '产出' }}</span>
+            <span class="kv-v mono-num">{{ drawer.produced }}
+              <span v-if="rl(drawer).produced" class="cont-live">+{{ rl(drawer).produced }} 本轮实时</span>
+            </span>
+          </div>
           <div v-if="incrDelta(drawer)" class="kv">
             <span class="kv-k">增量</span>
             <span class="kv-v">
@@ -277,16 +356,23 @@
 </template>
 
 <script setup>
-import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, reactive, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, canExportRun, needsDelivery } from '../stores/sources.js'
 import { useConfirmStore } from '../stores/confirm.js'
+import { useArmConfirm } from '../utils/arm.js'
 import TaskDeliverModal from '../components/TaskDeliverModal.vue'
 import { go } from '../router.js'
 
 const app = useAppStore()
 const store = useSourceStore()
 const confirm = useConfirmStore()
+/* 真·单行持续任务辅助（见 stores/sources.js）：父行 continuous=1（本表 lines 视图单行展示），
+   账本轮出现于 view=runs 的 occurrences 消费面（不在此表）。 */
+const isCont = store.isContinuousTask
+const rl = store.roundLive
+/* 两击删除（与采集源批量同款）：首击武装红钮「确认删除」，二击才真删；无弹窗/toast */
+const { armed, press, disarm } = useArmConfirm()
 
 /* ── 筛选器：采集源 / 状态 / 时间范围（G3 服务端过滤 + 分页，TasksView 专用 loadTasks） ── */
 const srcFilter = ref(store.runsFilter || '')
@@ -324,7 +410,10 @@ const isDayDrill = computed(() => /^\d{4}-\d{2}-\d{2}$/.test(timeFilter.value))
 const isFiltered = computed(() => !!(srcFilter.value || stFilter.value || timeFilter.value))
 const noDataTitle = computed(() => isFiltered.value ? '无符合条件的任务' : '尚无抓取任务')
 
-/* ── 服务端分页：当前页=store.tasks，总数=store.tasksTotal ── */
+/* ── 服务端分页：当前页=store.tasks，总数=store.tasksTotal ──
+   v2.6b 定稿：固定每页 10 行。屏矮时 10 行放不下 → 行区内部出竖向滚动（.table-wrap）；
+   屏高时 10 行不占满 → 由 .tv-fill 让 10 行行高均摊填满整段可用高（纯 CSS height:100%，
+   表头不受拉伸）。不再按屏高改每页行数。 */
 const page = ref(1)
 const pageSize = 10
 const totalPages = computed(() => Math.max(1, Math.ceil(store.tasksTotal / pageSize)))
@@ -334,11 +423,149 @@ async function reload() {
     sourceId: srcFilter.value, status: stFilter.value, time: timeFilter.value,
   })
 }
-watch([srcFilter, stFilter, timeFilter], () => { page.value = 1; reload() })
+watch([srcFilter, stFilter, timeFilter], () => { page.value = 1; sel.value = []; reload() })
 async function gotoPage(p) {
   if (p < 1 || p > totalPages.value || p === page.value) return
   page.value = p
+  sel.value = []  // 批选只作用于当前页（服务端分页），翻页即清，避免带跨页残留 id
   await reload()
+}
+
+/* ── 不足整页（<10 行）时行高放大填满可用视口（v2.6e）：固定每页 10 行是上限，
+   行少了就该把空间分给每行，而不是 6 条数据只占屏幕 2/5。──
+   满页（=pageSize）仍走 .tv-fill 均摊不碰；此处只在 <10 行时给每行算一个内联高：
+   实时量取表头（wrapTop）→ 目标 = 表底到视口底留 ~14px 呼吸，除 N 行均摊，
+   钳制 [56,150]px。多页末页给下方换页栏多留位。
+   async 后置（热力面板晚挂载会下推表格）用 ResizeObserver 观测 .card 重算。 */
+const twrap = ref(null)
+const rowH = ref(null)
+let rowRo = null
+let rowRaf = 0
+async function refreshRowHeights() {
+  const n = store.tasks.length
+  if (!n || n >= pageSize) { rowH.value = null; return }
+  await nextTick()
+  const wrap = twrap.value
+  if (!wrap) return
+  const vh = window.innerHeight || document.documentElement.clientHeight
+  const top = Math.round(wrap.getBoundingClientRect().top)
+  const th = wrap.querySelector('thead')
+  const theadH = th ? th.offsetHeight : 32
+  const bottomPad = totalPages.value > 1 ? 88 : 14  // 多页时给表下换页栏留位
+  const avail = vh - top - bottomPad - theadH
+  if (avail <= 0) return
+  rowH.value = Math.max(56, Math.min(150, Math.floor(avail / n)))
+}
+function rowStyle() { return rowH.value ? { height: rowH.value + 'px' } : null }
+function scheduleRowResize() {  // rAF 去抖：热力面板/换页栏等异步布局变化后自纠
+  if (rowRaf) return
+  rowRaf = requestAnimationFrame(() => { rowRaf = 0; refreshRowHeights() })
+}
+watch(() => store.tasks, () => { scheduleRowResize(); refreshRowHeights() })
+onMounted(() => {
+  refreshRowHeights()
+  window.addEventListener('resize', scheduleRowResize)
+  const cardEl = twrap.value && twrap.value.closest('.card')
+  if (cardEl && typeof ResizeObserver !== 'undefined') {
+    rowRo = new ResizeObserver(scheduleRowResize)
+    rowRo.observe(cardEl)
+  }
+})
+onUnmounted(() => {
+  if (rowRaf) cancelAnimationFrame(rowRaf)
+  if (rowRo) { rowRo.disconnect(); rowRo = null }
+  window.removeEventListener('resize', scheduleRowResize)
+})
+
+/* ── 多选批处理：行勾选（sel=当前页任务 id）→ 批重试 / 批删除（editor+，按钮已随 canEdit 出现）──
+   批重试 = 失败 / 空产出任务按 source_id 去重后逐源重新触发（每源新建一条记录，口径同单行重试）；
+   批删除 = POST /tasks/batch-delete 删 crawl_runs 台账行（运行中跳过，留存快照 / 落库表数据不动）。 */
+const sel = ref([])
+const headSel = ref(null)  // 表头全选框（供 indeterminate 半选态）
+const selTasks = computed(() => store.tasks.filter(t => sel.value.includes(t.id)))
+const selRunning = computed(() => selTasks.value.filter(t => t.status === 'running'))
+const selCont = computed(() => selTasks.value.filter(isCont))
+const allPageSelected = computed(() => !!store.tasks.length && store.tasks.every(t => sel.value.includes(t.id)))
+const retryableSel = computed(() =>
+  selTasks.value.filter(t => t.status === 'error' || (t.status === 'success' && t.produced === 0)))
+const retryableSrcCount = computed(() => new Set(retryableSel.value.map(t => t.source_id)).size)
+const busyBatchRetry = ref(false)
+const busyBatchDel = ref(false)
+
+function togglePageSel() {
+  const s = new Set(sel.value)
+  for (const t of store.tasks) allPageSelected.value ? s.delete(t.id) : s.add(t.id)
+  sel.value = [...s]
+}
+/* 表头复选框半选态：整页选了部分 → indeterminate（native 属性无 v-bind，用 ref + watch 设） */
+watch([sel, () => store.tasks], () => {
+  if (!headSel.value) return
+  const on = store.tasks.filter(t => sel.value.includes(t.id)).length
+  headSel.value.indeterminate = on > 0 && on < store.tasks.length
+}, { deep: true })
+/* 两击删除安全兜底：勾选集合一变化即撤防（翻页 / 改筛 / 取消选择 / 行勾选增删都经此清武装态），
+   避免「已武装 → 改选 → 仍显示确认删除」的错删窗口 */
+watch(sel, () => { if (armed.value) disarm() }, { deep: true })
+
+function clearBatchSel() { sel.value = [] }  // 取消选择 → 经上方 watch 自动撤防
+
+async function batchRetry() {
+  const targets = retryableSel.value
+  if (!targets.length) {
+    app.t('选中的任务没有可重新抓取的（仅失败 / 空产出任务可重试）', 'warning')
+    return
+  }
+  const bySrc = new Map()
+  for (const t of targets) if (!bySrc.has(t.source_id)) bySrc.set(t.source_id, t.source_name || t.source_id)
+  const names = [...bySrc.values()]
+  if (!(await confirm.ask({
+    title: `重新抓取 ${bySrc.size} 个采集源`,
+    message: `将重新触发抓取（每个源新建一条任务记录）：\n${names.join('、')}`,
+    confirmText: '重新抓取',
+  }))) return
+  busyBatchRetry.value = true
+  const fails = []
+  for (const sid of bySrc.keys()) {
+    try { await store.runSourceMuted(sid) }
+    catch (e) { fails.push((bySrc.get(sid) || sid) + (e.message ? '：' + e.message : '')) }
+  }
+  busyBatchRetry.value = false
+  sel.value = []
+  await reload()
+  app.t(fails.length
+    ? `已触发 ${bySrc.size - fails.length} 个源重新抓取，${fails.length} 个失败：${fails[0]}${fails.length > 1 ? ` 等${fails.length}个` : ''}`
+    : `已触发 ${bySrc.size} 个采集源重新抓取`,
+    fails.length ? 'warning' : 'success')
+}
+
+async function batchDelete() {
+  const del = selTasks.value.filter(t => t.status !== 'running')
+  if (!del.length) { disarm(); app.t('选中的都是运行中任务，不能删除', 'warning'); return }
+  if (!press('batch')) return  // 两击删除：首击武装「确认删除」，二击才真删（无弹窗/toast）
+  busyBatchDel.value = true
+  try {
+    const j = await store.deleteTasks(del.map(t => t.id))
+    const skipped = (j && j.skipped_running && j.skipped_running.length) || 0
+    const skippedCont = (j && j.skipped_continuous && j.skipped_continuous.length) || 0
+    sel.value = []
+    await reload()
+    let msg = `已删除 ${j.deleted || 0} 条任务记录`
+    if (skipped) msg += `，跳过运行中 ${skipped} 条`
+    if (skippedCont) msg += `，在用持续任务 ${skippedCont} 条未删（先停用采集源再清理）`
+    app.t(msg, (skipped || skippedCont) ? 'warning' : 'success')
+  } catch (e) {
+    disarm()
+    app.t(e.message || '删除失败', 'error')
+  } finally { busyBatchDel.value = false }
+}
+
+/* ── 换页栏「跳至」输入（智能提取同款）：回车跳页，越界自动钳制 ── */
+const jumpPage = ref(null)
+function goJump() {
+  const p = Math.max(1, Math.min(totalPages.value, Math.round(Number(jumpPage.value) || 1)))
+  jumpPage.value = null
+  if (p === page.value) return
+  gotoPage(p)
 }
 
 function clearSrc() { srcFilter.value = ''; store.runsFilter = '' }
@@ -351,6 +578,16 @@ function hmDrillCell(id, day) { srcFilter.value = id; store.runsFilter = id; tim
 /* ── 状态文案：running/error/cancelled 归一 ── */
 function statusText(st) {
   return st === 'running' ? '运行中' : st === 'error' ? '失败' : st === 'cancelled' ? '已终止' : '完成'
+}
+
+/* 持续任务徽标悬停：累计口径一句话说明（本行单行=整条持续任务，fetched/produced=多轮累计） */
+function contTip(t) {
+  const live = rl(t)
+  const parts = ['单行持续任务：定时轮次并到本行，不逐轮新起任务']
+  parts.push('已并 ' + (t.rounds || 0) + ' 轮')
+  if (t.finished_at) parts.push('最近一轮 ' + fmt(t.finished_at))
+  if (live && live.fetched) parts.push('本轮运行中：已抓 ' + live.fetched + ' 页 / ' + live.produced + ' 条')
+  return parts.join('，')
 }
 
 /* ── 内容质量护栏（#7）：quality_flags 容错读取 + 空产出徽标文案 ── */
@@ -396,10 +633,15 @@ const busyRetry = reactive(new Set())
 const busyStop = reactive(new Set())
 const busyCsv = reactive(new Set())
 
-/* ── 重试：失败 / 产出 0 的任务重新触发一次抓取（二次确认） ── */
+/* ── 重试：失败 / 产出 0 的任务重新触发一次抓取（二次确认） ──
+   持续父行点重试 = 对该源起一条 manual 独立新行（不并入持续父行），文案已注明。 */
 async function retry(t) {
   const name = t.source_name || t.source_id
-  if (!(await confirm.ask({ title: '重新抓取', message: `重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）`, confirmText: '重新抓取' }))) return
+  const contNote = isCont(t) ? '\n持续任务点重试 = 新建一条手动任务记录，不改动持续父行；恢复定时请到「采集源管理」改调度。' : ''
+  if (!(await confirm.ask({
+    title: '重新抓取', confirmText: '重新抓取',
+    message: `重新触发一次抓取？\n采集源：${name}\n（会为该源新建一条任务记录）${contNote}`,
+  }))) return
   drawer.value = null
   busyRetry.add(t.id)
   try {
@@ -500,6 +742,11 @@ onMounted(async () => {
 onUnmounted(stopPoll)
 
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
+/* 任务表紧凑时间：MM-DD HH:MM（去年份与秒，列宽省 ~40%；完整时间放 title） */
+function fmtC(s) {
+  const full = fmt(s)
+  return full !== '—' && full.length >= 16 ? full.slice(5, 16) : full
+}
 /* 待重试徽标只显示 HH:MM（如 15:20），日期在 title 里 */
 function retryAtTime(s) {
   const m = String(s || '').slice(11, 16)
@@ -507,7 +754,7 @@ function retryAtTime(s) {
 }
 
 /* ═══ 采集抓取热力图（任务历史月历导览，2026-09-04 从采集源管理迁来）
-   列=当月 1~末日、行=采集源 Top15（本月抓取量降序）；色深=当日抓取页面数相对当月单日最大值的归一化渐变。
+   列=当月 1~末日、行=采集源 Top5（本月抓取量降序）；色深=当日抓取页面数相对当月单日最大值的归一化渐变。
    数据=store.runs 全量近 200 条缓存（loadAll 一并刷新）；点行名→仅按源过滤下方运行记录、
    点格子→按「源×日」过滤（timeFilter=YYYY-MM-DD 取代预设，服务端按自然日窗口过滤）。 */
 const WD = ['日', '一', '二', '三', '四', '五', '六']
@@ -573,7 +820,7 @@ const hmMonthVol = computed(() => {
   return m
 })
 const hmRows = computed(() =>
-  [...store.sources].sort((a, b) => (hmMonthVol.value.get(b.id) || 0) - (hmMonthVol.value.get(a.id) || 0)).slice(0, 15))
+  [...store.sources].sort((a, b) => (hmMonthVol.value.get(b.id) || 0) - (hmMonthVol.value.get(a.id) || 0)).slice(0, 5))
 const hmExtra = computed(() => Math.max(0, store.sources.length - hmRows.value.length))
 function hmRowTip(s) {
   const v = hmMonthVol.value.get(s.id) || 0

@@ -26,10 +26,14 @@ export const TYPE_LABEL = {
 export function canExportRun(t) {
   if (!t || t.status === 'running') return false
   if (t.target_table) return true
+  // 持续任务父行（continuous=1）：produced=多轮累计，最近一轮即使失败/空，累计数据仍可导整份
+  if (t.continuous) return (Number(t.produced) || 0) > 0
   return t.status === 'success' && (Number(t.produced) || 0) > 0
 }
 export function needsDelivery(t) {
-  return !!t && !t.target_table && t.status === 'success' && (Number(t.produced) || 0) > 0
+  if (!t || t.target_table || t.status === 'running') return false
+  if (t.continuous) return (Number(t.produced) || 0) > 0
+  return t.status === 'success' && (Number(t.produced) || 0) > 0
 }
 
 /* 采集源类型实时注释（表单「采集源类型」下拉下方展示） */
@@ -195,13 +199,11 @@ export const useSourceStore = defineStore('sources', () => {
   async function removeTemplate(id) {
     try {
       await app.api('/api/v1/crawl/templates/' + id, { method: 'DELETE' })
-      app.t('模板已删除')
+      await loadTemplates()
     } catch (e) {
-      // 孤儿守卫 → 409（detail 列引用方），普通错误 toast 原样
-      app.t(e.message || '删除失败', 'error')
+      // 孤儿守卫 → 409（detail 列引用方）等失败一律静默抛给调用方兜底（两击删除无 toast）
       throw e
     }
-    await loadTemplates()
   }
 
   async function duplicateTemplate(id) {
@@ -279,17 +281,20 @@ export const useSourceStore = defineStore('sources', () => {
     return arr
   }
 
+  /* 「最近运行」= occurrences 视角（view=runs）：非 continuous 行 ∪ 账本轮，每条=一次执行。
+     持续任务父行（continuous=1 累计行）不进 occurrences —— 否则它会以历史累计冒充单次执行。 */
   async function loadRuns(silent = false) {
-    const r = await app.api('/api/v1/crawl/tasks?page_size=200', { _silent: silent })
+    const r = await app.api('/api/v1/crawl/tasks?view=runs&page_size=200', { _silent: silent })
     const j = await r.json()
     runs.value = j.items || []
   }
 
   /* 驾驶舱专用：近 7 天任务（时间线 + 失败告警样本 + 落库表兜底），page_size 默认 50 足够。
-     success/error/cancelled 按天聚合已改由 /crawl/usage daily 后端提供，不再依赖全量拉取。 */
+     success/error/cancelled 按天聚合已改由 /crawl/usage daily 后端提供，不再依赖全量拉取。
+     view=runs（occurrences）：每条=一轮/一次执行，时间线与热力图口径一致（父行累计不冒充单次）。 */
   async function loadRecentTasks(silent = false, pageSize = 50) {
     try {
-      const r = await app.api(`/api/v1/crawl/tasks?time=7d&page_size=${pageSize}`, { _silent: silent })
+      const r = await app.api(`/api/v1/crawl/tasks?time=7d&view=runs&page_size=${pageSize}`, { _silent: silent })
       const j = await r.json()
       recentTasks.value = j.items || []
     } catch { /* 保留旧值 */ }
@@ -311,6 +316,14 @@ export const useSourceStore = defineStore('sources', () => {
     tasksTotal.value = j.total || 0
     if (!opts.sourceId && !opts.status && !opts.time) tasksAllTotal.value = j.total || 0
   }
+
+  /* 真·单行持续任务（continuous=1）判定与运行态辅助。TasksView / 详情抽屉复用。 */
+  const isContinuousTask = (t) => !!(t && t.continuous)
+  const roundLive = (t) => (t && t.round_live) || {}
+  const roundNo = (t) => (t && (t.round_no || t.rounds)) || 0
+  /* occurrence → 可执行任务的 id：账本轮（round_of 指向连续父行）的终止/导出/投放深操作归属父行；
+     普通任务行/父行本身返回自身 id。 */
+  const taskIdOf = (t) => (t && t.round_of && t.round_of !== t.id) ? t.round_of : (t ? t.id : null)
 
   async function loadRun(runId) {
     const r = await app.api('/api/v1/crawl/tasks/' + runId)
@@ -375,9 +388,13 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   async function removeSource(id) {
-    await app.api('/api/v1/crawl/sources/' + id, { method: 'DELETE' })
-    app.t('采集源已删除')
-    await loadAll()
+    try {
+      await app.api('/api/v1/crawl/sources/' + id, { method: 'DELETE' })
+      await loadAll()
+      return true
+    } catch (e) {
+      return false  // 两击删除：守卫拦截静默，卡片保留（无 toast，删除确认即反馈）
+    }
   }
 
   async function submitSource(id) {
@@ -410,6 +427,20 @@ export const useSourceStore = defineStore('sources', () => {
       app.t(e.message, 'error')
     }
     await loadAll()
+  }
+
+  /* 任务历史「批量重试」专用：静默触发单源抓取（不 toast / 不 loadAll），
+     失败抛 e.message 由调用方逐源汇总后统一 toast —— 与 runSource 口径一致（同端点同参数）。 */
+  async function runSourceMuted(id) {
+    await app.api('/api/v1/crawl/sources/' + id + '/run?fetch_limit=200', { method: 'POST', _silent: true })
+  }
+
+  /* 任务历史「批量删除记录」：POST /tasks/batch-delete（editor+），删 crawl_runs 台账行。
+     返回 {deleted, skipped_running, skipped_continuous}；留存快照 / 落库表数据不动。
+     skipped_continuous=在用（源仍启用调度）的持续任务父行，调用方提示先停用源再清理。 */
+  async function deleteTasks(ids) {
+    const r = await app.api('/api/v1/crawl/tasks/batch-delete', { method: 'POST', body: { ids } })
+    return r.json()
   }
 
   async function toggleEnabled(src) {
@@ -450,8 +481,7 @@ export const useSourceStore = defineStore('sources', () => {
 
   async function removeVersion(id) {
     await app.api('/api/v1/crawl/versions/' + id, { method: 'DELETE' })
-    app.t('版本快照已删除')
-    await loadVersions()
+    await loadVersions()  // 两击删除：成功/失败静默（守卫拦截时下方不执行，行保留，无 toast）
   }
 
   async function getVersionDetail(id) {
@@ -466,10 +496,11 @@ export const useSourceStore = defineStore('sources', () => {
     mySubmissions,
     adminDatasources, adminDsLoaded,
     loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadTasks, loadRun, stopTask,
+    isContinuousTask, roundLive, roundNo, taskIdOf,
     fetchAdminDatasources, getDeliveryMeta, deliverToDb, exportRun,
     setExtractionLink, setAutoApprove,
     saveSource, removeSource, submitSource, approveSource, rejectSource,
-    runSource, toggleEnabled, resumeSource, resetSeen, restoreVersion, removeVersion, getVersionDetail,
+    runSource, runSourceMuted, deleteTasks, toggleEnabled, resumeSource, resetSeen, restoreVersion, removeVersion, getVersionDetail,
     templateInfo, saveTemplate, removeTemplate, duplicateTemplate,
   }
 })

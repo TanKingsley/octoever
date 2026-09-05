@@ -1501,6 +1501,9 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pd-item-u{font-size:11px;color:var(--c-accent);margin-top:1px}
 .pd-item-c{font-size:12px;color:var(--c-text);opacity:.82;line-height:1.6;margin-top:4px;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pd-item-f{display:flex;flex-wrap:wrap;gap:3px 14px;margin-top:5px;padding-top:5px;border-top:1px dashed var(--c-border-light)}
+.pd-item-fg{font-size:11px;color:var(--c-text-muted);font-variant-numeric:tabular-nums;word-break:break-all}
+.pd-item-fg .muted{opacity:.65;margin:0 3px}
 .pd-loglist{display:flex;flex-direction:column;gap:3px}
 .pd-log{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.65;
   color:var(--c-text-muted);word-break:break-word}
@@ -1671,3 +1674,395 @@ td .zero{color:var(--c-warning);font-weight:600}
 [data-theme="dark"] .sc-run-tag.ok{color:#4ade80;border-color:rgba(74,222,128,.4)}
 [data-theme="dark"] .sc-run-tag.running{color:#a78bfa;border-color:rgba(167,139,250,.45)}
 [data-theme="dark"] .sc-run-tag.err{color:#fb923c;border-color:rgba(251,146,60,.45)}
+
+/* ════ 两击删除确认（v0.38.3）：首击红实底 + 「确认删除」，二击才真删；无弹窗/toast ════
+   .arm-on 加在任意删除按钮（.btn / .btn-ghost / .btn-danger / .icon-btn）上即整钮红实底白字；
+   内层文字用 .arm-txt（沿用主题字号）；一键武装互斥与 4s 撤防由各组件 useArmConfirm 维护。 */
+.arm-on,.arm-on:hover{background:var(--c-danger,#ef4444)!important;border-color:var(--c-danger,#ef4444)!important;
+  color:#fff!important;box-shadow:0 4px 12px -4px rgba(239,68,68,.5)}
+[data-theme="dark"] .arm-on,[data-theme="dark"] .arm-on:hover{background:#dc3a3a!important;border-color:#dc3a3a!important;
+  box-shadow:0 4px 12px -4px rgba(255,80,80,.45)}
+.arm-txt{font-size:12px;font-weight:600;letter-spacing:.2px;white-space:nowrap;line-height:1.4}
+/* 小图标钮武装后变实底小胶囊（原定宽 28~30 圆钮放不下文案） */
+.icon-btn.arm-on,.btn-icon.arm-on{width:auto;height:auto;min-width:64px;padding:2px 10px;border-radius:8px}
+.btn-sm.arm-on{padding:3px 10px;border-radius:7px}
+.btn-danger.arm-on{background:var(--c-danger,#ef4444)!important;border-color:var(--c-danger,#ef4444)!important}
+.btn-danger.arm-on:hover{background:var(--c-danger,#ef4444)!important}
+
+/* ════ 采集源卡片墙（SourcesView 整页卡片墙，2026-09-04）：随归属站点分类水洗 ════
+   卡片语言复用站点档案 .site-card 同款脚手架（sc-header/sc-tags/sc-props/toggle.mini/sc-run-tag 等均全局），
+   只新增 .source-card 本体与水洗。上色语义（2026-09-04 拍板）：
+   【已批准且启用】的采集源才按【归属站点 category】透出 data-tone（共享 utils/tone.js，两页色板同源）；
+   未批准 / 已停用（approved 但 !enabled）→ data-tone="off" 中性灰蓝（停用灰）；
+   启用中但无归属 → data-tone="rainbow" 玻璃底 + 彩虹顶带（专属色，区别于单色分类卡 / 灰态）。
+   浅色水洗铺底（同站点定稿：白≈90% + 本卡分类色 5~11% 上浓下淡）+ 顶部 3px 同色渐变带 =
+   主视觉；状态（绿正常/紫运行/橙异常）走底部 .sc-run-tag 不抢分类色；暗色走既有 raise（--c-surface）。
+   作用域仅 .rv-sources（SourcesView 列表页根类；详情页 .rv-source-detail 不受影响）。 */
+.rv-sources .ds-card-grid .source-card{--dsc:#3b82f6;position:relative;background:var(--c-surface);
+  border:1px solid var(--c-border);border-radius:14px;padding:16px;cursor:pointer;
+  transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease}
+.rv-sources .ds-card-grid .source-card[data-tone="news"]{--dsc:#2f6fed}
+.rv-sources .ds-card-grid .source-card[data-tone="media"]{--dsc:#06b6d4}
+.rv-sources .ds-card-grid .source-card[data-tone="agri"]{--dsc:#10b981}
+.rv-sources .ds-card-grid .source-card[data-tone="econ"]{--dsc:#65a30d}
+.rv-sources .ds-card-grid .source-card[data-tone="fin"]{--dsc:#d97706}
+.rv-sources .ds-card-grid .source-card[data-tone="gov"]{--dsc:#7c5cf0}
+.rv-sources .ds-card-grid .source-card[data-tone="tech"]{--dsc:#6366f1}
+.rv-sources .ds-card-grid .source-card[data-tone="edu"]{--dsc:#0ea5e9}
+.rv-sources .ds-card-grid .source-card[data-tone="med"]{--dsc:#e0533d}
+.rv-sources .ds-card-grid .source-card[data-tone="forum"]{--dsc:#f97316}
+.rv-sources .ds-card-grid .source-card[data-tone="ecom"]{--dsc:#c026d3}
+.rv-sources .ds-card-grid .source-card[data-tone="other"]{--dsc:#64748b}
+.rv-sources .ds-card-grid .source-card[data-tone="off"]{--dsc:#64748b}
+/* 卡片静置细微投影（同站点卡）；hover/选中抬升走基类 */
+.rv-sources .ds-card-grid .source-card{box-shadow:0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.16)}
+.rv-sources .source-card:hover{transform:translateY(-3px);border-color:var(--c-accent);box-shadow:var(--shadow-md)}
+.rv-sources .source-card.selected{border-color:var(--c-accent);box-shadow:0 0 0 3px var(--c-accent-light)}
+/* 浅色卡片底色：极淡分类水洗铺底（守卫使暗色命中不到 → 暗色走 --c-surface raise）。
+   无归属卡（data-tone="rainbow"）不上分类水洗（保持玻璃底）：:not() 排除，避免与 --dsc:transparent 混出半透白。 */
+:root:not([data-theme="dark"]) .rv-sources .ds-card-grid .source-card:not([data-tone="rainbow"]){
+  background:linear-gradient(180deg,color-mix(in srgb,var(--dsc) 11%,#fbfcfe) 0%,
+    color-mix(in srgb,var(--dsc) 5%,#f6f8fc) 100%)}
+/* 顶部 3px 同色渐变带 */
+.rv-sources .ds-card-grid .source-card::after{content:"";position:absolute;top:0;left:16px;right:16px;height:3px;
+  border-radius:0 0 4px 4px;pointer-events:none;
+  background:linear-gradient(90deg,var(--dsc) 0%,color-mix(in srgb,var(--dsc) 40%,#fff) 100%)}
+/* 复选框几何：base .sc-checkbox 定位在 .site-card 作用域内，源卡自持一份 */
+.rv-sources .source-card .sc-checkbox{position:absolute;top:14px;left:14px;width:18px;height:18px;z-index:2;
+  border:1.5px solid var(--c-border);border-radius:5px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;background:var(--c-surface);transition:all .15s}
+.rv-sources .source-card .sc-checkbox svg{display:none;width:12px;height:12px;color:#fff}
+.rv-sources .source-card .sc-checkbox.checked{background:var(--c-accent);border-color:var(--c-accent)}
+.rv-sources .source-card .sc-checkbox.checked svg{display:block}
+/* 归属站点 chip = 色彩锚点：同色微染 + 发丝边（站名可点 → 站点档案；仅已批准且启用/或停用灰态会渲染） */
+.rv-sources .source-card .src-site-chip{color:var(--dsc);cursor:pointer;text-decoration:none;
+  background:color-mix(in srgb,var(--dsc) 13%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 42%,transparent);font-weight:500}
+.rv-sources .source-card .src-site-chip:hover{border-color:var(--dsc)}
+[data-theme="dark"] .rv-sources .source-card .src-site-chip{color:color-mix(in srgb,var(--dsc) 60%,#fff)}
+/* 非超管折叠三态文字（原 .collapsed 只在窄行卡 .src-card-status 内定义，卡片墙自持） */
+.rv-sources .source-card .collapsed{color:var(--c-text);font-weight:500}
+.rv-sources .source-card .dot{width:7px;height:7px}
+/* 卡内第二行右侧：创建人弱化灰字 */
+.rv-sources .src-creator{margin-left:auto;font-size:11px;color:var(--c-text-muted);white-space:nowrap}
+/* 反爬暂停/拒绝原因 行：整行占位（窄行卡原是 inline 塞状态区，卡片墙独立成行） */
+.rv-sources .src-badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 10px;min-height:0}
+.rv-sources .src-badges .reject-note{flex-basis:100%;max-width:100%;margin-top:1px}
+/* 统计带（限速/成功率/累计采集）同色微染 + 竖发丝分格：覆盖基 .sc-props 中性 --c-surface-alt 底 */
+.rv-sources .source-card .sc-props{background:color-mix(in srgb,var(--dsc) 7%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 20%,transparent)}
+[data-theme="dark"] .rv-sources .source-card .sc-props{border-color:color-mix(in srgb,var(--dsc) 32%,transparent)}
+.rv-sources .source-card .sc-props{gap:0}
+.rv-sources .source-card .sc-prop + .sc-prop{border-left:1px solid color-mix(in srgb,var(--dsc) 16%,transparent);padding-left:14px}
+[data-theme="dark"] .rv-sources .source-card .sc-prop + .sc-prop{border-color:color-mix(in srgb,var(--dsc) 30%,transparent)}
+/* 卡脚右侧迷你火花线（近 12 次运行产出，92×26） / 无数据占位 */
+.rv-sources .src-tile-spark{width:92px;height:26px;flex:none;opacity:.92}
+.rv-sources .src-no-spark{flex:none;font-size:10.5px;color:var(--c-text-muted);padding-bottom:2px}
+/* 加载骨架占位卡（卡型静置，内衬走全局 .skel-bar 微光） */
+.rv-sources .source-card.skel{cursor:default;pointer-events:none;background:var(--c-surface)}
+:root:not([data-theme="dark"]) .rv-sources .source-card.skel{background:var(--c-surface)}
+/* 空态：卡片墙整页居中（原 .src-list-empty 100% 高只适配窄面板） */
+.rv-sources .src-wall-empty{min-height:42vh}
+/* 主从布局撤销：卡片墙 = 自然文档流整页滚动（原 .rv-sources .ds-page 在宽屏被撑成等高 flex 单屏） */
+@media(min-width:1121px){
+  .rv-sources .ds-page{flex:none;min-height:0;display:block}
+}
+/* 无归属卡（data-tone="rainbow"，启用中但无站点）：专属彩虹标识，区别于单色分类卡 / 停用灰态。
+   2026-09-04 拍板：保留「真玻璃」底（半透明白 .66→.5 + backdrop-blur，冰青画布透出，同指标行/工具栏
+   玻璃语言 + 顶部 1px 内高光），彩虹只做两处点睛 —— ① 3px 彩虹渐变顶带（覆写上方同色带）②
+   「未关联站点」chip 前彩虹小圆点；统计带回中性。深色不动（--c-surface raise，彩虹带/点照常）。 */
+.rv-sources .source-card[data-tone="rainbow"]{--dsc:transparent}
+:root:not([data-theme="dark"]) .rv-sources .source-card[data-tone="rainbow"]{
+  background:linear-gradient(180deg,rgba(255,255,255,.66) 0%,rgba(255,255,255,.5) 100%);
+  -webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.8),0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.18)}
+/* 彩虹顶带：覆写 .source-card::after 的 var(--dsc) 渐变（浅深同显） */
+.rv-sources .ds-card-grid .source-card[data-tone="rainbow"]::after{
+  background:linear-gradient(90deg,#f43f5e 0%,#fb923c 16%,#facc15 32%,#4ade80 48%,#38bdf8 64%,#a78bfa 80%,#e879f9 100%)}
+/* 未关联站点 chip 彩虹点（仅 rainbow 态；off 灰态的未关联 chip 保持中性） */
+.rv-sources .source-card[data-tone="rainbow"] .src-unlinked-tag::before{content:"";display:inline-block;
+  width:6px;height:6px;border-radius:50%;margin-right:6px;vertical-align:1px;
+  background:conic-gradient(#f43f5e,#facc15,#4ade80,#38bdf8,#a78bfa,#f43f5e)}
+.rv-sources .source-card[data-tone="rainbow"] .sc-props{background:var(--c-surface-alt);border:1px solid var(--c-border)}
+.rv-sources .source-card[data-tone="rainbow"] .sc-prop + .sc-prop{border-left:1px solid var(--c-border)}
+
+/* ════ 卡内布局 v2（2026-09-04 用户定稿「瘦身扫读型」，只动布局不动上色体系）════
+   叠层 6 段 → 4 段主行：
+   ① .sc-header 标题行：名称 + 弱化副标（.sc-sub：主域 · 调度）；右上角右簇 = 「运行态胶囊(.sc-run-tag，
+      绿正常/紫抓取中/橙失败/灰未抓取，语义同详情页) + 操作」
+   ② 反爬暂停/拒绝横幅（条件，紧跟头部）
+   ③ .sc-props 三格统计带（限速/成功率/累计）上提为视觉主轴
+   ④ .sc-meta 归属/审批/启停/创建人 收进单行 → .sc-footer 最近运行时间 + 产出火花线
+   全局脚手架（.sc-title/.sc-domain/.sc-actions/.sc-props/.sc-footer/.sc-run-tag/toggle.mini 等）语义不变，
+   此处仅对 .rv-sources 源卡作用域覆写新结构的间距/对齐，不动站点档案 .site-card。 */
+.rv-sources .source-card .sc-header{margin-bottom:0;gap:10px}
+/* sc-id 让开左上角绝对定位复选框（18px+left14 → 卡 padding 16 + 左 26 = 文字起点 42） */
+.rv-sources .source-card .sc-id{flex:1;min-width:0;margin-left:26px}
+.rv-sources .source-card .sc-id .sc-title{margin-bottom:0}
+/* 副标：主域(等宽)为左锚，调度等 token 弱化追加；整行单行截断 */
+.rv-sources .source-card .sc-sub{display:flex;align-items:baseline;gap:6px;min-width:0;margin-top:3px;
+  font-size:11.5px;color:var(--c-text-muted);white-space:nowrap;overflow:hidden}
+.rv-sources .source-card .sc-sub .sc-domain{margin-bottom:0;flex:none}
+.rv-sources .source-card .sc-sub-item{flex:none}
+.rv-sources .source-card .sc-sub-sep{flex:none;opacity:.55}
+/* 右上角右簇：运行态胶囊 + 操作图标（胶囊走全局 .sc-run-tag 色板，含深色 override） */
+.rv-sources .source-card .sc-cluster{flex:none;display:flex;align-items:center;gap:8px;margin-left:4px}
+.rv-sources .source-card .sc-cluster .sc-run-tag{font-size:10.5px;padding:2px 8px;white-space:nowrap}
+/* 横幅紧贴头部，与统计带间距交给 sc-props 顶距（12px 上下一致） */
+.rv-sources .source-card .src-badges{margin:0}
+.rv-sources .source-card .sc-props{margin:12px 0 11px}
+/* meta 单行：类型 · 审批态 · 归属 chip + 右簇(启停+创建人)；flex-wrap 兜底窄卡换行 */
+.rv-sources .source-card .sc-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:1px 0 10px}
+.rv-sources .source-card .sc-meta .tag{font-size:10.5px}
+.rv-sources .source-card .sc-meta .sc-type-tag{color:var(--c-text-muted)}
+.rv-sources .source-card .sc-meta .sc-approval-muted{font-size:11px}
+.rv-sources .source-card .sc-meta-right{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0}
+.rv-sources .source-card .sc-meta .src-creator{margin-left:0}
+/* 卡脚最近运行：从未运行弱化 */
+.rv-sources .source-card .sc-last-time.is-empty{opacity:.72}
+
+/* ════ 卡内布局 v2.1（2026-09-04）：运行指示灯 = 信号灯语义 + 底部 meta chip 统高对齐 ════ */
+
+/* ── ① 右上运行指示灯（.sc-cluster 内胶囊）信号灯语义：绿=正常 / 黄闪=抓取中 / 红=失败 / 灰=未抓取。
+   只改采集源卡顶右这一处 —— 全局 .sc-run-tag（详情页任务行等仍用紫/橙）不受影响。
+   灯泡 = 胶囊前 ::before 圆点，running 态黄点明灭闪烁 + 光晕。 */
+.rv-sources .source-card .sc-cluster .sc-run-tag{font-size:10.5px;padding:2px 8px;white-space:nowrap}
+.rv-sources .source-card .sc-cluster .sc-run-tag::before{width:7px;height:7px;border-radius:50%}
+.rv-sources .source-card .sc-cluster .sc-run-tag.ok{color:#15803d;background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.42)}
+.rv-sources .source-card .sc-cluster .sc-run-tag.ok::before{background:#22c55e;box-shadow:0 0 6px rgba(34,197,94,.5)}
+.rv-sources .source-card .sc-cluster .sc-run-tag.running{color:#b45309;background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.48)}
+.rv-sources .source-card .sc-cluster .sc-run-tag.running::before{background:#f59e0b;
+  box-shadow:0 0 7px rgba(245,158,11,.85);animation:sc-lamp-blink 1.1s ease-in-out infinite}
+.rv-sources .source-card .sc-cluster .sc-run-tag.err{color:#dc2626;background:rgba(239,68,68,.13);border-color:rgba(239,68,68,.48)}
+.rv-sources .source-card .sc-cluster .sc-run-tag.err::before{background:#ef4444;box-shadow:0 0 6px rgba(239,68,68,.55)}
+[data-theme="dark"] .rv-sources .source-card .sc-cluster .sc-run-tag.ok{color:#4ade80;border-color:rgba(74,222,128,.5)}
+[data-theme="dark"] .rv-sources .source-card .sc-cluster .sc-run-tag.running{color:#fbbf24;border-color:rgba(251,191,36,.55)}
+[data-theme="dark"] .rv-sources .source-card .sc-cluster .sc-run-tag.running::before{box-shadow:0 0 8px rgba(251,191,36,.9)}
+[data-theme="dark"] .rv-sources .source-card .sc-cluster .sc-run-tag.err{color:#f87171;border-color:rgba(248,113,113,.55)}
+/* 黄灯闪烁：灯泡明灭（跑完的 ok/none/err 灯静态不闪） */
+@keyframes sc-lamp-blink{0%,100%{opacity:1}50%{opacity:.3}}
+/* 卡脚「进行中 · 已抓 N 条」时间文字同色（黄），避免与顶部灯语义打架 */
+.rv-sources .source-card .sc-last-time.run-running{color:#b45309}
+[data-theme="dark"] .rv-sources .source-card .sc-last-time.run-running{color:#fbbf24}
+
+/* ── ② 底部 meta chip 统高对齐：统一 height 20 + 等宽圆角内边距 + inline-flex 垂直居中。
+   根因：.tag 22.7px / .status-pill 18.7px / 归属站点 chip 因内嵌 18px db 图标被顶到 28px ——
+   flex 居中后上缘参差。现在全部拉平成同高、图标收 12px 与文字一条中线。 */
+.rv-sources .source-card .sc-meta{align-items:center}
+.rv-sources .source-card .sc-meta .tag{height:20px;padding:0 9px;border-radius:999px;
+  display:inline-flex;align-items:center;gap:5px;font-size:10.5px;line-height:1;white-space:nowrap}
+.rv-sources .source-card .sc-meta .status-pill{padding:0 9px;height:20px}
+.rv-sources .source-card .sc-meta .src-creator{height:20px;display:inline-flex;align-items:center;line-height:1;white-space:nowrap}
+/* 归属站点 chip：db 图标 18 → 12，去掉模板内联 margin 交给 flex gap */
+.rv-sources .source-card .sc-meta .src-site-chip{padding:0 9px;height:20px}
+.rv-sources .source-card .sc-meta .src-site-chip svg{width:12px!important;height:12px!important;flex:none;margin-right:0!important}
+.rv-sources .source-card .sc-meta .src-site-chip > span{margin-right:0!important}
+/* 未关联 chip：彩虹点 / 中性点 间距交给 flex gap（收掉旧 ::before 右 margin，避免 6+gap5 双倍） */
+.rv-sources .source-card .sc-meta .src-unlinked-tag{padding:0 9px;height:20px}
+.rv-sources .source-card .sc-meta .src-unlinked-tag::before{margin-right:0;vertical-align:0}
+
+/* ════ v2.2（2026-09-04）：归属 chip 右对齐端标 + 彩虹(无归属)卡统计带内发丝改彩虹 ════
+   ① meta 行左右分群：左簇 = 类型 + 审批态（是什么 / 什么状态）；
+      右簇(.sc-meta-right，margin-left:auto) = 创建人 + 归属 chip + 启停开关 ——
+      创建人→归属 chip→开关 依序排列，开关贴最右作行尾端标；站点 chip /
+      「未关联站点」chip 占归属位，有/无归属占位稳定不再左右跳。 */
+.rv-sources .source-card .sc-meta .sc-meta-right{gap:9px}
+.rv-sources .source-card .sc-meta .src-creator{margin-right:1px}
+
+/* ② 彩虹(无归属)卡：统计带 3 格之间的竖向发丝 → 1px 竖直彩虹渐变。
+   普通分类卡 / off 灰卡保持既有分类色发丝不变，只对 data-tone="rainbow" 生效。 */
+.rv-sources .source-card[data-tone="rainbow"] .sc-prop{position:relative}
+.rv-sources .source-card[data-tone="rainbow"] .sc-prop + .sc-prop{border-left:none}
+.rv-sources .source-card[data-tone="rainbow"] .sc-prop + .sc-prop::before{content:"";position:absolute;left:0;top:5px;bottom:5px;width:1px;pointer-events:none;
+  background:linear-gradient(180deg,#f43f5e 0%,#fb923c 14%,#facc15 28%,#4ade80 42%,#38bdf8 57%,#a78bfa 71%,#e879f9 100%)}
+
+/* ════ v2.3（2026-09-04）：启停开关右靠贴齐 —— 消掉 scale(.8) 造成的「没贴齐右内边」错觉 ════
+   开关是右簇最后一枚，但基座 .toggle.mini 是 scale(.8)/origin:left center（基宽 34px，
+   视觉只画 27.2px），布局盒右侧空出的 6.8px 看着像开关没贴齐卡片右内边。
+   ① 缩放锚点改到右缘 → 视觉右缘 = 布局右缘 = 右簇右缘（margin-left:auto 已推到底）；
+   ② margin-left 负向补 6.8px 布局宽差 → 与前一枚归属 chip 的视觉间距仍≈gap9px 不显松。
+   .pill-ds（非超管/未启用文案替身）无缩放，天然贴齐，不受此规则影响。 */
+.rv-sources .source-card .sc-meta .sc-meta-right .toggle.mini{transform-origin:right center;margin-left:-6.8px}
+
+/* ════ v2.4（2026-09-05）：任务历史行可选 + 批量重试/删除 + 智能提取同款换页栏 ════
+   ① 行复选框（editor+ 才渲染列）：accent 蓝、命中行琥珀提示底（选中态优先于 hover/zebra）；
+   ② 批量操作条（已选 N → 重试源 / 删除记录 / 取消）压在卡顶，浅强调渐变区分于表格；
+   ③ 底部 .pagination 复用 extraction 换页栏骨架，但按钮改玻璃、页签换产品彩虹
+     （linear-gradient(135deg,#4ade80→#a78bfa) 白字，与智能提取任务中心/驾驶舱彩虹同源）。 */
+.rv-tasks .row-check{width:14px;height:14px;margin:0;accent-color:var(--c-accent);cursor:pointer;vertical-align:middle}
+.rv-tasks th.sel-col{width:36px;text-align:center;padding-left:10px;padding-right:2px}
+.rv-tasks td.sel-col{width:36px;text-align:center;padding-left:10px;padding-right:2px}
+.rv-tasks tbody tr.sel-row,
+.rv-tasks tbody tr.sel-row:hover{background:color-mix(in srgb,var(--c-accent) 10%,transparent)!important}
+.rv-tasks .task-selbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;
+  border-bottom:1px solid var(--c-border-light);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--c-accent) 7%,transparent),
+                                    color-mix(in srgb,var(--c-accent) 2%,transparent))}
+[data-theme="dark"] .rv-tasks .task-selbar{background:color-mix(in srgb,var(--c-accent) 10%,var(--c-surface-alt))}
+.rv-tasks .task-selbar .tsb-txt{font-size:12px;color:var(--c-text);white-space:nowrap}
+.rv-tasks .task-selbar .tsb-txt .tsb-n{color:var(--c-accent);font-weight:700}
+.rv-tasks .task-selbar .tsb-note{font-size:11px}
+.rv-tasks .task-selbar .tsb-del{color:var(--c-text-secondary);transition:color .15s,border-color .15s,background .15s}
+.rv-tasks .task-selbar .tsb-del:hover{color:var(--c-danger);border-color:color-mix(in srgb,var(--c-danger) 45%,transparent);
+  background:var(--c-danger-light)}
+.rv-tasks .pagination{padding:9px 6px;gap:6px}
+.rv-tasks .pagination button.tp-btn{padding:4px 13px;font-size:12px;line-height:1;color:var(--c-text-secondary);
+  background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:7px;cursor:pointer;transition:all .15s}
+.rv-tasks .pagination button.tp-btn:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
+.rv-tasks .pagination button.tp-btn:disabled{opacity:.4;cursor:default}
+.rv-tasks .pagination .tp-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:7px;font-weight:600;
+  line-height:1;color:#fff;white-space:nowrap;
+  background:linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);
+  box-shadow:0 2px 10px -3px rgba(139,92,246,.5)}
+.rv-tasks .pagination .tp-total{margin-right:10px;font-size:12px;color:var(--c-text-muted)}
+.rv-tasks .pagination .tp-gap{font-size:11.5px;color:var(--c-text-muted)}
+.rv-tasks .pagination .tp-goto{margin-left:10px;font-size:11px;color:var(--c-text-muted)}
+.rv-tasks .pagination .tp-input{width:42px;padding:3px 5px;text-align:center;font-size:12px;color:var(--c-text);
+  background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:6px;outline:none;transition:border-color .15s}
+.rv-tasks .pagination .tp-input:focus{border-color:var(--c-accent)}
+
+/* ════════════════════════════════════════════════════════════════════════
+   任务运行表紧凑化（v2.5）—— 任务历史页 + 源详情「本源任务历史」共用 `.run-tbl`
+   ── 根因：全局 .icon-btn（crawl.css L894）display:flex 是块级 flex，
+        行操作多个图标钮被竖向堆叠 → 每行 77~105px；长文本列在窄一点时折行 → 行更高。
+   ── 修法：行操作钮收回 inline 横排 + 行高收敛；关键文本列 nowrap + overflow hidden
+        让列可收缩省略而非折行（顺带杜绝催生最右侧横向拖动）。
+   ── 仅这两张任务表作用域，不影响版本/配置表与 extraction 相关样式。
+   ════════════════════════════════════════════════════════════════════════ */
+.run-tbl{width:100%;table-layout:fixed}
+.run-tbl thead th{padding:7px 10px;vertical-align:middle;font-size:12px}
+.run-tbl tbody td{padding:6px 10px;vertical-align:middle;overflow:hidden;text-overflow:ellipsis}
+/* 行操作：收回 inline 单行横排（块级 flex 是竖向堆叠根因），并缩到 24px */
+.run-tbl td.ops{white-space:nowrap}
+.run-tbl td.ops .icon-btn{display:inline-flex;width:24px;height:24px;vertical-align:middle}
+.run-tbl td.ops .icon-btn svg{width:14px;height:14px}
+/* 长文本列：单行 + 超长省略（table 布局下 overflow hidden 使该列可收缩而不折行/不溢出） */
+.run-tbl td b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.run-tbl td .table-link{overflow:hidden}
+.run-tbl td.err{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 触发/时间/计数等短列不折行 */
+.run-tbl td.mono-num,
+.run-tbl td.muted{white-space:nowrap}
+/* 状态徽标同排间距（不同徽标相邻时留 6px；该列保留换行兜底，多徽标行可折行为第二排） */
+.run-tbl td .task-status + .task-status{margin-left:6px}
+/* 固定布局列宽（百分比恒铺满表格宽 → 任意窗口宽都无横向拖动；剩余按比例补齐） */
+/* 任务历史页 11 列 */
+.run-tasks-tbl .col-sel{width:2.5%}
+.run-tasks-tbl .col-name{width:13%}
+.run-tasks-tbl .col-trig{width:4.5%}
+.run-tasks-tbl .col-stat{width:17.5%}
+.run-tasks-tbl .col-time{width:9.5%}
+.run-tasks-tbl .col-num{width:4.5%}
+.run-tasks-tbl .col-tbl{width:12.5%}
+.run-tasks-tbl .col-err{width:14%}
+.run-tasks-tbl .col-ops{width:8.5%}
+/* 源详情「本源任务历史」8 列 */
+.run-src-tbl .col-trig{width:5.2%}
+.run-src-tbl .col-stat{width:19.5%}
+.run-src-tbl .col-time{width:12%}
+.run-src-tbl .col-num{width:5%}
+.run-src-tbl .col-tbl{width:15%}
+.run-src-tbl .col-err{width:24.5%}
+.run-src-tbl .col-ops{width:13.8%}
+
+/* ════════════════════════════════════════════════════════════════════════
+   任务历史页单屏自适应填高（v2.6）—— 驾驶舱同款「单屏不整页外滚」
+   ── 问题：任务表是固定内容高，卡底只到 ~739px，900/1080 屏底下留 161/341px 空白，
+        屏矮（700）时又整页外滚。
+   ── 做法：.main-body 本身是 flex col（extraction），让
+        .rv-tasks > .tv-root > .sec > .card 层层 flex:1;min-height:0，
+        把卡片底边钉在「视口底 12px」（= .main-body padding-bottom，与驾驶舱
+        「快捷创建」dock 位同源同距），换页栏自然沉到卡底；只有卡内 .table-wrap
+        是纵向滚动区（行少不滚、屏矮只滚表格区）。
+   ── v2.6b 定稿：固定每页 10 行，行高随可用高「灵活变化」——
+        满页（10 行）时 .tv-fill 让表格 height:100%，多出的竖向空间被 10 行均摊
+        （Chrome 只拉高 tbody 行、表头保持紧凑 32px），于是 10 行恒铺满从表头到
+        换页栏之间、无底部死空；屏矮放不下 10 行时表格回落到行内容最小高，
+        .table-wrap 内部出竖向滚动。不足 10 行的末页/小数据集不加 .tv-fill，
+        保持紧凑行高。
+   ════════════════════════════════════════════════════════════════════════ */
+.rv-tasks > .tv-root{flex:1;min-height:0;display:flex;flex-direction:column}
+.rv-tasks .tv-root > .sec{flex:1;min-height:0;display:flex;flex-direction:column;margin-bottom:0}
+.rv-tasks .tv-root > .sec .sec-head{flex:none}
+.rv-tasks .tv-root > .sec .health-map-panel{flex:none}
+.rv-tasks .tv-root > .sec > .card{flex:1;min-height:0;display:flex;flex-direction:column;margin-bottom:0}
+.rv-tasks .card .task-selbar{flex:none}
+.rv-tasks .card .table-wrap{flex:1;min-height:0;overflow-y:auto}
+.rv-tasks .card .pagination{flex:none;margin-top:0}
+/* 满页 10 行：表格吃满行区，剩余高度由 10 个 tbody 行均摊（表头不被拉高）；
+   行高随屏高灵活变化 —— 高屏行更高、矮屏行保持内容最小高（37px）并在行区内部滚动 */
+.rv-tasks .run-tasks-tbl.tv-fill{height:100%}
+/* v2.6c：不足一整页（<10 行：小数据集 / 多页末页）不把卡片硬撑到视口底 ——
+   否则只剩 2、3 行时卡内会空出几百像素的空白，看着像“行高不对”。
+   这里让整条链回落内容高：卡片贴内容收拢、行保持紧凑，下方交给页面背景。
+   满 10 行的页不受影响，仍走上面 v2.6b 的行高拉伸填满。 */
+.rv-tasks > .tv-root.tv-auto{flex:none;height:auto}
+.rv-tasks > .tv-root.tv-auto > .sec{flex:none;height:auto;margin-bottom:0}
+.rv-tasks > .tv-root.tv-auto .card{flex:none;height:auto;margin-bottom:0}
+.rv-tasks > .tv-root.tv-auto .card .table-wrap{flex:none;overflow:visible}
+.rv-tasks > .tv-root.tv-auto .card .pagination{flex:none;margin-top:0}
+/* ════ 驾驶舱「任务运行状态」统计卡（2026-09-05，三次返工定稿）════
+   形态 = 单张统计卡，内容三段撑满卡内高度、余量均摊成段间距而非整片空：
+   ① 顶部信息行：图标 + 源名 + 状态徽标（flex:none 钉顶）
+   ② 中带元信息：手动/定时 · 开始时间 · 落库表（flex:none）
+   ③ 底部指标带（发丝线切开）：抓取/产出/失败 KPI 大数字 + 入库进度条（flex:none 钉底）
+   卡高随条数 flex-grow 均分面板（slice(0,5)），行多回落内容高、放不下内部滚动。置尾保证覆盖生效。
+   flex:1 0 auto = 可 grow 撑满富余、但绝不 shrink —— shrink 会把行内三段压扁、KPI 数字压进度条/行底
+   （2026-09-05：数据量多、5 行满卡时重叠根因），放不下交给 .wb-task-list 的 overflow-y 内部滚动。 */
+.wb-task-row{padding:12px 14px;flex:1 0 auto;flex-direction:column;align-items:stretch;justify-content:space-between;gap:6px}
+.wb-task-list{justify-content:flex-start}
+.wb-task-top{flex:none;display:flex;align-items:center;gap:9px;min-width:0}
+.wb-task-top .wb-task-name{flex:1;min-width:0;font-size:13.5px;font-weight:600;color:var(--wb-title)}
+.wb-task-st{flex:none;font-size:10.5px;font-weight:600;line-height:1;padding:3px 8px;border-radius:999px;white-space:nowrap}
+.wb-task-st.success{color:var(--wb-ts-success);background:color-mix(in srgb,var(--wb-ts-success) 13%,transparent)}
+.wb-task-st.error{color:var(--wb-ts-error);background:color-mix(in srgb,var(--wb-ts-error) 13%,transparent)}
+.wb-task-st.cancelled{color:var(--wb-ts-cancelled);background:color-mix(in srgb,var(--wb-ts-cancelled) 13%,transparent)}
+.wb-task-st.running{color:var(--wb-ts-running);background:color-mix(in srgb,var(--wb-ts-running) 13%,transparent)}
+.wb-task-mid{flex:none;display:flex;align-items:center;gap:0;font-size:10.5px;color:var(--wb-muted);white-space:nowrap;min-width:0;overflow:hidden}
+.wb-task-mid .tm{flex:none}
+.wb-task-mid .tm + .tm::before{content:'·';margin:0 7px;opacity:.55}
+.wb-task-mid .tm.tbl{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace)}
+.wb-task-foot{flex:none;display:flex;flex-direction:column;gap:8px;padding-top:9px;border-top:1px solid color-mix(in srgb,var(--wb-muted) 24%,transparent)}
+.wb-task-stats{display:flex;align-items:flex-end;gap:34px;min-width:0}
+.wb-stat{display:flex;flex-direction:column;gap:3px;min-width:0}
+.wb-stat b{font-size:23px;font-weight:700;line-height:1;color:var(--wb-title);font-variant-numeric:tabular-nums}
+.wb-stat em{font-style:normal;font-size:10px;color:var(--wb-muted);letter-spacing:.5px}
+.wb-stat.bad b{color:var(--wb-ts-error)}
+.wb-task-err{font-size:10.5px;line-height:1.35;color:var(--wb-ts-error);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(min-width:1121px) and (max-height:860px){
+  .wb-task-row{padding:9px 11px;gap:4px}
+  .wb-task-stats{gap:26px}
+  .wb-stat b{font-size:18px}
+  .wb-stat{gap:2px}
+  .wb-task-top{gap:7px}
+  .wb-task-top .wb-task-name{font-size:12.5px}
+}
+/* ════ 实时抓取进度（任务历史/驾驶舱 running 行，2026-09-05）：
+   引擎每抓一页实时回传 → GET /tasks 对 running 行 live 覆盖 fetched/produced，
+   Vue :key 随数值变化重挂载 → livePop 跳动一次；运行中「已跑 MM:SS」tm.live 绿字走秒 ════ */
+.live-num{display:inline-block;font-variant-numeric:tabular-nums;animation:livePop .55s ease}
+@keyframes livePop{0%{transform:scale(1.16)}60%{transform:scale(1.03)}100%{transform:scale(1)}}
+.wb-task-mid .tm.live{color:var(--wb-ts-running,#22c55e);font-weight:600;font-variant-numeric:tabular-nums}
+
+/* ════ 采集源向导 ③ 解析步：标题选择器 + 自定义字段编辑（2026-09-05）
+   名称 + CSS/XPath 行内网格；留空整表 = 维持默认「标题 + 正文」输出 ── 只此 css 文件 ════ */
+.pf-block{padding:11px 12px 9px;border:1px dashed var(--c-border);border-radius:9px;background:var(--c-surface-alt);margin-bottom:2px}
+.pf-block .field-note{margin-bottom:9px}
+.pf-row{display:grid;grid-template-columns:minmax(88px,128px) minmax(0,1fr) 26px;gap:8px;align-items:center;margin-bottom:7px}
+.pf-row .form-input{width:100%;padding:6px 9px;font-size:12px}
+.pf-del{height:26px;width:26px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--c-hint);font-size:16px;line-height:1;cursor:pointer;transition:all .15s ease;display:inline-flex;align-items:center;justify-content:center}
+.pf-del:hover{color:#e5534b;background:rgba(229,83,75,.13);border-color:rgba(229,83,75,.28)}
+.pf-add{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--c-accent);background:transparent;border:1px dashed var(--c-accent);border-radius:7px;padding:5px 13px;cursor:pointer;transition:all .15s ease}
+.pf-add:hover{background:var(--c-accent-soft)}
+
+/* ════ 真·单行持续任务（任务历史单行视图，2026-09-05）
+   持续父行（continuous=1）= 一条常驻行并多轮：触发列改紫色「持续 · 定时」徽标、
+   状态列加「已并 N 轮」chip、行底色极淡紫区分、fetched/produced 列显多轮累计 +
+   running 时「本轮 +N」实时小字（cont-live，与 .live-num 同跳动）── 只此 css 文件 ════ */
+.rv-tasks .ts-continuous{display:inline-flex;align-items:center;font-size:11px;font-weight:600;line-height:1;padding:3px 9px;border-radius:9px;color:var(--c-accent);background:color-mix(in srgb,var(--c-accent) 12%,transparent);border:1px solid color-mix(in srgb,var(--c-accent) 28%,transparent);white-space:nowrap}
+.rv-tasks .rounds-chip{display:inline-flex;align-items:center;font-size:10.5px;font-weight:500;line-height:1;color:var(--c-text-secondary);background:var(--c-surface-alt);border:1px dashed var(--c-border);border-radius:8px;padding:2.5px 7px;margin-left:6px;white-space:nowrap;vertical-align:1px}
+.rv-tasks tbody tr.row-cont{background:color-mix(in srgb,var(--c-accent) 4%,transparent)}
+[data-theme="dark"] .rv-tasks tbody tr.row-cont{background:color-mix(in srgb,var(--c-accent) 6%,var(--c-surface-alt))}
+.rv-tasks tbody tr.row-cont:hover{background:color-mix(in srgb,var(--c-accent) 8%,transparent)!important}
+[data-theme="dark"] .rv-tasks tbody tr.row-cont:hover{background:color-mix(in srgb,var(--c-accent) 9%,var(--c-surface-alt))!important}
+.rv-tasks .cont-live{display:inline-block;margin-left:6px;font-size:10px;font-weight:600;line-height:1;color:var(--c-success);background:color-mix(in srgb,var(--c-success) 10%,transparent);border-radius:6px;padding:2px 6px;vertical-align:1px;white-space:nowrap;animation:livePop .55s ease}

@@ -144,6 +144,11 @@ class Settings(BaseSettings):
     crawl_retry_base_seconds: int = 120       # 首次退避基数（2^n 指数）
     crawl_retry_cap_seconds: int = 1800       # 退避上限（30 分钟）
 
+    # 真·单行持续任务（2026-09-05）：True=有定时的源，调度/重试轮次复用一条常驻父行
+    # （crawl_runs.continuous=1）累加，不再逐轮新建任务行；False=退回旧语义每轮新行。
+    # 现存的 continuous 父行在 False 下当静态历史行、不再被复用 —— 这是本特性的回退开关。
+    crawl_continuous_schedule: bool = True
+
     # 跨进程单飞 + 崩溃恢复：running 行超过此小时数视为进程崩溃残留（调度器清扫/新启动放行）。
     crawl_stale_run_hours: int = 24
 

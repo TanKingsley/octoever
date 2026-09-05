@@ -36,7 +36,7 @@
       </div>
     </div>
 
-    <!-- 工具栏：5 筛选 + 视图切换 + 刷新 + 新建入口 -->
+    <!-- 工具栏：5 筛选 + 刷新 + 新建入口（卡片墙为唯一视图，无 卡片/表格 切换） -->
     <div class="ds-toolbar">
       <input class="search-input" v-model="q" placeholder="搜索名称 / 域名 / 种子 URL…" />
       <select class="mini-select" v-model="siteId" title="按归属站点筛选">
@@ -58,16 +58,6 @@
         <option value="manual">仅手动</option>
       </select>
       <div class="spacer"></div>
-      <div class="ds-view-toggle" role="group" aria-label="视图切换">
-        <button type="button" :class="{ active: view === 'card' }" @click="view = 'card'">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          卡片
-        </button>
-        <button type="button" :class="{ active: view === 'table' }" @click="view = 'table'">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-          表格
-        </button>
-      </div>
       <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="refreshSources">
         <span v-if="refreshing" class="spinner"></span>
         <span v-else v-html="app.icons.refresh"></span>
@@ -86,265 +76,149 @@
       </template>
     </div>
 
-    <!-- ═══ 卡片视图（主从布局） ═══ -->
-    <div v-show="view === 'card'" class="src-master">
-      <!-- 左：采集任务列表 -->
-      <div class="src-list-panel">
-        <div class="src-panel-head">
-          <div class="src-panel-title">采集任务列表</div>
-          <div class="src-panel-count">{{ filtered.length }}</div>
+    <!-- ═══ 卡片墙（唯一视图） ═══ -->
+    <!-- 加载骨架：占位卡 -->
+    <div v-if="store.loading && !store.sources.length" class="ds-card-grid src-grid" aria-hidden="true">
+      <div v-for="n in 6" :key="n" class="source-card skel">
+        <div class="skel"><div class="skel-bar" style="width:60%"></div><div class="skel-bar" style="width:38%"></div></div>
+        <div class="skel" style="margin-top:10px"><div class="skel-bar" style="width:92%"></div><div class="skel-bar" style="width:70%"></div></div>
+      </div>
+    </div>
+
+    <div v-else-if="filtered.length" class="ds-card-grid src-grid">
+      <div v-for="s in paged" :key="s.id" class="source-card" :class="{ selected: sel.includes(s.id) }"
+           :data-tone="toneOf(s)" role="button" tabindex="0" :aria-label="s.name"
+           :title="'查看详情：' + s.name" @click="go('/sources/' + s.id)" @keyup.enter="go('/sources/' + s.id)">
+        <span class="sc-checkbox" :class="{ checked: sel.includes(s.id) }" role="checkbox"
+              :aria-checked="sel.includes(s.id)" :tabindex="0"
+              @click.stop="toggleSel(s)" @keyup.enter.stop="toggleSel(s)">
+          <span v-html="app.icons.check"></span>
+        </span>
+        <!-- ══ 卡内布局 v2：标题行 = 名称(+弱化副标) + 右簇(运行态胶囊 + 操作)；状态胶囊 = 最近一次运行
+              (绿正常/紫抓取中/橙失败/灰未抓取，复用详情页 .sc-run-tag 色板)。归属/审批/启停收进下方单条 meta ══ -->
+        <div class="sc-header">
+          <div class="sc-id">
+            <div class="sc-title" :title="s.name">{{ s.name }}</div>
+            <div class="sc-sub" :title="(s.allowed_domains || []).join('，') + (subExtra(s).length ? ' · ' + subExtra(s).join(' · ') : '')">
+              <span class="sc-sub-item sc-domain">{{ firstDomain(s) }}<template v-if="(s.allowed_domains || []).length > 1"> +{{ s.allowed_domains.length - 1 }}</template></span>
+              <template v-for="(t, i) in subExtra(s)" :key="'s' + i"><span class="sc-sub-sep">·</span><span class="sc-sub-item">{{ t }}</span></template>
+            </div>
+          </div>
+          <div class="sc-cluster">
+            <!-- 编辑 / 提交重审 / 立即抓取 / 删除；整卡点进详情页，编辑走 ✎ -->
+            <span class="sc-run-tag" :class="runTag(s).k" :title="runTag(s).tip">{{ runTag(s).label }}</span>
+            <div class="sc-actions">
+              <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
+              <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
+              <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
+              <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn hover-red" :class="{ 'arm-on': armed === s.id }" :title="armed === s.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(s)"><span v-if="armed === s.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
+            </div>
+          </div>
         </div>
-        <div class="src-list">
-          <div v-for="s in paged" :key="s.id" class="src-card"
-               :class="{ active: selectedId === s.id, running: s.run_state && s.run_state.running }"
-               role="button" tabindex="0" :aria-label="s.name" @click="selectedId = s.id" @keyup.enter="selectedId = s.id">
-            <span class="src-card-checkbox" :class="{ checked: sel.includes(s.id) }" role="checkbox"
-                  :aria-checked="sel.includes(s.id)" :tabindex="0"
-                  @click.stop="toggleSel(s)" @keyup.enter.stop="toggleSel(s)">
-              <span v-html="app.icons.check"></span>
+
+        <!-- P1 #6/B轮 反爬暂停徽标（站点级/源级）+ 已拒绝原因：任一出现才占一行 -->
+        <div v-if="sitePaused(s) || isPaused(s) || (s.status === 'rejected' && s.reject_reason)" class="src-badges">
+          <template v-if="sitePaused(s)">
+            <span class="drift-badge anti-pause" :title="sitePauseTip(s)">
+              <span v-html="app.icons.alert" style="opacity:.85"></span>站点已暂停至 {{ sitePauseUntil(s) }}
             </span>
-            <div class="src-card-top">
-              <div class="src-card-title-group">
-                <div class="src-card-title" :title="s.name">{{ s.name }}</div>
-                <div class="src-card-domain" :title="(s.allowed_domains || []).join('，')">
-                  {{ firstDomain(s) }}
-                  <template v-if="(s.allowed_domains || []).length > 1"> +{{ s.allowed_domains.length - 1 }}</template>
-                </div>
-              </div>
-              <div class="src-card-actions">
-                <!-- 无「查看」：点卡片即选入右侧详情面板，操作仅保留 编辑 / 提交重审 / 立即抓取 / 删除 -->
-                <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
-                <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
-                <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
-                <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn hover-red" title="删除" aria-label="删除" @click.stop="remove(s)"><span v-html="app.icons.trash"></span></button>
-              </div>
-            </div>
-            <div class="src-card-status">
-              <!-- gaps doc D 状态合并：超管看全量，非超管折叠成 运行中/已停止/异常 三态 -->
-              <template v-if="store.isSuper">
-                <span class="tag status-pill" :style="statusPill(s)">{{ STATUS_LABEL[s.status] }}</span>
-              </template>
-              <template v-else>
-                <span class="dot" :class="'d-' + collapsedStatus(s).key"></span>
-                <span class="collapsed">{{ collapsedStatus(s).label }}</span>
-                <span v-if="s.status !== 'approved'" class="muted" style="font-size:11px">· {{ STATUS_LABEL[s.status] }}</span>
-                <span v-else-if="!s.enabled" class="muted" style="font-size:11px">· 未启用</span>
-              </template>
-              <!-- P1 #6/B轮 反爬暂停徽标：已归属源看站点级（封整站），无归属源维持源级；超管恢复分别走站点/源 -->
-              <template v-if="sitePaused(s)">
-                <span class="drift-badge anti-pause" :title="sitePauseTip(s)">
-                  <span v-html="app.icons.alert" style="opacity:.85"></span>站点已暂停至 {{ sitePauseUntil(s) }}
-                </span>
-                <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
-                        title="站点级反爬暂停：恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）"
-                        @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复站点</button>
-              </template>
-              <template v-else-if="isPaused(s)">
-                <span class="drift-badge anti-pause" :title="pauseTip(s)">
-                  <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
-                </span>
-                <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
-                        title="手动恢复采集（清反爬暂停、冷却期立即解除）"
-                        @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
-              </template>
-              <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
-              <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
-            </div>
-            <div class="src-card-meta">
-              <span class="tag">{{ TYPE_LABEL[s.type] || s.type }}</span>
-              <a v-if="s.data_source_name" class="ds-count-link" :title="'查看归属站点档案'" @click.stop="openDs(s)">{{ s.data_source_name }}</a>
-              <span v-else class="muted">未关联站点</span>
-            </div>
-            <div class="src-card-footer">
-              <svg class="src-card-spark" width="60" height="24" viewBox="0 0 60 24" preserveAspectRatio="none" aria-hidden="true">
-                <polyline v-if="srcSpark(s)" :points="srcSpark(s)" fill="none" stroke="var(--c-accent)"
-                          stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              <div class="last-run">
-                <template v-if="s.run_state && s.run_state.running">
-                  <span class="run-tag"><span class="spinner"></span> 抓取中 {{ s.run_state.fetched || 0 }}</span>
-                </template>
-                <template v-else-if="runState(s).running">
-                  <span class="run-tag"><span class="spinner"></span> 抓取中</span>
-                </template>
-                <template v-else-if="runState(s).failed">
-                  <span class="run-tag err" :title="runState(s).error">失败</span>
-                </template>
-                <template v-else-if="runState(s).finished_at">
-                  <span class="last-time" :title="runTip(s)">{{ fmt(runState(s).finished_at) }}</span>
-                </template>
-                <template v-else><span class="muted" style="font-size:11px">暂无运行</span></template>
-              </div>
-            </div>
-          </div>
+            <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:2px"
+                    title="站点级反爬暂停：恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）"
+                    @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复站点</button>
+          </template>
+          <template v-else-if="isPaused(s)">
+            <span class="drift-badge anti-pause" :title="pauseTip(s)">
+              <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
+            </span>
+            <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:2px"
+                    title="手动恢复采集（清反爬暂停、冷却期立即解除）"
+                    @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
+          </template>
+          <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
+          <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
+        </div>
 
-          <!-- 卡片视图空态 -->
-          <div v-if="store.loading && !store.sources.length" class="src-list-empty">
-            <div class="skel"><div class="skel-bar" style="width:70%"></div><div class="skel-bar" style="width:45%"></div><div class="skel-bar" style="width:55%"></div></div>
+        <!-- 限速 / 成功率 / 累计采集 统计带（同色水洗 + 竖发丝分格） -->
+        <div class="sc-props">
+          <div class="sc-prop">
+            <div class="sc-prop-lbl">限速</div>
+            <div class="sc-prop-val mono-num" :title="rateTip(s)">{{ rateOf(s) }} 次/分</div>
           </div>
-          <div v-else-if="!filtered.length" class="src-list-empty">
-            <template v-if="store.sources.length">
-              <div class="icon" v-html="app.icons.filter"></div>
-              <h3>没有匹配的采集源</h3>
-              <p>调整上方筛选或搜索关键词试试。</p>
-            </template>
-            <template v-else>
-              <div class="icon" v-html="app.icons.octopus"></div>
-              <h3>还没有采集源</h3>
-              <p class="start-example">这样开始：</p>
-              <ol class="start-steps">
-                <li>点击右上角「从站点创建」，选一个站点预设栏目；或「直接新建」粘一个列表页 URL</li>
-                <li>点「自动识别」→ 判定类型 + 推荐模板，一键应用</li>
-                <li>保存 → 提交（合规检查）→ 批准后点「立即抓取」</li>
-              </ol>
-            </template>
+          <div class="sc-prop">
+            <div class="sc-prop-lbl">成功率</div>
+            <div class="sc-prop-val mono-num">{{ ratePct(s) }}</div>
+          </div>
+          <div class="sc-prop">
+            <div class="sc-prop-lbl">累计采集</div>
+            <div class="sc-prop-val mono-num">{{ producedOf(s) }} 条</div>
           </div>
         </div>
-      </div>
 
-      <!-- 右：粘性详情面板 -->
-      <div class="src-detail-panel">
-        <SourceDetailPanel :source="selected" @edit="$emit('edit', $event)" />
-      </div>
-    </div>
+        <!-- 归属/审批/启停 meta 单行：左簇 = 类型 · 审批态；右簇(margin-left:auto 整体右对齐) =
+             创建人 → 归属站点 chip(端标) → 启停开关(超管玻璃开关 / 非超管只读 pill，紧贴右缘)；
+             meta 在统计带下方，审批态不抢顶部运行态主视觉 -->
+        <div class="sc-meta">
+          <span v-if="s.type" class="tag sc-type-tag">{{ TYPE_LABEL[s.type] || s.type }}</span>
+          <template v-if="store.isSuper">
+            <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
+          </template>
+          <template v-else-if="s.status !== 'approved'">
+            <span class="muted sc-approval-muted">{{ STATUS_LABEL[s.status] }}</span>
+          </template>
+          <span class="sc-meta-right">
+            <span class="src-creator">创建人 {{ s.created_by || '—' }}</span>
+            <span v-if="linkedSite(s)" class="tag src-site-chip" role="link" tabindex="0"
+                  :title="'查看归属站点档案（' + (s.data_source_name || '') + '）'"
+                  @click.stop="openDs(s)" @keyup.enter.stop="openDs(s)">
+              <span v-html="app.icons.database" style="margin-right:4px;vertical-align:-1px"></span>{{ s.data_source_name }}
+            </span>
+            <span v-else class="tag src-unlinked-tag">未关联站点</span>
+            <label v-if="store.isSuper && s.status === 'approved'" class="toggle mini"
+                   :title="s.enabled ? '停用该采集源' : '启用该采集源'" @click.stop>
+              <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '停用该采集源' : '启用该采集源'" @change="store.toggleEnabled(s)" />
+              <span class="slider"></span>
+            </label>
+            <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已停用' }}</span>
+          </span>
+        </div>
 
-    <!-- ═══ 表格视图（保留） ═══ -->
-    <div v-show="view === 'table'" class="card">
-      <div class="table-wrap">
-        <table class="src-table">
-          <thead>
-            <tr>
-              <th style="width:34px"><input type="checkbox" :checked="allChecked" @change="toggleAll" /></th>
-              <th>采集源</th>
-              <th>状态</th>
-              <th>类型</th>
-              <th>域名</th>
-              <th>所属站点</th>
-              <th>限速</th>
-              <th v-if="store.isSuper">启用</th>
-              <th>创建人</th>
-              <th>最近运行</th>
-              <th style="width:220px">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in paged" :key="s.id" :class="{ running: s.run_state && s.run_state.running, 'row-link': !editable(s), 'row-edit': editable(s) }" :title="editable(s) ? '点击打开编辑' : '点击查看详情'"
-                @click="rowClick(s)">
-              <td @click.stop><input type="checkbox" :value="s.id" v-model="sel" /></td>
-              <td>
-                <div class="src-name">
-                  <span class="nm" :title="s.name">{{ s.name }}</span>
-                </div>
-              </td>
-              <td>
-                <!-- gaps doc D 状态合并：非超管只见「运行中/已停止/异常」，审批/启用细节折叠进详情页 -->
-                <span v-if="store.isSuper" class="td-status">
-                  <span class="dot" :class="'d-' + s.status"></span>{{ STATUS_LABEL[s.status] }}
-                </span>
-                <span v-else class="td-status">
-                  <span class="dot" :class="'d-' + collapsedStatus(s).key"></span>{{ collapsedStatus(s).label }}
-                  <span v-if="s.status !== 'approved'" class="muted" style="font-size:11px">· {{ STATUS_LABEL[s.status] }}</span>
-                  <span v-else-if="!s.enabled" class="muted" style="font-size:11px">· 未启用</span>
-                </span>
-                <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
-                <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
-                <!-- P1 #6/B轮 反爬暂停徽标：已归属源看站点级（site_paused 注解，封整站），无归属源维持源级；到期即隐 -->
-                <template v-if="sitePaused(s)">
-                  <span class="drift-badge anti-pause" :title="sitePauseTip(s)">
-                    <span v-html="app.icons.alert" style="opacity:.85"></span>站点已暂停至 {{ sitePauseUntil(s) }}
-                  </span>
-                  <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
-                          title="站点级反爬暂停：恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）"
-                          @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复站点</button>
-                </template>
-                <template v-else-if="isPaused(s)">
-                  <span class="drift-badge anti-pause" :title="pauseTip(s)">
-                    <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
-                  </span>
-                  <!-- A1 超管手动恢复反爬暂停源：后端 POST /sources/{id}/resume 清暂停态、冷却期立即解除 -->
-                  <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:6px"
-                          title="手动恢复采集（清反爬暂停、冷却期立即解除）"
-                          @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
-                </template>
-              </td>
-              <td class="muted">{{ TYPE_LABEL[s.type] || s.type }}</td>
-              <td class="muted dom" :title="(s.allowed_domains || []).join('，')">
-                {{ firstDomain(s) }}
-                <template v-if="(s.allowed_domains || []).length > 1"> +{{ s.allowed_domains.length - 1 }}</template>
-              </td>
-              <td>
-                <a v-if="s.data_source_name" class="ds-count-link" :title="'查看归属站点档案'" @click.stop="openDs(s)">{{ s.data_source_name }}</a>
-                <span v-else class="muted">—</span>
-              </td>
-              <td class="muted">{{ (s.fetch && s.fetch.rate_per_min) || 0 }}/分</td>
-              <td v-if="store.isSuper" @click.stop>
-                <label v-if="s.status === 'approved'" class="toggle"
-                       :title="s.enabled ? '停用' : '启用'">
-                  <input type="checkbox" :checked="s.enabled"
-                         @change.stop="store.toggleEnabled(s)" />
-                  <span class="slider"></span>
-                </label>
-                <span v-else class="muted">—</span>
-              </td>
-              <td class="muted">{{ s.created_by || '—' }}</td>
-              <td class="muted">
-                <template v-if="s.run_state && s.run_state.running">
-                  <span class="run-tag"><span class="spinner"></span> 抓取中 {{ s.run_state.fetched || 0 }}</span>
-                </template>
-                <template v-else>
-                  <span v-if="runState(s).running" class="run-tag"><span class="spinner"></span> 抓取中</span>
-                  <span v-else-if="runState(s).failed" class="run-tag err" :title="runState(s).error">失败</span>
-                  <span v-else-if="runState(s).finished_at" class="run-tag" :title="runTip(s)">{{ fmt(runState(s).finished_at) }}</span>
-                  <span v-else>—</span>
-                </template>
-              </td>
-              <td @click.stop>
-                <div class="btn-group">
-                  <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="$emit('edit', s)"><span v-html="app.icons.edit"></span> 编辑</button>
-                  <button v-if="resubmittable(s) && store.canEdit" class="btn btn-ghost btn-sm" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
-                  <button v-if="canRun(s)" class="btn btn-primary btn-sm" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
-                  <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="btn btn-ghost btn-sm hover-red" title="删除" aria-label="删除" @click="remove(s)"><span v-html="app.icons.trash"></span></button>
-                </div>
-              </td>
-            </tr>
-            <!-- E5 列表骨架屏：首屏加载中先占位，避免空态/内容闪烁 -->
-            <tr v-if="store.loading && !store.sources.length" class="skel-row">
-              <td colspan="11">
-                <div class="skel">
-                  <div class="skel-bar" style="width:28%"></div>
-                  <div class="skel-bar" style="width:14%"></div>
-                  <div class="skel-bar" style="width:18%"></div>
-                  <div class="skel-bar" style="width:12%"></div>
-                  <div class="skel-bar" style="width:10%"></div>
-                </div>
-              </td>
-            </tr>
-            <tr v-else-if="!filtered.length">
-              <!-- gaps E 空态示例引导：非超管折叠掉「启用」列，colspan 随之少 1 -->
-              <td :colspan="store.isSuper ? 11 : 10" class="empty-state empty-cell">
-                <template v-if="store.sources.length">
-                  <div class="icon" v-html="app.icons.filter"></div>
-                  <h3>没有匹配的采集源</h3>
-                  <p>调整上方筛选或搜索关键词试试。</p>
-                </template>
-                <template v-else>
-                  <div class="icon" v-html="app.icons.octopus"></div>
-                  <h3>还没有采集源</h3>
-                  <p class="start-example">这样开始：</p>
-                  <ol class="start-steps">
-                    <li>点击右上角「新建采集源」，粘一个列表页 URL（如 <code>https://example.gov.cn/list</code>）</li>
-                    <li>点「自动识别」→ 判定类型 + 推荐模板，一键应用</li>
-                    <li>保存 → 提交（合规检查）→ 批准后点「立即抓取」</li>
-                  </ol>
-                </template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="sc-footer">
+          <div class="sc-metric">
+            <div class="sc-metric-lbl">最近运行</div>
+            <div class="sc-lastrow">
+              <span class="sc-last-time" :class="footLive(s) ? 'run-running' : (footText(s) ? '' : 'is-empty')"
+                    :title="runTag(s).tip">{{ footText(s) || '尚无运行' }}</span>
+            </div>
+          </div>
+          <svg v-if="tileSpark(s)" class="src-tile-spark" :viewBox="'0 0 92 26'" preserveAspectRatio="none" aria-hidden="true">
+            <polyline :points="tileSpark(s)" fill="none" stroke="var(--c-accent)"
+                      stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span v-else class="src-no-spark">产出趋势</span>
+        </div>
       </div>
     </div>
 
-    <!-- 分页（卡片/表格共用）：每页 10 条 -->
+    <!-- 空态：无匹配 / 尚无采集源引导 -->
+    <div v-else class="src-list-empty src-wall-empty">
+      <template v-if="store.sources.length">
+        <div class="icon" v-html="app.icons.filter"></div>
+        <h3>没有匹配的采集源</h3>
+        <p>调整上方筛选或搜索关键词试试。</p>
+      </template>
+      <template v-else>
+        <div class="icon" v-html="app.icons.octopus"></div>
+        <h3>还没有采集源</h3>
+        <p class="start-example">这样开始：</p>
+        <ol class="start-steps">
+          <li>点击右上角「从站点创建」，选一个站点预设栏目；或「直接新建」粘一个列表页 URL</li>
+          <li>点「自动识别」→ 判定类型 + 推荐模板，一键应用</li>
+          <li>保存 → 提交（合规检查）→ 批准后点「立即抓取」</li>
+        </ol>
+      </template>
+    </div>
+
+    <!-- 分页：每页 10 条 -->
     <div v-if="filtered.length > pageSize" class="page-nav">
       <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filtered.length }} 条</span>
       <div class="btn-group">
@@ -359,7 +233,7 @@
       <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
       <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
       <button class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="exportCsv"><span v-html="app.icons.download"></span>导出清单</button>
-      <button class="btn btn-danger btn-sm" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span>批量删除</button>
+      <button class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
       <button class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="sel = []">取消</button>
     </div>
   </div>
@@ -373,8 +247,9 @@ import { useDataSourceStore } from '../stores/dataSources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
+import { categoryTone } from '../utils/tone.js'
+import { useArmConfirm } from '../utils/arm.js'
 import { go } from '../router.js'
-import SourceDetailPanel from '../components/SourceDetailPanel.vue'
 
 const emit = defineEmits(['edit', 'fromSite', 'fromTemplate', 'newCustom'])
 const app = useAppStore()
@@ -382,15 +257,24 @@ const store = useSourceStore()
 const dsStore = useDataSourceStore()
 const ui = useUiStore()
 const confirm = useConfirmStore()
+/* 两击删除（v0.38.3）：首击武装红钮「确认删除」，二击才删；无弹窗/toast */
+const { armed, press, disarm } = useArmConfirm()
 
 function openDs(s) { if (s.data_source_id) ui.openDsDetail(s.data_source_id, 'info') }  // 采集源 → 归属站点档案
 
-/* gaps doc D 状态合并：非超管列表把审批/启停状态折叠成「运行中/已停止/异常」三态（详情页看全量） */
-function collapsedStatus(s) {
-  const rs = s.run_state || {}
-  if (rs.running) return { key: 'running', label: '运行中' }
-  if (rs.failed) return { key: 'error', label: '异常' }
-  return { key: 'stopped', label: '已停止' }
+/* 卡片水洗 tone：只有「已批准且启用」的采集源才按归属站点 category 上分类色；
+   未批准 / 已停用（approved && !enabled）→ 中性灰蓝 off；
+   启用中但无归属 → 专属 rainbow（玻璃底 + 彩虹顶带 + 未关联 chip 彩点，区别于单色分类/灰态）。 */
+function isInactive(s) { return s.status !== 'approved' || !s.enabled }
+/* 归属站点对象（无归属 → null）；toneOf 与 meta chip 共用，避免两处 find 漂移 */
+function linkedSite(s) {
+  if (!s.data_source_id) return null
+  return dsStore.dataSources.find(d => d.id === s.data_source_id) || null
+}
+function toneOf(s) {
+  if (isInactive(s)) return 'off'
+  const site = linkedSite(s)
+  return site ? categoryTone(site.category) : 'rainbow'
 }
 
 const q = ref('')
@@ -399,8 +283,6 @@ const ty = ref('')
 const sched = ref('')
 const siteId = ref('')
 const sel = ref([])
-const view = ref('card')
-const selectedId = ref(null)
 
 /* A5 防双击：每行 in-flight guard（reactive Set 驱动按钮 disabled+spinner，防双 POST） */
 const busyRun = reactive(new Set())
@@ -458,24 +340,15 @@ function toggleSel(s) {
   else sel.value.push(s.id)
 }
 
-/* 客户端分页（与站点档案同款，卡片/表格共用）：每页 10 条 */
+/* 客户端分页（与站点档案同款）：每页 10 条 */
 const page = ref(1)
 const pageSize = 10
 const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const paged = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 
-/* 筛选变化归位第一页 + 自动选中首卡 */
-watch([q, st, ty, sched, siteId], () => {
-  page.value = 1
-  selectedId.value = filtered.value[0]?.id ?? null
-})
+/* 筛选变化归位第一页；数据量缩小后夹住页码 */
+watch([q, st, ty, sched, siteId], () => { page.value = 1 })
 watch(() => store.sources.length, () => { if (page.value > totalPages.value) page.value = totalPages.value })
-/* 翻页后选中卡不在当前页 → 回指本页第一张 */
-watch(paged, list => {
-  if (!list.some(s => s.id === selectedId.value)) selectedId.value = list[0]?.id ?? null
-}, { immediate: true })
-
-const selected = computed(() => store.sources.find(s => s.id === selectedId.value) || null)
 
 /* P1 #6 反爬自动暂停：paused_until 到期即隐去（客户端只做展示判定，服务端惰性恢复同口径） */
 function isPaused(s) {
@@ -511,13 +384,6 @@ function sitePauseTip(s) {
 }
 
 function canRun(s) { return s.status === 'approved' && s.enabled && store.canEdit && !(s.run_state && s.run_state.running) }
-/* 表格点行 = 可编辑源直接打开编辑弹窗（与操作栏「编辑」同 gating：editor 可改非批准/超管可改已批准）；
-   不可编辑（viewer 全不可、editor 撞上已批准）回落整页详情 —— 表格没有右侧面板，点行进编辑是最短路径 */
-function editable(s) { return !!s && store.canEdit && (s.status !== 'approved' || store.isSuper) }
-function rowClick(s) {
-  if (editable(s)) emit('edit', s)
-  else go('/sources/' + s.id)
-}
 function firstDomain(s) { return (s.allowed_domains || [])[0] || '—' }
 function fmt(s) { return s ? String(s).slice(5, 16) : '—' }
 
@@ -545,7 +411,82 @@ function runTip(s) {
   return `trigger=${r.trigger} 抓取 ${r.fetched} 产出 ${r.produced}`
 }
 
-/* 卡片迷你火花线：本源最近 12 次运行 produced（与详情面板同款数学） */
+/* 卡脚「最近运行」状态小标：live running → 紫点脉冲「抓取中」；持久化 running → 同上；
+   failed → 橙「失败」；有完成时间 → 绿「正常」；否则灰「未抓取」（与站点档案同语汇 .sc-run-tag） */
+function runTag(s) {
+  const live = s.run_state && s.run_state.running
+  if (live) return { k: 'running', label: '抓取中', when: (s.run_state.fetched || 0) ? `已抓 ${s.run_state.fetched} 条` : '', tip: '抓取进行中（实时）' }
+  const rs = runState(s)
+  if (rs.running) return { k: 'running', label: '抓取中', when: rs.fetched ? `已抓 ${rs.fetched} 条` : '', tip: '抓取进行中' }
+  if (rs.failed) return { k: 'err', label: '失败', when: fmt(rs.finished_at), tip: rs.error || '最近一次抓取失败' }
+  if (rs.finished_at) return { k: 'ok', label: '正常', when: fmt(rs.finished_at), tip: runTip(s) }
+  return { k: 'none', label: '未抓取', when: '', tip: '尚无运行记录 —— 触发「立即抓取」或定时任务后出现' }
+}
+
+/* 卡内布局 v2 副标 / 卡脚 helpers：
+   subExtra = 名称下弱化副标里的补充 token（调度方式，有才显，域主句在前）；
+   footText = 卡脚「最近运行」文案 —— 运行中显进度，否则显最近一次完成的结束时间（fmt），从未运行置空（模板兜底「尚无运行」）。 */
+function schedLabel(s) {
+  const sc = s.schedule || {}
+  if (!sc.type) return ''
+  if (sc.type === 'daily') return '每天定时'
+  if (sc.type === 'cron') return sc.cron ? 'cron · ' + sc.cron : 'cron 定时'
+  if (sc.type === 'manual') return '仅手动'
+  return sc.type
+}
+function subExtra(s) {
+  const out = []
+  const sl = schedLabel(s)
+  if (sl) out.push(sl)
+  return out
+}
+function footLive(s) {
+  return !!((s.run_state && s.run_state.running) || runState(s).running)
+}
+function lastFinish(s) {
+  let best = ''
+  for (const r of store.runs) if (r.source_id === s.id && r.finished_at && String(r.finished_at) > best) best = String(r.finished_at)
+  return best
+}
+function footText(s) {
+  const live = s.run_state && s.run_state.running
+  const rs = runState(s)
+  if (live || rs.running) {
+    const n = (live && Number(s.run_state.fetched)) || rs.fetched || 0
+    return n ? '已抓 ' + n + ' 条' : '首批抓取中…'
+  }
+  const f = lastFinish(s)
+  return f ? fmt(f) : ''
+}
+
+/* 卡片统计带 */
+function rateOf(s) { return (s.fetch && s.fetch.rate_per_min) || 0 }
+function rateTip(s) {
+  const n = rateOf(s)
+  return n ? `${n} 次/分（约 ${Math.max(1, Math.round(60 / n))} 秒/次）` : '未配置限速（直连无节流）'
+}
+function ratePct(s) {
+  /* 成功率口径：优先进程内 fetch 计数（/metrics，含成功/4xx/5xx/错误细分）；
+     该计数后端重启即归零 → 无计数但有持久化 run 历史时，用 crawl_runs 兜底
+     （success / success+error，running/cancelled 不算），避免老源重启后整片打 '—'。 */
+  const m = store.metricsBySource[s.id] || {}
+  if (m.rate != null) return m.rate + '%'
+  let ok = 0, err = 0
+  for (const r of store.runs) {
+    if (r.source_id !== s.id) continue
+    if (r.status === 'success') ok++
+    else if (r.status === 'error') err++
+  }
+  const n = ok + err
+  return n ? Math.round((ok / n) * 100) + '%' : '—'
+}
+function producedOf(s) {
+  let n = 0
+  for (const r of store.runs) if (r.source_id === s.id) n += Number(r.produced) || 0
+  return n
+}
+
+/* 卡片迷你火花线：本源最近 12 次运行 produced（复用 sparkPoints 数学） */
 function sparkPoints(vals, w, h) {
   const s = vals.filter(v => typeof v === 'number' && !isNaN(v))
   if (s.length < 2) return ''
@@ -558,13 +499,13 @@ function sparkPoints(vals, w, h) {
     return `${x.toFixed(1)},${y.toFixed(1)}`
   }).join(' ')
 }
-function srcSpark(s) {
+function tileSpark(s) {
   const runs = store.runs.filter(r => r.source_id === s.id).slice(0, 12).map(r => Number(r.produced) || 0).reverse()
-  return sparkPoints(runs, 60, 24)
+  return sparkPoints(runs, 92, 26)
 }
 
 async function remove(s) {
-  if (!(await confirm.ask({ title: '删除采集源', message: `确定删除采集源「${s.name}」？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
+  if (!press(s.id)) return  // 两击删除：首击武装，二击才真删（无弹窗/toast）
   await store.removeSource(s.id)
 }
 
@@ -617,21 +558,16 @@ async function batchRemove() {
     const s = store.sources.find(x => x.id === id)
     return !!s && (s.status !== 'approved' || store.isSuper)
   })
-  const skipped = targets.length - deletable.length
+  // 全不可删（已批准的仅超管可删）→ 静默复位，不弹 warning（两击删除无 toast）
   if (!deletable.length) {
-    app.t('所选采集源均不可删除（已批准的仅超管可删）', 'warning')
+    disarm()
     return
   }
-  const extra = skipped ? `（${skipped} 个已批准的将跳过，仅超管可删）` : ''
-  if (!(await confirm.ask({ title: '批量删除采集源', message: `确定删除已选 ${deletable.length} 个采集源？此操作不可恢复。${extra}`, danger: true, confirmText: '删除' }))) return
+  if (!press('batch')) return  // 两击删除：首击武装「确认删除」，二击执行（无弹窗/toast）
   batchBusy.value = true
   try {
     for (const id of deletable) {
-      try {
-        await store.removeSource(id)
-      } catch (e) {
-        app.t(e.message, 'error')
-      }
+      await store.removeSource(id)  // removeSource 守卫失败自吞静默
     }
   } finally {
     batchBusy.value = false
@@ -677,5 +613,4 @@ async function exportCsv() {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
   app.t(`已导出 ${targets.length} 个采集源清单`)
 }
-
 </script>

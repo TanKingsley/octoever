@@ -62,6 +62,11 @@
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" @click="$emit('import')">
         <span v-html="app.icons.importFile"></span> 批量导入
       </button>
+      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy"
+              title="导出站点台账为 CSV（盘点/归档/交接；凭据键 proxy 不导出；入口链接内容到各站「入口链接」页单导）"
+              @click="doExport">
+        <span v-if="exportBusy" class="spinner"></span><span v-else v-html="app.icons.exportFile"></span> 批量导出
+      </button>
       <button v-if="dsStore.canWrite" class="btn btn-primary btn-sm" @click="$emit('new')">
         <span v-html="app.icons.plus"></span> 新建站点
       </button>
@@ -84,7 +89,7 @@
             <div class="sc-actions">
               <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="ui.open('datasource', { editing: d })"><span v-html="app.icons.edit"></span></button>
               <button class="icon-btn" title="入口链接" aria-label="入口链接" @click.stop="ui.openDsDetail(d.id, 'urls')"><span v-html="app.icons.link"></span></button>
-              <button v-if="dsStore.canWrite" class="icon-btn hover-red" title="删除" aria-label="删除" @click.stop="remove(d)"><span v-html="app.icons.trash"></span></button>
+              <button v-if="dsStore.canWrite" class="icon-btn hover-red" :class="{ 'arm-on': armed === d.id }" :title="armed === d.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(d)"><span v-if="armed === d.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
             </div>
           </div>
           <div class="sc-tags">
@@ -200,7 +205,7 @@
                   <div class="btn-group">
                     <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="编辑" aria-label="编辑" @click="ui.open('datasource', { editing: d })"><span v-html="app.icons.edit"></span></button>
                     <button class="btn btn-ghost btn-sm" title="入口链接" aria-label="入口链接" @click="ui.openDsDetail(d.id, 'urls')"><span v-html="app.icons.link"></span></button>
-                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm hover-red" title="删除" aria-label="删除" @click="remove(d)"><span v-html="app.icons.trash"></span></button>
+                    <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm hover-red" :class="{ 'arm-on': armed === d.id }" :title="armed === d.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click="remove(d)"><span v-if="armed === d.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
                   </div>
                 </td>
               </tr>
@@ -243,7 +248,7 @@
       <span class="hint">已选 <strong class="mono-num">{{ sel.length }}</strong> 个站点</span>
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
-      <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span>批量删除</button>
+      <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
       <button class="btn btn-ghost btn-sm" @click="sel = []">取消选择</button>
     </div>
   </div>
@@ -256,6 +261,8 @@ import { useDataSourceStore, CATEGORIES } from '../stores/dataSources.js'
 import { useSourceStore } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
+import { useArmConfirm } from '../utils/arm.js'
+import { categoryTone } from '../utils/tone.js'
 
 defineEmits(['new', 'import'])
 const app = useAppStore()
@@ -263,6 +270,8 @@ const dsStore = useDataSourceStore()
 const srcStore = useSourceStore()
 const ui = useUiStore()
 const confirm = useConfirmStore()
+/* 两击删除（v0.38.3）：首击武装红钮「确认删除」，二击才删；无弹窗/toast */
+const { armed, press } = useArmConfirm()
 
 const q = ref('')
 const cat = ref('')
@@ -271,6 +280,7 @@ const view = ref('card')
 const sel = ref([])
 const page = ref(1)
 const pageSize = 10
+const exportBusy = ref(false)  // 批量导出 in-flight 防双击
 
 /* ── 资产指标（纯前端真实数据） ── */
 const metrics = computed(() => {
@@ -314,6 +324,13 @@ function toggleSel(d) {
 }
 
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
+
+/* 批量导出（后端生成整表 CSV，admin+；失败 toast 已由 store 承接，此处只复位 busy） */
+async function doExport() {
+  exportBusy.value = true
+  try { await dsStore.exportSites('csv') } catch { /* 已在 store 内 toast */ }
+  finally { exportBusy.value = false }
+}
 
 /* ── 最近抓取：站点 → 关联采集源 → 全局 runs 缓存 join（真实 best-effort，无新接口） ── */
 const sourcesCache = ref({})   // dsId → linked sources 数组
@@ -367,10 +384,8 @@ function runTone(d) {
   if (!r) return ''
   return 'run-' + (r.status || '')
 }
-/* 分类色板 tone：与 crawl.css 的 data-tone 12 色一一对应（未知/空分类回落 other） */
-const CAT_TONE = { '新闻': 'news', '媒体': 'media', '农业': 'agri', '经济': 'econ', '金融': 'fin', '政务': 'gov',
-  '科技': 'tech', '教育': 'edu', '医疗': 'med', '行业论坛': 'forum', '电商': 'ecom', '其他': 'other' }
-function catTone(d) { return CAT_TONE[String((d.category || '')).trim()] || 'other' }
+/* 分类色板 tone：走共享 utils/tone.js（站点/采集源两页同源，未知/空分类回落 other） */
+function catTone(d) { return categoryTone(d.category) }
 
 /* 卡片「最近抓取」状态标签：绿=正常 / 紫=运行中 / 橙=异常 / 灰=未抓取·已终止
    （仅小标签着色；卡面统一磨砂白 + data-tone 分类轻点缀：顶部渐变带与分类 chip） */
@@ -385,8 +400,8 @@ function runState(d) {
 }
 
 async function remove(d) {
-  if (!(await confirm.ask({ title: '删除站点', message: `确定删除站点「${d.name}」？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
-  await dsStore.removeDataSource(d.id, d.name)
+  if (!press(d.id)) return  // 两击删除：首击武装，二击才真删（无弹窗/toast）
+  await dsStore.removeDataSource(d.id)
 }
 
 /* A5 防双击：批量启停 / 删除共用 in-flight guard（批量循环多个请求，双击即双跑） */
@@ -407,8 +422,8 @@ async function batchToggle(on) {
   }
 }
 async function batchRemove() {
+  if (!press('batch')) return  // 两击删除：首击武装「确认删除」，二击执行（无弹窗/toast）
   const targets = sel.value.slice()
-  if (!(await confirm.ask({ title: '批量删除站点', message: `确定删除已选 ${targets.length} 个站点？此操作不可恢复。`, danger: true, confirmText: '删除' }))) return
   batchBusy.value = true
   try {
     for (const id of targets) await dsStore.removeDataSource(id)

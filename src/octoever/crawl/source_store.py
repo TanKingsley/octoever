@@ -232,12 +232,47 @@ def _normalize_fetch(value) -> dict:
     }
 
 
+# 自定义字段禁止使用的名字：与引擎核心键 / 落库列 / 幂等键撞名（_normalize_fields 剔除，
+# engine._FIELDS_RESERVED 双保险）。字段以独立列落库，撞名会覆盖 url/content/title 等语义列。
+_FIELD_RESERVED_NAMES = frozenset({
+    "ref", "content", "url", "title", "source_ref", "task_id", "id", "index",
+    "_title", "_url", "_crawled_at", "created_at",
+})
+_FIELD_MAX = 24  # 自定义字段条数上限（防配置越界爆列/爆 payload）
+
+
+def _normalize_fields(value):
+    """自定义字段表规范化 → list[dict]{name, selector}。
+
+    create 与 update 共用：每条去空白、name+selector 双非空才保留、名字去重（先到先得）、
+    剔除保留列撞名（避免与 url/content/title 等内置语义列冲突）、条数上限 _FIELD_MAX、
+    name/selector 截断。非法输入（非 list / 条目非 dict）一律丢弃。
+    """
+    if not isinstance(value, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for f in value:
+        if not isinstance(f, dict):
+            continue
+        name = str(f.get("name") or "").strip()[:40]
+        selector = str(f.get("selector") or "").strip()[:300]
+        if not name or not selector or name in seen or name in _FIELD_RESERVED_NAMES:
+            continue
+        seen.add(name)
+        out.append({"name": name, "selector": selector})
+        if len(out) >= _FIELD_MAX:
+            break
+    return out
+
+
 def _normalize_parse(value) -> dict:
     """解析配置规范化：选择器字符串与 JSON 列表数据路径去空白。
 
     create 与 update 共用同一来源，避免两路径行为不一致（B8 补 update 侧钳制）。
     data_path / url_field 供 JSON 列表源（列表接口返回条目 JSON）定位条目数组、取条目 URL，
     engine 列表页解析直接读取；缺了它们，非根数组的 JSON 种子会被当根 dict 抽 0 链接。
+    title_selector（可选）：标题来源 CSS/XPath 覆盖；fields：自定义字段表（空=维持 title/content 默认）。
     """
     parse = value if isinstance(value, dict) else {}
     return {
@@ -246,6 +281,8 @@ def _normalize_parse(value) -> dict:
         "pagination": (parse.get("pagination") or "").strip(),
         "data_path": (parse.get("data_path") or "").strip(),
         "url_field": (parse.get("url_field") or "").strip(),
+        "title_selector": (parse.get("title_selector") or "").strip(),
+        "fields": _normalize_fields(parse.get("fields")),
     }
 
 
