@@ -1134,6 +1134,12 @@ async def get_source_version(version_id: int, request: Request):
     ver = _get_version(tenant, version_id)
     if ver is None:
         raise HTTPException(status_code=404, detail="版本不存在")
+    # content_crypt（v0.41）：data 快照行正文为压密信封，此处是「人类读出口」→ 统一解密还原
+    # （legacy 明文行 / 非密文格直通）。restore/deliver/as-of 走 _get_version 之外原样拷贝，不解。
+    if ver.get("data"):
+        from .content_crypt import decrypt_rows_human  # lazy：仅带 data 的详情返回才引
+
+        ver["data"] = decrypt_rows_human(ver["data"])
     return ver
 
 

@@ -509,6 +509,15 @@ td .zero{color:var(--c-warning);font-weight:600}
 .usage-bar.bar-ok i{background:var(--c-success)}
 .usage-bar.bar-warn i{background:var(--c-warning)}
 .usage-bar.bar-err i{background:var(--c-danger)}
+/* 按源「抓取占比」= 占累计总量：条 + 右侧百分比数字（.usage-bar 在 flex 行里让出数字位） */
+.share-cell{display:flex;align-items:center;gap:8px}
+.share-cell .usage-bar{flex:1 1 auto;min-width:40px;width:auto}
+.share-pct{font-size:11px;color:var(--c-hint);font-family:var(--font-mono);min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
+.hint-inline{font-size:10px;color:var(--c-hint);font-weight:400;margin-left:2px}
+/* 柱图下方 抓取/产出 双数值：颜色与图例条对齐，空 / 分隔符弱化 */
+.bar-num .n-fetched{color:var(--c-accent)}
+.bar-num .n-produced{color:var(--c-success-strong)}
+.bar-num .sep{opacity:.35;margin:0 2px}
 .patrol-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;padding:16px}
 .patrol-cell{border:1px solid var(--c-border-light);border-radius:8px;padding:14px 16px;background:var(--c-surface)}
 .patrol-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:10px;font-size:13px}

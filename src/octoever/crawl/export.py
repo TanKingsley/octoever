@@ -17,6 +17,20 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _out(v):
+    """行导出前的统一值处理：content/text 密文（`oc1:` 前缀）→ 明文给读者；明文/数值/日期原样直通。
+
+    content_crypt（v0.41）落库时正文压密，导出是「人类读出口」须还原；legacy 明文行 /
+    混合来源（extraction 旁路明文）非前缀直通——统一前缀判定，无需源配置列集。
+    """
+    if isinstance(v, str):
+        from .content_crypt import PREFIX, decrypt_text  # lazy：仅遇密文格才引模块，保持本模块 import 轻量
+
+        if v.startswith(PREFIX):
+            return decrypt_text(v)
+    return v
+
+
 def _csv_cell_safe(value) -> str:
     """Excel 公式注入防护：单元格以 =+-@ 或制表/回车开头时加单引号前缀。"""
     s = "" if value is None else str(value)
@@ -63,7 +77,7 @@ def run_rows_csv(engine, table_name: str, max_rows: int = 10000) -> str | None:
     lines = [",".join(_csv_escape(c) for c in cols)]
     with engine.connect() as conn:
         for row in conn.execute(sa.select(table).limit(limit)).mappings():
-            lines.append(",".join(_csv_escape(row[c]) for c in cols))
+            lines.append(",".join(_csv_escape(_out(row[c])) for c in cols))
     return "\n".join(lines)
 
 
@@ -79,7 +93,7 @@ def table_rows(engine, table_name: str, max_rows: int = 10000) -> list[dict] | N
     out: list[dict] = []
     with engine.connect() as conn:
         for row in conn.execute(sa.select(table).limit(limit)).mappings():
-            out.append({k: v for k, v in row.items()})
+            out.append({k: _out(v) for k, v in row.items()})
     return out
 
 
@@ -88,7 +102,7 @@ def snapshot_row_csv(rows: list[dict]) -> bytes:
     cols = _row_cols(rows)
     lines = [",".join(_csv_escape(c) for c in cols)]
     for r in rows:
-        lines.append(",".join(_csv_escape(r.get(c)) for c in cols))  # _csv_escape 自带公式注入防护
+        lines.append(",".join(_csv_escape(_out(r.get(c))) for c in cols))  # _csv_escape 自带公式注入防护
     return "\n".join(lines).encode("utf-8-sig")
 
 
@@ -106,7 +120,7 @@ def snapshot_row_xlsx(rows: list[dict]) -> bytes:
     ws.title = "crawl"
     ws.append(cols)
     for r in rows:
-        ws.append([_sheet_cell(_csv_cell_safe(r.get(c))) for c in cols])
+        ws.append([_sheet_cell(_csv_cell_safe(_out(r.get(c)))) for c in cols])
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()

@@ -1,4 +1,4 @@
-"""配额/磁盘巡检测试 —— usage._data_bytes / _usage_patrol_once 阈值边界 + 按日去重 + 渠道。
+"""配额/磁盘巡检测试 —— usage._dir_bytes / _usage_patrol_once 阈值边界 + 按日去重 + 渠道。
 
 依赖 conftest：meta 库重定向临时 SQLite（Base.create_all 建 platform_settings 表）；
 - alert 单例缓存必须清（同 drift/quality/auto-pause 测试）；
@@ -72,9 +72,9 @@ def _disk_key() -> str:
     return f"crawl_patrol:disk:{_time.strftime('%Y-%m-%d')}"
 
 
-# ───────────────────────── usage._dir_bytes / _data_bytes ─────────────────────────
-# project_root 是只读 property（pydantic 属性），无法 monkeypatch —— 直接测纯函数 _dir_bytes，
-# _data_bytes 断言其等价于「project_root/data/{tenant} 的 _dir_bytes」（委托正确性）。
+# ───────────────────────── usage._dir_bytes ─────────────────────────
+# project_root 是只读 property（pydantic 属性），无法 monkeypatch —— 直接测纯函数 _dir_bytes
+# （_data_bytes 委托已随 v0.41.1 从大盘 totals 移除——无消费字段不再每 60s 全扫 data/{tenant}）。
 
 class TestDataBytes:
     def test_dir_bytes_missing_zero(self, tmp_path):
@@ -92,11 +92,6 @@ class TestDataBytes:
         (pathlib.Path(tmp_path) / "data" / "other").mkdir(parents=True)
         (pathlib.Path(tmp_path) / "data" / "other" / "x").write_bytes(b"zzz")
         assert _dir_bytes(pathlib.Path(tmp_path) / "data" / TENANT) == 5 + 15
-
-    def test_data_bytes_delegates_to_dir_bytes(self):
-        from pathlib import Path
-        from octoever.crawl.usage import _data_bytes, _dir_bytes
-        assert _data_bytes(TENANT) == _dir_bytes(Path(settings.project_root) / "data" / TENANT)
 
 
 # ───────────────────────── 配额巡检 ─────────────────────────

@@ -58,6 +58,16 @@ class TestComputeUsage:
         assert u["by_source"][0]["fetched"] == 30
         assert u["by_source"][1]["runs"] == 1
 
+    def test_rename_keeps_single_row(self):
+        """源改名后 run 行留旧名快照 → 排行按 source_id 归并成一行、显示最新名（不裂两行）。"""
+        _seed_run(10, 5, source_id="cs_a", source_name="旧名", days_ago=1)
+        _seed_run(20, 8, source_id="cs_a", source_name="新名")
+        u = compute_usage("default")
+        rows = [s for s in u["by_source"] if s["source_id"] == "cs_a"]
+        assert len(rows) == 1
+        assert rows[0]["source_name"] == "新名"      # 最近一次执行的名称
+        assert rows[0]["fetched"] == 30 and rows[0]["runs"] == 2
+
     def test_daily_window_and_today(self):
         _seed_run(10, 5, days_ago=0)
         _seed_run(4, 2, days_ago=2)

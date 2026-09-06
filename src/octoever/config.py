@@ -239,6 +239,11 @@ class Settings(BaseSettings):
     # 留空时回退到「带域分隔盐的 jwt_secret 派生」以保证存量部署开箱即用；生产建议显式设置。
     email_encryption_key: str = ""
 
+    # 采集落库正文压缩加密（crawl content_crypt）的独立密钥。
+    # 与 jwt_secret / email 键解耦：泄漏任一不连带泄出正文；换钥 = 旧正文解不开（读侧 WARN 返回密文原串），
+    # 生产应设为随机固定值并长期锁定。留空回退「带域分隔盐的 jwt_secret 派生」开箱即用。
+    crawl_content_encryption_key: str = ""
+
     # ---- 成本巡检 ----
     cost_patrol_interval_seconds: int = 120      # 巡检间隔（秒）
     cost_patrol_log_interval_seconds: int = 3600 # 日志打印间隔（秒），0=每次打印

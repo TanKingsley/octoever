@@ -238,6 +238,137 @@ class TestPersist:
             assert k not in conf
 
 
+# ───────────────────────── content_crypt：正文压缩加密落库（v0.41） ─────────────────────────
+
+class TestContentCryptPersist:
+    """content_crypt（每源开关默认关）：接缝只在 persist_crawl_results —— db 业务表 + 版本快照
+    同吃加密行（同一 storage_rows 喂两 sink）、file 分支文件产物留明文、flag off 明文回归。
+    加解密同进程取同一 settings → 对称一致；断言密文处用 decrypt_text 还原验证。"""
+
+    def _run(self, tmp_path, monkeypatch, source, items):
+        engine = create_engine(f"sqlite:///{tmp_path}/cc_landing.db")
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+        result = asyncio.run(persist_crawl_results("default", source, items, task_id="42"))
+        return result, engine
+
+    def test_db_and_snapshot_encrypt_content(self, tmp_path, monkeypatch):
+        """flag on：落库表 content=oc1 信封（非明文可解回）；url/结构化保持明文；快照 data 同密文。"""
+        from octoever.crawl.content_crypt import decrypt_text
+        src = _approved_source(output={"target_table": "crawl_landing", "conflict_strategy": "skip"},
+                               content_crypt=True)
+        result, engine = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
+        assert result["saved"] == 2
+        rows = engine.connect().execute(
+            sa.text("SELECT source_ref, content, url FROM crawl_landing")).fetchall()
+        content, url = next((r[1], r[2]) for r in rows if r[0] == "crawl:https://example.gov.cn/a")
+        assert content.startswith("oc1:") and content != "内容甲"
+        assert decrypt_text(content) == "内容甲"
+        assert url == "https://example.gov.cn/a"  # url 非密列保持明文
+        # 版本快照 data 与该落库行同密文（同一 storage_rows），config 快照保留开关
+        ver = get_version("default", result["snapshot_id"])
+        snap = {r["source_ref"]: r["content"] for r in ver["data"]}
+        assert snap["crawl:https://example.gov.cn/a"] == content
+        assert ver["config"]["content_crypt"] is True
+
+    def test_text_field_encrypted_int_plaintext(self, tmp_path, monkeypatch):
+        """text 型自定义字段也压密；int 型结构化字段保持明文可 SQL 过滤。"""
+        from octoever.crawl.content_crypt import decrypt_text
+        items = [
+            {"ref": "crawl:https://x/y", "content": "正文甲", "_url": "https://x/y", "_title": "甲",
+             "detail": "长文细节甲", "views": 42},
+            {"ref": "crawl:https://x/z", "content": "正文乙", "_url": "https://x/z", "_title": "乙",
+             "detail": "长文细节乙", "views": 7},
+        ]
+        src = _approved_source(output={"target_table": "crawl_landing", "conflict_strategy": "skip"},
+                               content_crypt=True)
+        src["parse"] = {"fields": [  # persist 只读 parse.fields 推导列型；绕过 store 校验直改内存源
+            {"name": "detail", "type": "text", "selector": "p.detail"},
+            {"name": "views", "type": "int", "selector": "[data-views]"},
+        ]}
+        result, engine = self._run(tmp_path, monkeypatch, src, items)
+        assert result["saved"] == 2
+        row = engine.connect().execute(sa.text(
+            "SELECT content, detail, views FROM crawl_landing WHERE source_ref='crawl:https://x/y'"
+        )).one()
+        assert row[0].startswith("oc1:")          # content 压密
+        assert row[1].startswith("oc1:")          # text 自定义字段压密
+        assert decrypt_text(row[1]) == "长文细节甲"
+        assert row[2] == 42 and not isinstance(row[2], str)  # int 字段明文数值
+
+    def test_off_plaintext_regression(self, tmp_path, monkeypatch):
+        """flag 缺省关（默认）：落库表 + 快照 data 均明文正文（存量行为不回归）。"""
+        src = _approved_source(output={"target_table": "crawl_landing", "conflict_strategy": "skip"})
+        result, engine = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
+        rows = dict(engine.connect().execute(
+            sa.text("SELECT source_ref, content FROM crawl_landing")).fetchall())
+        assert rows["crawl:https://example.gov.cn/a"] == "内容甲"
+        ver = get_version("default", result["snapshot_id"])
+        snap = {r["source_ref"]: r["content"] for r in ver["data"]}
+        assert snap["crawl:https://example.gov.cn/a"] == "内容甲"
+        assert ver["config"]["content_crypt"] is False
+
+    def test_file_artifact_plaintext_snapshot_encrypted(self, tmp_path, monkeypatch):
+        """file 模式：落盘产物（用户明文下载）用明文 rows；留存快照 data 仍压密。"""
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path))
+        src = _approved_source(output={"mode": "file", "file_format": "csv"}, content_crypt=True)
+        result, engine = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
+        assert result["saved"] == 0 and result["file_format"] == "csv"
+        from octoever.crawl.artifacts import export_root
+        files = list(export_root("default").glob("42_*.csv"))
+        assert len(files) == 1
+        text = files[0].read_bytes().decode("utf-8-sig")
+        assert "内容甲" in text and "oc1:" not in text     # 文件产物明文
+        ver = get_version("default", result["snapshot_id"])
+        snap = {r["source_ref"]: r["content"] for r in ver["data"]}
+        assert snap["crawl:https://example.gov.cn/a"].startswith("oc1:")  # 留存快照压密
+
+
+class TestContentCryptExport:
+    """content_crypt 人类读出口统一解密：落库表 CSV/行、留存快照 CSV/XLSX 出明文、不含 oc1 信封。"""
+
+    def _engine_with_envelope(self, tmp_path):
+        from octoever.crawl.content_crypt import encrypt_text
+        eng = create_engine(f"sqlite:///{tmp_path}/cc_export.db")
+        with eng.begin() as conn:
+            conn.execute(sa.text("CREATE TABLE t_cc (source_ref TEXT, title TEXT, content TEXT)"))
+            conn.execute(sa.text(
+                "INSERT INTO t_cc VALUES "
+                "(:r, :t, :c)"),
+                {"r": "crawl:https://a/b", "t": "标题甲", "c": encrypt_text("正文内容-导出应还原")})
+        return eng
+
+    def test_run_rows_csv_and_table_rows_decrypt(self, tmp_path):
+        from octoever.crawl.export import run_rows_csv, table_rows
+        eng = self._engine_with_envelope(tmp_path)
+        csv_text = run_rows_csv(eng, "t_cc")
+        assert "正文内容-导出应还原" in csv_text
+        assert "oc1:" not in csv_text
+        rows = table_rows(eng, "t_cc")
+        assert rows and rows[0]["content"] == "正文内容-导出应还原"
+        assert rows[0]["title"] == "标题甲"  # 非密文直通
+
+    def test_snapshot_csv_and_xlsx_decrypt(self):
+        from io import BytesIO
+
+        from octoever.crawl.content_crypt import encrypt_text
+        from octoever.crawl.export import snapshot_row_csv, snapshot_row_xlsx
+        rows = [{"source_ref": "crawl:https://a/b", "title": "甲",
+                 "content": encrypt_text("快照正文-导出还原")}]
+        csv_b = snapshot_row_csv(rows)
+        assert csv_b.startswith(b"\xef\xbb\xbf")
+        assert "快照正文-导出还原" in csv_b.decode("utf-8-sig")
+        assert "oc1:" not in csv_b.decode("utf-8-sig")
+        xlsx_b = snapshot_row_xlsx(rows)
+        assert xlsx_b[:2] == b"PK"
+        from openpyxl import load_workbook
+        ws = load_workbook(BytesIO(xlsx_b)).active
+        all_rows = list(ws.iter_rows(values_only=True))
+        header, data = all_rows[0], all_rows[1]
+        assert dict(zip(header, data))["content"] == "快照正文-导出还原"
+
+
 # ───────────────────────── 爬虫→抽取引擎 联动开关（拆分） ─────────────────────────
 
 class TestExtractionLinkToggle:

@@ -60,14 +60,16 @@
       </div>
       <div class="card">
         <div class="bar-chart" v-if="days.length">
-          <div v-for="d in days" :key="d.date" class="bar-col"
-               :title="`${d.date}\n抓取 ${d.fetched} · 产出 ${d.produced} · 运行 ${d.runs} 次`">
+          <div v-for="d in days" :key="d.date" class="bar-col" :title="dayTip(d)">
             <div class="bars">
               <div class="bar fetched" :class="{ empty: d.fetched === 0 }" :style="{ height: pct(d.fetched) + '%' }"></div>
               <div class="bar produced" :class="{ empty: d.produced === 0 }" :style="{ height: pct(d.produced) + '%' }"></div>
             </div>
             <div class="bar-label">{{ d.date.slice(5) }}</div>
-            <div class="bar-num" v-if="d.fetched">{{ d.fetched }}</div>
+            <div class="bar-num">
+              <span v-if="d.fetched" class="n-fetched">{{ d.fetched }}</span>
+              <template v-if="d.produced"><span class="sep">/</span><span class="n-produced">{{ d.produced }}</span></template>
+            </div>
           </div>
         </div>
         <div v-else class="empty-state mini" style="padding:40px 0">
@@ -91,7 +93,7 @@
                 <th>运行次数</th>
                 <th>抓取页</th>
                 <th>产出条</th>
-                <th style="width:26%">抓取占比</th>
+                <th style="width:28%">抓取占比 <span class="hint-inline">占累计总量</span></th>
                 <th>最近运行</th>
               </tr>
             </thead>
@@ -107,8 +109,11 @@
                 <td class="mono-num">{{ s.fetched }}</td>
                 <td class="mono-num">{{ s.produced }}</td>
                 <td>
-                  <div class="usage-bar" :title="`${s.fetched} / ${maxSourceFetched} 页`">
-                    <i :style="{ width: sharePct(s.fetched) + '%' }"></i>
+                  <div class="share-cell" :title="`${s.fetched} / ${totalFetched} 页 · 占累计抓取 ${pctText(s.fetched)}`">
+                    <div class="usage-bar grow">
+                      <i :style="{ width: barPct(s.fetched) + '%' }"></i>
+                    </div>
+                    <span class="share-pct">{{ pctText(s.fetched) }}</span>
                   </div>
                 </td>
                 <td class="muted">{{ fmtTime(s.last_run_at) }}</td>
@@ -179,8 +184,25 @@ function pctCls(v, warn) { return 'pct-' + pctLevel(v, warn) }
 
 const maxFetched = computed(() => Math.max(1, ...days.value.map(d => Number(d.fetched) || 0)))
 function pct(v) { return Math.max(0, Math.min(100, ((Number(v) || 0) / maxFetched.value) * 100)) }
-const maxSourceFetched = computed(() => Math.max(1, ...sources.value.map(s => Number(s.fetched) || 0)))
-function sharePct(v) { return Math.max(0, Math.min(100, ((Number(v) || 0) / maxSourceFetched.value) * 100)) }
+/* A：按源「抓取占比」= 占累计总量真实百分比（totals.fetched 全量口径，不受本页分页影响） */
+const totalFetched = computed(() => Number(store.usage?.totals?.fetched) || 0)
+function pctText(v) {
+  const denom = totalFetched.value || 0
+  if (!denom) return '0%'
+  return (((Number(v) || 0) / denom) * 100).toFixed(1).replace(/\.0$/, '') + '%'
+}
+function barPct(v) {
+  const denom = totalFetched.value || 0
+  if (!denom) return 0
+  return Math.max(1.2, Math.min(100, ((Number(v) || 0) / denom) * 100))  // 保底 1.2% 让极小份额有条可见
+}
+/* 柱图 hover 提示：带 成功/失败/终止 三态（daily 已按天聚合，running 不在内） */
+function dayTip(d) {
+  const done = (Number(d.success) || 0) + (Number(d.error) || 0) + (Number(d.cancelled) || 0)
+  const lines = [`${d.date}`, `抓取 ${d.fetched} · 产出 ${d.produced} · 运行 ${d.runs} 次`]
+  if (done) lines.push(`成功 ${d.success || 0} · 失败 ${d.error || 0} · 终止 ${d.cancelled || 0}`)
+  return lines.join('\n')
+}
 
 function fmtBytes(b) {
   const n = Number(b) || 0
@@ -204,7 +226,7 @@ function fmtTime(s) {
 const kpiCards = computed(() => {
   const t = store.usage?.totals || {}
   return [
-    { icon: app.icons.history, cls: 'kpi-slate', val: String(t.runs ?? 0), lbl: '任务数', sub: '抓取任务累计（crawl_runs）' },
+    { icon: app.icons.history, cls: 'kpi-slate', val: String(t.runs ?? 0), lbl: '执行轮次', sub: '手动抓取 + 定时轮次（occurrences）', tip: '口径：非持续 crawl_runs 行（manual + 历史 legacy）∪ crawl_run_rounds 账本；持续父行是累计行不重复计' },
     { icon: app.icons.download, cls: 'kpi-info', val: String(t.fetched ?? 0), lbl: '累计抓取', sub: '抓取页面次数', tip: '口径：crawl_runs.fetched 之和（含列表页与详情页）' },
     { icon: app.icons.check, cls: 'kpi-success', val: String(t.produced ?? 0), lbl: '累计产出', sub: '去重后条目数', tip: '口径：crawl_runs.produced 之和（引擎去重后产出）' },
     { icon: app.icons.metrics, cls: 'kpi-accent', val: String(t.snapshots ?? 0), lbl: '版本快照', sub: '历史快照个数' },

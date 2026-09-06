@@ -75,6 +75,19 @@ class TestStore:
         assert conf["fetch"]["proxy"] == "http://proxy.example:8080"
         assert conf["fetch"]["cookies"] == {}
 
+    def test_sanitize_config_keeps_content_crypt(self):
+        """v0.41：content_crypt 是配置性开关 → 快照 config 保留（溯源当时是否压密）。"""
+        conf = versioning._sanitize_config({
+            "name": "加密源", "type": "single_page", "seeds": ["https://example.com/"],
+            "content_crypt": True,
+            "status": "approved",  # 运行时状态剥离
+        })
+        assert conf["content_crypt"] is True
+        assert "status" not in conf
+        conf2 = versioning._sanitize_config({"name": "x", "type": "single_page",
+                                             "seeds": [], "content_crypt": False})
+        assert conf2["content_crypt"] is False
+
     def test_record_snapshot_requires_source_and_rows(self):
         assert record_snapshot("default", "", "n", "t", "", "x", [{"a": 1}]) is None
         assert record_snapshot("default", "cs", "n", "t", "", "x", []) is None
@@ -170,6 +183,22 @@ class TestRestore:
         assert "extra_field" in cols  # 幂等 ALTER ADD
         rows = engine.connect().execute(sa.text("SELECT source_ref, title, extra_field FROM restore_tbl")).fetchall()
         assert rows[0] == ("crawl:https://a", "新", "多出来的一列")
+
+    def test_restore_copies_ciphertext_opaque(self, tmp_path, monkeypatch):
+        """content_crypt：restore 从快照读到的已是 oc1 密文行 → 不透明拷贝回表（不双重加密/不解密）。"""
+        from octoever.crawl.content_crypt import decrypt_text, encrypt_text
+        envelope = encrypt_text("正文原文-恢复应保持密文")
+        engine = self._landing(tmp_path)
+        self._patch_connector(monkeypatch, engine)
+        vid = self._version_in([
+            {"source_ref": "crawl:https://a", "title": "甲", "content": envelope},
+        ])
+        result = restore_version("default", vid)
+        assert result["rows"] == 1
+        row = engine.connect().execute(sa.text(
+            "SELECT source_ref, title, content FROM restore_tbl")).one()
+        assert row[2] == envelope          # 原样密文落表（非双重加密）
+        assert decrypt_text(row[2]) == "正文原文-恢复应保持密文"
 
     def test_restore_missing_version_raises(self, tmp_path, monkeypatch):
         self._patch_connector(monkeypatch, self._landing(tmp_path, "n"))
@@ -297,6 +326,23 @@ class TestRoutes:
         assert r2.status_code == 200 and r2.json()["data"][0]["title"] == "甲"
         assert c.get("/api/v1/crawl/versions/999999",
                      headers={"Authorization": f"Bearer {token}"}).status_code == 404
+
+    def test_detail_decrypts_content_ciphertext(self, _jwt_secret):
+        """v0.41：版本详情是「人类读出口」→ data 里 oc1 密文返回前统一解密；非密文格直通。"""
+        from octoever.crawl.content_crypt import encrypt_text
+        self._users()
+        token, _ = self._tokens()
+        vid = record_snapshot(
+            "default", "cs_cc", "加密源", "crawl_cases", "", "t_v",
+            [{"source_ref": "crawl:https://a", "title": "标题甲",
+              "content": encrypt_text("版本详情应出明文正文"), "views": 3}],
+        )
+        c = self._client()
+        r = c.get(f"/api/v1/crawl/versions/{vid}", headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 200
+        row = r.json()["data"][0]
+        assert row["content"] == "版本详情应出明文正文"   # 密文已还原
+        assert row["views"] == 3 and row["title"] == "标题甲"  # 非密文直通
 
     def test_restore_requires_super(self, _jwt_secret, tmp_path, monkeypatch):
         self._users()

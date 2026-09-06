@@ -510,6 +510,20 @@
                   </div>
                 </div>
               </div>
+              <!-- 正文压缩加密落库（v0.41）：正文 text 长字段落库前 zlib 压缩 + AES-256-GCM 加密 -->
+              <div class="form-group full">
+                <div class="incr-row">
+                  <label class="toggle"
+                         title="已开：content 与 text 型自定义字段落库前压缩加密，库内不存明文正文，正文不再可被 SQL 检索">
+                    <input type="checkbox" v-model="form.content_crypt" />
+                    <span class="slider"></span>
+                  </label>
+                  <div class="incr-text">
+                    <b>正文压缩加密落库</b>
+                    <div class="field-note" style="color:var(--c-hint);font-size:11.5px">content 与 text 型自定义字段落库前 zlib 压缩 + AES-256-GCM 加密（体积更小、库内无明文正文），<span style="color:var(--c-warn,#b8860b)">正文不再可被 SQL/NL2SQL 检索</span>；varchar/int/date 等结构化字段保持明文可查。密钥环境变量 CRAWL_CONTENT_ENCRYPTION_KEY（未配回退 jwt 派生，生产建议独立设置）</div>
+                  </div>
+                </div>
+              </div>
               <div class="form-group full" style="margin-top:-2px">
                 <label class="form-label">监控频率 <span style="color:var(--c-hint);font-weight:400">（一键设 cron 短间隔调度 · 适合增量源持续盯新增）</span></label>
                 <div class="freq-chips">
@@ -1058,6 +1072,7 @@ function blank() {
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
+    content_crypt: false,  // 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-256-GCM，库内无明文正文
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', title_selector: '',
              include_title: true, include_content: true, fields: [] },
@@ -1141,6 +1156,7 @@ function applyTemplate(t) {
   form.respect_robots = s.respect_robots ?? b.respect_robots
   form.user_agent = s.user_agent || b.user_agent
   form.incremental = s.incremental === true  // 模板可带增量预设；缺省关
+  form.content_crypt = s.content_crypt === true  // 模板可带正文压缩加密预设；缺省关
   form.fetch = { ...b.fetch, ...(s.fetch || {}) }
   form.parse = { ...b.parse, ...(s.parse || {}) }
   /* 模板字段类型缺省/旧四 token → parseSpec 归一到编辑态（text 兜底），与后端归一一致 */
@@ -1277,6 +1293,7 @@ if (isEdit) {
                    : [] }
   form.schedule = { type: sc.type || 'manual', cron: sc.cron || '', hour: sc.hour ?? 8 }  // 缺省回落仅手动（同新建默认）
   form.incremental = s.incremental === true  // 存量源缺省 = false（v0.34 兼容：存量源不进增量）
+  form.content_crypt = s.content_crypt === true  // 存量源缺省 = false（v0.41：正文压缩加密默认关）
   const out = s.output || {}
   /* 存量源无 mode → legacy db（渲染为落库，改动不触发无谓重审批）；none/file 源照显其配置 */
   form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip',
@@ -1667,6 +1684,7 @@ function buildPayload() {
     /* 持续增量仅对「发现新 URL」的列表/站点地图源生效（引擎白名单）；其余类型强制 false
        （single_page/api 种子即内容、whole_site BFS 语义不适用，防用户误开） */
     incremental: (form.type === 'list_page' || form.type === 'sitemap') ? !!form.incremental : false,
+    content_crypt: !!form.content_crypt,  // 正文压缩加密落库（v0.41）：content/text 字段落库前压密
     seeds: lst(form.seeds),
     allowed_domains: lst(form.allowed_domains),
     data_source_id: (form.data_source_id || '').trim(),  // 归属站点（站点台账，sds_*；后端强约束）

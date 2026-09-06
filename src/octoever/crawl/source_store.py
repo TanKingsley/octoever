@@ -46,9 +46,10 @@ SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 # 创建后允许直接编辑的顶层字段
 # （fields/extract_config_id/to_rag 为历史遗留死键，引擎全链路不读，已删——见 P2-A6/C1。
 # incremental 曾同为死键，v0.34 复用为持续增量真实开关；存量孤儿值已由迁移 c4d5e6f7a8b9 全量剔除）
+# content_crypt（v0.41）= 正文压缩加密落库开关，纯配置性布尔，非敏感不触发重审批。
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "data_source_id", "template_id", "respect_robots", "user_agent",
-    "fetch", "parse", "schedule", "output", "incremental",
+    "fetch", "parse", "schedule", "output", "incremental", "content_crypt",
     "raw_retention_days", "enabled",
     "drift", "crawl", "alerts",
 )
@@ -511,6 +512,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "approved_at": "",
         "enabled": False,  # 待批准后才允许启用采集
         "incremental": bool(item.get("incremental")),  # 持续增量（v0.34）：列表/sitemap 只抓新 URL
+        "content_crypt": bool(item.get("content_crypt")),  # 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-GCM
         "type": (item.get("type") or "list_page").strip().lower(),
         "seeds": _str_list(item.get("seeds")),
         "allowed_domains": _str_list(item.get("allowed_domains")),
@@ -646,6 +648,8 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                         target[k] = str(patch[k] or "").strip()
                     elif k == "template_id":
                         target[k] = str(patch[k] or "").strip()[:64]  # 纯血缘引用（不触发重审批）
+                    elif k == "content_crypt":  # v0.41：布尔化，防 PUT 灌字符串 "false" 恒真（create 同口径）
+                        target[k] = bool(patch[k])
                     else:
                         target[k] = patch[k]
             # B 轮：整个 _EDITABLE_KEYS 循环之后再剥离（此时最终 data_source_id 已知）——

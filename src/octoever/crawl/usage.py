@@ -65,11 +65,6 @@ def _dir_bytes(root: Path) -> int:
     return total
 
 
-def _data_bytes(tenant_id: str) -> int:
-    """该租户 data/{tenant} 目录全量字节数（原始 HTML + 文件上传 + 向量库等，大盘展示口径）。"""
-    return _dir_bytes(Path(settings.project_root) / "data" / tenant_id)
-
-
 def _patrol_block() -> dict:
     """平台级巡检只读块：分区级磁盘用量（statvfs 语义正确，docker volume 场景准确）+ 预警阈值。
 
@@ -163,25 +158,35 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
         def _merge_src(rows: list) -> None:
             for r in rows:
                 sid = r.sid or ""
-                name = r.sname or sid or ""
-                cell = src_agg.setdefault((sid, name), {
-                    "source_id": sid, "source_name": name,
+                cell = src_agg.setdefault(sid, {
+                    "source_id": sid, "source_name": (r.sname or sid or ""),
                     "runs": 0, "fetched": 0, "produced": 0, "last_run_at": "",
+                    "_pick": {"last": "", "name": ""},  # 显示名 = 最近一次执行对应的源名
                 })
                 cell["runs"] += int(r.runs or 0)
                 cell["fetched"] += int(r.fetched or 0)
                 cell["produced"] += int(r.produced or 0)
-                if r.last and str(r.last) > cell["last_run_at"]:
-                    cell["last_run_at"] = str(r.last)
+                last = str(r.last or "")
+                if last > cell["last_run_at"]:
+                    cell["last_run_at"] = last
+                if last > cell["_pick"]["last"]:
+                    cell["_pick"]["last"] = last
+                    cell["_pick"]["name"] = r.sname or sid or ""
 
-        src_agg: dict[tuple[str, str], dict] = {}
+        # 按 source_id 归并：run 行的 source_name 是开始时的快照，源改名后旧行仍留旧名——
+        # 若把 name 也进聚合键，改一次名排行就裂成两行。只按 sid 并，显示名取最近执行的名称。
+        src_agg: dict[str, dict] = {}
         _merge_src(session.query(*_src_select(CrawlRun))
                    .filter(CrawlRun.tenant_id == tenant_id, _OCC_RUN_FILTER)
                    .group_by(CrawlRun.source_id, CrawlRun.source_name).all())
         _merge_src(session.query(*_src_select(CrawlRound))
                    .filter(CrawlRound.tenant_id == tenant_id)
                    .group_by(CrawlRound.source_id, CrawlRound.source_name).all())
-        by_source = list(src_agg.values())
+        by_source = []
+        for sid, cell in src_agg.items():
+            cell["source_name"] = cell["_pick"]["name"] or cell["source_name"]
+            del cell["_pick"]
+            by_source.append(cell)
         by_source.sort(key=lambda x: x["fetched"], reverse=True)
         by_source_total = len(by_source)
         start = (page - 1) * page_size
@@ -209,7 +214,6 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
             "snapshots": int(snapshots or 0),
             "distinct_tables": int(distinct_tables or 0),
             "raw_bytes": _raw_bytes(tenant_id),
-            "data_bytes": _data_bytes(tenant_id),
         },
         "daily": sorted(day_map.values(), key=lambda x: x["date"]),
         "by_source": by_source_page,

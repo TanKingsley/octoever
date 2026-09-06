@@ -81,6 +81,26 @@ def _field_types_from(source: dict | None) -> dict:
     return out
 
 
+def _crypt_columns_for(source: dict | None) -> frozenset[str]:
+    """正文压缩加密作用的列集 = `content` + 声明/回退为 text 型的自定义字段名。
+
+    `content` 在 _ROW_RESERVED、不进 parse.fields → 只能硬编码；自定义字段按声明类型白名单筛：
+    只压 text 型（空声明默认 text；varchar/int/date… 结构化字段保持明文、可被 SQL 过滤/排序）。
+    """
+    from .source_store import parse_coltype  # lazy import 防环（与 _field_types_from 只读源配置一致）
+
+    out = {"content"}
+    for name, spec in _field_types_from(source).items():
+        try:
+            parsed = parse_coltype(spec)  # dict{kind,...} 或 None（非法/空 → 落库按 text 建列）
+            kind = None if parsed is None else parsed.get("kind")
+        except Exception:  # noqa: BLE001 —— 解析防御，兜底按 text 处理
+            kind = None
+        if kind is None or kind == "text":
+            out.add(name)
+    return frozenset(out)
+
+
 # 宽松日期/时间字面（strict fromisoformat 之外兜底，宁空勿错）：年份必须在前，
 # 分隔符支持 - / . 与中文「年月日」（2026年9月6日 / 2026-9-6 / 2026/09/06 / 2026.9.6），
 # 可带时间（10:30 / 10:30:00 / 10时30分 / 全角冒号）；纯日期 → 当天 00:00。
@@ -407,6 +427,17 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
     sid = source.get("id") or ""
     emit = lambda level, msg: logger.info("[crawl][%s] %s", sid, msg)
     rows = _build_rows(items, task_id)
+    # content_crypt（v0.41，每源开关默认关）：正文长文本落库前 zlib 压缩 + AES-256-GCM 加密。
+    # 只在此变换一次 → db 分支的业务表 + 版本快照同吃 storage_rows（两 sink 都不改入参）；
+    # 明文 rows 仍供 file 分支渲染文件产物（下载品明文）。restore/deliver/as-of 从快照读行
+    # 已是存储形态，按不透明拷贝、不再过本函数（防双重加密）。
+    storage_rows = rows
+    if bool(source.get("content_crypt")) and rows:
+        cols = _crypt_columns_for(source)
+        if cols:
+            from .content_crypt import transform_rows_for_storage  # lazy：冷门路径，防加重 persist import
+
+            storage_rows = transform_rows_for_storage(rows, cols)
     result = {
         "saved": 0,
         "rows": len(rows),
@@ -438,7 +469,7 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
             # 不接 NL2SQL 可查性接线，快照也记空 datasource_id。
             engine, is_inline = _resolve_write_engine(tenant_id, output, datasource_id)
             # 自定义字段声明类型随源 parse.fields 下发：决定建表/补列 DDL 与写入值强转
-            saved = write_rows_to_table(engine, target_table, rows, strategy, emit=emit,
+            saved = write_rows_to_table(engine, target_table, storage_rows, strategy, emit=emit,
                                         coltypes=_field_types_from(source))
             result["saved"] = saved
 
@@ -446,7 +477,7 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
             try:
                 result["snapshot_id"] = record_snapshot(
                     tenant_id, sid, source.get("name", ""),
-                    target_table, "" if is_inline else (datasource_id or ""), task_id, rows,
+                    target_table, "" if is_inline else (datasource_id or ""), task_id, storage_rows,
                     config=source,
                 )
             except Exception as e:
@@ -487,7 +518,7 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
         # 留存快照（空 target_table = 未落库，供跑后推送/导出/as-of 数据源）
         try:
             result["snapshot_id"] = record_snapshot(
-                tenant_id, sid, source.get("name", ""), "", "", task_id, rows,
+                tenant_id, sid, source.get("name", ""), "", "", task_id, storage_rows,
                 config=source,
             )
         except Exception as e:
