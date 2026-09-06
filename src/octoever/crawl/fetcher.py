@@ -20,6 +20,13 @@ logger = logging.getLogger(__name__)
 
 _UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
 
+
+def _exc_tail(exc: Exception, limit: int = 200) -> str:
+    """异常原因摘要（截断根因，避免超长/多行消息刷屏）。"""
+    s = str(exc).strip() or exc.__class__.__name__
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
 # 浏览器渲染并发上限（P3 护栏）：同一事件循环内并发 playwright 渲染 ≤ 5（无实例池时的软池化）。
 # 按 running loop 懒建 Semaphore → 生产单 uvicorn loop = 进程级；TestClient 每次新 loop 各自
 # 计 ≤5（避免 Semaphore 跨 loop 复用的 "different loop" 崩溃），测试也互不干扰。
@@ -153,7 +160,16 @@ class CrawlFetcher:
                 last_exc = e
                 self._cursor = (self._cursor + 1) % n   # 失败 → 故障切换到下一代理
                 if attempt < self._retries:
-                    await asyncio.sleep(0.5 * (2 ** attempt))  # 指数退避
+                    backoff = 0.5 * (2 ** attempt)  # 指数退避
+                    logger.info(
+                        "抓取失败→退避重试: url=%s 第 %d/%d 次 %s（剩 %d 次, 退避 %.1fs）%s",
+                        url, attempt + 1, self._retries + 1, type(e).__name__,
+                        self._retries - attempt, backoff, _exc_tail(e),
+                    )
+                    await asyncio.sleep(backoff)
+                else:
+                    logger.warning("抓取失败且无重试余量: url=%s %s: %s", url,
+                                   type(e).__name__, _exc_tail(e))
         raise last_exc  # type: ignore[misc]
 
     def _request_headers(self) -> dict[str, str]:

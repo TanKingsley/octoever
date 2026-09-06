@@ -22,6 +22,10 @@ from .locks import distributed_lock
 
 logger = logging.getLogger(__name__)
 
+# 引擎/记录层 emit 级别的落日志映射：SUCCESS 归 INFO、WARN/WARNING 归 WARNING（不塌缩成 INFO）
+_EMIT_LOG_LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "SUCCESS": logging.INFO,
+                    "WARN": logging.WARNING, "WARNING": logging.WARNING, "ERROR": logging.ERROR}
+
 # 运行状态（进程内）：source_id -> {running, started_at, finished_at, fetched, produced, error, run_id}
 _run_state: dict[str, dict] = {}
 _run_state_lock = asyncio.Lock()
@@ -107,6 +111,7 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
         # 配额预算先于建任务行：剩余 ≤ 0 → 拒绝启动（不产生任务行，避免「占坑 0 抓取」）
         budget_remaining = budget(tenant_id)
         if budget_remaining is not None and budget_remaining <= 0:
+            metrics.quota_denied(tenant_id)
             raise QuotaExceeded(f"每日抓取配额已用尽（{budget_remaining} 页剩余），请明日再试或调整配额")
         reserve = budget_remaining if quota_ok else None  # 预留=当日剩余预算；未获锁不预留
 
@@ -226,7 +231,11 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     from . import seen_store
 
     sid = source["id"]
-    emit = lambda level, msg: logger.info("[爬取运行][%s][run:%d] %s: %s", sid, run_id, level, msg)
+    def emit(level: str, msg: str) -> None:
+        # 引擎/记录层 WARN/ERROR 按真实级别落日志，不再统一塌缩成 INFO（便于日志系统按级别告警/过滤）
+        lv = str(level or "").upper() or "INFO"
+        logger.log(_EMIT_LOG_LEVELS.get(lv, logging.INFO),
+                   "[爬取运行][%s][run:%d] %s: %s", sid, run_id, lv, msg)
     status = "success"
     error = ""
     persist: dict = {}

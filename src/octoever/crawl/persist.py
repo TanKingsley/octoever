@@ -465,7 +465,7 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
             else:
                 emit("INFO", f"落库完成（独立模式，联动关闭）: table={target_table} saved={saved}/{len(rows)} strategy={strategy}")
         except Exception as e:
-            logger.warning("[crawl][%s] 落库失败（不影响抓取）: %s", sid, type(e).__name__)
+            logger.warning("[crawl][%s] 落库失败（不影响抓取）: %s: %s", sid, type(e).__name__, str(e)[:200])
             result["error"] = f"{type(e).__name__}: {e}"
         return result
 
@@ -482,7 +482,7 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
                 write_artifact_bytes(tenant_id, int(task_id), file_format, day, data)
                 emit("INFO", f"文件输出完成: {file_format}, rows={len(rows)}")
             except Exception as e:
-                logger.warning("[crawl][%s] 文件输出失败（留存快照兜底）: %s", sid, type(e).__name__)
+                logger.warning("[crawl][%s] 文件输出失败（留存快照兜底）: %s: %s", sid, type(e).__name__, str(e)[:200])
                 result["error"] = f"{type(e).__name__}: {e}"
         # 留存快照（空 target_table = 未落库，供跑后推送/导出/as-of 数据源）
         try:
@@ -495,6 +495,6 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
         emit("INFO", f"运行完成（{mode} 模式，未落业务库）: rows={len(rows)}"
                      + (f", artifact={file_format}" if mode == "file" else ""))
     except Exception as e:
-        logger.warning("[crawl][%s] %s 模式投放失败（不影响抓取）: %s", sid, mode, type(e).__name__)
+        logger.warning("[crawl][%s] %s 模式投放失败（不影响抓取）: %s: %s", sid, mode, type(e).__name__, str(e)[:200])
         result["error"] = f"{type(e).__name__}: {e}"
     return result

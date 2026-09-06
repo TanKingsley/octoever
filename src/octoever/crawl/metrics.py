@@ -161,6 +161,32 @@ def set_hit_rate(source_id: str, tenant_id: str, rate: float) -> None:
         CRAWL_RUN_HIT_RATE.labels(tenant_id, source_id).set(rate)
 
 
+CRAWL_PREVIEW_LIMITED = _metric(
+    "crawl_preview_rate_limited_total",
+    "试抓预览被限流拒绝次数（按桶：static / render）",
+    ("tenant_id", "bucket"),
+    Counter,
+)
+CRAWL_QUOTA_DENIED = _metric(
+    "crawl_quota_denied_total",
+    "每日配额用尽被拒启动的任务次数（manual / scheduler 触发合计）",
+    ("tenant_id",),
+    Counter,
+)
+
+
+def preview_rate_limited(tenant_id: str, bucket: str) -> None:
+    """记录一次试抓预览限流拒绝。bucket ∈ {static, render}。"""
+    if CRAWL_PREVIEW_LIMITED is not None:
+        CRAWL_PREVIEW_LIMITED.labels(tenant_id, bucket).inc()
+
+
+def quota_denied(tenant_id: str) -> None:
+    """记录一次因当日配额用尽被拒启动（手动 429 / 调度退避共用此计数点）。"""
+    if CRAWL_QUOTA_DENIED is not None:
+        CRAWL_QUOTA_DENIED.labels(tenant_id).inc()
+
+
 def _now_ts() -> float:
     """暴露当前 unix 秒（供面板/测试计算新鲜度）。"""
     return time.time()

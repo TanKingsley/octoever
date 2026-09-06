@@ -44,26 +44,28 @@ class PlaywrightRenderer:
                 # 静默返回当前 DOM（best-effort），不把「没等满」当失败、也不打断采集。
                 try:
                     await page.wait_for_load_state("networkidle", timeout=int(render_wait * 1000))
-                except Exception:
-                    pass
+                except Exception as e:
+                    # best-effort：预算耗尽静默截帧继续，但留一行便于诊断「常驻连接页没等满即截」
+                    logger.warning("页面 %s 渲染等待 networkidle 未完成（预算 %ss）: %s——按当前 DOM 截帧",
+                                   url, render_wait, type(e).__name__)
             html = await page.content()
             return 200, html
         finally:
             try:
                 await page.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("页面关闭失败（%s）: %s", url, type(e).__name__)
 
     async def close(self) -> None:
         if self._browser is not None:
             try:
                 await self._browser.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("playwright 浏览器关闭失败: %s", type(e).__name__)
             self._browser = None
         if self._playwright is not None:
             try:
                 await self._playwright.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("playwright 进程停止失败: %s", type(e).__name__)
             self._playwright = None

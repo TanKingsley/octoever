@@ -323,6 +323,9 @@ async def set_crawl_extraction_link(req: dict, request: Request):
     _require_role(request, "viewer")       # 403 兜底（JWT 必需）
     _require_super_admin(request)          # 仅超管可切换
     enabled = bool(req.get("enabled"))
+    _log(request, "切换闭环联动开关", f"enabled={enabled}")
+    logger.info("[crawl] 超管切换闭环联动 enabled=%s by=%s", enabled,
+                request.scope.get("username", ""))
     return {"extraction_link": set_extraction_link(enabled)}
 
 
@@ -332,6 +335,9 @@ async def set_crawl_auto_approve(req: dict, request: Request):
     _require_role(request, "viewer")       # 403 兜底（JWT 必需）
     _require_super_admin(request)          # 仅超管可切换
     enabled = bool(req.get("enabled"))
+    _log(request, "切换自动审批开关", f"enabled={enabled}")
+    logger.info("[crawl] 超管切换自动审批 enabled=%s by=%s", enabled,
+                request.scope.get("username", ""))
     return {"auto_approve": set_auto_approve(enabled)}
 
 
@@ -443,6 +449,9 @@ async def delete_crawl_template(template_id: str, request: Request):
         try:
             ok = get_crawl_template_store().delete_builtin(template_id)
         except ValueError as e:
+            logger.warning("[crawl] 内置模板删除被拒(被引用 409): id=%s by=%s: %s",
+                           template_id, request.scope.get("username", ""), e)
+            _log(request, "内置模板删除被拒(被引用)", f"id={template_id}")
             raise HTTPException(status_code=409, detail=str(e))
         if not ok:
             raise HTTPException(status_code=404, detail="模板不存在")
@@ -451,6 +460,9 @@ async def delete_crawl_template(template_id: str, request: Request):
     try:
         ok = get_crawl_template_store().delete(tenant, template_id)
     except ValueError as e:
+        logger.warning("[crawl] 解析模板删除被拒(被引用 409): id=%s tenant=%s by=%s: %s",
+                       template_id, tenant, request.scope.get("username", ""), e)
+        _log(request, "解析模板删除被拒(被引用)", f"id={template_id} tenant={tenant}")
         raise HTTPException(status_code=409, detail=str(e))
     if not ok:
         raise _template_not_found_or_builtin(template_id)
@@ -733,7 +745,17 @@ async def update_source(source_id: str, req: dict, request: Request):
         _log(request, "采集源敏感字段编辑→重新审批",
              f"id={source_id} → {updated['status']}（{'通过自动检查' if result['ok'] else '自动检查未通过'}）")
         return redact_source_for_api(updated)
-    _log(request, "采集源更新", f"id={source_id} status={status}")
+    # 运行开关（启停 toggle）与全量表单保存分开审计：toggle 只翻转 enabled，
+    # 语义=暂停/恢复调度（v0.40 措辞）。此前两者共用一条 generic「采集源更新」，
+    # 「谁在何时停了调度」不可查。
+    if toggle_only:
+        action = "采集源恢复调度" if req.get("enabled") else "采集源暂停调度"
+        _log(request, action, f"id={source_id} enabled {bool(source.get('enabled'))}→{bool(req.get('enabled'))}")
+        logger.info("[crawl] %s: id=%s enabled %s→%s by=%s", action, source_id,
+                    bool(source.get("enabled")), bool(req.get("enabled")),
+                    request.scope.get("username", ""))
+    else:
+        _log(request, "采集源更新", f"id={source_id} status={status}")
     return redact_source_for_api(updated)
 
 
@@ -755,8 +777,12 @@ async def run_source_now(source_id: str, request: Request, fetch_limit: int = 20
     try:
         result = await launch_run(source, tenant, trigger="manual", fetch_limit=fetch_limit)
     except QuotaExceeded as e:
+        logger.warning("[crawl] 立即抓取配额耗尽被拒(429): source=%s tenant=%s by=%s: %s",
+                       source_id, tenant, request.scope.get("username", ""), e)
         raise HTTPException(status_code=429, detail=str(e))
     except RuntimeError as e:
+        logger.warning("[crawl] 立即抓取被拒(409): source=%s tenant=%s by=%s: %s",
+                       source_id, tenant, request.scope.get("username", ""), e)
         raise HTTPException(status_code=409, detail=str(e))
     _log(request, "采集源立即抓取", f"id={source_id} fetch_limit={result['fetch_limit']} run_id={result['run_id']}")
     return {"status": "started", "id": source_id, "fetch_limit": result["fetch_limit"], "run_id": result["run_id"]}

@@ -92,7 +92,11 @@ def pause_source(store, tenant_id: str, source_id: str, reason: str,
         "consecutive_blocks": int(st.get("consecutive_blocks", 0)),
         "last_blocked_at": now.isoformat(timespec="seconds"),
     })
-    return store.update_runtime(tenant_id, source_id, {"anti_crawl": st})
+    out = store.update_runtime(tenant_id, source_id, {"anti_crawl": st})
+    if out is not None:
+        logger.warning("采集源已暂停（反爬冷却 %ss）: tenant=%s source=%s reason=%s until=%s",
+                       cooldown, tenant_id, source_id, (reason or "")[:120], st["paused_until"])
+    return out
 
 
 def resume_source(store, tenant_id: str, source_id: str) -> dict | None:
@@ -108,7 +112,10 @@ def resume_source(store, tenant_id: str, source_id: str) -> dict | None:
         "pause_reason": "",
         "last_blocked_at": "",
     })
-    return store.update_runtime(tenant_id, source_id, {"anti_crawl": st})
+    out = store.update_runtime(tenant_id, source_id, {"anti_crawl": st})
+    if out is not None:
+        logger.info("采集源反爬暂停已手动恢复: tenant=%s source=%s", tenant_id, source_id)
+    return out
 
 
 def _lazy_clear_expired(source: dict) -> dict | None:

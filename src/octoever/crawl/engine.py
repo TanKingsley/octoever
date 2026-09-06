@@ -38,6 +38,16 @@ from .security import BlacklistBlocked, extract_host, host_in_allowed, is_blackl
 
 logger = logging.getLogger(__name__)
 
+# emit_log 缺省兜底的级别映射：SUCCESS 归 INFO，WARN/WARNING 归 WARNING，其余照日志级
+_EMIT_LOG_LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "SUCCESS": logging.INFO,
+                    "WARN": logging.WARNING, "WARNING": logging.WARNING, "ERROR": logging.ERROR}
+
+
+def _default_emit_log(level: str, msg: str) -> None:
+    """无 emit_log 回调时的兜底：按级别落模块 logger（原先缺省完全静默 → 问题不可见）。"""
+    lv = str(level or "").upper() or "INFO"
+    logger.log(_EMIT_LOG_LEVELS.get(lv, logging.INFO), "[emit][%s] %s", lv, msg)
+
 
 class CrawlCancelled(Exception):
     """手动终止任务：stop 端点置位 cancel_event，run_crawl 在抓取边界检查并抛出。
@@ -237,7 +247,7 @@ async def run_crawl(
       节流（`progress_interval` 秒）调一次，供任务页/驾驶舱展示实时进度；缺省 None 零开销。
       回传内抛异常会被吞掉（进度显示是尽力而为，绝不中断采集主流程）。
     """
-    emit_log = emit_log or (lambda level, msg: None)
+    emit_log = emit_log or _default_emit_log
     if stats is not None:
         for _k in ("list_total", "list_hit", "detail_total", "content_hit"):
             stats.setdefault(_k, 0)
@@ -511,8 +521,8 @@ async def run_crawl(
                 except AntiCrawlBlocked:
                     raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
                 except Exception as e:
-                    emit_log("WARN", f"列表页抓取失败 {lp}: {type(e).__name__}")
-                    _record_fail(lp, f"连接失败: {type(e).__name__}")
+                    emit_log("WARN", f"列表页抓取失败 {lp}: {type(e).__name__}: {str(e)[:160]}")
+                    _record_fail(lp, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
                     continue
                 if status >= 400:
                     emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
@@ -565,8 +575,8 @@ async def run_crawl(
                 except AntiCrawlBlocked:
                     raise  # 反爬终止信号：必须穿透
                 except Exception as e:
-                    emit_log("WARN", f"sitemap 抓取失败 {s}: {type(e).__name__}")
-                    _record_fail(s, f"连接失败: {type(e).__name__}")
+                    emit_log("WARN", f"sitemap 抓取失败 {s}: {type(e).__name__}: {str(e)[:160]}")
+                    _record_fail(s, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
                     continue
                 if status >= 400:
                     emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
@@ -639,8 +649,8 @@ async def run_crawl(
                 except AntiCrawlBlocked:
                     raise  # 反爬终止信号：必须穿透
                 except Exception as e:
-                    emit_log("WARN", f"整站抓取失败 {url}: {type(e).__name__}")
-                    _record_fail(url, f"连接失败: {type(e).__name__}")
+                    emit_log("WARN", f"整站抓取失败 {url}: {type(e).__name__}: {str(e)[:160]}")
+                    _record_fail(url, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
                     continue  # 单页失败不中断 BFS，继续扩展其余分支
                 pages += 1
                 if status >= 400:
@@ -713,8 +723,8 @@ async def run_crawl(
             except AntiCrawlBlocked:
                 raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
             except Exception as e:
-                emit_log("WARN", f"详情页抓取失败 {u}: {type(e).__name__}")
-                _record_fail(u, f"连接失败: {type(e).__name__}")
+                emit_log("WARN", f"详情页抓取失败 {u}: {type(e).__name__}: {str(e)[:160]}")
+                _record_fail(u, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
                 continue
             if status >= 400:
                 emit_log("WARN", f"详情页 {u}: HTTP {status}")
@@ -772,4 +782,4 @@ async def run_crawl(
                 try:
                     await close()
                 except Exception as e:
-                    emit_log("WARN", f"抓取器关闭失败: {type(e).__name__}")
+                    emit_log("WARN", f"抓取器关闭失败: {type(e).__name__}: {str(e)[:160]}")

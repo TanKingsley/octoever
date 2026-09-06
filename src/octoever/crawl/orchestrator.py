@@ -17,6 +17,16 @@ from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
+# emit_log 缺省兜底的级别映射（与 engine.py 同语义）：SUCCESS→INFO，WARN→WARNING
+_EMIT_LOG_LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "SUCCESS": logging.INFO,
+                    "WARN": logging.WARNING, "WARNING": logging.WARNING, "ERROR": logging.ERROR}
+
+
+def _default_emit_log(level: str, msg: str) -> None:
+    """无 emit_log 回调时的兜底：按级别落 orchestrator 模块 logger（原缺省完全静默）。"""
+    lv = str(level or "").upper() or "INFO"
+    logger.log(_EMIT_LOG_LEVELS.get(lv, logging.INFO), "[emit][%s] %s", lv, msg)
+
 
 async def run_crawl_batch(
     sources: list[dict],
@@ -36,7 +46,7 @@ async def run_crawl_batch(
     - `fetch_budget`：每日配额剩余预算，**每源**单独透传（配额门槛由调用方在启动前判定）。
     - `fetcher`：注入抓取器（各源共用），测试用桩；默认各源自建。
     """
-    emit_log = emit_log or (lambda level, msg: None)
+    emit_log = emit_log or _default_emit_log
     concurrency = max(1, min(20, int(concurrency or 1)))
 
     from ..schedule.engine import ResizableSemaphore

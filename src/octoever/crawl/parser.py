@@ -20,6 +20,18 @@ import urllib.parse
 
 logger = logging.getLogger(__name__)
 
+# lxml 缺失 = 环境级故障（文本/链接/字段/标题全退化），只 WARN 一次避免整站逐页刷屏
+_lxml_missing_warned = False
+
+
+def _warn_lxml_missing() -> None:
+    global _lxml_missing_warned
+    if _lxml_missing_warned:
+        return
+    _lxml_missing_warned = True
+    logger.warning("lxml 未安装——文本/链接/字段/标题提取退化为正则或空结果，CSS/XPath 选择器不可用"
+                   "（`pip install lxml` 后重启生效）")
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript|iframe|svg)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
 _WHITESPACE_RE = re.compile(r"[ \t\r\f\v]+")
@@ -65,7 +77,10 @@ def _select(doc, sel: str):
         if _is_xpath(s):
             return doc.xpath(s)
         return doc.cssselect(s)
-    except Exception:
+    except Exception as e:
+        # 选择器语法无效 = 配置错误 → WARN；「选择器合法但页面无命中」不抛错、走正常空返回
+        logger.warning("选择器无效/解析失败（按空命中处理，请检查采集源选择器配置）: %r: %s: %s",
+                       (s[:80] + "…") if len(s) > 80 else s, type(e).__name__, str(e)[:160])
         return []
 
 
@@ -102,7 +117,8 @@ def extract_urls_from_json(body: str, *, data_path: str = "", url_field: str = "
         return []
     try:
         data = json.loads(body)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as e:
+        logger.warning("JSON 列表源响应非法 JSON（按 0 URL 处理）: %s", str(e)[:160])
         return []
     items = _resolve_json_path(data, data_path)
     if not isinstance(items, list):
@@ -140,7 +156,8 @@ def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -
     """
     try:
         from lxml import html as _html
-    except ImportError:  # 无 lxml 时退化为正则去标签（不抛错）
+    except ImportError:  # 无 lxml 时退化为正则去标签（不抛错；环境级故障 WARN 一次）
+        _warn_lxml_missing()
         return _strip_tags_fallback(body, content_selector)
     doc = _html.fromstring(body)
     node = doc
@@ -206,11 +223,15 @@ def extract_links(body: str, selector: str, base_url: str) -> list[str]:
     try:
         from lxml import html as _html
     except ImportError:
+        _warn_lxml_missing()
+        return []
+    if not body or not body.strip():
         return []
     try:
         doc = _html.fromstring(body)
         hits = _select(doc, selector)
-    except Exception:
+    except Exception as e:
+        logger.warning("列表页 HTML 解析失败，链接按空抽取: %s: %s", type(e).__name__, str(e)[:120])
         return []
     out: list[str] = []
     seen: set[str] = set()
@@ -243,7 +264,8 @@ def _scalar_text(el_or_str) -> str:
             tag.getparent().remove(tag)
         raw = el_or_str.text_content() or ""
         return _WHITESPACE_RE.sub(" ", raw).strip()
-    except Exception:
+    except Exception as e:
+        logger.warning("字段标量化失败（按空取值）: %s: %s", type(e).__name__, str(e)[:120])
         return ""
 
 
@@ -261,7 +283,11 @@ def extract_field(body: str, selector: str = "") -> str:
     try:
         from lxml import html as _html
         doc = _html.fromstring(body)
-    except Exception:
+    except ImportError:
+        _warn_lxml_missing()
+        return ""
+    except Exception as e:
+        logger.warning("字段取值 HTML 解析失败（字段按空取值）: %s: %s", type(e).__name__, str(e)[:120])
         return ""
     hits = _select(doc, sel)
     if not hits:
@@ -282,12 +308,18 @@ def extract_title(body: str, *, selector: str = "") -> str:
             return t[:200]
     try:
         from lxml import html as _html
+        if not body or not body.strip():
+            return ""
         doc = _html.fromstring(body)
         t = (doc.findtext(".//title") or "").strip()
         if t:
             return t[:200]
-    except Exception:
-        pass
+    except ImportError:
+        _warn_lxml_missing()
+        return extract_field(body, "//h1")[:200]
+    except Exception as e:
+        logger.warning("标题解析失败（title/h1 均按空）: %s: %s", type(e).__name__, str(e)[:120])
+        return ""
     return extract_field(body, "//h1")[:200]
 
 
@@ -322,7 +354,8 @@ def parse_sitemap(body: str):
     try:
         # iterparse 不接受原始字符串（bytes 会被当文件名），须包 BytesIO
         context = etree.iterparse(io.BytesIO(body.encode("utf-8", errors="replace")), events=("end",))
-    except Exception:
+    except Exception as e:
+        logger.warning("sitemap 非 XML / 解析器无法启动（按空 URL）: %s: %s", type(e).__name__, str(e)[:160])
         return iter(())
     try:
         for _event, el in context:
@@ -336,5 +369,7 @@ def parse_sitemap(body: str):
                     el.clear()
                 except Exception:
                     pass
-    except Exception:
+    except Exception as e:
+        logger.warning("sitemap 中途解析中断（截断/乱码，已收 URL 保留）: %s: %s",
+                       type(e).__name__, str(e)[:160])
         return

@@ -12,7 +12,12 @@ force_render=playwright（浏览器渲染）的请求**同时占静态 + 渲染�
 
 from __future__ import annotations
 
+import logging
 import time
+
+from .metrics import preview_rate_limited
+
+logger = logging.getLogger(__name__)
 
 WINDOW_SECONDS = 60.0
 STATIC_BUCKET = 10
@@ -65,6 +70,11 @@ def allow_preview(tenant_id: str, username: str, *, uses_render: bool) -> None:
             retry_after = _retry_after(now, stamps)
             label = "浏览器渲染" if bucket == "render" else "轻量静态"
             cap = RENDER_BUCKET if bucket == "render" else STATIC_BUCKET
+            logger.warning(
+                "[crawl] 试抓预览限流拒绝(429): tenant=%s user=%s bucket=%s 已达 %d/%d 次/分钟, retry_after=%ds",
+                tenant_id, username, bucket, len(stamps), cap, int(retry_after) + 1,
+            )
+            preview_rate_limited(tenant_id, bucket)
             raise RateLimitedError(
                 f"试抓预览过于频繁（{label}每分钟最多 {cap} 次），请 {int(retry_after) + 1} 秒后重试",
                 retry_after,
