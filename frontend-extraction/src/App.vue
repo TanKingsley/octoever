@@ -75,18 +75,16 @@ import DagFlowView from './views/DagFlowView.vue'
 const app = useAppStore()
 const taskStore = useTaskStore()
 const sidebarCollapsed = ref(false)
-let _sidebarSavedWidth = null
 function toggleSidebar() {
   const el = document.querySelector('.sidebar')
   if (!el) { sidebarCollapsed.value = !sidebarCollapsed.value; return }
   if (sidebarCollapsed.value) {
-    // 展开：恢复保存的宽度
-    el.style.width = (_sidebarSavedWidth || 200) + 'px'
+    // 展开：固定回默认宽度 188px（不复用上次拖拽宽度）
+    el.style.width = '188px'
     sidebarCollapsed.value = false
   } else {
-    // 折叠：保存当前宽度，设为 icon 宽度
-    _sidebarSavedWidth = el.offsetWidth
-    el.style.width = '56px'
+    // 折叠：设为 icon 宽度
+    el.style.width = '50px'
     sidebarCollapsed.value = true
   }
 }
@@ -119,12 +117,23 @@ function startResize(e) {
   if (sidebarCollapsed.value) toggleSidebar()
   const sidebar = document.querySelector('.sidebar')
   const sx = e.clientX, sw = sidebar.offsetWidth
+  const prevTransition = sidebar.style.transition
+  sidebar.style.transition = 'none'  // 拖拽过程中关掉 width 过渡，避免追手
   function move(ev) {
-    const w = Math.max(56, Math.min(320, sw + ev.clientX - sx))
-    sidebar.style.width = w + 'px'
-    _sidebarSavedWidth = w
+    const w = Math.max(50, Math.min(230, sw + ev.clientX - sx))
+    if (w <= 54) {
+      // 拖到最窄（≈图标带宽度）→ 置 collapsed 折叠态，仅剩图标（label/brand 由 v-show 收起）
+      sidebarCollapsed.value = true
+      sidebar.style.width = '50px'
+    } else {
+      sidebarCollapsed.value = false
+      sidebar.style.width = w + 'px'
+    }
   }
-  function up() { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up) }
+  function up() {
+    sidebar.style.transition = prevTransition
+    document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up)
+  }
   document.addEventListener('mousemove', move); document.addEventListener('mouseup', up)
 }
 

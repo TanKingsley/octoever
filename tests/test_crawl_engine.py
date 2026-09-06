@@ -15,7 +15,7 @@ from octoever.crawl.parser import (
     extract_title,
     parse_sitemap,
 )
-from octoever.crawl.source_store import _normalize_fields
+from octoever.crawl.source_store import _normalize_fields, _normalize_parse
 from octoever.crawl.robots import RobotsChecker, parse_robots, robots_allows
 
 # ───────────────────────── 工具 ─────────────────────────
@@ -332,6 +332,69 @@ class TestEngine:
         items = self._run(src, f, tmp_path)
         assert len(items) == 1  # 内容相同只留一条
 
+    def test_content_off_emits_rows_no_content_dedup(self, tmp_path):
+        # 默认抓取开关：include_content=False → 每抓一页仍产出一条（同正文不再按内容去重）、content 留空
+        body = '<html><head><title>同页</title></head><body><div class="detail">同样正文内容足够长</div></body></html>'
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/a": (200, body),
+            "https://example.com/b": (200, body),
+        })
+        src = _approved_source(type="single_page", seeds=["https://example.com/a", "https://example.com/b"],
+                               parse={"selector": "", "content_selector": ".detail", "pagination": "",
+                                      "include_title": True, "include_content": False})
+        items = self._run(src, f, tmp_path)
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/a", "crawl:https://example.com/b"}  # 2 条：内容去重被跳过
+        assert all(i["content"] == "" for i in items)  # 正文不保存
+        assert all(i["_title"] == "同页" for i in items)  # 标题开关独立生效
+
+    def test_title_off_leaves_title_empty_content_intact(self, tmp_path):
+        # include_title=False → 标题留空，正文照常
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/page": (200, DETAIL_HTML),
+        })
+        src = _approved_source(type="single_page",
+                               parse={"selector": "", "content_selector": ".detail", "pagination": "",
+                                      "include_title": False, "include_content": True})
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        assert items[0]["_title"] == ""
+        assert "正文一" in items[0]["content"]
+
+    def test_missing_include_flags_default_on(self, tmp_path):
+        # 旧配置缺两个开关键 → 默认仍抓标题+正文（向后兼容回归，见 _approved_source 默认 parse）
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/page": (200, DETAIL_HTML),
+        })
+        src = _approved_source(type="single_page",
+                               parse={"selector": "", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        assert items[0]["_title"] == "甲详情"
+        assert "正文一" in items[0]["content"]
+
+    def test_whole_site_content_off_emits_every_page(self, tmp_path):
+        # 整站 + include_content=False：不再按正文长度甄别内容页——首页/子页（含导航薄页）各产出一条
+        home = ('<html><head><title>首页</title></head><body><a href="https://example.com/a">A</a>'
+                '<a href="https://example.com/b">B</a><nav>导航薄内容</nav></body></html>')
+        thin = '<html><body><div>甲短内容</div></body></html>'
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/home": (200, home),
+            "https://example.com/a": (200, thin),
+            "https://example.com/b": (200, thin),
+        })
+        src = _approved_source(type="whole_site", seeds=["https://example.com/home"],
+                               crawl={"max_depth": 1, "max_pages": 20},
+                               parse={"include_content": False})
+        items = self._run(src, f, tmp_path)
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/home",
+                                             "crawl:https://example.com/a",
+                                             "crawl:https://example.com/b"}  # 每页一条
+        assert all(i["content"] == "" for i in items)
+
     def test_raw_html_saved_and_cleanup(self, tmp_path):
         f = StubFetcher({
             "https://example.com/robots.txt": (404, ""),
@@ -370,6 +433,19 @@ def os_utime_old(path):
     past = time.time() - 30 * 86400
     import os
     os.utime(path, (past, past))
+
+
+def test_normalize_parse_include_flags_default_and_off():
+    """默认抓取开关归一：缺键/True → 存 True；字面 False → 存 False；返回恒真布尔。"""
+    assert _normalize_parse({})["include_title"] is True
+    assert _normalize_parse({})["include_content"] is True
+    assert _normalize_parse({"include_title": True, "include_content": True})["include_title"] is True
+    assert _normalize_parse({"include_title": True, "include_content": True})["include_content"] is True
+    assert _normalize_parse({"include_title": False, "include_content": False})["include_title"] is False
+    assert _normalize_parse({"include_title": False, "include_content": False})["include_content"] is False
+    # 其余解析键不受影响（白名单仍在）
+    p = _normalize_parse({"selector": "li.item a", "include_content": False})
+    assert p["selector"] == "li.item a" and p["include_content"] is False and p["include_title"] is True
 
 
 # ───────────────────────── engine_sources 接线 ─────────────────────────
@@ -560,17 +636,41 @@ class TestCustomFields:
 
     def test_normalize_fields(self):
         raw = [
-            {"name": "作者", "selector": "//span[@class='author']"},
+            {"name": "作者", "selector": "//span[@class='author']", "type": "int"},
             {"name": "作者", "selector": "//span[@class='author2']"},  # 重名 → 去重
             {"name": "", "selector": "//x"},                            # 缺名 → 丢
             {"name": "时间", "selector": ""},                            # 缺选择器 → 丢
             {"name": "url", "selector": "//x"},                          # 保留名 → 丢
             "not-a-dict",                                                # 非法条目 → 丢
             {"name": "正文首句", "selector": ".detail p"},
+            {"name": "数量", "selector": ".cnt", "type": "float"},
+            {"name": "非法型", "selector": ".bad", "type": "blob"},      # 非法类型 → 回退 text
+            # v0.42：常用 SQL 类型放开 —— 规范串 / bare kind+参数键 / 参数钳制
+            {"name": "备注", "selector": ".note", "type": "varchar(100)"},
+            {"name": "价", "selector": ".pr", "type": "decimal(10,2)"},
+            {"name": "浏览", "selector": ".pv", "type": "bigint"},
+            {"name": "日期", "selector": ".dt", "type": "date"},
+            {"name": "摘要", "selector": ".abs", "type": "varchar", "length": 50},
+            {"name": "超长", "selector": ".long", "type": "varchar(2000)"},   # 越界 → 钳到上限 1000
+            {"name": "小数越界", "selector": ".ds", "type": "decimal(5,8)"},  # scale>precision → scale=precision
         ]
         out = _normalize_fields(raw)
-        assert out == [{"name": "作者", "selector": "//span[@class='author']"},
-                       {"name": "正文首句", "selector": ".detail p"}]
+        assert out == [{"name": "作者", "selector": "//span[@class='author']", "type": "int"},
+                       {"name": "正文首句", "selector": ".detail p", "type": "text"},
+                       {"name": "数量", "selector": ".cnt", "type": "float"},
+                       {"name": "非法型", "selector": ".bad", "type": "text"},
+                       {"name": "备注", "selector": ".note", "type": "varchar(100)"},
+                       {"name": "价", "selector": ".pr", "type": "decimal(10,2)"},
+                       {"name": "浏览", "selector": ".pv", "type": "bigint"},
+                       {"name": "日期", "selector": ".dt", "type": "date"},
+                       {"name": "摘要", "selector": ".abs", "type": "varchar(50)"},
+                       {"name": "超长", "selector": ".long", "type": "varchar(1000)"},
+                       {"name": "小数越界", "selector": ".ds", "type": "decimal(5,5)"}]
+        # 缺 type 键 → 默认 text（旧配置兼容）；旧四 token 原样保留（无参合法形式）
+        assert _normalize_fields([{"name": "a", "selector": ".x"}]) == \
+            [{"name": "a", "selector": ".x", "type": "text"}]
+        assert _normalize_fields([{"name": "t", "selector": ".t", "type": "datetime"}]) == \
+            [{"name": "t", "selector": ".t", "type": "datetime"}]
         assert _normalize_fields("bad") == []
         assert _normalize_fields(None) == []
 

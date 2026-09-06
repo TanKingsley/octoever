@@ -410,11 +410,40 @@
                 <input class="form-input" v-model="form.parse.title_selector" placeholder="CSS 或 XPath（留空 = 自动取 &lt;title&gt;）" />
                 <div class="field-note" style="color:var(--c-hint);font-size:11.5px">留空 = 自动取 &lt;title&gt;；页面无 &lt;title&gt; 时自动回退首个 h1（动态壳页/无标题页也能出标题）</div>
               </div>
+              <div class="form-group full pf-block">
+                <label class="form-label">默认抓取字段 <span style="color:var(--c-hint);font-weight:400">（每页默认保留 · 可单独关闭）</span></label>
+                <div class="pf-flag" v-if="form.type !== 'api'">
+                  <label class="pf-flag-box"><input type="checkbox" v-model="form.parse.include_title" /><span class="pf-flag-name">标题</span></label>
+                  <span class="pf-flag-note">页面标题（标题选择器 → <code>&lt;title&gt;</code> → 首个 h1 回退）；取消后标题留空</span>
+                </div>
+                <div class="pf-flag">
+                  <label class="pf-flag-box"><input type="checkbox" v-model="form.parse.include_content" /><span class="pf-flag-name">正文</span></label>
+                  <span class="pf-flag-note">{{ contentFlagNote }}</span>
+                </div>
+              </div>
               <div class="form-group full pf-block" v-if="form.type !== 'api'">
                 <label class="form-label">自定义字段 <span style="color:var(--c-hint);font-weight:400">（可选 · 多字段完全自定义）</span></label>
-                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">详情页 HTML 按 CSS/XPath 逐条抽字段，落库自动加列；整表留空 = 维持默认「标题 + 正文」输出</div>
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">详情页 HTML 按 CSS/XPath 逐条抽字段；类型决定落库列：VARCHAR 限长超长截断、DECIMAL 精确小数、INT 紧凑整列，其余非法值自动置空、该行保留；字段留空时按上方「默认抓取字段」开关输出标题/正文</div>
+                <div class="pf-head" v-if="(form.parse.fields || []).length">
+                  <span>字段名</span><span>类型</span><span>抽取规则（CSS 或 XPath，// 开头）</span>
+                </div>
                 <div class="pf-row" v-for="(f, i) in form.parse.fields" :key="i">
-                  <input class="form-input" v-model="f.name" placeholder="字段名（如 author / time）" />
+                  <input class="form-input" v-model="f.name" placeholder="如 author / time" />
+                  <div class="pf-typecell">
+                    <select class="form-select pf-type" v-model="f.type" @change="onFieldTypeChange(f)"
+                            title="列类型：按此建落库列并强转（varchar 超长截断，其余非法值置空不丢行）">
+                      <option v-for="s in FIELD_SPECS" :key="s.value" :value="s.value">{{ s.label }}</option>
+                    </select>
+                    <input v-if="f.type === 'varchar'" class="form-input pf-param" type="number" min="1" max="1000"
+                           v-model.number="f.length" title="VARCHAR 长度 1-1000（超长文本自动截断到该值）" placeholder="长度" />
+                    <template v-else-if="f.type === 'decimal'">
+                      <input class="form-input pf-param" type="number" min="1" max="65"
+                             v-model.number="f.precision" title="DECIMAL 总位数 1-65" placeholder="精度" />
+                      <span class="pf-comma">,</span>
+                      <input class="form-input pf-param" type="number" min="0" max="30"
+                             v-model.number="f.scale" title="DECIMAL 小数位数 0-30（≤ 精度）" placeholder="小数" />
+                    </template>
+                  </div>
                   <input class="form-input" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
                   <button type="button" class="pf-del" title="删除该字段" @click="removeParseField(i)">×</button>
                 </div>
@@ -516,6 +545,13 @@
               </div>
 
               <template v-if="form.output.mode === 'db'">
+                <div class="form-group full">
+                  <label class="form-label">写入目标 <span v-if="sourceApproved" class="sens-tag">敏感</span></label>
+                  <div class="out-target-seg" role="radiogroup" aria-label="写入目标">
+                    <button type="button" class="out-target-pill" :class="{ active: !outCustom }" @click="setOutTarget('platform')">平台数据源（NL2SQL 可查）</button>
+                    <button type="button" class="out-target-pill" :class="{ active: outCustom }" @click="setOutTarget('custom')">自定义连接（只写不查）</button>
+                  </div>
+                </div>
                 <div class="form-group">
                   <label class="form-label">目标表</label>
                   <input class="form-input" v-model="form.output.target_table" placeholder="留空 = 采集源ID 自动建表" />
@@ -528,17 +564,79 @@
                     <option value="append">追加（保留重复）</option>
                   </select>
                 </div>
-                <div class="form-group" v-if="dsOk">
-                  <label class="form-label">落库数据库（NL2SQL）</label>
-                  <select class="form-select" v-model="form.output.datasource_id">
-                    <option value="">空间默认库</option>
-                    <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
-                  </select>
-                </div>
-                <div class="form-group" v-else>
-                  <label class="form-label">落库数据库 ID（NL2SQL）</label>
-                  <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
-                </div>
+                <template v-if="!outCustom">
+                  <div class="form-group" v-if="dsOk">
+                    <label class="form-label">落库数据库（NL2SQL）</label>
+                    <select class="form-select" v-model="form.output.datasource_id">
+                      <option value="">空间默认库</option>
+                      <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
+                    </select>
+                  </div>
+                  <div class="form-group" v-else>
+                    <label class="form-label">落库数据库 ID（NL2SQL）</label>
+                    <input class="form-input" v-model="form.output.datasource_id" placeholder="ds_…（留空 = 空间默认库，自动注册可查）" />
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="form-group">
+                    <label class="form-label">数据库类型</label>
+                    <select class="form-select" v-model="form.output.conn.db_type">
+                      <option value="mysql">MySQL</option>
+                      <option value="postgresql">PostgreSQL</option>
+                      <option value="sqlite">SQLite</option>
+                    </select>
+                  </div>
+                  <template v-if="form.output.conn.db_type === 'sqlite'">
+                    <div class="form-group full">
+                      <label class="form-label">数据库文件路径</label>
+                      <input class="form-input" v-model="form.output.conn.db_name" placeholder="如 data/out.db（相对 = 进程工作目录；不存在会自动建库建表）" />
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="form-group full">
+                      <div class="conn-cols">
+                        <div>
+                          <label class="form-label">主机</label>
+                          <input class="form-input" v-model="form.output.conn.host" placeholder="localhost" autocomplete="off" />
+                        </div>
+                        <div>
+                          <label class="form-label">端口</label>
+                          <input class="form-input" v-model="form.output.conn.port" :placeholder="form.output.conn.db_type === 'mysql' ? '3306' : '5432'" autocomplete="off" />
+                        </div>
+                      </div>
+                    </div>
+                    <div class="form-group full">
+                      <label class="form-label">数据库名</label>
+                      <input class="form-input" v-model="form.output.conn.db_name" placeholder="需已存在 / 连接账号有建库写权限" autocomplete="off" />
+                    </div>
+                    <div class="form-group">
+                      <label class="form-label">用户名</label>
+                      <input class="form-input" v-model="form.output.conn.user" placeholder="可空 = 无认证" autocomplete="off" />
+                    </div>
+                    <div class="form-group">
+                      <label class="form-label">密码</label>
+                      <input class="form-input" type="password" v-model="form.output.conn.pass" placeholder="留空 = 保持已存" autocomplete="new-password" />
+                    </div>
+                  </template>
+                  <div class="form-group full">
+                    <div class="conn-test-row">
+                      <button type="button" class="conn-test-btn" :disabled="connTesting || !connTestReady"
+                              @click="runConnTest" title="预检该连接能否连通（SELECT 1，不建库不写数据）">
+                        <span v-if="connTesting" class="spinner" aria-hidden="true"></span>
+                        {{ connTesting ? '测试中…' : (connTestRes && connTestRes.kind === 'ok' ? '✓ 已连通 · 再测一次' : '测试连接') }}
+                      </button>
+                      <div v-if="connTestRes" class="conn-test-msg" :class="connTestRes.kind" role="status">
+                        <div class="conn-test-line">{{ connTestRes.text }}</div>
+                        <div v-if="connTestRes.hint" class="conn-test-hint">{{ connTestRes.hint }}</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="form-group full">
+                    <div class="field-note" style="color:var(--c-hint);font-size:12px">
+                      自定义连接 = 只写不查（外部交付库）：抓取产出行直接写入该库；不注册为平台数据源，NL2SQL/问数不可查，跑后「推送落库」不适用。
+                    </div>
+                  </div>
+                </template>
               </template>
 
               <template v-else-if="form.output.mode === 'file'">
@@ -563,37 +661,47 @@
         <div class="form-card wizard-page" v-show="activeStep === 5">
           <div class="form-card-head"><span class="num">⑥</span><b>告警</b></div>
           <div class="form-card-body">
-            <div class="form-grid">
+            <div class="field-note" style="color:var(--c-hint);font-size:12px;margin-bottom:8px">
+              每条规则 = 「事件满足时，按所选渠道发通知」。渠道的收件人 / Webhook / 密钥在平台「告警中心 → 渠道设置」统一配置，这里只勾选要触发的渠道；未启用或未配置的渠道会记一次投递失败，不影响其它渠道。
+            </div>
 
-              <div class="form-group">
-                <label class="form-label">告警渠道</label>
-                <div style="display:flex;flex-wrap:wrap;gap:4px">
-                  <label v-for="c in CHANNELS" :key="c.k" class="chk-row"><input type="checkbox" :value="c.k" v-model="form.drift.channels" /> {{ c.l }}</label>
-                </div>
+            <div class="alert-rule" v-for="r in form.alerts.rules" :key="r.event">
+              <div class="alert-rule-head">
+                <label class="chk-row" style="justify-content:flex-start;min-width:0">
+                  <input type="checkbox" v-model="r.enabled" />
+                  <b class="alert-rule-name">{{ ALERT_META[r.event].label }}</b>
+                </label>
+                <span class="alert-rule-note">{{ ALERT_META[r.event].note }}</span>
               </div>
-              <div class="form-group">
-                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.drift.enabled" /> 开启漂移监控</label>
-              </div>
-              <div class="form-group" v-if="form.drift.enabled">
-                <label class="form-label">触发阈值（成功率 &lt; %）</label>
-                <input class="form-input" type="number" v-model.number="form.drift.threshold" min="0" max="100" />
-              </div>
-              <div class="form-group" v-if="form.drift.enabled">
-                <label class="form-label">连续次数</label>
-                <input class="form-input" type="number" v-model.number="form.drift.consecutive" min="1" />
+              <div class="alert-rule-chans" :class="{ off: !r.enabled }">
+                <label v-for="c in CHANNELS" :key="c.k" class="chk-row chk-row-inline">
+                  <input type="checkbox" :value="c.k" v-model="r.channels" :disabled="!r.enabled" /> {{ c.l }}
+                </label>
+                <span class="alert-rule-offhint" v-if="!r.enabled">（规则关闭，不发送）</span>
               </div>
             </div>
-            <div class="form-sec-divider"></div>
-            <div class="form-grid">
-              <div class="form-group">
-                <label class="form-label">告警渠道</label>
-                <div style="display:flex;flex-wrap:wrap;gap:4px">
-                  <label v-for="c in CHANNELS" :key="c.k" class="chk-row"><input type="checkbox" :value="c.k" v-model="form.alerts.channels" /> {{ c.l }}</label>
-                </div>
+
+            <div class="alert-rule">
+              <div class="alert-rule-head">
+                <label class="chk-row" style="justify-content:flex-start;min-width:0">
+                  <input type="checkbox" v-model="form.drift.enabled" />
+                  <b class="alert-rule-name">漂移超阈值</b>
+                </label>
+                <span class="alert-rule-note">近期内容产出与基线漂移（如下架 / 改版致产出骤降），连续达阈值时通知。检测参数在本行配置。</span>
               </div>
-              <div class="form-group">
-                <label class="form-label chk-row" style="justify-content:flex-start"><input type="checkbox" v-model="form.alerts.enabled" /> 定时抓取任务失败自动告警</label>
-                <div class="field-note" style="color:var(--c-hint);font-size:11.5px;margin-top:4px">仅定时触发的抓取在自动重试耗尽后触发一次告警，瞬时失败不骚扰；配额/手动取消不告警。</div>
+              <div class="alert-rule-chans" :class="{ off: !form.drift.enabled }">
+                <label v-for="c in CHANNELS" :key="c.k" class="chk-row chk-row-inline">
+                  <input type="checkbox" :value="c.k" v-model="form.drift.channels" :disabled="!form.drift.enabled" /> {{ c.l }}
+                </label>
+                <template v-if="form.drift.enabled">
+                  <span class="alert-rule-param">成功率低于
+                    <input class="form-input" style="width:62px" type="number" v-model.number="form.drift.threshold" min="0" max="100" /> %
+                  </span>
+                  <span class="alert-rule-param">连续
+                    <input class="form-input" style="width:56px" type="number" v-model.number="form.drift.consecutive" min="1" /> 次
+                  </span>
+                </template>
+                <span class="alert-rule-offhint" v-else>（规则关闭，不检测不发送）</span>
               </div>
             </div>
           </div>
@@ -632,7 +740,7 @@
           </template>
         </div>
         <div class="drawer-foot-ops">
-          <button v-if="mode === 'wizard' || isEdit" class="btn" @click="openDebug" title="打开调试工作台：可临时改解析规则、小样本重抓验证选择器">
+          <button v-if="(mode === 'wizard' || isEdit) && hasSeeds" class="btn" @click="openDebug" title="打开调试工作台：可临时改解析规则、小样本重抓验证选择器">
             <span v-html="app.icons.eye" style="opacity:.8"></span>试抓预览
           </button>
           <!-- 编辑态保存按钮常驻：不必一路下一步到末步即可随时落盘（submit 从任意步等价末步） -->
@@ -711,9 +819,78 @@ const sensitiveChanged = computed(() => {
     || (oa.conflict_strategy || 'skip') !== (form.output.conflict_strategy || 'skip')
     || oaMode !== fmMode  // 产出去向改向（db↔none↔file）→ 敏感重审批
     || oaFmt !== fmFmt
+    || _connKey(oa.conn) !== _connKey(form.output.conn)  // 自定义连接目标改（去 pass）→ 敏感重审批
   const link = (s.data_source_id || '') !== (form.data_source_id || '').trim()
   return { seeds, domains, type, output, link, any: seeds || domains || type || output || link }
 })
+
+/* 自定义连接目标规范键（去 pass）：与后端 routes._conn_key 同口径，判断「写哪」是否变；改口令不敏感。
+   c = output.conn 对象（源侧可能无 conn → undefined；form 侧恒为对象）。 */
+function _connKey(c) {
+  if (!c || typeof c !== 'object') return ''
+  const t = String(c.db_type || '').trim().toLowerCase()
+  if (!CONN_TYPES.includes(t)) return ''
+  return [t, String(c.host || '').trim(), String(c.port || '').trim(),
+          String(c.user || '').trim(), String(c.db_name || '').trim()].join('|')
+}
+
+/* 输出「写入目标」当前是否自定义连接（conn.db_type 命中白名单）；平台数据源 = !outCustom。 */
+const outCustom = computed(() => {
+  const c = form.output.conn || {}
+  return CONN_TYPES.includes(String(c.db_type || '').trim().toLowerCase())
+})
+function setOutTarget(t) {  // t: 'platform' | 'custom'
+  if (!form.output.conn) form.output.conn = connBlank()
+  if (t === 'platform') {
+    form.output.conn.db_type = ''  // 显式清空：后端 _merge_output 依 db_type 落白名单外 → 清存量 conn
+  } else if (!CONN_TYPES.includes(String(form.output.conn.db_type || '').trim().toLowerCase())) {
+    form.output.conn.db_type = 'mysql'
+  }
+}
+
+/* ── 「测试连接」：自定义连接连通性预检（POST /sources/test-connection，editor+，只 SELECT 1 不改库）。
+   pass 空 = 编辑态 API 脱敏回显未改动 → 后端按 source_id 回填存量口令真连；结果内联提示，不落库。 */
+const connTesting = ref(false)
+const connTestRes = ref(null)  // { kind:'busy'|'ok'|'err', text, hint? }
+const connTestReady = computed(() => form.output.mode === 'db' && outCustom.value
+  && !!String((form.output.conn || {}).db_name || '').trim())  // 与 submit 校验同口径
+/* 连接表单任一键 / 产出去向变 → 清掉上次结果（防改完仍挂旧成功/旧报错误导） */
+watch(() => {
+  const c = form.output.conn || {}
+  return [form.output.mode, c.db_type, c.host, c.port, c.user, c.pass, c.db_name].join('\x01')
+}, () => { if (!connTesting.value) connTestRes.value = null })
+/* 规范化连接 payload：db_type 命中白名单才给 6 键 trim 对象，否则 null。buildPayload 与 runConnTest
+   共用 —— 「保存」与「测试」保证测的是同一份连接（新源 source_id 空 → 后端不兜底存量口令）。 */
+function connPayload() {
+  const c = form.output.conn || {}
+  if (!CONN_TYPES.includes(String(c.db_type || '').trim().toLowerCase())) return null
+  return { db_type: String(c.db_type).trim().toLowerCase(),
+           host: String(c.host || '').trim(), port: String(c.port || '').trim(),
+           user: String(c.user || '').trim(), pass: String(c.pass || '').trim(),
+           db_name: String(c.db_name || '').trim() }
+}
+async function runConnTest() {
+  const cp = connPayload()
+  if (!cp) return
+  if (!String(cp.db_name || '').trim()) {
+    connTestRes.value = { kind: 'err', text: cp.db_type === 'sqlite' ? '请先填写数据库文件路径' : '请先填写数据库名' }
+    return
+  }
+  connTesting.value = true
+  connTestRes.value = { kind: 'busy', text: '正在测试连接…' }
+  try {
+    const r = await app.api('/api/v1/crawl/sources/test-connection', {
+      method: 'POST', _silent: true,
+      body: { source_id: props.source ? props.source.id : '', conn: cp },
+    })
+    const j = await r.json()
+    connTestRes.value = (j && j.ok)
+      ? { kind: 'ok', text: j.message || '连接成功', hint: (j && j.hint) || '' }
+      : { kind: 'err', text: (j && (j.error || j.message)) || '连接失败', hint: (j && j.hint) || '' }
+  } catch (e) {
+    connTestRes.value = { kind: 'err', text: e.message || '连接测试请求失败' }
+  } finally { connTesting.value = false }
+}
 
 /* SSRF 前端拦截（与后端 crawl/security.py 对齐）：内网 IP / 私有网段 / 内网惯用主机名 */
 const INTERNAL_SUFFIXES = ['.local', '.localhost', '.internal', '.intranet', '.lan', '.corp', '.home', '.localdomain']
@@ -768,6 +945,9 @@ function _blacklistedBad(values) {
 }
 const blacklistHits = computed(() => _blacklistedBad([...lst(form.seeds), ...lst(form.allowed_domains)]))
 const blacklistOn = computed(() => _bl().length > 0)
+/* 有种子 URL（可抓目标）才显示「试抓预览」：新建自定义模式 URL 未填时不应出现
+   （与简单/快速入口对新建一致——没目标无从预览；编辑态源必有 URL，正常常驻） */
+const hasSeeds = computed(() => lst(form.seeds).length > 0)
 
 /* 目标数据源下拉：仅管理员可访问 GET /api/v1/admin/datasources；403 回退文本输入（留空=空间默认库） */
 const dss = ref([])
@@ -784,9 +964,55 @@ onMounted(async () => {
 })
 
 const CHANNELS = [
-  { k: 'email', l: '邮件' }, { k: 'webhook', l: 'Webhook' },
+  { k: 'email', l: '邮件' }, { k: 'wecom', l: '企微' }, { k: 'webhook', l: 'Webhook' },
   { k: 'feishu', l: '飞书' }, { k: 'sms', l: '短信' },
 ]
+
+/* 事件规则目录（alerts.rules）：固定三类、每事件至多一条。与后端
+   source_store._ALERT_EVENT_TYPES / crawl/alerts_rules.py 的 event 值一一对应；
+   漂移（form.drift）是独立监控块，仅在本页作为第 4 条规则行展示。 */
+const ALERT_ORDER = ['task_failed', 'anticrawl_pause', 'quality']
+const ALERT_META = {
+  task_failed: { label: '定时任务终局失败', note: '仅定时触发的抓取在自动重试耗尽后触发一次；瞬时失败、配额 / 手动取消不告警。' },
+  anticrawl_pause: { label: '反爬自动暂停', note: '连续 403 / 429 判为反爬拦截、自动暂停冷却时通知（站点级暂停按站点口径）。' },
+  quality: { label: '内容质量连续异常', note: '连续抓空 / 高去重率 / 低正文等质量信号达平台级阈值时通知（阈值在平台内容质量配置）。' },
+}
+
+/* 把后端回显的 alerts 块归一到表单规则形态（始终固定事件序三行）：
+   - 已落 rules（非空）→ 逐条 sanitize，缺该 event 的行补为「关」（规则模式权威，不回退旧键）；
+   - 存量（无 rules）→ 按 alerts.enabled/channels 派生三行同开关同渠道（保存后自然落新格式）。
+   返回 {enabled: 任一开, channels: 开启行的渠道并集, rules: 三行}。 */
+function alertsFromRaw(raw) {
+  const a = (raw && typeof raw === 'object') ? raw : {}
+  const hasRules = Array.isArray(a.rules) && a.rules.length > 0
+  const byEv = {}
+  if (hasRules) {
+    for (const r of a.rules) {
+      if (!r || typeof r !== 'object') continue
+      const ev = String(r.event || '').trim()
+      if (!ALERT_ORDER.includes(ev) || byEv[ev]) continue
+      byEv[ev] = {
+        id: String(r.id || `alert_${ev}`).trim() || `alert_${ev}`,
+        event: ev,
+        enabled: r.enabled === true,
+        channels: Array.isArray(r.channels) ? r.channels.map(String).filter(Boolean) : [],
+      }
+    }
+  }
+  const legacyOn = a.enabled === true
+  const legacyChans = Array.isArray(a.channels) ? a.channels.map(String).filter(Boolean) : []
+  const rules = ALERT_ORDER.map(ev => byEv[ev] || {
+    id: `alert_${ev}`, event: ev,
+    enabled: hasRules ? false : legacyOn,
+    channels: hasRules ? [] : legacyChans.slice(),
+  })
+  const onRows = rules.filter(r => r.enabled)
+  return {
+    enabled: onRows.length > 0,
+    channels: Array.from(new Set(onRows.flatMap(r => r.channels))),
+    rules,
+  }
+}
 
 function txt(v) { return (v || []).join('\n') }
 function lst(s) { return String(s || '').split('\n').map(x => x.trim()).filter(Boolean) }
@@ -804,6 +1030,27 @@ function _modeOf(out) {
   return m === 'db' || m === 'none' || m === 'file' ? m : ''
 }
 
+/* 输出配置「自定义连接」= 内联第三方库直写（只写不查，外部交付库）。与后端 source_store
+   _OUTPUT_CONN_TYPES/_normalize_output_conn 同口径：conn.db_type 命中白名单才视为自定义连接，
+   否则 output 走平台数据源 datasource_id（原逻辑）。conn 各键均字符串，pass=DB 口令（API 脱敏空回显）。 */
+const CONN_TYPES = ['mysql', 'postgresql', 'sqlite']
+function connBlank() {
+  return { db_type: '', host: '', port: '', user: '', pass: '', db_name: '' }
+}
+/* 旧源/API 回显（output.conn 缺失或 db_type 不在白名单）→ 空连接对象（=平台数据源模式）；
+   白名单 → 6 键回填编辑态。pass 由 API 恒置空，交由写侧「空值保留」保住存量。 */
+function _connFrom(c) {
+  const b = connBlank()
+  if (!c || typeof c !== 'object') return b
+  if (!CONN_TYPES.includes(String(c.db_type || '').trim().toLowerCase())) return b
+  b.db_type = String(c.db_type || '').trim().toLowerCase()
+  b.host = String(c.host || '').trim()
+  b.port = String(c.port || '').trim()
+  b.user = String(c.user || '').trim()
+  b.pass = String(c.pass || '').trim()
+  b.db_name = String(c.db_name || '').trim()
+  return b
+}
 function blank() {
   return {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
@@ -812,20 +1059,73 @@ function blank() {
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, login_url: '', login_form: '' },
-    parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', title_selector: '', fields: [] },
-    schedule: { type: 'daily', cron: '', hour: 8 },
-    output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv' },
+    parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', title_selector: '',
+             include_title: true, include_content: true, fields: [] },
+    schedule: { type: 'manual', cron: '', hour: 8 },  // 新建默认仅手动抓取：不自动定时，用户显式选每天/cron 才排程
+    output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv', conn: connBlank() },
     raw_retention_days: 7,
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
-    alerts: { enabled: false, channels: [] },  // 采集任务失败告警（定时抓取终局失败）
+    alerts: alertsFromRaw(null),  // 事件规则表（三类各一行，全关；漂移行在 form.drift）
     crawl: { max_depth: 4, max_pages: 500, min_content_len: 300 },
   }
 }
 
-/* 自定义字段编辑行：名称 + CSS/XPath（上限 24，与后端 _normalize_fields 一致） */
+/* 自定义字段编辑行：名称 + 列类型 + CSS/XPath（上限 24，与后端 _normalize_fields 一致）。
+   类型 = 常用 SQL 9 类 + 参数（varchar→长度、decimal→精度/小数），后端按白名单文法归一
+   （source_store.parse_coltype/canon_coltype），此处 JS 镜像 compose/parse 只负责构建规范串下发。
+   行内编辑态：type=基类型，length/precision/scale=参数；规范串示例 "varchar(100)" / "decimal(10,2)" / "int"。 */
+/* 列类型下拉选项：label 用 SQL 类型短名（下拉/选中同宽，注释、表头 field-note 里给中文语义）。
+   value=基类型（存储/比较用），参数由行内 length/precision/scale 编辑态承载，composeSpec 合成规范串。 */
+const FIELD_SPECS = [
+  { value: 'text', label: 'TEXT' },
+  { value: 'varchar', label: 'VARCHAR(n)' },
+  { value: 'int', label: 'INT' },
+  { value: 'bigint', label: 'BIGINT' },
+  { value: 'float', label: 'FLOAT' },
+  { value: 'double', label: 'DOUBLE' },
+  { value: 'decimal', label: 'DECIMAL(p,s)' },
+  { value: 'date', label: 'DATE' },
+  { value: 'datetime', label: 'DATETIME' },
+]
+function _clampInt(n, lo, hi, dft) {
+  const x = Number(n)
+  if (!Number.isFinite(x) || String(n).trim() === '') return dft
+  return Math.max(lo, Math.min(hi, Math.trunc(x)))
+}
+function _hasKind(k) { return FIELD_SPECS.some(s => s.value === k) }
+/* 规范串 → 编辑态 {type, length?, precision?, scale?}；无法解析/旧四 token/缺省 → {type:'text'} */
+function parseSpec(spec) {
+  if (typeof spec !== 'string') return { type: 'text' }
+  const m = /^([a-z]+)(?:\((\d+)(?:,\s*(\d+))?\))?$/.exec(spec.trim().toLowerCase())
+  const kind = m && m[1]
+  if (!kind || !_hasKind(kind)) return { type: 'text' }
+  if (kind === 'varchar') return { type: 'varchar', length: m[2] != null ? _clampInt(m[2], 1, 1000, 255) : 255 }
+  if (kind === 'decimal') return { type: 'decimal', precision: m[2] != null ? _clampInt(m[2], 1, 65, 10) : 10, scale: m[3] != null ? _clampInt(m[3], 0, 30, 0) : 0 }
+  return { type: kind }
+}
+/* 编辑态 → 规范串（与后端 canon_coltype 同口径：varchar 缺省 255 钳 1-1000；decimal 缺省 (10,2) 精度 1-65 小数 0-30 ≤精度） */
+function composeSpec(f) {
+  const kind = f && _hasKind(f.type) ? f.type : 'text'
+  if (kind === 'varchar') return `varchar(${_clampInt(f.length, 1, 1000, 255)})`
+  if (kind === 'decimal') {
+    const p = _clampInt(f.precision, 1, 65, 10)
+    const s = Math.min(_clampInt(f.scale, 0, 30, 2), p)
+    return `decimal(${p},${s})`
+  }
+  return kind
+}
+/* 切到参数化类型时补缺省值，避免用户漏填默认成空参 */
+function onFieldTypeChange(f) {
+  if (f.type === 'varchar' && (f.length == null || f.length === '')) f.length = 255
+  if (f.type === 'decimal') {
+    if (f.precision == null || f.precision === '') f.precision = 10
+    if (f.scale == null || f.scale === '') f.scale = 2
+  }
+}
+
 function addParseField() {
   if (form.parse.fields.length >= 24) { app.t('自定义字段最多 24 个', 'error'); return }
-  form.parse.fields.push({ name: '', selector: '' })
+  form.parse.fields.push({ name: '', selector: '', type: 'text' })
 }
 function removeParseField(i) {
   form.parse.fields.splice(i, 1)
@@ -843,6 +1143,12 @@ function applyTemplate(t) {
   form.incremental = s.incremental === true  // 模板可带增量预设；缺省关
   form.fetch = { ...b.fetch, ...(s.fetch || {}) }
   form.parse = { ...b.parse, ...(s.parse || {}) }
+  /* 模板字段类型缺省/旧四 token → parseSpec 归一到编辑态（text 兜底），与后端归一一致 */
+  if (!Array.isArray(form.parse.fields)) form.parse.fields = []
+  form.parse.fields = form.parse.fields.map(f => {
+    const { type, length, precision, scale } = parseSpec(f && f.type)
+    return { name: String((f && f.name) || '').trim(), selector: String((f && f.selector) || '').trim(), type, length, precision, scale }
+  }).filter(f => f.name || f.selector)  // 存量空行剔除，避免白占一行
   form.schedule = { ...b.schedule, ...(s.schedule || {}) }
   form.output = { ...b.output, ...(s.output || {}) }
   /* 模板 = 存量落库意图的预置（冲突策略/目标表面向 db），无显式 mode → 派生 db（legacy 语义不变）；
@@ -853,7 +1159,7 @@ function applyTemplate(t) {
   }
   form.raw_retention_days = s.raw_retention_days ?? b.raw_retention_days
   form.drift = { ...b.drift, ...(s.drift || {}) }
-  form.alerts = { ...b.alerts, ...(s.alerts || {}) }
+  form.alerts = alertsFromRaw(s.alerts)  // 模板 alerts（旧 enabled/channels 形态或 rules）→ 规则表
   form.crawl = { ...b.crawl, ...(s.crawl || {}) }
   // 模板不含真实 URL：由用户填入目标站点。已填种子/域名（先粘 URL 再应用模板）则保留不覆盖
   form.seeds = lst(form.seeds).length ? form.seeds : ''
@@ -861,6 +1167,14 @@ function applyTemplate(t) {
 }
 
 const fromTemplate = computed(() => !!props.template && !isEdit)
+
+/* 「正文」开关提示随源类型变化：整站/API 关正文有各自后果需讲清 */
+const contentFlagNote = computed(() => {
+  const t = form.type
+  if (t === 'whole_site') return '正文用于甄别内容页；取消后不再按正文长度过滤，每个抓到的站内页都会产出一行（含导航页）'
+  if (t === 'api') return '正文即接口返回体原文（API 无可配字段）；取消后每页仅 URL 行'
+  return '整页 / 内容选择器文本；取消后每页仍产出一行、正文不保存'
+})
 
 /* ── 简单模式自动识别（E3 / gaps doc A+B）：POST /crawl/detect 抓一次目标页 → 类型/标题/推荐模板 ── */
 const detecting = ref(false)
@@ -952,19 +1266,25 @@ if (isEdit) {
   }
   form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '',
                  data_path: p.data_path || '', url_field: p.url_field || '', title_selector: p.title_selector || '',
+                 /* 默认抓取开关：存量缺键/undefined 均视为开（!== false），编辑回显才不失真 */
+                 include_title: p.include_title !== false, include_content: p.include_content !== false,
                  fields: Array.isArray(p.fields)
-                   ? p.fields.map(f => ({ name: String((f && f.name) || '').trim(), selector: String((f && f.selector) || '').trim() }))
-                     .filter(f => f.name || f.selector)  // 存量空行剔除，避免白占一行
+                   ? p.fields.map(f => {
+                       const { type, length, precision, scale } = parseSpec(f && f.type)
+                       return { name: String((f && f.name) || '').trim(), selector: String((f && f.selector) || '').trim(),
+                                type, length, precision, scale }
+                     }).filter(f => f.name || f.selector)  // 存量空行剔除，避免白占一行
                    : [] }
-  form.schedule = { type: sc.type || 'daily', cron: sc.cron || '', hour: sc.hour ?? 8 }
+  form.schedule = { type: sc.type || 'manual', cron: sc.cron || '', hour: sc.hour ?? 8 }  // 缺省回落仅手动（同新建默认）
   form.incremental = s.incremental === true  // 存量源缺省 = false（v0.34 兼容：存量源不进增量）
   const out = s.output || {}
   /* 存量源无 mode → legacy db（渲染为落库，改动不触发无谓重审批）；none/file 源照显其配置 */
   form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip',
-                  mode: _modeOf(out) || 'db', file_format: (out.mode === 'file' && out.file_format === 'xlsx') ? 'xlsx' : 'csv' }
+                  mode: _modeOf(out) || 'db', file_format: (out.mode === 'file' && out.file_format === 'xlsx') ? 'xlsx' : 'csv',
+                  conn: _connFrom(out.conn) }  // 自定义连接回显（白名单外/缺失 → 空 = 平台数据源）
   form.raw_retention_days = s.raw_retention_days ?? 7
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
-  form.alerts = { enabled: !!al.enabled, channels: al.channels || [] }
+  form.alerts = alertsFromRaw(al)  // 规则表回填：已落 rules 照显，存量 alerts 派生三行
   form.crawl = { max_depth: c.max_depth ?? 4, max_pages: c.max_pages ?? 500, min_content_len: c.min_content_len ?? 300 }
   form.data_source_id = (s.data_source_id || '').trim()  // 编辑预填归属站点
   form.link_mode = form.data_source_id ? 'linked' : ''
@@ -1374,10 +1694,15 @@ function buildPayload() {
       data_path: form.parse.data_path.trim(),
       url_field: form.parse.url_field.trim(),
       title_selector: (form.parse.title_selector || '').trim(),
-      /* 自定义字段：名称+选择器双非空才下发（后端同口径归一）；引擎逐条抽取、落库自动加列 */
+      /* 默认抓取开关：字面 false 才关，undefined/缺省视为开（后端 normalize 同口径） */
+      include_title: form.parse.include_title !== false,
+      include_content: form.parse.include_content !== false,
+      /* 自定义字段：名称+选择器双非空才下发（后端同口径归一）；type 由编辑态 compose 成规范串
+         （如 varchar(100)/decimal(10,2)/int），引擎逐条抽取、后端 parse_coltype 再归一、按类型建类型化落库列 */
       fields: (form.parse.fields || [])
         .filter(f => String((f && f.name) || '').trim() && String((f && f.selector) || '').trim())
-        .map(f => ({ name: String(f.name).trim(), selector: String(f.selector).trim() })),
+        .map(f => ({ name: String(f.name).trim(), selector: String(f.selector).trim(),
+                     type: composeSpec(f) })),
     },
     schedule: { type: form.schedule.type, cron: form.schedule.cron.trim(), hour: Number(form.schedule.hour) || 8 },
     output: {
@@ -1389,10 +1714,13 @@ function buildPayload() {
       mode: (form.output.mode === 'db' || form.output.mode === 'none' || form.output.mode === 'file')
         ? form.output.mode : 'none',
       file_format: form.output.mode === 'file' ? (form.output.file_format === 'xlsx' ? 'xlsx' : 'csv') : '',
+      /* 自定义连接（只写不查外部库）：connPayload() 白名单命中才给 6 键（trim 对象），否则 null → {}
+         （= 走 datasource_id）。pass 空值 = 保持已存（写侧 _merge_output 空值保留）；与 runConnTest 同一构造。 */
+      conn: connPayload() || {},
     },
     raw_retention_days: Number(form.raw_retention_days) || 7,
     drift: form.drift,
-    alerts: form.alerts,
+    alerts: alertsFromRaw(form.alerts),  // 保存时同步派生 enabled/channels（rules 权威）
     crawl: {
       max_depth: Math.min(8, Math.max(1, Number(form.crawl.max_depth) || 4)),
       max_pages: Math.min(2000, Math.max(1, Number(form.crawl.max_pages) || 500)),
@@ -1404,6 +1732,16 @@ function buildPayload() {
 async function submit() {
   const payload = buildPayload()
   if (!payload) return
+
+  /* 自定义连接（mode=db 且 outCustom）：库名/文件路径必填（host/user/port 可空走默认/匿名），
+     防「保存后抓取时才报连接缺参」。 */
+  if (form.output.mode === 'db' && outCustom.value) {
+    const cn = form.output.conn || {}
+    if (!String(cn.db_name || '').trim()) {
+      app.t(cn.db_type === 'sqlite' ? '请填写数据库文件路径（自定义连接）' : '请填写数据库名（自定义连接）', 'error')
+      return
+    }
+  }
 
   /* 已启用采集源改敏感字段 → 先说明后果再保存（保存后后端会重新走审批并停用） */
   const sc = sensitiveChanged.value

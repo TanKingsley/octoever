@@ -4,13 +4,14 @@
     <aside class="sidebar" :class="{ collapsed }">
       <div class="sidebar-resize" @mousedown="startResize"></div>
 
-      <a href="/" class="sidebar-brand" style="text-decoration:none;color:var(--c-text)">
-        <span class="logo" v-html="app.icons.octopus"></span>
-        <span style="display:flex;flex-direction:column;line-height:1.2;min-width:0">
-          <h1>爬虫采集</h1>
-          <span style="font-size:10px;color:var(--c-text-muted);letter-spacing:.08em">CRAWLER</span>
-        </span>
-      </a>
+      <div class="sidebar-brand">
+        <a href="/" class="logo" title="返回工作台" aria-label="返回工作台">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19,5 12,12 5"/>
+          </svg>
+        </a>
+        <h1>爬虫采集</h1>
+      </div>
 
       <nav class="sidebar-nav">
         <div v-for="n in navs" :key="n.route" class="nav-item" :class="{ active: activeNav === n.route }"
@@ -21,18 +22,10 @@
         </div>
       </nav>
 
-      <div class="sidebar-foot">
-        <a href="/" class="foot-link">
-          <span v-html="app.icons.dashboard" style="opacity:.75"></span> 返回工作台
-        </a>
-        <button class="foot-btn" @click="toggleTheme" :title="dark ? '切换浅色模式' : '切换深色模式'">
-          <span v-html="dark ? app.icons.sun : app.icons.moon"></span>
-          <span>{{ dark ? '浅色' : '深色' }}</span>
-        </button>
-      </div>
-
-      <div class="sidebar-fold-btn" @click="collapsed = !collapsed" :title="collapsed ? '展开侧栏' : '折叠侧栏'">
-        <span class="sidebar-fold-icon" v-html="app.icons.chevronDown"></span>
+      <div class="sidebar-fold-btn" @click="toggleSidebar" :title="collapsed ? '展开侧栏' : '折叠侧栏'">
+        <svg class="sidebar-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/><polyline points="9 9,5 12,9 15"/>
+        </svg>
       </div>
     </aside>
 
@@ -60,7 +53,6 @@
           @new="ui.open('datasource')" @import="ui.open('ds-import')" />
         <SourcesView v-else-if="ROUTE==='sources'"
           @edit="s => ui.open('form', { editing: s })"
-          @from-site="ui.open('form', { createFromSite: true })"
           @from-template="ui.open('templates')"
           @new-custom="ui.open('form')" />
         <SourceDetailView v-else-if="ROUTE==='source-detail'" :id="PARAMS.id"
@@ -124,15 +116,13 @@ const ui = useUiStore()
 
 /* ── 侧边栏折叠 / 拖拽调宽（extraction 同款） ── */
 const collapsed = ref(false)
-let _sidebarSavedWidth = 0
 function toggleSidebar() {
   const el = document.querySelector('.sidebar')
   if (collapsed.value) {
-    el.style.width = (_sidebarSavedWidth || 200) + 'px'
+    el.style.width = '188px'  // 展开：固定回默认宽度 188px（不复用上次拖拽宽度）
     collapsed.value = false
   } else {
-    _sidebarSavedWidth = el.offsetWidth
-    el.style.width = '56px'
+    el.style.width = '50px'
     collapsed.value = true
   }
 }
@@ -140,21 +130,24 @@ function startResize(e) {
   if (collapsed.value) toggleSidebar()
   const sidebar = document.querySelector('.sidebar')
   const sx = e.clientX, sw = sidebar.offsetWidth
+  const prevTransition = sidebar.style.transition
+  sidebar.style.transition = 'none'  // 拖拽过程中关掉 width 过渡，避免追手
   function move(ev) {
-    const w = Math.max(56, Math.min(320, sw + ev.clientX - sx))
-    sidebar.style.width = w + 'px'
-    _sidebarSavedWidth = w
+    const w = Math.max(50, Math.min(230, sw + ev.clientX - sx))
+    if (w <= 54) {
+      // 拖到最窄（≈图标带宽度）→ 真正进入「仅图标」折叠态（label 文字由 .collapsed 规则收起）
+      collapsed.value = true
+      sidebar.style.width = '50px'
+    } else {
+      collapsed.value = false
+      sidebar.style.width = w + 'px'
+    }
   }
-  function up() { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up) }
+  function up() {
+    sidebar.style.transition = prevTransition
+    document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up)
+  }
   document.addEventListener('mousemove', move); document.addEventListener('mouseup', up)
-}
-
-/* ── 主题 ── */
-const dark = ref((localStorage.getItem('nl2sql-theme') || 'light') === 'dark')
-function toggleTheme() {
-  dark.value = !dark.value
-  document.documentElement.setAttribute('data-theme', dark.value ? 'dark' : 'light')
-  localStorage.setItem('nl2sql-theme', dark.value ? 'dark' : 'light')
 }
 
 /* ── 导航 ── */

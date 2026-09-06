@@ -36,6 +36,7 @@ from .runs_store import delete_runs as _delete_runs
 from .runs_store import get_run as _get_run
 from .runs_store import list_occurrences as _list_occurrences
 from .runs_store import list_runs as _list_runs
+from .runs_store import sum_runs as _sum_runs
 from .security import (
     BlacklistBlocked,
     extract_host,
@@ -58,6 +59,8 @@ from .source_store import (
     STATUS_DRAFT,
     STATUS_PENDING_APPROVAL,
     STATUS_REJECTED,
+    _OUTPUT_CONN_TYPES,
+    _normalize_output_conn,
     get_crawl_source_store,
 )
 from .template_store import get_crawl_template_store
@@ -190,6 +193,26 @@ _SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type", "data_source_
 _OUTPUT_SENSITIVE_KEYS = ("target_table", "datasource_id", "conflict_strategy", "mode", "file_format")
 
 
+def _conn_key(o: dict) -> str:
+    """output.conn 的敏感规范键（不含 pass）：db_type 不在白名单/空 → ""；否则 5 键 join。
+
+    与 SourceFormModal.sensitiveChanged 的 _connKey 同口径；比较只判「写哪」，口令轮换不计敏感。
+    """
+    c = o.get("conn") if isinstance(o, dict) else None
+    if not isinstance(c, dict):
+        return ""
+    t = str(c.get("db_type") or "").strip().lower()
+    if t not in _OUTPUT_CONN_TYPES:
+        return ""
+    return "|".join([
+        t,
+        str(c.get("host") or "").strip(),
+        str(c.get("port") or "").strip(),
+        str(c.get("user") or "").strip(),
+        str(c.get("db_name") or "").strip(),
+    ])
+
+
 def _sensitive_changed(old: dict, req: dict) -> bool:
     """旧源 vs 新 payload 的敏感字段是否发生变化（列表按集合语义比较，顺序无关）。"""
     for k in _SENSITIVE_FIELDS:
@@ -206,6 +229,9 @@ def _sensitive_changed(old: dict, req: dict) -> bool:
                     "conflict_strategy": (o.get("conflict_strategy") or "skip").strip(),
                     "mode": (o.get("mode") or "db").strip().lower(),
                     "file_format": (o.get("file_format") or "").strip().lower(),
+                    # 自定义连接目标（去 pass）：改 db_type/host/port/user/db_name 或平台↔自定义
+                    # 切换 → 敏感重审批；仅改口令不触发（口令轮换不是「写哪」语义，且 API 恒回显空）。
+                    "conn": _conn_key(o),
                 }
             if _norm(old.get("output") or {}) != _norm(req.get("output") or {}):
                 return True
@@ -378,9 +404,22 @@ async def create_crawl_template(req: dict, request: Request):
 
 @router.put("/templates/{template_id}")
 async def update_crawl_template(template_id: str, req: dict, request: Request):
-    """更新用户解析模板（admin；仅白名单顶层键 + source 归一化全量替换）。"""
+    """更新解析模板。内置 preset id → 仅平台超管做全局覆盖（跨租户生效）；
+    否则为用户模板（admin）。白名单顶层键 + source 归一化全量替换。"""
     _require_role(request, "admin")
     tenant = get_tenant(request)
+    username = request.scope.get("username", "")
+    if get_template(template_id) is not None:
+        if not _is_super_admin(request):   # admin 打内置仍拿「系统只读」（400，保存量口径）
+            raise _template_not_found_or_builtin(template_id)
+        try:
+            item = get_crawl_template_store().update_builtin(template_id, req, username)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if item is None:
+            raise HTTPException(status_code=404, detail="模板不存在")
+        _log(request, "内置模板全局更新", f"id={template_id}")
+        return item
     try:
         item = get_crawl_template_store().update(tenant, template_id, req)
     except ValueError as e:
@@ -394,9 +433,21 @@ async def update_crawl_template(template_id: str, req: dict, request: Request):
 
 @router.delete("/templates/{template_id}")
 async def delete_crawl_template(template_id: str, request: Request):
-    """删除用户解析模板（admin）。仍被采集源/站点入口引用 → 409（孤儿守卫，只扫本租户）。"""
+    """删除解析模板。内置 preset id → 仅平台超管全局隐藏（全租户市场消失，全租户被引用 → 409）；
+    否则删除用户模板（admin，孤儿守卫只扫本租户）。"""
     _require_role(request, "admin")
     tenant = get_tenant(request)
+    if get_template(template_id) is not None:
+        if not _is_super_admin(request):   # admin 打内置仍拿「系统只读」（400，保存量口径）
+            raise _template_not_found_or_builtin(template_id)
+        try:
+            ok = get_crawl_template_store().delete_builtin(template_id)
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        if not ok:
+            raise HTTPException(status_code=404, detail="模板不存在")
+        _log(request, "内置模板全局隐藏", f"id={template_id}")
+        return {"status": "hidden", "id": template_id}
     try:
         ok = get_crawl_template_store().delete(tenant, template_id)
     except ValueError as e:
@@ -511,6 +562,92 @@ async def get_source(source_id: str, request: Request):
         except Exception:
             redacted["seen_count"] = 0
     return redacted
+
+
+def _conn_summary(conn: dict) -> str:
+    """连通性测试回显标签（不回明文口令/URL）。sqlite 显示文件路径，其余 host[:port]/db。"""
+    t = (conn.get("db_type") or "").strip().lower()
+    db = (conn.get("db_name") or "").strip()
+    if t == "sqlite":
+        return f"SQLite · {db}"
+    host = (conn.get("host") or "").strip() or "localhost"
+    port = (conn.get("port") or "").strip()
+    return f"{t.upper()} · {host}{':' + port if port else ''}/{db}"
+
+
+def _probe_output_conn(conn: dict) -> tuple:
+    """一次性连通探针：建引擎 → SELECT 1。只做预检，不建库/不写数据。
+
+    返回 (ok: bool, ms: int|None, error: str, hint: str)。sqlite 目标文件原本不存在时，
+    connect 会落 0 字节空文件 —— 探完删除，不留副作用；目录不存在则正常报「无法打开数据库文件」。
+    """
+    import os
+    import time
+
+    from sqlalchemy import text as _text
+
+    from ..db.connector import DatabaseConnector
+    from .persist import _inline_db_url  # conn → 连接串（单点，与写引擎同一 URL 构造）
+    created = None
+    if (conn.get("db_type") or "").strip().lower() == "sqlite":
+        path = (conn.get("db_name") or "").strip()
+        created = path if not os.path.exists(path) else None
+    engine = None
+    try:
+        engine = DatabaseConnector(database_url=_inline_db_url(conn)).engine
+        t0 = time.monotonic()
+        with engine.connect() as c:
+            c.execute(_text("SELECT 1"))
+        return True, int((time.monotonic() - t0) * 1000), "", ""
+    except Exception as e:  # noqa: BLE001 —— 连通性探针：任何失败都转可读错误（截断，不回显明文口令）
+        return False, None, str(e)[:200], "检查主机/端口/账号密码/库名，确认目标库在运行且该账号可连"
+    finally:
+        if engine is not None:
+            try:
+                engine.dispose()
+            except Exception:  # noqa: BLE001
+                pass
+        if created is not None:
+            try:
+                os.remove(created)
+            except OSError:
+                pass
+
+
+@router.post("/sources/test-connection")
+async def test_source_output_connection(req: dict, request: Request):
+    """测试采集源「自定义连接」（output.conn，只写不查外部交付库）连通性。
+
+    - 仅预检（SELECT 1），不建库/不写数据/不落库；
+    - 权限 editor+：与保存/改 conn 同写面 —— editor 本就能配该 conn 并让引擎真实直写，
+      预检只提前暴露连不上，不新增越权面（SSRF 防护不适用 DB 写连接，同 admin test_db_connection 于任意 host 的超管限制不同源）；
+    - pass 空 = API 脱敏回传「未改动」：给了 source_id 且存量 conn 同 db_type → 用存量口令预检（不改存储）；
+    - 失败 HTTP 200 + ok=False（与 admin test_db_connection 同口径）；错误截断、不回显明文 URL/口令。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    body = req.get("conn") if isinstance(req.get("conn"), dict) else {}
+    conn = _normalize_output_conn(body)
+    if not conn.get("db_type"):
+        raise HTTPException(status_code=400, detail="请先选择数据库类型（仅支持 mysql / postgresql / sqlite）")
+    if not (conn.get("db_name") or "").strip():
+        raise HTTPException(status_code=400, detail=("请填写数据库文件路径" if conn["db_type"] == "sqlite" else "请填写数据库名"))
+    sid = str(req.get("source_id") or "").strip()
+    if sid and not (conn.get("pass") or "").strip():
+        # 存量口令兜底：编辑态 API 回显 pass 恒空；同目标（db_type 一致）时用已存口令真连
+        try:
+            src = _store().get(tenant, sid)
+        except Exception:  # noqa: BLE001
+            src = None
+        if isinstance(src, dict):
+            s_out = src.get("output") if isinstance(src.get("output"), dict) else {}
+            stored = s_out.get("conn") if isinstance(s_out.get("conn"), dict) else {}
+            if (stored.get("db_type") or "").strip().lower() == conn["db_type"]:
+                conn["pass"] = str(stored.get("pass") or "")
+    ok, ms, err, hint = _probe_output_conn(conn)
+    if ok:
+        return {"ok": True, "ms": ms, "message": f"连接成功（{ms}ms）· {_conn_summary(conn)}"}
+    return {"ok": False, "ms": ms, "error": err, "hint": hint}
 
 
 @router.post("/sources")
@@ -1043,6 +1180,7 @@ async def list_crawl_tasks(request: Request, page: int = 1, page_size: int = 20,
     _require_role(request, "viewer")
     tenant = get_tenant(request)
     view = (view or "").strip().lower()
+    sums = None
     if view == "runs":
         items, total = _list_occurrences(tenant, source_id.strip() or None, page=page,
                                          page_size=page_size, status=status.strip(),
@@ -1050,11 +1188,15 @@ async def list_crawl_tasks(request: Request, page: int = 1, page_size: int = 20,
     else:
         items, total = _list_runs(tenant, source_id.strip() or None, page=page, page_size=page_size,
                                   status=status.strip(), time_range=time.strip())
+        # 工具栏汇总：整段筛序的抓取页/产出条总和（与列表 parent-row 视图同口径，不随分页截断）
+        fetched, produced = _sum_runs(tenant, source_id.strip() or None,
+                                      status=status.strip(), time_range=time.strip())
+        sums = {"fetched": fetched, "produced": produced}
     # 运行中任务行实时进度覆盖（_live_overlay：父行累计不动、本轮进 round_live；账本轮直接覆盖）
     for it in items:
         _live_overlay(it)
     return {"items": items, "total": total, "page": max(1, int(page)),
-            "page_size": max(1, min(int(page_size), 500))}
+            "page_size": max(1, min(int(page_size), 500)), "sums": sums}
 
 
 @router.get("/tasks/{run_id}")
@@ -1264,7 +1406,7 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
     tenant = get_tenant(request)
     from ..db.tenant_connector import get_connector
     from ..utils.datasource_store import get_datasource_store
-    from .persist import write_rows_to_table
+    from .persist import _field_types_from, write_rows_to_table
     from .runs_store import update_run_delivery
     from .versioning import latest_snapshot_for_task, record_snapshot, safe_table_name
 
@@ -1314,7 +1456,9 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
 
     try:
         engine = get_connector(tenant, datasource_id or None).engine
-        saved = write_rows_to_table(engine, target_table, rows, strategy, emit=emit)
+        # 快照 config 自带新源 parse.fields 类型声明；旧快照（config 无 type）→ 空 dict 全 text 兜底
+        saved = write_rows_to_table(engine, target_table, rows, strategy, emit=emit,
+                                    coltypes=_field_types_from(push_config))
     except Exception as e:
         logger.warning("[crawl][deliver][run:%s] 推送落库失败: %s", run_id, type(e).__name__)
         raise HTTPException(status_code=500, detail=f"推送落库失败: {type(e).__name__}: {e}")

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import threading
 import uuid
@@ -24,6 +25,7 @@ from datetime import datetime
 
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
+from ..utils.settings_store import get_override, set_override
 from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
 from .data_source_store import _CONFIG_KEY as _DATA_SOURCES_KEY
 from .redact import redact_source_for_api
@@ -52,6 +54,72 @@ _FORBIDDEN_TOP_KEYS = ("seeds", "allowed_domains", "data_source_id", "incrementa
 # 元数据长度上限（参照 _new_source name [:100] 先例，超长静默截断）
 _MAX_META_LEN = {"name": 100, "category": 24, "description": 300, "hint": 300}
 _DEFAULT_CATEGORY = "自定义"
+
+# ════ 内置 preset 平台级覆盖（超管全局改/删，跨租户持久于 platform_settings） ════
+# 存储 JSON：{"items": {<内置id>: {name/category/description/hint/source + 审计}},
+#            "hidden": [<内置id>...]}
+# 无「恢复默认」UI；恢复 = 清 platform_settings['crawl_templates_global'] 的对应项，
+# 或对隐藏中的 id 再 PUT（update_builtin 会取消隐藏）——恢复入口见 update_builtin。
+_GLOBAL_KEY = "crawl_templates_global"
+_GLOBAL_EMPTY = {"items": {}, "hidden": []}
+
+
+def _load_global() -> dict:
+    """读平台级内置覆盖（损坏/空 → 默认）。"""
+    raw = get_override(_GLOBAL_KEY)
+    if not raw:
+        return copy.deepcopy(_GLOBAL_EMPTY)
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return copy.deepcopy(_GLOBAL_EMPTY)
+    if not isinstance(data, dict):
+        return copy.deepcopy(_GLOBAL_EMPTY)
+    items = data.get("items")
+    hidden = data.get("hidden")
+    return {
+        "items": items if isinstance(items, dict) else {},
+        "hidden": [h for h in hidden if isinstance(h, str)] if isinstance(hidden, list) else [],
+    }
+
+
+def _save_global(data: dict) -> None:
+    set_override(_GLOBAL_KEY, json.dumps(data, ensure_ascii=False))
+
+
+def effective_templates() -> list[dict]:
+    """市场内置段（全局）：代码预设原序，hidden 跳过、override 替换，附 builtin/overridden。"""
+    g = _load_global()
+    out: list[dict] = []
+    for t in TEMPLATES:
+        tid = t.get("id")
+        if tid in g["hidden"]:
+            continue
+        over = g["items"].get(tid)
+        item = copy.deepcopy(over if isinstance(over, dict) else t)
+        item["id"] = tid
+        item["builtin"] = True
+        if over is not None:
+            item["overridden"] = True
+        out.append(item)
+    return out
+
+
+def effective_builtin(template_id: str) -> dict | None:
+    """按 id 取有效内置（hidden → None；override/原件附 builtin/overridden）。"""
+    g = _load_global()
+    if template_id in g["hidden"]:
+        return None
+    code = get_template(template_id)
+    if code is None:
+        return None
+    over = g["items"].get(template_id)
+    item = copy.deepcopy(over if isinstance(over, dict) else code)
+    item["id"] = template_id
+    item["builtin"] = True
+    if over is not None:
+        item["overridden"] = True
+    return item
 
 
 def _now_iso() -> str:
@@ -146,10 +214,8 @@ class CrawlTemplateStore(TenantConfigStoreMixin):
         finally:
             session.close()
         merged: list[dict] = []
-        for t in TEMPLATES:
-            item = copy.deepcopy(t)
-            item["builtin"] = True
-            merged.append(item)
+        for t in effective_templates():
+            merged.append(copy.deepcopy(t))
         for it in self._items(cfg):
             item = copy.deepcopy(it)
             item["builtin"] = False
@@ -158,11 +224,9 @@ class CrawlTemplateStore(TenantConfigStoreMixin):
 
     def resolve(self, tenant_id: str, template_id: str) -> dict | None:
         """按 id 解析模板（内置或本租户用户），附 builtin 标志；不存在返回 None。"""
-        builtin = get_template(template_id)
+        builtin = effective_builtin(template_id)
         if builtin is not None:
-            item = copy.deepcopy(builtin)
-            item["builtin"] = True
-            return item
+            return builtin
         session = get_meta_session()
         try:
             for it in self._items(self._get_config(session, tenant_id)):
@@ -290,7 +354,7 @@ class CrawlTemplateStore(TenantConfigStoreMixin):
             cfg = self._get_config(session, tenant_id)
             base = self._find(self._items_ref(cfg), source_template_id)
             if base is None:
-                base = get_template(source_template_id)  # 内置 preset
+                base = effective_builtin(source_template_id)  # 内置 preset（含全局覆盖；hidden → None）
             if base is None:
                 return None
             now = _now_iso()
@@ -330,6 +394,60 @@ class CrawlTemplateStore(TenantConfigStoreMixin):
                 if isinstance(u, dict) and (u.get("template_id") or "") == template_id:
                     refs.append(f"站点「{d.get('name') or d.get('id')}」入口链接 {u.get('url', '')}")
         return refs
+
+    # ---- 内置 preset 全局写（超管，平台级；不经租户锁） ----
+
+    def update_builtin(self, template_id: str, patch: dict, updated_by: str) -> dict | None:
+        """全局覆盖内置预设：归一化同用户模板（白名单/禁键/source 十键）。
+        隐藏中的 id 被 PUT → 视为恢复并应用覆盖（删除的同 id 覆盖会先被清）。代码无此内置 → None。"""
+        if get_template(template_id) is None:
+            return None
+        # 以代码预设为底，patch 覆盖（同用户模板 update 语义：支持全量/部分更新）
+        base = get_template(template_id)
+        cand = {k: base.get(k) for k in _TEMPLATE_META_KEYS}
+        cand["source"] = base.get("source") or {}
+        cand.update(patch if isinstance(patch, dict) else {})
+        meta = _normalize_template_item(cand)  # 校验失败抛 ValueError → 路由 400
+        meta["updated_by"] = updated_by
+        meta["updated_at"] = _now_iso()
+        g = _load_global()
+        g["items"][template_id] = meta
+        if template_id in g["hidden"]:
+            g["hidden"].remove(template_id)  # 对隐藏中的内置 PUT = 恢复可见（文档化恢复入口）
+        _save_global(g)
+        logger.info(f"内置模板已全局覆盖: id={template_id} by={updated_by}")
+        return {"id": template_id, "builtin": True, "overridden": True, **meta}
+
+    def delete_builtin(self, template_id: str) -> bool:
+        """全局隐藏内置预设（超管）：从所有租户市场消失。全租户仍被引用 → ValueError → 409。
+        代码无此内置 → False。"""
+        if get_template(template_id) is None:
+            return False
+        refs = self._platform_referenced_by(template_id)
+        if refs:
+            raise ValueError("该内置模板仍被引用（隐藏后其血缘/再保存将断裂）：" + "；".join(refs))
+        g = _load_global()
+        g["items"].pop(template_id, None)
+        if template_id not in g["hidden"]:
+            g["hidden"].append(template_id)
+        _save_global(g)
+        logger.info(f"内置模板已全局隐藏: id={template_id}")
+        return True
+
+    def _platform_referenced_by(self, template_id: str) -> list[str]:
+        """孤儿守卫：扫描全部租户 cfg 对该模板 id 的血缘引用（跨租户前缀标注）。"""
+        session = get_meta_session()
+        try:
+            labels: list[str] = []
+            for row in session.query(TenantModel).all():
+                cfg = row.config or {}
+                if not isinstance(cfg, dict):
+                    continue
+                for ref in self._referenced_by(cfg, template_id):
+                    labels.append(f"{row.tenant_id}·{ref}")
+            return labels
+        finally:
+            session.close()
 
 
 _store: CrawlTemplateStore | None = None

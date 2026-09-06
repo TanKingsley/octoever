@@ -568,6 +568,28 @@ def mark_stale_runs(tenant_id: str, stale_hours: int, exclude_run_ids: set[int] 
         session.close()
 
 
+def _apply_run_filters(q, source_id: str | None, status: str, time_range: str):
+    """list_runs / sum_runs 共用的过滤谓词（source_id + status + time_range），避免口径漂移。"""
+    if source_id:
+        q = q.filter(CrawlRun.source_id == source_id)
+    if status:
+        q = q.filter(CrawlRun.status == status)
+    if time_range:
+        hours = {"1h": 1, "24h": 24, "7d": 7 * 24}.get(time_range)
+        if hours:
+            q = q.filter(CrawlRun.started_at >= datetime.now() - timedelta(hours=hours))
+        elif len(time_range) == 10 and time_range[4:5] == "-" and time_range[7:8] == "-":
+            # 任务页热力图下钻：time=YYYY-MM-DD → 该自然日 [00:00, 次日 00:00)（与 presets 同本地时区口径）
+            try:
+                day = datetime.strptime(time_range, "%Y-%m-%d")
+            except ValueError:
+                day = None
+            if day:
+                q = q.filter(CrawlRun.started_at >= day,
+                             CrawlRun.started_at < day + timedelta(days=1))
+    return q
+
+
 def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
               page_size: int = 20, status: str = "", time_range: str = "") -> tuple[list[dict], int]:
     """任务列表（started_at 倒序），支持分页 + 状态/时间过滤。返回 (items, total)。
@@ -579,23 +601,7 @@ def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
     session = get_meta_session()
     try:
         q = session.query(CrawlRun).filter(CrawlRun.tenant_id == tenant_id)
-        if source_id:
-            q = q.filter(CrawlRun.source_id == source_id)
-        if status:
-            q = q.filter(CrawlRun.status == status)
-        if time_range:
-            hours = {"1h": 1, "24h": 24, "7d": 7 * 24}.get(time_range)
-            if hours:
-                q = q.filter(CrawlRun.started_at >= datetime.now() - timedelta(hours=hours))
-            elif len(time_range) == 10 and time_range[4:5] == "-" and time_range[7:8] == "-":
-                # 任务页热力图下钻：time=YYYY-MM-DD → 该自然日 [00:00, 次日 00:00)（与 presets 同本地时区口径）
-                try:
-                    day = datetime.strptime(time_range, "%Y-%m-%d")
-                except ValueError:
-                    day = None
-                if day:
-                    q = q.filter(CrawlRun.started_at >= day,
-                                 CrawlRun.started_at < day + timedelta(days=1))
+        q = _apply_run_filters(q, source_id, status, time_range)
         total = q.count()
         page = max(1, int(page))
         page_size = max(1, min(int(page_size), 500))
@@ -603,6 +609,27 @@ def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
             (page - 1) * page_size
         ).limit(page_size).all()
         return [_row_to_dict(r) for r in rows], total
+    finally:
+        session.close()
+
+
+def sum_runs(tenant_id: str, source_id: str | None = None, status: str = "",
+             time_range: str = "") -> tuple[int, int]:
+    """与 list_runs 同一过滤下的全量求和（fetched 抓取页 / produced 产出条）。
+
+    供任务历史工具栏汇总——数字对整段筛序统计，不随分页截断；与列表逐行累加口径一致
+    （含持续父行的多轮累计，不含账本轮单行，同 list_runs 的 parent-row 视图）。
+    """
+    from sqlalchemy import func
+
+    session = get_meta_session()
+    try:
+        q = (session.query(func.coalesce(func.sum(CrawlRun.fetched), 0),
+                           func.coalesce(func.sum(CrawlRun.produced), 0))
+             .filter(CrawlRun.tenant_id == tenant_id))
+        q = _apply_run_filters(q, source_id, status, time_range)
+        fetched, produced = q.one()
+        return int(fetched or 0), int(produced or 0)
     finally:
         session.close()
 

@@ -97,6 +97,7 @@ export const useSourceStore = defineStore('sources', () => {
   const recentTasks = ref([])  // 驾驶舱专用：近 7 天任务（time=7d & page_size=500），用于按天聚合成功/失败趋势
   const tasksTotal = ref(0)  // G3 当前筛选条件下的总任务数
   const tasksAllTotal = ref(0)  // G3 无筛选时的总任务数（header「x / 全部」用）
+  const taskSums = ref(null)  // /tasks 整段筛序汇总 {fetched, produced}（任务页工具栏左侧统计；null=未加载/旧后端）
   const runsFilter = ref('')  // 卡片「运行记录」→ 任务历史页按源过滤
   const metricsBySource = ref({})
   const crawlConfig = ref({})  // 爬虫运行配置（快照 TTL 等）
@@ -314,6 +315,7 @@ export const useSourceStore = defineStore('sources', () => {
     const j = await r.json()
     tasks.value = j.items || []
     tasksTotal.value = j.total || 0
+    taskSums.value = j.sums || null
     if (!opts.sourceId && !opts.status && !opts.time) tasksAllTotal.value = j.total || 0
   }
 
@@ -446,7 +448,7 @@ export const useSourceStore = defineStore('sources', () => {
   async function toggleEnabled(src) {
     try {
       await app.api('/api/v1/crawl/sources/' + src.id, { method: 'PUT', body: { enabled: !src.enabled } })
-      app.t(src.enabled ? '已停用采集源' : '已启用采集源')
+      app.t(src.enabled ? '已暂停调度，定时配置保留，可随时恢复' : '已恢复调度')
     } catch (e) {
       app.t(e.message, 'error')
     }
@@ -490,7 +492,7 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, recentTasks, tasks, tasksTotal, tasksAllTotal, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
+    sources, pending, versions, runs, recentTasks, tasks, tasksTotal, tasksAllTotal, taskSums, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
     isSuper, canEdit, isTemplateManager, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,

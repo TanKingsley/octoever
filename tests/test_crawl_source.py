@@ -165,6 +165,23 @@ class TestStateMachine:
         assert store.delete(STORE, it["id"]) is True
         assert store.get(STORE, it["id"]) is None
 
+    def test_output_conn_normalized(self):
+        """output.conn 形态钳制：白名单 db_type 落小写 + 键 trim；非法/空 → {}（=走平台数据源）。"""
+        store = get_crawl_source_store()
+        it = store.create(STORE, _sample_source(output={
+            "mode": "db",
+            "conn": {"db_type": "MySQL", "host": " H ", "port": "3306", "user": "u",
+                     "pass": "pw", "db_name": " d "}}), "creator")
+        c = it["output"]["conn"]
+        assert c["db_type"] == "mysql" and c["host"] == "H" and c["db_name"] == "d"
+        assert c["port"] == "3306" and c["user"] == "u" and c["pass"] == "pw"
+        # 非法 / 缺省 db_type → conn 置空（不误按内联路由）
+        it2 = store.create(STORE, _sample_source(
+            output={"mode": "db", "conn": {"db_type": "oracle", "host": "h"}}), "creator")
+        assert it2["output"]["conn"] == {}
+        it3 = store.create(STORE, _sample_source(output={"mode": "none"}), "creator")
+        assert it3["output"]["conn"] == {}
+
 
 # ───────────────────────── update 子键钳制（B8） ─────────────────────────
 
@@ -775,6 +792,54 @@ class TestCrawlAPI:
         assert body["status"] == STATUS_APPROVED
         assert body["enabled"] is True
         assert body["name"] == "旧源改限速"
+
+    # ── 自定义连接（output.conn，只写不查）→ 敏感重审批（不含口令） ──
+
+    def test_switch_to_custom_conn_triggers_reapproval(self, _users, monkeypatch):
+        """平台数据源源切换为自定义连接（db_type 命中白名单）→ 敏感，回 pending 停用。"""
+        c = _client("crawl_sa")
+        sid = self._approved_public_source(monkeypatch)
+        patch = _sample_source(name="改外部直写", output={
+            "datasource_id": "", "target_table": "", "conflict_strategy": "skip", "mode": "db",
+            "conn": {"db_type": "mysql", "host": "db.example.com", "user": "app",
+                     "pass": "s", "db_name": "wh"}})
+        r = c.put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_PENDING_APPROVAL
+        assert _client("crawl_editor").get(f"/api/v1/crawl/sources/{sid}").json()["enabled"] is False
+
+    def test_conn_pass_rotation_not_sensitive(self, _users, monkeypatch):
+        """口令轮换不改「写哪」：conn 目标字段与存量一致、仅 pass 变 → 非敏感，保持 approved。"""
+        store = get_crawl_source_store()
+        sid = self._approved_public_source(monkeypatch)
+        store.update(STORE, sid, {"output": {"mode": "db", "conn": {
+            "db_type": "mysql", "host": "db.example.com", "port": "3306",
+            "user": "app", "pass": "OLD", "db_name": "wh"}}})
+        patch = _sample_source(name="旋转口令", output={
+            "datasource_id": "", "target_table": "", "conflict_strategy": "skip", "mode": "db",
+            "conn": {"db_type": "mysql", "host": "db.example.com", "port": "3306",
+                     "user": "app", "pass": "NEW", "db_name": "wh"}})
+        r = _client("crawl_sa").put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == STATUS_APPROVED
+        assert body["enabled"] is True
+        assert store.get(STORE, sid)["output"]["conn"]["pass"] == "NEW"
+
+    def test_conn_target_change_triggers_reapproval(self, _users, monkeypatch):
+        """conn 目标字段（库名）与存量不同 → 敏感（即便 db_type 没变）。"""
+        store = get_crawl_source_store()
+        sid = self._approved_public_source(monkeypatch)
+        store.update(STORE, sid, {"output": {"mode": "db", "conn": {
+            "db_type": "mysql", "host": "db.example.com", "user": "app",
+            "pass": "OLD", "db_name": "wh1"}}})
+        patch = _sample_source(name="换库", output={
+            "datasource_id": "", "target_table": "", "conflict_strategy": "skip", "mode": "db",
+            "conn": {"db_type": "mysql", "host": "db.example.com", "user": "app",
+                     "pass": "OLD", "db_name": "wh2"}})
+        r = _client("crawl_sa").put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_PENDING_APPROVAL
 
     # ── E4 审批流可关（gaps F）：开关开启 → 自动检查通过即批准，免人工 ──
 

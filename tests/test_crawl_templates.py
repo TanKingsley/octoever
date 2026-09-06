@@ -408,3 +408,98 @@ class TestUserTemplateAPI:
         assert urls[0]["template_id"] == "gov_notice" and urls[0]["remark"] == "r" * 200
         clr = a.put(f"/api/v1/crawl/data-sources/{ds_id}/urls/{u['id']}", json={"template_id": ""})
         assert clr.status_code == 200 and clr.json()["template_id"] == ""
+
+
+# ── 超管全局改/删内置 preset（平台级 override + hide，platform_settings 持久，跨租户）──
+
+# 模块常量引用而非类字面量，绕 RUF012（类属性可变默认值只盯字面量）
+_BGO_ROLES = {"bgo_admin": "admin", "bgo_super": "super_admin", "bgo_viewer": "viewer"}
+
+
+class TestBuiltinGlobalOverride:
+    """超管 PUT 内置 = 全局覆盖（所有租户市场同步改版）；DELETE 内置 = 全租户隐藏。
+    admin 打内置仍 400（存量口径，见 TestUserTemplateAPI）。conftest 每测清 meta 库，
+    platform_settings 随之清空，无需单独清理覆盖 key。"""
+
+    _ROLES = _BGO_ROLES
+
+    @pytest.fixture(autouse=True)
+    def _jwt(self, monkeypatch):
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "jwt_secret", "test-secret-builtin-override")
+
+    @pytest.fixture
+    def _users(self):
+        from octoever.auth.user_store import UserStore
+        for user, role in self._ROLES.items():
+            UserStore().create(user, "Bgo@12345!", "default", role=role)
+
+    def _c(self, user: str):
+        from fastapi.testclient import TestClient
+
+        from octoever.auth.jwt_handler import create_token
+        from octoever.main import app
+        return TestClient(app, headers={"Authorization": f"Bearer {create_token(user, 'default', self._ROLES[user])}"})
+
+    def _cat_ids(self, tenant="default"):
+        return [t["id"] for t in _tpl_store().catalog(tenant)]
+
+    def test_super_put_overrides_builtin_globally(self, _users):
+        c = self._c("bgo_super")
+        r = c.put("/api/v1/crawl/templates/gov_notice",
+                  json={"name": "政务通知（平台改版）", "category": "政务公开"})
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert j["builtin"] is True and j["overridden"] is True
+        assert j["name"] == "政务通知（平台改版）"
+        # 顺序/数量不变：gov_notice 仍居首但内容已替换
+        assert self._cat_ids() == [t["id"] for t in TEMPLATES]
+        got = _tpl_store().catalog("default")[0]
+        assert got["name"] == "政务通知（平台改版）" and got["overridden"] is True
+        # 全局生效：另一租户目录同样见改版
+        other = next(t for t in _tpl_store().catalog("other") if t["id"] == "gov_notice")
+        assert other["name"] == "政务通知（平台改版）"
+        # 血缘 resolve 也走改版内容
+        assert _tpl_store().resolve("default", "gov_notice")["name"] == "政务通知（平台改版）"
+
+    def test_admin_put_builtin_still_400(self, _users):
+        # 存量口径保持：admin 改内置 → 系统只读 400（不是 403）
+        assert self._c("bgo_admin").put("/api/v1/crawl/templates/gov_notice",
+                                        json={"name": "x"}).status_code == 400
+        assert self._c("bgo_admin").delete("/api/v1/crawl/templates/gov_notice").status_code == 400
+
+    def test_super_delete_builtin_hides_globally_and_restore_via_put(self, _users):
+        c = self._c("bgo_super")
+        # 无引用 → 200 全局隐藏
+        r = c.delete("/api/v1/crawl/templates/news")
+        assert r.status_code == 200 and r.json() == {"status": "hidden", "id": "news"}
+        assert "news" not in self._cat_ids() and "news" not in self._cat_ids("other")
+        assert len(self._cat_ids()) == len(TEMPLATES) - 1
+        assert _tpl_store().resolve("default", "news") is None
+        # 隐藏后：详情 404、复制 404
+        assert c.get("/api/v1/crawl/templates/news").status_code == 404
+        assert c.post("/api/v1/crawl/templates/news/duplicate").status_code == 404
+        # 对隐藏中内置再 PUT = 恢复可见并覆盖（文档化恢复入口）
+        r = c.put("/api/v1/crawl/templates/news", json={"name": "新闻资讯（复恢）"})
+        assert r.status_code == 200
+        assert "news" in self._cat_ids() and len(self._cat_ids()) == len(TEMPLATES)
+
+    def test_super_delete_builtin_guard_409_when_referenced(self, _users):
+        # 建一个引用 gov_notice 的源（血缘合法）→ 全租户守卫拦全局隐藏
+        src = _src_store().create("default", _min_source(template_id="gov_notice"), "c")
+        assert src["template_id"] == "gov_notice"
+        r = self._c("bgo_super").delete("/api/v1/crawl/templates/gov_notice")
+        assert r.status_code == 409 and "采集源" in r.json()["detail"]
+        assert "default·采集源" in r.json()["detail"]  # 跨租户前缀标注
+        # 解绑后可隐藏
+        assert _src_store().delete("default", src["id"]) is True
+        assert self._c("bgo_super").delete("/api/v1/crawl/templates/gov_notice").status_code == 200
+
+    def test_duplicate_uses_effective_builtin(self, _users):
+        # 无覆盖时复制内置照旧可用；覆盖后复制内容来自改版预设
+        self._c("bgo_super").put("/api/v1/crawl/templates/gov_notice",
+                                 json={"name": "政务公告（改版）"})
+        dup = _tpl_store().duplicate("default", "gov_notice", "c")
+        assert dup is not None and dup["name"].startswith("政务公告（改版）")
+        assert self._c("bgo_super").put("/api/v1/crawl/templates/gov_notice",
+                                        json={"seeds": ["https://x/"]}).status_code == 400

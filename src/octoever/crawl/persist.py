@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 
 from .settings import effective_extraction_link
@@ -22,6 +23,247 @@ _OUTPUT_STRATEGIES = ("skip", "overwrite", "append")
 # 产出去向 mode 与读方兜底口径对齐（source_store._normalize_output）：缺省/非法 ⇒ db。
 _OUTPUT_MODES = ("db", "none", "file")
 _OUTPUT_FILE_FORMATS = ("csv", "xlsx")
+# 自定义连接直写（外部交付库）DB 白名单：与 source_store._OUTPUT_CONN_TYPES 同集，此处独立副本保 import 轻量。
+_OUTPUT_CONN_TYPES = ("mysql", "postgresql", "sqlite")
+
+
+def _inline_db_url(conn: dict) -> str | None:
+    """output.conn → SQLAlchemy 连接串；db_type 不在白名单 → None（应走平台数据源路径）。
+
+    user/pass 先 URL 转义（口令可能含 @ : / 等保留字符），再复用 utils.db_url.compose_db_url
+    （conn 键名 host/port/user/pass/db_name 正好命中 compose 的非 db_ 前缀兼容键集）；
+    sqlite 只读 db_name 当文件路径（相对=进程 cwd），compose 原生支持。纯函数，供测试与写引擎共用。
+    """
+    if not isinstance(conn, dict):
+        return None
+    db_type = (conn.get("db_type") or "").strip().lower()
+    if db_type not in _OUTPUT_CONN_TYPES:
+        return None
+    from urllib.parse import quote
+    from ..utils.db_url import compose_db_url
+    parts = dict(conn)
+    if db_type != "sqlite":
+        parts["user"] = quote(str(conn.get("user") or ""), safe="")
+        parts["pass"] = quote(str(conn.get("pass") or ""), safe="")
+    return compose_db_url(parts)
+
+# item 结构性键（与 engine._FIELDS_RESERVED 同集，此处独立一份保持 persist import 轻量）。
+# _build_rows 按 base 语义取走其中部分，剩余即便平铺在 item 上也不算自定义字段列。
+_ROW_RESERVED = frozenset({
+    "ref", "content", "url", "title", "source_ref", "task_id", "id", "index",
+    "_title", "_url", "_crawled_at", "created_at",
+})
+
+def _field_types_from(source: dict | None) -> dict:
+    """从源 parse.fields 推导 {字段名: 类型规范串}（如 "varchar(100)"/"decimal(10,2)"）。
+
+    供建表 DDL 与写入强转；解析失败/无法识别 → 由下游 _coltype_ddl/parse_coltype 回退 text 保底，
+    故此处不再白名单过滤。parse 非 dict / fields 非 list / 源为 None（如旧快照 config）→ 空 dict。
+    字段名与 engine 取值口径一致取前 40 字符。
+    """
+    out: dict = {}
+    if not isinstance(source, dict):
+        return out
+    parse = source.get("parse")
+    if not isinstance(parse, dict):
+        return out
+    fields = parse.get("fields")
+    if not isinstance(fields, list):
+        return out
+    for f in fields:
+        if not isinstance(f, dict):
+            continue
+        name = str(f.get("name") or "").strip()[:40]
+        if not name:
+            continue
+        typ = f.get("type")
+        out[name] = typ if isinstance(typ, str) and typ.strip() else "text"
+    return out
+
+
+# 宽松日期/时间字面（strict fromisoformat 之外兜底，宁空勿错）：年份必须在前，
+# 分隔符支持 - / . 与中文「年月日」（2026年9月6日 / 2026-9-6 / 2026/09/06 / 2026.9.6），
+# 可带时间（10:30 / 10:30:00 / 10时30分 / 全角冒号）；纯日期 → 当天 00:00。
+# 前缀文本（"发布于：" 等）与月在前格式（MM/DD/YYYY）不认——避免把无关数字误认成日期。
+_LOOSE_DT_RE = re.compile(
+    r"^(\d{4})\s*[年./-]\s*(\d{1,2})\s*[月./-]\s*(\d{1,2})\s*日?"
+    r"(?:[\sT,，]*(?:(\d{1,2})\s*[:：点时]\s*(\d{1,2})\s*分?"
+    r"(?:\s*[:：]\s*(\d{1,2})\s*秒?)?))?\s*$"
+)
+
+
+def _loose_parse(s: str):
+    """宽松解析 → datetime|None（纯日期给当天 00:00）。month/day/hour/分钟越界 → None。"""
+    if not s:
+        return None
+    m = _LOOSE_DT_RE.match(s)
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if m.group(4) is not None:
+        try:
+            return datetime(y, mo, d, int(m.group(4)), int(m.group(5)), int(m.group(6) or 0))
+        except ValueError:
+            return None
+    try:
+        return datetime(y, mo, d)
+    except ValueError:
+        return None
+
+
+# 宽松整数字面：整数部分 + 可选小数 + 可选倍数（万/亿/千）+ 任意非数字尾缀（量词）。
+# 数字前后不允许出现任意文本（前缀只放行货币符号），宁空勿错。
+_LOOSE_INT_RE = re.compile(r"^([+-]?)(\d+)(?:\.(\d+))?([万亿千]?)([^\d]*)$")
+
+
+def _loose_int(v):
+    """int/bigint 的宽松清洗（strict int() 之外的兜底）：
+    - 千分位逗号 / 首部货币符号（¥￥$€£）直接剥离；
+    - 尾随量词（人/件/元/次/篇…）剥离只留数字："32件"→32、"3,200"→3200；
+    - 带倍数单位换算："3.2万"→32000、"1.2亿元"→120000000（亿量级建议配 bigint）；
+    - 小数只在带倍数 / 带单位后缀 / 带货币前缀时允许（四舍五入），裸 "32.5" 不认；
+    - 无法识别 / 前缀带杂字（"约32"、英文单位前缀）→ None。
+    """
+    from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return int(v) if v.is_integer() else None
+    s = str(v).strip()
+    if not s:
+        return None
+    cur = False
+    if s[0] in "¥￥$＄€£":
+        cur = True
+        s = s[1:].strip()
+    s = s.replace(",", "").replace("，", "").replace(" ", "")
+    m = _LOOSE_INT_RE.fullmatch(s)
+    if not m:
+        return None
+    sign, ip, fp, mult, suffix = m.groups()
+    neg = sign == "-"
+    scale = {"万": 10000, "亿": 100000000, "千": 1000}.get(mult or "", 1)
+    if fp is None:
+        val = int(ip) * scale
+        return -val if neg else val
+    if not (mult or suffix or cur):
+        return None
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 40
+            num = Decimal(f"{ip}.{fp}") * scale
+            r = int(num.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+        return -r if neg else r
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _coerce_value(v, parsed: dict):
+    """自定义字段值按解析后的声明类型强制转换；无法解析 → None（该格置空、行保留）。
+
+    text 原样；varchar(n) 截断到 n（不置空不计数）；int/bigint 先 int()（整数字面），不中走
+    _loose_int 宽松清洗（量词剥离 / 千分位 / ¥ / 万·亿·千换算），裸小数（无单位无倍数）仍置空；
+    float/double 用 float() 宽松转（带杂字置空）；decimal(p,s) 转 Decimal 并按 scale 四舍五入
+    （超过精度位数 → 溢出 → None）；date/datetime 先 strict ISO（`YYYY-MM-DD`/`YYYY-MM-DD HH:MM[:SS]`），
+    不中再走 _loose_parse 宽松兜底（中文年月日 / 分隔符 / 单数字月日 / 中文时分），仍无法识别 → None。
+    """
+    if v is None:
+        return None
+    kind = parsed.get("kind")
+    if kind == "varchar":
+        n = int(parsed.get("length") or 255)
+        s = str(v)
+        return s if len(s) <= n else s[:n]
+    if kind in ("int", "bigint"):
+        if isinstance(v, bool):
+            return int(v)
+        if isinstance(v, int):
+            return v
+        if isinstance(v, float):
+            return int(v) if v.is_integer() else None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return _loose_int(v)  # "32人"/"3,200"/"3.2万"/"¥1,299元" 宽松清洗；仍不行 → None
+    if kind in ("float", "double"):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+    if kind == "decimal":
+        try:
+            from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
+
+            p = int(parsed.get("precision") or 10)
+            s = int(parsed.get("scale") or 0)
+            with localcontext() as ctx:
+                ctx.prec = max(1, p)  # 整数位超 p-s 时 quantize 触发 InvalidOperation → 置空
+                d = Decimal(str(v)).quantize(Decimal(1).scaleb(-s), rounding=ROUND_HALF_UP)
+            return d
+        except (ValueError, InvalidOperation, ArithmeticError):
+            return None
+    if kind == "date":
+        from datetime import date as _date
+
+        s = str(v).strip()
+        try:
+            return _date.fromisoformat(s)
+        except ValueError:
+            pass
+        try:
+            return datetime.fromisoformat(s).date()  # "2026-09-06 10:00:00" 取日期
+        except ValueError:
+            pass
+        r = _loose_parse(s)  # "2026年9月6日" / "2026-9-6 10:30" → 取日期
+        return r.date() if isinstance(r, datetime) else None
+    if kind == "datetime":
+        from datetime import date as _date
+
+        s = str(v).strip()
+        if not s:
+            return None
+        try:
+            return datetime.fromisoformat(s)
+        except ValueError:
+            pass
+        try:
+            return datetime.combine(_date.fromisoformat(s), datetime.min.time())
+        except ValueError:
+            pass
+        r = _loose_parse(s)  # "2026年9月6日 10:30" / "2026-9-6 10时30分" → datetime
+        return r if isinstance(r, datetime) else None
+    return v  # text / 未识别
+
+
+def _coerce_rows(rows: list[dict], coltypes: dict | None) -> tuple[list[dict], int]:
+    """对声明类型列做值强转的浅拷贝行集 + 置空计数。不改原 rows（快照留存原始文本值）。
+
+    计数仅统计「原非空却被置空」的格——非法值提示口径（varchar 截断不算）；值本身为空本来就不落，不算。
+    """
+    from .source_store import parse_coltype
+
+    coltypes = coltypes or {}
+    parsed_cols = {k: parse_coltype(spec) for k, spec in coltypes.items() if spec}
+    dropped = 0
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        nr = dict(row)
+        for k, parsed in parsed_cols.items():
+            if parsed is None or parsed.get("kind") == "text" or k not in nr:
+                continue
+            if nr[k] in (None, ""):
+                continue
+            coerced = _coerce_value(nr[k], parsed)
+            if coerced is None:
+                dropped += 1
+            nr[k] = coerced
+        out.append(nr)
+    return out, dropped
 
 
 def _now_iso() -> str:
@@ -41,10 +283,14 @@ def _output_mode(source: dict) -> tuple[str, str]:
 
 
 def _build_rows(items: list[dict], task_id: str) -> list[dict]:
-    """run_crawl items → 落库行。`_` 前缀内部键仅作快照展示，snapshot_columns 跳过不建列。"""
+    """run_crawl items → 落库行。`_` 前缀内部键仅作快照展示，snapshot_columns 跳过不建列。
+
+    自定义字段在 item 上平铺为 `{字段名: 值}`（engine 已剔保留名）→ 一并带进行，
+    snapshot_columns 对全行集做行键并集，命中即自动建列，落库端不再丢字段。
+    """
     rows = []
     for it in items or []:
-        rows.append({
+        row = {
             "source_ref": it.get("ref", ""),
             "url": it.get("_url", ""),
             "title": it.get("_title", ""),
@@ -52,21 +298,32 @@ def _build_rows(items: list[dict], task_id: str) -> list[dict]:
             "task_id": task_id,
             "created_at": _now_iso(),
             "_crawled_at": it.get("_crawled_at", ""),
-        })
+        }
+        # 自定义字段：非结构性键原样带上（双保险剔保留名 / `_` 前缀内部键）
+        for k, v in (it or {}).items():
+            if k in _ROW_RESERVED or k.startswith("_"):
+                continue
+            row[k] = v
+        rows.append(row)
     return rows
 
 
 def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: str = "skip",
-                        emit=None) -> int:
+                        emit=None, coltypes: dict | None = None) -> int:
     """同步写行到业务表：建表/补列 + 按 conflict_strategy 幂等 upsert。返回实际写入行数。
 
     persist 落库路径与跑后「推送落库」共用同一份写逻辑，杜绝两份建表/写行实现漂移。
     - target_table 须为安全表名（调用方已 safe_table_name）；
     - strategy 白名单外回退 skip；rows 空 → 0（不建表不写）；
-    - emit 可选日志回调 (level, msg)。
+    - emit 可选日志回调 (level, msg)；
+    - coltypes {列名: 规范串}（如 "varchar(100)"/"decimal(10,2)"/"int"）= 自定义字段声明类型：
+      决定建表/补列的 DDL 类型，写入前对声明列做值强转（varchar 超长截断；其余非法置空、行保留、
+      置空格数 emit 一次 WARN）；缺省/无法解析 → 全 text 兜底。
+      强转作用于浅拷贝，不改原 rows —— 快照留存原始文本值。
     """
     import sqlalchemy as sa
 
+    from .source_store import parse_coltype
     from .versioning import add_missing_columns, build_typed_table, snapshot_columns
 
     _emit = emit or (lambda lv, msg: None)
@@ -75,19 +332,25 @@ def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: s
     if (strategy or "").strip().lower() not in _OUTPUT_STRATEGIES:
         strategy = "skip"
     cols = snapshot_columns(rows)  # 跳过 `_` 前缀内部键与 id
+    # 仅保留能通过白名单文法的声明（无法解析 → 该列按 text 建/写，与全缺省同口径）
+    coltypes = {k: v for k, v in (coltypes or {}).items()
+                if k in cols and isinstance(v, str) and parse_coltype(v) is not None}
     inspector = sa.inspect(engine)
     with engine.connect() as conn:
         if target_table not in inspector.get_table_names():
-            build_typed_table(target_table, cols).create(engine)
+            build_typed_table(target_table, cols, coltypes).create(engine)
             _emit("INFO", f"落库建表: {target_table} ({len(cols)} 列)")
         else:
-            missing = add_missing_columns(conn, inspector, target_table, cols)
+            missing = add_missing_columns(conn, inspector, target_table, cols, coltypes)
             if missing:
                 _emit("INFO", f"落库补列: {target_table} +{','.join(missing)}")
 
         table = sa.Table(target_table, sa.MetaData(), autoload_with=engine)
+        typed_rows, dropped = _coerce_rows(rows, coltypes)
+        if dropped:
+            _emit("WARN", f"{dropped} 个自定义字段值不符合声明类型已置空（行保留）")
         saved = 0
-        for row in rows:
+        for row in typed_rows:
             data = {k: v for k, v in row.items() if k in cols}
             ref = row.get("source_ref", "")
             if strategy == "append":
@@ -109,6 +372,20 @@ def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: s
     return saved
 
 
+def _resolve_write_engine(tenant_id: str, output: dict, datasource_id: str | None):
+    """db 模式写引擎二选一：output.conn 命中白名单 → 内联直写外部库（外部交付 sink，只写不查）；
+    否则走平台数据源 get_connector（空 datasource_id = 空间默认库，原行为）。
+
+    返回 (engine, is_inline)。lazy import 防环（与既有 get_connector 内联 import 同风格）。
+    """
+    url = _inline_db_url(output.get("conn"))
+    if url is not None:
+        from ..db.connector import DatabaseConnector
+        return DatabaseConnector(database_url=url).engine, True
+    from ..db.tenant_connector import get_connector
+    return get_connector(tenant_id, datasource_id).engine, False
+
+
 async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
                                 *, task_id: str) -> dict:
     """按产出去向 mode 处理 run_crawl 的 items：
@@ -123,7 +400,6 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
     produced/质量/漂移在落库前计算（runner._execute_run），本函数只决定「去向」，不影响抓取成败。
     任一步失败降级 WARN 不冒泡（抓取本身已成功，投放失败不应使任务报错悬挂）。
     """
-    from ..db.tenant_connector import get_connector
     from .versioning import record_snapshot, safe_table_name
 
     output = source.get("output") if isinstance(source.get("output"), dict) else {}
@@ -149,19 +425,28 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
         # 表名白名单：非法标识符（注入字符/带点 schema）回退安全默认，防 ALTER 裸拼注入面
         target_table = safe_table_name(target_table, fallback=source.get("id") or "crawl_landing", emit=emit)
         result["target_table"] = target_table
-        result["datasource_id"] = datasource_id or ""
+        # 自定义连接（外部库）不归属数据源：即使空产出/写失败，run 行也不该回填陈旧 datasource_id
+        if _inline_db_url(output.get("conn")) is not None:
+            result["datasource_id"] = ""
+        else:
+            result["datasource_id"] = datasource_id or ""
         if not rows:
             return result  # 空产出：回填了目标表名但不建表不写（兼容旧行为）
         try:
-            engine = get_connector(tenant_id, datasource_id).engine
-            saved = write_rows_to_table(engine, target_table, rows, strategy, emit=emit)
+            # 写引擎二选一：output.conn（自定义连接，外部交付库）命中白名单 → 内联直写；
+            # 否则平台数据源（空 datasource_id = 空间默认库）。外部 sink 只写不查：不归属数据源、
+            # 不接 NL2SQL 可查性接线，快照也记空 datasource_id。
+            engine, is_inline = _resolve_write_engine(tenant_id, output, datasource_id)
+            # 自定义字段声明类型随源 parse.fields 下发：决定建表/补列 DDL 与写入值强转
+            saved = write_rows_to_table(engine, target_table, rows, strategy, emit=emit,
+                                        coltypes=_field_types_from(source))
             result["saved"] = saved
 
             # 版本快照（meta 库，本次实际写入的行 + 脱敏源配置；失败仅 WARN）
             try:
                 result["snapshot_id"] = record_snapshot(
                     tenant_id, sid, source.get("name", ""),
-                    target_table, datasource_id or "", task_id, rows,
+                    target_table, "" if is_inline else (datasource_id or ""), task_id, rows,
                     config=source,
                 )
             except Exception as e:
@@ -170,7 +455,10 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
             # NL2SQL 可查性接线（爬虫→抽取引擎闭环联动）：由 crawl_extraction_link 有效值控制
             # （env 默认 + meta 库持久化覆盖），默认关=爬虫板块独立自洽，落库仅写目标库；
             # 开启后无效数据源回退默认库 + 默认库自动注册为数据源 + ensure_schema_indexed。
-            if effective_extraction_link():
+            # 自定义连接直写的外部 sink 跳过整段（只写不查）。
+            if is_inline:
+                emit("INFO", f"落库完成（自定义连接直写，只写不查）: table={target_table} saved={saved}/{len(rows)} strategy={strategy}")
+            elif effective_extraction_link():
                 from ..extraction.engine_persist import _ensure_crawl_landing_queryable
                 await _ensure_crawl_landing_queryable(tenant_id, datasource_id, target_table, emit)
                 emit("INFO", f"落库完成（闭环联动）: table={target_table} saved={saved}/{len(rows)} strategy={strategy}")

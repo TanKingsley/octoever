@@ -137,6 +137,20 @@ class TestEvaluateQuality:
         q = evaluate_quality({"fetched": 3}, [{"content": "x" * 100} for _ in range(3)], _src())
         assert q["bad"] is False
 
+    def test_low_text_exempt_when_content_off(self):
+        """正文关源（parse.include_content=False）：每行 content 空是刻意设计，不误触 low_text/闩锁告警。"""
+        items = [{"content": ""} for _ in range(3)]
+        q = evaluate_quality({"fetched": 3}, items, _src(parse={"include_content": False}))
+        assert q["produced"] == 3 and q["ratio"] == 1.0
+        assert q["low_text"] is False and q["avg_text_len"] == 0
+        assert q["bad"] is False  # empty/去重/比例均不触发
+
+    def test_low_text_still_fires_when_content_on_empty(self):
+        """对照：正文仍抓却整批空内容 → low_text 照旧触发（豁免只针对刻意关正文的源）。"""
+        items = [{"content": ""} for _ in range(3)]
+        q = evaluate_quality({"fetched": 3}, items, _src(parse={"content_selector": ".detail"}))
+        assert q["low_text"] is True and q["bad"] is True
+
 
 # ───────────────────────── record_quality 闩锁状态机 ─────────────────────────
 

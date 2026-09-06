@@ -92,10 +92,11 @@ def _strip_proxy_userinfo(url: str) -> str:
 
 
 def _sanitize_config(source: dict) -> dict:
-    """源配置 → 脱敏快照：白名单选键 + 剥离 fetch 内的明文凭据。
+    """源配置 → 脱敏快照：白名单选键 + 剥离 fetch 内的明文凭据 + output.conn 口令。
 
     compliance 已提示「登录凭据以明文存于采集源配置（meta 库）」，快照不应再放大该面：
     `fetch.cookies`（静态 Cookie）与 `fetch.login`（表单登录）置空占位，其余保留。
+    `output.conn.pass`（自定义连接 DB 口令）同样剥掉——快照可读性只需 host/库名/用户。
     """
     conf = {k: source.get(k) for k in _CONFIG_KEYS if k in source}
     fetch = conf.get("fetch")
@@ -122,6 +123,13 @@ def _sanitize_config(source: dict) -> dict:
         if isinstance(proxies, list):
             fetch["proxies"] = [_strip_proxy_userinfo(p) for p in proxies if isinstance(p, str)]
         conf["fetch"] = fetch
+    outp = conf.get("output")
+    if isinstance(outp, dict):
+        outp = dict(outp)
+        conn = outp.get("conn")
+        if isinstance(conn, dict):
+            outp["conn"] = {k: v for k, v in conn.items() if k != "pass"}
+        conf["output"] = outp
     return conf
 
 
@@ -140,17 +148,84 @@ def snapshot_columns(rows: list[dict]) -> list[str]:
     return cols
 
 
-def build_typed_table(table_name: str, cols: list[str]):
+# 自定义字段列类型 → SQLAlchemy 类型 / 补列 DDL（v0.42）。文法单一事实源在 source_store
+# （parse_coltype/canon_coltype），此处只做映射；spec 无法解析 → Text/TEXT 兜底。
+# 建表走 SA 类型编译、补列走同参 DDL 字符串——两路径用同一解析结果，避免同列两型。
+
+
+def _parse_spec(spec):
+    from .source_store import parse_coltype
+
+    return parse_coltype(spec) if isinstance(spec, str) and spec else None
+
+
+def _sa_coltype(spec):
+    """规范串 → SQLAlchemy 列类型（实例）；无法解析/缺省 → Text。duration 等内置列特判在 build_typed_table。"""
+    import sqlalchemy as sa
+
+    p = _parse_spec(spec)
+    if p is None:
+        return sa.Text()
+    kind = p["kind"]
+    if kind == "text":
+        return sa.Text()
+    if kind == "varchar":
+        return sa.String(p.get("length", 255))
+    if kind == "int":
+        return sa.Integer()
+    if kind == "bigint":
+        return sa.BigInteger()
+    if kind == "float":
+        return sa.Float()
+    if kind == "double":
+        # FLOAT(单精) vs DOUBLE(双精) 在 MySQL 有存储差异；sqlite 无差异（同 REAL 亲和）。
+        from sqlalchemy.dialects import mysql as _mysql
+
+        return sa.Float().with_variant(_mysql.DOUBLE(), "mysql")
+    if kind == "decimal":
+        return sa.DECIMAL(p.get("precision", 10), p.get("scale", 0))
+    if kind == "date":
+        return sa.Date()
+    if kind == "datetime":
+        return sa.DateTime()
+    return sa.Text()
+
+
+def _coltype_ddl(spec) -> str:
+    """规范串 → 裸拼 `ADD COLUMN` 的 DDL 类型；无法解析 → TEXT。只吃白名单文法（parse 保证），无注入面。
+
+    与 _sa_coltype 同源（同一 parse 结果）：INT 落库关键字惯例写作 INTEGER，
+    保证补列路径与整表建表（SA 编译）同列名同类型，不因路径不同产生同列两型。
+    """
+    p = _parse_spec(spec)
+    if p is None:
+        return "TEXT"
+    kind = p["kind"]
+    if kind == "varchar":
+        return f"VARCHAR({p.get('length', 255)})"
+    if kind == "decimal":
+        return f"DECIMAL({p.get('precision', 10)},{p.get('scale', 0)})"
+    if kind == "int":
+        return "INTEGER"
+    return kind.upper()
+
+
+def build_typed_table(table_name: str, cols: list[str], coltypes: dict | None = None):
     """按快照列集构建带类型的表对象（id 自增主键 + 元数据列类型）。
 
-    duration_ms/confidence_avg → Float，source_ref → String(500)，task_id → String(32)，其余 Text。
+    duration_ms/confidence_avg → Float，source_ref → String(500)，task_id → String(32)，其余 Text；
+    coltypes（{列名: 规范串}）为自定义字段声明类型（如 "varchar(100)"/"decimal(10,2)"/"int"），
+    命中该列则覆盖为对应 SQLAlchemy 类型（默认/无法解析 text 与回退一致）。
     与 engine_persist 落库建表类型一致，保证同构可查。
     """
     import sqlalchemy as sa
 
+    coltypes = coltypes or {}
     columns = [sa.Column("id", sa.Integer, primary_key=True, autoincrement=True)]
     for cn in cols:
-        if cn in ("duration_ms", "confidence_avg"):
+        if cn in coltypes:
+            coltype = _sa_coltype(coltypes.get(cn))
+        elif cn in ("duration_ms", "confidence_avg"):
             coltype = sa.Float
         elif cn == "source_ref":
             coltype = sa.String(500)
@@ -162,19 +237,23 @@ def build_typed_table(table_name: str, cols: list[str]):
     return sa.Table(table_name, sa.MetaData(), *columns)
 
 
-def add_missing_columns(conn, inspector, target_table: str, cols: list[str]) -> list[str]:
-    """幂等补列：目标表已存在时，把缺的列 `ALTER TABLE ... ADD COLUMN ... TEXT` 补齐。
+def add_missing_columns(conn, inspector, target_table: str, cols: list[str],
+                        coltypes: dict | None = None) -> list[str]:
+    """幂等补列：目标表已存在时，把缺的列 `ALTER TABLE ... ADD COLUMN ... <dtype>` 补齐。
 
+    dtype = coltypes.get(列) 规范串的 DDL 类型（_coltype_ddl），未声明/无法解析 → TEXT。
     persist 落库补列（persist_crawl_results）与版本恢复补列（restore_version）共用——
     全仓唯一一份 ADD COLUMN 拼接，杜绝两份 f-string 漂移（D8）。返回本次新增列，
     调用方拿非空列表记日志；无缺失 → 空列表，不拼 SQL 不 commit。
     """
     import sqlalchemy as sa
 
+    coltypes = coltypes or {}
     existing = {c["name"] for c in inspector.get_columns(target_table)}
     missing = [c for c in cols if c not in existing]
     for c in missing:
-        conn.execute(sa.text(f"ALTER TABLE {target_table} ADD COLUMN {c} TEXT"))
+        dtype = _coltype_ddl(coltypes.get(c))
+        conn.execute(sa.text(f"ALTER TABLE {target_table} ADD COLUMN {c} {dtype}"))
     if missing:
         conn.commit()
     return missing

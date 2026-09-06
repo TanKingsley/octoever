@@ -34,10 +34,18 @@ def redact_source_for_api(source: dict) -> dict:
     - `proxy` / `proxies` → `""` / `[]`（代理地址可内嵌 user:pass@，见模块 docstring）；
     - `headers` → 逐键剔除敏感头，保留普通头（非凭据，前端可回显）。
 
+    `output.conn`（自定义连接直写，外部交付库）：`pass`（DB 口令）置空，host/port/user/db_name/db_type
+    保留供编辑回显——置空 + 写侧「空值保留」（source_store._merge_output）才安全，防回传抹掉存量口令。
+
     其余字段（seeds/allowed_domains/parse/schedule/output/crawl/drift/alerts/…）
     以及调用方附加的字段（run_state/data_source_name 等）原样保留。
     """
     out = copy.deepcopy(source)
+    o = out.get("output")
+    if isinstance(o, dict):
+        conn = o.get("conn")
+        if isinstance(conn, dict):
+            o["conn"] = {**conn, "pass": ""}
     fetch = out.get("fetch")
     if not isinstance(fetch, dict):
         return out

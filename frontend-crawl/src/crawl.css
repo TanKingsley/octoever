@@ -143,6 +143,13 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .sec-head h3 .count{font-size:11px;font-weight:600;background:var(--c-accent-light);color:var(--c-accent);padding:2px 8px;border-radius:10px}
 .sec-head .spacer{flex:1}
 .sec-head .hint{font-size:11.5px;color:var(--c-text-muted)}
+/* 任务页工具栏左侧汇总（当前筛选范围整段）：数字+单位小标，段间细分隔线 */
+.task-sum-ov{display:inline-flex;align-items:baseline;flex-wrap:wrap}
+.task-sum-ov .st{display:inline-flex;align-items:baseline;gap:5px;padding:0 12px}
+.task-sum-ov .st:first-child{padding-left:0}
+.task-sum-ov .st + .st{border-left:1px solid var(--c-border)}
+.task-sum-ov .st b{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--c-text);letter-spacing:-0.3px;line-height:1}
+.task-sum-ov .st i{font-style:normal;font-size:11px;color:var(--c-text-muted)}
 
 /* extraction.css 缺失的小控件 */
 .search-input{width:220px;padding:7px 12px 7px 30px;border:1px solid var(--c-border);border-radius:8px;background:var(--c-surface);color:var(--c-text);font-size:12.5px;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239499a6' stroke-width='2' stroke-linecap='round'><circle cx='11' cy='11' r='7'/><line x1='21' y1='21' x2='15.8' y2='15.8'/></svg>");background-repeat:no-repeat;background-position:9px center;background-size:13px}
@@ -248,14 +255,6 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .chk-row{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--c-text-secondary);cursor:pointer;margin-right:14px}
 .chk-row input{accent-color:var(--c-accent)}
 .field-tag{font-size:10.5px;background:var(--c-surface-alt);border:1px solid var(--c-border);color:var(--c-text-secondary);padding:2px 8px;border-radius:10px}
-
-/* ── 侧边栏底部（返回工作台 + 主题） ── */
-.sidebar-foot{padding:10px;border-top:1px solid var(--c-border-light);display:flex;flex-direction:column;gap:4px}
-.foot-link,.foot-btn{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;font-size:13px;color:var(--c-text-secondary);text-decoration:none;cursor:pointer;transition:all .15s;white-space:nowrap;border:none;background:none;width:100%;text-align:left}
-.foot-link span,.foot-btn span{display:inline-flex;flex-shrink:0}
-.foot-link:hover{background:var(--c-accent-light);color:var(--c-accent)}
-.foot-btn:hover{background:var(--c-surface-alt);color:var(--c-text)}
-.sidebar.collapsed .foot-link,.sidebar.collapsed .foot-btn{justify-content:center;padding:8px 6px;font-size:0;gap:0}
 
 /* KPI 卡可点击 */
 .kpi-card.clickable{cursor:pointer}
@@ -363,6 +362,27 @@ td .zero{color:var(--c-warning);font-weight:600}
 .mode-pill{padding:4px 12px;border:none;background:transparent;border-radius:7px;cursor:pointer;font-size:12px;color:var(--c-text-secondary);transition:background .15s,color .15s}
 .mode-pill:hover{color:var(--c-accent)}
 .mode-pill.active{background:var(--c-accent);color:#fff}
+/* 输出「写入目标」迷你分段（平台数据源 ↔ 自定义连接）：同 mode-pill 配色，小一号 */
+.out-target-seg{display:inline-flex;padding:2px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:8px;flex-shrink:0}
+.out-target-pill{padding:3px 11px;border:none;background:transparent;border-radius:6px;cursor:pointer;font-size:11.5px;color:var(--c-text-secondary);transition:background .15s,color .15s}
+.out-target-pill:hover{color:var(--c-accent)}
+.out-target-pill.active{background:var(--c-accent);color:#fff}
+/* 自定义连接 host+port 同行两列（MySQL/PostgreSQL） */
+.conn-cols{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:10px;align-items:end}
+/* 自定义连接「测试连接」按钮 + 内联结果（crawl.css 作用域 .conn-*） */
+.conn-test-row{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.conn-test-btn{flex:none;display:inline-flex;align-items:center;gap:7px;padding:7px 13px;border-radius:8px;
+  font-size:12.5px;font-weight:600;line-height:1;cursor:pointer;user-select:none;
+  color:var(--c-accent);background:transparent;
+  border:1px solid color-mix(in srgb,var(--c-accent) 55%,transparent);transition:background .15s,color .15s,border-color .15s}
+.conn-test-btn:hover:not(:disabled){background:var(--c-accent-light);border-color:var(--c-accent)}
+.conn-test-btn:disabled{opacity:.5;cursor:not-allowed}
+.conn-test-msg{flex:1;min-width:200px;font-size:12px;line-height:1.55;padding-top:2px}
+.conn-test-msg .conn-test-line{font-weight:600;word-break:break-word}
+.conn-test-msg.busy .conn-test-line{color:var(--c-hint)}
+.conn-test-msg.ok .conn-test-line{color:var(--c-success)}
+.conn-test-msg.err .conn-test-line{color:var(--c-required)}
+.conn-test-hint{margin-top:1px;color:var(--c-hint);font-weight:400;word-break:break-word}
 .mode-hint{font-size:11.5px;color:var(--c-hint)}
 .seed-detect-row{display:flex;gap:8px}
 .detect-panel{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--c-border);border-radius:9px;background:var(--c-surface-alt);font-size:12px;color:var(--c-text)}
@@ -439,18 +459,34 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* ── 模板市场 ── */
 .template-banner{display:flex;align-items:flex-start;gap:2px;background:var(--c-accent-soft);border:1px solid var(--c-accent);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:12.5px;line-height:1.7;color:var(--c-text)}
 .template-hint{margin-top:4px;color:var(--c-text-secondary);font-size:12px}
-.tpl-cat{margin-bottom:16px}
-.tpl-cat-title{font-size:12px;font-weight:700;color:var(--c-text-muted);letter-spacing:.06em;margin-bottom:8px}
-.tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
-.tpl-card{border:1px solid var(--c-border);border-radius:10px;padding:12px 14px;background:var(--c-surface);cursor:pointer;display:flex;flex-direction:column;gap:8px;transition:border-color .15s, box-shadow .15s}
+.tpl-hd-l{display:flex;flex-direction:column;gap:3px;min-width:0}            /* 模板市场 header：标题 + 说明上下两行成组，右侧操作键整组钉右 */
+.tpl-hd-s{font-size:12px;color:var(--c-text-muted);line-height:1.5}
+.tpl-hd-r{display:flex;align-items:center;gap:8px}
+.tpl-filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}         /* 分类筛选 chip：替代按分类分节（目录稀疏时免出半空行） */
+.tpl-chip{padding:3px 11px;border:1px solid var(--c-border);border-radius:999px;background:transparent;font-size:12px;color:var(--c-text-secondary);cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background .15s,color .15s,border-color .15s}
+.tpl-chip:hover{border-color:var(--c-accent);color:var(--c-accent)}
+.tpl-chip.active{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
+.tpl-chip .n{font-size:10.5px;font-variant-numeric:tabular-nums;opacity:.65}
+.tpl-chip.active .n{opacity:.85}
+.tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.tpl-card{border:1px solid var(--c-border);border-radius:10px;padding:12px 14px;background:var(--c-surface);cursor:pointer;display:flex;flex-direction:column;gap:6px;transition:border-color .15s, box-shadow .15s}
 .tpl-card:hover{border-color:var(--c-accent);box-shadow:0 2px 8px rgba(0,0,0,.06)}
+.tpl-kicker{font-size:10.5px;font-weight:600;letter-spacing:.06em;color:var(--c-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tpl-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.tpl-head b{font-size:13.5px;color:var(--c-text)}
-.tpl-desc{font-size:12px;color:var(--c-text-secondary);line-height:1.6;margin:0}
-.tpl-meta{font-size:11px;color:var(--c-text-muted);line-height:1.5}
-.tpl-meta code{font-size:10.5px;color:var(--c-text-secondary);background:var(--c-surface-alt);padding:1px 4px;border-radius:4px}
+.tpl-name{font-size:13.5px;color:var(--c-text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tpl-pills{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;flex-shrink:0}  /* 类型/内置胶囊聚右侧成一簇，不再被 space-between 打散到行两端 */
+.tpl-desc{font-size:12px;color:var(--c-text-secondary);line-height:1.6;margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:3.2em}
+.tpl-meta{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px;color:var(--c-text-muted);line-height:1.5}
+.tpl-meta .k{flex:none;color:var(--c-text-muted)}
+.tpl-meta code{flex:1;min-width:0;font-size:10.5px;color:var(--c-text-secondary);background:var(--c-surface-alt);padding:1px 4px;border-radius:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tpl-hint{font-size:11px;color:var(--c-text-muted);line-height:1.6;background:var(--c-surface-alt);border-radius:6px;padding:6px 8px}
-.tpl-foot{margin-top:auto;display:flex;justify-content:flex-end}
+.tpl-foot{margin-top:auto;display:flex;justify-content:flex-end;align-items:center;gap:6px;flex-wrap:wrap}
+.tpl-ops{display:flex;gap:6px;align-items:center;margin-right:auto}
+.tpl-ops .btn.ro,.tpl-ops .btn.ro:hover{border-color:var(--c-border);opacity:.45;cursor:not-allowed;box-shadow:none}  /* 内置模板 编辑/删除 置灰：保留可 hover 出只读 tooltip，不真禁用 */
+.tpl-tag-mut{background:var(--c-warning-light);color:var(--c-warning-strong);border-color:transparent;font-weight:600}  /* 内置被超管全局改版 → 卡上「已改版」小标（仅超管可见） */
+.tpl-edit-banner{display:flex;align-items:baseline;gap:7px;font-size:12px;color:var(--c-text-secondary);background:var(--c-warning-light);border:1px solid var(--c-border);border-radius:8px;padding:8px 10px;line-height:1.55}  /* 编辑内置全局预设时的琥珀说明条 */
+.tpl-edit-banner .dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--c-warning);align-self:center;transform:translateY(-1px)}
+.tpl-edit-banner em{color:var(--c-warning-strong);font-style:normal;font-weight:600}
 
 /* ── 资源大盘：近 14 天双柱图 ── */
 .legend{display:flex;gap:14px;align-items:center;font-size:11.5px;color:var(--c-text-secondary)}
@@ -1688,6 +1724,9 @@ td .zero{color:var(--c-warning);font-weight:600}
 .btn-sm.arm-on{padding:3px 10px;border-radius:7px}
 .btn-danger.arm-on{background:var(--c-danger,#ef4444)!important;border-color:var(--c-danger,#ef4444)!important}
 .btn-danger.arm-on:hover{background:var(--c-danger,#ef4444)!important}
+/* 武装态恒白字：armed 钮若同时带 .hover-red（.btn.hover-red:hover / .icon-btn.hover-red:hover 均红字 !important、
+   特异性高过 .arm-on），悬停会把白字盖成红底红字不可见 —— 此处等特异性且更靠后，把白字压回 */
+.arm-on.hover-red,.arm-on.hover-red:hover{color:#fff!important}
 
 /* ════ 采集源卡片墙（SourcesView 整页卡片墙，2026-09-04）：随归属站点分类水洗 ════
    卡片语言复用站点档案 .site-card 同款脚手架（sc-header/sc-tags/sc-props/toggle.mini/sc-run-tag 等均全局），
@@ -1946,16 +1985,17 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* 状态徽标同排间距（不同徽标相邻时留 6px；该列保留换行兜底，多徽标行可折行为第二排） */
 .run-tbl td .task-status + .task-status{margin-left:6px}
 /* 固定布局列宽（百分比恒铺满表格宽 → 任意窗口宽都无横向拖动；剩余按比例补齐） */
-/* 任务历史页 11 列 */
+/* 任务历史页 11 列（2026-09-06 重配：触发列 4.5→8.5% 容「持续 · 定时」徽标不裁、
+   操作列 8.5→10.5% 容分段工具组 3~4 钮不溢；由 采集源/状态/落库表 匀出，合计 ~100%） */
 .run-tasks-tbl .col-sel{width:2.5%}
-.run-tasks-tbl .col-name{width:13%}
-.run-tasks-tbl .col-trig{width:4.5%}
-.run-tasks-tbl .col-stat{width:17.5%}
+.run-tasks-tbl .col-name{width:11%}
+.run-tasks-tbl .col-trig{width:8.5%}
+.run-tasks-tbl .col-stat{width:16%}
 .run-tasks-tbl .col-time{width:9.5%}
 .run-tasks-tbl .col-num{width:4.5%}
-.run-tasks-tbl .col-tbl{width:12.5%}
-.run-tasks-tbl .col-err{width:14%}
-.run-tasks-tbl .col-ops{width:8.5%}
+.run-tasks-tbl .col-tbl{width:11%}
+.run-tasks-tbl .col-err{width:12.5%}
+.run-tasks-tbl .col-ops{width:10.5%}
 /* 源详情「本源任务历史」8 列 */
 .run-src-tbl .col-trig{width:5.2%}
 .run-src-tbl .col-stat{width:19.5%}
@@ -2048,12 +2088,27 @@ td .zero{color:var(--c-warning);font-weight:600}
    名称 + CSS/XPath 行内网格；留空整表 = 维持默认「标题 + 正文」输出 ── 只此 css 文件 ════ */
 .pf-block{padding:11px 12px 9px;border:1px dashed var(--c-border);border-radius:9px;background:var(--c-surface-alt);margin-bottom:2px}
 .pf-block .field-note{margin-bottom:9px}
-.pf-row{display:grid;grid-template-columns:minmax(88px,128px) minmax(0,1fr) 26px;gap:8px;align-items:center;margin-bottom:7px}
+.pf-head{display:grid;grid-template-columns:minmax(88px,120px) 210px minmax(0,1fr) 26px;gap:8px;color:var(--c-hint);font-size:11px;margin:2px 0 5px}
+.pf-head span:last-child{padding-left:1px}
+.pf-row{display:grid;grid-template-columns:minmax(88px,120px) 210px minmax(0,1fr) 26px;gap:8px;align-items:center;margin-bottom:7px}
 .pf-row .form-input{width:100%;padding:6px 9px;font-size:12px}
+.pf-typecell{display:flex;align-items:center;gap:4px;width:100%}
+.pf-typecell .pf-type{flex:1 1 auto;min-width:0;height:30px;padding:0 4px;font-size:12px;text-align:center;background-image:none}
+.pf-typecell .pf-param{flex:none;width:44px;height:30px;padding:0 3px;font-size:12px;text-align:center;-moz-appearance:textfield}
+.pf-typecell .pf-param::-webkit-outer-spin-button,.pf-typecell .pf-param::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.pf-typecell .pf-comma{flex:none;width:8px;color:var(--c-hint);font-size:11px;text-align:center}
 .pf-del{height:26px;width:26px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--c-hint);font-size:16px;line-height:1;cursor:pointer;transition:all .15s ease;display:inline-flex;align-items:center;justify-content:center}
 .pf-del:hover{color:#e5534b;background:rgba(229,83,75,.13);border-color:rgba(229,83,75,.28)}
 .pf-add{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--c-accent);background:transparent;border:1px dashed var(--c-accent);border-radius:7px;padding:5px 13px;cursor:pointer;transition:all .15s ease}
 .pf-add:hover{background:var(--c-accent-soft)}
+/* 默认抓取字段开关（标题/正文）：checkbox + 名称 + 灰字说明一行，行间发丝分隔 */
+.pf-flag{display:flex;align-items:flex-start;gap:12px;padding:5px 2px;font-size:12px;line-height:1.75}
+.pf-flag + .pf-flag{border-top:1px dashed var(--c-border);margin-top:2px;padding-top:9px}
+.pf-flag-box{display:inline-flex;align-items:center;gap:7px;cursor:pointer;flex:none;margin:0;padding-top:1px}
+.pf-flag-box input[type=checkbox]{width:14px;height:14px;accent-color:var(--c-accent);cursor:pointer;margin:0}
+.pf-flag-name{font-size:12.5px;font-weight:600;color:var(--c-text)}
+.pf-flag-note{color:var(--c-hint);font-size:11px}
+.pf-flag-note code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;color:var(--c-text-secondary);background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:4px;padding:0 3px}
 
 /* ════ 真·单行持续任务（任务历史单行视图，2026-09-05）
    持续父行（continuous=1）= 一条常驻行并多轮：触发列改紫色「持续 · 定时」徽标、
@@ -2066,3 +2121,44 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-tasks tbody tr.row-cont:hover{background:color-mix(in srgb,var(--c-accent) 8%,transparent)!important}
 [data-theme="dark"] .rv-tasks tbody tr.row-cont:hover{background:color-mix(in srgb,var(--c-accent) 9%,var(--c-surface-alt))!important}
 .rv-tasks .cont-live{display:inline-block;margin-left:6px;font-size:10px;font-weight:600;line-height:1;color:var(--c-success);background:color-mix(in srgb,var(--c-success) 10%,transparent);border-radius:6px;padding:2px 6px;vertical-align:1px;white-space:nowrap;animation:livePop .55s ease}
+
+/* ════ 任务历史行操作（2026-09-06）：每个动作钮是独立描边小方块、按钮外边框之间留 6px 空隙 ——
+   不再合成一个整体控件盒（用户点明要「各自方框 + 间距」）。每钮 24×24 圆角细边框、无衬底，
+   hover 各钮取不同色相（详情=蓝 / 终止=玫红 / 投放=绿 / 导出=青 / 重试=橙 / 删除=红），
+   避免相邻暖色（旧琥珀 重试 vs 深红 删除）撞色难辨。
+   删除钮首击进武装态走通用 .arm-on（红实底白字「确认删除」，自动扩宽到 64px，二击才删）。
+   scoped 任务历史表（.rv-tasks），来源详情表维持原样 ── 只此 css 文件 ════ */
+.rv-tasks .run-tasks-tbl td.ops{overflow:visible;text-align:right}
+.rv-tasks .run-tasks-tbl td.ops .op-group{display:inline-flex;align-items:center;gap:6px;vertical-align:middle}
+.rv-tasks .run-tasks-tbl td.ops .op-group .icon-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:1px solid var(--c-border);border-radius:6px;background:transparent;color:var(--c-text-secondary);transition:color .13s,background .13s,border-color .13s;flex:none;box-sizing:border-box}
+.rv-tasks .run-tasks-tbl td.ops .op-group .icon-btn svg{width:13px;height:13px}
+.rv-tasks .run-tasks-tbl td.ops .op-group .icon-btn:disabled{opacity:.42;cursor:not-allowed}
+.rv-tasks .run-tasks-tbl td.ops .op-group .icon-btn.arm-on{width:auto;min-width:64px;padding:0 10px;border-radius:8px}
+.rv-tasks .run-tasks-tbl td.ops .op-group .op-view:hover{color:#2563eb;border-color:rgba(37,99,235,.45);background:rgba(37,99,235,.11)}
+.rv-tasks .run-tasks-tbl td.ops .op-group .op-stop:hover{color:#db2777;border-color:rgba(219,39,119,.45);background:rgba(219,39,119,.12)}
+.rv-tasks .run-tasks-tbl td.ops .op-group .op-deliver:hover{color:#16a34a;border-color:rgba(22,163,74,.45);background:rgba(22,163,74,.12)}
+.rv-tasks .run-tasks-tbl td.ops .op-group .op-export:hover{color:#0891b2;border-color:rgba(8,145,178,.45);background:rgba(8,145,178,.12)}
+.rv-tasks .run-tasks-tbl td.ops .op-group .op-retry:hover{color:#ea580c;border-color:rgba(234,88,12,.45);background:rgba(234,88,12,.12)}
+.rv-tasks .run-tasks-tbl td.ops .op-group .op-del:hover{color:#dc2626;border-color:rgba(220,38,38,.5);background:rgba(220,38,38,.12)}
+
+/* ════ 「待定时」徽标（采集源卡运行态胶囊，2026-09-06）：
+   已启用 + 已配自动定时（cron/每天）且此刻没在跑的持续源 = 待定时 —— 真·单行持续父行在轮次间
+   空闲只是在等下一轮定时触发，不是停了也不是在抓。冷蓝实底不脉冲：区别于 amber「抓取中」瞬时态
+   （真在跑的那几秒）与绿「正常」历史态。曾叫「采集中」，因易误读成「已在抓」，2026-09-06 改「待定时」。只此 css 文件 ════ */
+.rv-sources .source-card .sc-cluster .sc-run-tag.sched{color:#0b6bc0;background:rgba(37,150,232,.14);border-color:rgba(37,150,232,.45)}
+.rv-sources .source-card .sc-cluster .sc-run-tag.sched::before{background:#2f9bef;box-shadow:0 0 6px rgba(37,150,232,.55);animation:none}
+[data-theme="dark"] .rv-sources .source-card .sc-cluster .sc-run-tag.sched{color:#66c2ff;border-color:rgba(56,168,255,.55)}
+[data-theme="dark"] .rv-sources .source-card .sc-cluster .sc-run-tag.sched::before{box-shadow:0 0 8px rgba(56,168,255,.9)}
+
+/* ════ ⑥ 告警规则表（SourceFormModal activeStep 5：三类事件规则 + 漂移行）只此 css 文件 ════ */
+.alert-rule{border:1px solid var(--c-border);border-radius:12px;padding:9px 13px 7px;margin:0 0 9px;
+  background:var(--c-surface-alt);box-shadow:0 1px 2px rgba(16,26,40,.03)}
+.alert-rule-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.alert-rule-name{font-size:13px;color:var(--c-text);font-weight:600;letter-spacing:.01em}
+.alert-rule-note{font-size:11.5px;color:var(--c-hint);flex:1 1 250px;min-width:180px}
+.alert-rule-chans{display:flex;align-items:center;flex-wrap:wrap;gap:3px 0;margin-top:5px}
+.alert-rule-chans .chk-row{margin-right:14px}
+.alert-rule-chans.off{opacity:.55}
+.alert-rule-offhint{font-size:11.5px;color:var(--c-hint);font-style:italic}
+.alert-rule-param{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--c-hint);margin-right:12px}
+.alert-rule-param .form-input{height:26px;padding:2px 6px;background:var(--c-input-bg)}

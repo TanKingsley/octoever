@@ -3,11 +3,16 @@
     <div class="modal-box compact" role="dialog" aria-modal="true" aria-label="模板编辑">
       <div class="modal-header">
         <span class="modal-title">{{ isEdit ? '编辑模板' : '新建模板' }}</span>
-        <span v-if="isEdit" class="tag status-pill" style="margin-left:8px;background:var(--c-accent-soft);color:var(--c-accent);border-color:transparent">自定义</span>
+        <span v-if="isEdit" class="tag status-pill" :style="editPillStyle">{{ isEditBuiltin ? '内置 · 全局预设' : '自定义' }}</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
       <div class="modal-body modal-scroll">
+        <!-- 内置 = 平台全局预设：超管编辑保存 → 对所有租户模板市场生效（全局改版），不写回代码常量 -->
+        <div v-if="isEditBuiltin" class="tpl-edit-banner">
+          <span class="dot"></span>正在编辑平台内置预设 —— 保存后<em>对所有租户</em>的模板市场生效（卡片会标「已改版」）；删除则该预设从全租户市场隐藏。
+        </div>
+
         <!-- 三来源（仅新建）：内置基座 / 从采集源导入 / 复制模板 -->
         <div v-if="!isEdit" class="tpl-edit-base">
           <div class="drawer-sec" style="margin-top:0">从以下来源起手（保存为一份新模板）</div>
@@ -147,6 +152,11 @@ const app = useAppStore()
 const store = useSourceStore()
 
 const isEdit = !!props.item
+/* 编辑对象是平台内置全局预设（超管）：头部 pill/横幅切换为全局改版语义 */
+const isEditBuiltin = computed(() => !!(props.item && props.item.builtin))
+const editPillStyle = computed(() => isEditBuiltin.value
+  ? { marginLeft: '8px', background: 'var(--c-surface-alt)', color: 'var(--c-text-secondary)', borderColor: 'var(--c-border)' }
+  : { marginLeft: '8px', background: 'var(--c-accent-soft)', color: 'var(--c-accent)', borderColor: 'transparent' })
 const missingName = ref(false)
 const saving = ref(false)
 const baseId = ref('gov_notice')
@@ -192,7 +202,20 @@ function mergeSource(src) {
   form.source.output = { conflict_strategy: O.conflict_strategy || 'skip' }
   form.source.drift = { enabled: !!DR.enabled, threshold: DR.threshold ?? 50, consecutive: DR.consecutive ?? 3,
                         channels: Array.isArray(DR.channels) ? DR.channels.slice() : [] }
-  form.source.alerts = { enabled: !!AL.enabled, channels: Array.isArray(AL.channels) ? AL.channels.slice() : [] }
+  /* alerts：带 rules（事件规则表）整份沿基座保留，套用模板时才可按事件逐条还原；
+     旧形态（无 rules）→ 只留 enabled/channels 供派生，避免落空 rules 把模板告警静默关掉。 */
+  const AL_EV = ['task_failed', 'anticrawl_pause', 'quality']
+  const alRules = (Array.isArray(AL.rules) && AL.rules.length
+    ? AL.rules.map(r => {
+        if (!r || typeof r !== 'object') return null
+        const ev = String(r.event || '').trim()
+        if (!AL_EV.includes(ev)) return null
+        return { id: String(r.id || `alert_${ev}`).trim() || `alert_${ev}`, event: ev,
+                 enabled: r.enabled === true,
+                 channels: Array.isArray(r.channels) ? r.channels.map(String).filter(Boolean) : [] }
+      }).filter(Boolean) : null)
+  const alBase = { enabled: !!AL.enabled, channels: Array.isArray(AL.channels) ? AL.channels.slice() : [] }
+  form.source.alerts = alRules ? { ...alBase, rules: alRules } : alBase
   form.source.respect_robots = s.respect_robots !== false
   form.source.user_agent = s.user_agent || 'OctoEverDataBot/1.0'
   form.source.raw_retention_days = s.raw_retention_days ?? 7

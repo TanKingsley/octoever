@@ -411,16 +411,21 @@ async def run_crawl(
     
         def _emit(url: str, text: str, title: str = "", fields: dict | None = None) -> None:
             text = (text or "").strip()
-            if not text:
-                return
-            h = hashlib.sha1(text.encode("utf-8")).hexdigest()
-            if h in seen_content:
-                metrics.dedup_skip(source_id, tenant_id, "content")
-                if stats is not None:
-                    stats["dedup_content"] = stats.get("dedup_content", 0) + 1
-                emit_log("INFO", f"内容去重跳过 {url}")
-                return
-            seen_content.add(h)
+            if include_content:
+                if not text:
+                    return
+                h = hashlib.sha1(text.encode("utf-8")).hexdigest()
+                if h in seen_content:
+                    metrics.dedup_skip(source_id, tenant_id, "content")
+                    if stats is not None:
+                        stats["dedup_content"] = stats.get("dedup_content", 0) + 1
+                    emit_log("INFO", f"内容去重跳过 {url}")
+                    return
+                seen_content.add(h)
+            else:
+                # 正文关：无正文可去重（空正文不可 sha 去重，否则同轮每页坍缩成 1 条）——
+                # URL 级去重由 seen_urls 完成，每抓一页即产出一条、content 留空
+                text = ""
             item = {
                 "ref": f"crawl:{url}",
                 "content": text,
@@ -456,6 +461,10 @@ async def run_crawl(
         # ── 1. 收集详情页 URL ──
         src_type = source.get("type")
         parse_cfg = source.get("parse") or {}
+        # 默认抓取开关（v0.40）：标题/正文默认抓；字面 False 才关。旧配置缺键 → True。
+        # 正文关 = 每页仍产出一条但正文留空（跳过内容去重，URL 级去重照旧）；标题关 = _title 留空。
+        include_content = parse_cfg.get("include_content", True) is not False
+        include_title = parse_cfg.get("include_title", True) is not False
         detail_urls: list[str] = []
         # 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源，且源级开关打开才生效；
         # 试抓/探测（preview）不套基线——展示的是当前页面形态而非增量 diff。
@@ -639,9 +648,14 @@ async def run_crawl(
                     _record_fail(url, f"HTTP {status}")
                     continue
                 _save_raw(url, body)
-                text = extract_text(body, content_selector="")  # 整站模式取整页正文
-                title = extract_title(body, selector=(parse_cfg.get("title_selector") or ""))
-                is_content = bool((text or "").strip()) and len((text or "").strip()) >= min_content_len
+                if include_content:
+                    text = extract_text(body, content_selector="")  # 整站模式取整页正文
+                    is_content = bool((text or "").strip()) and len((text or "").strip()) >= min_content_len
+                else:
+                    # 正文关：不再按正文长度甄别内容页——每个抓到的站内页（含导航页）都产出一条
+                    text = ""
+                    is_content = True
+                title = extract_title(body, selector=(parse_cfg.get("title_selector") or "")) if include_title else ""
                 if stats is not None:
                     stats["list_total"] += 1
                     if is_content:
@@ -712,17 +726,22 @@ async def run_crawl(
                 seen_out.append(u)
                 if stats is not None:
                     stats["seen_new"] += 1
-            if src_type == "api":
-                text = api_to_text(body)
+            if include_content:
+                if src_type == "api":
+                    text = api_to_text(body)
+                else:
+                    text = extract_text(body, content_selector=content_selector)
+                if count_content and not (text or "").strip():
+                    metrics.parse_fail(source_id, tenant_id, "detail")
+                if stats is not None and count_content:
+                    stats["detail_total"] += 1
+                    if (text or "").strip():
+                        stats["content_hit"] += 1
             else:
-                text = extract_text(body, content_selector=content_selector)
-            if count_content and not (text or "").strip():
-                metrics.parse_fail(source_id, tenant_id, "detail")
-            if stats is not None and count_content:
-                stats["detail_total"] += 1
-                if (text or "").strip():
-                    stats["content_hit"] += 1
-            title = extract_title(body, selector=(parse_cfg.get("title_selector") or ""))
+                # 正文关：整页正文不提取、也不计入 detail/content 命中（内容阶段整个关掉，
+                # drift 命中率只反映真实还在工作的列表/URL 发现阶段）；每页照常 _emit 出一行
+                text = ""
+            title = extract_title(body, selector=(parse_cfg.get("title_selector") or "")) if include_title else ""
             _emit(u, text, title, _fields_from(body, parse_cfg))
             processed += 1
             emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")

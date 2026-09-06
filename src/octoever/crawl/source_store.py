@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import threading
 import uuid
 from datetime import datetime
@@ -115,6 +116,38 @@ def _merge_fetch(base: dict, patch_fetch: dict) -> None:
         base[kk] = str(vv).strip() if isinstance(vv, str) else vv
 
 
+def _merge_output(base: dict, patch_output: dict) -> None:
+    """output 顶层键 + conn 子配置合并（update 专用，对标 _merge_fetch）。
+
+    - conn 子配置不能走通用浅合并（整体替换会把「API 脱敏回显 → 原样回传」的存量明文口令抹掉，
+      也会让切换「平台/自定义」时残留的 conn 字段静默存回）；
+    - conn.pass 空值（`_empty_credential`）= 未改动，保留存量（A1 写侧闭环同 fetch 凭据）；
+    - patch.conn.db_type 不在白名单/为空 → 清空 base.conn（显式「无自定义连接」），
+      防陈旧 conn 在 mode=db 时抢在 datasource_id 前按内联路由。
+    """
+    for kk, vv in patch_output.items():
+        if vv is None:
+            continue
+        if kk == "conn":
+            if not isinstance(vv, dict):
+                continue
+            bconn = base.get("conn")
+            if not isinstance(bconn, dict):
+                bconn = {}
+                base["conn"] = bconn
+            if (vv.get("db_type") or "").strip().lower() not in _OUTPUT_CONN_TYPES:
+                base["conn"] = {}  # 显式无自定义连接
+                continue
+            for fk, fv in vv.items():
+                if fv is None:
+                    continue
+                if fk == "pass" and _empty_credential(fv):
+                    continue  # 脱敏空值 = 未改动，保留存量
+                bconn[fk] = str(fv).strip() if isinstance(fv, str) else fv
+            continue
+        base[kk] = str(vv).strip() if isinstance(vv, str) else vv
+
+
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -132,15 +165,45 @@ def _int(v, default: int) -> int:
         return default
 
 
-def _normalize_alerts(value) -> dict:
-    """采集任务失败告警配置规范化：enabled 布尔、channels 字符串列表。
+_ALERT_EVENT_TYPES = ("task_failed", "anticrawl_pause", "quality")
 
-    create 与 update 共用同一来源，避免两路径行为不一致。
+
+def _normalize_alert_rules(raw) -> list[dict]:
+    """事件告警规则规范化：仅认白名单 event、每 event 去重留首条、enabled 布尔、channels 字符串列表。
+
+    rules 空 / 非 list → []（= 回退旧 alerts.enabled/channels 语义，见 crawl/alerts_rules.py）。
+    """
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    out = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        event = str(row.get("event") or "").strip()
+        if event not in _ALERT_EVENT_TYPES or event in seen:
+            continue
+        seen.add(event)
+        out.append({
+            "id": (str(row.get("id") or f"alert_{event}").strip()[:64] or f"alert_{event}"),
+            "event": event,
+            "enabled": bool(row.get("enabled", False)),
+            "channels": _str_list(row.get("channels")),
+        })
+    return out
+
+
+def _normalize_alerts(value) -> dict:
+    """采集源事件告警规则规范化：enabled 布尔、channels 列表 + rules 事件规则表。
+
+    enabled/channels 为存量统一开关（旧源回退用）；rules 非空时按事件各自独立判定
+    （见 crawl/alerts_rules.py）。create 与 update 共用同一来源，避免两路径行为不一致。
     """
     alerts = value if isinstance(value, dict) else {}
     return {
         "enabled": bool(alerts.get("enabled", False)),
         "channels": _str_list(alerts.get("channels")),
+        "rules": _normalize_alert_rules(alerts.get("rules")),
     }
 
 
@@ -182,6 +245,25 @@ _OUTPUT_CONFLICT_STRATEGIES = ("skip", "overwrite", "append")
 # 产出去向 mode：db=落库（原默认）/ none=不落库（留存 meta 快照，可跑后推送）/ file=写 csv/xlsx 文件
 _OUTPUT_MODES = ("db", "none", "file")
 _OUTPUT_FILE_FORMATS = ("csv", "xlsx")
+# 自定义连接直写（外部交付库，只写不查）支持的 DB 类型；conn.db_type 落此白名单才按内联直写路由，
+# 否则 output.conn 一律视为空（回平台数据源 datasource_id / 空间默认库原逻辑）。
+_OUTPUT_CONN_TYPES = ("mysql", "postgresql", "sqlite")
+# conn 各键：字符串。pass 为明文口令（API 脱敏 / 快照剥离，见 redact.py、versioning._sanitize_config）；
+# 其余 host/port/user/db_name 供前端编辑回显。sqlite 只读 db_name（文件路径），compose 忽略其余。
+_OUTPUT_CONN_KEYS = ("db_type", "host", "port", "user", "pass", "db_name")
+
+
+def _normalize_output_conn(c) -> dict:
+    """自定义连接规范化：db_type 不在白名单/空/非 dict → {}（=无自定义连接）；
+    白名单内 → 6 字符串键 trim，db_type 落小写。仅做形态钳制，不做连通性校验（连接失败留运行时兜底）。"""
+    if not isinstance(c, dict):
+        return {}
+    db_type = (c.get("db_type") or "").strip().lower()
+    if db_type not in _OUTPUT_CONN_TYPES:
+        return {}
+    out = {k: str(c.get(k) or "").strip() for k in _OUTPUT_CONN_KEYS}
+    out["db_type"] = db_type
+    return out
 
 
 def _normalize_output(value) -> dict:
@@ -202,6 +284,7 @@ def _normalize_output(value) -> dict:
         "conflict_strategy": strategy if strategy in _OUTPUT_CONFLICT_STRATEGIES else "skip",
         "mode": mode if mode in _OUTPUT_MODES else "db",
         "file_format": fmt if (mode == "file" and fmt in _OUTPUT_FILE_FORMATS) else "",
+        "conn": _normalize_output_conn(out.get("conn")),  # 自定义连接直写（外部交付库），空 = 走 datasource_id
     }
 
 
@@ -239,14 +322,117 @@ _FIELD_RESERVED_NAMES = frozenset({
     "_title", "_url", "_crawled_at", "created_at",
 })
 _FIELD_MAX = 24  # 自定义字段条数上限（防配置越界爆列/爆 payload）
+# 自定义字段落库列类型（v0.42 放开为常用 SQL 类型，单一事实源）：
+# 存储/下发形态 = 单键规范串（如 "varchar(100)" / "decimal(10,2)" / "int" / "text"），存 JSON 零迁移；
+# 版本化解析见 parse_coltype/canon_coltype。类型只影响「新列的 DDL + 该列的值强转」，已有 TEXT 列不自动改型。
+# 向后兼容：旧四 token text/int/float/datetime 都是新文法里的合法无参形式。
+_FIELD_COLTYPE_KINDS = frozenset({
+    "text", "varchar", "int", "bigint", "float", "double", "decimal", "date", "datetime",
+})
+# 参数钳制范围（缺省值兜底）：越界一律按 [min,max] 钳，保证 DDL 安全。
+_FIELD_COLTYPE_RANGES = {
+    "varchar": {"length": (1, 1000, 255)},
+    "decimal": {"precision": (1, 65, 10), "scale": (0, 30, 0)},
+}
+# 规范串文法：`kind` 或 `kind(p)` 或 `kind(p,s)`；只吃小写字母/数字/逗号，杜绝注入字符进 DDL。
+_COLTYPE_RE = re.compile(r"^([a-z]+)(?:\((\d+)(?:,\s*(\d+))?\))?$")
+
+
+def parse_coltype(spec) -> dict | None:
+    """规范串 → {kind, length?/precision?/scale?}；越界钳制；无法解析 → None（消费方回退 text）。
+
+    兼容 bare kind（varchar/decimal 无括号 → 无参，canon 时补默认）与带参两种给法；
+    参数化类型只在 grammar 允许时带参，无参 kind 若误带括号（如 int(11)）视为非法 → None。
+    """
+    if not isinstance(spec, str):
+        return None
+    m = _COLTYPE_RE.fullmatch(spec.strip().lower())
+    if not m:
+        return None
+    kind, a, b = m.group(1), m.group(2), m.group(3)
+    if kind not in _FIELD_COLTYPE_KINDS:
+        return None
+    out: dict = {"kind": kind}
+    if kind == "varchar":
+        if a is not None:
+            out["length"] = int(a)
+    elif kind == "decimal":
+        if a is not None:
+            out["precision"] = int(a)
+        if b is not None:
+            out["scale"] = int(b)
+    elif a is not None:
+        return None  # 无参 kind 带括号 → 非法
+    return out
+
+
+def canon_coltype(parsed: dict | None) -> str:
+    """解析结果 → 规范串（小写、参数钳制补默认）。非法/None → "text"。
+
+    varchar 缺省长度 255（钳 1..1000）；decimal 缺省 (10,0)，精度 1..65、小数 0..30 且 ≤精度。
+    归一后字符串即持久化形态，也是 DDL 的上屏底本（versioning 按 kind 映射 SA 类型/裸拼补列）。
+    """
+    if not isinstance(parsed, dict):
+        return "text"
+    kind = str(parsed.get("kind") or "").strip().lower()
+    if kind not in _FIELD_COLTYPE_KINDS:
+        return "text"
+    if kind == "varchar":
+        try:
+            n = int(parsed.get("length")) if parsed.get("length") is not None else None
+        except (TypeError, ValueError):
+            n = None
+        lo, hi, default = _FIELD_COLTYPE_RANGES["varchar"]["length"]
+        n = default if n is None else max(lo, min(hi, n))
+        return f"varchar({n})"
+    if kind == "decimal":
+        try:
+            p = int(parsed.get("precision")) if parsed.get("precision") is not None else None
+        except (TypeError, ValueError):
+            p = None
+        try:
+            s = int(parsed.get("scale")) if parsed.get("scale") is not None else None
+        except (TypeError, ValueError):
+            s = None
+        lo, hi, default = _FIELD_COLTYPE_RANGES["decimal"]["precision"]
+        p = default if p is None else max(lo, min(hi, p))
+        s_lo, s_hi, s_default = _FIELD_COLTYPE_RANGES["decimal"]["scale"]
+        s = s_default if s is None else max(s_lo, min(s_hi, s))
+        s = min(s, p)
+        return f"decimal({p},{s})"
+    return kind  # text/int/bigint/float/double/date/datetime 无参
+
+
+def _field_type_of(f: dict) -> str:
+    """把单条字段的 type（+ 可选 length/precision/scale 键）归一为规范串。
+
+    type 兼容两种给法：完整规范串（"varchar(100)"）或 bare kind + 同条 length/precision/scale 数值键
+    （front compose 走前者，防御后端裸灌时兜后者）。bare varchar/decimal 无参解析成功但缺参时，
+    用同条数值键补参；其余无法解析/缺省一律回退 "text"。
+    """
+    typ = f.get("type")
+    if isinstance(typ, str):
+        parsed = parse_coltype(typ)
+        if parsed is not None:
+            # bare 参数化 kind（无括号）→ 缺的参从同条 length/precision/scale 数值键补
+            if parsed["kind"] == "varchar" and "length" not in parsed and f.get("length") is not None:
+                parsed["length"] = f.get("length")
+            elif parsed["kind"] == "decimal":
+                if "precision" not in parsed and f.get("precision") is not None:
+                    parsed["precision"] = f.get("precision")
+                if "scale" not in parsed and f.get("scale") is not None:
+                    parsed["scale"] = f.get("scale")
+            return canon_coltype(parsed)
+    return "text"
 
 
 def _normalize_fields(value):
-    """自定义字段表规范化 → list[dict]{name, selector}。
+    """自定义字段表规范化 → list[dict]{name, selector, type}。
 
     create 与 update 共用：每条去空白、name+selector 双非空才保留、名字去重（先到先得）、
     剔除保留列撞名（避免与 url/content/title 等内置语义列冲突）、条数上限 _FIELD_MAX、
-    name/selector 截断。非法输入（非 list / 条目非 dict）一律丢弃。
+    name/selector 截断。type 归一为规范串（_field_type_of，非法/缺省 text，参数钳制）。
+    非法输入（非 list / 条目非 dict）一律丢弃。
     """
     if not isinstance(value, list):
         return []
@@ -259,8 +445,9 @@ def _normalize_fields(value):
         selector = str(f.get("selector") or "").strip()[:300]
         if not name or not selector or name in seen or name in _FIELD_RESERVED_NAMES:
             continue
+        typ = _field_type_of(f)
         seen.add(name)
-        out.append({"name": name, "selector": selector})
+        out.append({"name": name, "selector": selector, "type": typ})
         if len(out) >= _FIELD_MAX:
             break
     return out
@@ -272,7 +459,9 @@ def _normalize_parse(value) -> dict:
     create 与 update 共用同一来源，避免两路径行为不一致（B8 补 update 侧钳制）。
     data_path / url_field 供 JSON 列表源（列表接口返回条目 JSON）定位条目数组、取条目 URL，
     engine 列表页解析直接读取；缺了它们，非根数组的 JSON 种子会被当根 dict 抽 0 链接。
-    title_selector（可选）：标题来源 CSS/XPath 覆盖；fields：自定义字段表（空=维持 title/content 默认）。
+    title_selector（可选）：标题来源 CSS/XPath 覆盖；fields：自定义字段表（空=按默认开关抓 title/content）。
+    include_title / include_content（默认 True）：每页默认抓取的标题/正文开关——关掉即不再抓该字段
+    （正文关 = 每页仍产出一条、正文留空；整站关正文 = 不再按正文甄别内容页）。旧配置缺键 → True。
     """
     parse = value if isinstance(value, dict) else {}
     return {
@@ -282,19 +471,23 @@ def _normalize_parse(value) -> dict:
         "data_path": (parse.get("data_path") or "").strip(),
         "url_field": (parse.get("url_field") or "").strip(),
         "title_selector": (parse.get("title_selector") or "").strip(),
+        # 默认抓取开关：字面 False 才关；缺键/True/其余 → True（存真布尔，引擎读同一口径）
+        "include_title": parse.get("include_title", True) is not False,
+        "include_content": parse.get("include_content", True) is not False,
         "fields": _normalize_fields(parse.get("fields")),
     }
 
 
 def _normalize_schedule(value) -> dict:
     """调度配置规范化：type 小写（daily/cron/other=manual）、hour 钳制 0-23、cron 字符串。
+    缺省 type → manual（仅手动）：新建源默认不自动定时采集，用户显式选 daily/cron 才排程。
 
     create 与 update 共用同一来源，避免两路径行为不一致（B8 补 update 侧钳制）——
     hour 越界（>23 或垃圾串）会在调度器 `int(sched.get("hour"))` 处抛 ValueError 打爆 tick。
     """
     sched = value if isinstance(value, dict) else {}
     return {
-        "type": (sched.get("type") or "daily").strip().lower(),
+        "type": (sched.get("type") or "manual").strip().lower(),
         "cron": (sched.get("cron") or "").strip(),
         "hour": min(23, max(0, _int(sched.get("hour"), 8))),
     }
@@ -430,6 +623,9 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                                 # 凭据空值保留 + 请求头逐键合并（A1 写侧闭环），合并后同源钳制
                                 _merge_fetch(base, patch[k])
                                 target[k] = _normalize_fetch(base)
+                            elif k == "output":
+                                # conn 子配置合并（pass 空值保留 + 显式切回平台清空），随后同源钳制
+                                _merge_output(base, patch[k])
                             else:
                                 for kk, vv in patch[k].items():
                                     if vv is not None:

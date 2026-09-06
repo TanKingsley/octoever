@@ -59,9 +59,12 @@ def evaluate_quality(stats: dict | None, items: list | None, source: dict) -> di
     # 0=关闭低文本判定；None/缺省 → 50。注意不能用 `or 50`（0 会被吞成 50）。
     min_text_len = settings.crawl_quality_min_text_len
     min_text_len = 50 if min_text_len is None else max(0, int(min_text_len))
+    # 正文关源（parse.include_content=False）：正文刻意不抓，每行 content 恒空是预期设计——
+    # 低文本长度信号对该类源无意义，豁免 low_text（empty/dedup_high/ratio_low 判据照旧）。
+    content_off = (source.get("parse") or {}).get("include_content", True) is False
     low_text = False
     avg_text_len = 0
-    if produced > 0 and min_text_len > 0:
+    if produced > 0 and min_text_len > 0 and not content_off:
         lens = [len(str(i.get("content") or "")) for i in items]
         avg_text_len = round(sum(lens) / produced)
         low_text = avg_text_len < min_text_len
@@ -155,12 +158,10 @@ async def record_quality(
             state["consecutive_bad"] = 0
             state["triggered"] = False
 
-        # 连续质量异常达阈值且未闩锁 → 告警（渠道取源 alerts，enabled=False 或渠道留空只计数不发送）
+        # 连续质量异常达阈值且未闩锁 → 告警（渠道取 quality 事件规则，规则关/渠道留空只计数不发送）
         if bad and state["consecutive_bad"] >= consecutive and not state.get("triggered"):
-            alerts = source.get("alerts") if isinstance(source.get("alerts"), dict) else {}
-            channels = [str(c) for c in (alerts.get("channels") or []) if c]
-            if not alerts.get("enabled"):
-                channels = []
+            from .alerts_rules import alert_channels
+            channels = alert_channels(source, "quality")
             signals = _quality_signals(quality)
             message = (
                 f"采集源「{source.get('name', '')}」连续 {state['consecutive_bad']} 次质量异常："

@@ -56,6 +56,28 @@ def _new_secret_source():
     return get_crawl_source_store().create(STORE, _secret_source(), "creator")
 
 
+def _conn_source(**over):
+    """带 output.conn（自定义连接直写）口令的采集源 payload。"""
+    item = {
+        "name": "外部直写源",
+        "type": "list_page",
+        "seeds": ["https://example.com/items"],
+        "allowed_domains": ["example.com"],
+        "output": {
+            "target_table": "out_tbl", "conflict_strategy": "skip", "mode": "db",
+            "conn": {"db_type": "mysql", "host": "db.example.com", "port": "3306",
+                     "user": "app", "pass": "s3cret", "db_name": "warehouse"},
+        },
+    }
+    item.update(over)
+    return item
+
+
+def _new_conn_source():
+    from octoever.crawl.source_store import get_crawl_source_store
+    return get_crawl_source_store().create(STORE, _conn_source(), "creator")
+
+
 # ───────────────────────── 单元：redact_source_for_api ─────────────────────────
 
 class TestRedactFunction:
@@ -88,6 +110,23 @@ class TestRedactFunction:
 
     def test_no_fetch_is_safe(self):
         assert redact_source_for_api({"name": "x", "seeds": []}) == {"name": "x", "seeds": []}
+
+    def test_redacts_output_conn_password_keeps_host(self):
+        """output.conn 是 DB 口令 → pass 置空；host/库名/用户保留供编辑回显（防空值回传抹口令）。"""
+        src = _conn_source()
+        out = redact_source_for_api(src)
+        c = out["output"]["conn"]
+        assert c["pass"] == ""
+        assert c["host"] == "db.example.com"
+        assert c["user"] == "app"
+        assert c["db_name"] == "warehouse"
+        assert c["db_type"] == "mysql"
+        # 内部存量仍含明文口令（引擎写库照常用）
+        assert src["output"]["conn"]["pass"] == "s3cret"
+
+    def test_no_conn_output_safe(self):
+        out = redact_source_for_api({"name": "x", "seeds": [], "output": {"target_table": "t"}})
+        assert out["output"] == {"target_table": "t"}
 
     def test_headers_without_sensitive_kept_as_is(self):
         out = redact_source_for_api({"fetch": {"headers": {"X-Trace": "abc", "X-Env": "prod"}}})
@@ -218,3 +257,40 @@ class TestUpdatePreservesSecrets:
         assert updated["fetch"]["proxy"] == "http://user:pass@proxy.example:8080"
         assert updated["fetch"]["cookies"] == {"sessionid": "abc123"}
         assert updated["fetch"]["login"]["url"] == "https://example.com/login"
+
+
+class TestOutputConnMerge:
+    """output.conn 写侧闭环：pass 空值保留存量、白名单外清空、新口令覆盖。"""
+
+    def _store(self):
+        from octoever.crawl.source_store import get_crawl_source_store
+        return get_crawl_source_store()
+
+    def test_empty_pass_preserves_stored(self):
+        src = _new_conn_source()
+        updated = self._store().update(STORE, src["id"], {"output": {"mode": "db", "conn": {
+            "db_type": "mysql", "host": "db2.example.com", "port": "3307",
+            "user": "app2", "pass": "", "db_name": "wh2"}}})
+        c = updated["output"]["conn"]
+        assert c["pass"] == "s3cret"                 # 脱敏空回传 = 未改动，保留存量
+        assert c["host"] == "db2.example.com"         # 非凭据字段正常更新
+        assert c["user"] == "app2" and c["db_name"] == "wh2" and c["port"] == "3307"
+
+    def test_rotate_new_pass_overwrites(self):
+        src = _new_conn_source()
+        updated = self._store().update(STORE, src["id"], {"output": {"mode": "db", "conn": {
+            "db_type": "mysql", "pass": "NEWPASS"}}})
+        c = updated["output"]["conn"]
+        assert c["pass"] == "NEWPASS"
+        assert c["host"] == "db.example.com"         # 未回传字段保留存量
+
+    def test_toggle_off_clears_conn(self):
+        src = _new_conn_source()
+        updated = self._store().update(STORE, src["id"], {
+            "output": {"mode": "db", "conn": {"db_type": ""}}})
+        assert updated["output"]["conn"] == {}        # 切回平台数据源 → 显式清 conn
+
+    def test_invalid_conn_type_cleared_on_create(self):
+        src = self._store().create(STORE, _conn_source(output={
+            "mode": "db", "conn": {"db_type": "oracle", "host": "db.example.com"}}), "creator")
+        assert src["output"]["conn"] == {}

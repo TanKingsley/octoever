@@ -400,17 +400,18 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
 
 async def _send_crawl_alert(source: dict, tenant_id: str, message: str, *,
                             rule_id: str, rule_name: str, task_id: str,
-                            success_prefix: str, warn_tag: str) -> None:
+                            success_prefix: str, warn_tag: str, event: str) -> None:
     """反爬暂停 / 任务失败告警共用发送链路（D9）。
 
-    源配置 `alerts` 未启用/无渠道 → 静默跳过；整体 try/except，告警失败绝不影响
-    运行收尾。send_alert_to_channels → 盖 rule 元数据 → add_history 全在此收敛，
-    调用方只传 message 与 rule/task 元数据。Quota/取消天然不进此路径。
+    event 对应告警规则事件（task_failed / anticrawl_pause），渠道经 alerts_rules.alert_channels
+    取该事件规则（rules 缺省回退旧 alerts.enabled/channels）；未启用/无渠道 → 静默跳过；整体
+    try/except，告警失败绝不影响运行收尾。send_alert_to_channels → 盖 rule 元数据 → add_history
+    全在此收敛，调用方只传 message 与 rule/task 元数据。Quota/取消天然不进此路径。
     """
     try:
-        alerts = source.get("alerts") if isinstance(source.get("alerts"), dict) else {}
-        channels = [str(c) for c in (alerts.get("channels") or []) if c]
-        if not alerts.get("enabled") or not channels:
+        from .alerts_rules import alert_channels
+        channels = alert_channels(source, event)
+        if not channels:
             return
         from ..alerts.senders import send_alert_to_channels
         from ..alerts.store import get_alert_store
@@ -437,6 +438,7 @@ async def _send_failure_alert(source: dict, tenant_id: str, run_id: int, error: 
         rule_id="crawl_failure", rule_name="采集任务失败告警", task_id=str(run_id),
         success_prefix=f"失败告警已发送: run_id={run_id}",
         warn_tag="失败告警异常（不影响运行收尾）",
+        event="task_failed",
     )
 
 
@@ -459,4 +461,5 @@ async def _send_pause_alert(source: dict, tenant_id: str, source_id: str, *,
         rule_id="crawl_anticrawl_pause", rule_name="反爬自动暂停告警", task_id=source_id,
         success_prefix=f"反爬暂停告警已发送: source={source_id}",
         warn_tag="反爬暂停告警异常（不影响运行收尾）",
+        event="anticrawl_pause",
     )

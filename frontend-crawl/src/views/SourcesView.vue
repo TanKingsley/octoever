@@ -10,13 +10,13 @@
         </div>
         <div class="ds-metric-badge total" v-html="app.icons.database"></div>
       </div>
-      <div class="ds-metric">
+      <div class="ds-metric" title="已启用且挂了自动定时（每天/cron）的源、当前空闲没在抓——等待下一轮定时触发（真·单行持续父行在轮次间空闲即此态）。此刻正在抓的源会显示「抓取中」胶囊，不计入本卡。">
         <div class="ds-metric-info">
-          <div class="ds-metric-lbl">运行中</div>
-          <div class="ds-metric-val running">{{ runningCount }}</div>
-          <div class="ds-metric-sub">抓取进行中</div>
+          <div class="ds-metric-lbl">待定时</div>
+          <div class="ds-metric-val running">{{ waitingCount }}</div>
+          <div class="ds-metric-sub">等下一轮定时</div>
         </div>
-        <div class="ds-metric-badge running" v-html="app.icons.play"></div>
+        <div class="ds-metric-badge running" v-html="app.icons.clock"></div>
       </div>
       <div class="ds-metric">
         <div class="ds-metric-info">
@@ -60,18 +60,16 @@
       <div class="spacer"></div>
       <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="refreshSources">
         <span v-if="refreshing" class="spinner"></span>
-        <span v-else v-html="app.icons.refresh"></span>
+        <span v-else v-html="app.icons.reload"></span>
         刷新
       </button>
       <template v-if="store.canEdit">
-        <button class="btn btn-primary btn-sm" @click="$emit('fromSite')">
-          <span v-html="app.icons.link"></span> 从站点创建
-        </button>
+        <!-- 直接新建 = 唯一入口（PICK 首屏已含「快捷模式」=原 从站点创建），主操作贴最右侧 -->
         <button class="btn btn-ghost btn-sm" @click="$emit('fromTemplate')">
           <span v-html="app.icons.zap"></span> 从模板创建
         </button>
-        <button class="btn btn-ghost btn-sm" @click="$emit('newCustom')">
-          <span v-html="app.icons.plus"></span> 直接新建
+        <button class="btn btn-primary btn-sm" @click="$emit('newCustom')">
+          <span v-html="app.icons.plusCircle"></span> 直接新建
         </button>
       </template>
     </div>
@@ -109,7 +107,7 @@
             <span class="sc-run-tag" :class="runTag(s).k" :title="runTag(s).tip">{{ runTag(s).label }}</span>
             <div class="sc-actions">
               <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
-              <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="s.status === 'rejected' ? app.icons.refresh : app.icons.check"></span></button>
+              <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.send"></span></button>
               <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
               <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn hover-red" :class="{ 'arm-on': armed === s.id }" :title="armed === s.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(s)"><span v-if="armed === s.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
             </div>
@@ -174,11 +172,11 @@
             </span>
             <span v-else class="tag src-unlinked-tag">未关联站点</span>
             <label v-if="store.isSuper && s.status === 'approved'" class="toggle mini"
-                   :title="s.enabled ? '停用该采集源' : '启用该采集源'" @click.stop>
-              <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '停用该采集源' : '启用该采集源'" @change="store.toggleEnabled(s)" />
+                   :title="s.enabled ? '暂停调度：停止该源后续定时/手动触发，配置保留，可随时恢复' : '恢复调度：沿用原定时配置，恢复后续触发'" @click.stop>
+              <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '暂停调度' : '恢复调度'" @change="store.toggleEnabled(s)" />
               <span class="slider"></span>
             </label>
-            <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已停用' }}</span>
+            <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已暂停' }}</span>
           </span>
         </div>
 
@@ -211,7 +209,7 @@
         <h3>还没有采集源</h3>
         <p class="start-example">这样开始：</p>
         <ol class="start-steps">
-          <li>点击右上角「从站点创建」，选一个站点预设栏目；或「直接新建」粘一个列表页 URL</li>
+          <li>点右上角「直接新建」：想从一个站点的预设栏目起步选「快捷模式」，想粘一个列表页 URL 选「简单模式」</li>
           <li>点「自动识别」→ 判定类型 + 推荐模板，一键应用</li>
           <li>保存 → 提交（合规检查）→ 批准后点「立即抓取」</li>
         </ol>
@@ -251,7 +249,7 @@ import { categoryTone } from '../utils/tone.js'
 import { useArmConfirm } from '../utils/arm.js'
 import { go } from '../router.js'
 
-const emit = defineEmits(['edit', 'fromSite', 'fromTemplate', 'newCustom'])
+const emit = defineEmits(['edit', 'fromTemplate', 'newCustom'])
 const app = useAppStore()
 const store = useSourceStore()
 const dsStore = useDataSourceStore()
@@ -313,8 +311,18 @@ async function refreshSources() {
   try { await store.loadSources() } finally { refreshing.value = false }
 }
 
-/* 指标行计数（真实）：已暂停=已批准但启停开关关闭（草稿/待审无开关，不算暂停） */
-const runningCount = computed(() => store.sources.filter(s => (s.run_state && s.run_state.running) || runState(s).running).length)
+/* 指标行计数（真实）：
+   待定时 = 已启用 + 已配自动定时（cron/每天）且此刻没在抓的源 —— 真·单行持续父行轮间空闲即此态（常驻累计、逐轮定时触发），
+   排了定时但还没开始跑 = 待定时，等下一轮触发；正在抓的源实时显「抓取中」胶囊、不计入本卡。
+   反爬/站点暂停、最近一轮失败的源不计入（后者走「运行异常」）。
+   已暂停 = 已批准但启停开关关闭（草稿/待审无开关，不算暂停）。 */
+function hasAutoSched(s) { const ty = (s.schedule || {}).type; return ty === 'cron' || ty === 'daily' }
+function runningNow(s) { return !!((s.run_state && s.run_state.running) || runState(s).running) }
+function onDuty(s) {
+  return !!(s.status === 'approved' && s.enabled && hasAutoSched(s)
+    && !isPaused(s) && !sitePaused(s) && !runState(s).failed)
+}
+const waitingCount = computed(() => store.sources.filter(s => onDuty(s) && !runningNow(s)).length)
 const disabledCount = computed(() => store.sources.filter(s => s.status === 'approved' && !s.enabled).length)
 const failedCount = computed(() => store.sources.filter(s => runState(s).failed).length)
 
@@ -419,6 +427,14 @@ function runTag(s) {
   const rs = runState(s)
   if (rs.running) return { k: 'running', label: '抓取中', when: rs.fetched ? `已抓 ${rs.fetched} 条` : '', tip: '抓取进行中' }
   if (rs.failed) return { k: 'err', label: '失败', when: fmt(rs.finished_at), tip: rs.error || '最近一次抓取失败' }
+  /* 待定时 = 已启用 + 已配自动定时且此刻没在跑（真·单行持续父行轮间空闲即此态）：并非实时抓取，
+     只是排了定时、空闲等下一轮触发 —— 用「待定时」而非旧「采集中」，避免把「还没正式开始」误读成已在抓。
+     上面 live running / rs.running / rs.failed 已提前 return，故到此处恒为未在跑。tooltip 给调度节奏 + 最近一轮。 */
+  if (onDuty(s)) {
+    const sch = dutyLabel(s)
+    const last = rs.finished_at ? ('最近一轮 ' + fmt(rs.finished_at) + ' 正常') : '尚无完成运行'
+    return { k: 'sched', label: '待定时', when: sch, tip: `已启用定时采集（${sch}），当前空闲 · ${last}；等待下一轮定时触发` }
+  }
   if (rs.finished_at) return { k: 'ok', label: '正常', when: fmt(rs.finished_at), tip: runTip(s) }
   return { k: 'none', label: '未抓取', when: '', tip: '尚无运行记录 —— 触发「立即抓取」或定时任务后出现' }
 }
@@ -433,6 +449,24 @@ function schedLabel(s) {
   if (sc.type === 'cron') return sc.cron ? 'cron · ' + sc.cron : 'cron 定时'
   if (sc.type === 'manual') return '仅手动'
   return sc.type
+}
+/* 「待定时」徽标节奏摘要：cron/每天 翻白话（每 N 分钟 / 每小时 / 每天 HH:MM），
+   仅在卡徽标与 tooltip 用；解析不出的回落 cron 原串。 */
+function cronShort(expr) {
+  const p = String(expr || '').trim().split(/\s+/)
+  if (p.length < 5) return '定时'
+  const [m, h, dom, mon, dow] = p
+  const all = x => x === '*'
+  if (m.startsWith('*/') && all(h) && all(dom) && all(mon) && all(dow)) { const n = Number(m.slice(2)); if (n > 0) return `每 ${n} 分钟` }
+  if (/^\d+$/.test(m) && all(h) && all(dom) && all(mon) && all(dow)) return '每小时'
+  if (/^\d+$/.test(m) && /^\d+$/.test(h) && all(dom) && all(mon) && all(dow)) return `每天 ${h.padStart(2, '0')}:${m.padStart(2, '0')}`
+  return 'cron ' + expr
+}
+function dutyLabel(s) {
+  const sc = s.schedule || {}
+  if (sc.type === 'daily') { const hh = sc.hour == null ? 8 : Number(sc.hour); return `每天 ${String(hh).padStart(2, '0')}:00` }
+  if (sc.type === 'cron') return sc.cron ? cronShort(sc.cron) : '定时'
+  return ''
 }
 function subExtra(s) {
   const out = []

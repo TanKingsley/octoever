@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import create_engine
 
-from octoever.crawl.persist import persist_crawl_results
+from octoever.crawl.persist import _inline_db_url, persist_crawl_results
 from octoever.crawl.runs_store import finish_run, get_run, list_runs, start_run
 from octoever.crawl.source_store import get_crawl_source_store
 from octoever.crawl.versioning import cleanup_expired_versions, get_version, record_snapshot
@@ -288,6 +288,74 @@ class TestExtractionLinkToggle:
         assert n == 2
 
 
+# ───────────────────────── 自定义连接直写（外部交付库，只写不查） ─────────────────────────
+
+class TestInlineConnOutput:
+    """output.conn 命中白名单 → persist 走内联直写：不再经 get_connector 平台数据源，
+    不接 _ensure_crawl_landing_queryable（即使联动开）、run 行 datasource_id 记空。"""
+
+    def test_inline_db_url_quoting_and_types(self):
+        assert _inline_db_url({"db_type": "mysql", "host": "db.h", "port": "3306",
+                               "user": "a@b", "pass": "p:q/x", "db_name": "app"}) == \
+            "mysql+pymysql://a%40b:p%3Aq%2Fx@db.h:3306/app"
+        assert _inline_db_url({"db_type": "postgresql", "host": "pg", "user": "u",
+                               "pass": "pw", "db_name": "d"}) == "postgresql+psycopg2://u:pw@pg/d"
+        assert _inline_db_url({"db_type": "sqlite", "db_name": "data/out.db"}) == "sqlite:///data/out.db"
+        # 白名单外 / 非 dict / 无 db_type → None（应走平台数据源路径）
+        assert _inline_db_url({"db_type": "oracle", "host": "h"}) is None
+        assert _inline_db_url({"host": "h"}) is None
+        assert _inline_db_url(None) is None
+
+    def test_inline_sqlite_file_write_skips_queryable(self, tmp_path, monkeypatch):
+        """conn=sqlite 文件 → 真写外部库（建表 + 行），即使联动开也不接 NL2SQL 可查性。"""
+        from octoever.config import settings
+        from octoever.extraction import engine_persist
+
+        db_file = tmp_path / "ext_out.db"
+        src = _approved_source(output={
+            "target_table": "ext_tbl", "conflict_strategy": "skip",
+            "conn": {"db_type": "sqlite", "db_name": str(db_file)},
+        })
+        calls = []
+
+        async def recorder(*a, **k):
+            calls.append(a)
+
+        monkeypatch.setattr(engine_persist, "_ensure_crawl_landing_queryable", recorder)
+        monkeypatch.setattr(settings, "crawl_extraction_link", True)
+        # 不 _patch_connector：persist 须经 output.conn 自建引擎，而非读平台数据源
+        result = asyncio.run(persist_crawl_results("default", src, _FAKE_ITEMS, task_id="42"))
+        assert result["saved"] == 2
+        assert result["snapshot_id"] is not None
+        assert result["datasource_id"] == ""       # 外部 sink 不归属平台数据源
+        assert calls == []                          # 只写不查：联动开也不接 queryable
+        assert db_file.exists()
+        eng = create_engine(f"sqlite:///{db_file}")
+        conn = eng.connect()
+        assert conn.execute(sa.text("SELECT count(*) FROM ext_tbl")).scalar() == 2
+        assert conn.execute(sa.text("SELECT count(*) FROM ext_tbl WHERE source_ref='crawl:https://example.gov.cn/a'")).scalar() == 1
+        conn.close()
+        # 快照 config：output.conn 保留可读键、剥 pass（sqlite 本无 pass）
+        ver = get_version("default", result["snapshot_id"])
+        conn_snap = ver["config"]["output"]["conn"]
+        assert conn_snap["db_type"] == "sqlite"
+        assert "pass" not in conn_snap
+        assert conn_snap["db_name"] == str(db_file)
+
+    def test_inline_ignores_stale_datasource_and_empty_rows(self, tmp_path, monkeypatch):
+        """inline 源同时带陈旧 datasource_id：路由只认 conn；空产出 run 行 datasource 记空。"""
+        db_file = tmp_path / "ext_empty.db"
+        src = _approved_source(output={
+            "target_table": "ext_empty", "datasource_id": "ds_stale",
+            "conn": {"db_type": "sqlite", "db_name": str(db_file)},
+        })
+        result = asyncio.run(persist_crawl_results("default", src, [], task_id="43"))
+        assert result["datasource_id"] == ""       # 陈旧 datasource_id 被压空（不归属）
+        assert result["target_table"] == "ext_empty"
+        assert not db_file.exists()                 # 空产出不建表不写（兼容旧行为）
+        # 快照里 config 仍保留 stale datasource 原值无妨（快照=当时源配置），run 行才是权威去向
+
+
 def _landing_rows(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path}/landing.db")
     return engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
@@ -317,6 +385,26 @@ class TestConfigSnapshot:
         assert ver["config"]["parse"]["selector"] == ".item"
         for k in ("status", "enabled", "drift_state", "created_at", "id"):
             assert k not in ver["config"]
+
+    def test_record_snapshot_strips_output_conn_password(self):
+        """快照 config 里的 output.conn（自定义连接）剥 DB 口令，保留可读键（host/库名/用户）。"""
+        cfg = {
+            "name": "源X", "type": "list_page", "seeds": ["https://example.gov.cn/list"],
+            "fetch": {"rate_per_min": 30},
+            "output": {
+                "target_table": "t_out", "conflict_strategy": "skip", "mode": "db",
+                "conn": {"db_type": "mysql", "host": "db.example", "port": "3306",
+                         "user": "app", "pass": "s3cret", "db_name": "warehouse"},
+            },
+        }
+        vid = record_snapshot("default", "cs_cfg2", "源X", "t_cfg2", "", "44",
+                              [{"source_ref": "a", "content": "x"}], config=cfg)
+        conn_snap = get_version("default", vid)["config"]["output"]["conn"]
+        assert conn_snap["db_type"] == "mysql"
+        assert conn_snap["host"] == "db.example"
+        assert conn_snap["user"] == "app"
+        assert conn_snap["db_name"] == "warehouse"
+        assert "pass" not in conn_snap
 
     def test_record_snapshot_default_empty_config(self):
         """不传 config → 空 dict（向后兼容旧调用）。"""
@@ -463,6 +551,44 @@ class TestRoutes:
         assert t24h["total"] == 2
         t7d = c.get("/api/v1/crawl/tasks?time=7d", headers=h).json()
         assert t7d["total"] == 3
+
+    def test_tasks_filtered_sums(self, _jwt_secret):
+        """任务页工具栏汇总 sums：整段筛序求和、不随分页截断；状态/源/时间过滤同口径；view=runs 不带。"""
+        from datetime import datetime, timedelta
+
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlRun
+
+        self._users()
+        rid_a_ok = start_run("default", "cs_a", "源A", "manual")
+        finish_run(rid_a_ok, status="success", fetched=1, produced=1, target_table="t1")
+        rid_a_err = start_run("default", "cs_a", "源A", "manual")
+        finish_run(rid_a_err, status="error", fetched=2, produced=0, error="超时")
+        rid_b_ok = start_run("default", "cs_b", "源B", "schedule")
+        finish_run(rid_b_ok, status="success", fetched=3, produced=3, target_table="t2")
+        # 回拨源A成功那条 2 天前，验证 time 过滤同时作用于 sums
+        session = get_meta_session()
+        session.query(CrawlRun).filter(CrawlRun.id == rid_a_ok).update(
+            {"started_at": datetime.now() - timedelta(days=2)})
+        session.commit()
+        session.close()
+
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+
+        # 无筛选：全部 6 页 / 4 条产出；翻页整段求和，不随页截断
+        p1 = c.get("/api/v1/crawl/tasks?page=1&page_size=2", headers=h).json()
+        assert p1["sums"] == {"fetched": 6, "produced": 4}
+        # 状态 / 采集源过滤
+        err = c.get("/api/v1/crawl/tasks?status=error", headers=h).json()
+        assert err["sums"] == {"fetched": 2, "produced": 0}
+        cs_a = c.get("/api/v1/crawl/tasks?source_id=cs_a", headers=h).json()
+        assert cs_a["sums"] == {"fetched": 3, "produced": 1}
+        # 时间过滤与列表同口径：1h 排除回拨那条 → 5 页 / 3 产出
+        t1h = c.get("/api/v1/crawl/tasks?time=1h", headers=h).json()
+        assert t1h["sums"] == {"fetched": 5, "produced": 3}
+        # occurrences 视图只回行记录，不带 parent-row 汇总
+        assert c.get("/api/v1/crawl/tasks?view=runs", headers=h).json()["sums"] is None
 
     def test_tasks_batch_delete(self, _jwt_secret):
         """批量删除任务历史：editor+；运行中跳过；只删 crawl_runs 行（留存快照/落库表不在此删）。"""

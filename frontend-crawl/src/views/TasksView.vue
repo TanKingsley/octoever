@@ -1,9 +1,46 @@
 <template>
   <div class="tv-root" :class="{ 'tv-auto': store.tasks.length < pageSize }">
     <section class="sec">
+      <!-- 采集抓取热力图：任务历史月历导览（store.runs 缓存着色；列=当月逐日抓取量，行=采集源 Top5）——
+           点行名=按源过滤下方记录；点格子=按「源 × 日」过滤（服务端 time=YYYY-MM-DD） -->
+      <div v-if="store.runs.length && hmRows.length" class="health-map-panel">
+        <div class="health-map-header">
+          <div class="health-map-title">采集抓取热力图<span class="hm-month-chip">{{ hmLabel }}</span>
+            <span class="hint" style="margin-left:12px;font-weight:400;letter-spacing:0;font-size:11.5px;color:var(--c-text-muted)">点行按源 · 点格按「源×日」过滤下方运行记录</span>
+          </div>
+          <div class="health-map-tools">
+            <div class="heatmap-nav">
+              <button class="btn btn-ghost btn-sm hm-nav-btn" title="上一个月" @click="hmMove(-1)">‹</button>
+              <button v-if="!hmIsCur" class="btn btn-ghost btn-sm" title="回到当前月" @click="hmJumpCur">当月</button>
+              <button class="btn btn-ghost btn-sm hm-nav-btn" :disabled="hmIsCur" title="下一个月" @click="hmMove(1)">›</button>
+            </div>
+          </div>
+        </div>
+        <div class="heatmap-wrapper">
+          <div class="heatmap-row-labels">
+            <div v-for="s in hmRows" :key="s.id" role="button" tabindex="0"
+                 class="heatmap-row-label" :class="{ selected: srcFilter === s.id }"
+                 :title="hmRowTip(s)" @click="hmDrillSrc(s.id)" @keyup.enter="hmDrillSrc(s.id)">{{ s.name }}</div>
+          </div>
+          <div class="heatmap-container">
+            <div v-for="d in hmDays" :key="d.key" class="heatmap-col" :class="{ 'wk-end': d.wd === 0 }">
+              <div class="heatmap-col-label" :class="{ 'is-today': d.isToday }" :title="hmDayTitle(d)">{{ d.dom }}</div>
+              <div v-for="s in hmRows" :key="s.id" class="heatmap-cell"
+                   :class="{ none: !hmHasRunOn(s, d.key), selected: srcFilter === s.id && isDayDrill && timeFilter === d.key }"
+                   :style="hmCellStyle(s, d.key)" :title="hmCellTip(s, d.key)"
+                   role="button" @click="hmDrillCell(s.id, d.key)"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 任务记录筛选工具栏（紧贴任务表格上方）：左侧=当前筛选范围整段汇总；右侧=源/状态/时间筛选 + 刷新 -->
       <div class="sec-head">
-        <h3>抓取任务 <span class="count">{{ store.tasksTotal }}<template v-if="isFiltered"> / {{ store.tasksAllTotal }}</template></span></h3>
-        <span class="hint">crawl_runs 持久化任务记录（立即抓取 / 定时调度）</span>
+        <span v-if="store.taskSums" class="task-sum-ov" title="当前筛选范围整段汇总（不随翻页截断）：任务条数 · 抓取页数 · 产出条数">
+          <span class="st"><b>{{ fmtInt(store.tasksTotal) }}</b><i>任务</i></span>
+          <span class="st"><b>{{ fmtInt(store.taskSums.fetched) }}</b><i>抓取页</i></span>
+          <span class="st"><b>{{ fmtInt(store.taskSums.produced) }}</b><i>产出条</i></span>
+        </span>
         <span v-if="filterSource" class="filter-chip" :title="'仅看采集源：' + filterSource">
           <span v-html="app.icons.history" style="opacity:.8"></span>
           仅看：{{ filterSource }}
@@ -37,40 +74,6 @@
           <span v-else v-html="app.icons.refresh"></span>
           刷新
         </button>
-      </div>
-
-      <!-- 采集抓取热力图：任务历史月历导览（store.runs 缓存着色；列=当月逐日抓取量，行=采集源 Top5）——
-           点行名=按源过滤下方记录；点格子=按「源 × 日」过滤（服务端 time=YYYY-MM-DD） -->
-      <div v-if="store.runs.length && hmRows.length" class="health-map-panel">
-        <div class="health-map-header">
-          <div class="health-map-title">采集抓取热力图<span class="hm-month-chip">{{ hmLabel }}</span>
-            <span class="hint" style="margin-left:12px;font-weight:400;letter-spacing:0;font-size:11.5px;color:var(--c-text-muted)">点行按源 · 点格按「源×日」过滤下方运行记录</span>
-          </div>
-          <div class="health-map-tools">
-            <div class="heatmap-nav">
-              <button class="btn btn-ghost btn-sm hm-nav-btn" title="上一个月" @click="hmMove(-1)">‹</button>
-              <button v-if="!hmIsCur" class="btn btn-ghost btn-sm" title="回到当前月" @click="hmJumpCur">当月</button>
-              <button class="btn btn-ghost btn-sm hm-nav-btn" :disabled="hmIsCur" title="下一个月" @click="hmMove(1)">›</button>
-            </div>
-          </div>
-        </div>
-        <div class="heatmap-wrapper">
-          <div class="heatmap-row-labels">
-            <div v-for="s in hmRows" :key="s.id" role="button" tabindex="0"
-                 class="heatmap-row-label" :class="{ selected: srcFilter === s.id }"
-                 :title="hmRowTip(s)" @click="hmDrillSrc(s.id)" @keyup.enter="hmDrillSrc(s.id)">{{ s.name }}</div>
-            <div v-if="hmExtra > 0" class="heatmap-row-label muted" title="其余采集源按本月抓取量排序，未展开">+{{ hmExtra }}</div>
-          </div>
-          <div class="heatmap-container">
-            <div v-for="d in hmDays" :key="d.key" class="heatmap-col" :class="{ 'wk-end': d.wd === 0 }">
-              <div class="heatmap-col-label" :class="{ 'is-today': d.isToday }" :title="hmDayTitle(d)">{{ d.dom }}</div>
-              <div v-for="s in hmRows" :key="s.id" class="heatmap-cell"
-                   :class="{ none: !hmHasRunOn(s, d.key), selected: srcFilter === s.id && isDayDrill && timeFilter === d.key }"
-                   :style="hmCellStyle(s, d.key)" :title="hmCellTip(s, d.key)"
-                   role="button" @click="hmDrillCell(s.id, d.key)"></div>
-            </div>
-          </div>
-        </div>
       </div>
 
       <div class="card">
@@ -188,20 +191,31 @@
                 </td>
                 <td class="muted err" :title="errText(t)">{{ errText(t) }}</td>
                 <td class="ops" @click.stop>
-                  <button class="icon-btn" title="查看任务详情" aria-label="查看任务详情" @click="openDrawer(t)"><span v-html="app.icons.eye"></span></button>
-                  <button v-if="t.status === 'running'" class="icon-btn hover-red" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(t.id)" @click="stopTask(t)">
-                    <span v-if="busyStop.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
-                  </button>
-                  <button v-if="needsDelivery(t) && store.canEdit" class="icon-btn hover-green" title="推送落库 / 导出（未落库任务投放）" aria-label="推送落库" @click="deliverTask = t">
-                    <span v-html="app.icons.database" style="opacity:.85"></span>
-                  </button>
-                  <button v-if="canExportRun(t)" class="icon-btn" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
-                    <span v-if="busyCsv.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
-                  </button>
-                  <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
-                          class="icon-btn" title="重新抓取该源" aria-label="重新抓取该源" :disabled="busyRetry.has(t.id)" @click="retry(t)">
-                    <span v-if="busyRetry.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span>
-                  </button>
+                  <!-- 提取任务同款「分段工具组」：同排紧凑钮 + 细分隔，按用途 hover 上色（看=主色/止=红/投=绿/导=蓝/重=橙） -->
+                  <span class="op-group">
+                    <button class="icon-btn op-view" title="查看任务详情" aria-label="查看任务详情" @click="openDrawer(t)"><span v-html="app.icons.eye"></span></button>
+                    <button v-if="t.status === 'running'" class="icon-btn op-stop" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(t.id)" @click="stopTask(t)">
+                      <span v-if="busyStop.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
+                    </button>
+                    <button v-if="needsDelivery(t) && store.canEdit" class="icon-btn op-deliver" title="推送落库 / 导出（未落库任务投放）" aria-label="推送落库" @click="deliverTask = t">
+                      <span v-html="app.icons.database" style="opacity:.85"></span>
+                    </button>
+                    <button v-if="canExportRun(t)" class="icon-btn op-export" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
+                      <span v-if="busyCsv.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
+                    </button>
+                    <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
+                            class="icon-btn op-retry" title="重新抓取该源" aria-label="重新抓取该源" :disabled="busyRetry.has(t.id)" @click="retry(t)">
+                      <span v-if="busyRetry.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span>
+                    </button>
+                    <button v-if="store.canEdit && t.status !== 'running' && !contInUse(t)"
+                            class="icon-btn op-del" :class="{ 'arm-on': armed === delKey(t) }"
+                            :title="armed === delKey(t) ? '再次点击确认删除' : '删除该任务记录（只删历史行，快照/落库数据保留）'"
+                            aria-label="删除该任务记录" :disabled="busyDel.has(t.id)" @click="deleteRow(t)">
+                      <span v-if="busyDel.has(t.id)" class="spinner"></span>
+                      <span v-else-if="armed === delKey(t)" class="arm-txt">确认删除</span>
+                      <span v-else v-html="app.icons.trash"></span>
+                    </button>
+                  </span>
                 </td>
               </tr>
               <!-- E5 列表骨架屏：首屏加载中先占位，避免空态/内容闪烁 -->
@@ -409,6 +423,12 @@ const filterSource = computed(() => {
 const isDayDrill = computed(() => /^\d{4}-\d{2}-\d{2}$/.test(timeFilter.value))
 const isFiltered = computed(() => !!(srcFilter.value || stFilter.value || timeFilter.value))
 const noDataTitle = computed(() => isFiltered.value ? '无符合条件的任务' : '尚无抓取任务')
+/* 工具栏汇总数字格式化：千分位分组；空/非数 → 占位符 */
+function fmtInt(n) {
+  if (n === null || n === undefined || n === '') return '–'
+  const v = Number(n)
+  return Number.isFinite(v) ? v.toLocaleString('en-US') : '–'
+}
 
 /* ── 服务端分页：当前页=store.tasks，总数=store.tasksTotal ──
    v2.6b 定稿：固定每页 10 行。屏矮时 10 行放不下 → 行区内部出竖向滚动（.table-wrap）；
@@ -632,6 +652,7 @@ function resultText(t) {
 const busyRetry = reactive(new Set())
 const busyStop = reactive(new Set())
 const busyCsv = reactive(new Set())
+const busyDel = reactive(new Set())
 
 /* ── 重试：失败 / 产出 0 的任务重新触发一次抓取（二次确认） ──
    持续父行点重试 = 对该源起一条 manual 独立新行（不并入持续父行），文案已注明。 */
@@ -649,6 +670,32 @@ async function retry(t) {
     await reload()
   }
   finally { busyRetry.delete(t.id) }
+}
+
+/* ── 删除单条任务记录：editor+；两击删除（与批删除/采集源批量同款，走 useArmConfirm）——
+   首击钮变红实底「确认删除」、4s 无二击自动撤防，二击才真删，不弹窗/toast。
+   删的是 crawl_runs 台账行（POST /tasks/batch-delete 单 id）：运行中跳过、在用的持续父行跳过
+   （contInUse 判定 = 源仍 approved+enabled，与服务端 _source_still_active 同语义，故在用持续行不出现删除钮）；
+   源已停用/删除的持续父行可删，并级联清理其轮次账本。快照/落库数据不动。 ── */
+function delKey(t) { return 'del' + t.id }  // 武装键 = del{id}，与批删除 'batch' 互斥（任一时刻只亮一个）
+function contInUse(t) {
+  if (!isCont(t)) return false
+  const s = store.sources.find(x => x.id === t.source_id)
+  return !!(s && s.status === 'approved' && s.enabled)
+}
+async function deleteRow(t) {
+  if (!press(delKey(t))) return  // 首击武装「确认删除」，二击返回 true 才继续
+  busyDel.add(t.id)
+  try {
+    const j = await store.deleteTasks([t.id])
+    await reload()
+    const runSkipped = (j && j.skipped_running && j.skipped_running.length) || 0
+    const contSkipped = (j && j.skipped_continuous && j.skipped_continuous.length) || 0
+    if (runSkipped) app.t('任务运行中，未删除', 'warning')
+    else if (contSkipped) app.t('该行是在用持续任务，未删除——先停用采集源调度再清理', 'warning')
+    else app.t(`已删除任务记录 #${t.id}`, 'success')
+  } catch (e) { app.t(e.message || '删除失败', 'error') }
+  finally { busyDel.delete(t.id) }
 }
 
 /* ── 详情抽屉：列表行不携带 failed_urls，打开时拉详情补全 ── */
@@ -821,7 +868,6 @@ const hmMonthVol = computed(() => {
 })
 const hmRows = computed(() =>
   [...store.sources].sort((a, b) => (hmMonthVol.value.get(b.id) || 0) - (hmMonthVol.value.get(a.id) || 0)).slice(0, 5))
-const hmExtra = computed(() => Math.max(0, store.sources.length - hmRows.value.length))
 function hmRowTip(s) {
   const v = hmMonthVol.value.get(s.id) || 0
   return `${s.name} · 本月抓取 ${v} 页${v ? '（点击按此源过滤下方记录）' : '（本月无执行）'}`

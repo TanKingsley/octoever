@@ -5,6 +5,7 @@ export const Icons = {
   sun:      I('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon:     I('<path d="M20 12.8A8 8 0 1 1 11.2 4a6 6 0 0 0 8.8 8.8z"/>'),
   plus:     I('<path d="M12 5v14M5 12h14"/>'),
+  plusCircle: I('<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'),  /* 主操作「直接新建」：外圈 + 十字，比裸 + 更有按钮感 */
   edit:     I('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M16 2.5a1.5 1.5 0 0 1 2.1 2.1L11 16l-3 .7.7-3 7.3-7.2z"/>'),
   trash:    I('<path d="M4 7h16M6 7v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'),
   check:    I('<polyline points="20 6 9 17 4 12"/>'),
@@ -12,6 +13,7 @@ export const Icons = {
   play:     I('<polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none" opacity=".8"/>'),
   stop:     I('<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none" opacity=".9"/>'),
   refresh:  I('<path d="M21 2v6h-6M3 22v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L21 8M20.5 15a9 9 0 0 1-14.8 3.4L3 16"/>'),
+  send:     I('<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>'),  /* 提交审核/重新提交审核动作：纸飞机=发给审核方（区别于批准/成功/选中的对勾语义） */
   reload:   I('<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>'),  /* 驾驶舱「刷新大盘」专用：单箭头顺时针环（比双箭头 refresh 更醒目，Feather rotate-cw 同源） */
   clock:    I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
   history:  I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
