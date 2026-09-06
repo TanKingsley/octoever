@@ -872,27 +872,58 @@ function hmRowTip(s) {
   const v = hmMonthVol.value.get(s.id) || 0
   return `${s.name} · 本月抓取 ${v} 页${v ? '（点击按此源过滤下方记录）' : '（本月无执行）'}`
 }
-/* 单日抓取量 → 浅→深蓝连续渐变：α = 0.16 + 0.84·√(当日量/当月单日最大量)；未执行留空位；抓到 0 最浅底+细描边 */
+/* 单日抓取量 → 颜色深浅：**对数**归一 α = 0.16 + 0.84·ln(1+v)/ln(1+当月单日峰值)。
+   旧 √(v/峰值) 被月内单日大值（如 146 页）压扁小值——1~30 页全挤到 α≈0.23~0.49 的相近浅色，
+   热力图看起来「都一个色」；对数把 1/3/9/27/81 拉开成视觉等差，1 vs 4 vs 22 页一眼可分。
+   未执行留空位；执行了但抓到 0 页=最浅底+细描边（区别于「无活动」的空位）。 */
 const hmVolMax = computed(() => {
   let mx = 0
-  for (const s of hmRows.value) for (const day of hmDays.value) {
-    const v = runsOn(s, day).reduce((a, r) => a + (Number(r.fetched) || 0), 0)
+  for (const s of hmRows.value) for (const d of hmDays.value) {
+    // 必须传 d.key（YYYY-MM-DD 字符串）——hmDays 元素是 { key, dom, wd, isToday } 对象，
+    // runsOn 用日期串比对，传整个对象恒不命中 → mx=0 → 分母兜底 1 → 全格子 α=1 实心（历史 bug）
+    const v = runsOn(s, d.key).reduce((a, r) => a + (Number(r.fetched) || 0), 0)
     if (v > mx) mx = v
   }
   return mx
 })
+function hmAlpha(v, mx) {
+  return 0.16 + 0.84 * Math.min(1, Math.log(1 + v) / Math.log(1 + (mx > 0 ? mx : 1)))
+}
+/* 取主题 accent 的 RGB 三元组（运行时读一次 --c-accent，hex/rgb 均可；读不到兜底 #4f6ef7）。
+   用纯 rgba 而非 color-mix：部分 WebView / 旧内核不支持 color-mix 会把格子 background 整体丢弃
+   → 深浅声明全失效，热力图就整片同色。rgba 全浏览器生效，深浅才真出得来。 */
+let _accRgb = null
+function accentRgb() {
+  if (_accRgb) return _accRgb
+  let v = ''
+  try { v = getComputedStyle(document.documentElement).getPropertyValue('--c-accent').trim() } catch (e) { /* noop */ }
+  const hex = v.match(/#([0-9a-fA-F]{6})/)
+  if (hex) { const n = parseInt(hex[1], 16); _accRgb = [n >> 16 & 255, n >> 8 & 255, n & 255] }
+  else { const rgb = v.match(/\d{1,3}/g); if (v.startsWith('rgb') && rgb && rgb.length >= 3) _accRgb = [+rgb[0], +rgb[1], +rgb[2]] }
+  if (!_accRgb) _accRgb = [79, 110, 247]  // #4f6ef7（现行 accent，读不到时兜底）
+  return _accRgb
+}
+/* 单元格取色：v 页/日 → accent rgba 深浅（v≤0 走调用方专用 12% 底，不落这） */
+function hmColorFor(v) {
+  const mx = hmVolMax.value || 1
+  const [r, g, b] = accentRgb()
+  return `rgba(${r}, ${g}, ${b}, ${hmAlpha(v, mx).toFixed(3)})`
+}
+/* 图例已删（2026-09-06），hmColorFor 仍供单元格取色用 */
+
 function hmHasRunOn(s, day) { return !!runsOn(s, day).length }
 function hmCellStyle(s, day) {
   const runs = runsOn(s, day)
   if (!runs.length) return null
   const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
-  if (v <= 0) return {
-    background: 'color-mix(in srgb, var(--c-accent) 12%, transparent)',
-    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 38%, transparent)',
+  if (v <= 0) {
+    const [r, g, b] = accentRgb()
+    return {
+      background: `rgba(${r}, ${g}, ${b}, 0.12)`,
+      boxShadow: `inset 0 0 0 1px rgba(${r}, ${g}, ${b}, 0.38)`,
+    }
   }
-  const mx = hmVolMax.value || 1
-  const a = 0.16 + 0.84 * Math.min(1, Math.sqrt(v / mx))
-  return { background: `color-mix(in srgb, var(--c-accent) ${Math.round(a * 100)}%, transparent)` }
+  return { background: hmColorFor(v) }
 }
 function hmCellTip(s, day) {
   const runs = runsOn(s, day)
