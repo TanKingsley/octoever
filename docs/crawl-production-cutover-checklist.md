@@ -4,8 +4,10 @@
 > （docker-compose 单 octoever 容器 + mysql/chromadb/reranker/redis sidecar）。
 > 代码功能本身已完成；下面基本都是 **配置 / 运维闭环** 项。
 >
-> 基线版本：**v0.41.1**（commit d104eb6；v0.41.0 之上合入 run 级持锁崩溃恢复改分钟级，见
-> docs/versions/20）。检查日期 2026-09-06。
+> 基线版本：**v0.41.1**（commit 678117b；v0.41.0 之上合入 run 级持锁崩溃恢复改分钟级，见
+> docs/versions/20）。**v0.41.2**（docs/ops）补指标采集端 + 编排级告警示例 —— `deploy/monitoring/`
+> （prometheus.yml / alerts.yml / alertmanager.yml / docker-compose.monitoring.yml，含进程 down、
+> 容器重启、OOM 三条规则）。检查日期 2026-09-06。
 > 参考：本清单对应的评估见对话记录；加固历史见 docs/crawler-production-gaps.md。
 
 ---
@@ -54,10 +56,17 @@
 - [ ] 若爬虫会经 extraction 抽取任务抓取：该路径正文**仍明文落库**（v1 边界），确认可接受。
 
 ### 1.4 指标采集 + 「进程死了谁先知道」
-`/metrics`（prometheus_client，`CRAWL_METRICS_ENABLED=true`）只保证**暴露**，仓库内没有采集端：
-- [ ] 决定采集方式：接入现有 Prometheus（scrape `http://<host>:8000/metrics`）或暂不采。
-- [ ] **必须**有一条编排级「容器重启 / 进程死亡」告警（docker `restart: unless-stopped` 事件、
-    K8s/监控的 restart 告警等）——否则单容器崩溃只能靠人发现。
+`/metrics` 由 main.py 恒挂（容器内网无需鉴权；爬虫业务指标 `crawl_*` 才受 `CRAWL_METRICS_ENABLED`
+门控，默认开）。**采集端与容器死亡告警示例已提供**（`deploy/monitoring/`，见其 README）：
+- [ ] 在仓库根目录拉起监控侧车：`docker compose -f docker-compose.yml -f
+      deploy/monitoring/docker-compose.monitoring.yml up -d prometheus alertmanager cadvisor`。
+- [ ] 替换 `deploy/monitoring/alertmanager.yml` 的 `<占位>` 为真实接收端（企微/飞书 webhook 或
+      email），并与 app 内业务告警落到同一群。cAdvisor 需 privileged + docker.sock —— 非受信环境
+      可不下它（只留 `up` 告警），删 cadvisor job 与两条容器规则即可。
+- [ ] 验证三条编排告警能响：`promtool check rules` + `docker kill octoever` 触发重启（见
+      deploy/monitoring/README.md「验证告警真的能响」）。三条规则 = 进程 down（up==0）/ 容器重启
+      （restart 计数）/ OOM kill（cgroup 事件）。⚠️ 不依赖 `process_start_time_seconds`（本环境
+      prometheus_client 未注册 process collector，/metrics 无 process_*）。
 - [ ] 确认存活/就绪探针接对：
   - `GET /healthz` = 轻量 liveness（只证明进程活，刻意不探依赖，供编排探针）。
   - `GET /api/v1/health` = 深度就绪（DB+Chroma+Embedding+LLM 配置；compose healthcheck 已用此端点）。

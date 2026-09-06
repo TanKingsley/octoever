@@ -1,0 +1,34 @@
+# Prometheus 采集配置 —— OctoEver 上生产「进程死了谁先知道」的采集端
+# 配套：alerts.yml（规则）、alertmanager.yml（投递）、docker-compose.monitoring.yml（sidecar）。
+# 用法见同目录 README.md。
+#
+# 说明：/metrics 由 main.py 恒挂 prometheus_fastapi_instrumentator（无需额外开关、无需鉴权，
+# 仅监听容器内网）；进程重启检测不依赖 prometheus_client 的 process_*（本版本未注册），
+# 走 cAdvisor 宿主侧 container_restart_count（更可靠，见 alerts.yml 注释）。
+
+global:
+  scrape_interval: 30s        # /metrics 抓取频率（调度 60s tick，30s 足够捕到一次失败态）
+  evaluation_interval: 30s    # 告警规则评估频率
+  external_labels:
+    env: production           # 多环境部署时改为 staging 等
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # 主服务：进程存活 up + HTTP 吞吐（Instrumentator）+ 爬虫业务指标（fetched/produced/配额/运行中 gauge 等）
+  - job_name: octoever
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["octoever:8000"]   # compose 网络内按服务名；宿主机裸跑则 127.0.0.1:8000
+        labels:
+          app: octoever
+
+  # 容器级指标（可选但强烈建议）：OctoEverProcessRestarted / OctoEverContainerOomKill 两条
+  # 规则依赖本 job 的 container_restart_count / container_oom_events_total；不需要容器重启
+  # 告警时注释掉本 job + 相应规则即可。
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]
+        labels:
+          app: octoever

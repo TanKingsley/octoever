@@ -1,0 +1,43 @@
+# OctoEver 编排级告警规则 —— 覆盖「进程死了 / 重启了 / 被打 OOM 了谁先知道」。
+# 应用内告警（采集失败/配额/反爬暂停等爬虫业务事件，见超管「告警渠道」页）只覆盖业务链路，
+# 进程级存活是 Prometheus 的职责。投递渠道见 alertmanager.yml。
+#
+# 注意：三条规则分别依赖 prometheus job octoever / cadvisor，去掉对应 scrape job 时同步删规则。
+
+groups:
+  - name: octoever-infra
+    rules:
+      # 进程死亡 / 长期不可达：up==0 持续 1 分钟 → 进程 down（容器起不来 / 网络断 / 长挂起）。
+      # 注：restart: unless-stopped 若在两次抓取之间秒级拉起，up 未必掉到 0 ——
+      # 短促崩溃由下方 OctoEverProcessRestarted（cAdvisor 宿主侧真值）补。
+      - alert: OctoEverProcessDown
+        expr: up{job="octoever"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OctoEver 进程不可达（up=0）已超 1 分钟"
+          description: "http://octoever:8000/metrics 抓取失败。docker compose ps && docker compose logs octoever --tail 200 排查。"
+
+      # 进程/容器重启：cAdvisor 的 restart 计数是宿主侧单调真值，短促崩溃（秒级 bounce、
+      # up 未掉 0）也逃不掉。10 分钟窗口内计数增加 → 报；之后 10 分钟表达式持续为 true，
+      # 提醒收敛交给 Alertmanager repeat_interval（见 alertmanager.yml）。
+      - alert: OctoEverProcessRestarted
+        expr: increase(container_restart_count{name="octoever"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OctoEver 容器发生重启"
+          description: "octoever 容器 restart_count 最近 10 分钟增加。常见原因：进程崩溃、OOM kill、健康检查连续失败。docker compose logs octoever --tail 200。"
+
+      # OOM kill（cgroup 事件，宿主侧真值）：内存超 docker-compose.yml deploy.resources.limits.memory 被杀。
+      # OCR 扫描件峰值是已知冲高源（compose 注释已说明 1.5G 留 ~1G 余量），此规则兜底真实打满。
+      - alert: OctoEverContainerOomKill
+        expr: increase(container_oom_events_total{name="octoever"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OctoEver 容器被 OOM kill"
+          description: "cgroup OOM kill 事件发生 → 内存上限被打满。建议调高 deploy.resources.limits.memory 或降低抓取/OCR 并发；dmesg / docker inspect octoever 复核。"

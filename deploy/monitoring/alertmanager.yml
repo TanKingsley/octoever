@@ -1,0 +1,43 @@
+# Alertmanager 路由/投递示例 —— 把编排级告警发到「人」。
+# 生产替换下方 <占位>。若团队已有 企业微信 / 飞书 机器人，优先把 webhook receiver 指向它，
+# 与爬虫业务告警（app 内「告警渠道」页配置的 wecom/feishu/email/webhook）落到同一群。
+#
+# 字段参考：Prometheus Alertmanager 原生配置（非 app 内 send_alert_to_channels）。
+
+route:
+  receiver: default
+  group_by: [alertname]          # 同名告警聚合
+  group_wait: 30s                # 首条告警等待组内再进 30s（合并突发）
+  group_interval: 5m
+  repeat_interval: 4h            # 同组已发过的告警多久后重复提醒（Restarted 表达式持续 true，靠它收敛）
+  routes:
+    - matchers: [severity="critical"]
+      receiver: critical-email
+      continue: true             # 继续往下匹配，critical 同时进 webhook
+    - matchers: [severity=~"warning|critical"]
+      receiver: team-webhook
+
+receivers:
+  - name: default
+    webhook_configs:
+      # 企业微信机器人示例：https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<KEY>
+      # 飞书自定义机器人：url = https://open.feishu.cn/open-apis/bot/v2/hook/<TOKEN>，
+      #   若开了签名校验再加 secret: "<SECRET>"（Alertmanager 0.26+ webhook 不支持 secret 字段 →
+      #   飞书签名要经通用 webhook 网关或去掉签名校验；不确定就走团队聚合 webhook）。
+      - url: "<团队企微/飞书聚合 webhook 地址>"
+        # http_config:
+        #   headers:
+        #     Content-Type: application/json
+
+  - name: critical-email
+    email_configs:
+      - to: "<oncall@your-team.com>"
+        from: "<alertmanager@your-team.com>"
+        smarthost: smtp.example.com:465
+        auth_username: "<账号>"
+        auth_password: "<密钥；建议用 <file:/path> 或 secret 引用不落明文>"
+        # send_resolved: true
+
+  - name: team-webhook
+    webhook_configs:
+      - url: "<团队告警聚合 webhook，可选>"

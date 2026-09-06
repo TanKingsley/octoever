@@ -1,0 +1,52 @@
+# OctoEver 监控 sidecar 叠加层 —— 与根目录 docker-compose.yml 叠加使用（在仓库根目录执行）：
+#
+#   docker compose -f docker-compose.yml -f deploy/monitoring/docker-compose.monitoring.yml up -d \
+#     prometheus alertmanager cadvisor
+#
+# 追加：prometheus（采集+规则）+ alertmanager（投递）+ cadvisor（容器重启/OOM/真实资源 宿主侧真值）。
+# 停止/下线：docker compose -f docker-compose.yml -f deploy/monitoring/docker-compose.monitoring.yml stop|down
+# 说明：多 -f 时相对路径按「第一个文件所在目录（= 仓库根）」解析，故卷写 ./deploy/monitoring/...。
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: octoever-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d   # 大盘可回溯 30 天；磁盘紧张调 7d
+    volumes:
+      - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./data/prometheus:/prometheus
+    ports:
+      - "9090:9090"     # Prometheus 大盘入口；生产建议反代后仅内网暴露
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: octoever-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      # - --log.level=debug   # 排查投递问题时临时打开
+    volumes:
+      - ./deploy/monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    restart: unless-stopped
+
+  # 容器级指标（重启检测 + 真实资源）：cAdvisor 需访问宿主 Docker 守护进程。
+  # ⚠️ 安全边界：能读 docker.sock ≈ 宿主 root —— 仅在受信宿主上与主服务同机启用；
+  #    若安全策略不允许挂 docker.sock：删本服务 + prometheus.yml 的 cadvisor job + alerts.yml
+  #    里两条容器规则（仅保留 OctoEverProcessDown 的 up 告警）。
+  # 镜像为 gcr.io；拉不动时换镜像源如 docker.m.daocloud.io/gcr.io/cadvisor/cadvisor。
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: octoever-cadvisor
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    privileged: true
+    devices:
+      - /dev/kmsg
+    restart: unless-stopped
