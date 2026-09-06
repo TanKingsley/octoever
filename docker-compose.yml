@@ -1,6 +1,12 @@
 services:
   octoever:
-    build: .
+    build:
+      context: .
+      args:
+        # 可选 JS 渲染镜像（fetch.render="playwright"）：默认关。需要时：
+        #   ENABLE_PLAYWRIGHT=1 docker compose build octoever && docker compose up -d
+        # 生效（首次构建下载 chromium ~150MB + 系统库）。之后日常代码改动仍 git pull + restart。
+        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}
     image: octoever:latest
     container_name: octoever
     ports:
@@ -68,7 +74,12 @@ services:
 
   # Reranker Server —— 独立 Cross-Encoder 精排服务，进程隔离
   reranker:
-    build: .
+    build:
+      context: .
+      args:
+        # 与 octoever 同镜像名同 Dockerfile —— 传同一 arg 保证两服务镜像内容一致（chromium 对
+        # reranker 无用但不可分镜像，仅占磁盘；不要在此给不同值，否则同名镜像互相覆盖）。
+        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}
     image: octoever:latest
     container_name: octoever-reranker
     ports:
