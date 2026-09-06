@@ -5,6 +5,10 @@ task_id = crawl_runs.id，让「任务记录 → 版本快照 → 落库表」�
 
 _run_state 原在 routes.py（进程内存态，GET /sources 的 run_state 展示），迁至此以便
 调度器与路由共用同一并发守卫（运行中 → 不重复启动）。
+
+run 级租约（2026-09-06）：per-source 分布式锁从「仅建行临界区持有」改为「整轮执行持有」
+（launch 获取、_execute_run finally 释放）。进程崩溃 → GET_LOCK 随连接自动释放 → 重启后
+首个 launch 拿到锁即知无活持有者，running 残留可直接接管（不再等 crawl_stale_run_hours 超窗）。
 """
 
 from __future__ import annotations
@@ -13,7 +17,6 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime
 
 from ..config import settings
 from ..utils.tracing import trace_context
@@ -39,6 +42,38 @@ _cancel_lock = asyncio.Lock()
 # shutdown 时 drain_inflight_runs 排干等待，超时取消 → _execute_run 的
 # asyncio.CancelledError 分支尽力按 status=cancelled 回写，回写失败由 stale 清扫兜底。
 _INFLIGHT: set[asyncio.Task] = set()
+
+
+class _RunLease:
+    """per-source 运行租约：launch 持有、_execute_run finally 释放；进程崩溃连接断开自动释放。
+
+    手动驱动 distributed_lock 的 async CM（launch 获取、后台任务跨协程收尾释放），
+    release() 幂等 —— launch 早退异常路径与任务 finally 都会各调一次，仅首个生效。
+
+    MySQL：GET_LOCK 随独立 NullPool 连接存活；进程死 → 连接关 → 锁自动释放（崩溃恢复前提）。
+    SQLite/非 MySQL：进程内 threading.Lock，单进程语义（进程内 _run_state 仍是第一守卫）。
+    """
+
+    def __init__(self, name: str, timeout: float = 5.0):
+        self._cm = distributed_lock(name, timeout)
+        self._held = False
+        self._released = False
+
+    async def acquire(self) -> bool:
+        if self._released:
+            return False
+        self._held = await self._cm.__aenter__()
+        return self._held
+
+    async def release(self) -> None:
+        if self._released or not self._held:
+            return
+        self._released = True
+        try:
+            await self._cm.__aexit__(None, None, None)
+        except Exception as e:
+            # 释放失败不致命：GET_LOCK 随连接关闭兜底释放（D7 语义）
+            logger.warning("⚠️ 运行租约释放异常（连接关闭兜底释放）: %s", e)
 
 
 def get_run_state(source_id: str) -> dict:
@@ -93,9 +128,10 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
     manual / 历史分支 continuous=False 走原路径。`reuse_run_id` 仅日志断言用（重试复用父行）。
     配额 reserve 在 continuous 下写进**轮次账本行** fetched 占坑，不污染父行累计。
 
-    跨进程单飞（P0 生产加固）：per-source 分布式锁（crawl:run:{tenant}:{sid}，抢锁超时 5s，
-    抢不到 = 另有实例在做 → 409）；锁内再查 crawl_runs 现有 running 行 —— 新于
-    `crawl_stale_run_hours` 拒绝，旧于视为进程崩溃残留 → 标记失效后放行。
+    run 级租约单飞（2026-09-06 起）：per-source 锁（crawl:run:{tenant}:{sid}）launch 获取、
+    整轮执行持有、_execute_run finally 释放（_RunLease）。进程崩溃 → GET_LOCK 连接断开自动释放 →
+    重启后首个 launch 拿到锁即知无活持有者，DB 里 running 残留行**直接接管**（不再等
+    `crawl_stale_run_hours` 超窗，崩溃恢复改下一个 due tick）；活实例持锁则抢锁失败 → 409。
     `initial_retry_count`：重试链继承的已累计尝试数（调度重试阶段传入），使 max_retries 全局有效。
     """
     from .quota import QuotaExceeded, budget
@@ -123,32 +159,33 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
 
         sid = source["id"]
         cancel_event = asyncio.Event()
-        stale_hours = max(1, int(settings.crawl_stale_run_hours or 24))
-        async with distributed_lock(f"crawl:run:{tenant_id}:{sid}", timeout=5) as locked:
-            if not locked:
-                # 未获锁 = 竞争方持锁，或锁服务异常（D7 起 fail-closed）。两者都是「无法保证单飞」，
-                # 拒绝启动（锁服务恢复后重试即可）。
+        limit = max(1, min(1000, int(fetch_limit or 200)))
+        # 同进程守卫快检：本进程正在跑该源 → 立即 409（不走租约 5s 抢锁失败的慢路径）
+        cur = _run_state.get(sid)
+        if cur and cur.get("running"):
+            raise RuntimeError("该采集源正在抓取中，请稍候")
+        lease: _RunLease | None = None
+        try:
+            # run 级租约：launch 获取、_execute_run finally 释放（整轮持有）。进程崩溃 →
+            # GET_LOCK 连接断开自动释放 → 重启后首个 launch 拿锁即知无活持有者 → 残留可直接接管；
+            # 活实例持锁 → 5s 抢锁失败 → 409（同源单飞，比 age 启发更强）。
+            lease = _RunLease(f"crawl:run:{tenant_id}:{sid}", timeout=5)
+            if not await lease.acquire():
+                # 未获锁 = 活实例正在跑同源，或锁服务异常（D7 起 fail-closed）→ 无法保证单飞，拒绝
                 raise RuntimeError("该采集源正在抓取中（或分布式锁暂不可用），请稍候")
             async with _run_state_lock:
                 cur = _run_state.get(sid)
                 if cur and cur.get("running"):
                     raise RuntimeError("该采集源正在抓取中，请稍候")
-                # 跨进程单飞（DB 侧）：已有 running 行 → 新鲜拒绝 / 超期视为崩溃残留放行
+                # 跨进程单飞（DB 侧）：持锁成功 ⟹ 无活持有者 ⟹ running 残留行必属崩溃进程 → 直接接管
                 existing = find_active_run(tenant_id, sid)
                 if existing:
-                    try:
-                        started = datetime.strptime(existing.get("started_at") or "", "%Y-%m-%d %H:%M:%S")
-                        age_hours = (datetime.now() - started).total_seconds() / 3600.0
-                    except ValueError:
-                        age_hours = 0.0  # 解析失败视为新鲜 → 保守拒绝
-                    if age_hours < stale_hours:
-                        raise RuntimeError("该采集源正在抓取中，请稍候")
                     if existing.get("continuous"):
-                        fail_continuous_run(existing["id"], "运行超时被标记为失效（进程可能已崩溃）")
+                        fail_continuous_run(existing["id"], "运行被接管：前持有进程已退出（崩溃残留）")
                     else:
                         finish_run(existing["id"], status="error", fetched=0, produced=0,
-                                   error="运行超时被标记为失效（进程可能已崩溃）")
-                    logger.info("[爬取运行][%s] 标记崩溃残留 running 行为失效: run_id=%s", sid, existing["id"])
+                                   error="运行被接管：前持有进程已退出（崩溃残留）")
+                    logger.info("[爬取运行][%s] 接管崩溃残留 running 行: run_id=%s", sid, existing["id"])
                 if continuous:
                     started = start_continuous_round(
                         tenant_id, sid, source.get("name", ""), trigger=trigger,
@@ -174,10 +211,16 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
                 metrics.set_running(tenant_id, _running_count())
                 async with _cancel_lock:
                     _cancel_by_run_id[run_id] = cancel_event
-    limit = max(1, min(1000, int(fetch_limit or 200)))
-    task = asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event, budget_remaining,
-                                            trigger=trigger, continuous=continuous,
-                                            round_id=round_id))
+            task = asyncio.create_task(_execute_run(source, tenant_id, run_id, limit, cancel_event,
+                                                    budget_remaining, trigger=trigger,
+                                                    continuous=continuous, round_id=round_id,
+                                                    lease=lease))
+        except BaseException:
+            # 早退（acquire 失败 / 建行前异常 / create_task 失败）：任务未生成，只有这里释放租约；
+            # release() 幂等，正常路径由 _execute_run finally 释放
+            if lease is not None:
+                await lease.release()
+            raise
     # 登记在跑任务：优雅停机排干 + 完成即出集（done_callback 收到 task 参数，set.discard 直接吞）
     _INFLIGHT.add(task)
     task.add_done_callback(_INFLIGHT.discard)
@@ -210,7 +253,8 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
                        cancel_event: asyncio.Event | None = None,
                        fetch_budget: int | None = None,
                        trigger: str = "manual", continuous: bool = False,
-                       round_id: int | None = None) -> None:
+                       round_id: int | None = None,
+                       lease: _RunLease | None = None) -> None:
     """后台执行：run_crawl → 漂移评估 → 落库/快照 → 任务行完成回写。异常写 error 不悬挂。
 
     手动终止（stop 端点置位 cancel_event → run_crawl 抛 CrawlCancelled）按
@@ -405,6 +449,10 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
                 "produced": produced,
                 "error": error,
             })
+            # 释放 run 级租约（2026-09-06）：终局回写行之后才释放锁 → 不存在「锁空 + 行仍 running」
+            # 窗口；CancelledError / 普通异常都走本 finally → 都释放。进程崩溃则由连接断开兜底。
+            if lease is not None:
+                await lease.release()
 
 
 async def _send_crawl_alert(source: dict, tenant_id: str, message: str, *,

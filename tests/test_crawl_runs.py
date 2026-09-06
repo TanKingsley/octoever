@@ -1211,3 +1211,123 @@ class TestVersioningDelivery:
         assert vid is not None
         with pytest.raises(ValueError):
             restore_version("default", vid)
+
+
+# ───────────────────────── run 级租约（v0.41.1 崩溃恢复改分钟级）─────────────────────────
+
+class TestRunLeaseTakeover:
+    """run 级持锁（_RunLease）：launch 拿锁 → 整轮执行持有 → _execute_run finally 释放。
+
+    崩溃残留（DB running 行、无活持有者）→ launch 拿锁成功即知必属崩溃进程 → **无条件接管**，
+    不再等 crawl_stale_run_hours（默认 24h）超窗；活实例持锁 → 抢锁失败 RuntimeError（比 age
+    启发更强）；正常收尾释放锁 → 同源可立即再启动（防 release 泄漏卡死源）。
+    """
+
+    @staticmethod
+    def _fake_engine(monkeypatch, fetched=1):
+        """引擎换假实现：立即完成、零产出 → 不触碰业务库/landing（空产出 persist 短路）。"""
+        import octoever.crawl.engine as crawl_engine
+
+        async def _fake(source, **kw):
+            kw.get("stats")["fetched"] = fetched
+            return []
+
+        monkeypatch.setattr(crawl_engine, "run_crawl", _fake)
+
+    async def _wait_terminal(self, run_id):
+        for _ in range(100):
+            r = get_run("default", run_id)
+            if r and r["status"] != "running":
+                return r
+            await asyncio.sleep(0.02)
+        raise AssertionError(f"run_id={run_id} 未在超时内收尾")
+
+    def test_manual_crash_residue_reclaimed_immediately(self, monkeypatch):
+        """普通行崩溃残留（近期 running、无活持有者）→ launch_run 拿锁即接管，不再等 age 超窗。"""
+        from octoever.crawl import runner
+        src = _approved_source()
+        sid = src["id"]
+        crashed = start_run("default", sid, src["name"], "manual")  # 崩溃残留：running 永不 finish
+        self._fake_engine(monkeypatch)
+        out: dict = {}
+
+        async def _main():
+            res = await runner.launch_run(src, "default", trigger="manual")
+            out["new_id"] = res["run_id"]
+            await self._wait_terminal(res["run_id"])
+
+        asyncio.run(_main())
+        assert out["new_id"] != crashed                       # 另开新行
+        old = get_run("default", crashed)
+        assert old["status"] == "error"
+        assert "接管" in (old["error"] or "")                 # 接管残留标记
+        assert get_run("default", out["new_id"])["status"] == "success"
+
+    def test_continuous_crash_residue_parent_reclaimed(self, monkeypatch):
+        """持续父行崩溃残留 → launch_run(continuous=True) 接管父行 + 级联旧账本轮 error + 开新轮。"""
+        from octoever.crawl import runner
+        from octoever.crawl.runs_store import start_continuous_round
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlRound
+        src = _approved_source()
+        sid = src["id"]
+        r0 = start_continuous_round("default", sid, src["name"], trigger="schedule")
+        parent_id, round1_id = int(r0["run_id"]), int(r0["round_id"])
+        self._fake_engine(monkeypatch)
+
+        async def _main():
+            res = await runner.launch_run(src, "default", trigger="schedule", continuous=True)
+            assert int(res["run_id"]) == parent_id            # 常驻父行复用，不另起新行
+            await self._wait_terminal(parent_id)
+
+        asyncio.run(_main())
+        parent = get_run("default", parent_id)
+        assert parent["continuous"] is True and parent["status"] == "success"  # 新轮成功 → resting
+        session = get_meta_session()
+        try:
+            rounds = session.query(CrawlRound).filter(CrawlRound.run_id == parent_id).all()
+        finally:
+            session.close()
+        assert len(rounds) == 2                               # 旧崩溃轮 + 接管新轮
+        old_round = next(x for x in rounds if x.id == round1_id)
+        assert old_round.status == "error"
+        assert "接管" in (old_round.error or "")              # 级联旧账本轮标失效
+        assert any(x.status == "success" for x in rounds)
+
+    def test_live_holder_blocked_same_source(self, monkeypatch):
+        """活实例正持 run 锁（多实例模拟）→ launch_run 抢锁失败 RuntimeError，不靠 age 启发。"""
+        from octoever.crawl import runner
+        from octoever.crawl.locks import distributed_lock
+        src = _approved_source()
+        sid = src["id"]
+        self._fake_engine(monkeypatch)
+        out: dict = {}
+
+        async def _main():
+            async with distributed_lock(f"crawl:run:default:{sid}", timeout=0) as held:
+                assert held is True
+                with pytest.raises(RuntimeError):
+                    await runner.launch_run(src, "default", trigger="manual")
+            # 锁释放后同源立即可再启动 → 证明拦下它的是「活持有者」，不是残留状态
+            res = await runner.launch_run(src, "default", trigger="manual")
+            out["run_id"] = res["run_id"]
+            await self._wait_terminal(res["run_id"])
+
+        asyncio.run(_main())
+        assert get_run("default", out["run_id"])["status"] == "success"
+
+    def test_lease_released_after_normal_finish(self, monkeypatch):
+        """正常收尾释放 run 锁 → 结束后同源可立即再启动（防 release 泄漏把源永久卡死）。"""
+        from octoever.crawl import runner
+        src = _approved_source()
+        self._fake_engine(monkeypatch)
+
+        async def _main():
+            r1 = await runner.launch_run(src, "default", trigger="manual")
+            await self._wait_terminal(r1["run_id"])
+            r2 = await runner.launch_run(src, "default", trigger="manual")  # 未释放则 SQLite 本地锁在此 409/挂起
+            await self._wait_terminal(r2["run_id"])
+            return r2["run_id"]
+
+        run2 = asyncio.run(_main())
+        assert get_run("default", run2)["status"] == "success"

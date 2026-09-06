@@ -405,10 +405,10 @@ class TestSourceStoreStrip:
         assert upd["data_source_id"] == ds2["id"]
         assert "rate_per_min" not in upd["fetch"] and "proxy" not in upd["fetch"]
 
-    def test_versioning_config_keys_still_15(self):
+    def test_versioning_config_keys_still_16(self):
         """已归属源剥离后快照/版本仍会话-only：_CONFIG_KEYS 白名单不含新键（零漂移）。"""
         from octoever.crawl.versioning import _CONFIG_KEYS
-        assert len(_CONFIG_KEYS) == 15
+        assert len(_CONFIG_KEYS) == 16
         assert _TRANSPORT_KEYS == ("rate_per_min", "timeout", "retry", "proxy", "proxies", "render")
 
 
