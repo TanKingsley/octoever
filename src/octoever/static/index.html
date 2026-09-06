@@ -104,20 +104,20 @@
   <audit-log-modal v-if="App.auditLogOpen" :open="App.auditLogOpen" @close="App.auditLogOpen=false"></audit-log-modal>
 </div>
 
-<script src="/js/lib/vue/vue.global.prod.js?v=20250713"></script>
-<script src="/js/lib/echarts/echarts.min.js?v=20250713"></script>
-<script src="/js/lib/echarts/echarts-wordcloud.min.js?v=1"></script>
-<script src="/js/lib/codemirror/codemirror.min.js?v=20250713"></script>
-<script src="/js/lib/codemirror/mode/sql/sql.js?v=20250713"></script>
-<script src="/js/lib/marked/marked.min.js?v=20260823"></script>
-<script src="/js/lib/dompurify/purify.min.js?v=20260823"></script>
-<script src="/js/lib/highlight/highlight.min.js?v=20260823"></script>
-<script src="/js/i18n.js?v={{CACHE_VER}}"></script>
-<script src="/js/stores/app-store.js?v={{CACHE_VER}}"></script>
-<script src="/js/stores/query-store.js?v={{CACHE_VER}}"></script>
-<script src="/js/stores/query-schema.js?v={{CACHE_VER}}"></script>
-<script src="/js/stores/query-history.js?v={{CACHE_VER}}"></script>
-<script src="/js/icons.js?v={{CACHE_VER}}"></script>
-<script src="/js/app.js?v={{CACHE_VER}}"></script>
+<!-- 严禁 async / 严禁乱序：Vue→库→i18n→stores→icons→app.js 全局链依赖文档序。
+     echarts.min.js / echarts-wordcloud.min.js 已移出首帧，由 app.js ensureECharts 按需注入（URL 的 ?v= 须与注入器一致）。 -->
+<script defer src="/js/lib/vue/vue.global.prod.js?v=20250713"></script>
+<script defer src="/js/lib/codemirror/codemirror.min.js?v=20250713"></script>
+<script defer src="/js/lib/codemirror/mode/sql/sql.js?v=20250713"></script>
+<script defer src="/js/lib/marked/marked.min.js?v=20260823"></script>
+<script defer src="/js/lib/dompurify/purify.min.js?v=20260823"></script>
+<script defer src="/js/lib/highlight/highlight.min.js?v=20260823"></script>
+<script defer src="/js/i18n.js?v={{CACHE_VER}}"></script>
+<script defer src="/js/stores/app-store.js?v={{CACHE_VER}}"></script>
+<script defer src="/js/stores/query-store.js?v={{CACHE_VER}}"></script>
+<script defer src="/js/stores/query-schema.js?v={{CACHE_VER}}"></script>
+<script defer src="/js/stores/query-history.js?v={{CACHE_VER}}"></script>
+<script defer src="/js/icons.js?v={{CACHE_VER}}"></script>
+<script defer src="/js/app.js?v={{CACHE_VER}}"></script>
 </body>
 </html>

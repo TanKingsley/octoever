@@ -227,6 +227,7 @@ async def healthz() -> dict:
 
 # 静态资源禁用缓存（开发阶段，js/css 修改后立即生效）
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request as StarletteRequest
 class NoCacheStaticMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: StarletteRequest, call_next):
@@ -276,6 +277,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# HTTP gzip：静态 js/css（app.js/vue 等百 KB~MB 级）与落地页 HTML 收益最大。
+# text/event-stream 在 starlette 1.6.0 DEFAULT_EXCLUDED_CONTENT_TYPES 内 → 4 个 SSE
+# （query/stream、dml/notifications/stream、chains/extraction progress）自动旁路，不被压缩/缓冲。
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 app.include_router(router)
 from .admin import admin_router

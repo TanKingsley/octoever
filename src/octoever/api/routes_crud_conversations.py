@@ -19,13 +19,12 @@ router = APIRouter()
 @router.get("/conversations", response_model=list[ConversationOut])
 async def list_conversations(request: Request):
     store = get_conversation_store(get_tenant(request))
-    convs = store.list_all()
     return [
         ConversationOut(
             id=c.id, title=c.title, created_at=c.created_at,
-            updated_at=c.updated_at, turn_count=store.count_turns(c.id),
+            updated_at=c.updated_at, turn_count=n,
         )
-        for c in convs
+        for c, n in store.list_with_counts()   # 单条 GROUP BY，替代逐条 count_turns 的 N+1
     ]
 
 

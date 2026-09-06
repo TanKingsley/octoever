@@ -156,6 +156,31 @@ class ConversationStore:
         finally:
             session.close()
 
+    def list_with_counts(self) -> list[tuple[Conversation, int]]:
+        """一次 LEFT JOIN + GROUP BY 返回全部会话及各自轮次数（updated_at 倒序）。
+
+        替代 list_all + 逐条 count_turns 的 N+1（后者每条会话都新开一次 session + COUNT 查询，
+        会话数百时单请求即数百次 DB 往返，首页 /conversations 慢的根因）。语义与
+        list_all + count_turns 一致：0 轮会话 turn_count=0，顺序同 updated_at 倒序。
+        """
+        from sqlalchemy import func as sa_func
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import Conversation as ConvModel, ConversationTurn as TurnModel
+
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(ConvModel, sa_func.count(TurnModel.id))
+                .outerjoin(TurnModel, TurnModel.conversation_id == ConvModel.id)
+                .filter(ConvModel.tenant_id == self._tenant_id)
+                .group_by(ConvModel.id)
+                .order_by(ConvModel.updated_at.desc())
+                .all()
+            )
+            return [(self._orm_to_conv(c), int(n or 0)) for c, n in rows]
+        finally:
+            session.close()
+
     def get(self, conv_id: str) -> Conversation | None:
         from ..models.base import get_meta_session
         from ..models.nl2sql import Conversation as ConvModel

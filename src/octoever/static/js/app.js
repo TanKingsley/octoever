@@ -3,6 +3,47 @@ console.log('[OctoEver] app.js loaded');
 const { createApp } = Vue;
 var App = window.AppStore, Q = window.QueryStore;
 
+/* ===== echarts 懒加载注入器 =====
+ * echarts.min.js(~1MB) 与 echarts-wordcloud.min.js(~16KB) 已从 index.html 首帧移除，
+ * 改为 chart-view / ERModal / semantic 首次绘图时才注入。
+ * URL 的 ?v= 必须与原标签及后端 NoCacheStatic「带 ?v= 则长期缓存」规则一致（升级 vendored 库须两处同改）。
+ * 接口：ensureECharts(needWordcloud) -> Promise<void>
+ *   false/省略：仅确保 echarts 全局可用（表关系图谱 / 语义图谱）
+ *   true：先加载 echarts，再在其后加载 wordcloud（词云，必须在 echarts 之后，否则 UMD 读 window.echarts 抛错）
+ * 幂等 + 并发去重 + onload 校验 + onerror 可重试（失败会删缓存条目，下次用户动作重新拉取）。 */
+(function () {
+  var ECH_URL = '/js/lib/echarts/echarts.min.js?v=20250713';
+  var WC_URL  = '/js/lib/echarts/echarts-wordcloud.min.js?v=1';
+  var cache = Object.create(null);            // url -> Promise<void>
+
+  function inject(url, verify) {
+    if (cache[url]) return cache[url];        // 同资源并发调用只发一次请求
+    var p = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = url;
+      s.onload = function () {
+        s.remove();
+        if (verify && !verify()) { delete cache[url]; reject(new Error('脚本未生效: ' + url)); }
+        else { resolve(); }
+      };
+      s.onerror = function () { s.remove(); delete cache[url]; reject(new Error('加载失败: ' + url)); };
+      (document.head || document.documentElement).appendChild(s);
+    });
+    cache[url] = p;
+    return p;
+  }
+
+  window.ensureECharts = function (needWordcloud) {
+    var echartsReady = window.echarts
+      ? Promise.resolve()
+      : inject(ECH_URL, function () { return !!window.echarts; });
+    return needWordcloud ? echartsReady.then(function () { return inject(WC_URL); }) : echartsReady;
+  };
+
+  // 三处调用点共用的容器内失败占位文案（缺库/离线时显示，不白屏）
+  window.CHART_LOAD_ERR_HTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:180px;color:var(--text-muted);font-size:13px">图表组件加载失败，请稍后重试</div>';
+})();
+
 /* ===== Markdown 渲染（RAG / AI 回答的正文与代码块） =====
  * marked 解析 + DOMPurify 净化后输出安全 HTML（v-html 用）；代码块走 highlight.js
  * 语法高亮（language-x 命中→按语言高亮，未命中→自动检测）；任一库缺失或解析失败
@@ -1033,7 +1074,19 @@ app.component('chart-view', {
   props: ['columns','rows'],
   data() { return { type:'bar', xIdx:0, yIdx:1, y2Idx:2, chart:null, stackOn:false }; },
   mounted() { this.$nextTick(()=>this.render()); },
-  methods: { render() { const el=document.getElementById('chart-container'); if(!el)return; if(this.chart)this.chart.dispose(); this.chart=echarts.init(el); const xD=this.rows.map(r=>r[this.xIdx]); const yD=this.rows.map(r=>parseFloat(r[this.yIdx])||0); if(this.type==='metric-gauge'){ this.chart.setOption({series:[{type:'gauge',detail:{formatter:'{value}',fontSize:32},data:[{value:yD[0]||0,name:xD[0]||'值'}]}]}); return; } const t=this.type; const noAxis=t==='pie'||t==='funnel'||t==='treemap'||t==='sunburst'||t==='wordcloud'; const opt={tooltip:{trigger:'axis'},grid:{left:60,right:24,top:10,bottom:40},xAxis:noAxis?null:{type:'category',data:xD,axisLabel:{rotate:30,fontSize:10}},yAxis:t==='hbar'?{type:'category',data:xD,axisLabel:{fontSize:10}}:noAxis?null:{type:'value',axisLabel:{fontSize:10}}}; if(t==='pie'){ opt.series=[{type:'pie',radius:['30%','65%'],data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='funnel'){ opt.series=[{type:'funnel',sort:'descending',data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='scatter'){ opt.series=[{type:'scatter',data:yD.map((v,i)=>[xD[i],v])}]; opt.xAxis={type:'value'};opt.yAxis={type:'value'}; }else if(t==='hbar'){ opt.xAxis={type:'value',axisLabel:{fontSize:10}};opt.yAxis={type:'category',data:xD,axisLabel:{fontSize:10}};opt.grid={left:70,right:24,top:10,bottom:30};opt.series=[{type:'bar',data:yD}]; }else if(t==='combo'){ const yD2=this.rows.map(r=>parseFloat(r[this.y2Idx])||0); opt.series=[{type:'bar',data:yD},{type:'line',data:yD2,smooth:true}]; if(yD2.length>0)opt.yAxis=[{type:'value'},{type:'value'}]; }else if(t==='radar'){ opt.radar={indicator:xD.map(n=>({name:String(n),max:Math.max(...yD)*1.2}))};opt.series=[{type:'radar',data:[{value:yD}]}];opt.xAxis=null;opt.yAxis=null; }else if(t==='heatmap'){ opt.xAxis={type:'category',data:[''],axisLabel:{show:false}};opt.yAxis={type:'category',data:xD,axisLabel:{fontSize:10}};opt.series=[{type:'heatmap',data:xD.map((n,i)=>[0,i,yD[i]]),label:{show:true,fontSize:10}}];opt.visualMap={min:0,max:Math.max(...yD),calculable:true,orient:'vertical',right:0,top:'center'}; }else if(t==='treemap'){ opt.series=[{type:'treemap',data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='sunburst'){ opt.series=[{type:'sunburst',data:xD.map((n,i)=>({name:String(n),value:yD[i]})),radius:[0,'90%']}]; }else if(t==='wordcloud'){ opt.series=[{type:'wordCloud',shape:'circle',sizeRange:[14,48],rotationRange:[-45,45],gridSize:6,drawOutOfBound:false,data:xD.map((n,i)=>({name:String(n),value:Math.max(yD[i],1)}))}]; }else if(t==='area'){ opt.series=[{type:'line',areaStyle:{},data:yD,smooth:true}]; }else if(t==='stackBar'){ opt.series=[{type:'bar',data:yD,stack:'total'}]; }else{ opt.series=[{type:t,data:yD,smooth:t==='line'}]; } this.chart.setOption(opt); } },
+  methods: {
+    render() {
+      var el = document.getElementById('chart-container'); if (!el) return;
+      var self = this; var needWordcloud = (this.type === 'wordcloud');
+      ensureECharts(needWordcloud)
+        .then(function () { if (!document.contains(el)) return; self._renderChart(el); })
+        .catch(function () {
+          if (self.chart) { try { self.chart.dispose(); } catch (e) {} self.chart = null; }
+          if (document.contains(el)) el.innerHTML = window.CHART_LOAD_ERR_HTML;
+          Q.toast('图表组件加载失败，请稍后重试', 'error');
+        });
+    },
+    _renderChart(_el) { const el = _el || document.getElementById('chart-container'); if (!el) return; if (this.chart) this.chart.dispose(); this.chart = echarts.init(el); const xD=this.rows.map(r=>r[this.xIdx]); const yD=this.rows.map(r=>parseFloat(r[this.yIdx])||0); if(this.type==='metric-gauge'){ this.chart.setOption({series:[{type:'gauge',detail:{formatter:'{value}',fontSize:32},data:[{value:yD[0]||0,name:xD[0]||'值'}]}]}); return; } const t=this.type; const noAxis=t==='pie'||t==='funnel'||t==='treemap'||t==='sunburst'||t==='wordcloud'; const opt={tooltip:{trigger:'axis'},grid:{left:60,right:24,top:10,bottom:40},xAxis:noAxis?null:{type:'category',data:xD,axisLabel:{rotate:30,fontSize:10}},yAxis:t==='hbar'?{type:'category',data:xD,axisLabel:{fontSize:10}}:noAxis?null:{type:'value',axisLabel:{fontSize:10}}}; if(t==='pie'){ opt.series=[{type:'pie',radius:['30%','65%'],data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='funnel'){ opt.series=[{type:'funnel',sort:'descending',data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='scatter'){ opt.series=[{type:'scatter',data:yD.map((v,i)=>[xD[i],v])}]; opt.xAxis={type:'value'};opt.yAxis={type:'value'}; }else if(t==='hbar'){ opt.xAxis={type:'value',axisLabel:{fontSize:10}};opt.yAxis={type:'category',data:xD,axisLabel:{fontSize:10}};opt.grid={left:70,right:24,top:10,bottom:30};opt.series=[{type:'bar',data:yD}]; }else if(t==='combo'){ const yD2=this.rows.map(r=>parseFloat(r[this.y2Idx])||0); opt.series=[{type:'bar',data:yD},{type:'line',data:yD2,smooth:true}]; if(yD2.length>0)opt.yAxis=[{type:'value'},{type:'value'}]; }else if(t==='radar'){ opt.radar={indicator:xD.map(n=>({name:String(n),max:Math.max(...yD)*1.2}))};opt.series=[{type:'radar',data:[{value:yD}]}];opt.xAxis=null;opt.yAxis=null; }else if(t==='heatmap'){ opt.xAxis={type:'category',data:[''],axisLabel:{show:false}};opt.yAxis={type:'category',data:xD,axisLabel:{fontSize:10}};opt.series=[{type:'heatmap',data:xD.map((n,i)=>[0,i,yD[i]]),label:{show:true,fontSize:10}}];opt.visualMap={min:0,max:Math.max(...yD),calculable:true,orient:'vertical',right:0,top:'center'}; }else if(t==='treemap'){ opt.series=[{type:'treemap',data:xD.map((n,i)=>({name:String(n),value:yD[i]}))}]; }else if(t==='sunburst'){ opt.series=[{type:'sunburst',data:xD.map((n,i)=>({name:String(n),value:yD[i]})),radius:[0,'90%']}]; }else if(t==='wordcloud'){ opt.series=[{type:'wordCloud',shape:'circle',sizeRange:[14,48],rotationRange:[-45,45],gridSize:6,drawOutOfBound:false,data:xD.map((n,i)=>({name:String(n),value:Math.max(yD[i],1)}))}]; }else if(t==='area'){ opt.series=[{type:'line',areaStyle:{},data:yD,smooth:true}]; }else if(t==='stackBar'){ opt.series=[{type:'bar',data:yD,stack:'total'}]; }else{ opt.series=[{type:t,data:yD,smooth:t==='line'}]; } this.chart.setOption(opt); } },
   watch: { type() { this.$nextTick(()=>this.render()); }, xIdx() { this.render(); }, yIdx() { this.render(); }, y2Idx() { this.render(); } },
   template: `<div><div class="chart-config"><label>图表: <select v-model="type" style="max-width:90px"><option value="bar">柱状图</option><option value="hbar">条形图</option><option value="stackBar">堆叠柱状</option><option value="line">折线图</option><option value="area">面积图</option><option value="combo">组合图</option><option value="pie">饼图</option><option value="funnel">漏斗图</option><option value="scatter">散点图</option><option value="radar">雷达图</option><option value="heatmap">热力图</option><option value="treemap">矩形树图</option><option value="sunburst">旭日图</option><option value="metric-gauge">仪表盘</option><option value="wordcloud">词云</option></select></label><label>X轴: <select v-model.number="xIdx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><label v-if="type!=='metric-gauge'&&type!=='wordcloud'">Y轴: <select v-model.number="yIdx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><label v-if="type==='combo'">Y2: <select v-model.number="y2Idx"><option v-for="(c,i) in columns" :value="i">{{ c }}</option></select></label><button class="btn btn-sm btn-ghost" @click="render">${Icons.refresh}</button></div><div id="chart-container"></div></div>`,
 });
@@ -1423,13 +1476,21 @@ app.component('query-controls', {
 const ERModal = Vue.reactive({ open:false, schema:[], chart:null });
 ERModal.render = () => {
   const el = document.getElementById('er-chart'); if(!el)return;
-  if(ERModal.chart)ERModal.chart.dispose();
-  ERModal.chart = echarts.init(el);
-  const nodes=ERModal.schema.map(t=>({name:t.name,symbolSize:Math.max(40,Math.min(70,(t.columns?.length||0)*6+30)),label:{show:true,fontSize:12,fontWeight:'bold'}}));
-  const nameSet=new Set(nodes.map(n=>n.name));
-  const links=[];
-  ERModal.schema.forEach(t=>{(t.foreign_keys||[]).forEach(fk=>{if(nameSet.has(fk.referred_table))links.push({source:t.name,target:fk.referred_table,label:{show:true,formatter:fk.column+'->'+fk.referred_column,fontSize:9}});})});
-  ERModal.chart.setOption({tooltip:{},series:[{type:'graph',layout:'force',roam:true,force:{repulsion:300,edgeLength:[150,300]},data:nodes,links,lineStyle:{color:'#94a3b8'},itemStyle:{color:'#4f46e5',borderColor:'#312e81',borderWidth:2},label:{color:App.theme==='dark'?'#e2e8f0':'#1a202c'},emphasis:{focus:'adjacency',lineStyle:{width:3}}}]});
+  ensureECharts(false)
+    .then(() => {
+      if (!document.contains(el) || !ERModal.open) return;   // 下载期间弹层已关闭 → 放弃，下次 open 会重绘
+      if(ERModal.chart)ERModal.chart.dispose();
+      ERModal.chart = echarts.init(el);
+      const nodes=ERModal.schema.map(t=>({name:t.name,symbolSize:Math.max(40,Math.min(70,(t.columns?.length||0)*6+30)),label:{show:true,fontSize:12,fontWeight:'bold'}}));
+      const nameSet=new Set(nodes.map(n=>n.name));
+      const links=[];
+      ERModal.schema.forEach(t=>{(t.foreign_keys||[]).forEach(fk=>{if(nameSet.has(fk.referred_table))links.push({source:t.name,target:fk.referred_table,label:{show:true,formatter:fk.column+'->'+fk.referred_column,fontSize:9}});})});
+      ERModal.chart.setOption({tooltip:{},series:[{type:'graph',layout:'force',roam:true,force:{repulsion:300,edgeLength:[150,300]},data:nodes,links,lineStyle:{color:'#94a3b8'},itemStyle:{color:'#4f46e5',borderColor:'#312e81',borderWidth:2},label:{color:App.theme==='dark'?'#e2e8f0':'#1a202c'},emphasis:{focus:'adjacency',lineStyle:{width:3}}}]});
+    })
+    .catch(() => {
+      if (document.contains(el) && ERModal.open) el.innerHTML = window.CHART_LOAD_ERR_HTML;
+      Q.toast('关系图谱加载失败', 'error');
+    });
 };
 app.component('er-modal', {
   setup() { return { ER: ERModal }; },
@@ -1613,13 +1674,20 @@ app.component('semantic-modal', {
       const re = new RegExp('('+q+')', 'gi');
       return String(text).replace(re, '<mark class="hl">$1</mark>');
     },
-    renderGraph() {
+    async renderGraph() {
       const el = document.getElementById('semantic-graph'); if (!el) return;
       if (this._graph) this._graph.dispose();
       const hasData = (this.sdata.terms||[]).length + (this.sdata.metrics||[]).length + (this.sdata.relations||[]).length > 0;
       if (!hasData) {
         el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px"><div style="text-align:center"><span style="display:inline-flex;opacity:.6">'+Icons.nodes+'</span><br><br>暂无术语/指标/关联数据<br><br><span style="font-size:11px">请在术语/指标 tab 配置数据后查看</span></div></div>'; return;
       }
+      try { await ensureECharts(false); }
+      catch (e) {
+        if (document.contains(el)) el.innerHTML = window.CHART_LOAD_ERR_HTML;
+        Q.toast('图谱组件加载失败', 'error');
+        return;
+      }
+      if (!document.contains(el)) return; // 加载期间切走 graph tab，放弃渲染
       el.style.width = '100%'; el.style.height = '100%';
       const nodes = [], links = [], nameSet = new Set();
         const colors = { term: '#4f46e5', metric: '#059669', table: '#d97706' };
