@@ -1,6 +1,23 @@
 <template>
   <div>
-    <!-- ① 审批设置（超管）：闭环联动 + 审批流 -->
+    <!-- ① 生产就绪度（超管，原驾驶舱常驻横幅迁入）：出厂缺口（自动备份/告警渠道/编排 receiver）未消时提示 -->
+    <div v-if="store.isSuper && ready && ready.items.length" class="wb-ready-banner" role="alert">
+      <div class="wb-ready-head">
+        <span class="wb-ready-dot" aria-hidden="true"></span>
+        <strong>生产就绪度 · {{ ready.items.length }} 项待配置</strong>
+        <button class="wb-ready-dismiss" aria-label="收起" title="收起（本会话）" @click="ready = null">×</button>
+      </div>
+      <ul class="wb-ready-list">
+        <li v-for="it in ready.items" :key="it.key">
+          <b>{{ it.title }}</b>
+          <span class="wb-ready-detail">{{ it.detail }}</span>
+          <a v-if="it.href" class="wb-ready-action" :href="it.href" target="_blank">{{ it.action }}</a>
+          <span v-else class="wb-ready-hint">{{ it.action }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <!-- ② 审批设置（超管）：闭环联动 + 审批流 -->
     <section v-if="store.isSuper" class="sec appr-cfg">
       <div class="sec-head">
         <h3>审批设置</h3>
@@ -38,10 +55,10 @@
       </div>
     </section>
 
-    <!-- ② 超管审批队列 -->
+    <!-- ③ 超管审批队列 -->
     <ApprovalQueue v-if="store.isSuper" @view="s => $emit('check', s)" @reject="s => $emit('reject', s)" />
 
-    <!-- ③ 我的提交 -->
+    <!-- ④ 我的提交 -->
     <section class="sec">
       <div class="sec-head">
         <h3>我的提交 <span class="count">{{ store.mySubmissions.length }}</span></h3>
@@ -100,7 +117,7 @@
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { statusPill } from '../utils/style.js'
@@ -110,6 +127,18 @@ import ApprovalQueue from '../components/ApprovalQueue.vue'
 defineEmits(['check', 'reject', 'edit'])
 const app = useAppStore()
 const store = useSourceStore()
+
+/* B2 生产就绪度（自驾驶舱迁入）：超管进审批页拉一次 /api/v1/admin/readiness，
+   出厂缺口未消时顶部横幅提示；缺口清零（items=[]）自动隐藏。× 收起仅本会话。 */
+const ready = ref(null)
+async function loadReadiness() {
+  if (!store.isSuper) return
+  try {
+    const r = await app.api('/api/v1/admin/readiness', { _silent: true })
+    ready.value = await r.json()
+  } catch (e) { ready.value = null }  // 非超管/接口异常 → 不显示横幅
+}
+onMounted(loadReadiness)
 
 /* G2.3 刷新反馈：loadSources 不置 store.loading，本地 refreshing 驱动 spinner+禁用 */
 const refreshing = ref(false)

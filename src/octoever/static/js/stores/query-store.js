@@ -20,6 +20,15 @@ var _STAGE_LABELS = {
   '8':   'Step 8 · 记录历史',
 };
 
+/* RAG 问答独立 stage 标签（qa_mode=rag 时 think/llm_delta 事件的 step 为 rag_* 语义 id，
+   与 SQL 管线数字编号解耦——不共用 1/2/3… 词表，RAG 各自连续编号 + 域内词） */
+var _RAG_STAGE_LABELS = {
+  'rag_ctx':      'Step 1 · 多轮上下文',
+  'rag_retrieve': 'Step 2 · 检索文档',
+  'rag_generate': 'Step 3 · 生成回答',
+  'rag_check':    'Step 4 · 内容自检',
+};
+
 var QueryStore = reactive({
   /* Current query */
   question: '',
@@ -712,7 +721,7 @@ var QueryStore = reactive({
                 if (m.stages[i].id === evt.step) { blk = m.stages[i]; break; }
               }
               if (!blk) {
-                blk = { id: evt.step, label: _STAGE_LABELS[evt.step] || ('Step ' + evt.step),
+                blk = { id: evt.step, label: _STAGE_LABELS[evt.step] || _RAG_STAGE_LABELS[evt.step] || ('Step ' + evt.step),
                         lines: [], reasoning: '', text: '' };
                 m.stages.push(blk);
               }

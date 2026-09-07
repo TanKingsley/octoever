@@ -14,6 +14,7 @@ meta 库由 conftest 自动重定向临时 SQLite 并在每个测试前清空，
 """
 
 import asyncio
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -169,6 +170,25 @@ class TestContinuousStore:
         assert list_occurrences(T, status="error")[1] == 0
         # 父行（continuous 累计行）不是 occurrence：按 run_id 查任务仍只有父行本身
         assert list_runs(T)[1] == 2  # 父行 + manual
+
+    def test_round_outcomes_persisted_on_occurrence(self):
+        """成功率持久化（连续轮）：finish_continuous_round 把每轮 quality_flags.outcomes 写进账本轮，
+        occurrences 携带 → 前端按轮聚合成功率；父行（累计行）不进 occurrences 不双计。"""
+        res = _open_round()
+        run_id, round_id, round_no = res["run_id"], res["round_id"], res["round_no"]
+        finish_continuous_round(run_id, round_id, status="success", fetched=100, produced=80,
+                                quality_flags=json.dumps(
+                                    {"empty": False, "outcomes": {"ok": 95, "http_5xx": 5}},
+                                    ensure_ascii=False))
+        occ, occ_total = list_occurrences(T)
+        assert occ_total == 1
+        r = occ[0]
+        assert r["round_of"] == run_id and r["round_no"] == round_no and not r["continuous"]
+        assert r["quality_flags"]["outcomes"] == {"ok": 95, "http_5xx": 5}
+        # 父行质量也刷新（最近一轮终局），但不以 occurrence 出现
+        p = get_run(T, run_id)
+        assert p["quality_flags"]["outcomes"] == {"ok": 95, "http_5xx": 5}
+        assert all(not o["continuous"] for o in occ)
 
     def test_retry_reuses_parent_no_new_row(self):
         """错误轮布防在父行单行（retry_count+1/next_retry_at），调度轮不得抢重试排期中父行；

@@ -691,12 +691,12 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
             turns = conv_store.get_query_turns(
                 conversation_id, limit=settings.conversation_context_turns)
             if turns:
-                _think("分析对话上下文，判断是否为追问…", "0.5")
+                _think("分析对话上下文，判断是否为追问…", "rag_ctx")
                 ctx = await contextualize(question, turns)
                 effective_question = ctx.effective_question or question
                 retrieval_query = ctx.retrieval_query or effective_question
                 history_digest = build_history_digest(turns)
-                _think("上下文理解完成，改写=" + str(ctx.rewritten), "0.5")
+                _think("上下文理解完成，改写=" + str(ctx.rewritten), "rag_ctx")
                 logger.info(f"{tag} 多轮上下文 关联 {len(turns)} 轮，"
                             f"改写={ctx.rewritten} 问题「{effective_question[:80]}」")
         except Exception as e:
@@ -738,7 +738,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
                 res = []
             else:
                 # 检索用改写后的自包含问题（无改写时等于原始问题）
-                _think("检索业务文档，匹配相关知识…", "1")
+                _think("检索业务文档，匹配相关知识…", "rag_retrieve")
                 res = await store.test_retrieve(
                     retrieval_query or effective_question,
                     kb_id=effective_kb, top_k=_RAG_TOP_K)
@@ -755,7 +755,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
             # 过滤 rerank 插入的 info 头部行 与 异常项 {error}
             hits = [h for h in res if h.get("source") != "info" and "error" not in h]
             had_hits = bool(hits)
-            _think(f"召回 {len(hits)} 条相关文档" if hits else "未命中相关文档，改用模型回答", "1")
+            _think(f"召回 {len(hits)} 条相关文档" if hits else "未命中相关文档，改用模型回答", "rag_retrieve")
             retr_ms = round((time.perf_counter() - t_retr) * 1000)
             logger.info(f"{tag} 召回 原始 {raw_n} 条 → 过滤后 {len(hits)} 条，检索耗时 {retr_ms}ms")
             for h in hits:
@@ -806,7 +806,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
         user_content = f"【相关资料】\n{context}\n\n【用户问题】\n{effective_question}"
         if history_digest:
             user_content = f"【对话上下文】\n{history_digest}\n\n{user_content}"
-        _think("AI 生成回答…", "5")
+        _think("AI 生成回答…", "rag_generate")
         messages = [SystemMessage(content=sys_prompt), HumanMessage(content=user_content)]
         # 多模型池：按优先级取可用模型生成，失败冷却后切下一模型；池空回退 light_model（单模型）
         pool = _get_rag_pool()
@@ -821,7 +821,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
                     # SSE 流式：思考 + 回答逐段推给前端过程卡（阶段标题显示「AI 生成回答」）
                     full_text, _reasoning, _usage = await astream_completion(
                         cand_llm, messages,
-                        on_chunk=_mk_llm_delta_cb("rag_gen", "5"),
+                        on_chunk=_mk_llm_delta_cb("rag_gen", "rag_generate"),
                         temperature=getattr(cand_llm, "temperature", None) or 0.0,
                         raise_on_failure=True,
                     )
@@ -855,7 +855,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
     # 自检（第二段轻量调用）：有命中且已生成回答时才评估，失败降级不影响答案
     self_check = None
     if llm is not None and had_hits and text:
-        _think("内容自检，核对回答与检索原文…", "6")
+        _think("内容自检，核对回答与检索原文…", "rag_check")
         self_check = await _rag_self_check(effective_question, text, snippets, llm, tag)
 
     # 可靠性判定（硬信号）：基于 top-1 召回分，与模型回答解耦

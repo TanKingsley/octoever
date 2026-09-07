@@ -22,6 +22,7 @@ import threading
 import uuid
 from datetime import datetime
 
+from ..config import settings
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
 from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
@@ -49,7 +50,7 @@ SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 # content_crypt（v0.41）= 正文压缩加密落库开关，纯配置性布尔，非敏感不触发重审批。
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "data_source_id", "template_id", "respect_robots", "user_agent",
-    "fetch", "parse", "schedule", "output", "incremental", "content_crypt",
+    "fetch", "parse", "schedule", "output", "incremental", "content_crypt", "fetch_limit",
     "raw_retention_days", "enabled",
     "drift", "crawl", "alerts",
 )
@@ -164,6 +165,20 @@ def _int(v, default: int) -> int:
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+def _fetch_limit_value(raw) -> int:
+    """单轮抓取条数归一（create/update 落库前）：默认取配置默认、钳到配置上限。
+
+    与 engine.resolve_fetch_limit 同源口径（默认=settings.crawl_fetch_limit_default、
+    上限=settings.crawl_fetch_limit_ceiling，均配置文件/环境变量可改）；None/非法回退默认。
+    """
+    ceiling = max(1, int(settings.crawl_fetch_limit_ceiling or 0) or 2000)
+    default = max(1, int(settings.crawl_fetch_limit_default or 0) or 2000)
+    value = _int(raw, default)
+    if value <= 0:  # 0/空 = 未设 → 回全局默认
+        value = default
+    return max(1, min(ceiling, value))
 
 
 _ALERT_EVENT_TYPES = ("task_failed", "anticrawl_pause", "quality")
@@ -513,6 +528,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "enabled": False,  # 待批准后才允许启用采集
         "incremental": bool(item.get("incremental")),  # 持续增量（v0.34）：列表/sitemap 只抓新 URL
         "content_crypt": bool(item.get("content_crypt")),  # 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-GCM
+        "fetch_limit": _fetch_limit_value(item.get("fetch_limit")),  # 单轮抓取条数（列表/站点地图逐源可设；默认/上限走配置）
         "type": (item.get("type") or "list_page").strip().lower(),
         "seeds": _str_list(item.get("seeds")),
         "allowed_domains": _str_list(item.get("allowed_domains")),
@@ -650,6 +666,8 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                         target[k] = str(patch[k] or "").strip()[:64]  # 纯血缘引用（不触发重审批）
                     elif k == "content_crypt":  # v0.41：布尔化，防 PUT 灌字符串 "false" 恒真（create 同口径）
                         target[k] = bool(patch[k])
+                    elif k == "fetch_limit":  # 单轮抓取条数：整型归一 + 钳制（运行时引擎再同源口径钳一遍）
+                        target[k] = _fetch_limit_value(patch[k])
                     else:
                         target[k] = patch[k]
             # B 轮：整个 _EDITABLE_KEYS 循环之后再剥离（此时最终 data_source_id 已知）——

@@ -135,6 +135,13 @@ class Settings(BaseSettings):
     crawl_whole_site_max_depth: int = 4
     crawl_whole_site_min_content_len: int = 300
 
+    # list_page / sitemap 单轮抓取详情条数：默认值 + 可配上限（配置文件/环境变量可改）。
+    # 前端表单「单轮抓取条数」逐源覆盖（source.fetch_limit），引擎/runner 解析优先级 =
+    # 运行时显式值 > 源级配置 > 本默认，再钳到本上限。整站（whole_site）产出闸同吃本默认，
+    # 实际受各源 crawl.max_pages 页数预算主导。
+    crawl_fetch_limit_default: int = 2000
+    crawl_fetch_limit_ceiling: int = 2000
+
     # 提交审核 / 敏感字段重审时的自动合规检查整体超时（秒）。
     # run_auto_check 内部多轮网络探测（robots + 可达性 + 选择器），单请求超时兜不住整体：
     # 站点慢/挂起时拖住提交请求，超时后按「检查未通过」处理（拒审），不让请求无限悬挂。

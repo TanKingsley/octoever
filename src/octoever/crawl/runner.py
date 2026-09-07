@@ -21,6 +21,7 @@ import time
 from ..config import settings
 from ..utils.tracing import trace_context
 from . import metrics
+from .engine import resolve_fetch_limit
 from .locks import distributed_lock
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ def _running_count() -> int:
     return sum(1 for st in _run_state.values() if st.get("running"))
 
 
-async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit: int = 200,
+async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit: int | None = None,
                      initial_retry_count: int = 0, continuous: bool = False,
                      reuse_run_id: int | None = None) -> dict:
     """创建任务行 + 置运行态 + 后台执行。已在运行 → 抛 RuntimeError（路由转 409）。
@@ -159,7 +160,8 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
 
         sid = source["id"]
         cancel_event = asyncio.Event()
-        limit = max(1, min(1000, int(fetch_limit or 200)))
+        # 单轮抓取条数：显式 override > 源级 fetch_limit（表单逐源可设）> 全局默认；钳到配置上限
+        limit = resolve_fetch_limit(source, fetch_limit)
         # 同进程守卫快检：本进程正在跑该源 → 立即 409（不走租约 5s 抢锁失败的慢路径）
         cur = _run_state.get(sid)
         if cur and cur.get("running"):
@@ -330,6 +332,12 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             metrics.set_hit_rate(sid, tenant_id, hit_rate(stats))
             # 内容质量护栏：空产出/全重复/低文本 标注 + 连续 N 次全空告警（任务行 status 仍 success）
             quality = evaluate_quality(stats, items, source)
+            # URL 级 outcome 计数并入质量 JSON（engine._get 已把每页 ok/4xx/5xx/error 记入
+            # stats.outcomes，见 engine._tally_attempt）：随 quality_flags 落库 → 成功率持久化，
+            # 服务重启后 metrics Counter 清零，前端仍可从 occurrences 聚合出真实（可 <100%）成功率
+            outcomes = stats.get("outcomes")
+            if outcomes:
+                quality["outcomes"] = outcomes
             if incremental:
                 # 增量计数透传进 quality_flags：任务面据此展示「本轮新增 X / 跳过已见 Y」，
                 # 且 all_seen 豁免（空轮全 URL 已见 → 不误报 empty）依赖 stats.seen_skipped

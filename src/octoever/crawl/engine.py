@@ -57,8 +57,7 @@ class CrawlCancelled(Exception):
 
 
 _UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
-_MAX_LIST_PAGES = 5      # 单种子分页抓取上限
-_MAX_DETAILS = 200       # 单次运行详情页抓取上限（fetch_limit 默认值）
+_MAX_LIST_PAGES = 5      # 单种子分页抓取上限（{n} 占位最多展开到第 5 页）
 _RAW_MAX_BYTES = 2 * 1024 * 1024  # 原始 HTML 单文件上限 2MB
 
 # 持续增量（v0.34）生效的源类型：仅「发现新 URL」的列表/站点地图。single_page/api 种子即
@@ -103,6 +102,25 @@ def _int(v, default: int) -> int:
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+def resolve_fetch_limit(source: dict, override: int | None = None) -> int:
+    """list_page/sitemap 单轮抓取详情条数（& 整站产出闸）的最终值。
+
+    优先级：运行时显式 override > 源级配置 `source.fetch_limit`（前端表单逐源可设）>
+    全局默认 `settings.crawl_fetch_limit_default`；再钳到配置上限
+    `settings.crawl_fetch_limit_ceiling`（默认 2000）。None/非法输入回退默认。
+    """
+    ceiling = max(1, int(settings.crawl_fetch_limit_ceiling or 0) or 2000)
+    default = max(1, int(settings.crawl_fetch_limit_default or 0) or 2000)
+    raw = override if override is not None else source.get("fetch_limit")
+    try:
+        value = int(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        value = default
+    if value <= 0:  # 0/空 = 未设 → 回全局默认（沿用旧 `fetch_limit or 默认` 语义）
+        value = default
+    return max(1, min(ceiling, value))
 
 
 # 自定义字段禁用名：与引擎核心键 / 落库列 / 幂等键撞名（source_store._FIELD_RESERVED_NAMES 同集，
@@ -233,7 +251,9 @@ async def run_crawl(
     - `tenant_id`：**必填**（无默认），决定原始 HTML 落盘目录与指标标签；调用方必须显式传入。
     - `fetcher`：注入抓取器（`fetch(url) -> (status, body)`），测试用桩；默认 httpx。
     - `raw_root`：原始 HTML 根目录；默认 `data/{tenant}/crawl_raw`（测试注入临时目录）。
-    - `fetch_limit`：详情页抓取上限；`rate_per_min`：覆盖源的限速（测试设 0 免等）。
+    - `fetch_limit`：本轮详情/产出条数上限；缺省 → 源级 `source.fetch_limit` → 全局默认
+      `settings.crawl_fetch_limit_default`（resolve_fetch_limit，均钳到配置上限）。`rate_per_min`：
+      覆盖源的限速（测试设 0 免等）。
     - `stats`：可选 dict，就地填充命中统计 `{list_total, list_hit, detail_total, content_hit}`，
       供漂移检测（drift.record_run）消费；不传则跳过统计。
     - `preview`：试抓预览 —— 跳过「已批准且启用」门槛、不写原始 HTML，其余抓取/解析逻辑完全一致。
@@ -277,7 +297,7 @@ async def run_crawl(
     # rate_per_min=0 是合法配置（不限速，_RateLimit interval=0）——不能用 `x or 30`（0 会被吞成 30）
     _rpm = fetch_cfg.get("rate_per_min")
     rate = rate_per_min if rate_per_min is not None else (float(_rpm) if _rpm is not None else 30.0)
-    limit = max(1, int(fetch_limit or _MAX_DETAILS))
+    limit = resolve_fetch_limit(source, fetch_limit)
     allowed = [d for d in source.get("allowed_domains") or [] if d]
     blacklist = load_domain_blacklist()  # 全局域名黑名单：任何源、任何 URL 都不可越界
     # 每日抓取配额预算：None=不限；>0=当日剩余可抓页数（_get 每次扣减，跑满优雅停止）
@@ -334,6 +354,15 @@ async def run_crawl(
             stats["quota_hit"] = True
         return True
 
+    def _tally_attempt(outcome: str) -> None:
+        """URL 级 outcome 计数并入 stats.outcomes（ok/http_4xx/http_5xx/error，与 crawl_fetches
+        标签同口径）。metrics.fetch 是进程内 Counter 重启清零；此计数随 quality_flags 落库后，
+        前端从 occurrences 聚合即可得持久化真实成功率（采集源管理卡可 <100%，不再恒 100%）。"""
+        if stats is None:
+            return
+        out = stats.setdefault("outcomes", {})
+        out[outcome] = int(out.get(outcome, 0)) + 1
+
     async def _get(url: str) -> tuple[int, str]:
         await rate_limiter.wait()
         if cancel_event is not None and cancel_event.is_set():
@@ -347,6 +376,7 @@ async def run_crawl(
         except BlacklistBlocked as e:
             # 重定向链命中黑名单：请求已发出（预检拦不到跳转后目标），按失败记录、不计重试/配额
             metrics.fetch(source_id, tenant_id, "error")
+            _tally_attempt("error")
             emit_log("WARN", f"跳过：重定向链命中全局域名黑名单 {url}（→ {e.host}）")
             if stats is not None:
                 stats["blocked"] = stats.get("blocked", 0) + 1
@@ -354,6 +384,7 @@ async def run_crawl(
             return 0, ""
         except Exception:
             metrics.fetch(source_id, tenant_id, "error")
+            _tally_attempt("error")
             raise
         if budget is not None:
             # 预算扣减与 stats.fetched 同口径（B7）：仅成功返回响应的请求才耗预算——
@@ -361,6 +392,7 @@ async def run_crawl(
             budget -= 1
         outcome = "ok" if status < 400 else ("http_4xx" if status < 500 else "http_5xx")
         metrics.fetch(source_id, tenant_id, outcome)
+        _tally_attempt(outcome)
         if stats is not None:
             stats["fetched"] = stats.get("fetched", 0) + 1  # 抓取计数（含列表页与详情页）
         await _report_progress()  # 实时进度：与 stats.fetched 同口径（任何 HTTP 状态都计一页）

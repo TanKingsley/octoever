@@ -213,6 +213,29 @@ class TestEngine:
         assert "crawl:https://example.com/c" in refs
         assert "crawl:https://example.com/a" in refs
 
+    def test_url_outcomes_tallied_by_result(self, tmp_path):
+        # 成功率持久化（2026-09-07）：engine._get 把每页结果记入 stats.outcomes
+        # （ok/http_4xx/http_5xx/error，与 crawl_fetches 标签同口径）。metrics 进程内计数
+        # 重启清零；此计数随 quality_flags 落库，前端从 occurrences 聚合 → 成功率可 <100% 且重启不丢。
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, '<html><body><ul><li class="item"><a href="/a">甲</a></li>'
+                                              '<li class="item"><a href="/b">乙</a></li>'
+                                              '<li class="item"><a href="/c">丙</a></li></ul></body></html>'),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (404, ""),
+        }, fail=["https://example.com/c"])
+        src = _approved_source(type="list_page",
+                               seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": ""})
+        stats = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id="default", stats=stats))
+        # list+a 成功 → ok；b 404 → http_4xx；c 连接失败 → error（run 继续，仅 a 产出）
+        assert stats["outcomes"] == {"ok": 2, "http_4xx": 1, "error": 1}
+        assert stats["fetched"] == 3  # 4xx 也算 HTTP 响应一页；连接失败不计 fetched
+        assert len(items) == 1
+
     def test_list_page_pagination_single_failure_continues(self, tmp_path):
         # B6：分页中单页连接错误 → 跳过继续下一页，不中断整轮
         f = StubFetcher({
@@ -718,3 +741,43 @@ class TestEngineCustomFields:
         assert it["_title"] == "无 title 页标题"
         assert it["时间"] == "2026-09-05"
         assert "残留" not in it
+
+
+# ───────────────────────── 单轮抓取条数（resolve_fetch_limit） ─────────────────────────
+
+def test_resolve_fetch_limit_precedence(monkeypatch):
+    """优先级：显式 override > 源级 source.fetch_limit > 全局默认（settings 可改）。"""
+    from octoever.config import settings
+    from octoever.crawl.engine import resolve_fetch_limit
+    monkeypatch.setattr(settings, "crawl_fetch_limit_default", 1500)
+    monkeypatch.setattr(settings, "crawl_fetch_limit_ceiling", 3000)
+    # 无源级/无 override → 全局默认
+    assert resolve_fetch_limit({}, None) == 1500
+    # 源级配置覆盖全局默认
+    assert resolve_fetch_limit({"fetch_limit": 500}, None) == 500
+    # 显式 override 最高优先级
+    assert resolve_fetch_limit({"fetch_limit": 500}, 777) == 777
+    # 源级/override 均钳到配置上限
+    assert resolve_fetch_limit({"fetch_limit": 9999}, None) == 3000
+    assert resolve_fetch_limit({}, 9999) == 3000
+
+
+def test_resolve_fetch_limit_fallback_and_floor(monkeypatch):
+    """非法输入回退默认；结果 ≥1（防 0 把单轮抓取打成 0）。"""
+    from octoever.crawl.engine import resolve_fetch_limit
+    assert resolve_fetch_limit({"fetch_limit": "abc"}, None) >= 1
+    assert resolve_fetch_limit({"fetch_limit": -5}, None) >= 1
+    assert resolve_fetch_limit({}, None) >= 1
+
+
+def test_fetch_limit_store_normalize(monkeypatch):
+    """create/update 落库前同源钳制（source_store._fetch_limit_value）：默认/上限读 settings。"""
+    from octoever.config import settings
+    from octoever.crawl.source_store import _fetch_limit_value
+    monkeypatch.setattr(settings, "crawl_fetch_limit_default", 1000)
+    monkeypatch.setattr(settings, "crawl_fetch_limit_ceiling", 2000)
+    assert _fetch_limit_value(None) == 1000      # 缺省 → 默认
+    assert _fetch_limit_value("") == 1000
+    assert _fetch_limit_value(123) == 123        # 合法值原样
+    assert _fetch_limit_value(5000) == 2000      # 越上限 → 钳到 ceiling
+    assert _fetch_limit_value("junk") == 1000    # 非法 → 默认

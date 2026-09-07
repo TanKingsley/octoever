@@ -144,7 +144,7 @@
           </div>
           <div class="sc-prop">
             <div class="sc-prop-lbl">成功率</div>
-            <div class="sc-prop-val mono-num">{{ ratePct(s) }}</div>
+            <div class="sc-prop-val mono-num" :title="ratePctTip(s)">{{ ratePct(s) }}</div>
           </div>
           <div class="sc-prop">
             <div class="sc-prop-lbl">累计采集</div>
@@ -499,19 +499,29 @@ function rateTip(s) {
   const n = rateOf(s)
   return n ? `${n} 次/分（约 ${Math.max(1, Math.round(60 / n))} 秒/次）` : '未配置限速（直连无节流）'
 }
+function ratePctTip(s) {
+  const m = store.metricsBySource[s.id] || {}
+  if (m.rate != null) return 'URL 级成功率：进程内实时计数 ok/(ok+4xx+5xx+错误)，后端重启后清零'
+  return 'URL 级成功率：聚合近 200 次运行的落库页级计数（ok/4xx/5xx/错误），重启不丢'
+}
 function ratePct(s) {
-  /* 成功率口径：优先进程内 fetch 计数（/metrics，含成功/4xx/5xx/错误细分）；
-     该计数后端重启即归零 → 无计数但有持久化 run 历史时，用 crawl_runs 兜底
-     （success / success+error，running/cancelled 不算），避免老源重启后整片打 '—'。 */
+  /* 成功率口径（URL 级，页粒度）：
+     ① 进程内 fetch 计数（/metrics，含 ok/4xx/5xx/错误细分）实时优先；
+     ② 无实时计数（后端重启 metrics 清零）→ 聚合 occurrences 落库的
+        quality_flags.outcomes（engine._get 每页记一次 → runner 随 quality 落库），
+        成功率持久化、可 <100% —— 不再用 run 状态兜底（run 只在其终局异常才 error，
+        个别页 4xx/5xx 全被 success 吞掉 → 恒 100% 的假象）。
+     ③ 两条路都无数据（老版本 run / 本轮零请求）→ '—'。 */
   const m = store.metricsBySource[s.id] || {}
   if (m.rate != null) return m.rate + '%'
-  let ok = 0, err = 0
+  let ok = 0, bad = 0
   for (const r of store.runs) {
     if (r.source_id !== s.id) continue
-    if (r.status === 'success') ok++
-    else if (r.status === 'error') err++
+    const o = (r.quality_flags && r.quality_flags.outcomes) || {}
+    ok += Number(o.ok) || 0
+    bad += (Number(o.http_4xx) || 0) + (Number(o.http_5xx) || 0) + (Number(o.error) || 0)
   }
-  const n = ok + err
+  const n = ok + bad
   return n ? Math.round((ok / n) * 100) + '%' : '—'
 }
 function producedOf(s) {

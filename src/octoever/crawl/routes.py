@@ -314,6 +314,9 @@ async def get_crawl_config(request: Request):
         "domain_blacklist": load_domain_blacklist(),
         "extraction_link": effective_extraction_link(),
         "auto_approve": effective_auto_approve(),
+        # list_page/sitemap 表单「单轮抓取条数」默认与上限（前端 input 回显/钳制用）
+        "fetch_limit_default": settings.crawl_fetch_limit_default,
+        "fetch_limit_ceiling": settings.crawl_fetch_limit_ceiling,
     }
 
 
@@ -760,11 +763,12 @@ async def update_source(source_id: str, req: dict, request: Request):
 
 
 @router.post("/sources/{source_id}/run")
-async def run_source_now(source_id: str, request: Request, fetch_limit: int = 200):
+async def run_source_now(source_id: str, request: Request, fetch_limit: int | None = None):
     """立即抓取：已批准且启用的采集源后台跑一次 run_crawl + 漂移评估 + 落库/版本快照（不阻塞请求）。
 
     同源并发守卫（running → 409）；任务行持久化到 crawl_runs（GET /crawl/tasks 可查），
     结果同时通过 GET /sources 的 run_state 查看。
+    fetch_limit 缺省 → 用源级配置/全局默认（列表/站点地图前端表单逐源可设「单轮抓取条数」）。
     """
     _require_role(request, "editor")
     tenant = get_tenant(request)

@@ -18,23 +18,6 @@
       </div>
     </header>
 
-    <!-- B2 生产就绪度横幅：仅超管可见；出厂缺口（自动备份/告警渠道/编排 receiver）未消时提示 -->
-    <div v-if="isSuper && ready && ready.items.length" class="wb-ready-banner" role="alert">
-      <div class="wb-ready-head">
-        <span class="wb-ready-dot" aria-hidden="true"></span>
-        <strong>生产就绪度 · {{ ready.items.length }} 项待配置</strong>
-        <button class="wb-ready-dismiss" aria-label="收起" title="收起（本会话）" @click="ready = null">×</button>
-      </div>
-      <ul class="wb-ready-list">
-        <li v-for="it in ready.items" :key="it.key">
-          <b>{{ it.title }}</b>
-          <span class="wb-ready-detail">{{ it.detail }}</span>
-          <a v-if="it.href" class="wb-ready-action" :href="it.href" target="_blank">{{ it.action }}</a>
-          <span v-else class="wb-ready-hint">{{ it.action }}</span>
-        </li>
-      </ul>
-    </div>
-
     <template v-if="!empty">
       <!-- 区域2：左侧 5/6（流转资产 + 今日概览/任务状态） + 右侧 1/6 资源与风险单卡 -->
       <section class="wb-flow-row" aria-label="数据资产流转与资源风险">
@@ -171,24 +154,28 @@
                   <div class="wb-task-top">
                     <span class="wb-task-ic" :style="{ background: tintOf(t.status), color: statusColor(t.status) }"
                           v-html="app.icons.database"></span>
-                    <span class="wb-task-name" :title="'任务 #' + t.id">{{ t.source_name || '任务 #' + t.id }}</span>
+                    <span class="wb-task-name" :title="taskNameTip(t)">{{ t.source_name || '任务 #' + t.id }}</span>
                     <span class="wb-task-st" :class="t.status">{{ runStatus(t.status) }}</span>
+                    <span v-if="isCont(t)" class="wb-rounds" :title="'已合并 ' + (t.rounds || 0) + ' 轮定时抓取（单行持续任务，本行=累计 + 最近一轮终局）'">已并 {{ t.rounds || 0 }} 轮</span>
                   </div>
                   <div class="wb-task-mid">
                     <span class="tm">{{ t.trigger === 'schedule' ? '定时' : '手动' }}</span>
                     <span v-if="t.status === 'running'" class="tm live" :title="'开始于 ' + runWhen(t)">{{ runElapsed(t) }}</span>
-                    <span v-else class="tm">{{ runWhen(t) }}</span>
+                    <span v-else class="tm" :title="isCont(t) ? '最近一轮开始 ' + runWhen(t) : undefined">{{ runWhen(t) }}</span>
+                    <span v-if="isCont(t) && t.status === 'running' && (rl(t).fetched || rl(t).produced)" class="tm live"
+                          :title="'本轮实时：已抓 ' + fullV(rl(t).fetched) + ' 页 · 产出 ' + fullV(rl(t).produced) + ' 条'">
+                      本轮 +{{ fmtCnt(rl(t).fetched) }}/+{{ fmtCnt(rl(t).produced) }}</span>
                     <span v-if="t.target_table" class="tm tbl" :title="'落库表 ' + t.target_table">落库 {{ t.target_table }}</span>
                   </div>
                   <div class="wb-task-foot">
                     <div class="wb-task-stats">
-                      <span class="wb-stat" :title="'本次成功抓取的页面数：' + fullV(t.fetched) + '（运行中实时爬升）'">
-                        <b :key="t.status === 'running' ? 'f' + t.fetched : 'f'" :class="{ 'live-num': t.status === 'running' }">{{ fmtCnt(t.fetched) }}</b><em>抓取</em>
+                      <span class="wb-stat" :title="statTip(t, 'fetched')">
+                        <b :key="liveKey(t, 'f', t.fetched)" :class="{ 'live-num': t.status === 'running' }">{{ fmtCnt(t.fetched) }}</b><em>抓取</em>
                       </span>
-                      <span class="wb-stat" :title="'本次落库产出条数：' + fullV(t.produced) + '（运行中实时爬升）'">
-                        <b :key="t.status === 'running' ? 'p' + t.produced : 'p'" :class="{ 'live-num': t.status === 'running' }">{{ fmtCnt(t.produced) }}</b><em>产出</em>
+                      <span class="wb-stat" :title="statTip(t, 'produced')">
+                        <b :key="liveKey(t, 'p', t.produced)" :class="{ 'live-num': t.status === 'running' }">{{ fmtCnt(t.produced) }}</b><em>产出</em>
                       </span>
-                      <span class="wb-stat" :class="{ bad: runFail(t) > 0 }" :title="'本次抓取失败的 URL 数：' + fullV(runFail(t))">
+                      <span class="wb-stat" :class="{ bad: runFail(t) > 0 }" :title="statTip(t, 'fail')">
                         <b>{{ fmtCnt(runFail(t)) }}</b><em>失败</em>
                       </span>
                     </div>
@@ -303,16 +290,9 @@ const store = useSourceStore()
 const dsStore = useDataSourceStore()
 const ui = useUiStore()
 
-/* B2 生产就绪度横幅：仅超管拉取 /api/v1/admin/readiness，出厂缺口未消时顶部提示 */
-const isSuper = (localStorage.getItem('nl2sql_role') || '') === 'super_admin'
-const ready = ref(null)
-async function loadReadiness() {
-  if (!isSuper) return
-  try {
-    const r = await app.api('/api/v1/admin/readiness', { _silent: true })
-    ready.value = await r.json()
-  } catch (e) { ready.value = null }  // 非超管/接口异常 → 不显示横幅
-}
+/* 真·单行持续任务父行判定 / 本轮实况（辅助定义见 sources.js；与任务历史 TasksView 同源） */
+const isCont = store.isContinuousTask
+const rl = store.roundLive
 
 /* 空态：两个 store 初始加载完成（booted）后仍无采集源且无站点档案 → 才渲染空态引导。
    首帧 sources/dataSources 皆空但尚未加载完成，不能提前判定为空（否则每次进驾驶舱都闪空态）。 */
@@ -477,9 +457,13 @@ function onChartMove(e) {
   hover.left = Math.min(Math.max(x / 300 * rect.width, 60), rect.width - 60)
 }
 
-/* ── 任务运行状态（运行中优先 + 最新，top5；进度=produced/fetched 入库比例） ── */
+/* ── 任务运行状态（运行中优先 + 最新，top5；进度=produced/fetched 入库比例） ──
+   数据源 = store.mergedTasks（lines 视图，任务历史列表同款）：定时持续任务折叠成父行单行
+   （fetched/produced=多轮累计、rounds=已并轮次），手动/非持续行照旧——与任务历史「已并轮」
+   口径一致，持续源不再逐轮铺满 top5。失败告警样本仍读 occurrences 的 recentTasks（见 risks），
+   逐轮失败不漏报；两者的 60s 刷新已分离见 refresh()。 */
 const statusTasks = computed(() => {
-  const ts = store.recentTasks
+  const ts = store.mergedTasks
   return [...ts.filter(t => t.status === 'running'), ...ts.filter(t => t.status !== 'running')].slice(0, 5)
 })
 function taskPct(t) {
@@ -511,6 +495,37 @@ function runWhen(t) {
   return s ? (s.length >= 16 ? s.slice(5, 16) : s) : '—'
 }
 function runFail(t) { return Array.isArray(t.failed_urls) ? t.failed_urls.length : 0 }
+/* 持续父行（merged 单行）文案：本行=多轮累计 + 最近一轮终局，tooltip 如实标注「累计」；
+   非持续行沿用「本次」口径。kind∈{fetched,produced,fail} */
+function taskNameTip(t) {
+  if (!isCont(t)) return '任务 #' + t.id
+  return (t.source_name || '任务 #' + t.id) + ' · 单行持续任务：已并 ' + (t.rounds || 0) +
+    ' 轮定时抓取（本行=累计 + 最近一轮终局）'
+}
+function statTip(t, kind) {
+  const run = t.status === 'running'
+  if (!isCont(t)) {
+    if (kind === 'fail') return '本次抓取失败的 URL 数：' + fullV(runFail(t))
+    const v = Number(t[kind === 'fetched' ? 'fetched' : 'produced']) || 0
+    return (kind === 'fetched' ? '本次成功抓取的页面数：' : '本次落库产出条数：') + fullV(v) +
+      (run ? '（运行中实时爬升）' : '')
+  }
+  if (kind === 'fail') return '最近一轮抓取失败的 URL 数：' + fullV(runFail(t))
+  const v = Number(t[kind === 'fetched' ? 'fetched' : 'produced']) || 0
+  const lv = rl(t)
+  const live = lv && (lv.fetched || lv.produced)
+    ? '；' + (kind === 'fetched'
+        ? '本轮实时抓取 ' + fullV(lv.fetched) + ' 页'
+        : '本轮实时产出 ' + fullV(lv.produced) + ' 条')
+    : ''
+  return (kind === 'fetched' ? '累计抓取页面数' : '累计落库产出条数') + '（已并 ' + (t.rounds || 0) +
+    ' 轮持续任务）：' + fullV(v) + live
+}
+/* 数字跳动键：非持续运行行 fetched/produced 实时爬升 → 值变重建触发 livePop；
+   持续父行 running 时累计不动，本轮实况由「本轮 +N」标记体现，累计数字不逐 tick 跳动 */
+function liveKey(t, k, v) {
+  return isCont(t) ? k + '-c' + (t.rounds || 0) : (t.status === 'running' ? k + v : k)
+}
 /* 大数紧凑展示（2026-09-05）：抓取/产出/失败 数值随数据量变大后按量级动态缩写 —— ≥1万 → x.x万、
    ≥1亿 → x.x亿（去尾 0），<1万 保留千分位原数字；悬停 title（fullV）恒给精确值。宽度骤降根治三项横向重叠。 */
 function fmtCnt(v) {
@@ -630,7 +645,8 @@ const quickCards = computed(() => [
 ].filter(c => c.show))
 
 /* ── 刷新：60s 静默轮询 + 手动刷新（busy+禁用） ──
-   成功/失败/产出/落库表/快照均来自 /crawl/usage 单次聚合；时间线 + 失败告警样本用 recentTasks(50)。 */
+   成功/失败/产出/落库表/快照均来自 /crawl/usage 单次聚合；时间线 + 失败告警样本用 recentTasks(50)
+   （occurrences，逐轮漏报兜底）；「任务运行状态」卡用 mergedTasks(50)（lines，持续父行单行）。 */
 const refreshing = ref(false)
 /* 头部「更新于 HH:MM:SS」：每次刷新（手动或 60s 静默轮询）落定后打点，让静默更新可见 */
 const lastSync = ref('')
@@ -642,11 +658,11 @@ function stampSync() {
 async function refresh(silent = false) {
   const jobs = silent
     ? [
-        store.loadSources(true), store.loadRecentTasks(true), store.loadQuota(true),
+        store.loadSources(true), store.loadRecentTasks(true), store.loadMergedTasks(true), store.loadQuota(true),
         store.loadUsage(1, 50, true), dsStore.loadDataSources(),
       ]
     : [
-        store.loadSources(), store.loadRecentTasks(), store.loadQuota(),
+        store.loadSources(), store.loadRecentTasks(), store.loadMergedTasks(), store.loadQuota(),
         store.loadUsage(1, 50), dsStore.loadDataSources(),
       ]
   if (silent) {
@@ -659,7 +675,7 @@ async function refresh(silent = false) {
   }
   ensureLivePoll()  // 有运行中任务 → 开启 3s 实时进度轻轮询
 }
-async function manualRefresh() { await refresh(false); loadReadiness() }
+async function manualRefresh() { await refresh(false) }
 
 let timer = null
 function startPoll() {
@@ -668,24 +684,25 @@ function startPoll() {
 }
 function stopPoll() { if (timer) { clearInterval(timer); timer = null } stopLivePoll() }
 
-/* 实时进度：任务运行状态卡只刷 recentTasks（轻查询），有 running 就 3s tick、没了自动停 */
+/* 实时进度：任务运行状态卡只刷 mergedTasks（lines 轻查询，与卡片同源），有 running 就 3s tick、
+   没了自动停。失败告警样本 recentTasks 属 60s 轮询，不在此高频刷。 */
 let liveTimer = null
 function stopLivePoll() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null } }
 function startLivePoll() {
   stopLivePoll()
   liveTimer = setInterval(() => {
-    if (!store.recentTasks.some(t => t.status === 'running')) { stopLivePoll(); return }
-    store.loadRecentTasks(true)
+    if (!store.mergedTasks.some(t => t.status === 'running')) { stopLivePoll(); return }
+    store.loadMergedTasks(true)
   }, 3000)
 }
 function ensureLivePoll() {
-  if (store.recentTasks.some(t => t.status === 'running')) startLivePoll()
+  if (store.mergedTasks.some(t => t.status === 'running')) startLivePoll()
   else stopLivePoll()
 }
 
 onMounted(async () => {
-  loadReadiness()
   await store.loadRecentTasks()
+  await store.loadMergedTasks()
   stampSync()
   startPoll()
   ensureLivePoll()

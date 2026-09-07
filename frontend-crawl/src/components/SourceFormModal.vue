@@ -244,6 +244,15 @@
                   <div class="field-note" style="color:var(--c-hint);font-size:11.5px">整站递归安全上限：深度=BFS 层级；页数=本轮抓取预算；正文低于阈值的页面不产出但仍跟随其链接</div>
                 </div>
               </template>
+              <!-- 单轮抓取条数（v0.43）：列表/站点地图源逐源可设本轮从列表/站点地图发现多少详情 URL
+                   就抓多少——默认/上限来自 GET /crawl/config（crawl_fetch_limit_default/ceiling，可配置）。 -->
+              <template v-else-if="form.type === 'list_page' || form.type === 'sitemap'">
+                <div class="form-group">
+                  <label class="form-label">单轮抓取条数 <span style="color:var(--c-hint);font-weight:400">1-{{ fetchLimitMax }}</span></label>
+                  <input class="form-input" type="number" v-model.number="form.fetch_limit" min="1" :max="fetchLimitMax" />
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">本轮发现多少详情 URL 就抓多少（默认 {{ fetchLimitDefault }}）；列表页数仍按分页模板展开</div>
+                </div>
+              </template>
               <div class="form-group">
                 <label class="form-label">User-Agent</label>
                 <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" :disabled="linkLocked" />
@@ -948,6 +957,22 @@ function _internalBad(values) {
 
 /* 全局域名黑名单：条目归一化（小写、去 www. / *. 前缀），host 等于或属于其子域即命中（与后端 security 同语义） */
 function _bl() { return store.crawlConfig.domain_blacklist || [] }
+
+/* list_page/sitemap「单轮抓取条数」默认与上限：来自 GET /crawl/config（crawl_fetch_limit_default/
+   crawl_fetch_limit_ceiling，配置文件/环境变量可改）；config 未加载时回退 2000（与后端默认一致）。 */
+function _fetchLimitDefault() {
+  const v = Number(store.crawlConfig.fetch_limit_default)
+  return (Number.isFinite(v) && v >= 1) ? Math.floor(v) : 2000
+}
+const fetchLimitMax = computed(() => {
+  const v = Number(store.crawlConfig.fetch_limit_ceiling)
+  return (Number.isFinite(v) && v >= 1) ? Math.floor(v) : 2000
+})
+const fetchLimitDefault = computed(() => _fetchLimitDefault())
+function _fetchLimitOf(raw) {
+  const v = Number(raw)
+  return (Number.isFinite(v) && v >= 1) ? Math.min(fetchLimitMax.value, Math.floor(v)) : _fetchLimitDefault()
+}
 function _isBlacklisted(v) {
   const host = _extractHost(v)
   if (!host) return false
@@ -1072,6 +1097,7 @@ function blank() {
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
     respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
+    fetch_limit: _fetchLimitDefault(),  // 单轮抓取条数（列表/站点地图源逐源可设；默认/上限见 GET /crawl/config）
     content_crypt: false,  // 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-256-GCM，库内无明文正文
     fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', title_selector: '',
@@ -1177,6 +1203,7 @@ function applyTemplate(t) {
   form.drift = { ...b.drift, ...(s.drift || {}) }
   form.alerts = alertsFromRaw(s.alerts)  // 模板 alerts（旧 enabled/channels 形态或 rules）→ 规则表
   form.crawl = { ...b.crawl, ...(s.crawl || {}) }
+  form.fetch_limit = _fetchLimitOf(s.fetch_limit)  // 模板可带单轮抓取条数预设；缺省回全局默认
   // 模板不含真实 URL：由用户填入目标站点。已填种子/域名（先粘 URL 再应用模板）则保留不覆盖
   form.seeds = lst(form.seeds).length ? form.seeds : ''
   form.allowed_domains = lst(form.allowed_domains).length ? form.allowed_domains : ''
@@ -1303,6 +1330,7 @@ if (isEdit) {
   form.drift = { enabled: !!d.enabled, threshold: d.threshold ?? 50, consecutive: d.consecutive ?? 3, channels: d.channels || [] }
   form.alerts = alertsFromRaw(al)  // 规则表回填：已落 rules 照显，存量 alerts 派生三行
   form.crawl = { max_depth: c.max_depth ?? 4, max_pages: c.max_pages ?? 500, min_content_len: c.min_content_len ?? 300 }
+  form.fetch_limit = _fetchLimitOf(s.fetch_limit)  // 单轮抓取条数回显（存量缺省 → 全局默认，保存即固化）
   form.data_source_id = (s.data_source_id || '').trim()  // 编辑预填归属站点
   form.link_mode = form.data_source_id ? 'linked' : ''
   form.template_id = (s.template_id || '').trim()  // 编辑回显模板血缘（纯引用键）
@@ -1685,6 +1713,9 @@ function buildPayload() {
        （single_page/api 种子即内容、whole_site BFS 语义不适用，防用户误开） */
     incremental: (form.type === 'list_page' || form.type === 'sitemap') ? !!form.incremental : false,
     content_crypt: !!form.content_crypt,  // 正文压缩加密落库（v0.41）：content/text 字段落库前压密
+    /* 单轮抓取条数：仅「发现新 URL」的列表/站点地图源可设（表单字段同条件显隐，引擎/runner 读它）；
+       其余类型不下发（undefined 键 JSON 化即丢弃），整站产出仍吃全局默认、受 max_pages 预算主导 */
+    fetch_limit: (form.type === 'list_page' || form.type === 'sitemap') ? _fetchLimitOf(form.fetch_limit) : undefined,
     seeds: lst(form.seeds),
     allowed_domains: lst(form.allowed_domains),
     data_source_id: (form.data_source_id || '').trim(),  // 归属站点（站点台账，sds_*；后端强约束）

@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -117,6 +118,21 @@ class TestRunsStore:
         rid2 = start_run("default", "cs_ok", "OK源", "manual")
         finish_run(rid2, status="success", fetched=1, produced=1)
         assert get_run("default", rid2)["failed_urls"] == []
+
+    def test_quality_flags_outcomes_roundtrip(self):
+        """成功率持久化（2026-09-07）：quality_flags 携 URL 级 outcomes JSON →
+        get_run/list_runs 读回解析 dict（引擎 _get 记每页 ok/4xx/5xx/error → runner 随质量落库）。"""
+        rid = start_run("default", "cs_out", "成功率源", "manual")
+        finish_run(rid, status="success", fetched=100, produced=80,
+                   quality_flags=json.dumps(
+                       {"empty": False, "outcomes": {"ok": 92, "http_4xx": 4, "http_5xx": 2, "error": 2}},
+                       ensure_ascii=False))
+        q = get_run("default", rid)["quality_flags"]
+        assert q["outcomes"] == {"ok": 92, "http_4xx": 4, "http_5xx": 2, "error": 2}
+        # 列表端点也带出（前端聚合成功率用）
+        lst, _ = list_runs("default")
+        row = next(r for r in lst if r["id"] == rid)
+        assert row["quality_flags"]["outcomes"]["ok"] == 92
 
 
 # ───────────────────────── 导出：run_rows_csv（PRD 3.4） ─────────────────────────
@@ -767,6 +783,9 @@ class TestRoutes:
         assert j["snapshot_ttl_days"] == 7  # 默认（留存快照按存储压力定 7 天）
         assert "allow_internal_targets" in j
         assert j["extraction_link"] is False  # 默认独立模式（拆分后）
+        # 单轮抓取条数默认/上限（列表/站点地图表单回显与钳制用；可配置文件调整）
+        assert j["fetch_limit_default"] == 2000
+        assert j["fetch_limit_ceiling"] == 2000
         assert c.get("/api/v1/crawl/config").status_code == 401
 
     def test_run_endpoint_persists_task_row(self, _jwt_secret, tmp_path, monkeypatch):

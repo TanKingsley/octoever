@@ -95,6 +95,8 @@ export const useSourceStore = defineStore('sources', () => {
   const runs = ref([])  // 任务历史（crawl_runs 持久化，loadRuns 全量近 200 条缓存）
   const tasks = ref([])  // G3 任务历史服务端分页：当前页 items（TasksView 专用）
   const recentTasks = ref([])  // 驾驶舱专用：近 7 天任务（time=7d & page_size=500），用于按天聚合成功/失败趋势
+  const mergedTasks = ref([])  // 驾驶舱「任务运行状态」专用：近 7 天 lines 视图（持续任务父行单行=已并轮次，
+                               //   与任务历史列表同口径——一次定时持续任务只占一行，不逐轮重复出现）
   const tasksTotal = ref(0)  // G3 当前筛选条件下的总任务数
   const tasksAllTotal = ref(0)  // G3 无筛选时的总任务数（header「x / 全部」用）
   const taskSums = ref(null)  // /tasks 整段筛序汇总 {fetched, produced}（任务页工具栏左侧统计；null=未加载/旧后端）
@@ -301,6 +303,17 @@ export const useSourceStore = defineStore('sources', () => {
     } catch { /* 保留旧值 */ }
   }
 
+  /* 驾驶舱「任务运行状态」专用：近 7 天 **lines 视图**（默认，无 view 参数）= 任务历史列表同款
+     parent-row 视图 —— 定时持续任务折叠成父行单行（fetched/produced=多轮累计、rounds=已并轮次），
+     手动/非持续行照旧一条一执行。驾驶舱卡片据此与任务历史口径一致（持续任务不逐轮铺满 top5）。 */
+  async function loadMergedTasks(silent = false, pageSize = 50) {
+    try {
+      const r = await app.api(`/api/v1/crawl/tasks?time=7d&page_size=${pageSize}`, { _silent: silent })
+      const j = await r.json()
+      mergedTasks.value = j.items || []
+    } catch { /* 保留旧值 */ }
+  }
+
   /* G3 任务历史服务端分页：TasksView 专用，按 page/source_id/status/time 拉当前页。
      ⚠️ 与 loadRuns（全量近 200 条缓存，供各视图「最近运行」）互不干扰。 */
   async function loadTasks(opts = {}) {
@@ -423,7 +436,8 @@ export const useSourceStore = defineStore('sources', () => {
 
   async function runSource(id) {
     try {
-      await app.api('/api/v1/crawl/sources/' + id + '/run?fetch_limit=200', { method: 'POST' })
+      /* 不带 fetch_limit → 后端按「源级单轮抓取条数（表单可设）> 全局默认 2000」解析 */
+      await app.api('/api/v1/crawl/sources/' + id + '/run', { method: 'POST' })
       app.t('已触发抓取，稍后刷新查看结果')
     } catch (e) {
       app.t(e.message, 'error')
@@ -434,7 +448,8 @@ export const useSourceStore = defineStore('sources', () => {
   /* 任务历史「批量重试」专用：静默触发单源抓取（不 toast / 不 loadAll），
      失败抛 e.message 由调用方逐源汇总后统一 toast —— 与 runSource 口径一致（同端点同参数）。 */
   async function runSourceMuted(id) {
-    await app.api('/api/v1/crawl/sources/' + id + '/run?fetch_limit=200', { method: 'POST', _silent: true })
+    /* 同上：不带 fetch_limit → 后端按源级配置/全局默认解析（批量重试口径与单跑一致） */
+    await app.api('/api/v1/crawl/sources/' + id + '/run', { method: 'POST', _silent: true })
   }
 
   /* 任务历史「批量删除记录」：POST /tasks/batch-delete（editor+），删 crawl_runs 台账行。
@@ -492,12 +507,12 @@ export const useSourceStore = defineStore('sources', () => {
   }
 
   return {
-    sources, pending, versions, runs, recentTasks, tasks, tasksTotal, tasksAllTotal, taskSums, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
+    sources, pending, versions, runs, recentTasks, mergedTasks, tasks, tasksTotal, tasksAllTotal, taskSums, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
     isSuper, canEdit, isTemplateManager, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
     adminDatasources, adminDsLoaded,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadTasks, loadRun, stopTask,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadMergedTasks, loadTasks, loadRun, stopTask,
     isContinuousTask, roundLive, roundNo, taskIdOf,
     fetchAdminDatasources, getDeliveryMeta, deliverToDb, exportRun,
     setExtractionLink, setAutoApprove,

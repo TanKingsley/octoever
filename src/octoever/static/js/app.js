@@ -573,6 +573,11 @@ app.component('msg-loading', {
       const el = this.$refs.panel;
       if (el) el.scrollTop = el.scrollHeight;
     },
+    stepCap(b) {
+      // RAG 独立语义 id（rag_*）→ 用标签表文案；SQL 沿用原数字前缀
+      if (typeof b.id === 'string' && b.id.indexOf('rag_') === 0) return (b.label || b.id);
+      return 'Step ' + b.id + ':';
+    },
   },
   watch: {
     procVersion() {
@@ -588,7 +593,7 @@ app.component('msg-loading', {
       </div>
       <div v-if="stages && stages.length" class="proc-body">
         <template v-for="b in stages" :key="b.id">
-          <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">Step {{ b.id }}:</span> {{ l }}</div>
+          <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">{{ stepCap(b) }}</span> {{ l }}</div>
           <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag"><span v-html="Icons.thinking"></span></span> {{ b.reasoning }}</div>
           <div v-if="b.text" class="proc-output"><span class="proc-tag">▸</span> <code>{{ b.text }}</code></div>
         </template>
@@ -946,6 +951,11 @@ app.component('result-card', {
   },
   watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
+    stepCap(b) {
+      // RAG 独立语义 id（rag_*）→ 用标签表文案；SQL 沿用原数字前缀
+      if (typeof b.id === 'string' && b.id.indexOf('rag_') === 0) return (b.label || b.id);
+      return 'Step ' + b.id + ':';
+    },
     async previewDml(d) {
       this.dmlLoading = true; this.dmlPreview = null;
       try {
@@ -1047,7 +1057,7 @@ app.component('result-card', {
     <!-- 思考过程：右上角按钮切换，右侧 1/3 区域展示，与结果卡片等高 -->
     <div v-if="thinkOpen && thinkStages && thinkStages.length" class="result-think">
       <template v-for="b in thinkStages" :key="b.id">
-        <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">Step {{ b.id }}:</span> {{ l }}</div>
+        <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">{{ stepCap(b) }}</span> {{ l }}</div>
         <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag"><span v-html="Icons.thinking"></span></span> {{ b.reasoning }}</div>
         <div v-if="b.text" class="proc-output"><span class="proc-tag">▸</span> <code>{{ b.text }}</code></div>
       </template>
