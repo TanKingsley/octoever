@@ -125,7 +125,7 @@
   <!-- 任务链创建抽屉 -->
   <div v-if="dagCreateOpen" style="position:fixed;inset:0;z-index:1000;display:flex;">
     <div @click="dagCreateOpen=false" style="position:absolute;inset:0;background:rgba(15,23,42,.2);backdrop-filter:blur(2px);"></div>
-    <div style="position:absolute;right:0;top:0;bottom:0;width:720px;background:var(--c-surface);box-shadow:-8px 0 32px rgba(0,0,0,.12);display:flex;flex-direction:column;">
+    <div style="position:absolute;right:0;top:0;bottom:0;width:min(720px,100vw);background:var(--c-surface);box-shadow:-8px 0 32px rgba(0,0,0,.12);display:flex;flex-direction:column;">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
         <h3 style="font-size:15px;font-weight:700;margin:0;"><span v-html="app.icons.link" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建任务链</h3>
         <button class="btn btn-ghost btn-sm" @click="dagCreateOpen=false" style="font-size:16px;width:32px;height:32px;padding:0;"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button>

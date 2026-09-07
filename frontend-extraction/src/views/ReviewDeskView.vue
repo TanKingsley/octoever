@@ -3,7 +3,7 @@
   <div class="main-body" style="padding:12px 16px;">
     <div style="display:flex;gap:10px;height:100%;">
       <!-- LEFT: 树形审校列表 -->
-      <div style="flex:0 0 300px;display:flex;flex-direction:column;overflow:hidden;min-width:200px;">
+      <div class="rd-left" style="flex:0 0 300px;display:flex;flex-direction:column;overflow:hidden;min-width:200px;">
         <div style="display:flex;gap:0;padding:4px 8px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
           <div v-for="f in [{v:'',l:'全部'},{v:'pending',l:'待审核'},{v:'approved',l:'已通过'},{v:'rejected',l:'已驳回'}]" :key="f.v" @click="statusFilter=f.v;page=1" style="flex:1;text-align:center;padding:4px 0;font-size:11px;cursor:pointer;border-radius:4px;transition:all .15s;" :style="{background:statusFilter===f.v?'var(--c-accent-light)':'',color:statusFilter===f.v?'var(--c-accent)':'var(--c-text-muted)',fontWeight:statusFilter===f.v?600:400}">{{f.l}}</div>
         </div>
@@ -56,7 +56,7 @@
       <!-- RIGHT -->
       <div v-if="!selected" style="flex:1;display:flex;align-items:center;justify-content:center;background:var(--c-surface);border-radius:10px;border:1px dashed var(--c-border);overflow:hidden;"><review-octopus :pending-count="badgeCount"></review-octopus></div>
       <template v-if="selected&&previewResult">
-        <div style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;position:relative;">
+        <div class="rd-main" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;position:relative;">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:0 0 6px;flex-shrink:0;">
             <div style="display:flex;align-items:center;gap:8px;min-width:0;">
               <span style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{taskName(selected.task_id)}}</span>
@@ -118,7 +118,7 @@
             <div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn" @click="transferShow=false">取消</button><button class="btn btn-primary" @click="transferConfirm" :disabled="transferIds.length===0">确认转派{{transferIds.length?'('+transferIds.length+')':''}}</button></div>
           </div>
           <!-- Action buttons -->
-          <div style="display:flex;justify-content:center;gap:12px;padding-top:10px;border-top:1px solid var(--c-border-light);flex-shrink:0;position:relative;">
+          <div class="rd-actions" style="display:flex;justify-content:center;gap:12px;padding-top:10px;border-top:1px solid var(--c-border-light);flex-shrink:0;position:relative;">
             <template v-if="selected.status==='pending'">
               <button class="tool-btn tool-btn-primary" @click="approve" style="justify-content:center;min-width:100px;">✓ 通过 <span style="font-size:9px;opacity:.5;margin-left:4px;">Enter</span></button>
               <button class="tool-btn" @click="rejectOpen" style="justify-content:center;min-width:100px;color:#dc2626;">✗ 驳回 <span style="font-size:9px;opacity:.5;margin-left:4px;">R</span></button>

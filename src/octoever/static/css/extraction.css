@@ -1225,4 +1225,30 @@ body{ overflow-x: hidden; } /* 横向溢出最后一层护栏（页面内滚动�
   .main-body{ scrollbar-width: none; }
 }
 
+/* ═══ Phase2 内容层：/extraction 专属类（仅窄屏命中；crawl 视图零命中）═══ */
+/* 数据审校 ReviewDesk：左树 300 + 右三栏各 min-width:180 在窄内容区把右缘挤出被裁 → 窄屏放缩（类 .rd-* 由模板补） */
+@media (max-width: 1000px){
+  .rd-left{ flex:0 0 30% !important; min-width:0 !important; max-width:230px; }
+  .rd-main{ min-width:0 !important; }
+  .result-three>.col-original,
+  .result-three>.col-fields,
+  .result-three>.col-json{ min-width:0 !important; }
+  .rd-actions{ flex-wrap:wrap; gap:6px 10px; }
+  .rd-actions .tool-btn{ min-width:0 !important; padding:7px 10px; }
+}
+
+/* TasksView 详情结果表 max-height:calc(100vh-640/-600px) 矮屏变负 → 段被父裁（精确子串只打这两处，勿波及 DagView -520px） */
+@media (max-height: 520px){
+  .main-body [style*="max-height:calc(100vh - 640px)"]{ max-height:42vh !important; }
+  .main-body [style*="max-height:calc(100vh - 600px)"]{ max-height:42vh !important; }
+}
+
+/* Settings 成本/告警 split 子面板：≤1400 已列向堆叠但 inline min-width 残余卡宽 → ≤1000 收紧（>1000 桌面不命中） */
+@media (max-width: 1000px){
+  .cost-split-left{ flex:0 0 auto !important; min-width:0 !important; padding-right:0 !important; }
+  .cost-split-right{ min-width:0 !important; padding-left:0 !important; }
+  .split-pane>.split-left{ flex:auto !important; min-width:0 !important; padding-right:0 !important; }
+  .split-pane>.split-right{ min-width:0 !important; padding-left:0 !important; }
+}
+
 

@@ -44,7 +44,7 @@
   <!-- ═══════════ DAG 编辑抽屉 ═══════════ -->
   <div v-if="dagFlowEdit" style="position:fixed;inset:0;z-index:1000;display:flex;">
     <div @click="dagFlowEdit=null" style="position:absolute;inset:0;background:rgba(15,23,42,.2);backdrop-filter:blur(2px);"></div>
-    <div @mouseleave="dagAutoSave()" style="position:absolute;right:0;top:0;bottom:0;width:1080px;background:var(--c-surface);box-shadow:-8px 0 32px rgba(0,0,0,.12);display:flex;flex-direction:column;animation:dragIn .25s ease-out;">
+    <div @mouseleave="dagAutoSave()" style="position:absolute;right:0;top:0;bottom:0;width:min(1080px,100vw);background:var(--c-surface);box-shadow:-8px 0 32px rgba(0,0,0,.12);display:flex;flex-direction:column;animation:dragIn .25s ease-out;">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;">
         <h3 style="font-size:15px;font-weight:700;margin:0;">{{dagFlowEdit.id?'编辑':'新建'}}编排</h3>
         <button class="btn btn-ghost btn-sm" @click="dagFlowEdit=null" style="font-size:16px;width:32px;height:32px;padding:0;">✕</button>
@@ -60,6 +60,8 @@
         <div style="border:1px solid var(--c-border);border-radius:12px;padding:12px;background:#fff;flex:1;display:flex;flex-direction:column;min-height:0;">
           <div :style="dagExpanded?{position:'fixed',inset:'0',zIndex:10000,background:'rgba(15,23,42,.6)',backdropFilter:'blur(4px)',padding:'24px',display:'flex',alignItems:'center',justifyContent:'center'}:{flex:1,display:'flex',flexDirection:'column',minHeight:0}">
           <div :style="{...dagExpanded?{width:'100%',height:'100%',maxWidth:'1400px',maxHeight:'900px',borderRadius:'12px',boxShadow:'0 24px 80px rgba(0,0,0,.25)'}:{flex:1},border:'1px solid var(--c-border)',borderRadius:'10px',overflow:'hidden',position:'relative',background:'#f8fafc',cursor:dagEdgeDragging?'crosshair':dagPanning?'grabbing':dagDragging>=0?'grabbing':dagSpaceHeld?'grab':'default'}"
+               ref="dagCanvasRef"
+               @touchstart="dagTouchStart" @touchmove="dagTouchMove" @touchend="dagTouchEnd" @touchcancel="dagTouchEnd"
                @mousemove="dagMouseMove" @mouseup="dagMouseUp" @mouseleave="dagMouseUp"
                @wheel.prevent="dagWheel" @contextmenu.prevent="dagContextStart"
                @mousedown="dagCanvasMouseDown($event)" @click="dagCanvasClick" @dragover.prevent @drop="dagCanvasDrop($event)">
@@ -71,7 +73,7 @@
               <div @click.stop="dagDeleteToggle(dagSelected);dagCtxMenu.show=false" style="padding:5px 10px;font-size:11px;cursor:pointer;border-radius:4px;color:#ef4444;">✕ 删除节点</div>
               <div @click.stop="dagClearEdges(dagSelected);dagCtxMenu.show=false" style="padding:5px 10px;font-size:11px;cursor:pointer;border-radius:4px;">🔗 清空连线</div>
               <div style="height:1px;background:var(--c-border);margin:2px 0;"></div>
-              <div @click.stop="dagResetView();dagCtxMenu.show=false" style="padding:5px 10px;font-size:11px;cursor:pointer;border-radius:4px;">⊞ 居中视图</div>
+              <div @click.stop="dagFitView();dagCtxMenu.show=false" style="padding:5px 10px;font-size:11px;cursor:pointer;border-radius:4px;">⊞ 适配视图</div>
             </div>
             <!-- 帮助弹窗 -->
             <div v-if="dagShowHelp" @click.stop style="position:absolute;bottom:40px;right:8px;z-index:50;width:340px;max-height:420px;overflow-y:auto;background:#fff;border:1px solid var(--c-border);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.15);font-size:10px;line-height:1.5;">
@@ -99,7 +101,9 @@
             </div>
             <!-- 画布按钮 -->
             <div style="position:absolute;top:8px;right:8px;z-index:20;display:flex;gap:4px;">
-              <div @click.stop="dagResetView()" title="聚焦居中" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid #6b7280;position:relative;"><span style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:3px;height:3px;border-radius:50%;background:#6b7280;"></span></span></div>
+              <div @click.stop="dagZoomBy(-0.2)" title="缩小" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:15px;color:#6b7280;">−</div>
+              <div @click.stop="dagZoomBy(0.2)" title="放大" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:15px;color:#6b7280;">＋</div>
+              <div @click.stop="dagFitView()" title="适配视图" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid #6b7280;position:relative;"><span style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:3px;height:3px;border-radius:50%;background:#6b7280;"></span></span></div>
               <div @click.stop="dagExpanded=!dagExpanded;if(dagExpanded)dagResetView()" :title="dagExpanded?'收起':'全屏'" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;">{{dagExpanded?'┅':'⛶'}}</div>
             </div>
             <div style="position:absolute;bottom:8px;right:8px;z-index:20;display:flex;gap:6px;">
@@ -157,6 +161,7 @@
                 </div>
                 <!-- 选中操作按钮 -->
                 <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;left:-8px;z-index:20;"><div @click.stop="dagCopyNode()" title="复制" style="width:16px;height:16px;border-radius:50%;background:#fff;border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:8px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:#3b82f6;">⧉</div></div>
+                <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;left:50%;transform:translateX(-50%);z-index:20;"><div @click.stop="dagCfgOpen(i,$event)" title="配置" style="width:16px;height:16px;border-radius:50%;background:#fff;border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:9px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:#6b7280;">⚙</div></div>
                 <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;right:-8px;z-index:20;"><div @click.stop="dagDeleteToggle(i)" title="删除" :style="{width:'16px',height:'16px',borderRadius:'50%',background:dagDeleteConfirmIdx===i?'#ef4444':'#fff',border:dagDeleteConfirmIdx===i?'none':'1px solid var(--c-border)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'8px',cursor:'pointer',boxShadow:dagDeleteConfirmIdx===i?'0 0 0 3px rgba(239,68,68,.35)':'0 1px 4px rgba(0,0,0,.1)',color:dagDeleteConfirmIdx===i?'#fff':'#ef4444',fontWeight:'700',transition:'all .15s'}">✕</div></div>
                 <!-- 普通输出端口 -->
                 <div v-if="n.type!=='end'&&n.type!=='condition'&&dagCfgNodeIdx!==i" @mousedown.stop="dagPortOutDown(i,'out',$event)" :style="{position:'absolute',right:'-2.5px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i||dagEdgeDragging?'10px':'5px',height:dagPortHover===i||dagEdgeDragging?'10px':'5px',borderRadius:'50%',background:dagPortHover===i||dagEdgeDragging?'#10b981':'#9ca3af',border:dagPortHover===i||dagEdgeDragging?'2px solid #fff':'2px solid transparent',boxShadow:dagPortHover===i||dagEdgeDragging?'0 0 0 1px #10b981':'none',zIndex:3,transition:'all .15s',cursor:'grab'}"></div>
@@ -199,7 +204,7 @@ async function openEditor(f){
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
   if(!f){ const n=reactive({id:'',name:'未命名编排',enabled:true,config:{dag_nodes:[],dag_edges:[]}}); dagFlowEdit.value=n; dagSelected.value=-1; dagCfgNodeIdx.value=-1; _invalidateMaps(); dagZoom.value=1; dagPanX.value=0; dagPanY.value=0; return }
   const d=JSON.parse(JSON.stringify(toRaw(f))); if(!d.config||!d.config.dag_nodes){d.config=d.config||{};d.config.dag_nodes=[];d.config.dag_edges=[]}
-  dagFlowEdit.value=reactive(d); dagSelected.value=-1; _invalidateMaps(); const v=d.config._view||{}; dagZoom.value=v.z||1; dagPanX.value=v.px||0; dagPanY.value=v.py||0; if(d.config.dag_nodes.length>0&&!v.z)nextTick(()=>dagResetView())
+  dagFlowEdit.value=reactive(d); dagSelected.value=-1; _invalidateMaps(); const v=d.config._view||{}; dagZoom.value=v.z||1; dagPanX.value=v.px||0; dagPanY.value=v.py||0; if(d.config.dag_nodes.length>0&&!v.z)nextTick(()=>dagFitView())
 }
 async function doRename(f){if(renameVal.value.trim()){f.name=renameVal.value.trim();try{await app.api('/api/v1/chains/flows/'+f.id,{method:'PUT',body:{name:f.name}})}catch(e){}};renameId.value=''}
 function delToggle(f){if(delId.value===f.id){delFlow(f);delId.value=null}else delId.value=f.id}
@@ -215,6 +220,8 @@ function miniPos(f,nid){const nodes=f.config?.dag_nodes||[];const n=nodes.find(x
 const dagFlowEdit = ref(null)
 const dagFlowNameErr = ref(false)
 const dagZoom = ref(1); const dagPanX = ref(0); const dagPanY = ref(0)
+const dagCanvasRef = ref(null)   // 画布视口容器（:62），供 dagZoomBy/dagFitView 读可视区
+const dagTouch = reactive({on:false,id:null,sx:0,sy:0,px:0,py:0})   // 单指 pan（触屏，不重写 mousedown 体系）
 const dagSelected = ref(-1); const dagCfgNodeIdx = ref(-1)
 const dagDragging = ref(-1); const dagDragSX = ref(0); const dagDragSY = ref(0)
 const dagEdgeDragging = ref(false); const dagEdgeFrom = ref({idx:-1,id:'',port:''})
@@ -325,6 +332,30 @@ function dagCanvasClick(){dagSelected.value=-1;dagDeleteConfirmIdx.value=-1;dagC
 function dagCanvasDrop(e){e.preventDefault();if(!dagDragType.value)return;const z=dagZoom.value||1,px=dagPanX.value||0,py=dagPanY.value||0;const x=Math.round(e.offsetX/z-px),y=Math.round(e.offsetY/z-py);const c=dagFlowEdit.value.config;if(!c.dag_nodes)c.dag_nodes=[];const id='n'+Date.now()+'_'+(dagNodeIdCounter++);c.dag_nodes.push({id,type:dagDragType.value,x,y});dagSelected.value=c.dag_nodes.length-1;dagDragType.value=null;_invalidateMaps()}
 function dagWheel(e){const z=dagZoom.value||1;dagZoom.value=Math.max(0.3,Math.min(2.5,z+(e.deltaY>0?-0.1:0.1)))}
 function dagResetView(){dagZoom.value=1;dagPanX.value=0;dagPanY.value=0;dagSelected.value=-1}
+// 缩放（±钮）：以可视区中心为锚缩放（screen=(world+panX)*zoom）
+function dagZoomBy(d){const box=dagCanvasRef.value;if(!box)return
+  const z=dagZoom.value||1,nz=Math.max(0.3,Math.min(2.5,z+d))
+  const cxn=(box.clientWidth/2)/z-dagPanX.value,cyn=(box.clientHeight/2)/z-dagPanY.value
+  dagZoom.value=nz;dagPanX.value=(box.clientWidth/2)/nz-cxn;dagPanY.value=(box.clientHeight/2)/nz-cyn}
+// 适配视图：bbox→scale 对齐可视区（与 DagView.calcPrevFit / miniPos 同款公式，读实际容器）
+function dagFitView(){const box=dagCanvasRef.value;if(!box)return
+  const ns=(dagFlowEdit.value?.config?.dag_nodes)||[]
+  if(!ns.length){dagResetView();return}
+  const xs=ns.map(n=>n.x),ys=ns.map(n=>n.y)
+  const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys)
+  const bw=Math.max(maxX-minX,60),bh=Math.max(maxY-minY,60),pad=24
+  const s=Math.max(0.3,Math.min(2.5,Math.min((box.clientWidth-2*pad)/bw,(box.clientHeight-2*pad)/bh)))
+  dagZoom.value=s;dagPanX.value=(box.clientWidth/2)/s-(minX+maxX)/2;dagPanY.value=(box.clientHeight/2)/s-(minY+maxY)/2}
+// 单指 pan（触屏）：仅空白/网格触发（与 dagCanvasMouseDown 同款 target 判定）；pan 时才 preventDefault，勿拦 palette/节点原生滚动与 tap
+function dagTouchStart(e){if(e.touches.length!==1)return;const t=e.touches[0],tg=e.target
+  if(tg!==e.currentTarget&&tg.tagName!=='svg'&&!tg.closest('svg,rect,pattern'))return
+  dagTouch.on=true;dagTouch.id=t.identifier;dagTouch.sx=t.clientX;dagTouch.sy=t.clientY
+  dagTouch.px=dagPanX.value;dagTouch.py=dagPanY.value}
+function dagTouchMove(e){if(!dagTouch.on)return;const z=dagZoom.value||1
+  const t=[...e.touches].find(x=>x.identifier===dagTouch.id);if(!t){dagTouch.on=false;return}
+  e.preventDefault()
+  dagPanX.value=dagTouch.px+(t.clientX-dagTouch.sx)/z;dagPanY.value=dagTouch.py+(t.clientY-dagTouch.sy)/z}
+function dagTouchEnd(){dagTouch.on=false}
 function dagContextStart(e){e.preventDefault();if(dagCfgNodeIdx.value>=0){dagCfgNodeIdx.value=-1;return}}
 
 // ── 快捷键 ──
@@ -371,4 +402,6 @@ onUnmounted(()=>{document.removeEventListener('keydown',onKeyDown);document.remo
 .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #7c3aed; border-top-color: transparent; border-radius: 50%; animation: spin .6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes dragIn { from { transform: translateX(40px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+/* 列表卡 grid 自身无滚动容器 → 矮屏整页被裁；scoped 只命中本视图 main-body（编辑抽屉不在其内） */
+.main-body{ overflow-y:auto; }
 </style>

@@ -152,4 +152,6 @@ function fmtUpdated(ts){if(!ts)return'';const d=ts.slice(0,10);const t=ts.slice(
 @keyframes expandIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 .model-spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* 模型卡片 grid 自身无滚动容器 → 矮屏整页被裁；scoped 只命中本视图 main-body */
+.main-body{ overflow-y:auto; }
 </style>

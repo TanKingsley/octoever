@@ -54,10 +54,20 @@ var AppStore = reactive({
   },
 
   /* UI State */
-  // 手机/窄窗（≤1024px，CSS 已将侧栏转浮层盖主区）默认收起左栏，避免首屏盖住对话
-  sidebarOpen: (function() { try { return !window.matchMedia('(max-width: 1024px)').matches; } catch(e) { return true; } })(),
-  rightbarOpen: false,
-  rightTab: 'history', // 'history' | 'favorites' | 'annotations'
+  // 手机/窄窗（≤1024px，CSS 已将两侧栏转浮层盖主区）：默认收起左右栏，避免首屏盖住对话——
+  // 窄窗一律 false（覆盖层开在首帧盖内容）；宽窗才读 localStorage 记忆用户开合偏好，无记录则左开右关。
+  // 写入只在用户显式 toggle 时发生——app.js 窄窗自动收折直接置 false 不落库，避免盖掉宽窗存储的「开」偏好。
+  sidebarOpen: (function() {
+    try { if (window.matchMedia('(max-width: 1024px)').matches) return false; } catch(e) {}
+    try { const s = localStorage.getItem('nl2sql_sidebar_open'); if (s !== null) return s === '1'; } catch(e) {}
+    return true;
+  })(),
+  rightbarOpen: (function() {
+    try { if (window.matchMedia('(max-width: 1024px)').matches) return false; } catch(e) {}
+    try { const s = localStorage.getItem('nl2sql_rightbar_open'); if (s !== null) return s === '1'; } catch(e) {}
+    return false;
+  })(),
+  rightTab: 'history', // 'history' | 'favorites' | 'annotations' | 'approvals'
   tplModalOpen: false,
   paramModalOpen: false,
   settingsOpen: false,
@@ -77,8 +87,8 @@ var AppStore = reactive({
   can(permission) { const levels={query:20,favorite:20,export:20,share:20,board_view:20,board_create:40,board_delete:60,semantic:60,masking_config:60,system_config:100,user_manage:100}; return this.roleLevel >= (levels[permission]||100); },
   async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; this.tenant_id=d.tenant_id||this.tenant_id; this.tenant_ids=d.tenant_ids||this.tenant_ids; this.tenant_info=d.tenant_info||[]; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); localStorage.setItem('nl2sql_tenant',this.tenant_id); localStorage.setItem('nl2sql_tenant_ids',JSON.stringify(this.tenant_ids)); localStorage.setItem('nl2sql_tenant_info',JSON.stringify(this.tenant_info)); } catch(e) {} },
 
-  toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; },
-  toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; },
+  toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; try { localStorage.setItem('nl2sql_sidebar_open', this.sidebarOpen ? '1' : '0'); } catch(e) {} },
+  toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; try { localStorage.setItem('nl2sql_rightbar_open', this.rightbarOpen ? '1' : '0'); } catch(e) {} },
 });
 
 /* Init theme on load */

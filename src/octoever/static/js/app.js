@@ -98,13 +98,14 @@ const app = createApp({
     });
     Q.loadConversations(); Q.loadHistory(); Q.loadTemplates(); Q.loadInsightTemplates(); Q.initMaskDefault(); Q.loadHotQueries(); Q.loadKbs(); Q.resumeLastConversation();
     setInterval(() => App.checkHealth(), 30000);
-    // 手机/窄窗（≤1024px，CSS 已将两侧栏转浮层盖主区）跨界只收不开左栏，防缩窄后盖住对话
+    // 手机/窄窗（≤1024px，CSS 已将两侧栏转浮层盖主区）跨界只收不开左右栏，防缩窄后盖住对话。
+    // 直接置 false 不落库：桌面端存储的「开」偏好不因进窄窗被写掉（toggle 才写库）。
     const narrowMq = window.matchMedia('(max-width: 1024px)');
-    if (narrowMq.matches && App.sidebarOpen) App.sidebarOpen = false;
+    if (narrowMq.matches && (App.sidebarOpen || App.rightbarOpen)) { App.sidebarOpen = false; App.rightbarOpen = false; }
     let narrowTimer = null;
     narrowMq.addEventListener('change', e => {
       clearTimeout(narrowTimer);
-      narrowTimer = setTimeout(() => { if (e.matches && App.sidebarOpen) App.sidebarOpen = false; }, 120);
+      narrowTimer = setTimeout(() => { if (e.matches && (App.sidebarOpen || App.rightbarOpen)) { App.sidebarOpen = false; App.rightbarOpen = false; } }, 120);
     });
     // 侧栏开合/旋转改变 #main 宽但无 window resize → ResizeObserver 派发合成 resize 驱动 ECharts 重绘
     const mainEl = document.getElementById('main');
@@ -518,7 +519,9 @@ app.component('welcome-view', {
 app.component('msg-question', {
   props: ['text', 'index', 'sql'],
   data() { return { editing: false, editText: '', hover: false, _tick: Date.now() }; },
-  mounted() { this._timer = setInterval(() => this._tick = Date.now(), 30000); },
+  mounted() { this._timer = setInterval(() => this._tick = Date.now(), 30000);
+    // 触屏无 hover → 动作条常显（桌面 hover 驱动不变）
+    if (window.matchMedia('(hover: none), (pointer: coarse)').matches) this.hover = true; },
   beforeUnmount() { clearInterval(this._timer); },
   computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); }, relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return 'just now'; if(d<3600) return Math.floor(d/60)+'m ago'; if(d<86400) return Math.floor(d/3600)+'h ago'; return new Date(t).toLocaleDateString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
   methods: {

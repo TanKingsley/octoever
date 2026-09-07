@@ -1097,9 +1097,16 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
   #input-area { padding-bottom: env(safe-area-inset-bottom, 0px); }
   .welcome-logo { width: 190px; height: 145px; }   /* 固定 450px 大图在矮横屏收小 */
 }
-/* 触屏：hover-only 操作常显 + 触点清理（msg-question 动作条是 JS 状态驱动，留 Phase 2） */
-@media (hover: none){
+/* 触屏：hover-only 操作常显 + 触点清理（msg-question 动作条已在 app.js mounted 用 matchMedia(hover:none) 置常显）；复合含混合设备（hover+coarse） */
+@media (hover: none), (pointer: coarse){
   .conv-item .del { visibility: visible; }
   .chat-a .actions { opacity: 1; }
+  .fav-card .fav-card-del { opacity: 1 !important; }   /* 收藏卡删除钮 hover-only → 触屏常显 */
   .conv-item, .hist-item, .btn, .rightbar-toggle { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+}
+
+/* 弹窗内固定宽左列（app.js 模板内联 width:200/175px，内联优先需 !important）：^= 锚定仅 .modal-box 作用域；≤640 竖屏/超窄让宽 */
+@media (max-width: 640px){
+  .modal-box [style^="width:200px"]{ width: 34% !important; }
+  .modal-box [style^="width:175px"]{ width: 30% !important; }
 }

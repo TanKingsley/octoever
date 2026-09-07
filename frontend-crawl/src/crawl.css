@@ -1020,76 +1020,6 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-metric-val.alert{color:var(--c-fail)}
 .ds-metric-badge.alert{background:var(--c-danger-light);color:var(--c-fail)}
 
-/* ── 主从布局：左采集任务列表 + 右采集源详情 —— 两栏等高（各自内部滚动） ──
-   两栏共用一个显式高（clamp 随屏自适应，约为剩余可视高），网格单行 minmax(0,1fr) 令两卡同高、
-   上下边缘对齐；选中不同源高度不跳变。列表/详情各自 flex 撑满栏高并内部滚动。
-   （宽屏下再由 .rv-sources 覆写为 flex:1 撑满 .ds-page——单屏不产生外层滚动，见文末。） */
-.src-master{display:grid;grid-template-columns:1fr 360px;grid-template-rows:minmax(0,1fr);gap:14px;align-items:stretch;
-  height:clamp(480px,calc(100vh - 280px),920px);margin-bottom:14px}
-.src-list-panel{display:flex;flex-direction:column;min-height:0;background:var(--c-surface);border:1px solid var(--c-border);border-radius:14px;overflow:hidden}
-.src-panel-head{display:flex;align-items:center;gap:8px;padding:13px 16px;border-bottom:1px solid var(--c-border-light);flex-shrink:0}
-.src-panel-title{font-size:14px;font-weight:600;color:var(--c-text);display:flex;align-items:center;gap:8px}
-.src-panel-title::before{content:'';width:3px;height:14px;background:var(--c-accent);border-radius:2px}
-.src-panel-count{font-size:11.5px;color:var(--c-text-muted);background:var(--c-surface-alt);padding:2px 9px;border-radius:10px}
-.src-list{flex:1;min-height:0;overflow-y:auto}
-.src-card{position:relative;padding:14px 16px;border-bottom:1px solid var(--c-border-light);cursor:pointer;transition:background .15s}
-.src-card:last-child{border-bottom:none}
-.src-card:hover{background:var(--c-accent-light)}
-.src-card.active{background:var(--c-accent-light);border-left:3px solid var(--c-accent);padding-left:13px}
-.src-card-checkbox{position:absolute;top:15px;left:14px;width:18px;height:18px;z-index:2;
-  border:1.5px solid var(--c-border);border-radius:5px;cursor:pointer;
-  display:flex;align-items:center;justify-content:center;background:var(--c-surface);transition:all .15s}
-.src-card-checkbox svg{display:none;width:12px;height:12px;color:#fff}
-.src-card-checkbox.checked{background:var(--c-accent);border-color:var(--c-accent)}
-.src-card-checkbox.checked svg{display:block}
-.src-card-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px}
-.src-card-title-group{min-width:0;flex:1;padding-left:28px}
-.src-card-title{font-size:14px;font-weight:600;color:var(--c-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:2px}
-.src-card-domain{font-size:11px;color:var(--c-text-muted);font-family:var(--font-mono,monospace);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.src-card-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
-.src-card-footer{display:flex;justify-content:space-between;align-items:center;gap:10px}
-.src-card-last-run{font-size:11px;color:var(--c-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.src-card-spark{width:60px;height:24px;flex-shrink:0}
-.src-card-actions{display:flex;gap:4px}
-
-/* 右详情面板（等高：整卡撑满网格行高，头部固定、正文内部滚动） */
-.src-detail-panel{display:flex;flex-direction:column;min-height:0;background:var(--c-surface);border:1px solid var(--c-border);border-radius:14px;overflow:hidden}
-.src-detail-panel>.src-detail{flex:1;min-height:0;display:flex;flex-direction:column}
-.src-detail-head{padding:16px;border-bottom:1px solid var(--c-border-light);flex-shrink:0}
-.src-detail-title{font-size:16px;font-weight:600;color:var(--c-text);margin-bottom:3px}
-.src-detail-domain{font-size:12px;color:var(--c-text-muted);font-family:var(--font-mono,monospace)}
-.src-detail-ops{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px}
-.src-detail-body{flex:1;min-height:0;overflow-y:auto;padding:14px 16px}
-.src-sec{margin-bottom:18px}
-.src-sec:last-child{margin-bottom:2px}
-.src-sec-title{font-size:13px;font-weight:600;color:var(--c-text);margin-bottom:10px;display:flex;align-items:center;gap:8px}
-.src-sec-title::before{content:'';width:3px;height:12px;background:var(--c-accent);border-radius:2px}
-.src-info-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.src-info{background:var(--c-surface-alt);border-radius:8px;padding:8px 10px;min-width:0}
-.src-info.full{grid-column:1/-1}
-.src-info-lbl{font-size:11px;color:var(--c-text-muted);margin-bottom:3px}
-.src-info-val{font-size:12px;color:var(--c-text);font-weight:500;word-break:break-all}
-.src-info-val.mono{font-family:var(--font-mono,monospace);font-size:11px}
-.src-parse{background:var(--c-surface-alt);border-radius:8px;padding:8px 12px}
-.src-parse-row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid var(--c-border-light);font-size:12px}
-.src-parse-row:last-child{border-bottom:none}
-.src-parse-row .key{color:var(--c-text-muted);flex-shrink:0}
-.src-parse-row .val{color:var(--c-text);font-weight:500;font-family:var(--font-mono,monospace);font-size:11px;text-align:right;word-break:break-all}
-.src-chart{background:var(--c-surface-alt);border-radius:8px;padding:12px;margin-bottom:10px}
-.src-chart-title{font-size:11.5px;color:var(--c-text-muted);margin-bottom:8px}
-.src-chart-svg{width:100%;height:100px}
-.src-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
-.src-stat{text-align:center;background:var(--c-surface-alt);border-radius:8px;padding:8px 4px}
-.src-stat-val{font-size:15px;font-weight:700;color:var(--c-text);font-variant-numeric:tabular-nums;white-space:nowrap}
-.src-stat-val.good{color:var(--c-success-strong)}
-.src-stat-val.run{color:var(--c-running)}
-.src-stat-lbl{font-size:10px;color:var(--c-text-muted);margin-top:3px}
-.src-run-row{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--c-surface-alt);
-  border-radius:8px;margin-bottom:6px;font-size:12px}
-.src-run-row .time{color:var(--c-text-muted);flex-shrink:0}
-.src-run-row .count{color:var(--c-text);font-weight:500;margin-left:auto}
-.src-log-btn{font-size:11px;color:var(--c-accent);cursor:pointer;background:none;border:none;font-family:inherit;padding:0}
-
 /* ── 健康热力图 ── */
 .health-map-panel{background:var(--c-surface);border:1px solid var(--c-border);border-radius:14px;padding:16px;margin-bottom:14px}
 .health-map-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
@@ -1156,17 +1086,10 @@ td .zero{color:var(--c-warning);font-weight:600}
 .quick-notes{display:flex;flex-direction:column;gap:6px;margin-top:2px}
 .quick-note.warn{font-size:12px;line-height:1.5;color:var(--c-warning-strong)}
 
-/* ── 采集源卡片状态行 + 详情面板空态 ── */
-.src-card-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:11.5px}
-.src-card-status .collapsed{color:var(--c-text);font-weight:500}
 /* 已拒绝采集源：行内拒绝原因（可被编辑修正后重新提交） */
 .reject-note{max-width:280px;margin-top:2px;font-size:11px;line-height:1.4;color:var(--c-danger);
   opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.src-card-status > .reject-note{flex-basis:100%;max-width:100%;margin-top:3px}
-.src-reject{display:flex;align-items:flex-start;gap:6px;margin-bottom:12px;padding:8px 10px;
-  border:1px dashed var(--c-danger);background:var(--c-danger-light);border-radius:8px;
-  font-size:12px;line-height:1.55;color:var(--c-danger)}
-.src-reject svg{flex-shrink:0;width:13px;height:13px;margin-top:1px}
+
 .src-list-empty{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 20px;text-align:center;color:var(--c-text-muted)}
 .src-list-empty .icon{width:40px;height:40px;margin:0 auto 10px;border-radius:10px;background:var(--c-accent-light);
   color:var(--c-accent);display:flex;align-items:center;justify-content:center}
@@ -1176,13 +1099,6 @@ td .zero{color:var(--c-warning);font-weight:600}
 .src-list-empty .start-example{color:var(--c-hint);margin-bottom:4px}
 .src-list-empty .start-steps{text-align:left;max-width:380px;margin:0 auto;font-size:12px;line-height:1.9;color:var(--c-text-secondary)}
 .src-list-empty .start-steps li{list-style:decimal;margin-left:18px}
-.src-detail-empty{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
-  text-align:center;padding:24px 20px;
-  text-align:center;color:var(--c-text-muted)}
-.src-detail-empty .icon{width:44px;height:44px;margin:0 auto 12px;border-radius:12px;background:var(--c-accent-light);
-  color:var(--c-accent);display:flex;align-items:center;justify-content:center}
-.src-detail-empty .icon svg{width:22px;height:22px}
-.src-detail-empty h3{font-size:14px;font-weight:600;color:var(--c-text);margin-bottom:6px}
 
 /* ── 新建弹窗模式选择首屏 + 快捷模式表单 ── */
 .pick-screen{padding:8px 0}
@@ -1192,27 +1108,8 @@ td .zero{color:var(--c-warning);font-weight:600}
 .quick-form{padding-top:2px}
 
 /* ── 响应式补充（并入既有断点语义） ── */
-@media (max-width:1120px){
-  /* 单列堆叠：等高布局失去意义 → 撤显式高，列表维持 560 上限、详情自然高度 */
-  .src-master{grid-template-columns:1fr;grid-template-rows:none;height:auto}
-  .src-list-panel{display:block}
-  .src-list{flex:none;max-height:560px}
-  .src-detail-panel{position:static;max-height:none;display:block}
-  .src-detail-panel>.src-detail{display:block}
-  .src-detail-body{max-height:none;flex:none}
-}
-/* 采集源管理（宽屏）＝驾驶舱同款单屏：.ds-page 撑满 .main-body，master 再 flex:1 吃掉余高
-   —— 左列表 / 右详情等高、各自内部滚动，页面自身不再产生外层滚动；
-   卡底距视口底 = .main-body padding-bottom 12px，与驾驶舱「快速创建」同源同距。
-   仅屏极矮 / ≤1120px 堆叠时才退回外层滚动（见上）。 */
-@media(min-width:1121px){
-  .rv-sources .ds-page{flex:1;min-height:0;display:flex;flex-direction:column}
-  .rv-sources .src-master{flex:1;min-height:0;height:auto;margin-bottom:0}
-}
 @media (max-width:768px){
   .mode-selector{grid-template-columns:1fr}
-  .src-info-grid{grid-template-columns:1fr}
-  .src-stats{grid-template-columns:repeat(3,1fr)}
 }
 
 /* ════ 冰青玻璃统一层（仅本页）：顶层磨砂 / 弹窗白描边 / 输入框白玻面 ════ */
@@ -1220,7 +1117,7 @@ td .zero{color:var(--c-warning);font-weight:600}
    只给顶层表面加（侧栏/卡片/抽屉/弹窗/指标卡等）；内嵌小卡已落在磨砂容器内，自带模糊继承 */
 .sidebar,.card,.modal-box,.drawer,.drawer-form,
 .kpi-card,.pipe-step,.approval-card,.run-card,
-.ds-metric,.ds-toolbar,.site-card,.src-list-panel,.src-detail-panel,
+.ds-metric,.ds-toolbar,.site-card,
 .health-map-panel,.batch-bar,.popover-card,.save-toast,
 .wb-risk-card,.wb-risk{
   -webkit-backdrop-filter:var(--wb-glass-blur);
@@ -1231,7 +1128,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .drawer{border:1px solid var(--c-border)}
 /* 通用卡片统一玻璃影（软投影 + 亮顶反光），hover 各自原有阴影仍生效 */
 .kpi-card,.pipe-step,.approval-card,.run-card,.form-card,.tpl-card,
-.ds-metric,.ds-toolbar,.site-card,.src-list-panel,.src-detail-panel,
+.ds-metric,.ds-toolbar,.site-card,
 .health-map-panel,.preview-item,.batch-bar,.card{box-shadow:var(--wb-shadow)}
 /* 输入框白玻面：background-color 只叠色、不覆盖 .search-input 的放大镜背景图；
    focus 同样只换底色，保留原 accent 焦点环 */
@@ -1420,8 +1317,6 @@ td .zero{color:var(--c-warning);font-weight:600}
    近实 chip/表格 thead）保持近实，与驾驶舱内嵌 chip 同层。 */
 .rv-sources .ds-metric,
 .rv-sources .ds-toolbar,
-.rv-sources .src-list-panel,
-.rv-sources .src-detail-panel,
 .rv-sources .card,
 .rv-tasks .card,
 .rv-tasks .health-map-panel,
@@ -1431,8 +1326,6 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-approval .approval-card{background:rgba(255,255,255,.55);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur)}
 [data-theme="dark"] .rv-sources .ds-metric,
 [data-theme="dark"] .rv-sources .ds-toolbar,
-[data-theme="dark"] .rv-sources .src-list-panel,
-[data-theme="dark"] .rv-sources .src-detail-panel,
 [data-theme="dark"] .rv-sources .card,
 [data-theme="dark"] .rv-tasks .card,
 [data-theme="dark"] .rv-tasks .health-map-panel,
@@ -2223,8 +2116,8 @@ td .zero{color:var(--c-warning);font-weight:600}
   .pd-bottom{ grid-template-columns: 1fr; height: auto; max-height: 45vh; }
 }
 
-/* C5 触屏护栏：消除点击高亮/双击缩放延迟（交互本就 click，防误触） */
-@media (hover: none){
+/* C5 触屏护栏：消除点击高亮/双击缩放延迟（交互本就 click，防误触）；复合条件含混合设备（hover+coarse） */
+@media (hover: none), (pointer: coarse){
   .nav-item, .icon-btn, .wb-quick .btn, .ds-card-grid .site-card, .source-card,
   .sidebar-fold-btn, .btn, .table-wrap{ touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 }
