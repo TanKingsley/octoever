@@ -98,6 +98,23 @@ const app = createApp({
     });
     Q.loadConversations(); Q.loadHistory(); Q.loadTemplates(); Q.loadInsightTemplates(); Q.initMaskDefault(); Q.loadHotQueries(); Q.loadKbs(); Q.resumeLastConversation();
     setInterval(() => App.checkHealth(), 30000);
+    // 手机/窄窗（≤1024px，CSS 已将两侧栏转浮层盖主区）跨界只收不开左栏，防缩窄后盖住对话
+    const narrowMq = window.matchMedia('(max-width: 1024px)');
+    if (narrowMq.matches && App.sidebarOpen) App.sidebarOpen = false;
+    let narrowTimer = null;
+    narrowMq.addEventListener('change', e => {
+      clearTimeout(narrowTimer);
+      narrowTimer = setTimeout(() => { if (e.matches && App.sidebarOpen) App.sidebarOpen = false; }, 120);
+    });
+    // 侧栏开合/旋转改变 #main 宽但无 window resize → ResizeObserver 派发合成 resize 驱动 ECharts 重绘
+    const mainEl = document.getElementById('main');
+    if (mainEl && 'ResizeObserver' in window) {
+      let roTimer = null;
+      new ResizeObserver(() => {
+        clearTimeout(roTimer);
+        roTimer = setTimeout(() => window.dispatchEvent(new Event('resize')), 150);
+      }).observe(mainEl);
+    }
     document.addEventListener('keydown', e => {
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key === 'Enter') { e.preventDefault(); Q.doQuery(); }
@@ -1023,7 +1040,7 @@ app.component('result-card', {
   template: `<div class="chat-a result-wrap" :class="{split:thinkOpen}">
     <div class="result-main">
     <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'"><span v-html="data.from_cache?Icons.zap:Icons.robot"></span> {{ data.from_cache?'缓存命中':'LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0"><span v-html="Icons.tool"></span> 修复 {{ data.retry_count }} 次</span><span :class="confidenceBadgeClass" v-if="data.confidence"><span class="conf-dot" v-html="Icons.dot"></span> 置信度 {{ data.confidence.score||0 }}</span><span class="badge asof" v-if="data.as_of_note" :style="data.as_of_note.indexOf('失败')>-1 ? 'background:#fef2f2;color:#991b1b' : 'background:#fef3c7;color:#92400e'" :title="data.as_of_note"><span v-html="Icons.clock"></span> 回溯</span><span class="badge time" v-if="data.total_elapsed_ms"><span v-html="Icons.clock"></span> {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span><button v-if="thinkStages && thinkStages.length" class="btn btn-sm btn-ghost think-toggle" @click="thinkOpen=!thinkOpen" title="查看思考过程"><span v-html="Icons.thinking"></span> 思考过程 {{ thinkOpen?'◂':'▸' }}</button></div>
-    <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="copySql(data)" :style="{color:data._copiedAt?'var(--success)':''}"><span v-if="!data._copiedAt" v-html="Icons.copy"></span>{{ data._copiedAt?'已复制':'复制' }}</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data)" :style="{color:data._curlAt?'var(--success)':''}"><span v-if="!data._curlAt" v-html="Icons.terminal"></span>{{ data._curlAt?'已复制':'cURL' }}</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button v-if="App.can('board_create')" class="btn btn-sm btn-ghost" @click="Q.openPinPicker(data)" title="固定到看板" :style="{color:data._pinnedAt?'var(--success)':''}"><span v-if="!data._pinnedAt" v-html="Icons.pin"></span>{{ data._pinnedAt?'已固定':'固定' }}</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">${Icons.download} 下载</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接" :style="{color:data._sharedAt?'var(--success)':''}"><span v-if="!data._sharedAt" v-html="Icons.link"></span>{{ data._sharedAt?'已复制':'分享' }}</button></div></div>
+    <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;flex-wrap:wrap;gap:6px 4px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="copySql(data)" :style="{color:data._copiedAt?'var(--success)':''}"><span v-if="!data._copiedAt" v-html="Icons.copy"></span>{{ data._copiedAt?'已复制':'复制' }}</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data)" :style="{color:data._curlAt?'var(--success)':''}"><span v-if="!data._curlAt" v-html="Icons.terminal"></span>{{ data._curlAt?'已复制':'cURL' }}</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button v-if="App.can('board_create')" class="btn btn-sm btn-ghost" @click="Q.openPinPicker(data)" title="固定到看板" :style="{color:data._pinnedAt?'var(--success)':''}"><span v-if="!data._pinnedAt" v-html="Icons.pin"></span>{{ data._pinnedAt?'已固定':'固定' }}</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">${Icons.download} 下载</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接" :style="{color:data._sharedAt?'var(--success)':''}"><span v-if="!data._sharedAt" v-html="Icons.link"></span>{{ data._sharedAt?'已复制':'分享' }}</button></div></div>
     <div v-if="editing"><div class="sql-edit-cm" style="border:2px solid var(--primary);border-radius:6px;overflow:hidden;font-size:13px;margin-bottom:6px"></div><div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" @click="reRun"><span v-html="Icons.play"></span> 重新执行</button><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button></div></div>
     <div class="error-box" v-if="data.execution_error"><strong><span v-html="Icons.error"></span> 执行错误</strong><br>{{ data.execution_error }}</div>
     <div class="hint-warn" v-if="!data.executed && data.validation_errors && data.validation_errors.length" style="padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;margin-bottom:8px"><strong><span v-html="Icons.warning"></span> SQL 校验未通过</strong><div style="margin-top:4px" v-for="e in data.validation_errors">{{ e }}</div></div>

@@ -2192,3 +2192,39 @@ td .zero{color:var(--c-warning);font-weight:600}
   text-decoration:underline;text-underline-offset:2px}
 .wb-ready-action:hover{opacity:.85}
 .wb-ready-hint{flex:1 1 auto;color:var(--wb-muted);font-style:italic}
+
+/* ════ 手机横屏/窄屏内容适配（仅本页；共用外壳段在 static/css/extraction.css）════ */
+/* 断点以视口为准；矮屏(高度)为横屏手机主约束 → 网格只收到能缓解宽度挤、不把内容拉得过长 */
+
+/* C1 主媒体：dashboard 双栏在 901–1000 仍 2fr/5fr 的左栏过窄 → 收成单列（滚动兜底） */
+@media (max-width: 1000px){
+  .wb-grid2{ grid-template-columns: 1fr; grid-template-rows: auto; flex: none; }
+}
+/* C1b 采集源表单 mode-selector：769–1000 收成 2 列（≤768 已有 1 列规则不动；2 列保矮屏纵向紧凑） */
+@media (min-width: 769px) and (max-width: 1000px){
+  .mode-selector{ grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* C2 任务/源详情固定表：超窄时落真实列宽交给 .table-wrap 横向滚动，避免列被压扁/操作钮被裁 */
+@media (max-width: 1000px){
+  .run-tasks-tbl{ min-width: 980px; }
+  .run-src-tbl{ min-width: 860px; }
+  .rv-tasks .run-tasks-tbl.tv-fill{ height: auto; }   /* 取消行高拉伸，矮屏交给内容高 */
+}
+
+/* C3 试抓预览：矮(<600)或窄(≤860)时整面板全出血、右规则列下移单列、内滚 */
+@media (max-height: 600px), (max-width: 860px){
+  .pd-mask{ padding: 0; align-items: stretch; }
+  .pd-panel{ width: 100vw; height: 100vh; border-radius: 0;
+             padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .pd-main{ grid-template-columns: 1fr; overflow-y: auto; }
+  .pd-rules{ border-left: none; border-top: 1px solid var(--c-border-light); }
+  .pd-stage{ min-height: 300px; }
+  .pd-bottom{ grid-template-columns: 1fr; height: auto; max-height: 45vh; }
+}
+
+/* C5 触屏护栏：消除点击高亮/双击缩放延迟（交互本就 click，防误触） */
+@media (hover: none){
+  .nav-item, .icon-btn, .wb-quick .btn, .ds-card-grid .site-card, .source-card,
+  .sidebar-fold-btn, .btn, .table-wrap{ touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+}

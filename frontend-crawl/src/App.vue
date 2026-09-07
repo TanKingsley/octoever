@@ -116,15 +116,16 @@ const ui = useUiStore()
 
 /* ── 侧边栏折叠 / 拖拽调宽（extraction 同款） ── */
 const collapsed = ref(false)
+// 统一收/展写宽路径（防 class .collapsed 被残留内联 width 顶掉）
+function setCollapsed(v) {
+  const el = document.querySelector('.sidebar')
+  collapsed.value = v
+  if (el) el.style.width = v ? '50px' : '188px'  // 折叠=icon 宽；展开=默认宽 188px（不复用拖宽）
+}
 function toggleSidebar() {
   const el = document.querySelector('.sidebar')
-  if (collapsed.value) {
-    el.style.width = '188px'  // 展开：固定回默认宽度 188px（不复用上次拖拽宽度）
-    collapsed.value = false
-  } else {
-    el.style.width = '50px'
-    collapsed.value = true
-  }
+  if (!el) { collapsed.value = !collapsed.value; return }
+  setCollapsed(!collapsed.value)
 }
 function startResize(e) {
   if (collapsed.value) toggleSidebar()
@@ -197,6 +198,20 @@ watch(() => store.sources.some(s => s.run_state && s.run_state.running), running
   if (running) pollTimer.value = setInterval(() => store.loadSources(), 3000)
 })
 
-onMounted(() => { store.loadAll(); dsStore.loadDataSources() })
-onBeforeUnmount(() => clearInterval(pollTimer.value))
+/* 手机/窄窗（≤1020px）自动收成 50px 图标栏：首屏 + 跨界只收不开（回宽屏保持用户态） */
+const NARROW_MQ = window.matchMedia('(max-width: 1020px)')
+let _rszTimer = null
+function onViewportResize() {
+  clearTimeout(_rszTimer)
+  _rszTimer = setTimeout(() => { if (NARROW_MQ.matches && !collapsed.value) setCollapsed(true) }, 120)
+}
+onMounted(() => {
+  store.loadAll(); dsStore.loadDataSources()
+  if (NARROW_MQ.matches) setCollapsed(true)
+  window.addEventListener('resize', onViewportResize)
+})
+onBeforeUnmount(() => {
+  clearInterval(pollTimer.value)
+  window.removeEventListener('resize', onViewportResize)
+})
 </script>

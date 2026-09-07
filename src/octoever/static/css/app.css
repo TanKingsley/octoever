@@ -1087,3 +1087,19 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 .doc-stage-row span:first-child { display:inline-flex; align-items:center; gap:5px; }
 .doc-stage-row span:first-child svg { width:13px; height:13px; opacity:.85; }
 .doc-stage-time { color:#94a3b8; font-variant-numeric:tabular-nums; margin-left:12px; }
+
+/* ════ 手机横屏/矮屏/触屏适配（root 问数工作台；meta 已加 viewport-fit=cover）════ */
+/* safe-area：cover 后 env() 生效，底/右留白防 home 条与刘海遮挡 */
+#status-bar { padding-right: calc(var(--sp-xl, 24px) + env(safe-area-inset-right, 0px)); }
+.welcome-logo { max-width: 90vw; }
+@media (max-height: 520px){
+  #status-bar { height: 28px; }
+  #input-area { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .welcome-logo { width: 190px; height: 145px; }   /* 固定 450px 大图在矮横屏收小 */
+}
+/* 触屏：hover-only 操作常显 + 触点清理（msg-question 动作条是 JS 状态驱动，留 Phase 2） */
+@media (hover: none){
+  .conv-item .del { visibility: visible; }
+  .chat-a .actions { opacity: 1; }
+  .conv-item, .hist-item, .btn, .rightbar-toggle { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+}

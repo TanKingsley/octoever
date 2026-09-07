@@ -54,7 +54,8 @@ var AppStore = reactive({
   },
 
   /* UI State */
-  sidebarOpen: true,
+  // 手机/窄窗（≤1024px，CSS 已将侧栏转浮层盖主区）默认收起左栏，避免首屏盖住对话
+  sidebarOpen: (function() { try { return !window.matchMedia('(max-width: 1024px)').matches; } catch(e) { return true; } })(),
   rightbarOpen: false,
   rightTab: 'history', // 'history' | 'favorites' | 'annotations'
   tplModalOpen: false,

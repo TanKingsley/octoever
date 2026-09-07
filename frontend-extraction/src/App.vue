@@ -60,7 +60,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from './stores/app.js'
 import { useTaskStore } from './stores/tasks.js'
 import TasksView from './views/TasksView.vue'
@@ -75,18 +75,23 @@ import DagFlowView from './views/DagFlowView.vue'
 const app = useAppStore()
 const taskStore = useTaskStore()
 const sidebarCollapsed = ref(false)
+// 统一收/展写宽路径（防 class .collapsed 被残留内联 width 顶掉）
+function setCollapsed(v) {
+  const el = document.querySelector('.sidebar')
+  sidebarCollapsed.value = v
+  if (el) el.style.width = v ? '50px' : '188px'  // 折叠=icon 宽；展开=默认宽 188px（不复用拖宽）
+}
 function toggleSidebar() {
   const el = document.querySelector('.sidebar')
   if (!el) { sidebarCollapsed.value = !sidebarCollapsed.value; return }
-  if (sidebarCollapsed.value) {
-    // 展开：固定回默认宽度 188px（不复用上次拖拽宽度）
-    el.style.width = '188px'
-    sidebarCollapsed.value = false
-  } else {
-    // 折叠：设为 icon 宽度
-    el.style.width = '50px'
-    sidebarCollapsed.value = true
-  }
+  setCollapsed(!sidebarCollapsed.value)
+}
+/* 手机/窄窗（≤1020px）自动收成 50px 图标栏：首屏 + 跨界只收不开（回宽屏保持用户态） */
+const NARROW_MQ = window.matchMedia('(max-width: 1020px)')
+let _rszTimer = null
+function onViewportResize() {
+  clearTimeout(_rszTimer)
+  _rszTimer = setTimeout(() => { if (NARROW_MQ.matches && !sidebarCollapsed.value) setCollapsed(true) }, 120)
 }
 const dagRunning=ref(0);const reviewPending=ref(0)
 
@@ -146,6 +151,8 @@ async function loadBadges(){
 onMounted(() => {
   loadBadges()
   setInterval(loadBadges, 30000)
+  if (NARROW_MQ.matches) setCollapsed(true)
+  window.addEventListener('resize', onViewportResize)
   // flyout 定位到侧栏右侧
   const el = document.querySelector('.nav-flyout')
   if (el) {
@@ -155,6 +162,7 @@ onMounted(() => {
     })
   }
 })
+onBeforeUnmount(() => { window.removeEventListener('resize', onViewportResize) })
 </script>
 
 <style>
