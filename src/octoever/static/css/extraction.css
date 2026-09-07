@@ -51,9 +51,9 @@ input,select,textarea,button{font-family:inherit}
 .nav-item:hover{background:#eff6ff;color:var(--c-accent)}
 .nav-item.active{background:var(--c-accent-light);color:var(--c-accent);font-weight:600}.nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);border-radius:0 2px 2px 0}
 .nav-item .badge{font-size:10px;background:var(--c-accent);color:#fff;padding:1px 6px;border-radius:10px;margin-left:auto}
-.sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-accent) 55%,transparent);transition:all .15s}
+.sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:all .15s}
 .sidebar-fold-btn:hover{color:var(--c-accent);background:var(--c-accent-light)}
-.sidebar-fold-icon{width:20px;height:20px;display:block;transition:transform .2s}
+.sidebar-fold-icon{width:24px;height:24px;display:block;transition:transform .2s}
 .sidebar.collapsed .sidebar-fold-icon{transform:scaleX(-1)}
 
 .main-header{padding:20px 24px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,#f8faff 0%,transparent 100%)}
