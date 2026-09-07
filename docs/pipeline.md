@@ -1,5 +1,7 @@
 # OctoEver Pipeline 文档 — v0.24.10
 
+> ⚠️ **时效性说明（2026-09-07，当前主线 v0.41.x）**：本文 NL2SQL 管线为 v0.24.10 视角。管线实现现已收口到 [src/octoever/api/pipeline.py](../src/octoever/api/pipeline.py)（`run_pipeline()`，8 步编排 + 多候选生成 + 可选 as-of 时间回溯），HTTP 表面在 [src/octoever/api/routes_query.py](../src/octoever/api/routes_query.py)。下文分步逻辑仍可作概念导览，函数/文件定位已漂移。新手上手入口见 [onboarding.md](onboarding.md)。
+
 ## 架构总览
 
 ```

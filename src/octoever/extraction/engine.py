@@ -34,6 +34,8 @@ from .engine_persist import (
     _save_results_to_db as _save_results_to_db_impl,
     _recalc_stats as _recalc_stats_impl,
 )
+from ..utils.tracing import trace_context
+from . import metrics as _metrics
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +130,20 @@ class ExtractionEngine:
         task_id: str,
         on_event: Callable[[dict], None] | None = None,
     ) -> None:
-        """执行任务（主入口）。通过调度引擎管理优先级和并发。"""
+        """执行任务（主入口）。trace_id 贯通本轮全部模块日志（JSON 格式下自动带 trace_id 字段）。
+
+        入队提前 return（queued）发生在 _run_task_inner 内，调度 executor 之后再次调用
+        run_task 时是全新一次 scope，各自带 task-{task_id}。
+        """
+        with trace_context(f"task-{task_id}"):
+            await self._run_task_inner(task_id, on_event)
+
+    async def _run_task_inner(
+        self,
+        task_id: str,
+        on_event: Callable[[dict], None] | None = None,
+    ) -> None:
+        """执行任务（原 run_task 实现，已由外层 trace_context 包裹）。"""
         # 每次调用从默认 store 开始，如发现链任务再切换
         self._active_store = self._store
         self._is_chain_task = False
@@ -485,6 +500,8 @@ class ExtractionEngine:
         task.total_count = total
         task.pending_count = total
         self._emit(on_event, "read_done", {"total": total})
+        # prepare 阶段观测（t0 = _execute 入口）：配置加载 + 预估算 + 读源
+        _metrics.stage_duration(self._tenant_id, "prepare", _time.perf_counter() - t0)
 
         # 3. 初始化游标（断点续传）
         cursor = task.cursor or {}
@@ -560,7 +577,7 @@ class ExtractionEngine:
                             task.failure_items = task.failure_items[-MAX_FAILURE_ITEMS:]
 
                     if result.get("model_name"):
-                        total_model_ms += result.get("duration_ms", 0) * 0.6
+                        total_model_ms += result.get("duration_ms", 0)  # B6: 去掉 0.6 虚构系数 → 真实累计模型调用时长
                         model_calls += 1
                     sum_elapsed += elapsed
 
@@ -611,8 +628,11 @@ class ExtractionEngine:
                     completed += 1
 
         # 创建协程任务
+        _t_extract = _time.perf_counter()
         coros = [_process(i, items[i]) for i in range(start_idx, total)]
         await asyncio.gather(*coros, return_exceptions=True)
+        # extract 阶段观测：并发逐条提取墙钟（含失败路径 return_exceptions 返回）
+        _metrics.stage_duration(self._tenant_id, "extract", _time.perf_counter() - _t_extract)
 
         # 5. 抽样人工确认闸门（无条件执行，与落库独立——被抽中的结果不随任务完成落库，
         #    审批通过后由 routes_review 重存目标库）
@@ -634,9 +654,12 @@ class ExtractionEngine:
             final_status = "partial"
 
         self._emit_log("INFO", f"执行完成: status={final_status} success={success}/{total} failed={failed} duration={total_duration}ms")
+        # 任务收尾观测：墙钟 Histogram + 结果分桶（仅达此处的有实际逐条执行路径；读源失败/空源早退不计）
+        _metrics.task_finished(self._tenant_id, final_status, total_duration / 1000.0)
 
         # 7. 数据落库
         if exec_s.get("save_to_db") and success > 0:
+            _t_save = _time.perf_counter()
             self._emit(on_event, "saving", "正在落库...")
             try:
                 saved = await self._save_results_to_db(task)
@@ -645,6 +668,8 @@ class ExtractionEngine:
             except Exception as e:
                 self._emit_log("ERROR", f"落库失败: {e}")
                 self._emit(on_event, "save_error", str(e)[:200])
+            # save 阶段观测：成功/失败都记墙钟
+            _metrics.stage_duration(self._tenant_id, "save", _time.perf_counter() - _t_save)
 
         self._update_status(task, final_status,
                             success_count=success, failed_count=failed,

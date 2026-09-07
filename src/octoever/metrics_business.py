@@ -18,6 +18,11 @@
 - nl2sql_cache_hit_rate{tenant_id}      = 命中 / 全部缓存查询
 - nl2sql_repair_rate{tenant_id}         = 修复 / 全部校验
 - nl2sql_false_positive_rate{tenant_id} = 执行失败 / 全部执行（校验通过仍报错的假阳）
+
+耗时 / token 指标（B6 可观测性，进 /metrics 但不参与比率派生）：
+- nl2sql_stage_duration_seconds{stage}  各阶段墙钟耗时 Histogram，stage ∈ {schema,fewshot,cache,llm,validation,execution,insight}
+- nl2sql_request_duration_seconds       单次请求总墙钟耗时 Histogram
+- nl2sql_llm_tokens_total               生成阶段累计 token Counter
 """
 
 from __future__ import annotations
@@ -26,13 +31,13 @@ import time
 from collections import deque
 
 try:
-    from prometheus_client import REGISTRY, Counter
+    from prometheus_client import REGISTRY, Counter, Histogram
     from prometheus_client.metrics_core import Metric
     from prometheus_client.registry import Collector
 
     _PROM = True
 except Exception:  # noqa: BLE001  依赖缺失降级，与 crawl/metrics.py 同款
-    Counter = REGISTRY = Metric = Collector = None
+    Counter = REGISTRY = Metric = Collector = Histogram = None
     _PROM = False
 
 # 总开关：BUSINESS_METRICS_ENABLED=False 时全部指标降级为 None（逃生口）。
@@ -116,6 +121,50 @@ def execution(tenant_id: str, outcome: str) -> None:
     if _EXECUTIONS is not None:
         _SEEN_TENANTS.add(tenant_id)
         _EXECUTIONS.labels(tenant_id, outcome).inc()
+
+
+# ── 耗时 / token（B6：阶段时长与请求时长 Histogram + LLM token Counter）──
+# 只进 /metrics，不进 _SEEN_TENANTS / 比率 Collector（无派生语义）。
+
+_NL2SQL_STAGE_DURATION = _metric(
+    "nl2sql_stage_duration_seconds",
+    "NL2SQL 各阶段墙钟耗时（秒，Histogram；schema/fewshot/cache/llm/validation/execution/insight）",
+    ("tenant_id", "stage"),
+    Histogram,
+)
+_NL2SQL_REQUEST_DURATION = _metric(
+    "nl2sql_request_duration_seconds",
+    "单次 NL2SQL 请求总墙钟耗时（秒，Histogram）",
+    ("tenant_id",),
+    Histogram,
+)
+_NL2SQL_LLM_TOKENS = _metric(
+    "nl2sql_llm_tokens_total",
+    "NL2SQL LLM 生成阶段累计 token（Counter）",
+    ("tenant_id",),
+    Counter,
+)
+
+
+def stage_duration(tenant_id: str, stage: str, elapsed_ms: float) -> None:
+    """记录一个管线阶段的墙钟耗时（毫秒入参，Histogram 记秒）。
+
+    stage ∈ {schema, fewshot, cache, llm, validation, execution, insight}。
+    """
+    if _NL2SQL_STAGE_DURATION is not None:
+        _NL2SQL_STAGE_DURATION.labels(tenant_id, stage).observe(elapsed_ms / 1000.0)
+
+
+def request_finished(tenant_id: str, elapsed_ms: float) -> None:
+    """记录一次请求总耗时（毫秒入参，Histogram 记秒）。"""
+    if _NL2SQL_REQUEST_DURATION is not None:
+        _NL2SQL_REQUEST_DURATION.labels(tenant_id).observe(elapsed_ms / 1000.0)
+
+
+def llm_tokens(tenant_id: str, tokens: int) -> None:
+    """累加一次 LLM 生成的 token 数。"""
+    if _NL2SQL_LLM_TOKENS is not None:
+        _NL2SQL_LLM_TOKENS.labels(tenant_id).inc(int(tokens or 0))
 
 
 # ── 派生比率 Collector（scrape 时按滑窗实时算）──────────────────────────

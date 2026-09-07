@@ -141,7 +141,7 @@ def snapshot_columns(rows: list[dict]) -> list[str]:
     """
     cols: list[str] = []
     for row in rows:
-        for k in row.keys():
+        for k in row:
             if k == "id" or k.startswith("_"):
                 continue
             if k not in cols:
@@ -252,10 +252,14 @@ def add_missing_columns(conn, inspector, target_table: str, cols: list[str],
     coltypes = coltypes or {}
     existing = {c["name"] for c in inspector.get_columns(target_table)}
     missing = [c for c in cols if c not in existing]
-    for c in missing:
-        dtype = _coltype_ddl(coltypes.get(c))
-        conn.execute(sa.text(f"ALTER TABLE {target_table} ADD COLUMN {c} {dtype}"))
     if missing:
+        # 标识符经 dialect 引用器加引号：保留字 / 首字符为数字的列名也可安全裸拼（
+        # 入参侧仍先过 safe_table_name/调用方白名单，引用是第二道防线）。
+        prep = conn.dialect.identifier_preparer
+        qt = prep.quote
+        for c in missing:
+            dtype = _coltype_ddl(coltypes.get(c))
+            conn.execute(sa.text(f"ALTER TABLE {qt(target_table)} ADD COLUMN {qt(c)} {dtype}"))
         conn.commit()
     return missing
 
@@ -278,7 +282,7 @@ def record_snapshot(tenant_id: str, source_id: str, source_name: str,
             target_table=(target_table or "")[:128],
             datasource_id=(datasource_id or "")[:64],
             task_id=(task_id or "")[:32],
-            snapshot_at=datetime.now(),
+            snapshot_at=datetime.now(),  # noqa: DTZ005 库列朴素时间，与 TTL 清理同口径
             row_count=len(rows),
             data=rows,
             config=_sanitize_config(config or {}),
@@ -507,7 +511,7 @@ def cleanup_expired_versions(tenant_id: str, max_age_days: int) -> int:
         return 0
     from datetime import timedelta
 
-    cutoff = datetime.now() - timedelta(days=max_age_days)
+    cutoff = datetime.now() - timedelta(days=max_age_days)  # noqa: DTZ005 与 snapshot_at 同朴素口径
     session = get_meta_session()
     try:
         rows = session.query(CrawlVersion).filter(

@@ -529,3 +529,66 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
         logger.warning("[crawl][%s] %s 模式投放失败（不影响抓取）: %s: %s", sid, mode, type(e).__name__, str(e)[:200])
         result["error"] = f"{type(e).__name__}: {e}"
     return result
+
+
+def drop_source_target_table(tenant_id: str, source: dict) -> dict:
+    """删源联动 DROP 落库目标表（B5-A③，crawl_drop_table_on_source_delete=1 时由删除端点调用）。
+
+    只对产出去向 mode==db 的源动作——none/file 模式不产生业务表（留存 meta 快照 / 落盘文件），
+    删源不该碰任何库表。目标表名与写引擎解析和落库路径**完全同源**（_output_mode →
+    output target_table / source.id / crawl_landing → safe_table_name；_resolve_write_engine），
+    保证 DROP 的正是该源实际写入的那张表。
+
+    误删护栏（DROP 不可逆，本函数宁可跳过不误删）：
+    - 目标表不在该引擎 → 空操作返回 table_not_exists（未落库过 / 已手动删，不报错）；
+    - 显式 datasource_id 的平台数据源已被删 → 跳过（datasource_gone）——get_connector 对无效
+      ds 会**回退默认库**，默认库同名表可能属另一空间数据，drop 即误删；
+    - 引擎解析 / 表检查 / DROP 任一失败仅记录并返回 reason，不冒泡（删除端点主责是删源）。
+
+    注意：多个源共享同一 target_table 时，删其一即清共享表——该行为是全局开关显式开启的
+    破坏性选项，调用方（超管/编辑）须知情。返回 {"dropped", "table", "reason"}。
+    """
+    from .versioning import safe_table_name
+
+    output = source.get("output") if isinstance(source.get("output"), dict) else {}
+    mode, _fmt = _output_mode(source)
+    if mode != "db":
+        return {"dropped": False, "table": "", "reason": "mode_not_db"}
+    sid = source.get("id") or ""
+    target_table = (output.get("target_table") or "").strip() or sid or "crawl_landing"
+    target_table = safe_table_name(target_table, fallback=sid or "crawl_landing")
+    datasource_id = (output.get("datasource_id") or "").strip() or None
+
+    # 显式平台数据源已被删 → 不回退默认库 drop（同名表可能属其他数据）
+    if datasource_id and _inline_db_url(output.get("conn")) is None:
+        try:
+            from ..utils.datasource_store import get_datasource_store
+            if get_datasource_store().get(tenant_id, datasource_id) is None:
+                return {"dropped": False, "table": target_table, "reason": "datasource_gone"}
+        except Exception as e:  # noqa: BLE001 读失败按「无法确证目标」跳过 drop
+            logger.warning("[crawl][%s] 删源联动校验数据源存在失败（跳过 DROP）: %s", sid, e)
+            return {"dropped": False, "table": target_table, "reason": "datasource_check_failed"}
+
+    import sqlalchemy as sa
+
+    try:
+        engine, _is_inline = _resolve_write_engine(tenant_id, output, datasource_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[crawl][%s] 删源联动解析写引擎失败（跳过 DROP）: %s", sid, e)
+        return {"dropped": False, "table": target_table, "reason": "resolve_engine_failed"}
+    try:
+        exists = target_table in sa.inspect(engine).get_table_names()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[crawl][%s] 删源联动检查目标表失败（跳过 DROP）: %s", sid, e)
+        return {"dropped": False, "table": target_table, "reason": "inspect_failed"}
+    if not exists:
+        return {"dropped": False, "table": target_table, "reason": "table_not_exists"}
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.text(f"DROP TABLE IF EXISTS {target_table}"))
+        logger.info("[crawl][%s] 删源联动 DROP 落库表: table=%s ds=%s",
+                    sid, target_table, datasource_id or "(default)")
+        return {"dropped": True, "table": target_table, "reason": ""}
+    except Exception as e:  # noqa: BLE001 单表 DROP 失败不阻断删源
+        logger.warning("[crawl][%s] 删源联动 DROP 落库表失败: table=%s err=%s", sid, target_table, e)
+        return {"dropped": False, "table": target_table, "reason": "drop_failed"}

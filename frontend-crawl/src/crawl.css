@@ -2171,3 +2171,22 @@ td .zero{color:var(--c-warning);font-weight:600}
 .alert-rule-offhint{font-size:11.5px;color:var(--c-hint);font-style:italic}
 .alert-rule-param{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--c-hint);margin-right:12px}
 .alert-rule-param .form-input{height:26px;padding:2px 6px;background:var(--c-input-bg)}
+
+/* ── B2 生产就绪度横幅（驾驶舱顶部，超管；琥珀警示系=同 .reapprove-banner 双主题配方） ── */
+.wb-ready-banner{flex:none;display:flex;flex-direction:column;margin:0 0 14px;padding:10px 14px 12px;
+  border:1px solid color-mix(in srgb,var(--c-warning) 45%,transparent);border-left:3px solid var(--c-warning);
+  border-radius:var(--radius-wb-md);background:var(--c-warning-light)}
+.wb-ready-head{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--c-warning-strong)}
+.wb-ready-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--c-warning);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--c-warning) 25%,transparent)}
+.wb-ready-dismiss{margin-left:auto;flex:none;border:0;background:transparent;color:var(--c-warning-strong);
+  font-size:16px;line-height:1;cursor:pointer;padding:2px 6px;border-radius:6px}
+.wb-ready-dismiss:hover{background:color-mix(in srgb,var(--c-warning) 18%,transparent)}
+.wb-ready-list{margin:9px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:7px}
+.wb-ready-list li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font-size:12.5px;line-height:1.55;color:var(--wb-body)}
+.wb-ready-list b{flex:none;color:var(--wb-title);font-weight:600}
+.wb-ready-detail{flex:1 1 320px;min-width:220px;color:var(--wb-muted)}
+.wb-ready-action{flex:none;white-space:nowrap;color:var(--c-warning-strong);font-weight:600;
+  text-decoration:underline;text-underline-offset:2px}
+.wb-ready-action:hover{opacity:.85}
+.wb-ready-hint{flex:1 1 auto;color:var(--wb-muted);font-style:italic}

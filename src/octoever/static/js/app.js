@@ -184,7 +184,7 @@ app.component('status-bar', {
         const r = await fetch('/api/v1/auth/switch-tenant', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tenant_id:tid}) });
         const d = await r.json();
         if (r.ok && d.token) {
-          localStorage.setItem('nl2sql_token', d.token);
+          localStorage.removeItem('nl2sql_token');  // B3：凭据只存 httpOnly cookie，后端 switch-tenant 已 Set-Cookie
           localStorage.setItem('nl2sql_tenant', d.tenant_id);
           localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(d.tenant_ids || [d.tenant_id]));
           if (d.tenant_info) localStorage.setItem('nl2sql_tenant_info', JSON.stringify(d.tenant_info));
@@ -977,10 +977,15 @@ app.component('result-card', {
     async reRun() { if(this._editCM)this.editedSql=this._editCM.getValue(); if(!this.editedSql.trim())return; try{const r=await fetch('/api/v1/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql:this.editedSql.trim()})});const d=await r.json();Q.currentResult=d; const idx=Q.messages.findIndex(m=>m.type==='result'&&m.data===this.data); if(idx>=0)Q.messages[idx].data=d; this._destroyEditCM(); this.editing=false; Q.toast('SQL 已重新执行','success');}catch(e){this._destroyEditCM(); this.editing=false; Q.toast('执行失败: '+e.message,'error');} },
     flash(data, key) { try { data[key]=Date.now(); } catch(e){} setTimeout(()=>{ try { data[key]=null; } catch(e){} }, 2500); },
     copySql(data) { navigator.clipboard.writeText(data.sql).catch(()=>{}); this.flash(data,'_copiedAt'); },
-    copyCurl(data) {
+    async copyCurl(data) {
       const s=(data.sql||'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\n/g,' ');
-      const token=localStorage.getItem('nl2sql_token')||'';
-      const auth=token?' -H "Authorization: Bearer '+token+'"':'';
+      let auth='';
+      // B3：会话 token 已收敛 httpOnly cookie（浏览器读不到）。「复制 curl」是显式 CLI 导出动作——
+      // 点按瞬时用会话 cookie 换一个 Bearer token 供终端脚本使用（refresh 端点 cookie 可鉴权，body 仍回 token）。
+      try {
+        const r = await fetch('/api/v1/auth/refresh', { method:'POST', credentials:'include' });
+        if (r.ok) { const d = await r.json(); if (d.token) auth=' -H "Authorization: Bearer '+d.token+'"'; }
+      } catch(e) {}
       navigator.clipboard.writeText('curl -X POST '+location.origin+'/api/v1/execute'+auth+' -H "Content-Type: application/json" -d \'{"sql":"'+s+'"}\'').catch(()=>{});
       this.flash(data,'_curlAt');
     },
@@ -1130,8 +1135,8 @@ app.component('history-panel', {
     // admin 订阅 SSE 审批通知
     if (App.role === 'admin') {
       var self = this;
-      var token = localStorage.getItem('nl2sql_token')||'';
-      var es = new EventSource('/api/v1/dml/notifications/stream?token='+encodeURIComponent(token));
+      // B3：SSE 同源自动带 httpOnly cookie，无需（也不再允许）?token= URL 传参
+      var es = new EventSource('/api/v1/dml/notifications/stream');
       es.onmessage = function(e) {
         try { var d = JSON.parse(e.data); if (d.type==='new_approval') self.pendingCount++; } catch(ex) {}
       };
@@ -2396,7 +2401,7 @@ app.component('settings-modal', {
     poolOkCount() { return this.poolDraft.filter(e => e._status === 'ok').length; },
     poolErrCount() { return this.poolDraft.filter(e => e._status === 'err').length; },
   },
-  async mounted() { await this.load(); },
+  async mounted() { if (this.isSA) await this.load(); },
   methods: {
     async load() { this.loading=true; try{const r=await fetch('/api/v1/admin/config');const d=await r.json();this.cfg=d.config||{};if(!this.cfg.db)this.cfg.db={db_type:'sqlite',db_host:'',db_port:'',db_user:'',db_pass:'',db_name:''};this.poolDraft=JSON.parse(JSON.stringify(this.cfg.llm_models||[]));this.poolDraft.forEach(e=>{e._expanded=false;if(e.last_test_ok===true){e._status='ok';e._msg='✅ 上次测试成功'+(e.last_test_msg?(': '+e.last_test_msg):'');}else if(e.last_test_ok===false){e._status='err';e._msg='❌ 上次测试失败'+(e.last_test_msg?(': '+e.last_test_msg):'');}else{e._status='idle';e._msg='';}});}catch(e){} this.loading=false; },
     async loadMasking() { this.maskLoading=true; try{const r=await fetch('/api/v1/masking/config'); this.maskConfig=await r.json(); const s=await fetch('/api/v1/schema').then(r=>r.json()); this.maskSchema=s.tables||[]; }catch(e){} this.maskLoading=false; },
@@ -2405,7 +2410,7 @@ app.component('settings-modal', {
       if (!this.maskConfig[table]) this.maskConfig[table] = {};
       if (rule) this.maskConfig[table][col] = rule; else delete this.maskConfig[table][col];
     },
-    async save() { this.loading=true;this.msg=''; try{var p=this.cfg;if(App.role!=='super_admin'){p=Object.assign({},this.cfg);delete p.db;delete p.llm_models;}else{p.llm_models=this.poolDraft;}const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();this.msg=r.ok?('✅ '+(d.note||'已保存，模型/数据库配置立即生效')):'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
+    async save() { this.loading=true;this.msg=''; try{var p=this.cfg;p.llm_models=this.poolDraft;const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();this.msg=r.ok?('✅ '+(d.note||'已保存，模型/数据库配置立即生效')):'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
     async backupAll() { try{const r=await fetch('/api/v1/admin/backup');const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
     restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(!confirm('恢复将覆盖当前全部配置数据，确定？'))return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败','error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
     async testLLM() { this.testing=true;this.llmMsg='测试中...'; try{const r=await fetch('/api/v1/admin/test-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();if(!r.ok){this.llmMsg='❌ '+(d.detail||'失败');return;}this.llmMsg=d.ok?'✅ 成功! 响应: '+d.response:'❌ '+ (d.error||'失败');}catch(e){this.llmMsg='❌ 网络错误'} this.testing=false; },
@@ -2497,7 +2502,7 @@ app.component('settings-modal', {
       <h2><span class="h2-ico" v-html="Icons.settings"></span> 系统设置</h2>
       <button class="modal-close" @click="$emit('close')">✕</button>
     </div>
-    <div class="set-tabs">
+    <div v-if="isSA" class="set-tabs">
       <button class="set-tab" :class="{active: tab==='llm'}" @click="tab='llm'"><span v-html="Icons.brain"></span> LLM</button>
       <button class="set-tab" :class="{active: tab==='db'}" @click="tab='db'"><span v-html="Icons.connection"></span> 默认连接</button>
       <button class="set-tab" :class="{active: tab==='other'}" @click="tab='other'"><span v-html="Icons.sliders"></span> 高级</button>
@@ -2506,7 +2511,11 @@ app.component('settings-modal', {
     <div class="set-body">
       <div v-if="loading" class="set-loading"><span class="spinner"></span></div>
       <template v-else>
-        <div v-if="tab==='llm'">
+        <div v-if="!isSA" class="set-notice">
+          <span v-html="Icons.lock"></span>
+          <div class="set-notice-text">LLM / 默认连接 / 高级 等<strong>系统全局配置</strong>由超级管理员统一维护（改动会跨空间热生效），当前账号仅可在此使用底部空间工具（数据源 / 脱敏 / 推送 / 分享）。</div>
+        </div>
+        <div v-else-if="tab==='llm'">
           <div class="set-card">
             <div class="set-card-title"><span v-html="Icons.key"></span> API 连接</div>
             <div class="set-grid cols-3">
@@ -2694,7 +2703,7 @@ app.component('settings-modal', {
       <button class="btn btn-sm btn-ghost" @click="backupAll()"><span v-html="Icons.backup"></span> 备份</button>
       <button class="btn btn-sm btn-ghost" @click="restoreAll()"><span v-html="Icons.restore"></span> 恢复</button>
     </div>
-    <div class="set-footer">
+    <div v-if="isSA" class="set-footer">
       <div class="set-msg" :class="msg&&msg.includes('✅')?'ok':msg&&msg.includes('❌')?'err':''">{{ msg }}</div>
       <button class="btn btn-primary" @click="save" :disabled="loading"><span v-html="Icons.save"></span> 保存配置</button>
     </div>

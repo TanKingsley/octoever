@@ -19,10 +19,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time as _time
-from dataclasses import dataclass
 
-from .store import ExtractionStore, ExtractionTask, get_extraction_store
-from .engine import ExtractionEngine, get_extraction_engine
+from ..crawl.locks import (
+    distributed_lock,  # B1：多实例调度器单 tick（与 crawl scheduler 同 GET_LOCK 范式）
+)
+from .engine import get_extraction_engine
+from .store import ExtractionTask, get_extraction_store
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +37,6 @@ from ..utils.cron import cron_match as _cron_match
 
 def _next_cron(cron: str, now_ts: float) -> str:
     """计算 cron 表达式的下次执行时间（简化版，返回时间字符串）。"""
-    now = _time.localtime(now_ts)
     # 最多找 366 天内的下一次匹配
     for offset in range(1, 366 * 24 * 60 + 1):
         ts = now_ts + offset * 60
@@ -60,6 +61,7 @@ class ExtractionScheduler:
         self._engine = get_extraction_engine(tenant_id)
         self._running = False
         self._task: asyncio.Task | None = None
+        self._last_cleanup_day = ""  # "YYYY-MM-DD"，每日最多一次 TTL 清理（B5-A④）
 
     async def start(self) -> None:
         """启动调度器（每分钟 tick 一次）。启动时补齐错过的调度。"""
@@ -72,45 +74,51 @@ class ExtractionScheduler:
         logger.info("⏰ 智能提取定时调度器已启动 (每分钟检查)")
 
     async def _catch_up(self) -> None:
-        """启动时补齐错过的调度。"""
-        now_ts = _time.time()
-        now_str = _time.strftime("%Y-%m-%d %H:%M")
-        tasks = self._store.list_tasks(limit=9999)
-        caught = 0
-        for task in tasks:
-            exec_s = task.exec_settings or {}
-            schedule_type = exec_s.get("schedule_type", "once")
-            if schedule_type == "once" or not exec_s.get("schedule_enabled", True):
-                continue
-            next_run = self.calc_next_run(task)
-            if not next_run:
-                continue
-            # 检查今天是否已经执行过（schedule_history 里有没有今天的记录）
-            today = _time.strftime("%Y-%m-%d")
-            already_ran = any(h.get("time", "").startswith(today) for h in (task.schedule_history or []))
-            if already_ran:
-                continue
-            # 如果下次执行时间已过（说明错过了），立即触发
-            if next_run < now_str and task.status != "running":
-                logger.info(f"⏰ 补齐错过调度: [{task.name}] 应在 {next_run} 执行")
-                try:
-                    new_task = ExtractionTask(
-                        name=f"{task.name} (补齐 {now_str})",
-                        config_id=task.config_id,
-                        model_id=task.model_id,
-                        source=task.source,
-                        exec_settings={**exec_s, "schedule_type": "once"},
-                        created_by=task.created_by,
-                    )
-                    new_task = self._store.create_task(new_task)
-                    asyncio.ensure_future(self._engine.run_task(new_task.id))
-                    task.schedule_history.append({"time": now_str, "task_id": new_task.id, "status": "caught_up"})
-                    self._store.update_task(task.id, {"schedule_history": task.schedule_history[-50:]})
-                    caught += 1
-                except Exception as e:
-                    logger.error(f"补齐失败 [{task.name}]: {e}")
-        if caught > 0:
-            logger.info(f"⏰ 启动补齐完成: 触发 {caught} 个定时任务")
+        """启动时补齐错过的调度。
+
+        B1 生产加固（镜像 crawl scheduler）：多实例下同租户只有持分布式锁的实例补齐，
+        防各 worker 启动时并发 create_task 双建「补齐」任务行。
+        """
+        async with distributed_lock(f"extraction:scheduler:{self._tenant_id}", timeout=0) as acquired:
+            if not acquired:
+                return  # 其他实例正在补齐（已覆盖本租户全部任务，无需再补）
+            now_str = _time.strftime("%Y-%m-%d %H:%M")
+            tasks = self._store.list_tasks(limit=9999)
+            caught = 0
+            for task in tasks:
+                exec_s = task.exec_settings or {}
+                schedule_type = exec_s.get("schedule_type", "once")
+                if schedule_type == "once" or not exec_s.get("schedule_enabled", True):
+                    continue
+                next_run = self.calc_next_run(task)
+                if not next_run:
+                    continue
+                # 检查今天是否已经执行过（schedule_history 里有没有今天的记录）
+                today = _time.strftime("%Y-%m-%d")
+                already_ran = any(h.get("time", "").startswith(today) for h in (task.schedule_history or []))
+                if already_ran:
+                    continue
+                # 如果下次执行时间已过（说明错过了），立即触发
+                if next_run < now_str and task.status != "running":
+                    logger.info(f"⏰ 补齐错过调度: [{task.name}] 应在 {next_run} 执行")
+                    try:
+                        new_task = ExtractionTask(
+                            name=f"{task.name} (补齐 {now_str})",
+                            config_id=task.config_id,
+                            model_id=task.model_id,
+                            source=task.source,
+                            exec_settings={**exec_s, "schedule_type": "once"},
+                            created_by=task.created_by,
+                        )
+                        new_task = self._store.create_task(new_task)
+                        asyncio.ensure_future(self._engine.run_task(new_task.id))
+                        task.schedule_history.append({"time": now_str, "task_id": new_task.id, "status": "caught_up"})
+                        self._store.update_task(task.id, {"schedule_history": task.schedule_history[-50:]})
+                        caught += 1
+                    except Exception as e:  # noqa: BLE001 单任务补齐失败不阻断其余
+                        logger.error(f"补齐失败 [{task.name}]: {e}")
+            if caught > 0:
+                logger.info(f"⏰ 启动补齐完成: 触发 {caught} 个定时任务")
 
     async def stop(self) -> None:
         """停止调度器。"""
@@ -128,67 +136,108 @@ class ExtractionScheduler:
         while self._running:
             try:
                 await self._tick()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 单轮调度异常不让调度循环退出
                 logger.warning(f"定时调度异常: {e}")
             await asyncio.sleep(60)
 
     async def _tick(self) -> None:
-        """单次检查：找到所有应该触发的定时任务并执行。"""
-        now_ts = _time.time()
-        now = _time.localtime(now_ts)
-        now_str = _time.strftime("%Y-%m-%d %H:%M")
+        """单次检查：找到所有应该触发的定时任务并执行。
 
-        tasks = self._store.list_tasks(limit=9999)
-        for task in tasks:
-            exec_s = task.exec_settings or {}
-            schedule_type = exec_s.get("schedule_type", "once")
-            if schedule_type == "once":
-                continue
+        B1 生产加固（镜像 crawl scheduler 的 GET_LOCK 范式）：多 worker/--scale 下同租户
+        每轮只让一个实例的 tick 生效——否则各实例同分钟各自 create_task 双建任务行，连带
+        邮件/成本告警/备份各双发一份。timeout=0 非阻塞：拿不到锁 = 另有实例本轮已 tick。
+        锁只串行化「重叠」tick；实例相位漂移造成「同分钟非重叠」的二次 tick，由下方
+        schedule_history 同分钟标记兜底（该字段只有本调度器写入，读侧见 store 模型注释）。
+        """
+        async with distributed_lock(f"extraction:scheduler:{self._tenant_id}", timeout=0) as acquired:
+            if not acquired:
+                return  # 其他实例本轮已 tick（60s 后本实例再试）
+            now_ts = _time.time()
+            now = _time.localtime(now_ts)
+            now_str = _time.strftime("%Y-%m-%d %H:%M")
 
-            # 检查是否启用
-            if not exec_s.get("schedule_enabled", True):
-                continue
-
-            # 检查是否应该触发
-            if not self._should_trigger(schedule_type, exec_s, now, now_ts):
-                continue
-
-            # 重叠保护：上次执行仍在 running 则不触发
-            if task.status == "running":
-                overlap = exec_s.get("schedule_overlap", "skip")
-                if overlap == "skip":
-                    logger.info(f"定时任务 [{task.name}] 上次仍在执行，跳过本次")
-                    continue
-                elif overlap == "terminate":
-                    await self._engine.cancel_task(task.id)
-                    await asyncio.sleep(1)
-
-            # 触发执行
-            logger.info(f"⏰ 定时触发: [{task.name}] @ {now_str}")
+            # B5-A④ 每日清理（租户级日闸，与 crawl scheduler _maybe_cleanup 同范式）：
+            # 任务/结果台账 TTL + extract_result_* 自动表保留。整块 try 防单日失败拖死调度循环。
             try:
-                # 创建新任务实例（基于原任务配置）
-                new_task = ExtractionTask(
-                    name=f"{task.name} ({now_str})",
-                    config_id=task.config_id,
-                    model_id=task.model_id,
-                    source=task.source,
-                    exec_settings={**exec_s, "schedule_type": "once"},
-                    created_by=task.created_by,
-                )
-                new_task = self._store.create_task(new_task)
-                asyncio.create_task(self._engine.run_task(new_task.id))
+                self._maybe_cleanup(now)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"⏰ 提取存储生命周期清理异常: {e}")
 
-                # 记录历史
-                task.schedule_history.append({
-                    "time": now_str,
-                    "task_id": new_task.id,
-                    "status": "triggered",
-                })
-                if len(task.schedule_history) > 50:
-                    task.schedule_history = task.schedule_history[-50:]
-                self._store.update_task(task.id, {"schedule_history": task.schedule_history})
-            except Exception as e:
-                logger.error(f"定时触发失败 [{task.name}]: {e}")
+            tasks = self._store.list_tasks(limit=9999)
+            for task in tasks:
+                exec_s = task.exec_settings or {}
+                schedule_type = exec_s.get("schedule_type", "once")
+                if schedule_type == "once":
+                    continue
+
+                # 检查是否启用
+                if not exec_s.get("schedule_enabled", True):
+                    continue
+
+                # 检查是否应该触发
+                if not self._should_trigger(schedule_type, exec_s, now, now_ts):
+                    continue
+
+                # 跨实例同分钟去重：本分钟已触发过（schedule_history 由本调度器唯一写入）
+                # → 跳过。覆盖「A 实例已触发、B 实例同分钟相位漂移后 tick」的双建行场景。
+                if any(h.get("time") == now_str for h in (task.schedule_history or [])):
+                    continue
+
+                # 重叠保护：上次执行仍在 running 则不触发
+                if task.status == "running":
+                    overlap = exec_s.get("schedule_overlap", "skip")
+                    if overlap == "skip":
+                        logger.info(f"定时任务 [{task.name}] 上次仍在执行，跳过本次")
+                        continue
+                    elif overlap == "terminate":
+                        await self._engine.cancel_task(task.id)
+                        await asyncio.sleep(1)
+
+                # 触发执行
+                logger.info(f"⏰ 定时触发: [{task.name}] @ {now_str}")
+                try:
+                    # 创建新任务实例（基于原任务配置）
+                    new_task = ExtractionTask(
+                        name=f"{task.name} ({now_str})",
+                        config_id=task.config_id,
+                        model_id=task.model_id,
+                        source=task.source,
+                        exec_settings={**exec_s, "schedule_type": "once"},
+                        created_by=task.created_by,
+                    )
+                    new_task = self._store.create_task(new_task)
+                    asyncio.create_task(self._engine.run_task(new_task.id))
+
+                    # 记录历史
+                    task.schedule_history.append({
+                        "time": now_str,
+                        "task_id": new_task.id,
+                        "status": "triggered",
+                    })
+                    if len(task.schedule_history) > 50:
+                        task.schedule_history = task.schedule_history[-50:]
+                    self._store.update_task(task.id, {"schedule_history": task.schedule_history})
+                except Exception as e:  # noqa: BLE001 单任务触发失败不阻断本轮其余
+                    logger.error(f"定时触发失败 [{task.name}]: {e}")
+
+    def _maybe_cleanup(self, now: _time.struct_time) -> None:
+        """每日一次存储生命周期清理（B5-A④）：任务/结果台账 TTL + 自动结果表保留。
+
+        只在跨自然日时跑一次（_last_cleanup_day 日闸）；配置 TTL=0 的项自动跳过。
+        与 crawl scheduler 的 _maybe_cleanup 同范式（含日志），实现见 extraction/retention.py。
+        """
+        day = _time.strftime("%Y-%m-%d", now)
+        if day == self._last_cleanup_day:
+            return
+        self._last_cleanup_day = day
+        from .retention import run_daily
+
+        result = run_daily(self._tenant_id)
+        if result.get("tasks", {}).get("tasks"):
+            logger.info("⏰ 任务台账 TTL 清理: tenant=%s, deleted=%s",
+                        self._tenant_id, result["tasks"]["tasks"])
+        if result.get("auto_tables"):
+            logger.info("⏰ 自动表保留清理: tenant=%s, dropped=%s", self._tenant_id, result["auto_tables"])
 
     def _should_trigger(
         self, schedule_type: str, exec_s: dict,

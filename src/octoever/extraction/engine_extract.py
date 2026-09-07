@@ -28,8 +28,25 @@ from .engine_budget import (
     _check_budget_blocked,
     _check_budget_fallback,
 )
+from .metrics import record_llm
 
 logger = logging.getLogger(__name__)
+
+
+def _provider_and_model(model) -> tuple[str, str]:
+    """观测指标标签用 (provider, model)：镜像 _build_model_llm 的分支判定。
+
+    poweragent/fastgpt/dify（均须带 base_url）→ 各用其 mode 作 provider；其余带
+    base_url 的按定义是 OpenAI 兼容端点 → openai_compat；否则走全局默认。
+    """
+    if not model:
+        return settings.llm_provider or "openai", (settings.light_model or "default").strip() or "default"
+    name = (model.model_name or model.name or "").strip() or "unknown"
+    if model.mode in ("poweragent", "fastgpt", "dify") and model.base_url:
+        return model.mode, name
+    if model.base_url:
+        return "openai_compat", name
+    return settings.llm_provider or "openai", name
 
 
 def _clip_output(text: str) -> str:
@@ -161,6 +178,12 @@ async def _extract_one(
                 response = await asyncio.wait_for(llm.ainvoke(messages), timeout=timeout)
             raw = response.content if hasattr(response, "content") else str(response)
             elapsed = round((_time.perf_counter() - t0) * 1000, 1)
+            # 观测（B6）：单次成功 LLM 调用 → duration/calls/token（Prometheus 进程内）。
+            # 置于成功响应刚到手、进字段分支前——自由提取与 has_fields 两路径都覆盖；
+            # 每次成功 attempt 记一次（重试 = 多次真实调用）。
+            _prov, _mname = _provider_and_model(model)
+            _in_t, _out_t, _tot_t = _extract_token_count(response)
+            record_llm(tenant_id, _prov, _mname, elapsed, _in_t, _out_t, _tot_t)
             emit_log("INFO", f"[提取] LLM返回 [{source_ref}]: {elapsed}ms content_len={len(raw)} preview={raw[:100]}...")
             # 判断输出类型
             try:

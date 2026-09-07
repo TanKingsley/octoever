@@ -87,9 +87,10 @@ document.getElementById('username').value = localStorage.getItem('nl2sql_last_us
   pw.oninput = function(){ btn.style.display = pw.value ? '' : 'none'; };
 })();
 
-// 登录成功统一落地：7 项 localStorage 写入 + 按角色跳转（密码登录 / SSO exchange 共用）
+// 登录成功统一落地：会话凭据收敛 httpOnly cookie（后端 Set-Cookie），本地只留身份元数据 + 按角色跳转
+// B3：不再持久化 nl2sql_token——XSS 读不到会话凭据；此处顺带清掉旧版遗留 token
 function applyLogin(data) {
-  localStorage.setItem('nl2sql_token', data.token);
+  localStorage.removeItem('nl2sql_token');
   localStorage.setItem('nl2sql_tenant', data.tenant_id);
   localStorage.setItem('nl2sql_tenant_ids', JSON.stringify(data.tenant_ids || [data.tenant_id]));
   localStorage.setItem('nl2sql_tenant_info', JSON.stringify(data.tenant_info || []));
@@ -112,7 +113,7 @@ async function login() {
   btn.disabled = true; btn.textContent = '登录中…';
   try {
     const resp = await fetch('/api/v1/auth/login', {
-      method:'POST', headers:{'Content-Type':'application/json'},
+      method:'POST', headers:{'Content-Type':'application/json'}, credentials:'include',
       body: JSON.stringify({username:u, password:p})
     });
     const data = await resp.json();
@@ -181,7 +182,7 @@ async function initSso() {
   if (exchange) {
     try {
       const resp = await fetch('/api/v1/auth/sso/exchange', {
-        method:'POST', headers:{'Content-Type':'application/json'},
+        method:'POST', headers:{'Content-Type':'application/json'}, credentials:'include',
         body: JSON.stringify({ticket: exchange})
       });
       const data = await resp.json();

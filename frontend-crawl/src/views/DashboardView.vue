@@ -18,6 +18,23 @@
       </div>
     </header>
 
+    <!-- B2 生产就绪度横幅：仅超管可见；出厂缺口（自动备份/告警渠道/编排 receiver）未消时提示 -->
+    <div v-if="isSuper && ready && ready.items.length" class="wb-ready-banner" role="alert">
+      <div class="wb-ready-head">
+        <span class="wb-ready-dot" aria-hidden="true"></span>
+        <strong>生产就绪度 · {{ ready.items.length }} 项待配置</strong>
+        <button class="wb-ready-dismiss" aria-label="收起" title="收起（本会话）" @click="ready = null">×</button>
+      </div>
+      <ul class="wb-ready-list">
+        <li v-for="it in ready.items" :key="it.key">
+          <b>{{ it.title }}</b>
+          <span class="wb-ready-detail">{{ it.detail }}</span>
+          <a v-if="it.href" class="wb-ready-action" :href="it.href" target="_blank">{{ it.action }}</a>
+          <span v-else class="wb-ready-hint">{{ it.action }}</span>
+        </li>
+      </ul>
+    </div>
+
     <template v-if="!empty">
       <!-- 区域2：左侧 5/6（流转资产 + 今日概览/任务状态） + 右侧 1/6 资源与风险单卡 -->
       <section class="wb-flow-row" aria-label="数据资产流转与资源风险">
@@ -285,6 +302,17 @@ const app = useAppStore()
 const store = useSourceStore()
 const dsStore = useDataSourceStore()
 const ui = useUiStore()
+
+/* B2 生产就绪度横幅：仅超管拉取 /api/v1/admin/readiness，出厂缺口未消时顶部提示 */
+const isSuper = (localStorage.getItem('nl2sql_role') || '') === 'super_admin'
+const ready = ref(null)
+async function loadReadiness() {
+  if (!isSuper) return
+  try {
+    const r = await app.api('/api/v1/admin/readiness', { _silent: true })
+    ready.value = await r.json()
+  } catch (e) { ready.value = null }  // 非超管/接口异常 → 不显示横幅
+}
 
 /* 空态：两个 store 初始加载完成（booted）后仍无采集源且无站点档案 → 才渲染空态引导。
    首帧 sources/dataSources 皆空但尚未加载完成，不能提前判定为空（否则每次进驾驶舱都闪空态）。 */
@@ -631,7 +659,7 @@ async function refresh(silent = false) {
   }
   ensureLivePoll()  // 有运行中任务 → 开启 3s 实时进度轻轮询
 }
-function manualRefresh() { refresh(false) }
+async function manualRefresh() { await refresh(false); loadReadiness() }
 
 let timer = null
 function startPoll() {
@@ -656,6 +684,7 @@ function ensureLivePoll() {
 }
 
 onMounted(async () => {
+  loadReadiness()
   await store.loadRecentTasks()
   stampSync()
   startPoll()

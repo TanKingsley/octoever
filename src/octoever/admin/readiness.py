@@ -1,0 +1,121 @@
+"""生产就绪度检查（B2 出厂配置引导）——供超管控制台「生产就绪度」横幅消费。
+
+出厂即裸奔的信任问题逐项探测（部署新环境时最常漏掉的三类）：
+  1. backup          自动备份未开启 —— backup_enabled 出厂默认 False，进程内备份循环被 gate
+  2. alert_channels  无「已启用且可用」的告警渠道 —— 渠道出厂空/未启用，任务失败/巡检/成本告警全静默
+  3. alertmanager    deploy/monitoring/alertmanager.yml 的编排告警 receiver 仍是 <占位> 未替换
+
+约定：
+  - 每项独立 try 包裹：单检查不可达（如渠道库暂连不上、deploy 目录未打进镜像）只跳过该项，
+    不让整个就绪度探测因局部失败而 500；
+  - 返回项结构固定 {key, level, title, detail, action, href}，前端横幅直读渲染。
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from ..alerts.store import get_alert_store
+from ..config import settings
+from ..utils.tenant_store import get_tenant_store
+
+logger = logging.getLogger(__name__)
+
+
+def _alertmanager_path() -> Path:
+    """编排告警配置路径（容器里若没打进 deploy/ 则 exists=False → 检查跳过）。"""
+    return Path(settings.project_root) / "deploy" / "monitoring" / "alertmanager.yml"
+
+
+def _channel_usable(channel) -> bool:
+    """渠道「已启用且填了可用配置」——对齐 senders 的发送前置判断（url/smtp 等缺一即发不出）。"""
+    if not getattr(channel, "enabled", False):
+        return False
+    cfg = getattr(channel, "config", None) or {}
+    t = getattr(channel, "type", "") or ""
+    if t in ("wecom", "feishu"):
+        return bool((cfg or {}).get("webhook_url"))
+    if t == "email":
+        return bool((cfg or {}).get("smtp_host"))  # SMTP env 会由 _sync_email_from_config 灌进 email 渠道
+    if t == "webhook":
+        return bool((cfg or {}).get("url"))
+    if t == "sms":
+        return bool(cfg)  # 短信参数键多且可自定义，有任一配置即视为已填
+    return True
+
+
+def _check_backup() -> dict | None:
+    if settings.backup_enabled:
+        return None
+    return {
+        "key": "backup",
+        "level": "warn",
+        "title": "自动备份未开启",
+        "detail": "出厂默认关闭（BACKUP_ENABLED=false）。自动备份是进程内每日循环、由该开关 gate，"
+                  "关着 = 无任何自动备份，数据与产物只靠运维手工兜底。",
+        "action": "在 .env 设 BACKUP_ENABLED=true，并按需调 BACKUP_DIR / BACKUP_KEEP_DAYS / BACKUP_HOUR",
+        "href": "",
+    }
+
+
+def _check_alert_channels() -> dict | None:
+    """任一空间有「已启用且可用」渠道即算就绪；都空 → 告警全静默缺口。"""
+    try:
+        tenants = [t.id for t in get_tenant_store().list_all()]
+    except Exception:  # noqa: BLE001 租户列表暂不可达 → 退化为只检查 default 空间
+        tenants = []
+    if not tenants:
+        tenants = ["default"]
+    for tid in tenants:
+        try:
+            channels = get_alert_store(tid).list_channels()
+        except Exception:  # noqa: BLE001 单空间渠道库暂不可达 → 跳过，不算已配置
+            logger.debug("就绪度检查跳过 %s 空间告警渠道（store 不可达）", tid)
+            continue
+        if any(_channel_usable(c) for c in channels):
+            return None
+    return {
+        "key": "alert_channels",
+        "level": "warn",
+        "title": "告警渠道未启用",
+        "detail": "告警渠道出厂为空且未启用——任务失败、巡检异常、成本告警等全部静默，"
+                  "出问题只能靠人盯页面。",
+        "action": "到「智能提取控制台 → 系统设置 → 告警通知」启用至少一个渠道并点测试验证送达",
+        "href": "/extraction?sys=alerts",
+    }
+
+
+def _check_alertmanager() -> dict | None:
+    try:
+        p = _alertmanager_path()
+        if not p.exists():
+            return None  # deploy/ 未打进运行目录 → 无法探测，不误报
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except Exception:  # noqa: BLE001 配置读取失败（编码/权限/IO）→ 无法探测不误报
+        return None
+    markers = ("<占位", "<KEY>", "<SECRET>", "<alertmanager@", "<团队")
+    if not any(m in text for m in markers):
+        return None
+    return {
+        "key": "alertmanager_receiver",
+        "level": "warn",
+        "title": "编排告警 receiver 仍是占位",
+        "detail": "deploy/monitoring/alertmanager.yml 仍含未替换的 <占位>，容器编排层的告警"
+                  "（部署/健康检查/自动拉起）实际不会送达任何团队。",
+        "action": "部署前替换该文件中的 <占位> 为真实企微/飞书聚合 webhook 或发件邮箱",
+        "href": "",
+    }
+
+
+def readiness_items() -> list[dict]:
+    """汇总全部缺口项（无缺口 → []，横幅据此隐藏）。"""
+    items: list[dict] = []
+    for check in (_check_backup, _check_alert_channels, _check_alertmanager):
+        try:
+            item = check()
+        except Exception:  # noqa: BLE001 单检查异常 → 跳过该项，不让横幅误报 500
+            item = None
+        if item:
+            items.append(item)
+    return items

@@ -28,8 +28,8 @@ from .artifacts import cleanup_expired_export
 from .locks import distributed_lock
 from .quota import QuotaExceeded, budget
 from .runner import get_running_run_ids, is_running, launch_run
-from .runs_store import (claim_due_retry, list_due_retries, mark_stale_runs,
-                         reschedule_retry)
+from .runs_store import (claim_due_retry, cleanup_expired_tasks, list_due_retries,
+                         mark_stale_runs, reschedule_retry)
 from .source_store import STATUS_APPROVED, get_crawl_source_store
 from .versioning import cleanup_expired_versions
 
@@ -232,6 +232,16 @@ class CrawlScheduler:
                     logger.info("⏰ 快照 TTL 清理: tenant=%s, days=%s, deleted=%s", self._tenant_id, ttl, n)
             except Exception as e:
                 logger.warning("⏰ 快照 TTL 清理失败: %s", e)
+        # 任务台账 TTL（B5-A①）：crawl_runs/rounds/seen 超期清理（crawl_tasks_ttl_days，0=关闭）
+        ttl = settings.crawl_tasks_ttl_days
+        if ttl and ttl > 0:
+            try:
+                runs_n, rounds_n, seen_n = cleanup_expired_tasks(self._tenant_id, ttl)
+                if runs_n or rounds_n or seen_n:
+                    logger.info("⏰ 任务台账 TTL 清理: tenant=%s, days=%s, runs=%s rounds=%s seen=%s",
+                                self._tenant_id, ttl, runs_n, rounds_n, seen_n)
+            except Exception as e:  # noqa: BLE001 单日清理失败不阻断本轮 tick 其余
+                logger.warning("⏰ 任务台账 TTL 清理失败: %s", e)
         try:
             n = mark_stale_runs(self._tenant_id, settings.crawl_stale_run_hours,
                                 exclude_run_ids=get_running_run_ids())

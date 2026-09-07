@@ -1,6 +1,14 @@
 # OctoEver 前端架构文档
 
-> 版本：v0.24.10 | 最后更新：2026-08-30
+> ⚠️ **时效性说明（2026-09-07 代码核实，当前主线 v0.41.x）**：本文基于 **v0.24.10（2026-08-30）** 编写，覆盖面已落后。当前前端是 **三套并存**：
+>
+> 1. **主工作台（NL2SQL）**：仍是无构建的 CDN 应用，但目录已从文中写的 `src/nl2sql/static/` 迁至 **`src/octoever/static/`**（`index.html`/`dashboard.html`/`board.html`/`user.html`/`spaces.html`/`share.html` 等）。
+> 2. **智能提取前台**：`frontend-extraction/`（Vue 3 + Vite）→ 构建产物提交到 `src/octoever/static/extraction-dist/`，页面在 `/extraction`。
+> 3. **爬虫采集前台**：`frontend-crawl/`（Vue 3 + Vite + Pinia，零依赖 hash 路由）→ 构建产物提交到 `src/octoever/static/crawl-dist/`，页面在 `/crawl`。**本文完全未覆盖此工程**。
+>
+> 主工作台持久化也已全部迁往 MySQL 元库（`data/*.json` 仅历史遗留），见 [onboarding.md](onboarding.md) 前端概览。下文 §1 起为旧版主工作台细节，作历史参考。
+
+**原版本标记：** v0.24.10 | 最后更新 2026-08-30（已滞后，见上）
 
 本文档梳理前端完整的文件结构、模块映射、组件树、数据流和设计决策。
 

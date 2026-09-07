@@ -1,10 +1,14 @@
 # OctoEver 功能模块全览
 
-> v0.24.10 | 最后更新 2026-08-30
+> ⚠️ **时效性说明（2026-09-07，当前主线 v0.41.x）**：本文覆盖范围仅 **NL2SQL 主工作台 + 业务看板**（即 v0.24.10 时代），**不含**爬虫采集前台（`/crawl`，[frontend-crawl/](../frontend-crawl/)）、智能提取前台（`/extraction`，[frontend-extraction/](../frontend-extraction/)）、资源大盘、审批管理等独立板块。全平台板块地图见 [onboarding.md](onboarding.md)。
+>
+> 下文「页面入口 5 个」实为主工作台侧页面；平台整体页面另有 `/crawl`、`/extraction`、`/user`、`/spaces` 等（见 [architecture.md](architecture.md) §2）。
+
+**原版本标记：** v0.24.10 | 最后更新 2026-08-30（覆盖面已滞后，见上）
 
 ---
 
-## 页面入口（5 个）
+## 页面入口（5 个，主工作台/NL2SQL 侧）
 
 | 页面 | 说明 |
 |---|---|

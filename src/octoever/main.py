@@ -20,9 +20,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response
 import subprocess as _sp
 
+from . import __version__
 from .api.routes import router, shutdown_resources
 from .config import settings
 from .middleware import RateLimitMiddleware
+from .middleware.security import SecurityHeadersMiddleware
 from .middleware.tenant import TenantMiddleware
 
 # ---- Logging ----
@@ -51,7 +53,7 @@ async def lifespan(app: FastAPI):
     logger.info(f"   DB:     {masked}")
     logger.info(f"   Chroma: {settings.chroma_persist_dir}")
     logger.info(f"   API:    http://{settings.api_host}:{settings.api_port}")
-    logger.info(f"   Docs:   http://{settings.api_host}:{settings.api_port}/docs")
+    logger.info(f"   Docs:   http://{settings.api_host}:{settings.api_port}/api/docs")
 
     # JWT 密钥安全检查（生产强制：非空且 >=32 字符；显式测试旁路模式豁免）
     if settings.test_auth_bypass != "1":
@@ -126,7 +128,7 @@ async def lifespan(app: FastAPI):
     from .background import (
         run_warmup, run_email_scheduler, run_file_cleanup,
         run_cost_patrol, run_cost_flush, run_text_chars_backfill,
-        run_backup, run_usage_patrol,
+        run_backup, run_usage_patrol, run_chroma_orphan_sweep,
     )
 
     if settings.embedding_provider == "local":
@@ -168,6 +170,10 @@ async def lifespan(app: FastAPI):
     logger.info(f"   Usage:  配额/磁盘巡检已启动（每{settings.crawl_usage_patrol_interval_seconds}秒检查，"
                 f"配额预警线{settings.crawl_quota_warn_pct}%，磁盘预警线{settings.crawl_disk_warn_pct}%）")
 
+    _stop_chroma = _asyncio.Event()
+    _asyncio.create_task(run_chroma_orphan_sweep(_stop_chroma))
+    logger.info(f"   Chroma: 孤儿集合日扫已启动（每 24h，enabled={settings.chroma_orphan_sweep_enabled}）")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
@@ -176,6 +182,7 @@ async def lifespan(app: FastAPI):
     _stop_patrol.set()
     _stop_backup.set()
     _stop_usage.set()
+    _stop_chroma.set()
     # 停止智能提取调度器、任务引擎与爬虫调度器（per-tenant）——先停调度器防停机期间新起任务
     try:
         from octoever.tenant import get_tenant_registry
@@ -207,9 +214,9 @@ async def lifespan(app: FastAPI):
 # ---- App ----
 
 app = FastAPI(
-    title="NL2SQL",
-    description="Natural Language to SQL — 自然语言查询数据库",
-    version="0.11.12",
+    title="OctoEver",
+    description="数据供给 → 治理 → 问数的数据平台",
+    version=__version__,
     lifespan=lifespan,
     # /docs 被业务文档管理页面占用，Swagger 挪到 /api/docs
     docs_url="/api/docs",
@@ -282,6 +289,10 @@ app.add_middleware(
 # text/event-stream 在 starlette 1.6.0 DEFAULT_EXCLUDED_CONTENT_TYPES 内 → 4 个 SSE
 # （query/stream、dml/notifications/stream、chains/extraction progress）自动旁路，不被压缩/缓冲。
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+# B3 安全响应头：CSP(html) + nosniff + Referrer-Policy。放最内层无碍——只 setdefault 补头，不改响应体。
+app.add_middleware(SecurityHeadersMiddleware)
+logger.info("   Security: CSP + nosniff + Referrer-Policy 已启用")
 
 app.include_router(router)
 from .admin import admin_router

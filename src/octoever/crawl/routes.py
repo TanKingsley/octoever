@@ -825,6 +825,16 @@ async def delete_source(source_id: str, request: Request):
         clear_seen_urls(tenant, source_id)
     except Exception as e:
         logger.warning(f"删除采集源 {source_id} 时清 seen 基线失败: {type(e).__name__}")
+    # B5-A③ 删源联动 DROP 落库表（crawl_drop_table_on_source_delete 全局开关，默认关）：
+    # 仅 mode==db 源且目标表存在才动作；mode_not_db/table_not_exists 属常态跳过（不告警），
+    # 其余原因降级 WARNING 记录，不阻断删源（删源主责已完成，drop 失败可手工处理）。
+    if settings.crawl_drop_table_on_source_delete:
+        from .persist import drop_source_target_table
+        dropped = drop_source_target_table(tenant, source)
+        if dropped.get("dropped"):
+            logger.info("采集源删除联动 DROP 落库表: source=%s table=%s", source_id, dropped["table"])
+        elif dropped.get("reason") not in ("mode_not_db", "table_not_exists"):
+            logger.warning("采集源删除跳过联动 DROP: source=%s reason=%s", source_id, dropped.get("reason"))
     _log(request, "采集源删除", f"id={source_id}")
     return {"status": "deleted", "id": source_id}
 

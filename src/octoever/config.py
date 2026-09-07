@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     chroma_server_host: str = ""     # 为空则用本地 PersistentClient
     chroma_server_port: int = 8000
 
+    # chroma 孤儿集合日扫（B5-A②）：True=后台每日扫一次，删除「确证孤儿」集合——数据源已删后
+    # 残留的 table_schemas / sql_cache 等可重建缓存集合（schema 索引/语义缓存会按需重建，非用户数据）。
+    # 带 embed 后缀的 KB 业务集合（business_docs，用户上传数据）不在清扫范围。默认开。
+    chroma_orphan_sweep_enabled: bool = True
+
     # ---- Redis（试抓预览快照缓存等；不可用自动降级 no-op，见 utils/redis_client.py）----
     redis_url: str = "redis://127.0.0.1:6379/0"  # 空串 = 禁用缓存
     redis_snapshot_cache_ttl: int = 300          # 试抓预览「URL+规则」快照缓存秒数（与 PRD 5min 一致；P2 消费）
@@ -100,6 +105,14 @@ class Settings(BaseSettings):
     # 版本快照 TTL（天）：超期快照由爬虫调度器每日自动清理。0=关闭清理（永久保留）。
     # 默认 7 天——crawl_versions 留存快照（含不落库留存）全量 data 占存储，按存储压力定。
     crawl_snapshot_ttl_days: int = 7
+
+    # 任务台账 TTL（天，B5-A①）：超期收尾任务行由爬虫调度器每日自动清理。
+    # 覆盖 crawl_runs / crawl_run_rounds（真·单行持续任务轮次账本）/ crawl_seen（增量去重基线）
+    # 三张无界表：历史是 feature（任务页/batch 删除已可人工清理），0=关闭清理（默认，行为不变）。
+    # 开启后：非 running 且 finished_at 超期的任务行删除；continuous=1 常驻父行其源仍在
+    # approved+enabled（在用持续任务）时保留父行但按 TTL 裁剪其历史轮次；crawl_seen 按
+    # first_seen_at 裁剪（超期 URL 视作未见过，增量源会重抓——旧页内容已在快照/落库表，无丢失）。
+    crawl_tasks_ttl_days: int = 0
 
     # 文件输出（output.mode=file）产物 TTL（天）：超期导出文件由爬虫调度器每日自动清理。0=关闭清理。
     crawl_export_ttl_days: int = 7
@@ -152,6 +165,12 @@ class Settings(BaseSettings):
     # 跨进程单飞 + 崩溃恢复：running 行超过此小时数视为进程崩溃残留（调度器清扫/新启动放行）。
     crawl_stale_run_hours: int = 24
 
+    # 源删除联动 drop 落库表（B5-A③）：True=删除采集源时，若其 output 配置了落库目标表
+    # （output.mode=db 且 target_table 非空），一并 DROP 该目标表（目标数据源内同名表）。
+    # 破坏性操作默认关；开启后删源会把落库表数据一并清除（表内还有同源多轮/手动抓取的全部数据）。
+    # 快照（crawl_versions）/ 轮次账本仍保留——表删除后版本快照数据照常可导出，只是不再可问。
+    crawl_drop_table_on_source_delete: bool = False
+
     # 爬虫观测指标总开关（P1 可观测性）：False=全部指标降级 no-op（逃生口），默认开。
     crawl_metrics_enabled: bool = True
 
@@ -159,6 +178,9 @@ class Settings(BaseSettings):
     # False=全部指标降级 no-op（逃生口）；rate_window 控制派生比率 Gauge 的滑窗秒数。
     business_metrics_enabled: bool = True
     business_metrics_rate_window_seconds: int = 600
+
+    # 智能提取观测指标总开关（B6 可观测性）：False=全部指标降级 no-op（逃生口），默认开。
+    extraction_metrics_enabled: bool = True
 
     # 反爬自适应（P1 #6）：连续 403/429 超阈值 → 源自动暂停 + 冷却自动恢复 + 超管手动恢复。
     # 默认关（零行为变化）；开启后引擎 `_get` 对 403/429 退避，连续 pause_threshold 次终止本轮并
@@ -223,8 +245,8 @@ class Settings(BaseSettings):
     forwarded_allow_ips: str = ""
     # CORS 允许来源：逗号分隔，如 "https://example.com,http://localhost:8000"。* 表示全部（仅开发）
     cors_origins: str = "http://localhost:8000,http://localhost:5173"
-    # 日志格式：text=纯文本（默认）| json=结构化 JSON
-    log_format: str = "text"
+    # 日志格式：text=纯文本（默认）| json=结构化 JSON（收紧为 Literal：设错启动即抛，尽早暴露）
+    log_format: Literal["text", "json"] = "text"
 
     # ---- 全局通知配置 ----
     smtp_host: str = ""
@@ -258,6 +280,14 @@ class Settings(BaseSettings):
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）
+    # 智能提取任务/结果台账 TTL（天，B5-A④）：超期收尾的 extraction_tasks/extraction_results 由
+    # 后台每日清理。0=关闭清理（默认，历史是 feature）。开启后仅删非活跃任务（非 periodic 常驻），
+    # 其落库业务表数据（固定 target_table / 自动表）不动——自动表另行按下方 TTL 清。
+    extraction_tasks_ttl_days: int = 0
+    # 自动结果表 TTL（天，B5-A④）：extraction 无固定 target_table 时每日建 extract_result_{YYYYMMDD}
+    # 自动表，超期旧表由后台每日 DROP。0=关闭清理。默认 30 天——自动表每日新增，需定期回收；
+    # **只删自动表**（前缀 extract_result_ + 8 位日期），固定 target_table / 用户建的业务表绝不误删。
+    extraction_auto_table_ttl_days: int = 30
 
     @field_validator("extraction_raw_response_limit", mode="before")
     @classmethod
@@ -288,6 +318,14 @@ class Settings(BaseSettings):
     jwt_refresh_hours: int = 6  # 滑动续期阈值：token 剩余 <6h 时随响应头 X-Refresh-Token 签发新 token，活跃会话不掉线
     # 测试认证旁路：仅测试环境显式设为 "1" 时生效（配合 jwt_secret="test-bypass"）
     test_auth_bypass: str = ""
+    # ---- B3 会话 httpOnly cookie（浏览器主通道；Authorization header 仍兼容自动化/测试/脚本）----
+    # 凭据收敛进 httpOnly cookie → JS 不可读，消掉「XSS → 盗 localStorage token」主链路；
+    # EventSource 同源自动携带 → SSE 不再需要 ?token= URL 传参（middleware 已移除该兜底）。
+    auth_cookie_enabled: bool = True        # 登录/换租户/改密/续期响应自动 Set-Cookie
+    auth_cookie_name: str = "octoever_session"
+    auth_cookie_secure: bool = False        # 反代 TLS/HTTPS 部署置 True（否则 http 内网收不到 secure cookie）
+    auth_cookie_samesite: str = "lax"       # lax | strict | none（单主机自托管 Lax 已挡跨站 fetch 携 cookie → CSRF 免疫）
+    auth_cookie_max_age_hours: int = 24     # 与 jwt DEFAULT_EXPIRE_HOURS 同拍；中间件滑动续期时滚动刷新
     # 租户配置: {"tenant_a": {"database_url": "postgresql://..."}}
     # 为空则所有用户共享默认数据库
     tenants: str = ""

@@ -658,8 +658,8 @@ async function goResPage(p){store.resPage=p;await loadResults()}
 async function loadResults(){if(!store.detail)return;const offset=Math.max(0,(store.resPage-1)*10);let u='/api/v1/extraction/tasks/'+store.detail.id+'/results?offset='+offset+'&limit=10';if(resFilter.value)u+='&status='+resFilter.value;try{const r=await app.api(u);const j=await r.json();const data=j.results||(Array.isArray(j)?j:[]);store.results.length=0;store.results.push(...data);store.resTotal=j.total||(Array.isArray(j)?j.length:0)}catch(e){}}
 function connectSSE(id){
   stopPoll()
-  const token=localStorage.getItem('nl2sql_token')
-  _sseSource=new EventSource('/api/v1/extraction/tasks/'+id+'/progress?token='+encodeURIComponent(token||''))
+  // B3：SSE 同源自动带 httpOnly cookie，URL 不再传 token
+  _sseSource=new EventSource('/api/v1/extraction/tasks/'+id+'/progress')
   _sseSource.onmessage=function(ev){
     try{
       const d=JSON.parse(ev.data)

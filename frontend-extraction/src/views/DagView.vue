@@ -299,8 +299,8 @@ async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/chains
 function stopChainPoll(){if(_chainPoll){clearInterval(_chainPoll);_chainPoll=null}if(_chainSSE){_chainSSE.close();_chainSSE=null}}
 function connectChainSSE(id){
   stopChainPoll()
-  const token=localStorage.getItem('nl2sql_token')
-  _chainSSE=new EventSource('/api/v1/chains/'+id+'/progress?token='+encodeURIComponent(token||''))
+  // B3：SSE 同源自动带 httpOnly cookie，URL 不再传 token
+  _chainSSE=new EventSource('/api/v1/chains/'+id+'/progress')
   _chainSSE.onmessage=function(ev){
     try{const d=JSON.parse(ev.data)
       if(d.stage==='progress'&&detailTask.value){detailTask.value.success_count=d.data.success;detailTask.value.failed_count=d.data.failed;detailTask.value.progress_pct=d.data.pct}

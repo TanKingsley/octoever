@@ -12,7 +12,7 @@ import logging
 from datetime import datetime, time as dtime, timedelta
 
 from ..models.base import get_meta_session
-from ..models.crawl import CrawlRound, CrawlRun
+from ..models.crawl import CrawlRound, CrawlRun, CrawlSeen
 
 logger = logging.getLogger(__name__)
 
@@ -738,6 +738,81 @@ def _source_still_active(tenant_id: str, source_id: str) -> bool:
         return bool(s and s.get("status") == STATUS_APPROVED and s.get("enabled"))
     except Exception:
         return True  # 读源失败时保守跳过删除（不误删在用任务）
+
+
+def cleanup_expired_tasks(tenant_id: str, ttl_days: int) -> tuple[int, int, int]:
+    """任务台账 TTL（B5-A①）：超期收尾的 crawl_runs / crawl_run_rounds / crawl_seen 清理。
+
+    ttl_days<=0（默认）→ 关闭，原样返回 (0,0,0)。返回 (deleted_runs, deleted_rounds, deleted_seen)。
+
+    口径（保守对齐 delete_runs / 增量语义，破坏性默认关）：
+    - crawl_runs：删**非 running 且 finished_at 超期**的行。continuous=1 常驻父行其源仍在
+      approved+enabled（在用持续任务）→ 保留父行（其 finished_at 每轮刷新，正常不会超期，
+      保护覆盖「源在但站点暂停/静默 N 天」边界）；父行删除则级联删其轮次账本（防悬挂 running）。
+    - crawl_run_rounds：删 **finished_at 超期**的轮次（含在用持续任务的旧轮——轮次账本是
+      occurrence 台账，历史窗口收窄到 TTL，父行 rounds 累计计数不回溯，round_no 单调不受影响）。
+      running 轮（finished_at IS NULL）不动，交由 stale 清扫/收尾路径处理。
+    - crawl_seen：只删**源已不在 approved+enabled** 的残留基线（删源路径本身已 clear，此处兜底
+      停用/未启用源的存量）。在用增量源的基线**绝不按时间裁剪**——first_seen_at 只在插入时写、
+      从不在重抓时刷新，裁剪会让全站当新 URL 重抓、破坏增量语义。
+    """
+    if not ttl_days or int(ttl_days) <= 0:
+        return (0, 0, 0)
+    cutoff = datetime.now() - timedelta(days=int(ttl_days))  # noqa: DTZ005 库列朴素时间，与 finish_run 同口径
+    session = get_meta_session()
+    deleted_runs = deleted_rounds = deleted_seen = 0
+    try:
+        # 1) crawl_runs：超期收尾行；在用持续父行保留；父行删除级联账本
+        rows = session.query(CrawlRun).filter(
+            CrawlRun.tenant_id == tenant_id,
+            CrawlRun.status != "running",
+            CrawlRun.finished_at.isnot(None),
+            CrawlRun.finished_at < cutoff,
+        ).all()
+        cascade_run_ids: list[int] = []
+        for r in rows:
+            if r.continuous == 1 and _source_still_active(tenant_id, r.source_id):
+                continue  # 在用持续任务父行：保留（防断连续血缘/轮次归属）
+            if r.continuous == 1:
+                cascade_run_ids.append(r.id)
+            session.delete(r)
+            deleted_runs += 1
+        if cascade_run_ids:
+            session.query(CrawlRound).filter(
+                CrawlRound.run_id.in_(cascade_run_ids)).delete(synchronize_session=False)
+        # 2) crawl_run_rounds：超期轮次独立裁剪（不依赖父行删除）
+        deleted_rounds = int(
+            session.query(CrawlRound).filter(
+                CrawlRound.tenant_id == tenant_id,
+                CrawlRound.finished_at.isnot(None),
+                CrawlRound.finished_at < cutoff,
+            ).delete(synchronize_session=False) or 0)
+        # 3) crawl_seen：只清「源已停用/未启用」的残留基线
+        active_ids: set[str] = set()
+        try:
+            from .source_store import STATUS_APPROVED, get_crawl_source_store
+            for s in get_crawl_source_store().list(tenant_id):
+                if s.get("status") == STATUS_APPROVED and s.get("enabled"):
+                    active_ids.add(s.get("id", ""))
+        except Exception:  # noqa: BLE001 读失败按「不裁剪」保守跳过，绝不误清在用基线
+            logger.warning("B5-A① 读在用源集失败，跳过 crawl_seen TTL: tenant=%s", tenant_id)
+            active_ids = {"__error__"}  # 哨兵：读失败则不裁剪（保守）
+        if "__error__" not in active_ids:
+            q_seen = session.query(CrawlSeen).filter(
+                CrawlSeen.tenant_id == tenant_id,
+                CrawlSeen.first_seen_at.isnot(None),
+                CrawlSeen.first_seen_at < cutoff,
+            )
+            if active_ids:
+                q_seen = q_seen.filter(CrawlSeen.source_id.notin_(active_ids))
+            deleted_seen = int(q_seen.delete(synchronize_session=False) or 0)
+        session.commit()
+        return (deleted_runs, deleted_rounds, deleted_seen)
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 
 def get_run(tenant_id: str, run_id: int) -> dict | None:

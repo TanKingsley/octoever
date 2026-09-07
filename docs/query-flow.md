@@ -1,5 +1,7 @@
 # OctoEver 查询数据流
 
+> ⚠️ **时效性说明（2026-09-07，当前主线 v0.41.x）**：本文描述早期 CDN 主工作台（`static/js/app.js` 内 `doQuery()`）→ 后端的交互细节，未标注版本、部分函数名/文件已随重构漂移。概念链路仍成立：主工作台 → `POST /api/v1/query/stream`（SSE）→ [api/pipeline.py](../src/octoever/api/pipeline.py) `run_pipeline()`。新手上手入口见 [onboarding.md](onboarding.md)。
+
 ## 一、完整链路
 
 ```

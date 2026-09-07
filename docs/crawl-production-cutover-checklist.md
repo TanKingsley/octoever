@@ -9,6 +9,7 @@
 > （prometheus.yml / alerts.yml / alertmanager.yml / docker-compose.monitoring.yml，含进程 down、
 > 容器重启、OOM 三条规则）。检查日期 2026-09-06。
 > 参考：本清单对应的评估见对话记录；加固历史见 docs/crawler-production-gaps.md。
+> 部署/重建镜像/数据库迁移（1050 create_all→alembic 收敛）全流程见 docs/server-upgrade-runbook.md。
 
 ---
 

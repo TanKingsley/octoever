@@ -1,8 +1,14 @@
 # OctoEver 项目架构文档
 
-> 最后更新：2026-08-13 | 适用版本：v0.25.x
+> ⚠️ **时效性说明（2026-09-07 代码核实，当前主线 v0.41.x）**：本文基于 **v0.25.x（2026-08-13）** 编写，结构已滞后，**作历史参考 + 核心概念导览**，勿当完整现状清单。
+>
+> 仍准确的部分：§1 两库分离、§4 NL→SQL 管线图、§6 多租户、§10 安全体系、§5 存储分层（已修订于 [data-storage-landscape.md](data-storage-landscape.md)）。
+>
+> 已滞后需以 [onboarding.md](onboarding.md)（权威现状总纲）为准的部分：系统已是 **四大引擎**（NL2SQL + 爬虫采集 `crawl/` + 智能提取 `extraction/` + 语义层/看板/KB）；前端**三套并存**（CDN 主工作台 + `frontend-crawl/`→`crawl-dist/` + `frontend-extraction/`→`extraction-dist/`）；docker-compose 已 **3→5 服务**（新增 mysql + redis）。权威地图见 [crawler-code-map.md](crawler-code-map.md)、`src/octoever/api/routes.py`、[models/](../src/octoever/models/)。
 
-本文档梳理项目整体架构。部署步骤见 [deploy.md](deploy.md)，管线细节见 [pipeline.md](pipeline.md)（若存在），API 参考见 [api.md](api.md)（若存在）。
+**原版本标记：** 最后更新 2026-08-13 | 适用版本 v0.25.x（已滞后，见上）
+
+本文档梳理项目整体架构。部署步骤见 [deploy.md](deploy.md)，管线细节见 [pipeline.md](pipeline.md)（若存在），API 参考见 [api.md](api.md)（若存在）。新手上手请以 [onboarding.md](onboarding.md) 为入口。
 
 ---
 
@@ -72,7 +78,7 @@ octoever/
 ├── tests/                     ← pytest 测试
 ├── data/                      ← 运行时数据（SQLite 库、ChromaDB、模型缓存）
 ├── alembic/                   ← 数据库迁移（元数据库）
-├── docker-compose.yml         ← 3 服务编排（octoever + reranker + chromadb）
+├── docker-compose.yml         ← 5 服务编排（octoever + reranker + chromadb + mysql + redis）
 ├── Dockerfile
 ├── run.sh                     ← 本地一键启动
 ├── .env.example               ← 配置模板
@@ -360,9 +366,9 @@ docker-compose.yml
     ├── image: chromadb/chroma:1.5.9（固定版本）
     ├── volumes: ./data/chroma_server:/chroma/chroma
     └── healthcheck: /dev/tcp
-
-（mysql / postgres 服务默认注释，需要时手动开启）
 ```
+
+> ⚠️ 上文为 v0.25 时的 3 服务编排（octoever/reranker/chromadb）。当前 compose 已含 **5 服务**（另加 `mysql` 元库/业务库容器与 `redis`），详情以 [docker-compose.yml](../docker-compose.yml) 与 [deploy.md](deploy.md) 为准。
 
 详细逐步部署见 [deploy.md](deploy.md)。
 
@@ -393,7 +399,7 @@ HTTP 请求
 └──────────────────┘
 ```
 
-**公开路径**（无需认证）：`/api/v1/auth/login`、`/api/v1/health`、`/docs`、`/openapi.json`、静态文件、HTML 页面。
+**公开路径**（无需认证）：`/api/v1/auth/login`、`/api/v1/health`、`/docs`（知识库页 HTML）、`/api/docs`（Swagger）、`/openapi.json`、静态文件、HTML 页面。
 
 ---
 
@@ -432,6 +438,6 @@ tests/
 | **认证** | JWT (HS256) + bcrypt | 多租户 payload，24h 过期 |
 | **前端** | Vue 3（CDN + Vite 双模式） | 主工作台 CDN 无构建，提取前端 Vite |
 | **图表/编辑器** | ECharts + CodeMirror | 可视化 + SQL 编辑 |
-| **容器化** | Docker 多阶段构建 + docker-compose | 3 服务（octoever/reranker/chromadb） |
+| **容器化** | Docker 多阶段构建 + docker-compose | 5 服务（octoever/reranker/chromadb/mysql/redis） |
 | **CI** | GitHub Actions | lint + mypy + pytest + Docker build |
 | **测试** | pytest | 60% 覆盖率底线 |

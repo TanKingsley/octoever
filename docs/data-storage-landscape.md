@@ -1,6 +1,13 @@
 # OctoEver 数据存储全景
 
-> 更新日期：2026-08-12 | 版本：v0.24.10+
+> ⚠️ **时效性说明（2026-09-07 代码核实，当前主线 v0.41.x）**：本文基于 **v0.24.10（2026-08-12）** 状态编写，多处已与当前代码不符，**勿作为现状依据**：
+>
+> - 文中「JSON/MySQL 双后端 + `META_STORE_BACKEND` 开关」（§二）**已废弃删除**——所有 Store 现在直连 SQLAlchemy ORM（`models/`），JSON 文件仅剩历史遗留/一次性迁移产物（`data/<tenant>/*.migrated.bak`）。
+> - 元数据表数已 **38 → 47**（新增 crawl/KB/SSO/看板卡片/平台设置等，见下）。
+> - 「业务库只读」（§一/§六）**已不成立**：爬虫落库（`crawl/persist.py`）与抽取结果写回（`extraction/engine_persist.py`）都会向业务库建表/写数据。
+> - 权威现状以 [models/](../src/octoever/models/)（SQLAlchemy 定义）+ [alembic/versions/](../alembic/versions/)（线性链 head `f4a5b6c7d8e9`）为准；新手上手入口见 [onboarding.md](onboarding.md)。
+>
+> 更新日期：2026-08-12 | 版本：v0.24.10+（已滞后，见上）
 
 ---
 
@@ -44,6 +51,8 @@
 ---
 
 ## 二、后端切换机制
+
+> ⚠️ **本节已失效（2026-09-07）**：`META_STORE_BACKEND` 开关及其 JSON 双后端实现已从代码中删除，现所有 Store 直连 SQLAlchemy ORM。以下为历史快照，仅作回溯参考。
 
 每个 Store 文件包含两套实现：
 

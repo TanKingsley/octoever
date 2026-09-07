@@ -212,7 +212,7 @@ const app = Vue.createApp({
     isSuperAdmin() { return window.AppStore?.role === 'super_admin' },
   },
   async mounted() {
-    if (!localStorage.getItem('nl2sql_token')) { window.location.href='/login'; return }
+    // B3：会话 = httpOnly cookie，前端无 token 可判；未登录由首个 /api 请求 401 → fetch 覆盖兜底跳 /login
     // 确保角色信息已加载（直接访问 /spaces 时 localStorage 可能未初始化）
     if (!localStorage.getItem('nl2sql_role')) {
       try {

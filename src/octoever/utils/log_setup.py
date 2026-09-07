@@ -61,10 +61,15 @@ def setup_logging(log_format: str = "text", log_dir: str = "") -> None:
             str(Path(log_dir) / "octoever.log"),
             when="midnight", interval=1, backupCount=30, encoding="utf-8",
         )
-        file_handler.setFormatter(logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        ))
+        # B6：文件 handler 与 console 同受 LOG_FORMAT 控制 —— json 时单行 JSON（含 trace_id/exc），
+        # 便于 Loki/ELK 等采集端逐行解析；text 时行为不变。
+        if log_format == "json":
+            file_handler.setFormatter(JSONFormatter())
+        else:
+            file_handler.setFormatter(logging.Formatter(
+                "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+            ))
         root.addHandler(file_handler)
 
     root.setLevel(logging.INFO)

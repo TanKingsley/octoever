@@ -20,7 +20,10 @@ from ..db.executor import SQLExecutor
 from ..metrics_business import (
     cache_lookup as _bm_cache,
     execution as _bm_execution,
+    llm_tokens as _bm_llm_tokens,
     repair as _bm_repair,
+    request_finished as _bm_request_duration,
+    stage_duration as _bm_stage_duration,
     validation as _bm_validation,
 )
 from .deps import (
@@ -436,6 +439,8 @@ async def run_pipeline(
         _emit({"stage": "schema", "status": "degraded", "reason": f"fallback_ddl ({len(capped)}/{len(all_tables)})"})
     else:
         _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
+    # schema 阶段观测（B6）：done/degraded 两分支汇合处记一次
+    _bm_stage_duration(tenant_id, "schema", (time.perf_counter() - t1) * 1000)
     if semantic_context:
         schema_prompt = semantic_context + "\n" + schema_prompt
     # 1.1 数据库表概览：全库中文理解（指纹缓存），前置给生成模型做业务背景
@@ -519,6 +524,8 @@ async def run_pipeline(
         _emit({"stage": "fewshot", "status": "done", "elapsed_ms": round((time.perf_counter()-t2)*1000)})
     else:
         _emit({"stage": "fewshot", "status": "degraded", "reason": "fallback_empty"})
+    # fewshot 阶段观测（B6）：done/degraded 汇合处记一次
+    _bm_stage_duration(tenant_id, "fewshot", (time.perf_counter() - t2) * 1000)
     _think(f"Few-shot 检索：命中 {len(fewshot_prompt)} 字符相似示例" if fewshot_prompt else "Few-shot 检索：无相似示例", "2")
     logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索完成 ({time.perf_counter()-t2:.2f}s, {len(fewshot_prompt)} chars)")
 
@@ -571,6 +578,8 @@ async def run_pipeline(
         except Exception as e:
             logger.warning(f"[{request_id}] Step 3/8 — 缓存查询失败，跳过: {e}")
             _emit({"stage": "cache", "status": "degraded", "reason": "error"})
+        # cache 阶段观测（B6）：命中/填充/未命中/降级各终态汇合处记一次（t_cache 全在作用域）
+        _bm_stage_duration(tenant_id, "cache", (time.perf_counter() - t_cache) * 1000)
     else:
         logger.info(f"[{request_id}] Step 3/8 — 缓存未启用，跳过")
 
@@ -688,6 +697,9 @@ async def run_pipeline(
                    "elapsed_ms": round((time.perf_counter()-t5)*1000),
                    "candidates": 1, "mode": "edit"})
             logger.info(f"[{request_id}] Step 5/8 — 编辑生成完成 ({time.perf_counter()-t5:.2f}s, tokens={total_tokens})")
+            # llm 阶段观测（B6）：墙钟 + 生成 token
+            _bm_stage_duration(tenant_id, "llm", (time.perf_counter() - t5) * 1000)
+            _bm_llm_tokens(tenant_id, total_tokens)
         else:
             temps = [0.0, 0.5, 0.8][:max(1, min(settings.sql_gen_candidates, 5))]
             _think(f"生成 SQL（{len(temps)} 路并行不同温度，取最优）…", "5")
@@ -707,6 +719,9 @@ async def run_pipeline(
                    "elapsed_ms": round((time.perf_counter()-t5)*1000),
                    "candidates": len(temps)})
             logger.info(f"[{request_id}] Step 5/8 — {len(temps)} 候选生成完成 ({time.perf_counter()-t5:.2f}s, total_tokens={total_tokens})")
+            # llm 阶段观测（B6）：墙钟 + 生成 token
+            _bm_stage_duration(tenant_id, "llm", (time.perf_counter() - t5) * 1000)
+            _bm_llm_tokens(tenant_id, total_tokens)
     else:
         _emit({"stage": "llm", "status": "skipped", "reason": "cache_hit"})
         logger.info(f"[{request_id}] Step 5/8 — LLM 生成跳过（缓存命中）")
@@ -860,6 +875,8 @@ async def run_pipeline(
     _think("校验通过 ✓" if not validation_errors else f"校验发现 {len(validation_errors)} 处问题，尝试修复…", "6")
     _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
     _bm_validation(tenant_id, "pass" if not validation_errors else "fail")
+    # validation 阶段观测（B6）
+    _bm_stage_duration(tenant_id, "validation", (time.perf_counter() - t6) * 1000)
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
     # Cache write
@@ -962,6 +979,8 @@ async def run_pipeline(
                    "elapsed_ms": round((time.perf_counter()-t7)*1000),
                    **({"as_of": True, "note": asof_note} if _asof_shadows else {})})
             logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
+            # execution 阶段观测（B6）
+            _bm_stage_duration(tenant_id, "execution", (time.perf_counter() - t7) * 1000)
         else:
             # DML 需确认/审批 → 不是错误，标记跳过
             if exec_result.error == "DML_REQUIRES_APPROVAL":
@@ -975,6 +994,8 @@ async def run_pipeline(
                 _bm_execution(tenant_id, "error")  # 校验通过但执行失败 = 验证器假阳
                 _emit({"stage": "execution", "status": "error", "error": exec_err})
                 logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
+                # execution 阶段观测（B6）：校验通过但执行失败的耗时同样计
+                _bm_stage_duration(tenant_id, "execution", (time.perf_counter() - t7) * 1000)
         # as-of 影子表清理：执行完即删，不留痕迹（失败不阻断）
         if _asof_shadows:
             try:
@@ -1183,6 +1204,8 @@ async def run_pipeline(
 
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
+    # 请求级总耗时观测（B6）：SSE 主路径 return 前记一次
+    _bm_request_duration(tenant_id, total_ms)
 
     # 空 SQL 兜底：前端在 !sql && explanation 时展示 chat 卡片（见 query-store L838），
     # 借 explanation 把可读的失败原因透出去，替代笼统的『查询未返回有效 SQL』。

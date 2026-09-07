@@ -162,7 +162,7 @@ const ctx=reactive({show:false,x:0,y:0,item:null,isTask:false,taskGroup:null})
 const previewEdit=ref(false);const hoverField=ref('');const expandedKeys=ref({});const formattedJson=ref('');const sourceHighlight=ref('')
 const _matchPositions=ref([]);const _matchIndex=ref(-1);const _lastSearchTerm=ref('');const activeSearchVal=ref('')
 
-let deskMyName='';try{const tk=localStorage.getItem('nl2sql_token');if(tk){const pl=JSON.parse(atob(tk.split('.')[1]));deskMyName=pl.username||pl.sub||''}}catch(e){}
+let deskMyName='';try{deskMyName=localStorage.getItem('nl2sql_user')||''}catch(e){}
 
 const totalPages=computed(()=>Math.max(1,Math.ceil(tree.value.length/pageSize)))
 

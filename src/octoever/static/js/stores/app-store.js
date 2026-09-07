@@ -1,25 +1,16 @@
 /* Global application state — Vue 3 reactive store */
 var reactive = Vue.reactive, ref = Vue.ref, computed = Vue.computed;
 
-// Token 管理：未登录跳转，所有 API 请求自动带 Token
+// 会话 = httpOnly cookie（B3）：不再从 localStorage 读 token / 注入 Authorization / 写 X-Refresh-Token。
+// 每请求 credentials:'include'（同源 + 开发跨端口都带 cookie）；续期由后端滑动 Set-Cookie 完成。
+// 401 → 清本地身份键 + 跳登录（cookie 态下无可读 token，登录靠 cookie 驱动）。
 (function() {
-  if (window.location.pathname !== '/login' && window.location.pathname !== '/login.html') {
-    if (!localStorage.getItem('nl2sql_token')) {
-      window.location.href = '/login';
-      return;
-    }
-  }
-  // 全局 fetch 拦截：自动附加 Bearer Token + 滑动续期（后端在 token 接近过期时
-  // 随响应头 X-Refresh-Token 返回新 token，静默替换，避免 401 闪退登出）
+  // B3 迁移：清掉旧版遗留的 localStorage token——凭据此后只存 httpOnly cookie
+  if (localStorage.getItem('nl2sql_token')) localStorage.removeItem('nl2sql_token');
   const orig = window.fetch;
   window.fetch = function(url, opts = {}) {
-    const token = localStorage.getItem('nl2sql_token');
-    if (token && typeof url === 'string' && url.startsWith('/api/')) {
-      opts.headers = { ...(opts.headers || {}), 'Authorization': 'Bearer ' + token };
-    }
+    opts.credentials = opts.credentials || 'include';
     return orig(url, opts).then(r => {
-      const refreshed = r && r.headers && r.headers.get('X-Refresh-Token');
-      if (refreshed) localStorage.setItem('nl2sql_token', refreshed);
       if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; }
       return r;
     });
@@ -35,7 +26,13 @@ var AppStore = reactive({
   role: localStorage.getItem('nl2sql_role') || 'viewer',
   roleLevel: parseInt(localStorage.getItem('nl2sql_level')) || 0,
   get userInfo() { return this.username ? `${this.username} @ ${this.tenant_id}` : ''; },
-  logout() { localStorage.clear(); window.location.href = '/login'; },
+  async logout() {
+    // B3：先请服务端清 httpOnly cookie（前端清不了），成功/失败都继续本地清理跳登录
+    try { await fetch('/api/v1/auth/logout', { method:'POST', credentials:'include' }); }
+    catch(e) {}
+    localStorage.clear();
+    window.location.href = '/login';
+  },
 
   /* Theme */
   theme: localStorage.getItem('nl2sql-theme') || 'light',

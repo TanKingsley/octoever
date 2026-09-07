@@ -15,6 +15,7 @@ import openpyxl
 
 from ..config import settings
 from ..auth import oidc
+from ..auth.cookies import clear_session_cookie, extract_token, set_session_cookie
 from ..auth.oidc import SSOConfig
 from ..auth.sso_flows import SsoFlowStore
 from ..cache import CacheResult, SemanticCache
@@ -79,13 +80,14 @@ def _login_response(user, token: str) -> dict:
 
 
 @router.post("/auth/login")
-async def auth_login(req: AuthLoginRequest, request: Request):
-    """登录 → 返回 JWT Token。"""
+async def auth_login(req: AuthLoginRequest, request: Request, response: Response):
+    """登录 → 返回 JWT Token，同时写 httpOnly 会话 cookie（B3：浏览器主通道，body token 保留供 header 自动化）。"""
     ok, user, err_msg = get_user_store().authenticate(req.username, req.password)
     if not ok:
         raise HTTPException(status_code=401, detail=err_msg or "用户名或密码错误")
     get_user_store().record_login(user.username)
     token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    set_session_cookie(response, token)
     logger.info(f"用户登录: username={user.username} role={user.role}")
     from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
     return _login_response(user, token)
@@ -239,7 +241,7 @@ async def sso_callback(request: Request, state: str = "", code: str = "",
 
 
 @router.post("/auth/sso/exchange")
-async def sso_exchange(req: SSOExchangeRequest, request: Request):
+async def sso_exchange(req: SSOExchangeRequest, request: Request, response: Response):
     """用一次性 ticket 换正式 JWT（原子占票：仅未被用过的 ticket 能抢到）。"""
     store = SsoFlowStore()
     flow = store.redeem_ticket(req.ticket)
@@ -254,6 +256,7 @@ async def sso_exchange(req: SSOExchangeRequest, request: Request):
     if not user:
         raise HTTPException(status_code=400, detail="账号不存在或已被删除")
     token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    set_session_cookie(response, token)
     get_user_store().record_login(user.username)
     from ..utils.audit_log import audit
     audit(user.username, "登录", f"用户 {user.username} SSO 登录", request.client.host if request.client else "")
@@ -347,8 +350,8 @@ async def forgot_password(req: ForgotPasswordRequest, request: Request):
 
 
 @router.put("/auth/password")
-async def change_password(req: ChangePasswordRequest, request: Request):
-    """修改当前用户密码 → 递增 token_version 使所有旧 token 失效。"""
+async def change_password(req: ChangePasswordRequest, request: Request, response: Response):
+    """修改当前用户密码 → 递增 token_version 使所有旧 token 失效，重签并发新 cookie。"""
     username = request.scope.get("username", "")
     from ..auth.user_store import validate_password_strength
     err = validate_password_strength(req.new_password)
@@ -358,6 +361,7 @@ async def change_password(req: ChangePasswordRequest, request: Request):
     ok, new_token = store.change_password(username, req.old_password, req.new_password)
     if not ok:
         raise HTTPException(status_code=403, detail="旧密码错误")
+    set_session_cookie(response, new_token)  # 本设备持新 token 继续（tv 已 +1，旧 cookie 在别的设备失效）
     from ..utils.audit_log import audit; audit(username, "密码修改", f"用户 {username} 修改密码", request.client.host if request.client else "")
     logger.info(f"密码修改: username={username}")
     return {"status": "ok", "message": "密码已更新，其它设备已登出", "token": new_token}
@@ -409,8 +413,7 @@ async def update_profile(req: ProfileUpdateRequest, request: Request):
 async def list_sessions(request: Request):
     """返回当前会话列表（基于 JWT 签发时间模拟）。"""
     username = request.scope.get("username", "")
-    auth = request.headers.get("Authorization", "")
-    token = auth.replace("Bearer ", "")
+    token = extract_token(request)
     try:
         import jwt as _jwt
         from ..config import settings as _settings
@@ -430,10 +433,9 @@ async def list_sessions(request: Request):
 
 
 @router.post("/auth/refresh")
-async def refresh_token(request: Request):
+async def refresh_token(request: Request, response: Response):
     """续签 JWT：使用当前 token 换取新 token（24h 内有效 token 均可续签以容忍短期过期）。"""
-    auth = request.headers.get("Authorization", "")
-    token = auth.replace("Bearer ", "")
+    token = extract_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="未提供 Token")
     try:
@@ -464,6 +466,7 @@ async def refresh_token(request: Request):
     if user.token_version != tv:
         raise HTTPException(status_code=401, detail="Token 已失效（密码已修改）")
     new_token = create_token(username, tenant_id, role, token_version=user.token_version)
+    set_session_cookie(response, new_token)
     logger.info(f"Token 续签: username={username}")
     from ..utils.tenant_store import tenant_ids_with_names
     return {"token": new_token, "username": username, "role": role, "tenant_id": tenant_id,
@@ -471,8 +474,8 @@ async def refresh_token(request: Request):
 
 
 @router.post("/auth/switch-tenant")
-async def switch_tenant(req: TenantSwitchRequest, request: Request):
-    """切换活动空间：验证用户属于目标空间后重新签发 JWT。"""
+async def switch_tenant(req: TenantSwitchRequest, request: Request, response: Response):
+    """切换活动空间：验证用户属于目标空间后重新签发 JWT（cookie 同步换租户 claims）。"""
     username = request.scope.get("username", "")
     role = request.scope.get("role", "")
     if not username:
@@ -493,6 +496,7 @@ async def switch_tenant(req: TenantSwitchRequest, request: Request):
         raise HTTPException(status_code=404, detail=f"空间 '{req.tenant_id}' 不存在")
 
     new_token = create_token(username, req.tenant_id, role, token_version=user.token_version)
+    set_session_cookie(response, new_token)
     logger.info(f"空间切换: user={username}, tenant={request.scope.get('tenant_id','')} → {req.tenant_id}")
     from ..utils.tenant_store import tenant_ids_with_names
     return {
@@ -507,17 +511,32 @@ async def switch_tenant(req: TenantSwitchRequest, request: Request):
 
 
 @router.delete("/auth/sessions")
-async def revoke_all_sessions(request: Request):
-    """全端登出：递增 token_version 使所有旧 token 失效。"""
+async def revoke_all_sessions(request: Request, response: Response):
+    """全端登出：递增 token_version 使所有旧 token 失效 + 清除本机会话 cookie。"""
     username = request.scope.get("username", "")
     user = get_user_store().get(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
     user.token_version += 1
     get_user_store()._save(user)
+    clear_session_cookie(response)
     from ..utils.audit_log import audit; audit(username, "会话注销", f"用户 {username} 全端登出", request.client.host if request.client else "")
     logger.info(f"全端登出: username={username}")
     return {"status": "ok", "message": "所有设备已登出"}
+
+
+@router.post("/auth/logout")
+async def logout(response: Response, request: Request):
+    """登出：清除本机会话 httpOnly cookie（cookie 前端无法自清，须服务端下发过期）。
+
+    与 DELETE /auth/sessions（全端登出）不同：这里不动 token_version，只结束本浏览器会话。
+    token 本身无人可再取（httpOnly）→ 会话终止即安全；走 /auth 前缀需已鉴权，
+    过期/无 cookie 时由 TenantMiddleware 返回 401（前端照常跳登录，无残留会话）。
+    """
+    username = request.scope.get("username", "")
+    clear_session_cookie(response)
+    logger.info(f"登出: username={username}")
+    return {"status": "ok", "message": "已登出"}
 
 
 @router.post("/auth/totp/setup")

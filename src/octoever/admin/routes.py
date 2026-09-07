@@ -19,6 +19,7 @@ from ..api.schemas import (
     InviteRequest, InviteAcceptRequest, AuditQueryParams,
 )
 from ..api.deps import get_user_store
+from ..auth.cookies import set_session_cookie
 from ..auth.jwt_handler import create_token
 from ..auth.user_store import validate_password_strength
 from ..config import settings
@@ -60,6 +61,20 @@ def _require_super_admin(request: Request) -> tuple[str, str]:
     return username, tenant_id
 
 
+@router.get("/readiness")
+async def get_readiness(request: Request) -> dict:
+    """生产就绪度检查（B2 出厂配置引导）——超管控制台横幅数据源。
+
+    返回 {ready, total, items:[{key,level,title,detail,action,href}]}；
+    无缺口 → ready=true, items=[]，前端横幅自动隐藏。
+    """
+    _require_super_admin(request)
+    from .readiness import readiness_items
+
+    items = readiness_items()
+    return {"ready": not items, "total": len(items), "items": items}
+
+
 def _check_tenant_scope(target_username: str, admin_username: str,
                         admin_tenant_id: str, is_super_admin: bool) -> None:
     """检查管理员是否有权操作目标用户。
@@ -98,11 +113,6 @@ _ALLOWED_FIELDS = {
 # 敏感字段：返回时打码
 _SENSITIVE = {"openai_api_key", "anthropic_api_key", "jwt_secret", "smtp_pass", "database_url",
               "sso_client_secret"}
-
-# 超管专属字段：租户 admin 无权修改（全局密钥/凭据，改了影响全平台）。
-# llm_models 每项内嵌 api_key，同 openai_api_key 视为全局密钥 → 超管专属。
-_SUPERADMIN_ONLY_FIELDS = {"jwt_secret", "openai_api_key", "llm_models",
-                           "sso_client_secret", "sso_oidc_issuer", "sso_client_id"}
 
 # 模型池支持的 provider（openai/anthropic/ollama 走 _build_llm；poweragent/dify/fastgpt
 # 为智能提取定制业务平台，走 extraction.engine_providers 适配器，密钥字段见下）
@@ -397,7 +407,7 @@ async def invite_user(req: InviteRequest, request: Request):
 
 
 @router.post("/invite/{token}")
-async def accept_invite(token: str, req: InviteAcceptRequest):
+async def accept_invite(token: str, req: InviteAcceptRequest, response: Response):
     """接受邀请，设置密码并激活账户。"""
     from ..auth.jwt_handler import verify_token as _vt
     payload = _vt(token)
@@ -423,6 +433,7 @@ async def accept_invite(token: str, req: InviteAcceptRequest):
     user = get_user_store().create(uname, req.password, payload.tenant_id, payload.role)
     get_user_store().update_profile(uname, nickname=req.nickname or uname, email=email)
     new_token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    set_session_cookie(response, new_token)  # 浏览器点邀请链接落地后直接持会话
     return {"token": new_token, "username": user.username, "tenant_id": user.tenant_id, "role": user.role}
 
 
@@ -551,11 +562,14 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
 
 
 # ---- 配置管理 ----
+# B4 越权面收紧：全局 .env 配置（含 DB 连接、模型池、密钥类字段）是平台级状态，
+# 整表收为超管专属控制台 —— 租户 admin 改全局字段会跨租户热生效，因此 GET/PUT /config
+# 与 /test-llm 全部 super_admin-only（数据源/脱敏等空间级配置各自走独立端点）。
 
 @router.get("/config")
 async def get_config(request: Request):
-    """获取当前系统配置（敏感字段打码）。"""
-    _require_admin(request)
+    """获取系统全局配置（超管专属，敏感字段打码）。"""
+    _require_super_admin(request)
     env = _read_env_file()
     result = {}
     # 数据库连接拆分为独立字段
@@ -736,8 +750,9 @@ async def test_llm_connection(req: dict, request: Request):
     access_key/secret_key/authorization 等，不受 api_key 空检查约束。
     条目测试结束后立即把结果持久化回模型池（last_test_ok/msg/at），
     供重开/保存后展示，并让轮询按结果沉底。
+    全局 LLM 凭据测试与池结果回写都影响平台级配置 → 超管专属。
     """
-    _require_admin(request)
+    _require_super_admin(request)
     entry = req.get("entry")
     e = None
     try:
@@ -951,35 +966,22 @@ def _normalize_pool(pool: Any) -> str:
 
 @router.put("/config")
 async def update_config(req: dict, request: Request):
-    """更新系统配置（写入 .env 并热生效）。"""
-    _, _, is_sa = _require_admin(request)
+    """更新系统全局配置（写入 .env 并热生效）——超管专属。"""
+    _require_super_admin(request)
     updates = {}
-    # 处理数据库连接字段（全局连接串，仅超管可改）
+    # 处理数据库连接字段（全局连接串）
     db = req.get("db", {})
     if db and db.get("db_type"):
-        if not is_sa:
-            raise HTTPException(status_code=403, detail="仅超级管理员可修改数据库连接")
         # 密码未填写或回传的是脱敏值 → 保留旧密码
         if not db.get("db_pass") or "***" in db.get("db_pass", ""):
             old = _parse_db_url(settings.database_url)
             db["db_pass"] = old.get("db_pass", "")
         updates["DATABASE_URL"] = _compose_db_url(db)
-    # 模型池（JSON 数组）：通用循环的 str(v) 会把它破坏成 Python repr，必须特判。
-    # 与 openai_api_key 同语义：租户 admin 传真实 key → 403；全 masked → 静默跳过保留现值。
+    # 模型池（JSON 数组）：通用循环的 str(v) 会把它破坏成 Python repr，必须特判，
+    # masked api_key 由下方 _normalize_pool 按 key 回填校验（无匹配存量 → 400）。
     pool = req.get("llm_models")
-    if pool is not None:
-        if not is_sa:
-            if any(isinstance(e, dict) and str(e.get("api_key", "")) and "***" not in str(e.get("api_key", ""))
-                   for e in pool):
-                raise HTTPException(status_code=403, detail="仅超级管理员可修改模型池（含 API Key）")
-            pool = None  # 全 masked：租户 admin 无权改模型池，静默跳过
     for k, v in req.items():
         if k == "db" or k == "llm_models" or k not in _ALLOWED_FIELDS:
-            continue
-        if not is_sa and k in _SUPERADMIN_ONLY_FIELDS:
-            # 租户管理员改敏感全局字段：明文尝试直接 403；脱敏占位（***）静默跳过保留现值
-            if v is not None and "***" not in str(v):
-                raise HTTPException(status_code=403, detail=f"仅超级管理员可修改 {k}")
             continue
         if v is not None:
             val = str(v)

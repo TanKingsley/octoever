@@ -22,6 +22,7 @@ from ..fewshot.store import FewShotExample, FewShotStore
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..auth import create_token, UserStore
+from ..utils.tracing import trace_context
 from .pipeline import run_pipeline, _classify_intent
 from .deps import (
     get_tenant, fix_llm_json, insight_to_text,
@@ -1084,35 +1085,37 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
 async def natural_language_query(req: NLQueryRequest, request: Request):
     """核心接口：自然语言 → SQL → (可选执行)。"""
     request_id = uuid.uuid4().hex[:8]
-    username = request.scope.get("username", "")
-    logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
-    t0 = time.perf_counter()
-    try:
-        # RAG 问答：直接基于知识库回答，跳过意图分类与 SQL 管线（模式为权威）
-        if req.qa_mode == "rag":
-            return SQLResult(**await _build_rag_answer(req.question, get_tenant(request), req.kb_id,
-                                                      folder_id=req.folder_id, request_id=request_id,
-                                                      conversation_id=req.conversation_id,
-                                                      created_by=username))
-        # 意图分类：闲聊/元数据直接短路，不触发 SQL 流水线
-        intent = await _classify_intent(req.question)
-        if intent == "chat":
-            chat_result = await _build_chat_result(req.question, get_tenant(request))
-            if chat_result:
-                return SQLResult(**chat_result)
-        # 元数据问题：直接返回内省结果，不调 SQL 生成
-        if intent == "meta":
-            return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names))
+    # B6：请求级 trace 贯通 RAG/闲聊/meta/NL2SQL 全部日志（LOG_FORMAT=json 时自动带 trace_id 字段）
+    with trace_context(f"q-{request_id}"):
+        username = request.scope.get("username", "")
+        logger.info(f"[{request_id}] 收到查询: {req.question[:100]}...")
+        t0 = time.perf_counter()
+        try:
+            # RAG 问答：直接基于知识库回答，跳过意图分类与 SQL 管线（模式为权威）
+            if req.qa_mode == "rag":
+                return SQLResult(**await _build_rag_answer(req.question, get_tenant(request), req.kb_id,
+                                                          folder_id=req.folder_id, request_id=request_id,
+                                                          conversation_id=req.conversation_id,
+                                                          created_by=username))
+            # 意图分类：闲聊/元数据直接短路，不触发 SQL 流水线
+            intent = await _classify_intent(req.question)
+            if intent == "chat":
+                chat_result = await _build_chat_result(req.question, get_tenant(request))
+                if chat_result:
+                    return SQLResult(**chat_result)
+            # 元数据问题：直接返回内省结果，不调 SQL 生成
+            if intent == "meta":
+                return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names))
 
-        data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request),
-                                  role=request.scope.get("role", "viewer"),
-                                  intent_hint=intent, datasource_id=req.datasource_id, db_name=req.db_name,
-                                  db_names=req.db_names)
-        logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
-        return SQLResult(**data)
-    except Exception as e:
-        logger.exception(f"[{request_id}] 查询失败")
-        raise HTTPException(status_code=500, detail="查询处理失败，请检查服务日志或稍后重试")
+            data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request),
+                                      role=request.scope.get("role", "viewer"),
+                                      intent_hint=intent, datasource_id=req.datasource_id, db_name=req.db_name,
+                                      db_names=req.db_names)
+            logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
+            return SQLResult(**data)
+        except Exception as e:
+            logger.exception(f"[{request_id}] 查询失败")
+            raise HTTPException(status_code=500, detail="查询处理失败，请检查服务日志或稍后重试")
 
 
 @router.post("/query/stream")
@@ -1124,10 +1127,12 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
     """
     async def event_stream() -> AsyncGenerator[str, None]:
         request_id = uuid.uuid4().hex[:8]
-        username = request.scope.get("username", "")
-        logger.info(f"[{request_id}] SSE 流式查询: {req.question[:100]}...")
-        t0 = time.perf_counter()
-        queue: asyncio.Queue[dict] = asyncio.Queue()
+        # B6：header 日志带 trace；真正载体在下方 create_task 处（背景任务创建时拷贝本 context）
+        with trace_context(f"q-{request_id}"):
+            username = request.scope.get("username", "")
+            logger.info(f"[{request_id}] SSE 流式查询: {req.question[:100]}...")
+            t0 = time.perf_counter()
+            queue: asyncio.Queue[dict] = asyncio.Queue()
 
         # 回调：pipeline 内部 _emit 触发时，实时入队
         def _collect(data: dict) -> None:
@@ -1195,18 +1200,20 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                     'error': '查询处理失败，请检查服务日志',
                 })
 
-        task = asyncio.create_task(_run_pipeline())
+        # B6：create_task 在本 context 内 → 背景任务继承 trace_id，pipeline 各模块日志 JSON 下全带
+        with trace_context(f"q-{request_id}"):
+            task = asyncio.create_task(_run_pipeline())
 
-        # 首条 SSE 注释：强制 flush，防止 iOS Safari 缓冲
-        yield ":ok\n\n"
+            # 首条 SSE 注释：强制 flush，防止 iOS Safari 缓冲
+            yield ":ok\n\n"
 
-        while True:
-            ev = await queue.get()
-            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-            if ev.get('stage') in ('done', 'error'):
-                break
+            while True:
+                ev = await queue.get()
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                if ev.get('stage') in ('done', 'error'):
+                    break
 
-        await task  # 确保 task 完成，捕获未处理的异常
+            await task  # 确保 task 完成，捕获未处理的异常
 
     return StreamingResponse(
         event_stream(),

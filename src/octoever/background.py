@@ -601,3 +601,33 @@ async def run_usage_patrol(stop: asyncio.Event) -> None:
             chunk = min(5, interval - elapsed)
             await asyncio.sleep(chunk)
             elapsed += chunk
+
+
+async def run_chroma_orphan_sweep(stop: asyncio.Event) -> None:
+    """chroma 孤儿集合日扫（B5-A②）：每天一次，删除已删数据源残留的缓存集合。
+
+    平台级任务（非 per-tenant）——孤儿集合跨租户，判定基于全量租户 datasource 存活集。
+    开关：CHROMA_ORPHAN_SWEEP_ENABLED（默认开）。分布式锁防多实例重复删。
+    """
+    from octoever.crawl.locks import distributed_lock
+
+    await asyncio.sleep(60)  # 启动延迟（仿其它巡检）
+    logger.info("🧹 chroma 孤儿集合日扫已启动（每 24h 一次，CHROMA_ORPHAN_SWEEP_ENABLED=%s）",
+                settings.chroma_orphan_sweep_enabled)
+    while not stop.is_set():
+        if settings.chroma_orphan_sweep_enabled:
+            try:
+                async with distributed_lock("chroma:orphan_sweep", timeout=0) as acquired:
+                    if acquired:
+                        from octoever.retention import sweep_orphan_chroma_collections
+                        dropped, _names = sweep_orphan_chroma_collections()
+                        if dropped:
+                            logger.info(f"🧹 chroma 孤儿集合日扫: deleted={dropped}")
+            except Exception as e:  # noqa: BLE001 单轮清扫异常不退出日扫循环
+                logger.warning(f"chroma 孤儿集合日扫异常: {e}")
+        # 每 24h 一次（分段 sleep 响应 stop）
+        elapsed = 0
+        while elapsed < 86400 and not stop.is_set():
+            chunk = min(5, 86400 - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk

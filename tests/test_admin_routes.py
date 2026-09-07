@@ -66,9 +66,9 @@ def tmp_data_dir():
 
 
 class TestConfigAPI:
-    def test_get_config(self, client):
-        """GET /api/v1/admin/config 返回配置字典。"""
-        response = client.get("/api/v1/admin/config")
+    def test_get_config(self, sa_client, tmp_data_dir):
+        """GET /api/v1/admin/config 返回配置字典（超管专属）。"""
+        response = sa_client.get("/api/v1/admin/config")
         assert response.status_code == 200
         data = response.json()
         assert "config" in data
@@ -76,6 +76,11 @@ class TestConfigAPI:
         config = data["config"]
         if config.get("openai_api_key"):
             assert "***" in config["openai_api_key"] or config["openai_api_key"] == ""
+
+    def test_tenant_admin_cannot_read_config(self, client):
+        """租户 admin 读全局配置应被拒（B4：全局配置整表收为超管控制台）。"""
+        response = client.get("/api/v1/admin/config")
+        assert response.status_code == 403
 
     def test_get_config_unauthorized(self):
         """无 token 访问应被拒绝。"""
@@ -263,6 +268,8 @@ class TestTenantAdminPrivilegeBoundary:
 
     回归背景：此前租户 admin 可读全部租户审计、改全局 .env / jwt_secret / 数据库连接、
     经 /test-db 表单测试探测任意内网主机（SSRF）。修复后按 super_admin 收口。
+    B4：全局配置控制台（GET/PUT /config、/test-llm）整表收为超管专属——租户 admin 改任何
+    全局字段（含 sql_gen_model 等非密钥项）都会跨租户热生效，一律 403。
     """
 
     def test_tenant_admin_cannot_test_arbitrary_db(self, client):
@@ -286,15 +293,24 @@ class TestTenantAdminPrivilegeBoundary:
         resp = client.put("/api/v1/admin/config", json={"openai_api_key": "sk-fake-123"})
         assert resp.status_code == 403
 
-    def test_tenant_admin_can_update_normal_config(self, client, tmp_data_dir):
-        """租户 admin 改非敏感字段不回归（仍可配置本空间通用项）。"""
+    def test_tenant_admin_cannot_update_normal_config(self, client):
+        """租户 admin 改任意全局字段（含非密钥的 sql_gen_model）应 403 —— B4：全局 .env 配置整表收为超管专属。"""
         resp = client.put("/api/v1/admin/config", json={"sql_gen_model": "gpt-4o-mini"})
-        assert resp.status_code == 200
+        assert resp.status_code == 403
 
     def test_super_admin_can_update_sensitive_config(self, sa_client, tmp_data_dir):
         """超管仍可改敏感字段（不回归超管能力）。"""
         resp = sa_client.put("/api/v1/admin/config", json={"openai_api_key": "sk-real-123"})
         assert resp.status_code == 200
+
+    def test_tenant_admin_cannot_test_llm(self, client):
+        """租户 admin 调 /test-llm（默认与模型池 entry 两种形态）→ 403（测全局凭据+回写池皆超管专属）。"""
+        resp = client.post("/api/v1/admin/test-llm", json={"openai_api_key": "sk-fake", "sql_gen_model": "gpt-4o"})
+        assert resp.status_code == 403
+        resp = client.post("/api/v1/admin/test-llm", json={"entry": {
+            "key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "sk-fake",
+        }})
+        assert resp.status_code == 403
 
     def test_tenant_admin_audit_only_own_tenant(self, client):
         """租户 admin 查审计只能看到本空间条目，读不到其他租户审计。"""
@@ -557,19 +573,18 @@ class TestModelPoolConfig:
         ]})
         assert resp.status_code == 403
 
-    def test_non_sa_masked_key_silently_skipped(self, client, tmp_data_dir):
-        """租户 admin 全 masked → 静默跳过，存量池不被清空。"""
+    def test_non_sa_cannot_touch_pool_at_all(self, client):
+        """租户 admin 带模型池（含全 masked）更新 → 403：全局配置整表超管专属，不再有「静默跳过」旁路。"""
         import octoever.config as _config
         _config.settings.llm_models = json.dumps([
             {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "secret"}
         ])
-        # 只传 masked 池（且带一个非敏感字段保证有内容可保存）→ 池不被清空、不被 403
         resp = client.put("/api/v1/admin/config", json={
             "llm_models": [{"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "***"}],
             "sql_gen_model": "gpt-4o-mini",
         })
-        assert resp.status_code == 200
-        assert json.loads(_config.settings.llm_models)[0]["api_key"] == "secret"
+        assert resp.status_code == 403
+        assert json.loads(_config.settings.llm_models)[0]["api_key"] == "secret", "被拒后存量池不得被改动"
 
     def test_put_clears_engine_cache(self, sa_client, tmp_data_dir):
         """PUT 模型池 → 主生成引擎缓存清空（下次按新池重建）。"""
@@ -807,3 +822,51 @@ class TestPoolTestStatusPersist:
         # 内存态同样还原
         mem = json.loads(_config.settings.llm_models)
         assert mem[0]["last_test_msg"] == msg
+
+
+# ── B2 生产就绪度端点（GET /api/v1/admin/readiness，超管控制台横幅数据源）──
+
+def _ok_channel_store(tenant_id):
+    """任何空间都返回一个「已启用且可用」的企微渠道 → alert_channels 缺口消解。"""
+    from types import SimpleNamespace
+    ch = SimpleNamespace(type="wecom", enabled=True, config={"webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x"})
+
+    class _Store:
+        def list_channels(self):
+            return [ch]
+    return _Store()
+
+
+def test_readiness_rejects_non_super(client):
+    """admin（非超管）访问 /readiness → 403，缺口信息不向非超管泄露。"""
+    resp = client.get("/api/v1/admin/readiness")
+    assert resp.status_code == 403
+
+
+def test_readiness_super_returns_clean(sa_client, monkeypatch):
+    """超管 + 三项全绿 → 200，{ready:true, items:[]}。"""
+    from octoever.admin import readiness
+    monkeypatch.setattr(readiness.settings, "backup_enabled", True)
+    monkeypatch.setattr(readiness, "_alertmanager_path",
+                        lambda: Path("/nonexistent-deploy-dir/alertmanager.yml"))
+    monkeypatch.setattr(readiness, "get_alert_store", _ok_channel_store)
+    resp = sa_client.get("/api/v1/admin/readiness")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ready"] is True
+    assert data["items"] == []
+
+
+def test_readiness_surfaces_backup_gap_over_http(sa_client, monkeypatch):
+    """超管 + 备份未开 → 200 且 backup 缺口在线暴露（顺序在前）。"""
+    from octoever.admin import readiness
+    monkeypatch.setattr(readiness.settings, "backup_enabled", False)
+    monkeypatch.setattr(readiness, "_alertmanager_path",
+                        lambda: Path("/nonexistent-deploy-dir/alertmanager.yml"))
+    monkeypatch.setattr(readiness, "get_alert_store", _ok_channel_store)
+    resp = sa_client.get("/api/v1/admin/readiness")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ready"] is False
+    assert data["total"] >= 1
+    assert data["items"][0]["key"] == "backup"

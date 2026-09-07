@@ -806,7 +806,7 @@ const app = Vue.createApp({
     },
   },
   async mounted() {
-    if (!localStorage.getItem('nl2sql_token')) { window.location.href='/login'; return }
+    // B3：会话 = httpOnly cookie，前端无 token 可判；未登录由首个 /api 请求 401 → fetch 覆盖兜底跳 /login
     document.addEventListener('click', this.onDocClick)
     // 支持 /user?tab=xxx 直达指定 tab（工作台「管理空间」入口 → tab=spaces）
     const qtab = new URLSearchParams(location.search).get('tab')
@@ -849,7 +849,9 @@ const app = Vue.createApp({
       const text = m.replace(/^[✅❌]\s*/, '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
       return (icon ? '<span class="msg-icon">'+icon+'</span>' : '') + text
     },
-    doLogout() {
+    async doLogout() {
+      // B3：先请服务端清 httpOnly cookie（前端清不了），成功/失败都继续本地清理跳登录
+      try { await fetch('/api/v1/auth/logout', { method:'POST', credentials:'include' }) } catch(e) {}
       localStorage.clear();
       window.location.href = '/login';
     },
@@ -1054,8 +1056,10 @@ const app = Vue.createApp({
         const r = await fetch('/api/v1/auth/password', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({old_password:this.pw.old,new_password:this.pw.new1}) })
         const d = await r.json()
         if (r.ok) {
+          // B3：改密后后端已重签会话并 Set-Cookie（token_version 滚动），前端无需写 localStorage token
           this.pwMsg='✅ 密码已更新'
-          if (d.token) { localStorage.setItem('nl2sql_token', d.token); this.pw = { old:'', new1:'', new2:'' }; setTimeout(()=>{this.showPwChange=false;this.pwMsg=''},1500) }
+          this.pw = { old:'', new1:'', new2:'' }
+          setTimeout(()=>{this.showPwChange=false;this.pwMsg=''},1500)
         } else this.pwMsg = '❌ ' + (d.detail||'失败')
       } catch(e) { this.pwMsg='❌ 网络错误' }
       this.pwLoading = false

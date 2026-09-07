@@ -12,20 +12,13 @@ const { createApp } = Vue;
 /* 上传支持的文件扩展名（文件/文件夹共用校验白名单） */
 const UPLOAD_EXTS = ['pdf','docx','doc','txt','md','html','csv','xlsx','xls','jpg','jpeg','png','bmp','tiff','tif'];
 
-/* ── 鉴权：/api 请求自动带 token，401 跳登录 ── */
+/* ── 鉴权：会话 = httpOnly cookie（B3）；不自管 token，只清遗留、带 credentials、401 跳登录 ── */
 (function() {
-  const token = localStorage.getItem('nl2sql_token');
-  if (!token) { window.location.href = '/login'; }
+  if (localStorage.getItem('nl2sql_token')) localStorage.removeItem('nl2sql_token');
   const orig = window.fetch;
   window.fetch = function(url, opts={}) {
-    // 每次读 localStorage：滑动续期后新 token 立即生效
-    const t = localStorage.getItem('nl2sql_token');
-    if (typeof url === 'string' && url.startsWith('/api/') && t) {
-      opts.headers = { ...(opts.headers||{}), 'Authorization': 'Bearer ' + t };
-    }
+    opts.credentials = opts.credentials || 'include';
     return orig(url, opts).then(r => {
-      const refreshed = r && r.headers && r.headers.get('X-Refresh-Token');
-      if (refreshed) localStorage.setItem('nl2sql_token', refreshed);
       if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; }
       return r;
     });

@@ -1,5 +1,11 @@
 # OctoEver API 参考
 
+> ⚠️ **时效性说明（2026-09-07，当前主线 v0.41.x）**：本文为早期手写 API 手册，**只覆盖核心 `/api/v1` 子集，且无版本追踪、已与代码漂移**。crawl / extraction / admin / alerts / cost / review / schedule 等大块端点在文中缺失。
+>
+> - **权威端点来源**：FastAPI 自动生成的交互文档 **`/api/docs`**（Swagger，`/docs` 被知识库页占用，见 `main.py`），OpenAPI JSON 在 `/openapi.json`；以及路由收敛点 [src/octoever/api/routes.py](../src/octoever/api/routes.py)（crawl 另见 [src/octoever/crawl/routes.py](../src/octoever/crawl/routes.py)）。
+> - **默认账号已变更**：下文 `admin/admin123` 已失效。现默认账号为 `admin` / `@staticpw110`（super_admin）与 `test` / `Aa123456`（viewer），**首登均强制改密**；生产务必修改。见 [src/octoever/auth/user_store.py](../src/octoever/auth/user_store.py)。
+> - 新手上手入口见 [onboarding.md](onboarding.md)。
+
 Base URL: `http://localhost:8000/api/v1`
 
 ## 认证
@@ -9,7 +15,7 @@ Base URL: `http://localhost:8000/api/v1`
 ```bash
 TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"admin123"}' | jq -r .token)
+  -d '{"username":"admin","password":"@staticpw110"}' | jq -r .token)
 
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v1/...
 ```
@@ -21,8 +27,8 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v1/...
 ### 登录
 ```
 POST /auth/login
-Body: {"username":"admin", "password":"admin123"}
-→ {"token":"eyJ...", "tenant_id":"default", "username":"admin", "role":"admin"}
+Body: {"username":"admin", "password":"@staticpw110"}
+→ {"token":"eyJ...", "tenant_id":"default", "username":"admin", "role":"super_admin"}
 ```
 
 ### 健康检查

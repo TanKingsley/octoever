@@ -1,6 +1,9 @@
 # OctoEver 部署指南（面向小白）
 
-> 最后更新：2026-08-13 | 适用版本：v0.25.x
+> 最后更新：2026-09-07 | 适用版本：v0.41.x（正文已随 compose 5 服务更新；头部版本此前未同步）
+>
+> 📌 已在服务器部署过、现在要**升级**（新代码 / 新依赖 / 数据库迁移，含「要不要重新打镜像」判定、
+> `1050 already exists` 处理）→ 直接看 [server-upgrade-runbook.md](server-upgrade-runbook.md)。
 
 这份文档从零开始，手把手教你把这个系统跑起来。**不需要你会写代码**，只需要会复制粘贴命令、会编辑一个配置文件即可。
 
@@ -151,7 +154,7 @@ cd octoever
 它负责两件事：
 
 1. **元数据库** `octoever_meta` —— 首次启动自动创建（`MYSQL_DATABASE` 已配好），表结构由 OctoEver 启动时自动 `CREATE TABLE`（幂等）。
-2. **业务数据库** —— 容器只是「承载」，**你的业务表和数据要自己导入一次**（OctoEver 只读查询，不会帮你建业务表）。
+2. **业务数据库** —— 容器只是「承载」，**你的业务表和数据要自己导入一次**。仅做 NL2SQL 问数时是**只读查询、不建表**；但若使用了**爬虫采集 / 智能提取并落库**，OctoEver 会按采集/提取配置自动往业务库建表、写结果表（见 [architecture.md](architecture.md)），业务库不是严格只读。
 
 业务库数据迁移有**两种方式**，任选其一：
 
@@ -494,16 +497,22 @@ docker compose up -d                 # 再次启动
 
 ## 5. 所有页面
 
+> 以 [src/octoever/main.py](../src/octoever/main.py) `_PAGES` 为准（2026-09-07 核对）。
+
 | 路径 | 说明 |
 |------|------|
 | `/` | 工作台（NL→SQL 自然语言查询） |
-| `/extraction` | 智能提取（文件/DB → LLM → 结构化） |
-| `/user` | 用户中心（账户/成员/审计） |
-| `/dashboard` | 监控大盘 |
-| `/board` | 业务看板 |
 | `/login` | 登录页 |
+| `/dashboard` | 监控大盘 |
+| `/board` | 业务看板（viewer 落地页） |
+| `/crawl` | 爬虫采集台（`crawl-dist`） |
+| `/extraction` | 智能提取（文件/DB → LLM → 结构化） |
+| `/docs` | 知识库/业务文档管理页 |
+| `/spaces` | 空间 |
+| `/user` | 用户中心（账户/成员/审计） |
 | `/share/{sid}` | 分享页 |
-| `/docs` | Swagger API 文档 |
+
+> ⚠️ `/docs` 被知识库页占用，**Swagger API 文档在 `/api/docs`**（`/openapi.json` 同源）。
 
 ---
 
@@ -540,8 +549,10 @@ docker compose up -d                 # 再次启动
 
 ## 8. 更多资料
 
-- 架构说明：[architecture.md](architecture.md)
-- 历史踩坑记录：[deploy-troubleshoot.md](deploy-troubleshoot.md)（部分过时，仅作参考）
-- 资源需求：[resource-requirements.md](resource-requirements.md)
+- **新手上手总纲**：[onboarding.md](onboarding.md)（权威现状，含文档可信度地图）
+- 架构说明：[architecture.md](architecture.md)（已标过期，核心概念可读）
+- 爬虫采集模块现状：[crawler-module-description.md](crawler-module-description.md)（在维护）
+- 历史踩坑记录：[deploy-troubleshoot.md](deploy-troubleshoot.md)（已过时，仅作参考）
+- 资源需求：[resource-requirements.md](resource-requirements.md)（已过时，仅作参考）
 - 配置项完整说明：[../.env.example](../.env.example)
 - 版本演进：[versions/](versions/)
