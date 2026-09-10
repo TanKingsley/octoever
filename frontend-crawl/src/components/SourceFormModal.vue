@@ -22,7 +22,7 @@
         <div v-if="stage === 'pick'" class="pick-screen">
           <div class="pick-head">
             <div class="pick-title">选择创建方式</div>
-            <p class="pick-sub muted">三种方式都能建出采集源，按你对目标站点的熟悉程度选一种</p>
+            <p class="pick-sub muted">四种方式都能建出采集源，按你对目标站点的熟悉程度选一种</p>
           </div>
           <div class="mode-selector">
             <div class="mode-card" :class="{ selected: mode === 'quick' }" role="button" tabindex="0"
@@ -43,11 +43,91 @@
               <div class="mode-name">简单模式</div>
               <div class="mode-desc">粘一个列表页 URL → 自动识别类型与推荐模板 → 保存</div>
             </div>
+            <div class="mode-card" :class="{ selected: stage === 'assemble' }" role="button" tabindex="0"
+                 @click="openAssemble" @keyup.enter="openAssemble">
+              <div class="mode-icon" v-html="app.icons.link"></div>
+              <div class="mode-name">栏目装配</div>
+              <div class="mode-desc">按栏目类型跨站装配集合源：多个站点同一主题板块合并成一个源</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ASSEMBLE 屏（v0.47）：按栏目类型跨站装配集合源（PICK 第 4 卡进入）
+             打标体系：站点入口链接「栏目类型」= 主题向 col_type（空=未标注）。
+             装配 = 全部启用站点里打同一 col_type 的启用入口链接并为种子、授权域自动并集
+             → 一只「无归属 list_page」源（等效跨站 whole_site：列表页→详情，不深挖板块子树）。 -->
+        <div v-else-if="stage === 'assemble'" class="assemble-form">
+          <div class="pick-head">
+            <div class="pick-title">按栏目类型装配集合源</div>
+            <p class="pick-sub muted">把多个站点里打在同一「栏目类型」的板块合并成 <b>1 个无归属</b> 采集源 —— 以匹配的栏目链接为种子、授权域名自动并集，等效跨站 whole_site。</p>
+          </div>
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">①</span><b>选择栏目类型</b></div>
+            <div class="form-card-body">
+              <div class="form-group full">
+                <label class="form-label"><span>栏目类型 <span class="req">*</span></span>
+                  <span class="muted" style="font-weight:400">（站点入口链接需先打该标；可自填新值，暂无链接打标则无可装配）</span></label>
+                <div class="assemble-type-wrap">
+                  <ColTypeField v-model="assembleCol" :options="assembleSuggest"
+                                placeholder="如：经济 / 通知公告 / 招标采购…" />
+                </div>
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
+                  匹配范围 = <b>全部启用站点</b>中「栏目类型」为该值的<b>启用</b>入口链接（URL 跨站去重，停用行不入选）。给入口链接打标请到「站点档案 → 入口链接」编辑。
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">②</span><b>装配预览</b>
+              <span class="muted" style="margin-left:8px">生成后为一个无归属 · 列表页源，可在简单屏复核名称 / 种子 / 授权域</span>
+            </div>
+            <div class="form-card-body">
+              <template v-if="assembleColTrim">
+                <template v-if="assembleMatch.entries.length">
+                  <div class="assemble-stat">
+                    <span v-html="app.icons.check" style="color:var(--c-success);opacity:.9"></span>
+                    将装配 <b class="qm-n">{{ assembleMatch.siteRows.length }}</b> 个站点 ·
+                    <b class="qm-n">{{ assembleMatch.entries.length }}</b> 条栏目种子
+                    <span class="muted"> · 授权域名并集 {{ assembleMatch.domainCount }} 个</span>
+                  </div>
+                  <div class="assemble-sites">
+                    <div v-for="row in assembleMatch.siteRows" :key="row.ds.id" class="assemble-site-chip">
+                      <b :title="row.ds.name">{{ row.ds.name }}</b>
+                      <span class="mono" :title="row.ds.domain">{{ row.ds.domain }}</span>
+                      <span class="assemble-chip-count">{{ row.count }} 条</span>
+                    </div>
+                  </div>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px;margin-top:8px">
+                    生成后采集源不含归属站点（无归属源授权域名才原样落库）；走正常 提交 → 合规 → 审批 → 抓取。
+                    <template v-if="assemblePdCoverage.total">
+                      · 解析默认覆盖 {{ assemblePdCoverage.withPd }}/{{ assemblePdCoverage.total }} 站
+                      <template v-if="assemblePdCoverage.withPd < assemblePdCoverage.total">
+                        —— 未配的 {{ assemblePdCoverage.total - assemblePdCoverage.withPd }} 站种子将落回表单解析（可在下方简单屏补 base 选择器，或去「站点档案 → 编辑 → 解析默认」为各站补齐）
+                      </template>
+                    </template>
+                  </div>
+                </template>
+                <div v-else class="field-note" style="color:var(--c-warning-strong);font-size:12px;margin:2px 0 8px">
+                  <span v-html="app.icons.alert" style="opacity:.8;margin-right:4px;vertical-align:-2px"></span>
+                  没有启用站点里的启用入口链接打「{{ assembleColTrim }}」标 —— 先去站点档案打标，或换个栏目类型。
+                </div>
+              </template>
+              <div v-else class="field-note" style="color:var(--c-hint);font-size:12px;margin:2px 0 8px">
+                输入栏目类型后将实时列出覆盖站点与种子条数。请先在「站点档案 → 入口链接」给同主题栏目打上同一类型，再来装配。
+              </div>
+            </div>
           </div>
         </div>
 
         <!-- QUICK 屏（快捷模式）：归属站点 → 预设栏目一键回填 -->
         <div v-else-if="mode === 'quick'" class="quick-form">
+          <!-- v0.50.1 台账解析继承提示（置顶 + 高亮）：快捷模式只回填名称/种子/类型/血缘，
+               解析在站点台账层，运行时逐键生效。放最上面，避免用户以为「本表单没配解析 = 不解析」。 -->
+          <div v-if="ledgerParseHint" class="lock-hint ledger-parse-hint">
+            <span v-html="app.icons.link" class="lph-ico"></span>
+            解析继承自站点台账「<b>{{ ledgerParseHint.name }}</b>」：站点解析默认 {{ ledgerParseHint.pdN }} 项<template v-if="ledgerParseHint.poN"> · 入口链接独立解析 {{ ledgerParseHint.poN }} 条</template>。
+            台账层在合规检查与运行时按「入口覆盖 &gt; 站点默认 &gt; 本源级」逐键生效——本表单解析卡只是兜底，<b>留空不代表不解析</b>；要改台账去「站点档案 → 编辑 → 解析默认 / 入口链接」。
+          </div>
           <div class="form-card">
             <div class="form-card-head"><span class="num">①</span><b>选择归属站点</b></div>
             <div class="form-card-body">
@@ -130,18 +210,22 @@
               <div class="form-grid">
                 <div class="form-group full" data-req="name">
                   <label class="form-label"><span>采集源名称 <span class="req">*</span></span></label>
-                  <input class="form-input" :class="{ 'req-invalid': missing.name }" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
+                  <input class="form-input" :class="{ 'req-invalid': !!missing.name }" data-req="name-ctl" v-model="form.name"
+                         @input="missing.name = ''" placeholder="如：反诈通报-省厅网站" />
+                  <div v-if="missing.name" class="field-err">{{ missing.name }}</div>
                 </div>
                 <div class="form-group full" data-req="seeds">
                   <label class="form-label"><span>种子 URL <span class="req">*</span>（每行一个，http/https）</span></label>
                   <div class="seed-detect-row">
-                    <textarea class="form-textarea" :class="{ 'req-invalid': missing.seeds }" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
+                    <textarea class="form-textarea" :class="{ 'req-invalid': !!missing.seeds }" data-req="seeds-ctl" v-model="form.seeds" rows="2"
+                              @input="missing.seeds = ''" placeholder="https://example.gov.cn/list" />
                     <button class="btn btn-sm" style="align-self:flex-start;flex:none" :disabled="detecting" @click="detect">
                       <span v-if="detecting" class="spinner"></span>
                       <span v-else v-html="app.icons.zap" style="opacity:.8"></span>
                       {{ detecting ? '识别中…' : '自动识别' }}
                     </button>
                   </div>
+                  <div v-if="missing.seeds" class="field-err">{{ missing.seeds }}</div>
                   <div class="field-note" style="color:var(--c-hint);font-size:11.5px">自动识别会抓一次目标页，判定类型（列表页/单页/站点地图/API）并推荐模板；也可直接「更多设置 →」手动配置</div>
                 </div>
                 <div v-if="detectResult" class="form-group full">
@@ -218,7 +302,9 @@
             <div class="form-grid">
               <div class="form-group full" data-req="name">
                 <label class="form-label"><span>采集源名称 <span class="req">*</span></span></label>
-                <input class="form-input" :class="{ 'req-invalid': missing.name }" v-model="form.name" placeholder="如：反诈通报-省厅网站" />
+                <input class="form-input" :class="{ 'req-invalid': !!missing.name }" data-req="name-ctl" v-model="form.name"
+                       @input="missing.name = ''" placeholder="如：反诈通报-省厅网站" />
+                <div v-if="missing.name" class="field-err">{{ missing.name }}</div>
               </div>
               <div class="form-group">
                 <label class="form-label"><span>采集源类型 <span class="req">*</span></span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
@@ -255,7 +341,7 @@
               </template>
               <div class="form-group">
                 <label class="form-label">User-Agent</label>
-                <input class="form-input" v-model="form.user_agent" placeholder="OctoEverDataBot/1.0" :disabled="linkLocked" />
+                <input class="form-input" v-model="form.user_agent" placeholder="留空则用默认真实 UA" :disabled="linkLocked" />
                 <div v-if="linkLocked" class="lock-hint" style="margin-top:6px">
                   <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
                   已归属站点：User-Agent 继承自站点档案「<b>{{ (selectedDs && selectedDs.name) || '该站点' }}</b>」，归属期间此输入不生效（去站点详情「访问风控」修改）。
@@ -290,11 +376,16 @@
               </div>
               <div class="form-group full" data-req="seeds">
                 <label class="form-label"><span>种子 URL <span class="req">*</span>（每行一个，http/https）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-                <textarea class="form-textarea" :class="{ 'req-invalid': missing.seeds }" v-model="form.seeds" rows="2" placeholder="https://example.gov.cn/list" />
+                <textarea class="form-textarea" :class="{ 'req-invalid': !!missing.seeds }" data-req="seeds-ctl" v-model="form.seeds" rows="2"
+                          @input="missing.seeds = ''" placeholder="https://example.gov.cn/list" />
+                <div v-if="missing.seeds" class="field-err">{{ missing.seeds }}</div>
               </div>
               <div class="form-group full">
                 <label class="form-label"><span>授权域名（可留空=不限域名；每行一个）</span><span v-if="sourceApproved" class="sens-tag">敏感</span></label>
-                <textarea class="form-textarea" :disabled="linkLocked" v-model="form.allowed_domains" rows="2" placeholder="example.gov.cn（留空则不限）" />
+                <textarea class="form-textarea" :class="{ 'req-invalid': !!missing.allowed_domains }" :disabled="linkLocked"
+                          data-req="domains-ctl" v-model="form.allowed_domains" rows="2" @input="missing.allowed_domains = ''"
+                          placeholder="example.gov.cn（留空则不限）" />
+                <div v-if="missing.allowed_domains" class="field-err">{{ missing.allowed_domains }}</div>
                 <div v-if="linkLocked" class="lock-hint" style="margin-top:6px">
                   <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
                   域名范围由归属站点决定（主域名 + 站点附加授权域名，本框为当前生效范围）；归属后不可在本源修改，改动请到站点档案「附加授权域名」。
@@ -376,11 +467,15 @@
               </div>
               <div class="form-group full">
                 <label class="form-label">静态 Cookies（JSON 对象）</label>
-                <textarea class="form-textarea" v-model="form.fetch.cookies" rows="2" :placeholder='isEdit ? "留空=保持不变（已配置 Cookies 已隐藏）" : "{\"sessionid\":\"abc123\"}"' />
+                <textarea class="form-textarea" :class="{ 'req-invalid': !!missing.cookies }" data-req="cookies-ctl" v-model="form.fetch.cookies" rows="2"
+                          @input="missing.cookies = ''" :placeholder='isEdit ? "留空=保持不变（已配置 Cookies 已隐藏）" : "{\"sessionid\":\"abc123\"}"' />
+                <div v-if="missing.cookies" class="field-err">{{ missing.cookies }}</div>
               </div>
               <div class="form-group full">
                 <label class="form-label">自定义请求头（JSON 对象）</label>
-                <textarea class="form-textarea" v-model="form.fetch.headers" rows="2" :placeholder='isEdit ? "留空=保持不变（已配置请求头已隐藏）" : "{\"X-Api-Token\":\"abc123\"}"' />
+                <textarea class="form-textarea" :class="{ 'req-invalid': !!missing.headers }" data-req="headers-ctl" v-model="form.fetch.headers" rows="2"
+                          @input="missing.headers = ''" :placeholder='isEdit ? "留空=保持不变（已配置请求头已隐藏）" : "{\"X-Api-Token\":\"abc123\"}"' />
+                <div v-if="missing.headers" class="field-err">{{ missing.headers }}</div>
                 <div class="field-note" style="color:var(--c-hint);font-size:11.5px">Authorization / Cookie / API Key 等凭据头不回显；留空则保持已配置值不变</div>
               </div>
               <div class="form-group">
@@ -389,7 +484,9 @@
               </div>
               <div class="form-group full">
                 <label class="form-label">登录表单字段（JSON 对象）</label>
-                <textarea class="form-textarea" v-model="form.fetch.login_form" rows="2" :placeholder='isEdit ? "留空=保持不变（已配置登录表单已隐藏）" : "{\"username\":\"u\",\"password\":\"p\"}"' />
+                <textarea class="form-textarea" :class="{ 'req-invalid': !!missing.login_form }" data-req="login-form-ctl" v-model="form.fetch.login_form" rows="2"
+                          @input="missing.login_form = ''" :placeholder='isEdit ? "留空=保持不变（已配置登录表单已隐藏）" : "{\"username\":\"u\",\"password\":\"p\"}"' />
+                <div v-if="missing.login_form" class="field-err">{{ missing.login_form }}</div>
               </div>
             </div>
           </div>
@@ -398,75 +495,134 @@
         <div class="form-card wizard-page" v-show="activeStep === 2">
           <div class="form-card-head"><span class="num">③</span><b>解析</b></div>
           <div class="form-card-body">
+            <!-- v0.50.1 站点解析规则出处（跨站装配源）：**只读说明 + 置顶高亮**，无需任何手动刷新 ——
+                 运行时（runner / 合规 / 试抓预览）由 effective_source 按种子域名向站点台账实时取规则，
+                 站点改了即时生效；存库的 parse_rules 只是台账读不到时的兜底副本（保存时同步为当下派生值）。 -->
+            <div class="rp-block" v-if="showRulePanel">
+              <div class="rp-title">
+                <span v-html="app.icons.link" class="lph-ico"></span>
+                站点解析规则 <span class="rp-tag">跨站装配源 · 运行时按站点台账实时派生 · 当前 {{ shownRules.length }} 条</span>
+              </div>
+              <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
+                本源无归属，解析不写死在这里：运行时按<b>种子域名</b>归属到站点，取该站「解析默认 ← 该站种子的入口链接独立解析」，
+                按 URL 逐站生效、盖过下方解析卡的源级配置。<b>站点档案改完即时生效，无需回来刷新或重建源</b>；
+                下方为当下派生结果（只读），出处是「站点档案 → 编辑 → 解析默认 / 入口链接 → 独立解析」。
+              </div>
+              <div class="rp-list" v-if="shownRules.length">
+                <div class="rp-row" v-for="(r, i) in shownRules" :key="i">
+                  <span class="rp-dom mono">{{ (r.domains || []).join(' · ') || '（无域名）' }}</span>
+                  <span class="rp-sum">{{ ruleSummary(r.parse) }}</span>
+                </div>
+              </div>
+              <div class="field-note" style="color:var(--c-hint);font-size:11.5px" v-else>
+                可归因站点都还没配解析 —— 本源种子落回下方解析卡的源级配置；去站点档案配好「解析默认」后自动生效。
+              </div>
+              <div class="rp-foot">
+                <span class="rp-scope">可归因站点 {{ ruleSites.length }} 个（按种子域名匹配站点授权范围）</span>
+              </div>
+            </div>
+            <!-- v0.50.1 台账解析继承提示（同快捷屏）：本卡是兜底层，站点台账逐键覆盖它 -->
+            <div v-if="ledgerParseHint" class="lock-hint ledger-parse-hint">
+              <span v-html="app.icons.link" class="lph-ico"></span>
+              解析继承自站点台账「<b>{{ ledgerParseHint.name }}</b>」：站点解析默认 {{ ledgerParseHint.pdN }} 项<template v-if="ledgerParseHint.poN"> · 入口链接独立解析 {{ ledgerParseHint.poN }} 条</template>。
+              台账层在合规检查与运行时按「入口覆盖 &gt; 站点默认 &gt; 本源级」逐键生效——本表单解析卡只是兜底，<b>留空不代表不解析</b>；要改台账去「站点档案 → 编辑 → 解析默认 / 入口链接」。
+            </div>
             <div class="form-grid">
 
-              <div class="form-group">
+              <div class="form-group full">
                 <label class="form-label">条目选择器</label>
                 <input class="form-input" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
                 <div class="field-note" style="color:var(--c-hint);font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
               </div>
-              <div class="form-group">
-                <label class="form-label">内容选择器</label>
-                <input class="form-input" v-model="form.parse.content_selector" placeholder="CSS 或 XPath（// 开头）" />
-                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">如 article.main · 或 //article[@class='main']</div>
-              </div>
               <div class="form-group full">
                 <label class="form-label">分页选择器</label>
-                <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next（留空=单页）" />
+                <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next · page/{n} · {&quot;pageNo&quot;:{n}}（留空=单页）" />
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">三种形态：① <code>page/{n}</code> URL 模板按编号拼到种子 URL 后；②「下一页」链接的 CSS/XPath（如 <code>a.next</code>）逐页跟随；③ JSON 列表接口的页码藏在 URL 参数里时，填该参数的 JSON 片段（如 <code>{"pageNo":{n},"pageSize":15}</code>，也可 <code>"paramJson":{"pageNo":{n},"pageSize":15}</code>）——引擎原位改写种子 URL 的 <code>paramJson</code> 值翻页，其余参数保留（{n} 是页码占位，写裸 <code>n</code> 也可）。到空页 / 404 / 页数上限自然停</div>
               </div>
-              <div class="form-group full" v-if="form.type !== 'api'">
-                <label class="form-label">标题选择器 <span style="color:var(--c-hint);font-weight:400">（可选）</span></label>
-                <input class="form-input" v-model="form.parse.title_selector" placeholder="CSS 或 XPath（留空 = 自动取 &lt;title&gt;）" />
-                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">留空 = 自动取 &lt;title&gt;；页面无 &lt;title&gt; 时自动回退首个 h1（动态壳页/无标题页也能出标题）</div>
+              <div class="form-group full" v-if="form.type === 'list_page'">
+                <label class="form-label">最大抓取列表页 <span style="color:var(--c-hint);font-weight:400">1-{{ listPagesMax }}</span></label>
+                <input class="form-input" type="number" v-model.number="form.parse.max_pages" min="1" :max="listPagesMax" :placeholder="'默认 ' + listPagesDefault + ' · 含种子页'" />
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">单轮最多抓的列表页数（含种子页，整轮预算）；编号模板与「下一页」跟随共用此上限，到空页 / 404 自然提前停</div>
               </div>
-              <div class="form-group full pf-block">
-                <label class="form-label">默认抓取字段 <span style="color:var(--c-hint);font-weight:400">（每页默认保留 · 可单独关闭）</span></label>
-                <div class="pf-flag" v-if="form.type !== 'api'">
-                  <label class="pf-flag-box"><input type="checkbox" v-model="form.parse.include_title" /><span class="pf-flag-name">标题</span></label>
-                  <span class="pf-flag-note">页面标题（标题选择器 → <code>&lt;title&gt;</code> → 首个 h1 回退）；取消后标题留空</span>
+              <!-- 内容提取配置（v0.51 合并）：此前「内容选择器」在列表区、「标题选择器」与「要不要标题/正文」
+                   的开关又分居两块、中间还夹着别的配置 —— 「填了选择器却不生效」极难自查（实测踩过：用户
+                   以为不勾选 = 改用自定义选择器，结果选择器整段不执行）。现把「要不要 / 怎么抽 / 留空怎么办」
+                   收进同一行。
+                   默认字段与自定义字段**刻意不并成一张表**：title/content 是保留名（三层静默丢弃）、
+                   无类型、带回退链，且「正文」关掉会改变产出语义（每 URL 恒出一行 + 关正文 hash 去重），
+                   与普通字段不是同一类东西 —— 并表等于把「字段」和「产出阶段」混为一谈。 -->
+              <div class="form-group full ce-block">
+                <label class="form-label">内容提取配置 <span style="color:var(--c-hint);font-weight:400">（默认字段每页固定输出 · 自定义字段按详情页 HTML 逐条抽）</span></label>
+
+                <div class="ce-sub">默认字段</div>
+                <div class="ce-head">
+                  <span>启用</span><span>字段</span><span>选择器（CSS 或 XPath）</span><span>留空时</span>
                 </div>
-                <div class="pf-flag">
-                  <label class="pf-flag-box"><input type="checkbox" v-model="form.parse.include_content" /><span class="pf-flag-name">正文</span></label>
-                  <span class="pf-flag-note">{{ contentFlagNote }}</span>
+                <div class="ce-row" v-if="form.type !== 'api'">
+                  <label class="ce-chk" title="取消后标题恒为空，标题选择器不再执行"><input type="checkbox" v-model="form.parse.include_title" /></label>
+                  <span class="ce-name">标题</span>
+                  <input class="form-input mono" v-model="form.parse.title_selector" placeholder="留空 = 自动取 &lt;title&gt;" />
+                  <span class="ce-fb">自动取 <code>&lt;title&gt;</code> → 首个 h1</span>
                 </div>
-              </div>
-              <div class="form-group full pf-block" v-if="form.type !== 'api'">
-                <label class="form-label">自定义字段 <span style="color:var(--c-hint);font-weight:400">（可选 · 多字段完全自定义）</span></label>
-                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">详情页 HTML 按 CSS/XPath 逐条抽字段；类型决定落库列：VARCHAR 限长超长截断、DECIMAL 精确小数、INT 紧凑整列，其余非法值自动置空、该行保留；字段留空时按上方「默认抓取字段」开关输出标题/正文</div>
-                <div class="pf-head" v-if="(form.parse.fields || []).length">
-                  <span>字段名</span><span>类型</span><span>抽取规则（CSS 或 XPath，// 开头）</span>
+                <div class="ce-row">
+                  <label class="ce-chk" title="取消后每页仍产出一条、正文留空"><input type="checkbox" v-model="form.parse.include_content" /></label>
+                  <span class="ce-name">正文</span>
+                  <input v-if="form.type !== 'api'" class="form-input mono" v-model="form.parse.content_selector" placeholder="留空 = 整页正文" />
+                  <span v-else class="ce-na">接口返回体原文</span>
+                  <span class="ce-fb" v-if="form.type !== 'api'">整页兜底（含导航 / 页脚）</span>
+                  <span class="ce-fb" v-else>无选择器可配</span>
                 </div>
-                <div class="pf-row" v-for="(f, i) in form.parse.fields" :key="i">
-                  <input class="form-input" v-model="f.name" placeholder="如 author / time" />
-                  <div class="pf-typecell">
-                    <select class="form-select pf-type" v-model="f.type" @change="onFieldTypeChange(f)"
-                            title="列类型：按此建落库列并强转（varchar 超长截断，其余非法值置空不丢行）">
-                      <option v-for="s in FIELD_SPECS" :key="s.value" :value="s.value">{{ s.label }}</option>
-                    </select>
-                    <input v-if="f.type === 'varchar'" class="form-input pf-param" type="number" min="1" max="1000"
-                           v-model.number="f.length" title="VARCHAR 长度 1-1000（超长文本自动截断到该值）" placeholder="长度" />
-                    <template v-else-if="f.type === 'decimal'">
-                      <input class="form-input pf-param" type="number" min="1" max="65"
-                             v-model.number="f.precision" title="DECIMAL 总位数 1-65" placeholder="精度" />
-                      <span class="pf-comma">,</span>
-                      <input class="form-input pf-param" type="number" min="0" max="30"
-                             v-model.number="f.scale" title="DECIMAL 小数位数 0-30（≤ 精度）" placeholder="小数" />
-                    </template>
+                <div class="ce-note" :class="{ off: flagsOff }">{{ extractFlagNote }}</div>
+
+                <template v-if="form.type !== 'api'">
+                  <div class="ce-sub ce-sub-t">自定义字段 <span class="ce-sub-h">（可选 · 多字段完全自定义）</span></div>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">详情页 HTML 按 CSS/XPath 逐条抽字段；类型决定落库列：VARCHAR 限长超长截断、DECIMAL 精确小数、INT 紧凑整列，其余非法值自动置空、该行保留</div>
+                  <div class="pf-head" v-if="(form.parse.fields || []).length">
+                    <span>字段名</span><span>类型</span><span>抽取规则（CSS 或 XPath，// 开头）</span>
                   </div>
-                  <input class="form-input" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
-                  <button type="button" class="pf-del" title="删除该字段" @click="removeParseField(i)">×</button>
-                </div>
-                <button type="button" class="pf-add" @click="addParseField">＋ 添加字段</button>
+                  <template v-for="(f, i) in form.parse.fields" :key="i">
+                    <div class="pf-row">
+                      <input class="form-input" :class="{ 'is-bad': parseFieldNameIssues[i] }" v-model="f.name" placeholder="如 author / time" />
+                      <div class="pf-typecell">
+                        <select class="form-select pf-type" v-model="f.type" @change="onFieldTypeChange(f)"
+                                title="列类型：按此建落库列并强转（varchar 超长截断，其余非法值置空不丢行）">
+                          <option v-for="s in FIELD_SPECS" :key="s.value" :value="s.value">{{ s.label }}</option>
+                        </select>
+                        <input v-if="f.type === 'varchar'" class="form-input pf-param" type="number" min="1" max="1000"
+                               v-model.number="f.length" title="VARCHAR 长度 1-1000（超长文本自动截断到该值）" placeholder="长度" />
+                        <template v-else-if="f.type === 'decimal'">
+                          <input class="form-input pf-param" type="number" min="1" max="65"
+                                 v-model.number="f.precision" title="DECIMAL 总位数 1-65" placeholder="精度" />
+                          <span class="pf-comma">,</span>
+                          <input class="form-input pf-param" type="number" min="0" max="30"
+                                 v-model.number="f.scale" title="DECIMAL 小数位数 0-30（≤ 精度）" placeholder="小数" />
+                        </template>
+                      </div>
+                      <input class="form-input" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
+                      <button type="button" class="pf-del" title="删除该字段" @click="removeParseField(i)">×</button>
+                    </div>
+                    <div v-if="parseFieldNameIssues[i]" class="pf-rowerr">{{ parseFieldNameIssues[i] }}</div>
+                  </template>
+                  <button type="button" class="pf-add" @click="addParseField">＋ 添加字段</button>
+                </template>
               </div>
               <template v-if="form.type === 'list_page'">
                 <div class="form-group full">
                   <label class="form-label">列表数据路径 <span style="color:var(--c-hint);font-weight:400">（可选 · JSON 接口源）</span></label>
                   <input class="form-input" v-model="form.parse.data_path" placeholder="如 result.data（留空 = 接口根即数组）" />
-                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">列表源若为返回条目数组的 JSON 接口：填条目数组路径 + 下方 URL 字段，即可替代条目选择器抽详情链接</div>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">列表源若为返回 <b>条目数组</b> 的 JSON 接口：填条目数组路径 + 下方 URL 字段，即可替代条目选择器抽详情链接</div>
                 </div>
                 <div class="form-group full">
                   <label class="form-label">条目 URL 字段 <span style="color:var(--c-hint);font-weight:400">（可选 · 默认 url）</span></label>
                   <input class="form-input" v-model="form.parse.url_field" placeholder="url" />
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">「该路径是 HTML 片段」开启时此项忽略（下方勾选）</div>
+                </div>
+                <div class="form-group full">
+                  <label class="pf-flag-box" :title="'勾选：data_path 指向的字段内容是一段 HTML（异步 CMS 列表壳），引擎把它当 HTML、用「条目选择器」二次抽详情链接'">
+                    <input type="checkbox" v-model="form.parse.html_under_json" />
+                    <span class="pf-flag-name" style="font-weight:500">该路径是 HTML 片段（非数组）</span>
+                  </label>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px;margin-top:2px">勾选后：引擎把「列表数据路径」字段的内容当 HTML，用上方「条目选择器」（如 <code>li a.fl</code>）抽详情链接 —— 异步 CMS 列表接口常见：响应 <code>{"data":{"html":"…条目…"}}</code>；翻页看页码位置：直接拼在 URL 上就填 <code>?pageNo={n}</code>，藏在某个 query 参数（如 <code>paramJson</code>）里就填该参数的 JSON 片段（见下方「分页选择器」说明第③种）</div>
                 </div>
               </template>
             </div>
@@ -612,7 +768,9 @@
                   <template v-if="form.output.conn.db_type === 'sqlite'">
                     <div class="form-group full">
                       <label class="form-label">数据库文件路径</label>
-                      <input class="form-input" v-model="form.output.conn.db_name" placeholder="如 data/out.db（相对 = 进程工作目录；不存在会自动建库建表）" />
+                      <input class="form-input" :class="{ 'req-invalid': !!missing.conn }" data-req="conn-db-ctl" v-model="form.output.conn.db_name"
+                             @input="missing.conn = ''" placeholder="如 data/out.db（相对 = 进程工作目录；不存在会自动建库建表）" />
+                      <div v-if="missing.conn" class="field-err">{{ missing.conn }}</div>
                     </div>
                   </template>
                   <template v-else>
@@ -630,7 +788,9 @@
                     </div>
                     <div class="form-group full">
                       <label class="form-label">数据库名</label>
-                      <input class="form-input" v-model="form.output.conn.db_name" placeholder="需已存在 / 连接账号有建库写权限" autocomplete="off" />
+                      <input class="form-input" :class="{ 'req-invalid': !!missing.conn }" data-req="conn-db-ctl" v-model="form.output.conn.db_name"
+                             @input="missing.conn = ''" placeholder="需已存在 / 连接账号有建库写权限" autocomplete="off" />
+                      <div v-if="missing.conn" class="field-err">{{ missing.conn }}</div>
                     </div>
                     <div class="form-group">
                       <label class="form-label">用户名</label>
@@ -737,6 +897,13 @@
           <template v-if="stage === 'pick'">
             <button class="btn btn-primary" @click="stage = 'form'">开始配置 →</button>
           </template>
+          <!-- ASSEMBLE 屏：返回重选 / 生成装配（填表后进简单屏复核） -->
+          <template v-else-if="stage === 'assemble'">
+            <button class="btn" @click="stage = 'pick'">← 上一步</button>
+            <button class="btn btn-primary" :disabled="!assembleReady"
+                    title="把匹配栏目合并为 1 个无归属列表页源 → 进简单屏复核"
+                    @click="runAssemble">生成并继续 →</button>
+          </template>
           <!-- QUICK 屏：上一步 / 更多设置 / 保存草稿 -->
           <template v-else-if="mode === 'quick'">
             <button class="btn" @click="stage = 'pick'">← 上一步</button>
@@ -791,6 +958,10 @@ import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import PreviewDebugPanel from './PreviewDebugPanel.vue'  // 试抓预览调试工作台（骨架）
 import SiteSelect from './SiteSelect.vue'  // 站点下拉自绘（替换原生 select：玻璃主题下原生弹层灰字/灰条不可控）
+import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
+import { revealFieldError } from '../utils/fieldError.js'  // 就地错误：字段消息写 reactive + 定位滚动 + 红闪（无 toast）
+import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
+import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful } from '../utils/parseProfile.js'  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示
 
 const props = defineProps({
   source: { type: Object, default: null },
@@ -807,7 +978,7 @@ const confirm = useConfirmStore()
 const saving = ref(false)
 /* 试抓预览调试工作台：openDebug 快照当前解析配置 → 面板内以草稿规则重跑 /crawl/preview（不入库） */
 const debugOpen = ref(false)
-const debugInit = reactive({ selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', render_wait: 15 })
+const debugInit = reactive({ selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', html_under_json: false, render_wait: 15 })
 const isEdit = !!props.source
 const hasTemplate = !!props.template && !isEdit
 
@@ -973,6 +1144,32 @@ function _fetchLimitOf(raw) {
   const v = Number(raw)
   return (Number.isFinite(v) && v >= 1) ? Math.min(fetchLimitMax.value, Math.floor(v)) : _fetchLimitDefault()
 }
+/* list_page「最大抓取列表页」默认与上限：来自 GET /crawl/config（crawl_list_pages_default/ceiling，
+   配置文件/环境变量可改）；config 未加载时回退 50/200（与后端默认一致）。 */
+function _listPagesDefault() {
+  const v = Number(store.crawlConfig.list_pages_default)
+  return (Number.isFinite(v) && v >= 1) ? Math.floor(v) : 50
+}
+const listPagesMax = computed(() => {
+  const v = Number(store.crawlConfig.list_pages_ceiling)
+  return (Number.isFinite(v) && v >= 1) ? Math.floor(v) : 200
+})
+const listPagesDefault = computed(() => _listPagesDefault())
+function _listPagesOf(raw) {
+  const v = Number(raw)
+  return (Number.isFinite(v) && v >= 1) ? Math.min(listPagesMax.value, Math.floor(v)) : _listPagesDefault()
+}
+/* 抓取限速默认（次/分钟）：来自 GET /crawl/config（crawl_rate_per_min_default，config 键集中，
+   新建源表单/编辑回填/站点继承共用）；config 未加载时回退 120（与后端默认一致）。
+   0 = 不限速（合法，buildPayload 用 _rateOrDefault 保 0，勿 `|| 30` 吞 0）。 */
+function _rateDefault() {
+  const v = Number(store.crawlConfig.rate_per_min_default)
+  return (Number.isFinite(v) && v >= 0) ? Math.floor(v) : 120
+}
+function _rateOrDefault(raw) {
+  const n = Number(raw)
+  return (Number.isFinite(n) && n >= 0) ? Math.floor(n) : _rateDefault()
+}
 function _isBlacklisted(v) {
   const host = _extractHost(v)
   if (!host) return false
@@ -1055,11 +1252,12 @@ function alertsFromRaw(raw) {
 
 function txt(v) { return (v || []).join('\n') }
 function lst(s) { return String(s || '').split('\n').map(x => x.trim()).filter(Boolean) }
-function safeJson(s, label) {
+/* JSON 文本解析：失败 → 就地定位到对应输入框（key = missing/FIELD_SEL 键）并返回 null */
+function safeJson(s, key, label) {
   try {
     const v = JSON.parse(s)
     return v && typeof v === 'object' && !Array.isArray(v) ? v : null
-  } catch (e) { app.t(`${label} JSON 格式错误`, 'error'); return null }
+  } catch (e) { fieldError(key, `${label} JSON 格式错误`); return null }
 }
 
 /* 产出去向 mode 归一：仅认 db/none/file，其余（含存量无 mode）→ ''，由调用方按 legacy db 派生。
@@ -1095,13 +1293,15 @@ function blank() {
     name: '', type: 'list_page', seeds: '', allowed_domains: '',
     template_id: '',  // v0.35 解析模板血缘（模板市场/预设栏目下落，纯引用不触发重审批）
     data_source_id: '', link_mode: '',  // 归属站点（站点台账）：'' = 不归属 | 'linked' = 归属
-    respect_robots: true, user_agent: 'OctoEverDataBot/1.0',
+    respect_robots: true, user_agent: DEFAULT_UA,
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
     fetch_limit: _fetchLimitDefault(),  // 单轮抓取条数（列表/站点地图源逐源可设；默认/上限见 GET /crawl/config）
     content_crypt: false,  // 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-256-GCM，库内无明文正文
-    fetch: { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, login_url: '', login_form: '' },
-    parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', title_selector: '',
-             include_title: true, include_content: true, fields: [] },
+    fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, login_url: '', login_form: '' },
+    parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '',
+             html_under_json: false, title_selector: '',
+             include_title: true, include_content: true, max_pages: _listPagesDefault(), fields: [] },
+    parse_rules: [],  // 跨站装配源携带的「站点解析快照」（v0.49）：无归属 list_page 按 URL host 逐站选规则
     schedule: { type: 'manual', cron: '', hour: 8 },  // 新建默认仅手动抓取：不自动定时，用户显式选每天/cron 才排程
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv', conn: connBlank() },
     raw_retention_days: 7,
@@ -1111,58 +1311,10 @@ function blank() {
   }
 }
 
-/* 自定义字段编辑行：名称 + 列类型 + CSS/XPath（上限 24，与后端 _normalize_fields 一致）。
-   类型 = 常用 SQL 9 类 + 参数（varchar→长度、decimal→精度/小数），后端按白名单文法归一
-   （source_store.parse_coltype/canon_coltype），此处 JS 镜像 compose/parse 只负责构建规范串下发。
-   行内编辑态：type=基类型，length/precision/scale=参数；规范串示例 "varchar(100)" / "decimal(10,2)" / "int"。 */
-/* 列类型下拉选项：label 用 SQL 类型短名（下拉/选中同宽，注释、表头 field-note 里给中文语义）。
-   value=基类型（存储/比较用），参数由行内 length/precision/scale 编辑态承载，composeSpec 合成规范串。 */
-const FIELD_SPECS = [
-  { value: 'text', label: 'TEXT' },
-  { value: 'varchar', label: 'VARCHAR(n)' },
-  { value: 'int', label: 'INT' },
-  { value: 'bigint', label: 'BIGINT' },
-  { value: 'float', label: 'FLOAT' },
-  { value: 'double', label: 'DOUBLE' },
-  { value: 'decimal', label: 'DECIMAL(p,s)' },
-  { value: 'date', label: 'DATE' },
-  { value: 'datetime', label: 'DATETIME' },
-]
-function _clampInt(n, lo, hi, dft) {
-  const x = Number(n)
-  if (!Number.isFinite(x) || String(n).trim() === '') return dft
-  return Math.max(lo, Math.min(hi, Math.trunc(x)))
-}
-function _hasKind(k) { return FIELD_SPECS.some(s => s.value === k) }
-/* 规范串 → 编辑态 {type, length?, precision?, scale?}；无法解析/旧四 token/缺省 → {type:'text'} */
-function parseSpec(spec) {
-  if (typeof spec !== 'string') return { type: 'text' }
-  const m = /^([a-z]+)(?:\((\d+)(?:,\s*(\d+))?\))?$/.exec(spec.trim().toLowerCase())
-  const kind = m && m[1]
-  if (!kind || !_hasKind(kind)) return { type: 'text' }
-  if (kind === 'varchar') return { type: 'varchar', length: m[2] != null ? _clampInt(m[2], 1, 1000, 255) : 255 }
-  if (kind === 'decimal') return { type: 'decimal', precision: m[2] != null ? _clampInt(m[2], 1, 65, 10) : 10, scale: m[3] != null ? _clampInt(m[3], 0, 30, 0) : 0 }
-  return { type: kind }
-}
-/* 编辑态 → 规范串（与后端 canon_coltype 同口径：varchar 缺省 255 钳 1-1000；decimal 缺省 (10,2) 精度 1-65 小数 0-30 ≤精度） */
-function composeSpec(f) {
-  const kind = f && _hasKind(f.type) ? f.type : 'text'
-  if (kind === 'varchar') return `varchar(${_clampInt(f.length, 1, 1000, 255)})`
-  if (kind === 'decimal') {
-    const p = _clampInt(f.precision, 1, 65, 10)
-    const s = Math.min(_clampInt(f.scale, 0, 30, 2), p)
-    return `decimal(${p},${s})`
-  }
-  return kind
-}
-/* 切到参数化类型时补缺省值，避免用户漏填默认成空参 */
-function onFieldTypeChange(f) {
-  if (f.type === 'varchar' && (f.length == null || f.length === '')) f.length = 255
-  if (f.type === 'decimal') {
-    if (f.precision == null || f.precision === '') f.precision = 10
-    if (f.scale == null || f.scale === '') f.scale = 2
-  }
-}
+/* 自定义字段列类型工具（FIELD_SPECS 选项表 / parseSpec·composeSpec 规范串 ↔ 编辑态 / seedFieldParams
+   切参缺省补值）v0.50 起集中在 utils/parseProfile.js（台账 LedgerParseEditor 同源，消第四份漂移）。
+   本卡只是别名保留模板既有 @change 名。上限 24 与后端 _normalize_fields 一致。 */
+const onFieldTypeChange = seedFieldParams  // 切到参数化类型时补缺省值（varchar→255、decimal→(10,2)）
 
 function addParseField() {
   if (form.parse.fields.length >= 24) { app.t('自定义字段最多 24 个', 'error'); return }
@@ -1171,6 +1323,10 @@ function addParseField() {
 function removeParseField(i) {
   form.parse.fields.splice(i, 1)
 }
+/* 逐行字段名自检（系统保留名 / 重名）——就地红字。名字清单由后端配置下发（parseProfile 装载），
+   此处只查；保存拦截在 buildPayload（同口径）。 */
+const parseFieldNameIssues = computed(() =>
+  (form.parse.fields || []).map((f, i) => fieldNameIssue(f.name, i, form.parse.fields)))
 
 /* 从模板载入：合并模板结构预设到表单（种子/域名留空待用户填入真实目标） */
 function applyTemplate(t) {
@@ -1219,12 +1375,27 @@ const contentFlagNote = computed(() => {
   return '整页 / 内容选择器文本；取消后每页仍产出一行、正文不保存'
 })
 
+/* 「内容提取配置」卡脚下那行说明：**优先报「已关闭」**（对应字段恒为空、其选择器整段不执行 —— 这是
+   最难自查的一类配置错误，表现与「选择器写错」完全一致），没关才回落到类型相关的正文副作用说明。
+   与后端判定同口径 = 只认字面 false（parse.get(k, True) is not False）。 */
+const extractFlagNote = computed(() => {
+  const off = []
+  if (form.type !== 'api' && form.parse.include_title === false) off.push('标题')
+  if (form.parse.include_content === false) off.push('正文')
+  if (off.length) {
+    return `已关闭「${off.join('」「')}」——对应字段将恒为空、其选择器不再执行（每页仍产出一行）。`
+  }
+  return contentFlagNote.value
+})
+const flagsOff = computed(() =>
+  (form.type !== 'api' && form.parse.include_title === false) || form.parse.include_content === false)
+
 /* ── 简单模式自动识别（E3 / gaps doc A+B）：POST /crawl/detect 抓一次目标页 → 类型/标题/推荐模板 ── */
 const detecting = ref(false)
 const detectResult = ref(null)
 async function detect() {
   const urls = lst(form.seeds)
-  if (!urls.length) { app.t('请先填写种子 URL', 'warning'); return }
+  if (!urls.length) { fieldError('seeds', '请先填写种子 URL'); return }
   detecting.value = true
   detectResult.value = null
   try {
@@ -1248,7 +1419,6 @@ function applyDetectedTemplate() {
   const t = detectedTemplate.value
   if (!t) return
   applyTemplate(t)  // 保留已填种子/域名（applyTemplate 已改为不覆盖非空）
-  app.t(`已应用模板「${t.name}」，结构与选择器已预填`)
 }
 function typePill(type) {
   const colors = {
@@ -1280,10 +1450,246 @@ const linkedOptions = computed(() =>
 const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
 const seedLinks = computed(() => (selectedDs.value ? (selectedDs.value.urls || []).filter(u => u.enabled) : []))
 const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs.value)
+/* v0.50.1 归属站点「台账解析」继承提示：台账层（站点解析默认 + 入口链接独立解析）在合规检查与运行时
+   按「入口覆盖 > 站点默认 > 本源级 parse」逐键生效——本表单解析卡是**兜底最低优先级**，留空 ≠ 不解析。
+   快捷模式（只填名称/种子/类型/血缘）尤其容易被读成「选了站点却没代入解析」，故两屏都提示。
+   该站台账一层都没配 → 返回 null 不出提示（不添噪）。 */
+const ledgerParseHint = computed(() => {
+  if (form.link_mode !== 'linked') return null
+  const ds = selectedDs.value
+  if (!ds) return null
+  const pdN = lpDeclaredCount(ds.parse_default)
+  const poN = (ds.urls || []).filter(u => lpMeaningful(u.parse_override)).length
+  if (!pdN && !poN) return null
+  return { name: ds.name || ds.domain || '该站点', pdN, poN }
+})
 /* 站点授权域名范围文本 = 主域名 + 附加授权域名（extra_domains，JS/API 真实请求扩展域）。
    已归属源的 allowed_domains 与后端 site_authorized_domains 同口径：站点改附加域后
    新建/同步即带新范围，运行期也由服务端按站点实时范围放行。 */
 const scopeDomainText = ds => txt([(ds && ds.domain) || '', ...((ds && ds.extra_domains) || [])].filter(Boolean))
+
+/* 装配带解析：站点 parse_default → 源 parse_rules 规则快照（v0.49→v0.50）。
+   parse_default 自 v0.50 可带运行时行为键（max_pages / include_* / fields），但装配快照**只**取结构 +
+   html 白名单（下方 PD_TEXT_KEYS + html_under_json，与后端 _normalize_parse_rules 剥三键双保险）——
+   max_pages/include 多站路径引擎读 base 本就无效、fields 一贯源级自写，故不进规则（结构性不变）。
+   无 parse_default 的站不产规则 → 该站种子落回表单 base parse。 */
+const PD_TEXT_KEYS = ['content_selector', 'title_selector', 'selector', 'pagination', 'data_path', 'url_field']
+function hasParseDefault(ds) {
+  const pd = (ds && typeof ds.parse_default === 'object' && ds.parse_default) || {}
+  if (pd.html_under_json === true) return true
+  return PD_TEXT_KEYS.some(k => String(pd[k] || '').trim())
+}
+/* v0.49.1 override 规范化指纹（剔空后的键集合，与后端 _normalize_site_parse 口径一致）——判“是否同一种覆盖” */
+function poKey(o) {
+  const p = {}
+  if (o && typeof o === 'object') {
+    for (const k of PD_TEXT_KEYS) { const v = String(o[k] || '').trim(); if (v) p[k] = v }
+    if (o.html_under_json === true) p.html_under_json = true
+  }
+  return JSON.stringify(p)
+}
+/* v0.49.1 装配规则的有效解析：以站点 parse_default 为底，对本装配“被选中的该站种子 url”逐条在 ds.urls
+   找精确相等行、取其非空 parse_override 逐键覆盖底（只取代 override 声明的键，未声明照常落站点默认）；
+   被选 override 存在 >1 种不同 → console.warn 用底（歧义回退，与后端 access 归属口径一致）。
+   返回 serializeParseRules 可直接吃的 parse 对象（空 = 该站不产规则）。 */
+function effectiveSiteParse(ds, chosenUrls) {
+  const parse = {}
+  const pd = (ds && typeof ds.parse_default === 'object' && ds.parse_default) || {}
+  for (const k of PD_TEXT_KEYS) { const v = String(pd[k] || '').trim(); if (v) parse[k] = v }
+  if (pd.html_under_json === true) parse.html_under_json = true
+  const overrides = []
+  const urlRows = (ds && Array.isArray(ds.urls)) ? ds.urls : []
+  for (const url of chosenUrls) {
+    const su = String(url || '').trim()
+    if (!su) continue
+    for (const row of urlRows) {
+      if (String((row && row.url) || '').trim() !== su) continue
+      const po = (row && row.parse_override && typeof row.parse_override === 'object') ? row.parse_override : null
+      if (po && poKey(po) !== '{}') overrides.push(po)
+      break  // 该种子只判一次
+    }
+  }
+  const distinct = []
+  for (const o of overrides) if (!distinct.some(x => poKey(x) === poKey(o))) distinct.push(o)
+  if (distinct.length > 1) {
+    console.warn('[runAssemble] 站点被选种子含 >1 种不同解析覆盖，歧义回退该站解析默认: ds=' + (ds && ds.id), distinct)
+  } else if (distinct.length === 1) {
+    const o = distinct[0]
+    for (const k of PD_TEXT_KEYS) { const v = String(o[k] || '').trim(); if (v) parse[k] = v }
+    if (o.html_under_json === true) parse.html_under_json = true
+  }
+  return parse
+}
+function ruleDomains(r) {
+  if (Array.isArray(r && r.domains)) return r.domains.map(x => String(x || '').trim()).filter(Boolean)
+  return lst((r && r.domains) || '')
+}
+/* parse_rules → 可落库形态（白名单键 + domains 数组；空规则剔除——与后端 _normalize_parse_rules 同口径，本地先净一道） */
+function serializeParseRules(rules) {
+  if (!Array.isArray(rules)) return []
+  const out = []
+  for (const r of rules) {
+    const src = (r && typeof r.parse === 'object' && r.parse) || {}
+    const parse = {}
+    for (const k of PD_TEXT_KEYS) {
+      const v = String(src[k] || '').trim()
+      if (v) parse[k] = v
+    }
+    if (src.html_under_json === true) parse.html_under_json = true
+    const domains = ruleDomains(r)
+    if (domains.length && Object.keys(parse).length) out.push({ domains, parse })
+  }
+  return out
+}
+
+/* ── 装配源「站点解析规则」面板（v0.50.1）──────────────────────────────────────────
+   parse_rules 是**装配那一刻**的站点台账快照，引擎不回查库（engine._rules_of 明写「运行确定性 +
+   试抓自包含」）—— 站点后来改了「解析默认 / 入口链接独立解析」，规则不会自动跟进。此前这块在界面上
+   既看不见也刷不了，只能重建源（丢 id / 历史 / 落库表）。下面按「本源种子域名 → 归属站点」重放一遍
+   effectiveSiteParse 派生规则，覆盖 form.parse_rules（保存即生效；纯前端，不动引擎）。 */
+function bareD(s) {
+  let v = String(s || '').trim().toLowerCase()
+  if (!v) return ''
+  v = v.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0].split('?')[0]  // 去 scheme / path / query
+  return v.replace(/:\d+$/, '').replace(/\.$/, '')                          // 去端口 / 尾点
+}
+function siteDomains(ds) {
+  return [(ds && ds.domain) || '', ...((ds && ds.extra_domains) || [])].map(bareD).filter(Boolean)
+}
+function hostInSite(host, ds) {
+  if (!host) return false
+  return siteDomains(ds).some(d => host === d || host.endsWith('.' + d))  // 子域同判（与后端 host_in_allowed 同口径）
+}
+/* 本源种子能归因到的站点（各带命中的种子）——「刷新解析规则」的重放作用域 */
+const ruleSites = computed(() => {
+  const seeds = lst(form.seeds)
+  const out = []
+  if (!seeds.length) return out
+  for (const ds of dsStore.dataSources) {
+    const chosen = seeds.filter(u => hostInSite(bareD(u), ds))
+    if (chosen.length) out.push({ ds, chosen })
+  }
+  return out
+})
+/* 面板显示条件：**无归属**的 list_page 源（= 跨站装配源）且种子能被站点台账解释。
+   归属源不显示 —— 它走 effective_source 实时继承站点台账，本就不需要快照（也没有规则）。 */
+const showRulePanel = computed(() => form.type === 'list_page' && !form.data_source_id
+  && (form.parse_rules.length > 0 || ruleSites.value.length > 0))
+/* 按**当前**站点台账实时派生的规则（与后端 access._apply_ledger_rules 同口径）——这就是运行时
+   实际生效的那份（运行/合规/试抓预览都走 effective_source，站点改了即时生效，无需任何手动刷新）。
+   派生不出（站点都没配解析）→ 空数组，运行时回落存储快照/源级解析卡。 */
+const derivedRules = computed(() => {
+  const out = []
+  for (const { ds, chosen } of ruleSites.value) {
+    const parse = effectiveSiteParse(ds, chosen)
+    if (Object.keys(parse).length) out.push({ domains: lst(scopeDomainText(ds)), parse })
+  }
+  return serializeParseRules(out)
+})
+/* 面板展示用：实时派生优先；派生为空时显示存库快照（运行时同样会用它兜底） */
+const shownRules = computed(() => derivedRules.value.length ? derivedRules.value : form.parse_rules)
+/* 规则解析摘要（只读徽标，同详情抽屉 poSummary 口径；空对象 = 该条会落回源级兜底，前端会剔除） */
+function ruleSummary(parse) {
+  const p = (parse && typeof parse === 'object') ? parse : {}
+  const out = []
+  if (p.selector) out.push(`条目 ${p.selector}`)
+  if (p.data_path) out.push(`路径 ${p.data_path}`)
+  if (p.html_under_json === true) out.push('HTML 片段')
+  if (p.pagination) out.push('分页')
+  if (p.content_selector) out.push('正文')
+  if (p.title_selector) out.push('标题')
+  if (p.url_field) out.push(`URL 字段 ${p.url_field}`)
+  return out.length ? out.join(' · ') : '（无结构键）'
+}
+
+/* ── ASSEMBLE 屏（v0.47）：按栏目类型跨站装配集合源（PICK 第 4 卡） ──
+   打标体系 = 入口链接 col_type（主题向，与页面结构 url_type 正交）。装配 = 把全部启用站点里
+   打同一 col_type 的启用入口链接并为种子、授权域名 = 各归属站点范围并集 → 一只
+   「无归属 list_page」源（等效跨站 whole_site：列表页→详情，不深挖板块子树）。
+   注意：装配必须无归属 —— 归属会被 _resolve_data_source_link / effective_source 强覆盖成单站范围。 */
+const assembleCol = ref('')                       // 装配筛选的栏目类型（可自由输入新值）
+const assembleColTrim = computed(() => assembleCol.value.trim())
+const assembleReady = computed(() => assembleMatch.value.entries.length > 0)
+const assembleMatch = computed(() => {
+  const key = assembleColTrim.value
+  if (!key) return { entries: [], siteRows: [], domainCount: 0 }
+  const lower = key.toLowerCase()
+  const seen = new Set()          // URL 跨站去重
+  const entries = []              // [{url, ds}]
+  const siteMap = new Map()       // ds.id → {ds, count}
+  const domainSet = new Set()
+  for (const ds of dsStore.dataSources) {
+    if (!ds.enabled) continue                       // 范围 = 全部启用站点
+    for (const u of (ds.urls || [])) {
+      if (u.enabled === false) continue             // 排除停用行
+      if (String(u.col_type || '').trim().toLowerCase() !== lower) continue
+      const url = (u.url || '').trim()
+      if (!url || seen.has(url)) continue            // 空 / 已并入 → 跳过
+      seen.add(url)
+      entries.push({ url, ds })
+      const row = siteMap.get(ds.id) || { ds, count: 0 }
+      row.count++
+      siteMap.set(ds.id, row)
+      for (const line of lst(scopeDomainText(ds))) domainSet.add(line)
+    }
+  }
+  return { entries, siteRows: [...siteMap.values()], domainCount: domainSet.size }
+})
+/* v0.49 装配解析覆盖统计：多少匹配站点已配解析默认（parse_default）会随站携带成规则；
+   未配的站种子落回表单 base parse（等同 v0.47 装配行为，需在简单屏自填或回源配）。 */
+const assemblePdCoverage = computed(() => {
+  const rows = assembleMatch.value.siteRows || []
+  return { withPd: rows.filter(r => hasParseDefault(r.ds)).length, total: rows.length }
+})
+
+/* 输入建议词 = 后端词表（含已策展未使用的词）+ 全启用站点实标值去重（下拉仅建议，可自填新值） */
+const assembleSuggest = computed(() => {
+  const set = new Set(dsStore.colTypeVocab)
+  for (const ds of dsStore.dataSources) {
+    if (!ds.enabled) continue
+    for (const u of (ds.urls || [])) {
+      const c = String(u.col_type || '').trim()
+      if (c) set.add(c)
+    }
+  }
+  return [...set]
+})
+
+function openAssemble() { stage.value = 'assemble' }  // 第 4 卡直达装配屏
+
+/* 生成动作：把匹配结果填成无归属 list_page 源 → 简单屏复核（用户可再编辑/转高级/保存草稿） */
+function runAssemble() {
+  const m = assembleMatch.value
+  const colType = assembleColTrim.value
+  if (!m.entries.length) { app.t('所选栏目类型暂无可装配的入口链接', 'warning'); return }
+  const domains = []
+  for (const { ds } of m.siteRows) {
+    for (const line of lst(scopeDomainText(ds))) {
+      if (!domains.includes(line)) domains.push(line)
+    }
+  }
+  form.name = `「${colType}」栏目 · ${m.siteRows.length} 站 ${m.entries.length} 栏目`
+  form.link_mode = ''                    // 无归属：allowed_domains 原样落库（归属会被站点范围强覆盖）
+  form.data_source_id = ''
+  form.type = 'list_page'
+  form.template_id = ''
+  form.seeds = txt(m.entries.map(e => e.url))
+  form.allowed_domains = txt(domains)
+  /* v0.49 装配带解析：每站携带其 parse_default 快照成一条规则；v0.49.1 该站被选种子若带
+     url 级解析覆盖（parse_override），则逐键覆盖其站点默认后成规则快照（只产有内容键的站），
+     引擎按 URL 归属逐站应用；无解析的站落回表单 base parse（行为同 v0.47）。 */
+  const rules = []
+  for (const { ds } of m.siteRows) {
+    const chosen = m.entries.filter(e => e.ds && e.ds.id === ds.id).map(e => e.url)
+    const parse = effectiveSiteParse(ds, chosen)
+    const domains = lst(scopeDomainText(ds))
+    if (domains.length && Object.keys(parse).length) rules.push({ domains, parse })
+  }
+  form.parse_rules = serializeParseRules(rules)
+  stage.value = 'form'
+  mode.value = 'simple'
+  missing.value = { name: '', seeds: '', allowed_domains: '', cookies: '', headers: '', login_form: '', conn: '' }
+}
 
 if (fromTemplate.value) {
   applyTemplate(props.template)
@@ -1298,7 +1704,7 @@ if (isEdit) {
   form.respect_robots = s.respect_robots !== false
   form.user_agent = s.user_agent || ''
   form.fetch = {
-    rate_per_min: f.rate_per_min ?? 30, timeout: f.timeout ?? 15, retry: f.retry ?? 2,
+    rate_per_min: f.rate_per_min ?? _rateDefault(), timeout: f.timeout ?? 15, retry: f.retry ?? 2,
     proxy: f.proxy || '', proxies: txt(f.proxies),
     cookies: f.cookies && Object.keys(f.cookies).length ? JSON.stringify(f.cookies, null, 2) : '',
     headers: f.headers && Object.keys(f.headers).length ? JSON.stringify(f.headers, null, 2) : '',
@@ -1308,7 +1714,10 @@ if (isEdit) {
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
   }
   form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '',
-                 data_path: p.data_path || '', url_field: p.url_field || '', title_selector: p.title_selector || '',
+                 data_path: p.data_path || '', url_field: p.url_field || '', html_under_json: p.html_under_json === true,
+                 title_selector: p.title_selector || '',
+                 /* 最大抓取列表页回显（存量缺省 → 全局默认，保存即固化）；非 list_page 不下发 */
+                 max_pages: _listPagesOf(p.max_pages),
                  /* 默认抓取开关：存量缺键/undefined 均视为开（!== false），编辑回显才不失真 */
                  include_title: p.include_title !== false, include_content: p.include_content !== false,
                  fields: Array.isArray(p.fields)
@@ -1318,6 +1727,8 @@ if (isEdit) {
                                 type, length, precision, scale }
                      }).filter(f => f.name || f.selector)  // 存量空行剔除，避免白占一行
                    : [] }
+  /* 跨站装配源已带规则（parse_rules）→ 回显，编辑/预览/保存不丢（引擎按 URL 归属逐站选解析） */
+  form.parse_rules = Array.isArray(s.parse_rules) ? s.parse_rules : []
   form.schedule = { type: sc.type || 'manual', cron: sc.cron || '', hour: sc.hour ?? 8 }  // 缺省回落仅手动（同新建默认）
   form.incremental = s.incremental === true  // 存量源缺省 = false（v0.34 兼容：存量源不进增量）
   form.content_crypt = s.content_crypt === true  // 存量源缺省 = false（v0.41：正文压缩加密默认关）
@@ -1506,7 +1917,7 @@ function applyInheritedTransport() {
   const ds = dsStore.dataSources.find(d => d.id === form.data_source_id)
   const ac = ds && ds.access && typeof ds.access === 'object' ? ds.access : null
   if (!ac) return
-  form.fetch.rate_per_min = ac.rate_per_min ?? 30
+  form.fetch.rate_per_min = ac.rate_per_min ?? _rateDefault()
   form.fetch.timeout = ac.timeout ?? 15
   form.fetch.retry = ac.retry ?? 2
   form.fetch.render = ac.render || ''
@@ -1565,6 +1976,7 @@ function openDebug() {
   debugInit.pagination = p.pagination || ''
   debugInit.data_path = p.data_path || ''
   debugInit.url_field = p.url_field || ''
+  debugInit.html_under_json = !!(p && p.html_under_json)
   // 面板渲染等待初值 = 源表单当前值（表单可配 0..30；快照进面板便于浏览器模式即时调）
   const fw = Number(form.fetch.render_wait)
   debugInit.render_wait = Number.isFinite(fw) ? Math.max(0, Math.min(30, fw)) : 15
@@ -1581,8 +1993,8 @@ function previewMissing() {
 async function runDebugPreview(draft) {
   const miss = previewMissing()
   if (miss.length) {
-    missing.value.name = !String(form.name || '').trim()
-    missing.value.seeds = !lst(form.seeds).length
+    missing.value.name = String(form.name || '').trim() ? '' : '请填写采集源名称'
+    missing.value.seeds = lst(form.seeds).length ? '' : '请至少填写一个种子 URL'
     return { ready: false, missing: miss }
   }
   const payload = buildPayload()
@@ -1593,6 +2005,7 @@ async function runDebugPreview(draft) {
     pagination: String(draft.pagination || '').trim(),
     data_path: String(draft.data_path || '').trim(),
     url_field: String(draft.url_field || '').trim(),
+    html_under_json: !!draft.html_under_json,
   })
   /* 手动「重新抓取」= 强制真抓（no_cache=true → 后端忽略 5min 快照读取、真打目标页，仍写快照）；
      自动重抓（规则/模式变）走 no_cache=false → 命中快照仍复用。no_cache 不参与后端缓存 key。 */
@@ -1628,7 +2041,6 @@ function onPanelBackfill(patch) {
   for (const k of keys) {
     if (k in form.parse) form.parse[k] = String(p[k] || '').trim()
   }
-  app.t(`已回填编辑表单：${keys.join('、')} —— 关掉预览点「保存」即随采集源落库`)
 }
 
 /* 真向导：一页一步 —— 顶部步骤条导航 + 上一步/下一步，仅当前步骤可见 */
@@ -1657,27 +2069,54 @@ watch(activeStep, () => {
   if (bodyRef.value) bodyRef.value.scrollTop = 0
 })
 
+/* 就地错误（v0.47.2）：每字段一条消息串——空串=正常；非空 → 该字段红框(.req-invalid)+ 字段旁 .field-err + 定位闪烁。
+   必填(name/seeds)未填 / SSRF(seeds/allowed_domains) / 黑名单 / JSON(cookies/headers/login_form) / 自定义连接(conn) 命中都写这里。 */
+const missing = ref({ name: '', seeds: '', allowed_domains: '', cookies: '', headers: '', login_form: '', conn: '', parse_fields: '' })
+/* 就地错误统一入口：写消息 + 跳到所在向导步 + 定位/聚焦/红闪（无 toast）。跨字段复用。 */
+function fieldError(key, message) {
+  missing.value[key] = message
+  const sel = FIELD_SEL[key] || `[data-req="${key}"]`
+  const el = document.querySelector(sel)
+  if (!el) return   // 目标不在当前模式 DOM（如 quick 无 textarea）→ 只留消息，进入对应屏即见
+  const page = el.closest('.wizard-page')
+  let hop = false
+  if (page && bodyRef.value) {
+    const idx = Array.from(bodyRef.value.querySelectorAll('.wizard-page')).indexOf(page)
+    if (idx >= 0 && activeStep.value !== idx) { activeStep.value = idx; hop = true }  // 切到目标所在向导步
+  }
+  const reveal = () => revealFieldError(missing.value, key, message, sel)
+  if (hop) nextTick(reveal)   // v-show 切步在渲染后才可定位
+  else reveal()
+}
+/* 就地错误 → 控件选择器（data-req 挂在输入/文本域本身上，闪烁即命中输入框而非整组） */
+const FIELD_SEL = {
+  name: '[data-req="name-ctl"]',
+  seeds: '[data-req="seeds-ctl"]',
+  allowed_domains: '[data-req="domains-ctl"]',
+  cookies: '[data-req="cookies-ctl"]',
+  headers: '[data-req="headers-ctl"]',
+  login_form: '[data-req="login-form-ctl"]',
+  conn: '[data-req="conn-db-ctl"]',
+  // 自定义字段名红字行（动态行，无 data-req）；闪现第一处问题行
+  parse_fields: '.pf-rowerr',
+}
 /* 必填字段：红星 → 未填时输入框标红 + 跳到所在步骤并滚动定位 */
-const missing = ref({ name: false, seeds: false })
 function markRequired() {
-  missing.value.name = !form.name.trim()
-  missing.value.seeds = !lst(form.seeds).length
+  missing.value.name = form.name.trim() ? '' : '请填写采集源名称'
+  const noSeeds = !lst(form.seeds).length
+  missing.value.seeds = noSeeds
+    ? (mode.value === 'quick'
+      ? (quickMulti.value ? '请至少勾选一个预设栏目（或改用「更多设置 →」手动填写）' : '请选择一个预设栏目（或改用「更多设置 →」手动填写）')
+      : '请至少填写一个种子 URL')
+    : ''
   const keys = ['name', 'seeds'].filter(k => missing.value[k])
   if (!keys.length) return true
-  const el = document.querySelector(`[data-req="${keys[0]}"]`)
-  if (el) {
-    const page = el.closest('.wizard-page')
-    if (page && bodyRef.value) {
-      const idx = Array.from(bodyRef.value.querySelectorAll('.wizard-page')).indexOf(page)
-      if (idx >= 0) activeStep.value = idx  // 必填字段所在的向导步骤
-    }
-    nextTick(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }))
-  }
+  fieldError(keys[0], missing.value[keys[0]])
   return false
 }
-/* 填上即消除对应高亮 */
-watch(() => form.name, v => { if (v.trim()) missing.value.name = false })
-watch(() => form.seeds, v => { if (lst(v).length) missing.value.seeds = false })
+/* 填上即消除对应高亮（其余字段在控件模板上 @input 清错，统一走就地机制） */
+watch(() => form.name, v => { if (v.trim()) missing.value.name = '' })
+watch(() => form.seeds, v => { if (lst(v).length) missing.value.seeds = '' })
 
 /* 校验 + 组装 payload（保存 / 试抓预览共用）；失败返回 null（已 toast 原因） */
 function buildPayload() {
@@ -1688,25 +2127,46 @@ function buildPayload() {
      开关未加载（crawlConfig 空）时按默认 False 拦，与后端默认一致。 */
   if (!store.crawlConfig.allow_internal_targets && (!props.source || sensitiveChanged.value.seeds)) {
     const bad = _internalBad(lst(form.seeds))
-    if (bad.length) { app.t('种子 URL 指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return null }
+    if (bad.length) { fieldError('seeds', '种子 URL 指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、')); return null }
   }
   if (!store.crawlConfig.allow_internal_targets && (!props.source || sensitiveChanged.value.domains)) {
     const bad = _internalBad(lst(form.allowed_domains))
-    if (bad.length) { app.t('授权域名指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、'), 'error'); return null }
+    if (bad.length) { fieldError('allowed_domains', '授权域名指向内网/私有网段（SSRF 防护已启用）：' + bad.slice(0, 3).join('、')); return null }
   }
 
-  /* 全局域名黑名单前端拦截（与后端 security 同语义）：命中即拒绝 */
-  const badBl = _blacklistedBad([...lst(form.seeds), ...lst(form.allowed_domains)])
-  if (badBl.length) { app.t('采集目标命中全局域名黑名单：' + badBl.slice(0, 3).join('、'), 'error'); return null }
+  /* 全局域名黑名单前端拦截（与后端 security 同语义）：命中即拒绝；有命中先落在种子字段就地提示 */
+  /* 自定义字段名自检（系统保留名 / 重名）：后端保存时对这类名字**静默丢弃**（字段各自落独立列，
+     撞 url/content/title 会覆盖语义列）——在这里拦下，并滚到第一处就地红字。清单由后端配置下发。 */
+  const badFieldName = parseFieldNameIssues.value.find(x => x)
+  if (badFieldName) { fieldError('parse_fields', badFieldName); return null }
 
-  const cookies = form.fetch.cookies.trim() ? safeJson(form.fetch.cookies, 'Cookies') : {}
+  const blSeeds = _blacklistedBad(lst(form.seeds))
+  const blDomains = _blacklistedBad(lst(form.allowed_domains))
+  const badBl = [...blSeeds, ...blDomains]
+  if (badBl.length) {
+    fieldError(blSeeds.length ? 'seeds' : 'allowed_domains', '采集目标命中全局域名黑名单：' + badBl.slice(0, 3).join('、'))
+    return null
+  }
+
+  const cookies = form.fetch.cookies.trim() ? safeJson(form.fetch.cookies, 'cookies', 'Cookies') : {}
   if (cookies === null) return null
-  const headers = form.fetch.headers.trim() ? safeJson(form.fetch.headers, '请求头') : {}
+  const headers = form.fetch.headers.trim() ? safeJson(form.fetch.headers, 'headers', '请求头') : {}
   if (headers === null) return null
-  const loginForm = form.fetch.login_form.trim() ? safeJson(form.fetch.login_form, '登录表单') : {}
+  const loginForm = form.fetch.login_form.trim() ? safeJson(form.fetch.login_form, 'login_form', '登录表单') : {}
   if (loginForm === null) return null
 
+  /* 跨站装配源按 URL host 归属的站点解析规则（v0.49）：运行/合规/试抓由 effective_source 按种子域名
+     向站点台账**实时**取（v0.50.1），存库这份只是台账读不到时的兜底副本 —— 保存时同步为当下派生值，
+     避免库里留着过期快照（派生不出则保留表单现值，不静默清空）。
+     非装配源非空才下发 —— 空规则省略键，普通源/编辑既有无规则源不被改写（store 是按 key patch）；
+     装配源（无归属 list_page，见 showRulePanel）恒下发（含空数组），以免省略键让旧规则留在库里。 */
+  const parseRulesOut = (showRulePanel.value && derivedRules.value.length)
+    ? derivedRules.value
+    : serializeParseRules(form.parse_rules)
+  const sendRules = showRulePanel.value || parseRulesOut.length > 0
+
   return {
+    ...(sendRules ? { parse_rules: parseRulesOut } : {}),
     name: form.name.trim(),
     type: form.type,
     /* 持续增量仅对「发现新 URL」的列表/站点地图源生效（引擎白名单）；其余类型强制 false
@@ -1721,9 +2181,9 @@ function buildPayload() {
     data_source_id: (form.data_source_id || '').trim(),  // 归属站点（站点台账，sds_*；后端强约束）
     template_id: (form.template_id || '').trim(),  // 解析模板血缘（v0.35，空串=无血缘）
     respect_robots: form.respect_robots,
-    user_agent: form.user_agent.trim() || 'OctoEverDataBot/1.0',
+    user_agent: form.user_agent.trim() || DEFAULT_UA,
     fetch: {
-      rate_per_min: Number(form.fetch.rate_per_min) || 30,
+      rate_per_min: _rateOrDefault(form.fetch.rate_per_min),  // 0=不限速合法；空/非法回 config 默认 120
       timeout: Number(form.fetch.timeout) || 15,
       retry: Number(form.fetch.retry) || 0,
       proxy: form.fetch.proxy.trim(),
@@ -1740,8 +2200,13 @@ function buildPayload() {
       selector: form.parse.selector.trim(),
       content_selector: form.parse.content_selector.trim(),
       pagination: form.parse.pagination.trim(),
+      /* 最大抓取列表页（v0.48）：仅 list_page 下发——engine 每轮「含种子页的列表页预算」，
+         缺省/非法 → 后端按全局默认 50、钳到上限（crawl_list_pages_default/ceiling） */
+      max_pages: form.type === 'list_page' ? _listPagesOf(form.parse.max_pages) : undefined,
       data_path: form.parse.data_path.trim(),
       url_field: form.parse.url_field.trim(),
+      /* html_under_json（异步 CMS 列表壳）：data_path 落点是 HTML 字符串 → 引擎按条目选择器二次抽链 */
+      html_under_json: form.parse.html_under_json === true,
       title_selector: (form.parse.title_selector || '').trim(),
       /* 默认抓取开关：字面 false 才关，undefined/缺省视为开（后端 normalize 同口径） */
       include_title: form.parse.include_title !== false,
@@ -1787,7 +2252,7 @@ async function submit() {
   if (form.output.mode === 'db' && outCustom.value) {
     const cn = form.output.conn || {}
     if (!String(cn.db_name || '').trim()) {
-      app.t(cn.db_type === 'sqlite' ? '请填写数据库文件路径（自定义连接）' : '请填写数据库名（自定义连接）', 'error')
+      fieldError('conn', cn.db_type === 'sqlite' ? '请填写数据库文件路径（自定义连接）' : '请填写数据库名（自定义连接）')
       return
     }
   }
@@ -1805,12 +2270,9 @@ async function submit() {
   saving.value = true
   try {
     const res = await store.saveSource(payload, props.source ? props.source.id : '')
-    if (sourceApproved.value && sensitiveChanged.value.any) {
-      if (res && res.status === 'pending_approval') app.t('已保存：敏感字段已更新，采集源已提交重新审批（当前停用）')
-      else if (res && res.status === 'rejected') app.t('已保存：敏感字段已更新，但自动检查未通过：' + (res.reject_reason || ''), 'error')
-      else app.t('已保存：敏感字段已更新，等待重新审批')
-    } else {
-      app.t(props.source ? '采集源已更新' : '采集源已创建（草稿）')
+    /* 成功静默（抽屉关闭=已保存）；敏感重审自动检查未通过才 error 提示 */
+    if (sourceApproved.value && sensitiveChanged.value.any && res && res.status === 'rejected') {
+      app.t('已保存：敏感字段已更新，但自动检查未通过：' + (res.reject_reason || ''), 'error')
     }
     emit('saved')
   } catch (e) {

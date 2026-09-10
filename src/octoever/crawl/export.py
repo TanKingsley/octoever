@@ -135,7 +135,8 @@ def render_rows(rows: list[dict], fmt: str) -> bytes:
 
 
 # 入口链接导出列（固定顺序即 CSV 表头；id 属内部键不导，与快照列跳过内部键同口径）
-URL_EXPORT_COLS = ("url", "url_desc", "url_type", "enabled", "remark", "template_id", "created_at")
+# col_type=栏目类型（主题标注，v0.47）；旧行无值导空单元格
+URL_EXPORT_COLS = ("url", "url_desc", "url_type", "col_type", "enabled", "remark", "template_id", "created_at")
 
 
 def url_rows_csv(urls: list[dict]) -> bytes:

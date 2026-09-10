@@ -684,22 +684,37 @@ def list_occurrences(tenant_id: str, source_id: str | None = None, page: int = 1
         session.close()
 
 
-def delete_runs(tenant_id: str, ids: list) -> tuple[int, list[int], list[int]]:
-    """批量删除任务历史行（crawl_runs，append-only 台账清理）。
+def delete_runs(tenant_id: str, ids: list) -> dict:
+    """批量删除任务历史行（crawl_runs，append-only 台账清理）+ **级联清理该任务的留存快照 / 导出产物**。
 
-    只删 crawl_runs 记录行本身；留存快照（crawl_versions）/ 已落库业务表数据保留不动
-    （快照在源档案「版本」下仍可查/导，落库表数据属业务库）。运行中的行跳过不删
-    （runner 收尾仍需回写该行，删了会静默丢状态）。**在用的持续任务父行**（其源仍
-    approved+enabled）计入 `skipped_continuous` 跳过不删——持续任务正被调度，先停用/删源
-    再清理；源已删/停用的父行删除并级联删其轮次账本。不存在/非本租户 id 幂等忽略。
-    返回 (deleted, skipped_running_ids, skipped_continuous_ids)。
+    删掉的东西：
+    - `crawl_runs` 记录行本身（持续父行另级联删其轮次账本 crawl_run_rounds）；
+    - **留存快照** `crawl_versions`（`task_id = str(run_id)` 精确定位）—— 见
+      `versioning.delete_snapshots_for_runs`。注意连带后果：源档案「版本」页、NL2SQL
+      **as-of 时间回溯**点（`latest_snapshot_before`）、`output.mode=none` 的导出兜底都会少掉
+      这些版本 —— 用户已确认「删任务要同步删快照」；
+    - **导出产物文件** `data/{tenant}/crawl_export/{run_id}_{date}.{csv,xlsx}`（文件名前缀即
+      run_id，精确归属）。
+    **不动的**：已落库的**业务表数据**（属业务库，与任务台账无关）；抓取**原始 HTML**
+    （按「源 + 日期 + URL hash」存，跨任务共享且同日同 URL 覆盖，**无法按 run 归属** —— 只由
+    `raw_retention_days` TTL 与删源联动清理，见 engine.cleanup_expired_raw）。
+
+    运行中的行跳过不删（runner 收尾仍需回写该行，删了会静默丢状态）。**在用的持续任务父行**
+    （其源仍 approved+enabled）计入 `skipped_continuous` 跳过不删——持续任务正被调度，先停用/删源
+    再清理。不存在/非本租户 id 幂等忽略。
+
+    级联清理在 crawl_runs 行**提交删除之后**执行，且各自失败只记警告不抛（留孤儿快照/文件无害，
+    TTL 会兜底；不能让"行已删掉"的删除操作反过来报失败）。
+    返回 {deleted, skipped_running, skipped_continuous, snapshots, artifacts}。
     """
     try:
         ids = [int(i) for i in (ids or []) if int(i) > 0]
     except (TypeError, ValueError):
-        return (0, [], [])
+        return {"deleted": 0, "skipped_running": [], "skipped_continuous": [],
+                "snapshots": 0, "artifacts": 0}
     if not ids:
-        return (0, [], [])
+        return {"deleted": 0, "skipped_running": [], "skipped_continuous": [],
+                "snapshots": 0, "artifacts": 0}
     session = get_meta_session()
     try:
         rows = session.query(CrawlRun).filter(
@@ -722,12 +737,29 @@ def delete_runs(tenant_id: str, ids: list) -> tuple[int, list[int], list[int]]:
                 session.query(CrawlRound).filter(CrawlRound.run_id == r.id).delete()
             session.delete(r)
         session.commit()
-        return (len(deletable), running, skipped_continuous)
+        deleted_ids = [r.id for r in deletable]
     except Exception:
         session.rollback()
         raise
     finally:
         session.close()
+
+    # 行已删定，再做不可归属回滚的清理（懒 import 避免模块循环）
+    snapshots = artifacts_removed = 0
+    if deleted_ids:
+        try:
+            from .versioning import delete_snapshots_for_runs
+            snapshots = delete_snapshots_for_runs(tenant_id, deleted_ids)
+        except Exception:
+            logger.warning("任务留存快照级联删除异常: tenant=%s", tenant_id, exc_info=True)
+        try:
+            from .artifacts import remove_run_artifacts
+            artifacts_removed = remove_run_artifacts(tenant_id, deleted_ids)
+        except Exception:
+            logger.warning("任务导出产物级联删除异常: tenant=%s", tenant_id, exc_info=True)
+    return {"deleted": len(deleted_ids), "skipped_running": running,
+            "skipped_continuous": skipped_continuous,
+            "snapshots": snapshots, "artifacts": artifacts_removed}
 
 
 def _source_still_active(tenant_id: str, source_id: str) -> bool:

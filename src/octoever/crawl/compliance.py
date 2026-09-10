@@ -19,11 +19,12 @@ import urllib.parse
 
 from .robots import origin_of, parse_robots, robots_allows
 from .security import extract_host, find_blacklisted, host_in_allowed
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 
 logger = logging.getLogger(__name__)
 
 _MAX_PROBE = 5  # 可达性探测的种子数上限，控制单次提交的等待时间
-_UA_DEFAULT = "OctoEverDataBot/1.0"
+_UA_DEFAULT = DEFAULT_UA  # 探测默认 = 真实浏览器 UA（ua.py）
 
 
 async def _httpx_fetcher(url: str, *, timeout: float, user_agent: str,
@@ -130,6 +131,14 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
     selector = (parse_cfg.get("selector") or "").strip()
     data_path = (parse_cfg.get("data_path") or "").strip()
     url_field = (parse_cfg.get("url_field") or "").strip() or "url"
+    html_under_json = parse_cfg.get("html_under_json") is True  # data_path 落点是 HTML 字符串 → selector 二次抽链
+    # 跨站规则源（v0.49）：列表选择器/JSON 路径落在各归属站的 parse_default，base parse 常空或只对应
+    # 单站 —— 用单一 base 对全部种子采样必把异构站判 0 命中误拒。有真实规则条目 → 跳过此 per-site
+    # 判段（结构/robots/可达性等安全检查照常），命中改由引擎运行时按 URL 归属验证。
+    rules = source.get("parse_rules")
+    if isinstance(rules, list) and any(
+            isinstance(r, dict) and r.get("domains") and isinstance(r.get("parse"), dict) for r in rules):
+        return True, "跳过（跨站规则源：列表解析在各站点默认中，运行时按 URL 归属逐站命中）"
     if source.get("type") != "list_page" or not (selector or data_path):
         return True, "跳过（非列表页或无选择器/JSON 路径配置）"
     seeds = [s for s in source.get("seeds") or [] if s][:_MAX_PROBE]
@@ -142,6 +151,15 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
                 return False, f"选择器探测页为空: {seed}"
             use_json = bool(data_path) or body.lstrip().startswith(("{", "["))
             if use_json:
+                if html_under_json and data_path:
+                    # JSON 壳裹 HTML（异步 CMS 列表）：与运行时同口径——data_path 字段作 HTML、selector 二次抽链
+                    from .parser import extract_links_from_json_html
+
+                    urls = extract_links_from_json_html(body, data_path=data_path, selector=selector)
+                    if urls:
+                        return True, f"列表接口命中 {len(urls)} 个条目（{seed}）"
+                    what = f"data_path=`{data_path}` selector=`{selector or '（未填）'}`（html_under_json：该字段应为 HTML 片段）"
+                    return False, f"列表接口 `{seed}` 未抽到条目（{what}）——路径/选择器可能不匹配或接口结构变动"
                 from .parser import extract_urls_from_json  # 与运行时同口径（JSON 列表抽条目 URL）
 
                 urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field)

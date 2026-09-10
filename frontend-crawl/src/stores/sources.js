@@ -2,6 +2,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useAppStore } from './app.js'
+import { setReservedFieldNames } from '../utils/parseProfile.js'  // 配置下发 → 字段保留名（单一事实源在后端）
 
 export const STATUS_LABEL = {
   draft: '草稿',
@@ -194,7 +195,6 @@ export const useSourceStore = defineStore('sources', () => {
       ? await app.api('/api/v1/crawl/templates/' + id, { method: 'PUT', body: payload })
       : await app.api('/api/v1/crawl/templates', { method: 'POST', body: payload })
     const j = await r.json()
-    app.t(id ? '模板已更新' : '模板已保存')
     await loadTemplates()
     return j
   }
@@ -212,7 +212,6 @@ export const useSourceStore = defineStore('sources', () => {
   async function duplicateTemplate(id) {
     const r = await app.api('/api/v1/crawl/templates/' + id + '/duplicate', { method: 'POST' })
     const j = await r.json()
-    app.t('已复制模板，可在「复制模板」弹窗基础上修改')
     await loadTemplates()
     return j
   }
@@ -229,6 +228,9 @@ export const useSourceStore = defineStore('sources', () => {
       const r = await app.api('/api/v1/crawl/config')
       crawlConfig.value = await r.json()
     } catch { crawlConfig.value = {} }
+    /* 自定义字段保留名下发给 parseProfile（字段表行内红字 + 保存前拦截）——单一事实源在后端，
+       这里只做装载；失败走空表 = 不提示（降级也不误报）。 */
+    setReservedFieldNames(crawlConfig.value.reserved_field_names)
   }
 
   async function setExtractionLink(enabled) {
@@ -236,7 +238,6 @@ export const useSourceStore = defineStore('sources', () => {
       const r = await app.api('/api/v1/crawl/config/extraction_link',
                               { method: 'PUT', body: { enabled } })
       const j = await r.json()
-      app.t(enabled ? '已开启闭环联动：落库表将自动注册数据源 + 入 schema' : '已关闭闭环联动：爬虫仅落库，独立运行')
       crawlConfig.value = { ...(crawlConfig.value || {}), extraction_link: j.extraction_link }
     } catch (e) {
       app.t(e.message, 'error')
@@ -249,7 +250,6 @@ export const useSourceStore = defineStore('sources', () => {
       const r = await app.api('/api/v1/crawl/config/auto_approve',
                               { method: 'PUT', body: { enabled } })
       const j = await r.json()
-      app.t(enabled ? '已开启自动审批：合规检查通过后直接批准，无需人工审批' : '已关闭自动审批：恢复完整审批流')
       crawlConfig.value = { ...(crawlConfig.value || {}), auto_approve: j.auto_approve }
     } catch (e) {
       app.t(e.message, 'error')
@@ -415,16 +415,13 @@ export const useSourceStore = defineStore('sources', () => {
   async function submitSource(id) {
     const r = await app.api('/api/v1/crawl/sources/' + id + '/submit', { method: 'POST' })
     const j = await r.json()
-    if (j.status === 'pending_approval') app.t('已提交审核，自动检查通过，等待超管审批')
-    else if (j.status === 'rejected') app.t('自动检查未通过：' + (j.reject_reason || ''), 'error')
-    else app.t('已提交审核：' + (j.status || ''))
+    if (j.status === 'rejected') app.t('自动检查未通过：' + (j.reject_reason || ''), 'error')
     await loadAll()
     return j
   }
 
   async function approveSource(id) {
     await app.api('/api/v1/crawl/sources/' + id + '/approve', { method: 'POST' })
-    app.t('采集源已批准启用')
     await loadAll()
   }
 
@@ -438,7 +435,6 @@ export const useSourceStore = defineStore('sources', () => {
     try {
       /* 不带 fetch_limit → 后端按「源级单轮抓取条数（表单可设）> 全局默认 2000」解析 */
       await app.api('/api/v1/crawl/sources/' + id + '/run', { method: 'POST' })
-      app.t('已触发抓取，稍后刷新查看结果')
     } catch (e) {
       app.t(e.message, 'error')
     }
@@ -452,8 +448,9 @@ export const useSourceStore = defineStore('sources', () => {
     await app.api('/api/v1/crawl/sources/' + id + '/run', { method: 'POST', _silent: true })
   }
 
-  /* 任务历史「批量删除记录」：POST /tasks/batch-delete（editor+），删 crawl_runs 台账行。
-     返回 {deleted, skipped_running, skipped_continuous}；留存快照 / 落库表数据不动。
+  /* 任务历史「批量删除记录」：POST /tasks/batch-delete（editor+），删 crawl_runs 台账行
+     **并级联删该任务的留存快照（crawl_versions）与导出产物文件**；已落库业务表数据不动。
+     返回 {deleted, skipped_running, skipped_continuous, snapshots, artifacts}。
      skipped_continuous=在用（源仍启用调度）的持续任务父行，调用方提示先停用源再清理。 */
   async function deleteTasks(ids) {
     const r = await app.api('/api/v1/crawl/tasks/batch-delete', { method: 'POST', body: { ids } })
@@ -463,7 +460,6 @@ export const useSourceStore = defineStore('sources', () => {
   async function toggleEnabled(src) {
     try {
       await app.api('/api/v1/crawl/sources/' + src.id, { method: 'PUT', body: { enabled: !src.enabled } })
-      app.t(src.enabled ? '已暂停调度，定时配置保留，可随时恢复' : '已恢复调度')
     } catch (e) {
       app.t(e.message, 'error')
     }
@@ -473,7 +469,6 @@ export const useSourceStore = defineStore('sources', () => {
   /* 超管手动恢复被反爬自动暂停的采集源：清暂停态、冷却期立即解除（后端 POST /sources/{id}/resume） */
   async function resumeSource(id) {
     await app.api('/api/v1/crawl/sources/' + id + '/resume', { method: 'POST' })
-    app.t('已恢复采集，反爬冷却期立即解除')
     await loadAll()
   }
 
@@ -482,7 +477,6 @@ export const useSourceStore = defineStore('sources', () => {
   async function resetSeen(sourceId) {
     const r = await app.api('/api/v1/crawl/sources/' + sourceId + '/seen', { method: 'DELETE' })
     const j = await r.json()
-    app.t('已重置增量基线，下一轮将全量重抓')
     await loadSources(true)
     return j
   }
@@ -492,7 +486,6 @@ export const useSourceStore = defineStore('sources', () => {
   async function restoreVersion(id) {
     const r = await app.api('/api/v1/crawl/versions/' + id + '/restore', { method: 'POST' })
     const j = await r.json()
-    app.t(`已恢复到 ${j.target_table}（${j.rows} 行）`)
     return j
   }
 

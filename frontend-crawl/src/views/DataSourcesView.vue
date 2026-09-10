@@ -67,6 +67,10 @@
               @click="doExport">
         <span v-if="exportBusy" class="spinner"></span><span v-else v-html="app.icons.exportFile"></span> 批量导出
       </button>
+      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="维护「栏目类型」建议词表（打标 datalist 与跨站装配共用；改名会同步已打标入口链接）"
+              @click="ui.open('coltypes')">
+        <span v-html="app.icons.settings"></span> 栏目词表
+      </button>
       <button v-if="dsStore.canWrite" class="btn btn-primary btn-sm" @click="$emit('new')">
         <span v-html="app.icons.plus"></span> 新建站点
       </button>
@@ -248,6 +252,7 @@
       <span class="hint">已选 <strong class="mono-num">{{ sel.length }}</strong> 个站点</span>
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
       <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
+      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy" @click="exportSelected"><span v-if="exportBusy" class="spinner"></span>导出所选</button>
       <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
       <button class="btn btn-ghost btn-sm" @click="sel = []">取消选择</button>
     </div>
@@ -329,6 +334,14 @@ function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 async function doExport() {
   exportBusy.value = true
   try { await dsStore.exportSites('csv') } catch { /* 已在 store 内 toast */ }
+  finally { exportBusy.value = false }
+}
+
+/* 导出所选站点（勾选 → 底部批量栏，复用整表导出端点 + ids 子集；admin+） */
+async function exportSelected() {
+  if (!sel.value.length) return
+  exportBusy.value = true
+  try { await dsStore.exportSites('csv', sel.value) } catch { /* 已在 store 内 toast */ }
   finally { exportBusy.value = false }
 }
 

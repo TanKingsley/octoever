@@ -3,7 +3,8 @@
 - 产物目录：`crawl_export_dir` 非空 → {dir}/{tenant_id}；空 → {project_root}/data/{tenant_id}/crawl_export；
 - 文件名：`{run_id}_{yyyymmdd}.{csv|xlsx}`（run_id 全局唯一，天然不撞）；
 - `write_artifact_bytes` 原子写（同目录 .tmp → os.replace），防半截文件被读；
-- `cleanup_expired_export` 仿 engine.cleanup_expired_raw 按文件 mtime 过期清理（TTL 日粒度）。
+- `cleanup_expired_export` 仿 engine.cleanup_expired_raw 按文件 mtime 过期清理（TTL 日粒度）；
+- `remove_run_artifacts` 按 run_id 精确删除（任务删除级联用，与 TTL 无关）。
 """
 
 from __future__ import annotations
@@ -66,6 +67,35 @@ def write_artifact_bytes(tenant_id: str, run_id, fmt: str, day: str, data: bytes
     os.replace(tmp, final)
     logger.info("[crawl] 文件输出产物已写入: %s (%d bytes)", final, len(data))
     return final
+
+
+def remove_run_artifacts(tenant_id: str, run_ids) -> int:
+    """删除这些 run 的导出产物文件（`{run_id}_*`，含 .tmp），返回删除数。
+
+    任务删除级联用：产物文件名前缀即 run_id（全局唯一，见 artifact_path），天然可按任务精确
+    归属 —— 比快照更干净。目录不存在 → 0；单个文件 OSError 只记警告跳过（删任务不该被磁盘
+    状态挡住）；无匹配文件也返回 0（mode≠file 的任务本就没有产物）。
+    """
+    root = export_root(tenant_id)
+    if not root.exists():
+        return 0
+    removed = 0
+    for rid in (run_ids or []):
+        try:
+            key = int(rid)
+        except (TypeError, ValueError):
+            continue
+        for p in root.glob(f"{key}_*"):
+            if not p.is_file():
+                continue
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                logger.warning("[crawl] 导出产物删除失败: %s", p, exc_info=True)
+    if removed:
+        logger.info("[crawl] 任务级联删除导出产物: tenant=%s, files=%d", tenant_id, removed)
+    return removed
 
 
 def cleanup_expired_export(tenant_id: str, ttl_days: int = 0) -> int:

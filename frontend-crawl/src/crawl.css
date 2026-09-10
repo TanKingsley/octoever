@@ -402,6 +402,11 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* ── 必填校验：红星 + 未填输入框标红 ── */
 .form-label .req{color:var(--c-required);font-weight:700}
 .req-invalid{border-color:var(--c-required)!important;background:color-mix(in srgb,var(--c-required) 5%,transparent)!important}
+/* 字段级错误：就地文案（红） + 定位闪烁（fieldError.js 落地）——输入类问题不再只靠 toast */
+.field-err{color:var(--c-required);font-size:11.5px;line-height:1.45;margin-top:5px;display:flex;align-items:flex-start;gap:5px}
+.field-err::before{content:'⚠';font-size:11px;flex:none;line-height:1.5}
+@keyframes fieldBlink{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--c-required) 55%,transparent)}}
+.field-blink{animation:fieldBlink .5s ease-in-out 2;border-radius:inherit}
 .drawer-body{flex:1;overflow-y:auto;padding:6px 18px 18px}
 .drawer-sec{font-size:11px;font-weight:700;letter-spacing:.06em;color:var(--c-text-muted);text-transform:uppercase;margin:16px 0 4px;padding-bottom:4px;border-bottom:1px solid var(--c-border-light)}
 .drawer-sec:first-child{margin-top:14px}
@@ -555,6 +560,10 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-url-head .u-url{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--c-text)}
 .ds-url-head .u-time{flex:none;font-size:10.5px;white-space:nowrap;opacity:.8}  /* 入口链接创建时间（2026-09-03） */
 .ds-url-head .u-type{flex:none;font-size:10.5px}
+/* 栏目类型（col_type）chip：与 .u-type（页面结构）并排，主题向打标，空=不显示（2026-09-08） */
+.ds-url-head .u-col{flex:none;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--c-accent) 12%,transparent);
+  color:var(--c-accent);border:1px solid color-mix(in srgb,var(--c-accent) 26%,transparent);padding:1px 8px}
+.u-col-filter{max-width:200px;font-size:12px;flex-shrink:0}
 .ds-url-sub{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:11.5px}
 .ds-url-sub .spacer{flex:1}
 /* 抽屉 Tab3：关联采集源列表 */
@@ -988,7 +997,9 @@ td .zero{color:var(--c-warning);font-weight:600}
   display:flex;align-items:center;justify-content:center;margin-top:2px}
 .preset-fields{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:10px 14px;min-width:0}
 .preset-fields .form-group{margin-bottom:0}
+.preset-fields .full{grid-column:1/-1}
 .preset-fields .form-select{width:100%}
+.preset-fields .chk-row{padding-top:24px}   /* 「启用」与右侧「栏目类型」label 同基线（与详情抽屉 url-edit-fields 对齐口径一致） */
 .preset-empty{display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;
   padding:34px 16px;background:var(--c-surface-alt);border:1px dashed var(--c-border);border-radius:12px}
 .preset-empty .icon{width:40px;height:40px;border-radius:50%;background:var(--c-accent-light);
@@ -1042,7 +1053,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .heatmap-cell.selected{outline:2px solid var(--c-accent);outline-offset:1px}
 
 /* ── 模式选择卡（新建弹窗首屏） ── */
-.mode-selector{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding:20px 24px}
+.mode-selector{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:20px 24px}
 .mode-card{border:2px solid var(--c-border);border-radius:12px;padding:18px;cursor:pointer;transition:all .2s;position:relative}
 .mode-card:hover{border-color:var(--c-accent-soft)}
 .mode-card.selected{border-color:var(--c-accent);background:var(--c-accent-light)}
@@ -1106,6 +1117,20 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pick-title{font-size:16px;font-weight:700;color:var(--c-text);margin-bottom:6px}
 .pick-sub{font-size:12px;line-height:1.6}
 .quick-form{padding-top:2px}
+
+/* ── ASSEMBLE 屏（v0.47）：按栏目类型跨站装配集合源 ── */
+.assemble-form{padding:8px 0 4px}
+.assemble-type-wrap{max-width:460px}
+.assemble-stat{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--c-text);flex-wrap:wrap}
+.assemble-stat .qm-n{color:var(--c-accent);font-weight:700;font-size:14px}
+.assemble-sites{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.assemble-site-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--c-border);
+  background:var(--c-surface-alt);border-radius:10px;padding:7px 10px;font-size:12px;min-width:0}
+.assemble-site-chip b{color:var(--c-text);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.assemble-site-chip .mono{font-size:10.5px;color:var(--c-text-muted);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;max-width:220px}
+.assemble-chip-count{flex:none;background:color-mix(in srgb,var(--c-accent) 14%,transparent);color:var(--c-accent);
+  border-radius:10px;padding:1px 8px;font-size:11px;font-weight:600}
 
 /* ── 响应式补充（并入既有断点语义） ── */
 @media (max-width:768px){
@@ -2005,14 +2030,42 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pf-del:hover{color:#e5534b;background:rgba(229,83,75,.13);border-color:rgba(229,83,75,.28)}
 .pf-add{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--c-accent);background:transparent;border:1px dashed var(--c-accent);border-radius:7px;padding:5px 13px;cursor:pointer;transition:all .15s ease}
 .pf-add:hover{background:var(--c-accent-soft)}
-/* 默认抓取字段开关（标题/正文）：checkbox + 名称 + 灰字说明一行，行间发丝分隔 */
-.pf-flag{display:flex;align-items:flex-start;gap:12px;padding:5px 2px;font-size:12px;line-height:1.75}
-.pf-flag + .pf-flag{border-top:1px dashed var(--c-border);margin-top:2px;padding-top:9px}
+/* 自定义字段名自检（v0.51）：保留名 / 重名 → 名字框红框 + 该行下方整行红字。
+   红字**不进 .pf-row 网格**（第 1 列 minmax(88px,120px)，长文案会挤成竖条），
+   改作行的兄弟节点整宽铺开，行高临时长一档，问题消失即回收。 */
+.pf-rowerr{font-size:11px;line-height:1.5;color:var(--c-required);margin:-3px 0 8px;padding-left:2px}
+.pf-row .form-input.is-bad{border-color:var(--c-required)}
+/* v0.51 源表单「内容提取配置」卡（默认字段 + 自定义字段同卡）。.pf-* 是写死的自定义表网格（字段名/类型/
+   规则/删除），默认字段少了「类型」多了「留空时」→ 另起一组 .ce-* 网格；.pf-add/.pf-del/.pf-block 全复用。
+   默认字段每行 = 启用勾选(34px) + 字段名 + 选择器 + 留空回退说明，四列与 .pf-* 有意对齐成一张卡的观感。 */
+.ce-block{border:1px dashed var(--c-border);border-radius:9px;background:var(--c-surface-alt);padding:11px 12px 9px;margin-bottom:2px}
+.ce-sub{font-size:11.5px;font-weight:600;color:var(--c-text-secondary);margin:2px 0 6px}
+.ce-sub-h{font-weight:400;color:var(--c-hint)}
+.ce-sub-t{margin-top:12px;padding-top:10px;border-top:1px dashed var(--c-border)}
+.ce-head,.ce-row{display:grid;grid-template-columns:34px minmax(44px,58px) minmax(0,1fr) minmax(132px,206px);gap:8px;align-items:center}
+.ce-head{color:var(--c-hint);font-size:11px;margin:2px 0 5px}
+.ce-row{margin-bottom:7px}
+.ce-row .form-input{width:100%;padding:6px 9px;font-size:12px}
+.ce-chk{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;margin:0}
+.ce-chk input[type=checkbox]{width:14px;height:14px;accent-color:var(--c-accent);cursor:pointer;margin:0}
+.ce-name{font-size:12.5px;font-weight:600;color:var(--c-text)}
+.ce-fb{font-size:11px;color:var(--c-hint);line-height:1.5}
+.ce-fb code{font-family:var(--font-mono);font-size:10.5px;color:var(--c-text-secondary);background:var(--c-surface);border:1px solid var(--c-border);border-radius:4px;padding:0 3px}
+.ce-na{font-size:11.5px;color:var(--c-hint)}
+/* 卡脚说明：关掉字段时切警告色 —— 「选择器不执行」是静默的，必须自己跳出来 */
+.ce-note{font-size:11px;color:var(--c-hint);line-height:1.6;margin:2px 0 4px;padding-top:8px;border-top:1px dashed var(--c-border)}
+.ce-note.off{color:var(--c-warning-strong,var(--c-warning));font-weight:500}
+.ce-note:empty{display:none}
+/* 台账层「撤销本层开关声明」（LedgerParseEditor）：声明式的那层没有折叠头了，改由这个按钮把
+   include_* 键删回不声明 —— 只在已声明时出现，故不占常态版面 */
+.ce-reset{margin:0 0 6px;padding:3px 9px;font-size:11px;font-family:inherit;cursor:pointer;
+  color:var(--c-text-secondary);background:var(--c-surface);border:1px solid var(--c-border);border-radius:6px}
+.ce-reset:hover{color:var(--c-accent);border-color:var(--c-accent);background:var(--c-accent-soft)}
+/* checkbox + 名称（.pf-flag-box/.pf-flag-name）：v0.51 起只剩「该路径是 HTML 片段」一处用；
+   原「默认抓取字段」两行开关（.pf-flag/.pf-flag-note）随合并进 .ce-* 卡而删除。 */
 .pf-flag-box{display:inline-flex;align-items:center;gap:7px;cursor:pointer;flex:none;margin:0;padding-top:1px}
 .pf-flag-box input[type=checkbox]{width:14px;height:14px;accent-color:var(--c-accent);cursor:pointer;margin:0}
 .pf-flag-name{font-size:12.5px;font-weight:600;color:var(--c-text)}
-.pf-flag-note{color:var(--c-hint);font-size:11px}
-.pf-flag-note code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;color:var(--c-text-secondary);background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:4px;padding:0 3px}
 
 /* ════ 真·单行持续任务（任务历史单行视图，2026-09-05）
    持续父行（continuous=1）= 一条常驻行并多轮：触发列改紫色「持续 · 定时」徽标、
@@ -2121,3 +2174,110 @@ td .zero{color:var(--c-warning);font-weight:600}
   .nav-item, .icon-btn, .wb-quick .btn, .ds-card-grid .site-card, .source-card,
   .sidebar-fold-btn, .btn, .table-wrap{ touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 }
+
+/* ── 栏目类型词表管理（ColTypeVocabModal）—— 词条行编辑/排序，复用 drawer/icon-btn/form-input ── */
+.drawer.coltype-drawer{width:min(480px,94vw)}
+.coltype-note{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:2px 0 10px}
+.coltype-list{display:flex;flex-direction:column;gap:6px;margin-bottom:12px;max-height:46vh;overflow:auto;padding-right:2px}
+.coltype-row{display:flex;align-items:center;gap:8px}
+.coltype-order{display:flex;flex-direction:column;gap:2px}
+.coltype-order .icon-btn{width:22px;height:15px;min-height:0;padding:0;font-size:11px;line-height:1;border:none;border-radius:4px;background:transparent;color:var(--c-text-muted)}
+.coltype-order .icon-btn:hover:not(:disabled){background:var(--c-accent-light);color:var(--c-accent)}
+.coltype-order .icon-btn:disabled{opacity:.35;cursor:not-allowed}
+.coltype-input{flex:1;min-width:0}
+
+/* ── 栏目类型可编辑组合框（ColTypeField.vue）—— 替换原生 <datalist> 三处，2026-09-08
+   原生 datalist 选中后无法再点开换选 / 已选项仍留在候选 → 自绘列表。trigger 仍是 form-input
+   可编辑文本框（保留自由键入新值自动并入词表）；右侧 ▾ 恒可重开、× 清除；候选剔除当前已选项。
+   面板 Teleport 到 body + fixed，同 SiteSelect(.ssel-*) 范式，配色全走 --c-token 浅深同步。 */
+.cs{position:relative;width:100%;min-width:0}
+.cs .form-input{padding-right:60px;text-overflow:ellipsis}   /* 给右侧 ▾/× 让位 */
+.cs .form-input:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--c-accent) 25%,transparent);border-color:var(--c-accent)}
+.cs-caret,.cs-clear{position:absolute;top:50%;transform:translateY(-50%);display:flex;align-items:center;
+  justify-content:center;padding:0;border:none;background:transparent;cursor:pointer;line-height:0;z-index:2}
+.cs-clear{right:30px;width:20px;height:20px;border-radius:6px;color:var(--c-text-muted)}
+.cs-clear:hover{color:var(--c-text);background:var(--c-surface-alt)}
+.cs-clear svg{width:12px;height:12px}
+.cs-caret{right:7px;width:24px;height:28px;border-radius:6px;color:var(--c-text-muted)}
+.cs-caret:hover{color:var(--c-accent);background:var(--c-accent-light)}
+.cs-caret-i{width:0;height:0;border-left:4.5px solid transparent;border-right:4.5px solid transparent;
+  border-top:5.5px solid currentColor;transition:transform .15s}
+.cs-caret.up .cs-caret-i{transform:rotate(180deg)}
+.cs-panel{position:fixed;margin:0;padding:6px;z-index:400;box-sizing:border-box;overflow:auto;max-height:240px;
+  background:color-mix(in srgb,var(--wb-bg) 97%,transparent);
+  border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--wb-shadow)}
+.cs-item{display:flex;align-items:center;width:100%;padding:6px 10px;box-sizing:border-box;border:0;border-radius:6px;
+  background:transparent;color:var(--c-text);font:inherit;font-size:13px;text-align:left;cursor:pointer;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s}
+.cs-item:hover,.cs-item.hi{background:var(--c-accent-light)}
+.cs-item.hi{outline:none}
+.cs-empty{padding:8px 10px;font-size:12px;color:var(--c-text-muted);line-height:1.5}
+.cs-empty b.cs-q{color:var(--c-text);font-weight:600}
+
+/* ── 入口链接 行内/顶部直接编辑（2026-09-08 取代居中弹窗；字段网格=UrlLinkEditor.vue）── */
+.ds-url-item.editing{border-color:var(--c-accent);box-shadow:0 0 0 1px var(--c-accent) inset}
+.ds-url-item.editing .icon-btn{opacity:.4;cursor:not-allowed}
+.url-edit-sep{border-top:1px dashed var(--c-border);margin:10px 0 2px}
+.url-edit-card{border:1px solid var(--c-border);border-radius:10px;background:var(--c-surface);padding:12px 14px;margin:0 0 12px;box-shadow:var(--wb-shadow)}
+.url-edit-card-head{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}
+.url-edit-card-head b{color:var(--c-text)}
+.url-edit-card-head .hint{font-size:11.5px;line-height:1.5}
+.url-edit-fields{gap:0 16px}
+.url-edit-fields .form-group{margin-bottom:10px}
+.url-edit-fields .chk-row{padding-top:24px}   /* 与左侧「栏目类型」label 同基线（成对占一行） */
+.url-edit-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px}
+.ds-url-item .url-edit-foot{margin-bottom:2px}
+/* v0.49.1 入口链接级解析覆盖（urls[].parse_override）：行徽标 .u-po + 编辑器（ParseOverrideField）容器 .po-*。
+   徽标取告警琥珀向（与栏目类型 .u-col 的 accent 区分），提示该链接带独立模板。 */
+.ds-url-head .u-po{flex:none;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--c-warning) 13%,transparent);
+  color:var(--c-warning-strong,var(--c-warning));border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);padding:1px 8px}
+/* UrlLinkEditor 字段网格之下的解析覆盖区块（新增卡 / 行内展开共用） */
+.url-edit-po{margin-top:10px;padding-top:10px;border-top:1px dashed var(--c-border)}
+.po-field .po-head{display:flex;align-items:center;gap:10px}
+.po-toggle{display:flex;align-items:flex-start;gap:9px;cursor:pointer;user-select:none}
+.po-toggle>input{margin-top:3px;flex:none}
+.po-toggle-tx{display:flex;flex-direction:column;gap:1px}
+.po-toggle-tx b{font-size:12.5px;color:var(--c-text);font-weight:600}
+.po-toggle-tx small{font-size:11px;color:var(--c-hint);line-height:1.45}
+.po-head .u-po-inline{flex:none;font-size:10px;font-weight:600;margin-left:auto;
+  background:color-mix(in srgb,var(--c-warning) 13%,transparent);color:var(--c-warning-strong,var(--c-warning));
+  border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);padding:1px 8px}
+.po-body{border:1px dashed color-mix(in srgb,var(--c-warning) 34%,var(--c-border));border-radius:8px;
+  padding:10px 12px 4px;margin-top:10px;background:color-mix(in srgb,var(--c-surface) 96%,transparent)}
+.po-body .form-group{margin-bottom:10px}
+/* v0.50 台账层解析编辑器（LedgerParseEditor，卡③/入口覆盖共用）。v0.51 起内芯换成与采集源同款的
+   「内容提取配置」卡（.ce-*，全局可用），旧的折叠「默认抓取字段」头（.lp-fold 系 / .lp-dfbody）已随之删除
+   （折叠的「收起 = 不声明」改由卡底 note + 「撤销本层开关声明」按钮表达）。这里只剩栅格间距微调。 */
+.lp-parse .form-grid{margin-bottom:2px}
+/* v0.50.1 台账解析出处横幅（SourceFormModal 快捷屏 / 简单屏 / ③解析卡）——**置顶 + 高亮**：
+   让「解析从哪来」第一眼可见（此前朴素虚线块贴在表单底部，用户要读到才知解析不在本表单里）。
+   复用 .lock-hint 作基色，再叠 accent 色调 + 左侧 accent 竖条；改回块级流（内容是一整段话 +
+   加粗名，flex 行会把每段拆成各自成列的 flex item）。浅深同步。 */
+.lock-hint.ledger-parse-hint{display:block;margin-top:0;margin-bottom:10px;
+  background:color-mix(in srgb,var(--c-accent) 11%,transparent);
+  border:1px solid color-mix(in srgb,var(--c-accent) 32%,transparent);
+  border-left:3px solid var(--c-accent);border-radius:6px;padding:9px 12px;line-height:1.6}
+.lock-hint.ledger-parse-hint b{color:var(--c-text)}
+.lock-hint.ledger-parse-hint .lph-ico{opacity:.85;margin-right:6px;vertical-align:-2px}
+/* v0.50.1 装配源「站点解析规则」面板（SourceFormModal ③解析卡）：只读规则行 + 刷新按钮。
+   规则行 = 域名（mono）+ 结构键摘要；窄屏域名换行不挤摘要。 */
+/* v0.50.1 装配源解析出处块（③解析卡置顶）——与 .ledger-parse-hint 同款 accent 高亮横幅，
+   让「解析从站点台账实时派生」在本卡第一眼可见（此前贴在表单底部，等于没说）。 */
+.rp-block{margin:0 0 10px;padding:9px 12px;border-radius:6px;line-height:1.6;
+  background:color-mix(in srgb,var(--c-accent) 11%,transparent);
+  border:1px solid color-mix(in srgb,var(--c-accent) 32%,transparent);
+  border-left:3px solid var(--c-accent)}
+.rp-title{font-size:12.5px;font-weight:600;color:var(--c-text);margin-bottom:5px}
+.rp-title .lph-ico{opacity:.85;margin-right:6px;vertical-align:-2px}
+.rp-tag{font-weight:400;font-size:11.5px;color:var(--c-hint)}
+.rp-list{display:flex;flex-direction:column;gap:4px;margin:7px 0 8px}
+.rp-row{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;padding:6px 9px;border-radius:6px;
+  background:var(--c-surface-alt);border:1px solid var(--c-border)}
+.rp-dom{flex:none;font-size:11.5px;color:var(--c-accent);word-break:break-all}
+.rp-sum{font-size:11.5px;color:var(--c-text-secondary);line-height:1.5}
+.rp-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:7px}
+.rp-scope{font-size:11px;color:var(--c-hint)}
+/* v0.50.1 结构性缺参就地红字（勾了 html 片段却缺 data_path/selector）——浅深同步，用 required 色系 */
+.lp-warn{font-size:11.5px;line-height:1.55;color:var(--c-required);padding:7px 10px;border-radius:6px;
+  background:color-mix(in srgb,var(--c-required) 9%,transparent);
+  border:1px solid color-mix(in srgb,var(--c-required) 34%,transparent)}

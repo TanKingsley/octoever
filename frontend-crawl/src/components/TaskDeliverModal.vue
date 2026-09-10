@@ -151,7 +151,6 @@ async function push() {
       target_table: (body.target_table || '').trim(),
       conflict_strategy: body.conflict_strategy || 'skip',
     })
-    app.t(`已推送落库：写入 ${res.target_table} ${res.saved} 行`, 'success')
     pushedMsg.value = `已写入 ${res.target_table}（${res.saved} 行）`
     emit('delivered', res)
     // 刷新本 modal 的投放状态（landed=true），无需关闭即可看到落库信息
@@ -180,7 +179,6 @@ async function download() {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-    app.t('已导出 ' + fmt.value.toUpperCase(), 'success')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   } finally { downloading.value = false }

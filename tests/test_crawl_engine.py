@@ -1,11 +1,21 @@
 """爬取引擎测试 —— robots/parser/fetcher/engine/_read_source 接线。"""
 
 import asyncio
+import json
 import time
+import urllib.parse
 
 import pytest
 
-from octoever.crawl.engine import cleanup_expired_raw, run_crawl
+from octoever.crawl.engine import (
+    _is_paramjson_pagination,
+    _paramjson_page_url,
+    _resolve_parse_for,
+    _rules_of,
+    cleanup_expired_raw,
+    resolve_list_pages,
+    run_crawl,
+)
 from octoever.crawl.parser import (
     api_to_text,
     decode_html,
@@ -20,6 +30,12 @@ from octoever.crawl.robots import RobotsChecker, parse_robots, robots_allows
 
 # ───────────────────────── 工具 ─────────────────────────
 
+def _unit_body(html: str, **meta) -> str:
+    """把 HTML 片段包成「异步 CMS 列表接口」JSON 响应（{code, data:{html, ...}}）。"""
+    data = {"html": html}
+    data.update(meta)
+    return json.dumps({"code": "200", "data": data}, ensure_ascii=False)
+
 class StubFetcher:
     """按 URL 返回 (status, body) 的抓取器桩；记录调用序列。"""
 
@@ -30,6 +46,35 @@ class StubFetcher:
 
     async def fetch(self, url):
         self.calls.append(url)
+        if url in self.fail:
+            raise ConnectionError("conn refused")
+        return self.mapping.get(url, (404, ""))
+
+
+class OverlapFetcher(StubFetcher):
+    """带 per-URL 延迟的抓取桩：验证源内并发（v0.49 引擎源内并发专项）。
+
+    StubFetcher.fetch 无内部 await → 并发任务都到 await 才真正开跑、按序完成，量不出并发。
+    本桩给指定 URL 加 asyncio.sleep，让后发起者先完成 → 能断言真并发峰值 + 乱序完成下
+    仍按发起序消费（consume 是唯一副作用写者）。
+    """
+
+    def __init__(self, mapping=None, fail=None, delays=None):
+        super().__init__(mapping, fail)
+        self.delays = delays or {}
+        self._active = 0
+        self.peak = 0
+        self.done = []  # 完成顺序（fetch 返回时记录）
+
+    async def fetch(self, url):
+        self.calls.append(url)
+        self._active += 1
+        self.peak = max(self.peak, self._active)
+        d = self.delays.get(url, 0)
+        if d > 0:
+            await asyncio.sleep(d)
+        self._active -= 1
+        self.done.append(url)
         if url in self.fail:
             raise ConnectionError("conn refused")
         return self.mapping.get(url, (404, ""))
@@ -213,6 +258,130 @@ class TestEngine:
         assert "crawl:https://example.com/c" in refs
         assert "crawl:https://example.com/a" in refs
 
+    def test_list_page_json_html_field_extracts_details(self, tmp_path):
+        """JSON 壳裹 HTML（html_under_json）：data_path 落点是 HTML 字符串 → 条目选择器二次抽详情链。"""
+        html1 = ('<style>.cf{}</style><div class="page-content"><ul>'
+                 '<li class="cf"><a class="fl" href="/art/a.html">甲</a></li>'
+                 '<li class="cf"><a class="fl" href="/art/b.html">乙</a></li></ul></div>')
+        unit_url = "https://example.com/api/unit?webId=1&pageNo=1"
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            unit_url: (200, _unit_body(html1, total=2)),
+            "https://example.com/art/a.html": (200, DETAIL_HTML),
+            "https://example.com/art/b.html": (200, '<html><body><div class="detail">乙正文</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=[unit_url],
+                               parse={"selector": ".page-content li a.fl", "content_selector": ".detail",
+                                      "data_path": "data.html", "url_field": "url",
+                                      "html_under_json": True, "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        refs = {i["ref"] for i in items}
+        assert refs == {"crawl:https://example.com/art/a.html", "crawl:https://example.com/art/b.html"}
+
+    def test_list_page_json_html_without_flag_is_zero_hit(self, tmp_path):
+        """同响应但不勾 html_under_json → 数组契约落空返回 []（改版/漏配的自然信号，parse_fail 兜底）。"""
+        html1 = ('<div class="page-content"><ul><li class="cf"><a class="fl" href="/art/a.html">甲</a></li></ul></div>')
+        unit_url = "https://example.com/api/unit?webId=1&pageNo=1"
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            unit_url: (200, _unit_body(html1, total=1)),
+        })
+        src = _approved_source(type="list_page", seeds=[unit_url],
+                               parse={"selector": ".page-content li a.fl", "content_selector": ".detail",
+                                      "data_path": "data.html", "url_field": "url", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert items == []
+
+    def test_list_page_json_html_pagination_n(self, tmp_path):
+        """{n} URL 编号翻页打到 JSON 接口：pageNo 每页自增，末页空 data.html → added==0 断链不空打。"""
+        unit_tpl = "https://example.com/api/unit?webId=1&pageNo={n}"
+        page1 = _unit_body('<div class="page-content"><ul>'
+                           '<li class="cf"><a class="fl" href="/art/a.html">甲</a></li>'
+                           '<li class="cf"><a class="fl" href="/art/b.html">乙</a></li></ul></div>', total=20)
+        page2 = _unit_body('<div class="page-content"><ul>'
+                           '<li class="cf"><a class="fl" href="/art/c.html">丙</a></li></ul></div>', total=20)
+        page3 = _unit_body('<style></style><div class="page-content"></div>', total=20)  # 末页：200 + 空列表
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/api/unit?webId=1&pageNo=1": (200, page1),
+            "https://example.com/api/unit?webId=1&pageNo=2": (200, page2),
+            "https://example.com/api/unit?webId=1&pageNo=3": (200, page3),
+            "https://example.com/art/a.html": (200, DETAIL_HTML),
+            "https://example.com/art/b.html": (200, '<html><body><div class="detail">乙正文</div></body></html>'),
+            "https://example.com/art/c.html": (200, '<html><body><div class="detail">丙正文</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/api/unit?webId=1&pageNo=1"],
+                               parse={"selector": ".page-content li a.fl", "content_selector": ".detail",
+                                      "data_path": "data.html", "url_field": "url",
+                                      "html_under_json": True, "pagination": unit_tpl, "max_pages": 3})
+        items = self._run(src, f, tmp_path)
+        refs = {i["ref"] for i in items}
+        assert {"crawl:https://example.com/art/a.html", "crawl:https://example.com/art/b.html",
+                "crawl:https://example.com/art/c.html"} <= refs
+        # pageNo=3 空列表页被抓（触发 added==0 断链），pageNo=4 绝不空打
+        assert "https://example.com/api/unit?webId=1&pageNo=3" in f.calls
+        assert not any("pageNo=4" in c for c in f.calls)
+
+    def test_paramjson_page_url_rewrites_only_page_no(self):
+        """paramJson 片段翻页：原位改写种子 query 的 paramJson.pageNo，其余参数与 JSON 键保留。"""
+        pjson1 = '{"pageNo":1,"pageSize":15,"flag":1}'
+        seed = ("https://gov.example/api-gateway/jpaas-publish-server/front/page/build/unit"
+                "?parseType=bulidstatic&webId=3233&pageId=1229098252&paramJson="
+                + urllib.parse.quote(pjson1))
+        assert not _is_paramjson_pagination("a.next")
+        assert not _is_paramjson_pagination("page/{n}")
+        assert _is_paramjson_pagination('{"pageNo":{n},"pageSize":15}')
+        assert _is_paramjson_pagination('"paramJson":{"pageNo":{n}}')
+        u2 = _paramjson_page_url(seed, '"paramJson":{"pageNo":{n},"pageSize":15}', 2)
+        parts = urllib.parse.urlsplit(u2)
+        q = dict(urllib.parse.parse_qsl(parts.query))
+        assert q["parseType"] == "bulidstatic" and q["webId"] == "3233"  # 顶层参数原样保留
+        assert json.loads(urllib.parse.unquote(q["paramJson"])) == \
+            {"pageNo": 2, "pageSize": 15, "flag": 1}  # 键合并且 pageNo/pageSize 覆盖
+        assert u2 != seed and "pageNo=1" not in u2
+        # 裸 n 占位（不带花括号）同样改写 pageNo —— 用户原始配置形态
+        ub = _paramjson_page_url(seed, '{"pageNo":n,"pageSize":15}', 3)
+        qb = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(ub).query))
+        assert json.loads(urllib.parse.unquote(qb["paramJson"])) == {"pageNo": 3, "pageSize": 15, "flag": 1}
+        # 非法片段 → None（该页跳过不误抓）；suffix 形态不属本 helper 范围同样不产 URL
+        assert _paramjson_page_url(seed, "page/{n}", 2) is None
+        assert _paramjson_page_url(seed, '{"pageNo":notjson', 2) is None
+        assert _paramjson_page_url(seed, '"paramJson":["a"]', 2) is None  # 补丁非 dict
+
+    def test_list_page_paramjson_pagination(self, tmp_path):
+        """{n} 片段翻页到 Jpaas unit 接口：引擎把种子 query 的 paramJson.pageNo 逐页改写并续抓。"""
+        pjson1 = '{"pageNo":1,"pageSize":15}'
+        seed = ("https://example.com/api-gateway/front/page/build/unit?parseType=bulidstatic&pageId=1229098252"
+                "&paramJson=" + urllib.parse.quote(pjson1))
+        page_tpl = '"paramJson":{"pageNo":{n},"pageSize":15}'
+        page2 = _paramjson_page_url(seed, page_tpl, 2)
+        page3 = _paramjson_page_url(seed, page_tpl, 3)
+        assert page2 and page3 and page2 != page3
+        b1 = _unit_body('<div class="page-content"><ul><li class="cf"><a class="fl" href="/art/a.html">甲</a></li>'
+                        '<li class="cf"><a class="fl" href="/art/b.html">乙</a></li></ul></div>', total=30)
+        b2 = _unit_body('<div class="page-content"><ul><li class="cf"><a class="fl" href="/art/c.html">丙</a></li></ul></div>', total=30)
+        b3 = _unit_body('<style></style><div class="page-content"></div>', total=30)  # 末页空 → 断链
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            seed: (200, b1),
+            page2: (200, b2),
+            page3: (200, b3),
+            "https://example.com/art/a.html": (200, DETAIL_HTML),
+            "https://example.com/art/b.html": (200, '<html><body><div class="detail">乙正文</div></body></html>'),
+            "https://example.com/art/c.html": (200, '<html><body><div class="detail">丙正文</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=[seed],
+                               parse={"selector": ".page-content li a.fl", "content_selector": ".detail",
+                                      "data_path": "data.html", "url_field": "url",
+                                      "html_under_json": True, "pagination": page_tpl, "max_pages": 3})
+        items = self._run(src, f, tmp_path)
+        refs = {i["ref"] for i in items}
+        assert {"crawl:https://example.com/art/a.html", "crawl:https://example.com/art/b.html",
+                "crawl:https://example.com/art/c.html"} <= refs
+        # 第 2、3 页（paramJson.pageNo=2/3）确实被请求 → 翻页真生效；pageNo=4 不空打
+        assert page2 in f.calls and page3 in f.calls
+        assert not any("pageNo\":4" in c for c in f.calls)
+
     def test_url_outcomes_tallied_by_result(self, tmp_path):
         # 成功率持久化（2026-09-07）：engine._get 把每页结果记入 stats.outcomes
         # （ok/http_4xx/http_5xx/error，与 crawl_fetches 标签同口径）。metrics 进程内计数
@@ -344,6 +513,103 @@ class TestEngine:
         assert len(items) == 1
         assert items[0]["ref"] == "crawl:https://example.com/a"
 
+    # ── 最大抓取列表页（v0.48）：parse.max_pages 预算 + {n} 展开 / 「下一页」CSS 跟随 ──
+
+    def test_resolve_list_pages_defaults_and_clamp(self, monkeypatch):
+        from octoever import config as _cfg
+        monkeypatch.setattr(_cfg.settings, "crawl_list_pages_default", 50)
+        monkeypatch.setattr(_cfg.settings, "crawl_list_pages_ceiling", 200)
+        assert resolve_list_pages(None) == 50
+        assert resolve_list_pages({}) == 50  # 存量 parse 无 max_pages → 回全局默认
+        assert resolve_list_pages({"pagination": "a.next"}) == 50
+        assert resolve_list_pages({"max_pages": 0}) == 50  # 0 = 未设 → 回默认
+        assert resolve_list_pages({"max_pages": -5}) == 50
+        assert resolve_list_pages({"max_pages": "abc"}) == 50  # 非法 → 回默认
+        assert resolve_list_pages({"max_pages": 5}) == 5  # 合法透传
+        assert resolve_list_pages({"max_pages": 500}) == 200  # 超上限 → 钳 ceiling
+
+    def _css_list_html(self, detail_nos, next_url):
+        """生成一页列表：detail_nos 的条目链接 + 可选「下一页」(class=next)。"""
+        lis = ''.join(f'<li class="item"><a href="/d{i}">项{i}</a></li>' for i in detail_nos)
+        nxt = f'<a class="next" href="{next_url}">下一页</a>' if next_url else ''
+        return f'<html><body><ul>{lis}</ul>{nxt}</body></html>'
+
+    def _detail(self, i):
+        return f'<html><body><div class="detail">列表翻页详情{i}</div></body></html>'
+
+    def test_css_next_follow_respects_max_pages(self, tmp_path):
+        # 模板预置的「下一页」CSS 翻页从此真生效：逐页跟 next，受 parse.max_pages 预算截断
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/cat": (200, self._css_list_html([1], "https://example.com/cat?page=2")),
+            "https://example.com/cat?page=2": (200, self._css_list_html([2], "https://example.com/cat?page=3")),
+            # 第 3 页是末页：无 next → 链自然到底（即便预算还有）
+            "https://example.com/cat?page=3": (200, self._css_list_html([3], None)),
+            "https://example.com/d1": (200, self._detail(1)),
+            "https://example.com/d2": (200, self._detail(2)),
+            "https://example.com/d3": (200, self._detail(3)),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/cat"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": ".next", "max_pages": 3})
+        items = self._run(src, f, tmp_path)
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/d1", "crawl:https://example.com/d2",
+                                             "crawl:https://example.com/d3"}
+        assert "https://example.com/cat?page=4" not in f.calls  # 第 3 页已无 next，不越界抓第 4 页
+
+    def test_css_next_chain_ends_no_loop(self, tmp_path):
+        # next 回指已抓页（成环）→ seen_pages 拦下不再重抓；无 next → 链到底
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/cat": (200, self._css_list_html([1], "https://example.com/cat?page=2")),
+            # page2 的「下一页」回指首页 → 已在 seen_pages，应拦下
+            "https://example.com/cat?page=2": (200, self._css_list_html([2], "https://example.com/cat")),
+            "https://example.com/d1": (200, self._detail(1)),
+            "https://example.com/d2": (200, self._detail(2)),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/cat"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": ".next", "max_pages": 50})
+        items = self._run(src, f, tmp_path)
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/d1", "crawl:https://example.com/d2"}
+        assert f.calls.count("https://example.com/cat") == 1  # 成环指向已抓首页 → 不重复抓
+
+    def test_url_template_max_pages_bounds(self, tmp_path):
+        # max_pages=2 → 种子 + ?page=2 即到预算，不再生成/试探第 3 页
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/list?page=2": (200, '<html><body><ul><li class="item"><a href="/c">丙</a></li></ul></body></html>'),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+            "https://example.com/c": (200, '<html><body><div class="detail">丙</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": "?page={n}", "max_pages": 2})
+        items = self._run(src, f, tmp_path)
+        assert "crawl:https://example.com/c" in {i["ref"] for i in items}
+        assert "https://example.com/list?page=3" not in f.calls  # 预算到顶：第 3 页从未生成
+
+    def test_url_expansion_404_natural_end_not_failure(self, tmp_path):
+        # 无 max_pages → 默认展开 2..50；实际只有 1 页，?page=2 越界 404 → 视为列表到底：
+        # 不计失败、不再试探 page3..50（默认大预算也不会空打 ~49 个 404）
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, '<html><body><ul><li class="item"><a href="/a">甲</a></li></ul></body></html>'),
+            # ?page=2 未打桩 → StubFetcher 默认 (404, "")：越界页
+            "https://example.com/a": (200, DETAIL_HTML),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": "?page={n}"})
+        stats = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id="default", stats=stats))
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/a"}
+        assert "https://example.com/list?page=2" in f.calls  # 抓到了越界页（判断到列表到底）
+        assert "https://example.com/list?page=3" not in f.calls  # 到 404 即断，不再试探 3..50
+        assert not any("page=2" in (x["url"] or "") for x in stats["failed_urls"])  # 自然到底不算失败
+
     def test_content_dedup(self, tmp_path):
         dup = '<html><body><div class="detail">同样内容</div></body></html>'
         f = StubFetcher({
@@ -450,6 +716,121 @@ class TestEngine:
         with pytest.raises(ValueError):
             self._run(_approved_source(type="weird"), f, tmp_path)
 
+    # ── 源内并发（v0.49）：detail / list_page(非{n}) / whole_site 三阶段共享有序 in-flight 窗口 ──
+
+    def test_detail_concurrent_peak_and_ordered_items(self, tmp_path, monkeypatch):
+        # 三个详情页并发在飞（d1 最慢后完成）→ 峰值>1、完成序乱序，但 items 仍按种子发起序
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_concurrency", 4)
+        bodies = {
+            "https://example.com/d1": (200, '<html><body><div class="detail">详情甲足长</div></body></html>'),
+            "https://example.com/d2": (200, '<html><body><div class="detail">详情乙足长</div></body></html>'),
+            "https://example.com/d3": (200, '<html><body><div class="detail">详情丙足长</div></body></html>'),
+        }
+        f = OverlapFetcher(bodies, delays={"https://example.com/d1": 0.2})  # d1 最后完成
+        src = _approved_source(type="single_page", respect_robots=False,
+                               seeds=["https://example.com/d1", "https://example.com/d2", "https://example.com/d3"],
+                               parse={"selector": "", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert f.peak >= 2  # 真并发（窗口开了 ≥2 在飞）
+        assert f.done == ["https://example.com/d2", "https://example.com/d3", "https://example.com/d1"]  # 乱序完成
+        assert [i["_url"] for i in items] == ["https://example.com/d1", "https://example.com/d2",
+                                              "https://example.com/d3"]  # 消费仍按发起序
+
+    def test_render_config_forces_serial(self, tmp_path, monkeypatch):
+        # fetch.render（playwright）配置 → 引擎强制串行（renderer 惰性初始化竞态 + 全局并发 cap5）
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_concurrency", 4)
+        bodies = {
+            "https://example.com/d1": (200, '<html><body><div class="detail">详情甲足长</div></body></html>'),
+            "https://example.com/d2": (200, '<html><body><div class="detail">详情乙足长</div></body></html>'),
+        }
+        f = OverlapFetcher(bodies, delays={"https://example.com/d1": 0.05, "https://example.com/d2": 0.05})
+        src = _approved_source(type="single_page", respect_robots=False,
+                               seeds=["https://example.com/d1", "https://example.com/d2"],
+                               fetch={"rate_per_min": 0, "render": "playwright"},
+                               parse={"selector": "", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert f.peak == 1  # render → window_n=1
+        assert len(items) == 2
+
+    @pytest.mark.parametrize("conc", [0, 1])
+    def test_concurrency_off_is_serial(self, tmp_path, monkeypatch, conc):
+        # crawl_concurrency 0/1 → 串行
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_concurrency", conc)
+        bodies = {
+            "https://example.com/d1": (200, '<html><body><div class="detail">详情甲足长</div></body></html>'),
+            "https://example.com/d2": (200, '<html><body><div class="detail">详情乙足长</div></body></html>'),
+            "https://example.com/d3": (200, '<html><body><div class="detail">详情丙足长</div></body></html>'),
+        }
+        f = OverlapFetcher(bodies, delays={"https://example.com/d1": 0.03, "https://example.com/d2": 0.03,
+                                           "https://example.com/d3": 0.03})
+        src = _approved_source(type="single_page", respect_robots=False,
+                               seeds=["https://example.com/d1", "https://example.com/d2", "https://example.com/d3"],
+                               parse={"selector": "", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert f.peak == 1
+        assert len(items) == 3
+
+    def test_fetch_budget_prevents_concurrent_overshoot(self, tmp_path, monkeypatch):
+        # 并发窗口内 fetch_budget=3：预算门（pending<budget）→ 零配额超抓，d4..d6 从不发起
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_concurrency", 8)
+        bodies = {f"https://example.com/d{i}": (200, f'<html><body><div class="detail">详情{i}足够长</div></body></html>')
+                  for i in range(1, 7)}
+        f = StubFetcher(bodies)
+        src = _approved_source(type="single_page", respect_robots=False,
+                               seeds=[f"https://example.com/d{i}" for i in range(1, 7)],
+                               parse={"selector": "", "content_selector": ".detail", "pagination": ""})
+        stats = {}
+        items = self._run(src, f, tmp_path, fetch_budget=3, stats=stats)
+        assert stats["fetched"] == 3
+        assert len(items) == 3
+        assert all(f"https://example.com/d{i}" not in f.calls for i in (4, 5, 6))  # 预算门零超抓
+
+    def test_whole_site_concurrent_no_dup(self, tmp_path, monkeypatch):
+        # 整站 BFS：子链并发在飞（a 慢）→ 峰值≥2、无 URL 重复抓、产出完整
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_concurrency", 4)
+        home = ('<html><head><title>首页</title></head><body><a href="https://example.com/a">A</a>'
+                '<a href="https://example.com/b">B</a></body></html>')
+        bodies = {
+            "https://example.com/home": (200, home),
+            "https://example.com/a": (200, '<html><body><div>甲站内内容足长</div></body></html>'),
+            "https://example.com/b": (200, '<html><body><div>乙站内内容足长</div></body></html>'),
+        }
+        f = OverlapFetcher(bodies, delays={"https://example.com/a": 0.1})
+        src = _approved_source(type="whole_site", respect_robots=False, seeds=["https://example.com/home"],
+                               crawl={"max_depth": 1, "max_pages": 20},
+                               parse={"include_content": False})  # 每页都产出（含薄页），无内容阈值干扰
+        items = self._run(src, f, tmp_path)
+        assert f.peak >= 2  # a/b 并发在飞
+        assert len(f.calls) == len(set(f.calls))  # 无 URL 被抓两次
+        assert {i["_url"] for i in items} == {"https://example.com/home", "https://example.com/a",
+                                              "https://example.com/b"}
+
+    def test_list_multi_seed_concurrent(self, tmp_path, monkeypatch):
+        # list_page 静态多种子（非 {n}）：两个列表页并发在飞 → 峰值≥2、各抓一次、详情集不变
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_concurrency", 4)
+        cat1 = '<html><body><ul><li class="item"><a href="https://example.com/d1">一</a></li></ul></body></html>'
+        cat2 = '<html><body><ul><li class="item"><a href="https://example.com/d2">二</a></li></ul></body></html>'
+        bodies = {
+            "https://example.com/cat1": (200, cat1),
+            "https://example.com/cat2": (200, cat2),
+            "https://example.com/d1": (200, '<html><body><div class="detail">详情一足长</div></body></html>'),
+            "https://example.com/d2": (200, '<html><body><div class="detail">详情二足长</div></body></html>'),
+        }
+        f = OverlapFetcher(bodies, delays={"https://example.com/cat1": 0.1})
+        src = _approved_source(type="list_page", respect_robots=False,
+                               seeds=["https://example.com/cat1", "https://example.com/cat2"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert f.peak >= 2
+        assert f.calls.count("https://example.com/cat1") == 1 and f.calls.count("https://example.com/cat2") == 1
+        assert {i["_url"] for i in items} == {"https://example.com/d1", "https://example.com/d2"}
+
 
 def os_utime_old(path):
     """把目录 mtime 改到 30 天前（触发清理）。"""
@@ -469,6 +850,16 @@ def test_normalize_parse_include_flags_default_and_off():
     # 其余解析键不受影响（白名单仍在）
     p = _normalize_parse({"selector": "li.item a", "include_content": False})
     assert p["selector"] == "li.item a" and p["include_content"] is False and p["include_title"] is True
+
+
+def test_normalize_parse_html_under_json_persists():
+    """html_under_json 进白名单归一：字面 True 才存 True（缺键/False/字符串 → False），不丢该键。"""
+    assert _normalize_parse({})["html_under_json"] is False
+    assert _normalize_parse({"html_under_json": True})["html_under_json"] is True
+    assert _normalize_parse({"html_under_json": False})["html_under_json"] is False
+    # 字符串 true（JSON 若直传非布尔）不误判为开 —— 与 data_path/url_field 等字符串键并存
+    assert _normalize_parse({"data_path": "data.html", "html_under_json": "true"})["html_under_json"] is False
+    assert _normalize_parse({"data_path": "data.html", "html_under_json": True})["data_path"] == "data.html"
 
 
 # ───────────────────────── engine_sources 接线 ─────────────────────────
@@ -594,6 +985,32 @@ class TestCancelAndFailures:
         items = asyncio.run(run_crawl(src, fetcher=f, tenant_id="default",
                                       rate_per_min=0, cancel_event=evt))
         assert len(items) == 1
+
+    def test_cancel_midrun_attaches_partial_items(self, monkeypatch):
+        """中途置位 cancel → CrawlCancelled 异常携带已抓部分 e.items（runner 据此落库「已成功的部分」）；
+        未及抓取的种子不产出。"""
+        from octoever.crawl.engine import CrawlCancelled
+        monkeypatch.setattr("octoever.config.settings.crawl_concurrency", 1)  # 窗口=1：逐页发起，取消在下次发起前触发
+        urls = [f"https://example.com/p{i}" for i in range(3)]
+        src = _approved_source(seeds=urls)
+        evt = asyncio.Event()
+
+        class _SelfCancelFetcher(StubFetcher):
+            def __init__(self):
+                # 每 URL 不同正文：内容去重不把多页坍缩成 1 条（同正文会被 _emit 内容去重跳过）
+                super().__init__({u: (200, f"<html><body><p>正文{i}</p></body></html>")
+                                  for i, u in enumerate(urls)})
+            async def fetch(self, url):
+                if url == urls[1]:
+                    evt.set()  # 第 2 页抓完即置位 → 第 3 页发起前取消
+                return await super().fetch(url)
+
+        with pytest.raises(CrawlCancelled) as ei:
+            asyncio.run(run_crawl(src, fetcher=_SelfCancelFetcher(), tenant_id="default",
+                                  rate_per_min=0, cancel_event=evt))
+        partial = ei.value.items
+        assert [it["_url"] for it in partial] == urls[:2]   # 已抓前 2 条保留、按序
+        assert len(partial) == 2                            # 未抓的第 3 条不产出
 
     def test_failed_urls_collected(self):
         """连接错误 + HTTP 4xx/5xx → 进 stats.failed_urls；成功 URL 不进。"""
@@ -743,6 +1160,73 @@ class TestEngineCustomFields:
         assert "残留" not in it
 
 
+# ───────────────────────── 标题选择器 0 命中信号 ─────────────────────────
+# 配了 title_selector 却 0 命中时，标题会静默回退 <title>/h1 —— 用户只看到「抽不出来」而毫无提示
+# （绝对路径 XPath 被误判 CSS 的老 bug 就是靠这个隐藏了整轮）。现补 stats 计数 + 整轮一次 WARN。
+
+class TestTitleSelectorMissSignal:
+    """配了标题选择器却 0 命中 → stats["title_selector_miss"] 计数 + 整轮只 WARN 一次。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root, tenant_id="default", **kw))
+
+    @staticmethod
+    def _src(selector, seeds=None):
+        return _approved_source(
+            type="single_page",
+            seeds=seeds or ["https://example.com/page"],
+            parse={"selector": "", "content_selector": ".detail", "pagination": "",
+                   "title_selector": selector})
+
+    def _fetcher(self, *urls):
+        m = {"https://example.com/robots.txt": (404, "")}
+        m.update({u: (200, DETAIL_HTML) for u in urls})
+        return StubFetcher(m)
+
+    def test_miss_counts_and_falls_back_with_warn(self, tmp_path):
+        logs, stats = [], {}
+        items = self._run(self._src("//span[@nope]"), self._fetcher("https://example.com/page"),
+                          tmp_path, stats=stats, emit_log=lambda l, m: logs.append((l, m)))
+        # 回退行为不变：仍给 <title> 兜底值，只是不再「伪装成功」
+        assert items[0]["_title"] == "甲详情"
+        assert stats["title_selector_miss"] == 1
+        warns = [m for l, m in logs if l == "WARN" and "标题选择器未命中" in m]
+        assert len(warns) == 1
+        assert "https://example.com/page" in warns[0]  # 首个未命中页可定位
+
+    def test_multi_page_miss_warns_only_once(self, tmp_path):
+        seeds = ["https://example.com/p1", "https://example.com/p2"]
+        logs, stats = [], {}
+        self._run(self._src("//span[@nope]", seeds=seeds), self._fetcher(*seeds),
+                  tmp_path, stats=stats, emit_log=lambda l, m: logs.append((l, m)))
+        assert stats["title_selector_miss"] == 2  # 逐页计数
+        assert len([m for l, m in logs if "标题选择器未命中" in m]) == 1  # 告警去重
+
+    def test_selector_hit_no_signal(self, tmp_path):
+        logs, stats = [], {}
+        items = self._run(self._src("//h1"), self._fetcher("https://example.com/page"),
+                          tmp_path, stats=stats, emit_log=lambda l, m: logs.append((l, m)))
+        assert items[0]["_title"] == "标题甲"
+        assert "title_selector_miss" not in stats
+        assert not [m for l, m in logs if "标题选择器未命中" in m]
+
+    def test_absolute_xpath_selector_now_hits(self, tmp_path):
+        """回归：DevTools「Copy full XPath」产物此前被误判成 CSS → 静默回退；现应真命中、不告警。"""
+        logs, stats = [], {}
+        items = self._run(self._src("/html/body/div[1]/h1"), self._fetcher("https://example.com/page"),
+                          tmp_path, stats=stats, emit_log=lambda l, m: logs.append((l, m)))
+        assert items[0]["_title"] == "标题甲"
+        assert "title_selector_miss" not in stats
+
+    def test_no_selector_configured_is_silent(self, tmp_path):
+        """未配选择器 = 本就该走 <title> 兜底，不该有任何 miss 信号。"""
+        logs, stats = [], {}
+        self._run(self._src(""), self._fetcher("https://example.com/page"),
+                  tmp_path, stats=stats, emit_log=lambda l, m: logs.append((l, m)))
+        assert "title_selector_miss" not in stats
+        assert not [m for l, m in logs if "标题选择器未命中" in m]
+
+
 # ───────────────────────── 单轮抓取条数（resolve_fetch_limit） ─────────────────────────
 
 def test_resolve_fetch_limit_precedence(monkeypatch):
@@ -781,3 +1265,101 @@ def test_fetch_limit_store_normalize(monkeypatch):
     assert _fetch_limit_value(123) == 123        # 合法值原样
     assert _fetch_limit_value(5000) == 2000      # 越上限 → 钳到 ceiling
     assert _fetch_limit_value("junk") == 1000    # 非法 → 默认
+
+
+# ───────────────────────── parse_rules 按 URL 归属选规则（v0.49）─────────────────────────
+
+def test_rules_of_filters_malformed():
+    """_rules_of 只收合法规则条目（domains 非空列表 + parse dict）；无规则/垃圾 → []。"""
+    assert _rules_of({"parse_rules": [{"domains": ["a.com"], "parse": {"content_selector": "x"}}]})
+    assert _rules_of({"parse_rules": []}) == []
+    assert _rules_of({}) == []
+    assert _rules_of({"parse_rules": [{"domains": [], "parse": {"content_selector": "x"}},
+                                      "垃圾", {"domains": ["a.com"], "parse": None}]}) == []
+
+
+def test_resolve_parse_for_merge_hit_base_miss_and_fastpath():
+    """规则命中 → base ∪ rule.parse（规则键覆盖、base 其余键保留）；未命中/无规则 → base 原对象快路径。"""
+    base = {"content_selector": "", "selector": "", "pagination": ""}
+    rules = [
+        {"domains": ["news.example.com"], "parse": {"content_selector": ".artB", "pagination": "?p={n}"}},
+        {"domains": ["example.com"], "parse": {"content_selector": ".detailA"}},
+    ]
+    eff = _resolve_parse_for("https://news.example.com/art/1.html", base, rules)
+    assert eff is not base
+    assert eff["content_selector"] == ".artB"    # 规则键覆盖 base 空值
+    assert eff["pagination"] == "?p={n}"
+    assert eff["selector"] == ""                 # base 其余键保留
+    # 子域同判：example.com 规则覆盖 news.example.com（授权语义一致）
+    eff_sub = _resolve_parse_for("https://blog.example.com/x", base, rules)
+    assert eff_sub is not base and eff_sub["content_selector"] == ".detailA"
+    # 未命中任何规则 → 返回 base 原对象（零拷贝）
+    assert _resolve_parse_for("https://other.example/x", base, rules) is base
+    # 无规则 → base 快路径
+    assert _resolve_parse_for("https://news.example.com/x", base, []) is base
+
+
+class TestEngineParseRules:
+    """跨站规则源集成：列表抽链与详情正文都按 URL 归属站点选解析。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", rate_per_min=0, **kw))
+
+    def test_two_heterogeneous_sites_parse_rules(self, tmp_path):
+        """A/B 两异构独立站同源：base parse 只对 A 对、B 站若只按 base 必 0 正文 → 规则覆盖生效。
+
+        B 站用 gov.example（与 A 的 example.com 无父子域交叠）——规则按「首个 host_in_allowed 命中」
+        解析，若两站域名有子域覆盖关系会命中更宽那条（文档化行为），测试不引入该歧义。
+        """
+        list_a = ('<html><body><ul class="a">'
+                  '<li><a href="/a1">甲一</a></li>'
+                  '<li><a href="https://gov.example/art/art3">跨站乙三</a></li></ul></body></html>')
+        list_b1 = ('<html><body><ul class="b"><li><a href="/art/art1">乙一</a></li></ul></body></html>')
+        list_b2 = ('<html><body><ul class="b"><li><a href="/art/art2">乙二</a></li></ul></body></html>')
+        list_b3 = ("<html><body></body></html>")  # gov 站末页：200 + 空列表 → 断链
+        mapping = {
+            "https://example.com/robots.txt": (404, ""),
+            "https://gov.example/robots.txt": (404, ""),
+            "https://example.com/list": (200, list_a),
+            "https://gov.example/list": (200, list_b1),
+            "https://gov.example/list?pn=2": (200, list_b2),
+            "https://gov.example/list?pn=3": (200, list_b3),
+            "https://example.com/a1": (200, '<html><head><title>甲一</title></head>'
+                                         '<body><div class="detailA"><p>A正文一</p></div>'
+                                         '<div class="artB">A不该用artB</div></body></html>'),
+            "https://gov.example/art/art1": (200, '<html><head><title>乙一</title></head>'
+                                          '<body><div class="artB"><p>B正文一</p></div></body></html>'),
+            "https://gov.example/art/art2": (200, '<html><head><title>乙二</title></head>'
+                                          '<body><div class="artB"><p>B正文二</p></div></body></html>'),
+            "https://gov.example/art/art3": (200, '<html><head><title>乙三</title></head>'
+                                          '<body><div class="artB"><p>B正文三</p></div></body></html>'),
+        }
+        f = StubFetcher(mapping)
+        src = _approved_source(
+            type="list_page",
+            seeds=["https://example.com/list", "https://gov.example/list"],
+            allowed_domains=["example.com", "gov.example"],
+            # base parse 只对 A 站（content_selector=.detailA）；gov 站若未按规则覆盖正文选择器必 0 命中被丢
+            parse={"selector": "", "content_selector": ".detailA", "pagination": "", "max_pages": 5},
+            parse_rules=[
+                {"domains": ["example.com"], "parse": {"selector": "ul.a li a",
+                                                       "content_selector": ".detailA", "pagination": ""}},
+                {"domains": ["gov.example"], "parse": {"selector": "ul.b li a",
+                                                       "content_selector": ".artB", "pagination": "?pn={n}"}},
+            ],
+        )
+        items = self._run(src, f, tmp_path)
+        got = {i["_url"]: i["content"] for i in items}
+        # 四条详情全到：A 列表 2 条 + gov 编号链 page1/2 各 1 条
+        assert set(got) == {"https://example.com/a1", "https://gov.example/art/art1",
+                            "https://gov.example/art/art2", "https://gov.example/art/art3"}
+        # 正文各按归属站点选择器抽取：A 只用 .detailA（不吃 artB 的「A不该用artB」）；gov 全用 .artB
+        assert "A正文一" in got["https://example.com/a1"]
+        assert "A不该用artB" not in got["https://example.com/a1"]
+        assert "B正文一" in got["https://gov.example/art/art1"]
+        assert "B正文二" in got["https://gov.example/art/art2"]
+        assert "B正文三" in got["https://gov.example/art/art3"]
+        # gov 站编号链自然到底：pn=3（空页）被抓断链，pn=4 绝不空打
+        assert "https://gov.example/list?pn=3" in f.calls
+        assert not any("pn=4" in c for c in f.calls)

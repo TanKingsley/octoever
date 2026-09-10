@@ -207,6 +207,30 @@ def host_in_allowed(host: str | None, allowed) -> bool:
     return False
 
 
+def match_site_domain(host: str, domains) -> str | None:
+    """host 命中 domains 中的哪一条：返回**最具体**的命中域名（已归一），无命中 → None。
+
+    归一口径与 hosts 同源（`_host_key`：去 scheme/userinfo/端口/www/尾点），子域同判语义与
+    `host_in_allowed` 完全一致——端口源（`127.0.0.1:8765`）与 `http://127.0.0.1:8765/x` 同判。
+    多条命中（站点主域 `zj.gov.cn` 与另一站附加域 `gat.zj.gov.cn` 同时覆盖该 host）→ 取最长者：
+    更具体的声明更可能是有意归属，也避免主域站点无差别吞掉子域站点的数据。
+
+    用途：按 URL 主机名把落库/快照行归属到站点台账（persist 的 site_name/site_domain 来源列）。
+    仅判归属，不改变任何授权/拦截结论——那仍由 host_in_allowed（布尔）单独决定。
+    """
+    h = _host_key(host)
+    if not h:
+        return None
+    best: str | None = None
+    for d in domains or []:
+        dk = _host_key(d)
+        if not dk:
+            continue
+        if (h == dk or h.endswith("." + dk)) and (best is None or len(dk) > len(best)):
+            best = dk
+    return best
+
+
 def site_authorized_domains(ds: dict) -> list[str]:
     """站点授权域名范围 = [主域名] + 附加授权域名（`extra_domains`，JS/API 真实请求扩展域）。
 

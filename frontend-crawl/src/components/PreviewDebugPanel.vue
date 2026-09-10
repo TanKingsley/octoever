@@ -164,6 +164,14 @@
                 </div>
                 <input class="form-input pd-mono" v-model="draft.url_field" placeholder="url" spellcheck="false" />
               </div>
+              <div class="pd-rf">
+                <label class="pd-lbl" title="勾选：data_path 字段内容是一段 HTML（异步 CMS 列表壳），引擎把它当 HTML、用「条目选择器」二次抽详情链接；url_field 忽略">
+                  <input type="checkbox" v-model="draft.html_under_json"
+                         style="width:14px;height:14px;accent-color:var(--c-accent);margin:0;cursor:pointer" />
+                  <span>该路径是 HTML 片段（非数组）</span>
+                </label>
+                <div class="pd-note">data_path 字段内容是一段 HTML（如 <code>{"data":{"html":"…"}}</code>）：按上方「条目选择器」二次抽详情链接</div>
+              </div>
             </template>
             <div v-if="anyFillable" class="pd-fill-actions">
               <button type="button" class="pd-fillbtn pd-fillbtn-all" @click="backfillAll"
@@ -249,6 +257,7 @@ const draft = reactive({
   pagination: props.init.pagination || '',
   data_path: props.init.data_path || '',
   url_field: props.init.url_field || '',
+  html_under_json: !!props.init.html_under_json,
 })
 /* 表单基线 = 打开瞬间父表单各选择器值。草稿值非空且 ≠ 基线 → 该行出「回填」（预览调过、尚未写回）。
    回填某行后把基线同步为该值 → 按钮消失；再次改动又出现。清空不提供回填（防误清源规则）。 */
@@ -514,7 +523,7 @@ function fetchKey() {
 function parseKey() {
   /* 解析规则：只影响如何从同一份快照里取数/命中 → 变时不重抓，靠本地 iframe 即时核命中 */
   return [draft.selector, draft.content_selector, draft.pagination, draft.data_path, draft.url_field]
-    .map(s => (s || '').trim()).join('¦')
+    .map(s => (s || '').trim()).join('¦') + '¦' + (draft.html_under_json ? '1' : '0')
 }
 const fetchStale = computed(() => !!(appliedFetch.value && appliedFetch.value !== fetchKey()))
 const parseStale = computed(() => !!(appliedParse.value && appliedParse.value !== parseKey()))

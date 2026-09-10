@@ -40,6 +40,7 @@ from .source_store import (
 )
 from .source_store import _CONFIG_KEY as _CRAWL_SOURCES_KEY
 from .templates import TEMPLATES, get_template
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,7 @@ def _normalize_template_source(value) -> dict:
             "conflict_strategy": strategy if strategy in ("skip", "overwrite", "append") else "skip",
         },
         "respect_robots": bool(src.get("respect_robots", True)),
-        "user_agent": (src.get("user_agent") or "OctoEverDataBot/1.0").strip()[:128],
+        "user_agent": (src.get("user_agent") or DEFAULT_UA).strip()[:128],
         "raw_retention_days": max(0, _int(src.get("raw_retention_days"), 7)),
         "drift": _normalize_drift(src.get("drift")),
         "alerts": _normalize_alerts(src.get("alerts")),

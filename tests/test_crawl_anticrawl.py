@@ -220,7 +220,7 @@ class FakeRenderer:
         self.fetched = []
         FakeRenderer.instances.append(self)
 
-    async def fetch(self, url, *, timeout):
+    async def fetch(self, url, *, timeout, render_wait=0.0):
         self.fetched.append((url, timeout))
         return 200, "<html>rendered</html>"
 
@@ -231,7 +231,7 @@ class FakeRenderer:
 class RaisingRenderer:
     """playwright 未安装 → fetch 抛 ImportError，触发降级。"""
 
-    async def fetch(self, url, *, timeout):
+    async def fetch(self, url, *, timeout, render_wait=0.0):
         raise ImportError("No module named 'playwright'")
 
 
@@ -337,7 +337,7 @@ class TestSourceStore:
         assert got["fetch"]["proxies"] == ["http://p3"]
         assert got["fetch"]["cookies"] == {"sid": "z"}
         assert got["fetch"]["render"] == "playwright"
-        assert got["fetch"]["rate_per_min"] == 30  # 旧字段保留
+        assert got["fetch"]["rate_per_min"] == 120  # 旧字段保留（默认档 = config 键 120）
 
 
 @pytest.fixture

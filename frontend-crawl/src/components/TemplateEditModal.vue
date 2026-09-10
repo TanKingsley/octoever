@@ -50,8 +50,9 @@
             <div class="form-grid">
               <div class="form-group full" data-req="name">
                 <label class="form-label"><span>模板名称 <span class="req">*</span></span></label>
-                <input class="form-input" :class="{ 'req-invalid': missingName }" v-model="form.name"
-                       maxlength="100" placeholder="如：政务公告-列表抓正文" />
+                <input class="form-input" :class="{ 'req-invalid': !!errs.name }" data-req="name-input" v-model="form.name"
+                       @input="errs.name = ''" maxlength="100" placeholder="如：政务公告-列表抓正文" />
+                <div v-if="errs.name" class="field-err">{{ errs.name }}</div>
               </div>
               <div class="form-group">
                 <label class="form-label">分类 <span style="color:var(--c-hint);font-weight:400">（≤24）</span></label>
@@ -141,6 +142,8 @@
 import { reactive, ref, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL } from '../stores/sources.js'
+import { revealFieldError } from '../utils/fieldError.js'
+import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
 
 const props = defineProps({
   /* isEdit = 传入 item（编辑用户模板）；null = 新建（三来源起手） */
@@ -157,7 +160,7 @@ const isEditBuiltin = computed(() => !!(props.item && props.item.builtin))
 const editPillStyle = computed(() => isEditBuiltin.value
   ? { marginLeft: '8px', background: 'var(--c-surface-alt)', color: 'var(--c-text-secondary)', borderColor: 'var(--c-border)' }
   : { marginLeft: '8px', background: 'var(--c-accent-soft)', color: 'var(--c-accent)', borderColor: 'transparent' })
-const missingName = ref(false)
+const errs = reactive({ name: '' })   // 就地错误：文案真值驱动红框/定位闪烁
 const saving = ref(false)
 const baseId = ref('gov_notice')
 const pickSourceId = ref('')
@@ -170,17 +173,23 @@ const form = reactive({
   source: emptySource(),
 })
 
+/* 模板预设限速默认：来自 GET /crawl/config（crawl_rate_per_min_default，config 键集中）；未加载回退 120 */
+function _rateDefault() {
+  const v = Number(store.crawlConfig.rate_per_min_default)
+  return (Number.isFinite(v) && v >= 0) ? Math.floor(v) : 120
+}
+
 function emptySource() {
   return {
     type: 'list_page',
-    parse: { selector: '', content_selector: '', pagination: '' },
-    fetch: { rate_per_min: 30, timeout: 15, retry: 2, render: '' },
+    parse: { selector: '', content_selector: '', pagination: '', max_pages: null },  // null = 沿基座解析（后端归一为默认）
+    fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, render: '' },
     schedule: { type: 'daily', cron: '', hour: 8 },
     output: { conflict_strategy: 'skip' },
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
     alerts: { enabled: false, channels: [] },
     respect_robots: true,
-    user_agent: 'OctoEverDataBot/1.0',
+    user_agent: DEFAULT_UA,
     raw_retention_days: 7,
   }
 }
@@ -192,11 +201,15 @@ function mergeSource(src) {
   const O = s.output || {}, DR = s.drift || {}, AL = s.alerts || {}
   const type = Object.prototype.hasOwnProperty.call(TYPE_LABEL, s.type) ? s.type : 'list_page'
   form.source.type = type
+  /* 最大抓取列表页透传：作者设的非默认页数在模板编辑保存时不被打回默认
+     （模板自身无输入框，创建/编辑沿用基座值即可；空/null → 后端按全局默认归一） */
+  const mp = P.max_pages
   form.source.parse = {
     selector: P.selector || '', content_selector: P.content_selector || '', pagination: P.pagination || '',
+    max_pages: (mp === undefined || mp === null || mp === '') ? null : mp,
   }
   form.source.fetch = {
-    rate_per_min: F.rate_per_min ?? 30, timeout: F.timeout ?? 15, retry: F.retry ?? 2, render: F.render || '',
+    rate_per_min: F.rate_per_min ?? _rateDefault(), timeout: F.timeout ?? 15, retry: F.retry ?? 2, render: F.render || '',
   }
   form.source.schedule = { type: SC.type || 'daily', cron: SC.cron || '', hour: SC.hour ?? 8 }
   form.source.output = { conflict_strategy: O.conflict_strategy || 'skip' }
@@ -217,13 +230,13 @@ function mergeSource(src) {
   const alBase = { enabled: !!AL.enabled, channels: Array.isArray(AL.channels) ? AL.channels.slice() : [] }
   form.source.alerts = alRules ? { ...alBase, rules: alRules } : alBase
   form.source.respect_robots = s.respect_robots !== false
-  form.source.user_agent = s.user_agent || 'OctoEverDataBot/1.0'
+  form.source.user_agent = s.user_agent || DEFAULT_UA
   form.source.raw_retention_days = s.raw_retention_days ?? 7
 }
 
 function onBasePick() {
   const t = builtins.value.find(x => x.id === baseId.value) || builtins.value[0]
-  if (t) { mergeSource(t.source); app.t('已载入内置基座「' + t.name + '」，可按需修改') }
+  if (t) mergeSource(t.source)
 }
 
 function onImportSource() {
@@ -231,7 +244,6 @@ function onImportSource() {
   if (!s) return
   mergeSource(s)
   pickSourceId.value = ''
-  app.t('已导入「' + s.name + '」的解析结构（种子/域名/去向不随模板保存）')
 }
 
 function onCopyTemplate() {
@@ -244,7 +256,6 @@ function onCopyTemplate() {
   form.hint = t.hint || ''
   mergeSource(t.source)
   pickCopyId.value = ''
-  app.t('已复制「' + t.name + '」，可在此基础上修改后保存')
 }
 
 const summaryText = computed(() => {
@@ -273,8 +284,10 @@ onMounted(async () => {
 })
 
 async function save() {
-  missingName.value = !form.name.trim()
-  if (missingName.value) { app.t('模板名称不能为空', 'warning'); return }
+  if (!form.name.trim()) {
+    revealFieldError(errs, 'name', '模板名称不能为空', '[data-req="name-input"]')
+    return
+  }
   saving.value = true
   try {
     const payload = {
@@ -291,7 +304,7 @@ async function save() {
         drift: { ...form.source.drift },
         alerts: { ...form.source.alerts },
         respect_robots: form.source.respect_robots,
-        user_agent: form.source.user_agent || 'OctoEverDataBot/1.0',
+        user_agent: form.source.user_agent || DEFAULT_UA,
         raw_retention_days: Number(form.source.raw_retention_days) || 7,
       },
     }

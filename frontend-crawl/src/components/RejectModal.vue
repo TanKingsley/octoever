@@ -8,7 +8,9 @@
       <div class="modal-body">
         <div class="form-group">
           <label class="form-label">拒绝原因（将反馈给提交者）</label>
-          <textarea class="form-textarea" v-model="reason" rows="4" placeholder="如：授权域名过宽、来源无权威性、种子 URL 不稳定…" />
+          <textarea class="form-textarea" :class="{ 'req-invalid': !!errs.reason }" data-req="reject-reason" v-model="reason" rows="4"
+                    @input="errs.reason = ''" placeholder="如：授权域名过宽、来源无权威性、种子 URL 不稳定…" />
+          <div v-if="errs.reason" class="field-err">{{ errs.reason }}</div>
         </div>
       </div>
       <div class="modal-footer">
@@ -23,9 +25,10 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, reactive } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
+import { revealFieldError } from '../utils/fieldError.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
 const emit = defineEmits(['close', 'rejected'])
@@ -35,10 +38,14 @@ const store = useSourceStore()
 function close() { emit('close') }
 
 const reason = ref('')
+const errs = reactive({ reason: '' })   // 就地错误：文案真值驱动红框/定位闪烁
 const rejecting = ref(false)
 
 async function doReject() {
-  if (!reason.value.trim()) { app.t('请填写拒绝原因', 'error'); return }
+  if (!reason.value.trim()) {
+    revealFieldError(errs, 'reason', '请填写拒绝原因', '[data-req="reject-reason"]')
+    return
+  }
   rejecting.value = true
   try {
     await store.rejectSource(props.source.id, reason.value.trim())

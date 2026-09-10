@@ -4,7 +4,7 @@
       <div class="drawer-head">
         <div class="drawer-head-l">
           <span class="modal-title">{{ isEdit ? '编辑站点' : '新建站点' }}</span>
-          <span class="muted" style="font-size:12px">站点资产台账：基础信息 + 预设栏目（入口链接）</span>
+          <span class="muted" style="font-size:12px">站点资产台账：基础信息 + 入口链接</span>
         </div>
         <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="close"><span v-html="app.icons.close"></span></button>
       </div>
@@ -16,7 +16,7 @@
         </button>
         <span class="step-connector" :class="{ done: step > 1 }" aria-hidden="true"><i></i></span>
         <button type="button" class="step" :class="{ active: step === 2 }" @click="goStep(2)">
-          <span class="step-num">2</span>预设栏目
+          <span class="step-num">2</span>入口链接
         </button>
       </div>
 
@@ -36,8 +36,10 @@
                     <span>主域名 <span class="req">*</span></span>
                     <span v-if="isEdit && linkedCount" class="sens-tag" title="存在关联采集源，主域名不可修改">已被引用</span>
                   </label>
-                  <input class="form-input" :class="{ 'req-invalid': missing.domain }" :disabled="isEdit && linkedCount" v-model="form.domain"
+                  <input class="form-input" :class="{ 'req-invalid': missing.domain || !!guard.domain }" data-req="ds-domain-ctl"
+                         :disabled="isEdit && linkedCount" v-model="form.domain" @input="guard.domain = ''"
                          placeholder="如：gov.cn 或 https://www.gov.cn/" />
+                  <div v-if="guard.domain" class="field-err">{{ guard.domain }}</div>
                   <div class="form-hint" v-if="isEdit && linkedCount">该站点存在关联采集源，主域名不可修改（请先解除关联）</div>
                 </div>
                 <div class="form-group full">
@@ -45,8 +47,10 @@
                     <span>附加授权域名 <span class="muted" style="font-weight:400">（可选，每行一个）</span></span>
                     <span v-if="isEdit && linkedCount" class="sens-tag" title="关联采集源存在也可随时增补/收回">关联中可改</span>
                   </label>
-                  <textarea class="form-textarea" v-model="extraText" rows="2"
+                  <textarea class="form-textarea" :class="{ 'req-invalid': !!guard.extra }" data-req="extra-domains-ctl" v-model="extraText" rows="2"
+                            @input="guard.extra = ''"
                             :placeholder="'如：api.' + (form.domain || '主域名') + '（JS 动态渲染 / 真实接口请求域名与主域名不一致时登记）'" />
+                  <div v-if="guard.extra" class="field-err">{{ guard.extra }}</div>
                   <div class="form-hint">归属该站的采集源授权范围 = 主域名 + 这里的附加域名；种子/接口请求落在此范围即放行，运行期即时生效（改完无需重存采集源）。与主域名同受内网/黑名单防护。</div>
                 </div>
                 <div class="form-group full">
@@ -85,7 +89,20 @@
           </div>
 
           <div class="form-card">
-            <div class="form-card-head"><span class="num">③</span><b>备注</b></div>
+            <div class="form-card-head">
+              <span class="num">③</span><b>解析默认（正文/列表）</b>
+              <span class="sens-tag" style="margin-left:8px" title="归属该站的采集源运行时按键继承；结构键跨站装配随站成规则（v0.50 起可配列表页预算/默认抓取字段/自定义字段）">站点级 · 可选</span>
+            </div>
+            <div class="form-card-body">
+              <LedgerParseEditor v-model="form.parse_default" />
+              <div class="form-hint" style="color:var(--c-hint);font-size:11.5px;margin-top:6px">
+                作用：① 归属该站的采集源运行时<b>按键继承</b>——生效优先级：入口链接「独立解析覆盖」&gt; 本站此「解析默认」&gt; 采集源显式填写（采集源只对本站点与覆盖都没声明的键生效）；上方「最大抓取列表页 / 内容提取配置（默认抓取字段 · 自定义字段）」同样声明式覆盖对应键（开关未点过 = 不声明、跟随源级；勾或取消勾才落键，可「撤销本层开关声明」回到不声明）。② 跨站「栏目装配」按该站生成一条解析规则随源携带——只带结构键（正文/标题/列表），列表预算·默认抓取字段·自定义字段不装入规则快照（运行时读台账/源级）。自定义字段此层仅在源级无自写字段时补入，源级自写优先。
+              </div>
+            </div>
+          </div>
+
+          <div class="form-card">
+            <div class="form-card-head"><span class="num">④</span><b>备注</b></div>
             <div class="form-card-body">
               <div class="form-grid">
                 <div class="form-group full">
@@ -102,98 +119,142 @@
           </div>
         </div>
 
-        <!-- Step2 预设栏目 = 入口链接（保存时经 /urls 真实落库） -->
+        <!-- Step2 入口链接（即建源时的「预设栏目」取材角色；保存时经 /urls 真实落库） -->
         <div v-show="step === 2">
           <div class="preset-editor">
             <div class="preset-editor-head">
-              <span class="hint">维护该站点常用抓取入口，新建采集源时可作为种子 URL 快速复用（保存后生效）</span>
-              <button class="btn btn-ghost btn-sm" @click="addLink"><span v-html="app.icons.plus"></span> 新增栏目</button>
+              <span class="hint">维护该站点常用抓取入口，新建采集源时可作为种子 URL 快速复用（保存后生效）；「栏目类型」为可选的主题标注（跨站装配用它）</span>
+              <button class="btn btn-ghost btn-sm" @click="addLink"><span v-html="app.icons.plus"></span> 新增入口链接</button>
             </div>
             <div v-if="links.length" class="preset-list">
               <div v-for="(lk, i) in links" :key="lk.key" class="preset-row">
                 <span class="preset-row-idx">{{ i + 1 }}</span>
                 <div class="preset-fields">
-                  <div class="form-group">
-                    <!-- v0.35 只读血缘徽标：编辑带 lineage 的入口链接时提示关联模板（此编辑器不提供模板下拉，见站点详情抽屉） -->
-                    <label class="form-label"><span>种子 URL <span class="req">*</span></span>
+                  <div class="form-group full">
+                    <!-- 字段标签/字段集与站点详情抽屉「入口链接」编辑器对齐（2026-09-08）；URL 旁徽标为只读速览（内置/自定义着色） -->
+                    <label class="form-label"><span>URL <span class="req">*</span></span>
                       <span v-if="urlTplInfo(lk)" class="tag" :style="tplBadgeStyle(urlTplInfo(lk).builtin)"
                             :title="'关联模板：' + urlTplInfo(lk).name">{{ urlTplInfo(lk).builtin ? '内置' : '模板' }}·{{ urlTplInfo(lk).name }}</span>
                     </label>
-                    <input class="form-input" :class="{ 'req-invalid': badSeedRow === i }" :data-req="'ds-seed-' + i"
-                           v-model="lk.url" placeholder="如 /xxgk/tzgg 或完整 URL" />
+                    <input class="form-input" :class="{ 'req-invalid': !!lk._err }" :data-req="'ds-seed-' + i"
+                           v-model="lk.url" @input="lk._err = ''" placeholder="如 https://www.gov.cn/xxgk/tzgg（须为 http(s) 完整地址）" />
+                    <div v-if="lk._err" class="field-err">{{ lk._err }}</div>
                   </div>
                   <div class="form-group">
-                    <label class="form-label"><span>栏目名称</span></label>
+                    <label class="form-label"><span>链接描述</span></label>
                     <input class="form-input" v-model="lk.url_desc" placeholder="如：通知公告" />
                   </div>
                   <div class="form-group">
-                    <label class="form-label"><span>类型</span></label>
+                    <label class="form-label"><span>链接类型</span></label>
                     <select class="form-select" v-model="lk.url_type">
                       <option v-for="(label, key) in URL_TYPE_LABEL" :key="key" :value="key">{{ label }}</option>
                     </select>
                   </div>
                   <div class="form-group">
+                    <label class="form-label"><span>关联模板</span>
+                      <span class="form-hint" style="font-weight:400;display:inline">血缘标记，随建源下落</span>
+                    </label>
+                    <select class="form-select" v-model="lk.template_id">
+                      <option value="">不关联</option>
+                      <option v-for="t in srcStore.templates" :key="t.id" :value="t.id">{{ t.builtin ? '内置·' : '自定义·' }}{{ t.name }}</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label"><span>备注</span></label>
+                    <input class="form-input" v-model="lk.remark" maxlength="200" placeholder="如：改版后该栏目路径变化" />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label"><span>栏目类型</span>
+                      <span class="form-hint" style="font-weight:400;display:inline">可空；跨站装配据此筛选</span>
+                    </label>
+                    <ColTypeField v-model="lk.col_type" :options="colTypeOptions" placeholder="如：经济（可留空）" />
+                  </div>
+                  <div class="form-group">
                     <label class="chk-row"><input type="checkbox" v-model="lk.enabled" /> 启用</label>
                   </div>
+                  <!-- v0.49.1 入口链接级解析覆盖（同详情抽屉编辑面；行对象带 parse_override，保存经 syncUrls 落库） -->
+                  <div class="full">
+                    <ParseOverrideField v-model="lk.parse_override" />
+                  </div>
                 </div>
-                <button class="btn btn-ghost btn-icon hover-red" title="删除栏目" aria-label="删除栏目" @click="removeLink(i)"><span v-html="app.icons.trash"></span></button>
+                <button class="btn btn-ghost btn-icon hover-red" title="删除入口链接" aria-label="删除入口链接" @click="removeLink(i)"><span v-html="app.icons.trash"></span></button>
               </div>
             </div>
             <div v-else class="preset-empty">
               <div class="icon" v-html="app.icons.link"></div>
-              <p>暂无预设栏目</p>
-              <p class="muted">点击「新增栏目」添加入口链接，或跳过此步直接保存</p>
+              <p>暂无入口链接</p>
+              <p class="muted">点击「新增入口链接」逐条补充，或跳过此步直接保存</p>
             </div>
           </div>
         </div>
       </div>
 
       <div class="drawer-foot">
-        <div class="drawer-foot-nav">
-          <span class="muted" style="font-size:11.5px">第 {{ step }} 步 / 共 2 步 · {{ step === 1 ? '填写站点基础信息' : '维护预设栏目（可选）' }}</span>
-        </div>
-        <div class="drawer-foot-ops">
-          <button class="btn" :disabled="saving" @click="close">取消</button>
-          <button v-if="step === 2" class="btn" :disabled="saving" @click="prev">上一步</button>
-          <button class="btn btn-primary" :disabled="saving" @click="next">
-            <span v-if="saving" class="spinner"></span>{{ step === 2 ? (isEdit ? '保存' : '创建') : '下一步' }}
-          </button>
-        </div>
+        <!-- 抽屉内行内放弃确认（取代居中弹窗）：脏数据保护仍在，确认前不落盘；点「继续编辑」恢复 -->
+        <template v-if="discardAsk">
+          <span class="muted" style="font-size:11.5px">有未保存的改动，放弃将丢失已填写内容，确认放弃本次编辑？</span>
+          <div class="drawer-foot-ops">
+            <button class="btn" :disabled="saving" @click="discardAsk = false">继续编辑</button>
+            <button class="btn btn-danger" :disabled="saving" @click="emit('close')">放弃更改</button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="drawer-foot-nav">
+            <span class="muted" style="font-size:11.5px">第 {{ step }} 步 / 共 2 步 · {{ step === 1 ? '填写站点基础信息' : '维护入口链接（可选）' }}</span>
+          </div>
+          <div class="drawer-foot-ops">
+            <button class="btn" :disabled="saving" @click="close">取消</button>
+            <button v-if="step === 2" class="btn" :disabled="saving" @click="prev">上一步</button>
+            <button class="btn btn-primary" :disabled="saving" @click="next">
+              <span v-if="saving" class="spinner"></span>{{ step === 2 ? (isEdit ? '保存' : '创建') : '下一步' }}
+            </button>
+          </div>
+        </template>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useDataSourceStore, CATEGORIES, URL_TYPE_LABEL } from '../stores/dataSources.js'
 import { useSourceStore } from '../stores/sources.js'
-import { useConfirmStore } from '../stores/confirm.js'
+import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
+import ParseOverrideField from './ParseOverrideField.vue'  // v0.49.1 入口链接级解析覆盖（台账 Step2 / 详情抽屉共用）
+import LedgerParseEditor from './LedgerParseEditor.vue'  // v0.50 台账层解析编辑器（卡③ 与 入口覆盖 共用内芯，含 max_pages/include/fields）
+import { lpBlank, lpFill, lpClean, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 编辑形态↔规范形态转换（替换本地 pdBlank/poBlank/poFill 三镜像）
+import { revealFieldError, blinkEl } from '../utils/fieldError.js'  // 就地错误：后端域名守卫(重复/形状/内网/黑名单) → 切步定位红闪（无 toast）
 
 const props = defineProps({ ds: { type: Object, default: null } })
 const emit = defineEmits(['close', 'saved'])
 const app = useAppStore()
 const dsStore = useDataSourceStore()
 const srcStore = useSourceStore()  // v0.35 血缘徽标读模板目录
-const confirm = useConfirmStore()
 
 const isEdit = computed(() => !!(props.ds && props.ds.id))
 const linkedCount = computed(() => (props.ds && props.ds.linked_source_count) || 0)
+/* v0.50：台账层解析键模型（parse_default / urls[].parse_override）集中到 utils/parseProfile.js ——
+   编辑形态 lpBlank/lpFill ↔ 规范形态 lpClean，键面与后端 _normalize_site_parse 白名单对齐
+   （6 结构文本 + html_under_json + max_pages/include_title/include_content 声明式 + fields）。
+   生效优先级：入口覆盖 &gt; 本站 parse_default &gt; 源级（台账两层都没声明的键才保留源值；fields 源级自写优先）。
+   注意：lpBlank/lpFill 为 import 的函数——blank()/reset() 在组件初始化即调用，须保证模块顶部已 import（勿搬进本块）。 */
 const form = ref(blank())
 const tagsText = ref('')
 const extraText = ref('')      // 附加授权域名（每行一个 ↔ form.extra_domains 数组双向同步）
-const links = ref([])          // 预设栏目（入口链接）：{ key, id?, url, url_desc, url_type, enabled }
+const links = ref([])          // 预设栏目（入口链接）：{ key, id?, url, url_desc, url_type, enabled, parse_override }
 const step = ref(1)
 const saving = ref(false)      // A5 防双击：保存中禁用提交按钮
 const dirty = ref(false)
+const discardAsk = ref(false)  // 抽屉内行内「放弃确认」：脏数据下点关闭 → 先升此态，脚注变确认条；须点「放弃更改」才关闭
 const hydrated = ref(false)    // 首次回填完成前不判定 dirty（避免打开即弹「放弃编辑」）
 const missing = ref({ name: false, domain: false, category: false })  // 必填红框：与采集源表单同款（无 toast）
-const badSeedRow = ref(null)                                          // 预设栏目中首个未填「种子 URL」的行下标
+const guard = reactive({ domain: '', extra: '' })                     // 后端守卫就地错误：主域名/附加授权域名（文案真值驱动红框+闪烁）
 let linkSeq = 0
 
 function blank() {
-  return { name: '', domain: '', category: '其他', tags: [], extra_domains: [], description: '', site_remark: '', enabled: true }
+  return { name: '', domain: '', category: '其他', tags: [], extra_domains: [], description: '', site_remark: '', enabled: true,
+           parse_default: lpBlank() }
 }
 
 function reset() {
@@ -204,6 +265,7 @@ function reset() {
       tags: (d.tags || []).slice(), extra_domains: (d.extra_domains || []).slice(),
       description: d.description || '',
       site_remark: d.site_remark || '', enabled: !!d.enabled,
+      parse_default: lpFill(d.parse_default),
     }
     tagsText.value = form.value.tags.join(', ')
     extraText.value = form.value.extra_domains.join('\n')
@@ -211,6 +273,9 @@ function reset() {
       key: 'lk_' + (++linkSeq), id: u.id, url: u.url || '', url_desc: u.url_desc || '',
       url_type: u.url_type || 'list', enabled: u.enabled !== false,
       template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),  // v0.35 双键回填防抹除
+      col_type: (u.col_type || '').trim(),  // v0.47 栏目类型回填防抹除
+      parse_override: lpFill(u.parse_override),  // v0.49.1 解析覆盖回填（无 → 空白形态=不覆盖）
+      _err: '',  // 行内就地错误（非空 → 该行 URL 红框 + 就地文案）
     }))
   } else {
     form.value = blank()
@@ -219,7 +284,6 @@ function reset() {
     links.value = []
   }
   missing.value = { name: false, domain: false, category: false }
-  badSeedRow.value = null
   step.value = 1
 }
 watch(() => props.ds, () => {
@@ -241,9 +305,17 @@ watch(extraText, v => {
 watch([form, links], () => { if (hydrated.value) dirty.value = true }, { deep: true })
 
 function addLink() {
-  links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' })
+  links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank(), _err: '' })
 }
 function removeLink(i) { links.value.splice(i, 1) }
+
+/* v0.47+ 栏目类型（col_type）建议：后端词表 dsStore.colTypeVocab + 本预设已标值
+   （词表未载入 / 词条被删时，编辑存量行仍能选中原值）——ColTypeField 自绘下拉仅建议，可自填新值 */
+const colTypeOptions = computed(() => {
+  const s = new Set(dsStore.colTypeVocab)
+  for (const lk of links.value) { const c = (lk.col_type || '').trim(); if (c) s.add(c) }
+  return [...s]
+})
 
 /* v0.35 只读血缘徽标：查模板目录（缺失时后端下拉也有同名兜底）；目录加载完成后响应式自动补显 */
 function urlTplInfo(u) { return (u && u.template_id) ? srcStore.templateInfo(u.template_id) : null }
@@ -264,29 +336,45 @@ function validateStep1() {
   focusReq(hit[1])
   return false
 }
+/* 入口链接行级校验（URL 必填且须为 http(s) 完整地址，与后端 /urls 校验同口径，防「站点已存、链接没生效」半成功）。
+   逐行写就地文案（红框由 lk._err 真值驱动），标完聚焦首行并闪烁；全合法才放行。 */
 function validateSeedRows() {
-  const idx = links.value.findIndex(l => !(l.url || '').trim())
-  if (idx < 0) { badSeedRow.value = null; return true }
-  badSeedRow.value = idx
-  focusReq('ds-seed-' + idx)
+  let firstBad = -1
+  links.value.forEach((lk, i) => {
+    const u = (lk.url || '').trim()
+    let msg = ''
+    if (!u) msg = '请填写入口链接 URL'
+    else if (!/^https?:\/\//i.test(u)) msg = '入口链接必须为 http(s) 完整地址，如 https://www.gov.cn/xxgk/tzgg'
+    lk._err = msg
+    if (msg && firstBad < 0) firstBad = i
+  })
+  if (firstBad < 0) return true
+  focusReq('ds-seed-' + firstBad)
+  const el = document.querySelector(`[data-req="ds-seed-${firstBad}"]`)
+  if (el) blinkEl(el)
   return false
 }
 function focusReq(dataReq) {
   const el = document.querySelector(`[data-req="${dataReq}"]`)
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
+/* 后端守卫错误 → 就地：主域名/附加域名都在 step1 基础信息，先切回 step1 再定位红闪（v-show 切步后需 nextTick） */
+function revealGuard(kind, message, sel) {
+  const changedStep = step.value !== 1
+  if (changedStep) step.value = 1
+  const fire = () => revealFieldError(guard, kind, message, sel)
+  if (changedStep) nextTick(fire)
+  else fire()
+}
+function guardMainDomain(message) { revealGuard('domain', message, '[data-req="ds-domain-ctl"]') }
+function guardExtraDomains(message) { revealGuard('extra', message, '[data-req="extra-domains-ctl"]') }
 /* 填上即消除对应高亮（与采集源表单 missing 清除同款） */
 watch(() => form.value.name, v => { if (v.trim()) missing.value.name = false })
 watch(() => form.value.domain, v => { if (v.trim()) missing.value.domain = false })
 watch(() => form.value.category, v => { if (v) missing.value.category = false })
-watch(links, () => {
-  if (badSeedRow.value != null) {
-    const row = links.value[badSeedRow.value]
-    if (!row || (row.url || '').trim()) badSeedRow.value = null
-  }
-}, { deep: true })
 
 function goStep(n) {
+  if (discardAsk.value) return  // 放弃确认条升起时锁定步骤切换（继续编辑/确认态收起后才可切）
   if (n === 2 && step.value === 1 && !validateStep1()) return
   step.value = n
 }
@@ -296,24 +384,38 @@ function next() {
   else submit()
 }
 
-async function close() {
-  if (dirty.value) {
-    const ok = await confirm.ask({
-      title: '确认放弃编辑？',
-      message: '当前表单存在未保存的配置内容，关闭后将丢失已填写的信息，确定要放弃吗？',
-      confirmText: '确认放弃',
-    })
-    if (!ok) return
-  }
+/* 放弃编辑 = 抽屉内行内确认（取代居中弹窗，脏数据保护仍在）：
+   脏数据时点 取消/×/Esc/遮罩 → 升起确认条；确认态下再触发关闭动作（Esc/遮罩/×）
+   视为「收起确认、继续编辑」，必须点脚注「放弃更改」才真正关闭。 */
+function close() {
+  if (discardAsk.value) { discardAsk.value = false; return }
+  if (dirty.value) { discardAsk.value = true; return }
   emit('close')
+}
+
+/* v0.50.1 解析结构自检：台账两层（站点解析默认 / 入口链接独立解析）在提交前统一过 lpSaveIssues——
+   html 片段模式缺 data_path/selector 这种配置，后端归一照收、要到合规检查才报「未返回可用条目」；
+   自定义字段用系统保留名 / 重名则**静默丢弃**（配了却不落库）。都在保存处拦下并说清哪条
+   （就地红字提示见 LedgerParseEditor）。返回首条问题文案，通过返回 ''。 */
+function parseIssues() {
+  const pd = lpSaveIssues(form.value.parse_default)
+  if (pd.length) return `站点解析默认：${pd[0]}`
+  for (const lk of links.value) {
+    const it = lpSaveIssues(lk.parse_override)
+    if (it.length) return `入口链接 ${lk.url || '（未填）'}：${it[0]}`
+  }
+  return ''
 }
 
 async function submit() {
   if (!validateStep1()) return
   if (!validateSeedRows()) return
+  const bad = parseIssues()
+  if (bad) { app.t(bad, 'warning'); return }
   saving.value = true
   try {
     const payload = { ...form.value }
+    payload.parse_default = lpClean(form.value.parse_default)  // v0.50 编辑形态 → 规范形态（剔空/类型化；后端 _normalize_site_parse 同口径兜底）
     const existing = isEdit.value ? (props.ds.urls || []) : []
     const saved = await dsStore.saveDataSource(payload, isEdit.value ? props.ds.id : '')
     const id = saved && saved.id ? saved.id : props.ds.id
@@ -322,7 +424,13 @@ async function submit() {
       app.t(`站点已保存，${failures.length} 条入口链接未生效（${failures[0].reason}）`, 'warning')
     }
     emit('saved')
-  } catch (e) { app.t(e.message, 'error') }
+  } catch (e) {
+    /* 主域名/附加授权域名守卫错误（后端 400：重复/被引用/形状/内网/黑名单）→ 切回基础信息就地红闪，不弹 toast */
+    const m = String((e && e.message) || '')
+    if (/^(主域名|数据源主域名)|不能修改主域名/.test(m)) { guardMainDomain(m); return }
+    if (/^附加授权域名/.test(m)) { guardExtraDomains(m); return }
+    app.t(m || '保存失败', 'error')
+  }
   finally { saving.value = false }
 }
 </script>

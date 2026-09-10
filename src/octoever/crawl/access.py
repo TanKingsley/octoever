@@ -25,14 +25,18 @@ import copy
 import logging
 from datetime import datetime, timedelta
 
+from .rate_default import rate_default  # 限速默认值唯一事实源（config leaf，无 store 依赖，0=不限速）
+from .security import extract_host, host_in_allowed  # 域归属判定（与引擎/授权域同口径）
 from .security import site_authorized_domains  # 站点授权域名范围（主域 + 附加授权域名）
+from .source_store import _RUNTIME_ONLY_PARSE_KEYS  # 台账行为键（不进跨站规则快照的唯一事实源）
 from .source_store import _TRANSPORT_KEYS  # 站点权威传输键唯一事实源（source_store 剥离共用）
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 
 logger = logging.getLogger(__name__)
 
-# 站点档默认 UA（与 source_store._new_source / compliance 同值；引擎默认含 contact 字样，
-# 但 stored/access 恒带 UA，effective 覆盖优先，engine._UA_DEFAULT 不会触达运行源）
-UA_DEFAULT = "OctoEverDataBot/1.0"
+# 站点档默认 UA = 真实浏览器 UA（唯一事实源 ua.py）。stored/access 恒带 UA，
+# effective 覆盖优先——已归属运行源不会触达引擎兜底默认。
+UA_DEFAULT = DEFAULT_UA
 
 
 def default_health() -> dict:
@@ -48,9 +52,13 @@ def default_health() -> dict:
 
 
 def default_access() -> dict:
-    """站点 `access` 块全量模板（含 health 子块）。每次返回新对象，调用方随意改。"""
+    """站点 `access` 块全量模板（含 health 子块）。每次返回新对象，调用方随意改。
+
+    限速默认走 config 键 crawl_rate_per_min_default（rate_default()，默认 120）——
+    call-time 读 settings，测试可 monkeypatch；DEFAULT_ACCESS 是 import 时快照（只受 env 一次影响）。
+    """
     return {
-        "rate_per_min": 30,
+        "rate_per_min": int(rate_default()),
         "timeout": 15,
         "retry": 2,
         "proxy": "",
@@ -115,15 +123,109 @@ def _health_to_anti_crawl(health: dict) -> dict:
     }
 
 
+def _url_override_for_seeds(ds: dict, seeds: list) -> tuple[dict | None, bool]:
+    """入口链接级解析覆盖（urls[].parse_override，v0.49.1）在运行源上的归属判定。
+
+    对每个种子在站点 urls[] 里找 url **精确相等**的行（trim 后，同 store._url_referenced 口径），
+    收其非空 parse_override。返回 (override, ambiguous)：
+    - 0 条命中 → (None, False)：不参与，落站点 parse_default；
+    - 命中且全部相同 → (该 override, False)：该入口链接的独立解析，位于站点默认**之上**最高位；
+    - 命中但存在 >1 种不同 override → (None, True)：无法归一出单一解析，调用方 WARN 回退站点默认。
+
+    单源整份 parse 只有一份（引擎无 per-seed 分流）；override 即「该源围绕的那条栏目 url 的模板」，
+    命中即作用于整个源（不同模板的栏目应各自建源/装配分流）。
+    """
+    matched: list[dict] = []
+    for seed in seeds:
+        su = (seed or "").strip()
+        if not su:
+            continue
+        for row in ds.get("urls") or []:
+            if (row.get("url") or "").strip() != su:
+                continue
+            po = row.get("parse_override")
+            if isinstance(po, dict) and po:
+                matched.append(po)
+            break  # 该种子只判一次（DS 内 url 精确去重）
+    if not matched:
+        return None, False
+    distinct: list[dict] = []
+    for m in matched:
+        if not any(m == x for x in distinct):
+            distinct.append(m)
+    if len(distinct) > 1:
+        return None, True
+    return copy.deepcopy(distinct[0]), False
+
+
+def _apply_ledger_rules(source: dict, tenant_id: str) -> None:
+    """无归属 list_page 源（跨站装配）：按种子域名命中站点，用**当前**站点台账重算 parse_rules 就地覆盖。
+
+    装配源落库的 parse_rules 是「装配那一刻」的站点台账快照，站点后来改了「解析默认 / 入口链接
+    独立解析」不会跟进——引擎刻意不回查库（见 engine._rules_of：运行确定性 + 试抓/预览自包含）。
+    本函数把这一步补在**唯一 merge 点**：站点台账是解析的唯一事实源，运行/探测/闸（runner /
+    compliance / preview / scheduler / 抽取联动）拿到的都是按当下台账算出的规则，无需任何手动
+    「刷新」。重算口径与装配时逐键一致：站点 parse_default ← 该站被命中种子的入口链接 override，
+    只带结构键（_RUNTIME_ONLY_PARSE_KEYS 剥除，行为键在引擎多站路径读 base parse）。
+    重算产出为空（命中站点都没配解析）→ **保留存储快照**，不静默清空既有规则。
+    只改运行源（本函数入参已是 effective_source 的 deepcopy），持久化仍写存储源。
+    """
+    if (source.get("type") or "") != "list_page":
+        return
+    seeds = [s.strip() for s in (source.get("seeds") or []) if isinstance(s, str) and s.strip()]
+    if not seeds:
+        return
+    from .data_source_store import get_data_source_store
+    try:
+        sites = get_data_source_store().list(tenant_id)
+    except Exception as exc:  # 台账读失败不阻断运行：退回存储快照（等价 v0.49 行为）
+        logger.warning("[access] 装配源台账规则重算读站点失败，回退存储快照: tenant=%s source=%s err=%s",
+                       tenant_id, source.get("id"), exc)
+        return
+    rules: list[dict] = []
+    for ds in sites:
+        domains = site_authorized_domains(ds)
+        if not domains:
+            continue
+        hit = [u for u in seeds if host_in_allowed(extract_host(u), domains)]
+        if not hit:
+            continue
+        parse_default = ds.get("parse_default")
+        merged = copy.deepcopy(parse_default) if isinstance(parse_default, dict) and parse_default else {}
+        override, ambiguous = _url_override_for_seeds(ds, hit)
+        if ambiguous:
+            logger.warning("[access] 装配源种子命中 >1 种不同 url 解析覆盖，歧义回退站点默认: tenant=%s source=%s ds=%s",
+                           tenant_id, source.get("id"), ds.get("id"))
+        elif override:
+            for k, dv in override.items():
+                merged[k] = copy.deepcopy(dv)
+        for k in _RUNTIME_ONLY_PARSE_KEYS:
+            merged.pop(k, None)  # 行为键不进规则（引擎多站路径读 base parse）
+        if merged:
+            rules.append({"domains": domains, "parse": merged})
+    if rules:
+        source["parse_rules"] = rules
+
+
 def effective_source(source: dict, tenant_id: str) -> dict:
     """把「存储源」合并成「运行源」（B 轮唯一 merge 点，幂等）。
 
-    - 无归属（data_source_id 空）→ 深拷贝原样（源级 cs.fetch 现状，部分上收口径）；
+    - 无归属（data_source_id 空）→ 传输/凭据全部深拷贝原样（源级 cs.fetch 现状，部分上收口径），
+      **但跨站装配源（list_page）的 parse_rules 按种子域名用当前站点台账实时重算**
+      （见 _apply_ledger_rules：站点台账是解析唯一事实源，站点改了即时生效，无需手动刷新）；
     - 已归属 → 传输字段 + user_agent 覆盖自站点 access（缺块 → DEFAULT_ACCESS 默认档），
       allowed_domains 覆盖为站点授权范围（主域名 + 站点附加授权域名，见
       security.site_authorized_domains——存储快照仅为历史，运行期以站点实时范围为权威）；
       会话凭据（cookies/login/headers）保留源级；health.paused 中 → 翻译成
-      `out['anti_crawl']`（cs anti_crawl 本身不被改动）。
+      `out['anti_crawl']`（cs anti_crawl 本身不被改动）；
+      **parse 解析默认：台账 > 源级**（v0.49.1 定稿顺序，取代 v0.49 的「空值填充」）——按键**无条件**
+      覆盖：入口链接 override（该 url 作为源种子且行带 parse_override，最高）> 站点 parse_default >
+      采集源 parse（最低，只在某键台账两层都没声明时保留源值）。台账层声明式：结构键
+      （正文/标题/列表）+ 抓取行为键（max_pages 正整数 / include_title·include_content 真布尔，
+      v0.50 起可声明，absent=不覆盖）都按此合并；站点配一次解析默认，归属源全部接管，源级不再能
+      压制台账；单栏想特殊 = 配那条入口的 override。fields 例外：源级自写 fields 不被台账整表覆盖
+      （台账 fields 仅在源级 fields 为空时补入——源级自写的以源为准，不整表强盖）。多 seed 命中
+      >1 种不同 override → WARN 回退站点默认。只作用于运行源，持久化仍是存储源 parse。
     - 站点已删除（悬链）→ 原样返回（保守放行，等价无归属）。
 
     只供「运行/探测/闸」使用；持久化/落库/漂移/告警/快照必须用原存储源
@@ -132,6 +234,9 @@ def effective_source(source: dict, tenant_id: str) -> dict:
     out = copy.deepcopy(source)
     dsi = (source.get("data_source_id") or "").strip()
     if not dsi:
+        # 无归属（跨站装配）源：按种子域名实时烘 parse_rules —— 站点台账是解析唯一事实源，
+        # 存库快照只是兜底，站点改了即时生效（无需手动刷新/重建源）。
+        _apply_ledger_rules(out, tenant_id)
         return out
     from .data_source_store import get_data_source_store
     ds = get_data_source_store().get(tenant_id, dsi)
@@ -157,6 +262,37 @@ def effective_source(source: dict, tenant_id: str) -> dict:
     scope = site_authorized_domains(ds)
     if scope:
         out["allowed_domains"] = scope
+    # 站点/入口链接级解析默认，按键**无条件**覆盖源级（v0.49.1 语义倒置：台账 > 源级）。
+    # 优先级：url override（该入口链接自带的独立解析）> 站点 parse_default > 采集源 parse ——
+    # 站点一旦给某键配了默认，已建源里同键的显式值也会被它接管；单栏想特殊 = 配该入口的 override。
+    #   merged = 站点默认副本 ∪ override 键（override 只取代它声明的键，其余仍落站点默认）；
+    #   对 merged 每个键：override/site 值覆盖源级 parse 同键（源级不再能压制台账）；
+    #   源级只在「该键 override 与站点默认都没声明」时才保留自己的值。
+    #   fields 例外：台账/override 的 fields 只在源级 fields 为空时补入，不整表覆盖（源级自写优先）。
+    #   行为键同结构键并入：max_pages/include_title/include_content 一经台账声明（max_pages int、
+    #   include 真布尔），源级同键被接管——台账层不声明（absent）的键源级照旧，声明式不强制。
+    # 归属判定 = 源 seeds 与 ds.urls[].url 精确相等（trim 后，同 _url_referenced 口径）；多 seed 命中
+    # 同 override → 合并；>1 种不同 → 歧义 WARN 回退站点 parse_default（不静默错配）。
+    # 覆盖面只在此运行产物，快照/持久化仍写存储源 parse（不把站点档烘焙进 cs 配置）。
+    parse_default = ds.get("parse_default")
+    merged = copy.deepcopy(parse_default) if isinstance(parse_default, dict) and parse_default else {}
+    seeds = [s for s in (source.get("seeds") or []) if isinstance(s, str) and s.strip()]
+    override, override_ambiguous = _url_override_for_seeds(ds, seeds)
+    if override_ambiguous:
+        logger.warning("[access] 源 seeds 命中 >1 种不同 url 解析覆盖，歧义回退站点默认: tenant=%s source=%s",
+                       tenant_id, source.get("id"))
+    elif override:
+        for k, dv in override.items():
+            merged[k] = copy.deepcopy(dv)
+    if merged:
+        parse = out.get("parse")
+        if not isinstance(parse, dict):
+            parse = {}
+            out["parse"] = parse
+        for k, dv in merged.items():
+            if k == "fields" and isinstance(parse.get("fields"), list) and parse["fields"]:
+                continue  # fields 源级已自写 → 不被台账整表覆盖（见上注释）
+            parse[k] = copy.deepcopy(dv)
     health = access.get("health")
     if isinstance(health, dict) and site_health_paused(health):
         out["anti_crawl"] = _health_to_anti_crawl(health)

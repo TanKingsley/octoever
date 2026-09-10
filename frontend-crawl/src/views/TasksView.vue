@@ -91,7 +91,7 @@
           </button>
           <button class="btn btn-ghost btn-sm tsb-del" :class="{ 'arm-on': armed === 'batch' }"
                   :disabled="busyBatchDel" @click="batchDelete"
-                  :title="armed === 'batch' ? '再次点击确认删除' : '删除勾选任务记录'">
+                  :title="armed === 'batch' ? '再次点击确认删除' : '删除勾选任务记录（连同各自留存快照/导出文件；已落库数据保留）'">
             <span v-if="busyBatchDel" class="spinner"></span>
             <span v-else-if="armed === 'batch'" class="arm-txt">确认删除</span>
             <template v-else><span v-html="app.icons.trash" style="opacity:.9"></span>删除记录</template>
@@ -209,7 +209,7 @@
                     </button>
                     <button v-if="store.canEdit && t.status !== 'running' && !contInUse(t)"
                             class="icon-btn op-del" :class="{ 'arm-on': armed === delKey(t) }"
-                            :title="armed === delKey(t) ? '再次点击确认删除' : '删除该任务记录（只删历史行，快照/落库数据保留）'"
+                            :title="armed === delKey(t) ? '再次点击确认删除' : '删除该任务记录（连同其留存快照/导出文件；已落库的业务表数据保留）'"
                             aria-label="删除该任务记录" :disabled="busyDel.has(t.id)" @click="deleteRow(t)">
                       <span v-if="busyDel.has(t.id)" class="spinner"></span>
                       <span v-else-if="armed === delKey(t)" class="arm-txt">确认删除</span>
@@ -499,7 +499,8 @@ onUnmounted(() => {
 
 /* ── 多选批处理：行勾选（sel=当前页任务 id）→ 批重试 / 批删除（editor+，按钮已随 canEdit 出现）──
    批重试 = 失败 / 空产出任务按 source_id 去重后逐源重新触发（每源新建一条记录，口径同单行重试）；
-   批删除 = POST /tasks/batch-delete 删 crawl_runs 台账行（运行中跳过，留存快照 / 落库表数据不动）。 */
+   批删除 = POST /tasks/batch-delete 删 crawl_runs 台账行 + 级联删该任务的留存快照与导出产物文件
+   （运行中/在用持续父行跳过；已落库业务表数据不动，抓取原始 HTML 无法按 run 归属亦不动）。 */
 const sel = ref([])
 const headSel = ref(null)  // 表头全选框（供 indeterminate 半选态）
 const selTasks = computed(() => store.tasks.filter(t => sel.value.includes(t.id)))
@@ -552,10 +553,8 @@ async function batchRetry() {
   busyBatchRetry.value = false
   sel.value = []
   await reload()
-  app.t(fails.length
-    ? `已触发 ${bySrc.size - fails.length} 个源重新抓取，${fails.length} 个失败：${fails[0]}${fails.length > 1 ? ` 等${fails.length}个` : ''}`
-    : `已触发 ${bySrc.size} 个采集源重新抓取`,
-    fails.length ? 'warning' : 'success')
+  /* 全成功静默（行刷新=已触发）；部分失败才 warning（含失败源与原因） */
+  if (fails.length) app.t(`已触发 ${bySrc.size - fails.length} 个源重新抓取，${fails.length} 个失败：${fails[0]}${fails.length > 1 ? ` 等${fails.length}个` : ''}`, 'warning')
 }
 
 async function batchDelete() {
@@ -569,10 +568,18 @@ async function batchDelete() {
     const skippedCont = (j && j.skipped_continuous && j.skipped_continuous.length) || 0
     sel.value = []
     await reload()
-    let msg = `已删除 ${j.deleted || 0} 条任务记录`
-    if (skipped) msg += `，跳过运行中 ${skipped} 条`
-    if (skippedCont) msg += `，在用持续任务 ${skippedCont} 条未删（先停用采集源再清理）`
-    app.t(msg, (skipped || skippedCont) ? 'warning' : 'success')
+    /* 有跳过 → warning（运行中/在用持续任务未删）。全删成功常规静默（行消失=已删），
+       但**级联删掉留存快照**这件事在界面上看不见（行没了 ≠ 快照没了），且快照是
+       NL2SQL as-of 回溯点的载体 —— 有快照被删时补一句成功提示，其余仍静默。 */
+    const snaps = (j && j.snapshots) || 0
+    if (skipped || skippedCont) {
+      let msg = `已删除 ${j.deleted || 0} 条任务记录${snaps ? `及其 ${snaps} 份留存快照` : ''}`
+      if (skipped) msg += `，跳过运行中 ${skipped} 条`
+      if (skippedCont) msg += `，在用持续任务 ${skippedCont} 条未删（先停用采集源再清理）`
+      app.t(msg, 'warning')
+    } else if (snaps) {
+      app.t(`已删除 ${j.deleted || 0} 条任务记录及其 ${snaps} 份留存快照`)
+    }
   } catch (e) {
     disarm()
     app.t(e.message || '删除失败', 'error')
@@ -676,7 +683,9 @@ async function retry(t) {
    首击钮变红实底「确认删除」、4s 无二击自动撤防，二击才真删，不弹窗/toast。
    删的是 crawl_runs 台账行（POST /tasks/batch-delete 单 id）：运行中跳过、在用的持续父行跳过
    （contInUse 判定 = 源仍 approved+enabled，与服务端 _source_still_active 同语义，故在用持续行不出现删除钮）；
-   源已停用/删除的持续父行可删，并级联清理其轮次账本。快照/落库数据不动。 ── */
+   源已停用/删除的持续父行可删，并级联清理其轮次账本。**同时级联删该任务的留存快照（crawl_versions）
+   与导出产物文件** —— 连带后果：源档案「版本」少掉这些版本、NL2SQL as-of 时间回溯点随之消失
+   （用户已确认"删任务要同步删快照"）。已落库业务表数据不动。 ── */
 function delKey(t) { return 'del' + t.id }  // 武装键 = del{id}，与批删除 'batch' 互斥（任一时刻只亮一个）
 function contInUse(t) {
   if (!isCont(t)) return false
@@ -691,9 +700,12 @@ async function deleteRow(t) {
     await reload()
     const runSkipped = (j && j.skipped_running && j.skipped_running.length) || 0
     const contSkipped = (j && j.skipped_continuous && j.skipped_continuous.length) || 0
+    const snaps = (j && j.snapshots) || 0
     if (runSkipped) app.t('任务运行中，未删除', 'warning')
     else if (contSkipped) app.t('该行是在用持续任务，未删除——先停用采集源调度再清理', 'warning')
-    else app.t(`已删除任务记录 #${t.id}`, 'success')
+    /* 删除成功静默：行消失即反馈。唯一例外 = 级联删掉了留存快照（界面上看不出来，
+       且快照是 NL2SQL as-of 回溯点载体）——补一句，其余仍静默。 */
+    else if (snaps) app.t(`已删除该任务记录及其 ${snaps} 份留存快照`)
   } catch (e) { app.t(e.message || '删除失败', 'error') }
   finally { busyDel.delete(t.id) }
 }
@@ -714,7 +726,6 @@ async function stopTask(t) {
   busyStop.add(t.id)
   try {
     await store.stopTask(t.id)
-    app.t('已发送终止指令', 'success')
     drawer.value = null
     await reload()
   } catch (e) {
@@ -737,7 +748,6 @@ async function downloadCsv(t) {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-    app.t('已导出 CSV', 'success')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   }

@@ -208,7 +208,6 @@ async function stopTask(t) {
   busyStop.add(t.id)
   try {
     await store.stopTask(runId)
-    app.t('已发送终止指令', 'success')
     emitChanged()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
@@ -229,7 +228,6 @@ async function downloadCsv(t) {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-    app.t('已导出 CSV', 'success')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   } finally { busyCsv.delete(t.id) }

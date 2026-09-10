@@ -493,6 +493,17 @@ docker compose up -d                 # 再次启动
 > `postgres` 服务在 compose 里默认仍是**注释掉的**（可选），MySQL 已默认启用。
 > `redis` 是纯 TTL 缓存（试抓预览快照缓存等），连不上时功能自动降级为 no-op（缓存关闭、主功能不受影响），不会拖垮主应用。
 
+### 已知限制 · 任务终止（单实例）
+
+`octoever` 主应用按**单进程 / 单实例**设计：爬虫任务的手动终止信号（`runner._cancel_by_run_id`）
+是**进程内**内存字典，优雅停机的 `drain_inflight_runs` 也**只排干本进程**的在跑任务。
+
+- 按本文档部署（compose 单个 `octoever` 容器、`run.sh` 单进程）时，「终止任务」完整可用。
+- 若日后给 `octoever` 加 `--workers` 或多副本：终止请求落到**非执行实例**时会返回 409
+  「该任务正由其它服务实例执行」，终止不生效（任务会自行跑完到终局）。
+  届时需把终止信号改成**跨进程**通道（DB 标志位 + 执行侧轮询，或 Redis 广播 + DB 兜底）
+  才支持多实例；停机排干同理需按实例各自处理。**在此之前请勿给 `octoever` 扩多副本。**
+
 ---
 
 ## 5. 所有页面
@@ -542,6 +553,7 @@ docker compose up -d                 # 再次启动
 | Reranker 模型下载慢/失败 | 首次启动要下载 ~1.1GB 模型，耐心等待；网络受限可配置镜像 `HF_ENDPOINT=https://hf-mirror.com` |
 | Reranker 报 `Permission denied: /app/data/huggingface/...` | 容器以非 root 用户 `octoever` 运行，宿主机 `data/` 目录不可写。执行 `chmod -R 777 data` 后 `docker compose up -d` |
 | 日志出现 `Redis 不可用...缓存自动降级` | 试抓预览快照缓存连不上 Redis。检查 `REDIS_URL` 是否正确、容器是否 healthy（`docker compose ps redis`）。该降级是**预期行为**，缓存关闭不影响主功能；本地无 Redis 时可忽略此 WARN |
+| 终止任务报 409「该任务正由其它服务实例执行」 | 该任务不在当前实例执行：给 `octoever` 加了 `--workers` / 多副本，或上次异常退出留下 running 残留行。**单实例**部署见第 4 节「已知限制 · 任务终止」——残留行由下一个调度 tick 接管处置，多实例则该缺口需先补跨进程终止 |
 | 容器起不来 | 用 `docker compose up -d`（不是 restart）；改了 yml 或 env 后要先 down 再 up |
 | 静态页面没更新 | 源码已挂载，`git pull` 后 `docker compose restart octoever` |
 

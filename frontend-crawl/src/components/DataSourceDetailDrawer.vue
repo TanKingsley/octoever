@@ -86,7 +86,7 @@
                 </div>
                 <div class="form-group">
                   <label class="form-label">User-Agent</label>
-                  <input class="form-input" v-model="accessForm.user_agent" placeholder="OctoEverDataBot/1.0" />
+                  <input class="form-input" v-model="accessForm.user_agent" placeholder="留空则用默认真实 UA" />
                 </div>
                 <div class="form-group">
                   <label class="form-label">JS 渲染</label>
@@ -134,7 +134,11 @@
         <!-- ── Tab2 入口链接 ── -->
         <template v-else-if="tab === 'urls'">
           <div class="drawer-ops">
-            <span class="hint">共 {{ urls.length }} 条入口链接</span>
+            <span class="hint">{{ urlColFilter ? '全部 ' + urls.length + ' · 筛出 ' + urlFiltered.length : '共 ' + urls.length }} 条入口链接</span>
+            <select v-if="urls.length" class="mini-select u-col-filter" v-model="urlColFilter" title="按栏目类型筛选">
+              <option value="">全部栏目类型</option>
+              <option v-for="c in colPresent" :key="c" :value="c">{{ c }}</option>
+            </select>
             <div class="spacer"></div>
             <button class="btn btn-ghost btn-sm" :disabled="exportBusy || !urls.length" title="导出为 CSV 备份文件（可到本站/他站「导入」还原）" @click="exportUrls">
               <span v-if="exportBusy" class="spinner"></span><span v-else v-html="app.icons.exportFile"></span> 导出
@@ -146,34 +150,71 @@
               <span v-html="app.icons.plus"></span> 添加
             </button>
           </div>
-          <div v-if="!urls.length" class="empty-state" style="padding:26px 0">
+          <!-- 顶部「新增入口链接」卡（列表之上；无链接时也在此新增） -->
+          <div v-if="urlEdit && !urlEdit.id" class="url-edit-card">
+            <div class="url-edit-card-head">
+              <b>新增入口链接</b>
+              <span class="hint muted">保存后写入本站入口链接；栏目类型新值会自动并入词表建议</span>
+            </div>
+            <UrlLinkEditor :form="urlForm" :col-options="colTypeOptions" :templates="srcStore.templates" :missing="urlMissing" />
+            <div class="url-edit-foot">
+              <button class="btn" :disabled="urlBusy" @click="cancelUrlEdit">取消</button>
+              <button class="btn btn-primary" :disabled="urlBusy" @click="saveUrl">
+                <span v-if="urlBusy" class="spinner"></span>保存
+              </button>
+            </div>
+          </div>
+
+          <div v-if="!urls.length && !(urlEdit && !urlEdit.id)" class="empty-state" style="padding:26px 0">
             <div class="icon" v-html="app.icons.link"></div>
             <h3>暂无入口链接</h3>
             <p>点「添加」逐条补，或「导入」从导出的 CSV / 文本批量还原；入口链接可作为采集源种子的候选。</p>
           </div>
-          <div v-else class="ds-url-list">
-            <div v-for="u in urls" :key="u.id" class="ds-url-item">
+          <div v-else-if="urls.length" class="ds-url-list">
+            <div v-for="u in urlFiltered" :key="u.id" class="ds-url-item" :class="{ editing: isRowEditing(u) }">
               <div class="ds-url-head">
-                <label class="toggle mini" :class="{ disabled: !dsStore.canWrite }" :title="dsStore.canWrite ? (u.enabled ? '停用' : '启用') : ''">
-                  <input type="checkbox" :checked="u.enabled" :disabled="!dsStore.canWrite" @change="dsStore.toggleUrl(ds.id, u)" />
+                <label class="toggle mini" :class="{ disabled: !dsStore.canWrite || isRowEditing(u) }"
+                       :title="dsStore.canWrite ? (isRowEditing(u) ? '行内编辑中，暂用下方表单改启用' : (u.enabled ? '停用' : '启用')) : ''">
+                  <input type="checkbox" :checked="u.enabled" :disabled="!dsStore.canWrite || isRowEditing(u)" @change="dsStore.toggleUrl(ds.id, u)" />
                   <span class="slider"></span>
                 </label>
                 <span class="mono u-url" :title="u.url">{{ u.url }}</span>
                 <span class="muted u-time" v-if="u.created_at" :title="'创建于 ' + fmt(u.created_at)">创建于 {{ fmt(u.created_at) }}</span>
                 <span class="tag u-type">{{ URL_TYPE_LABEL[u.url_type] || u.url_type }}</span>
+                <span v-if="(u.col_type || '').trim()" class="tag u-col" :title="'栏目类型：' + u.col_type">{{ u.col_type }}</span>
+                <!-- v0.49.1 入口链接级解析覆盖徽标：该链接带独立解析（覆盖站点默认），可一眼识别非常规模板入口 -->
+                <span v-if="poSummary(u)" class="tag u-po" :title="'该链接有独立解析覆盖（覆盖站点解析默认）：' + poSummary(u)">解析覆盖</span>
               </div>
               <div class="ds-url-sub">
                 <span class="muted" v-if="u.url_desc">{{ u.url_desc }}</span>
                 <span class="muted" v-else>—</span>
                 <div class="spacer"></div>
-                <button v-if="dsStore.canWrite" class="icon-btn" title="编辑" aria-label="编辑" @click="editUrl(u)"><span v-html="app.icons.edit"></span></button>
-                <button v-if="dsStore.canWrite" class="icon-btn hover-red" :class="{ 'arm-on': armed === u.id }" :title="armed === u.id ? '再次点击确认删除' : '删除'" aria-label="删除" :disabled="busyUrlDel.has(u.id)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else-if="armed === u.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
+                <button v-if="dsStore.canWrite" class="icon-btn" :class="{ 'inactive': isRowEditing(u) }"
+                        :title="isRowEditing(u) ? '正在编辑此行' : '编辑'" aria-label="编辑" :disabled="isRowEditing(u)" @click="editUrl(u)"><span v-html="app.icons.edit"></span></button>
+                <button v-if="dsStore.canWrite" class="icon-btn hover-red" :class="{ 'arm-on': armed === u.id, 'inactive': isRowEditing(u) }"
+                        :title="armed === u.id ? '再次点击确认删除' : '删除'" aria-label="删除" :disabled="busyUrlDel.has(u.id) || isRowEditing(u)" @click="removeUrl(u)"><span v-if="busyUrlDel.has(u.id)" class="spinner"></span><span v-else-if="armed === u.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
               </div>
               <!-- v0.35 模板血缘 + 备注行（独立于描述，避免挤占操作位；两者皆无则不占行） -->
               <div v-if="urlTplInfo(u) || (u.remark || '').trim()" class="ds-url-sub" style="margin-top:2px">
                 <span v-if="urlTplInfo(u)" class="tag" :style="tplBadgeStyle(urlTplInfo(u).builtin)" :title="'关联模板：' + urlTplInfo(u).name">{{ urlTplInfo(u).builtin ? '内置' : '模板' }}·{{ urlTplInfo(u).name }}</span>
                 <span v-if="(u.remark || '').trim()" class="muted" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="u.remark">{{ u.remark }}</span>
               </div>
+              <!-- 行内展开编辑（取代居中弹窗）：仅被编辑的该行原地展开字段区，其余行保持可见可点 -->
+              <template v-if="isRowEditing(u)">
+                <div class="url-edit-sep"></div>
+                <UrlLinkEditor :form="urlForm" :col-options="colTypeOptions" :templates="srcStore.templates" :missing="urlMissing" />
+                <div class="url-edit-foot">
+                  <span class="muted" style="font-size:11px;margin-right:auto">正在编辑该入口链接 —— 保存后列表即更新</span>
+                  <button class="btn" :disabled="urlBusy" @click="cancelUrlEdit">取消</button>
+                  <button class="btn btn-primary" :disabled="urlBusy" @click="saveUrl">
+                    <span v-if="urlBusy" class="spinner"></span>保存
+                  </button>
+                </div>
+              </template>
+            </div>
+            <div v-if="!urlFiltered.length" class="empty-state" style="padding:20px 0">
+              <div class="icon" v-html="app.icons.filter"></div>
+              <p>没有「{{ urlColFilter }}」栏目类型的入口链接。</p>
             </div>
           </div>
         </template>
@@ -223,57 +264,6 @@
       </div>
     </aside>
 
-    <!-- 嵌套：添加 / 编辑入口链接（v-escape 须传函数：指令值在渲染期即求值，写成赋值会刚打开就自关） -->
-    <div v-if="urlModal" class="modal-overlay" v-escape="closeUrlModal" @click.self="closeUrlModal" style="z-index:95">
-      <div class="modal-box" style="width:min(480px,92vw)" role="dialog" aria-modal="true" :aria-label="urlModal.id ? '编辑入口链接' : '添加入口链接'">
-        <div class="modal-header">
-          <span class="modal-title">{{ urlModal.id ? '编辑入口链接' : '添加入口链接' }}</span>
-          <div class="spacer"></div>
-          <button class="btn btn-ghost btn-icon" title="关闭" aria-label="关闭" @click="urlModal = false"><span v-html="app.icons.close"></span></button>
-        </div>
-        <div class="modal-body">
-          <div class="form-grid">
-            <div class="form-group full">
-              <label class="form-label"><span>URL <span class="req">*</span></span></label>
-              <input class="form-input mono" :class="{ 'req-invalid': urlMissing }" data-req="ds-url" v-model="urlForm.url" placeholder="https://…" />
-            </div>
-            <div class="form-group">
-              <label class="form-label"><span>链接描述</span></label>
-              <input class="form-input" v-model="urlForm.url_desc" placeholder="如：新闻列表页" />
-            </div>
-            <div class="form-group">
-              <label class="form-label"><span>链接类型</span></label>
-              <select class="form-select" v-model="urlForm.url_type">
-                <option v-for="(l, k) in URL_TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label"><span>关联模板</span>
-                <span class="form-hint" style="font-weight:400;display:inline">血缘标记，随建源下落</span>
-              </label>
-              <select class="form-select" v-model="urlForm.template_id">
-                <option value="">不关联</option>
-                <option v-for="t in srcStore.templates" :key="t.id" :value="t.id">{{ t.builtin ? '内置·' : '自定义·' }}{{ t.name }}</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label"><span>备注</span></label>
-              <input class="form-input" v-model="urlForm.remark" maxlength="200" placeholder="如：改版后该栏目路径变化" />
-            </div>
-            <div class="form-group full">
-              <label class="chk-row"><input type="checkbox" v-model="urlForm.enabled" /> 启用</label>
-            </div>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button class="btn" :disabled="urlBusy" @click="urlModal = false">取消</button>
-          <button class="btn btn-primary" :disabled="urlBusy" @click="saveUrl">
-            <span v-if="urlBusy" class="spinner"></span>保存
-          </button>
-        </div>
-      </div>
-    </div>
-
     <!-- 嵌套：导入入口链接（v-escape 须传函数，同上方注释） -->
     <div v-if="importOpen" class="modal-overlay" v-escape="closeImportOverlay" @click.self="closeImportOverlay" style="z-index:95">
       <div class="modal-box" style="width:min(620px,92vw)" role="dialog" aria-modal="true" aria-label="导入入口链接">
@@ -316,10 +306,12 @@
           </label>
 
           <!-- 文本编辑区（文件读入与手粘都汇到这里；表头 CSV / 每行 URL 由后端自动识别） -->
-          <textarea class="form-textarea" rows="7" v-model="importText"
+          <textarea class="form-textarea" rows="7" v-model="importText" :class="{ 'req-invalid': !!importErrs.text }"
+            data-req="ds-import-text" @input="importErrs.text = ''"
             :placeholder="imode === 'text'
               ? 'https://example.gov.cn/news/\nhttps://example.gov.cn/list/1, 列表第1页\n…（也可直接粘贴导出的 CSV 文本，同样自动全字段还原）'
               : '选择文件后自动填入；也可直接把导出的 CSV 文本粘到这里'"></textarea>
+          <div v-if="importErrs.text" class="field-err">{{ importErrs.text }}</div>
           <div v-if="importResult" class="import-result">
             <div class="kv"><span class="kv-k">新增</span><span class="kv-v mono-num">{{ importResult.added }}</span></div>
             <div class="kv"><span class="kv-k">跳过</span><span class="kv-v mono-num">{{ importResult.skipped }}</span></div>
@@ -342,7 +334,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
@@ -350,6 +342,11 @@ import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
 import { useArmConfirm } from '../utils/arm.js'
+import { revealFieldError, blinkEl } from '../utils/fieldError.js'
+import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
+import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
+import UrlLinkEditor from './UrlLinkEditor.vue'  // 入口链接字段网格（行内展开 / 顶部新增共用）
+import { lpBlank, lpFill, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 解析覆盖编辑形态（替换本地 poBlank/poFill 镜像）
 
 const props = defineProps({ id: { type: String, default: '' }, initialTab: { type: String, default: 'info' } })
 const emit = defineEmits(['close'])
@@ -364,15 +361,19 @@ const { armed, press } = useArmConfirm()
 const tab = ref('info')
 const dsDetail = ref(null)   // 跨视图打开时按 id 拉的副本（不污染 dsStore.dataSources）
 const linked = ref([])
-const urlModal = ref(false)
-const urlForm = ref({ url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' })
-const urlMissing = ref(false)  // 必填 URL 空 → 输入框红框（无 toast）；填上即消
-watch(() => urlForm.value.url, v => { if (v.trim()) urlMissing.value = false })
+const urlEdit = ref(null)   // 入口链接编辑态：null=关闭；{id:''}=顶部「新增」卡；{id}=该行行内展开编辑
+/* v0.50 入口链接级解析覆盖（parse_override）：键面同站点解析默认（后端 _normalize_site_parse 白名单，
+   含 max_pages / include_* / fields）。urlForm 持**编辑形态**（lpBlank/lpFill，顶部已 import），保存交给
+   backend（saveUrl）归一。 */
+const urlForm = ref({ url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank() })
+const urlMissing = ref('')   // URL 就地错误文案：''=无错；非空 → 输入框红框 + 就地文案 + 定位闪烁；填上即消
+watch(() => urlForm.value.url, v => { if (v.trim()) urlMissing.value = '' })
 const importOpen = ref(false)
 const imode = ref('file')             // 导入方式：file=从文件 / text=粘贴文本（两卡显式二选一）
 const importText = ref('')
 const importResult = ref(null)
 const importBusy = ref(false)
+const importErrs = reactive({ text: '' })   // 导入文本就地错误：文案真值驱动红框/定位闪烁
 const pickedFileName = ref('')        // 导入所选文件显示名（读入到文本框可编辑后再导）
 const exportBusy = ref(false)          // 入口链接导出 busy
 const urlBusy = ref(false)          // A5 入口链接保存 busy
@@ -382,6 +383,22 @@ const linkedError = ref('')         // G2.5 关联源加载失败信息
 
 const ds = computed(() => dsStore.dataSources.find(d => d.id === props.id) || dsDetail.value || null)
 const urls = computed(() => (ds.value && ds.value.urls) || [])
+
+/* v0.47 栏目类型（col_type）：全局建议词 = 后端词表 dsStore.colTypeVocab（有序、可集中管理）
+   + 本站已标注值（词表未载入 / 词条被删时兜底，保证打标自由文本仍可选中）——编辑下拉 / 列表筛选用 */
+const colTypeOptions = computed(() => {
+  const s = new Set(dsStore.colTypeVocab)
+  for (const u of urls.value) { const c = (u.col_type || '').trim(); if (c) s.add(c) }
+  return [...s]
+})
+const colPresent = computed(() => [...new Set(urls.value.map(u => (u.col_type || '').trim()).filter(Boolean))])  // 本站实际出现的栏目类型（筛选下拉）
+const urlColFilter = ref('')   // ''=全部
+watch(() => props.id, () => { urlColFilter.value = '' })
+const urlFiltered = computed(() => {
+  const f = (urlColFilter.value || '').trim()
+  if (!f) return urls.value
+  return urls.value.filter(u => (u.col_type || '').trim() === f)
+})
 
 watch(() => props.initialTab, v => { if (v) tab.value = v }, { immediate: true })
 
@@ -405,7 +422,13 @@ function close() { emit('close') }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
 /* ── B轮 站点级访问风控（access 块 = 已归属采集源的全站传输权威） ── */
-const ACCESS_FALLBACK = { rate_per_min: 30, timeout: 15, retry: 2, proxy: '', proxies: [], render: '', user_agent: 'OctoEverDataBot/1.0' }
+const ACCESS_FALLBACK = { timeout: 15, retry: 2, proxy: '', proxies: [], render: '', user_agent: DEFAULT_UA }
+/* 站点 access 限速默认：来自 GET /crawl/config（crawl_rate_per_min_default，config 键集中，
+   与后端 default_access 同源）；config 未加载时回退 120。 */
+function _accessRateDefault() {
+  const v = Number(srcStore.crawlConfig.rate_per_min_default)
+  return (Number.isFinite(v) && v >= 0) ? Math.floor(v) : 120
+}
 const accessObj = computed(() => (ds.value && ds.value.access && typeof ds.value.access === 'object') ? ds.value.access : {})
 const accessHealth = computed(() =>
   (accessObj.value.health && typeof accessObj.value.health === 'object') ? accessObj.value.health : {})
@@ -421,7 +444,8 @@ const sitePauseUntil = computed(() => (accessHealth.value.paused_until || '').sl
 const sitePauseConsecutive = computed(() => accessHealth.value.consecutive_blocks || 0)
 function accessVal(k) {
   const v = accessObj.value[k]
-  return (v === undefined || v === null || v === '') ? ACCESS_FALLBACK[k] : v
+  if (v === undefined || v === null || v === '') return k === 'rate_per_min' ? _accessRateDefault() : ACCESS_FALLBACK[k]
+  return v
 }
 const accessLastTouch = computed(() => {
   const a = accessObj.value
@@ -433,7 +457,7 @@ const accessForm = ref(null)
 function resetAccessForm() {
   const a = accessObj.value
   accessForm.value = {
-    rate_per_min: (a.rate_per_min !== undefined && a.rate_per_min !== null) ? a.rate_per_min : ACCESS_FALLBACK.rate_per_min,
+    rate_per_min: (a.rate_per_min !== undefined && a.rate_per_min !== null) ? a.rate_per_min : _accessRateDefault(),
     timeout: (a.timeout !== undefined && a.timeout !== null) ? a.timeout : ACCESS_FALLBACK.timeout,
     retry: (a.retry !== undefined && a.retry !== null) ? a.retry : ACCESS_FALLBACK.retry,
     proxy: '',       // 脱敏回显恒空：留空=后端保留存量代理
@@ -484,32 +508,83 @@ function tplBadgeStyle(builtin) {
     : { background: 'var(--c-success-light)', color: 'var(--c-success)', borderColor: 'transparent' }
 }
 
-function closeUrlModal() { urlModal.value = false; urlMissing.value = false }      // 供嵌套弹窗 v-escape/@click.self（指令值不能传赋值式）
-function closeImportOverlay() { importOpen.value = false }  // 同上：v-escape 值在渲染期即求值，传函数才安全
+function closeImportOverlay() { importOpen.value = false }  // v-escape 值在渲染期即求值，传函数才安全
+/* 行徽标摘要：覆盖里已声明的块（非空文本 / html=True / max_pages 预算 / include 声明 / fields 条数）；
+   空 = 无覆盖（不显示徽标）。编辑形态与后端归一形态都能读（same keys）。 */
+function poSummary(u) {
+  if (!u || !u.parse_override || typeof u.parse_override !== 'object') return ''
+  const s = u.parse_override
+  const p = []
+  if (String(s.content_selector || '').trim()) p.push('正文')
+  if (String(s.title_selector || '').trim()) p.push('标题')
+  if (String(s.selector || '').trim()) p.push('条目')
+  if (String(s.pagination || '').trim()) p.push('分页')
+  if (String(s.data_path || '').trim()) p.push('数据路径')
+  if (String(s.url_field || '').trim()) p.push('URL字段')
+  if (s.html_under_json) p.push('JSON-HTML')
+  const mp = s.max_pages
+  if (mp !== undefined && mp !== null && mp !== '' && Number(mp) >= 1) p.push('预算' + Math.trunc(Number(mp)))
+  const inc = []
+  if (typeof s.include_title === 'boolean') inc.push('标题' + (s.include_title ? '✓' : '✗'))
+  if (typeof s.include_content === 'boolean') inc.push('正文' + (s.include_content ? '✓' : '✗'))
+  if (inc.length) p.push('抓取' + inc.join('/'))
+  const nf = (Array.isArray(s.fields) ? s.fields : []).filter(f => f && String(f.name || '').trim()).length
+  if (nf) p.push('自定义字段' + nf)
+  return p.join('、')
+}
+
+/* ── 行内/顶部直接编辑（2026-09-08 取代居中弹窗）── */
+const isRowEditing = u => !!(urlEdit.value && urlEdit.value.id && u && urlEdit.value.id === u.id)
+function cancelUrlEdit() { urlEdit.value = null; urlMissing.value = '' }
 function openAddUrl() {
-  urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '' }
-  urlMissing.value = false
-  urlModal.value = {}
+  urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank() }
+  urlMissing.value = ''
+  urlEdit.value = { id: '' }          // 顶部新增卡
+  nextTick(() => scrollEditIntoView())
 }
 function editUrl(u) {
   urlForm.value = { url: u.url || '', url_desc: u.url_desc || '', url_type: u.url_type || 'list', enabled: !!u.enabled,
-                     template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim() }
-  urlMissing.value = false
-  urlModal.value = { id: u.id }
+                     template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),
+                     col_type: (u.col_type || '').trim(), parse_override: lpFill(u.parse_override) }
+  urlMissing.value = ''
+  urlEdit.value = { id: u.id }        // 该行下方展开
+  nextTick(() => scrollEditIntoView())
+}
+function scrollEditIntoView() {
+  // 编辑区可能位于列表深处：把展开处滚进抽屉可视区（编辑器卡片上不浮层，须确保可见）
+  const card = document.querySelector('.ds-url-item.editing .url-edit-foot, .url-edit-card')
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+}
+/* URL 就地错误：写文案 + 定位到该输入框居中 + 红闪（无 toast） */
+function setUrlError(message) {
+  urlMissing.value = message
+  const el = document.querySelector('[data-req="ds-url"]')
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  if (el.focus) { try { el.focus({ preventScroll: true }) } catch { el.focus() } }
+  blinkEl(el)
+}
+/* v0.50.1 解析自检（与 DataSourceFormModal.submit 同 lpSaveIssues 口径）：错误本身在编辑器里
+   已内联红字（结构缺参在 .lp-warn、字段名在 .pf-rowerr），这里把那段红字滚进视野并复用就地错误位
+   说明「为什么没保存」；都找不到则退回 URL 框。 */
+function parseBlocked(message) {
+  urlMissing.value = message
+  const el = document.querySelector('.ds-url-item.editing .lp-warn, .url-edit-card .lp-warn, .ds-url-item.editing .pf-rowerr, .url-edit-card .pf-rowerr')
+                  || document.querySelector('[data-req="ds-url"]')
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  blinkEl(el)
 }
 async function saveUrl() {
   const u = urlForm.value.url.trim()
-  if (!u) {
-    urlMissing.value = true
-    const el = document.querySelector('[data-req="ds-url"]')
-    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.focus() }
-    return
-  }
-  if (!/^https?:\/\//i.test(u)) { app.t('入口链接必须为 http(s)', 'error'); return }
+  if (!u) { setUrlError('请输入入口链接'); return }
+  if (!/^https?:\/\//i.test(u)) { setUrlError('入口链接必须为 http(s) 地址'); return }
+  const bad = lpSaveIssues(urlForm.value.parse_override)
+  if (bad.length) { parseBlocked(bad[0]); return }
   urlBusy.value = true
   try {
-    await dsStore.saveUrl(props.id, { ...urlForm.value }, urlModal.value.id || '')
-    urlModal.value = false
+    await dsStore.saveUrl(props.id, { ...urlForm.value }, (urlEdit.value && urlEdit.value.id) || '')
+    cancelUrlEdit()
   } catch (e) { app.t(e.message, 'error') }
   finally { urlBusy.value = false }
 }
@@ -536,7 +611,6 @@ async function exportUrls() {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-    app.t('已导出入口链接 CSV', 'success')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   } finally { exportBusy.value = false }
@@ -546,6 +620,7 @@ function openImport() {
   importResult.value = null
   pickedFileName.value = ''
   imode.value = 'file'
+  importErrs.text = ''
   importOpen.value = true
 }
 function onPickImportFile(e) {
@@ -560,7 +635,10 @@ function onPickImportFile(e) {
   reader.readAsText(file, 'utf-8')   // 表头 BOM 由后端 lstrip 处理
 }
 async function runImport() {
-  if (!importText.value.trim()) { app.t('请先填写导入内容', 'error'); return }
+  if (!importText.value.trim()) {
+    revealFieldError(importErrs, 'text', '请先填写导入内容', '[data-req="ds-import-text"]')
+    return
+  }
   importBusy.value = true
   try {
     importResult.value = await dsStore.batchImportUrls(props.id, { text: importText.value, url_type: 'list', enabled: true })

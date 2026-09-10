@@ -74,6 +74,7 @@
     <SnapshotModal v-if="ui.modal==='snapshot'" :version="ui.snapshotVersion" :view="ui.snapshotView" @close="ui.close()" />
     <DataSourceFormModal v-if="ui.modal==='datasource'" :ds="ui.editing" @close="ui.close()" @saved="ui.close()" />
     <DataSourceImportModal v-if="ui.modal==='ds-import'" @close="ui.close()" />
+    <ColTypeVocabModal v-if="ui.modal==='coltypes'" @close="ui.close()" />
     <DataSourceDetailDrawer v-if="ui.dsDetailId" :id="ui.dsDetailId" :initial-tab="ui.dsDetailTab" @close="ui.closeDsDetail()" />
     <ConfirmModal />
 
@@ -106,6 +107,7 @@ import RejectModal from './components/RejectModal.vue'
 import SnapshotModal from './components/SnapshotModal.vue'
 import DataSourceFormModal from './components/DataSourceFormModal.vue'
 import DataSourceImportModal from './components/DataSourceImportModal.vue'
+import ColTypeVocabModal from './components/ColTypeVocabModal.vue'
 import DataSourceDetailDrawer from './components/DataSourceDetailDrawer.vue'
 import ConfirmModal from './components/ConfirmModal.vue'
 
@@ -206,7 +208,7 @@ function onViewportResize() {
   _rszTimer = setTimeout(() => { if (NARROW_MQ.matches && !collapsed.value) setCollapsed(true) }, 120)
 }
 onMounted(() => {
-  store.loadAll(); dsStore.loadDataSources()
+  store.loadAll(); dsStore.loadDataSources(); dsStore.loadColTypeVocab()
   if (NARROW_MQ.matches) setCollapsed(true)
   window.addEventListener('resize', onViewportResize)
 })

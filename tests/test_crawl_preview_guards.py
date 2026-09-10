@@ -504,3 +504,58 @@ class TestRenderGuard:
         assert degraded is True
         assert render_reset == ""     # 后续请求不再走渲染
         assert renderer_after is None
+
+
+# ───────────────────────── 关闭字段的自查提示（预览开头 WARN） ─────────────────────────
+# 源配置把「默认抓取字段」的标题/正文关掉时，产出里对应字段恒为空 —— 表现与「选择器写错」**完全
+# 一致**（实测踩过：用户以为"不勾选"= 改用自定义选择器，结果选择器整段不执行，怎么改都没反应）。
+# 预览本就是校验选择器的地方 → 开头补一条可操作 WARN；正式运行不打（只抓 URL 是合法配置）。
+
+class TestFetchFlagHints:
+    def _warns(self, monkeypatch, src_over=None, **parse_over):
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", _fake_run_ok)
+        src = _sample(parse={"selector": "li.item a", "content_selector": "", "pagination": "",
+                             "data_path": "", "url_field": "", **parse_over},
+                      **(src_over or {}))
+        r = _client("gp_editor").post("/api/v1/crawl/preview", json=src)
+        assert r.status_code == 200, r.text
+        return [line for line in r.json()["logs"] if "默认抓取字段" in line]
+
+    def test_both_off_warns_once_listing_both(self, _users, monkeypatch):
+        warns = self._warns(monkeypatch, include_title=False, include_content=False)
+        assert len(warns) == 1
+        assert warns[0].startswith("WARN")
+        assert "标题" in warns[0] and "正文" in warns[0]
+
+    def test_only_content_off_names_content_only(self, _users, monkeypatch):
+        warns = self._warns(monkeypatch, include_content=False)
+        assert len(warns) == 1
+        assert "正文" in warns[0] and "标题" not in warns[0]
+
+    def test_only_title_off_names_title_only(self, _users, monkeypatch):
+        warns = self._warns(monkeypatch, include_title=False)
+        assert len(warns) == 1
+        assert "标题" in warns[0] and "正文" not in warns[0]
+
+    def test_declared_true_and_absent_are_silent(self, _users, monkeypatch):
+        """未声明 = 默认抓；显式 true 也是抓 —— 都不该提示（判定式与引擎 is not False 同口径）。"""
+        assert self._warns(monkeypatch) == []
+        assert self._warns(monkeypatch, include_title=True, include_content=True) == []
+
+    def test_api_source_omits_title_hint(self, _users, monkeypatch):
+        """api 源表单不显示「标题」勾选 → 提示须可操作，绝不提它（否则用户找不到开关改）。"""
+        warns = self._warns(monkeypatch, src_over={"type": "api"},
+                            include_title=False, include_content=False)
+        assert len(warns) == 1
+        assert "正文" in warns[0] and "标题" not in warns[0]
+
+    def test_hint_precedes_run_logs(self, _users, monkeypatch):
+        """提示在 run 之前 emit → 排在过程日志最前，一眼可见（不被抓取日志埋掉）。"""
+        async def noisy(*a, **kw):
+            kw["emit_log"]("INFO", "详情 1/1: https://example.com/a content=10")
+            return []
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", noisy)
+        src = _sample(parse={"selector": "li.item a", "content_selector": "", "pagination": "",
+                             "data_path": "", "url_field": "", "include_content": False})
+        logs = _client("gp_editor").post("/api/v1/crawl/preview", json=src).json()["logs"]
+        assert "默认抓取字段" in logs[0]

@@ -260,6 +260,7 @@ curl -s localhost:8000/metrics | head -5                     # prometheus 文本
 | 老表列宽未加宽 | 写超长 rule_id 等 MySQL 严格模式报错 | §4.4 定向 `MODIFY` |
 | 迁移半路失败 | `alembic current` 停在中间版本 | 先看停点，别整跑；必要时 §4.3 收敛 |
 | reranker 单独 build | 两个服务镜像互相覆盖 | 永远 `docker compose build octoever reranker` 一起 |
+| 给 `octoever` 扩副本/加 `--workers` | 「终止任务」报 409「该任务正由其它服务实例执行」，任务停不下来 | 当前是**单进程**设计（终止信号是进程内字典、停机排干只覆盖本进程）——**保持 1 副本**；要横向扩须先补跨进程终止，见 [deploy.md](deploy.md) §4「已知限制 · 任务终止」 |
 
 ---
 

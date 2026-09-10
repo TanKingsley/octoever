@@ -8,7 +8,8 @@ import sqlalchemy as sa
 from sqlalchemy import create_engine
 
 from octoever.extraction.engine_persist import _ensure_crawl_landing_queryable, _save_results_to_db
-from octoever.crawl.persist import _build_rows, _field_types_from, write_rows_to_table
+from octoever.crawl.persist import (_attribute_site, _build_rows, _field_types_from, _site_index,
+                                    persist_crawl_results, write_rows_to_table)
 
 
 @pytest.fixture(autouse=True)
@@ -386,3 +387,109 @@ class TestCrawlLandingTyped:
         assert bad._mapping[tbl.c.阅读] is None
         assert bad._mapping[tbl.c.金额] is None
         assert bad._mapping[tbl.c.访问] is None
+
+
+# ─────────────────── 落库来源列 site_name/site_domain（按行 URL 归属站点台账） ───────────────────
+# 取值口径 = 每行 URL 主机名对站点台账授权域匹配（未命中留空），**不是**源上的 data_source_id ——
+# 跨站装配源无归属却抓多站，源级取法会让这批整批留空。两列无 `_` 前缀 ⟹ 物化落库列 + 进快照 +
+# 进导出；存量落库表由 add_missing_columns 自动补列（老行留空、不回填）。
+
+
+class TestCrawlLandingSiteColumns:
+    def test_subdomain_url_attributes_to_main_domain(self):
+        """行落在子域 → 归属站点主域名（与命中子域无关，便于按站 group by）。"""
+        sites = [(["gat.zj.gov.cn"], "浙江省公安厅", "gat.zj.gov.cn")]
+        assert _attribute_site("https://gat.zj.gov.cn/art/x.html", sites) == (
+            "浙江省公安厅", "gat.zj.gov.cn")
+        # 授权域名含附加域时，落附加域仍归主域名
+        sites = [(["zj.gov.cn", "gat.zj.gov.cn"], "浙江省公安厅", "zj.gov.cn")]
+        assert _attribute_site("http://gat.zj.gov.cn/a", sites) == ("浙江省公安厅", "zj.gov.cn")
+
+    def test_unmatched_url_leaves_both_empty(self):
+        """未命中（新建源未关联站点 / 装配源跨到未建站的域 / 站点已删）→ 两列都空，不报错。"""
+        sites = [(["example.com"], "示例站", "example.com")]
+        assert _attribute_site("https://unknown.example.org/a", sites) == ("", "")
+        assert _attribute_site("https://example.com/a", []) == ("", "")   # 台账无站点
+        assert _attribute_site("", sites) == ("", "")                    # URL 缺失
+        assert _attribute_site("not a url", sites) == ("", "")
+
+    def test_most_specific_domain_wins_across_sites(self):
+        """跨站取最具体命中：主域站 zj.gov.cn 与子域站 gat.zj.gov.cn 并存 → 子域站赢，不被主域吞掉。"""
+        sites = [(["zj.gov.cn"], "省厅主站", "zj.gov.cn"),
+                 (["gat.zj.gov.cn"], "省公安厅", "gat.zj.gov.cn")]
+        assert _attribute_site("https://gat.zj.gov.cn/art/x.html", sites) == ("省公安厅", "gat.zj.gov.cn")
+        assert _attribute_site("https://www.zj.gov.cn/y", sites) == ("省厅主站", "zj.gov.cn")
+
+    def test_port_scoped_domain_still_matches(self):
+        """端口源（127.0.0.1:8765）：授权条目留端口，行 URL 也带端口 → 同判（口径同 host_in_allowed）。"""
+        sites = [(["127.0.0.1:8765"], "本地冒烟站", "127.0.0.1:8765")]
+        assert _attribute_site("http://127.0.0.1:8765/a", sites) == ("本地冒烟站", "127.0.0.1:8765")
+
+    def test_build_rows_carries_site_columns(self):
+        sites = [(["example.com"], "示例站", "example.com")]
+        rows = _build_rows([
+            {"ref": "crawl:https://example.com/a", "content": "", "_url": "https://example.com/a",
+             "_title": "甲"},
+            {"ref": "crawl:https://other.org/b", "content": "", "_url": "https://other.org/b",
+             "_title": "乙"},
+        ], "t1", sites)
+        assert (rows[0]["site_name"], rows[0]["site_domain"]) == ("示例站", "example.com")
+        assert (rows[1]["site_name"], rows[1]["site_domain"]) == ("", "")
+
+    def test_custom_field_named_site_name_cannot_override(self):
+        """保留名：item 上平铺的同名自定义字段不得盖掉归属值（_ROW_RESERVED 拦截）。"""
+        sites = [(["example.com"], "示例站", "example.com")]
+        rows = _build_rows([
+            {"ref": "r", "content": "", "_url": "https://example.com/a", "_title": "甲",
+             "site_name": "伪造站", "site_domain": "fake.org"},
+        ], "t1", sites)
+        assert rows[0]["site_name"] == "示例站" and rows[0]["site_domain"] == "example.com"
+
+    def test_site_columns_landed_and_snapshotted(self, tmp_path, monkeypatch):
+        """端到端：persist_crawl_results 把两列写进落库表（建表即含列），非命中行留空。"""
+        from octoever.crawl.data_source_store import get_data_source_store
+        get_data_source_store().create(
+            "default", {"name": "省公安厅", "domain": "gat.zj.gov.cn"}, "creator")
+        engine = create_engine(f"sqlite:///{tmp_path}/site_land.db")
+
+        def fake_connector(tid, datasource_id=None):
+            return SimpleNamespace(engine=engine)
+
+        monkeypatch.setattr("octoever.db.tenant_connector.get_connector", fake_connector)
+        source = {"id": "cs_site", "name": "源", "output": {"target_table": "site_land"}}
+        items = [
+            {"ref": "crawl:https://gat.zj.gov.cn/a", "content": "正文", "_url": "https://gat.zj.gov.cn/a",
+             "_title": "甲"},
+            {"ref": "crawl:https://nowhere.example.org/b", "content": "正文",
+             "_url": "https://nowhere.example.org/b", "_title": "乙"},
+        ]
+        res = asyncio.run(persist_crawl_results("default", source, items, task_id="77"))
+        assert res["saved"] == 2
+        tbl = sa.Table("site_land", sa.MetaData(), autoload_with=engine)
+        ok = engine.connect().execute(
+            tbl.select().where(tbl.c.source_ref == "crawl:https://gat.zj.gov.cn/a")).first()
+        assert ok._mapping[tbl.c.site_name] == "省公安厅"
+        assert ok._mapping[tbl.c.site_domain] == "gat.zj.gov.cn"
+        miss = engine.connect().execute(
+            tbl.select().where(tbl.c.source_ref == "crawl:https://nowhere.example.org/b")).first()
+        assert miss._mapping[tbl.c.site_name] == "" and miss._mapping[tbl.c.site_domain] == ""
+
+    def test_site_index_from_ledger(self):
+        """_site_index 读站点台账：主域名恒在授权范围首位（索引第三项 = 主域名，非命中的子域）。"""
+        from octoever.crawl.data_source_store import get_data_source_store
+        get_data_source_store().create(
+            "default", {"name": "省厅", "domain": "zj.gov.cn",
+                        "extra_domains": ["gat.zj.gov.cn"]}, "creator")
+        idx = _site_index("default")
+        assert len(idx) == 1
+        domains, name, main = idx[0]
+        assert name == "省厅" and main == "zj.gov.cn"
+        assert domains[0] == "zj.gov.cn" and "gat.zj.gov.cn" in domains
+
+    def test_site_index_degrades_to_empty_on_store_error(self, monkeypatch):
+        """台账读失败 → 空索引（本批两列留空），绝不冒泡拖垮落库主体。"""
+        def boom():
+            raise RuntimeError("meta db down")
+
+        monkeypatch.setattr("octoever.crawl.data_source_store.get_data_source_store", boom)
+        assert _site_index("default") == []

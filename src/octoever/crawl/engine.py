@@ -19,9 +19,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import itertools
+import json
 import logging
+import re
 import shutil
 import time
+import urllib.parse
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -30,11 +33,13 @@ from typing import Awaitable, Callable
 from ..config import settings
 from . import metrics
 from .anticrawl import AntiCrawlBlocked
+from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
 from .fetcher import CrawlFetcher
-from .parser import (api_to_text, extract_field, extract_links, extract_text, extract_title,
-                     extract_urls_from_json, parse_sitemap)
+from .parser import (api_to_text, extract_field, extract_links, extract_links_from_json_html,
+                     extract_text, extract_title_ex, extract_urls_from_json, parse_sitemap)
 from .robots import RobotsChecker
 from .security import BlacklistBlocked, extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +61,7 @@ class CrawlCancelled(Exception):
     """
 
 
-_UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
-_MAX_LIST_PAGES = 5      # 单种子分页抓取上限（{n} 占位最多展开到第 5 页）
+_UA_DEFAULT = DEFAULT_UA  # 兜底默认 = 真实浏览器 UA（ua.py；站点/源显式 UA 覆盖优先）
 _RAW_MAX_BYTES = 2 * 1024 * 1024  # 原始 HTML 单文件上限 2MB
 
 # 持续增量（v0.34）生效的源类型：仅「发现新 URL」的列表/站点地图。single_page/api 种子即
@@ -123,6 +127,81 @@ def resolve_fetch_limit(source: dict, override: int | None = None) -> int:
     return max(1, min(ceiling, value))
 
 
+def resolve_list_pages(parse_cfg) -> int:
+    """list_page 单轮最多抓取的列表页数（含种子页，整轮预算）的最终值。
+
+    优先级：源级 `parse.max_pages`（前端「最大抓取列表页」逐源可设）> 全局默认
+    `settings.crawl_list_pages_default`（默认 50）；再钳到配置上限
+    `settings.crawl_list_pages_ceiling`（默认 200）。0/空/非法回退默认。
+    `{n}` 编号展开与「下一页」CSS 跟随共用该预算（source_store._list_pages_value 同源口径）。
+    """
+    ceiling = max(1, int(settings.crawl_list_pages_ceiling or 0) or 200)
+    default = max(1, int(settings.crawl_list_pages_default or 0) or 50)
+    raw = (parse_cfg or {}).get("max_pages")
+    try:
+        value = int(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        value = default
+    if value <= 0:  # 0/空 = 未设 → 回全局默认
+        value = default
+    return max(1, min(ceiling, value))
+
+
+def _is_paramjson_pagination(pagination: str) -> bool:
+    """{n} 翻页是否为「paramJson 片段」形态：用户填 JSON 片段（而非整段 URL 模板或 URL 后缀），
+    引擎据此**原位改写**种子 query 里的 `paramJson` 参数翻页（Jpaas 类 CMS unit 接口的翻页形态）。
+
+    片段以 `{` 或 `paramJson` 键开头（如 `{"pageNo":{n},"pageSize":15}` 或
+    `"paramJson":{"pageNo":{n},"pageSize":15}`）；URL 模板以 http 开头、后缀以 ?/& 等开头，不冲突。
+    """
+    s = (pagination or "").strip()
+    return s.startswith(("{", "paramJson", '"paramJson"'))
+
+
+def _paramjson_page_url(seed: str, template: str, n: int) -> str:
+    """把种子（page1）URL query 里的 `paramJson` 参数改写为第 n 页，返回完整 URL。
+
+    - `template` = `{"pageNo":{n},"pageSize":15}`：paramJson 整值即该 JSON（参数名缺省 paramJson）；
+    - 也可显式写参数名：`"paramJson":{"pageNo":{n},"pageSize":15}`。
+    新 paramJson = 原 paramJson(JSON 字典) ∪ 模板键（模板键覆盖，如 pageNo）；其余 query 参数原样保留；
+    种子无 paramJson → 以模板为值新增。模板非法 / 替换后非 JSON 对象 → None（该页作废跳过，不误抓）。
+    """
+    try:
+        frag = (template or "").strip()
+        if "{n}" in frag:
+            frag = frag.replace("{n}", str(n))
+        else:
+            # 容忍「裸 n」占位（用户常把 pageNo:n 写成不带花括号）：仅替换 JSON 值位上的独立 n 记号
+            frag = re.sub(r"(?<=[:,])\s*n\s*(?=[,}])", str(n), frag)
+        s = frag.strip()
+        if s.startswith("{"):
+            name, body = "paramJson", s  # 纯 JSON 片段 → 参数名缺省 paramJson
+        else:
+            name, _, body = s.partition(":")
+            name = name.strip().strip('"').strip()
+        patch = json.loads(body)
+        if not isinstance(patch, dict):
+            return None
+    except (json.JSONDecodeError, ValueError, AttributeError):
+        return None
+    parts = urllib.parse.urlsplit(seed)
+    merged: dict | None = None
+    kept: list[tuple[str, str]] = []
+    for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True):
+        if k == name:
+            try:
+                prev = json.loads(urllib.parse.unquote(v))
+                merged = dict(prev) if isinstance(prev, dict) else {}
+            except Exception:
+                merged = {}
+        else:
+            kept.append((k, v))
+    base = merged if merged is not None else {}
+    base.update(patch)
+    kept.append((name, json.dumps(base, ensure_ascii=False)))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(kept)))
+
+
 # 自定义字段禁用名：与引擎核心键 / 落库列 / 幂等键撞名（source_store._FIELD_RESERVED_NAMES 同集，
 # 此处双保险防裸 dict 源配置直灌）。字段以独立列落库，撞名会覆盖 url/content/title 等语义列。
 _FIELDS_RESERVED = frozenset({
@@ -154,6 +233,45 @@ def _fields_from(body: str, parse_cfg) -> dict:
         except Exception:
             out[name] = ""
     return {k: v for k, v in out.items() if v}  # 命中非空才带上
+
+
+def _rules_of(source) -> list[dict]:
+    """采集源 `parse_rules` 的运行时清单：只收合法条目（domains 非空列表 + parse dict）。空=无规则。
+
+    无 parse_rules / 非法结构 → []，引擎各分支据此回退「无规则」既有路径（逐字节不变）。
+    规则由装配/多站源在创建时按各站 parse_default 快照生成（source_store._normalize_parse_rules），
+    引擎**不反向查库**——运行确定性 + 试抓/预览自包含。
+    """
+    rules = source.get("parse_rules")
+    if not isinstance(rules, list):
+        return []
+    out: list[dict] = []
+    for r in rules:
+        if (isinstance(r, dict) and isinstance(r.get("domains"), list) and r.get("domains")
+                and isinstance(r.get("parse"), dict)):
+            out.append(r)
+    return out
+
+
+def _resolve_parse_for(url: str, base_parse: dict, rules: list[dict]) -> dict:
+    """按 URL 归属站点选规则 → 有效解析配置：命中 `host_in_allowed` → base ∪ rule.parse（规则键覆盖 base）。
+
+    - 无规则（rules 空）→ 恒返回 base_parse（快路径，逐 URL 零开销，既有源行为不变）；
+    - URL 无法取 host / 无规则命中 → base_parse（装配源里未配 parse_default 的站点落回 base）。
+    host 归属用 extract_host + host_in_allowed（引擎已 import，见 security 同口径），规则 domains 在
+    落库时已 bare_domain 归一去重。返回新 dict，不改 base/rule 入参。
+    """
+    if not rules:
+        return base_parse
+    host = extract_host(url)
+    if not host:
+        return base_parse
+    for rule in rules:
+        if host_in_allowed(host, rule.get("domains") or []):
+            merged = dict(base_parse)
+            merged.update(rule.get("parse") or {})  # 规则键（站点解析默认）覆盖源级同键
+            return merged
+    return base_parse
 
 
 # JS 渲染取帧稳定化（v0.37）：fetch.render_wait 硬顶 30s；fetch_cfg 缺失该键时兜底全局默认
@@ -294,9 +412,10 @@ async def run_crawl(
     timeout = float(fetch_cfg.get("timeout", 15) or 15)
     retry = int(fetch_cfg.get("retry", 2) or 2)
     proxy = (fetch_cfg.get("proxy") or "").strip()
-    # rate_per_min=0 是合法配置（不限速，_RateLimit interval=0）——不能用 `x or 30`（0 会被吞成 30）
+    # rate_per_min=0 是合法配置（不限速，_RateLimit interval=0）——不能用 `x or 30`（0 会被吞成 30）。
+    # 兜底默认走 config 键 crawl_rate_per_min_default（rate_default()，默认 120，所有默认档同源）。
     _rpm = fetch_cfg.get("rate_per_min")
-    rate = rate_per_min if rate_per_min is not None else (float(_rpm) if _rpm is not None else 30.0)
+    rate = rate_per_min if rate_per_min is not None else (float(_rpm) if _rpm is not None else rate_default())
     limit = resolve_fetch_limit(source, fetch_limit)
     allowed = [d for d in source.get("allowed_domains") or [] if d]
     blacklist = load_domain_blacklist()  # 全局域名黑名单：任何源、任何 URL 都不可越界
@@ -431,6 +550,22 @@ async def run_crawl(
     def _allowed(url: str) -> bool:
         return not allowed or host_in_allowed(extract_host(url), allowed)
 
+    def _note_title_miss(eff_parse: dict, url: str) -> None:
+        """标题选择器配了却没命中（标题已回退 <title>/h1）：计数 + 整轮只告警一次。
+
+        未配选择器时回退是预期行为，不计不报。这是最难自查的配置错误——页面看着有标题，
+        其实是 <title> 兜底值（`<title>` 为面包屑/导航拼接的站点尤其明显），既不报错也不为空。
+        告警经 emit_log 落进试抓预览的「过程日志」，配置时一眼可见（parser 侧另有按选择器去重的
+        进程日志，覆盖非预览的定时/手动运行）。
+        """
+        if not (eff_parse.get("title_selector") or "").strip():
+            return
+        if stats is not None:
+            stats["title_selector_miss"] = stats.get("title_selector_miss", 0) + 1
+            if stats["title_selector_miss"] == 1:
+                emit_log("WARN", f"标题选择器未命中（标题已回退 <title>/h1），首个页面: {url}"
+                                 " —— 请核对标题选择器是否匹配当前 DOM")
+
     async def _may_fetch(url: str) -> bool:
         if not _allowed(url):
             emit_log("WARN", f"跳过：不在授权域名内 {url}")
@@ -446,8 +581,10 @@ async def run_crawl(
             return False
         return True
 
+    # items 提到 try 外初始化：终止/报错挂接异常须在 except 里读它（异常来自阶段时已填充；
+    # 若建抓取器等早期就抛，此处保证它恒绑定为空列表，except 引用不 UnboundLocalError）。
+    items: list[dict] = []
     try:
-        items: list[dict] = []
         seen_urls: set[str] = set()
         seen_content: set[str] = set()
     
@@ -500,9 +637,70 @@ async def run_crawl(
             except Exception:
                 pass
 
+        # ── 源内并发（v0.49）──
+        # 配置 crawl_concurrency（0/1 = 串行）；fetch.render（playwright）配置时强制串行：
+        # renderer 惰性初始化有竞态 + 全局并发 cap=5，渲染页不进并发窗口（并发会开多个浏览器）。
+        _conc_cfg = int(getattr(settings, "crawl_concurrency", 0) or 0)
+        window_n = 1 if (render or _conc_cfg < 2) else _conc_cfg
+
+        async def _fetch_window(tag, try_feed, consume, can_launch):
+            """有序 in-flight 窗口（源内并发唯一驱动，v0.49）。
+
+            - `try_feed()`: 异步拉取下一「已过前门（去重/robots/预算）」候选，返回 (url, meta)；
+              **队列暂时为空 → None**（不结束——在飞页消费后可能补给子链，见 whole_site/CSS 跟随）。
+            - `can_launch(pending)`: 是否还能发起。False = 阶段预算到顶（配额/页数/条数），照常
+              消费在飞产出后结束；可 raise CrawlCancelled（手动终止）。
+            - `consume(url, meta, status, body)`: **严格按发起顺序消费**，是唯一副作用写者
+              （seen/items/stats/_save_raw/emit/子链发现），与串行字节级等价；返回 False = 本阶段终止。
+
+            发起 ≤window_n 个在飞 _get（共享每源 rate 限速/配额/指标/反爬）；worker 网络异常在
+            此统一记失败（消息带 tag 前缀，与串行同口径）；CrawlCancelled/AntiCrawlBlocked 透传
+            （finally 取消其余在飞）。预算门 pending<budget → 配额跨边界超抓 = 0（不空打）。
+            结束判据：feed 返回 None **且** 无在飞——在飞是子链的唯一补给源，两者皆空即真到底。
+            """
+            in_fly: deque[tuple[str, object, asyncio.Task]] = deque()
+            try:
+                while True:
+                    # 1) 有容量且阶段未终止 → 持续从 feed 拉候选发起（feed None = 队列暂时空）
+                    while len(in_fly) < window_n and can_launch(len(in_fly)):
+                        nxt = await try_feed()
+                        if nxt is None:
+                            break
+                        url, meta = nxt
+                        in_fly.append((url, meta, asyncio.create_task(_get(url))))
+                    # 2) 无在飞且拉不到候选 → 真到底（在飞消费后可能补给，故必须同时空才结束）
+                    if not in_fly:
+                        return
+                    # 3) 按发起顺序消费最早发起的在飞
+                    url, meta, task = in_fly.popleft()
+                    try:
+                        status, body = await task
+                    except CrawlCancelled:
+                        raise
+                    except AntiCrawlBlocked:
+                        raise
+                    except Exception as e:
+                        emit_log("WARN", f"{tag}抓取失败 {url}: {type(e).__name__}: {str(e)[:160]}")
+                        _record_fail(url, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
+                        continue
+                    if not consume(url, meta, status, body):
+                        return
+            finally:
+                # 收尾：取消未完成 + 取回全部在飞任务的异常（含已完成未消费的，
+                # 防 "Task exception was never retrieved"——并发下多任务同时抛反爬/取消属预期）
+                for _u, _m, t in in_fly:
+                    if not t.done():
+                        t.cancel()
+                if in_fly:
+                    await asyncio.gather(*(t for _u, _m, t in in_fly), return_exceptions=True)
+
         # ── 1. 收集详情页 URL ──
         src_type = source.get("type")
         parse_cfg = source.get("parse") or {}
+        # 跨站源按 URL 归属的解析规则（v0.49）：parse_rules 非空才有「按 URL/种子选站点解析」语义；
+        # 空 → 以下列表/详情路径全部沿用 parse_cfg 单一配置（既有行为逐字节不变）。站点解析默认的
+        # 单站源运行时继承在 effective_source（access.py）完成，到本处已是含默认的合并结果。
+        rules = _rules_of(source)
         # 默认抓取开关（v0.40）：标题/正文默认抓；字面 False 才关。旧配置缺键 → True。
         # 正文关 = 每页仍产出一条但正文留空（跳过内容去重，URL 级去重照旧）；标题关 = _title 留空。
         include_content = parse_cfg.get("include_content", True) is not False
@@ -519,6 +717,121 @@ async def run_crawl(
         if src_type in ("single_page", "api"):
             detail_urls = [s for s in source.get("seeds") or [] if s]
     
+        elif src_type == "list_page" and rules:
+            # parse_rules 路径（v0.49）：种子/列表页按 URL 归属站点选解析 —— 装配源跨异构 CMS 时各站
+            # 列表结构不同（选择器/data_path/html_under_json/分页模板都可能是该站独有），必须逐种子用
+            # 该站规则抽链。逐链**串行**消费（{n}/CSS 续链天然串行：下一页是否该抓依赖前页自然末信号
+            # ——404/410 或 added==0；并发会越过末尾空打整个窗口，与无规则 {n} 分支同护栏）。整轮列表
+            # 页预算/产出上限/配额/取消判据与无规则路径同口径，跨种子详情去重共享同一 seen 账。
+            rules_seeds = [s for s in source.get("seeds") or [] if s]
+            rules_seed_set: set[str] = set(rules_seeds)
+            rules_list_limit = resolve_list_pages(parse_cfg)
+            collected_r: list[str] = []
+            seen_r: set[str] = set()
+            seen_pages_r: set[str] = set()  # 已处理列表页 URL（续链防环/去重，跨种子共享）
+            list_attempts_r = 0  # 整轮列表页预算计数（镜像无规则 fetched_pages：发起即 +1）
+            first_parsed_r = False
+
+            def _links_from(lp: str, body: str, eff) -> list[str]:
+                """按归属解析 eff 抽详情链：三选一（HTML 选择器 / JSON 数组 / JSON 壳裹 HTML）同无规则口径。"""
+                sel = (eff.get("selector") or "").strip()
+                dp = (eff.get("data_path") or "").strip()
+                uf = (eff.get("url_field") or "").strip() or "url"
+                if eff.get("html_under_json") is True and dp:
+                    return extract_links_from_json_html(body, data_path=dp, selector=sel, base_url=lp)
+                if bool(dp) or body.lstrip().startswith(("{", "[")):
+                    return extract_urls_from_json(body, data_path=dp, url_field=uf, base_url=lp)
+                return extract_links(body, sel, lp)
+
+            for seed in rules_seeds:
+                if len(collected_r) >= limit or list_attempts_r >= rules_list_limit:
+                    break
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CrawlCancelled()
+                if _quota_stopped():
+                    break
+                eff = _resolve_parse_for(seed, parse_cfg, rules)
+                pag = (eff.get("pagination") or "").strip()
+                is_frag = _is_paramjson_pagination(pag)
+                numbered = bool(pag and ("{n}" in pag or is_frag))  # {n} URL/paramJson 编号链
+                css_sel = (pag if (pag and not numbered and not is_frag) else "")  # 「下一页」CSS 跟随
+                page: str | None = seed
+                next_n = 2  # 编号链下一页号（懒生成：仅自然续链时算，越末不空打）
+                while page is not None:
+                    if len(collected_r) >= limit or list_attempts_r >= rules_list_limit:
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise CrawlCancelled()
+                    if _quota_stopped():
+                        break
+                    if page in seen_pages_r:
+                        break  # 续链已见过 → 本链到尾（防环）
+                    seen_pages_r.add(page)
+                    if not await _may_fetch(page):
+                        break  # 该种子归属域 robots/授权前门不过 → 本链到底，下一种子另起链
+                    list_attempts_r += 1
+                    try:
+                        status, body = await _get(page)
+                    except AntiCrawlBlocked:
+                        raise
+                    except Exception as e:
+                        emit_log("WARN", f"列表页抓取失败 {page}: {type(e).__name__}: {str(e)[:160]}")
+                        _record_fail(page, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
+                        break  # 网络失败 → 本链中断（已收详情保留，下一种子另起链）
+                    if status in (404, 410) and page not in rules_seed_set:
+                        # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败。编号链后续页号必然
+                        # 同样 404 → 本链终止；CSS 跟随 → 仅本链到尾，其它种子/链照常消费。
+                        emit_log("INFO", f"列表页 {page}: HTTP {status} —— 到达列表末尾，终止翻页")
+                        break
+                    if status >= 400:
+                        emit_log("WARN", f"列表页抓取失败 {page}: HTTP {status}")
+                        _record_fail(page, f"HTTP {status}")
+                        break
+                    _save_raw(page, body)
+                    urls = _links_from(page, body, eff)
+                    if not first_parsed_r:
+                        first_parsed_r = True
+                        dp = (eff.get("data_path") or "").strip()
+                        use_json = bool(dp) or body.lstrip().startswith(("{", "["))
+                        if not urls and (use_json or (eff.get("selector") or "").strip()):
+                            metrics.parse_fail(source_id, tenant_id, "list")
+                    if stats is not None:
+                        stats["list_total"] += 1
+                        if urls:
+                            stats["list_hit"] += 1
+                    added = 0
+                    for u in urls:
+                        if u in seen_r:
+                            continue
+                        seen_r.add(u)
+                        if incremental and u in baseline:
+                            if stats is not None:
+                                stats["seen_skipped"] += 1
+                            continue
+                        if len(collected_r) >= limit:
+                            break
+                        collected_r.append(u)
+                        added += 1
+                    emit_log("INFO", f"列表页 {page}: 抽到 {len(urls)} 个链接（新增 {added}）")
+                    # 续链判定（本链自然末信号：added==0 → 编号链到底；CSS 无下一链 → 本链到尾）
+                    nxt: str | None = None
+                    if numbered:
+                        if added == 0:
+                            break
+                        if pag.startswith(("http://", "https://")):
+                            u2 = pag.replace("{n}", str(next_n))
+                        elif is_frag:
+                            u2 = _paramjson_page_url(seed, pag, next_n)
+                        else:
+                            u2 = seed.rstrip("/") + pag.replace("{n}", str(next_n))
+                        next_n += 1
+                        if u2 and u2 not in seen_pages_r:
+                            nxt = u2
+                    elif css_sel and body and list_attempts_r < rules_list_limit and len(collected_r) < limit:
+                        nxt = next((u for u in extract_links(body, css_sel, page) if u not in seen_pages_r), None)
+                    page = nxt
+            detail_urls = collected_r
+
         elif src_type == "list_page":
             selector = (parse_cfg.get("selector") or "").strip()
             pagination = (parse_cfg.get("pagination") or "").strip()
@@ -526,76 +839,215 @@ async def run_crawl(
             # 未显式配置 data_path 时按响应体形态自动探测（`{`/`[` 开头即按 JSON 解析）。
             data_path = (parse_cfg.get("data_path") or "").strip()
             url_field = (parse_cfg.get("url_field") or "").strip() or "url"
+            # html_under_json（异步 CMS 列表）：data_path 落点是「HTML 字符串」而非条目数组——引擎把该
+            # 字段内容当 HTML，用条目选择器 selector 二次抽 <a href>（url_field 忽略）。仅 list_page 有效。
+            html_under_json = parse_cfg.get("html_under_json") is True
             seeds = [s for s in source.get("seeds") or [] if s]
+            seed_set: set[str] = set(seeds)
+            # v0.48：单轮最多抓取的列表页数（含种子页，整轮预算）。逐源 parse.max_pages 可配，
+            # 缺省回全局默认、钳上限（见 resolve_list_pages）；{n} 编号展开与「下一页」CSS 跟随共用。
+            list_limit = resolve_list_pages(parse_cfg)
+            is_paramjson_frag = _is_paramjson_pagination(pagination)  # paramJson 片段翻页（Jpaas 类 CMS unit 接口）
+            # {n} URL 模板编号翻页；paramJson 片段也按编号翻页处理（下方分支逐页改写种子 query 的 paramJson）
+            is_url_pagination = bool(pagination and ("{n}" in pagination or is_paramjson_frag))
+            # 「下一页」选择器（CSS/XPath）：paramJson JSON 片段不是选择器 → 不给 CSS 跟随
+            css_pagination = (pagination if (pagination and not is_url_pagination
+                                             and not is_paramjson_frag) else "")
             list_pages: list[str] = list(seeds)
-            if pagination and "{n}" in pagination:
+            paramjson_tpl = pagination if is_paramjson_frag else ""
+            if is_url_pagination:
                 for s in seeds:
-                    for n in range(2, _MAX_LIST_PAGES + 1):
-                        if pagination.startswith(("http://", "https://")):
-                            list_pages.append(pagination.replace("{n}", str(n)))
+                    for n in range(2, list_limit + 1):
+                        if len(list_pages) >= list_limit:
+                            break
+                        if paramjson_tpl:
+                            # paramJson 片段翻页（Jpaas 类 CMS unit 接口）：原位改写种子 query 的 paramJson
+                            u = _paramjson_page_url(s, paramjson_tpl, n)
+                        elif pagination.startswith(("http://", "https://")):
+                            u = pagination.replace("{n}", str(n))
                         else:
-                            list_pages.append(s.rstrip("/") + pagination.replace("{n}", str(n)))
+                            u = s.rstrip("/") + pagination.replace("{n}", str(n))
+                        if u and u not in list_pages:
+                            list_pages.append(u)
+                    if len(list_pages) >= list_limit:
+                        break
     
             collected: list[str] = []
             seen: set[str] = set()
+            seen_pages: set[str] = set()  # 已处理列表页 URL（下一页链接防环 / 去重）
+            fetched_pages = 0  # 整轮列表页预算计数（含种子页，成功发起抓取才 +1）
             first_list_parsed = False  # 只计首个成功抓取页：首屏选择器全不中=改版强信号（分页末尾空页是正常终止）
-            for lp in list_pages:
-                if len(collected) >= limit:
-                    break
-                if cancel_event is not None and cancel_event.is_set():
-                    raise CrawlCancelled()
-                if _quota_stopped():
-                    break  # 配额跑满：停止本轮抓取，已抓部分照常产出
-                if not await _may_fetch(lp):
-                    continue
-                try:
-                    status, body = await _get(lp)
-                except AntiCrawlBlocked:
-                    raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
-                except Exception as e:
-                    emit_log("WARN", f"列表页抓取失败 {lp}: {type(e).__name__}: {str(e)[:160]}")
-                    _record_fail(lp, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
-                    continue
-                if status >= 400:
-                    emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
-                    _record_fail(lp, f"HTTP {status}")
-                    continue
-                _save_raw(lp, body)
-                # 列表源两种形态：HTML（extract_links 按 XPath/CSS 抽 <a href>）或 JSON 接口
-                # （extract_urls_from_json 按 data_path/url_field 抽条目 URL）。探测失败（配置 JSON
-                # 但返回 HTML / 反之）自然落空，交由下方 parse_fail 信号提示。
-                stripped_body = body.lstrip()
-                use_json = bool(data_path) or stripped_body.startswith(("{", "["))
-                if use_json:
-                    urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
-                else:
-                    urls = extract_links(body, selector, lp)
-                if not first_list_parsed:
-                    first_list_parsed = True
-                    # 首屏无产出信号：JSON 模式认任何形态（显式路径或探测到 JSON 体），HTML 模式沿用旧口径（仅显式 selector）
-                    if not urls and (use_json or selector):
-                        metrics.parse_fail(source_id, tenant_id, "list")
-                if stats is not None:
-                    stats["list_total"] += 1
-                    if urls:
-                        stats["list_hit"] += 1
-                added = 0
-                for u in urls:
-                    if u in seen:
+
+            if is_url_pagination:
+                # {n} URL 编号翻页：**保留串行**（v0.49 用户拍板）——第 k 页是否该抓依赖前页的自然末信号
+                # （非种子 404/410、added==0），并发越过末尾会空打整窗口 404，正撞 v0.48「404 到底不多打」
+                # 护栏。此分支与 v0.48 逐字节等价（{n} 时 css_pagination 恒空，下方 CSS 续链分支永不触发）。
+                idx = 0
+                while idx < len(list_pages):
+                    if len(collected) >= limit or fetched_pages >= list_limit:
+                        break  # 详情产出上限或列表页预算到顶 → 优雅截断
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise CrawlCancelled()
+                    if _quota_stopped():
+                        break  # 配额跑满：停止本轮抓取，已抓部分照常产出
+                    lp = list_pages[idx]
+                    idx += 1
+                    if lp in seen_pages:
                         continue
-                    seen.add(u)
-                    if incremental and u in baseline:
-                        # 持续增量：该 detail 上一轮已抓过 → 本轮跳过（不占抓取/配额预算）
-                        if stats is not None:
-                            stats["seen_skipped"] += 1
+                    seen_pages.add(lp)
+                    if not await _may_fetch(lp):
                         continue
-                    if len(collected) >= limit:
-                        break
-                    collected.append(u)
-                    added += 1
-                emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
-                if added == 0:
-                    break  # 无新链接 → 分页到底
+                    fetched_pages += 1
+                    try:
+                        status, body = await _get(lp)
+                    except AntiCrawlBlocked:
+                        raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
+                    except Exception as e:
+                        emit_log("WARN", f"列表页抓取失败 {lp}: {type(e).__name__}: {str(e)[:160]}")
+                        _record_fail(lp, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
+                        continue
+                    if status in (404, 410) and lp not in seed_set:
+                        # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败。编号翻页此后页号必然
+                        # 同样 404 → 整链终止；CSS 跟随 → 仅本链到尾，其它 seed/链照常消费。
+                        emit_log("INFO", f"列表页 {lp}: HTTP {status} —— 到达列表末尾，终止翻页")
+                        if is_url_pagination:
+                            break
+                        continue
+                    if status >= 400:
+                        emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
+                        _record_fail(lp, f"HTTP {status}")
+                        continue
+                    _save_raw(lp, body)
+                    # 列表源两种形态：HTML（extract_links 按 XPath/CSS 抽 <a href>）或 JSON 接口
+                    # （extract_urls_from_json 按 data_path/url_field 抽条目 URL）。探测失败（配置 JSON
+                    # 但返回 HTML / 反之）自然落空，交由下方 parse_fail 信号提示。
+                    stripped_body = body.lstrip()
+                    use_json = bool(data_path) or stripped_body.startswith(("{", "["))
+                    if html_under_json and data_path:
+                        # JSON 壳裹 HTML（异步 CMS 列表）：data_path 落点是 HTML 字符串 → 条目选择器二次抽链
+                        urls = extract_links_from_json_html(body, data_path=data_path, selector=selector, base_url=lp)
+                    elif use_json:
+                        urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
+                    else:
+                        urls = extract_links(body, selector, lp)
+                    if not first_list_parsed:
+                        first_list_parsed = True
+                        # 首屏无产出信号：JSON 模式认任何形态（显式路径或探测到 JSON 体），HTML 模式沿用旧口径（仅显式 selector）
+                        if not urls and (use_json or selector):
+                            metrics.parse_fail(source_id, tenant_id, "list")
+                    if stats is not None:
+                        stats["list_total"] += 1
+                        if urls:
+                            stats["list_hit"] += 1
+                    added = 0
+                    for u in urls:
+                        if u in seen:
+                            continue
+                        seen.add(u)
+                        if incremental and u in baseline:
+                            # 持续增量：该 detail 上一轮已抓过 → 本轮跳过（不占抓取/配额预算）
+                            if stats is not None:
+                                stats["seen_skipped"] += 1
+                            continue
+                        if len(collected) >= limit:
+                            break
+                        collected.append(u)
+                        added += 1
+                    emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
+                    if is_url_pagination:
+                        if added == 0:
+                            break  # 无新链接 → 编号分页到底
+                    elif css_pagination and body and fetched_pages < list_limit and len(collected) < limit:
+                        # 「下一页」CSS 跟随：取本页第一个未处理过的 next 链接续链（追加队尾由 while 消费）。
+                        # 中途页可能全是已见条目 → 不因 added==0 断链；无 next / 已处理 / 预算或产出到顶 → 本链自然结束。
+                        nxt = next((u for u in extract_links(body, css_pagination, lp) if u not in seen_pages), None)
+                        if nxt is not None and nxt not in list_pages:
+                            list_pages.append(nxt)
+            else:
+                # CSS「下一页」跟随 / 静态多种子：窗口并发（除 {n} 外唯一合法列表形态）。
+                # 单链 CSS 并发≈1（next 须本页消费后才知，天然串行）；多种子/静态页才出现 N 重叠。
+                # 复用上方声明的 collected/seen/seen_pages/first_list_parsed —— 仅此形态走并发，
+                # CSS next 由 consume（有序消费）补给 work，feed 每次 pop 队列当前候选，无死局。
+                work: deque[str] = deque(list_pages)  # 此刻 list_pages = seeds（非 {n} 不做编号展开）
+                planned: set[str] = set(list_pages)   # 已入队防重复（seen_pages 只记「已抓」，入队去重须另账）
+                _lp_attempts = 0  # 整轮列表页发起预算（镜像串行 fetched_pages：发起即 +1，含会 404 的越末页）
+
+                async def _lp_feed():
+                    nonlocal _lp_attempts
+                    while work:
+                        lp = work.popleft()
+                        if lp in seen_pages:
+                            continue
+                        seen_pages.add(lp)
+                        if not await _may_fetch(lp):
+                            continue
+                        _lp_attempts += 1
+                        return lp, None
+                    return None
+
+                def _lp_can_launch(pending: int) -> bool:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise CrawlCancelled()
+                    if _quota_stopped():
+                        return False
+                    if budget is not None and pending >= budget:
+                        return False  # 预算门：在飞页每页耗 1 配额，先让它们落定再放新页
+                    return _lp_attempts < list_limit and len(collected) < limit
+
+                def _lp_consume(lp, meta, status, body):
+                    nonlocal first_list_parsed
+                    if status == 0:
+                        return False  # 配额哨兵（防御：预算门已挡超抓，仅并发边界可能触发）
+                    if status in (404, 410) and lp not in seed_set:
+                        # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败、不断其它链。
+                        emit_log("INFO", f"列表页 {lp}: HTTP {status} —— 到达列表末尾，终止翻页")
+                        return True
+                    if status >= 400:
+                        emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
+                        _record_fail(lp, f"HTTP {status}")
+                        return True
+                    _save_raw(lp, body)
+                    stripped_body = body.lstrip()
+                    use_json = bool(data_path) or stripped_body.startswith(("{", "["))
+                    if html_under_json and data_path:
+                        # JSON 壳裹 HTML（异步 CMS 列表）：data_path 落点是 HTML 字符串 → 条目选择器二次抽链
+                        urls = extract_links_from_json_html(body, data_path=data_path, selector=selector, base_url=lp)
+                    elif use_json:
+                        urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
+                    else:
+                        urls = extract_links(body, selector, lp)
+                    if not first_list_parsed:
+                        first_list_parsed = True
+                        if not urls and (use_json or selector):
+                            metrics.parse_fail(source_id, tenant_id, "list")
+                    if stats is not None:
+                        stats["list_total"] += 1
+                        if urls:
+                            stats["list_hit"] += 1
+                    added = 0
+                    for u in urls:
+                        if u in seen:
+                            continue
+                        seen.add(u)
+                        if incremental and u in baseline:
+                            if stats is not None:
+                                stats["seen_skipped"] += 1
+                            continue
+                        if len(collected) >= limit:
+                            break
+                        collected.append(u)
+                        added += 1
+                    emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
+                    if css_pagination and body and _lp_attempts < list_limit and len(collected) < limit:
+                        # 「下一页」CSS 跟随：取本页第一个未处理过的 next 链接续链。中途页可能全是
+                        # 已见条目 → 不因 added==0 断链；无 next / 已处理 / 预算或产出到顶 → 本链自然结束。
+                        nxt = next((u for u in extract_links(body, css_pagination, lp) if u not in seen_pages), None)
+                        if nxt is not None and nxt not in planned:
+                            planned.add(nxt)
+                            work.append(nxt)
+                    return len(collected) < limit
+
+                await _fetch_window("列表页", _lp_feed, _lp_consume, _lp_can_launch)
             detail_urls = collected
     
         elif src_type == "sitemap":
@@ -662,33 +1114,37 @@ async def run_crawl(
                     queue.append((s, 0))
             pages = 0  # 已抓页数（max_pages 预算，含全部种子与子页）
             emit_log("INFO", f"整站递归启动: 种子 {len(queue)} 个, 深度≤{max_depth}, 页数≤{max_pages}, 最小正文 {min_content_len}")
-            while queue:
-                if len(items) >= limit:
-                    emit_log("INFO", f"整站递归到达产出上限 {limit}，停止扩展")
-                    break
+
+            async def _ws_feed():
+                # BFS 队首弹取（种子/子链入队时已 seen_urls 去重）；robots/授权前门在此串行
+                # （_may_fetch）——禁抓 URL 不进 fetcher.calls，且 robots.txt 不会重复首触。
+                while queue:
+                    url, depth = queue.popleft()
+                    if not await _may_fetch(url):
+                        continue
+                    return url, depth
+                return None
+
+            def _ws_can_launch(pending: int) -> bool:
                 if cancel_event is not None and cancel_event.is_set():
                     raise CrawlCancelled()
                 if _quota_stopped():
-                    break  # 配额跑满：停止本轮抓取，已抓部分照常产出
-                if pages >= max_pages:
-                    emit_log("INFO", f"整站递归到达最大页数上限 {max_pages}，停止扩展")
-                    break
-                url, depth = queue.popleft()
-                if not await _may_fetch(url):
-                    continue
-                try:
-                    status, body = await _get(url)
-                except AntiCrawlBlocked:
-                    raise  # 反爬终止信号：必须穿透
-                except Exception as e:
-                    emit_log("WARN", f"整站抓取失败 {url}: {type(e).__name__}: {str(e)[:160]}")
-                    _record_fail(url, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
-                    continue  # 单页失败不中断 BFS，继续扩展其余分支
-                pages += 1
+                    return False
+                if budget is not None and pending >= budget:
+                    return False  # 预算门：在飞页每页耗 1 配额，先落定再放新页（配额超抓 = 0）
+                # 产出上限（items 只被 consume 增）与页数预算（pages 只被 consume 增，在飞各 +1）
+                return len(items) < limit and pages + pending < max_pages
+
+            def _ws_consume(url, meta, status, body):
+                nonlocal pages
+                depth = meta
+                if status == 0:
+                    return False  # 配额哨兵（防御：预算门已挡超抓，仅并发边界可能触发）
+                pages += 1  # 任何响应（含 4xx/5xx）都计一页；网络异常不进（driver 层已记失败）
                 if status >= 400:
                     emit_log("WARN", f"整站抓取失败 {url}: HTTP {status}")
                     _record_fail(url, f"HTTP {status}")
-                    continue
+                    return True
                 _save_raw(url, body)
                 if include_content:
                     text = extract_text(body, content_selector="")  # 整站模式取整页正文
@@ -697,16 +1153,22 @@ async def run_crawl(
                     # 正文关：不再按正文长度甄别内容页——每个抓到的站内页（含导航页）都产出一条
                     text = ""
                     is_content = True
-                title = extract_title(body, selector=(parse_cfg.get("title_selector") or "")) if include_title else ""
+                title = ""
+                if include_title:
+                    title, _tsrc = extract_title_ex(body, selector=(parse_cfg.get("title_selector") or ""))
+                    if _tsrc != "selector":
+                        _note_title_miss(parse_cfg, url)  # 选择器 0 命中 → 静默回退，显式告警
                 if stats is not None:
                     stats["list_total"] += 1
                     if is_content:
                         stats["content_hit"] = stats.get("content_hit", 0) + 1
                 if is_content:
                     _emit(url, text, title, _fields_from(body, parse_cfg))
+                if len(items) >= limit:
+                    return False  # 产出上限到顶：停止扩展（在飞余量由 driver 取消）
                 if depth >= max_depth:
                     emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)}")
-                    continue
+                    return True
                 discovered = 0
                 for link in extract_links(body, "a[href]", url):
                     if _is_asset_url(link):
@@ -725,6 +1187,9 @@ async def run_crawl(
                 if stats is not None and not is_content:
                     stats["list_hit"] += 1 if discovered else 0
                 emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)} 发现链接 {discovered}")
+                return True
+
+            await _fetch_window("整站", _ws_feed, _ws_consume, _ws_can_launch)
     
         else:
             raise ValueError(f"不支持的采集源类型: {src_type}")
@@ -735,47 +1200,69 @@ async def run_crawl(
         # 空 content_selector 的 list_page/single_page 整页兜底恒非空 → 不计，否则会掩蔽列表选择器漂移。
         count_content = bool(content_selector) or src_type == "api"
         processed = 0
-        for u in detail_urls:
-            if processed >= limit:
-                break
+        # 详情阶段并发：detail_urls 来自 single_page/api 种子 / list_page 收集 / sitemap。
+        # 有序消费——seen_urls 去重、增量基线、parse_fail/detail_total/content_hit、_emit、processed
+        # 全在 consume（发起顺序）执行，与串行字节级等价；失败（连接/HTTP≥400）不占 processed →
+        # 与串行「试到 limit 条成功为止」一致、不超产。_get 内 cancel/quota/预算共享给全部在飞。
+        _detail_idx = 0
+
+        async def _detail_feed():
+            # 候选按 detail_urls 原序：URL 去重 → seen_urls 登记 → robots/授权前门（镜像串行判定序）。
+            nonlocal _detail_idx
+            while _detail_idx < len(detail_urls):
+                u = detail_urls[_detail_idx]
+                _detail_idx += 1
+                if u in seen_urls:
+                    metrics.dedup_skip(source_id, tenant_id, "url")
+                    continue
+                seen_urls.add(u)
+                if not await _may_fetch(u):
+                    continue
+                return u, None
+            return None
+
+        def _detail_can_launch(pending: int) -> bool:
+            if processed + pending >= limit:
+                return False  # 试到 limit 条成功即收（镜像串行循环顶 break，失败不占 processed）
             if cancel_event is not None and cancel_event.is_set():
                 raise CrawlCancelled()
             if _quota_stopped():
-                break  # 配额跑满：停止抓取，已抓部分照常产出
-            if u in seen_urls:
-                metrics.dedup_skip(source_id, tenant_id, "url")
-                continue
-            seen_urls.add(u)
-            if not await _may_fetch(u):
-                continue
-            try:
-                status, body = await _get(u)
-            except CrawlCancelled:
-                raise
-            except AntiCrawlBlocked:
-                raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
-            except Exception as e:
-                emit_log("WARN", f"详情页抓取失败 {u}: {type(e).__name__}: {str(e)[:160]}")
-                _record_fail(u, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
-                continue
+                return False
+            if budget is not None and pending >= budget:
+                return False  # 预算门：在飞页每页耗 1 配额，先落定再放新页（配额超抓 = 0）
+            return True
+
+        def _detail_consume(u, meta, status, body):
+            nonlocal processed
+            if status == 0:
+                return False  # 配额哨兵（防御：预算门已挡超抓，仅并发边界可能触发）
+            if processed >= limit:
+                return False  # 在飞余量不超发
             if status >= 400:
                 emit_log("WARN", f"详情页 {u}: HTTP {status}")
                 _record_fail(u, f"HTTP {status}")
-                continue
+                return True
             _save_raw(u, body)
             if incremental and seen_out is not None:
                 # 持续增量：成功抓到（HTTP<400）的新 detail 记入基线——失败下轮仍会重试
                 seen_out.append(u)
                 if stats is not None:
                     stats["seen_new"] += 1
+            # v0.49：详情按 URL 归属站点选解析（parse_rules 命中 → base ∪ rule；无规则 → eff==parse_cfg，
+            # 下述正文/标题/字段行为与单一全局配置逐字节一致）。正文/标题/自定义字段随归属站点解析走。
+            eff = _resolve_parse_for(u, parse_cfg, rules)
+            eff_cs = (eff.get("content_selector") or "").strip()
             if include_content:
                 if src_type == "api":
                     text = api_to_text(body)
                 else:
-                    text = extract_text(body, content_selector=content_selector)
-                if count_content and not (text or "").strip():
+                    text = extract_text(body, content_selector=eff_cs)
+                # 详情命中统计口径：base 有真实信号（content_selector/api）恒计；否则仅当该页归属规则
+                # 命中非空正文选择器才算 —— 空选择器整页兜底恒非空 → 不计，防掩蔽列表选择器漂移。
+                count_this = count_content or bool(eff_cs)
+                if count_this and not (text or "").strip():
                     metrics.parse_fail(source_id, tenant_id, "detail")
-                if stats is not None and count_content:
+                if stats is not None and count_this:
                     stats["detail_total"] += 1
                     if (text or "").strip():
                         stats["content_hit"] += 1
@@ -783,10 +1270,17 @@ async def run_crawl(
                 # 正文关：整页正文不提取、也不计入 detail/content 命中（内容阶段整个关掉，
                 # drift 命中率只反映真实还在工作的列表/URL 发现阶段）；每页照常 _emit 出一行
                 text = ""
-            title = extract_title(body, selector=(parse_cfg.get("title_selector") or "")) if include_title else ""
-            _emit(u, text, title, _fields_from(body, parse_cfg))
+            title = ""
+            if include_title:
+                title, _tsrc = extract_title_ex(body, selector=(eff.get("title_selector") or ""))
+                if _tsrc != "selector":
+                    _note_title_miss(eff, u)  # 选择器 0 命中 → 静默回退，显式告警（按归属站点口径 eff）
+            _emit(u, text, title, _fields_from(body, eff))
             processed += 1
             emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
+            return True
+
+        await _fetch_window("详情页", _detail_feed, _detail_consume, _detail_can_launch)
     
         emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
         if stats is not None and stats.get("quota_hit"):
@@ -800,6 +1294,16 @@ async def run_crawl(
         except Exception as e:
             emit_log("WARN", f"原始 HTML 清理失败: {e}")
         return items
+    except CrawlCancelled as e:
+        # v0.50 手动终止保留部分：终止前已 _emit 的 items 挂到异常上由 runner 落库，
+        # 让「中途终结的任务也能看到已成功的部分」。只在抓取阶段后抛（items 必已绑定）。
+        e.items = items
+        raise
+    except Exception as e:
+        # v0.50 中途报错同理：阶段抓取异常抛上来时 items 已含已抓部分 → 挂上由 runner 落库；
+        # 若为空（建抓取器早期异常/未抓到任何页），runner 侧同样保底不落空库。
+        e.items = items
+        raise
     finally:
         if own_fetcher:
             # P3 诊断信号：请求了渲染但实际降级 httpx（预览 0 命中归因 render_degraded 用）

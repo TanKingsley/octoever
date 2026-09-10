@@ -1,0 +1,197 @@
+<!-- 台账层解析编辑器（v0.50）——站点「解析默认」（DataSourceFormModal 卡③）与「入口链接独立解析」
+     （ParseOverrideField 内芯）共用同一套字段：结构选择器 6 键 + html 布尔 + 列表页预算 max_pages +
+     内容提取配置（默认字段两行 + 自定义字段表）。
+     键模型 = 后端 _SITE_PARSE_KEYS ∪ 运行时行为键（_normalize_site_parse 口径）；v-model 绑定一个
+     **编辑形态**对象（lpBlank/lpFill 产生）：文本键空串占位、html 布尔、max_pages/include **声明式**
+     （未声明键 = 不参与覆盖，随源级）；fields 行编辑态 {name,selector,type,length?,precision?,scale?}，
+     规范串在持久化边界由 utils/parseProfile.js lpClean compose（本组件不实时重写）。
+
+     v0.51 视觉对齐采集源「内容提取配置」卡：内容/标题选择器从顶部结构表挪进本卡，与「要不要这个字段」
+     的勾选同排（源表单是同款布局）；本层的**声明式**语义靠三处显式表达 ——
+     ① 复选框 :checked 只读绑定 + @change 落键（未点过 = 不落键），留空时列写「随源级」；
+     ② 卡底 note 常驻说明「本层未声明 → 跟随采集源」，已声明时改写成声明内容；
+     ③ 已声明时出现「撤销声明」按钮，把键删回不声明（旧折叠面板的「收起=不声明」靠这个补回来）。
+     样式：字段表/卡体复用既有 .pf-* / .ce-* / .form-*，本组件不再需要 .lp-*（旧的折叠头已删）。 -->
+<template>
+  <div class="lp-parse">
+    <div class="form-grid">
+      <div class="form-group">
+        <label class="form-label"><span>条目选择器</span></label>
+        <input class="form-input mono" v-model="m.selector" placeholder="CSS 或 XPath（// 开头）" />
+        <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">列表页条目链接，如 <code>ul.list li.item a</code>；JSON 列表接口源请用「列表数据路径」</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label"><span>分页选择器</span></label>
+        <input class="form-input mono" v-model="m.pagination" placeholder="如 a.next · page/{n}（留空=单页）" />
+      </div>
+      <div class="form-group">
+        <label class="form-label"><span>列表数据路径</span></label>
+        <input class="form-input mono" v-model="m.data_path" placeholder="如 result.data（JSON 接口源）" />
+      </div>
+      <div class="form-group">
+        <label class="form-label"><span>条目 URL 字段</span></label>
+        <input class="form-input mono" v-model="m.url_field" placeholder="url" />
+      </div>
+      <div class="form-group full">
+        <label class="chk-row">
+          <input type="checkbox" v-model="m.html_under_json" />
+          <span>该列表数据路径是 HTML 片段（非数组，用条目选择器二次抽链）</span>
+        </label>
+      </div>
+      <!-- 结构性缺参就地提示（v0.50.1）：勾了 html 片段却缺 data_path / selector 时，保存会被拦；
+           这里说清缺哪个键，免得看成「接口坏了」 -->
+      <div v-if="issues.length" class="form-group full">
+        <div class="lp-warn">
+          <div v-for="(t, i) in issues" :key="i">{{ t }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-grid">
+      <div class="form-group full">
+        <label class="form-label">最大抓取列表页 <span style="color:var(--c-hint);font-weight:400" v-if="pagesCeiling">1-{{ pagesCeiling }}</span></label>
+        <input class="form-input" type="number" min="1" :max="pagesCeiling" v-model.number="m.max_pages"
+               placeholder="留空 = 随采集源（不设本层默认）" />
+        <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">本层声明的列表页预算会盖掉归属 list_page 源的同键（声明式：留空即不覆盖）；引擎按全局上限兜底，别处单源想特殊可在该源上自设</div>
+      </div>
+
+      <!-- 内容提取配置（v0.51，与采集源同款布局）：把「要不要 / 怎么抽 / 留空怎么办」收进同一行。
+           本层是**声明式**：选择器留空 = 不覆盖该键，运行时随源级 —— 故「留空时」列写的是「随源级」，
+           与源表单的「自动取 <title>」是两回事（源表单那层才是回退链的起点）。 -->
+      <div class="form-group full ce-block">
+        <label class="form-label">内容提取配置 <span style="color:var(--c-hint);font-weight:400">（默认字段 · 本层声明式，留空 = 不设本层默认）</span></label>
+
+        <div class="ce-sub">默认字段</div>
+        <div class="ce-head">
+          <span>启用</span><span>字段</span><span>选择器（CSS 或 XPath）</span><span>留空时</span>
+        </div>
+        <div class="ce-row">
+          <label class="ce-chk" title="点一下即声明本层立场（未点过 = 不声明，跟随采集源）；取消勾选 = 本层声明「不保留标题」">
+            <input type="checkbox" :checked="lpIncludeOn(m.include_title)" @change="onFlag('include_title', $event.target.checked)" />
+          </label>
+          <span class="ce-name">标题</span>
+          <input class="form-input mono" v-model="m.title_selector" placeholder="留空 = 不设本层默认" />
+          <span class="ce-fb">随源级（源级留空才自动取 <code>&lt;title&gt;</code> → 首个 h1）</span>
+        </div>
+        <div class="ce-row">
+          <label class="ce-chk" title="点一下即声明本层立场（未点过 = 不声明，跟随采集源）；取消勾选 = 本层声明「不保留正文」">
+            <input type="checkbox" :checked="lpIncludeOn(m.include_content)" @change="onFlag('include_content', $event.target.checked)" />
+          </label>
+          <span class="ce-name">正文</span>
+          <input class="form-input mono" v-model="m.content_selector" placeholder="留空 = 不设本层默认" />
+          <span class="ce-fb">随源级（源级留空则整页正文兜底）</span>
+        </div>
+        <div class="ce-note" :class="{ off: flagsOff }">{{ flagNote }}</div>
+        <button v-if="declaredFlags" type="button" class="ce-reset" @click="clearFlags">撤销本层开关声明</button>
+
+        <div class="ce-sub ce-sub-t">自定义字段 <span class="ce-sub-h">（可选 · 多字段完全自定义）</span></div>
+        <div class="field-note" style="color:var(--c-hint);font-size:11.5px">本层 fields 仅在归属源无自写字段时补入（源级一旦自写自定义字段即以源为准）；详情页 HTML 按 CSS/XPath 逐条抽字段，类型决定落库列</div>
+        <div class="pf-head" v-if="rows.length">
+          <span>字段名</span><span>类型</span><span>抽取规则（CSS 或 XPath，// 开头）</span>
+        </div>
+        <template v-for="(f, i) in rows" :key="i">
+          <div class="pf-row">
+            <input class="form-input" :class="{ 'is-bad': nameIssues[i] }" v-model="f.name" placeholder="如 author / time" />
+            <div class="pf-typecell">
+              <select class="form-select pf-type" v-model="f.type" @change="seedFieldParams(f)"
+                      title="列类型：按此建落库列并强转（varchar 超长截断，其余非法值置空不丢行）">
+                <option v-for="s in FIELD_SPECS" :key="s.value" :value="s.value">{{ s.label }}</option>
+              </select>
+              <input v-if="f.type === 'varchar'" class="form-input pf-param" type="number" min="1" max="1000"
+                     v-model.number="f.length" title="VARCHAR 长度 1-1000（超长文本自动截断到该值）" placeholder="长度" />
+              <template v-else-if="f.type === 'decimal'">
+                <input class="form-input pf-param" type="number" min="1" max="65"
+                       v-model.number="f.precision" title="DECIMAL 总位数 1-65" placeholder="精度" />
+                <span class="pf-comma">,</span>
+                <input class="form-input pf-param" type="number" min="0" max="30"
+                       v-model.number="f.scale" title="DECIMAL 小数位数 0-30（≤ 精度）" placeholder="小数" />
+              </template>
+            </div>
+            <input class="form-input" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
+            <button type="button" class="pf-del" title="删除该字段" @click="removeField(i)">×</button>
+          </div>
+          <div v-if="nameIssues[i]" class="pf-rowerr">{{ nameIssues[i] }}</div>
+        </template>
+        <button type="button" class="pf-add" @click="addField">＋ 添加字段</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed } from 'vue'
+import { useSourceStore } from '../stores/sources.js'
+import { FIELD_SPECS, FIELD_MAX, fieldNameIssue, lpBlank, lpIncludeOn, lpIssues, seedFieldParams } from '../utils/parseProfile.js'
+
+const props = defineProps({
+  modelValue: { type: Object, default: () => lpBlank() },  // 编辑形态对象（父级 lpBlank/lpFill 保证键完整）
+})
+const emit = defineEmits(['update:modelValue'])
+
+const srcStore = useSourceStore()
+/* list_page 列表页预算上限（全局配置 crawl_list_pages_ceiling；config 未加载兜底 200，同源表单口径） */
+const pagesCeiling = computed(() => {
+  const v = Number(srcStore.crawlConfig && srcStore.crawlConfig.list_pages_ceiling)
+  return (Number.isFinite(v) && v >= 1) ? Math.floor(v) : 200
+})
+
+/* m 直接代理父级编辑形态对象：成员 v-model 走属性赋值（改的是父级 parse_default/parse_override 的键）；
+   兜底（非对象）时返回临时空白对象避免模板崩溃。
+   注意：template 里 `m.x` 会自动解包，但 **脚本里必须写 `m.value.x`** —— ComputedRef 本身没有 fields/
+   include_* 等属性，漏写 .value 会把值挂到 ref 对象上（真数据不落、不响应、要别的重渲染才“看起来”出现）。 */
+const m = computed({
+  get: () => (props.modelValue && typeof props.modelValue === 'object') ? props.modelValue : lpBlank(),
+  set: v => emit('update:modelValue', v),
+})
+
+/* 自定义字段行（编辑态）。父级对象必带 fields 数组（lpBlank/lpFill）；缺则就地补空数组兜底。 */
+const rows = computed(() => {
+  const o = m.value
+  if (!Array.isArray(o.fields)) o.fields = []
+  return o.fields
+})
+function addField() {
+  if (rows.value.length >= FIELD_MAX) return  // 上限由后端强校验；此处仅护栏
+  rows.value.push({ name: '', selector: '', type: 'text' })
+}
+function removeField(i) { rows.value.splice(i, 1) }
+
+/* 默认字段开关（**声明式**，与源表单的真开关不同一处）：未点过的键**不落键** = 本层不声明、运行时随源级；
+   点过才把真布尔写进 include_*（true 与 false 都落，两者都是立场）。视觉按 lpIncludeOn 显示
+   （未声明也显已勾，与源级缺省即抓一致）。declaredFlags 同时驱动卡底 note 与「撤销声明」按钮。 */
+const declaredFlags = computed(() => {
+  const o = m.value
+  return typeof o.include_title === 'boolean' || typeof o.include_content === 'boolean'
+})
+const flagsOff = computed(() => m.value.include_title === false || m.value.include_content === false)
+const flagNote = computed(() => {
+  const o = m.value
+  const off = [], on = []
+  for (const [k, label] of [['include_title', '标题'], ['include_content', '正文']]) {
+    if (typeof o[k] !== 'boolean') continue
+    ;(o[k] ? on : off).push(label)
+  }
+  if (!off.length && !on.length) {
+    return '标题 / 正文开关本层未声明 —— 运行时跟随采集源自身勾选；勾或取消勾即声明本层立场。'
+  }
+  const decl = []
+  if (on.length) decl.push(`保留「${on.join('」「')}」`)
+  if (off.length) decl.push(`不保留「${off.join('」「')}」`)
+  let s = `本层已声明：${decl.join(' · ')} —— 无条件盖过归属源的同类开关。`
+  if (off.includes('正文')) s += ' 不保留正文时每页仍产出一行、正文留空。'
+  return s
+})
+function onFlag(key, val) { m.value[key] = val }  // 仅真布尔落键（val true/false）
+/* 撤销本层声明：删键回到「不声明」（旧折叠面板「收起 = 不声明」的等价物）。 */
+function clearFlags() {
+  delete m.value.include_title
+  delete m.value.include_content
+}
+
+/* 结构性缺参（html 片段模式缺 data_path/selector）——就地提示；保存入口另有 lpIssues 拦截（shared util） */
+const issues = computed(() => lpIssues(m.value))
+
+/* 逐行字段名自检（保留名 / 重名）：就地红字。**不并进上面的 issues 块** —— 那会把同一句话
+   在卡里显示两遍；保存拦截由 lpSaveIssues 统一兜（含这里的检查）。 */
+const nameIssues = computed(() => rows.value.map((f, i) => fieldNameIssue(f.name, i, rows.value)))
+</script>

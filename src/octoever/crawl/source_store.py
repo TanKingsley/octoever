@@ -26,6 +26,9 @@ from ..config import settings
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
 from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
+from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
+from .security import bare_domain  # 域归一到可匹配形态（parse_rules.domains 与授权域同口径）
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +53,7 @@ SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 # content_crypt（v0.41）= 正文压缩加密落库开关，纯配置性布尔，非敏感不触发重审批。
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "data_source_id", "template_id", "respect_robots", "user_agent",
-    "fetch", "parse", "schedule", "output", "incremental", "content_crypt", "fetch_limit",
+    "fetch", "parse", "parse_rules", "schedule", "output", "incremental", "content_crypt", "fetch_limit",
     "raw_retention_days", "enabled",
     "drift", "crawl", "alerts",
 )
@@ -175,6 +178,20 @@ def _fetch_limit_value(raw) -> int:
     """
     ceiling = max(1, int(settings.crawl_fetch_limit_ceiling or 0) or 2000)
     default = max(1, int(settings.crawl_fetch_limit_default or 0) or 2000)
+    value = _int(raw, default)
+    if value <= 0:  # 0/空 = 未设 → 回全局默认
+        value = default
+    return max(1, min(ceiling, value))
+
+
+def _list_pages_value(raw) -> int:
+    """list_page 单轮最多抓取列表页数归一（含种子页，整轮预算）。
+
+    与 engine.resolve_list_pages 同源口径（默认=settings.crawl_list_pages_default、
+    上限=settings.crawl_list_pages_ceiling，均配置文件/环境变量可改）；None/非法/≤0 回默认。
+    """
+    ceiling = max(1, int(settings.crawl_list_pages_ceiling or 0) or 200)
+    default = max(1, int(settings.crawl_list_pages_default or 0) or 50)
     value = _int(raw, default)
     if value <= 0:  # 0/空 = 未设 → 回全局默认
         value = default
@@ -318,7 +335,7 @@ def _normalize_fetch(value) -> dict:
     """
     fetch = value if isinstance(value, dict) else {}
     return {
-        "rate_per_min": max(0, _int(fetch.get("rate_per_min"), 30)),
+        "rate_per_min": max(0, _int(fetch.get("rate_per_min"), int(rate_default()))),  # 默认走 config 键（120）
         "timeout": max(1, _int(fetch.get("timeout"), 15)),
         "proxy": (fetch.get("proxy") or "").strip(),
         "retry": max(0, _int(fetch.get("retry"), 2)),
@@ -335,6 +352,7 @@ def _normalize_fetch(value) -> dict:
 # engine._FIELDS_RESERVED 双保险）。字段以独立列落库，撞名会覆盖 url/content/title 等语义列。
 _FIELD_RESERVED_NAMES = frozenset({
     "ref", "content", "url", "title", "source_ref", "task_id", "id", "index",
+    "site_name", "site_domain",  # 落库来源列（persist 按行 URL 归属站点台账写入）
     "_title", "_url", "_crawled_at", "created_at",
 })
 _FIELD_MAX = 24  # 自定义字段条数上限（防配置越界爆列/爆 payload）
@@ -469,6 +487,111 @@ def _normalize_fields(value):
     return out
 
 
+# ---- 站点级解析默认（parse_default / parse_override）白名单 ----
+# 台账层运行时解析键（v0.49.1+ 全量）= 结构性键 + 抓取行为键：
+# - 结构性键（内容侧 content_selector/title_selector/fields + 列表侧 selector/pagination/data_path/
+#   url_field/html_under_json）：站点同族页面几乎铁定统一，单站归属源空键自动继承、装配源按 URL 归属逐链应用；
+# - 抓取行为键 max_pages/include_title/include_content（v0.50 起下沉）：之前顾虑「站级粒度一刀切会盖掉
+#   单源对单栏的翻页/开关定制」——如今有**入口链接级 parse_override** 的单 URL 粒度兜底，台账层可安全承载，
+#   单栏想特殊 = 配那条入口的覆盖。声明式语义：未声明键 = 不覆盖（源级照旧）；声明键对归属源无条件权威。
+_SITE_PARSE_KEYS = (
+    "content_selector", "title_selector", "fields",
+    "selector", "pagination", "data_path", "url_field", "html_under_json",
+)
+# 仅运行时台账层（parse_default / parse_override）可带的「抓取行为」键；**不进跨站规则快照** ——
+# 装配引擎对 include_* 与列表预算读 base parse（多站路径本就无效），fields 装配侧一贯剥离，
+# 规则只保留结构性快照，存量行为逐字节不变。
+_RUNTIME_ONLY_PARSE_KEYS = ("max_pages", "include_title", "include_content")
+_RUNTIME_PARSE_KEYS = _SITE_PARSE_KEYS + _RUNTIME_ONLY_PARSE_KEYS
+
+
+def _max_pages_declared(raw) -> int | None:
+    """台账层 max_pages 声明式归一：可解析为正整数（≥1）→ 钳到全局 ceiling；否则 None = 不声明。
+
+    与源级 _list_pages_value 区别：源级 0/空回全局默认 50（源级 parse 恒带该键）；台账层声明式
+    语义要求「空/非法 = 不落键（随源级）」，故非法直接 None 而非回默认。
+    """
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if value < 1:
+        return None
+    ceiling = max(1, int(settings.crawl_list_pages_ceiling or 0) or 200)
+    return min(value, ceiling)
+
+
+def _normalize_site_parse(value) -> dict:
+    """台账层解析规范化（parse_default 与 parse_override 共用）：空输入/全空 → {}。
+
+    create 与 update 共用同一来源，避免两路径漂移。{} 语义 = 该层不参与解析覆盖（源级照旧），
+    存量站点零影响。字符串键 trim；html_under_json 只收真布尔；fields 复用 _normalize_fields
+    （列类型同源钳制）；max_pages 声明式正整数（_max_pages_declared）；include_title/include_content
+    只收**真布尔**（True/False 都收，Absent 即不声明——与源级 `is not False` 缺省存 true 不同，
+    台账层刻意不把"没点过"默认成 true 去强制盖源）。
+    装配规则快照不走本函数的运行时键（_normalize_parse_rules 归一后再剥 _RUNTIME_ONLY_PARSE_KEYS）。
+    """
+    parse = value if isinstance(value, dict) else {}
+    out: dict = {}
+    for k in _RUNTIME_PARSE_KEYS:
+        v = parse.get(k)
+        if k == "fields":
+            f = _normalize_fields(v)
+            if f:
+                out[k] = f
+        elif k == "html_under_json":
+            if v is True:
+                out[k] = True
+        elif k == "max_pages":
+            p = _max_pages_declared(v)
+            if p is not None:
+                out[k] = p
+        elif k in ("include_title", "include_content"):
+            if isinstance(v, bool):
+                out[k] = v
+        else:
+            s = str(v or "").strip()
+            if s:
+                out[k] = s
+    return out
+
+
+def _normalize_parse_rules(value) -> list[dict]:
+    """跨站源按 URL 归属的解析规则表规范化 → list[dict]{domains, parse}。
+
+    parse_rules（v0.49）= 装配源/多站源携带的「站点解析快照」：每站一条规则，domains = 该站
+    主域 + 附加授权域（bare_domain 归一去重非空），parse = 该站 parse_default 的**结构性快照**
+    （_normalize_site_parse 归一后再剥 _RUNTIME_ONLY_PARSE_KEYS：max_pages/include_* 不进规则——
+    行为键装配引擎读 base parse，fields 装配侧一贯剥离）。引擎对 URL 先查 rules 命中 → base ∪
+    rule.parse 应用；rules 为空 = 行为同存量源逐字节不变。非法输入/空规则 → []（规则无 domain
+    覆盖面或空 parse 无下沉价值，丢弃）。
+    """
+    if not isinstance(value, list):
+        return []
+    out: list[dict] = []
+    for rule in value:
+        if not isinstance(rule, dict):
+            continue
+        raw_domains = rule.get("domains")
+        domains: list[str] = []
+        seen: set[str] = set()
+        if isinstance(raw_domains, list):
+            for d in raw_domains:
+                b = bare_domain(str(d))
+                if b and b not in seen:
+                    seen.add(b)
+                    domains.append(b)
+        parse = _normalize_site_parse(rule.get("parse"))
+        for k in _RUNTIME_ONLY_PARSE_KEYS:
+            parse.pop(k, None)  # 规则只带结构键（防 parse_default 带上后意外进规则）
+        if not domains or not parse:
+            continue
+        out.append({"domains": domains, "parse": parse})
+    return out
+
+
 def _normalize_parse(value) -> dict:
     """解析配置规范化：选择器字符串与 JSON 列表数据路径去空白。
 
@@ -478,6 +601,8 @@ def _normalize_parse(value) -> dict:
     title_selector（可选）：标题来源 CSS/XPath 覆盖；fields：自定义字段表（空=按默认开关抓 title/content）。
     include_title / include_content（默认 True）：每页默认抓取的标题/正文开关——关掉即不再抓该字段
     （正文关 = 每页仍产出一条、正文留空；整站关正文 = 不再按正文甄别内容页）。旧配置缺键 → True。
+    max_pages（v0.48）：list_page 单轮最多抓取的列表页数（含种子页，整轮预算）——`{n}` 展开与
+    「下一页」CSS 跟随共用；引擎 resolve_list_pages 同源口径，0/空回全局默认 50。
     """
     parse = value if isinstance(value, dict) else {}
     return {
@@ -486,7 +611,11 @@ def _normalize_parse(value) -> dict:
         "pagination": (parse.get("pagination") or "").strip(),
         "data_path": (parse.get("data_path") or "").strip(),
         "url_field": (parse.get("url_field") or "").strip(),
+        # html_under_json（异步 CMS 列表源）：data_path 落点是 HTML 字符串（非条目数组）——引擎/合规
+        # 按「该 HTML + 条目选择器 selector」二次抽链；与 data_path+url_field 数组模式由 mode 判定互斥。
+        "html_under_json": parse.get("html_under_json") is True,
         "title_selector": (parse.get("title_selector") or "").strip(),
+        "max_pages": _list_pages_value(parse.get("max_pages")),
         # 默认抓取开关：字面 False 才关；缺键/True/其余 → True（存真布尔，引擎读同一口径）
         "include_title": parse.get("include_title", True) is not False,
         "include_content": parse.get("include_content", True) is not False,
@@ -535,9 +664,10 @@ def _new_source(item: dict, created_by: str) -> dict:
         "data_source_id": (item.get("data_source_id") or "").strip(),  # 归属数据源（站点台账）sds_*
         "template_id": (item.get("template_id") or "").strip()[:64],  # 来源解析模板血缘（utpl_* 或内置 id，可空）
         "respect_robots": bool(item.get("respect_robots", True)),
-        "user_agent": (item.get("user_agent") or "OctoEverDataBot/1.0").strip(),
+        "user_agent": (item.get("user_agent") or DEFAULT_UA).strip(),
         "fetch": _normalize_fetch(fetch),
         "parse": _normalize_parse(parse),
+        "parse_rules": _normalize_parse_rules(item.get("parse_rules")),  # 跨站源按 URL 归属的解析快照（空=无规则）
         "schedule": _normalize_schedule(sched),
         "output": _normalize_output(output),  # 立即抓取落库目标：datasource_id/target_table/conflict_strategy
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
@@ -668,6 +798,8 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                         target[k] = bool(patch[k])
                     elif k == "fetch_limit":  # 单轮抓取条数：整型归一 + 钳制（运行时引擎再同源口径钳一遍）
                         target[k] = _fetch_limit_value(patch[k])
+                    elif k == "parse_rules":  # 与 create 同源钳制：domains bare 归一去重 + parse 白名单
+                        target[k] = _normalize_parse_rules(patch[k])
                     else:
                         target[k] = patch[k]
             # B 轮：整个 _EDITABLE_KEYS 循环之后再剥离（此时最终 data_source_id 已知）——

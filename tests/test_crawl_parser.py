@@ -1,6 +1,16 @@
 """XPath 解析器测试 —— extract_links / extract_text 自动识别 XPath 选择器（PRD 1.1）。"""
 
-from octoever.crawl.parser import extract_links, extract_text, extract_urls_from_json
+import json
+
+from octoever.crawl.parser import (
+    extract_field,
+    extract_links,
+    extract_links_from_json_html,
+    extract_text,
+    extract_title,
+    extract_title_ex,
+    extract_urls_from_json,
+)
 
 LIST_HTML = ('<html><body>'
              '<ul><li class="item"><a href="/a">甲</a></li>'
@@ -41,6 +51,21 @@ class TestExtractLinksXPath:
         """XPath 返回属性节点（//@href）时安全跳过，不抛错。"""
         urls = extract_links(LIST_HTML, "//@href", "https://example.com/list")
         assert urls == []
+
+    def test_container_selector_expands_descendant_anchors(self):
+        """命中「条目容器」（li，自身无 href）→ 取容器内全部详情锚点，容器选择器不再莫名抽 0。"""
+        urls = extract_links(LIST_HTML, "ul li", "https://example.com/list")
+        assert urls == ["https://example.com/a", "https://example.com/b"]
+
+    def test_container_selector_no_anchor_yields_empty(self):
+        urls = extract_links('<html><body><div class="news"><p>无链接</p></div></body></html>',
+                             "div.news", "https://example.com/list")
+        assert urls == []
+
+    def test_anchor_selector_unchanged(self):
+        """命中即锚点元素：只取自身 href（行为与容器展开一致、不回退）。"""
+        urls = extract_links(LIST_HTML, "li.item a", "https://example.com/list")
+        assert urls == ["https://example.com/a", "https://example.com/b"]
 
 
 class TestExtractTextXPath:
@@ -97,3 +122,149 @@ class TestExtractUrlsFromJson:
                 '{"url":"https://example.com/a"},{"url":"https://example.com/b#frag"}]}}')
         urls = extract_urls_from_json(body, data_path="result.data")
         assert urls == ["https://example.com/a", "https://example.com/b"]
+
+
+class TestExtractLinksFromJsonHtml:
+    """JSON 壳裹 HTML 列表源（异步 CMS）：data_path 落点是 HTML 字符串 → 条目选择器二次抽链。
+
+    与 extract_urls_from_json（要求落点是条目数组）并列，是 JSON 列表源的第二种形态。
+    """
+
+    # 政府 CMS unit 接口典型结构：{code, data:{html: "<style>…<ul><li class=cf><a class=fl href=…>"}}
+    FRAGMENT = ('<style>.cf{}</style><div class="page-content">'
+                '<ul><li class="cf"><a class="fl" href="/col/1/art1.html">标题一</a></li>'
+                '<li class="cf"><a class="fl" href="/col/1/art2.html">标题二</a></li></ul></div>')
+    UNIT = ("https://gov.example/api-gateway/jpaas-publish-server/front/page/build/unit?webId=1&pageNo=1")
+
+    @staticmethod
+    def _unit(html: str) -> str:
+        """把 HTML 片段包成 CMS 单元接口 JSON 响应体。"""
+        return json.dumps({"code": "200", "data": {"html": html, "total": 3}}, ensure_ascii=False)
+
+    def test_extracts_links_from_html_field(self):
+        body = self._unit(self.FRAGMENT)
+        urls = extract_links_from_json_html(body, data_path="data.html",
+                                            selector=".page-content li a.fl", base_url=self.UNIT)
+        # 锚为站内相对路径 → 按接口 URL 拼接成完整绝对 URL
+        assert urls == ["https://gov.example/col/1/art1.html", "https://gov.example/col/1/art2.html"]
+
+    def test_dollar_prefixed_path(self):
+        body = self._unit(self.FRAGMENT)
+        urls = extract_links_from_json_html(body, data_path="$.data.html",
+                                            selector="li a", base_url="https://gov.example/")
+        assert urls == ["https://gov.example/col/1/art1.html", "https://gov.example/col/1/art2.html"]
+
+    def test_xpath_selector(self):
+        body = self._unit(self.FRAGMENT)
+        urls = extract_links_from_json_html(body, data_path="data.html",
+                                            selector="//a[contains(@class,'fl')]", base_url=self.UNIT)
+        assert urls == ["https://gov.example/col/1/art1.html", "https://gov.example/col/1/art2.html"]
+
+    def test_dedup_and_fragment_strip(self):
+        html = self.FRAGMENT + '<a class="fl" href="/col/1/art1.html#frag">重复</a>'
+        urls = extract_links_from_json_html(self._unit(html), data_path="data.html",
+                                            selector="a.fl", base_url="https://gov.example/")
+        assert urls == ["https://gov.example/col/1/art1.html", "https://gov.example/col/1/art2.html"]
+
+    def test_absolute_links_passthrough(self):
+        html = '<a class="fl" href="https://other.example/x.html">外链</a>'
+        urls = extract_links_from_json_html(self._unit(html), data_path="data.html",
+                                            selector="a.fl", base_url=self.UNIT)
+        assert urls == ["https://other.example/x.html"]
+
+    def test_non_string_or_missing_path_returns_empty(self):
+        # 落点不是字符串（数组/对象）→ 空：本函数只管「HTML 字符串」形态，与数组契约互斥
+        body = '{"data":{"html":["https://x.example/a"]}}'
+        assert extract_links_from_json_html(body, data_path="data.html", selector="a", base_url=self.UNIT) == []
+        assert extract_links_from_json_html(body, data_path="data.missing", selector="a", base_url=self.UNIT) == []
+
+    def test_invalid_json_or_empty_returns_empty(self):
+        assert extract_links_from_json_html("<html>not json</html>", data_path="data.html",
+                                            selector="a", base_url=self.UNIT) == []
+        assert extract_links_from_json_html("", data_path="data.html", selector="a", base_url=self.UNIT) == []
+
+    def test_selector_empty_or_no_hits_returns_empty(self):
+        body = self._unit(self.FRAGMENT)
+        assert extract_links_from_json_html(body, data_path="data.html", selector="", base_url=self.UNIT) == []
+        assert extract_links_from_json_html(body, data_path="data.html", selector="a.missing", base_url=self.UNIT) == []
+
+    def test_fragment_without_links_returns_empty(self):
+        # 空页：末页 200 + 空 data.html → 0 链接（引擎据此断 {n} 分页）
+        body = self._unit('<style></style><div class="page-content"></div>')
+        assert extract_links_from_json_html(body, data_path="data.html",
+                                            selector=".page-content a.fl", base_url=self.UNIT) == []
+
+    def test_container_selector_expands_anchors(self):
+        """政府 CMS 实际形态：li.cf 容器 + 内部 a.fl 锚点 —— 条目选择器按「容器」配也能抽出详情链。"""
+        body = self._unit('<style>.cf{}</style><div class="page-content"><ul>'
+                          '<li class="cf"><a class="fl" href="/col/1/art1.html">标题一</a><span>日期</span></li>'
+                          '<li class="cf"><a class="fl" href="/col/1/art2.html">标题二</a></li></ul></div>')
+        urls = extract_links_from_json_html(body, data_path="data.html",
+                                            selector="li.cf", base_url=self.UNIT)
+        assert urls == ["https://gov.example/col/1/art1.html", "https://gov.example/col/1/art2.html"]
+
+    def test_anchor_selector_still_works(self):
+        # 锚点选择器 a.fl 仍是首选（最省事）；容器展开不干扰它
+        body = self._unit(self.FRAGMENT)
+        urls = extract_links_from_json_html(body, data_path="data.html",
+                                            selector="a.fl", base_url=self.UNIT)
+        assert urls == ["https://gov.example/col/1/art1.html", "https://gov.example/col/1/art2.html"]
+
+
+# ─────────── 绝对路径 XPath（单斜杠开头）───────────
+# 浏览器 DevTools「Copy full XPath」的直接产物 `/html/body/div[1]/div[2]`。此前 _is_xpath 只认
+# `xpath:`/`//`/`(//`/`./`，单斜杠开头被误判成 CSS → cssselect 抛 SelectorSyntaxError →
+# **静默 0 命中**（标题还会静默回退 <title>，用户只看到"抽不出来"而毫无报错）。
+# CSS 里 `/` 不是合法起始字符，故收窄到 XPath 不误伤 CSS。
+
+_ABS_HTML = ('<html><head><title>标签页标题</title></head><body>'
+             '<div class="wrap"><article class="main"><h1>真标题</h1>'
+             '<p>正文一。</p></article></div></body></html>')
+
+
+class TestAbsoluteXPathSelector:
+    def test_absolute_xpath_links(self):
+        urls = extract_links(LIST_HTML, "/html/body/ul/li/a", "https://example.com/list")
+        assert urls == ["https://example.com/a", "https://example.com/b"]
+
+    def test_absolute_xpath_text(self):
+        assert "正文一" in extract_text(_ABS_HTML, content_selector="/html/body/div/article")
+
+    def test_absolute_xpath_field(self):
+        assert extract_field(_ABS_HTML, "/html/body/div/article/h1") == "真标题"
+
+    def test_absolute_xpath_title(self):
+        """绝对路径选择器命中 → 拿到真标题，而不是回退的 <title>。"""
+        assert extract_title(_ABS_HTML, selector="/html/body/div/article/h1") == "真标题"
+        assert extract_title_ex(_ABS_HTML, selector="/html/body/div/article/h1")[1] == "selector"
+
+    def test_css_still_routed_to_cssselect(self):
+        """回归护栏：CSS 仍走 cssselect，不被绝对路径判定误伤。"""
+        assert extract_field(_ABS_HTML, "article.main > h1") == "真标题"
+        assert extract_field(_ABS_HTML, "div.wrap h1") == "真标题"
+
+
+class TestTitleSource:
+    """extract_title_ex 的标题来源：诊断「配了选择器却 0 命中、静默回退」靠它。"""
+
+    def test_selector_hit(self):
+        assert extract_title_ex(_ABS_HTML, selector="//h1") == ("真标题", "selector")
+
+    def test_fallback_to_title_tag(self):
+        assert extract_title_ex(_ABS_HTML, selector="//span[@nope]") == ("标签页标题", "title")
+        assert extract_title_ex(_ABS_HTML) == ("标签页标题", "title")  # 未配选择器
+
+    def test_fallback_to_h1(self):
+        no_title = ('<html><head></head><body><div class="a"><h1>无 title 页标题</h1>'
+                    '<p>正文二。</p></div></body></html>')
+        assert extract_title_ex(no_title, selector="//span[@nope]") == ("无 title 页标题", "h1")
+        assert extract_title_ex(no_title) == ("无 title 页标题", "h1")
+
+    def test_empty_body_source_empty(self):
+        assert extract_title_ex("", selector="//h1") == ("", "")
+        assert extract_title_ex("") == ("", "")
+
+    def test_extract_title_is_thin_wrapper(self):
+        """extract_title 与 extract_title_ex 同源（防两份实现漂移）。"""
+        for sel in ("", "//h1", "//span[@nope]"):
+            assert extract_title(_ABS_HTML, selector=sel) == extract_title_ex(_ABS_HTML, selector=sel)[0]

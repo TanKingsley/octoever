@@ -53,9 +53,16 @@ def decode_html(raw: bytes | str, *, declared: str = "") -> str:
 
 
 def _is_xpath(sel: str) -> bool:
-    """选择器是否 XPath：`xpath:` 前缀或 `//`、`(//`、`./` 开头（CSS 无此形态）。"""
+    """选择器是否 XPath：`xpath:` 前缀或 `/`、`(//`、`./` 开头（CSS 无这些起始形态）。
+
+    **单斜杠开头 = 绝对路径 XPath**（浏览器 DevTools「Copy full XPath」的直接产物，如
+    `/html/body/div[1]/div[2]`；`/` 开头同时覆盖 `//`）。CSS 里 `/` 不是合法起始字符
+    （cssselect 直接抛 SelectorSyntaxError），故此处收窄到 XPath 不会误伤 CSS。
+    漏判此形态的代价很大：选择器明明是有效的绝对路径，却被丢给 cssselect 解析失败 →
+    0 命中 → 标题/内容**静默回退**（标题回退 <title>），用户只看到"抽取不出来"而无任何报错。
+    """
     s = sel.strip()
-    return s.startswith(("xpath:", "//", "(//", "./"))
+    return s.startswith(("xpath:", "/", "(//", "./"))
 
 
 def _strip_selector_prefix(sel: str) -> str:
@@ -149,6 +156,31 @@ def extract_urls_from_json(body: str, *, data_path: str = "", url_field: str = "
     return out
 
 
+def extract_links_from_json_html(body: str, *, data_path: str = "", selector: str = "",
+                                 base_url: str = "") -> list[str]:
+    """从 JSON 接口抽「HTML 字段内嵌的列表链接」——列表源列表体为 JSON 壳裹一段 HTML 的异步 CMS。
+
+    - `data_path`：点分路径定位「HTML 字符串」字段（如 `data.html`）；空 = 响应根即该字符串。
+    - `selector`：与 HTML 列表页同语义的条目选择器（CSS/XPath），在该 HTML 片段上抽 <a href>。
+    - `base_url`：相对链接拼接基准（通常传列表接口 URL，锚 href 多为站点相对路径 `/col/...`）。
+    与 extract_urls_from_json 并列：那个要求落点是「条目数组」、逐对象取 url_field；这里要求落点是
+    「HTML 字符串」、按条目选择器二次抽链——二者由引擎 parse.html_under_json 二选一。复用 extract_links
+    （lxml fromstring 自动把多根片段包成 html 文档，CSS/XPath 均可用）。非法 JSON / 落点非 str → []
+    （与 extract_links 空语义一致，调用方按 0 命中处理）。
+    """
+    if not body or not body.strip():
+        return []
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as e:
+        logger.warning("JSON 列表源响应非法 JSON（按 0 URL 处理）: %s", str(e)[:160])
+        return []
+    node = _resolve_json_path(data, data_path)
+    if not isinstance(node, str):
+        return []  # 落点不是 HTML 字符串（数组等）→ 非本模式，交 0 命中语义
+    return extract_links(node, selector, base_url)
+
+
 def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -> str:
     """HTML → 可读文本。content_selector 非空时只取该元素子树；否则整页去标签。
 
@@ -215,8 +247,11 @@ def _strip_tags_fallback(body: str, content_selector: str = "") -> str:
 def extract_links(body: str, selector: str, base_url: str) -> list[str]:
     """抽取详情链接（CSS 或 XPath 选择器），解析相对链接，去重保留顺序。selector 空 → []。
 
-    XPath 例：`//a[contains(@class,'item')]` / `xpath://h2/a` —— `_is_xpath` 自动识别，
-    与 CSS 一样返回元素后读取 href。
+    命中元素自身带 href/data-url → 取其链接；命中「条目容器」（如 li，自身无 href）→ 取其内部全部
+    详情锚点 `<a href>`（容器选择器与锚点选择器都可配，与合规探测 _select 计元素口径对齐，
+    JS 壳/异步列表套 li.cf>a.fl 一类容器时不再莫名抽 0）。容器无锚点 → 不产出。
+    XPath 例：`//a[contains(@class,'item')]` / `xpath://h2/a` / `//li[@class='item']` —— `_is_xpath`
+    自动识别，与 CSS 一样返回元素后读取 href。
     """
     if not selector or not selector.strip():
         return []
@@ -235,18 +270,27 @@ def extract_links(body: str, selector: str, base_url: str) -> list[str]:
         return []
     out: list[str] = []
     seen: set[str] = set()
+
+    def _push(href: str) -> None:
+        href = (href or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            return
+        url = urllib.parse.urljoin(base_url, href)
+        url = url.split("#")[0]
+        if url not in seen:
+            seen.add(url)
+            out.append(url)
+
     for el in hits:
         if not callable(getattr(el, "get", None)):
             continue  # xpath 可能返回字符串/属性等非元素节点 → 跳过
-        href = el.get("href") or el.get("data-url") or ""
-        if not href.strip() or href.startswith(("#", "javascript:", "mailto:")):
+        own = el.get("href") or el.get("data-url") or ""
+        if own.strip():
+            _push(own)  # 命中即链接元素（a / 自带 href）：取自身
             continue
-        url = urllib.parse.urljoin(base_url, href.strip())
-        url = url.split("#")[0]
-        if url in seen:
-            continue
-        seen.add(url)
-        out.append(url)
+        # 命中「条目容器」（li 等自身无 href）：取容器内全部详情锚点（容器无锚点 → 不产出）
+        for a in el.xpath(".//a[@href] | .//a[@data-url]"):
+            _push(a.get("href") or a.get("data-url") or "")
     return out
 
 
@@ -295,32 +339,61 @@ def extract_field(body: str, selector: str = "") -> str:
     return _scalar_text(hits[0])[:1000]
 
 
-def extract_title(body: str, *, selector: str = "") -> str:
-    """取页面标题（≤200 字符），回退链：**可选标题选择器** → `<title>` → 首个 `h1` → ""。
+# 标题选择器 0 命中告警的进程内去重（按选择器文本）。这是**配置问题**不是分布问题：一个选择器
+# 写错，整轮几百页都会错 —— 逐页告警会把日志刷爆，说一次就够。条目数上界 = 配过的选择器数。
+_title_miss_warned: set[str] = set()
 
-    默认参数保持旧签名（现有调用方只传 body 语义不变）；无 `<title>` 页面（动态壳页/框架页）
-    由 h1 兜底，避免整列标题空白。selector 命中但非空优先返回。
+
+def _warn_title_selector_miss(selector: str) -> None:
+    """标题选择器未命中（即将回退 <title>）：按选择器去重告警一次，提示这是静默回退。"""
+    if selector in _title_miss_warned:
+        return
+    _title_miss_warned.add(selector)
+    logger.warning(
+        "标题选择器未命中，已回退 <title>/h1：%r —— 请核对该选择器是否匹配当前页面 DOM"
+        "（绝对路径 /html/... 与相对 //... 均支持；class 精确等值 [@class=\"a\"] 对多 class 不命中，"
+        "建议 contains(@class,'a')）", selector[:120])
+
+
+def extract_title_ex(body: str, *, selector: str = "") -> tuple[str, str]:
+    """取页面标题 + **标题来源**，单一实现（extract_title 是本函数的薄包装，两处不漂移）。
+
+    来源 ∈ `selector`（用户选择器命中）/ `title`（回退 `<title>`）/ `h1`（回退首个 h1）/ ""
+    （body 空或解析异常，标题按空）。调用方拿来源判断"配了选择器却 0 命中、静默回退了"
+    —— 这是最难自查的一类配置错误：页面看着有标题，其实是 `<title>` 兜底值（常见于
+    `<title>` 是面包屑/导航拼接的站点），不报错、不为空，用户无从判断选择器没生效。
     """
     s = (selector or "").strip()
     if s:
         t = extract_field(body, s)
         if t:
-            return t[:200]
+            return t[:200], "selector"
+        _warn_title_selector_miss(s)
     try:
         from lxml import html as _html
         if not body or not body.strip():
-            return ""
+            return "", ""
         doc = _html.fromstring(body)
         t = (doc.findtext(".//title") or "").strip()
         if t:
-            return t[:200]
+            return t[:200], "title"
     except ImportError:
         _warn_lxml_missing()
-        return extract_field(body, "//h1")[:200]
+        return extract_field(body, "//h1")[:200], "h1"
     except Exception as e:
         logger.warning("标题解析失败（title/h1 均按空）: %s: %s", type(e).__name__, str(e)[:120])
-        return ""
-    return extract_field(body, "//h1")[:200]
+        return "", ""
+    return extract_field(body, "//h1")[:200], "h1"
+
+
+def extract_title(body: str, *, selector: str = "") -> str:
+    """取页面标题（≤200 字符），回退链：**可选标题选择器** → `<title>` → 首个 `h1` → ""。
+
+    默认参数保持旧签名（现有调用方只传 body 语义不变）；无 `<title>` 页面（动态壳页/框架页）
+    由 h1 兜底，避免整列标题空白。selector 命中但非空优先返回。
+    需要知道"标题到底来自选择器还是回退"时用 extract_title_ex。
+    """
+    return extract_title_ex(body, selector=selector)[0]
 
 
 def api_to_text(body: str, content_type: str = "") -> str:

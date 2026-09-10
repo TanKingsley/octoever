@@ -15,10 +15,11 @@ import re
 
 from .parser import decode_html
 from .security import BlacklistBlocked, extract_host, is_blacklisted_host
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 
 logger = logging.getLogger(__name__)
 
-_UA_DEFAULT = "OctoEverDataBot/1.0 (+contact@octoever.local)"
+_UA_DEFAULT = DEFAULT_UA  # 真实请求头兜底 = 真实浏览器 UA（源 UA 空时；ua.py 唯一事实源）
 
 
 def _exc_tail(exc: Exception, limit: int = 200) -> str:

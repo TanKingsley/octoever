@@ -301,6 +301,23 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             seen_baseline = seen_store.load_seen_urls(tenant_id, sid)
         except Exception as e:
             logger.warning("[爬取运行][%s] 增量基线装载失败（本轮按全量）: %s", sid, type(e).__name__)
+    async def _persist_partial(items_part: list) -> None:
+        """v0.50 中途终结保留已抓部分（手动终止/中途报错）：把 run_crawl 异常上挂的 items 落库，
+        任务行 produced/落库表按已抓部分回填 → 任务页可见「已成功的部分」。
+        非空才落（空产出保底不建表）；失败只告警、不改写终止/报错原状态；反爬暂停/服务排干分支不调用。"""
+        nonlocal produced, persist
+        if not items_part:
+            return
+        produced = len(items_part)
+        try:
+            p = await persist_crawl_results(tenant_id, source, items_part, task_id=str(run_id))
+            if p.get("target_table"):
+                persist = p  # finally 回填任务行落库表深链用
+            if p.get("error"):
+                logger.warning("[爬取运行][%s] 部分落库写失败: %s", sid, p["error"])
+        except Exception as pe:
+            logger.warning("[爬取运行][%s] 部分落库异常: %s", sid, f"{type(pe).__name__}: {pe}")
+
     t0 = time.monotonic()
     # trace_id = 任务行 id，JSON 日志格式下该运行内全部模块日志自动携带（任务 ↔ 日志可关联）
     with trace_context(f"run-{run_id}"):
@@ -354,13 +371,15 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
                 error = persist["error"]
             logger.info("[爬取运行][%s] 完成: 产出 %d 条, 落库 %d/%d",
                         sid, produced, persist.get("saved", 0), produced)
-        except CrawlCancelled:
+        except CrawlCancelled as e:
             status = "cancelled"
             error = "已手动终止"
             # run_crawl 抛异常 → 上方「fetched = stats[...]」未执行；终止时补抓已抓取部分
             fetched = int(stats.get("fetched") or 0)
             failed_urls = stats.get("failed_urls", [])
             logger.info("[爬取运行][%s] 已手动终止 (run_id=%s, fetched=%s)", sid, run_id, fetched)
+            # v0.50：终止前已 _emit 的部分落库保留（run_crawl 把 items 挂在异常上）
+            await _persist_partial(list(getattr(e, "items", None) or []))
         except AntiCrawlBlocked as e:
             # 反爬自适应：连续 403/429 → 任务行 error + 落暂停态 + 单独告警（不布防重试，避免空耗配额）
             status = "error"
@@ -402,6 +421,11 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             status = "error"
             error = f"{type(e).__name__}: {e}"
             logger.error("[爬取运行][%s] 失败: %s", sid, type(e).__name__, exc_info=True)
+            # 与取消/反爬分支同口径补抓已抓计数（run_crawl 抛异常 → 上方 fetched 赋值未执行）
+            fetched = int(stats.get("fetched") or 0)
+            failed_urls = stats.get("failed_urls", [])
+            # v0.50：中途报错同样保留已抓部分（run_crawl 阶段异常把 items 挂在异常上）
+            await _persist_partial(list(getattr(e, "items", None) or []))
         finally:
             try:
                 # 失败自动重试布防：仅定时触发的可重试失败，finish_run 内原子写 next_retry_at

@@ -1,11 +1,13 @@
 /* 站点档案 store —— 站点资产台账（E1 术语收敛：UI 称「站点档案」/「站点」，不再用「数据源」）。
    此处「站点」= 台账（sds_*，主域名/分类/标签/入口链接），
    与既有 NL2SQL 落库数据源（/admin/datasources，ds_*，output.datasource_id）语义不同。
-   写操作 catch + toast 浮出后端守卫文案（400 业务失败：删除保护/主域名重复/被引用等）。
-   例外：删除类操作（removeDataSource/removeUrl）两击确认即反馈，成功/守卫拦截一律静默无 toast。 */
+   写操作：成功一律静默（界面自证：弹窗关闭=已保存、开关翻转=已启停、导入结果面板=已导入）；
+   catch + error toast 只承接后端守卫失败文案（400 业务失败：删除保护/主域名重复/被引用等）。
+   删除类操作（removeDataSource/removeUrl）两击确认即反馈，成功/守卫拦截一律静默无 toast。 */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useAppStore } from './app.js'
+import { lpClean, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 解析配置编辑形态 → 规范形态（parse_override 写前归一，取代本地 poClean 镜像）
 
 export const CATEGORIES = ['新闻', '媒体', '农业', '经济', '金融', '政务', '科技', '教育', '医疗', '行业论坛', '电商', '其他']
 
@@ -16,6 +18,10 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   const dataSources = ref([])
   const loading = ref(false)
   const booted = ref(false)  // 首次 loadDataSources 完成标记（驾驶舱空态判定用）
+  /* v0.47+ 栏目类型（col_type）建议词 = 后端词表（/crawl/col-types，每租户持久化，缺键铺默认种子）。
+     打标 datalist / 跨站装配建议读它；链接上自填新值写 URL 后由后端自动并入（此处 saveUrl 后无需单独处理）。 */
+  const colTypeVocab = ref([])
+  const colTypeVocabLoaded = ref(false)
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
   const isSuper = computed(() => role === 'super_admin')
@@ -33,6 +39,30 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     finally { loading.value = false; booted.value = true }
   }
 
+  /* 栏目类型词表：读（viewer）/ 整表保存（admin PUT）/ 改名同步打标（admin POST rename）。
+     rename 后端会把已打 old 标的入口链接一并改为 new（单次原子写），返回 { renamed, items }。 */
+  async function loadColTypeVocab() {
+    try {
+      const r = await app.api('/api/v1/crawl/col-types', { _silent: true })
+      const j = await r.json()
+      colTypeVocab.value = Array.isArray(j && j.items) ? j.items : []
+    } catch { /* 静默：无词表也能自由打标 */ }
+    finally { colTypeVocabLoaded.value = true }
+  }
+  async function saveColTypeVocab(items) {
+    const r = await app.api('/api/v1/crawl/col-types', { method: 'PUT', body: { items: items || [] } })
+    const j = await r.json()
+    colTypeVocab.value = Array.isArray(j && j.items) ? j.items : []
+    return j
+  }
+  async function renameColTypeVocab(oldVal, newVal) {
+    const r = await app.api('/api/v1/crawl/col-types/rename',
+                             { method: 'POST', body: { old: oldVal, new: newVal } })
+    const j = await r.json()
+    colTypeVocab.value = Array.isArray(j && j.items) ? j.items : []
+    return j
+  }
+
   async function loadDataSource(id) {
     const r = await app.api('/api/v1/crawl/data-sources/' + id)
     return r.json()
@@ -48,7 +78,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
       ? await app.api('/api/v1/crawl/data-sources/' + id, { method: 'PUT', body: payload })
       : await app.api('/api/v1/crawl/data-sources', { method: 'POST', body: payload })
     const j = await r.json()
-    app.t(id ? '站点已保存' : '站点已创建')
     await loadDataSources()
     return j
   }
@@ -66,7 +95,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   async function toggleDataSource(ds) {
     try {
       await app.api('/api/v1/crawl/data-sources/' + ds.id, { method: 'PUT', body: { enabled: !ds.enabled } })
-      app.t(ds.enabled ? '已停用站点' : '已启用站点')
       await loadDataSources()
     } catch (e) {
       app.t(e.message, 'error')
@@ -83,7 +111,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
       if (!body.proxies || !body.proxies.length) delete body.proxies
       const r = await app.api('/api/v1/crawl/data-sources/' + id + '/access', { method: 'PUT', body })
       const j = await r.json()
-      app.t('站点访问风控已保存')
       await loadDataSources()
       return j
     } catch (e) {
@@ -97,7 +124,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     try {
       const r = await app.api('/api/v1/crawl/data-sources/' + id + '/resume', { method: 'POST' })
       const j = await r.json()
-      app.t('站点已恢复抓取')
       await loadDataSources()
       return j
     } catch (e) {
@@ -110,8 +136,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   async function batchImportSources(text) {
     const r = await app.api('/api/v1/crawl/data-sources/batch-import', { method: 'POST', body: { text } })
     const j = await r.json()
-    app.t(`批量导入完成：新增 ${j.added}，跳过 ${j.skipped}，失败 ${j.errors.length}`,
-          j.errors.length ? 'warning' : 'success')
     await loadDataSources()
     return j
   }
@@ -123,7 +147,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
       ? await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${urlId}`, { method: 'PUT', body: payload })
       : await app.api(`/api/v1/crawl/data-sources/${dsId}/urls`, { method: 'POST', body: payload })
     const j = await r.json()
-    app.t(urlId ? '入口链接已保存' : '入口链接已添加')
     await loadDataSources()
     return j
   }
@@ -141,7 +164,6 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   async function toggleUrl(dsId, url) {
     try {
       await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${url.id}`, { method: 'PUT', body: { enabled: !url.enabled } })
-      app.t(url.enabled ? '已停用入口链接' : '已启用入口链接')
       await loadDataSources()
     } catch (e) {
       app.t(e.message, 'error')
@@ -171,13 +193,23 @@ export const useDataSourceStore = defineStore('dataSources', () => {
 
     for (const u of cur) {
       // v0.35 模板血缘 + 备注：行对象带 template_id/remark 一并上送；归一 ||'' 防带血缘存量行被抹
+      // col_type 栏目类型同口径（空串可清除）
+      // v0.50 parse_override：行对象可带（台账 Step2 / 详情抽屉共用）；lpClean 剔空归一（含 max_pages/
+      // include_*/fields 类型化）→ 空白对象照发，后端 update 空=清除、add 空=不落键；变化判定对归一后
+      // 形态做 diff（空白不误触发）。
       const body = { url: (u.url || '').trim(), url_desc: u.url_desc || '', url_type: u.url_type || 'list',
-                     enabled: u.enabled !== false, template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim() }
+                     enabled: u.enabled !== false, template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),
+                     col_type: (u.col_type || '').trim(), parse_override: lpClean(u.parse_override) }
       if (!body.url) { failures.push({ url: '', reason: '种子 URL 为空' }); continue }
+      // v0.50.1 解析结构自检兜底（调用方一般已前置拦；这里保证任何入口都不把缺参覆盖写进库）
+      const it = lpSaveIssues(u.parse_override)
+      if (it.length) { failures.push({ url: body.url, reason: it[0] }); continue }
       const old = byId.get(u.id)
       if (u.id && old) {
         if (old.url !== body.url || (old.url_desc || '') !== body.url_desc || (old.url_type || '') !== body.url_type
-            || !!old.enabled !== !!body.enabled || (old.template_id || '') !== body.template_id || (old.remark || '') !== body.remark) {
+            || !!old.enabled !== !!body.enabled || (old.template_id || '') !== body.template_id || (old.remark || '') !== body.remark
+            || (old.col_type || '') !== body.col_type
+            || JSON.stringify(lpClean(old.parse_override)) !== JSON.stringify(body.parse_override)) {
           await call(body, u.id)
         }
       } else {
@@ -204,17 +236,17 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     const r = await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/batch`,
                             { method: 'POST', body: { text, url_type, enabled } })
     const j = await r.json()
-    app.t(`链接导入完成：新增 ${j.added}，跳过 ${j.skipped}，失败 ${j.errors.length}`,
-          j.errors.length ? 'warning' : 'success')
     await loadDataSources()
     return j
   }
 
   /* 批量导出站点台账（后端生成 CSV/XLSX → fetch→blob→下载，Bearer 鉴权；admin+）。
-     与「批量导入」互为镜像。成功不 toast（文件本身即反馈）；失败 toast 并 rethrow。 */
-  async function exportSites(fmt = 'csv') {
+     与「批量导入」互为镜像。成功不 toast（文件本身即反馈）；失败 toast 并 rethrow。
+     ids 可给勾选子集（默认空 = 整表，即备份/交接镜像）。 */
+  async function exportSites(fmt = 'csv', ids = []) {
     try {
-      const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt, { _silent: true })
+      const q = ids && ids.length ? '&ids=' + ids.join(',') : ''
+      const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt + q, { _silent: true })
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -233,10 +265,12 @@ export const useDataSourceStore = defineStore('dataSources', () => {
 
   return {
     dataSources, loading, booted,
+    colTypeVocab, colTypeVocabLoaded,
     isAdmin, isSuper, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
     saveDataSource, removeDataSource, toggleDataSource, batchImportSources, exportSites,
     saveUrl, removeUrl, toggleUrl, batchImportUrls, syncUrls,
     saveSiteAccess, resumeSite,
+    loadColTypeVocab, saveColTypeVocab, renameColTypeVocab,
   }
 })

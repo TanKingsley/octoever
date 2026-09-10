@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from octoever.crawl.col_type_store import DEFAULT_COL_TYPES, get_col_type_store
 from octoever.crawl.data_source_store import get_data_source_store
 from octoever.crawl.source_store import get_crawl_source_store
 from octoever.main import app
@@ -211,6 +212,23 @@ class TestDataSourceStore:
         upd = store.update_url(STORE, ds["id"], u["id"], {"url_desc": "首页"})
         assert upd["url_desc"] == "首页"
 
+    def test_url_col_type_merge_semantics(self):
+        """col_type 栏目类型（v0.47）：新增落键 trim/截 50；update_url 只并白名单出现键 →
+        省略编辑不抹除已存值；显式空串 = 清除。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/economy", "col_type": "  经济 "})
+        assert u["col_type"] == "经济"
+        # 编辑其它字段省略 col_type → 已存值保留（无字段重写）
+        upd = store.update_url(STORE, ds["id"], u["id"], {"url_desc": "财经频道"})
+        assert upd["col_type"] == "经济"
+        # 显式空串 = 清除
+        cleared = store.update_url(STORE, ds["id"], u["id"], {"col_type": "  "})
+        assert cleared["col_type"] == ""
+        # 超长截 50
+        long = store.add_url(STORE, ds["id"], {"url": "https://example.com/news", "col_type": "栏" * 60})
+        assert len(long["col_type"]) == 50
+
     def test_update_url_referenced_rejected(self):
         """被采集源 seeds 精确引用的入口链接禁止改名（防种子悬空）。"""
         store = get_data_source_store()
@@ -343,6 +361,66 @@ class TestDataSourceRoutes:
         assert len(body["errors"]) == 1  # 内网域名那行
         assert "10.0.0.5" in body["errors"][0]["reason"] or "SSRF" in body["errors"][0]["reason"]
 
+    def test_batch_import_ds_export_csv_restore(self, _users):
+        """导出的全字段 CSV（DS_EXPORT_COLS 表头 + 引号内嵌逗号 + 是/否）→ 站点导入全字段还原：
+        分类/附加域/标签/启停/access 传输键；记账列（created_at/url_count/linked_source_count）不还原。
+        与 GET /data-sources/export 互为文件对。"""
+        csv_text = (
+            'name,domain,extra_domains,category,tags,description,site_remark,enabled,'
+            'rate_per_min,timeout,retry,render,user_agent,created_by,created_at,updated_at,'
+            'url_count,linked_source_count\n'
+            '"回导站","back.example.com","ext1.example.com;ext2.example.com",科技,"标签甲; 标签乙",'
+            '"简介含,逗号","站内备注,也含逗号",否,12,30,3,,"BotA/1.0",a@x,'
+            '2026-09-01T00:00:00,2026-09-01T00:00:00,2,1\n'
+            '"另一站","other2.example.com",,媒体,,,备注乙,是,30,15,2,,,,\n'
+        )
+        r = _client("ds_admin").post(f"{URLS}/batch-import",
+                                     json={"text": "\ufeff" + csv_text})  # BOM 表头（真实文件字节流形态）
+        assert r.status_code == 200
+        body = r.json()
+        assert body["added"] == 2
+        assert body["skipped"] == 1  # 表头行本身
+        assert body["errors"] == []
+        m = {x["domain"]: x for x in _client("ds_admin").get(URLS).json()}
+        ds = m["back.example.com"]
+        assert ds["name"] == "回导站"
+        assert ds["category"] == "科技"
+        assert ds["enabled"] is False                      # 否 → 停用
+        assert ds["extra_domains"] == ["ext1.example.com", "ext2.example.com"]
+        assert ds["tags"] == ["标签甲", "标签乙"]
+        assert ds["description"] == "简介含,逗号"            # 引号内嵌逗号不拆列
+        assert ds["site_remark"] == "站内备注,也含逗号"
+        assert ds["url_count"] == 0                        # 记账列不还原（入口链接空）
+        assert ds["linked_source_count"] == 0
+        ac = ds["access"]
+        assert ac["rate_per_min"] == 12 and ac["timeout"] == 30 and ac["retry"] == 3
+        assert ac["user_agent"] == "BotA/1.0"
+        ds2 = m["other2.example.com"]
+        assert ds2["category"] == "媒体"
+        assert ds2["enabled"] is True
+        assert ds2["extra_domains"] == [] and ds2["tags"] == []   # 空单元格 → 空列表
+        assert ds2["access"]["rate_per_min"] == 30               # 显式 30 原样往返（非默认档，勿改 120）
+
+    def test_batch_import_ds_export_csv_dup_domain(self, _users):
+        """CSV 表头模式：主域名已存在 → 该行报错不落库（导入按主域名去重）；纯文本旧式不受影响。"""
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(domain="dup.example.com"))
+        csv_text = (
+            'name,domain,category,tags,enabled\n'
+            '"重复站","dup.example.com",科技,,是\n'
+            '"新站","fresh.example.com",农业,,是\n'
+        )
+        r = c.post(f"{URLS}/batch-import", json={"text": csv_text})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["added"] == 1
+        assert len(body["errors"]) == 1
+        assert body["errors"][0]["line"] == 2
+        assert "已存在" in body["errors"][0]["reason"]
+        # 纯文本旧式仍按原语义工作
+        r2 = c.post(f"{URLS}/batch-import", json={"text": "旧式站, legacy.example.com, 政务"})
+        assert r2.json()["added"] == 1
+
     def test_get_put_delete(self, _users):
         c = _client("ds_admin")
         ds = c.post(URLS, json=_ds_payload()).json()
@@ -431,7 +509,7 @@ class TestDataSourceRoutes:
         lines = text.rstrip("\n").split("\n")
         head = lines[0]
         head_cells = [x.strip('"') for x in head.split(",")]
-        assert head_cells == ["url", "url_desc", "url_type", "enabled", "remark", "template_id", "created_at"]  # 固定列序
+        assert head_cells == ["url", "url_desc", "url_type", "col_type", "enabled", "remark", "template_id", "created_at"]  # 固定列序
         body = "\n".join(lines[1:])
         assert '"https://example.com/home"' in body
         assert "首页" in body
@@ -505,10 +583,10 @@ class TestDataSourceRoutes:
         ds = c.post(URLS, json=_ds_payload()).json()
         ds_id = ds["id"]
         csv_text = (
-            "url,url_desc,url_type,enabled,remark,template_id,created_at\n"
-            '"https://example.com/news","新闻,动态",list,是,每周更新,,2026-09-04T10:00:00\n'
-            '"https://example.com/svc/api",接口地址,api,否,"含,逗号备注",,\n'
-            "https://example.com/bad-type,错误类型,unknown,是,,,\n"   # url_type 非法 → 坏行
+            "url,url_desc,url_type,col_type,enabled,remark,template_id,created_at\n"
+            '"https://example.com/news","新闻,动态",list,经济,是,每周更新,,2026-09-04T10:00:00\n'
+            '"https://example.com/svc/api",接口地址,api,,否,"含,逗号备注",,\n'
+            "https://example.com/bad-type,错误类型,unknown,,是,,,\n"   # url_type 非法 → 坏行
         )
         r = c.post(f"{URLS}/{ds_id}/urls/batch", json={"text": csv_text})
         assert r.status_code == 200
@@ -525,10 +603,12 @@ class TestDataSourceRoutes:
         assert m["https://example.com/news"]["url_type"] == "list"
         assert m["https://example.com/news"]["enabled"] is True
         assert m["https://example.com/news"]["remark"] == "每周更新"
+        assert m["https://example.com/news"]["col_type"] == "经济"   # 栏目类型原样还原
         assert m["https://example.com/news"]["created_at"] != "2026-09-04T10:00:00"  # created_at 不还原
         assert m["https://example.com/svc/api"]["url_type"] == "api"
         assert m["https://example.com/svc/api"]["enabled"] is False
         assert m["https://example.com/svc/api"]["remark"] == "含,逗号备注"
+        assert m["https://example.com/svc/api"]["col_type"] == ""      # 空栏目类型照常
 
     def test_batch_import_csv_template_row_error(self, _users):
         """CSV 表头模式：template_id 非空且不存在 → 该行报错，不落库。"""
@@ -550,13 +630,13 @@ class TestDataSourceRoutes:
         assert [x["url"] for x in rows] == ["https://example.com/y"]
 
     def test_export_import_roundtrip(self, _users):
-        """导出 CSV（含 BOM 表头）→ 直接导入另一个站：url/url_desc/url_type/enabled/remark/template_id
+        """导出 CSV（含 BOM 表头）→ 直接导入另一个站：url/url_desc/url_type/col_type/enabled/remark/template_id
         全字段互通（文件对闭环）；仅 created_at 不还原。"""
         c = _client("ds_admin")
         a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
         b = c.post(URLS, json=_ds_payload(name="站B", domain="b.example.com")).json()["id"]
         for u in (
-            {"url": "https://example.com/news", "url_desc": "新闻动态", "url_type": "list", "remark": "每日"},
+            {"url": "https://example.com/news", "url_desc": "新闻动态", "url_type": "list", "remark": "每日", "col_type": "经济"},
             {"url": "https://example.com/api", "url_desc": "接口", "url_type": "api", "enabled": False, "remark": "含,逗号备注"},
         ):
             assert c.post(f"{URLS}/{a}/urls", json=u).status_code == 200
@@ -573,6 +653,252 @@ class TestDataSourceRoutes:
         assert got["https://example.com/news"]["url_desc"] == "新闻动态"
         assert got["https://example.com/news"]["url_type"] == "list"
         assert got["https://example.com/news"]["remark"] == "每日"
+        assert got["https://example.com/news"]["col_type"] == "经济"   # col_type 随文件往返
         assert got["https://example.com/api"]["url_type"] == "api"
         assert got["https://example.com/api"]["enabled"] is False
         assert got["https://example.com/api"]["remark"] == "含,逗号备注"
+        assert got["https://example.com/api"]["col_type"] == ""
+
+
+# ───────────────────────── 栏目类型词表（col_type_suggest） ─────────────────────────
+
+class TestColTypeStore:
+    def test_default_seed_when_key_absent(self):
+        assert get_col_type_store().list_suggestions(STORE) == list(DEFAULT_COL_TYPES)
+
+    def test_replace_persists_order_and_dedup_ci(self):
+        st = get_col_type_store()
+        assert st.replace(STORE, ["经济", " 经济 ", "招采", "经济"]) == ["经济", "招采"]
+        assert st.list_suggestions(STORE) == ["经济", "招采"]
+
+    def test_replace_empty_is_authoritative(self):
+        st = get_col_type_store()
+        assert st.replace(STORE, []) == []
+        # 键存在（空）= 权威态：删空后不再回默认种子
+        assert st.list_suggestions(STORE) == []
+        assert st.ingest(STORE, ["应急"]) == 1
+        assert st.list_suggestions(STORE) == ["应急"]
+
+    def test_ingest_seeds_defaults_and_appends_missing(self):
+        st = get_col_type_store()
+        # 缺键首见：铺默认种子 + 只补新值（ci 去重）
+        assert st.ingest(STORE, ["应急", "应急", "经济"]) == 1
+        lst = st.list_suggestions(STORE)
+        assert lst[0] == "时政" and "应急" in lst
+        assert "经济" in lst
+        assert st.ingest(STORE, [" 应急 "]) == 0
+        assert st.list_suggestions(STORE) == lst
+
+    def test_rename_swaps_word_without_links(self):
+        st = get_col_type_store()
+        st.replace(STORE, ["招标"])
+        assert st.rename(STORE, "招标", "招采") == 0
+        assert st.list_suggestions(STORE) == ["招采"]
+
+    def test_rename_merge_when_new_already_present(self):
+        st = get_col_type_store()
+        st.replace(STORE, ["招采", "招标"])
+        assert st.rename(STORE, "招标", "招采") == 0  # 新词已存在 → 删旧词条合并，不重复
+        assert st.list_suggestions(STORE) == ["招采"]
+
+    def test_rename_syncs_links_across_sites(self):
+        st = get_col_type_store()
+        ds = get_data_source_store()
+        st.replace(STORE, ["招标"])
+        a = _new_ds(name="站A")
+        b = _new_ds(name="站B", domain="b.example.com")
+        ds.add_url(STORE, a["id"], {"url": "https://example.com/e1", "col_type": "招标"})
+        ds.add_url(STORE, a["id"], {"url": "https://example.com/e2", "col_type": "招标"})
+        ds.add_url(STORE, b["id"], {"url": "https://b.example.com/e3", "col_type": " 招标 "})
+        ds.add_url(STORE, b["id"], {"url": "https://b.example.com/keep", "col_type": "经济"})
+        assert st.rename(STORE, "招标", "招采") == 3
+        for sid, u in ((a["id"], "https://example.com/e1"), (a["id"], "https://example.com/e2"),
+                       (b["id"], "https://b.example.com/e3")):
+            row = next(x for x in get_data_source_store().get(STORE, sid)["urls"] if x["url"] == u)
+            assert row["col_type"] == "招采"
+        keep = next(x for x in get_data_source_store().get(STORE, b["id"])["urls"]
+                    if x["url"] == "https://b.example.com/keep")
+        assert keep["col_type"] == "经济"  # 不相关打标保留
+        assert "招采" in st.list_suggestions(STORE) and "招标" not in st.list_suggestions(STORE)
+
+    def test_rename_empty_new_rejected(self):
+        with pytest.raises(ValueError):
+            get_col_type_store().rename(STORE, "招标", "  ")
+
+
+_COL_TYPES = "/api/v1/crawl/col-types"
+
+
+class TestColTypeRoutes:
+    def test_list_viewer_seeded(self, _users):
+        items = _client("ds_viewer").get(_COL_TYPES).json()["items"]
+        assert items == list(DEFAULT_COL_TYPES)
+
+    def test_put_admin_replaces_with_order(self, _users):
+        c = _client("ds_admin")
+        r = c.put(_COL_TYPES, json={"items": ["应急", "经济", "应急"]})
+        assert r.status_code == 200
+        assert r.json()["items"] == ["应急", "经济"]
+        assert _client("ds_viewer").get(_COL_TYPES).json()["items"] == ["应急", "经济"]
+
+    def test_write_forbidden_for_viewer(self, _users):
+        v = _client("ds_viewer")
+        assert v.put(_COL_TYPES, json={"items": []}).status_code == 403
+        assert v.post(_COL_TYPES + "/rename", json={"old": "招标", "new": "招采"}).status_code == 403
+
+    def test_rename_syncs_link_taggings(self, _users):
+        c = _client("ds_admin")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/e1", "col_type": "招标"})
+        r = c.post(_COL_TYPES + "/rename", json={"old": "招标", "new": "招采"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["renamed"] == 1
+        assert "招采" in body["items"] and "招标" not in body["items"]
+        assert c.get(f"{URLS}/{a}/urls").json()[0]["col_type"] == "招采"
+
+    def test_add_url_auto_ingests_new_value(self, _users):
+        c = _client("ds_admin")
+        viewer = _client("ds_viewer")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        assert "应急" not in viewer.get(_COL_TYPES).json()["items"]
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/e1", "col_type": "应急"})
+        assert "应急" in viewer.get(_COL_TYPES).json()["items"]
+
+    def test_update_url_clearing_does_not_add_empty_word(self, _users):
+        c = _client("ds_admin")
+        viewer = _client("ds_viewer")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        u = c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/e1", "col_type": "应急"}).json()
+        assert c.put(f"{URLS}/{a}/urls/{u['id']}", json={"col_type": ""}).status_code == 200
+        items = viewer.get(_COL_TYPES).json()["items"]
+        assert "应急" in items  # 首次打标已并入；清空只是去掉该链接标，词表保留（不新增空词条）
+
+    def test_batch_import_ingests_new_value(self, _users):
+        c = _client("ds_admin")
+        viewer = _client("ds_viewer")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        csv_text = ("url,url_desc,url_type,col_type,enabled,remark,template_id\n"
+                    "https://example.com/x,栏目X,list,应急发布,是,,\n")
+        r = c.post(f"{URLS}/{a}/urls/batch", json={"text": csv_text})
+        assert r.status_code == 200
+        assert r.json()["added"] == 1
+        assert "应急发布" in viewer.get(_COL_TYPES).json()["items"]
+
+
+# ───────────────────────── 站点 parse_default（v0.49：解析默认绑定到站点） ─────────────────────────
+
+class TestDataSourceParseDefault:
+    def test_create_normalized_whitelist_only(self):
+        """站点 parse_default 收结构键 + 运行时行为键（max_pages 声明式 / include_* 真布尔，v0.50）；空键剔除。"""
+        ds = _new_ds(parse_default={
+            "content_selector": " .detail ", "selector": "ul.a li a", "html_under_json": True,
+            "max_pages": 99, "include_content": False, "title_selector": "  ",
+        })
+        assert ds["parse_default"] == {
+            "content_selector": ".detail", "selector": "ul.a li a", "html_under_json": True,
+            "max_pages": 99, "include_content": False,
+        }
+
+    def test_create_missing_parse_default_empty(self):
+        ds = _new_ds()
+        assert ds["parse_default"] == {}  # 不配 = 不参与（存量站点零影响）
+
+    def test_update_whitelist_and_clear(self):
+        ds = _new_ds()
+        store = get_data_source_store()
+        store.update(STORE, ds["id"], {"parse_default": {
+            "content_selector": ".detail", "selector": "li.a a", "pagination": "?p={n}",
+            "fields": [{"name": "date", "selector": ".date"}], "max_pages": 3,
+        }})
+        got = store.get(STORE, ds["id"])["parse_default"]
+        assert got == {"content_selector": ".detail", "selector": "li.a a", "pagination": "?p={n}",
+                       "fields": [{"name": "date", "selector": ".date", "type": "text"}], "max_pages": 3}
+        store.update(STORE, ds["id"], {"parse_default": {}})
+        assert store.get(STORE, ds["id"])["parse_default"] == {}
+
+
+# ───────────────────────── 入口链接级解析覆盖（urls[].parse_override，v0.49.1） ─────────────────────────
+
+class TestDataSourceUrlParseOverride:
+    """urls[].parse_override：入口链接行持久化（白名单剔空归一）/ 更新写清，不误伤其它字段。"""
+
+    def _row(self, ds_id, url_id):
+        for r in get_data_source_store().list_urls(STORE, ds_id):
+            if r["id"] == url_id:
+                return r
+        raise AssertionError(f"url {url_id} not found")
+
+    def test_add_url_persists_normalized_override_whitelist_only(self):
+        """add_url：parse_override 收结构键 + 行为键（max_pages/include_*/fields，v0.50）；字符串 trim、html 只收 True、空键不下沉。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/topic",
+                                            "parse_override": {
+                                                "content_selector": " .topic ", "title_selector": "",
+                                                "selector": "ul.t a", "pagination": "?page={n}",
+                                                "data_path": "", "url_field": "", "html_under_json": False,
+                                                "max_pages": 99, "include_content": True,
+                                                "fields": [{"name": "d", "selector": ".d"}],
+                                            }})
+        row = self._row(ds["id"], u["id"])
+        assert row["parse_override"] == {
+            "content_selector": ".topic", "selector": "ul.t a", "pagination": "?page={n}",
+            "max_pages": 99, "include_content": True,
+            "fields": [{"name": "d", "selector": ".d", "type": "text"}],
+        }
+        # 行其它字段不受 override 影响
+        assert row["enabled"] is True and row["url_type"] == "list"
+
+    def test_add_url_override_behavior_keys_typed_invalid_skipped(self):
+        """add_url：override 的 include_* 只收真布尔（False 声明保留，Absent 才=不声明）；max_pages 非法/0/bool 跳过；html 非真 True 不收。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/topic",
+                                            "parse_override": {
+                                                "include_title": True, "include_content": False,
+                                                "max_pages": "x", "html_under_json": 1,
+                                            }})
+        row = self._row(ds["id"], u["id"])
+        assert row["parse_override"] == {"include_title": True, "include_content": False}
+
+    def test_add_url_empty_override_not_stored(self):
+        """add_url：全空 override → 不落键（缺省语义，区别于显式 {} 清除）。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/plain",
+                                            "parse_override": {"content_selector": "  ", "html_under_json": False}})
+        row = self._row(ds["id"], u["id"])
+        assert "parse_override" not in row
+
+    def test_add_url_batch_persists_override_per_row(self):
+        """add_url_batch：逐行带 override 独立落键；空 override 行不落。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        added, errors = store.add_url_batch(STORE, ds["id"], [
+            {"url": "https://example.com/a", "parse_override": {"content_selector": ".a"}},
+            {"url": "https://example.com/b"},
+        ])
+        assert added == 2 and errors == []
+        rows = store.list_urls(STORE, ds["id"])
+        by_url = {r["url"]: r for r in rows}
+        assert by_url["https://example.com/a"]["parse_override"] == {"content_selector": ".a"}
+        assert "parse_override" not in by_url["https://example.com/b"]
+
+    def test_update_url_write_override_and_clear_keeps_other_fields(self):
+        """update_url：override 写/清干净；布尔键（enabled）等其它字段不受 else bool 兜底误伤。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/topic"})
+        # 写 override（同包还翻转 enabled=False）→ 两者都生效、互不烧型
+        upd = store.update_url(STORE, ds["id"], u["id"],
+                               {"enabled": False, "parse_override": {"content_selector": " .topic "}})
+        assert upd["enabled"] is False
+        assert upd["parse_override"] == {"content_selector": ".topic"}
+        # 清 override（显式 {} ）→ 键被移除；enabled 仍 False 不被还原成 True
+        cleared = store.update_url(STORE, ds["id"], u["id"], {"parse_override": {}})
+        assert "parse_override" not in cleared
+        assert cleared["enabled"] is False
+        # 省略 override 键 → 已存值不被重写（编辑其它字段安全）
+        store.update_url(STORE, ds["id"], u["id"], {"url_desc": "x"})
+        assert "parse_override" not in self._row(ds["id"], u["id"])

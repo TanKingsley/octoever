@@ -336,7 +336,6 @@ async function resetSeenNow() {
   try {
     await store.resetSeen(props.id)
     seenInfo.value = { seen_count: 0 }
-    app.t('已重置增量基线：下一轮将全量重抓', 'success')
   } catch (e) { app.t(e.message, 'error') }
   finally { busySeen.value = false }
 }
@@ -516,7 +515,6 @@ async function stopTask(r) {
   busyStop.add(r.id)
   try {
     await store.stopTask(runId)
-    app.t('已发送终止指令', 'success')
     await store.loadRuns()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
@@ -540,7 +538,6 @@ async function downloadCsv(r) {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-    app.t('已导出 CSV', 'success')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   } finally {

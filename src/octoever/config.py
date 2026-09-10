@@ -142,6 +142,21 @@ class Settings(BaseSettings):
     crawl_fetch_limit_default: int = 2000
     crawl_fetch_limit_ceiling: int = 2000
 
+    # list_page 单轮最多抓取的列表页数（含种子页，整轮全局预算）：默认值 + 可配上限。
+    # 前端表单「最大抓取列表页」逐源覆盖（source.parse.max_pages，0/空=回本默认），
+    # 引擎 resolve_list_pages 再钳到本上限。`{n}` 展开与「下一页」CSS 跟随共用同一预算；
+    # 末页后自然断（空页 / 展开页 404），预算只兜底不空打。
+    crawl_list_pages_default: int = 50
+    crawl_list_pages_ceiling: int = 200
+
+    # 抓取限速默认值（次/分钟）：所有默认档共用此键——新建源表单、无 fetch 后端归一、
+    # 站点默认访问档、模板预设、引擎兜底。0 = 不限速（合法，不得用 `x or 30` 吞 0）。
+    crawl_rate_per_min_default: int = 120
+
+    # 单源内抓取并发上限：detail/list_page/whole_site 三阶段共享。0/1 = 串行；
+    # fetch.render（playwright）配置时引擎自动退回串行（renderer 惰性初始化有竞态 + 全局并发 cap=5）。
+    crawl_concurrency: int = 8
+
     # 提交审核 / 敏感字段重审时的自动合规检查整体超时（秒）。
     # run_auto_check 内部多轮网络探测（robots + 可达性 + 选择器），单请求超时兜不住整体：
     # 站点慢/挂起时拖住提交请求，超时后按「检查未通过」处理（拒审），不让请求无限悬挂。

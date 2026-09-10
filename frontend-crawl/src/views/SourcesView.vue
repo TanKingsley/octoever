@@ -238,7 +238,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useDataSourceStore } from '../stores/dataSources.js'
@@ -304,12 +304,38 @@ async function submitSource(id) {
   try { await store.submitSource(id) } finally { busySubmit.delete(id) }
 }
 
-/* G2.3 刷新反馈：loadSources 不置 store.loading（那是 loadAll 全量口径），本地 refreshing 驱动 spinner+禁用 */
+/* G2.3 刷新反馈：loadSources 不置 store.loading（那是 loadAll 全量口径），本地 refreshing 驱动 spinner+禁用。
+   手动刷新须刷卡片全数据域（run_state 实况 + runs 聚合 + metrics 实时率），否则只刷 sources
+   仍看不见落库后才变化的 累计采集 —— allSettled 让个别端点失败不阻塞整批。 */
 const refreshing = ref(false)
 async function refreshSources() {
   refreshing.value = true
-  try { await store.loadSources() } finally { refreshing.value = false }
+  try {
+    await Promise.allSettled([store.loadSources(), store.loadRuns(), store.loadMetrics()])
+  } finally { refreshing.value = false }
 }
+
+/* 卡片数字自动刷新：卡片数据分两个数据域，刷新节奏各自独立——
+   A. store.runs（累计采集 producedOf / 成功率落库兜底 / 火花线 / 最近完成 lastFinish / runState 终态）
+      只被 loadRuns 刷新，而 loadRuns 仅在 loadAll（启动/写操作后）触发 → 定时/其他端跑完的任务
+      crawl_runs 已落库但 runs 不重拉 → 卡片数字冻结在手动刷新前。
+   B. store.sources[].run_state（实时 已抓 N 条 runTag/footText live 分支）只被 loadSources 刷新，
+      App.vue 仅在「已有源 running」时 3s 轮询 loadSources —— 空闲挂页时定时轮次启动/收尾都不触发。
+   故本视图持一个自适应心跳：有源在跑 → 3s 双刷（source 实况 + runs 在终局写库后随即带出最终 produced/fetched）；
+   空闲 → 慢速兜底刷新，保证别的会话/定时器跑完的轮次回显无需手动点刷新。路由 v-if 挂载 → onBeforeUnmount 停表。 */
+let cardTimer = null
+let cardDisposed = false
+const IDLE_CARD_TICK = 15000
+function hasLiveRun() { return store.sources.some(s => s.run_state && s.run_state.running) }
+async function tickCards() {
+  /* 用刚拉回的 sources 判 running（而非进入时的快照）：某 tick 拉完源正巧收尾 →
+     本 tick 判定 false → 下一跳直接回空闲节奏，但 runs 已包含刚落库的终态 → 卡片数字已更新。 */
+  await Promise.allSettled([store.loadSources(true), store.loadRuns(true)])
+  if (cardDisposed) return
+  cardTimer = setTimeout(tickCards, hasLiveRun() ? 3000 : IDLE_CARD_TICK)
+}
+onMounted(() => { tickCards() })  // 落地即先刷一遍（不 await），随后按心跳节奏自续
+onBeforeUnmount(() => { cardDisposed = true; if (cardTimer) { clearTimeout(cardTimer); cardTimer = null } })
 
 /* 指标行计数（真实）：
    待定时 = 已启用 + 已配自动定时（cron/每天）且此刻没在抓的源 —— 真·单行持续父行轮间空闲即此态（常驻累计、逐轮定时触发），
@@ -655,6 +681,5 @@ async function exportCsv() {
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-  app.t(`已导出 ${targets.length} 个采集源清单`)
 }
 </script>

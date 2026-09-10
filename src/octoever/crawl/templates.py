@@ -10,6 +10,12 @@ proxies 为空字符串 → buildPayload 转空 dict），可直接 Object.assig
 
 from __future__ import annotations
 
+from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
+
+# 模板预设限速默认 = config 键 crawl_rate_per_min_default（120），所有预设同源。
+RATE = int(rate_default())
+
 TEMPLATES: list[dict] = [
     {
         "id": "gov_notice",
@@ -22,11 +28,11 @@ TEMPLATES: list[dict] = [
             "parse": {"selector": ".main .list a, .zwgk-list li a, .notice-list li a, ul.list li a",
                       "content_selector": "#content, .article-content, .TRS_Editor, .detail, .zwgk-content",
                       "pagination": "a.next, .page-next"},
-            "fetch": {"rate_per_min": 30, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
+            "fetch": {"rate_per_min": RATE, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
             "schedule": {"type": "daily", "hour": 8, "cron": ""},
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
-            "user_agent": "OctoEverDataBot/1.0",
+            "user_agent": DEFAULT_UA,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -43,11 +49,11 @@ TEMPLATES: list[dict] = [
             "parse": {"selector": ".news-list li a, .article-list a, ul.list li a, .news-item a",
                       "content_selector": "article, .article-content, .post-content, #content, .news-content",
                       "pagination": "a.next, .page-next"},
-            "fetch": {"rate_per_min": 30, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
+            "fetch": {"rate_per_min": RATE, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
             "schedule": {"type": "daily", "hour": 8, "cron": ""},
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
-            "user_agent": "OctoEverDataBot/1.0",
+            "user_agent": DEFAULT_UA,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -64,11 +70,11 @@ TEMPLATES: list[dict] = [
             "parse": {"selector": "article h2 a, .post-title a, h3.entry-title a, .post-list li a",
                       "content_selector": "article, .entry-content, .post-content, .markdown-body",
                       "pagination": "a.next, .page-next"},
-            "fetch": {"rate_per_min": 30, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
+            "fetch": {"rate_per_min": RATE, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
             "schedule": {"type": "daily", "hour": 8, "cron": ""},
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
-            "user_agent": "OctoEverDataBot/1.0",
+            "user_agent": DEFAULT_UA,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -83,11 +89,11 @@ TEMPLATES: list[dict] = [
         "source": {
             "type": "api",
             "parse": {"selector": "", "content_selector": "", "pagination": ""},
-            "fetch": {"rate_per_min": 30, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
+            "fetch": {"rate_per_min": RATE, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
             "schedule": {"type": "daily", "hour": 8, "cron": ""},
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "overwrite"},
             "respect_robots": True,
-            "user_agent": "OctoEverDataBot/1.0",
+            "user_agent": DEFAULT_UA,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -102,11 +108,11 @@ TEMPLATES: list[dict] = [
         "source": {
             "type": "sitemap",
             "parse": {"selector": "", "content_selector": "article, .main, #content, .entry-content", "pagination": ""},
-            "fetch": {"rate_per_min": 60, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
+            "fetch": {"rate_per_min": RATE, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
             "schedule": {"type": "daily", "hour": 2, "cron": ""},
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "overwrite"},
             "respect_robots": True,
-            "user_agent": "OctoEverDataBot/1.0",
+            "user_agent": DEFAULT_UA,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）
@@ -121,11 +127,11 @@ TEMPLATES: list[dict] = [
         "source": {
             "type": "single_page",
             "parse": {"selector": "", "content_selector": "article, .main, #content, .entry-content", "pagination": ""},
-            "fetch": {"rate_per_min": 30, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
+            "fetch": {"rate_per_min": RATE, "timeout": 15, "retry": 2, "proxies": "", "cookies": "", "headers": "", "render": ""},
             "schedule": {"type": "manual", "hour": 8, "cron": ""},
             "output": {"datasource_id": "", "target_table": "", "conflict_strategy": "skip"},
             "respect_robots": True,
-            "user_agent": "OctoEverDataBot/1.0",
+            "user_agent": DEFAULT_UA,
             "raw_retention_days": 7,
             "drift": {"enabled": True, "threshold": 50, "consecutive": 3, "channels": []},
             "alerts": {"enabled": False, "channels": []},  # 采集任务失败告警（默认关闭，用户按需开）

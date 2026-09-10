@@ -2,8 +2,11 @@
 
 与 extraction 的 _save_results_to_db 分工：
 - extraction 落库 = 抽取任务消费 crawl 源后，把「抽取结果」落库（含 model_name/duration 等元数据）；
-- 本模块 = 直接跑 run_crawl 后，把「原始抓取内容」落库（url/title/content/source_ref/task_id），
+- 本模块 = 直接跑 run_crawl 后，把「原始抓取内容」落库
+  （url/title/content/source_ref/task_id + 来源列 site_name/site_domain），
   打通验收主链：新建 → 审批 → 手动抓取 → 任务记录 → 版本快照 → NL2SQL。
+  来源列按**每行 URL 主机名**归属站点台账（未命中留空），不用源级 data_source_id —— 跨站装配源
+  无归属却抓多站，源级取法会让这批整批留空；见 _attribute_site。
 
 目标表列集由快照行键推导（snapshot_columns），`_` 前缀内部键（如 _crawled_at）只进快照展示、
 不物化为落库列（与 restore_version / as-of 影子表同构）。
@@ -51,6 +54,7 @@ def _inline_db_url(conn: dict) -> str | None:
 # _build_rows 按 base 语义取走其中部分，剩余即便平铺在 item 上也不算自定义字段列。
 _ROW_RESERVED = frozenset({
     "ref", "content", "url", "title", "source_ref", "task_id", "id", "index",
+    "site_name", "site_domain",  # 来源列（按行 URL 主机名归属站点台账）——防同名自定义字段覆盖
     "_title", "_url", "_crawled_at", "created_at",
 })
 
@@ -302,17 +306,74 @@ def _output_mode(source: dict) -> tuple[str, str]:
     return mode, fmt
 
 
-def _build_rows(items: list[dict], task_id: str) -> list[dict]:
+def _site_index(tenant_id: str) -> list[tuple]:
+    """站点台账 → [(授权域名, 站点名, 主域名)]，供按行 URL 主机名归属（整批读一次，非每行一次）。
+
+    读失败 → 空索引（本批 site_* 整体留空）：来源列是锦上添花，绝不让台账异常拖垮落库本身
+    （与 access._apply_ledger_rules 同款降级口径）。主域名取授权范围首位——security.
+    site_authorized_domains 保证主域名恒在首位，与行命中的具体子域无关（行落在
+    news.zj.gov.cn，归属仍是站点 gat.zj.gov.cn，便于按站 group by）。
+    """
+    from .data_source_store import get_data_source_store
+    from .security import site_authorized_domains
+
+    try:
+        sites = get_data_source_store().list(tenant_id)
+    except Exception as exc:  # noqa: BLE001 台账读失败只降级留空
+        logger.warning("[crawl] 落库来源列读站点台账失败（本批 site_* 留空）: tenant=%s err=%s",
+                       tenant_id, exc)
+        return []
+    out: list[tuple] = []
+    for ds in sites or []:
+        domains = site_authorized_domains(ds)
+        if domains:
+            out.append((domains, (ds.get("name") or "").strip(), domains[0]))
+    return out
+
+
+def _attribute_site(url: str, sites: list[tuple] | None) -> tuple[str, str]:
+    """行 URL → (站点名, 主域名)：按**该行主机名**命中站点台账；未命中一律 ("", "")。
+
+    必须按行算、不能取源上的 data_source_id：跨站装配源 data_source_id 为空却抓多站，
+    源级取法会把最需要区分的那批整批留空；按行算才能同时覆盖已归属源与装配源。
+    未命中 = 新建源未关联站点 / 命中 URL 不属于任何已登记站（装配源跨到未建站的域）/ 站点已删
+    —— 与「没有对应值则字段为空」口径一致。
+    """
+    if not sites or not url:
+        return "", ""
+    from .security import extract_host, match_site_domain
+
+    host = extract_host(url)
+    if not host:
+        return "", ""
+    picked, picked_len = ("", ""), -1
+    for domains, name, main in sites:
+        hit = match_site_domain(host, domains)
+        if hit and len(hit) > picked_len:  # 跨站取最具体命中（同站内取长在 match_site_domain 内已定）
+            picked, picked_len = (name, main), len(hit)
+    return picked
+
+
+def _build_rows(items: list[dict], task_id: str, sites: list[tuple] | None = None) -> list[dict]:
     """run_crawl items → 落库行。`_` 前缀内部键仅作快照展示，snapshot_columns 跳过不建列。
+
+    来源列 site_name / site_domain：按每行 URL 主机名对站点台账现算（sites 由 _site_index
+    预建，整批一次），未命中留空——见 _attribute_site 为何不用源级 data_source_id。
+    两列都不带 `_` 前缀 ⟹ 与 url/title 一样物化为落库列、进快照、进导出（存量落库表由
+    add_missing_columns 自动补列，老行留空、不回填）。
 
     自定义字段在 item 上平铺为 `{字段名: 值}`（engine 已剔保留名）→ 一并带进行，
     snapshot_columns 对全行集做行键并集，命中即自动建列，落库端不再丢字段。
     """
     rows = []
     for it in items or []:
+        url = it.get("_url", "")
+        site_name, site_domain = _attribute_site(url, sites)
         row = {
             "source_ref": it.get("ref", ""),
-            "url": it.get("_url", ""),
+            "url": url,
+            "site_name": site_name,
+            "site_domain": site_domain,
             "title": it.get("_title", ""),
             "content": it.get("content", ""),
             "task_id": task_id,
@@ -426,7 +487,9 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
     mode, file_format = _output_mode(source)
     sid = source.get("id") or ""
     emit = lambda level, msg: logger.info("[crawl][%s] %s", sid, msg)
-    rows = _build_rows(items, task_id)
+    # 来源列（site_name/site_domain）：站点台账整批读一次，按每行 URL 主机名归属，未命中留空。
+    # 读失败/无站点 → 空索引，两列整体留空，不影响落库主体（见 _site_index 降级口径）。
+    rows = _build_rows(items, task_id, _site_index(tenant_id))
     # content_crypt（v0.41，每源开关默认关）：正文长文本落库前 zlib 压缩 + AES-256-GCM 加密。
     # 只在此变换一次 → db 分支的业务表 + 版本快照同吃 storage_rows（两 sink 都不改入参）；
     # 明文 rows 仍供 file 分支渲染文件产物（下载品明文）。restore/deliver/as-of 从快照读行

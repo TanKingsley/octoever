@@ -738,7 +738,7 @@ class TestRoutes:
         assert c.get("/api/v1/crawl/tasks?view=runs", headers=h).json()["sums"] is None
 
     def test_tasks_batch_delete(self, _jwt_secret):
-        """批量删除任务历史：editor+；运行中跳过；只删 crawl_runs 行（留存快照/落库表不在此删）。"""
+        """批量删除任务历史：editor+；运行中跳过；删 crawl_runs 行并级联其留存快照/导出产物。"""
         self._users()
         # 1 条 running（start_run 即 running）+ 2 条终局 success
         rid_run = start_run("default", "cs_a", "源A", "manual")
@@ -774,6 +774,57 @@ class TestRoutes:
         _, total = list_runs("default")
         assert total == 1
 
+    def test_tasks_batch_delete_cascades_snapshots_and_artifacts(self, tmp_path, monkeypatch):
+        """删任务级联：留存快照（crawl_versions）+ 导出产物文件按 run_id 精确删除。
+
+        边界：running 行（跳过不删）的快照/文件**不动**；无关 run 的文件不受影响；
+        已落库业务表数据本就不在删除路径上（本用例不覆盖，由落库用例保证）。
+        """
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path))
+        from octoever.crawl.artifacts import export_root
+
+        self._users()
+        rid_a = start_run("default", "cs_a", "源A", "manual")
+        finish_run(rid_a, status="success", fetched=1, produced=1)
+        rid_run = start_run("default", "cs_a", "源A", "manual")   # running → 不删
+
+        # 快照：终局行一条 + running 行一条（task_id 即 str(run_id)，persist/runner 口径）
+        vid_a = record_snapshot("default", "cs_a", "源A", "", "", str(rid_a),
+                                [{"ref": "x", "content": "a"}])
+        vid_run = record_snapshot("default", "cs_a", "源A", "", "", str(rid_run),
+                                  [{"ref": "y", "content": "b"}])
+        # 导出产物：两个 run 各一份 + 一个无关 run_id 的文件
+        root = export_root("default")
+        root.mkdir(parents=True, exist_ok=True)
+        for name in (f"{rid_a}_20260101.csv", f"{rid_run}_20260101.csv", "999999_20260101.csv"):
+            (root / name).write_bytes(b"x")
+
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        j = c.post("/api/v1/crawl/tasks/batch-delete",
+                   json={"ids": [rid_a, rid_run]}, headers=h).json()
+        assert j["deleted"] == 1 and sorted(j["skipped_running"]) == [rid_run]
+        assert j["snapshots"] == 1 and j["artifacts"] == 1
+        assert get_version("default", vid_a) is None            # 终局任务的快照随行删除
+        assert get_version("default", vid_run) is not None      # running 行快照保留
+        assert not (root / f"{rid_a}_20260101.csv").exists()
+        assert (root / f"{rid_run}_20260101.csv").exists()
+        assert (root / "999999_20260101.csv").exists()          # 无关 run 不受影响
+
+    def test_delete_snapshots_for_runs_isolates_tenant_and_bad_ids(self):
+        """级联删快照按租户隔离 + 非数字 id 忽略 + 空输入零开销（不误删别家）。"""
+        from octoever.crawl.versioning import delete_snapshots_for_runs
+
+        vid_mine = record_snapshot("default", "cs_a", "源A", "", "", "77", [{"ref": "x"}])
+        vid_other = record_snapshot("other_tenant", "cs_x", "别家", "", "", "77", [{"ref": "z"}])
+        assert delete_snapshots_for_runs("default", ["abc", None, ""]) == 0   # 非数字 → 不动
+        assert get_version("default", vid_mine) is not None
+        assert delete_snapshots_for_runs("default", []) == 0
+        assert delete_snapshots_for_runs("default", ["77"]) == 1             # 同 task_id 别家不动
+        assert get_version("default", vid_mine) is None
+        assert get_version("other_tenant", vid_other) is not None
+
     def test_crawl_config_route(self, _jwt_secret):
         """GET /crawl/config 暴露快照 TTL 等运行配置（viewer 可读，未带 token 401）。"""
         self._users()
@@ -786,6 +837,16 @@ class TestRoutes:
         # 单轮抓取条数默认/上限（列表/站点地图表单回显与钳制用；可配置文件调整）
         assert j["fetch_limit_default"] == 2000
         assert j["fetch_limit_ceiling"] == 2000
+        # 最大抓取列表页默认/上限（v0.48：list_page 表单回显与钳制用）
+        assert j["list_pages_default"] == 50
+        assert j["list_pages_ceiling"] == 200
+        # 自定义字段保留名（v0.51）：下发前端做字段表行内红字 + 保存前拦截。
+        # **单一事实源**——必须与 source_store._FIELD_RESERVED_NAMES 逐字一致（前端不维护镜像，
+        # 这里断言的是「下发内容 = 后端实际拦截集」，防止只加了一边导致提示漏报）。
+        from octoever.crawl.source_store import _FIELD_RESERVED_NAMES
+        assert j["reserved_field_names"] == sorted(_FIELD_RESERVED_NAMES)
+        # 两个最容易踩的名字（落库表本就有这些列，被丢弃时看着像配成功了）必须在
+        assert {"title", "content"} <= set(j["reserved_field_names"])
         assert c.get("/api/v1/crawl/config").status_code == 401
 
     def test_run_endpoint_persists_task_row(self, _jwt_secret, tmp_path, monkeypatch):
@@ -860,20 +921,51 @@ class TestRoutes:
             runner._run_state.pop(src["id"], None)
 
     def test_stop_running_task_sets_cancel_event(self, _jwt_secret):
-        """editor 手动终止运行中任务 → 200 stopping + cancel_event 置位。"""
+        """editor 手动终止本空间的运行中任务 → 200 stopping + cancel_event 置位。"""
         self._users()
         from octoever.crawl import runner
+        rid = start_run("default", "cs_a", "源A", "manual")
         evt = asyncio.Event()
-        runner._cancel_by_run_id[42] = evt
+        runner._cancel_by_run_id[rid] = evt
         try:
             c = self._client()
             h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
-            r = c.post("/api/v1/crawl/tasks/42/stop", headers=h)
+            r = c.post(f"/api/v1/crawl/tasks/{rid}/stop", headers=h)
             assert r.status_code == 200
-            assert r.json()["status"] == "stopping" and r.json()["run_id"] == 42
+            assert r.json()["status"] == "stopping" and r.json()["run_id"] == rid
             assert evt.is_set()
         finally:
-            runner._cancel_by_run_id.pop(42, None)
+            runner._cancel_by_run_id.pop(rid, None)
+
+    def test_stop_other_tenant_run_denied(self, _jwt_secret):
+        """跨空间按 id 终止必须被拒：run_id 全局自增，不校验归属即可越权终止他人任务。
+
+        `_cancel_by_run_id` 是进程内全局字典（按 run_id 建键，不含租户），故归属校验
+        只能靠 DB 行 —— 本条即护栏（404 且绝不置位对方的终止信号）。"""
+        self._users()
+        from octoever.crawl import runner
+        rid = start_run("other_space", "cs_x", "源X", "manual")
+        evt = asyncio.Event()
+        runner._cancel_by_run_id[rid] = evt
+        try:
+            c = self._client()
+            h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+            r = c.post(f"/api/v1/crawl/tasks/{rid}/stop", headers=h)
+            assert r.status_code == 404
+            assert not evt.is_set()
+        finally:
+            runner._cancel_by_run_id.pop(rid, None)
+
+    def test_stop_running_row_without_local_signal(self, _jwt_secret):
+        """行是 running 但本进程无信号（多实例 / 崩溃残留）→ 409 且文案指向跨实例，
+        不再误报「任务未在运行中」。"""
+        self._users()
+        rid = start_run("default", "cs_a", "源A", "manual")
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        r = c.post(f"/api/v1/crawl/tasks/{rid}/stop", headers=h)
+        assert r.status_code == 409
+        assert "其它服务实例" in r.json()["detail"]
 
     def test_stop_not_running_or_unknown(self, _jwt_secret):
         """已结束任务 → 409；未知任务 → 404；viewer → 403；未登录 → 401。"""
@@ -889,7 +981,8 @@ class TestRoutes:
         assert c.post("/api/v1/crawl/tasks/1/stop").status_code == 401
 
     def test_cancelled_run_writes_cancelled_status(self, _jwt_secret, tmp_path, monkeypatch):
-        """run_crawl 抛 CrawlCancelled → 任务行 status=cancelled + error=已手动终止（已抓取保留）。"""
+        """run_crawl 抛 CrawlCancelled → 任务行 status=cancelled + error=已手动终止；
+        v0.50：异常携带的已抓部分 items 仍落库，produced/落库表按部分回填。"""
         self._users()
         engine = create_engine(f"sqlite:///{tmp_path}/cancel.db")
         _patch_connector(monkeypatch, engine)
@@ -899,7 +992,9 @@ class TestRoutes:
             from octoever.crawl.engine import CrawlCancelled
             stats = kw.get("stats")
             stats["fetched"] = 1
-            raise CrawlCancelled()
+            e = CrawlCancelled()
+            e.items = list(_FAKE_ITEMS)  # 终止前已抓部分挂到异常（v0.50）
+            raise e
 
         from octoever.crawl import engine as crawl_engine
         monkeypatch.setattr(crawl_engine, "run_crawl", _fake_run_crawl)
@@ -917,7 +1012,47 @@ class TestRoutes:
             time.sleep(0.05)
         assert run is not None and run["status"] == "cancelled"
         assert run["error"] == "已手动终止"
-        assert run["fetched"] == 1  # 已抓取部分保留
+        assert run["fetched"] == 1          # 抓取页数保留
+        assert run["produced"] == 2         # v0.50：已抓部分产出回填
+        assert run["target_table"] == "crawl_landing"  # 落库表深链可用
+        n = engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
+        assert n == 2                       # 终止前已抓部分已落库（任务页/工作台可见）
+
+    def test_error_run_persists_partial_items(self, _jwt_secret, tmp_path, monkeypatch):
+        """run_crawl 中途抛普通异常（带已抓 items）→ 任务行 status=error 且已抓部分照常落库（v0.50）。"""
+        self._users()
+        engine = create_engine(f"sqlite:///{tmp_path}/err.db")
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+
+        async def _fake_run_crawl(source, **kw):
+            stats = kw.get("stats")
+            stats["fetched"] = 2
+            e = RuntimeError("中途网络层崩溃")
+            e.items = list(_FAKE_ITEMS)  # 报错前已抓部分（run_crawl 挂到异常）
+            raise e
+
+        from octoever.crawl import engine as crawl_engine
+        monkeypatch.setattr(crawl_engine, "run_crawl", _fake_run_crawl)
+
+        src = _approved_source()
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        body = c.post(f"/api/v1/crawl/sources/{src['id']}/run", headers=h).json()
+        assert body["status"] == "started"
+        run = None
+        for _ in range(60):
+            run = get_run("default", body["run_id"])
+            if run and run["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert run is not None and run["status"] == "error"
+        assert "RuntimeError" in run["error"]
+        assert run["fetched"] == 2
+        assert run["produced"] == 2          # 已抓部分产出回填
+        assert run["target_table"] == "crawl_landing"
+        n = engine.connect().execute(sa.text("SELECT count(*) FROM crawl_landing")).scalar()
+        assert n == 2                        # 报错前已抓部分已落库
 
     def test_export_csv_endpoint(self, _jwt_secret, tmp_path, monkeypatch):
         """任务结果导出：200 + CSV（BOM/公式注入防护）+ Content-Disposition。"""

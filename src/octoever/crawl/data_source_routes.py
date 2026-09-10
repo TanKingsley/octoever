@@ -13,7 +13,9 @@ from __future__ import annotations
 import copy
 import csv
 import io
+import ipaddress
 import logging
+import re
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -21,8 +23,9 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
+from .col_type_store import get_col_type_store
 from .data_source_store import DS_CATEGORIES, URL_TYPES, get_data_source_store
-from .export import ds_rows_csv, ds_rows_xlsx, url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
+from .export import DS_EXPORT_COLS, ds_rows_csv, ds_rows_xlsx, url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
 from .security import bare_domain, find_blacklisted, find_internal_targets
 from .template_store import get_crawl_template_store
 
@@ -33,6 +36,20 @@ router = APIRouter(prefix="/crawl", tags=["crawl"])
 
 def _store():
     return get_data_source_store()
+
+
+def _ingest_col_types(tenant_id: str, values) -> None:
+    """URL 打标出现的新栏目类型值并入词表（v2 集中词表管理）。
+
+    词表是建议/策展层，打标本身已成功落库——词表并入失败只告警，不阻断打标。
+    """
+    vals = [v for v in (values or []) if (v or "").strip()]
+    if not vals:
+        return
+    try:
+        get_col_type_store().ingest(tenant_id, vals)
+    except Exception:
+        logger.warning("栏目词表并入失败（不影响打标）: tenant=%s", tenant_id, exc_info=True)
 
 
 def _require_super_admin(request: Request) -> None:
@@ -58,11 +75,83 @@ def _redact_ds_for_api(ds: dict) -> dict:
     return out
 
 
+# ───────────────── 授权域名形状白名单 ─────────────────
+# 「授权域名」= 域名/IP 级授权边界，不是要被 fetch 的 URL：允许裸域名 / IP（可含 :端口），
+# 或 http(s):// 完整 URL（保存时经 bare_domain 归一为 netloc）。主域名与附加授权域名共用。
+# bare_domain 本身是宽容解析（剥 scheme/path 不报错），必须在它之前先做形状把关，
+# 否则 ftp://…、`gov.cn/x`、空白乱串都会被静默收下存成 netloc。
+
+_HOSTNAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*$"
+)
+
+
+def _split_host_port(netloc: str) -> tuple[str, str]:
+    """netloc → (host, port)。支持括号 IPv6（`[::1]:8080` / `[::1]`）与 `host:port`；
+    裸 IPv6（`::1` / `2001:db8::1`，多个冒号）整段视为主机、不带端口。返回小写。"""
+    s = (netloc or "").strip().lower()
+    if not s:
+        return "", ""
+    if s.startswith("["):
+        end = s.find("]")
+        if end < 0:
+            return "", ""
+        host, rest = s[1:end], s[end + 1:]
+        return host, rest[1:] if rest.startswith(":") else ""
+    if ":" in s and s.count(":") == 1:
+        head, _, tail = s.partition(":")
+        if tail.isdigit():
+            return head, tail
+    return s, ""
+
+
+def _is_valid_host_shape(netloc: str) -> bool:
+    """netloc（可带端口）形状合法：IPv4/IPv6 字面量 或 DNS 主机名；端口须为 0-65535。"""
+    host, port = _split_host_port(netloc)
+    if port and not port.isdigit():
+        return False
+    if port and int(port) > 65535:
+        return False
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return bool(_HOSTNAME_RE.match(host))
+
+
+def _checked_domain(v: str, label: str) -> str:
+    """授权域名形状把关 → bare_domain 归一（主域名 / 附加授权域名共用）。
+
+    合法：裸域名 / IP（可含 :端口，如 127.0.0.1:8765）/ http(s):// 完整 URL（含带端口、IPv6）。
+    非法（400，文案含原始输入便于回填纠正）：空、非 http(s) 的 scheme（ftp://…）、
+    无 scheme 却夹带 URL 特征（`gov.cn/x`）、空白/乱串。
+    返回 bare_domain 归一结果（netloc，去 www/尾点，可含端口）。
+    """
+    raw = (v or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail=f"{label}不能为空")
+    if re.search(r"\s", raw):  # 合法形态均不含空白（防 https:// gov.cn 之类剥净后漏网）
+        raise HTTPException(status_code=400, detail=f"{label}须为域名或 http(s) 地址：{raw}")
+    low = raw.lower()
+    if low.startswith(("http://", "https://")):
+        d = bare_domain(raw)
+    else:
+        if "://" in raw:
+            raise HTTPException(status_code=400, detail=f"{label}须为域名或 http(s) 地址：{raw}")
+        if any(c in raw for c in "/?#@ \t\r\n"):
+            raise HTTPException(status_code=400, detail=f"{label}须为域名或 http(s) 地址：{raw}")
+        d = bare_domain(raw)
+    if not d or not _is_valid_host_shape(d):
+        raise HTTPException(status_code=400, detail=f"{label}须为域名或 http(s) 地址：{raw}")
+    return d
+
+
 def _validate_domain(v: str) -> str:
-    """主域名校验：bare_domain 归一化 + SSRF 内网拦截 + 全局域名黑名单。"""
-    d = bare_domain(v)
-    if not d:
-        raise HTTPException(status_code=400, detail="主域名不能为空")
+    """主域名校验：形状白名单 + bare_domain 归一 + SSRF 内网拦截 + 全局域名黑名单。"""
+    d = _checked_domain(v, "主域名")
     if not settings.crawl_allow_internal_targets:
         bad = find_internal_targets([d])
         if bad:
@@ -75,7 +164,7 @@ def _validate_domain(v: str) -> str:
 
 
 def _validate_extra_domains(values, main: str) -> list[str]:
-    """附加授权域名校验 + 归一化：逐条 bare_domain、SSRF 内网拦截、全局黑名单，
+    """附加授权域名校验 + 归一化：逐条形状白名单 + bare_domain、SSRF 内网拦截、全局黑名单，
     剔空 / 剔与主域名相同项 / 去重。main 应为已归一化主域名（可能为空）。
 
     附加授权域名 = 该站点 JS/API 真实请求可能落在的扩展域（与主域名不一致的真实接口地址）；
@@ -88,9 +177,7 @@ def _validate_extra_domains(values, main: str) -> list[str]:
         v = (raw or "").strip()
         if not v:
             continue
-        d = bare_domain(v)
-        if not d:
-            raise HTTPException(status_code=400, detail=f"附加授权域名不合法: {v}")
+        d = _checked_domain(v, "附加授权域名")
         if not settings.crawl_allow_internal_targets:
             bad = find_internal_targets([d])
             if bad:
@@ -172,49 +259,120 @@ async def list_data_sources(request: Request):
     return [_redact_ds_for_api(it) for it in _store().list(tenant)]
 
 
+def _csv_int(v, default):
+    """CSV 数值单元格归一：Excel 可能写成 30 / 30.0 / 空；非法回退 default。"""
+    s = (v or "").strip()
+    if not s:
+        return default
+    try:
+        return int(float(s))
+    except (TypeError, ValueError):
+        return default
+
+
 @router.post("/data-sources/batch-import")
 async def batch_import_data_sources(req: dict, request: Request):
-    """批量导入数据源：每行「名称,域名[,分类]」（,与，兼容；空行/# 注释跳过；坏行不中断）。
+    """批量导入数据源，坏行不中断。两种输入：
 
-    行级校验（SSRF/黑名单/分类）在路由层逐条做，落库由 store.create_batch 单次写（P2-A7：
-    取代逐条 create 的 O(N²) 深拷贝）。重复域名等批次级错误按行号回填。
+    - **导出的 CSV 备份**（首行表头 = export.DS_EXPORT_COLS 全列，单元格带引号也认）→ **全字段还原**：
+      extra_domains/tags 分号拆列表逐项校验、category 白名单、enabled 是/否、access 传输键
+      （rate_per_min/timeout/retry/render/user_agent）随站还原（同 update_access 钳制口径）；
+      记账列 created_by/created_at/updated_at/url_count/linked_source_count 不还原
+      （落库记当前时间、url 空、关联计数由归属自然重算）。与 GET /data-sources/export 互为文件对。
+    - **旧式纯文本**（每行「名称,域名[,分类]」，,与，兼容；空行/# 注释跳过）→ 兼容，仅取前三列。
+
+    行级校验（主域名 SSRF/黑名单、分类、附加域）逐条做，落库由 store.create_batch 单次写
+    （P2-A7：取代逐条 create 的 O(N²) 深拷贝）。重复主域名等批次级错误按行号回填。
     """
     _require_role(request, "admin")
     tenant = get_tenant(request)
     username = request.scope.get("username", "")
-    text = (req or {}).get("text") or ""
+    text = ((req or {}).get("text") or "").lstrip("\ufeff")  # 剥文件 BOM（csv.reader 对 BOM 开头不识别引号）
     store = _store()
+    lines = text.splitlines()
+    # 首条非空/非注释行判 CSV 表头模式（真引号解析 + 列映射），否则旧式三列文本
+    first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
+    head = _parse_csv_line(first)
+    csv_mode = bool(head and head[0].lstrip("\ufeff").lower().strip() == "name")
+    col = {c.lower().lstrip("\ufeff").strip(): i for i, c in enumerate(head)} if csv_mode else {}
     added, skipped, errors = 0, 0, []
-    candidates: list[dict] = []  # [{line, name, domain, category}] 通过行级校验的候选行
-    for i, raw in enumerate(text.replace("，", ",").splitlines(), start=1):
+    candidates: list[dict] = []  # [{line, name, domain, ...}] 通过行级校验的候选行
+    for i, raw in enumerate(lines, start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             skipped += 1
             continue
-        parts = [p.strip() for p in line.split(",")]
-        name = parts[0] if len(parts) > 0 else ""
-        domain = parts[1] if len(parts) > 1 else ""
-        category = parts[2] if len(parts) > 2 else ""
-        if not name or not domain:
-            errors.append({"line": i, "reason": "缺少名称或主域名"})
-            continue
-        try:
-            domain = _validate_domain(domain)
-        except (HTTPException, ValueError) as e:
-            errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
-            continue
-        candidates.append({"line": i, "name": name, "domain": domain, "category": category})
+        if csv_mode:
+            row = _parse_csv_line(line)
+            if not row:
+                errors.append({"line": i, "reason": "无法解析该行（引号未闭合等）"})
+                continue
+            if (row[0] or "").lstrip("\ufeff").lower().strip() == "name":
+                skipped += 1  # 表头行本身
+                continue
+
+            def cell(k: str) -> str:
+                j = col.get(k.lower().strip())
+                return row[j].strip() if (j is not None and j < len(row) and row[j] is not None) else ""
+
+            name = cell("name")
+            domain_raw = cell("domain")
+            category = cell("category")
+            extra_domains = [x.strip() for x in cell("extra_domains").split(";") if x.strip()]
+            tags = [x.strip() for x in cell("tags").split(";") if x.strip()]
+            description = cell("description")
+            site_remark = cell("site_remark")
+            en = _coerce_enabled(cell("enabled"), True)
+            access: dict = {}
+            for numk in ("rate_per_min", "timeout", "retry"):
+                nv = _csv_int(cell(numk), None)
+                if nv is not None:
+                    access[numk] = nv
+            for sk in ("render", "user_agent"):
+                sv = cell(sk)
+                if sv:
+                    access[sk] = sv
+            if not name or not domain_raw:
+                errors.append({"line": i, "reason": "缺少名称或主域名"})
+                continue
+            try:
+                domain = _validate_domain(domain_raw)
+                extra_domains = _validate_extra_domains(extra_domains, domain)
+                category = _check_category(category)
+            except (HTTPException, ValueError) as e:
+                errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
+                continue
+            cand: dict = {"line": i, "name": name, "domain": domain, "category": category,
+                          "extra_domains": extra_domains, "tags": tags, "enabled": en,
+                          "description": description, "site_remark": site_remark}
+            if access:
+                cand["access"] = access
+            candidates.append(cand)
+        else:
+            parts = [p.strip() for p in line.split(",")]
+            name = parts[0] if len(parts) > 0 else ""
+            domain = parts[1] if len(parts) > 1 else ""
+            category = parts[2] if len(parts) > 2 else ""
+            if not name or not domain:
+                errors.append({"line": i, "reason": "缺少名称或主域名"})
+                continue
+            try:
+                domain = _validate_domain(domain)
+            except (HTTPException, ValueError) as e:
+                errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
+                continue
+            candidates.append({"line": i, "name": name, "domain": domain, "category": category})
     try:
         added, dedup_errors = store.create_batch(tenant, candidates, username)
     except ValueError as e:
         raise HTTPException(status_code=400 if "不存在" not in str(e) else 404, detail=str(e))
     errors.extend({"line": candidates[de["index"]]["line"], "reason": de["reason"]} for de in dedup_errors)
-    _log(request, "数据源批量导入", f"added={added} skipped={skipped} errors={len(errors)}")
+    _log(request, "数据源批量导入", f"added={added} skipped={skipped} errors={len(errors)} mode={'csv' if csv_mode else 'text'}")
     return {"added": added, "skipped": skipped, "errors": errors}
 
 
 @router.get("/data-sources/export")
-async def export_data_sources(request: Request, format: str = "csv"):
+async def export_data_sources(request: Request, format: str = "csv", ids: str = ""):
     """站点台账批量导出为 CSV/XLSX（盘点 / 归档 / 交接用）。
 
     全字段（export.DS_EXPORT_COLS）：名称/主域名/附加授权域/分类/标签/描述/备注/启停 +
@@ -223,10 +381,16 @@ async def export_data_sources(request: Request, format: str = "csv"):
 
     凭据键 proxy/proxies 永不导（_redact_ds_for_api 兜底置空，防内嵌 user:pass@ 泄漏）；
     权限 admin+（与批量导入同面）。字面路径须先于 {ds_id} 声明（防路由遮蔽，见模块头注释）。
+
+    ids：可选逗号分隔的主键子集（勾选导出）；空 = 整表（备份/交接镜像）。CSV 列与批量导入同构，
+    子集照样可回导（导入按主域名去重，重复行 skip）。
     """
     _require_role(request, "admin")
     tenant = get_tenant(request)
     rows = [_redact_ds_for_api(it) for it in _store().list(tenant)]
+    id_set = {int(x) for x in ids.split(",") if x.strip().isdigit()} if ids else set()
+    if id_set:
+        rows = [r for r in rows if r.get("id") in id_set]
     fmt = (format or "csv").strip().lower()
     if fmt == "xlsx":
         content = ds_rows_xlsx(rows)
@@ -370,7 +534,7 @@ async def list_ds_urls(ds_id: str, request: Request):
 async def export_ds_urls(ds_id: str, request: Request):
     """导出入口链接为 CSV 清单（UTF-8 BOM + Excel 公式注入防护）——归档/盘点/交接用。
 
-    列固定全字段（url/url_desc/url_type/enabled/remark/template_id/created_at），
+    列固定全字段（url/url_desc/url_type/col_type/enabled/remark/template_id/created_at），
     enabled 布尔转「是/否」。只读：viewer 即可导出（与 list_urls 同权限面）。
     """
     _require_role(request, "viewer")
@@ -392,9 +556,10 @@ async def export_ds_urls(ds_id: str, request: Request):
 async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
     """批量导入入口链接，坏行不中断。两种输入：
 
-    - **导出的 CSV 备份**（首行表头 `url,url_desc,url_type,enabled,remark,template_id[,created_at]`，
+    - **导出的 CSV 备份**（首行表头 `url,url_desc,url_type,col_type,enabled,remark,template_id[,created_at]`，
       单元格带引号也认）→ **全字段还原**：enabled 是/否、url_type 白名单、模板血缘存在性逐行校验；
-      `created_at` 不还原（落库记当前时间）。与 GET .../urls/export 互为文件对。
+      `col_type` 栏目类型原样还原（≤50 截断）；`created_at` 不还原（落库记当前时间）。
+      与 GET .../urls/export 互为文件对。
     - **旧式纯文本**（每行「URL[,描述]」，容忍中文逗号）→ 兼容，类型/启用取请求默认。
 
     行级校验（http(s)/SSRF/黑名单/模板）逐条做，落库由 store.add_url_batch 单次写
@@ -414,7 +579,7 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
     csv_mode = bool(head and head[0].lstrip("\ufeff").lower().strip() == "url")
     col = {name.lower().lstrip("\ufeff").strip(): i for i, name in enumerate(head)} if csv_mode else {}
     added, skipped, errors = 0, 0, []
-    candidates: list[dict] = []  # [{line, url, url_desc, url_type, enabled, remark, template_id}]
+    candidates: list[dict] = []  # [{line, url, url_desc, url_type, enabled, remark, template_id, col_type}]
     for i, raw in enumerate(lines, start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -436,6 +601,7 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
             url_type = (cell("url_type") or "").strip() or default_type
             remark = cell("remark")
             template_id = (cell("template_id") or "").strip()
+            col_type = (cell("col_type") or "").strip()[:50]  # 栏目类型原样还原（旧表头无此列 → 空）
             en = _coerce_enabled(cell("enabled"), default_enabled)
             if en is None:
                 errors.append({"line": i, "reason": f"无法识别启用状态: {cell('enabled')}（应为是/否）"})
@@ -447,6 +613,7 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
             url_type = default_type
             remark = ""
             template_id = ""
+            col_type = ""
             en = default_enabled
         if not url:
             errors.append({"line": i, "reason": "缺少 URL"})
@@ -463,12 +630,14 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
             errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
             continue
         candidates.append({"line": i, "url": url, "url_desc": url_desc, "url_type": url_type,
-                           "enabled": en, "remark": remark, "template_id": template_id})
+                           "enabled": en, "remark": remark, "template_id": template_id,
+                           "col_type": col_type or ""})
     try:
         added, dedup_errors = store.add_url_batch(tenant, ds_id, candidates)
     except ValueError as e:
         raise HTTPException(status_code=400 if "不存在" not in str(e) else 404, detail=str(e))
     errors.extend({"line": candidates[de["index"]]["line"], "reason": de["reason"]} for de in dedup_errors)
+    _ingest_col_types(tenant, (c["col_type"] for c in candidates))
     _log(request, "入口链接批量导入", f"ds={ds_id} added={added} skipped={skipped} errors={len(errors)}")
     return {"added": added, "skipped": skipped, "errors": errors}
 
@@ -487,6 +656,7 @@ async def add_ds_url(ds_id: str, req: dict, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
     if item is None:
         raise HTTPException(status_code=404, detail="数据源不存在")
+    _ingest_col_types(tenant, [item.get("col_type")])
     _log(request, "入口链接添加", f"ds={ds_id} url={item['url']}")
     return item
 
@@ -508,6 +678,7 @@ async def update_ds_url(ds_id: str, url_id: str, req: dict, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
     if item is None:
         raise HTTPException(status_code=404, detail="入口链接不存在")
+    _ingest_col_types(tenant, [item.get("col_type")])
     _log(request, "入口链接更新", f"ds={ds_id} url_id={url_id}")
     return item
 
@@ -528,6 +699,47 @@ async def remove_ds_url(ds_id: str, url_id: str, request: Request):
         raise HTTPException(status_code=404, detail="入口链接不存在")
     _log(request, "入口链接删除", f"ds={ds_id} url_id={url_id}")
     return {"status": "deleted", "id": url_id}
+
+
+# ── 栏目类型词表（col_type 建议词；集中词表管理） ──
+
+@router.get("/col-types")
+async def list_col_types(request: Request):
+    """读词表（建议词，有序）。viewer 即可读——打标 datalist / 装配建议共用。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    return {"items": get_col_type_store().list_suggestions(tenant)}
+
+
+@router.put("/col-types")
+async def replace_col_types(req: dict, request: Request):
+    """整表替换词表（admin 保存：增 / 改名 / 删 / 排序归口；缺键首见铺默认种子）。
+
+    注意：改名如需**同步改写已打标入口链接**，请用 /col-types/rename——整表替换只动词表建议。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    items = get_col_type_store().replace(tenant, (req or {}).get("items"))
+    _log(request, "栏目词表保存", f"items={len(items)}")
+    return {"items": items}
+
+
+@router.post("/col-types/rename")
+async def rename_col_type(req: dict, request: Request):
+    """改名词条（admin）：词表替换/合并 + 已打该标入口链接全部同步改写（单次整包写、原子）。"""
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    old = ((req or {}).get("old") or "").strip()
+    new = (req or {}).get("new") or ""
+    if not old:
+        raise HTTPException(status_code=400, detail="old（原栏目类型）不能为空")
+    try:
+        renamed = get_col_type_store().rename(tenant, old, new)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    items = get_col_type_store().list_suggestions(tenant)
+    _log(request, "栏目词表改名", f"{old}→{new} renamed={renamed}")
+    return {"renamed": renamed, "items": items}
 
 
 # ── 关联采集源 ──

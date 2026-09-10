@@ -30,9 +30,11 @@ from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
 from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
 from .access import DEFAULT_ACCESS  # 站点 access 块默认模板（纯常量；access 反向只在函数内 import 本 store）
+from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
 from .security import bare_domain
 from .source_store import (_CONFIG_KEY as _CRAWL_SOURCES_KEY,  # 单点事实源：采集源列表键名
-                           _TRANSPORT_KEYS, _empty_credential, _int)  # 传输键/钳制/空值语义同源复用
+                           _TRANSPORT_KEYS, _empty_credential, _int,  # 传输键/钳制/空值语义同源复用
+                           _normalize_site_parse)  # 站点级解析默认白名单规范化（定义在 source_store，单点事实源）
 
 logger = logging.getLogger(__name__)
 
@@ -48,10 +50,16 @@ URL_TYPES = ("home", "list", "detail", "topic", "api")  # 首页/列表页/详�
 # 创建后允许直接编辑的顶层字段
 # extra_domains = 附加授权域名（JS/API 真实请求扩展域，admin 在站点编辑处维护）；
 # 关联采集源存在时主域名锁、附加域不锁（域名范围 = 主域 + 附加域，见 security.site_authorized_domains）
-_EDITABLE_KEYS = ("name", "domain", "extra_domains", "category", "tags", "description", "site_remark", "enabled")
+# parse_default（v0.49）= 站点级解析默认（正文 content_selector/title_selector/fields + 列表
+# selector/pagination/data_path/url_field/html_under_json），见 source_store._SITE_PARSE_KEYS。
+# 单站归属源运行时空键继承、跨站装配源按 URL 归属生成 parse_rules；空 {} = 不参与。
+_EDITABLE_KEYS = ("name", "domain", "extra_domains", "category", "tags", "description", "site_remark", "enabled",
+                  "parse_default")
 
-# 入口链接可编辑字段（v0.35：+template_id 站点预设模板血缘 / remark 备注）
-_URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled", "template_id", "remark")
+# 入口链接可编辑字段（v0.35：+template_id 站点预设模板血缘 / remark 备注；col_type=栏目类型 v0.47；
+# parse_override v0.49.1 = 该入口链接自己的解析覆盖（站点 parse_default 之上的单 URL 定制，
+# 白名单同 _SITE_PARSE_KEYS，规范化走 _normalize_site_parse；空 = 不参与 / 清除）。）
+_URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled", "template_id", "remark", "col_type", "parse_override")
 
 # 站点 access 块可编辑传输字段（B 轮上收子集 + 顶层 user_agent；health/updated_* 不入白名单——
 # health 由运行时 set_access_health 写，updated_* 由写路径记账）
@@ -82,7 +90,7 @@ def _normalize_access(value: dict) -> dict:
     """
     ac = value if isinstance(value, dict) else {}
     return {
-        "rate_per_min": max(0, _int(ac.get("rate_per_min"), 30)),
+        "rate_per_min": max(0, _int(ac.get("rate_per_min"), int(rate_default()))),  # 默认走 config 键（120）
         "timeout": max(1, _int(ac.get("timeout"), 15)),
         "retry": max(0, _int(ac.get("retry"), 2)),
         "proxy": (ac.get("proxy") or "").strip(),
@@ -107,8 +115,22 @@ def _merge_access(base: dict, patch: dict) -> None:
         base[kk] = str(vv).strip() if isinstance(vv, str) else vv
 
 
+def _access_for(item: dict) -> dict:
+    """新站点 access 块：入参携带 access 传输键（批量导入导出 CSV 还原）→ 合并钳制；否则默认模板。"""
+    ac = copy.deepcopy(DEFAULT_ACCESS)
+    patch = item.get("access")
+    if isinstance(patch, dict):
+        _merge_access(ac, patch)          # 只带白名单键（rate/timeout/retry/render/user_agent）
+        ac.update(_normalize_access(ac))  # 同 update_access 同源钳制（防导入越界值打爆站点限速）
+    return ac
+
+
 def _new_data_source(item: dict, created_by: str) -> dict:
-    """按默认模板构造新数据源（站点台账，enabled 默认 True）。"""
+    """按默认模板构造新数据源（站点台账，enabled 默认 True）。
+
+    access 默认整块；item 带 access 传输键（导出 CSV 批量回导）→ _access_for 合并钳制还原，
+    与 update_access 同钳制口径。无 access（新建表单路径）→ 默认模板，行为零变化。
+    """
     now = _now_iso()
     return {
         "id": _gen_id("sds"),
@@ -120,7 +142,8 @@ def _new_data_source(item: dict, created_by: str) -> dict:
         "description": (item.get("description") or "").strip()[:500],
         "site_remark": (item.get("site_remark") or "").strip()[:2000],
         "enabled": bool(item.get("enabled", True)),
-        "access": copy.deepcopy(DEFAULT_ACCESS),  # B 轮：站点级访问风控块（全站唯一权威，health 随 cell）
+        "access": _access_for(item),  # B 轮：站点级访问风控块（全站唯一权威，health 随 cell）
+        "parse_default": _normalize_site_parse(item.get("parse_default")),  # 站点级解析默认（空=不参与）
         "urls": [],  # 入口链接嵌套在数据源内
         "created_by": created_by,
         "created_at": now,
@@ -288,6 +311,9 @@ class DataSourceStore(TenantConfigStoreMixin):
                         target[k] = str(patch[k]).strip()[:100]
                     elif k in ("description", "site_remark"):
                         target[k] = str(patch[k]).strip()[:2000]
+                    elif k == "parse_default":
+                        # 与 create 同源白名单钳制：结构键 + 抓取行为键（max_pages/include_*）都可收（v0.50 下沉）
+                        target[k] = _normalize_site_parse(patch[k])
                     else:
                         target[k] = patch[k]
             target["updated_at"] = _now_iso()
@@ -456,8 +482,12 @@ class DataSourceStore(TenantConfigStoreMixin):
                 "enabled": bool(item.get("enabled", True)),
                 "template_id": (item.get("template_id") or "").strip()[:64],  # 站点预设模板血缘（可空）
                 "remark": (item.get("remark") or "").strip()[:200],  # 备注（≤200）
+                "col_type": (item.get("col_type") or "").strip()[:50],  # 栏目类型（主题，可空，≤50）
                 "created_at": _now_iso(),
             }
+            po = _normalize_site_parse(item.get("parse_override"))  # 该链接解析覆盖（声明式剔空；结构+行为键可收；空=不参与）
+            if po:
+                url_item["parse_override"] = po
             target.setdefault("urls", []).append(url_item)
             target["updated_at"] = _now_iso()
             cfg[_CONFIG_KEY] = items
@@ -502,7 +532,7 @@ class DataSourceStore(TenantConfigStoreMixin):
                     errors.append({"index": i, "reason": f"入口链接已存在：{url}"})
                     continue
                 existing.add(url)
-                target.setdefault("urls", []).append({
+                url_item = {
                     "id": _gen_id("su"),
                     "url": url,
                     "url_desc": (item.get("url_desc") or "").strip()[:200],
@@ -510,8 +540,13 @@ class DataSourceStore(TenantConfigStoreMixin):
                     "enabled": bool(item.get("enabled", True)),
                     "template_id": (item.get("template_id") or "").strip()[:64],
                     "remark": (item.get("remark") or "").strip()[:200],
+                    "col_type": (item.get("col_type") or "").strip()[:50],  # 栏目类型（主题，可空，≤50）
                     "created_at": _now_iso(),
-                })
+                }
+                po = _normalize_site_parse(item.get("parse_override"))  # 该链接解析覆盖（声明式剔空；结构+行为键可收；空=不参与）
+                if po:
+                    url_item["parse_override"] = po
+                target.setdefault("urls", []).append(url_item)
                 added += 1
             if added:
                 target["updated_at"] = _now_iso()
@@ -564,6 +599,16 @@ class DataSourceStore(TenantConfigStoreMixin):
                         url_item[k] = str(patch[k] or "").strip()[:64]  # 空串 = 清模板血缘
                     elif k == "remark":
                         url_item[k] = str(patch[k]).strip()[:200]
+                    elif k == "col_type":
+                        url_item[k] = str(patch[k] or "").strip()[:50]  # 空串 = 清除栏目类型
+                    elif k == "parse_override":
+                        # 该链接解析覆盖（v0.49.1+）：声明式剔空归一（结构+行为键可收），非空落键、空/None 清除；
+                        # 单独分支 —— 否则会落进下方 else 被 bool() 兜底烧成 True/False。
+                        norm = _normalize_site_parse(patch[k])
+                        if norm:
+                            url_item[k] = norm
+                        else:
+                            url_item.pop(k, None)
                     else:
                         url_item[k] = bool(patch[k])
             target["updated_at"] = _now_iso()

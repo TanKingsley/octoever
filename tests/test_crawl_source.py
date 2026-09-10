@@ -61,6 +61,28 @@ class TestStateMachine:
         assert it["respect_robots"] is True
         assert it["raw_retention_days"] == 7
 
+    def test_create_parse_max_pages_normalized(self, monkeypatch):
+        """v0.48：parse.max_pages（list_page 列表页预算）create 落库归一——缺省/0/非法回全局默认，超上限钳 ceiling。"""
+        from octoever import config as _cfg
+        monkeypatch.setattr(_cfg.settings, "crawl_list_pages_default", 50)
+        monkeypatch.setattr(_cfg.settings, "crawl_list_pages_ceiling", 200)
+        assert _new_source()["parse"]["max_pages"] == 50  # 缺省 → 全局默认
+        assert _new_source(parse={"max_pages": 7})["parse"]["max_pages"] == 7  # 自定义透传
+        assert _new_source(parse={"max_pages": 0})["parse"]["max_pages"] == 50  # 0 = 未设
+        assert _new_source(parse={"max_pages": "x"})["parse"]["max_pages"] == 50  # 非法 → 默认
+        assert _new_source(parse={"max_pages": 500})["parse"]["max_pages"] == 200  # 超上限 → 钳 ceiling
+
+    def test_update_parse_max_pages_normalized(self, monkeypatch):
+        """update 侧同口径钳制（与 create 共用 _normalize_parse，B8 同款双路径收口）。"""
+        from octoever import config as _cfg
+        monkeypatch.setattr(_cfg.settings, "crawl_list_pages_default", 50)
+        monkeypatch.setattr(_cfg.settings, "crawl_list_pages_ceiling", 200)
+        it = _new_source()
+        upd = get_crawl_source_store().update(STORE, it["id"], {"parse": {"max_pages": 0}})
+        assert upd["parse"]["max_pages"] == 50
+        upd = get_crawl_source_store().update(STORE, it["id"], {"parse": {"max_pages": 400}})
+        assert upd["parse"]["max_pages"] == 200
+
     def test_submit_advances_to_auto_check(self):
         it = _new_source()
         s = get_crawl_source_store().submit(STORE, it["id"])
@@ -194,7 +216,7 @@ class TestUpdateSubkeyClamp:
             "fetch": {"rate_per_min": "abc", "timeout": 0, "retry": -5},
         })
         f = upd["fetch"]
-        assert f["rate_per_min"] == 30   # 垃圾串 → 默认 30
+        assert f["rate_per_min"] == 120  # 垃圾串 → 默认 120（config 键 crawl_rate_per_min_default）
         assert f["timeout"] == 1         # 0 越界 → 钳到 1
         assert f["retry"] == 0           # 负数 → 钳到 0
 
@@ -420,7 +442,39 @@ class TestCompliance:
         sel = next(i for i in res["items"] if i["name"] == "选择器命中")
         assert sel["ok"] is True
 
-    def test_non_list_page_skips_selector(self):
+    def test_json_html_under_json_hit_passes(self):
+        # JSON 壳裹 HTML（异步 CMS 列表）：data_path 落点是 HTML 字符串 + html_under_json + selector → 放行
+        src = _sample_source(parse={"data_path": "data.html", "url_field": "url",
+                                    "selector": ".page-content li a.fl", "html_under_json": True})
+        import json as _json
+        html = ('<div class="page-content"><ul><li class="cf"><a class="fl" href="/art/a.html">甲</a></li>'
+                '<li class="cf"><a class="fl" href="/art/b.html">乙</a></li></ul></div>')
+        payload = _json.dumps({"code": "200", "data": {"html": html}}, ensure_ascii=False)
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, payload),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        sel = next(i for i in res["items"] if i["name"] == "选择器命中")
+        assert sel["ok"] is True
+        assert "2 个条目" in sel["detail"]
+
+    def test_json_html_under_json_miss_fails(self):
+        # 同形态但选择器不匹配（html_under_json）→ 拒绝，原因带 data_path/selector 便于排查
+        src = _sample_source(parse={"data_path": "data.html", "url_field": "url",
+                                    "selector": "a.nope", "html_under_json": True})
+        import json as _json
+        payload = _json.dumps({"code": "200",
+                               "data": {"html": '<div class="page-content"><a class="nope2" href="/x">x</a></div>'}},
+                              ensure_ascii=False)
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, payload),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "data_path" in res["reject_reason"]
         src = _sample_source(type="api", parse={})
         fetcher = StubFetcher({
             "https://example.com/robots.txt": (404, ""),
@@ -995,3 +1049,63 @@ class TestDriftStore:
 
     def test_update_runtime_missing_source_returns_none(self):
         assert get_crawl_source_store().update_runtime(STORE, "cs_no_such", {"drift_state": {}}) is None
+
+
+# ───────────────────────── parse_rules（v0.49：跨站源按 URL 归属的解析快照）─────────────────────────
+
+class TestParseRulesStore:
+    def test_create_normalized_domains_dedup_and_whitelist(self):
+        """parse_rules 落库归一：domains bare_domain 去重保序，parse 只收站点级键；空规则条目丢弃。"""
+        it = _new_source(parse_rules=[
+            {"domains": ["https://example.com/a", "news.example.com", "example.com"],
+             "parse": {"content_selector": ".detail", "max_pages": 99, "selector": " "}},
+            {"domains": [], "parse": {"html_under_json": True}},
+            "垃圾",
+        ])
+        assert it["parse_rules"] == [
+            {"domains": ["example.com", "news.example.com"], "parse": {"content_selector": ".detail"}},
+        ]
+
+    def test_create_missing_parse_rules_empty(self):
+        assert _new_source()["parse_rules"] == []
+
+    def test_update_normalized_and_clear(self):
+        it = _new_source()
+        get_crawl_source_store().update(STORE, it["id"], {"parse_rules": [
+            {"domains": ["gov.example"], "parse": {"selector": "ul a", "content_selector": ".c"}}]})
+        got = get_crawl_source_store().get(STORE, it["id"])["parse_rules"]
+        assert got == [{"domains": ["gov.example"], "parse": {"selector": "ul a", "content_selector": ".c"}}]
+        get_crawl_source_store().update(STORE, it["id"], {"parse_rules": []})
+        assert get_crawl_source_store().get(STORE, it["id"])["parse_rules"] == []
+
+
+class TestComplianceParseRules:
+    def test_full_check_skips_selector_for_rules_source(self):
+        """装配异构源（parse_rules 非空 + base selector 对单站必 miss）→ 自动检查跳过 per-site 采样放行。"""
+        src = _sample_source(parse={"selector": "table.rows tr"})  # base 命中在本页必失败
+        src["parse_rules"] = [{"domains": ["gov.example"], "parse": {"selector": "div.g a"}}]
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, "<html><body><p>无表格</p></body></html>"),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        sel = next(i for i in res["items"] if i["name"] == "选择器命中")
+        assert sel["ok"] is True and "跳过" in sel["detail"]
+
+    def test_selector_check_skip_does_not_probe(self):
+        """_selector_check 直连：带合法规则 → 直接跳过，一个种子都不探测。"""
+        import asyncio
+        from octoever.crawl.compliance import _selector_check
+
+        calls: list[str] = []
+
+        async def fake_fetcher(url, *, timeout, user_agent):
+            calls.append(url)
+            return 200, "<html></html>"
+
+        src = _sample_source(parse={"selector": "table.rows tr"})
+        src["parse_rules"] = [{"domains": ["gov.example"], "parse": {"selector": "a"}}]
+        ok, detail = asyncio.run(_selector_check(src, fake_fetcher, 5, "OctoEverDataBot/1.0"))
+        assert ok is True and "跳过" in detail
+        assert calls == []  # 不发起任何探测请求

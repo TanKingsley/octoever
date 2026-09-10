@@ -67,7 +67,7 @@ crawl/
   "seeds": ["https://example.gov/cases"],
   "allowed_domains": ["example.gov"],   // 合规红线：只抓授权域
   "respect_robots": true,
-  "user_agent": "OctoEverDataBot/1.0 (+contact@...)",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",  // 默认=真实桌面 Chrome UA（唯一事实源 crawl/ua.py；站点/源可显式覆盖）
   "fetch": {"rate_per_min": 30, "timeout": 15, "proxy": "", "retry": 2, "render": ""},
   "parse": {"selector": ".case-item", "content_selector": ".detail", "pagination": "?page={n}"},
   "schedule": {"type": "daily", "cron": "", "hour": 8},

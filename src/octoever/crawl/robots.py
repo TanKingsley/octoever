@@ -10,9 +10,11 @@ from __future__ import annotations
 import logging
 import urllib.parse
 
+from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
+
 logger = logging.getLogger(__name__)
 
-_UA_DEFAULT = "OctoEverDataBot/1.0"
+_UA_DEFAULT = DEFAULT_UA
 
 
 def parse_robots(text: str) -> dict[str, list[tuple[str, str]]]:
@@ -59,7 +61,8 @@ class RobotsChecker:
 
     - robots.txt 404 → 无限制；401/403 → 视为禁止（从严）；网络错误 → 保守拒绝
       （与 compliance._robots_check 同口径，B3）。
-    - 判定仅取 `*` 组规则（爬虫 UA 自报 OctoEverDataBot，非站点显式命名）。
+    - 判定仅取 `*` 组规则（通用组：默认 UA 是真实浏览器令牌，站点一般不会对某具体
+      浏览器 UA 显式建组，`*` 即对该 UA 生效的规则）。
     """
 
     def __init__(self, fetcher=None, user_agent: str = _UA_DEFAULT, timeout: float = 15.0):

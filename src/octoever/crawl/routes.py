@@ -59,6 +59,7 @@ from .source_store import (
     STATUS_DRAFT,
     STATUS_PENDING_APPROVAL,
     STATUS_REJECTED,
+    _FIELD_RESERVED_NAMES,
     _OUTPUT_CONN_TYPES,
     _normalize_output_conn,
     get_crawl_source_store,
@@ -317,6 +318,16 @@ async def get_crawl_config(request: Request):
         # list_page/sitemap 表单「单轮抓取条数」默认与上限（前端 input 回显/钳制用）
         "fetch_limit_default": settings.crawl_fetch_limit_default,
         "fetch_limit_ceiling": settings.crawl_fetch_limit_ceiling,
+        # list_page 表单「最大抓取列表页」默认与上限（前端 input 回显/钳制用）
+        "list_pages_default": settings.crawl_list_pages_default,
+        "list_pages_ceiling": settings.crawl_list_pages_ceiling,
+        # 限速默认（前端表单空值/回显用；0=不限速）+ 源内并发档位（运维观测）
+        "rate_per_min_default": settings.crawl_rate_per_min_default,
+        "crawl_concurrency": settings.crawl_concurrency,
+        # 自定义字段禁用名（落库语义列 / 内部键撞名会覆盖，_normalize_fields 保存时**静默丢弃**）：
+        # 下发前端供字段表行内红字 + 保存前拦截。**单一事实源在此**，前端不另维护镜像 ——
+        # 此前这类名字（如后加的 site_name/site_domain）加进去，前端提示会漏而用户无从察觉。
+        "reserved_field_names": sorted(_FIELD_RESERVED_NAMES),
     }
 
 
@@ -1025,6 +1036,21 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         logger.info("试抓预览[强制真抓] user=%s mode=%s url=%s —— 手动重抓：忽略 5min 快照，真打目标页",
                     username, render_mode, _preview_seed(run_source))
 
+    # 配置自查提示：源配置把「标题 / 正文」关掉（默认抓取字段未勾选）时，产出里对应字段恒为空，
+    # 表现与「选择器写错」**完全一致**（实测踩过：用户以为"不勾选"= 改用自定义选择器，结果选择器
+    # 整段不执行）。预览本就是校验选择器的地方，最该在此说清。正式运行**不打**——只抓 URL 是合法
+    # 配置，逐轮告警会刷屏。判定式与引擎读开关的口径逐字一致（parse_cfg.get(k, True) is not False）。
+    # 标题仅非 api 源可配（表单对 api 隐藏该勾选）→ 提示同步只提可操作的那项。
+    _pv_parse = run_source.get("parse")
+    _pv_parse = _pv_parse if isinstance(_pv_parse, dict) else {}
+    _pv_off = [label for key, label, applicable in (
+                   ("include_title", "标题", run_source.get("type") != "api"),
+                   ("include_content", "正文", True))
+               if applicable and _pv_parse.get(key, True) is False]
+    if _pv_off:
+        emit("WARN", f"本源已关闭「{'」「'.join(_pv_off)}」抓取（默认抓取字段未勾选）——"
+                     "对应字段将恒为空、其选择器不会执行；如需请在「默认抓取字段」勾选后重试")
+
     stats: dict = {"fetched": 0}
     # P3-④ 超时硬墙按模式取：静态 10s（httpx 快，命中即知）；渲染走 settings
     # crawl_preview_render_timeout_seconds（默认 60s，v0.37.2）——JS 动态页坏网络/重页面本就该给足时间，
@@ -1265,10 +1291,13 @@ async def get_crawl_task(run_id: int, request: Request):
 async def batch_delete_crawl_tasks(payload: dict, request: Request):
     """批量删除任务历史记录（editor+，与手动终止同级权限；字面路径先于 {run_id} 单段路由）。
 
-    只删 crawl_runs 台账行：留存快照（crawl_versions）/ 落库表数据保留（版本仍可在源档案查/导）。
+    删 crawl_runs 台账行 + **级联删该任务的留存快照（crawl_versions）与导出产物文件**
+    （见 runs_store.delete_runs）；**落库的业务表数据不动**，抓取原始 HTML 因无法按 run 归属
+    也不动（只受 raw_retention_days TTL 与删源联动）。
     body: {ids: [int, ...]}（上限 500）。运行中的任务跳过不删（返回 skipped_running，前端提示），
     **在用的持续任务父行**（源仍 approved+enabled）跳过不删（返回 skipped_continuous，前端提示
     先停用/删源再清理）；终局行（success / error / cancelled）删除。不存在/非本租户 id 幂等忽略。
+    返回 {deleted, skipped_running, skipped_continuous, snapshots, artifacts}。
     """
     _require_role(request, "editor")
     tenant = get_tenant(request)
@@ -1278,10 +1307,12 @@ async def batch_delete_crawl_tasks(payload: dict, request: Request):
         raise HTTPException(status_code=400, detail="ids 必须是整数数组")
     if not ids:
         raise HTTPException(status_code=400, detail="请选择要删除的任务")
-    deleted, running, skipped_continuous = _delete_runs(tenant, ids[:500])
+    res = _delete_runs(tenant, ids[:500])
     _log(request, "批量删除任务记录",
-         f"count={deleted} skipped_running={len(running)} skipped_continuous={len(skipped_continuous)}")
-    return {"deleted": deleted, "skipped_running": running, "skipped_continuous": skipped_continuous}
+         f"count={res['deleted']} snapshots={res['snapshots']} artifacts={res['artifacts']} "
+         f"skipped_running={len(res['skipped_running'])} "
+         f"skipped_continuous={len(res['skipped_continuous'])}")
+    return res
 
 
 @router.get("/tasks/{run_id}/export")
@@ -1535,14 +1566,28 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
 @router.post("/tasks/{run_id}/stop")
 async def stop_crawl_task(run_id: int, request: Request):
     """手动终止运行中的任务：置位 cancel_event → run_crawl 边界抛 CrawlCancelled →
-    runner 按 status=cancelled 回写（已抓取部分保留，不再继续）。"""
+    runner 按 status=cancelled 回写（已抓取部分保留，不再继续）。
+
+    **先按租户校验归属**（run_id 全局自增，不校验则可用本空间 editor 权限按 id 终止
+    其它空间正在跑的任务），再取本进程终止信号。`_cancel_by_run_id` 是进程内字典，
+    故终止只在**执行该任务的进程**内生效 —— 单进程部署（当前 run.sh / docker-compose
+    均为单进程）下 running 行 ⟺ 本进程有信号；多 worker/多副本时跨进程请见下。
+    """
     _require_role(request, "editor")
     tenant = get_tenant(request)
+    run = _get_run(tenant, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
     evt = get_cancel_event(run_id)
     if evt is None:
-        run = _get_run(tenant, run_id)
-        if run is None:
-            raise HTTPException(status_code=404, detail="任务不存在")
+        if (run.get("status") or "") == "running":
+            # 行是 running 但本进程无信号 → 任务由**其它进程**执行（多 worker/多副本），
+            # 或为崩溃残留行（前者需扩跨进程终止；后者由下个 due tick 的接管逻辑处置）。
+            # 多进程部署下的缺口：见 docs/deploy.md「已知限制 · 任务终止」。
+            raise HTTPException(
+                status_code=409,
+                detail="该任务正由其它服务实例执行，当前实例无法终止（多副本部署暂不支持跨进程终止）；"
+                       "请到任务所在实例操作，或等本轮跑完")
         raise HTTPException(status_code=409, detail="任务未在运行中")
     evt.set()
     _log(request, "手动终止抓取任务", f"run_id={run_id}")

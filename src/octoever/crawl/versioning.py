@@ -437,6 +437,43 @@ def delete_version(tenant_id: str, version_id: int) -> bool:
         session.close()
 
 
+def delete_snapshots_for_runs(tenant_id: str, run_ids) -> int:
+    """级联删除这些任务（run_id）产生的全部留存快照，返回删除条数。
+
+    任务删除用：`crawl_versions.task_id` 存的就是 `str(run_id)`（runner/persist 调用口径，
+    见 `record_snapshot` 的调用方），与 `crawl_runs.id` 一一对应 —— 故可按任务精确定位。
+    与 `delete_version`（超管按版本 id 单删）是同一件事的批量版。
+
+    **不做任何状态校验**（该不该删由调用方 `runs_store.delete_runs` 判定：运行中/在用持续父行
+    早已被挡在外面）。失败**不抛**（记警告返 0）：调用方那时 crawl_runs 行已提交删除，留几行
+    孤儿快照无害（源档案「版本」仍可见、TTL 到期自清），不能反过来让已完成的删除"看起来失败"。
+    """
+    ids = [s for s in (str(i).strip() for i in (run_ids or [])) if s.isdigit()]
+    if not ids:
+        return 0
+    session = get_meta_session()
+    try:
+        rows = session.query(CrawlVersion).filter(
+            CrawlVersion.tenant_id == tenant_id,
+            CrawlVersion.task_id.in_(ids),
+        ).all()
+        n = len(rows)
+        if n:
+            for r in rows:
+                session.delete(r)
+            session.commit()
+            logger.info(f"[crawl] 任务级联删除留存快照: tenant={tenant_id}, "
+                        f"runs={len(ids)}, deleted={n}")
+        return n
+    except Exception:
+        session.rollback()
+        logger.warning(f"[crawl] 任务留存快照级联删除失败: tenant={tenant_id}, "
+                       f"runs={len(ids)}", exc_info=True)
+        return 0
+    finally:
+        session.close()
+
+
 def restore_version(tenant_id: str, version_id: int,
                     emit_log: Callable[[str, str], None] | None = None) -> dict:
     """超管恢复：把版本快照 upsert 回落库表（按 source_ref，有则 UPDATE、无则 INSERT）。
