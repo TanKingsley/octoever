@@ -20,7 +20,7 @@
       </div>
       <div class="ds-metric">
         <div class="ds-metric-info">
-          <div class="ds-metric-lbl">已暂停</div>
+          <div class="ds-metric-lbl">已停用</div>
           <div class="ds-metric-val off">{{ disabledCount }}</div>
           <div class="ds-metric-sub">启停开关关闭</div>
         </div>
@@ -107,8 +107,20 @@
             <span class="sc-run-tag" :class="runTag(s).k" :title="runTag(s).tip">{{ runTag(s).label }}</span>
             <div class="sc-actions">
               <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
+              <!-- 复制：权限只到 canEdit（不带编辑/删除那层「已批准需超管」）—— 复制不碰原源，
+                   是纯新建，与工具栏「直接新建」同权限面，已批准源也允许复制 -->
+              <button v-if="store.canEdit" class="icon-btn" title="复制该采集源（含凭据，副本为草稿，需重新审批）" aria-label="复制该采集源" :disabled="busyCopy.has(s.id)" @click.stop="duplicate(s)"><span v-if="busyCopy.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.copy"></span></button>
               <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.send"></span></button>
               <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
+              <!-- 运行中 → ▶ 原地换 ⏸（v-else-if 保证两者互斥：canRun 只看进程内 live 实况，
+                   不认 crawl_runs 的 running 行，各自 v-if 会在「有 running 行但 live 实况缺失」时并排渲染两个按钮）。
+                   本轮页边界优雅收手，已抓部分落库，run 记 paused（可到任务历史「继续」） -->
+              <button v-else-if="canPause(s)" class="icon-btn op-pause" :class="{ 'is-pausing': isPausing(s) }"
+                      :title="isPausing(s) ? '暂停已受理：引擎在页面边界收手，已抓部分照常保留' : '暂停本次抓取（本轮优雅收手，已抓部分保留；之后到「任务历史」该行点「继续」再抓一次）。注：这是停当前这一轮；右上「启用」开关管的是后续定时触发，关掉不影响正在跑的这轮'"
+                      :aria-label="isPausing(s) ? '暂停已受理' : '暂停本次抓取'"
+                      :disabled="busyPause.has(s.id) || isPausing(s)" @click.stop="pauseRun(s)"><span v-if="busyPause.has(s.id) || isPausing(s)" class="spinner"></span><span v-else v-html="app.icons.pause"></span></button>
+              <!-- 持续任务/账本轮：后端 409（父行被下一 tick 刷回 running）→ 禁用 + 说明，不给可点的死路 -->
+              <button v-else-if="pauseBlocked(s)" class="icon-btn" disabled :title="pauseBlockedTip(s)" aria-label="持续任务不支持暂停"><span v-html="app.icons.pause"></span></button>
               <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn hover-red" :class="{ 'arm-on': armed === s.id }" :title="armed === s.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(s)"><span v-if="armed === s.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
             </div>
           </div>
@@ -139,16 +151,20 @@
         <!-- 限速 / 成功率 / 累计采集 统计带（同色水洗 + 竖发丝分格） -->
         <div class="sc-props">
           <div class="sc-prop">
-            <div class="sc-prop-lbl">限速</div>
-            <div class="sc-prop-val mono-num" :title="rateTip(s)">{{ rateOf(s) }} 次/分</div>
+            <div class="sc-prop-lbl">{{ rateLabel(s) }}</div>
+            <div class="sc-prop-val mono-num" :title="rateTip(s)">{{ rateText(s) }}</div>
           </div>
           <div class="sc-prop">
-            <div class="sc-prop-lbl">成功率</div>
+            <div class="sc-prop-lbl">可达率</div>
             <div class="sc-prop-val mono-num" :title="ratePctTip(s)">{{ ratePct(s) }}</div>
           </div>
           <div class="sc-prop">
+            <div class="sc-prop-lbl">采集率</div>
+            <div class="sc-prop-val mono-num" :title="collectRateTip(s)">{{ collectRate(s) }}</div>
+          </div>
+          <div class="sc-prop">
             <div class="sc-prop-lbl">累计采集</div>
-            <div class="sc-prop-val mono-num">{{ producedOf(s) }} 条</div>
+            <div class="sc-prop-val mono-num" :title="producedTip(s)">{{ producedOf(s) }} 条</div>
           </div>
         </div>
 
@@ -171,12 +187,14 @@
               <span v-html="app.icons.database" style="margin-right:4px;vertical-align:-1px"></span>{{ s.data_source_name }}
             </span>
             <span v-else class="tag src-unlinked-tag">未关联站点</span>
+            <!-- 措辞用「停用」而非「暂停」：与卡片上「暂停本次抓取」区分（本开关管后续调度，
+                 当前正在跑的这一轮不受影响）—— 两者混用是这套 UI 最主要的误读源 -->
             <label v-if="store.isSuper && s.status === 'approved'" class="toggle mini"
-                   :title="s.enabled ? '暂停调度：停止该源后续定时/手动触发，配置保留，可随时恢复' : '恢复调度：沿用原定时配置，恢复后续触发'" @click.stop>
-              <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '暂停调度' : '恢复调度'" @change="store.toggleEnabled(s)" />
+                   :title="s.enabled ? '停用调度：停止该源后续定时/手动触发（正在跑的这一轮不受影响），配置保留，可随时恢复' : '恢复调度：沿用原定时配置，恢复后续触发'" @click.stop>
+              <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '停用调度' : '恢复调度'" @change="store.toggleEnabled(s)" />
               <span class="slider"></span>
             </label>
-            <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已暂停' }}</span>
+            <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已停用' }}</span>
           </span>
         </div>
 
@@ -188,11 +206,15 @@
                     :title="runTag(s).tip">{{ footText(s) || '尚无运行' }}</span>
             </div>
           </div>
-          <svg v-if="tileSpark(s)" class="src-tile-spark" :viewBox="'0 0 92 26'" preserveAspectRatio="none" aria-hidden="true">
-            <polyline :points="tileSpark(s)" fill="none" stroke="var(--c-accent)"
+          <svg v-if="tileSparkPts(s) || tileSparkDot(s)" class="src-tile-spark" :viewBox="'0 0 92 26'"
+               preserveAspectRatio="none" aria-hidden="true">
+            <polyline v-if="tileSparkPts(s)" :points="tileSparkPts(s)" fill="none" stroke="var(--c-accent)"
                       stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle v-else :cx="tileSparkDot(s).x" :cy="tileSparkDot(s).y" r="2.4" fill="var(--c-accent)">
+              <title>仅 1 次运行 —— 单点连不成折线，如需看走势请等第 2 次运行</title>
+            </circle>
           </svg>
-          <span v-else class="src-no-spark">产出趋势</span>
+          <span v-else class="src-no-spark" :title="sparkHintTip(s)">{{ sparkHint(s) }}</span>
         </div>
       </div>
     </div>
@@ -245,6 +267,7 @@ import { useDataSourceStore } from '../stores/dataSources.js'
 import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
+import { sparkDot, sparkPoints, sparkVals } from '../utils/spark.js'
 import { categoryTone } from '../utils/tone.js'
 import { useArmConfirm } from '../utils/arm.js'
 import { go } from '../router.js'
@@ -285,10 +308,40 @@ const sel = ref([])
 /* A5 防双击：每行 in-flight guard（reactive Set 驱动按钮 disabled+spinner，防双 POST） */
 const busyRun = reactive(new Set())
 const busySubmit = reactive(new Set())
+const busyCopy = reactive(new Set())
+const busyPause = reactive(new Set())
 const batchBusy = ref(false)
 async function runSource(s) {
   busyRun.add(s.id)
   try { await store.runSource(s.id) } finally { busyRun.delete(s.id) }
+}
+
+/* 暂停本次抓取：**无确认框，点击即发**（用户 2026-09-10 定），按钮自身表达全部状态。
+   不做乐观翻转 status —— 后端返回 "pausing"（已受理、引擎在页边界才收手，此刻 run 行仍是 running），
+   把行改成 paused 会说谎。改用 `pausing` 集合如实标注「已受理未收手」：
+   按钮即刻转 spinner「暂停已受理」，待心跳把行刷成 paused 后自动失效（见下方 watch）。
+   与「启用」开关的区别写在 title 里（原弹窗那句），不再用模态打断。 */
+const pausing = reactive(new Set())   // run_id：已受理暂停、尚未收手
+function isPausing(s) { const r = runningRow(s); return !!r && pausing.has(r.id) }
+/* 收手完成后清账：run 行不再是 running（转 paused / 被接管）即从集合移除，防长会话内堆积 */
+watch(() => store.runs, () => {
+  if (!pausing.size) return
+  for (const id of [...pausing]) {
+    const r = store.runs.find(x => x.id === id)
+    if (!r || r.status !== 'running') pausing.delete(id)
+  }
+})
+async function pauseRun(s) {
+  const r = runningRow(s)
+  if (!r || isPausing(s) || busyPause.has(s.id)) return
+  busyPause.add(s.id)
+  try {
+    await store.pauseTask(r.id)
+    pausing.add(r.id)   // 受理成功 → 转为「暂停中…」，直到行落 paused
+    await Promise.allSettled([store.loadRuns(true), store.loadSources(true)])
+  } catch (e) {
+    app.t(e.message || '暂停失败', 'error')
+  } finally { busyPause.delete(s.id) }
 }
 /* 提交审核：draft 首次提交；rejected 修正后重新提交（后端 submit 均支持） */
 function resubmittable(s) { return s.status === 'draft' || s.status === 'rejected' }
@@ -302,6 +355,17 @@ function submitTitle(s) {
 async function submitSource(id) {
   busySubmit.add(id)
   try { await store.submitSource(id) } finally { busySubmit.delete(id) }
+}
+/* 复制采集源：服务端读**未脱敏**原源全量拷贝（凭据一并带过），副本落 draft/未启用。
+   duplicateSource 内部已 loadAll()（列表+运行+大盘三域同刷），故这里不再手动刷新。 */
+async function duplicate(s) {
+  busyCopy.add(s.id)
+  try {
+    const j = await store.duplicateSource(s.id)
+    app.t(`已复制为草稿：${j.name}`)
+  } catch (e) {
+    app.t(e.message || '复制失败', 'error')
+  } finally { busyCopy.delete(s.id) }
 }
 
 /* G2.3 刷新反馈：loadSources 不置 store.loading（那是 loadAll 全量口径），本地 refreshing 驱动 spinner+禁用。
@@ -321,18 +385,24 @@ async function refreshSources() {
       crawl_runs 已落库但 runs 不重拉 → 卡片数字冻结在手动刷新前。
    B. store.sources[].run_state（实时 已抓 N 条 runTag/footText live 分支）只被 loadSources 刷新，
       App.vue 仅在「已有源 running」时 3s 轮询 loadSources —— 空闲挂页时定时轮次启动/收尾都不触发。
-   故本视图持一个自适应心跳：有源在跑 → 3s 双刷（source 实况 + runs 在终局写库后随即带出最终 produced/fetched）；
-   空闲 → 慢速兜底刷新，保证别的会话/定时器跑完的轮次回显无需手动点刷新。路由 v-if 挂载 → onBeforeUnmount 停表。 */
+   故本视图持一个自适应心跳：有源在跑 → 2s 双刷（source 实况 + runs 在终局写库后随即带出最终 produced/fetched）；
+   空闲 → 慢速兜底刷新，保证别的会话/定时器跑完的轮次回显无需手动点刷新。路由 v-if 挂载 → onBeforeUnmount 停表。
+
+   2s 说明：两个 GET 都是小响应（sources 百行级、runs 200 行级），单标签页 60 req/min 量级；
+   真正吃资源的是后端 view=runs 的 O(全量历史) 装载（list_occurrences 无 SQL LIMIT，全查全排后
+   再切页）—— 该成本随运行历史总量增长，与轮询间隔只成线性。故 2s 本身安全，但历史量上万后
+   应优先给 view=runs 加分页下推而非调回 3s。 */
 let cardTimer = null
 let cardDisposed = false
 const IDLE_CARD_TICK = 15000
+const LIVE_CARD_TICK = 2000
 function hasLiveRun() { return store.sources.some(s => s.run_state && s.run_state.running) }
 async function tickCards() {
   /* 用刚拉回的 sources 判 running（而非进入时的快照）：某 tick 拉完源正巧收尾 →
      本 tick 判定 false → 下一跳直接回空闲节奏，但 runs 已包含刚落库的终态 → 卡片数字已更新。 */
   await Promise.allSettled([store.loadSources(true), store.loadRuns(true)])
   if (cardDisposed) return
-  cardTimer = setTimeout(tickCards, hasLiveRun() ? 3000 : IDLE_CARD_TICK)
+  cardTimer = setTimeout(tickCards, hasLiveRun() ? LIVE_CARD_TICK : IDLE_CARD_TICK)
 }
 onMounted(() => { tickCards() })  // 落地即先刷一遍（不 await），随后按心跳节奏自续
 onBeforeUnmount(() => { cardDisposed = true; if (cardTimer) { clearTimeout(cardTimer); cardTimer = null } })
@@ -341,7 +411,7 @@ onBeforeUnmount(() => { cardDisposed = true; if (cardTimer) { clearTimeout(cardT
    待定时 = 已启用 + 已配自动定时（cron/每天）且此刻没在抓的源 —— 真·单行持续父行轮间空闲即此态（常驻累计、逐轮定时触发），
    排了定时但还没开始跑 = 待定时，等下一轮触发；正在抓的源实时显「抓取中」胶囊、不计入本卡。
    反爬/站点暂停、最近一轮失败的源不计入（后者走「运行异常」）。
-   已暂停 = 已批准但启停开关关闭（草稿/待审无开关，不算暂停）。 */
+   已停用 = 已批准但启停开关关闭（草稿/待审无开关，不算停用；「暂停」一词专指任务暂停）。 */
 function hasAutoSched(s) { const ty = (s.schedule || {}).type; return ty === 'cron' || ty === 'daily' }
 function runningNow(s) { return !!((s.run_state && s.run_state.running) || runState(s).running) }
 function onDuty(s) {
@@ -350,7 +420,10 @@ function onDuty(s) {
 }
 const waitingCount = computed(() => store.sources.filter(s => onDuty(s) && !runningNow(s)).length)
 const disabledCount = computed(() => store.sources.filter(s => s.status === 'approved' && !s.enabled).length)
-const failedCount = computed(() => store.sources.filter(s => runState(s).failed).length)
+/* 运行异常 = 最近一轮失败 **或** 一条都没采集到（empty）。
+   「没抓到东西」对用户就是异常，不该被算作正常（与 runTag「未采集到」同口径）；
+   partial 有产出，不算异常。 */
+const failedCount = computed(() => store.sources.filter(s => runState(s).failed || runState(s).empty).length)
 
 const filtered = computed(() => store.sources.filter(s => {
   if (st.value && s.status !== st.value) return false
@@ -418,6 +491,28 @@ function sitePauseTip(s) {
 }
 
 function canRun(s) { return s.status === 'approved' && s.enabled && store.canEdit && !(s.run_state && s.run_state.running) }
+
+/* ── 运行中「暂停本次抓取」（2026-09-10）──
+   与右上「启用」开关**语义正交，勿混**：
+   - 启用开关 = 调度开关，关掉只停**后续**定时/手动触发，当前这一轮照跑到底（PUT /sources/{id} 只写 enabled）；
+   - 本按钮 = 停**当前这一轮**，走与「终止」同一套协作式收手机制（页边界收手 + 已抓部分落库），
+     终局 status=paused，之后到「任务历史」点「继续」再抓一次。
+   取 run_id 只认 crawl_runs 行（runBySource）：s.run_state 是进程内实况，不保证带 run_id。
+   持续任务与账本轮**不支持暂停**（后端 409：父行会被下一 tick 无条件刷回 running）→ 按钮置禁用并说明。 */
+function runningRow(s) { const r = runBySource.value[s.id]; return r && r.status === 'running' ? r : null }
+function canPause(s) {
+  const r = runningRow(s)
+  return !!store.canEdit && !!r && !r.continuous && !r.round_of
+}
+function pauseBlocked(s) {
+  const r = runningRow(s)
+  return !!store.canEdit && !!r && !!(r.continuous || r.round_of)
+}
+function pauseBlockedTip(s) {
+  return runningRow(s) && runningRow(s).round_of
+    ? '本行是持续任务的一轮：暂停只会被下一轮定时刷回「运行中」。请到「任务历史」用「终止」结束本轮，或关掉右上「启用」开关停止后续轮次'
+    : '持续任务不支持暂停（下一轮定时会照常开始）：请到「任务历史」用「终止」结束本轮，或关掉右上「启用」开关停止后续轮次'
+}
 function firstDomain(s) { return (s.allowed_domains || [])[0] || '—' }
 function fmt(s) { return s ? String(s).slice(5, 16) : '—' }
 
@@ -433,6 +528,9 @@ function runState(s) {
   return {
     running: !!(r && r.status === 'running'),
     failed: !!(r && r.status === 'error'),
+    paused: !!(r && r.status === 'paused'),
+    partial: !!(r && r.status === 'partial'),
+    empty: !!(r && r.status === 'empty'),
     error: (r && r.error) || '',
     finished_at: (r && r.finished_at) || '',
     trigger: (r && r.trigger) || '',
@@ -453,6 +551,13 @@ function runTag(s) {
   const rs = runState(s)
   if (rs.running) return { k: 'running', label: '抓取中', when: rs.fetched ? `已抓 ${rs.fetched} 条` : '', tip: '抓取进行中' }
   if (rs.failed) return { k: 'err', label: '失败', when: fmt(rs.finished_at), tip: rs.error || '最近一次抓取失败' }
+  /* 采集成效两态（2026-09-10）：有产出但不完整 / 一条都没提出。**必须排在下面「有完成时间
+     → 绿正常」之前**，否则带 finished_at 的会回落成绿色「正常」——把没抓到东西谎报成跑了没事。 */
+  if (rs.partial) return { k: 'partial', label: '部分采集', when: fmt(rs.finished_at), tip: '最近一次抓取有产出但不完整（部分页面未提取到内容或有请求失败）——到「任务历史」看详情' }
+  if (rs.empty) return { k: 'empty', label: '未采集到', when: fmt(rs.finished_at), tip: '最近一次抓取未提取到任何数据（选择器失效 / 页面结构变更 / 被拦截）——到「任务历史」看详情' }
+  /* 任务暂停：最近一次运行被用户暂停（终局态，finished_at 已置）——必须排在下面的
+     「有完成时间 → 绿正常」之前，否则会被误报成「正常」。排在 onDuty 之前：暂停是更新的、更该被看见的事实。 */
+  if (rs.paused) return { k: 'paused', label: '已暂停', when: fmt(rs.finished_at), tip: '最近一次抓取被暂停（已抓部分保留）——可到「任务历史」该行点「继续」再抓一次' }
   /* 待定时 = 已启用 + 已配自动定时且此刻没在跑（真·单行持续父行轮间空闲即此态）：并非实时抓取，
      只是排了定时、空闲等下一轮触发 —— 用「待定时」而非旧「采集中」，避免把「还没正式开始」误读成已在抓。
      上面 live running / rs.running / rs.failed 已提前 return，故到此处恒为未在跑。tooltip 给调度节奏 + 最近一轮。 */
@@ -519,19 +624,42 @@ function footText(s) {
   return f ? fmt(f) : ''
 }
 
-/* 卡片统计带 */
-function rateOf(s) { return (s.fetch && s.fetch.rate_per_min) || 0 }
+/* 卡片统计带 —— 限速显示：已归属源（站点权威）读站点档回显 site_access。
+   源级 fetch 里**根本没有** rate_per_min 这个键（_strip_transport 写入时已剥离），旧写法
+   `(s.fetch && s.fetch.rate_per_min) || 0` 会把「无此键」渲染成 `0 次/分`，而 0 是合法的
+   「不限速」值 → 「站点档接管」被误读成「没限速」。显示口径：0（不限速）与未配一律显示 `—`，
+   真值才显示数字；「随站点」由标签注明，详见 tooltip。 */
+function siteRate(s) {
+  const sa = (s && s.site_access) || null
+  return sa && sa.rate_per_min != null ? sa.rate_per_min : null
+}
+function rateOf(s) {
+  const sr = siteRate(s)
+  if (sr != null) return sr
+  const f = (s && s.fetch) || {}
+  return 'rate_per_min' in f ? f.rate_per_min : null
+}
+/* 标签用无空格中点（宽度≈4 字，与相邻「累计采集」同宽）→ 不会挤到换行错位 */
+function rateLabel(s) { return siteRate(s) != null ? '限速·站点' : '限速' }
+function rateText(s) { return rateOf(s) ? `${rateOf(s)} 次/分` : '—' }
 function rateTip(s) {
   const n = rateOf(s)
-  return n ? `${n} 次/分（约 ${Math.max(1, Math.round(60 / n))} 秒/次）` : '未配置限速（直连无节流）'
+  if (siteRate(s) != null) {
+    return n
+      ? `随站点档：${n} 次/分（约 ${Math.max(1, Math.round(60 / n))} 秒/次）—— 在站点档案「访问风控」里修改`
+      : '随站点档：不限速（站点未配置节流）'
+  }
+  if (n == null) return '源级未配置限速（引擎按默认档兜底）'
+  return n ? `${n} 次/分（约 ${Math.max(1, Math.round(60 / n))} 秒/次）` : '不限速（源级配置为 0 = 无节流）'
 }
 function ratePctTip(s) {
   const m = store.metricsBySource[s.id] || {}
-  if (m.rate != null) return 'URL 级成功率：进程内实时计数 ok/(ok+4xx+5xx+错误)，后端重启后清零'
-  return 'URL 级成功率：聚合近 200 次运行的落库页级计数（ok/4xx/5xx/错误），重启不丢'
+  if (m.rate != null) return '可达率：URL 级 HTTP 可达比例 ok/(ok+4xx+5xx+错误)——进程内实时计数，后端重启后清零'
+  return '可达率：URL 级 HTTP 可达比例，聚合近 200 次运行的落库页级计数（ok/4xx/5xx/错误），重启不丢'
 }
 function ratePct(s) {
-  /* 成功率口径（URL 级，页粒度）：
+  /* 可达率口径（URL 级，页粒度）——**这只是 HTTP 可达，不是采集成功率**，
+     抽不抽得出内容看相邻的 collectRate：
      ① 进程内 fetch 计数（/metrics，含 ok/4xx/5xx/错误细分）实时优先；
      ② 无实时计数（后端重启 metrics 清零）→ 聚合 occurrences 落库的
         quality_flags.outcomes（engine._get 每页记一次 → runner 随 quality 落库），
@@ -550,28 +678,52 @@ function ratePct(s) {
   const n = ok + bad
   return n ? Math.round((ok / n) * 100) + '%' : '—'
 }
+function collectRateTip(s) {
+  return '采集率：分阶段选择器命中比例 (列表命中+正文命中)/(列表页+详情页)——'
+       + '与「可达率」正交：页面请求成功（可达）不等于抽得出内容（采集）；'
+       + '聚合近 200 次运行的落库计数，零请求/无选择器信号的源显示 —'
+}
+function collectRate(s) {
+  /* 采集率口径（阶段命中，非 HTTP）：
+     分子 = list_hit + content_hit（列表页抽到链接 / 详情页抽到正文），
+     分母 = list_total + detail_total（跑过解析的列表页 / 抓到的详情页）。
+     与 drift.hit_rate 同口径，但**不读它**——它在 total==0 时返回 100.0 是假值，
+     故这里用 runner 落库的原始计数自己算，total==0 一律显示 '—'（没有可判的）。 */
+  let hit = 0, total = 0
+  for (const r of store.runs) {
+    if (r.source_id !== s.id) continue
+    const q = r.quality_flags || {}
+    hit += (Number(q.list_hit) || 0) + (Number(q.content_hit) || 0)
+    total += (Number(q.list_total) || 0) + (Number(q.detail_total) || 0)
+  }
+  return total ? Math.round((hit / total) * 100) + '%' : '—'
+}
 function producedOf(s) {
   let n = 0
   for (const r of store.runs) if (r.source_id === s.id) n += Number(r.produced) || 0
   return n
 }
 
-/* 卡片迷你火花线：本源最近 12 次运行 produced（复用 sparkPoints 数学） */
-function sparkPoints(vals, w, h) {
-  const s = vals.filter(v => typeof v === 'number' && !isNaN(v))
-  if (s.length < 2) return ''
-  const min = Math.min(...s), max = Math.max(...s)
-  const range = max - min || 1
-  const pad = 3
-  return s.map((v, i) => {
-    const x = pad + i * (w - pad * 2) / (s.length - 1)
-    const y = h - pad - (v - min) / range * (h - pad * 2)
-    return `${x.toFixed(1)},${y.toFixed(1)}`
-  }).join(' ')
+/* 卡片迷你火花线：几何在 utils/spark.js（纯函数，有单测）；此处只把 store.runs 接进去。
+   三态：≥2 点 → 折线；恰好 1 点 → 圆点（单点连不成线，旧版直接空成占位，看着像「已抓却没产出」）；
+   0 点 → 占位文案。 */
+function tileSparkPts(s) { return sparkPoints(sparkVals(store.runs, s.id)) }
+function tileSparkDot(s) { return sparkDot(sparkVals(store.runs, s.id)) }
+function runCount(s) { return store.runs.filter(r => r.source_id === s.id).length }
+/* 火花线占位文案：<2 条运行画不成线 —— 旧版恒显示「产出趋势」，看着像「已抓却没产出」。
+   0 条保留中性标签（左列「尚无运行」已说明），1 条明说只有 1 次；tip 统一解释成线条件。 */
+function sparkHint(s) { return runCount(s) === 1 ? '仅 1 次运行' : '产出趋势' }
+function sparkHintTip(s) {
+  const n = runCount(s)
+  return n === 0
+    ? '本源尚无运行记录；折线至少需要 2 次运行才能绘制'
+    : `本源仅有 ${n} 次运行记录，折线至少需要 2 次才能绘制（到「任务历史」按本源筛选可看该次明细）`
 }
-function tileSpark(s) {
-  const runs = store.runs.filter(r => r.source_id === s.id).slice(0, 12).map(r => Number(r.produced) || 0).reverse()
-  return sparkPoints(runs, 92, 26)
+/* 累计采集口径自证：数值 = 已载入的本源运行 produced 之和，而列表只载入**全租户最近 200 次**
+   运行 → 超窗后更早的历史不再计入（数字会「缩水」）。除本 tooltip 外无其他口径说明。 */
+function producedTip(s) {
+  return `本源已载入的 ${runCount(s)} 次运行产出条数之和；列表仅载入全租户最近 200 次运行，`
+    + '更早历史请到「任务历史」按本源筛选查看'
 }
 
 async function remove(s) {

@@ -195,12 +195,12 @@ class TestRunnerRefuse:
         src = _approved_source()
         result = asyncio.run(runner.launch_run(src, "default", trigger="manual"))
         assert result["run_id"]
-        # 等后台任务收尾，任务行 status=success（预算生效但未触发截断）
+        # 等后台任务收尾：假引擎零产出 → 终局 empty（预算生效但未触发截断；本用例只看配额）
         for _ in range(60):
             r = get_run("default", result["run_id"])
             if r and r["status"] != "running":
                 break
-        assert r and r["status"] == "success"
+        assert r and r["status"] == "empty"
 
 
 # ───────────────────────── 配额原子预留（B7 防双花） ─────────────────────────
@@ -260,7 +260,7 @@ class TestQuotaReservation:
 
         asyncio.run(_main())
         assert out["blocked"] is True                    # B 被 A 的预留挡下
-        assert get_run("default", out["a_run"]["run_id"])["status"] == "success"
+        assert get_run("default", out["a_run"]["run_id"])["status"] == "empty"  # 假引擎零产出
         assert used_today("default") == 3                # A 实际抓 3 → 预留差额 7 释放
         assert remaining("default") == 7
 
@@ -304,7 +304,7 @@ class TestRoutes:
         assert "配额已用尽" in r.json()["detail"]
 
     def test_run_started_when_quota_ok(self, _quota, monkeypatch, tmp_path):
-        """配额未用满 → 启动成功（后台任务假 run_crawl 返回空，任务行落 success）。"""
+        """配额未用满 → 启动成功（后台任务假 run_crawl 返回空 → 终局 empty）。"""
         import octoever.crawl.engine as crawl_engine
         async def _fake(source, **kw):
             kw.get("stats")["fetched"] = 1
@@ -322,4 +322,4 @@ class TestRoutes:
             run = get_run("default", body["run_id"])
             if run and run["status"] != "running":
                 break
-        assert run and run["status"] == "success"
+        assert run and run["status"] == "empty"  # 假引擎零产出 → 终局 empty

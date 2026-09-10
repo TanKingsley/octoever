@@ -111,7 +111,7 @@ CRAWL_RUN_DURATION = _metric(
 )
 CRAWL_RUNS = _metric(
     "crawl_runs_total",
-    "采集任务收尾次数（按结果分类：success / error / cancelled）",
+    "采集任务收尾次数（按结果分类：success / partial / empty / error / cancelled / paused）",
     ("tenant_id", "source_id", "status"),
     Counter,
 )
@@ -136,7 +136,12 @@ CRAWL_QUEUE_DEPTH = _metric(
 
 
 def run_finished(source_id: str, tenant_id: str, status: str, seconds: float) -> None:
-    """记录一次任务收尾：运行时长 + 结果分类。status ∈ {success, error, cancelled}。"""
+    """记录一次任务收尾：运行时长 + 结果分类。
+
+    status ∈ {success, partial, empty, error, cancelled, paused}，按 runner 回写的原始值
+    直接作 Prometheus label（paused = 任务暂停；partial/empty = 部分采集/未采集到）。
+    **不收口成少量桶**：前端「可达率/采集率」与任务面文案都依赖这些值各自可辨。
+    """
     if CRAWL_RUN_DURATION is not None:
         CRAWL_RUN_DURATION.labels(tenant_id, source_id).observe(seconds)
     if CRAWL_RUNS is not None:

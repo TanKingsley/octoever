@@ -8,10 +8,12 @@ export const Icons = {
   plusCircle: I('<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'),  /* 主操作「直接新建」：外圈 + 十字，比裸 + 更有按钮感 */
   edit:     I('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M16 2.5a1.5 1.5 0 0 1 2.1 2.1L11 16l-3 .7.7-3 7.3-7.2z"/>'),
   trash:    I('<path d="M4 7h16M6 7v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'),
+  copy:     I('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'),  /* 双矩形=复制采集源（与源表单「从模板创建」的 plus 区分开；Feather copy 同源） */
   check:    I('<polyline points="20 6 9 17 4 12"/>'),
   close:    I('<path d="M18 6L6 18M6 6l12 12"/>'),
   play:     I('<polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none" opacity=".8"/>'),
   stop:     I('<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none" opacity=".9"/>'),
+  pause:    I('<rect x="7" y="5" width="3.5" height="14" rx="1.2" fill="currentColor" stroke="none" opacity=".9"/><rect x="13.5" y="5" width="3.5" height="14" rx="1.2" fill="currentColor" stroke="none" opacity=".9"/>'),  /* 任务暂停：双竖条（与 stop 实心方块成对） */
   refresh:  I('<path d="M21 2v6h-6M3 22v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L21 8M20.5 15a9 9 0 0 1-14.8 3.4L3 16"/>'),
   send:     I('<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>'),  /* 提交审核/重新提交审核动作：纸飞机=发给审核方（区别于批准/成功/选中的对勾语义） */
   reload:   I('<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>'),  /* 驾驶舱「刷新大盘」专用：单箭头顺时针环（比双箭头 refresh 更醒目，Feather rotate-cw 同源） */

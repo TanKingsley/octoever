@@ -53,12 +53,17 @@
 
       <div class="card detail-sec">
         <div class="ds-title">抓取与反爬</div>
-        <div class="kv"><span class="kv-k">限速</span><span class="kv-v">{{ fetch.rate_per_min }} 次/分</span></div>
-        <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ fetch.timeout }} 秒</span></div>
-        <div class="kv"><span class="kv-k">重试</span><span class="kv-v">{{ fetch.retry }} 次</span></div>
-        <div class="kv"><span class="kv-k">代理池</span><span class="kv-v">{{ arr(fetch.proxies) || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">静态代理</span><span class="kv-v mono">{{ fetch.proxy || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ fetch.render || '关' }}</span></div>
+        <!-- 已归属源：传输键在源级被剥离（源级 fetch 里根本没有），下面几行读的是站点档回显值 -->
+        <div v-if="siteDriven" class="field-note" style="font-size:11.5px;color:var(--c-hint);margin:-4px 0 9px">
+          <span v-html="app.icons.lock" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
+          限速/超时/重试/代理/渲染随所属站点档案，此处只读——改动请到站点档案「访问风控」；Cookies / 登录等会话凭据仍属本源。
+        </div>
+        <div class="kv"><span class="kv-k">限速</span><span class="kv-v">{{ tpRate }}</span></div>
+        <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ tpTimeout }}</span></div>
+        <div class="kv"><span class="kv-k">重试</span><span class="kv-v">{{ tpRetry }}</span></div>
+        <div class="kv"><span class="kv-k">代理池</span><span class="kv-v">{{ siteDriven ? '随站点（凭据不回显）' : (arr(fetch.proxies) || '—') }}</span></div>
+        <div class="kv"><span class="kv-k">静态代理</span><span class="kv-v mono">{{ siteDriven ? '随站点（凭据不回显）' : (fetch.proxy || '—') }}</span></div>
+        <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ tpRender }}</span></div>
         <div class="kv"><span class="kv-k">Cookie 注入</span><span class="kv-v">{{ cookieKeys }}</span></div>
         <div class="kv"><span class="kv-k">表单登录</span><span class="kv-v">{{ loginInfo }}</span></div>
       </div>
@@ -226,8 +231,10 @@
                         :title="'本轮新增 ' + runIncr(r).new + ' · 跳过已见 ' + runIncr(r).skipped">新增 {{ runIncr(r).new }} · 跳过 {{ runIncr(r).skipped }}</span>
                 </td>
                 <td class="muted" :title="fmt(r.started_at)">{{ fmtC(r.started_at) }}</td>
-                <td class="mono-num">{{ r.fetched }}</td>
-                <td class="mono-num">{{ r.produced }}</td>
+                <!-- 运行中的实时进度：值与 /crawl/tasks 的 `_live_overlay` 同源，由本页心跳 2s 刷；
+                     :key 随数值变化重建节点以重放跳动动画（.live-num，与任务历史同款） -->
+                <td class="mono-num"><span :key="r.status === 'running' ? 'f' + r.fetched : 'f'" :class="{ 'live-num': r.status === 'running' }">{{ r.fetched }}</span></td>
+                <td class="mono-num"><span :key="r.status === 'running' ? 'p' + r.produced : 'p'" :class="[r.produced === 0 && r.status !== 'running' ? 'zero' : '', { 'live-num': r.status === 'running' }]">{{ r.produced }}</span></td>
                 <td>
                   <button v-if="r.target_table" class="table-link mono" :title="'在 NL2SQL 中查询 ' + r.target_table" @click.stop="openInNl2sql(r.target_table)">
                     <span v-html="app.icons.link" style="opacity:.65"></span>{{ r.target_table }}
@@ -236,8 +243,29 @@
                 </td>
                 <td class="muted err" :title="errText(r)">{{ errText(r) }}</td>
                 <td class="ops" @click.stop>
-                  <button v-if="r.status === 'running'" class="icon-btn hover-red" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(r.id)" @click="stopTask(r)">
-                    <span v-if="busyStop.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
+                  <!-- 终止：**点击即发、无确认框**（用户 2026-09-10）；不可逆说明从原弹窗移进 title。
+                       受理后转 spinner「终止已受理」，由本页心跳把行刷到 cancelled 后自动复位。 -->
+                  <button v-if="r.status === 'running'" class="icon-btn hover-red op-stop"
+                          :class="{ 'is-stopping': isStopping(r) }"
+                          :title="isStopping(r) ? '终止已受理：引擎在页面边界收手' : '终止任务（本轮立即收手，已抓部分照常保留；终止不可逆）'"
+                          :aria-label="isStopping(r) ? '终止已受理' : '终止任务'"
+                          :disabled="busyStop.has(r.id) || isStopping(r)" @click="stopTask(r)">
+                    <span v-if="busyStop.has(r.id) || isStopping(r)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
+                  </button>
+                  <!-- 暂停：仅非持续任务（持续父行会被下一 tick 刷回 running，后端 409）；账本轮亦排除。
+                       无确认框、点击即发；"pausing" 只是已受理，故 spinner +「暂停已受理」等行落到 paused。 -->
+                  <button v-if="r.status === 'running' && !r.continuous && !isRound(r)" class="icon-btn op-pause"
+                          :class="{ 'is-pausing': isPausing(r) }"
+                          :title="isPausing(r) ? '暂停已受理（引擎到页边界才收手）' : '暂停任务（本轮优雅收手，已抓部分保留；之后可点「继续」再抓一次）'" aria-label="暂停任务"
+                          :disabled="isPausing(r)" @click="pauseTask(r)">
+                    <span v-if="isPausing(r)" class="spinner"></span><span v-else v-html="app.icons.pause"></span>
+                  </button>
+                  <!-- 继续：轻量语义 = 对该源重新发起一次采集（非游标续跑）。title 走 store.resumeTip
+                       （任务历史 / 任务详情抽屉 / 本页三处入口共用一份文案，勿再本地拼）。 -->
+                  <button v-if="r.status === 'paused'" class="icon-btn"
+                          :title="store.resumeTip(r)"
+                          aria-label="继续抓取" :disabled="busyRetry.has(r.id)" @click="resumeTask(r)">
+                    <span v-if="busyRetry.has(r.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span>
                   </button>
                   <button v-if="needsDelivery(r) && store.canEdit && !isRound(r)" class="icon-btn hover-green" title="推送落库 / 导出（未落库任务投放；持续任务请到任务历史对单行父记录操作）" aria-label="推送落库" @click="deliverTask = opRun(r)">
                     <span v-html="app.icons.database" style="opacity:.85"></span>
@@ -280,7 +308,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL, canExportRun, needsDelivery } from '../stores/sources.js'
 import { useUiStore } from '../stores/ui.js'
@@ -307,7 +335,10 @@ const busyResume = ref(false)
 const busyRestore = reactive(new Set())
 const busyVerDel = reactive(new Set())
 const busyStop = reactive(new Set())
+const pausing = reactive(new Set())   // 已受理暂停的 run_id（后端"pausing"只是受理，行仍 running）
+const stopping = reactive(new Set())  // 已受理终止的 run_id（同理：页边界才收手）
 const busyCsv = reactive(new Set())
+const busyRetry = reactive(new Set())
 async function runNow() {
   busyRun.value = true
   try { await store.runSource(src.value.id) } finally { busyRun.value = false }
@@ -349,6 +380,26 @@ const src = computed(() => store.sources.find(s => s.id === props.id) || null)
 const rs = computed(() => (src.value && src.value.run_state) || {})
 function openDs() { if (src.value && src.value.data_source_id) ui.openDsDetail(src.value.data_source_id, 'info') }
 const fetch = computed(() => (src.value && src.value.fetch) || {})
+/* 传输值显示（限速/超时/重试/渲染）：**已归属源**（站点权威）这些键在源级已被
+   source_store._strip_transport 剥离 —— 源级 fetch 里根本没有 rate_per_min/timeout/retry，
+   直接从 fetch 读会整片空白（旧版 `{{ fetch.rate_per_min }} 次/分` 就渲染成「 次/分」）。
+   故已归属源改读后端回显的站点档 site_access；代理是站点凭据，API 不回显（见 redact 同口径）。
+   限速 0 = 不限速（合法值）→ 一律显示 `—`，避免被读成「限速 0 次/分」。 */
+const sa = computed(() => (src.value && src.value.site_access) || null)
+const siteDriven = computed(() => !!(src.value && src.value.data_source_id && sa.value))
+const tpRate = computed(() => {
+  const v = siteDriven.value ? sa.value.rate_per_min : fetch.value.rate_per_min
+  return v ? `${v} 次/分` : '—'
+})
+const tpTimeout = computed(() => {
+  const v = siteDriven.value ? sa.value.timeout : fetch.value.timeout
+  return v == null || v === '' ? '—' : `${v} 秒`
+})
+const tpRetry = computed(() => {
+  const v = siteDriven.value ? sa.value.retry : fetch.value.retry
+  return v == null || v === '' ? '—' : `${v} 次`
+})
+const tpRender = computed(() => (siteDriven.value ? sa.value.render : fetch.value.render) || '关')
 const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
 /* 旧源缺嵌套键兜底（store.list 不做读侧规范化，draft 期之前的存量源可能无 parse/schedule/drift）：
@@ -474,17 +525,53 @@ async function onDelivered() {
   // 推送成功：run 落库表列回填 + 新增「具体投放」快照 → 任务与版本列表一起刷新
   await Promise.all([store.loadRuns(), loadVersions()])
 }
+/* ── 自续心跳（2026-09-10）：本页原先只在挂载/操作后拉一次 runs，于是**运行中任务的进度冻在进入
+   那一刻**（用户报「采集源详情里任务历史没有实时抓取进度」）。改与 TasksView 同款：有 running
+   （或受理中的暂停/终止）→ 2s、空闲 → 15s；`schedule()` 幂等（先 clearTimeout 再排，任意时刻
+   至多 1 条链）。数据侧后端零改动 —— `/crawl/tasks?view=runs` 本就带 `_live_overlay` 的进程内实况。
+   顺带把「暂停/终止已受理」也一起刷到终局（清账交给上面的 watch）。 ── */
+const IDLE_TICK = 15000
+const LIVE_TICK = 2000
+let timer = null
+let disposed = false
+function hasLive() {
+  return (pausing.size + stopping.size) > 0 || sourceRuns.value.some(r => r.status === 'running')
+}
+function schedule() {
+  if (disposed || !props.id) return
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(tick, hasLive() ? LIVE_TICK : IDLE_TICK)
+}
+async function tick() {
+  // 有 live 时连 store.sources 一起刷 —— 顶部「运行状态」卡读的是 src.run_state（进程内实况），
+  // 只刷 runs 会让它冻住。与 SourcesView.tickCards 的 2s 双刷同款。
+  try {
+    if (hasLive()) await Promise.allSettled([store.loadRuns(true), store.loadSources(true)])
+    else await store.loadRuns(true)
+  } catch { /* 单跳失败不打断心跳，下一跳自会重试 */ }
+  schedule()
+}
+onBeforeUnmount(() => { disposed = true; if (timer) { clearTimeout(timer); timer = null } })
+
 async function loadRuns() {
   if (!props.id) return
   busyRuns.value = true
   try { await store.loadRuns() }
-  finally { busyRuns.value = false }
+  finally {
+    busyRuns.value = false
+    schedule()   // 幂等：重排下一跳（起 run / 受理暂停终止后立刻提速到 2s）
+  }
 }
 watch(() => props.id, loadRuns, { immediate: true })
 
-/* 状态文案：running/error/cancelled 归一（与任务历史页一致） */
+/* 状态文案：running/error/cancelled/paused/partial/empty 归一（与任务历史页一致）
+   除 running/success 外每个值都必须显式列出：默认分支是「完成」，漏一个就会把
+   未采集到/部分采集/已暂停静默谎报成跑完了。
+   错误列文案不在此处（errText 走 t.error 透出后端写的「已暂停，可继续」，避免三处硬编码漂移）。 */
 function statusText(st) {
-  return st === 'running' ? '运行中' : st === 'error' ? '失败' : st === 'cancelled' ? '已终止' : '完成'
+  return st === 'running' ? '运行中' : st === 'error' ? '失败'
+    : st === 'cancelled' ? '已终止' : st === 'paused' ? '已暂停'
+      : st === 'partial' ? '部分采集' : st === 'empty' ? '未采集到' : '完成'
 }
 
 /* 错误信息：产出 0 也绝不空白（与任务历史页同文案） */
@@ -504,22 +591,67 @@ function errText(t) {
   if (t.status === 'cancelled') return '已手动终止'
   if (t.error) return t.error
   if (_qf(t).all_seen) return '本轮无新增（增量全已见）'
+  if (t.status === 'partial') return '部分页面未提取到内容（已抓部分已保留）'
+  if (t.status === 'empty') return '本轮未提取到任何数据'
   if (t.produced === 0) return '未提取到有效数据'
   return '—'
 }
 
-/* 手动终止运行中任务（二次确认，已抓取部分保留）。账本轮终止 → 归属其连续父行（终止当前轮）。 */
+/* 手动终止运行中任务（**无确认框**，用户 2026-09-10 与暂停/继续同款；不可逆说明移进按钮 title）。
+   账本轮终止 → 归属其连续父行（终止当前轮）。受理后转 spinner，由心跳把行刷成 cancelled 后自动复位。 */
 async function stopTask(r) {
   const runId = taskIdOf(r)
-  if (!(await confirm.ask({ title: `终止任务 #${runId}`, message: `已抓取 ${r.fetched || 0} 条\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
+  if (stopping.has(runId) || busyStop.has(r.id)) return
   busyStop.add(r.id)
   try {
     await store.stopTask(runId)
+    stopping.add(runId)
     await store.loadRuns()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
   } finally {
     busyStop.delete(r.id)
+  }
+}
+
+/* ── 任务暂停：与「终止」共用收手机制（页边界收手 + 已抓部分落库），只差终局状态 paused ──
+   无确认框、点击即发（用户 2026-09-10 定）；后端 "pausing" 只是已受理，故不乐观翻 status，
+   记 run_id 进 pausing 集合 → spinner +「暂停已受理」，行落到 paused 后由 watch 清账。 */
+async function pauseTask(r) {
+  const runId = taskIdOf(r)
+  if (isPausing(r) || busyStop.has(r.id)) return
+  busyStop.add(r.id)
+  try {
+    await store.pauseTask(runId)
+    pausing.add(runId)
+    await store.loadRuns()
+  } catch (e) {
+    app.t(e.message || '暂停失败', 'error')
+  } finally {
+    busyStop.delete(r.id)
+  }
+}
+function isPausing(r) { return pausing.has(taskIdOf(r)) }
+function isStopping(r) { return stopping.has(taskIdOf(r)) }
+watch(() => store.runs, rows => {
+  if (!pausing.size && !stopping.size) return
+  for (const rid of [...pausing, ...stopping]) {
+    const row = (rows || []).find(x => taskIdOf(x) === rid)
+    if (!row || row.status !== 'running') { pausing.delete(rid); stopping.delete(rid) }
+  }
+}, { deep: false })
+
+/* ── 任务继续：轻量语义 = 对该源重新发起一次采集（等价「立即抓取」），不是游标续跑。
+   如实说明（断点续跑 vs 从头重抓 + append 警告）挂按钮 title，见 store.resumeTip —— 无确认框。 ── */
+async function resumeTask(r) {
+  busyRetry.add(r.id)
+  try {
+    await store.runSource(src.value.id)
+    await store.loadRuns()
+  } catch (e) {
+    app.t(e.message || '继续失败', 'error')
+  } finally {
+    busyRetry.delete(r.id)
   }
 }
 

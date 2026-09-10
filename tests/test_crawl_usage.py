@@ -85,18 +85,31 @@ class TestComputeUsage:
         _seed_run(10, 5)                          # success 今天
         _seed_run(4, 0, status="error")           # error 今天
         _seed_run(7, 0, status="cancelled")       # cancelled 今天
+        _seed_run(2, 1, status="paused")          # 任务暂停今天（独立成桶，不折进 cancelled）
+        _seed_run(9, 6, status="partial")         # 部分采集今天（独立成桶，不折进 success）
+        _seed_run(5, 0, status="empty")           # 未采集到今天（独立成桶，不折进 success）
         _seed_run(3, 1, status="error", days_ago=1)  # error 昨天
         u = compute_usage("default")
         by = {d["date"]: d for d in u["daily"]}
         today_key = datetime.now().date().isoformat()
         yesterday_key = (datetime.now() - timedelta(days=1)).date().isoformat()
-        assert by[today_key]["runs"] == 3
+        assert by[today_key]["runs"] == 6
         assert by[today_key]["success"] == 1
+        assert by[today_key]["partial"] == 1
+        assert by[today_key]["empty"] == 1
         assert by[today_key]["error"] == 1
         assert by[today_key]["cancelled"] == 1
+        assert by[today_key]["paused"] == 1
         assert by[yesterday_key]["error"] == 1
-        # 已完成 = 三态之和（running 不在内）
-        assert by[today_key]["success"] + by[today_key]["error"] + by[today_key]["cancelled"] == 3
+        assert by[yesterday_key]["paused"] == 0     # 空天补 0
+        assert by[yesterday_key]["partial"] == 0 and by[yesterday_key]["empty"] == 0
+        # 已完成 = 六态之和（running 不在内）——不变式两层含义：
+        # ① 暂停独立计数（折进 cancelled 会把用户主动暂停谎报成「终止」）；
+        # ② partial/empty 独立计数（折进 success 会把「没抓全/没抓到」谎报成「正常」，
+        #    正是「成功率怎么都是 100%」的根因）。
+        assert (by[today_key]["success"] + by[today_key]["partial"] + by[today_key]["empty"]
+                + by[today_key]["error"] + by[today_key]["cancelled"]
+                + by[today_key]["paused"]) == by[today_key]["runs"]
 
     def test_distinct_tables_counted(self):
         _seed_run(10, 5, target_table="t_a")
@@ -211,6 +224,9 @@ class TestRoutes:
         assert len(j["daily"]) == 14
         today = next(d for d in j["daily"] if d["date"] == datetime.now().date().isoformat())
         assert today["success"] == 1 and today["error"] == 0 and today["cancelled"] == 0
+        assert today["paused"] == 0
+        # 采集成效两态也下发（前端 dayTip/今日概览按六桶渲染，缺键会算出 undefined）
+        assert today["partial"] == 0 and today["empty"] == 0
         assert j["by_source"][0]["source_id"] == "cs_a"
 
     def test_usage_route_paged(self):

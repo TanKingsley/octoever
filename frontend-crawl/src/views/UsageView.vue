@@ -196,11 +196,21 @@ function barPct(v) {
   if (!denom) return 0
   return Math.max(1.2, Math.min(100, ((Number(v) || 0) / denom) * 100))  // 保底 1.2% 让极小份额有条可见
 }
-/* 柱图 hover 提示：带 成功/失败/终止 三态（daily 已按天聚合，running 不在内） */
+/* 柱图 hover 提示：带 成功/部分/空采/失败/终止/暂停 六态（daily 已按天聚合，running 不在内）。
+   六态之和 == runs（后端 usage.py 同一不变式），故 done 非零时明细必然对得上总次数。 */
 function dayTip(d) {
-  const done = (Number(d.success) || 0) + (Number(d.error) || 0) + (Number(d.cancelled) || 0)
+  const done = (Number(d.success) || 0) + (Number(d.partial) || 0) + (Number(d.empty) || 0)
+             + (Number(d.error) || 0) + (Number(d.cancelled) || 0) + (Number(d.paused) || 0)
   const lines = [`${d.date}`, `抓取 ${d.fetched} · 产出 ${d.produced} · 运行 ${d.runs} 次`]
-  if (done) lines.push(`成功 ${d.success || 0} · 失败 ${d.error || 0} · 终止 ${d.cancelled || 0}`)
+  if (done) {
+    let detail = `成功 ${d.success || 0}`
+    // 部分采集/未采集到「有则显」：不占常用提示长度
+    if (Number(d.partial)) detail += ` · 部分 ${d.partial}`
+    if (Number(d.empty)) detail += ` · 空采 ${d.empty}`
+    detail += ` · 失败 ${d.error || 0} · 终止 ${d.cancelled || 0}`
+    if (Number(d.paused)) detail += ` · 暂停 ${d.paused}`
+    lines.push(detail)
+  }
   return lines.join('\n')
 }
 

@@ -219,6 +219,36 @@ class TestFreshness:
         assert _val(metrics.CRAWL_LAST_SUCCESS, "default", sid) == 0
 
 
+# ───────────────────────── 任务收尾分桶（crawl_runs_total） ─────────────────────────
+
+class TestRunOutcomes:
+    def test_paused_is_its_own_bucket(self):
+        """任务暂停独立成桶：runner 把 status 原值直接作 label，paused 不折进 cancelled
+        （折进去等于把用户主动暂停谎报成「终止」）。"""
+        sid = "cs_m_runs_paused"
+        metrics.run_finished(sid, "default", "paused", 1.5)
+        assert _val(metrics.CRAWL_RUNS, "default", sid, "paused") == 1
+        assert _val(metrics.CRAWL_RUNS, "default", sid, "cancelled") == 0
+
+    def test_status_labels_are_distinct(self):
+        """六态各自独立计数（success/partial/empty/error/cancelled/paused 互不串）。"""
+        sid = "cs_m_runs_six"
+        for st in ("success", "partial", "empty", "error", "cancelled", "paused"):
+            metrics.run_finished(sid, "default", st, 0.1)
+        for st in ("success", "partial", "empty", "error", "cancelled", "paused"):
+            assert _val(metrics.CRAWL_RUNS, "default", sid, st) == 1
+
+    def test_partial_empty_not_folded_into_success(self):
+        """采集成效两态独立成桶：折进 success 会让「没抓全/没抓到」在监控面冒充正常
+        （run status 已是 partial/empty，label 必须如实透传）。"""
+        sid = "cs_m_runs_effect"
+        metrics.run_finished(sid, "default", "partial", 0.5)
+        metrics.run_finished(sid, "default", "empty", 0.2)
+        assert _val(metrics.CRAWL_RUNS, "default", sid, "partial") == 1
+        assert _val(metrics.CRAWL_RUNS, "default", sid, "empty") == 1
+        assert _val(metrics.CRAWL_RUNS, "default", sid, "success") == 0
+
+
 # ───────────────────────── /metrics 暴露 ─────────────────────────
 
 def test_metrics_endpoint_exposes_crawl_metrics(_metrics_user):

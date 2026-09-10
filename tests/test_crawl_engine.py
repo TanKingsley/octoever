@@ -1039,6 +1039,65 @@ class TestCancelAndFailures:
         # 上限 ≤20 条
         assert len(stats["failed_urls"]) <= 20
 
+    def test_content_miss_url_recorded_as_extract_sample(self):
+        """正文选择器 0 命中 → 该 URL 进 failed_urls 且带 extract 标记。
+
+        此前空正文只递增 `metrics.parse_fail` 与 `miss_detail` 计数、**不记 URL** —— 于是
+        「部分采集 / 部分页面未提取到内容」在 UI 上只有数字没有清单，用户无从知道是哪几条。
+        """
+        src = _approved_source(
+            type="single_page", seeds=["https://example.com/miss"],
+            allowed_domains=["example.com"], respect_robots=False,
+            parse={"selector": "", "content_selector": ".nope", "pagination": ""},
+        )
+        f = StubFetcher({"https://example.com/miss":
+                         (200, '<html><body><div class="other">不匹配</div></body></html>')})
+        stats: dict = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, tenant_id="default",
+                                      rate_per_min=0, stats=stats))
+        assert items == []                     # 空正文页不产出（既有语义不变）
+        ex = [x for x in stats["failed_urls"] if x.get("extract")]
+        assert [x["url"] for x in ex] == ["https://example.com/miss"]
+        assert ex[0]["reason"].startswith("正文未提取到")
+
+    def test_title_miss_url_recorded_as_extract_sample(self):
+        """标题选择器配了却没命中（已回退 <title>）→ 同样进样本：它比正文 miss 更难自查。"""
+        src = _approved_source(
+            type="single_page", seeds=["https://example.com/page"],
+            allowed_domains=["example.com"], respect_robots=False,
+            parse={"selector": "", "content_selector": ".detail", "pagination": "",
+                   "title_selector": ".nope-title"},
+        )
+        f = StubFetcher({"https://example.com/page": (200, DETAIL_HTML)})
+        stats: dict = {}
+        asyncio.run(run_crawl(src, fetcher=f, tenant_id="default", rate_per_min=0, stats=stats))
+        assert stats["title_selector_miss"] == 1
+        ex = [x for x in stats["failed_urls"] if x.get("extract")]
+        assert [x["url"] for x in ex] == ["https://example.com/page"]
+        assert ex[0]["reason"].startswith("标题选择器未命中")
+
+    def test_failed_urls_fair_split_between_fetch_and_extract(self):
+        """抓取失败与提取失败**分槽**各 ≤10 条。
+
+        否则「正文未提取到」这种同因高频会在前 20 页内一次占满整列，把 HTTP 失败样本整批
+        挤掉 —— 而两类排查方向完全不同（改选择器 vs 查站点可用性），样本里缺哪一类都误导。
+        """
+        miss = [f"https://example.com/m{i}" for i in range(15)]
+        bad = [f"https://example.com/e{i}" for i in range(15)]
+        html = '<html><body><div class="other">x</div></body></html>'
+        f = StubFetcher({u: (200, html) for u in miss} | {u: (500, "") for u in bad})
+        src = _approved_source(
+            type="single_page", seeds=miss + bad,
+            allowed_domains=["example.com"], respect_robots=False,
+            parse={"selector": "", "content_selector": ".nope", "pagination": ""},
+        )
+        stats: dict = {}
+        asyncio.run(run_crawl(src, fetcher=f, tenant_id="default", rate_per_min=0, stats=stats))
+        arr = stats["failed_urls"]
+        n_ex = sum(1 for x in arr if x.get("extract"))
+        assert n_ex == 10 and len(arr) - n_ex == 10   # 两类各占满自己的 10 格（与完成顺序无关）
+        assert len(arr) == 20
+
 
 # ───────────────────────── 自定义字段 + 标题可选源/回退 ─────────────────────────
 

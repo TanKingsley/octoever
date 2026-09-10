@@ -22,19 +22,23 @@ export const TYPE_LABEL = {
 
 /* ── 任务产出去向判定（投放可选化，三个任务面共用）──
    canExportRun：完成态可导出 = 已落库（target_table 非空，跑历史逻辑）
-    或 未落库 success 且产出>0（none/file 留存快照/artifact 可生成导出）；
-   needsDelivery：未落库且留存数据 → 可跑后推送落库（打开投放抽屉）。 */
+    或 未落库「有产出」的完成态（success/partial —— partial 有部分产出同样该能导）
+    且产出>0（none/file 留存快照/artifact 可生成导出）；
+   needsDelivery：未落库且留存数据 → 可跑后推送落库（打开投放抽屉）。
+   注意只放行 success/partial，**不是** `produced > 0`：cancelled/error/paused 的产出今日不可导，
+   放开属扩大改动面。empty 恒 produced==0，天然不通过。 */
+const EXPORTABLE_STATUS = ['success', 'partial']
 export function canExportRun(t) {
   if (!t || t.status === 'running') return false
   if (t.target_table) return true
   // 持续任务父行（continuous=1）：produced=多轮累计，最近一轮即使失败/空，累计数据仍可导整份
   if (t.continuous) return (Number(t.produced) || 0) > 0
-  return t.status === 'success' && (Number(t.produced) || 0) > 0
+  return EXPORTABLE_STATUS.includes(t.status) && (Number(t.produced) || 0) > 0
 }
 export function needsDelivery(t) {
   if (!t || t.target_table || t.status === 'running') return false
   if (t.continuous) return (Number(t.produced) || 0) > 0
-  return t.status === 'success' && (Number(t.produced) || 0) > 0
+  return EXPORTABLE_STATUS.includes(t.status) && (Number(t.produced) || 0) > 0
 }
 
 /* 采集源类型实时注释（表单「采集源类型」下拉下方展示） */
@@ -216,6 +220,17 @@ export const useSourceStore = defineStore('sources', () => {
     return j
   }
 
+  /* 复制采集源（editor+）：POST /sources/{id}/duplicate，服务端读**未脱敏**原源全量拷贝
+     （含 cookies/headers/代理/conn 口令），副本落 draft/未启用并走正常审批，响应仍脱敏。
+     body 必须给 {}（后端 payload 是可选 dict，空 body 在部分客户端会 422）。 */
+  async function duplicateSource(id, name = '') {
+    const r = await app.api('/api/v1/crawl/sources/' + id + '/duplicate',
+                            { method: 'POST', body: name ? { name } : {} })
+    const j = await r.json()
+    await loadAll()
+    return j
+  }
+
   async function loadUsage(page = 1, pageSize = 50, silent = false) {
     try {
       const r = await app.api(`/api/v1/crawl/usage?page=${page}&page_size=${pageSize}`, { _silent: silent })
@@ -324,7 +339,9 @@ export const useSourceStore = defineStore('sources', () => {
     if (opts.status) p.set('status', opts.status)
     if (opts.time) p.set('time', opts.time)
     const qs = p.toString()
-    const r = await app.api('/api/v1/crawl/tasks' + (qs ? '?' + qs : ''))
+    // opts.silent：后台心跳轮询用（TasksView 2s/15s 自适应心跳）—— 失败不弹 toast，
+    // 否则后端抖动时按心跳频率刷屏；与 loadSources/loadRuns 的 silent 位置参数同精神。
+    const r = await app.api('/api/v1/crawl/tasks' + (qs ? '?' + qs : ''), { _silent: opts.silent === true })
     const j = await r.json()
     tasks.value = j.items || []
     tasksTotal.value = j.total || 0
@@ -347,6 +364,14 @@ export const useSourceStore = defineStore('sources', () => {
 
   async function stopTask(runId) {
     const r = await app.api('/api/v1/crawl/tasks/' + runId + '/stop', { method: 'POST' })
+    return r.json()
+  }
+
+  /* 任务暂停：与 stopTask 同构 —— 后端与「终止」共用同一套协作式收手机制（页边界收手 +
+     已抓部分落库），只差终局状态 status=paused（任务历史可点「继续」）。
+     返回 "pausing"（已受理）而非 "paused"：引擎在页边界才收手，由轮询把行刷成 paused。 */
+  async function pauseTask(runId) {
+    const r = await app.api('/api/v1/crawl/tasks/' + runId + '/pause', { method: 'POST' })
     return r.json()
   }
 
@@ -499,17 +524,39 @@ export const useSourceStore = defineStore('sources', () => {
     return r.json()
   }
 
+  /* ── 增量白名单 + 「继续」按钮文案（**三处入口共用**，勿再写第 4 份）──
+     白名单与后端 engine._INCREMENTAL_TYPES 同口径；continue 的三处入口
+     （任务历史 / 任务详情抽屉 / 采集源详情·本源任务历史）此前各抄一份 effIncr + 各弹一个
+     确认框 —— 2026-09-10 用户两次追问「仍有弹窗」，根因就是漏改了后两处。
+     现在文案单源，改一处即全改。 */
+  function canSkipSeen(t) {
+    const s = sources.value.find(x => x.id === (t && t.source_id))
+    return !!(s && s.incremental === true && ['list_page', 'sitemap'].includes(s.type))
+  }
+  /* 「继续」按钮 title 的如实说明（原为各页 confirm 弹窗的正文）：不弹窗，直接挂按钮上
+     （用户 2026-09-10：「不需要弹窗提示，直接通过按钮的变化来看就行」）。 */
+  function resumeTip(t) {
+    const s = sources.value.find(x => x.id === (t && t.source_id))
+    const how = canSkipSeen(t)
+      ? '该源已开「增量」：跳过已抓过的 URL（断点续跑）；列表页仍会重走一遍。'
+      : '该源未开「增量」：无法跳过已抓 URL，将从首页重新抓取一遍。'
+    const dup = (s && s.output && s.output.conflict_strategy === 'append')
+      ? '\n注意：该源落库冲突策略为「追加」，重复抓到的行会再追加一份。' : ''
+    return `继续抓取：新建一条任务记录重新采集该源（之前已抓取的部分照常保留）。\n${how}${dup}`
+  }
+
   return {
     sources, pending, versions, runs, recentTasks, mergedTasks, tasks, tasksTotal, tasksAllTotal, taskSums, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
+    canSkipSeen, resumeTip,
     isSuper, canEdit, isTemplateManager, kpis, username,
     runItems, versionStats, dedupTotal,
     mySubmissions,
     adminDatasources, adminDsLoaded,
-    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadMergedTasks, loadTasks, loadRun, stopTask,
+    loadAll, loadCrawlConfig, loadQuota, loadTemplates, loadUsage, loadSources, loadVersions, loadRuns, loadRecentTasks, loadMergedTasks, loadTasks, loadRun, stopTask, pauseTask,
     isContinuousTask, roundLive, roundNo, taskIdOf,
     fetchAdminDatasources, getDeliveryMeta, deliverToDb, exportRun,
     setExtractionLink, setAutoApprove,
-    saveSource, removeSource, submitSource, approveSource, rejectSource,
+    saveSource, duplicateSource, removeSource, submitSource, approveSource, rejectSource,
     runSource, runSourceMuted, deleteTasks, toggleEnabled, resumeSource, resetSeen, restoreVersion, removeVersion, getVersionDetail,
     templateInfo, saveTemplate, removeTemplate, duplicateTemplate,
   }

@@ -80,6 +80,29 @@ def _access_of(ds: dict) -> dict:
     return ac if isinstance(ac, dict) else default_access()
 
 
+# 站点档「可对外回显」的传输键子集 —— 供 API 只读展示已归属源的真实生效值（前端「随站点」限速）。
+# **刻意不含 proxy/proxies**：站点级代理地址可内嵌 user:pass@，属凭据，与 redact.py 对源级
+# fetch 的处置同口径（API 边界不回流凭据）。故本站点回显块 ≠ 运行期合并口径，运行期
+# effective_source 仍按键全量覆盖（含代理）。
+SITE_DISPLAY_KEYS = ("rate_per_min", "timeout", "retry", "render")
+
+
+def site_transport_display(ds: dict) -> dict:
+    """站点 access 的**脱敏**传输子集（rate_per_min/timeout/retry/render）。
+
+    仅用于 API 只读回显：已归属源的传输配置在写入时就被 `source_store._strip_transport`
+    剥离，源级 fetch 里**根本没有** rate_per_min 键 —— 前端若按 `fetch.rate_per_min || 0`
+    兜底会把「无此键」显示成 `0 次/分`，而 0 是合法的「不限速」值，语义被混淆。缺子键/
+    None → 回退默认档（与 effective_source 同口径，杜绝 None 漂进回显）。
+    """
+    ac = _access_of(ds if isinstance(ds, dict) else {})
+    out: dict = {}
+    for k in SITE_DISPLAY_KEYS:
+        v = ac.get(k)
+        out[k] = copy.deepcopy(DEFAULT_ACCESS.get(k) if v is None else v)
+    return out
+
+
 # ---- 纯判定 ----
 
 def _now_iso() -> str:

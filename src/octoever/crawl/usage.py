@@ -106,7 +106,8 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
         for i in range(_DAILY_WINDOW):
             d = (start + timedelta(days=i)).isoformat()
             day_map[d] = {"date": d, "runs": 0, "fetched": 0, "produced": 0,
-                          "success": 0, "error": 0, "cancelled": 0}
+                          "success": 0, "partial": 0, "empty": 0,
+                          "error": 0, "cancelled": 0, "paused": 0}
 
         # 口径=occurrences：日图不把 continuous 父行累计当"当天发生"（否则每轮后日图虚增）。
         # 由 非 continuous crawl_runs 行（manual + 历史 legacy schedule）∪ 账本 crawl_run_rounds 两源按天相加。
@@ -119,8 +120,11 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
                 cell["fetched"] += int(r.fetched or 0)
                 cell["produced"] += int(r.produced or 0)
                 cell["success"] += int(r.success or 0)
+                cell["partial"] += int(r.partial or 0)
+                cell["empty"] += int(r.empty or 0)
                 cell["error"] += int(r.error or 0)
                 cell["cancelled"] += int(r.cancelled or 0)
+                cell["paused"] += int(r.paused or 0)
 
         def _day_select(model):
             return [
@@ -128,10 +132,16 @@ def compute_usage(tenant_id: str, page: int = 1, page_size: int = 50) -> dict:
                 func.count(model.id).label("runs"),
                 func.coalesce(func.sum(model.fetched), 0).label("fetched"),
                 func.coalesce(func.sum(model.produced), 0).label("produced"),
-                # 成功/失败/终止按天聚合（running 不进这三者，口径=已完成执行）
+                # 完成态按天聚合（running 不进这几者，口径=已完成执行）。
+                # 不变式：success+partial+empty+error+cancelled+paused == runs（runs 计全部行）。
+                # 各桶互不折叠：partial/empty 是 2026-09-10 新拆的采集成效态（部分采集/未采集到），
+                # 折进 success 等于把「没抓到东西」谎报成「正常」；paused 同理不折进 cancelled。
                 func.coalesce(func.sum(case((model.status == "success", 1), else_=0)), 0).label("success"),
+                func.coalesce(func.sum(case((model.status == "partial", 1), else_=0)), 0).label("partial"),
+                func.coalesce(func.sum(case((model.status == "empty", 1), else_=0)), 0).label("empty"),
                 func.coalesce(func.sum(case((model.status == "error", 1), else_=0)), 0).label("error"),
                 func.coalesce(func.sum(case((model.status == "cancelled", 1), else_=0)), 0).label("cancelled"),
+                func.coalesce(func.sum(case((model.status == "paused", 1), else_=0)), 0).label("paused"),
             ]
 
         day_cut = datetime.combine(start, datetime.min.time())

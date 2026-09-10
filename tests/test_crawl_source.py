@@ -1109,3 +1109,126 @@ class TestComplianceParseRules:
         ok, detail = asyncio.run(_selector_check(src, fake_fetcher, 5, "OctoEverDataBot/1.0"))
         assert ok is True and "跳过" in detail
         assert calls == []  # 不发起任何探测请求
+
+
+# ───────────────────────── 采集源复制（POST /sources/{id}/duplicate）─────────────────────────
+
+class TestDuplicateSource:
+    """复制 = 服务端读**未脱敏**原源全量拷贝 → 复用 create() 落一条新 draft 源。
+
+    核心断言是**凭据保真**：前端预填再 POST 这条路必然丢凭据（写侧「空值保留」按 source_id
+    回填存量，新源没有存量可回填），所以复制只能由后端做 —— 这条测试就是防日后有人
+    「顺手」把实现挪回前端。
+    """
+
+    @staticmethod
+    def _with_credentials(**over):
+        return _new_source(
+            name="含凭据源",
+            fetch={
+                "rate_per_min": 33, "timeout": 22, "retry": 3,
+                "cookies": {"sid": "s3cr3t-cookie"},
+                "login": {"username": "robot", "password": "p@ss"},
+                "proxy": "http://user:pass@proxy.example:8080",
+                "proxies": ["http://p1:1", "http://p2:2"],
+                "headers": {"Authorization": "Bearer sk-abc", "X-Trace": "t1"},
+            },
+            output={
+                "mode": "db", "target_table": "t_demo", "conflict_strategy": "update",
+                "conn": {"db_type": "mysql", "host": "db.example", "port": "3306",
+                         "user": "u", "pass": "conn-secret", "db_name": "d"},
+            },
+            **over,
+        )
+
+    def test_duplicate_copies_all_config_and_credentials(self, _users):
+        c = _client("crawl_editor")
+        base = c.post("/api/v1/crawl/sources", json=self._with_credentials()).json()
+        # 复制前先搅乱运行时态：副本必须重置而非继承
+        get_crawl_source_store().update_runtime(STORE, base["id"], {
+            "drift_state": {"consecutive_low": 5, "last_rate": 12.0, "last_checked_at": "x", "triggered": True},
+            "anti_crawl": {"paused": True, "paused_at": "x", "paused_until": "y",
+                           "pause_reason": "反爬", "consecutive_blocks": 9, "last_blocked_at": "x"},
+        })
+
+        r = c.post(f"/api/v1/crawl/sources/{base['id']}/duplicate")
+        assert r.status_code == 200
+        dup = r.json()
+
+        # ① 身份/审批态：全新 id、副本名、draft、未启用、不继承审批
+        assert dup["id"] != base["id"]
+        assert dup["name"] == "含凭据源（副本）"
+        assert dup["status"] == STATUS_DRAFT
+        assert dup["enabled"] is False
+        assert dup["approved_by"] == "" and dup["approved_at"] == ""
+
+        # ② 业务配置逐键相等
+        for k in ("type", "seeds", "allowed_domains", "data_source_id", "respect_robots",
+                  "user_agent", "parse", "parse_rules", "schedule", "incremental",
+                  "content_crypt", "fetch_limit", "raw_retention_days", "crawl", "drift", "alerts"):
+            assert dup[k] == base[k], f"复制丢失/篡改了 {k}"
+
+        # ③ 运行时态重置（不继承原源的漂移/反爬暂停）
+        fresh = get_crawl_source_store().get(STORE, dup["id"])
+        assert fresh["drift_state"]["consecutive_low"] == 0
+        assert fresh["drift_state"]["triggered"] is False
+        assert fresh["anti_crawl"]["paused"] is False
+        assert fresh["anti_crawl"]["consecutive_blocks"] == 0
+        assert fresh["last_check"] == {"status": "", "checked_at": "", "items": []}
+
+        # ④ 响应已脱敏（凭据不回流前端）
+        assert dup["fetch"]["cookies"] == {}
+        assert dup["fetch"]["login"] == {}
+        assert dup["fetch"]["proxy"] == ""
+        assert dup["fetch"]["proxies"] == []
+        assert "Authorization" not in dup["fetch"]["headers"]
+        assert dup["fetch"]["headers"]["X-Trace"] == "t1"  # 普通头保留回显
+        assert dup["output"]["conn"]["pass"] == ""
+
+        # ⑤ 凭据保真（store 直读，绕过脱敏）—— 这条是前端预填方案做不到的
+        orig = get_crawl_source_store().get(STORE, base["id"])
+        assert fresh["fetch"]["cookies"] == orig["fetch"]["cookies"] == {"sid": "s3cr3t-cookie"}
+        assert fresh["fetch"]["login"] == orig["fetch"]["login"] == {"username": "robot", "password": "p@ss"}
+        assert fresh["fetch"]["proxy"] == orig["fetch"]["proxy"] == "http://user:pass@proxy.example:8080"
+        assert fresh["fetch"]["proxies"] == orig["fetch"]["proxies"] == ["http://p1:1", "http://p2:2"]
+        assert fresh["fetch"]["headers"]["Authorization"] == "Bearer sk-abc"
+        assert fresh["fetch"]["headers"]["X-Trace"] == "t1"
+        assert fresh["output"]["conn"]["pass"] == "conn-secret"
+        # 传输参数也原样带过（未归属源不被 _strip_transport 剥离）
+        assert fresh["fetch"]["rate_per_min"] == 33
+        assert fresh["fetch"]["timeout"] == 22
+
+        # ⑥ 原源未被改动
+        assert orig["name"] == "含凭据源"
+        assert orig["drift_state"]["consecutive_low"] == 5
+
+    def test_duplicate_name_override(self, _users):
+        c = _client("crawl_editor")
+        base = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        r = c.post(f"/api/v1/crawl/sources/{base['id']}/duplicate", json={"name": "  改名的副本  "})
+        assert r.status_code == 200
+        assert r.json()["name"] == "改名的副本"
+
+    def test_duplicate_empty_body_uses_default_name(self, _users):
+        """前端一律发 {}（部分客户端空 body 会 422）—— 无 name 时回落「原名（副本）」。"""
+        c = _client("crawl_editor")
+        base = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        r = c.post(f"/api/v1/crawl/sources/{base['id']}/duplicate", json={})
+        assert r.status_code == 200
+        assert r.json()["name"] == "示例列表页（副本）"
+
+    def test_duplicate_viewer_forbidden(self, _users):
+        c = _client("crawl_editor")
+        base = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        r = _client("crawl_viewer").post(f"/api/v1/crawl/sources/{base['id']}/duplicate")
+        assert r.status_code == 403
+
+    def test_duplicate_requires_token(self, _users):
+        c = _client("crawl_editor")
+        base = c.post("/api/v1/crawl/sources", json=_sample_source()).json()
+        r = TestClient(app).post(f"/api/v1/crawl/sources/{base['id']}/duplicate")
+        assert r.status_code == 401
+
+    def test_duplicate_missing_source_404(self, _users):
+        r = _client("crawl_editor").post("/api/v1/crawl/sources/cs_nope/duplicate")
+        assert r.status_code == 404

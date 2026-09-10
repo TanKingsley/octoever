@@ -58,7 +58,12 @@ class CrawlRun(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     source_id: Mapped[str] = mapped_column(String(32), index=True)
     source_name: Mapped[str] = mapped_column(String(128), default="")  # 冗余源名，删源后仍可读
-    status: Mapped[str] = mapped_column(String(20), default="running")  # running | success | error | cancelled
+    # status：running | success | partial | empty | error | cancelled | paused
+    # paused = **任务暂停**（用户主动「暂停」，与 cancelled 共用收手机制），任务历史可点「继续」。
+    # partial = 部分采集（有产出但不完整：漏抓详情页 / 有请求失败页）；empty = 未采集到
+    # （本轮 0 产出且非增量空轮）—— 二者由 runner._resolve_status 依质量事实判定，**不进告警
+    # 与自动重试谓词**（那些只认 error）。无 CHECK/枚举约束，新增取值无需迁移（String(20) 容得下）。
+    status: Mapped[str] = mapped_column(String(20), default="running")
     trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual | schedule
     started_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
@@ -105,6 +110,9 @@ class CrawlRound(Base):
     source_name: Mapped[str] = mapped_column(String(128), default="")
     round_no: Mapped[int] = mapped_column(Integer, default=0)
     trigger: Mapped[str] = mapped_column(String(20), default="schedule")  # schedule | schedule_retry
+    # 轮次账本状态：running | success | partial | empty | error | cancelled —— **不含 paused**：
+    # 持续任务不支持暂停（父行会被下一 tick 刷回 running），故轮次永远不会落在 paused。
+    # partial/empty 与 CrawlRun 同义（轮次收尾原样透传 runner 判定出的 status）。
     status: Mapped[str] = mapped_column(String(20), default="running")
     started_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

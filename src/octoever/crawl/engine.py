@@ -389,17 +389,29 @@ async def run_crawl(
     if stats is not None:
         for _k in ("list_total", "list_hit", "detail_total", "content_hit"):
             stats.setdefault(_k, 0)
-        stats.setdefault("failed_urls", [])  # [{url, reason}] 失败 URL 样本（≤20 条）
+        stats.setdefault("failed_urls", [])  # [{url, reason, extract?}] 失败 URL 样本（≤20 条，抓取/提取两类各≤10）
         stats.setdefault("seen_skipped", 0)  # 增量：基线已见、本轮跳过（未抓）
         stats.setdefault("seen_new", 0)      # 增量：本轮新抓并记入基线的 detail
 
-    def _record_fail(url: str, reason: str) -> None:
-        """失败 URL 样本收集：仅统计抓取层面的失败（连接错误/HTTP 错误），跳过类不算。"""
+    def _record_fail(url: str, reason: str, extract: bool = False) -> None:
+        """失败 URL 样本收集 `[{url, reason}]`。
+
+        `extract=True` = **提取层面**失败（页面抓到了、选择器 0 命中），与抓取层面（连接错误 /
+        HTTP 错误 / 黑名单跳过）同列展示但**分槽计数**：两类各留 10 个名额。不这样分，
+        「正文未提取到」这种同因高频会在前 20 页内一次占满整列，把 HTTP 失败样本整批挤掉 ——
+        而两者排查方向完全不同（改选择器 vs 查站点可用性），样本里缺哪一类都误导。
+        """
         if stats is None:
             return
         arr = stats["failed_urls"]
-        if len(arr) < 20:
-            arr.append({"url": url, "reason": reason})
+        if len(arr) >= 20:
+            return
+        if sum(1 for x in arr if bool(x.get("extract")) == extract) >= 10:
+            return
+        item = {"url": url, "reason": reason}
+        if extract:
+            item["extract"] = True
+        arr.append(item)
 
     status = source.get("status")
     if not preview and (status != "approved" or not source.get("enabled")):
@@ -560,6 +572,9 @@ async def run_crawl(
         """
         if not (eff_parse.get("title_selector") or "").strip():
             return
+        # 同样进 URL 样本：标题 miss 比正文 miss 更难自查（页面看着有标题，其实是 <title> 兜底），
+        # 计数之外还要能定位到具体页面。
+        _record_fail(url, "标题选择器未命中（已回退 <title>/h1）", extract=True)
         if stats is not None:
             stats["title_selector_miss"] = stats.get("title_selector_miss", 0) + 1
             if stats["title_selector_miss"] == 1:
@@ -1262,6 +1277,10 @@ async def run_crawl(
                 count_this = count_content or bool(eff_cs)
                 if count_this and not (text or "").strip():
                     metrics.parse_fail(source_id, tenant_id, "detail")
+                    # 提取失败也进 URL 样本：否则「部分采集 / 部分页面未提取到内容」在 UI 上
+                    # 只有 `miss_detail` 计数、没有清单，用户无从知道是哪几条（此前只有抓取
+                    # 层面的失败才有 URL 可看）。`count_this` 为假（正文开关关掉）时不记。
+                    _record_fail(u, "正文未提取到（内容选择器未命中）", extract=True)
                 if stats is not None and count_this:
                     stats["detail_total"] += 1
                     if (text or "").strip():

@@ -28,7 +28,9 @@ describe('loadTasks（G3 服务端分页）', () => {
       json: async () => ({ items: [{ id: 9 }, { id: 8 }], total: 5 }),
     })
     await store.loadTasks({ page: 1, pageSize: 10, sourceId: 'cs_a', status: 'error', time: '7d' })
-    expect(api).toHaveBeenCalledWith('/api/v1/crawl/tasks?page=1&page_size=10&source_id=cs_a&status=error&time=7d')
+    // 第二参 = 错误提示开关（心跳轮询传 {_silent:true} 防 toast 刷屏）；手动加载恒 false
+    expect(api).toHaveBeenCalledWith('/api/v1/crawl/tasks?page=1&page_size=10&source_id=cs_a&status=error&time=7d',
+      { _silent: false })
     expect(store.tasks).toEqual([{ id: 9 }, { id: 8 }])
     expect(store.tasksTotal).toBe(5)
   })
@@ -37,8 +39,15 @@ describe('loadTasks（G3 服务端分页）', () => {
     const { app, store } = freshStores()
     const api = vi.spyOn(app, 'api').mockResolvedValue({ json: async () => ({ items: [], total: 0 }) })
     await store.loadTasks({})
-    expect(api).toHaveBeenCalledWith('/api/v1/crawl/tasks')
+    expect(api).toHaveBeenCalledWith('/api/v1/crawl/tasks', { _silent: false })
     expect(store.tasksAllTotal).toBe(0)
+  })
+
+  it('silent:true → 透传 {_silent:true}（心跳轮询不弹错）', async () => {
+    const { app, store } = freshStores()
+    const api = vi.spyOn(app, 'api').mockResolvedValue({ json: async () => ({ items: [], total: 0 }) })
+    await store.loadTasks({ silent: true })
+    expect(api).toHaveBeenCalledWith('/api/v1/crawl/tasks', { _silent: true })
   })
 
   it('筛选时不覆盖 tasksAllTotal（保留「全部」基数，header x/全部 用）', async () => {

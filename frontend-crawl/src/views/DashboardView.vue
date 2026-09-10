@@ -87,6 +87,7 @@
             <div class="wb-panel wb-today">
               <div class="wb-panel-head">
                 <div class="wb-panel-title">今日抓取概览</div>
+                <span class="wb-today-prod" title="今日增量产出（去重后条目数）">{{ todayProduced.toLocaleString() }} 条产出</span>
                 <a class="wb-panel-link" @click="go('/tasks')">任务历史</a>
               </div>
               <div class="wb-today-stats">
@@ -95,12 +96,16 @@
                   <div class="wb-today-val ok">{{ todaySuccess.toLocaleString() }}</div>
                 </div>
                 <div class="wb-today-stat">
-                  <div class="wb-today-lbl">失败</div>
-                  <div class="wb-today-val err">{{ todayFailed.toLocaleString() }}</div>
+                  <div class="wb-today-lbl">部分采集</div>
+                  <div class="wb-today-val partial">{{ todayPartial.toLocaleString() }}</div>
                 </div>
                 <div class="wb-today-stat">
-                  <div class="wb-today-lbl">增量产出</div>
-                  <div class="wb-today-val prod">{{ todayProduced.toLocaleString() }}</div>
+                  <div class="wb-today-lbl">未采集到</div>
+                  <div class="wb-today-val empty">{{ todayEmpty.toLocaleString() }}</div>
+                </div>
+                <div class="wb-today-stat">
+                  <div class="wb-today-lbl">失败</div>
+                  <div class="wb-today-val err">{{ todayFailed.toLocaleString() }}</div>
                 </div>
               </div>
               <div class="wb-today-chart-wrap">
@@ -389,6 +394,10 @@ const PIPE_LINE_SOLID = [
 const daily = computed(() => (store.usage && store.usage.daily) || [])
 const todayDaily = computed(() => daily.value[daily.value.length - 1] || {})  // daily 恒含今天，末位即今日
 const todaySuccess = computed(() => Number(todayDaily.value.success) || 0)
+/* 采集成效两态（2026-09-10）：部分采集（有产出但不完整）/ 空采（一条都没提出）。
+   两者原先都混在「成功」里，用户看到的「全是 100%」就是这么来的。 */
+const todayPartial = computed(() => Number(todayDaily.value.partial) || 0)
+const todayEmpty = computed(() => Number(todayDaily.value.empty) || 0)
 const todayFailed = computed(() => Number(todayDaily.value.error) || 0)
 const todayProduced = computed(() => Number(todayDaily.value.produced) || 0)
 
@@ -469,6 +478,8 @@ const statusTasks = computed(() => {
 function taskPct(t) {
   if (t.status === 'running') return null
   if (t.status === 'error' || t.status === 'cancelled') return 100
+  // 空采：产出 0 → 进度条真正归零（此前 success+0产出 会走下面 f>0 分支得 0，但 f==0 时返回 100 是假象）
+  if (t.status === 'empty') return 0
   const f = Number(t.fetched) || 0
   return f ? Math.min(100, Math.round((Number(t.produced) || 0) / f * 100)) : 100
 }
@@ -476,6 +487,9 @@ function statusColor(s) {
   if (s === 'running') return 'var(--wb-ts-running)'
   if (s === 'success') return 'var(--wb-ts-success)'
   if (s === 'error') return 'var(--wb-ts-error)'
+  if (s === 'paused') return 'var(--wb-ts-paused)'   // 任务暂停（可「继续」）：不回落成终止雾蓝灰
+  if (s === 'partial') return 'var(--wb-ts-partial)' // 部分采集：琥珀，与正常绿/失败红都可区分
+  if (s === 'empty') return 'var(--wb-ts-empty)'     // 未采集到：暗琥珀，不回落成终止雾蓝灰
   return 'var(--wb-ts-cancelled)'
 }
 function tintOf(s) { return `color-mix(in srgb, ${statusColor(s)} 14%, transparent)` }
@@ -483,12 +497,18 @@ function stateIcon(t) {
   if (t.status === 'success') return app.icons.check
   if (t.status === 'error') return app.icons.alert
   if (t.status === 'cancelled') return app.icons.clock
+  if (t.status === 'paused') return app.icons.pause      // 不回落成 play（play 会被读成「待运行/可开始」）
+  if (t.status === 'partial') return app.icons.alert     // 部分采集：默认分支会回落 play（读成「待运行」）
+  if (t.status === 'empty') return app.icons.clock
   return app.icons.play
 }
 /* 任务运行状态卡内文案（同任务历史口径）：
-   runStatus=状态文字；runWhen=开始时间紧凑 MM-DD HH:MM；runFail=失败 URL 数（failed_urls） */
+   runStatus=状态文字；runWhen=开始时间紧凑 MM-DD HH:MM；
+   runFail=失败 URL **样本**数（failed_urls，含抓取失败 + 选择器未命中，列上限 20 —— 不是真实失败总数） */
 function runStatus(s) {
-  return s === 'running' ? '运行中' : s === 'error' ? '失败' : s === 'cancelled' ? '已终止' : '完成'
+  return s === 'running' ? '运行中' : s === 'error' ? '失败'
+    : s === 'cancelled' ? '已终止' : s === 'paused' ? '已暂停'
+      : s === 'partial' ? '部分采集' : s === 'empty' ? '未采集到' : '完成'
 }
 function runWhen(t) {
   const s = String(t.started_at || t.finished_at || '').replace('T', ' ')
@@ -505,12 +525,12 @@ function taskNameTip(t) {
 function statTip(t, kind) {
   const run = t.status === 'running'
   if (!isCont(t)) {
-    if (kind === 'fail') return '本次抓取失败的 URL 数：' + fullV(runFail(t))
+    if (kind === 'fail') return '本次失败 URL 样本数（含抓取失败与选择器未命中，列上限 20）：' + fullV(runFail(t))
     const v = Number(t[kind === 'fetched' ? 'fetched' : 'produced']) || 0
     return (kind === 'fetched' ? '本次成功抓取的页面数：' : '本次落库产出条数：') + fullV(v) +
       (run ? '（运行中实时爬升）' : '')
   }
-  if (kind === 'fail') return '最近一轮抓取失败的 URL 数：' + fullV(runFail(t))
+  if (kind === 'fail') return '最近一轮失败 URL 样本数（含抓取失败与选择器未命中，列上限 20）：' + fullV(runFail(t))
   const v = Number(t[kind === 'fetched' ? 'fetched' : 'produced']) || 0
   const lv = rl(t)
   const live = lv && (lv.fetched || lv.produced)

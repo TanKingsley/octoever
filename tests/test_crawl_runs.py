@@ -1379,7 +1379,11 @@ class TestRunLeaseTakeover:
 
     @staticmethod
     def _fake_engine(monkeypatch, fetched=1):
-        """引擎换假实现：立即完成、零产出 → 不触碰业务库/landing（空产出 persist 短路）。"""
+        """引擎换假实现：立即完成、零产出 → 不触碰业务库/landing（空产出 persist 短路）。
+
+        零产出 → 终局状态由 _resolve_status 判为 **empty**（v0.52 起；旧口径是无条件 success）。
+        本类用例只关心「锁接管 / 释放」，故断言统一用 empty 表示「正常收尾、非 error」。
+        """
         import octoever.crawl.engine as crawl_engine
 
         async def _fake(source, **kw):
@@ -1415,7 +1419,7 @@ class TestRunLeaseTakeover:
         old = get_run("default", crashed)
         assert old["status"] == "error"
         assert "接管" in (old["error"] or "")                 # 接管残留标记
-        assert get_run("default", out["new_id"])["status"] == "success"
+        assert get_run("default", out["new_id"])["status"] == "empty"  # 假引擎零产出 → empty
 
     def test_continuous_crash_residue_parent_reclaimed(self, monkeypatch):
         """持续父行崩溃残留 → launch_run(continuous=True) 接管父行 + 级联旧账本轮 error + 开新轮。"""
@@ -1436,7 +1440,8 @@ class TestRunLeaseTakeover:
 
         asyncio.run(_main())
         parent = get_run("default", parent_id)
-        assert parent["continuous"] is True and parent["status"] == "success"  # 新轮成功 → resting
+        # 新轮正常收尾（假引擎零产出 → empty）→ 父行 resting；empty 不拦下一 tick（只拦 error）
+        assert parent["continuous"] is True and parent["status"] == "empty"
         session = get_meta_session()
         try:
             rounds = session.query(CrawlRound).filter(CrawlRound.run_id == parent_id).all()
@@ -1446,7 +1451,7 @@ class TestRunLeaseTakeover:
         old_round = next(x for x in rounds if x.id == round1_id)
         assert old_round.status == "error"
         assert "接管" in (old_round.error or "")              # 级联旧账本轮标失效
-        assert any(x.status == "success" for x in rounds)
+        assert any(x.status == "empty" for x in rounds)       # 接管新轮正常收尾（零产出）
 
     def test_live_holder_blocked_same_source(self, monkeypatch):
         """活实例正持 run 锁（多实例模拟）→ launch_run 抢锁失败 RuntimeError，不靠 age 启发。"""
@@ -1468,7 +1473,7 @@ class TestRunLeaseTakeover:
             await self._wait_terminal(res["run_id"])
 
         asyncio.run(_main())
-        assert get_run("default", out["run_id"])["status"] == "success"
+        assert get_run("default", out["run_id"])["status"] == "empty"  # 假引擎零产出 → empty
 
     def test_lease_released_after_normal_finish(self, monkeypatch):
         """正常收尾释放 run 锁 → 结束后同源可立即再启动（防 release 泄漏把源永久卡死）。"""
@@ -1484,4 +1489,4 @@ class TestRunLeaseTakeover:
             return r2["run_id"]
 
         run2 = asyncio.run(_main())
-        assert get_run("default", run2)["status"] == "success"
+        assert get_run("default", run2)["status"] == "empty"  # 假引擎零产出 → empty

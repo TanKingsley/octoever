@@ -595,7 +595,7 @@ def list_runs(tenant_id: str, source_id: str | None = None, page: int = 1,
     """任务列表（started_at 倒序），支持分页 + 状态/时间过滤。返回 (items, total)。
 
     - page / page_size：分页（page_size 上限 500，服务端翻页，前端不再全量拉取）
-    - status：running / success / error / cancelled（空 = 全部）
+    - status：running / success / partial / empty / error / cancelled / paused（空 = 全部）
     - time_range：1h / 24h / 7d（按 started_at 最近 N 小时）或 YYYY-MM-DD（该自然日，空 = 全部）
     """
     session = get_meta_session()
@@ -641,6 +641,15 @@ def list_occurrences(tenant_id: str, source_id: str | None = None, page: int = 1
     持续任务父行（continuous=1，累计行）**不是 occurrence**，不在此列——它代表"一条持续任务"
     而非一次执行；一次执行 = manual/历史 schedule 行 或 持续任务的一轮（账本行）。账本行形状对齐
     crawl_runs 行（多 round_of 指向所属父行）。供近期事件线/热力图/按源明细（view=runs）消费。
+
+    **分页下推**：两表各按 (started_at DESC, id DESC) 取 top-N（N = 页尾下标 = (page-1)*size+size），
+    内存合并后切页 —— 不再把全量历史 `.all()` 回来再排（旧实现的开销随历史总量增长，而调用方
+    view=runs 是按 2s 轮询的）。正确性：并集的 top-N 只可能来自各表自身的 top-N（若 x 属并集
+    top-N 且在 A 表，则排在 x 前的并集元素不足 N 个，故 A 表内排在 x 前的也不足 N 个），故两侧
+    截断不改变前 N 名；合并仍用同一 key、同一拼接顺序（runs 在前、rounds 在后）+ Python stable sort
+    → 页内结果与旧全量实现逐行一致。total 改两侧 COUNT 相加（不再靠 len(items)）。
+    started_at 可空：SQL 的 DESC 把 NULL 排最后（SQLite/MySQL 均视 NULL 最小），_row_to_dict 落 ""，
+    而 "" 也小于任何日期串 → 两侧口径一致，不引入顺序漂移。
     """
     from sqlalchemy import or_
 
@@ -666,19 +675,29 @@ def list_occurrences(tenant_id: str, source_id: str | None = None, page: int = 1
 
     session = get_meta_session()
     try:
-        items: list[dict] = []
-        q = session.query(CrawlRun).filter(
-            CrawlRun.tenant_id == tenant_id,
-            or_(CrawlRun.continuous.is_(None), CrawlRun.continuous != 1))
-        items += [_row_to_dict(r) for r in _decorate(q, CrawlRun).all()]
-        q2 = session.query(CrawlRound).filter(CrawlRound.tenant_id == tenant_id)
-        items += [_round_to_dict(r) for r in _decorate(q2, CrawlRound).all()]
-        # 时间倒排；同刻按 id 倒排（run 行 id 与账本行 id 都是 int，稳定同构）
-        items.sort(key=lambda x: (x["started_at"], x["id"]), reverse=True)
-        total = len(items)
         page = max(1, int(page))
         page_size = max(1, min(int(page_size), 500))
         start = (page - 1) * page_size
+        need = start + page_size  # 页尾下标：两侧各取这么多条即足够定出本页
+
+        q = session.query(CrawlRun).filter(
+            CrawlRun.tenant_id == tenant_id,
+            or_(CrawlRun.continuous.is_(None), CrawlRun.continuous != 1))
+        q = _decorate(q, CrawlRun)
+        total = q.count()
+        run_rows = (q.order_by(CrawlRun.started_at.desc(), CrawlRun.id.desc())
+                    .limit(need).all())
+
+        q2 = session.query(CrawlRound).filter(CrawlRound.tenant_id == tenant_id)
+        q2 = _decorate(q2, CrawlRound)
+        total += q2.count()
+        round_rows = (q2.order_by(CrawlRound.started_at.desc(), CrawlRound.id.desc())
+                      .limit(need).all())
+
+        # 时间倒排；同刻按 id 倒排（run 行 id 与账本行 id 都是 int，稳定同构）。
+        # runs 在前 + stable sort → 同刻同 id 时与旧实现一致仍是 runs 行在先。
+        items = [_row_to_dict(r) for r in run_rows] + [_round_to_dict(r) for r in round_rows]
+        items.sort(key=lambda x: (x["started_at"], x["id"]), reverse=True)
         return items[start:start + page_size], total
     finally:
         session.close()
@@ -795,6 +814,8 @@ def cleanup_expired_tasks(tenant_id: str, ttl_days: int) -> tuple[int, int, int]
     deleted_runs = deleted_rounds = deleted_seen = 0
     try:
         # 1) crawl_runs：超期收尾行；在用持续父行保留；父行删除级联账本
+        # 注：paused（任务暂停）同样是 finished_at 非空的终局态 → 一并被 TTL 清走，
+        # 保留期到点后行连同「继续」入口一起消失。**刻意不做特例**，与其它终局态一致。
         rows = session.query(CrawlRun).filter(
             CrawlRun.tenant_id == tenant_id,
             CrawlRun.status != "running",

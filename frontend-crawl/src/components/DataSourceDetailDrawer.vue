@@ -111,7 +111,7 @@
               </div>
             </div>
             <div v-else class="ds-access-read">
-              <div class="kv"><span class="kv-k">限速</span><span class="kv-v mono-num">{{ accessVal('rate_per_min') }} /分</span></div>
+              <div class="kv"><span class="kv-k">限速</span><span class="kv-v mono-num" :title="accessRateTip">{{ accessRateText }}</span></div>
               <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ accessVal('timeout') }} 秒 · 重试 {{ accessVal('retry') }} 次</span></div>
               <div class="kv"><span class="kv-k">User-Agent</span><span class="kv-v mono">{{ accessVal('user_agent') }}</span></div>
               <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ accessVal('render') || '关闭' }}</span></div>
@@ -447,6 +447,16 @@ function accessVal(k) {
   if (v === undefined || v === null || v === '') return k === 'rate_per_min' ? _accessRateDefault() : ACCESS_FALLBACK[k]
   return v
 }
+/* 限速只读展示：0 = 不限速（**合法配置值**，非缺失）→ 显示 `—` 而不是「0 次/分」，
+   否则会被读成「限速 0 次/分」这种自相矛盾的数字。hover 说明真实语义。 */
+const accessRateText = computed(() => {
+  const v = accessVal('rate_per_min')
+  return v ? `${v} 次/分` : '—'
+})
+const accessRateTip = computed(() => {
+  const v = accessVal('rate_per_min')
+  return v ? `约 ${Math.max(1, Math.round(60 / v))} 秒/次` : '站点未配置节流（不限速，直连）'
+})
 const accessLastTouch = computed(() => {
   const a = accessObj.value
   if (!a || (!a.updated_by && !a.updated_at)) return '—'

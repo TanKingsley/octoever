@@ -348,7 +348,7 @@ async function exportSelected() {
 /* ── 最近抓取：站点 → 关联采集源 → 全局 runs 缓存 join（真实 best-effort，无新接口） ── */
 const sourcesCache = ref({})   // dsId → linked sources 数组
 const enrichState = ref({})    // dsId → true 加载中 | false 已结束
-const RUN_LABEL = { success: '成功', error: '失败', running: '运行中', cancelled: '已取消' }
+const RUN_LABEL = { success: '成功', error: '失败', running: '运行中', cancelled: '已取消', paused: '已暂停', partial: '部分采集', empty: '未采集到' }
 
 function enrichCurrent() {
   for (const d of paged.value) {
@@ -407,7 +407,8 @@ function runState(d) {
   if (st === true) return { k: 'busy', label: '检测中…', when: '' }
   const r = lastRun(d)
   if (!r) return { k: 'none', label: '未抓取', when: '' }
-  const M = { success: ['ok', '正常'], running: ['running', '运行中'], error: ['err', '异常'], cancelled: ['cancelled', '已终止'] }
+  // partial/empty 必须显式列出：漏掉会走 `|| ['none','—']` 静默显示成「—」，看不出抓了什么
+  const M = { success: ['ok', '正常'], running: ['running', '运行中'], error: ['err', '异常'], cancelled: ['cancelled', '已终止'], paused: ['paused', '已暂停'], partial: ['partial', '部分采集'], empty: ['empty', '未采集到'] }
   const pair = M[r.status] || ['none', '—']
   return { k: pair[0], label: pair[1], when: fmt(r.finished_at || r.started_at) }
 }

@@ -15,7 +15,9 @@
   模式——持续偏低只告警一次，恢复后重置。渠道取源 `alerts`（enabled + channels，
   与任务失败告警同源）；渠道留空 → 只更新连续计数、不发送。
 
-任务行 status 保持 success（抓取执行成功），quality_flags 列标注质量详情供 UI。
+quality_flags 列标注质量详情供 UI。任务行 status 由 [runner._resolve_status](runner.py) 依据本函数
+的新字段判定：`no_data` → empty（未采集到）、`partial` → partial（部分采集）、否则 success ——
+**empty/partial 只改任务面状态，不进告警与自动重试谓词**（谓词只认 error；quality 告警链路照旧）。
 全程防御式：任何异常 WARN，绝不影响爬取主流程。
 """
 
@@ -76,6 +78,24 @@ def evaluate_quality(stats: dict | None, items: list | None, source: dict) -> di
     min_ratio = max(0.0, float(settings.crawl_quality_min_ratio or 0.0))
     ratio_low = bool(ratio_enabled and fetched > 0 and ratio < min_ratio)
     bad = bool(empty or low_text or dedup_high or ratio_low)
+    # ── 任务状态判定用的两个事实字段（2026-09-10，见 runner._resolve_status）──
+    # 与 `bad` **刻意解耦**：bad 驱动告警闩锁，partial 只改任务行 status 的展示口径。
+    # 把 partial 并进 bad 会让「部分采集」开始告警/布防重试，属行为扩大，故不并。
+    #
+    # `no_data`：本轮一条都没提出。**不看 fetched** —— 既有 `empty` 要求 fetched>0
+    # （保持原样，它服务于告警与展示），但「0 页请求也 0 产出」（全被 robots/黑名单拦）
+    # 同样不该在任务历史里显示「完成」，所以单列此键供状态判定。
+    no_data = bool(produced == 0 and not all_seen)
+    # `miss_detail`：抓到了详情页却没提出正文的页数（`detail_total`/`content_hit` 由引擎在
+    # 「有真实选择器信号」时才计数，见 engine.py 详情阶段；无 content_selector 的整页兜底源
+    # 两者恒 0 → 不会误判 partial）。max(0,...) 防御计数器错位。
+    miss_detail = max(0, int(stats.get("detail_total") or 0) - int(stats.get("content_hit") or 0))
+    # `http_bad`：本轮有页面请求失败（4xx/5xx/连接错误）。outcomes 缺失（老版本 run / 零请求）记 0。
+    _oc = stats.get("outcomes") or {}
+    http_bad = int(_oc.get("http_4xx") or 0) + int(_oc.get("http_5xx") or 0) + int(_oc.get("error") or 0)
+    # `partial`：有产出但不完整 —— 有页抓到了却没提出内容，或有页压根没抓到。
+    # 用**事实判定**，不引入「命中率 < X%」这类人为阈值。
+    partial = bool(produced > 0 and (miss_detail > 0 or http_bad > 0))
     return {
         "empty": empty,
         "all_seen": all_seen,
@@ -88,6 +108,11 @@ def evaluate_quality(stats: dict | None, items: list | None, source: dict) -> di
         "bad": bad,
         "fetched": fetched,
         "produced": produced,
+        # 任务状态判定（runner._resolve_status）：no_data → empty；partial → partial
+        "no_data": no_data,
+        "partial": partial,
+        "miss_detail": miss_detail,
+        "http_bad": http_bad,
     }
 
 

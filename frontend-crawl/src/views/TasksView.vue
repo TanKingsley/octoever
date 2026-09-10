@@ -60,8 +60,11 @@
           <option value="">全部状态</option>
           <option value="running">运行中</option>
           <option value="success">完成</option>
+          <option value="partial">部分采集</option>
+          <option value="empty">未采集到</option>
           <option value="error">失败</option>
           <option value="cancelled">已终止</option>
+          <option value="paused">已暂停</option>
         </select>
         <select class="mini-select" v-model="timeFilter" title="按开始时间筛选（选预设会覆盖热力图下钻的日期）">
           <option value="">全部时间</option>
@@ -155,7 +158,8 @@
                         :title="'自动重试已排期：' + fmt(t.next_retry_at) + '（第 ' + t.retry_count + ' 次尝试后）'">
                     待重试 {{ retryAtTime(t.next_retry_at) }}
                   </span>
-                  <span v-if="qualityFlags(t).empty" class="task-status ts-quality" :title="qualityTitle(t)">空产出</span>
+                  <!-- status='empty' 时状态列已写「未采集到」，此处不再叠一枚同义徽标（避免一行两个说法） -->
+                  <span v-if="qualityFlags(t).empty && t.status !== 'empty'" class="task-status ts-quality" :title="qualityTitle(t)">空产出</span>
                   <span v-if="incrDelta(t)" class="task-status ts-incr"
                         :title="'本轮新增 ' + incrDelta(t).new + ' · 跳过已见 ' + incrDelta(t).skipped">新增 {{ incrDelta(t).new }} · 跳过 {{ incrDelta(t).skipped }}</span>
                 </td>
@@ -194,8 +198,31 @@
                   <!-- 提取任务同款「分段工具组」：同排紧凑钮 + 细分隔，按用途 hover 上色（看=主色/止=红/投=绿/导=蓝/重=橙） -->
                   <span class="op-group">
                     <button class="icon-btn op-view" title="查看任务详情" aria-label="查看任务详情" @click="openDrawer(t)"><span v-html="app.icons.eye"></span></button>
-                    <button v-if="t.status === 'running'" class="icon-btn op-stop" title="终止任务" aria-label="终止任务" :disabled="busyStop.has(t.id)" @click="stopTask(t)">
-                      <span v-if="busyStop.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
+                    <!-- 终止：**点击即发、无确认框**（用户 2026-09-10：「不需要弹窗提示，直接通过按钮的变化
+                         来看就行」）。受理后转 spinner「终止已受理」；不可逆的说明从原弹窗移进 title。 -->
+                    <button v-if="t.status === 'running'" class="icon-btn op-stop"
+                            :class="{ 'is-stopping': isStopping(t) }"
+                            :title="isStopping(t) ? '终止已受理：引擎在页面边界收手' : '终止任务（本轮立即收手，已抓部分照常保留；终止不可逆——之后只能重新发起一次抓取）'"
+                            :aria-label="isStopping(t) ? '终止已受理' : '终止任务'"
+                            :disabled="busyStop.has(t.id) || isStopping(t)" @click="stopTask(t)">
+                      <span v-if="busyStop.has(t.id) || isStopping(t)" class="spinner"></span><span v-else v-html="app.icons.stop"></span>
+                    </button>
+                    <!-- 暂停：仅非持续任务（持续父行会被下一 tick 刷回 running，后端 409）。
+                         账本轮（round_of）属持续父行，一并排除。
+                         **点击即发、无确认框**：按钮自身表达状态（受理后转 spinner「暂停已受理」，见 pauseTask）。 -->
+                    <button v-if="t.status === 'running' && !isCont(t) && !t.round_of" class="icon-btn op-pause"
+                            :class="{ 'is-pausing': isPausing(t) }"
+                            :title="isPausing(t) ? '暂停已受理：引擎在页面边界收手，已抓部分照常保留' : '暂停任务（本轮优雅收手，已抓部分保留；可在本行「继续」再抓一次）'"
+                            :aria-label="isPausing(t) ? '暂停已受理' : '暂停任务'"
+                            :disabled="busyStop.has(t.id) || isPausing(t)" @click="pauseTask(t)">
+                      <span v-if="busyStop.has(t.id) || isPausing(t)" class="spinner"></span><span v-else v-html="app.icons.pause"></span>
+                    </button>
+                    <!-- 继续：轻量语义 = 对该源重新发起一次采集（等价「立即抓取」），非游标续跑。
+                         如实说明（是否真能跳过已抓 URL + 追加策略警告）挂在 title 上、**不弹确认框**。 -->
+                    <button v-if="t.status === 'paused'" class="icon-btn op-resume"
+                            :title="store.resumeTip(t)"
+                            aria-label="继续抓取" :disabled="busyRetry.has(t.id)" @click="resumeTask(t)">
+                      <span v-if="busyRetry.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span>
                     </button>
                     <button v-if="needsDelivery(t) && store.canEdit" class="icon-btn op-deliver" title="推送落库 / 导出（未落库任务投放）" aria-label="推送落库" @click="deliverTask = t">
                       <span v-html="app.icons.database" style="opacity:.85"></span>
@@ -203,7 +230,7 @@
                     <button v-if="canExportRun(t)" class="icon-btn op-export" title="导出结果 CSV" aria-label="导出结果 CSV" :disabled="busyCsv.has(t.id)" @click="downloadCsv(t)">
                       <span v-if="busyCsv.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span>
                     </button>
-                    <button v-if="t.status === 'error' || (t.status === 'success' && t.produced === 0)"
+                    <button v-if="t.status === 'error' || t.status === 'empty'"
                             class="icon-btn op-retry" title="重新抓取该源" aria-label="重新抓取该源" :disabled="busyRetry.has(t.id)" @click="retry(t)">
                       <span v-if="busyRetry.has(t.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span>
                     </button>
@@ -343,8 +370,22 @@
           </template>
 
           <div class="drawer-foot">
-            <button v-if="drawer.status === 'running'" class="btn btn-danger btn-sm" :disabled="busyStop.has(drawer.id)" @click="stopTask(drawer)">
-              <span v-if="busyStop.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.stop"></span> 终止任务
+            <button v-if="drawer.status === 'running' && !isCont(drawer) && !drawer.round_of" class="btn btn-ghost btn-sm"
+                    :class="{ 'is-pausing': isPausing(drawer) }"
+                    :title="isPausing(drawer) ? '暂停已受理：引擎在页面边界收手，已抓部分照常保留' : '暂停任务（本轮优雅收手，已抓部分保留；可点「继续抓取」再抓一次）'"
+                    :disabled="busyStop.has(drawer.id) || isPausing(drawer)" @click="pauseTask(drawer)">
+              <span v-if="busyStop.has(drawer.id) || isPausing(drawer)" class="spinner"></span>
+              <span v-else v-html="app.icons.pause"></span> {{ isPausing(drawer) ? '暂停已受理' : '暂停' }}
+            </button>
+            <button v-if="drawer.status === 'paused'" class="btn btn-primary btn-sm" :title="store.resumeTip(drawer)"
+                    :disabled="busyRetry.has(drawer.id)" @click="resumeTask(drawer)">
+              <span v-if="busyRetry.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span> 继续抓取
+            </button>
+            <button v-if="drawer.status === 'running'" class="btn btn-danger btn-sm"
+                    :class="{ 'is-stopping': isStopping(drawer) }"
+                    :title="isStopping(drawer) ? '终止已受理：引擎在页面边界收手' : '终止任务（本轮立即收手，已抓部分照常保留；终止不可逆）'"
+                    :disabled="busyStop.has(drawer.id) || isStopping(drawer)" @click="stopTask(drawer)">
+              <span v-if="busyStop.has(drawer.id) || isStopping(drawer)" class="spinner"></span><span v-else v-html="app.icons.stop"></span> {{ isStopping(drawer) ? '终止已受理' : '终止任务' }}
             </button>
             <template v-else>
               <button v-if="needsDelivery(drawer) && store.canEdit" class="btn btn-primary btn-sm" @click="deliverTask = drawer">
@@ -354,7 +395,7 @@
                 <span v-if="busyCsv.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.download"></span> 导出 CSV
               </button>
             </template>
-            <button v-if="drawer.status === 'error' || (drawer.status === 'success' && drawer.produced === 0)"
+            <button v-if="drawer.status === 'error' || drawer.status === 'empty'"
                     class="btn btn-primary btn-sm" :disabled="busyRetry.has(drawer.id)" @click="retry(drawer)">
               <span v-if="busyRetry.has(drawer.id)" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 重新抓取该源
             </button>
@@ -437,10 +478,11 @@ function fmtInt(n) {
 const page = ref(1)
 const pageSize = 10
 const totalPages = computed(() => Math.max(1, Math.ceil(store.tasksTotal / pageSize)))
-async function reload() {
+async function reload(silent = false) {
   await store.loadTasks({
     page: page.value, pageSize,
     sourceId: srcFilter.value, status: stFilter.value, time: timeFilter.value,
+    silent,
   })
 }
 watch([srcFilter, stFilter, timeFilter], () => { page.value = 1; sel.value = []; reload() })
@@ -508,7 +550,7 @@ const selRunning = computed(() => selTasks.value.filter(t => t.status === 'runni
 const selCont = computed(() => selTasks.value.filter(isCont))
 const allPageSelected = computed(() => !!store.tasks.length && store.tasks.every(t => sel.value.includes(t.id)))
 const retryableSel = computed(() =>
-  selTasks.value.filter(t => t.status === 'error' || (t.status === 'success' && t.produced === 0)))
+  selTasks.value.filter(t => t.status === 'error' || t.status === 'empty'))
 const retryableSrcCount = computed(() => new Set(retryableSel.value.map(t => t.source_id)).size)
 const busyBatchRetry = ref(false)
 const busyBatchDel = ref(false)
@@ -533,7 +575,7 @@ function clearBatchSel() { sel.value = [] }  // 取消选择 → 经上方 watch
 async function batchRetry() {
   const targets = retryableSel.value
   if (!targets.length) {
-    app.t('选中的任务没有可重新抓取的（仅失败 / 空产出任务可重试）', 'warning')
+    app.t('选中的任务没有可重新抓取的（仅失败 / 未采集到任务可重试）', 'warning')
     return
   }
   const bySrc = new Map()
@@ -553,6 +595,7 @@ async function batchRetry() {
   busyBatchRetry.value = false
   sel.value = []
   await reload()
+  schedule()   // 同上：批量起的 run 立刻提速心跳
   /* 全成功静默（行刷新=已触发）；部分失败才 warning（含失败源与原因） */
   if (fails.length) app.t(`已触发 ${bySrc.size - fails.length} 个源重新抓取，${fails.length} 个失败：${fails[0]}${fails.length > 1 ? ` 等${fails.length}个` : ''}`, 'warning')
 }
@@ -602,9 +645,14 @@ function clearDay() { timeFilter.value = '' }
 function hmDrillSrc(id) { srcFilter.value = id; store.runsFilter = id; timeFilter.value = '' }
 function hmDrillCell(id, day) { srcFilter.value = id; store.runsFilter = id; timeFilter.value = day }
 
-/* ── 状态文案：running/error/cancelled 归一 ── */
+/* ── 状态文案：running/error/cancelled/paused/partial/empty 归一 ──
+   除 running/success 外**每个值都必须显式列出**：默认分支是「完成」，漏一个就会把
+   未采集到/部分采集/已暂停静默谎报成跑完了。
+   错误列文案不硬编码「已暂停，可继续」——errText 走 t.error 透出后端原文，避免三处漂移。 */
 function statusText(st) {
-  return st === 'running' ? '运行中' : st === 'error' ? '失败' : st === 'cancelled' ? '已终止' : '完成'
+  return st === 'running' ? '运行中' : st === 'error' ? '失败'
+    : st === 'cancelled' ? '已终止' : st === 'paused' ? '已暂停'
+      : st === 'partial' ? '部分采集' : st === 'empty' ? '未采集到' : '完成'
 }
 
 /* 持续任务徽标悬停：累计口径一句话说明（本行单行=整条持续任务，fetched/produced=多轮累计） */
@@ -637,20 +685,26 @@ function incrDelta(t) {
   return (n > 0 || s > 0) ? { new: n, skipped: s } : null
 }
 
-/* ── 错误信息：产出 0 也绝不空白（增量全已见空轮 ≠ 抓取失效） ── */
+/* ── 错误信息：产出 0 也绝不空白（增量全已见空轮 ≠ 抓取失效） ──
+   partial/empty 走各自诚实文案（partial 有产出，靠 produced==0 那条兜不住）；
+   顺序：all_seen 优先级仍最高（增量空轮是「正常无事发生」不是「抓不到」）。 */
 function errText(t) {
   if (t.status === 'running') return '—'
   if (t.status === 'cancelled') return '已手动终止'
   if (t.error) return t.error
   if (qualityFlags(t).all_seen) return '本轮无新增（增量全已见）'
+  if (t.status === 'partial') return '部分页面未提取到内容（已抓部分已保留）'
+  if (t.status === 'empty') return '本轮未提取到任何数据'
   if (t.produced === 0) return '未提取到有效数据'
   return '—'
 }
 
-/* 抽屉结果行文案：error 优先，其次增量空轮 / 产出 0 / 正常 */
+/* 抽屉结果行文案：error 优先，其次增量空轮 / 部分采集 / 未采集到 / 产出 0 / 正常 */
 function resultText(t) {
   if (t.error) return t.error
   if (qualityFlags(t).all_seen) return '本轮无新增（增量全已见）'
+  if (t.status === 'partial') return '部分采集（部分页面未提取到内容）'
+  if (t.status === 'empty') return '未采集到（本轮未提取到任何数据）'
   if (t.produced === 0) return '未提取到有效数据'
   return '正常完成'
 }
@@ -675,6 +729,7 @@ async function retry(t) {
   try {
     await store.runSource(t.source_id)
     await reload()
+    schedule()   // 同上：新 run 立刻提速心跳
   }
   finally { busyRetry.delete(t.id) }
 }
@@ -719,19 +774,72 @@ async function openDrawer(t) {
   } catch (e) { /* 列表数据够用，静默降级 */ }
 }
 
-/* ── 手动终止：运行中任务置位取消信号（二次确认），已抓取部分保留 ── */
+/* ── 手动终止：运行中任务置位取消信号，已抓取部分保留。
+   **不弹确认框**（用户 2026-09-10：与暂停/继续同款 —— 「不需要弹窗提示，直接通过按钮的变化来看就行」）；
+   不可逆的说明从原弹窗移进按钮 title。后端 stop 也只在页边界生效，故与暂停同一套「受理 → 转 spinner →
+   心跳把行刷成 cancelled 后自动复位」的表达，不乐观改行。 ── */
 async function stopTask(t) {
-  const name = t.source_name || t.source_id
-  if (!(await confirm.ask({ title: `终止任务 #${t.id}`, message: `采集源：${name}（已抓取 ${t.fetched || 0} 条）\n终止后不再继续抓取，已抓取部分照常保留。`, danger: true, confirmText: '终止任务' }))) return
+  if (isStopping(t) || busyStop.has(t.id)) return
   busyStop.add(t.id)
   try {
     await store.stopTask(t.id)
-    drawer.value = null
+    stopping.add(t.id)          // 受理成功 → 「终止已受理」，直到心跳把行刷成 cancelled
+    if (drawer.value && drawer.value.id === t.id) drawer.value = null
     await reload()
   } catch (e) {
     app.t(e.message || '终止失败', 'error')
   }
   finally { busyStop.delete(t.id) }
+}
+
+/* 已受理暂停、尚未收手的 run_id：**不弹确认框**（用户 2026-09-10：「不需要弹窗提示，直接通过
+   按钮的变化来看就行」，与「采集源管理」卡片 ⏸ 同款决定）。后端返回 "pausing" 只是已受理 ——
+   引擎在页边界才收手，此刻行仍是 running，乐观改行会说谎 → 按钮自身转 spinner「暂停已受理」，
+   由下面心跳把行刷成 paused 后自动失效。 */
+const pausing = reactive(new Set())
+function isPausing(t) { return pausing.has(t.id) }
+/* 已受理终止、尚未收手的 run_id：与暂停同一套表达（无确认框、受理后转 spinner） */
+const stopping = reactive(new Set())
+function isStopping(t) { return stopping.has(t.id) }
+watch(() => store.tasks, () => {
+  if (!pausing.size && !stopping.size) return
+  for (const id of [...pausing, ...stopping]) {
+    const r = store.tasks.find(x => x.id === id)
+    if (!r || r.status !== 'running') { pausing.delete(id); stopping.delete(id) }  // 收手完成 → 清账，防长会话堆积
+  }
+})
+
+/* ── 任务暂停：与「终止」共用同一套协作式收手机制（页边界收手 + 已抓部分落库），
+   只差终局状态 = paused，行上多一个「继续」。持续任务不支持（后端 409，按钮已按 isCont 隐藏）。
+   不做乐观翻转：后端返回 "pausing"（引擎页边界才收手），由心跳把行刷成 paused。 ── */
+async function pauseTask(t) {
+  if (isPausing(t) || busyStop.has(t.id)) return
+  busyStop.add(t.id)
+  try {
+    await store.pauseTask(t.id)
+    pausing.add(t.id)   // 受理成功 → 「暂停已受理」，直到行落 paused
+    await reload()
+  } catch (e) {
+    app.t(e.message || '暂停失败', 'error')
+  }
+  finally { busyStop.delete(t.id) }
+}
+
+/* ── 任务继续：轻量语义 = 对该源重新发起一次采集（等价「立即抓取」），**不是**游标续跑。
+   只有开了「增量」的列表/站点地图源会靠 crawl_seen 跳过已抓 URL，其余源从头重抓 ——
+   如实说明用 `store.resumeTip(t)` 挂按钮 title（**三处入口共用同一份文案**，见 stores/sources.js），
+   不弹确认框。
+   源已删/停用 → store.runSource 会 400/404 并透出后端原文，此处不预先拦截。 ── */
+async function resumeTask(t) {
+  busyRetry.add(t.id)
+  try {
+    await store.runSource(t.source_id)
+    await reload()
+    schedule()   // 新起的 run 立即接管心跳节奏（否则要等空闲档 15s 才提速）
+  } catch (e) {
+    app.t(e.message || '继续失败', 'error')
+  }
+  finally { busyRetry.delete(t.id) }
 }
 
 /* ── 导出结果 CSV：fetch → blob → 触发浏览器下载（Bearer 鉴权，不能裸 <a href>） ── */
@@ -780,21 +888,34 @@ async function loadAll() {
   finally { refreshing.value = false }
 }
 
+/* 任务表自适应心跳（与 SourcesView.tickCards 同款，那边的长注释解释了来龙去脉）：
+   旧实现是「onMounted 时若已有 running 才 setInterval」，于是**空闲挂页时之后才启动的 run
+   永远等不到轮询** —— 本页点「继续 / 重试」、调度器到点触发、另一端发起，进度都冻在进入那一刻，
+   用户看到「运行中」却不动、必须手动刷新。改自续心跳：有 running → 2s（与采集源卡片同节奏，
+   运行进度才看得出在爬）；空闲 → 15s 慢速兜底，保证别处跑完的轮次回显无需手点刷新。
+   用刚拉回的状态决定下一跳间隔：某跳正好收尾 → 下一跳自动降速。
+   轮询走 silent（失败不弹 toast，否则抖动时按心跳频率刷屏）；路由 v-if 挂载 → onUnmounted 停表。 */
 let timer = null
-function startPoll() {
-  stopPoll()
-  timer = setInterval(async () => {
-    await reload()
-    if (!store.tasks.some(r => r.status === 'running')) stopPoll()
-  }, 3000)
+let disposed = false
+const IDLE_TICK = 15000
+const LIVE_TICK = 2000
+function hasRunning() { return store.tasks.some(r => r.status === 'running') }
+/* 幂等：先清掉未到点的定时器再排新的 —— 于是「起 run 后立刻 schedule()」
+   只会重置节奏、不会叠出第二条心跳链（任意时刻至多 1 个 pending timer）。 */
+function schedule() {
+  if (disposed) return
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(tick, hasRunning() ? LIVE_TICK : IDLE_TICK)
 }
-function stopPoll() {
-  if (timer) { clearInterval(timer); timer = null }
+async function tick() {
+  try { await reload(true) } catch { /* 单跳失败不打断心跳，下一跳自会重试 */ }
+  schedule()
 }
+function stopPoll() { disposed = true; if (timer) { clearTimeout(timer); timer = null } }
 
 onMounted(async () => {
   await loadAll()
-  if (store.tasks.some(r => r.status === 'running')) startPoll()
+  schedule()
 })
 onUnmounted(stopPoll)
 
@@ -940,8 +1061,15 @@ function hmCellTip(s, day) {
   if (!runs.length) return `${s.name} · ${day}：未执行`
   const v = runs.reduce((a, r) => a + (Number(r.fetched) || 0), 0)
   const ok = runs.filter(r => r.status === 'success').length
+  const par = runs.filter(r => r.status === 'partial').length
+  const emp = runs.filter(r => r.status === 'empty').length
   const err = runs.filter(r => r.status === 'error').length
   const can = runs.filter(r => r.status === 'cancelled').length
-  return `${s.name} · ${day}：抓取 ${v} 页 · ${runs.length} 次运行（成功 ${ok} / 失败 ${err} / 终止 ${can}）——点击按「源×日」过滤`
+  const pau = runs.filter(r => r.status === 'paused').length
+  // 部分采集/未采集到/暂停「有则显」：不占常用提示长度（各桶互斥，求和恒 == runs.length，不会对不上）
+  const parTxt = par ? ` / 部分 ${par}` : ''
+  const empTxt = emp ? ` / 空采 ${emp}` : ''
+  const pauTxt = pau ? ` / 暂停 ${pau}` : ''
+  return `${s.name} · ${day}：抓取 ${v} 页 · ${runs.length} 次运行（成功 ${ok}${parTxt}${empTxt} / 失败 ${err} / 终止 ${can}${pauTxt}）——点击按「源×日」过滤`
 }
 </script>

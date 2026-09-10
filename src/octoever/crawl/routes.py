@@ -23,6 +23,7 @@ from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .access import effective_source, site_health_paused  # B 轮：运行源合并 / 站点暂停注解
+from .access import site_transport_display  # 已归属源限速回显（源级无该键，读站点档）
 from .compliance import run_auto_check
 from .data_source_store import get_data_source_store
 from .detect import analyze as detect_analyze
@@ -31,7 +32,7 @@ from .engine import _INCREMENTAL_TYPES, run_crawl
 from .fetcher import CrawlFetcher
 from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
-from .runner import get_cancel_event, get_run_progress, get_run_state, launch_run
+from .runner import get_run_progress, get_run_state, launch_run, request_signal
 from .runs_store import delete_runs as _delete_runs
 from .runs_store import get_run as _get_run
 from .runs_store import list_occurrences as _list_occurrences
@@ -59,6 +60,7 @@ from .source_store import (
     STATUS_DRAFT,
     STATUS_PENDING_APPROVAL,
     STATUS_REJECTED,
+    _EDITABLE_KEYS,
     _FIELD_RESERVED_NAMES,
     _OUTPUT_CONN_TYPES,
     _normalize_output_conn,
@@ -521,6 +523,7 @@ async def list_sources(request: Request):
     ds_rows = get_data_source_store().list(tenant)
     ds_map = {d["id"]: d["name"] for d in ds_rows}
     ds_scope = {d["id"]: site_authorized_domains(d) for d in ds_rows}  # 站点实时授权范围（含附加域）
+    ds_by_id = {d["id"]: d for d in ds_rows}
     ds_meta = {}
     for _d in ds_rows:
         _ac = _d.get("access")
@@ -536,6 +539,11 @@ async def list_sources(request: Request):
             # 已归属源授权域名随站点实时范围（主域名 + 站点附加授权域名）；存储快照仅为历史值，
             # 站点改附加域后此处直接反映当前生效范围，前端锁定展示与实际放行一致
             redacted["allowed_domains"] = ds_scope.get(dsi) or redacted["allowed_domains"]
+            # 已归属源限速等传输值读站点档回显：`_strip_transport` 写入时已把 rate_per_min 等键
+            # 从源级 fetch 剥离 → 不回显则前端 `fetch.rate_per_min || 0` 会显示「0 次/分」，
+            # 而 0 是合法的「不限速」值，把「站点档接管」误读成「没限速」。站点缺失（悬链）不带。
+            if dsi in ds_by_id:
+                redacted["site_access"] = site_transport_display(ds_by_id[dsi])
         # B 轮注解：所属站点级反爬暂停（站点健康只读展示，勿把 health 整个回显）
         health = (ds_meta.get(dsi) or {}).get("health")
         paused = bool(health and site_health_paused(health))
@@ -573,6 +581,8 @@ async def get_source(source_id: str, request: Request):
             scope = site_authorized_domains(_d)
             if scope:
                 redacted["allowed_domains"] = scope
+            # 同 list_sources：传输值（限速/超时/重试/渲染）读站点档回显，源级已被 _strip_transport 剥离
+            redacted["site_access"] = site_transport_display(_d)
     # B 轮注解：所属站点级反爬暂停（只读展示）
     _d = next((x for x in ds_rows if x["id"] == dsi), None) if dsi else None
     _ac = _d.get("access") if _d else None
@@ -691,6 +701,46 @@ async def create_source(req: dict, request: Request):
     if source is None:
         raise HTTPException(status_code=404, detail="空间不存在")
     _log(request, "采集源创建", f"name={source['name']} id={source['id']}")
+    return redact_source_for_api(source)
+
+
+@router.post("/sources/{source_id}/duplicate")
+async def duplicate_source(source_id: str, request: Request, payload: dict | None = None):
+    """复制采集源为一条新 draft 源（editor+，与建源同权限面）。
+
+    全量拷贝业务配置 —— **含凭据**。关键在 `_store().get()` 读的是**未脱敏**原源：API 回显经
+    `redact.py` 把 cookies/login/proxy/proxies/敏感 headers/output.conn.pass 全抹成空，而写入侧的
+    「空值保留」是按 **source_id 回填存量**实现的 —— 新源没有存量可回填，拿脱敏体建源会把凭据
+    **永久丢光**。响应仍经 redact_source_for_api，凭据不回流前端。
+    body 可选 {name} 覆盖默认「原名（副本）」。
+
+    复制体 = 一次新建，故走与 `create_source` **相同的守卫链**（`create()` 内部同一套 `_normalize_*`
+    归一，不另开会漂移的字段清单）。唯一**刻意跳过的是 `_check_template_ref`**：它只校验 template_id
+    存在性以防伪造，而复制体的血缘键来自我们自己的 store；原源可能本就带一条失效血缘（模板建源后
+    被删），复制不该因此 400 —— 照抄才叫"全部复制过来"。
+
+    `_resolve_data_source_link` 按**站点当前**授权范围重刷 allowed_domains 并校验每个种子；若站点
+    范围已收窄到不含原种子则 400（与建源同口径：该源确实已越界）。它改的是本地 req，故必须先过
+    守卫再交给 create（不能反过来让 store 重读原源 —— 那样守卫的改写会被丢掉）。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    base = _store().get(tenant, source_id)
+    if base is None:
+        raise HTTPException(status_code=404, detail="采集源不存在")
+    # 只搬 _EDITABLE_KEYS（去掉 enabled）—— 该集合恰好等于 _new_source 实际读取的入参集合。
+    # 不继承审批态/运行时态：create 会造全新 cs_ id + draft + enabled=False + 重置的运行时字段，
+    # 继承 approved 等于绕过审批。
+    req = {k: base.get(k) for k in _EDITABLE_KEYS if k != "enabled"}
+    req["name"] = ((payload or {}).get("name") or "").strip() or (str(base.get("name") or "") + "（副本）")
+    _validate_source(req)
+    _resolve_data_source_link(tenant, req, None)
+    _internal_target_block(req, None)
+    _blacklist_block(req, None)
+    source = _store().create(tenant, req, request.scope.get("username", ""))
+    if source is None:
+        raise HTTPException(status_code=404, detail="空间不存在")
+    _log(request, "采集源复制", f"from={source_id} to={source['id']} name={source['name']}")
     return redact_source_for_api(source)
 
 
@@ -1243,7 +1293,7 @@ async def list_crawl_tasks(request: Request, page: int = 1, page_size: int = 20,
 
     - page / page_size：分页（page_size 上限 500），返回 {items, total} 信封
     - source_id：按采集源过滤（空 = 全部）
-    - status：running / success / error / cancelled（空 = 全部）
+    - status：running / success / partial / empty / error / cancelled / paused（空 = 全部）
     - time：1h / 24h / 7d（按 started_at 最近 N 小时）或 YYYY-MM-DD（该自然日，空 = 全部）
     - view：默认 lines = 持续任务父行单行视图（continuous 行带 rounds 累计/最近一轮终局）；
       view=runs = **occurrences**（非 continuous 行 ∪ 账本轮，每条=一次执行）——近期事件线 /
@@ -1296,7 +1346,8 @@ async def batch_delete_crawl_tasks(payload: dict, request: Request):
     也不动（只受 raw_retention_days TTL 与删源联动）。
     body: {ids: [int, ...]}（上限 500）。运行中的任务跳过不删（返回 skipped_running，前端提示），
     **在用的持续任务父行**（源仍 approved+enabled）跳过不删（返回 skipped_continuous，前端提示
-    先停用/删源再清理）；终局行（success / error / cancelled）删除。不存在/非本租户 id 幂等忽略。
+    先停用/删源再清理）；终局行（success / partial / empty / error / cancelled / paused）删除。
+    不存在/非本租户 id 幂等忽略。
     返回 {deleted, skipped_running, skipped_continuous, snapshots, artifacts}。
     """
     _require_role(request, "editor")
@@ -1563,32 +1614,68 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
             "datasource_id": datasource_id, "snapshot_id": snapshot_id}
 
 
+async def _request_signal_or_409(run: dict, run_id: int, kind: str) -> None:
+    """向运行中的任务发出收手信号；本进程无信号时按行状态给出 409 文案。
+
+    `_cancel_by_run_id` 是进程内字典，故收手只在**执行该任务的进程**内生效 —— 单进程部署
+    （当前 run.sh / docker-compose 均为单进程）下 running 行 ⟺ 本进程有信号；
+    多 worker/多副本下的跨进程缺口见 docs/deploy.md「已知限制 · 任务终止」。
+    """
+    if await request_signal(run_id, kind):
+        return
+    verb = "暂停" if kind == "pause" else "终止"
+    if (run.get("status") or "") == "running":
+        # 行是 running 但本进程无信号 → 任务由**其它进程**执行（多 worker/多副本），
+        # 或为崩溃残留行（前者需扩跨进程终止；后者由下个 due tick 的接管逻辑处置）。
+        raise HTTPException(
+            status_code=409,
+            detail=f"该任务正由其它服务实例执行，当前实例无法{verb}（多副本部署暂不支持跨进程收手）；"
+                   "请到任务所在实例操作，或等本轮跑完")
+    raise HTTPException(status_code=409, detail="任务未在运行中")
+
+
 @router.post("/tasks/{run_id}/stop")
 async def stop_crawl_task(run_id: int, request: Request):
-    """手动终止运行中的任务：置位 cancel_event → run_crawl 边界抛 CrawlCancelled →
+    """手动终止运行中的任务：置位收手信号 → run_crawl 边界抛 CrawlCancelled →
     runner 按 status=cancelled 回写（已抓取部分保留，不再继续）。
 
     **先按租户校验归属**（run_id 全局自增，不校验则可用本空间 editor 权限按 id 终止
-    其它空间正在跑的任务），再取本进程终止信号。`_cancel_by_run_id` 是进程内字典，
-    故终止只在**执行该任务的进程**内生效 —— 单进程部署（当前 run.sh / docker-compose
-    均为单进程）下 running 行 ⟺ 本进程有信号；多 worker/多副本时跨进程请见下。
+    其它空间正在跑的任务），再取本进程信号。
     """
     _require_role(request, "editor")
     tenant = get_tenant(request)
     run = _get_run(tenant, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    evt = get_cancel_event(run_id)
-    if evt is None:
-        if (run.get("status") or "") == "running":
-            # 行是 running 但本进程无信号 → 任务由**其它进程**执行（多 worker/多副本），
-            # 或为崩溃残留行（前者需扩跨进程终止；后者由下个 due tick 的接管逻辑处置）。
-            # 多进程部署下的缺口：见 docs/deploy.md「已知限制 · 任务终止」。
-            raise HTTPException(
-                status_code=409,
-                detail="该任务正由其它服务实例执行，当前实例无法终止（多副本部署暂不支持跨进程终止）；"
-                       "请到任务所在实例操作，或等本轮跑完")
-        raise HTTPException(status_code=409, detail="任务未在运行中")
-    evt.set()
+    await _request_signal_or_409(run, run_id, "stop")
     _log(request, "手动终止抓取任务", f"run_id={run_id}")
     return {"status": "stopping", "run_id": run_id}
+
+
+@router.post("/tasks/{run_id}/pause")
+async def pause_crawl_task(run_id: int, request: Request):
+    """任务暂停：与「终止」共用同一套协作式收手机制（页边界检查 → CrawlCancelled →
+    已抓部分 _persist_partial 落库），只差终局状态 = status=paused，可在任务历史点「继续」。
+
+    「继续」= 对该源重新发起一次采集（POST /sources/{id}/run）：对开了「增量」的
+    列表/站点地图源是真断点续跑（crawl_seen 跳过已抓 URL），其余源只能从头重抓 —— 前端按钮如实标注。
+
+    返回 "pausing" 而非 "paused"：与 stop 的 "stopping" 一致，如实表达「已受理、引擎在页边界收手」
+    （信号落在引擎最后一个边界检查之后时本轮仍会正常跑完，由前端轮询收敛）。
+
+    **持续任务不支持**：父行会被下一 tick 的 start_continuous_round 无条件刷回 running，
+    暂停只会被静默复活；持续任务请用「终止」结束本轮（下一轮照常开始），或关掉源的「启用」开关。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    run = _get_run(tenant, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if run.get("continuous"):
+        raise HTTPException(
+            status_code=409,
+            detail="持续任务不支持暂停（下一轮定时会照常开始）：请用「终止」结束本轮，"
+                   "或关闭该采集源的「启用」开关")
+    await _request_signal_or_409(run, run_id, "pause")
+    _log(request, "暂停抓取任务", f"run_id={run_id}")
+    return {"status": "pausing", "run_id": run_id}

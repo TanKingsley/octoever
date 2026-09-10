@@ -34,9 +34,13 @@ _EMIT_LOG_LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "SUCCESS": log
 _run_state: dict[str, dict] = {}
 _run_state_lock = asyncio.Lock()
 
-# 手动终止信号：run_id -> asyncio.Event（POST /crawl/tasks/{run_id}/stop 置位，
-# run_crawl 边界检查后抛出 CrawlCancelled → 任务按 status=cancelled 回写）
+# 手动收手信号：run_id -> asyncio.Event（POST /crawl/tasks/{run_id}/stop|pause 置位，
+# run_crawl 边界检查后抛出 CrawlCancelled → _execute_run 按**意图**回写终局状态：
+# 在 _pause_intent 里 → status=paused（任务暂停，可「继续」）；否则 status=cancelled（手动终止）。
+# 两者共用同一套收手机制（页边界检查 + _persist_partial 把已抓部分落库），只差终局状态。）
 _cancel_by_run_id: dict[int, asyncio.Event] = {}
+# 任务暂停意图（与 cancelled 区分）；**只由 request_signal 在 _cancel_lock 内写入**
+_pause_intent: set[int] = set()
 _cancel_lock = asyncio.Lock()
 
 # 优雅停机：当前在跑任务集合（launch_run create_task 后入集，done_callback 出集）。
@@ -101,8 +105,27 @@ def is_running(source_id: str) -> bool:
 
 
 def get_cancel_event(run_id: int) -> asyncio.Event | None:
-    """返回 run_id 对应的终止信号（任务不在运行中/未知 → None）。stop 端点调用。"""
+    """返回 run_id 对应的收手信号（任务不在运行中/未知 → None）。**只读**访问器。"""
     return _cancel_by_run_id.get(run_id)
+
+
+async def request_signal(run_id: int, kind: str) -> bool:
+    """向运行中的任务发出收手信号：kind = "stop"（终止）| "pause"（任务暂停）。
+
+    返回 False = 本进程没有该 run 的信号（未在运行 / 由其它实例执行）。
+
+    **本函数是 `_pause_intent` 与 `_cancel_by_run_id` 的唯一写者**：两者必须在同一临界区内
+    一起改。否则 pause 落在 `_execute_run` finally 清理之后，会往 `_pause_intent` 里塞一个
+    永不被移除的 run_id（run_id 不复用 → 单调泄漏）。
+    """
+    async with _cancel_lock:
+        evt = _cancel_by_run_id.get(run_id)
+        if evt is None:
+            return False
+        if kind == "pause":
+            _pause_intent.add(run_id)
+        evt.set()
+        return True
 
 
 def get_running_run_ids() -> set[int]:
@@ -251,6 +274,54 @@ async def drain_inflight_runs(timeout: float = 30) -> int:
     return len(not_done)
 
 
+def _finalize_quality(stats: dict, items: list, source: dict, incremental: bool) -> dict:
+    """计算质量指标并把**原始计数**并入 quality（异常路径也调 —— 收手 run 不再空 quality_flags）。
+
+    2026-09-10：从成功分支抽出，供四个 except 分支复用。并入的键：
+    - `outcomes`：URL 级 ok/4xx/5xx/error 计数（engine._tally_attempt），前端据此算真实成功率
+    - `list_total/list_hit/detail_total/content_hit`：分阶段命中**原始计数**（engine 埋点）。
+      刻意不并入 `drift.hit_rate` —— 它在 total==0 时返回 100.0 是假值；让前端用原始计数
+      自己算，total==0 显示 `—`。
+    - 增量源额外并入 `seen_new/seen_skipped`（任务面「本轮新增 X / 跳过已见 Y」+ all_seen 豁免）
+
+    **本函数只算不告警**：`record_quality`（闩锁/推送）仍只在成功分支调用。
+    """
+    from .quality import evaluate_quality
+
+    try:
+        quality = evaluate_quality(stats, items, source)
+        outcomes = stats.get("outcomes")
+        if outcomes:
+            quality["outcomes"] = outcomes
+        for key in ("list_total", "list_hit", "detail_total", "content_hit"):
+            val = stats.get(key)
+            if val is not None:
+                quality[key] = int(val or 0)
+        if incremental:
+            quality["seen_new"] = int(stats.get("seen_new") or 0)
+            quality["seen_skipped"] = int(stats.get("seen_skipped") or 0)
+        return quality
+    except Exception as e:
+        # 防御：本函数会在 except 分支里调用，自身抛异常会顶掉原始终局状态
+        logger.warning("质量指标计算异常（按空 quality 落库）: %s: %s", type(e).__name__, e)
+        return {}
+
+
+def _resolve_status(quality: dict | None) -> str:
+    """由质量事实判定成功类终局状态：empty（未采集到）/ partial（部分采集）/ success。
+
+    这两个状态**刻意不进告警与重试谓词**（只认 `status == "error"`，见本文件 finally 与
+    runs_store 的重试链）—— 采集不到要暴露在任务面，但不该触发失败告警/自动重试；
+    质量告警链路（quality.bad 连续 N 次）继续兜底。
+    """
+    q = quality or {}
+    if q.get("no_data"):
+        return "empty"
+    if q.get("partial"):
+        return "partial"
+    return "success"
+
+
 async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: int,
                        cancel_event: asyncio.Event | None = None,
                        fetch_budget: int | None = None,
@@ -272,7 +343,7 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     from .engine import CrawlCancelled, _INCREMENTAL_TYPES, run_crawl
     from .drift import hit_rate, record_run
     from .persist import persist_crawl_results
-    from .quality import evaluate_quality, record_quality
+    from .quality import record_quality
     from .runs_store import finish_continuous_round, finish_run, is_retryable_error
     from . import seen_store
 
@@ -347,39 +418,41 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
                 logger.warning("[爬取运行][%s] 漂移评估失败: %s", sid, type(e).__name__)
             # 命中率 Gauge 不 gate 在 drift.enabled（观测独立于告警规则）
             metrics.set_hit_rate(sid, tenant_id, hit_rate(stats))
-            # 内容质量护栏：空产出/全重复/低文本 标注 + 连续 N 次全空告警（任务行 status 仍 success）
-            quality = evaluate_quality(stats, items, source)
-            # URL 级 outcome 计数并入质量 JSON（engine._get 已把每页 ok/4xx/5xx/error 记入
-            # stats.outcomes，见 engine._tally_attempt）：随 quality_flags 落库 → 成功率持久化，
-            # 服务重启后 metrics Counter 清零，前端仍可从 occurrences 聚合出真实（可 <100%）成功率
-            outcomes = stats.get("outcomes")
-            if outcomes:
-                quality["outcomes"] = outcomes
-            if incremental:
-                # 增量计数透传进 quality_flags：任务面据此展示「本轮新增 X / 跳过已见 Y」，
-                # 且 all_seen 豁免（空轮全 URL 已见 → 不误报 empty）依赖 stats.seen_skipped
-                quality["seen_new"] = int(stats.get("seen_new") or 0)
-                quality["seen_skipped"] = int(stats.get("seen_skipped") or 0)
+            # 内容质量护栏：空产出/全重复/低文本 标注 + 连续 N 次全空告警
+            quality = _finalize_quality(stats, items, source, incremental)
+            # 任务状态如实反映采集成效（2026-09-10）：由质量事实判定 empty / partial / success。
+            # 判定只影响任务行 status 与前端展示，**不进告警与重试谓词**（谓词只认 error）。
+            status = _resolve_status(quality)
             try:
                 await record_quality(source, stats, quality, emit_log=emit, tenant_id=tenant_id)
             except Exception as e:
                 logger.warning("[爬取运行][%s] 质量评估失败: %s", sid, type(e).__name__)
             fetched = int(stats.get("fetched") or 0)
             produced = len(items)
+            if status != "success":
+                emit("WARN", f"本轮采集成效判定为 {status}（产出 {produced} 条 / 抓取 {fetched} 页）")
             persist = await persist_crawl_results(tenant_id, source, items, task_id=str(run_id))
             if persist.get("error"):
                 error = persist["error"]
             logger.info("[爬取运行][%s] 完成: 产出 %d 条, 落库 %d/%d",
                         sid, produced, persist.get("saved", 0), produced)
         except CrawlCancelled as e:
-            status = "cancelled"
-            error = "已手动终止"
-            # run_crawl 抛异常 → 上方「fetched = stats[...]」未执行；终止时补抓已抓取部分
+            # 收手意图判别（stop 端点 vs pause 端点）：收手机制完全相同，只差终局状态。
+            # paused 同样是终局态 → 不发失败告警（谓词只认 error）、不布防重试（同上）、受 TTL 清理。
+            paused = run_id in _pause_intent
+            status = "paused" if paused else "cancelled"
+            error = "已暂停，可继续" if paused else "已手动终止"
+            # run_crawl 抛异常 → 上方「fetched = stats[...]」未执行；收手时补抓已抓取部分
             fetched = int(stats.get("fetched") or 0)
             failed_urls = stats.get("failed_urls", [])
-            logger.info("[爬取运行][%s] 已手动终止 (run_id=%s, fetched=%s)", sid, run_id, fetched)
+            logger.info("[爬取运行][%s] 已%s (run_id=%s, fetched=%s)",
+                        sid, "暂停" if paused else "手动终止", run_id, fetched)
             # v0.50：终止前已 _emit 的部分落库保留（run_crawl 把 items 挂在异常上）
             await _persist_partial(list(getattr(e, "items", None) or []))
+            # 收手 run 也落 quality（含 outcomes + 分阶段命中计数）——不再留空串，否则这些页
+            # 连成功率的**分母**都进不去（生产库 117 页 cancelled run 的 outcomes 曾为 None）。
+            # 只落库**不告警**：record_quality 仍只在成功分支调用（2026-09-10）。
+            quality = _finalize_quality(stats, list(getattr(e, "items", None) or []), source, incremental)
         except AntiCrawlBlocked as e:
             # 反爬自适应：连续 403/429 → 任务行 error + 落暂停态 + 单独告警（不布防重试，避免空耗配额）
             status = "error"
@@ -388,6 +461,8 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             logger.warning("[爬取运行][%s] 反爬拦截终止本轮: %s", sid, e)
             fetched = int(stats.get("fetched") or 0)
             failed_urls = stats.get("failed_urls", [])
+            # 反爬收手也落 quality（同 CrawlCancelled；本分支不调 _persist_partial，produced 恒 0）
+            quality = _finalize_quality(stats, list(getattr(e, "items", None) or []), source, incremental)
             try:
                 # B 轮双轨暂停：已归属源 → 封所属站点（整站冷却，告警引用站点名）；
                 # 无归属源 → 维持源级暂停（现状）。
@@ -417,6 +492,8 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             fetched = int(stats.get("fetched") or 0)
             failed_urls = stats.get("failed_urls", [])
             logger.info("[爬取运行][%s] 服务关闭取消 (run_id=%s, fetched=%s)", sid, run_id, fetched)
+            # 服务排干取消同样落 quality（CancelledError 不携带 items → 按已抓计数与空产出记）
+            quality = _finalize_quality(stats, [], source, incremental)
         except Exception as e:
             status = "error"
             error = f"{type(e).__name__}: {e}"
@@ -426,6 +503,8 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             failed_urls = stats.get("failed_urls", [])
             # v0.50：中途报错同样保留已抓部分（run_crawl 阶段异常把 items 挂在异常上）
             await _persist_partial(list(getattr(e, "items", None) or []))
+            # 报错 run 也落 quality（同 CrawlCancelled）；status 仍是 error，谓词不受影响
+            quality = _finalize_quality(stats, list(getattr(e, "items", None) or []), source, incremental)
         finally:
             try:
                 # 失败自动重试布防：仅定时触发的可重试失败，finish_run 内原子写 next_retry_at
@@ -474,6 +553,7 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             metrics.set_running(tenant_id, _running_count())
             async with _cancel_lock:
                 _cancel_by_run_id.pop(run_id, None)
+                _pause_intent.discard(run_id)
             _run_state[sid].update({
                 "running": False,
                 "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),

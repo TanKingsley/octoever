@@ -4,7 +4,9 @@
   in-memory 缓存跨测试残留渠道/历史）。
 - record_quality 对真实 store 运行：每次调用后 re-read store.get 验证 quality_state 持久化。
 - runner 接线：monkeypatch `octoever.crawl.engine.run_crawl`（_execute_run 函数内 import ，
-  调用时解析）→ 全空产出 → 任务行 quality_flags.empty=true、status 仍 success。
+  调用时解析）→ 全空产出 → 任务行 quality_flags.empty=true，且 status 由 _resolve_status
+  判为 **empty**（未采集到）——2026-09-10 起空产出不再是 success（用户拍板「没获取到=采集失败」）。
+  告警谓词仍只认 error，故 empty 不触发失败告警（见 test_crawl_status.py）。
 """
 
 import asyncio
@@ -150,6 +152,61 @@ class TestEvaluateQuality:
         items = [{"content": ""} for _ in range(3)]
         q = evaluate_quality({"fetched": 3}, items, _src(parse={"content_selector": ".detail"}))
         assert q["low_text"] is True and q["bad"] is True
+
+    # ── 任务状态判定字段（2026-09-10，供 runner._resolve_status）──
+
+    def test_no_data_ignores_fetched(self):
+        """no_data 不看 fetched：0 页 0 产出（全被 robots/黑名单拦）也该判 empty。
+        与既有 empty 的关键差异 —— 后者要求 fetched>0，保持原样不动。"""
+        q = evaluate_quality({"fetched": 0}, [], _src())
+        assert q["no_data"] is True and q["empty"] is False
+
+    def test_no_data_exempt_for_all_seen_round(self):
+        """增量空轮（本轮全 URL 已见、seen_new==0）→ 非 no_data：0 产出是常态，不该报「未采集到」。"""
+        q = evaluate_quality({"fetched": 5, "seen_skipped": 5, "seen_new": 0}, [], _src())
+        assert q["all_seen"] is True and q["no_data"] is False
+
+    def test_partial_on_missed_detail(self):
+        """抓到详情页却没提出正文（detail_total 3 / content_hit 1）→ miss_detail=2 → partial。"""
+        items = [{"content": "x" * 100}]
+        q = evaluate_quality({"fetched": 4, "list_total": 1, "list_hit": 1,
+                              "detail_total": 3, "content_hit": 1}, items, _src())
+        assert q["miss_detail"] == 2
+        assert q["partial"] is True and q["no_data"] is False
+
+    def test_partial_on_http_bad(self):
+        """本轮有页面请求失败（4xx/5xx/error）→ http_bad > 0 → partial（即使详情页全命中）。"""
+        items = [{"content": "x" * 100}]
+        q = evaluate_quality({"fetched": 3, "detail_total": 1, "content_hit": 1,
+                              "outcomes": {"ok": 2, "http_4xx": 1}}, items, _src())
+        assert q["http_bad"] == 1
+        assert q["miss_detail"] == 0 and q["partial"] is True
+
+    def test_full_hit_is_not_partial(self):
+        items = [{"content": "x" * 100} for _ in range(3)]
+        q = evaluate_quality({"fetched": 4, "list_total": 1, "list_hit": 1,
+                              "detail_total": 3, "content_hit": 3,
+                              "outcomes": {"ok": 4}}, items, _src())
+        assert q["miss_detail"] == 0 and q["http_bad"] == 0
+        assert q["partial"] is False and q["no_data"] is False
+
+    def test_partial_does_not_change_bad(self):
+        """partial **不并入** bad —— bad 驱动告警闩锁与推送，行为必须零变化。"""
+        items = [{"content": "x" * 100}]
+        q = evaluate_quality({"fetched": 4, "detail_total": 3, "content_hit": 1}, items, _src())
+        assert q["partial"] is True and q["bad"] is False
+
+    def test_zero_produced_is_never_partial(self):
+        """0 产出走 no_data/empty 口径，绝不同时是 partial（两态互斥，前端按 status 单值渲染）。"""
+        q = evaluate_quality({"fetched": 4, "detail_total": 3, "content_hit": 0}, [], _src())
+        assert q["partial"] is False and q["no_data"] is True
+
+    def test_new_fields_survive_stats_none(self):
+        """stats=None 防御路径下新增四键仍存在：缺失计数记 0 → 不可能 partial。
+        no_data 为 True 是**有意**的（0 页 0 产出同样是「没采集到」，判定不看 fetched）。"""
+        q = evaluate_quality(None, None, _src())
+        assert q["miss_detail"] == 0 and q["http_bad"] == 0
+        assert q["partial"] is False and q["no_data"] is True
 
 
 # ───────────────────────── record_quality 闩锁状态机 ─────────────────────────
@@ -368,9 +425,11 @@ class TestRunnerWiring:
         asyncio.run(_execute_run(src, TENANT, rid, fetch_limit=10, trigger="manual"))
 
         row = get_run(TENANT, rid)
-        assert row["status"] == "success"          # 空产出不改变成功状态
+        # 2026-09-10：抓了 3 页产出 0 条 → status=empty（此前恒 success，是「全是 100%」的根因）
+        assert row["status"] == "empty"
         assert row["produced"] == 0
         assert row["quality_flags"]["empty"] is True
+        assert row["quality_flags"]["no_data"] is True
         assert row["quality_flags"]["fetched"] == 3
         # 任务行回写路径上的 run_crawl 调用者（真实引擎）不受 monkeypatch 影响
         assert callable(run_crawl)

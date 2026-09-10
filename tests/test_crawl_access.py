@@ -17,7 +17,7 @@ from octoever.config import settings
 from octoever.crawl.access import (DEFAULT_ACCESS, aggregate_access, assert_site_not_paused,
                                    default_access, default_health, effective_source,
                                    lazy_clear_expired_site_health, resume_site,
-                                   site_health_paused)
+                                   site_health_paused, site_transport_display)
 from octoever.crawl.anticrawl import AntiCrawlBlocked, SourcePaused, is_source_paused
 from octoever.crawl.data_source_store import get_data_source_store
 from octoever.crawl.security import site_authorized_domains
@@ -841,3 +841,77 @@ class TestEffectiveSourceUrlOverride:
         ep = effective_source(src, STORE)["parse"]
         assert ep["include_content"] is False   # override 未声明 → 站点 false 接管
         assert ep["content_selector"] == ".topic"
+
+
+# ───────────────────────── 站点档传输值只读回显（site_access）─────────────────────────
+
+class TestSiteTransportDisplay:
+    """已归属源的 rate_per_min 等键**在源级根本不存在**（create 侧 _strip_transport 剥离）→
+    API 必须回显站点档真实生效值。否则前端按 `fetch.rate_per_min || 0` 兜底会把
+    「站点档接管」渲染成「0 次/分」，而 0 是合法的「不限速」值 → 语义被彻底混淆。
+    回显块**不含代理**（站点代理可内嵌 user:pass@，属凭据，与 redact 同口径）。"""
+
+    def test_display_follows_site_access(self):
+        ds = _new_ds()
+        get_data_source_store().update_access(STORE, ds["id"], {
+            "rate_per_min": 66, "timeout": 33, "retry": 4, "render": "playwright",
+        })
+        got = site_transport_display(get_data_source_store().get(STORE, ds["id"]))
+        assert got == {"rate_per_min": 66, "timeout": 33, "retry": 4, "render": "playwright"}
+
+    def test_display_never_leaks_proxy_credentials(self):
+        ds = _new_ds()
+        get_data_source_store().update_access(STORE, ds["id"], {
+            "proxy": "http://u:p@site-proxy.example:8080",
+            "proxies": ["http://a:b@pool.example:1"],
+        })
+        got = site_transport_display(get_data_source_store().get(STORE, ds["id"]))
+        assert "proxy" not in got and "proxies" not in got
+        assert "site-proxy.example" not in repr(got) and "pool.example" not in repr(got)
+
+    def test_display_keeps_zero_rate(self):
+        """rate_per_min=0 = 不限速（合法值）→ 原样回显 0，绝不 or 成默认 120（硬红线）。"""
+        ds = _new_ds()
+        get_data_source_store().update_access(STORE, ds["id"], {"rate_per_min": 0})
+        assert site_transport_display(get_data_source_store().get(STORE, ds["id"]))["rate_per_min"] == 0
+
+    def test_display_missing_access_default_tier(self):
+        """站点无 access 块（部署间隙旧站点）→ 默认档，与 effective_source 同口径。"""
+        got = site_transport_display({"id": "sds_old", "name": "旧站点"})
+        assert got["rate_per_min"] == 120 and got["timeout"] == 15 and got["retry"] == 2
+        assert got["render"] == ""
+
+    def test_display_none_subkeys_fall_back(self):
+        """稀疏旧 access cell：rate_per_min/timeout 显式 None → 回退默认档，不让 None 漂进回显。"""
+        got = site_transport_display({"access": {"rate_per_min": None, "timeout": None}})
+        assert got["rate_per_min"] == 120 and got["timeout"] == 15
+
+
+class TestSourceSiteAccessRoute:
+    def test_list_sources_exposes_site_access_only_when_linked(self, _users):
+        ds = _new_ds()
+        get_data_source_store().update_access(STORE, ds["id"], {"rate_per_min": 66, "retry": 4})
+        linked = _cs(name="归属源", data_source_id=ds["id"])
+        free = _cs(name="自由源")
+        rows = {r["id"]: r for r in _client("ac_viewer").get(SRCS).json()}
+        assert rows[linked["id"]]["site_access"]["rate_per_min"] == 66
+        assert rows[linked["id"]]["site_access"]["retry"] == 4
+        # 无归属：源级 fetch 才是权威，不带站点回显块
+        assert "site_access" not in rows[free["id"]]
+        assert rows[free["id"]]["fetch"]["rate_per_min"] == 10
+
+    def test_get_source_exposes_site_access_and_keeps_zero(self, _users):
+        ds = _new_ds()
+        get_data_source_store().update_access(STORE, ds["id"], {"rate_per_min": 0})
+        linked = _cs(name="不限速源", data_source_id=ds["id"])
+        r = _client("ac_viewer").get(f"{SRCS}/{linked['id']}")
+        assert r.status_code == 200
+        assert r.json()["site_access"]["rate_per_min"] == 0   # 0 原样回显（前端据此显示 —）
+        assert "rate_per_min" not in r.json()["fetch"]         # 源级确实没有该键（剥离）
+
+    def test_site_access_absent_for_dangling_link(self, _users):
+        """悬链（站点已删）：不带 site_access —— 前端落「—」，不假报一个数。"""
+        src = _cs(name="悬链源", data_source_id="sds_nope")
+        r = _client("ac_viewer").get(f"{SRCS}/{src['id']}")
+        assert r.status_code == 200
+        assert "site_access" not in r.json()

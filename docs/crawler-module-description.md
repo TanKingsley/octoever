@@ -76,7 +76,7 @@
 | 表 | 用途 | 关键列 |
 |---|---|---|
 | `crawl_versions` | 每次落库记一条不可变快照 | id/tenant/source_id/source_name/target_table/datasource_id/task_id/snapshot_at/row_count/data(JSON)/config(脱敏源配置) |
-| `crawl_runs` | 一次抓取 = 一条任务行 | status(running/success/error/cancelled)/trigger(manual/schedule)/fetched/produced/error/failed_urls(JSON)/retry_count/next_retry_at/quality_flags |
+| `crawl_runs` | 一次抓取 = 一条任务行 | status(running/success/partial/empty/error/cancelled/paused)/trigger(manual/schedule)/fetched/produced/error/failed_urls(JSON)/retry_count/next_retry_at/quality_flags —— `paused` = 任务暂停（与 `cancelled` 同为终局态，`finished_at` 非空）；无 CHECK/枚举约束，新增取值零迁移。**注意 `crawl_run_rounds.status` 不含 paused**（持续任务不支持暂停）。**`partial`/`empty` 是采集成效判定**（见 §5「任务终局状态」），不是「进程是否崩」——`success` 原先只是初值，抓了 N 页一条没提出也显示「完成」，v0.52 起如实拆出 |
 | `crawl_seen` | 增量源「已见 URL」持久基线（append-only 无界，逐源） | id/tenant_id/source_id/url/first_seen_at |
 | `platform_settings` | 平台级键值：配置覆盖 + 巡检去重账本 | setting_key(PK)/value/updated_at |
 
@@ -96,7 +96,7 @@
 | 角色 | level | 爬虫侧能力 |
 |---|---|---|
 | viewer | 20 | 读：源列表/详情、任务历史、版本、模板、配额、大盘、cron 预览 |
-| editor | 40 | 建/改/删采集源（草稿与未批准）、立即抓取、试抓预览、提交审核、终止任务、**重置增量基线**（DELETE /sources/{id}/seen）、建源绑 `template_id` 血缘（只引用，不能建模板） |
+| editor | 40 | 建/改/删采集源（草稿与未批准）、立即抓取、试抓预览、提交审核、终止任务、**任务暂停**（POST /tasks/{id}/pause）、**重置增量基线**（DELETE /sources/{id}/seen）、建源绑 `template_id` 血缘（只引用，不能建模板） |
 | admin | 100 | 站点台账（sds_*）读写、**解析模板（`utpl_*`）新建/编辑/复制/删除** |
 | super_admin | 200 | 审批 approve/reject、恢复快照、删除 approved 源/版本、恢复反爬暂停源、切闭环开关、启停 approved 源 |
 
@@ -126,12 +126,33 @@ POST /crawl/sources/{id}/run (或调度器)
       → 每 URL 判定                 # 授权域名 / 黑名单 / robots / 限速 / 配额预算 / 反爬退避 / 增量基线命中（list_page/sitemap）
   → drift.record_run()             # 选择器命中率漂移评估
   → quality.record_quality()       # 内容质量护栏（空产出等；增量空轮 all_seen 豁免）
+  → runner._resolve_status()       # 由 quality 事实判终局：no_data→empty / partial→partial / 否则 success
   → persist.persist_crawl_results()# 按 output.mode 分发：db→写表+具体快照+闭环接线；none/file→不碰业务库，产出非空留空表留存快照（file 另写产物文件，详见 §5.4）
   → runs_store.finish_run()        # 回写 status/fetched/produced + 失败重试布防
-  → seen_store.add_seen_urls()     # 增量源把本轮新抓 URL 写回 crawl_seen 基线（success/error/cancelled 都写已抓部分；基线装载失败=空基线全量兜底）
+  → seen_store.add_seen_urls()     # 增量源把本轮新抓 URL 写回 crawl_seen 基线（success/partial/empty/error/cancelled/paused 都写已抓部分；基线装载失败=空基线全量兜底）
 ```
 
-**5 种采集源类型**：`single_page` / `api` / `list_page`（分页模板 `{n}`）/ `sitemap`（生成器惰性）/ `whole_site`（BFS 站内递归，`crawl` 块 max_depth≤8/max_pages≤2000/min_content_len，薄页不产出但仍跟随）。URL + 内容双去重；`fetch_limit` 产出上限；单 URL 失败隔离 + `failed_urls` 样本收集（≤20）；手动终止（cancel_event → CrawlCancelled → 按 cancelled 回写）。
+**任务终局状态口径（v0.52）**：`status` 原先是**初值 `success`**，只有异常路径才改写 → 「success」实际等于「进程没崩」，于是「抓了 N 页一条没提出」也在任务历史显示「完成」（生产库近 30 条 run 里 23/49 条 `success && produced==0`）。现由 `runner._resolve_status(quality)` 依 `quality.py` 的**事实字段**判定：
+
+| 终局 | 判据 | 语义 |
+|---|---|---|
+| `empty` | `produced == 0` 且非增量空轮（`no_data`） | 一条都没提出。**不看 `fetched`** —— 0 页请求也 0 产出（全被 robots/黑名单拦）同样算 |
+| `partial` | `produced > 0` 且（`detail_total > content_hit` 或 outcomes 有 4xx/5xx/error） | 有产出但不完整 |
+| `success` | 其余 | 正常跑完 |
+
+- `partial` 用**事实判定**，不引入「命中率 < X%」这类人为阈值。`miss_detail`/`content_hit` 只在引擎「有真实选择器信号」时计数，整页兜底源两者恒 0 → 不误判。
+- **增量空轮豁免**：`all_seen`（`seen_skipped>0 && seen_new==0 && produced==0`）0 产出是常态 → 仍 `success`。
+- **`empty`/`partial` 不进告警与重试谓词**（谓词只认 `status=="error"`，一字未改）：不触发任务失败告警、不布防自动重试；质量告警链路（`rule_id=crawl_quality`，连续 N 次 `bad`）照旧兜底。`partial` **不并入 `bad`** —— 并进去会让「部分采集」开始告警，属行为扩大。
+- **收手 run 也落 `quality_flags`**（cancelled / paused / 反爬 / 意外异常四个分支都调 `runner._finalize_quality`，含 `outcomes` 与 `list_total/list_hit/detail_total/content_hit` 原始计数），不再留空串 —— 此前一条 117 页的 cancelled run 连采集率分母都进不去。**但 `record_quality`（告警）仍只在成功分支调用**：只落库、不告警。
+- **能看到「是哪几条」**：任务详情抽屉的「失败 URL 样本」（≤20）**含提取层失败** —— 正文选择器 0 命中、标题选择器 0 命中（回退 `<title>`）都会记一条带 `extract:true` 的样本，与抓取层失败（连接/HTTP/黑名单）**分槽各 ≤10**。此前空正文只递增 `metrics.parse_fail` 与 `miss_detail` 计数、**不记 URL**，`partial` 只有数字没有清单。
+- **不回填历史行**：新状态只对新跑的 run 生效。
+- 前端「成功率」**正名为「可达率」**（口径 = `ok/(ok+4xx+5xx+error)`，即 HTTP < 400 比例，**不是**采集成功率）；新增「**采集率**」= `(list_hit+content_hit)/(list_total+detail_total)`（聚合 `crawl_runs.quality_flags` 原始计数，`total==0` 显 `—`）。**不落 `drift.hit_rate`** —— 它在 `total==0` 时返回 `100.0` 是假值，故落原始计数让前端自己算。
+
+**手动终止 vs 任务暂停（共用一套收手机制）**：两者都是协作式收手 —— `runner.request_signal(run_id, kind)` 置位 `asyncio.Event` → 引擎在抓取边界抛 `CrawlCancelled` → `_persist_partial` 把已抓部分落库。**唯一差别是 `runner._pause_intent` 里有没有记这一笔**：在 → `status=paused` + `error="已暂停，可继续"`；不在 → `status=cancelled` + `"已手动终止"`。`request_signal` 是那两个容器的**唯一写者**（同一把 `_cancel_lock` 内一起改），否则暂停落在 finally 清理之后会永久泄漏 run_id。paused 是终局态：不触发失败告警、不布防自动重试（谓词都只认 `status=="error"`）、可删可导出、**受 TTL 清理**（保留期到点行连同「继续」入口一起消失，刻意不做特例）。**「继续」= 对该源重新发起一次采集**（复用 `POST /sources/{id}/run`，后端无 resume 路由），不是游标续跑；真·断点续跑靠源级「增量」开关（`incremental=True` 且 `type ∈ {list_page, sitemap}` → `crawl_seen` 跳过已抓 URL），前端按同一白名单如实标注按钮后果。**持续任务（continuous）不支持暂停**（父行会被下一 tick 的 `start_continuous_round` 刷回 `running`）→ 409。
+
+**三处入口 + 措辞分家（2026-09-10）**：暂停当前这一轮有**三处**入口 —— ①「任务历史」行上 ⏸（原有）+ 其详情抽屉；②「任务详情抽屉」组件（`TaskDetailDrawer.vue`，DashboardView 用）；③「采集源管理」卡片上 ⏸（运行中时 ▶「立即抓取」**原地换成** ⏸，走同一个 `POST /tasks/{id}/pause`，run_id 取自 `store.runs` 的 running 行；持续任务/账本轮显示**禁用态 + tooltip** 而非可点的死路）+「采集源详情」本源任务历史表。三处 ⏸ **都不弹确认框、点击即发**，状态改由按钮自身表达：后端返回的 `"pausing"` 只是**已受理**（引擎在页边界才收手，此刻 run 行仍是 `running`，乐观翻成 paused 会说谎），故按钮转 spinner + 「**暂停已受理**」，`watch` 在行落 `paused` 后自动复位。**「终止」也是这三处、也无确认框**（受理后转 spinner「终止已受理」；仅剩「重试/批量重试」保留二次确认）。**「继续」同样是这三处入口、同样无确认框**，如实说明（断点续跑 vs 从头重抓 + `append` 警告）由 `stores/sources.js` 的 `resumeTip(t)` **单源下发** —— 本会话踩过的坑：只改一处 → 用户两次报「还有弹窗」。而右上「**启用**」开关是**调度开关**（`PUT /sources/{id}` 只写 `enabled`，关掉**不影响正在跑的这一轮**），故其文案从「暂停调度」改为「**停用调度**」、胶囊「已暂停」改「**已停用**」—— 「暂停」一词**专指任务暂停**，避免两个正交语义混用（这是该 UI 的主要误读源）。
+
+**5 种采集源类型**：`single_page` / `api` / `list_page`（分页模板 `{n}`）/ `sitemap`（生成器惰性）/ `whole_site`（BFS 站内递归，`crawl` 块 max_depth≤8/max_pages≤2000/min_content_len，薄页不产出但仍跟随）。URL + 内容双去重；`fetch_limit` 产出上限；单 URL 失败隔离 + `failed_urls` 样本收集（≤20，**抓取层与提取层各 ≤10 分槽**：连接/HTTP 错误，以及正文·标题选择器 0 命中 —— 两类排查方向不同，混在一槽会让高频的正文 miss 挤掉 HTTP 失败样本）。
 
 **持续增量（v0.34，list_page/sitemap 专用）**：源级 `incremental` 开关（默认 false=旧全量行为零扰动）打开后，每轮仍抓列表页/解析 sitemap（便宜、命中率口径不变），**只对未抓过的新 detail 发详情请求**（`seen_baseline` 命中即跳过计 `seen_skipped`），新抓成功 URL 经 `seen_out` 回写 `crawl_seen` 基线（HTTP≥400 失败下轮重试）；`fetch_limit` 仍钳详情量。全已见空轮（fetched>0 且 seen_skipped>0 且 produced==0）→ `quality_flags.all_seen` 豁免（不判 empty/bad，免短间隔告警噪声）；列表页真失效（0 链接、seen_skipped==0）仍告警。**边界**：single_page/api（种子即内容，无跨轮 diff）、whole_site（URL-only 会漏改版）不接入；preview/试抓不套基线；URL-only 语义（内容指纹比较默认关、另轮）。重置：`DELETE /sources/{id}/seen`（editor）清基线 → 下一轮恢复全量重抓；删源自动连带清基线。
 
@@ -142,7 +163,7 @@ POST /crawl/sources/{id}/run (或调度器)
 | 合规 | compliance.py | 提交自动检查 + 黑名单探测前拒绝；探测走与运行时同通道（代理/Cookie/请求头） |
 | 安全 | security.py | SSRF（内网/环回/保留段/裸 IPv6/尾点域名，`CRAWL_ALLOW_INTERNAL_TARGETS` 开关）；全局黑名单（子域同判）；授权域名归一化（bare_domain/host_in_allowed） |
 | 反爬 | anticrawl.py + fetcher | 403/429 固定退避 → 连续超阈值自动暂停源 + 冷却恢复 + 超管手动 resume；代理池/静态 Cookie/表单登录/JS 渲染全可配置默认关 |
-| 质量 | quality.py + drift.py | 内容 hash 去重率 / 低文本 / 空产出标记；连续 N 次全空闩锁告警；选择器命中率漂移告警（连续低命中只告一次）；**增量空轮 all_seen 豁免**（seen_skipped>0 且 produced==0 不判 empty/bad——列表页照抓成功 ≠ 抓取失效，短间隔调度不刷告警） |
+| 质量 | quality.py + drift.py | 内容 hash 去重率 / 低文本 / 空产出标记；连续 N 次全空闩锁告警；选择器命中率漂移告警（连续低命中只告一次）；**增量空轮 all_seen 豁免**（seen_skipped>0 且 produced==0 不判 empty/bad——列表页照抓成功 ≠ 抓取失效，短间隔调度不刷告警）；另出 `no_data`/`partial` **仅供任务行状态判定**，**不驱动告警**（见 §5.2 任务终局状态口径） |
 
 ### 5.4 落库 / 快照 / as-of / 导出 / 投放
 
@@ -187,9 +208,9 @@ POST /crawl/sources/{id}/run (或调度器)
 |---|---|---|
 | 驾驶舱 | #/dashboard | KPI 六卡（总数/待审批/启用/累计产出/成功率/新鲜度）+ 配额用量进度条（三分支态）+ 闭环联动开关（超管）+ 管线四段带聚合统计 + 无源引导卡 |
 | 数据源管理 | #/data-sources | 站点台账表格 + 搜索/分类/启用态筛选 + 客户端分页 + 批量启停/删除 + 详情抽屉（台账/入口链接/关联采集源 3 tab，入口行模板徽标+备注回显、URL 弹窗模板下拉+备注输入）+ 表单/批量导入弹窗（preset 行只读血缘徽标） |
-| 采集源管理 | #/sources | 表格 + 搜索/状态/类型筛选 + 客户端分页 + 多选批量启停/删除（approved 超管口径 + 跳过提示）+ 反爬暂停徽标 + 超管恢复 + 最近运行（live run_state 优先）+ 防双击 |
-| 采集源详情 | #/sources/:id | 全配置 6 分区回显（含产出去向 mode/file_format）+ 立即抓取 + 反爬恢复 + 本源版本快照表（空表快照标「保留」+ 恢复禁用）+ 本源任务历史（可推送落库 / 导出文件）+ NL2SQL 深链 + **增量模式徽标 + 已见 N 条·重置基线**（list_page/sitemap 增量源，editor） |
-| 任务历史 | #/tasks | **服务端分页** + 源/状态/时间三筛选 + 详情抽屉（失败 URL 样本/重试次数/质量标记）+ 手动终止 + 重试（二次确认）+ **推送落库**（未落库留存 run，editor）+ 导出 CSV/Excel + 落库表深链 + 运行中 3s 轮询 + **增量「新增 X · 跳过已见 Y」pill + 空轮「全已见」文案**（quality_flags 轻量展示） |
+| 采集源管理 | #/sources | 表格 + 搜索/状态/类型筛选 + 客户端分页 + 多选批量启停/删除（approved 超管口径 + 跳过提示）+ 反爬暂停徽标 + 超管恢复 + 最近运行（live run_state 优先）+ 防双击 + **双率**（「可达率」= HTTP<400 比例（`ratePct`，原名「成功率」正名）；「采集率」= `(list_hit+content_hit)/(list_total+detail_total)`，聚合 `quality_flags` 原始计数、`total==0` 显 `—`）+ 最近一次终局的 部分采集/未采集到 徽标 + **运行中 ▶ 原地换 ⏸「暂停本次抓取」**（卡片上直接暂停当前这一轮，走 `POST /tasks/{id}/pause`，**点击即发、无确认框**；受理后按钮转 spinner「暂停已受理」，待 run 行落 `paused` 自动复位；持续任务/账本轮显示禁用态 + tooltip 说明） |
+| 采集源详情 | #/sources/:id | **本源任务历史有 2s 自适应心跳**（有 running → 2s 刷实时 `fetched/produced` 并带跳动动效、同时刷 `src.run_state`；空闲 → 15s 兜底）+ 全配置 6 分区回显（含产出去向 mode/file_format）+ 立即抓取 + 反爬恢复 + 本源版本快照表（空表快照标「保留」+ 恢复禁用）+ 本源任务历史（**可暂停/继续 —— 第三处入口，均无确认框**；继续的如实说明挂按钮 `title`，走 `store.resumeTip(r)`；受理后按钮转「暂停已受理」/ 推送落库 / 导出文件）+ NL2SQL 深链 + **增量模式徽标 + 已见 N 条·重置基线**（list_page/sitemap 增量源，editor） |
+| 任务历史 | #/tasks | **服务端分页** + 源/状态/时间三筛选（状态含「已暂停 / 部分采集 / 未采集到」）+ 详情抽屉（失败 URL 样本 —— **含正文/标题选择器未命中**的提取层失败，与抓取层失败分槽/重试次数/质量标记）+ 手动终止 + **任务暂停 / 继续**（**两者均无确认框，三处入口共用**：暂停点击即发、受理后按钮转 spinner「暂停已受理」；继续的如实说明由 `stores/sources.js` 的 `resumeTip()` 单源下发给按钮 `title`，标注「断点续跑」还是「从头重抓」，据源级 `incremental` + 类型白名单 `list_page`/`sitemap`，`append` 策略再追一句重复行警告）+ 重试（**保留**二次确认，**`error` 与 `empty` 可重试**）+ **推送落库**（未落库留存 run，editor）+ 导出 CSV/Excel（`success`/`partial` 且有产出）+ 落库表深链 + **自适应心跳**（有 running → 2s 刷新实时进度 `fetched/produced`；空闲 → 15s 兜底，别处跑完的轮次自动回显）+ **增量「新增 X · 跳过已见 Y」pill + 空轮「全已见」文案**（quality_flags 轻量展示） |
 | 资源大盘 | #/usage | KPI 五卡 + 配额/磁盘预警进度条（阈值变色）+ 近 14 天抓取/产出双柱图（手写 CSS 无图表库）+ 按源排行 |
 | 审批管理 | #/approval | 超管队列（4 项合规明细 chip + 批准/拒绝）+ 「我的提交」按创建人过滤 |
 
@@ -226,7 +247,8 @@ POST /crawl/sources/{id}/run (或调度器)
 | GET | /tasks/{run_id}/export?format=csv\|xlsx | viewer | 导出——落库 run 走落库表、未落库留存 run 走留存快照（产物文件先命中）；无留存 400 |
 | GET | /tasks/{run_id}/delivery | viewer | 投放信息（landed / retained{id,row_count,snapshot_at} / mode / default_format / artifact） |
 | POST | /tasks/{run_id}/deliver/db | editor | 推送落库（读留存快照 → 写表+闭环接线+记具体表快照+回填 run 行） |
-| POST | /tasks/{id}/stop | editor | 终止任务 |
+| POST | /tasks/{id}/stop | editor | 终止任务（→ `cancelled`）；无进程内信号时 409 |
+| POST | /tasks/{id}/pause | editor | 任务暂停（→ `paused`）；**持续任务 409**、跨实例/未运行 409、跨租户 404。返回 `{"status":"pausing"}`（已受理、引擎在页边界收手，与 stop 的 `"stopping"` 同款语义） |
 
 ### 7.2 站点台账（`data_source_routes.py`，11 端点）
 
@@ -384,7 +406,7 @@ POST /crawl/sources/{id}/run (或调度器)
 
 ## 12. 测试与验证基线
 
-- **后端专项**：**30 个 `tests/test_crawl_*.py`，716 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**（store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）+ **v0.36 站点访问风控 test_crawl_access.py +42 用例**（effective_source 合并/悬链放行/暂停翻译/取档规则/RBAC/脱敏）与 scheduler +6（站点暂停/清扫接线）+ **试抓预览 P3 护栏 test_crawl_preview_guards.py +26 用例**（限流纯函数/429 集成/超时/缓存命中短路与 key 稳定性/诊断归因各 kind/渲染并发≤5/degrade 回退）+ **v0.37 渲染取帧稳定化 test_crawl_render_wait.py +16 用例**（engine 兜底=settings 默认/显式优先/显式 0 关闭/垃圾回退/钳 30s + fetcher 转发（显式 0 原样）+ renderer 有界等待时序/超时不挂死/0·负跳过 + source_store normalize + 缓存 key 按 render_wait 区分））。
+- **后端专项**：**39 个 `tests/test_crawl_*.py`，1053 用例**（状态机/合规/引擎/反爬/落库+投放可选化/调度/并发/快照/as-of/指标/漂移/安全/配额/模板/大盘/台账/黑名单/重试/**任务终局状态 test_crawl_status.py**（`_resolve_status` 矩阵 / 收手 run 落 quality 且不告警 / 成功路径三态）+ **持续增量 test_crawl_seen.py 17 用例** + **v0.35 用户模板 test_crawl_templates.py +20 用例**（store 归一化/租户隔离/孤儿守卫/RBAC/url 两键）+ **v0.36 站点访问风控 test_crawl_access.py +42 用例**（effective_source 合并/悬链放行/暂停翻译/取档规则/RBAC/脱敏）与 scheduler +6（站点暂停/清扫接线）+ **试抓预览 P3 护栏 test_crawl_preview_guards.py +26 用例**（限流纯函数/429 集成/超时/缓存命中短路与 key 稳定性/诊断归因各 kind/渲染并发≤5/degrade 回退）+ **v0.37 渲染取帧稳定化 test_crawl_render_wait.py +16 用例**（engine 兜底=settings 默认/显式优先/显式 0 关闭/垃圾回退/钳 30s + fetcher 转发（显式 0 原样）+ renderer 有界等待时序/超时不挂死/0·负跳过 + source_store normalize + 缓存 key 按 render_wait 区分））。
 - **前端**：vitest 4 个测试文件（confirm/parseMetrics/tasksPaging/main-ui-smoke——最后者耦合主前端静态产物与已提交 dist，dist 一旧即失真）+ ESLint9 零告警 + CI 前端闸（`git diff --exit-code -- crawl-dist/` 硬闸）。
 - **手工冒烟**：`/tmp/ws_site/smoke_p0.py`（39 项）、`smoke_ds.py`（台账 + 前端回归）、`smoke_dash.py`、`smoke_incremental.py`（v0.34 增量两轮 live 21 项）、`/tmp/smoke_tpl_v035.py`（v0.35 模板实体化 live MySQL **22 PASS**：复制派生/合并目录/RBAC/url 血缘往返/孤儿守卫 409→解绑 200）。
 - **已知测试盲区**：数据源台账（sds_*）模块零 pytest（`test_crawl_data_source.py` 为补上后新增，覆盖 store 全方法 + 路由层）；前端无组件级单测（store 纯函数有）。
